@@ -1386,7 +1386,15 @@ def _symbol_row(row: queries.SymbolRow) -> dict[str, Any]:
         "file_hint_match": row.file_hint_match,
         "protocol_method": bool(getattr(c, "protocol_method", False)),
         "protocols": [
-            {"name": m.name, "id": m.id, "file": m.file, "line": m.line} for m in getattr(c, "protocols", None) or ()
+            {
+                "name": m.name,
+                "id": m.id,
+                "file": m.file,
+                "line": m.line,
+                "match": m.match,
+                "confidence": m.confidence,
+            }
+            for m in getattr(c, "protocols", None) or ()
         ],
     }
 
@@ -1394,6 +1402,21 @@ def _symbol_row(row: queries.SymbolRow) -> dict[str, Any]:
 def _protocol_method(match: Any, method: str) -> str:
     """`Protocol.method`, from the Protocol's id (`module:Qual.Name`)."""
     return f"{match.id.partition(':')[2]}.{method}"
+
+
+def _protocols_line(protocols: list[Any], method: str) -> str:
+    def where(matches: list[Any]) -> str:
+        return ", ".join(
+            f"{_protocol_method(m, method)} ({m.file}:{m.line})" + (" (names only)" if m.confidence == "low" else "")
+            for m in matches
+        )
+
+    implements = [m for m in protocols if m.match != "undecided"]
+    undecided = [m for m in protocols if m.match == "undecided"]
+    if not implements:
+        return f"calls typed as a Protocol it may implement (undecided) resolve to: {where(undecided)}"
+    line = f"calls typed as a Protocol it implements resolve to: {where(implements)}"
+    return f"{line}; may implement (undecided): {where(undecided)}" if undecided else line
 
 
 def symbol_resolution(result: queries.SymbolResolution, *, budget: int | None = None) -> Body:
@@ -1434,8 +1457,7 @@ def symbol_resolution(result: queries.SymbolResolution, *, budget: int | None = 
         if c.signature:
             block.append(f"     {c.signature}")
         if protocols := getattr(c, "protocols", None):
-            resolves_to = ", ".join(f"{_protocol_method(m, c.name)} ({m.file}:{m.line})" for m in protocols)
-            block.append(f"     calls typed as a Protocol it matches (by member names) resolve to: {resolves_to}")
+            block.append(f"     {_protocols_line(protocols, c.name)}")
         block.append(f"     score {c.score:.2f}{note}")
         block.append("")
         blocks.append("\n".join(block))
