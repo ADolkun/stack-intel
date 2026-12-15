@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -9,6 +10,7 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+from unittest.mock import ANY
 
 import pytest
 from fixture_repo import git_init, hermetic_git, partial_clone
@@ -1190,7 +1192,7 @@ def test_a_rename_is_found_when_the_repository_root_is_a_subdirectory(repo: Path
     sha = _commit(repo, "move")
     found = git_history.renamed_path(repo / "sub", "docs/install.md")
     assert found == git_history.Rename("docs/install.md", "docs/setup.md", sha, 100)
-    assert git_history.renames(repo / "sub").get("docs/install.md") == found
+    assert git_history.HistoryReader(repo / "sub").renamed_path("docs/install.md") == found
 
 
 def test_concurrent_cache_writers_use_different_temporary_files(
@@ -1234,17 +1236,27 @@ def test_one_ancestry_check_serves_every_name_cached_at_the_same_commit(
 
 
 def _rename_history(repo: Path) -> list[str]:
-    """A rename, a deletion, a rename then a deletion, and a deletion inside a merge; the paths to ask,
-    one of them never present."""
+    """A rename, a deletion, a rename then a deletion, a path deleted then added again and renamed, one
+    renamed then added again and deleted, and a deletion inside a merge; the paths to ask, one of them
+    never present."""
     _put(repo, "a.md", GUIDE)
     _put(repo, "old.md", "old\n" * 5)
     _put(repo, "c.md", GUIDE.replace("line", "row"))
     _put(repo, "e.md", "merged away\n" * 5)
+    _put(repo, "back.md", GUIDE.replace("line", "item"))
+    _put(repo, "again.md", GUIDE.replace("line", "entry"))
     _commit(repo, "start")
     _git(repo, "mv", "a.md", "b.md")
     _commit(repo, "a to b")
-    _git(repo, "rm", "-q", "old.md")
-    _commit(repo, "drop old")
+    _git(repo, "rm", "-q", "old.md", "back.md")
+    _git(repo, "mv", "again.md", "moved.md")
+    _commit(repo, "drop old and back, move again")
+    _put(repo, "back.md", GUIDE.replace("line", "item"))
+    _put(repo, "again.md", "added again\n" * 5)
+    _commit(repo, "add back and again")
+    _git(repo, "mv", "back.md", "returned.md")
+    _git(repo, "rm", "-q", "again.md")
+    _commit(repo, "back to returned, drop again")
     _git(repo, "mv", "c.md", "d.md")
     _commit(repo, "c to d")
     _git(repo, "rm", "-q", "d.md")
@@ -1256,7 +1268,7 @@ def _rename_history(repo: Path) -> list[str]:
     _git(repo, "merge", "-q", "--no-commit", "--no-ff", "side")
     _git(repo, "rm", "-q", "e.md")
     _git(repo, "commit", "-q", "-m", "merge, dropping e")
-    return ["a.md", "b.md", "old.md", "c.md", "d.md", "e.md", "never.md"]
+    return ["a.md", "b.md", "old.md", "c.md", "d.md", "e.md", "back.md", "again.md", "never.md"]
 
 
 def _log_passes(
@@ -1277,58 +1289,156 @@ def _log_passes(
     return runs
 
 
-def test_the_rename_map_gives_what_the_log_of_each_path_gives(repo: Path) -> None:
+def _answers(repo: Path, paths: list[str], cache: Path | None = None) -> dict[str, git_history.Rename | None]:
+    reader = git_history.HistoryReader(repo, cache_dir=cache)
+    return {path: reader.renamed_path(path) for path in paths}
+
+
+def _alone(repo: Path, paths: list[str]) -> dict[str, git_history.Rename | None]:
+    return {path: git_history.renamed_path(repo, path) for path in paths}
+
+
+def _on(monkeypatch: pytest.MonkeyPatch, day: int) -> None:
+    for name in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
+        monkeypatch.setenv(name, f"2020-01-{day:02d}T12:00:00Z")
+
+
+def test_the_rename_map_gives_what_the_log_of_each_path_gives(repo: Path, tmp_path: Path) -> None:
     paths = _rename_history(repo)
     found = git_history.renames(repo)
     assert found.complete
-    assert {path: found.get(path) for path in paths} == {path: git_history.renamed_path(repo, path) for path in paths}
-    assert found.get("a.md") == git_history.Rename(
-        "a.md", "b.md", _git(repo, "log", "-1", "--format=%h", "HEAD~4"), 100
+    assert _answers(repo, paths) == _alone(repo, paths)
+    assert _answers(repo, paths)["a.md"] == git_history.Rename(
+        "a.md", "b.md", _git(repo, "log", "-1", "--format=%h", ":/a to b"), 100
     )
-    assert found.get("e.md") is None
+    assert _answers(repo, paths)["back.md"] is not None
+    assert _answers(repo, paths, tmp_path / "cache") == _alone(repo, paths)
+    assert _answers(repo, paths, tmp_path / "cache") == _alone(repo, paths)
+
+
+def test_a_side_branch_deletion_newer_than_the_mainline_rename_keeps_the_rename(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _on(monkeypatch, 1)
+    _put(repo, "X.md", GUIDE)
+    _commit(repo, "start")
+    _git(repo, "checkout", "-q", "-b", "side")
+    _on(monkeypatch, 3)
+    _git(repo, "rm", "-q", "X.md")
+    _commit(repo, "side drops X")
+    _git(repo, "checkout", "-q", "-")
+    _on(monkeypatch, 2)
+    _git(repo, "mv", "X.md", "Y.md")
+    _commit(repo, "X to Y")
+    _on(monkeypatch, 4)
+    _git(repo, "merge", "-q", "--no-edit", "-s", "ours", "side")
+    assert _alone(repo, ["X.md"])["X.md"] is not None
+    assert _answers(repo, ["X.md"]) == _alone(repo, ["X.md"])
+    cache = tmp_path / "cache"
+    assert _answers(repo, ["X.md"], cache) == _alone(repo, ["X.md"])
+    monkeypatch.setattr(git_history, "renamed_path", lambda *args, **kwargs: pytest.fail("asked again"))
+    assert _answers(repo, ["X.md"], cache) == {"X.md": git_history.Rename("X.md", "Y.md", ANY, 100)}
+
+
+def test_a_map_extended_past_a_merge_of_an_older_side_branch_gives_what_a_whole_pass_gives(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _on(monkeypatch, 1)
+    _put(repo, "X.md", GUIDE)
+    _commit(repo, "start")
+    _git(repo, "checkout", "-q", "-b", "side")
+    _on(monkeypatch, 3)
+    _git(repo, "rm", "-q", "X.md")
+    _commit(repo, "side drops X")
+    _git(repo, "checkout", "-q", "-")
+    _on(monkeypatch, 5)
+    _git(repo, "mv", "X.md", "Y.md")
+    _commit(repo, "X to Y")
+    cache = tmp_path / "cache"
+    assert _answers(repo, ["X.md"], cache)["X.md"] is not None
+    _on(monkeypatch, 6)
+    _git(repo, "merge", "-q", "--no-edit", "-s", "ours", "side")
+    runs = _log_passes(monkeypatch)
+    extended = _answers(repo, ["X.md"], cache)
+    assert ".." in runs[0][-2]
+    assert extended == _answers(repo, ["X.md"]) == _alone(repo, ["X.md"])
+    assert extended["X.md"] is not None
 
 
 def test_the_rename_map_is_read_once_per_head_and_then_only_for_the_new_commits(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _rename_history(repo)
+    paths = _rename_history(repo)
     cache = tmp_path / "cache"
     runs = _log_passes(monkeypatch)
-    first = git_history.renames(repo, cache_dir=cache)
-    assert git_history.renames(repo, cache_dir=cache) == first
+    first = _answers(repo, paths, cache)
+    assert _answers(repo, paths, cache) == first
     assert len(runs) == 1
     before = _git(repo, "rev-parse", "HEAD")
     _git(repo, "mv", "b.md", "f.md")
-    sha = _commit(repo, "b to f")
-    later = git_history.renames(repo, cache_dir=cache)
+    _commit(repo, "b to f")
+    later = _answers(repo, [*paths, "f.md"], cache)
     assert runs[-1][-2] == f"{before}..{_git(repo, 'rev-parse', 'HEAD')}"
-    assert later.complete
-    assert later.get("b.md") == git_history.Rename("b.md", "f.md", sha, 100)
-    assert later.get("a.md") == first.get("a.md")
+    assert later == _alone(repo, [*paths, "f.md"])
+    assert later["b.md"] is not None
 
     _git(repo, "commit", "-q", "--amend", "-m", "rewritten")
-    rewritten = git_history.renames(repo, cache_dir=cache)
+    rewritten = _answers(repo, paths, cache)
     assert runs[-1][-2] == _git(repo, "rev-parse", "HEAD")
-    assert rewritten.get("a.md") == first.get("a.md")
-    assert rewritten.get("b.md") is not None
+    assert rewritten == _alone(repo, paths)
     assert len(runs) == 3
 
 
-def test_a_rename_map_cut_short_answers_from_the_newest_commits_and_resumes_where_it_stopped(
-    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_kept_rename_is_abbreviated_as_a_fresh_lookup_would(repo: Path, tmp_path: Path) -> None:
     paths = _rename_history(repo)
-    real_popen = subprocess.Popen
-    listing = ["log", "--no-merges", "-M", "--diff-filter=DR", "--name-status", "-z", "--format=\x01%H %h", "HEAD"]
+    cache = tmp_path / "cache"
+    _answers(repo, paths, cache)
+    _git(repo, "config", "core.abbrev", "12")
+    answers = _answers(repo, paths, cache)
+    assert answers == _alone(repo, paths)
+    renamed = answers["a.md"]
+    assert renamed is not None and len(renamed.sha) == 12
+
+
+@pytest.mark.parametrize("damage", ["garbage", "truncated", "wrong shape"])
+def test_a_damaged_rename_map_is_read_again(repo: Path, tmp_path: Path, damage: str) -> None:
+    paths = _rename_history(repo)
+    cache = tmp_path / "cache"
+    _answers(repo, paths, cache)
+    [kept] = cache.glob("renames-*.json")
+    text = kept.read_text()
+    kept.write_text(
+        {
+            "garbage": "not json",
+            "truncated": text[: len(text) // 2],
+            "wrong shape": text.replace('"todo": []', '"todo": 3'),
+        }[damage]
+    )
+    assert _answers(repo, paths, cache) == _alone(repo, paths)
+    assert git_history.renames(repo, cache_dir=cache).complete
+
+
+def _cut_after_the_newest(repo: Path, tmp_path: Path) -> tuple[Path, str]:
+    """A file of what the rename pass prints up to the start of its second commit, and the first's name."""
+    listing = ["log", "--no-merges", "-M", "--diff-filter=DR", "--name-status", "-z", "--format=\x01%H %ct", "HEAD"]
     whole = subprocess.run(["git", "-C", str(repo), *listing], capture_output=True, check=True).stdout
     first, _, rest = whole[1:].partition(b"\x01")
     printed_by_then = tmp_path / "cut.log"
     printed_by_then.write_bytes(b"\x01" + first + b"\x01" + rest[:20])
+    return printed_by_then, first.partition(b" ")[0].decode()
 
-    def stalled(argv: list[str]) -> list[str]:
-        return [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed_by_then)]
 
-    runs = _log_passes(monkeypatch, stalled)
+def test_a_rename_map_cut_short_leaves_budget_for_the_lookups_and_searches_after_it(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _rename_history(repo)
+    _put(repo, "a.py", "def gone():\n    pass\n")
+    _commit(repo, "add gone")
+    _put(repo, "a.py", "")
+    _commit(repo, "drop gone")
+    real_popen = subprocess.Popen
+    printed_by_then, newest = _cut_after_the_newest(repo, tmp_path)
+    runs = _log_passes(monkeypatch, lambda argv: [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed_by_then)])
     cache = tmp_path / "cache"
     asked: list[str] = []
     real_renamed_path = git_history.renamed_path
@@ -1338,21 +1448,44 @@ def test_a_rename_map_cut_short_answers_from_the_newest_commits_and_resumes_wher
         return real_renamed_path(root, path, **kwargs)
 
     monkeypatch.setattr(git_history, "renamed_path", per_path)
-    reader = git_history.HistoryReader(repo, cache_dir=cache, budget=git_history.Budget(0.5))
-    assert reader.renamed_path("d.md") is None
-    assert asked == []
-    assert reader.renamed_path("a.md") is None
+    reader = git_history.HistoryReader(repo, cache_dir=cache, budget=git_history.Budget(3.0))
+    assert reader.renamed_path("a.md") == real_renamed_path(repo, "a.md") is not None
     assert asked == ["a.md"]
-    kept = git_history._load_renames(git_history._cache_path(cache, repo, (), "renames"))
-    assert kept is not None and kept.base is None and kept.last == first.partition(b" ")[0].decode()
+    reader.find_removed(["gone"], [("*.py",)])
+    assert reader.removed("gone") is not None
+    assert len(runs) == 1
+    [kept] = (json.loads(path.read_text()) for path in cache.glob("renames-*.json"))
+    assert (kept["base"], kept["todo"][0][1]) == (None, newest)
 
     monkeypatch.setattr(git_history.subprocess, "Popen", real_popen)
     runs = _log_passes(monkeypatch)
     resumed = git_history.renames(repo, cache_dir=cache)
     assert resumed.complete
-    skip = _git(repo, "rev-list", "--no-merges", "HEAD").split().index(kept.last) + 1
+    skip = _git(repo, "rev-list", "--no-merges", "HEAD").split().index(newest) + 1
     assert f"--skip={skip}" in runs[0]
-    assert {path: resumed.get(path) for path in paths} == {path: real_renamed_path(repo, path) for path in paths}
+    monkeypatch.setattr(git_history, "renamed_path", real_renamed_path)
+    assert _answers(repo, paths, cache) == _alone(repo, paths)
+
+
+def test_a_rename_map_cut_short_carries_over_to_a_head_that_descends_from_it(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _rename_history(repo)
+    real_popen = subprocess.Popen
+    printed_by_then, newest = _cut_after_the_newest(repo, tmp_path)
+    _log_passes(monkeypatch, lambda argv: [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed_by_then)])
+    cache = tmp_path / "cache"
+    assert not git_history.renames(repo, cache_dir=cache, budget=git_history.Budget(0.5)).complete
+    cut_at = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "mv", "b.md", "f.md")
+    _commit(repo, "b to f")
+    monkeypatch.setattr(git_history.subprocess, "Popen", real_popen)
+    runs = _log_passes(monkeypatch)
+    assert git_history.renames(repo, cache_dir=cache).complete
+    assert runs[0][-2] == f"{cut_at}..{_git(repo, 'rev-parse', 'HEAD')}"
+    skip = _git(repo, "rev-list", "--no-merges", cut_at).split().index(newest) + 1
+    assert (runs[1][-2], f"--skip={skip}" in runs[1]) == (cut_at, True)
+    assert _answers(repo, [*paths, "f.md"], cache) == _alone(repo, [*paths, "f.md"])
 
 
 def test_the_git_calls_of_the_rename_hints_do_not_grow_with_the_stale_paths(
