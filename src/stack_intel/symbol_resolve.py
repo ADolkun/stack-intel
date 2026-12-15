@@ -802,7 +802,9 @@ class SymbolIndex:
         self, candidates: list[SymbolCandidate], entries: list[tuple[SourceFile, _PyEntry]], problems: list[Problem]
     ) -> None:
         """Set ``protocol_method`` and ``protocols`` on the Python method candidates: the Protocols declaring
-        the method that the owning class implements, explicitly or structurally."""
+        the method that the owning class implements, explicitly or structurally, or may implement
+        (``undecided``), since a call typed as one of those may still land on the method. Near misses are
+        left out."""
         methods = [c for c in candidates if c.kind == "method" and c.scope == "class"]
         if not methods:
             return
@@ -814,9 +816,16 @@ class SymbolIndex:
                 continue
             candidate.protocol_method = owner.protocol
             candidate.protocols = [
-                ProtocolMatch(v.protocol.name, v.protocol.id, v.protocol.file, v.protocol.members[candidate.name].line)
+                ProtocolMatch(
+                    v.protocol.name,
+                    v.protocol.id,
+                    v.protocol.file,
+                    v.protocol.members[candidate.name].line,
+                    v.match,
+                    v.confidence,
+                )
                 for v in matcher.protocols_for_method(owner, candidate.name)
-                if v.match in ("explicit", "structural")
+                if v.match in ("explicit", "structural", "undecided")
             ]
 
     def class_shape(self, rec: ClassRec, problems: list[Problem]) -> ClassShape | None:

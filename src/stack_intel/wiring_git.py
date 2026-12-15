@@ -7,8 +7,8 @@ install`` when that is safe (``_install_blocker``); otherwise the command is a
 next step with the reason.
 
 ``ci`` writes ``.github/workflows/stack-intel.yml``. On a later run a workflow
-that equals a template an earlier release wrote is replaced with the current
-one; an edited one keeps its shape and only its launchers move.
+that equals one an earlier release wrote (``template_snapshots``) is replaced
+with the current one; an edited one keeps its shape and only its launchers move.
 """
 
 from __future__ import annotations
@@ -20,13 +20,13 @@ import re
 import shutil
 import subprocess
 import tomllib
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
-from stack_intel import agent_json, git_history, launcher
+from stack_intel import agent_json, git_history, launcher, template_snapshots
 from stack_intel.launcher import Launcher
 from stack_intel.wiring_plan import Change, Setup, appended
 
@@ -52,6 +52,9 @@ _RUNS = re.compile(r"(?<![\w./-])stack-intel\S*\s+(doc-impact|doc-check)\b")
 _PLAIN_BRANCH = re.compile(r"[\w./-]+")
 # Characters GitHub's branch filters read as a pattern (`*`, `?`, `+`, `[ ]`, a leading `!`).
 _FILTER_CHARS = frozenset("*?+[]!")
+# The `push.branches` block releases have written: one branch, bare or as a JSON string. A release that writes
+# it another way adds its form here.
+_WRITTEN_PUSH = re.compile(r'on:\n  push:\n    branches: \[(?P<shown>[\w./-]+|"(?:[^"\\\n]|\\.)*")\]\n')
 
 
 def _git(root: Path, *args: str) -> str | None:
@@ -333,9 +336,27 @@ def workflow_text(value: Launcher, branch: str | None) -> str:
     )
 
 
-# Every workflow a release generated, the current one first. When a release changes the template or its action
-# refs, keep the earlier form here (with its refs), so a workflow it wrote still reads as unedited and is replaced.
-WORKFLOWS: tuple[Callable[[Launcher, str | None], str], ...] = (workflow_text,)
+def _without_push(text: str) -> str:
+    """A workflow without the one-branch ``push.branches`` block releases wrote, so workflows that differ only
+    in that branch compare equal. Matched by the stored form, not by ``_branches``, so a release that writes the
+    block another way still knows the earlier ones."""
+    branch = _file_branch(text)
+    match = _WRITTEN_PUSH.search(text)
+    if branch is None or match is None or match["shown"] != _shown_as_written(branch):
+        return text
+    return text[: match.start()] + "on:\n" + text[match.end() :]
+
+
+def _shown_as_written(branch: str) -> str:
+    """How releases wrote ``branch`` in the block: bare when plain, else as a JSON string."""
+    plain = _PLAIN_BRANCH.fullmatch(branch) is not None and yaml.safe_load(branch) == branch
+    return branch if plain else json.dumps(branch)
+
+
+def _earlier(text: str, at: Launcher) -> bool:
+    """Whether ``text``, its launchers moved to ``at``, is a workflow an earlier release wrote."""
+    seen = _without_push(text)
+    return any(seen == _without_push(launcher.move(form, at)) for form in template_snapshots.workflows())
 
 
 def default_branch(root: Path) -> str | None:
@@ -409,12 +430,12 @@ class CiPiece:
             if (other := _other_workflow(setup)) is not None:
                 setup.notes.append(f"{other} already runs stack-intel doc-check, so init adds no workflow.")
                 return []
-            return [Change(WORKFLOW_REL, WORKFLOWS[0](setup.launcher, _push_branch(setup)))]
+            return [Change(WORKFLOW_REL, workflow_text(setup.launcher, _push_branch(setup)))]
         # Compared with the branch the file holds: origin/HEAD may name another on this machine.
         branch = _file_branch(text)
         moved = launcher.move(text, setup.launcher)
-        if any(moved == form(setup.launcher, branch) for form in WORKFLOWS):
-            return [Change(WORKFLOW_REL, WORKFLOWS[0](setup.launcher, branch), "the current template")]
+        if moved == workflow_text(setup.launcher, branch) or _earlier(moved, setup.launcher):
+            return [Change(WORKFLOW_REL, workflow_text(setup.launcher, branch), "the current template")]
         if moved == text:
             return []
         setup.notes.append(
