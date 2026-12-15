@@ -6,16 +6,26 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import bun_shape
 import pytest
 from bun_shape import write_bun_shape
 from fixture_repo import hermetic_git
-from init_repos import committed_repo, package_backend, scratch_repo
+from init_repos import committed_repo, package_backend, scratch_repo, snapshot
 
 from stack_intel import cli, repo_init, repo_shape, shape_frontend, ts_bridge
-from stack_intel.config import CONFIG_REL, BackendConfig, ClientSpec, FrontendConfig, PagesConfig, load_config
+from stack_intel.config import (
+    CONFIG_REL,
+    BackendConfig,
+    CaptureConfig,
+    ClientSpec,
+    Config,
+    FrontendConfig,
+    PagesConfig,
+    load_config,
+)
 from stack_intel.repo_files import list_repo_files, one_listing
 from stack_intel.repo_shape import Absent, LeftOut, Proven, Row, Survey
 
@@ -61,11 +71,12 @@ def frontend_files(root: str = "web", tsconfig: str = TSCONFIG, **sources: str) 
     return files
 
 
-def detect(repo: Path, backend: Row | None = None) -> dict[str, Row]:
-    """The frontend detector's rows, after ``backend`` when given."""
+def detect(repo: Path, backend: Row | None = None, existing: Config | None = None) -> dict[str, Row]:
+    """The frontend detector's rows, after ``backend`` when given, beside the ``existing`` config."""
     files = list_repo_files(repo)
     with one_listing():
-        found = shape_frontend.detect_frontend(Survey(repo, files, (backend,) if backend is not None else ()))
+        rows = (backend,) if backend is not None else ()
+        found = shape_frontend.detect_frontend(Survey(repo, files, rows, existing))
         return {row.label: row for row in found}
 
 
@@ -640,13 +651,160 @@ def test_vue_components_write_none(isolated: Path) -> None:
 
 
 def test_a_fetch_whose_url_the_analysis_cannot_read_writes_none(with_toolchain: Path) -> None:
-    source = FETCH + "export const one = (base: string) => fetch(`${base}/items`);\n"
+    source = FETCH + "export const one = () => fetch(`${location.origin}/items`);\n"
     repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
     reason, _ = left_out_clients(repo)
     assert reason.startswith(
         "the route analysis cannot read all of the frontend (1 diagnostic, first: web/src/api.ts:3:"
     )
     assert reason.endswith("so the routes the calls it misses reach would show as unreached")
+
+
+APIFETCH = (
+    "export async function apiFetch(url: string, init?: RequestInit): Promise<Response> {\n"
+    "  return fetch(url, init);\n}\n"
+)
+APIFETCH_CLIENT = ClientSpec(kind="call", module="web/src/api.ts", export="apiFetch", url_arg=0, init_arg=1)
+CHAIN = (
+    "async function apiRequest(url: string, init?: RequestInit): Promise<Response> {\n"
+    "  return fetch(url, init);\n}\n"
+    "export async function apiJson(url: string, init: RequestInit = {}): Promise<unknown> {\n"
+    '  const res = await apiRequest(url, { ...init, headers: { "content-type": "application/json" } });\n'
+    "  return res.json();\n}\n"
+    'export const items = () => apiJson("/items");\n'
+    'export const add = () => apiJson("/items", { method: "POST" });\n'
+)
+
+
+def test_a_fetch_wrapper_is_written_as_a_call_client_and_fetch_dropped(with_toolchain: Path) -> None:
+    source = APIFETCH + 'export const items = () => apiFetch("/items");\n'
+    source += 'export const add = () => apiFetch("/items", { method: "POST" });\n'
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
+    row = clients(repo)
+    assert row.finding == Proven((APIFETCH_CLIENT,))
+    assert row.detail == "apiFetch (web/src/api.ts, via fetch): 2 calls, 2 match a route"
+    assert row.notes == ("fetch dropped: the route analysis finds no call of it in tracked files",)
+
+
+def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolchain: Path) -> None:
+    deps = (
+        "export type Deps = { fetch?: typeof fetch };\n"
+        "export function resolveDeps(deps?: Deps) {\n  return { fetch: deps?.fetch ?? fetch };\n}\n"
+    )
+    api = (
+        'import { resolveDeps, type Deps } from "./deps";\n'
+        "async function apiRequest(url: string, init?: RequestInit, deps?: Deps): Promise<Response> {\n"
+        "  const { fetch: fetchImpl } = resolveDeps(deps);\n  return fetchImpl(url, init);\n}\n"
+        "export async function apiJson(url: string, init: RequestInit = {}, deps?: Deps): Promise<unknown> {\n"
+        "  const res = await apiRequest(url, { ...init }, deps);\n  return res.json();\n}\n"
+        'export const items = () => apiJson("/items");\n'
+        'export const add = () => apiJson("/items", { method: "POST" });\n'
+    )
+    test = 'import { apiJson } from "../api";\nexport const t = () => apiJson("/t", {}, { fetch: async () => new Response() });\n'
+    files = {
+        **BACKEND_FILES,
+        **frontend_files(**{"src/deps.ts": deps, "src/api.ts": api, "src/__tests__/api.test.ts": test}),
+    }
+    row = clients(committed_repo(with_toolchain / "repo", files))
+    assert row.finding == Proven(
+        (ClientSpec(kind="call", module="web/src/api.ts", export="apiJson", url_arg=0, init_arg=1),)
+    )
+    assert row.detail == "apiJson (web/src/api.ts, via apiRequest → fetch): 2 calls, 2 match a route"
+    assert row.notes == ("fetch dropped: the route analysis finds no call of it in tracked files",)
+
+
+def test_a_fetch_held_in_a_let_leaves_every_client_out(with_toolchain: Path) -> None:
+    source = (
+        "export function apiFetch(url: string, init?: RequestInit) {\n  let impl = fetch;\n  return impl(url, init);\n}\n"
+        'export const items = () => apiFetch("/items");\n'
+    )
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
+    _reason, notes = left_out_clients(repo)
+    assert (
+        "candidate: apiFetch (web/src/api.ts:3, calls `impl`, which may be fetch, in a way init cannot prove)" in notes
+    )
+
+
+def test_an_unrelated_object_with_a_fetch_property_changes_nothing(with_toolchain: Path) -> None:
+    source = FETCH + "const myFetch = (u: string) => u;\nexport const options = { fetch: myFetch, prefetch: true };\n"
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
+    assert clients(repo).finding == Proven((FETCH_CLIENT,))
+
+
+def test_a_chain_writes_its_outermost_wrapper(with_toolchain: Path) -> None:
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": CHAIN})})
+    row = clients(repo)
+    assert row.finding == Proven(
+        (ClientSpec(kind="call", module="web/src/api.ts", export="apiJson", url_arg=0, init_arg=1),)
+    )
+    assert row.detail == "apiJson (web/src/api.ts, via apiRequest → fetch): 2 calls, 2 match a route"
+
+
+def test_a_chain_beside_direct_fetch_calls_keeps_the_inner_wrapper_for_its_own_fetch(with_toolchain: Path) -> None:
+    files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": CHAIN, "src/list.ts": FETCH})}
+    row = clients(committed_repo(with_toolchain / "repo", files))
+    inner = ClientSpec(kind="call", module="web/src/api.ts", export="apiRequest", url_arg=0, init_arg=1)
+    outer = replace(inner, export="apiJson")
+    assert row.finding == Proven((FETCH_CLIENT, inner, outer))
+    assert row.detail == (
+        "fetch: 1 call, 1 match a route; apiRequest (web/src/api.ts, via fetch): no calls of its own; the clients "
+        "that wrap it make them; apiJson (web/src/api.ts, via apiRequest → fetch): 2 calls, 2 match a route"
+    )
+
+
+@pytest.mark.parametrize(("exact", "kept"), [(19, True), (17, False)], ids=["95%", "85%"])
+def test_a_wrapper_needs_most_of_its_calls_exact(with_toolchain: Path, exact: int, kept: bool) -> None:
+    source = APIFETCH + "".join(f'export const list{n} = () => apiFetch("/items");\n' for n in range(exact))
+    source += "".join(f'export const me{n} = () => apiFetch("/users/me{n}");\n' for n in range(20 - exact))
+    files = {**backend_files(gap=True), **frontend_files(**{"src/api.ts": source})}
+    row = clients(committed_repo(with_toolchain / "repo", files))
+    if kept:
+        assert row.finding == Proven((APIFETCH_CLIENT,))
+    else:
+        assert row.finding == LeftOut(
+            "apiFetch: only 17 of its 20 API calls match a route exactly, under the 90% init requires"
+        )
+
+
+def test_a_refused_wrapper_leaves_every_client_out_with_its_reason(with_toolchain: Path) -> None:
+    source = (
+        FETCH + "export function apiPost(url: string, body: unknown) {\n"
+        '  return fetch(url, { method: "POST", body: JSON.stringify(body) });\n}\n'
+        'export const add = () => apiPost("/items", {});\n'
+    )
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
+    reason, notes = left_out_clients(repo)
+    assert reason.startswith("a function passes its parameter on to a client in a way no client config expresses")
+    assert notes == (
+        "candidate: fetch (web/src/api.ts:2)",
+        "candidate: apiPost (web/src/api.ts:4, sets the method (POST) and takes more than its URL, so a client "
+        "config would read its next argument as the init object)",
+    )
+
+
+def test_init_writes_a_wrapper_with_its_path_prefix_as_base_path(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = (
+        "export function api(path: string, init?: RequestInit) {\n  return fetch(`/api${path}`, init);\n}\n"
+        'export const items = () => api("/items");\n'
+    )
+    repo = package_backend(with_toolchain / "repo", **frontend_files("frontend", **{"src/api.ts": source}))
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
+    assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
+    text = (repo / CONFIG_REL).read_text(encoding="utf-8")
+    assert (
+        '[[frontend.clients]]\nkind = "call"\nmodule = "frontend/src/api.ts"\nexport = "api"\nbase_path = "/api"\n'
+        in text
+    )
+    capsys.readouterr()
+    assert cli.main(["config-check", "--repo-root", str(repo)]) == 0
+    capsys.readouterr()
+    cli.main(["dump", "routes", "--json", "--repo-root", str(repo)])
+    routes = json.loads(capsys.readouterr().out)
+    assert routes["summary"]["matched_calls"] == 1
+    assert not [d for d in routes["diagnostics"] if d.get("stage") == "frontend"]
 
 
 def test_without_a_backend_row_no_client_is_proposed(isolated: Path) -> None:
@@ -698,3 +856,138 @@ def test_init_writes_the_frontend_and_its_client_beside_a_proven_backend(
     cli.main(["dump", "routes", "--json", "--repo-root", str(repo)])
     routes = json.loads(capsys.readouterr().out)
     assert routes["summary"]["matched_calls"] == 1
+
+
+# ── An existing config ───────────────────────────────────────────────────
+
+HAND_BACKEND = '[backend]\nroot = "."\npackage = "app"\napp = "app.main:app"\n'
+HAND_FRONTEND = '\n[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n'
+# A second app leaves the [backend] detection out, so only the hand-written table names the app.
+SECOND_APP = {"other/__init__.py": "", "other/main.py": "from fastapi import FastAPI\n\napp = FastAPI()\n"}
+PASTE = (
+    "  it has no [[frontend.clients]]; init does not change an existing config, so paste this:\n"
+    '    [[frontend.clients]]\n    kind = "global"\n    name = "fetch"\n    same_origin_only = true\n'
+)
+
+
+def existing_config(backend: BackendConfig | None = BACKEND, frontend: FrontendConfig | None = None) -> Config:
+    return Config(Path(CONFIG_REL), backend, frontend, repo_shape.empty_config(Path(CONFIG_REL)).symbols, None, None)
+
+
+def test_a_hand_written_backend_and_frontend_get_the_client_to_paste(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {**BACKEND_FILES, **SECOND_APP, **frontend_files(**{"src/api.ts": FETCH})}
+    repo = committed_repo(with_toolchain / "repo", {**files, CONFIG_REL: HAND_BACKEND + HAND_FRONTEND})
+    labels = {row.label: row for row in repo_shape.detect(repo, list_repo_files(repo))}
+    assert isinstance(labels["backend"].finding, LeftOut)
+    before = snapshot(repo)[CONFIG_REL]
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    assert snapshot(repo)[CONFIG_REL] == before
+    out = capsys.readouterr().out
+    assert "Kept .stack-intel/config.toml\n" in out
+    assert PASTE in out
+    assert "it has no [frontend]" not in out
+
+
+def test_a_hand_written_backend_alone_gets_the_frontend_and_the_client_to_paste(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {**BACKEND_FILES, **SECOND_APP, **frontend_files(**{"src/api.ts": FETCH})}
+    repo = committed_repo(with_toolchain / "repo", {**files, CONFIG_REL: HAND_BACKEND})
+    before = snapshot(repo)[CONFIG_REL]
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    assert snapshot(repo)[CONFIG_REL] == before
+    out = capsys.readouterr().out
+    frontend = '  it has no [frontend]; this was detected:\n    [frontend]\n    root = "web"\n    tsconfig = "web/tsconfig.json"\n'
+    assert frontend + PASTE in out
+
+
+def test_an_existing_backend_proves_the_client_where_detection_leaves_it_out(with_toolchain: Path) -> None:
+    files = {**BACKEND_FILES, **SECOND_APP, **frontend_files(**{"src/api.ts": FETCH})}
+    repo = committed_repo(with_toolchain / "repo", files)
+    left_out = Row("backend", LeftOut("2 apps", (BACKEND,)), lambda c, _v: c)
+    row = detect(repo, left_out, existing_config())[shape_frontend.CLIENTS_LABEL]
+    assert row.finding == Proven((FETCH_CLIENT,))
+
+
+def test_an_existing_frontend_proves_the_client_where_detection_leaves_it_out(with_toolchain: Path) -> None:
+    files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH}), **frontend_files("admin")}
+    repo = committed_repo(with_toolchain / "repo", files)
+    hand = FrontendConfig("web", "web/tsconfig.json", None, (), PagesConfig())
+    rows = detect(repo, existing=existing_config(frontend=hand))
+    assert isinstance(rows[shape_frontend.LABEL].finding, LeftOut)
+    assert rows[shape_frontend.CLIENTS_LABEL].finding == Proven((FETCH_CLIENT,))
+
+
+def test_an_existing_frontend_with_clients_gets_none(isolated: Path) -> None:
+    repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH})})
+    hand = FrontendConfig("web", "web/tsconfig.json", None, (FETCH_CLIENT,), PagesConfig())
+    assert shape_frontend.CLIENTS_LABEL not in detect(repo, existing=existing_config(frontend=hand))
+
+
+def test_a_dry_run_over_a_hand_written_backend_prints_the_client_and_writes_nothing(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {**BACKEND_FILES, **SECOND_APP, **frontend_files(**{"src/api.ts": FETCH})}
+    repo = committed_repo(with_toolchain / "repo", {**files, CONFIG_REL: HAND_BACKEND + HAND_FRONTEND})
+    before = snapshot(repo)
+    assert repo_init.main(["--repo-root", str(repo), "--dry-run"]) == 0
+    assert snapshot(repo) == before
+    assert PASTE in capsys.readouterr().out
+
+
+def _unbuildable(_root: Path, _backend: BackendConfig) -> object:
+    raise OSError("disk gone")
+
+
+def test_an_existing_backend_that_does_not_build_leaves_the_clients_out(
+    with_toolchain: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {**BACKEND_FILES, **SECOND_APP, **frontend_files(**{"src/api.ts": FETCH})}
+    repo = committed_repo(with_toolchain / "repo", {**files, CONFIG_REL: HAND_BACKEND + HAND_FRONTEND})
+    monkeypatch.setattr(shape_frontend.route_map, "build_backend_model", _unbuildable)
+    reason = (
+        '[backend] app = "app.main:app" in .stack-intel/config.toml did not build (OSError: disk gone); '
+        "run stack-intel dump routes for the full error"
+    )
+    row = detect(repo, existing=load_config(repo))[shape_frontend.CLIENTS_LABEL]
+    assert row.finding == LeftOut(reason)
+    before = snapshot(repo)[CONFIG_REL]
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    assert snapshot(repo)[CONFIG_REL] == before
+    assert reason in capsys.readouterr().out
+
+
+def test_an_existing_backend_whose_app_is_not_found_leaves_the_clients_out(with_toolchain: Path) -> None:
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH})})
+    typo = BackendConfig(".", "app", "app.main:ap", None, None)
+    finding = detect(repo, existing=existing_config(typo))[shape_frontend.CLIENTS_LABEL].finding
+    assert isinstance(finding, LeftOut)
+    assert finding.reason.startswith('[backend] app = "app.main:ap" in .stack-intel/config.toml: ')
+    assert "no client's calls match" not in finding.reason, finding.reason
+
+
+@pytest.mark.parametrize("unbuildable", [False, True], ids=["builds", "build-raises"])
+def test_an_existing_capture_backend_gives_the_reason(
+    with_toolchain: Path, monkeypatch: pytest.MonkeyPatch, unbuildable: bool
+) -> None:
+    if unbuildable:
+        monkeypatch.setattr(shape_frontend.route_map, "build_backend_model", _unbuildable)
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH})})
+    capture = BackendConfig(".", "app", "app.main:app", None, None, CaptureConfig("python3"), "capture")
+    row = detect(repo, existing=existing_config(capture))[shape_frontend.CLIENTS_LABEL]
+    assert row.finding == LeftOut("the backend's routes come from a capture, which init does not run")
+
+
+def test_an_existing_backend_that_matches_no_call_drops_the_client(with_toolchain: Path) -> None:
+    main = BACKEND_FILES["app/main.py"].replace('"/items"', '"/other"')
+    files = {**BACKEND_FILES, "app/main.py": main, **frontend_files(**{"src/api.ts": FETCH})}
+    row = detect(committed_repo(with_toolchain / "repo", files), existing=existing_config())[
+        shape_frontend.CLIENTS_LABEL
+    ]
+    assert row.finding == LeftOut("no client's calls match a backend route")
+    assert row.notes == (
+        "candidate: fetch (web/src/api.ts:2)",
+        "fetch dropped: none of its 1 call matches a route; a dev proxy or gateway may rewrite the path",
+    )

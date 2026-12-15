@@ -1,4 +1,4 @@
-"""``[frontend]`` detection, and the ``[[frontend.clients]]`` ``init`` can prove against the proven backend.
+"""``[frontend]`` detection, and the ``[[frontend.clients]]`` ``init`` can prove against the backend.
 
 The frontend is the one directory with a ``package.json`` and a ``tsconfig.json`` that owns TypeScript source
 (files under a deeper such directory are that one's; ``*.d.ts`` and ``*.config.ts`` are tooling, not source),
@@ -9,9 +9,13 @@ lockfile is the one in the nearest directory at or above it that has any (above 
 holds it), and the one ``packageManager`` names when it names one. Next.js ``app/`` pages (``next`` in
 ``dependencies``) and a ``public/`` directory a framework serves go into ``[frontend.pages]``.
 
-Clients are proposed only beside a proven ``[backend]``, with a JavaScript runtime to confirm them. From the
+Clients are proposed only beside a proven ``[backend]`` and ``[frontend]``, or the ones an existing config
+has (an existing ``[frontend]`` with clients gets none), with a JavaScript runtime to confirm them. From the
 source text: the global ``fetch``, bare ``axios`` and each top-level ``axios.create`` instance whose ``baseURL``
-is a path literal or absent. Any request a config cannot express (another library or browser API, an instance
+is a path literal or absent. Then the route helper proves the wrappers of those: top-level functions that pass their URL
+parameter on to one unchanged, directly or through another wrapper, each proposed as a ``call`` client when it has
+calls of its own (the outermost wrapper of a chain); a function that passes a parameter on in a form no config
+expresses leaves every client out. Any request a config cannot express (another library or browser API, an instance
 whose ``baseURL`` is computed or set elsewhere, a generated client, Svelte, Vue or Astro components the route
 analysis does not read) leaves every client out, since a partial list would show the routes the missing client
 reaches as unreached. The rest go through the route analysis against the backend model, which must read every
@@ -39,11 +43,13 @@ from stack_intel import code_paths, provision, queries, route_map, ts_bridge
 from stack_intel.agent_json import strip_jsonc
 from stack_intel.app_runs import NOT_RUN_DIRS
 from stack_intel.backend_model import BackendModel
-from stack_intel.config import BackendConfig, ClientSpec, Config, FrontendConfig, PagesConfig
+from stack_intel.config import CONFIG_REL, BackendConfig, ClientSpec, Config, FrontendConfig, PagesConfig
 from stack_intel.doc_rules import next_app_dir
 from stack_intel.file_reads import read_regular_file
 from stack_intel.package_manifest import Workspaces, package_manager_field, workspaces_from_bytes
+from stack_intel.repo_files import RepoFilesError
 from stack_intel.result_types import MatchRow
+from stack_intel.shape_backend import app_problem
 
 if TYPE_CHECKING:
     from stack_intel.repo_shape import Row, Survey
@@ -83,6 +89,9 @@ _ASSET = re.compile(
 _TOOL_FILE = re.compile(r"\.config\.[mc]?[jt]sx?$|\.d\.[mc]?ts$")
 
 _FETCH = re.compile(r"(?<![\w$.])fetch\s*\(")
+# The global fetch as the fallback of an injected one (`deps?.fetch ?? fetch`) or a value given to a name
+# (`let impl = fetch`) or a property (`{ fetch }`): a fetch the frontend may call under another name.
+_FETCH_FALLBACK = re.compile(r"(?:\?\?|\|\||(?<![=!<>])=)\s*fetch(?![\w$])|[{,:]\s*fetch\s*[,}]")
 _MEMBER_FETCH = re.compile(r"\b(?:window|globalThis|self)\s*\.\s*fetch\s*\(")
 _AXIOS_DEFAULT = re.compile(
     r"""\bimport\s+([A-Za-z_$][\w$]*)\s*(?:,\s*\{[^}]*\}\s*)?from\s*['"]axios['"]"""
@@ -576,7 +585,7 @@ def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
             text = read_regular_file(survey.root / rel, survey.root).decode("utf-8", errors="replace")
         except OSError:
             continue
-        if match := _FETCH.search(text):
+        if match := _FETCH.search(text) or _FETCH_FALLBACK.search(text):
             add(
                 _Client(
                     "fetch",
@@ -686,16 +695,46 @@ def _tallies(
 
 
 def _scan(
-    survey: Survey, frontend: FrontendConfig, specs: Sequence[ClientSpec], toolchain: ts_bridge.Toolchain
+    survey: Survey,
+    frontend: FrontendConfig,
+    specs: Sequence[ClientSpec],
+    toolchain: ts_bridge.Toolchain,
+    *,
+    propose_wrappers: bool = False,
 ) -> route_map.FrontendScan | str:
     """The route helper's scan with ``specs`` as the clients, or why it did not run or a client is wrong."""
-    scan = route_map.scan_frontend(survey.root, replace(frontend, clients=tuple(specs)), toolchain)
+    scan = route_map.scan_frontend(
+        survey.root, replace(frontend, clients=tuple(specs)), toolchain, propose_wrappers=propose_wrappers
+    )
     if isinstance(scan, route_map.FrontendUnavailable):
         return f"the frontend scan did not run: {scan.message}"
     missing = [p.message for p in scan.problems if p.kind == "frontend_client_module_missing"]
     if missing:
         return f"the route analysis does not find a client where init found it: {missing[0]}"
     return scan
+
+
+def _wrapper_client(wrapper: route_map.Wrapper) -> _Client:
+    spec = ClientSpec(
+        kind="call",
+        module=wrapper.module,
+        export=wrapper.export,
+        url_arg=wrapper.url_arg,
+        init_arg=wrapper.init_arg,
+        default_method=wrapper.default_method,
+        base_path=wrapper.base_path,
+    )
+    return _Client(wrapper.export, f"{wrapper.module}:{wrapper.line}", spec)
+
+
+def _place(spec: ClientSpec, wrapper: route_map.Wrapper | None) -> str:
+    """Where a client is defined, for the summary: its module, base path and the clients a wrapper goes through."""
+    if spec.module is None:
+        return ""
+    parts = [spec.module, *([spec.base_path] if spec.base_path else [])]
+    if wrapper is not None:
+        parts.append(f"via {' → '.join(wrapper.via)}")
+    return f" ({', '.join(parts)})"
 
 
 def _clients_row(
@@ -723,12 +762,40 @@ def _clients_row(
     if not toolchain.available:
         problem = ts_bridge.incomplete_toolchain_problem(toolchain)
         return left_out(f"no JavaScript runtime and TypeScript to confirm the calls: {problem.message}")
-    model = route_map.build_backend_model(survey.root, backend)
-    if not isinstance(model, BackendModel):
+    if backend.source == "capture":
         return left_out("the backend's routes come from a capture, which init does not run")
-    scan = _scan(survey, frontend, specs, toolchain)
+    display = survey.existing.display if survey.existing is not None else CONFIG_REL
+    try:
+        model = route_map.build_backend_model(survey.root, backend)
+    except (RepoFilesError, OSError) as exc:
+        return left_out(
+            f'[backend] app = "{backend.app}" in {display} did not build ({type(exc).__name__}: {exc}); '
+            "run stack-intel dump routes for the full error"
+        )
+    assert isinstance(model, BackendModel)
+    # shape_backend proves a backend it detects this way; a hand-written [backend] has had no such proof.
+    if (problem := app_problem(model, backend.app)) is not None:
+        return left_out(f'[backend] app = "{backend.app}" in {display}: {problem.message}')
+    scan = _scan(survey, frontend, specs, toolchain, propose_wrappers=True)
     if isinstance(scan, str):
         return left_out(scan)
+    if scan.refused_wrappers:
+        return left_out(
+            "a function passes its parameter on to a client in a way no client config expresses, and a partial "
+            "client list would show the routes its callers reach as unreached; add every client by hand "
+            "(docs/configuration.md#frontendclients)",
+            *(f"candidate: {r.name} ({r.file}:{r.line}, {r.why})" for r in scan.refused_wrappers),
+        )
+    wrappers = {wrapper.export: wrapper for wrapper in scan.wrappers}
+    if wrappers:
+        found = [*found, *(_wrapper_client(wrapper) for wrapper in scan.wrappers)]
+        specs = [client.spec for client in found if client.spec is not None]
+        labels = [_label(spec) for spec in specs]
+        if len(set(labels)) < len(labels):
+            return left_out("two clients share a name, so their calls cannot be told apart")
+        scan = _scan(survey, frontend, specs, toolchain)
+        if isinstance(scan, str):
+            return left_out(scan)
     if unread := [p for p in scan.problems if p.category is not None]:
         first = unread[0]
         return left_out(
@@ -746,8 +813,15 @@ def _clients_row(
         stripped = _tallies(survey, frontend, model, rescan)
     kept: list[ClientSpec] = []
     notes: list[str] = []
+    # A wrapper with no call of its own is kept only beside the client it passes the URL to, so that client's
+    # call inside it reads as the wrapper's own request rather than a URL the analysis cannot read.
+    links: list[tuple[_Client, ClientSpec, route_map.Wrapper]] = []
     for client, spec, label in zip(found, specs, labels, strict=True):
         tally = tallies.get(label, _Tally())
+        wrapper = wrappers.get(label) if spec.kind == "call" else None
+        if wrapper is not None and not tally.calls:
+            links.append((client, spec, wrapper))
+            continue
         if spec.base_path and (without := stripped.get(label, _Tally()).exact) and without >= tally.exact:
             return left_out(
                 f"{client.what}: without its base_path {spec.base_path}, {without} of its calls match a route, "
@@ -756,8 +830,9 @@ def _clients_row(
         if not tally.calls:
             notes.append(f"{client.what} dropped: the route analysis finds no call of it in tracked files")
         elif not tally.exact and (spec.module is not None or spec.base_path):
+            own = "a wrapper" if wrapper is not None else "an instance"
             return left_out(
-                f"{client.what}: none of its {_calls(tally.calls)} matches a route, and an instance with calls is "
+                f"{client.what}: none of its {_calls(tally.calls)} matches a route, and {own} with calls is "
                 "the repository's own API client; dropping it would show the routes it reaches as unreached",
                 *notes,
             )
@@ -781,12 +856,24 @@ def _clients_row(
             )
         else:
             kept.append(spec)
+    kept_labels = {_label(spec) for spec in kept}
+    linked = [spec for _client, spec, wrapper in links if wrapper.via[-1] in kept_labels]
+    notes.extend(
+        f"{client.what} dropped: the route analysis finds no call of it in tracked files"
+        for client, spec, wrapper in links
+        if spec not in linked and wrapper.endpoint_calls
+    )
+    kept = [spec for spec in specs if spec in kept or spec in linked]
     if not kept:
         return left_out("no client's calls match a backend route", *notes)
     shown = []
     for spec in kept:
-        tally = tallies[_label(spec)]
-        place = f" ({spec.module}{', ' + spec.base_path if spec.base_path else ''})" if spec.module else ""
+        label = _label(spec)
+        place = _place(spec, wrappers.get(label) if spec.kind == "call" else None)
+        if spec in linked:
+            shown.append(f"{label}{place}: no calls of its own; the clients that wrap it make them")
+            continue
+        tally = tallies[label]
         rest = [
             f"{count} {words}"
             for count, words in (
@@ -797,38 +884,47 @@ def _clients_row(
             if count
         ]
         tail = "".join(f", {part}" for part in rest)
-        shown.append(f"{_label(spec)}{place}: {_calls(tally.calls)}, {tally.exact} match a route{tail}")
+        shown.append(f"{label}{place}: {_calls(tally.calls)}, {tally.exact} match a route{tail}")
     return Row(CLIENTS_LABEL, Proven(tuple(kept)), _place_clients, "; ".join(shown), tuple(notes))
 
 
 def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
-    """``[frontend]``, and with it and ``[backend]`` proven, the ``[[frontend.clients]]`` whose calls match the
-    backend's routes."""
+    """``[frontend]``, and the ``[[frontend.clients]]`` whose calls match the backend's routes: against the
+    existing config's ``[backend]`` and ``[frontend]`` where it has them, else the ones proven here. An existing
+    ``[frontend]`` that has clients gets none."""
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
-    row, frontend = _frontend_finding(survey)
+    row, detected = _frontend_finding(survey)
+    existing = survey.existing
+    frontend = existing.frontend if existing is not None and existing.frontend is not None else detected
     if frontend is None:
         yield row
         return
     toolchain = provision.find_toolchain(survey.root)
-    notes = row.notes
-    if not toolchain.available:
-        problem = ts_bridge.incomplete_toolchain_problem(toolchain)
-        notes = (*notes, f"no JavaScript runtime and TypeScript yet: {problem.message}")
-    yield replace(row, detail=_detail(frontend, toolchain), notes=notes)
+    if detected is None:
+        yield row
+    else:
+        notes = row.notes
+        if not toolchain.available:
+            problem = ts_bridge.incomplete_toolchain_problem(toolchain)
+            notes = (*notes, f"no JavaScript runtime and TypeScript yet: {problem.message}")
+        yield replace(row, detail=_detail(detected, toolchain), notes=notes)
+    if frontend.clients:
+        return
+    if existing is not None and existing.backend is not None:
+        yield _clients_row(survey, frontend, existing.backend, toolchain)
+        return
     backend = next((r for r in survey.rows if r.label == "backend"), None)
     if backend is None or isinstance(backend.finding, Absent):
         return
     if isinstance(backend.finding, Proven):
-        clients = _clients_row(survey, frontend, backend.finding.value, toolchain)
-    else:
-        found = _found_clients(survey, frontend)
-        if not found:
-            return
+        yield _clients_row(survey, frontend, backend.finding.value, toolchain)
+        return
+    found = _found_clients(survey, frontend)
+    if found:
         reason = "[backend] is left out, and a client is written only beside a proven one"
         notes = tuple(f"candidate: {client.text()}" for client in found)
-        clients = Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, notes=notes)
-    yield clients
+        yield Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, notes=notes)
 
 
 __all__ = ["CLIENTS_LABEL", "LABEL", "detect_frontend"]

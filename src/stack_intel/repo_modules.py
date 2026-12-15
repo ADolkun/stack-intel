@@ -133,6 +133,16 @@ class _Lookup:
 
 
 @dataclass(frozen=True)
+class Speller:
+    """A Python file whose code spells a word: ``module`` when ``RepoModules.module`` reads it by that name,
+    else ``unread`` says why it is not read."""
+
+    rel: str
+    module: str | None
+    unread: str | None = None
+
+
+@dataclass(frozen=True)
 class _Parsed:
     stamp: FileStamp
     content_hash: str | None  # the digest of the bytes parsed, when the stamp was racy then
@@ -145,7 +155,9 @@ class RepoModules:
     ``load()`` takes the index's current listing and may run again after files
     change; a module whose file kept its stamp (and, for a racy one, its bytes)
     is not parsed again. ``problems`` holds the index's problems and those of
-    the files read since the last load.
+    the files read since the last load. ``stamps`` is every Python file of the
+    load with its stamp, for a caller to key what it built on them; None when a
+    stamp is inside git's racy window, which a stamp cannot vouch for.
     """
 
     def __init__(self, index: SymbolIndex, *, clock: Callable[[], int] = time.time_ns) -> None:
@@ -162,8 +174,10 @@ class RepoModules:
         self._changed_elsewhere: dict[tuple[str, str], str | None] = {}
         self._escaped_elsewhere: dict[tuple[str, str], bool] = {}
         self._opaque: list[tuple[str, frozenset[str] | None]] = []
+        self._loose: tuple[_File, ...] = ()
         self._reset_index()
         self.problems: list[Problem] = []
+        self.stamps: tuple[tuple[str, FileStamp], ...] | None = None
 
     def _reset_index(self) -> None:
         self._all: tuple[_File, ...] = (*self._files.values(), *(f for group in self._shared.values() for f in group))
@@ -181,13 +195,21 @@ class RepoModules:
         problems: list[Problem] = []
         by_name: dict[str, list[_File]] = {}
         opaque: list[SourceFile] = []
+        loose: list[_File] = []
+        stamps: list[tuple[str, FileStamp]] = []
+        now = self._clock()
+        racy = False
         for found in self.index.python_words(problems):
+            stamps.append((found.source.rel, found.source.stamp))
+            racy = racy or code_paths.is_racy(found.source.stamp, now)
             problem = found.problem
             if found.words is None and (problem is None or problem.kind == OVERSIZED or problem.step == "read file"):
                 opaque.append(found.source)
             if found.module is not None:
                 file = _File(found.module, found.source, found.source.path.name == "__init__.py", found.words)
                 by_name.setdefault(found.module, []).append(file)
+            elif found.words is not None:
+                loose.append(_File("", found.source, False, found.words))
         self._files = {name: files[0] for name, files in by_name.items() if len(files) == 1}
         self._shared = {name: tuple(files) for name, files in by_name.items() if len(files) > 1}
         known: set[str] = set()
@@ -196,6 +218,8 @@ class RepoModules:
             known.update(".".join(parts[:k]) for k in range(1, len(parts) + 1))
         self._known = frozenset(known)
         self._opaque = [_plain_words(source) for source in opaque]
+        self._loose = tuple(loose)
+        self.stamps = None if racy else tuple(sorted(stamps))
         self._tops = frozenset(name.partition(".")[0] for name in by_name)
         keys = {file.key for files in by_name.values() for file in files}
         self._parsed = {key: parsed for key, parsed in self._parsed.items() if key in keys}
@@ -207,6 +231,39 @@ class RepoModules:
         self._reset_index()
         self.problems = problems
         return self
+
+    def spellers(self, words: AbstractSet[str]) -> dict[str, list[Speller]]:
+        """The files whose code spells each of ``words``, in one pass over the files for the words not asked
+        for before in this load. A file the index could not read or parse is listed for a word its plain
+        text spells (or for every word, when it cannot be read at all); so is a file under a module name
+        two files share, and one whose path is no module name."""
+        missing = [word for word in words if word not in self._by_word]
+        if missing:
+            wanted = frozenset(missing)
+            for word in missing:
+                self._by_word[word] = []
+            for file in self._all:
+                if file.words is not None:
+                    for word in wanted & file.words.words:
+                        self._by_word[word].append(file)
+        out: dict[str, list[Speller]] = {}
+        for word in words:
+            found = [
+                Speller(f.source.rel, f.name, self.unseen_reason(f.name) if f.name in self._shared else None)
+                for f in self._by_word[word]
+            ]
+            found += [
+                Speller(f.source.rel, None, "its path is no module name")
+                for f in self._loose
+                if f.words is not None and word in f.words.words
+            ]
+            found += [
+                Speller(rel, None, f"{rel} cannot be read or does not parse")
+                for rel, spelled in self._opaque
+                if spelled is None or word in spelled
+            ]
+            out[word] = found
+        return out
 
     def source(self, name: str) -> SourceFile | None:
         """The file of module ``name``, when one file defines it."""
