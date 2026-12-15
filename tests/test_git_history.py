@@ -1298,6 +1298,19 @@ def _alone(repo: Path, paths: list[str]) -> dict[str, git_history.Rename | None]
     return {path: git_history.renamed_path(repo, path) for path in paths}
 
 
+def _asked_alone(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record each path ``HistoryReader.renamed_path`` asks git on its own."""
+    asked: list[str] = []
+    real = git_history._renamed_alone
+
+    def spy(root: Path, path: str, budget: git_history.Budget | None):
+        asked.append(path)
+        return real(root, path, budget)
+
+    monkeypatch.setattr(git_history, "_renamed_alone", spy)
+    return asked
+
+
 def _on(monkeypatch: pytest.MonkeyPatch, day: int) -> None:
     for name in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
         monkeypatch.setenv(name, f"2020-01-{day:02d}T12:00:00Z")
@@ -1336,7 +1349,7 @@ def test_a_side_branch_deletion_newer_than_the_mainline_rename_keeps_the_rename(
     assert _answers(repo, ["X.md"]) == _alone(repo, ["X.md"])
     cache = tmp_path / "cache"
     assert _answers(repo, ["X.md"], cache) == _alone(repo, ["X.md"])
-    monkeypatch.setattr(git_history, "renamed_path", lambda *args, **kwargs: pytest.fail("asked again"))
+    monkeypatch.setattr(git_history, "_renamed_alone", lambda *args, **kwargs: pytest.fail("asked again"))
     assert _answers(repo, ["X.md"], cache) == {"X.md": git_history.Rename("X.md", "Y.md", ANY, 100)}
 
 
@@ -1440,16 +1453,10 @@ def test_a_rename_map_cut_short_leaves_budget_for_the_lookups_and_searches_after
     printed_by_then, newest = _cut_after_the_newest(repo, tmp_path)
     runs = _log_passes(monkeypatch, lambda argv: [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed_by_then)])
     cache = tmp_path / "cache"
-    asked: list[str] = []
-    real_renamed_path = git_history.renamed_path
-
-    def per_path(root: Path, path: str, **kwargs) -> git_history.Rename | None:
-        asked.append(path)
-        return real_renamed_path(root, path, **kwargs)
-
-    monkeypatch.setattr(git_history, "renamed_path", per_path)
+    expected = git_history.renamed_path(repo, "a.md")
+    asked = _asked_alone(monkeypatch)
     reader = git_history.HistoryReader(repo, cache_dir=cache, budget=git_history.Budget(3.0))
-    assert reader.renamed_path("a.md") == real_renamed_path(repo, "a.md") is not None
+    assert reader.renamed_path("a.md") == expected is not None
     assert asked == ["a.md"]
     reader.find_removed(["gone"], [("*.py",)])
     assert reader.removed("gone") is not None
@@ -1463,7 +1470,6 @@ def test_a_rename_map_cut_short_leaves_budget_for_the_lookups_and_searches_after
     assert resumed.complete
     skip = _git(repo, "rev-list", "--no-merges", "HEAD").split().index(newest) + 1
     assert f"--skip={skip}" in runs[0]
-    monkeypatch.setattr(git_history, "renamed_path", real_renamed_path)
     assert _answers(repo, paths, cache) == _alone(repo, paths)
 
 
@@ -1513,3 +1519,104 @@ def test_the_git_calls_of_the_rename_hints_do_not_grow_with_the_stale_paths(
             reader.renamed_path(f"docs/gone-{n}.md")
         counts.append(len(calls))
     assert counts[0] == counts[1]
+
+
+def _renamed_on_both_sides(repo: Path, monkeypatch: pytest.MonkeyPatch, *, side_renames: bool) -> None:
+    """X.md renamed to Y.md on the mainline (day 2); on a side branch deleted (day 3), or first renamed to
+    Z.md (day 3) and Z.md deleted (day 4); the side branch merged, keeping the mainline's tree."""
+    _on(monkeypatch, 1)
+    _put(repo, "X.md", GUIDE)
+    _put(repo, "keep.md", "keep\n")
+    _commit(repo, "start")
+    _git(repo, "checkout", "-q", "-b", "side")
+    _on(monkeypatch, 3)
+    if side_renames:
+        _git(repo, "mv", "X.md", "Z.md")
+        _commit(repo, "side moves X to Z")
+        _on(monkeypatch, 4)
+        _git(repo, "rm", "-q", "Z.md")
+        _commit(repo, "side drops Z")
+    else:
+        _git(repo, "rm", "-q", "X.md")
+        _commit(repo, "side drops X")
+    _git(repo, "checkout", "-q", "-")
+    _on(monkeypatch, 2)
+    _git(repo, "mv", "X.md", "Y.md")
+    _commit(repo, "X to Y")
+    _on(monkeypatch, 5)
+    _git(repo, "merge", "-q", "--no-edit", "-s", "ours", "side")
+
+
+def test_a_rename_chain_through_a_side_branch_keeps_the_mainline_rename(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _renamed_on_both_sides(repo, monkeypatch, side_renames=True)
+    expected = _alone(repo, ["X.md", "Z.md"])
+    assert expected["X.md"] is not None and expected["X.md"].new == "Y.md"
+    assert git_history.renames(repo).complete
+    assert _answers(repo, ["X.md", "Z.md"], tmp_path / "cache") == expected
+
+
+def test_a_rename_map_cut_short_asks_a_path_a_side_branch_deleted_on_its_own(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _renamed_on_both_sides(repo, monkeypatch, side_renames=False)
+    expected = git_history.renamed_path(repo, "X.md")
+    assert expected is not None
+    printed_by_then, _ = _cut_after_the_newest(repo, tmp_path)
+    _log_passes(monkeypatch, lambda argv: [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed_by_then)])
+    asked = _asked_alone(monkeypatch)
+    reader = git_history.HistoryReader(repo, cache_dir=tmp_path / "cache", budget=git_history.Budget(3.0))
+    assert reader.renamed_path("X.md") == expected
+    assert asked == ["X.md"]
+
+
+def test_a_path_deleted_once_in_a_history_with_merges_is_answered_from_the_map(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _rename_history(repo)
+    expected = _alone(repo, ["a.md", "old.md", "never.md"])
+    asked = _asked_alone(monkeypatch)
+    assert _answers(repo, ["a.md", "old.md", "never.md"], tmp_path / "cache") == expected
+    assert asked == []
+    assert _answers(repo, paths, tmp_path / "cache") == _alone(repo, paths)
+
+
+def test_a_rename_map_git_cannot_extend_keeps_its_cache(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _rename_history(repo)
+    cache = tmp_path / "cache"
+    _answers(repo, paths, cache)
+    [kept] = cache.glob("renames-*.json")
+    before = kept.read_bytes()
+    _git(repo, "mv", "b.md", "f.md")
+    _commit(repo, "b to f")
+    real_is_ancestor = git_history._is_ancestor
+    monkeypatch.setattr(git_history, "_is_ancestor", lambda *args: None)
+    assert not git_history.renames(repo, cache_dir=cache).complete
+    assert kept.read_bytes() == before
+    monkeypatch.setattr(git_history, "_is_ancestor", real_is_ancestor)
+    real_git = git_history.git
+
+    def no_config(root: Path, *args: str, **kwargs):
+        return (None, "") if args[:1] == ("config",) and "diff.renameLimit" in args else real_git(root, *args, **kwargs)
+
+    monkeypatch.setattr(git_history, "git", no_config)
+    assert git_history.renames(repo, cache_dir=cache).complete
+    assert kept.read_bytes() == before
+
+
+def test_a_lookup_git_failed_is_not_kept(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _renamed_on_both_sides(repo, monkeypatch, side_renames=True)
+    expected = git_history.renamed_path(repo, "X.md")
+    cache = tmp_path / "cache"
+    real_git = git_history.git
+
+    def failing_show(root: Path, *args: str, **kwargs):
+        return (128, "") if args[:1] == ("show",) else real_git(root, *args, **kwargs)
+
+    monkeypatch.setattr(git_history, "git", failing_show)
+    assert _answers(repo, ["X.md"], cache) == {"X.md": None}
+    monkeypatch.setattr(git_history, "git", real_git)
+    assert _answers(repo, ["X.md"], cache) == {"X.md": expected}
