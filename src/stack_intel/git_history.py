@@ -616,9 +616,9 @@ def _save_asked(path: Path, key: str, head: str, answers: Mapping[str, Rename | 
 
 
 def _is_ancestor(repo_root: Path, older: str, newer: str, budget: Budget | None) -> bool | None:
-    """None when git could not say (the budget, or a commit it no longer has)."""
+    """None when git ran out of time; a commit git no longer has (exit 128) is no ancestor."""
     code = git(repo_root, "merge-base", "--is-ancestor", older, newer, budget=budget)[0]
-    return None if code not in (0, 1) else code == 0
+    return None if code is None else code == 0
 
 
 def _read_deletions(
@@ -1254,7 +1254,19 @@ class HistoryReader:
         return self._full
 
     def renamed_path(self, path: str) -> Rename | None:
-        """From the map of every deletion (``renames``), read within ``_RENAME_PASS_SHARE`` of the budget.
+        answer = self._answer(path)
+        if answer is None:
+            return None
+        self._abbreviate({answer.sha})
+        return replace(answer, sha=self._short.get(answer.sha, answer.sha))
+
+    def renamed_paths(self, paths: Iterable[str]) -> None:
+        """Answer ``paths`` ahead of ``renamed_path``, so their commits are abbreviated in one call."""
+        answers = [self._answer(path) for path in dict.fromkeys(paths)]
+        self._abbreviate({answer.sha for answer in answers if answer is not None})
+
+    def _answer(self, path: str) -> Rename | None:
+        """``renamed_path`` with the commit's full name. From the map of every deletion (``renames``), read within ``_RENAME_PASS_SHARE`` of the budget.
         In a history with merges, the walk's newest deletion of a path deleted more than once can be one
         on a side branch that ``git log -- <path>`` simplifies away, so there the map answers only a path
         one commit deleted, and only once complete. Any other path is asked on its own while
@@ -1285,7 +1297,7 @@ class HistoryReader:
         ):
             if deletion.new is None:
                 return None
-            return Rename(path, deletion.new, self._abbreviated(deletion.sha), deletion.similarity)
+            return Rename(path, deletion.new, deletion.sha, deletion.similarity)
         if path not in self._asked:
             answered, answer, full = _renamed_alone(self.repo_root, path, self._lookups)
             if not answered:
@@ -1296,8 +1308,7 @@ class HistoryReader:
             self._asked[path] = answer
             if self._asked_file is not None and self._renames.key is not None:
                 _save_asked(self._asked_file, self._renames.key, self._renames.head, self._asked)
-        kept = self._asked[path]
-        return None if kept is None else replace(kept, sha=self._abbreviated(kept.sha))
+        return self._asked[path]
 
     def _has_merges(self) -> bool:
         """True also when git cannot say, which asks the path on its own."""
@@ -1307,15 +1318,28 @@ class HistoryReader:
             )
         return self._merges
 
-    def _abbreviated(self, sha: str) -> str:
-        """``sha`` as ``%h`` writes it now (an abbreviation kept from an earlier run could be shorter than a
-        fresh lookup's once the repository has grown); the full name when git cannot say."""
-        if sha not in self._short:
-            code, out = git(self.repo_root, "log", "--no-walk", "--format=%h", sha, budget=self._lookups)
-            if code != 0 or not out.strip():
-                return sha
-            self._short[sha] = out.strip()
-        return self._short[sha]
+    def _abbreviate(self, shas: Collection[str]) -> None:
+        """Each of ``shas`` as ``%h`` writes it now (an abbreviation kept from an earlier run could be shorter
+        than a fresh lookup's once the repository has grown), in one call; a commit git cannot abbreviate
+        keeps its full name."""
+        missing = sorted(sha for sha in shas if sha not in self._short)
+        if not missing:
+            return
+        code, out = git_bytes(
+            self.repo_root,
+            "log",
+            "--no-walk=unsorted",
+            "--stdin",
+            "--format=%H %h",
+            budget=self._lookups,
+            stdin="".join(f"{sha}\n" for sha in missing).encode(),
+        )
+        if code != 0:
+            return
+        for line in out.decode("utf-8", "replace").splitlines():
+            full, _, short = line.partition(" ")
+            if short:
+                self._short[full] = short
 
     def find_removed(
         self, names: Iterable[str], groups: Sequence[Collection[str]], *, seconds: float | None = None

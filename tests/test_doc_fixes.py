@@ -34,11 +34,15 @@ class FakeHistory:
         self.renames = renames or {}
         self.removals = removals or {}
         self.paths: list[str] = []
+        self.prepared: list[str] = []
         self.searched: list[tuple[set[str], tuple[tuple[str, ...], ...]]] = []
 
     def renamed_path(self, path: str) -> Rename | None:
         self.paths.append(path)
         return self.renames.get(path)
+
+    def renamed_paths(self, paths: Iterable[str]) -> None:
+        self.prepared.extend(paths)
 
     def find_removed(
         self, names: Iterable[str], groups: Sequence[Collection[str]], *, seconds: float | None = None
@@ -213,6 +217,7 @@ def test_a_dot_slash_path_is_looked_up_from_every_directory_it_was_read_from(
     fake = history(renames={"backend/gone.py": Rename("backend/gone.py", "backend/moved.py", "4f2a9c1", 100)})
     found = fixes(tmp_path, "`./backend/gone.py`\n", docs={"backend/moved.py": "x\n"})
     assert fake.paths == ["docs/backend/gone.py", "backend/gone.py"]
+    assert fake.prepared == ["docs/backend/gone.py", "backend/gone.py"]
     assert list(found.values()) == ["renamed to backend/moved.py in 4f2a9c1; point the mention at backend/moved.py"]
 
 

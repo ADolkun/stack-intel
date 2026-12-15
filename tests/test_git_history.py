@@ -1620,3 +1620,37 @@ def test_a_lookup_git_failed_is_not_kept(repo: Path, tmp_path: Path, monkeypatch
     assert _answers(repo, ["X.md"], cache) == {"X.md": None}
     monkeypatch.setattr(git_history, "git", real_git)
     assert _answers(repo, ["X.md"], cache) == {"X.md": expected}
+
+
+def test_a_rename_map_kept_at_a_head_git_pruned_is_read_again(repo: Path, tmp_path: Path) -> None:
+    paths = _rename_history(repo)
+    cache = tmp_path / "cache"
+    assert git_history.renames(repo, cache_dir=cache).complete
+    _git(repo, "commit", "-q", "--amend", "-m", "rewritten")
+    _git(repo, "reflog", "expire", "--expire=now", "--all")
+    _git(repo, "gc", "-q", "--prune=now")
+    for _ in range(2):
+        assert git_history.renames(repo, cache_dir=cache).complete
+    assert _answers(repo, paths, cache) == _alone(repo, paths)
+
+
+def test_the_answered_renames_are_abbreviated_in_one_call(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _rename_history(repo)
+    expected = _alone(repo, paths)
+    reader = git_history.HistoryReader(repo, cache_dir=tmp_path / "cache")
+    calls: list[tuple[str, ...]] = []
+    real = git_history.git_bytes
+
+    def spy(root: Path, *args: str, **kwargs):
+        calls.append(args)
+        return real(root, *args, **kwargs)
+
+    monkeypatch.setattr(git_history, "git_bytes", spy)
+    reader.renamed_paths(paths)
+    abbreviations = [args for args in calls if "--no-walk=unsorted" in args]
+    assert len(abbreviations) == 1
+    calls.clear()
+    assert {path: reader.renamed_path(path) for path in paths} == expected
+    assert calls == []

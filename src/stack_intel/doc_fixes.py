@@ -79,6 +79,8 @@ class History(Protocol):
 
     def renamed_path(self, path: str) -> Rename | None: ...
 
+    def renamed_paths(self, paths: Iterable[str]) -> None: ...
+
     def find_removed(
         self, names: Iterable[str], groups: Sequence[Collection[str]], *, seconds: float | None = None
     ) -> None: ...
@@ -225,6 +227,11 @@ class FixBuilder:
         drafts = list(drafts)
         broken = [draft for draft in drafts if draft.status in BROKEN_STATUSES]
         symbols = [draft for draft in broken if (draft.kind, draft.status) == ("symbol", "missing")]
+        gone = [
+            draft for draft in broken if not draft.untracked and self.rows.get((draft.kind, draft.status)) == self._gone
+        ]
+        if gone:
+            self.history.renamed_paths(path for draft in gone for path in self._renamed_candidates(draft))
         for draft in broken:
             if draft.untracked:
                 draft.fix = f"run git add {' '.join(draft.untracked)}, then fix what still fails"
@@ -278,6 +285,13 @@ class FixBuilder:
 
     def _generic(self, draft: Draft) -> str:
         return _REMOVE_OR_IGNORE
+
+    def _renamed_candidates(self, draft: Draft) -> list[str]:
+        """The paths ``_gone`` asks git the rename of."""
+        path = draft.target
+        if not path or has_glob(path) or draft.kind == "link" and self._linked(draft, path) is not None:
+            return []
+        return self._candidates(draft, path)
 
     def _gone(self, draft: Draft) -> str:
         path = draft.target
