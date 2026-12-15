@@ -530,13 +530,20 @@ def test_the_hooks_start_no_fsmonitor_daemon(repo: Path, how: str) -> None:
     status = subprocess.run(["git", "fsmonitor--daemon", "status"], cwd=repo, capture_output=True, text=True)
     if status.returncode == 128 or "not supported" in status.stderr:
         pytest.skip("git has no builtin fsmonitor here")
-    env = dict(os.environ)
+    env = {**os.environ, hooks.DEBUG_ENV: "1"}
     if how == "git -c":
         env["GIT_CONFIG_PARAMETERS"] = "'core.fsmonitor'='true'"
     else:
         _git(repo, "config", "core.fsmonitor", "true")
+    # A run past its budget replies nothing, by design, so a loaded machine would fail the block below; the
+    # budgets are lifted, as this test is about the git the hooks start, not about their time.
+    unhurried = (
+        "import sys; from stack_intel import cli, hooks; "
+        "hooks.GIVE_UP_S.update(dict.fromkeys(hooks.GIVE_UP_S, 60.0)); "
+        "sys.exit(cli.main(['hook', sys.argv[1]]))"
+    )
     try:
-        outputs = []
+        runs = []
         for event, payload in [
             ("session-start", _payload(repo, "SessionStart")),
             ("post-edit", _payload(repo, "PostToolUse", tool_input={"file_path": str(repo / "docs/api.md")})),
@@ -545,17 +552,17 @@ def test_the_hooks_start_no_fsmonitor_daemon(repo: Path, how: str) -> None:
             if event == "post-edit":
                 _remove_render_page(repo)
             done = subprocess.run(
-                [sys.executable, "-m", "stack_intel.cli", "hook", event],
+                [sys.executable, "-c", unhurried, event],
                 input=json.dumps(payload).encode(),
                 capture_output=True,
-                timeout=30,
-                check=True,
+                timeout=90,
+                check=False,
                 env=env,
             )
-            outputs.append(done.stdout)
-        assert b'"decision": "block"' in outputs[-1]
+            runs.append((event, done.returncode, done.stdout.decode(), done.stderr.decode()))
+        assert [run[1] for run in runs] == [0, 0, 0] and '"decision": "block"' in runs[-1][2], runs
         status = subprocess.run(["git", "fsmonitor--daemon", "status"], cwd=repo, capture_output=True, text=True)
-        assert status.returncode != 0, status.stdout
+        assert status.returncode != 0, (status.stdout, status.stderr)
     finally:
         subprocess.run(["git", "fsmonitor--daemon", "stop"], cwd=repo, capture_output=True, check=False)
 
