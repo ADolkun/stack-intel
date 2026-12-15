@@ -2222,10 +2222,13 @@ def _class_ref(rec: Any) -> dict[str, Any]:
     return {"name": rec.name, "id": rec.id, "file": rec.file, "line": rec.line, "is_test": is_test_path(rec.file)}
 
 
+_TEST_MARK = "  [test]"
+
+
 def _class_row(rec: Any, *details: str) -> str:
     """``  Name  file:line  details``, with ``[test]`` last for a class under a test path."""
-    test = ["[test]"] if is_test_path(rec.file) else []
-    return "  ".join(["", rec.qualname, f"{rec.file}:{rec.line}", *details, *test])
+    test = _TEST_MARK if is_test_path(rec.file) else ""
+    return "  ".join(["", rec.qualname, f"{rec.file}:{rec.line}", *details]) + test
 
 
 def _member_kind(member: Any) -> str:
@@ -2382,7 +2385,8 @@ def _near_miss_label(verdict: Any) -> str:
 def _capped(row: str, budget: int | None) -> str:
     if budget is None or len(row) <= _PROTOCOL_ROW_CHARS:
         return row
-    return f"{row[: _PROTOCOL_ROW_CHARS - 1]}…"
+    mark = _TEST_MARK if row.endswith(_TEST_MARK) else ""
+    return f"{row[: _PROTOCOL_ROW_CHARS - 1 - len(mark)]}…{mark}"
 
 
 _Section = tuple[str, list[str], queries.Page[Any], str]

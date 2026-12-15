@@ -466,6 +466,23 @@ def test_four_full_lists_with_long_rows_stay_within_the_budget(tmp_path: Path, m
     )
 
 
+def test_a_cut_row_keeps_its_test_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result = f"{LONG * 3}Result"
+    files = {
+        ".stack-intel/config.toml": CONFIG,
+        "pkg/__init__.py": "",
+        "pkg/wide.py": crowded()["pkg/wide.py"],
+        "tests/test_near.py": (
+            f"class {result}:\n    pass\n\n\n"
+            f"class Fake:\n    def first(self, request: int) -> {result}:\n        return {result}()\n\n"
+            "    def second(self) -> None:\n        return None\n"
+        ),
+    }
+    serve(write_repo(tmp_path / "repo", files), monkeypatch)
+    rows = [line for line in tool_answers.protocol_implementers("Wide").splitlines() if line.startswith("  Fake")]
+    assert [len(rows[0]), rows[0].endswith("…  [test]")] == [300, True]
+
+
 def test_an_extra_parameter_without_a_default_reads_naturally(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     files = {
         ".stack-intel/config.toml": CONFIG,
