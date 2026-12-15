@@ -300,6 +300,32 @@ def test_a_router_factory_makes_one_router_per_call_site(tmp_path: Path) -> None
     assert {r.handler_id for r in model.routes} == {"pkg.f:make.<locals>.ping"}
 
 
+def test_a_factory_parameter_reassigned_in_its_body_has_no_known_value(tmp_path: Path) -> None:
+    model = build(
+        tmp_path,
+        {
+            "pkg/f.py": """
+                from fastapi import APIRouter
+                def make(prefix):
+                    prefix = "/v1" + prefix
+                    r = APIRouter(prefix=prefix)
+                    @r.get("/ping")
+                    def ping(): ...
+                    return r
+                one = make("/one")
+                """,
+            "pkg/main.py": """
+                from fastapi import FastAPI
+                from pkg.f import one
+                app = FastAPI()
+                app.include_router(one)
+                """,
+        },
+    )
+    assert "/one/ping" not in [r.path for r in model.routes]
+    assert any("assigned in its body" in str(n.prefix) for n in model.routers if n.id == "pkg.f:one")
+
+
 def test_an_app_factory_runs_its_includes(tmp_path: Path) -> None:
     model = build(
         tmp_path,

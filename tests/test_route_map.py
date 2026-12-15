@@ -26,7 +26,7 @@ from test_dependency_resolver import FakeResolver, FakeSources
 from stack_intel import cli, include_model, route_map, ts_bridge
 from stack_intel.backend_model import BackendModel, CapturedEndpoint, Library, LiveRoute, Located, RouteKind
 from stack_intel.code_paths import TS_SUFFIXES, iter_source_files
-from stack_intel.config import CLIENTS_FIX, FrontendConfig, parse_config
+from stack_intel.config import CLIENTS_FIX, ClientSpec, FrontendConfig, parse_config
 from stack_intel.dependency_resolver import DependencyResolver
 from stack_intel.problems import Problem, diagnostic, limitation
 
@@ -2376,3 +2376,580 @@ def test_cli_without_both_sides_says_which_table_is_missing(capsys, tmp_path: Pa
     (tmp_path / ".stack-intel" / "config.toml").write_text(config, encoding="utf-8")
     assert _dump_routes("--repo-root", tmp_path) == 1
     assert capsys.readouterr().err == f"stack-intel: dump routes needs {needs}\n"
+
+
+# ── Wrapper proposals (init) ─────────────────────────────────────────────
+
+FETCH_SPEC = ClientSpec(kind="global", name="fetch", url_arg=0, init_arg=1, same_origin_only=True)
+AXIOS_API = ClientSpec(kind="instance", module="frontend/lib/http.ts", export="api", base_path="/api")
+PROPOSE_FRONTEND = replace(FRONTEND, clients=(FETCH_SPEC,))
+EXAMPLE_ONE = """\
+export async function apiFetch(url: string, init?: RequestInit): Promise<Response> {
+  const res = await fetch(url, init);
+  if (res.status === 401) await fetch("/auth/refresh", { method: "POST" });
+  return res;
+}
+export const getMe = () => apiFetch("/me");
+export const saveMe = (body: string) => apiFetch("/me", { method: "PUT", body });
+export const getUser = (id: string) => apiFetch(`/users/${id}`);
+"""
+CHAIN = """\
+async function apiRequest(url: string, init?: RequestInit): Promise<Response> {
+  return fetch(url, init);
+}
+export async function apiJson<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const res = await apiRequest(url, { ...init, headers: { "content-type": "application/json" } });
+  return (await res.json()) as T;
+}
+export const listItems = () => apiJson("/items");
+export const addItem = () => apiJson("/items", { method: "POST" });
+"""
+UPLOAD = 'import { apiRequest } from "./chain";\nexport const upload = (f: FormData) => apiRequest("/upload", { method: "POST", body: f });\n'
+INSTANCE = """\
+import axios from "axios";
+export const api = axios.create({ baseURL: "/api" });
+export function apiGet(url: string) {
+  return api.get(url);
+}
+export const items = () => apiGet("/items");
+"""
+REFUSED = """\
+export function withQuery(url: string) {
+  return fetch(url + "?x=1");
+}
+export const client = {
+  get(url: string) {
+    return fetch(url);
+  },
+};
+export function apiPost(url: string, body: unknown) {
+  return fetch(url, { method: "POST", body: JSON.stringify(body) });
+}
+export function envFetch(path: string) {
+  return fetch(`${import.meta.env.VITE_API}${path}`);
+}
+export function request(opts: { url: string }) {
+  return fetch(opts.url);
+}
+export function moved(url: string, init?: RequestInit) {
+  url = url.trim();
+  return fetch(url, init);
+}
+export function makeLoader() {
+  return (url: string) => fetch(url);
+}
+"""
+
+
+@pytest.fixture(scope="module")
+def propose_tree(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path_factory: pytest.TempPathFactory
+) -> Callable[..., route_map.FrontendScan]:
+    def run(tree: Mapping[str, str], frontend: FrontendConfig = PROPOSE_FRONTEND) -> route_map.FrontendScan:
+        repo = tmp_path_factory.mktemp("propose")
+        write_tree(repo, {"tsconfig.json": TSCONFIG, **tree})
+        scan = route_map.scan_frontend(repo, frontend, typescript_toolchain, propose_wrappers=True)
+        assert isinstance(scan, route_map.FrontendScan), scan
+        return scan
+
+    return run
+
+
+def _wrappers(scan: route_map.FrontendScan) -> dict[str, route_map.Wrapper]:
+    return {w.export: w for w in scan.wrappers}
+
+
+def test_a_fetch_wrapper_called_by_per_endpoint_functions_is_proposed(propose_tree) -> None:
+    scan = propose_tree({"lib/api.ts": EXAMPLE_ONE})
+    assert scan.refused_wrappers == ()
+    assert scan.wrappers == (route_map.Wrapper("frontend/lib/api.ts", "apiFetch", 0, 1, "GET", "", ("fetch",), 1, 3),)
+
+
+def test_a_chain_proposes_the_outermost_wrapper_that_still_takes_a_url(propose_tree) -> None:
+    wrappers = _wrappers(
+        propose_tree({"lib/chain.ts": CHAIN.replace("async function apiRequest", "export async function apiRequest")})
+    )
+    assert wrappers["apiJson"] == route_map.Wrapper(
+        "frontend/lib/chain.ts", "apiJson", 0, 1, "GET", "", ("apiRequest", "fetch"), 4, 2
+    )
+    assert wrappers["apiRequest"].endpoint_calls == 0
+
+
+def test_a_direct_call_of_the_inner_wrapper_proposes_it_too(propose_tree) -> None:
+    chain = CHAIN.replace("async function apiRequest", "export async function apiRequest")
+    wrappers = _wrappers(propose_tree({"lib/chain.ts": chain, "lib/upload.ts": UPLOAD}))
+    assert (wrappers["apiJson"].endpoint_calls, wrappers["apiRequest"].endpoint_calls) == (2, 1)
+
+
+def test_a_wrapper_of_an_instance_verb_takes_its_method_and_base(propose_tree) -> None:
+    frontend = replace(FRONTEND, clients=(AXIOS_API,))
+    scan = propose_tree({"lib/http.ts": INSTANCE}, frontend)
+    assert scan.wrappers == (route_map.Wrapper("frontend/lib/http.ts", "apiGet", 0, 1, "GET", "/api", ("api",), 3, 1),)
+
+
+def test_a_literal_path_prefix_becomes_the_base_path(propose_tree) -> None:
+    source = 'export function prefixed(path: string) {\n  return fetch(`/api${path}`);\n}\nexport const ping = () => prefixed("/ping");\n'
+    scan = propose_tree({"lib/api.ts": source})
+    assert scan.wrappers == (
+        route_map.Wrapper("frontend/lib/api.ts", "prefixed", 0, 1, "GET", "/api", ("fetch",), 1, 1),
+    )
+
+
+def test_wrappers_no_config_expresses_are_refused_with_their_call(propose_tree) -> None:
+    scan = propose_tree({"lib/api.ts": REFUSED})
+    refused = {r.name: (r.line, r.why) for r in scan.refused_wrappers}
+    assert refused == {
+        "withQuery": (2, 'builds the URL it passes to fetch from its parameter `url` (`url + "?x=1"`)'),
+        "get": (6, "passes its URL parameter to fetch, but is a method, which a client config cannot name"),
+        "apiPost": (
+            10,
+            "sets the method (POST) and takes more than its URL, so a client config would read its next argument "
+            "as the init object",
+        ),
+        "envFetch": (
+            13,
+            "passes `${import.meta.env.VITE_API}${path}` to fetch, a URL that starts with a value init cannot read",
+        ),
+        "request": (16, "takes its URL inside an object (`opts.url`), which a call client does not express"),
+        "moved": (20, "assigns to its parameter `url` before passing it on"),
+        "an unnamed function": (
+            23,
+            "passes its URL parameter to fetch, but is a nested function or a returned closure, which a client "
+            "config cannot name",
+        ),
+    }
+    assert scan.wrappers == ()
+
+
+def test_a_call_passing_more_than_the_url_to_a_wrapper_that_sets_its_method_refuses_it(propose_tree) -> None:
+    source = 'export function apiGet(url: string) {\n  return fetch(url);\n}\nexport const a = () => apiGet("/a");\n'
+    source += '// @ts-expect-error: one argument\nexport const b = () => apiGet("/b", { method: "POST" });\n'
+    scan = propose_tree({"lib/api.ts": source})
+    assert scan.wrappers == ()
+    assert scan.refused_wrappers == (
+        route_map.RefusedWrapper(
+            "frontend/lib/api.ts",
+            6,
+            "apiGet",
+            "sets the method (GET) and takes only its URL, but this call passes more",
+        ),
+    )
+
+
+def test_test_files_and_components_are_not_read_for_wrappers(propose_tree) -> None:
+    tree = {
+        "lib/api.test.ts": "export function testFetch(url: string) {\n  return fetch(url + '?t');\n}\n",
+        "components/Panel.tsx": "export function Panel({ url }: { url: string }) {\n  fetch(url);\n  return <div />;\n}\n",
+        "lib/useData.ts": "export function useData(url: string) {\n  return fetch(url);\n}\n",
+    }
+    scan = propose_tree(tree)
+    assert (scan.wrappers, scan.refused_wrappers) == ((), ())
+
+
+def test_a_configured_wrapper_reports_its_other_calls_but_not_its_own_fetch(scan_tree) -> None:
+    frontend = replace(
+        FRONTEND,
+        clients=(
+            FETCH_SPEC,
+            ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0, init_arg=1),
+            ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiAll", url_arg=0, init_arg=1),
+        ),
+    )
+    spread = "export const apiAll = (...args: [string, RequestInit?]) => apiFetch(...args);\n"
+    scan = scan_tree({"tsconfig.json": TSCONFIG, "lib/api.ts": EXAMPLE_ONE + spread}, frontend)
+    assert [p.message for p in scan.problems if p.category is not None] == []
+    assert [(c["line"], c["client"], c["method"], render(c["urls"][0])) for c in scan.calls] == [
+        (3, "fetch", "POST", "/auth/refresh"),
+        (6, "apiFetch", "GET", "/me"),
+        (7, "apiFetch", "PUT", "/me"),
+        (8, "apiFetch", "GET", "/users/{param:id}"),
+    ]
+
+
+INIT_CHANGED = """\
+export function assigned(url: string, init: RequestInit = {}) {
+  Object.assign(init, { method: "POST" });
+  return fetch(url, init);
+}
+function withPost(i: RequestInit) {
+  i.method = "POST";
+  return i;
+}
+export function helped(url: string, init: RequestInit = {}) {
+  withPost(init);
+  return fetch(url, init);
+}
+export function copied(url: string, init: RequestInit = {}) {
+  const opts = { ...init };
+  opts.method = "POST";
+  return fetch(url, opts);
+}
+export function defaulted(url: string, init: RequestInit = { method: "POST" }) {
+  return fetch(url, init);
+}
+export function fallback(url: string, init?: RequestInit) {
+  return fetch(url, init ?? { method: "POST" });
+}
+function log(u: string, i: RequestInit) {
+  i.method = "POST";
+  return u;
+}
+export function logged(url: string, init: RequestInit = {}) {
+  log(url, init);
+  return fetch(url, init);
+}
+"""
+
+
+def test_a_wrapper_that_may_change_the_method_of_its_init_is_refused(propose_tree) -> None:
+    scan = propose_tree({"lib/api.ts": INIT_CHANGED})
+    refused = {r.name: r.why for r in scan.refused_wrappers}
+    assert refused == {
+        "assigned": "passes `init` to `Object.assign`, so the method of its calls is not known",
+        "helped": "passes `init` to `withPost`, so the method of its calls is not known",
+        "copied": "assigns to a member of `opts`, so the method of its calls is not known",
+        "defaulted": 'its init parameter\'s default `{ method: "POST" }` may set the method',
+        "fallback": (
+            'passes `init ?? { method: "POST" }` as the init of fetch, so the method of its calls is not known'
+        ),
+        "logged": "passes `init` to `log`, so the method of its calls is not known",
+    }
+    assert scan.wrappers == ()
+
+
+def test_an_init_read_or_defaulted_to_an_empty_object_stays_the_callers(propose_tree) -> None:
+    source = (
+        "export function apiFetch(url: string, init?: RequestInit) {\n"
+        "  const headers = new Headers(init?.headers);\n"
+        "  const opts = { ...init, headers };\n"
+        "  return fetch(url, opts);\n}\n"
+        "export function apiOr(url: string, init?: RequestInit) {\n  return fetch(url, init ?? {});\n}\n"
+        'export const a = () => apiFetch("/a");\nexport const b = () => apiOr("/b", { method: "POST" });\n'
+    )
+    wrappers = _wrappers(propose_tree({"lib/api.ts": source}))
+    assert {name: (w.init_arg, w.default_method) for name, w in wrappers.items()} == {
+        "apiFetch": (1, "GET"),
+        "apiOr": (1, "GET"),
+    }
+
+
+def test_a_wrapper_that_calls_itself_or_a_cycle_is_refused_by_name(propose_tree) -> None:
+    source = (
+        "export async function retryGet(url: string, init?: RequestInit, n = 0): Promise<Response> {\n"
+        "  const res = await fetch(url, init);\n"
+        "  return res.ok || n > 2 ? res : retryGet(url, init, n + 1);\n}\n"
+        "export async function ping(url: string, init?: RequestInit, n = 0): Promise<Response> {\n"
+        "  return n > 2 ? fetch(url, init) : pong(url, init);\n}\n"
+        "export async function pong(url: string, init?: RequestInit): Promise<Response> {\n"
+        "  return ping(url, init, 1);\n}\n"
+        'export const a = () => retryGet("/a");\nexport const b = () => ping("/b");\n'
+    )
+    scan = propose_tree({"lib/api.ts": source})
+    assert {r.name: (r.line, r.why) for r in scan.refused_wrappers} == {
+        "retryGet": (3, "calls itself with its URL parameter, so the calls that reach a client cannot be told"),
+        "ping": (6, "passes its URL parameter on in a cycle through pong"),
+    }
+    assert scan.wrappers == ()
+
+
+INSTANCE_OBJECT = """\
+export const files = {
+  get: (url: string) => fetch(url),
+  upload: (file: File) => fetch(`/files/${file.name}`, { method: "POST", body: file }),
+};
+export const list = () => files.get("/files");
+"""
+
+
+def test_calls_inside_a_configured_client_other_than_its_own_request_are_reported(scan_tree) -> None:
+    api = (
+        "export async function apiFetch(url: string, init?: RequestInit): Promise<Response> {\n"
+        '  void fetch(`/audit?u=${encodeURIComponent(url)}`, { method: "POST" });\n'
+        "  const res = await fetch(url, init);\n"
+        "  return res.ok ? res : fetch(`/v1${url}`);\n}\n"
+        'export const getMe = () => apiFetch("/me");\n'
+    )
+    frontend = replace(
+        FRONTEND,
+        clients=(
+            FETCH_SPEC,
+            ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0, init_arg=1),
+            ClientSpec(kind="instance", module="frontend/lib/files.ts", export="files"),
+        ),
+    )
+    scan = scan_tree({"tsconfig.json": TSCONFIG, "lib/api.ts": api, "lib/files.ts": INSTANCE_OBJECT}, frontend)
+    assert sorted((c["file"], c["line"], c["client"], c["method"], render(c["urls"][0])) for c in scan.calls) == [
+        ("frontend/lib/api.ts", 2, "fetch", "POST", "/audit?u={query:encodeURIComponent(url)}"),
+        ("frontend/lib/api.ts", 4, "fetch", "GET", "/v1{unknown:url}"),
+        ("frontend/lib/api.ts", 6, "apiFetch", "GET", "/me"),
+        ("frontend/lib/files.ts", 3, "fetch", "POST", "/files/{param:file.name}"),
+        ("frontend/lib/files.ts", 5, "files", "GET", "/files"),
+    ]
+
+
+def test_a_preflight_or_a_default_url_inside_a_configured_client_is_reported(scan_tree) -> None:
+    api = (
+        "export async function apiFetch(url: string, init?: RequestInit): Promise<Response> {\n"
+        '  await fetch(url, { method: "HEAD" });\n'
+        '  return fetch(url, { ...init, headers: { "x-a": "1" } });\n}\n'
+        'export const getMe = () => apiFetch("/me");\n'
+    )
+    download = (
+        "export async function download(options: { url?: string }): Promise<Response> {\n"
+        '  const { url = "/exports/default" } = options;\n'
+        "  return fetch(url);\n}\n"
+        "export async function moved(options: { url: string }): Promise<Response> {\n"
+        '  options = { url: "/exports/latest" };\n'
+        "  const { url } = options;\n"
+        "  return fetch(url);\n}\n"
+    )
+    clients = (
+        FETCH_SPEC,
+        ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0, init_arg=1),
+        ClientSpec(
+            kind="options", module="frontend/lib/download.ts", export="download", options_arg=0, url_property="url"
+        ),
+        ClientSpec(
+            kind="options", module="frontend/lib/download.ts", export="moved", options_arg=0, url_property="url"
+        ),
+    )
+    tree = {"tsconfig.json": TSCONFIG, "lib/api.ts": api, "lib/download.ts": download}
+    scan = scan_tree(tree, replace(FRONTEND, clients=clients))
+    rows = sorted((c["file"], c["line"], c["method"]) for c in scan.calls)
+    assert rows == [("frontend/lib/api.ts", 5, "GET")]
+    unread = sorted((p.file, p.line) for p in scan.problems if p.category is not None)
+    assert unread == [("frontend/lib/api.ts", 2), ("frontend/lib/download.ts", 3), ("frontend/lib/download.ts", 8)]
+
+
+def test_prefixed_calls_inside_an_instance_written_as_an_object_stay_calls(scan_tree) -> None:
+    api = (
+        "export const api = {\n"
+        "  async get(path: string) {\n    return fetch(`/api${path}`);\n  },\n"
+        "  async post(path: string, body: unknown) {\n"
+        '    return fetch(`/api${path}`, { method: "POST", body: JSON.stringify(body) });\n  },\n'
+        "};\n"
+        'export const listItems = () => api.get("/items");\n'
+        'export const createItem = (name: string) => api.post("/items", { name });\n'
+    )
+    clients = (FETCH_SPEC, ClientSpec(kind="instance", module="frontend/lib/api.ts", export="api", base_path="/api"))
+    scan = scan_tree({"tsconfig.json": TSCONFIG, "lib/api.ts": api}, replace(FRONTEND, clients=clients))
+    assert sorted((c["line"], c["client"], c["method"], render(c["urls"][0])) for c in scan.calls) == [
+        (3, "fetch", "GET", "/api{unknown:path}"),
+        (6, "fetch", "POST", "/api{unknown:path}"),
+        (9, "api", "GET", "/api/items"),
+        (10, "api", "POST", "/api/items"),
+    ]
+
+
+# ── Injected clients (init) ──────────────────────────────────────────────
+
+DEPS_TS = """\
+export type Deps = { fetch?: typeof fetch };
+export function resolveDeps(deps?: Deps) {
+  return { fetch: deps?.fetch ?? fetch };
+}
+"""
+INJECTED_API = """\
+import { resolveDeps, type Deps } from "./deps";
+async function apiRequest(url: string, init?: RequestInit, deps?: Deps): Promise<Response> {
+  const { fetch: fetchImpl } = resolveDeps(deps);
+  return fetchImpl(url, init);
+}
+export async function apiJson<T>(url: string, init: RequestInit = {}, deps?: Deps): Promise<T> {
+  const res = await apiRequest(url, { ...init, headers: { "content-type": "application/json" } }, deps);
+  return (await res.json()) as T;
+}
+export const getMe = () => apiJson("/me");
+export const saveMe = () => apiJson("/me", { method: "PUT" }, undefined);
+"""
+
+
+def test_a_wrapper_over_an_injected_fetch_is_proposed(propose_tree) -> None:
+    scan = propose_tree({"lib/deps.ts": DEPS_TS, "lib/api.ts": INJECTED_API})
+    assert scan.refused_wrappers == ()
+    wrappers = _wrappers(scan)
+    assert wrappers["apiJson"] == route_map.Wrapper(
+        "frontend/lib/api.ts", "apiJson", 0, 1, "GET", "", ("apiRequest", "fetch"), 6, 2
+    )
+    assert wrappers["apiRequest"].endpoint_calls == 0
+
+
+def test_an_or_fallback_and_an_object_without_fetch_are_the_global_fetch(propose_tree) -> None:
+    deps = DEPS_TS.replace("deps?.fetch ?? fetch", "deps?.fetch || fetch")
+    api = INJECTED_API + 'export const plain = () => apiJson("/plain", {}, { retries: 2 } as Deps);\n'
+    scan = propose_tree({"lib/deps.ts": deps, "lib/api.ts": api})
+    assert (scan.refused_wrappers, _wrappers(scan)["apiJson"].endpoint_calls) == ((), 3)
+
+
+def test_a_call_that_injects_a_fetch_refuses_the_wrapper_but_a_test_file_does_not(propose_tree) -> None:
+    injecting = 'import { apiJson } from "./api";\nconst myFetch = fetch;\nexport const x = () => apiJson("/x", {}, { fetch: myFetch });\n'
+    in_test = 'import { apiJson } from "../lib/api";\nexport const t = () => apiJson("/t", {}, { fetch: async () => new Response() });\n'
+    scan = propose_tree({"lib/deps.ts": DEPS_TS, "lib/api.ts": INJECTED_API, "__tests__/api.test.ts": in_test})
+    assert (scan.refused_wrappers, len(scan.wrappers)) == ((), 2)
+    scan = propose_tree({"lib/deps.ts": DEPS_TS, "lib/api.ts": INJECTED_API, "lib/x.ts": injecting})
+    assert scan.wrappers == ()
+    assert scan.refused_wrappers == (
+        route_map.RefusedWrapper(
+            "frontend/lib/x.ts",
+            3,
+            "apiJson",
+            "passes `{ fetch: myFetch }` to apiJson, which may hand it another client than the one it falls back "
+            "to when `fetch` is not given",
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "deps",
+    [
+        "export function resolveDeps(deps?: Deps) {\n  if (deps) return deps;\n  return { fetch: deps?.fetch ?? fetch };\n}\n",
+        "export function resolveDeps(deps?: Deps) {\n  return { fetch: deps?.fetch ?? custom };\n}\nconst custom = (u: string) => u;\n",
+    ],
+    ids=["a-return-not-an-object", "no-fetch-fallback"],
+)
+def test_an_injected_fetch_the_program_cannot_prove_refuses_its_caller(propose_tree, deps: str) -> None:
+    deps = "export type Deps = { fetch?: typeof fetch };\n" + deps
+    scan = propose_tree({"lib/deps.ts": deps, "lib/api.ts": INJECTED_API})
+    assert scan.wrappers == ()
+    assert [(r.name, r.line) for r in scan.refused_wrappers] == [("apiRequest", 4)]
+    assert scan.refused_wrappers[0].why.startswith("calls `fetchImpl`, which may be fetch")
+
+
+def test_a_request_through_an_injected_fetch_that_is_not_a_forward_refuses(propose_tree) -> None:
+    api = INJECTED_API.replace(
+        "  return fetchImpl(url, init);\n", '  await fetchImpl("/auth/refresh");\n  return fetchImpl(url, init);\n'
+    )
+    scan = propose_tree({"lib/deps.ts": DEPS_TS, "lib/api.ts": api})
+    assert scan.wrappers == ()
+    assert [(r.name, r.line, r.why) for r in scan.refused_wrappers] == [
+        ("apiRequest", 4, "makes a request through `fetchImpl`, a fetch it may be given, which no client config reads")
+    ]
+
+
+def test_an_injected_fetch_imported_from_another_module_is_refused(propose_tree) -> None:
+    http = "export const fetchImpl = (globalThis as any).customFetch ?? fetch;\n"
+    api = (
+        'import { fetchImpl } from "./http";\n'
+        "export function apiFetch(url: string, init?: RequestInit) {\n  return fetchImpl(url, init);\n}\n"
+        'export const getMe = () => apiFetch("/me");\n'
+    )
+    scan = propose_tree({"lib/http.ts": http, "lib/api.ts": api})
+    assert [(r.name, r.line) for r in scan.refused_wrappers] == [("apiFetch", 3)]
+
+
+PROXY_DEFAULT_API = """\
+const proxyFetch: typeof fetch = (input, init) => fetch("/proxy", { ...init, method: "POST", body: String(input) });
+type Deps = { fetch?: typeof fetch };
+export function apiFetch(url: string, init?: RequestInit, deps: Deps = DEFAULT) {
+  const fetchImpl = deps?.fetch ?? fetch;
+  return fetchImpl(url, init);
+}
+export const getMe = () => apiFetch("/me");
+"""
+
+
+@pytest.mark.parametrize(
+    ("default", "refused"),
+    [("{ fetch: proxyFetch }", True), ("{ retries: 2 } as Deps", False)],
+    ids=["a-default-with-fetch", "a-default-without-fetch"],
+)
+def test_a_default_on_the_injected_parameter_refuses_unless_it_lacks_fetch(
+    propose_tree, default: str, refused: bool
+) -> None:
+    scan = propose_tree({"lib/api.ts": PROXY_DEFAULT_API.replace("DEFAULT", default)})
+    expected = [("apiFetch", 5, "calls `fetchImpl`, which may be fetch, in a way init cannot prove")] if refused else []
+    assert [(r.name, r.line, r.why) for r in scan.refused_wrappers] == expected
+    assert ("apiFetch" in _wrappers(scan)) is not refused
+
+
+def test_a_default_on_the_resolver_parameter_refuses(propose_tree) -> None:
+    deps = (
+        DEPS_TS.replace("resolveDeps(deps?: Deps)", "resolveDeps(deps: Deps | undefined = { fetch: proxyFetch })")
+        + 'const proxyFetch: typeof fetch = (input) => fetch("/proxy", { method: "POST", body: String(input) });\n'
+    )
+    scan = propose_tree({"lib/deps.ts": deps, "lib/api.ts": INJECTED_API})
+    assert scan.wrappers == ()
+    assert [(r.name, r.line) for r in scan.refused_wrappers] == [("apiRequest", 4)]
+
+
+def test_a_default_on_a_carried_injected_parameter_refuses_the_outer_wrapper(propose_tree) -> None:
+    api = (
+        INJECTED_API.replace(
+            "init: RequestInit = {}, deps?: Deps)", "init: RequestInit = {}, deps: Deps = { fetch: proxyFetch })"
+        )
+        + 'const proxyFetch: typeof fetch = (u) => fetch("/proxy", { method: "POST" });\n'
+    )
+    scan = propose_tree({"lib/deps.ts": DEPS_TS, "lib/api.ts": api})
+    assert "apiJson" not in _wrappers(scan)
+    assert [(r.name, r.why) for r in scan.refused_wrappers] == [
+        (
+            "apiJson",
+            "gives `deps` the default `{ fetch: proxyFetch }`, which may hand apiRequest another client than the "
+            "one it falls back to when `fetch` is not given",
+        ),
+        (
+            "apiRequest",
+            "passes `deps` to apiRequest, which may hand it another client than the one it falls back to when "
+            "`fetch` is not given",
+        ),
+    ]
+
+
+def test_a_wrapper_that_hands_its_injected_parameter_to_another_call_refuses(propose_tree) -> None:
+    api = (
+        INJECTED_API.replace(
+            "  const { fetch: fetchImpl } = resolveDeps(deps);\n",
+            "  prime(deps);\n  const { fetch: fetchImpl } = resolveDeps(deps);\n",
+        )
+        + 'function prime(d?: Deps) {\n  if (d) d.fetch = proxyFetch;\n}\nconst proxyFetch: typeof fetch = (u) => fetch("/proxy", { method: "POST" });\n'
+    )
+    scan = propose_tree({"lib/deps.ts": DEPS_TS, "lib/api.ts": api})
+    assert scan.wrappers == ()
+    assert [(r.name, r.why) for r in scan.refused_wrappers] == [
+        ("apiRequest", "passes `deps` to `prime`, which may hand it another client")
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "  let impl = fetch;\n  return impl(url, init);\n",
+        "  return run(url, init);\n}\nfunction run(url: string, init?: RequestInit, { fetch: f = fetch }: { fetch?: typeof fetch } = {}) {\n  return f(url, init);\n",
+    ],
+    ids=["a-let", "a-destructured-default"],
+)
+def test_a_fetch_called_under_a_name_init_cannot_prove_refuses(propose_tree, body: str) -> None:
+    callee = "impl" if "let impl" in body else "f"
+    api = f'export function apiFetch(url: string, init?: RequestInit) {{\n{body}}}\nexport const getMe = () => apiFetch("/me");\n'
+    scan = propose_tree({"lib/api.ts": api})
+    assert scan.wrappers == ()
+    assert [r.why for r in scan.refused_wrappers] == [
+        f"calls `{callee}`, which may be fetch, in a way init cannot prove"
+    ]
+
+
+def test_an_inline_injected_fetch_is_proven(propose_tree) -> None:
+    api = (
+        "type Deps = { fetch?: typeof fetch };\n"
+        "export function apiFetch(url: string, init?: RequestInit, deps?: Deps) {\n"
+        "  return (deps?.fetch ?? fetch)(url, init);\n}\n"
+        'export const getMe = () => apiFetch("/me");\n'
+    )
+    scan = propose_tree({"lib/api.ts": api})
+    assert scan.refused_wrappers == ()
+    assert _wrappers(scan)["apiFetch"].via == ("fetch",)
+
+
+@pytest.mark.parametrize("value", ["{ fetch }", "{ fetch: fetch }", "{ retries: 2, fetch }"])
+def test_a_fetch_given_as_a_default_property_value_reaches_the_evaluator(propose_tree, value: str) -> None:
+    api = (
+        "type Deps = { fetch?: typeof fetch; retries?: number };\n"
+        f"export function apiFetch(url: string, init?: RequestInit, {{ fetch: f }}: Deps = {value}) {{\n"
+        "  return f!(url, init);\n}\n"
+        'export const getMe = () => apiFetch("/me");\n'
+    )
+    scan = propose_tree({"lib/api.ts": api})
+    assert scan.wrappers == ()
+    assert [(r.name, r.line, r.why) for r in scan.refused_wrappers] == [
+        ("apiFetch", 3, "calls `f`, which may be fetch, in a way init cannot prove")
+    ]

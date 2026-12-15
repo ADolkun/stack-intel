@@ -105,6 +105,33 @@ def _unresolved_message(rel: str, item: dict, why: str, reason: str) -> str:
 
 
 @dataclass(frozen=True)
+class Wrapper:
+    """A top-level function the helper proves passes its URL parameter on to a known client unchanged, as the
+    ``call`` client it would be; ``via`` names the clients it goes through, innermost last, and
+    ``endpoint_calls`` counts its non-test calls that are not a forward inside another wrapper."""
+
+    module: str
+    export: str
+    url_arg: int
+    init_arg: int
+    default_method: str
+    base_path: str
+    via: tuple[str, ...]
+    line: int
+    endpoint_calls: int
+
+
+@dataclass(frozen=True)
+class RefusedWrapper:
+    """A function that passes a parameter on to a known client in a way no client config expresses."""
+
+    file: str
+    line: int
+    name: str
+    why: str
+
+
+@dataclass(frozen=True)
 class FrontendScan:
     """The helper's ``routes`` response, with paths made repo-relative and every
     helper problem converted to a registered diagnostic or limitation."""
@@ -116,6 +143,9 @@ class FrontendScan:
     timings_ms: dict[str, int] = field(default_factory=dict)
     # None when the helper could not record them (no host filesystem API).
     config_reads: ConfigReads | None = None
+    # Asked for by ``init`` alone (``propose_wrappers``).
+    wrappers: tuple[Wrapper, ...] = ()
+    refused_wrappers: tuple[RefusedWrapper, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -168,14 +198,20 @@ class FrontendUnavailable:
         return cls(problem.message, problem.missing, problem.fix, problems, problem.code)
 
 
-def routes_request(repo_root: Path, frontend: FrontendConfig, files: Sequence[SourceFile]) -> dict:
+def routes_request(
+    repo_root: Path, frontend: FrontendConfig, files: Sequence[SourceFile], *, propose_wrappers: bool = False
+) -> dict:
     """The ``routes`` helper request for these files (``protocol`` and the TS dir are added by ``run_helper``).
 
     URL builders are looked for in the modules of the configured clients: a
     client module exports the functions that name the paths its clients call.
+    With ``propose_wrappers`` the helper also answers the functions that wrap a
+    configured client (``init``'s proposal).
     """
     builder_modules = dict.fromkeys(spec.module for spec in frontend.clients if spec.module is not None)
+    extra = {"propose_wrappers": True} if propose_wrappers else {}
     return {
+        **extra,
         "repo_root": str(repo_root),
         "frontend_root": str(repo_root / frontend.root),
         "tsconfig": str(repo_root / frontend.tsconfig),
@@ -194,6 +230,7 @@ def scan_frontend(
     files: Sequence[SourceFile] | None = None,
     *,
     run_helper: Callable[..., dict] = ts_bridge.run_helper,
+    propose_wrappers: bool = False,
 ) -> FrontendScan | FrontendUnavailable:
     """Run the ``routes`` helper over the frontend.
 
@@ -225,7 +262,10 @@ def scan_frontend(
         return FrontendUnavailable.from_problem(ts_bridge.incomplete_toolchain_problem(toolchain), walk_problems)
     try:
         response = run_helper(
-            toolchain, "routes", routes_request(repo_root, frontend, files), timeout_s=ts_bridge.ROUTES_TIMEOUT_S
+            toolchain,
+            "routes",
+            routes_request(repo_root, frontend, files, propose_wrappers=propose_wrappers),
+            timeout_s=ts_bridge.ROUTES_TIMEOUT_S,
         )
     except ts_bridge.ToolchainUnavailable as exc:
         return FrontendUnavailable.from_problem(exc.problem, walk_problems)
@@ -302,6 +342,24 @@ def _scan_from_response(
             )
         )
     calls = [{**call, "file": _rel(call["file"], repo_root)} for call in response.get("calls", [])]
+    wrappers = tuple(
+        Wrapper(
+            module=_rel(w["file"], repo_root),
+            export=w["export"],
+            url_arg=w["url_arg"],
+            init_arg=w["init_arg"],
+            default_method=w["default_method"],
+            base_path=w["base_path"],
+            via=tuple(w["via"]),
+            line=w["line"],
+            endpoint_calls=w["endpoint_calls"],
+        )
+        for w in response.get("wrappers", [])
+    )
+    refused = tuple(
+        RefusedWrapper(_rel(r["file"], repo_root), r["line"], r["name"], r["why"])
+        for r in response.get("refused_wrappers", [])
+    )
     return FrontendScan(
         calls=calls,
         problems=problems,
@@ -309,6 +367,8 @@ def _scan_from_response(
         typescript_version=response.get("typescript_version"),
         timings_ms=dict(response.get("timings_ms") or {}),
         config_reads=ConfigReads.from_response(response.get("config_reads")),
+        wrappers=wrappers,
+        refused_wrappers=refused,
     )
 
 
