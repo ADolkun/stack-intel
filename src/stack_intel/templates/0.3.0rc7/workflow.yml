@@ -28,7 +28,7 @@ jobs:
             uvx -p 3.14 'stack-intel[locked]=='"$v" doc-check
           else
             [ -z "$e" ] || printf '%s\n' "$e" >&2
-            case $e in *"No solution found"*) ;; *) exit 1;; esac
+            case $e in *"network was disabled"*) exit 1;; *"No solution found"*) ;; *) exit 1;; esac
             echo "::warning::stack-intel $v: its locked dependencies could not be installed; running it unlocked"
             uvx -p 3.14 stack-intel=="$v" doc-check
           fi
@@ -46,7 +46,7 @@ jobs:
             uvx -p 3.14 'stack-intel[locked]=='"$v" doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
           else
             [ -z "$e" ] || printf '%s\n' "$e" >&2
-            case $e in *"No solution found"*) ;; *) exit 1;; esac
+            case $e in *"network was disabled"*) exit 1;; *"No solution found"*) ;; *) exit 1;; esac
             echo "::warning::stack-intel $v: its locked dependencies could not be installed; running it unlocked"
             uvx -p 3.14 stack-intel=="$v" doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
           fi

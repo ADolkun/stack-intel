@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fixture_repo import write
 
-from stack_intel import newest_release
+from stack_intel import newest_release, ts_bridge
 
 
 @pytest.mark.parametrize(
@@ -18,11 +18,11 @@ from stack_intel import newest_release
     [
         (
             "0.3.0rc8 locked\n",
-            "stack-intel 0.3.0rc7 is running, but 0.3.0rc8 is the newest; run: uvx -p 3.14 'stack-intel[locked]==0.3.0rc8'",
+            "stack-intel 0.3.0rc7 is running; the newest release is 0.3.0rc8: uvx -p 3.14 'stack-intel[locked]==0.3.0rc8'",
         ),
         (
             "0.3.0 unlocked\n",
-            "stack-intel 0.3.0rc7 is running, but 0.3.0 is the newest; run: uvx -p 3.14 stack-intel==0.3.0",
+            "stack-intel 0.3.0rc7 is running; the newest release is 0.3.0: uvx -p 3.14 stack-intel==0.3.0",
         ),
     ],
     ids=["locked", "unlocked-final-after-rc"],
@@ -69,7 +69,7 @@ def test_the_record_for_another_python_is_not_read(tmp_path: Path) -> None:
     assert newest_release.note("0.3.0rc7", "3.14", tmp_path) is None
 
 
-def _command(tmp_path: Path, *argv: str) -> subprocess.CompletedProcess[str]:
+def _command(tmp_path: Path, *argv: str, **env: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             sys.executable,
@@ -79,7 +79,7 @@ def _command(tmp_path: Path, *argv: str) -> subprocess.CompletedProcess[str]:
         ],
         capture_output=True,
         text=True,
-        env={**os.environ, "STACK_INTEL_CACHE_DIR": str(tmp_path / "cache")},
+        env={**os.environ, "STACK_INTEL_CACHE_DIR": str(tmp_path / "cache"), **env},
         cwd=tmp_path,
         stdin=subprocess.DEVNULL,
         timeout=60,
@@ -87,8 +87,42 @@ def _command(tmp_path: Path, *argv: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_a_command_says_when_it_is_behind_and_a_hook_does_not(tmp_path: Path) -> None:
+def test_a_release_uvx_started_says_a_newer_one_is_known_and_a_hook_does_not(tmp_path: Path) -> None:
     write(tmp_path / "cache" / f"latest-{newest_release.running_python()}", "999.0.0 locked\n")
-    behind = _command(tmp_path, "config-check")
-    assert "is running, but 999.0.0 is the newest; run: uvx -p " in behind.stderr
-    assert "999.0.0" not in _command(tmp_path, "hook", "stop").stderr
+    as_uvx = {"UV_CACHE_DIR": str(Path(sys.prefix).parent)}
+    assert "is running; the newest release is 999.0.0: uvx -p " in _command(tmp_path, "config-check", **as_uvx).stderr
+    assert "999.0.0" not in _command(tmp_path, "hook", "stop", **as_uvx).stderr
+
+
+def test_a_project_environment_says_nothing(tmp_path: Path) -> None:
+    write(tmp_path / "cache" / f"latest-{newest_release.running_python()}", "999.0.0 locked\n")
+    out = _command(tmp_path, "config-check", UV_CACHE_DIR=str(tmp_path / "uv-cache"))
+    assert "999.0.0" not in out.stderr
+
+
+def test_the_cache_dir_is_ts_bridges(tmp_path: Path) -> None:
+    for env in ({}, {"STACK_INTEL_CACHE_DIR": str(tmp_path)}, {"STACK_INTEL_CACHE_DIR": "~/elsewhere"}):
+        assert newest_release.cache_dir(env) == ts_bridge.cache_dir(env)
+
+
+def test_no_home_directory_says_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_home() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", no_home)
+    assert newest_release.for_this_run(Path(sys.prefix), {}) is None
+
+
+@pytest.mark.parametrize(
+    ("env", "inside"),
+    [
+        ({"UV_CACHE_DIR": "/c/uv"}, True),
+        ({"XDG_CACHE_HOME": "/c"}, True),
+        ({"LOCALAPPDATA": "/c"}, False),
+        ({}, False),
+    ],
+    ids=["uv-cache-dir", "xdg", "localappdata-elsewhere", "default-elsewhere"],
+)
+def test_the_uv_cache_is_where_uv_keeps_it(env: dict[str, str], inside: bool) -> None:
+    prefix = Path("/c/uv/archive-v0/abc")
+    assert any(prefix.is_relative_to(uv) for uv in newest_release.uv_cache_dirs(env)) is inside

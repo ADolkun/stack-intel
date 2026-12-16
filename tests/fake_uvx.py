@@ -7,7 +7,7 @@ release, and the bare ``stack-intel[locked]`` the newest release whose locked se
 ``stack-intel V``; any other command prints ``ran <locked|unlocked> V: <arguments>`` and exits ``$CHECK_EXIT``.
 
 Every call is logged to ``$UVX_LOG``. ``FAILS`` makes every call fail with ``$FAIL_MESSAGE``, ``OFFLINE_FAILS``
-every offline one, ``LOCKED_FAILS`` the newest release's locked set, as a refused or yanked pin does, and
+every offline one, ``LOCKED_FAILS`` the newest release's locked set, as a refused or yanked pin does (with ``$LOCKED_MESSAGE``), and
 ``LOCKED_NETWORK_FAILS`` every online locked call, as a dropped connection does (with no message under
 ``FAIL_QUIETLY``).
 """
@@ -40,7 +40,7 @@ if [ "$kind" = locked ] && [ -z "$offline" ] && [ -n "$LOCKED_NETWORK_FAILS" ]; 
   exit 2
 fi
 if [ "$kind" = locked ] && [ -n "$LOCKED_FAILS" ] && [ "$v" = "$newest" ]; then
-  echo "error: No solution found when resolving tool dependencies: stack-intel[locked]==$v cannot be used" >&2
+  printf '%s\n' "${LOCKED_MESSAGE:-error: No solution found when resolving tool dependencies: stack-intel[locked]==$v cannot be used}" >&2
   exit 1
 fi
 if [ -n "$offline" ]; then

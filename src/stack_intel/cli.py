@@ -265,21 +265,11 @@ def entry() -> NoReturn:
 
 
 def _note_a_newer_release() -> None:
-    """One line on standard error when the lines ``init`` writes have recorded a newer release than this one.
-    Not for a hook or the server: their lines run the recorded release."""
-    from stack_intel import newest_release, ts_bridge
+    """One line on standard error when uvx started this release from its cache and the lines ``init`` writes
+    have recorded a newer one. Not for a hook or the server: their lines run the recorded release."""
+    from stack_intel import newest_release
 
-    python, cache = newest_release.running_python(), ts_bridge.cache_dir()
-    if not (cache / f"{newest_release.RECORD_PREFIX}{python}").is_file():
-        return
-    # Imported only when there is a record to compare with: it is the dearest step.
-    import importlib.metadata
-
-    try:
-        running = importlib.metadata.version(newest_release.PACKAGE)
-    except importlib.metadata.PackageNotFoundError:
-        return
-    line = newest_release.note(running, python, cache)
+    line = newest_release.for_this_run(Path(sys.prefix))
     if line is not None:
         print(printable(line), file=sys.stderr)
 

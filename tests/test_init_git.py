@@ -4,6 +4,7 @@ release."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -618,6 +619,51 @@ def test_an_edited_rc6_workflow_takes_todays_run_scripts_and_keeps_the_rest(
     assert steps[4]["run"] == "make lint"
     assert init(repo) == 0
     assert read(repo, WORKFLOW) == text, "a second run writes nothing"
+
+
+def rc6_runs() -> tuple[str, str]:
+    """rc6's Docs check and Doc impact scripts, their launchers moved as ``init`` moves them."""
+    rc6 = yaml.safe_load((template_snapshots.DIRECTORY / "0.3.0rc6" / template_snapshots.WORKFLOW).read_text())
+    check, impact = rc6["jobs"]["docs"]["steps"][2:4]
+    return launcher.move(check["run"], L), launcher.move(impact["run"], L)
+
+
+def todays_runs() -> list[str]:
+    return [step["run"] for step in yaml.safe_load(wiring_git.workflow_text(L, "main"))["jobs"]["docs"]["steps"][2:4]]
+
+
+def test_an_earlier_script_in_a_flow_style_step_is_replaced_as_a_quoted_scalar() -> None:
+    check, impact = rc6_runs()
+    text = (
+        "jobs:\n  docs:\n    steps:\n"
+        f"      - {{name: Docs check, run: {json.dumps(check)}}}\n"
+        f"      - {{name: Doc impact, run: {json.dumps(impact)}, continue-on-error: true}}\n"
+        "      - {name: Lint, run: make lint}\n"
+    )
+    steps = yaml.safe_load(wiring_git._stale_runs(text, L))["jobs"]["docs"]["steps"]
+    assert [step["run"] for step in steps] == [*todays_runs(), "make lint"]
+    assert steps[1]["continue-on-error"] is True
+
+
+def test_an_earlier_script_keeps_a_crlf_files_newlines() -> None:
+    check, _ = rc6_runs()
+    script = "".join(f"          {line}\n" for line in check.removesuffix("\n").split("\n"))
+    text = f"jobs:\n  docs:\n    steps:\n      - name: Docs check\n        run: |\n{script}      - run: make lint\n"
+    out = wiring_git._stale_runs(text.replace("\n", "\r\n"), L)
+    assert "\n" not in out.replace("\r\n", "")
+    steps = yaml.safe_load(out)["jobs"]["docs"]["steps"]
+    assert [step["run"] for step in steps] == [todays_runs()[0], "make lint"]
+
+
+def test_a_script_an_anchor_names_is_replaced_once() -> None:
+    check, _ = rc6_runs()
+    text = (
+        "jobs:\n  docs:\n    steps:\n"
+        f"      - name: Docs check\n        run: &check {json.dumps(check)}\n"
+        "      - name: Docs check again\n        run: *check\n"
+    )
+    steps = yaml.safe_load(wiring_git._stale_runs(text, L))["jobs"]["docs"]["steps"]
+    assert [step["run"] for step in steps] == [todays_runs()[0]] * 2
 
 
 @pytest.mark.parametrize("rel", [WORKFLOW, OURS])

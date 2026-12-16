@@ -83,8 +83,9 @@ _RECORD_FILE = re.compile(r'(?<=/stack-intel\}/latest-)\d+\.\d+(?=")')
 # What `stack-intel --version` printed, after the name, that is not a version: nothing, or a character no
 # version holds (uv's own words, a stray line).
 _NOT_VERSION = "''|*[!0-9A-Za-z.+!-]*"
-# The values uv reads as true in `UV_OFFLINE`.
-_TRUE = "1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]"
+# The values uv reads as true in `UV_OFFLINE` (clap's boolish values, in any case).
+_TRUE_VALUES = ("y", "yes", "t", "true", "on", "1")
+_TRUE = "|".join("".join(f"[{c.upper()}{c}]" if c.isalpha() else c for c in value) for value in _TRUE_VALUES)
 _NOTE = (
     '[ "$how" != unlocked ] || '
     'echo "stack-intel $v: its locked dependencies could not be installed; running it unlocked" >&2'
@@ -161,9 +162,13 @@ class Launcher:
         """``FETCH``: learn the newest version, download it locked and record ``V locked`` in ``$m``; when uv
         finds no solution for its locked set, record ``V unlocked`` (``U --version`` downloaded it). Any other
         failure (offline, the network) leaves the record as it was and prints uv's error. The record is
-        replaced whole, so a line never reads half of one. Under ``UV_OFFLINE`` it does nothing: resolved
-        against the cached index, a locked set that would install finds no solution."""
-        no_solution = 'case $e in *"No solution found"*) how=unlocked;; *) printf \'%s\\n\' "$e" >&2; false;; esac'
+        replaced whole, so a line never reads half of one. Under ``UV_OFFLINE`` it does nothing, and a "no
+        solution" that uv's hint puts down to a disabled network (``offline = true`` in ``uv.toml``) counts as a
+        failure: resolved against the cached index, a locked set that would install finds no solution."""
+        no_solution = (
+            'case $e in *"network was disabled"*) false;; *"No solution found"*) how=unlocked;; '
+            "*) printf '%s\\n' \"$e\" >&2; false;; esac"
+        )
         return (
             f"case ${{UV_OFFLINE:-}} in {_TRUE}) false;; esac && "
             f"v=$({self.unlocked} --version) && v=${{v#{PACKAGE} }} && case $v in {_NOT_VERSION}) false;; esac && "
@@ -242,7 +247,7 @@ class Launcher:
             f"  {self.learned()} {args}\n"
             "else\n"
             """  [ -z "$e" ] || printf '%s\\n' "$e" >&2\n"""
-            """  case $e in *"No solution found"*) ;; *) exit 1;; esac\n"""
+            """  case $e in *"network was disabled"*) exit 1;; *"No solution found"*) ;; *) exit 1;; esac\n"""
             '  echo "::warning::stack-intel $v: its locked dependencies could not be installed; running it unlocked"\n'
             f"  {self.learned(locked=False)} {args}\n"
             "fi"
@@ -387,7 +392,7 @@ def prove(launcher: Launcher) -> str | None:
     learns the newest version, else uv's first error line."""
     if shutil.which("uvx") is None:
         return "uvx is not on PATH (install uv: https://docs.astral.sh/uv/)"
-    if os.environ.get("UV_OFFLINE", "").lower() in ("1", "true", "yes", "on"):
+    if os.environ.get("UV_OFFLINE", "").lower() in _TRUE_VALUES:
         return "UV_OFFLINE is set, so the newest release cannot be learned; unset it for init"
     try:
         out = subprocess.run(

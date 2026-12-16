@@ -399,6 +399,9 @@ def _named_runs(text: str) -> dict[str, str]:
     return found
 
 
+_PROPERTIES = re.compile(r"(?:[&!]\S*[ \t]+)+")
+
+
 def _stale_runs(text: str, at: Launcher) -> str:
     """``text`` with each ``run`` script that equals one an earlier template wrote, launchers aside, replaced
     by the script today's template has in the step of the same name; the rest of the file keeps its bytes. A
@@ -413,18 +416,27 @@ def _stale_runs(text: str, at: Launcher) -> str:
         for form in template_snapshots.workflows()
         for name, run in _named_runs(form).items()
     }
-    edits: list[tuple[int, int, str]] = []
-    for key, value, _ in _step_runs(node):
+    newline = "\r\n" if "\r\n" in text else "\n"
+    # By span: a script an anchor names and aliases reuse is one node, written once.
+    edits: dict[tuple[int, int], str] = {}
+    for key, value, step in _step_runs(node):
         new = today.get(earlier.get(value.value, ""))
         if new is None or new == value.value:
             continue
-        indent = " " * (key.start_mark.column + 2)
-        block = "|" + ("" if new.endswith("\n") else "-") + "\n"
-        block += "".join(f"{indent}{line}\n" for line in new.removesuffix("\n").split("\n"))
         start, end = value.start_mark.index, value.end_mark.index
-        edits.append((start, end, block if text[end - 1 : end] == "\n" else block.removesuffix("\n")))
-    for start, end, block in reversed(edits):
-        text = text[:start] + block + text[end:]
+        # The node's span starts at its anchor or tag, which the aliases and the reader still need.
+        if prefix := _PROPERTIES.match(text, start):
+            start = prefix.end()
+        if step.flow_style:
+            # A block scalar cannot stand inside `{...}`; a JSON string is a YAML double-quoted one.
+            edits[start, end] = json.dumps(new)
+            continue
+        indent = " " * (key.start_mark.column + 2)
+        block = "|" + ("" if new.endswith("\n") else "-") + newline
+        block += "".join(f"{indent}{line}{newline}" for line in new.removesuffix("\n").split("\n"))
+        edits[start, end] = block if text[end - 1 : end] == "\n" else block.removesuffix(newline)
+    for (start, end), replacement in sorted(edits.items(), reverse=True):
+        text = text[:start] + replacement + text[end:]
     return text
 
 

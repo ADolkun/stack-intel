@@ -50,11 +50,12 @@ def test_the_launcher_forms() -> None:
     assert P.learned(offline=True, locked=False) == 'uvx --offline -p 3.15 stack-intel=="$v"'
     assert P.record == 'm="${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.15"'
     assert P.fetch == (
-        "case ${UV_OFFLINE:-} in 1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) false;; esac && "
+        "case ${UV_OFFLINE:-} in [Yy]|[Yy][Ee][Ss]|[Tt]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) false;; esac && "
         "v=$(uvx -p 3.15 stack-intel@latest --version) && v=${v#stack-intel } && "
         "case $v in ''|*[!0-9A-Za-z.+!-]*) false;; esac && "
         "{ e=$(uvx -p 3.15 'stack-intel[locked]=='\"$v\" --version 2>&1 >/dev/null) && how=locked || "
-        'case $e in *"No solution found"*) how=unlocked;; *) printf \'%s\\n\' "$e" >&2; false;; esac; } && '
+        'case $e in *"network was disabled"*) false;; *"No solution found"*) how=unlocked;; '
+        "*) printf '%s\\n' \"$e\" >&2; false;; esac; } && "
         'mkdir -p "${m%/*}" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m"'
     )
     assert P.refresh == f"({{ {P.fetch}; }} </dev/null >/dev/null 2>&1 &)"
@@ -359,7 +360,7 @@ def wait_for(path: Path, text: str) -> None:
     raise AssertionError(f"{path} never held {text!r}")
 
 
-@pytest.mark.parametrize("value", ["1", "true", "YES", "on"])
+@pytest.mark.parametrize("value", ["1", "true", "YES", "on", "y", "T"])
 def test_under_uv_offline_a_fetch_leaves_the_record_as_it_was(fake_uvx: Path, tmp_path: Path, value: str) -> None:
     """Resolved against the cached index, a locked set that would install finds no solution."""
     record = write(tmp_path / "cache" / "latest-3.14", "1.0.0 locked\n")
@@ -388,6 +389,23 @@ def test_a_fetch_or_ci_that_reads_no_version_changes_nothing(fake_uvx: Path, tmp
 def test_ci_prints_no_blank_line_when_uv_said_nothing(fake_uvx: Path, tmp_path: Path) -> None:
     out = sh(L.ci("doc-check"), fake_uvx, tmp_path, LOCKED_NETWORK_FAILS="1", FAIL_QUIETLY="1")
     assert (out.returncode, out.stderr) == (1, "")
+
+
+def test_a_no_solution_uv_puts_down_to_a_disabled_network_leaves_the_record_as_it_was(
+    fake_uvx: Path, tmp_path: Path
+) -> None:
+    """``offline = true`` in ``uv.toml``: the locked set resolved against the cached index finds no solution,
+    and uv's hint says why."""
+    record = write(tmp_path / "cache" / "latest-3.14", "1.0.0 locked\n")
+    disabled = (
+        "error: No solution found when resolving tool dependencies:\n"
+        "hint: Packages were unavailable because the network was disabled."
+    )
+    out = sh(f"{L.record}; {L.fetch}", fake_uvx, tmp_path, LOCKED_FAILS="1", LOCKED_MESSAGE=disabled)
+    assert out.returncode != 0
+    assert record.read_text() == "1.0.0 locked\n"
+    ci = sh(L.ci("doc-check"), fake_uvx, tmp_path, LOCKED_FAILS="1", LOCKED_MESSAGE=disabled)
+    assert ci.returncode == 1 and "ran unlocked" not in ci.stdout
 
 
 def test_a_network_failure_leaves_the_record_as_it_was(fake_uvx: Path, tmp_path: Path) -> None:
