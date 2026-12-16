@@ -41,6 +41,7 @@ _BUILTINS = frozenset(dir(builtins))
 _IMPORT_KINDS = frozenset({"import", "from_import", "star_import"})
 # Why a container name has no value: a use that may change it in place.
 ESCAPED_REASON = "may be changed in place: used where it is aliased, stored, returned or passed on"
+IMPORT_CYCLE_REASON = "rebound in a module an import cycle may read before it has run to its end"
 _SEQUENCE_BUILTINS = frozenset({"builtins.list", "builtins.tuple"})
 # Binding kinds whose value is not an expression the evaluator can follow.
 _OPAQUE_KINDS = {
@@ -85,6 +86,11 @@ class ValueSources(Protocol):
 
     def escaped_elsewhere(self, module: str, name: str) -> bool:
         """Whether another module uses ``module.name`` anywhere but where its value is only read."""
+        ...
+
+    def import_cycle(self, reader: str, module: str) -> bool:
+        """Whether ``reader`` may run while ``module`` is still being imported, so it may read a name of
+        ``module`` before its last binding has run."""
         ...
 
     def text(self, module: str, node: ast.AST, limit: int = 200) -> str: ...
@@ -237,7 +243,7 @@ class ValueEvaluator:
                 # `from . import sub` in a package's own __init__ imports the submodule.
                 sub = f"{module}.{binding.imported_name or name}"
                 return [ModuleRef(sub) if self.sources.has_module(sub) else Unknown("missing module", sub)]
-            return self._import_member(binding.imported_from, binding.imported_name or name)
+            return self._import_member(binding.imported_from, binding.imported_name or name, reader=module)
         if kind == "star_import":
             source = binding.imported_from
             if source is None:
@@ -256,7 +262,7 @@ class ValueEvaluator:
                 and self.sources.changed_elsewhere(source, "__all__") is None
             ):
                 return []
-            return self._import_member(source, name, star=True)
+            return self._import_member(source, name, reader=module, star=True)
         return [Unknown(f"binding kind {kind}", name)]
 
     def _module_target(self, dotted: str) -> Target:
@@ -266,9 +272,11 @@ class ValueEvaluator:
             return Unknown(self.sources.unseen_reason(dotted) or "missing module", dotted)
         return External(dotted)
 
-    def _import_member(self, source: str, name: str, *, star: bool = False) -> list[Target]:
-        """``from source import name``: the module's binding, else its submodule."""
+    def _import_member(self, source: str, name: str, *, reader: str, star: bool = False) -> list[Target]:
+        """``from source import name`` run in ``reader``: the module's binding, else its submodule."""
         if self.sources.module(source) is not None:
+            if (early := self._read_early(reader, source, name)) is not None:
+                return [early]
             targets = self.resolve_name(source, name, None)
             unbound = len(targets) == 1 and isinstance(targets[0], Unknown) and targets[0].reason == "unbound"
             if not unbound:
@@ -324,9 +332,18 @@ class ValueEvaluator:
                 out.append(target)
         return _unique(out)
 
+    def _read_early(self, reader: str, module: str, name: str) -> Unknown | None:
+        """A name ``module`` binds more than once, read at import by a module of its import cycle: which
+        binding it sees depends on which of them Python imports first."""
+        if len(self.sources.scope(module).bindings.get(name, ())) > 1 and self.sources.import_cycle(reader, module):
+            return Unknown(IMPORT_CYCLE_REASON, f"{module}.{name}")
+        return None
+
     def _attribute(self, base: Target, attr: str, loc: Located) -> list[Target]:
         if isinstance(base, ModuleRef):
             if self.sources.module(base.name) is not None:
+                if loc.at is not None and (early := self._read_early(loc.module, base.name, attr)) is not None:
+                    return [early]
                 targets = self.resolve_name(base.name, attr, None)
                 if not (len(targets) == 1 and isinstance(targets[0], Unknown) and targets[0].reason == "unbound"):
                     return self._follow(targets)

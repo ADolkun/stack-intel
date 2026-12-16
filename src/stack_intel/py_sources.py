@@ -32,13 +32,17 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from stack_intel import code_paths, py_escapes
 from stack_intel.ast_nodes import ExprCtx, FunctionNode, body_nodes, evaluated_children, literal_strings, start_position
 from stack_intel.backend_model import Binding, BindingKind, PyModule
 from stack_intel.code_paths import FileStamp, SourceFile
+from stack_intel.code_words import CodeWords, python_tree_words
 from stack_intel.problems import Problem, diagnostic, limitation
+
+if TYPE_CHECKING:
+    from stack_intel.module_changes import ChangesElsewhere, WordIndex
 
 STAGE = "load backend sources"
 
@@ -294,8 +298,6 @@ def resolve_relative(module: str, is_package: bool, level: int, target: str | No
 # The analysing interpreter's list, which may differ from the app's by a module added or removed
 # in another Python version.
 _STDLIB_NAMES = frozenset(sys.stdlib_module_names) | frozenset(sys.builtin_module_names)
-
-CHANGED_ELSEWHERE = "changed in place by another module"
 
 NAMESPACE_REASON = (
     "a top-level directory without __init__.py, which Python imports only when no installed package "
@@ -1540,6 +1542,19 @@ class _CacheEntry:
     module: PyModule
 
 
+@dataclass(frozen=True)
+class _ModuleFile:
+    """A loaded module as ``module_changes.ModuleFile``."""
+
+    name: str
+    rel: str
+    words: CodeWords
+
+    @property
+    def key(self) -> str:
+        return self.name
+
+
 class PySources:
     """Every module of one backend package, or with ``package`` None of every top-level module and
     regular package under ``import_root`` (``FlatTops``), loaded with per-step diagnostics.
@@ -1568,8 +1583,11 @@ class PySources:
         self.problems: tuple[Problem, ...] = ()
         self.changed: frozenset[str] = frozenset()
         self._known: frozenset[str] = frozenset()
-        self._changed_elsewhere: dict[tuple[str, str], str | None] = {}
-        self._escaped_elsewhere: dict[tuple[str, str], bool] = {}
+        self._elsewhere: ChangesElsewhere[_ModuleFile] | None = None
+        self._words: dict[str, tuple[PyModule, CodeWords]] = {}
+        self._word_index: WordIndex[_ModuleFile] | None = None
+        self._files_by_name: dict[str, _ModuleFile] | None = None
+        self._cycles: dict[str, int] | None = None
         self._shared: SharedModules | None = None
         self._tops: FlatTops | None = None
         self._unread: dict[str, str] = {}
@@ -1628,8 +1646,11 @@ class PySources:
         self.changed = frozenset(changed)
         self._known = frozenset(self._module_prefixes(self.modules))
         self._scopes = {name: v for name, v in self._scopes.items() if self.modules.get(name) is v[0]}
-        self._changed_elsewhere = {}
-        self._escaped_elsewhere = {}
+        self._words = {name: v for name, v in self._words.items() if self.modules.get(name) is v[0]}
+        self._elsewhere = None
+        self._word_index = None
+        self._files_by_name = None
+        self._cycles = None
         return self
 
     @staticmethod
@@ -1750,41 +1771,134 @@ class PySources:
         return scope
 
     def changed_elsewhere(self, module: str, name: str) -> str | None:
-        """Why another module may have changed ``module.name`` in place, through
-        ``from module import name`` or ``import module`` (``name.append(...)``,
-        ``module.name[k] = v``, ``module.name = v``, ...); None when none does."""
-        key = (module, name)
-        if key in self._changed_elsewhere:
-            return self._changed_elsewhere[key]
-        names = self.scope(module).mutations().aliases.get(name, (name,)) if module in self.modules else (name,)
-        found = any(
-            changes_target(self.scope(other), f"{module}.{alias}")
-            for alias in names
-            for other in self._spelling(alias)
-            if other != module
-        )
-        reason = CHANGED_ELSEWHERE if found else None
-        self._changed_elsewhere[key] = reason
-        return reason
+        """Why another module of the package may change ``module.name`` in place or rebind it
+        (``module_changes``); None when none does."""
+        return self._changes().changed_elsewhere(module, name)
 
     def escaped_elsewhere(self, module: str, name: str) -> bool:
         """Whether another module uses ``module.name`` anywhere but where its
         value is only read: through ``from module import name`` (under any
         name, also re-exported), ``import module`` or a star import."""
-        key = (module, name)
-        cached = self._escaped_elsewhere.get(key)
-        if cached is None:
-            targets = {f"{m}.{n}" for m, n in import_aliases(module, name, self.scope, lambda _name: self.modules)}
-            cached = any(uses_any(self.scope(other), targets) for other in self.modules)
-            self._escaped_elsewhere[key] = cached
-        return cached
+        return self._changes().escaped_elsewhere(module, name)
 
-    def _spelling(self, name: str) -> Iterator[str]:
-        """The modules whose text holds ``name``: only they can change it through an import of it."""
-        return (other for other, mod in self.modules.items() if name in mod.text)
+    def import_cycle(self, reader: str, module: str) -> bool:
+        """Whether ``reader`` and ``module`` import each other, directly or through other modules of the
+        package, by any import statement: in a function body or lazy ones too, since either may run while
+        the other is still being imported."""
+        if self._cycles is None:
+            self._cycles = _import_components(self.modules, self.resolve_import)
+        component = self._cycles.get(reader)
+        return reader != module and component is not None and component == self._cycles.get(module)
+
+    def _changes(self) -> ChangesElsewhere[_ModuleFile]:
+        if self._elsewhere is None:
+            from stack_intel.module_changes import ChangesElsewhere  # deferred: it imports this module
+
+            self._elsewhere = ChangesElsewhere(self)
+        return self._elsewhere
+
+    # ── ModuleHost ───────────────────────────────────────────────────────
+
+    def own_file(self, module: str) -> _ModuleFile | None:
+        return self._module_files().get(module)
+
+    def module_scope(self, module: str) -> ModuleScope | None:
+        return self.scope(module) if module in self.modules else None
+
+    def file_scope(self, file: _ModuleFile) -> ModuleScope | None:
+        return self.module_scope(file.name)
+
+    def word_spellers(self, word: str) -> list[_ModuleFile]:
+        if self._word_index is None:
+            from stack_intel.module_changes import WordIndex  # deferred: it imports this module
+
+            self._word_index = WordIndex([(f.words.words, f) for f in self._module_files().values()])
+        return self._word_index.get(word)
+
+    def readings(self, dotted: str) -> Iterator[str]:
+        yield dotted
+
+    def full_names(self, module: str) -> Iterator[str]:
+        """None: Python imports a module under another dotted name as another module object."""
+        return iter(())
+
+    def opaque_spellers(self, word: str) -> list[str]:
+        """None: a file that does not parse is no module, and an oversized one is reported on its own."""
+        return []
+
+    def _module_files(self) -> dict[str, _ModuleFile]:
+        """One file per loaded module, built once per load: ``ChangesElsewhere`` tells files apart by identity."""
+        if self._files_by_name is None:
+            self._files_by_name = {
+                name: _ModuleFile(name, mod.rel, self._words_of(name, mod)) for name, mod in self.modules.items()
+            }
+        return self._files_by_name
+
+    def _words_of(self, name: str, mod: PyModule) -> CodeWords:
+        held = self._words.get(name)
+        if held is not None and held[0] is mod:
+            return held[1]
+        words = python_tree_words(mod.tree)
+        self._words[name] = (mod, words)
+        return words
 
     def text(self, module: str, node: ast.AST, limit: int = 200) -> str:
         return module_text(self.modules.get(module), node, limit)
+
+
+def _import_components(
+    modules: Mapping[str, PyModule], resolve: Callable[[str, int, str | None], str | None]
+) -> dict[str, int]:
+    """The strongly connected component of each module in the graph of every import statement anywhere in
+    it, to modules in ``modules`` (Tarjan's algorithm, iterative)."""
+    edges: dict[str, list[str]] = {}
+    for name, mod in modules.items():
+        targets: set[str] = set()
+        for node in ast.walk(mod.tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    targets.update(_module_and_parents(alias.name))
+            elif isinstance(node, ast.ImportFrom):
+                base = resolve(name, node.level or 0, node.module)
+                if base is not None:
+                    targets.update(_module_and_parents(base))
+                    targets.update(f"{base}.{alias.name}" for alias in node.names)
+        edges[name] = sorted(t for t in targets if t in modules and t != name)
+    index: dict[str, int] = {}
+    low: dict[str, int] = {}
+    component: dict[str, int] = {}
+    stack: list[str] = []
+    on_stack: set[str] = set()
+    for root in modules:
+        if root in index:
+            continue
+        work = [(root, 0)]
+        while work:
+            node, i = work.pop()
+            if i == 0:
+                index[node] = low[node] = len(index)
+                stack.append(node)
+                on_stack.add(node)
+            successors = edges[node]
+            if i < len(successors):
+                work.append((node, i + 1))
+                nxt = successors[i]
+                if nxt not in index:
+                    work.append((nxt, 0))
+                elif nxt in on_stack:
+                    low[node] = min(low[node], index[nxt])
+                continue
+            if low[node] == index[node]:
+                while True:
+                    member = stack.pop()
+                    on_stack.discard(member)
+                    component[member] = index[node]
+                    if member == node:
+                        break
+            if work:
+                parent = work[-1][0]
+                low[parent] = min(low[parent], low[node])
+    return component
 
 
 def module_text(mod: PyModule | None, node: ast.AST, limit: int = 200) -> str:
@@ -1795,48 +1909,6 @@ def module_text(mod: PyModule | None, node: ast.AST, limit: int = 200) -> str:
         except _UNPARSE_ERRORS:
             return f"<{type(node).__name__}>"
     return source_text(mod, node, limit)
-
-
-def import_aliases(
-    module: str, name: str, scope: Callable[[str], ModuleScope], importers: Callable[[str], Iterable[str]]
-) -> set[tuple[str, str]]:
-    """``module.name`` and every ``(module, name)`` that imports it, directly or
-    through other imports. ``importers(local)`` names the modules that may import
-    a name spelled ``local``; ``scope`` gives a module's scope."""
-    found = {(module, name)}
-    todo = [(module, name)]
-    while todo:
-        source, imported = todo.pop()
-        for other in importers(imported):
-            for local, bindings in scope(other).bindings.items():
-                if (other, local) not in found and any(
-                    b.kind == "from_import" and b.imported_from == source and b.imported_name == imported
-                    for b in bindings
-                ):
-                    found.add((other, local))
-                    todo.append((other, local))
-    return found
-
-
-def uses_any(scope: ModuleScope, targets: AbstractSet[str]) -> bool:
-    """Whether the module has a use (``py_escapes``) of a dotted name in
-    ``targets``, of something under one, or of a module above one."""
-    for root, attrs in scope.escapes().refs:
-        for base in import_bases(scope, root):
-            dotted = ".".join((base, *attrs))
-            if any(dotted == t or dotted.startswith(t + ".") or t.startswith(dotted + ".") for t in targets):
-                return True
-    return False
-
-
-def changes_target(scope: ModuleScope, target: str) -> bool:
-    """Whether the module changes the dotted ``target`` in place through an import of it."""
-    for root, attrs in scope.mutation_receivers():
-        for base in bound_import_bases(scope, root):
-            dotted = ".".join((base, *attrs))
-            if dotted == target or dotted.startswith(target + "."):
-                return True
-    return False
 
 
 def bound_import_bases(scope: ModuleScope, root: str) -> list[str]:

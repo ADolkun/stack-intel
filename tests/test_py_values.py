@@ -11,7 +11,7 @@ import pytest
 
 from stack_intel.backend_model import Def, External, Located, ModuleRef, Unknown, Value
 from stack_intel.py_sources import PySources
-from stack_intel.py_values import ESCAPED_REASON, ValueEvaluator
+from stack_intel.py_values import ESCAPED_REASON, IMPORT_CYCLE_REASON, ValueEvaluator
 
 
 def evaluator(tmp_path: Path, files: dict[str, str], **kwargs) -> ValueEvaluator:
@@ -393,10 +393,119 @@ def test_a_value_changed_in_place_has_no_value(tmp_path: Path) -> None:
     assert ev.sequence(expr(ev, "pkg.m", "COMMON")) == Unknown("changed in place", "COMMON")
     assert ev.mapping(expr(ev, "pkg.m", "OPTS")) == Unknown("changed in place", "OPTS")
     assert ev.sequence(expr(ev, "pkg.m", "LATER_LIST")) == Unknown("changed in place", "LATER_LIST")
-    assert ev.string(expr(ev, "pkg.m", "LATER")) == Unknown("changed in place by another module", "pkg.m.LATER")
+    assert ev.string(expr(ev, "pkg.m", "LATER")) == Unknown(
+        "changed in place by another module (pkg/other.py:3)", "pkg.m.LATER"
+    )
     assert ev.string(expr(ev, "pkg.m", "PREFIX")) == "/p"
     # Name resolution itself is unchanged: routers and dependencies still resolve.
     assert [type(t).__name__ for t in ev.resolve_name("pkg.m", "COMMON", None)] == ["Value"]
+
+
+REBOUND = {
+    **BASE,
+    "pkg/m.py": 'PREFIX = "/p"\nOTHER = "/o"\n',
+    "pkg/other.py": 'PREFIX = "/q"\n',
+    "pkg/api/__init__.py": "from pkg import m as c\n",
+    "pkg/routes.py": "from pkg.m import PREFIX\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("patch", "reason"),
+    [
+        (
+            'import pkg.m\nvars(pkg.m)["PREFIX"] = "/x"\n',
+            "handed on by another module (pkg/patch.py:2)",
+        ),
+        ('import pkg.other\nvars(pkg.other)["PREFIX"] = "/x"\n', None),
+        (
+            'import sys\nsys.modules["pkg.m"].PREFIX = "/x"\n',
+            "looked up by name by another module (pkg/patch.py:2)",
+        ),
+        ('import sys\nsys.modules["pkg.m"].OTHER = "/x"\n', None),
+        (
+            'import pkg.m\n\ndef setup(mod):\n    mod.PREFIX = "/x"\n\nsetup(pkg.m)\n',
+            "handed on by another module (pkg/patch.py:6)",
+        ),
+        ('import pkg.other\n\ndef setup(mod):\n    mod.PREFIX = "/x"\n\nsetup(pkg.other)\n', None),
+        (
+            'from pkg import m as alias\nalias.PREFIX = "/x"\n',
+            "changed in place by another module (pkg/patch.py:2)",
+        ),
+        (
+            'import pkg.m as alias\nalias.PREFIX = "/x"\n',
+            "changed in place by another module (pkg/patch.py:2)",
+        ),
+        (
+            'import pkg.api\npkg.api.c.PREFIX = "/x"\n',
+            "changed in place by another module (pkg/patch.py:2)",
+        ),
+        ('from pkg import m as alias\nalias.OTHER = "/x"\n', None),
+    ],
+    ids=[
+        "vars",
+        "vars_of_another_module",
+        "sys_modules",
+        "sys_modules_another_name",
+        "module_passed_to_a_function",
+        "another_module_passed_to_a_function",
+        "from_import_under_another_name",
+        "import_under_another_name",
+        "package_reexport",
+        "alias_another_name",
+    ],
+)
+def test_a_constant_rebound_out_of_sight_has_no_value(tmp_path: Path, patch: str, reason: str | None) -> None:
+    ev = evaluator(tmp_path, {**REBOUND, "pkg/patch.py": patch})
+    found = ev.string(expr(ev, "pkg.routes", "PREFIX"))
+    assert found == ("/p" if reason is None else Unknown(reason, "pkg.m.PREFIX"))
+
+
+@pytest.mark.parametrize(
+    ("patch", "changed"),
+    [
+        ('from pkg.barrel import KW\nKW["name"] = "y"\n', True),
+        ('from pkg.barrel import OTHER\nOTHER["name"] = "y"\n', False),
+    ],
+    ids=["the_container", "another_container"],
+)
+def test_a_container_changed_through_a_star_reexport_has_no_value(tmp_path: Path, patch: str, changed: bool) -> None:
+    ev = evaluator(
+        tmp_path,
+        {
+            **BASE,
+            "pkg/m.py": 'KW = {"name": "x"}\n',
+            "pkg/n.py": 'OTHER = {"name": "x"}\n',
+            "pkg/barrel.py": "from pkg.m import *\nfrom pkg.n import *\n",
+            "pkg/patch.py": patch,
+        },
+    )
+    found = ev.mapping(expr(ev, "pkg.m", "KW"))
+    if changed:
+        assert found == Unknown("changed in place by another module (pkg/patch.py:2)", "pkg.m.KW")
+    else:
+        assert not isinstance(found, Unknown)
+
+
+@pytest.mark.parametrize(
+    ("a", "read", "cycle"),
+    [
+        ('PREFIX = "/one"\nimport pkg.b\nPREFIX = "/two"\n', "from pkg.a import PREFIX\nuse = PREFIX\n", True),
+        ('PREFIX = "/one"\nimport pkg.b\nPREFIX = "/two"\n', "import pkg.a\nuse = pkg.a.PREFIX\n", True),
+        (
+            'PREFIX = "/one"\n\ndef load():\n    import pkg.b\n\nload()\nPREFIX = "/two"\n',
+            "from pkg.a import PREFIX\nuse = PREFIX\n",
+            True,
+        ),
+        ('PREFIX = "/one"\nimport pkg.c\nPREFIX = "/two"\n', "from pkg.a import PREFIX\nuse = PREFIX\n", False),
+        ('import pkg.b\nPREFIX = "/two"\n', "from pkg.a import PREFIX\nuse = PREFIX\n", False),
+    ],
+    ids=["from_import", "module_attribute", "import_in_a_function", "no_cycle", "bound_once"],
+)
+def test_a_name_rebound_around_an_import_cycle_has_no_value(tmp_path: Path, a: str, read: str, cycle: bool) -> None:
+    ev = evaluator(tmp_path, {**BASE, "pkg/a.py": a, "pkg/b.py": read, "pkg/c.py": ""})
+    found = ev.string(Located("pkg.b", ast.parse("use", mode="eval").body, 2))
+    assert found == (Unknown(IMPORT_CYCLE_REASON, "pkg.a.PREFIX") if cycle else "/two")
 
 
 def test_an_instance_attribute_set_at_runtime_has_no_value(tmp_path: Path) -> None:

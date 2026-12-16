@@ -483,7 +483,7 @@ def test_spellers_match_a_scan_of_every_file_before_and_after_the_word_index_is_
             if rng.random() < 0.5:
                 assert modules.spellers(words) == {w: _reference_spellers(modules, w) for w in words}
             for word in words:
-                assert modules._spellers(word) == [
+                assert modules.word_spellers(word) == [
                     f for f in modules._all if f.words is not None and word in f.words.words
                 ]
         switched["modules"] |= modules._module_words.complete
