@@ -312,7 +312,7 @@ class RepoModules:
             return []
         held = self._edges.get(file.key)
         if held is None or held[0] is not parsed:
-            held = self._edges[file.key] = (parsed, import_edges(self._scope(file, parsed)))
+            held = self._edges[file.key] = (parsed, import_edges(self._scope(file, parsed), module))
         return [name for target in held[1] for name in self.readings(target) if name in self._files]
 
     # ── ModuleHost ───────────────────────────────────────────────────────

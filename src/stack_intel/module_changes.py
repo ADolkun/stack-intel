@@ -417,11 +417,13 @@ class ImportCycles:
                 low[parent] = min(low[parent], low[node])
 
 
-def import_edges(scope: ModuleScope) -> frozenset[str]:
-    """Every module an import statement anywhere in the module may import, a function body or a lazy
+def import_edges(scope: ModuleScope, module: str) -> frozenset[str]:
+    """Every module an import statement anywhere in ``module`` may import, a function body or a lazy
     import included, with the packages above it; also ``importlib.import_module`` and ``__import__`` of a
-    literal name. An ``if TYPE_CHECKING:`` body never runs, so it is left out."""
+    literal name. An ``if TYPE_CHECKING:`` body never runs, so it is left out, and so is a package above
+    a from-import's source that is also above ``module``: Python ran it before ``module`` started."""
     tree = scope.module.tree
+    above = frozenset(_prefixes(module))
     static = static_names(tree, nested=True)
     imports = module_imports(tree)
     found: set[str] = set()
@@ -442,7 +444,7 @@ def import_edges(scope: ModuleScope) -> frozenset[str]:
         elif isinstance(node, ast.ImportFrom):
             source = scope.resolve_import(node.level or 0, node.module)
             if source is not None:
-                found.update(_prefixes(source))
+                found.update(p for p in _prefixes(source) if p == source or p not in above)
                 found.update(f"{source}.{alias.name}" for alias in node.names if alias.name != "*")
         elif isinstance(node, ast.Call) and (named := _imported_by_call(node, imports)) is not None:
             found.update(_prefixes(named))

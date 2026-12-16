@@ -333,15 +333,21 @@ class ValueEvaluator:
         return _unique(out)
 
     def _read_early(self, reader: str, module: str, name: str) -> Unknown | None:
-        """A name ``module`` binds more than once (a star import counts as a binding of any name), read by a
+        """A name ``module`` binds more than once (a star import that may export it counts), read by a
         module of its import cycle: which binding it sees at import depends on which of them Python imports
         first. A read after import is held to it too, since a function body or class body may run at import."""
         scope = self.sources.scope(module)
-        if len(scope.bindings.get(name, ())) + len(scope.star_imports) > 1 and self.sources.import_cycle(
-            reader, module
-        ):
+        stars = sum(1 for star in scope.star_imports if self._may_export(star.imported_from, name))
+        if len(scope.bindings.get(name, ())) + stars > 1 and self.sources.import_cycle(reader, module):
             return Unknown(IMPORT_CYCLE_REASON, f"{module}.{name}")
         return None
+
+    def _may_export(self, source: str | None, name: str) -> bool:
+        """Whether ``from source import *`` may bind ``name``: unless its exports are known and lack it."""
+        if source is None or self.sources.module(source) is None:
+            return True
+        exports = self.sources.scope(source).exports()
+        return exports is None or name in exports or self.sources.changed_elsewhere(source, "__all__") is not None
 
     def _attribute(self, base: Target, attr: str, loc: Located) -> list[Target]:
         if isinstance(base, ModuleRef):

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from stack_intel.backend_model import Def, External, Located, ModuleRef, Unknown, Value
+from stack_intel.module_changes import ImportCycles
 from stack_intel.py_sources import PySources
 from stack_intel.py_values import ESCAPED_REASON, IMPORT_CYCLE_REASON, ValueEvaluator
 
@@ -626,6 +627,24 @@ FROM_A = "from pkg.a import PREFIX\nuse = PREFIX\n"
             "pkg.d",
             False,
         ),
+        (
+            {
+                "base": '__all__ = ["OTHER"]\nOTHER = "/o"\nPREFIX = "/one"\n',
+                "a": 'from pkg.base import *\nimport pkg.b\nPREFIX = "/two"\n',
+                "b": FROM_A,
+            },
+            "pkg.b",
+            False,
+        ),
+        (
+            {
+                "base": '__all__ = ["PREFIX"]\nPREFIX = "/one"\n',
+                "a": 'from pkg.base import *\nimport pkg.b\nPREFIX = "/two"\n',
+                "b": FROM_A,
+            },
+            "pkg.b",
+            True,
+        ),
     ],
     ids=[
         "from_import",
@@ -645,6 +664,8 @@ FROM_A = "from pkg.a import PREFIX\nuse = PREFIX\n"
         "type_checking_import",
         "three_module_cycle",
         "tail_outside_the_cycle",
+        "star_whose_exports_lack_the_name",
+        "star_whose_exports_hold_the_name",
     ],
 )
 def test_a_name_rebound_around_an_import_cycle_has_no_value(
@@ -654,6 +675,46 @@ def test_a_name_rebound_around_an_import_cycle_has_no_value(
     ev = evaluator(tmp_path, {**BASE, **{f"pkg/{name}.py": text for name, text in modules.items()}})
     found = ev.string(expr(ev, reader, "use"))
     assert found == (Unknown(IMPORT_CYCLE_REASON, "pkg.a.PREFIX") if cycle else "/two")
+
+
+@pytest.mark.parametrize(
+    ("init", "read", "expected"),
+    [
+        ("from .main import app\n", "from pkg.config import PREFIX\n", "/api"),
+        ('PREFIX = "/one"\nfrom .main import app\nPREFIX = "/two"\n', "from pkg import PREFIX\n", None),
+    ],
+    ids=["parent_package_above_both", "cycle_through_the_package"],
+)
+def test_a_package_above_the_importer_is_no_cycle_edge(
+    tmp_path: Path, init: str, read: str, expected: str | None
+) -> None:
+    ev = evaluator(
+        tmp_path,
+        {
+            "pkg/__init__.py": init,
+            "pkg/defaults.py": 'PREFIX = "/d"\n',
+            "pkg/config.py": 'from .defaults import *\nPREFIX = "/api"\n',
+            "pkg/main.py": read + "app = PREFIX\n",
+        },
+    )
+    found = ev.string(expr(ev, "pkg.main", "app"))
+    assert found == (expected if expected is not None else Unknown(IMPORT_CYCLE_REASON, "pkg.PREFIX"))
+
+
+def test_cycle_queries_of_one_load_reuse_the_finished_walk() -> None:
+    edges = {"a": ["b"], "b": ["a"], "c": ["d"], "d": ["c", "a"], "e": ["a"]}
+    asked: list[str] = []
+
+    def edges_of(module: str) -> list[str]:
+        asked.append(module)
+        return edges[module]
+
+    cycles = ImportCycles(edges_of)
+    assert cycles.same("b", "a")
+    assert cycles.same("d", "c")
+    assert not cycles.same("d", "a")
+    assert not cycles.same("e", "a")
+    assert sorted(asked) == ["a", "b", "c", "d", "e"]
 
 
 def test_an_instance_attribute_set_at_runtime_has_no_value(tmp_path: Path) -> None:

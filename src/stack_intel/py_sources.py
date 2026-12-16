@@ -1805,7 +1805,7 @@ class PySources:
         mod = self.modules[module]
         held = self._edges.get(module)
         if held is None or held[0] is not mod:
-            held = self._edges[module] = (mod, import_edges(self.scope(module)))
+            held = self._edges[module] = (mod, import_edges(self.scope(module), module))
         return [target for target in held[1] if target in self.modules]
 
     def _changes(self) -> ChangesElsewhere[_ModuleFile]:
