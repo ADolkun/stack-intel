@@ -446,7 +446,7 @@ def test_the_runtime_keeps_the_answer_until_a_python_file_changes(tmp_path: Path
     assert [e.key for e in runtime.registry_lookup().registries[0].entries] == ["b"]
 
 
-def _scaled(root: Path, n: int) -> tuple[symbol_resolve.SymbolIndex, repo_modules.RepoModules]:
+def _scaled(root: Path, n: int, *, loose: bool = False) -> tuple[symbol_resolve.SymbolIndex, repo_modules.RepoModules]:
     files = {"pkg/__init__.py": "", "pkg/spec.py": SPEC}
     files["pkg/names.py"] = "".join(f'N{i} = "k{i}"\n' for i in range(n))
     for i in range(n):
@@ -454,7 +454,10 @@ def _scaled(root: Path, n: int) -> tuple[symbol_resolve.SymbolIndex, repo_module
             f"from pkg.names import N{i}\nfrom pkg.spec import PluginSpec\n\n"
             f"P{i} = PluginSpec(name=N{i})\nALL{i} = [P{i}]\n"
         )
-    index = _index(root / str(n), files)
+        if loose:
+            # A migration's path is no module name, so the index lists it apart from the modules.
+            files[f"alembic/versions/{i:04d}_revision.py"] = f"from pkg.p{i} import P{i}\n\nUSED = [P{i}]\n"
+    index = _index(root / f"{n}{'-loose' if loose else ''}", files)
     modules = repo_modules.RepoModules(index, clock=Clock()).load()
     [found] = registries.resolve(index, modules, (PLUGIN,)).registries
     assert len(found.entries) == n and found.unresolved == ()
@@ -470,6 +473,15 @@ def test_resolution_scales_linearly_with_the_bindings(tmp_path: Path) -> None:
     scaling_check.assert_scales_linearly(lambda n: _scaled(tmp_path, n), run, 150)
 
 
+@pytest.mark.scaling
+def test_resolution_scales_linearly_beside_files_whose_path_is_no_module_name(tmp_path: Path) -> None:
+    def run(made: tuple[symbol_resolve.SymbolIndex, repo_modules.RepoModules]) -> object:
+        index, modules = made
+        return registries.resolve(index, modules.load(), (PLUGIN,))
+
+    scaling_check.assert_scales_linearly(lambda n: _scaled(tmp_path, n, loose=True), run, 150)
+
+
 # ── Review cases: each binding below was a false entry or a silent drop ──
 
 
@@ -481,6 +493,104 @@ def _found(tmp_path: Path, files: dict[str, str], registry: RegistryConfig = PLU
 
 def _summary(found: registries.Resolved) -> tuple[list[str | None], list[tuple[int, str]]]:
     return [e.key for e in found.entries], [(u.line, u.reason) for u in found.unresolved]
+
+
+def test_a_key_names_the_single_target_assignment_that_binds_its_string(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/keys.py": """\
+            import os
+            from typing import Final
+
+            A: Final = "a"
+            if os.environ.get("X"):
+                B = "b"
+            try:
+                C = "c"
+            except ImportError:
+                pass
+
+
+            class K:
+                D = "d"
+
+
+            E, F = "e", "f"
+            G = H = "g"
+            I = "i"
+            I += "j"
+            """,
+            "pkg/use.py": """\
+            from pkg.keys import A, B, C, E, F, G, H, I, K
+            from pkg.spec import PluginSpec
+
+            PA = PluginSpec(name=A)
+            PB = PluginSpec(name=B)
+            PC = PluginSpec(name=C)
+            PD = PluginSpec(name=K.D)
+            PE = PluginSpec(name=E)
+            PF = PluginSpec(name=F)
+            PG = PluginSpec(name=G)
+            PH = PluginSpec(name=H)
+            PI = PluginSpec(name=I)
+            """,
+        },
+    )
+    keys = "pkg/keys.py"
+    assert [(e.provider.bound, e.key, e.constant) for e in found.entries] == [
+        ("PA", "a", registries.Constant("A", keys, 4)),
+        ("PB", "b", registries.Constant("B", keys, 6)),
+        ("PC", "c", registries.Constant("C", keys, 8)),
+        ("PD", "d", registries.Constant("D", keys, 14)),
+        ("PE", "e", None),
+        ("PF", "f", None),
+        ("PG", "g", None),
+        ("PH", "g", None),
+    ]
+    assert _summary(found)[1] == [(12, "I: augmented assignment")]
+
+
+def test_a_nested_or_decorated_target_is_read_from_its_own_class(tmp_path: Path) -> None:
+    files = {
+        "pkg/cls.py": """\
+        from pkg.spec import PluginSpec
+
+
+        class Outer:
+            class Spec(PluginSpec):
+                pass
+
+            class Inner:
+                class Spec(PluginSpec):
+                    pass
+
+
+        def deco(cls):
+            return cls
+
+
+        @deco
+        class Decorated(PluginSpec):
+            pass
+
+
+        X = Outer.Spec(name="x")
+        Y = Outer.Inner.Spec(name="y")
+        Z = Decorated(name="z")
+        """
+    }
+    index = _index(tmp_path, {"pkg/__init__.py": "", "pkg/spec.py": SPEC, **files})
+    found = {
+        target: (f.checked.note, _summary(f))
+        for target in ("pkg.cls:Outer.Spec", "pkg.cls:Outer.Inner.Spec", "pkg.cls:Decorated")
+        for f in _resolve(index, RegistryConfig("r", "constructor", target, "name"))
+    }
+    assert found == {
+        "pkg.cls:Outer.Spec": (None, (["x"], [])),
+        "pkg.cls:Outer.Inner.Spec": (None, (["y"], [])),
+        "pkg.cls:Decorated": ("not checked: Decorated's parameters may come from @deco", (["z"], [])),
+    }
 
 
 def test_a_subclass_init_stands_for_the_key_only_when_it_passes_its_parameter_on(tmp_path: Path) -> None:
