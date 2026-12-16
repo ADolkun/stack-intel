@@ -2413,10 +2413,10 @@ def _capped(row: str, budget: int | None) -> str:
     return f"{row[: _PROTOCOL_ROW_CHARS - 1 - len(mark)]}…{mark}"
 
 
-_Section = tuple[str, list[str], queries.Page[Any], str]
+_CutList = tuple[str, list[str], queries.Page[Any], str]
 
 
-def _section_reserve(section: _Section) -> int:
+def _cut_list_reserve(section: _CutList) -> int:
     """What a list needs at least: its heading, its first row and the note for the rest."""
     head, rows, page, noun = section
     if not page.total:
@@ -2425,29 +2425,30 @@ def _section_reserve(section: _Section) -> int:
     return len(head) + 2 + first + len(omitted_note(0, page.total, noun, "  ")) + 1
 
 
-def _protocol_sections(sections: Sequence[_Section], budget: int | None, used: int) -> list[str]:
-    """The four lists in order. Under a budget, each list takes rows only while the room left still holds what
-    every later list needs at least, and a list with no room shows only its heading and note."""
+def _cut_lists(sections: Sequence[_CutList], budget: int | None, used: int) -> list[str]:
+    """Each list under its heading, with the note for the rows it leaves out. Under a budget, a list takes rows
+    only while the room left still holds what every later list needs at least, so a list with no room shows only
+    its heading and note."""
     lines: list[str] = []
     for index, (head, rows, page, noun) in enumerate(sections):
         if not page.total:
-            section = [f"{head.partition(' (')[0]}: none."]
-        else:
-            shown = rows
-            if budget is not None:
-                note = len(omitted_note(0, page.total, noun, "  ")) + 1
-                later = sum(_section_reserve(other) for other in sections[index + 1 :])
-                room = budget - _REPLY_RESERVE - used - later - len(head) - 2 - note
-                taken = 0
-                shown = []
-                for row in rows:
-                    taken += len(row) + 1
-                    if taken > room:
-                        break
-                    shown.append(row)
-            section = [f"{head}:", *shown]
-            if len(shown) < page.total:
-                section.append(omitted_note(len(shown), page.total, noun, "  "))
+            lines.append(f"{head.partition(' (')[0]}: none.")
+            used += len(lines[-1]) + 1
+            continue
+        shown = rows
+        if budget is not None:
+            note = len(omitted_note(0, page.total, noun, "  ")) + 1
+            later = sum(_cut_list_reserve(other) for other in sections[index + 1 :])
+            room = budget - _REPLY_RESERVE - used - later - len(head) - 2 - note
+            shown = []
+            for row in rows:
+                room -= len(row) + 1
+                if room < 0:
+                    break
+                shown.append(row)
+        section = [f"{head}:", *shown]
+        if len(shown) < page.total:
+            section.append(omitted_note(len(shown), page.total, noun, "  "))
         lines.extend(section)
         used += sum(len(line) + 1 for line in section)
     return lines
@@ -2491,7 +2492,7 @@ def _protocol_found(result: queries.ProtocolAnswer, budget: int | None) -> Body:
 
     undecided_reasons = [_undecided_reasons(v) for v in undecided.items]
     explicit = result.explicit
-    sections: tuple[_Section, ...] = (
+    sections: tuple[_CutList, ...] = (
         (
             f"Implementers ({implementers.total}: {explicit} explicit, {implementers.total - explicit} structural)",
             [_capped(_class_row(v.cls, _implementer_label(v)), budget) for v in implementers.items],
@@ -2521,7 +2522,7 @@ def _protocol_found(result: queries.ProtocolAnswer, budget: int | None) -> Body:
         ),
     )
     used = sum(len(line) + 1 for line in [*header, rule])
-    lines = [*header, *_protocol_sections(sections, budget, used), rule]
+    lines = [*header, *_cut_lists(sections, budget, used), rule]
 
     payload = {
         "status": result.status,
@@ -2755,47 +2756,6 @@ def _unresolved_row(u: Any, *, named: bool, budget: int | None) -> str:
         (u.text, True),
     ]
     return _fit_parts("  ", parts, budget)
-
-
-_CutList = tuple[str, list[str], queries.Page[Any], str]
-
-
-def _cut_list_reserve(section: _CutList) -> int:
-    """What a list needs at least: its heading, its first row and the note for the rest."""
-    head, rows, page, noun = section
-    if not page.total:
-        return len(head.partition(" (")[0]) + len(": none.") + 1
-    first = len(rows[0]) + 1 if rows else 0
-    return len(head) + 2 + first + len(omitted_note(0, page.total, noun, "  ")) + 1
-
-
-def _cut_lists(sections: Sequence[_CutList], budget: int | None, used: int) -> list[str]:
-    """Each list under its heading, with the note for the rows it leaves out. Under a budget, a list takes rows
-    only while the room left still holds what every later list needs at least, so a list with no room shows only
-    its heading and note."""
-    lines: list[str] = []
-    for index, (head, rows, page, noun) in enumerate(sections):
-        if not page.total:
-            lines.append(f"{head.partition(' (')[0]}: none.")
-            used += len(lines[-1]) + 1
-            continue
-        shown = rows
-        if budget is not None:
-            note = len(omitted_note(0, page.total, noun, "  ")) + 1
-            later = sum(_cut_list_reserve(other) for other in sections[index + 1 :])
-            room = budget - _REPLY_RESERVE - used - later - len(head) - 2 - note
-            shown = []
-            for row in rows:
-                room -= len(row) + 1
-                if room < 0:
-                    break
-                shown.append(row)
-        section = [f"{head}:", *shown]
-        if len(shown) < page.total:
-            section.append(omitted_note(len(shown), page.total, noun, "  "))
-        lines.extend(section)
-        used += sum(len(line) + 1 for line in section)
-    return lines
 
 
 def _suggestion_text(s: queries.KeySuggestion) -> str:
