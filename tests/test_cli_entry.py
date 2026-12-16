@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from fact_cache_repo import Checkout, run_check
 from fixture_repo import git_init, hermetic_git
+from hook_runs import UNHURRIED
 
 from stack_intel import analysis_runtime, cli, fact_store, ts_bridge
 from stack_intel.code_paths import RACY_WINDOW_NS, bytes_digest
@@ -262,8 +263,8 @@ def test_python_dash_m_goes_through_entry(repo: Path) -> None:
 
 def _hook(repo: Path, event: str, payload: dict[str, Any]) -> subprocess.CompletedProcess[bytes]:
     payload = {"session_id": "s1", "cwd": str(repo), "hook_event_name": payload.pop("name"), **payload}
-    proc = _run(ENTRY_SCRIPT, "hook", event, stdin=json.dumps(payload).encode())
-    assert proc.returncode == 0
+    proc = _run(UNHURRIED + ENTRY_SCRIPT, "hook", event, stdin=json.dumps(payload).encode())
+    assert proc.returncode == 0, proc.stderr
     return proc
 
 
