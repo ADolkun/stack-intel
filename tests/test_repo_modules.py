@@ -336,6 +336,19 @@ def test_an_oversized_file_may_change_a_name_its_text_spells(
             "looked up by name by another module (tools/patch.py:3)",
         ),
         ('import importlib\n\nfor n in NAMES:\n    importlib.import_module(n).OTHER = "/b"\n', None),
+        (
+            'import importlib\n\nimportlib.import_module("acme.billing.consts").PREFIX = "/b"\n',
+            "looked up by name by another module (tools/patch.py:3)",
+        ),
+        ('import importlib\n\nimportlib.import_module(".consts", "billing").PREFIX = "/b"\n', None),
+        (
+            'import importlib\n\nregister(importlib.import_module("billing"))\n',
+            "looked up by name by another module (tools/patch.py:3)",
+        ),
+        (
+            'import importlib\n\nregister(importlib.import_module("acme.billing"))\n',
+            "looked up by name by another module (tools/patch.py:3)",
+        ),
     ],
     ids=[
         "attribute_set",
@@ -348,6 +361,10 @@ def test_an_oversized_file_may_change_a_name_its_text_spells(
         "other_module_by_literal_name",
         "module_by_literal_name",
         "other_attribute_set",
+        "module_by_a_full_name_under_a_namespace_directory",
+        "relative_name",
+        "package_above_handed_on",
+        "package_above_by_a_full_name_handed_on",
     ],
 )
 def test_module_looked_up_by_a_computed_name(tmp_path: Path, patch: str, reason: str | None) -> None:
@@ -357,6 +374,27 @@ def test_module_looked_up_by_a_computed_name(tmp_path: Path, patch: str, reason:
         assert found == "/billing"
     else:
         assert isinstance(found, Unknown) and found.reason == reason
+
+
+@pytest.mark.parametrize(
+    ("attribute", "escapes"),
+    [("KW", True), ("OTHER", False)],
+    ids=["the_name", "another_name"],
+)
+def test_a_container_whose_name_a_looked_up_module_hands_on_is_unknown(
+    tmp_path: Path, attribute: str, escapes: bool
+) -> None:
+    root = _repo(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/reg.py": 'KW = {"name": "csv"}\n',
+            "tools/patch.py": f"import importlib\n\nregister(importlib.import_module(NAME).{attribute})\n",
+        },
+    )
+    modules = _modules(root)
+    assert isinstance(_mapping(modules, "pkg.reg", "KW"), Unknown) == escapes
+    assert modules.escaped_elsewhere("pkg.reg", "KW") == escapes
 
 
 def test_answers_do_not_depend_on_query_order(tmp_path: Path) -> None:
@@ -429,16 +467,17 @@ def test_spellers_match_a_scan_of_every_file_before_and_after_the_word_index_is_
         files.update({f"pkg/m{k}.py": f"V = [{spelling()}]\n" for k in range(rng.randint(1, 8))})
         files.update({f"root{k}/shared.py": f"V = [{spelling()}]\n" for k in range(rng.randint(0, 2))})
         files.update({f"migrations/{k}_rev.py": f"V = [{spelling()}]\n" for k in range(rng.randint(1, 4))})
-        files.update({f"gen/big{k}.py": f"V = [{spelling()}]\n" + "#" * 200 + "\n" for k in range(rng.randint(1, 3))})
-        files["gen/locked.py"] = "V = [w0]\n"
+        files.update({f"gen/big{k}.py": f"V = [{spelling()}]\n" + "#" * 200 + "\n" for k in range(rng.randint(2, 3))})
+        # Sorts between two oversized files, so the unreadable one is listed among them in load order.
+        files["gen/big0_locked.py"] = "V = [w0]\n"
         root = _repo(tmp_path / str(repo), files)
-        (root / "gen/locked.py").chmod(0)
+        (root / "gen/big0_locked.py").chmod(0)
         try:
             modules = _modules(root)
         finally:
-            (root / "gen/locked.py").chmod(0o644)
+            (root / "gen/big0_locked.py").chmod(0o644)
         assert modules._loose and any(s is None for _, s in modules._opaque)
-        assert any(s is not None for _, s in modules._opaque)
+        assert modules._opaque[-1][1] is not None, "the unreadable file sorts between oversized ones"
         for _ in range(30):
             words = frozenset(rng.sample([*vocabulary, "absent"], rng.randint(1, 3)))
             if rng.random() < 0.5:
