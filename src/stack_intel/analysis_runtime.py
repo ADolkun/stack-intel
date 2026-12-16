@@ -102,6 +102,7 @@ STEP_ROUTES_HELPER = "run typescript helper (routes mode)"
 STEP_MATCH_ROUTES = "match routes"
 STEP_SEARCH_ROUTE_STRINGS = "search route strings"
 STEP_RESOLVE_SYMBOL = "resolve symbol"
+STEP_MATCH_PROTOCOLS = "match protocols"
 STEP_RESOLVE_REGISTRIES = "resolve registries"
 STEP_NAVIGATE = "ask the navigation engine"
 STEP_READ_DOC_CONFIG = "read docs config"
@@ -1884,6 +1885,46 @@ class AnalysisRuntime:
                 elif frontend_problem is None:
                     self._helper_failures.pop(FACTS_MODE, None)
             return result
+
+    def protocol_implementers(self, protocol: str | None, *, file_hint: str | None) -> Any:
+        """A `queries.ProtocolFound`: with ``protocol``, the classes listed against the Protocol it names
+        (`protocol_match.Matcher.implementers`), else every Protocol with its members. Python files anywhere
+        in the repository, with or without ``[backend]``."""
+        from stack_intel import queries
+        from stack_intel.protocol_match import Matcher
+
+        with self._lock:
+            index = self._symbol_index(self.config("protocol_implementers"))
+            with self._step("protocol_implementers", STEP_MATCH_PROTOCOLS):
+                found: list[problems.Problem] = []
+                table = index.class_table(found)
+                matcher = Matcher(table, index, found)
+
+                def entry(rec: Any) -> queries.ProtocolEntry:
+                    spec = matcher.spec(rec)
+                    shape = matcher.shape(rec)
+                    params = shape.type_params if shape is not None else ()
+                    return queries.ProtocolEntry(rec, params, spec.members, spec.open or spec.unreadable)
+
+                if protocol is None:
+                    listing = tuple(entry(rec) for rec in queries.listed_protocols(table.records, file_hint))
+                    return queries.ProtocolFound("listing", listing=listing, problems=tuple(found))
+                protocols, others = queries.named_classes(table.records, protocol, file_hint)
+                if len(protocols) > 1:
+                    return queries.ProtocolFound("ambiguous", candidates=tuple(protocols), problems=tuple(found))
+                if not protocols and others:
+                    return queries.ProtocolFound(
+                        "not_a_protocol",
+                        protocol=queries.ProtocolEntry(others[0], (), ()),
+                        candidates=tuple(others) if len(others) > 1 else (),
+                        problems=tuple(found),
+                    )
+                if not protocols:
+                    suggestions = tuple(queries.protocol_suggestions(table.records, protocol))
+                    return queries.ProtocolFound("not_found", suggestions=suggestions, problems=tuple(found))
+                lists = matcher.implementers(protocols[0])
+                chosen = entry(protocols[0])
+                return queries.ProtocolFound("found", protocol=chosen, implementers=lists, problems=tuple(found))
 
     def registry_lookup(self) -> Any:
         """Every configured registry resolved (`registries.resolve`). Raises `NotConfigured` without

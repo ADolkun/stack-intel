@@ -444,10 +444,12 @@ def test_an_upgrade_brings_a_changed_template(
     repo = repo_with(tmp_path, {".github/workflows/build.yml": "on: push\njobs: {}\n"})
     assert init(repo) == 0
 
-    def changed(value: Launcher, branch: str | None) -> str:
-        return wiring_git.workflow_text(value, branch).replace("timeout-minutes: 15", "timeout-minutes: 20")
+    shipped = wiring_git.workflow_text
 
-    monkeypatch.setattr(wiring_git, "WORKFLOWS", (changed, *wiring_git.WORKFLOWS))
+    def changed(value: Launcher, branch: str | None) -> str:
+        return shipped(value, branch).replace("timeout-minutes: 15", "timeout-minutes: 20")
+
+    monkeypatch.setattr(wiring_git, "workflow_text", changed)
     machine.version = "1.1.0"
     assert init(repo) == 0
     assert read(repo, WORKFLOW) == changed(NEW, None)

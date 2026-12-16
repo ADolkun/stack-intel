@@ -2060,6 +2060,8 @@ def test_protocol_matches_are_in_the_cli_json(protocol_repo: Repo, capsys: pytes
             "id": "service_backend.gateway:Gateway",
             "file": "backend/service_backend/gateway.py",
             "line": 7,
+            "match": "structural",
+            "confidence": "high",
         }
     ]
 
@@ -2136,13 +2138,14 @@ def test_an_edited_file_is_indexed_again_and_its_matches_change(protocol_repo: R
     path = protocol_repo.root / "backend/service_backend/solo.py"
     before = protocol_repo.resolve("fetch", side="backend")
     reexported = [c for c in before.candidates if c.container == "ReexportedBase"][0]
-    assert [m.name for m in reexported.protocols] == ["Gateway"]
+    assert [(m.name, m.match) for m in reexported.protocols] == [("Gateway", "structural")]
     stat = path.stat()
     path.write_text("class Solo:\n    def store(self, item): ...\n", encoding="utf-8")
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10_000_000_000))
     after = protocol_repo.resolve("fetch", side="backend")
     reexported = [c for c in after.candidates if c.container == "ReexportedBase"][0]
-    assert reexported.protocols == [], "Solo lost `name`, so ReexportedBase no longer has every member"
+    # Solo lost `name`; the base resolves only through the unique-name guess, so `name` may still come from it.
+    assert [(m.name, m.match) for m in reexported.protocols] == [("Gateway", "undecided")]
 
 
 def test_instance_attributes_include_nested_functions() -> None:

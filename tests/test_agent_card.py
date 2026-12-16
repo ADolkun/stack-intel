@@ -44,6 +44,7 @@ ALL_TOOLS = (
     "route_unmatched",
     "di_deps",
     "di_reverse",
+    "protocol_implementers",
     "doc_refs",
     "jsx_usage",
     "status",
@@ -143,6 +144,7 @@ ROUTING_FULL = """\
 
 - Which backend handler a frontend call hits, and orphaned routes: stack-intel `route_match`, `route_unmatched`.
 - Which guards a route has, and which routes a dependency guards: stack-intel `di_deps`, `di_reverse`.
+- Which classes implement a Python Protocol, and the near misses: stack-intel `protocol_implementers`.
 - Whether docs and agent files still match the code: `stack-intel doc-check`.
 - What a change touches in docs and agent files: `stack-intel doc-impact`.
 - Definitions, references and callers of a Python or TypeScript name in repository files: stack-intel `symbol_resolve`, `symbol_refs`. Rename impact, types of expressions, errors while editing, every other language and installed packages: LSP.
@@ -192,6 +194,28 @@ def test_a_frontend_without_clients_gets_no_route_match_anywhere() -> None:
     )
     assert route_row in ROUTING_FULL
     assert agent_card.render_routing(cfg) == ROUTING_FULL.replace(route_row, "")
+
+
+def test_python_files_without_a_backend_table_get_the_protocol_row_and_python_navigation() -> None:
+    cfg = config("docs-only")
+    assert "protocol_implementers" not in agent_card.render_routing(cfg)
+    block = agent_card.render_routing(cfg, python=True)
+    assert (
+        "- Which classes implement a Python Protocol, and the near misses: stack-intel `protocol_implementers`."
+        in block
+    )
+    assert "Definitions, references and callers of a Python name in repository files" in block
+    assert "protocol_implementers" in agent_card.tool_names(cfg, python=True)
+    assert "protocol_implementers" in agent_card.card_text(cfg, "subagent", python=True)
+    assert '"python": true' in agent_card.inputs(cfg, python=True)
+    assert agent_card.generated(cfg, python=True) != agent_card.generated(cfg)
+
+
+def test_a_backend_table_in_a_repository_without_python_files_gets_no_python_row() -> None:
+    cfg = config("backend-only")
+    for text in (agent_card.render_routing(cfg, python=False), agent_card.render_instructions(cfg, python=False)):
+        assert "protocol_implementers" not in text and "symbol_resolve" not in text
+        assert "`di_deps`" in text
 
 
 def test_a_frontend_only_repository_names_typescript_and_no_di() -> None:
@@ -303,7 +327,7 @@ def test_the_instructions_name_every_configured_tool_in_their_first_512_characte
     assert len(text) <= INSTRUCTIONS_MAX_CHARS
 
 
-def test_the_instructions_of_a_full_repository_name_all_ten_tools() -> None:
+def test_the_instructions_of_a_full_repository_name_all_eleven_tools() -> None:
     assert agent_card.tool_names(FULL) == ALL_TOOLS
     assert agent_card.tool_names(None) == ALL_TOOLS
 
@@ -485,8 +509,8 @@ def test_doc_refs_is_named_only_where_a_docs_table_exists() -> None:
 
 # ── Commands instead of MCP tools ────────────────────────────────────────
 
-# sha256 of each text as 0.3.0rc3 rendered it, except the subagent card, which states the launcher once
-# since init's launchers: shape|launcher|flip state|text.
+# sha256 of each text as 0.3.0rc3 rendered it, plus the Protocol row of a repository with Python, except the
+# subagent card, which states the launcher once since init's launchers: shape|launcher|flip state|text.
 MCP_SNAPSHOT: Mapping[str, str] = json.loads((Path(__file__).parent / "agent_texts_mcp.json").read_text())
 
 
@@ -534,6 +558,7 @@ ROUTING_FULL_CLI = """\
 - stack-intel runs as `stack-intel <command>`; `--help` after a command lists its options.
 - Which backend handler a frontend call hits, and orphaned routes: `route-match --path <path>`, `route-unmatched`.
 - Which guards a route has, and which routes a dependency guards: `di-deps --path <path>`, `di-reverse <dependency>`.
+- Which classes implement a Python Protocol, and the near misses: `protocol-implementers --protocol <protocol>`.
 - Whether docs and agent files still match the code: `doc-check`.
 - What a change touches in docs and agent files: `doc-impact`.
 - Definitions, references and callers of a Python or TypeScript name in repository files: `symbol-resolve <name>`, `refs <name>`, `refs <name> --callers`. Rename impact, types of expressions, errors while editing, every other language and installed packages: LSP.
@@ -573,11 +598,10 @@ def test_the_cli_cards_state_the_launcher_once_and_name_commands_without_argumen
         assert "_" not in text and "<path>" not in text
 
 
-# With Python's navigation moved alone, a full config's CLI block has room for a launcher of 19 characters.
+# Python's navigation moved alone, with TypeScript's references back at LSP, is no state the registry can reach
+# again (TypeScript's moved first); with the Protocol row it leaves a full config's CLI texts no room.
 CLI_BUDGET_CASES = [
-    (state, launcher)
-    for state in FLIP_STATES
-    for launcher in (LAUNCHERS if state == "python-flipped" else REAL_LAUNCHERS)
+    (state, launcher) for state in FLIP_STATES if state != "python-flipped" for launcher in REAL_LAUNCHERS
 ]
 
 
@@ -673,22 +697,22 @@ def test_two_configs_render_the_same_texts_exactly_when_their_v1_inputs_are_equa
         (
             "docs-only",
             "",
-            '{"backend": false, "frontend": false, "routes": false, "launcher": null, "tools": null}',
+            '{"backend": false, "frontend": false, "python": false, "routes": false, "launcher": null, "tools": null}',
         ),
         (
             "backend-only",
             '\n[agents]\ntools = "cli"\n',
-            '{"backend": true, "frontend": false, "routes": false, "launcher": null, "tools": "cli"}',
+            '{"backend": true, "frontend": false, "python": true, "routes": false, "launcher": null, "tools": "cli"}',
         ),
         (
             "no-clients",
             '\n[agents]\nlauncher = "uv run stack-intel"\n',
-            '{"backend": true, "frontend": true, "routes": false, "launcher": "uv run stack-intel", "tools": null}',
+            '{"backend": true, "frontend": true, "python": true, "routes": false, "launcher": "uv run stack-intel", "tools": null}',
         ),
         (
             "backend-and-frontend",
             '\n[agents]\nlauncher = "stack-intel"\ntools = "mcp"\n',
-            '{"backend": true, "frontend": true, "routes": true, "launcher": "stack-intel", "tools": "mcp"}',
+            '{"backend": true, "frontend": true, "python": true, "routes": true, "launcher": "stack-intel", "tools": "mcp"}',
         ),
     ],
 )

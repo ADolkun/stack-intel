@@ -22,7 +22,9 @@ from typing import Any
 
 from stack_intel import problems, route_paths, route_strings
 from stack_intel.backend_model import UNRESOLVED_PATH_PART
+from stack_intel.code_paths import is_test_path
 from stack_intel.limitation_sites import Conditions
+from stack_intel.protocol_match import listing_threshold
 from stack_intel.symbol_resolve import file_hint_matches
 from stack_intel.terminal import printable
 
@@ -108,6 +110,7 @@ ROUTE_MISSING = "route_missing"  # a route lookup that found nothing
 DEPENDENCY = "dependency"  # one route's dependency chain
 REVERSE_DEPENDENCY = "reverse_dependency"  # the routes using a dependency, and the dependency index
 SYMBOL = "symbol"
+PROTOCOL = "protocol"
 REGISTRY = "registry"
 JSX_USAGE = "jsx_usage"
 DOCS = "docs"
@@ -136,7 +139,7 @@ RELEVANT_KINDS: Mapping[str, frozenset[str]] = {
     "unresolved_include": _ALTERING,
     # A Python file not parsed: the docs check's words, the symbol index's definitions, and the routes
     # of a backend file, which may shadow a route the analysis found.
-    "oversized_code_file": frozenset({*_ALTERING, SYMBOL, REGISTRY}),
+    "oversized_code_file": frozenset({*_ALTERING, SYMBOL, PROTOCOL, REGISTRY}),
     **dict.fromkeys(("unresolved_route_router", "router_include_cycle"), _HIDING),
     **dict.fromkeys(
         (
@@ -1536,6 +1539,150 @@ def symbol_resolution(
         complete=bool(result.complete) and frontend_problem is None,
         problems=problem_dicts(result.problems),
         frontend_problem=frontend_problem,
+    )
+
+
+# ── Protocol implementers ────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class ProtocolEntry:
+    """A Protocol with its members (``protocol_match.ProtocolMember``, nearest declaration first). ``open``
+    says why its members may be more than these, as ``ProtocolSpec.open`` does."""
+
+    rec: Any  # protocol_match.ClassRec
+    type_params: tuple[str, ...]
+    members: tuple[Any, ...]
+    open: str = ""
+
+
+@dataclass(frozen=True)
+class ProtocolFound:
+    """What the runtime found for a `protocol_implementers` question. ``status`` is ``listing`` (no
+    Protocol named), ``found``, ``ambiguous``, ``not_found`` or ``not_a_protocol``; ``candidates`` are the
+    classes the name picks for the last two of those that list any."""
+
+    status: str
+    protocol: ProtocolEntry | None = None
+    candidates: tuple[Any, ...] = ()
+    suggestions: tuple[str, ...] = ()
+    implementers: Any = None  # protocol_match.Implementers
+    listing: tuple[ProtocolEntry, ...] = ()
+    problems: tuple[Any, ...] = ()
+
+
+def class_order(rec: Any) -> tuple[bool, str, int]:
+    """Repository classes before test classes, then by file and line."""
+    return (is_test_path(rec.file), rec.file, rec.line)
+
+
+def listed_protocols(records: Iterable[Any], file_hint: str | None) -> list[Any]:
+    """Every Protocol of ``records`` (``protocol_match.ClassRec``) in a file ``file_hint`` matches."""
+    found = [rec for rec in records if rec.protocol and (not file_hint or file_hint_matches(rec.file, file_hint))]
+    return sorted(found, key=class_order)
+
+
+def named_classes(records: Iterable[Any], name: str, file_hint: str | None) -> tuple[list[Any], list[Any]]:
+    """The Protocols and the other classes ``name`` names, as a bare name, a qualname or a
+    ``module:qualname`` id, in files ``file_hint`` matches."""
+    named = sorted(
+        (
+            rec
+            for rec in records
+            if name in (rec.name, rec.qualname, rec.id) and (not file_hint or file_hint_matches(rec.file, file_hint))
+        ),
+        key=class_order,
+    )
+    return [rec for rec in named if rec.protocol], [rec for rec in named if not rec.protocol]
+
+
+def protocol_suggestions(records: Iterable[Any], name: str) -> list[str]:
+    return close_names(name.rpartition(":")[2], (rec.name for rec in records if rec.protocol))
+
+
+@dataclass(frozen=True)
+class ProtocolListing:
+    protocols: Page[ProtocolEntry]
+    file_hint: str | None
+    problems: list[dict] = field(default_factory=list)
+
+    @property
+    def analysis(self) -> dict[str, Any]:
+        return _protocol_analysis(self.problems)
+
+    @property
+    def relevance(self) -> Relevance:
+        files = frozenset(entry.rec.file for entry in self.protocols.items)
+        return relevance_of(AnswerScope(frozenset({PROTOCOL}), files=files), self.analysis["analysis_limitations"])
+
+
+@dataclass(frozen=True)
+class ProtocolAnswer:
+    """One Protocol's answer, each list paged by the same ``limit``. ``need`` is the listing threshold:
+    how many of its members a class must define to be listed as a near miss or undecided; ``explicit``
+    counts the explicit implementers among all of them."""
+
+    query: str
+    file_hint: str | None
+    status: str
+    protocol: ProtocolEntry | None
+    candidates: list[Any]
+    suggestions: list[str]
+    implementers: Page[Any]
+    extending: Page[Any]
+    undecided: Page[Any]
+    near_misses: Page[Any]
+    need: int
+    explicit: int = 0
+    problems: list[dict] = field(default_factory=list)
+
+    @property
+    def analysis(self) -> dict[str, Any]:
+        return _protocol_analysis(self.problems)
+
+    @property
+    def omitted(self) -> int:
+        return sum(p.omitted for p in (self.implementers, self.extending, self.undecided, self.near_misses))
+
+    @property
+    def relevance(self) -> Relevance:
+        rows = [*self.implementers.items, *self.extending.items, *self.undecided.items, *self.near_misses.items]
+        files = {verdict.cls.file for verdict in rows}
+        if self.protocol is not None:
+            files.add(self.protocol.rec.file)
+        scope = AnswerScope(frozenset({PROTOCOL}), files=frozenset(files))
+        return relevance_of(scope, self.analysis["analysis_limitations"])
+
+
+def _protocol_analysis(found: list[dict]) -> dict[str, Any]:
+    diagnostics = [p for p in found if p.get("category")]
+    limitations = [p for p in found if not p.get("category")]
+    return {"complete": not diagnostics, "diagnostics": diagnostics, "analysis_limitations": limitations}
+
+
+def protocol_implementers(
+    query: str | None, found: ProtocolFound, *, file_hint: str | None, limit: int | None
+) -> ProtocolListing | ProtocolAnswer:
+    """``found`` paged by ``limit``, which applies to each list on its own."""
+    found_problems = problem_dicts(found.problems)
+    if query is None:
+        return ProtocolListing(page(list(found.listing), limit), file_hint, found_problems)
+    lists = found.implementers
+    members = len(found.protocol.members) if found.protocol is not None else 0
+    return ProtocolAnswer(
+        query=query,
+        file_hint=file_hint,
+        status=found.status,
+        protocol=found.protocol,
+        candidates=list(found.candidates),
+        suggestions=list(found.suggestions),
+        implementers=page(list(lists.implementers) if lists else [], limit),
+        extending=page(list(lists.extending) if lists else [], limit),
+        undecided=page(list(lists.undecided) if lists else [], limit),
+        near_misses=page(list(lists.near_misses) if lists else [], limit),
+        need=listing_threshold(members),
+        explicit=sum(1 for verdict in (lists.implementers if lists else ()) if verdict.match == "explicit"),
+        problems=found_problems,
     )
 
 

@@ -24,7 +24,7 @@ import builtins
 import math
 import sys
 import threading
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Literal, Protocol
 
@@ -111,12 +111,15 @@ class ClassRec:
 
 @dataclass(frozen=True)
 class ProtocolMatch:
-    """A Protocol a class matches; ``line`` is the Protocol's same-name method."""
+    """A Protocol a class implements, or may implement (``undecided``); ``line`` is the Protocol's
+    same-name method. ``confidence`` is set for ``structural`` only."""
 
     name: str
     id: str
     file: str
     line: int
+    match: Literal["explicit", "structural", "undecided"]
+    confidence: Confidence | None = None
 
 
 # Names in a Protocol body that are no members of it to ty; every other dunder is one.
@@ -844,6 +847,13 @@ def _names(params: Iterable[Param]) -> str:
     return ", ".join(param.name for param in params)
 
 
+def _positional_count(params: Sequence[Param]) -> str:
+    if not params:
+        return "no positional parameters"
+    noun = "parameter" if len(params) == 1 else "parameters"
+    return f"{len(params)} positional {noun} ({_names(params)})"
+
+
 class Matcher:
     """The verdicts of one question. Member shapes are read through ``shapes`` as the question needs them;
     a shape that cannot be read is a problem in ``problems`` and an undecided member."""
@@ -1516,8 +1526,8 @@ def _parameters(
     def arity() -> _Part:
         return _Part(
             _NO,
-            f"takes {len(positional)} positional parameters ({_names(positional)}), "
-            f"protocol passes {len(wanted_positional)} ({_names(wanted_positional)})",
+            f"takes {_positional_count(positional)}, protocol passes "
+            f"{f'{len(wanted_positional)} ({_names(wanted_positional)})' if wanted_positional else 'none'}",
         )
 
     for group, side in ((wanted, "protocol's "), (params, "")):

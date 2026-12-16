@@ -84,6 +84,7 @@ A short block, read at the start of every session, that says which tool answers 
 
 - Which backend handler a frontend call hits, and orphaned routes: stack-intel `route_match`, `route_unmatched`.
 - Which guards a route has, and which routes a dependency guards: stack-intel `di_deps`, `di_reverse`.
+- Which classes implement a Python Protocol, and the near misses: stack-intel `protocol_implementers`.
 - Whether docs and agent files still match the code: `uvx -p 3.14 'stack-intel[locked]@<version>' doc-check`.
 - What a change touches in docs and agent files: `uvx -p 3.14 'stack-intel[locked]@<version>' doc-impact`.
 - …
@@ -96,12 +97,13 @@ It only lists what your repository can use: a docs-only repository gets no route
 
 ### Cards for subagents
 
-Claude Code's Explore and Plan subagents start without `CLAUDE.md` and `AGENTS.md`. A hook hands them a card of 500 characters or fewer, in **5** ms:
+Claude Code's Explore and Plan subagents start without `CLAUDE.md` and `AGENTS.md`. A hook hands them a card of 600 characters or fewer, in **5** ms:
 
 ```text
 Use stack-intel MCP tools; commands: `uvx -p 3.14 'stack-intel[locked]@<version>' <command>`:
 - Frontend call to handler, orphan routes: `route_match`, `route_unmatched`.
 - Route guards, routes a guard covers: `di_deps`, `di_reverse`.
+- Protocol implementers: `protocol_implementers`.
 - Docs and agent files vs code: `doc-check`.
 - Docs a change touches: `doc-impact`.
 - Definitions, references, callers (Python or TypeScript): `symbol_resolve`, `symbol_refs`.
@@ -118,6 +120,7 @@ The questions grep and LSP can't answer, as tools, in **20** to **60** ms on a w
 | `di_deps`, `di_reverse` | Which FastAPI dependencies guard a route, and which routes a dependency reaches. |
 | `jsx_usage` | Where a React component is rendered. |
 | `symbol_resolve`, `symbol_refs` | Which definition a same-name Python or TypeScript symbol means, where a name is used and who calls it. |
+| `protocol_implementers` | Which classes implement a Python Protocol, and which nearly do, with the members that fail. |
 | `registry_lookup` | Which class or call provides a registry key, where its value is written and where it is wired in. |
 | `doc_refs` | Which docs mention a file, route or symbol, and whether each mention still holds. |
 | `status`, `refresh` | Whether the analysis is complete and fresh, and a reset for troubleshooting. |

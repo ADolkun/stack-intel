@@ -242,18 +242,21 @@ INIT_LAUNCHERS = {
 }
 
 
+@pytest.mark.parametrize("python", [True, False])
 @pytest.mark.parametrize("tools", ["mcp", "cli"])
 @pytest.mark.parametrize("launcher", INIT_LAUNCHERS.values(), ids=INIT_LAUNCHERS.values())
 @pytest.mark.parametrize("shape", ["docs-only", "backend-only", "frontend-only", "backend-and-frontend", "no-clients"])
-def test_every_generated_text_fits_its_budget_with_inits_launcher(shape: str, launcher: str, tools: str) -> None:
+def test_every_generated_text_fits_its_budget_with_inits_launcher(
+    shape: str, launcher: str, tools: str, python: bool
+) -> None:
     config = parse_config(f'{SHAPES[shape]}\n[agents]\nlauncher = "{launcher}"\ntools = "{tools}"\n')
-    block = agent_card.render_routing(config)
+    block = agent_card.render_routing(config, python=python)
     assert (
         len(block) <= agent_card.ROUTING_MAX_CHARS and agent_card.content_lines(block) <= agent_card.ROUTING_MAX_LINES
     )
     for form, limit in agent_card.CARD_MAX_CHARS.items():
-        assert len(agent_card.card_text(config, form)) <= limit, form
-    instructions = agent_card.render_instructions(config)
+        assert len(agent_card.card_text(config, form, python=python)) <= limit, form
+    instructions = agent_card.render_instructions(config, python=python)
     assert len(instructions) <= agent_card.INSTRUCTIONS_MAX_CHARS
     head = instructions[: agent_card.INSTRUCTIONS_MAP_CHARS]
-    assert [name for name in agent_card.tool_names(config) if f"`{name}`" not in head] == []
+    assert [name for name in agent_card.tool_names(config, python=python) if f"`{name}`" not in head] == []

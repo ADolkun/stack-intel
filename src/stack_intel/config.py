@@ -94,7 +94,8 @@ class ClientSpec:
     """One configured frontend API client; ``config`` fills the per-kind defaults.
 
     - ``call``: a function exported by ``module``; the URL is argument ``url_arg``
-      and the init object argument ``init_arg``.
+      and the init object argument ``init_arg``, and ``base_path`` is prepended to
+      every URL (a wrapper that puts a path in front of the URL it is given).
     - ``options``: a function exported by ``module`` taking an options object at
       ``options_arg`` whose ``url_property`` holds the URL.
     - ``instance``: an object exported by ``module`` (an axios-style instance), or
@@ -488,7 +489,7 @@ def _parse_backend(table: _Table) -> BackendConfig:
 
 
 _CLIENT_KEYS: Mapping[str, tuple[str, ...]] = {
-    "call": ("module", "export", "url_arg", "init_arg", "default_method"),
+    "call": ("module", "export", "url_arg", "init_arg", "default_method", "base_path"),
     "options": ("module", "export", "options_arg", "url_property", "default_method"),
     "instance": ("module", "package", "export", "base_path"),
     "global": ("name", "url_arg", "init_arg", "same_origin_only", "default_method"),
@@ -501,6 +502,9 @@ def _parse_client(table: _Table) -> ClientSpec:
     if extra := table.unknown_keys(allowed):
         raise table.fail(f"unknown key {extra[0]!r} in {table.where} (kind {kind!r} takes {', '.join(allowed)})")
     method = table.opt_choice("default_method", HTTP_METHODS, "GET")
+    base_path = table.opt_text("base_path", "") or ""
+    if base_path and not base_path.startswith("/"):
+        raise table.fail(f"'base_path' in {table.where} must start with '/'")
     match kind:
         case "call":
             spec = ClientSpec(
@@ -510,6 +514,7 @@ def _parse_client(table: _Table) -> ClientSpec:
                 url_arg=table.integer("url_arg", 0),
                 init_arg=table.integer("init_arg", 1),
                 default_method=method,
+                base_path=base_path,
             )
         case "options":
             spec = ClientSpec(
@@ -521,9 +526,6 @@ def _parse_client(table: _Table) -> ClientSpec:
                 default_method=method,
             )
         case "instance":
-            base_path = table.opt_text("base_path", "") or ""
-            if base_path and not base_path.startswith("/"):
-                raise table.fail(f"'base_path' in {table.where} must start with '/'")
             package = table.opt_text("package")
             if package is None:
                 module, export = table.relpath("module"), table.text("export")

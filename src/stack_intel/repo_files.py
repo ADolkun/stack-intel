@@ -193,6 +193,13 @@ class RepoFiles:
     symlinks: Mapping[str, str | None] = field(default_factory=lambda: MappingProxyType({}), hash=False)
     probes: ProbeLog | None = field(default=None, compare=False, repr=False)
 
+    @property
+    def has_python(self) -> bool:
+        """A tracked ``.py`` file of the repository itself: an untracked one, or one of a submodule, is not in
+        a clean checkout of it, so texts generated from it would be stale there."""
+        prefixes = tuple(f"{path}/" for path in self.submodules)
+        return any(rel.endswith(".py") and not rel.startswith(prefixes) for rel in self.tracked)
+
     def on_disk(self, path: str) -> bool:
         """Something is at ``path`` in the work tree, whether git lists it or not. Raises ``OSError`` or ``ValueError``
         as ``Path.exists`` does."""
@@ -433,6 +440,14 @@ def one_listing() -> Generator[None]:
             yield
     finally:
         _one_listing.reset(token)
+
+
+def has_python(repo_root: Path) -> bool | None:
+    """`RepoFiles.has_python` of the checkout; None when it cannot be listed."""
+    try:
+        return list_repo_files(repo_root).has_python
+    except RepoFilesError:
+        return None
 
 
 def list_repo_files(repo_root: Path) -> RepoFiles:
