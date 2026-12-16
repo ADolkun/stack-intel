@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Protocol
 from urllib.parse import quote, unquote
 
+from stack_intel import timings
 from stack_intel.code_words import CodeWords
 from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
 from stack_intel.doc_regions import DEFAULT_STALE_FIX
@@ -199,6 +200,7 @@ class FixBuilder:
         self.words = words
         self.history = history
         self._moved: dict[str, Rename | None] = {}
+        self._renames_asked: set[str] = set()
         self._pools: dict[str, ClosePool] = {}
         self.rows: dict[tuple[str, str], Callable[[Draft], str]] = {
             ("path", "missing"): self._gone,
@@ -231,21 +233,29 @@ class FixBuilder:
             draft for draft in broken if not draft.untracked and self.rows.get((draft.kind, draft.status)) == self._gone
         ]
         if gone:
-            self.history.renamed_paths(path for draft in gone for path in self._renamed_candidates(draft))
+            paths = list(dict.fromkeys(path for draft in gone for path in self._renamed_candidates(draft)))
+            self._renames_asked.update(paths)
+            timings.count("renames", len(paths))
+            with timings.span("renames"):
+                self.history.renamed_paths(paths)
         for draft in broken:
             if draft.untracked:
                 draft.fix = f"run git add {' '.join(draft.untracked)}, then fix what still fails"
             elif draft not in symbols:
                 draft.fix = self.rows.get((draft.kind, draft.status), self._generic)(draft)
         if symbols:
-            self.history.find_removed({self._symbol_name(draft) for draft in symbols}, CODE_PATHSPEC_GROUPS)
+            names = {self._symbol_name(draft) for draft in symbols}
+            timings.count("removed definitions", len(names))
+            with timings.span("removed definitions"):
+                self.history.find_removed(names, CODE_PATHSPEC_GROUPS)
             for draft in symbols:
                 draft.fix = self._symbol(draft)
         hinted = [draft for draft in drafts if self._hinted(draft)] if hints else []
         if hinted:
-            self.history.find_removed(
-                {self._symbol_name(draft) for draft in hinted}, CODE_PATHSPEC_GROUPS, seconds=_HINT_SECONDS
-            )
+            names = {self._symbol_name(draft) for draft in hinted}
+            timings.count("removed definitions", len(names))
+            with timings.span("removed definitions"):
+                self.history.find_removed(names, CODE_PATHSPEC_GROUPS, seconds=_HINT_SECONDS)
             for draft in hinted:
                 self._hint(draft)
         for pool in self._pools.values():
@@ -354,7 +364,11 @@ class FixBuilder:
         seen = {path}
         current = path
         for _ in range(_RENAME_HOPS):
-            rename = self.history.renamed_path(current)
+            if current not in self._renames_asked:
+                self._renames_asked.add(current)
+                timings.count("renames", 1)
+            with timings.span("renames"):
+                rename = self.history.renamed_path(current)
             if rename is None or rename.new in seen:
                 return None
             similarity = min(similarity, rename.similarity)
@@ -501,9 +515,11 @@ class FixBuilder:
                     f"removed in {change.sha}, which added {added[0]}; check whether the mention should name {added[0]}"
                 )
             return f"removed in {change.sha} ({change.date}); remove the mention"
-        names = self._pool("names", lambda: self.ctx.by_name).close(name) or self._pool(
-            "words", lambda: self.words().words
-        ).close(name)
+        timings.count("close names", 1)
+        with timings.span("close names"):
+            names = self._pool("names", lambda: self.ctx.by_name).close(name) or self._pool(
+                "words", lambda: self.words().words
+            ).close(name)
         if names:
             return f"did you mean {' or '.join(names)}?"
         return _REMOVE_OR_IGNORE

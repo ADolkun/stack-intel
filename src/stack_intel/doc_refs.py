@@ -36,7 +36,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NamedTuple
 
-from stack_intel import agent_json, doc_generate, doc_regions, doc_universe, generated_record, git_history
+from stack_intel import agent_json, doc_generate, doc_regions, doc_universe, generated_record, git_history, timings
 from stack_intel.agent_names import NO_NAMES, AgentNames, read_names
 from stack_intel.cargo_manifest import CargoFile, cargo_file_from_bytes
 from stack_intel.code_paths import (
@@ -677,9 +677,12 @@ class DocIndex:
         with self._lock:
             self.last_read = {}
             provider = pages or NoPages()
-            page_set = provider.pages(repo.tracked, repo.submodules)
-            # The pages git-visible untracked files add, read only when there are such files.
-            untracked_pages = provider.pages(repo.files, repo.submodules).pages if repo.files != repo.tracked else ()
+            with timings.span("pages"):
+                page_set = provider.pages(repo.tracked, repo.submodules)
+                # The pages git-visible untracked files add, read only when there are such files.
+                untracked_pages = (
+                    provider.pages(repo.files, repo.submodules).pages if repo.files != repo.tracked else ()
+                )
             run = _Run(
                 self,
                 repo,
@@ -698,7 +701,8 @@ class DocIndex:
             )
             self._report_words.clear()
             try:
-                self._prefetch(run.checked, run.code_files() if run.checks_symbols else ())
+                with timings.span("facts"):
+                    self._prefetch(run.checked, run.code_files() if run.checks_symbols else ())
                 report = run.build(
                     tuple(route_limitations),
                     frontend_available,
@@ -1332,26 +1336,27 @@ class _Run:
     def words(self) -> CodeWords:
         """Identifier words of the `code_files`, read on first use."""
         if self._words is None:
-            found: list[CodeWords | PlainWords] = []
-            strict: list[CodeWords | PlainWords] = []
-            lenient: list[LenientFile] = []
-            tops: dict[str, TopLevel] = {}
-            for rel in self.code_files():
-                self.words_read.add(rel)
-                problems: list[Problem] = []
-                words = self.index.code_words(rel, problems)
-                self.problems.extend(problems)
-                found.append(words)
-                if (kind := next((p.kind for p in problems if p.kind in LENIENT_KINDS), None)) is not None:
-                    lenient.append(self._lenient_file(rel, kind, words))
-                else:
-                    strict.append(words)
-                if words.top is not None:
-                    tops[rel] = words.top
-            self._words = union(found)
-            if lenient:
-                self._lenient = LenientWords.of(union(strict), lenient)
-            self._modules = module_bindings(tops, self._import_roots(), [file.rel for file in lenient])
+            with timings.span("words"):
+                found: list[CodeWords | PlainWords] = []
+                strict: list[CodeWords | PlainWords] = []
+                lenient: list[LenientFile] = []
+                tops: dict[str, TopLevel] = {}
+                for rel in self.code_files():
+                    self.words_read.add(rel)
+                    problems: list[Problem] = []
+                    words = self.index.code_words(rel, problems)
+                    self.problems.extend(problems)
+                    found.append(words)
+                    if (kind := next((p.kind for p in problems if p.kind in LENIENT_KINDS), None)) is not None:
+                        lenient.append(self._lenient_file(rel, kind, words))
+                    else:
+                        strict.append(words)
+                    if words.top is not None:
+                        tops[rel] = words.top
+                self._words = union(found)
+                if lenient:
+                    self._lenient = LenientWords.of(union(strict), lenient)
+                self._modules = module_bindings(tops, self._import_roots(), [file.rel for file in lenient])
         return self._words
 
     def untracked_words(self) -> Mapping[str, CodeWords | PlainWords]:
@@ -1490,28 +1495,35 @@ class _Run:
             self._static_files_mounts(route_limitations),
         )
         drafts: dict[str, list[Draft]] = {}
-        for doc in scope:
-            facts = self.facts(doc)
-            checks = self.config.checks_for(doc)
-            drafts[doc] = self._doc_drafts(doc, facts, checks, routes) if facts is not None else []
-            if facts is not None:
-                drafts[doc].extend(self._region_drafts(doc, facts, route_limitations))
-            if self.config.describes_other_project(doc):
-                self._unproven_in_skill(doc, drafts[doc])
         json_docs = []
-        for doc in self.json_docs:
-            if json_drafts := self._json_drafts(doc, self.config.checks_for(doc)):
-                drafts[doc] = json_drafts
-                json_docs.append(doc)
+        with timings.span("drafts"):
+            for doc in scope:
+                facts = self.facts(doc)
+                checks = self.config.checks_for(doc)
+                drafts[doc] = self._doc_drafts(doc, facts, checks, routes) if facts is not None else []
+                if facts is not None:
+                    drafts[doc].extend(self._region_drafts(doc, facts, route_limitations))
+                if self.config.describes_other_project(doc):
+                    self._unproven_in_skill(doc, drafts[doc])
+            for doc in self.json_docs:
+                if json_drafts := self._json_drafts(doc, self.config.checks_for(doc)):
+                    drafts[doc] = json_drafts
+                    json_docs.append(doc)
         every = [d for items in drafts.values() for d in items]
-        self._settle_pending(every)
+        with timings.span("pending"):
+            self._settle_pending(every)
         drafts = {doc: drop_english(items) for doc, items in drafts.items()}
         every = [d for items in drafts.values() for d in items]
-        self._history_roles(every)
-        self._reader_paths([d for doc in scope for d in drafts[doc]])
-        config_findings = self._apply_ignores(drafts)
-        history = HistoryReader(self.repo.repo_root, cache_dir=git_history.history_cache_dir(self.repo.repo_root))
-        FixBuilder(self.ctx, routes, self.commands, self.facts, self.strict_words, history).apply(every, hints=hints)
+        with timings.span("history roles"):
+            self._history_roles(every)
+        with timings.span("reader paths"):
+            self._reader_paths([d for doc in scope for d in drafts[doc]])
+        with timings.span("ignores"):
+            config_findings = self._apply_ignores(drafts)
+        with timings.span("fixes"):
+            history = HistoryReader(self.repo.repo_root, cache_dir=git_history.history_cache_dir(self.repo.repo_root))
+            fixes = FixBuilder(self.ctx, routes, self.commands, self.facts, self.strict_words, history)
+            fixes.apply(every, hints=hints)
 
         docs: dict[str, DocEntry] = {}
         for doc in scope:

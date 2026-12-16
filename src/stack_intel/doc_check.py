@@ -16,6 +16,9 @@ findings the full check gives it, but nothing that is a verdict over every doc
 docs' checks read is analyzed. A named file that is not a checked doc is noted
 on standard error and skipped, so a hook may pass whatever file was edited.
 
+``--timings`` prints the wall time of each phase to standard error after the
+summary (`timings`).
+
 Standard output holds only the findings, one ``path:line: message`` line each
 (or, with ``--json``, one JSON document). Everything else goes to standard
 error: the incomplete banner, the analysis limitations (informational) and a
@@ -48,7 +51,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 
-from stack_intel import analysis_runtime, doc_presenters, doc_queries, presenters, repo_files
+from stack_intel import analysis_runtime, doc_presenters, doc_queries, presenters, repo_files, timings
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile, NotConfigured
 from stack_intel.terminal import printable
@@ -70,6 +73,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         nargs="+",
         metavar="PATH",
         help="check only these docs and agent files (paths from the current directory, or absolute)",
+    )
+    parser.add_argument(
+        "--timings", action="store_true", help="print the wall time of each phase to standard error at the end"
     )
 
 
@@ -169,7 +175,8 @@ def check(
                 if exc.tables != ("docs",):
                     raise
                 report, config_path = None, exc.config
-            agents = runtime.get_agent_report()
+            with timings.span("agent report"):
+                agents = runtime.get_agent_report()
         if files is not None:
             named = set(files)
             agents = dataclasses.replace(
@@ -216,4 +223,10 @@ def run(args: argparse.Namespace, context: Context) -> int:
     config_file = ConfigFile.locate(context.repo_root, args.config)
     runtime = AnalysisRuntime(context.repo_root, config_file, [])
     files = None if args.files is None else repo_relative(args.files, context.repo_root, Path.cwd())
-    return check(runtime, sys.stdout, sys.stderr, as_json=args.json, files=files)
+    if not args.timings:
+        return check(runtime, sys.stdout, sys.stderr, as_json=args.json, files=files)
+    timings.enable()
+    try:
+        return check(runtime, sys.stdout, sys.stderr, as_json=args.json, files=files)
+    finally:
+        timings.report(sys.stderr)

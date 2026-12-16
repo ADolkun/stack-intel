@@ -51,6 +51,7 @@ from stack_intel import (
     problems,
     provision,
     route_strings,
+    timings,
     ts_bridge,
 )
 from stack_intel import include_model as include_models
@@ -1427,7 +1428,8 @@ class AnalysisRuntime:
             if cached is not None and cached.available and cached.typescript_dir is not None:
                 if self._identity(cached.typescript_dir) == self._toolchain_identity:
                     return cached
-            probed = self._find_toolchain(self.repo_root)
+            with timings.span("typescript toolchain"):
+                probed = self._find_toolchain(self.repo_root)
             self._toolchain = probed
             self._toolchain_identity = self._identity(probed.typescript_dir) if probed.typescript_dir else None
             return probed
@@ -1578,7 +1580,7 @@ class AnalysisRuntime:
                 self._model_key = key
                 return self._model
         previous = getattr(self._model, "sources", None)
-        with self._step(analyzer, STEP_BUILD_GRAPH):
+        with self._step(analyzer, STEP_BUILD_GRAPH), timings.span("backend model"):
             model = self.analyzers.build_backend_model(self.repo_root, config.require_backend(), previous, visible)
         self._model, self._model_key = model, key
         return model
@@ -2546,10 +2548,16 @@ class AnalysisRuntime:
         frontend: list[problems.Problem] = []
         unavailable: FrontendProblem | None = None
         rows: list[Any] = []
-        with ThreadPoolExecutor(max_workers=1) as pool:
+
+        def scan_frontend() -> list[Any]:
+            with timings.span("frontend scan"):
+                return index.typescript_universe(frontend)
+
+        # The span encloses the worker's, so it is listed first and its time is the phase's wall time.
+        with timings.span("symbol index"), ThreadPoolExecutor(max_workers=1) as pool:
             # With this call's context, so the worker reads the report's own git listing (`one_listing`).
             run = contextvars.copy_context().run
-            future = pool.submit(run, index.typescript_universe, frontend) if config.frontend is not None else None
+            future = pool.submit(run, scan_frontend) if config.frontend is not None else None
             with self._step("doc_refs", STEP_INDEX_DOC_SYMBOLS):
                 doc_index = self._doc_index_cache()
                 symbols, code_words = index.python_universe(backend)
