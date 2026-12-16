@@ -50,11 +50,13 @@ def test_the_launcher_forms() -> None:
     assert P.learned(offline=True, locked=False) == 'uvx --offline -p 3.15 stack-intel=="$v"'
     assert P.record == 'm="${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.15"'
     assert P.learn == (
-        "v=$(printf '%s\\n' stack-intel | uv pip compile --no-cache --no-deps --no-header --no-annotate -q "
-        "--python-version 3.15 -) && v=${v#stack-intel==} && case $v in ''|*[!0-9A-Za-z.+!-]*) false;; esac"
+        "v=$(printf '%s\\n' stack-intel | uv --directory / pip compile --no-cache --no-deps --no-header "
+        "--no-annotate --no-emit-index-url --no-emit-find-links --no-generate-hashes --resolution highest -q "
+        "--python-version 3.15 - | sed -n 's/^stack-intel==\\([0-9A-Za-z.+!-]*\\).*/\\1/p') && "
+        "case $v in ''|*[!0-9A-Za-z.+!-]*) false;; esac"
     )
     assert P.fetch == (
-        "case ${UV_OFFLINE:-} in [Yy]|[Yy][Ee][Ss]|[Tt]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) false;; esac && "
+        "command -v uv >/dev/null 2>&1 && case ${UV_OFFLINE:-} in [Yy]|[Yy][Ee][Ss]|[Tt]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) false;; esac && "
         f"{P.learn} && "
         "{ e=$(uvx -p 3.15 'stack-intel[locked]=='\"$v\" --version 2>&1 >/dev/null) && how=locked || "
         'case $e in *"network was disabled"*) false;; '
@@ -93,7 +95,8 @@ def test_the_lines_per_site_kind() -> None:
     assert L.mcp() == [
         "-c",
         f'{RECORD}; {ready} && {{ {L.refresh}; {NOTE}; exec "$@" mcp; }}; '
-        f"echo 'stack-intel: no release in the cache starts; serving the latest one unlocked.' >&2; exec {L.unlocked} mcp",
+        "echo 'stack-intel: no release in the cache starts; serving the latest one unlocked.' >&2; "
+        f'{L.learn} && exec uvx -p 3.14 stack-intel=="$v" mcp; exec {L.unlocked} mcp',
     ]
     assert L.git_hook("doc-impact").startswith(f"{RECORD}; {ready} || {{ echo 'stack-intel: could not start (")
     assert L.git_hook("doc-impact").endswith(f'; skipped\'; exit 0; }}; {L.refresh}; {NOTE}; "$@" doc-impact')
@@ -458,8 +461,15 @@ def test_the_mcp_server_serves_the_latest_release_unlocked_when_nothing_starts_o
     fake_uvx: Path, tmp_path: Path
 ) -> None:
     out = sh(L.mcp()[1], fake_uvx, tmp_path, OFFLINE_FAILS="1")
-    assert out.stdout == "ran unlocked 1.0.1: -p 3.14 stack-intel@latest mcp\n"
+    assert out.stdout == "ran unlocked 1.0.1: -p 3.14 stack-intel==1.0.1 mcp\n"
     assert out.stderr.endswith("stack-intel: no release in the cache starts; serving the latest one unlocked.\n")
+
+
+def test_the_mcp_server_serves_latest_unlocked_only_when_it_cannot_learn_the_version(
+    fake_uvx: Path, tmp_path: Path
+) -> None:
+    out = sh(L.mcp()[1], fake_uvx, tmp_path, OFFLINE_FAILS="1", LEARN_FAILS="1")
+    assert out.stdout == "ran unlocked 1.0.1: -p 3.14 stack-intel@latest mcp\n"
 
 
 def test_a_git_hook_passes_with_a_note_when_the_launcher_cannot_start(fake_uvx: Path, tmp_path: Path) -> None:
@@ -527,7 +537,7 @@ def test_the_proof_skips_uvs_warnings(fake_uvx: Path, tmp_path: Path, monkeypatc
 
 def test_without_uvx_the_proof_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PATH", str(tmp_path))
-    assert launcher.prove(L) == "uvx is not on PATH (install uv: https://docs.astral.sh/uv/)"
+    assert launcher.prove(L) == "uv or uvx is not on PATH (install uv: https://docs.astral.sh/uv/)"
 
 
 def test_requires_python_admits_base() -> None:
@@ -904,7 +914,7 @@ def test_a_launcher_that_does_not_start_skips_only_the_launched_pieces(
     assert init(repo, "--yes") == 0
     out = capsys.readouterr().out
     assert (
-        "  mcp: uvx -p 3.14 stack-intel@latest does not start: No solution found when resolving tool "
+        "  mcp: the newest release does not start with uvx -p 3.14: No solution found when resolving tool "
         "dependencies: Because attrs==21.1.0 was yanked"
     ) in out
     assert (repo / "AGENTS.md").exists() and not (repo / ".mcp.json").exists()

@@ -17,6 +17,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from stack_intel import launcher
+
 NEWEST = "1.0.1"
 
 SCRIPT = r"""#!/bin/sh
@@ -58,7 +60,7 @@ esac
 # `uv pip compile`, as the lines learn the newest version: the index's newest release.
 UV_SCRIPT = r"""#!/bin/sh
 echo "uv $*" >> "$UVX_LOG"
-if [ -n "$FAILS" ]; then printf '%s\n' "${FAIL_MESSAGE:-error: Failed to fetch}" >&2; exit 2; fi
+if [ -n "$FAILS$LEARN_FAILS" ]; then printf '%s\n' "${FAIL_MESSAGE:-error: Failed to fetch}" >&2; exit 2; fi
 cat >/dev/null
 echo "stack-intel==${NEWEST:-1.0.1}"
 """
@@ -66,7 +68,7 @@ echo "stack-intel==${NEWEST:-1.0.1}"
 
 def learn_call(python: str = "3.14") -> str:
     """How the fake logs the lines' ``uv pip compile`` for ``python``."""
-    return f"uv pip compile --no-cache --no-deps --no-header --no-annotate -q --python-version {python} -"
+    return f"{launcher._LEARN} {python} -"
 
 
 def install(bin_dir: Path) -> Path:

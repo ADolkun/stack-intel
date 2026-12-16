@@ -12,6 +12,7 @@ offer. Each uv cache is new, so nothing on the machine decides the outcome.
 from __future__ import annotations
 
 import base64
+import contextlib
 import functools
 import hashlib
 import http.server
@@ -24,7 +25,7 @@ import subprocess
 import threading
 import time
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -385,9 +386,9 @@ class _StandIn:
     root: Path
     env: dict[str, str]
 
-    def run(self, line: str) -> subprocess.CompletedProcess[str]:
+    def run(self, line: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["/bin/sh", "-c", line], capture_output=True, text=True, env=self.env, timeout=WARM_S, check=False
+            ["/bin/sh", "-c", line], capture_output=True, text=True, env=self.env, cwd=cwd, timeout=WARM_S, check=False
         )
 
 
@@ -488,7 +489,7 @@ def test_the_offline_lines_start_while_fetches_run_beside_them(stand_in: _StandI
     try:
         failed = [
             out.stderr
-            for _ in range(40)
+            for _ in range(100)
             for line in (at.hook("--version"), f"{at.offline} --version")
             if (out := stand_in.run(line)).returncode != 0 or not out.stdout.startswith("stack-intel 1.0.")
         ]
@@ -497,6 +498,73 @@ def test_the_offline_lines_start_while_fetches_run_beside_them(stand_in: _StandI
         for thread in beside:
             thread.join()
     assert failed == []
+
+
+def _three_releases(index: _StandIn) -> None:
+    files = index.root / "files"
+    releases = [_standin_release(files, version).name for version in ("1.0.0", "1.0.1", "1.0.2")]
+    _list(index.root, "depa", [_standin_wheel(files, "depa", "1.0", {"depa/__init__.py": ""}).name])
+    _list(index.root, "stack-intel", releases)
+
+
+@needs_uv
+def test_lowest_resolution_does_not_make_the_lines_learn_the_oldest_release(stand_in: _StandIn, tmp_path: Path) -> None:
+    _three_releases(stand_in)
+    stand_in.env["UV_RESOLUTION"] = "lowest"
+    at = Launcher()
+    assert stand_in.run(f"{at.record}; {at.fetch}").returncode == 0
+    assert (tmp_path / "cache" / "latest-3.14").read_text() == "1.0.2 locked\n"
+    assert stand_in.run(at.hook("--version")).stdout == "stack-intel 1.0.2\n"
+    ci = stand_in.run(at.ci("--version"))
+    assert (ci.returncode, ci.stdout) == (0, "stack-intel 1.0.2\n"), ci.stderr
+
+
+@contextlib.contextmanager
+def _older_index(tmp_path: Path, index: _StandIn) -> Generator[str]:
+    """A second index that lists only 1.0.0, for a project to name."""
+    root = tmp_path / "older-index"
+    shutil.copytree(index.root / "files", root / "files")
+    _list(root, "stack-intel", ["stack_intel-1.0.0-py3-none-any.whl"])
+    _list(root, "depa", ["depa-1.0-py3-none-any.whl"])
+    server, url = _serve(root)
+    try:
+        yield url
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+_PROJECT_SETTINGS = {
+    "resolution": '[tool.uv]\nresolution = "lowest"\n',
+    "pip-resolution": '[tool.uv.pip]\nresolution = "lowest"\n',
+    "exclude-newer": '[tool.uv]\nexclude-newer = "2000-01-01T00:00:00Z"\n',
+    "output": "[tool.uv.pip]\nemit-index-url = true\nemit-find-links = true\ngenerate-hashes = true\n",
+    "index": '[[tool.uv.index]]\nname = "older"\nurl = "{url}"\ndefault = true\n',
+}
+
+
+@needs_uv
+@pytest.mark.parametrize("settings", _PROJECT_SETTINGS.values(), ids=_PROJECT_SETTINGS.keys())
+def test_a_projects_uv_settings_do_not_make_learning_differ_from_what_uvx_runs(
+    stand_in: _StandIn, tmp_path: Path, settings: str
+) -> None:
+    """A project's uv settings reach ``uv pip compile`` but not ``uvx``, which the lines run from the
+    repository; the learning step runs from ``/``, so it learns what uvx would run."""
+    _three_releases(stand_in)
+    del stand_in.env["UV_NO_CONFIG"]
+    stand_in.env["XDG_CONFIG_HOME"] = str(tmp_path / "no-user-config")
+    with _older_index(tmp_path, stand_in) as older:
+        project = write(
+            tmp_path / "project" / "pyproject.toml",
+            '[project]\nname = "app"\nversion = "0"\n' + settings.format(url=older),
+        ).parent
+        at = Launcher()
+        fetched = stand_in.run(f"{at.record}; {at.fetch}", cwd=project)
+        assert fetched.returncode == 0, fetched.stderr
+        assert (tmp_path / "cache" / "latest-3.14").read_text() == "1.0.2 locked\n"
+        assert stand_in.run(f"{at.unlocked} --version", cwd=project).stdout == "stack-intel 1.0.2\n"
+        ci = stand_in.run(at.ci("--version"), cwd=project)
+        assert (ci.returncode, ci.stdout) == (0, "stack-intel 1.0.2\n"), ci.stderr
 
 
 @needs_uv

@@ -79,8 +79,15 @@ _PATTERN = re.compile(
 # How a line learns the newest version: uv resolves the name alone against the index, with no dependencies, so
 # an unlocked requirement that cannot be installed does not pick an older release, and without uv's cache
 # (`--no-cache`), so it never invalidates the cached index entry that offline lines read at the same time, as
-# `uvx stack-intel@latest` does (it drops the entry, then fetches it again).
-_LEARN = "uv pip compile --no-cache --no-deps --no-header --no-annotate -q --python-version"
+# `uvx stack-intel@latest` does (it drops the entry, then fetches it again). It runs from `/`, so a
+# project's uv settings (`[tool.uv]` `resolution`, `exclude-newer`, `[tool.uv.pip]` output options), which
+# reach `uv pip` but not `uvx`, do not make it differ from what the lines run; user and environment settings
+# reach both. The flags fix the rest: the highest version whatever `UV_RESOLUTION` says, and nothing printed
+# but the requirement.
+_LEARN = (
+    "uv --directory / pip compile --no-cache --no-deps --no-header --no-annotate --no-emit-index-url "
+    "--no-emit-find-links --no-generate-hashes --resolution highest -q --python-version"
+)
 # The Pythons a line names outside its launchers, which `move` moves with them: the file where a line's
 # background fetch records the newest version and how it runs (`1.0.1 locked`, `1.0.1 unlocked`) for the
 # offline lines, in stack-intel's user cache (`ts_bridge.cache_dir`), a file per `-p`; and the Python the
@@ -168,8 +175,8 @@ class Launcher:
     def learn(self) -> str:
         """Sets ``$v`` to the newest version on the index, or fails."""
         return (
-            f"v=$(printf '%s\\n' {PACKAGE} | {_LEARN} {self.python or BASE} -) && v=${{v#{PACKAGE}==}} && "
-            f"case $v in {_NOT_VERSION}) false;; esac"
+            f"v=$(printf '%s\\n' {PACKAGE} | {_LEARN} {self.python or BASE} - | "
+            f"sed -n 's/^{PACKAGE}==\\([0-9A-Za-z.+!-]*\\).*/\\1/p') && case $v in {_NOT_VERSION}) false;; esac"
         )
 
     @property
@@ -186,7 +193,7 @@ class Launcher:
             "*) printf '%s\\n' \"$e\" >&2; false;; esac"
         )
         return (
-            f"case ${{UV_OFFLINE:-}} in {_TRUE}) false;; esac && "
+            f"command -v uv >/dev/null 2>&1 && case ${{UV_OFFLINE:-}} in {_TRUE}) false;; esac && "
             f"{self.learn} && "
             f"{{ e=$({self.learned()} --version 2>&1 >/dev/null) && how=locked || {no_solution}; }} && "
             'mkdir -p "${m%/*}" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m"'
@@ -229,13 +236,13 @@ class Launcher:
 
     def mcp(self, args: str = "mcp") -> list[str]:
         """The MCP server's ``sh`` arguments: the offline launcher, after one ``FETCH`` in the foreground only
-        when it does not start, with ``REFRESH`` at each start; else the latest release unlocked with a warning
-        on standard error, since a server that does not start takes the tools from everyone. ``exec`` makes
+        when it does not start, with ``REFRESH`` at each start; else the newest release unlocked with a warning
+        on standard error (``@latest`` only when the version cannot be learned), since a server that does not start takes the tools from everyone. ``exec`` makes
         the server the process the client holds."""
         return [
             "-c",
             f'{self.record}; {self.ready} && {{ {self.refresh}; {_NOTE}; exec "$@" {args}; }}; '
-            f"echo {_FALLBACK} >&2; exec {self.unlocked} {args}",
+            f"echo {_FALLBACK} >&2; {self.learn} && exec {self.learned(locked=False)} {args}; exec {self.unlocked} {args}",
         ]
 
     def git_hook(self, args: str, *, quiet: bool = False) -> str:
@@ -256,6 +263,7 @@ class Launcher:
         download the locked set, fails the step; otherwise only the check's own exit code does, since the locked
         set is probed with ``--version``."""
         return (
+            'command -v uv >/dev/null 2>&1 || { echo "::error::stack-intel: uv is not on PATH"; exit 1; }\n'
             f'{self.learn} || {{ echo "::error::stack-intel: could not learn the newest version from the index"; exit 1; }}\n'
             f"if e=$({self.learned()} --version 2>&1 >/dev/null); then\n"
             f"  {self.learned()} {args}\n"
@@ -404,8 +412,8 @@ def python_for(root: Path, config: Config | None) -> str:
 def prove(launcher: Launcher) -> str | None:
     """Run ``FETCH`` once, which also fills uv's cache, so the hooks work from the first edit; None when it
     learns the newest version, else uv's first error line."""
-    if shutil.which("uvx") is None:
-        return "uvx is not on PATH (install uv: https://docs.astral.sh/uv/)"
+    if shutil.which("uvx") is None or shutil.which("uv") is None:
+        return "uv or uvx is not on PATH (install uv: https://docs.astral.sh/uv/)"
     if os.environ.get("UV_OFFLINE", "").lower() in _TRUE_VALUES:
         return "UV_OFFLINE is set, so the newest release cannot be learned; unset it for init"
     try:
@@ -564,5 +572,5 @@ def choose(root: Path, files: RepoFiles, config: Config | None) -> Choice:
         return Choice(None, "the repository runs stack-intel its own way (see Notes)", tuple(notes))
     launcher = Launcher(python_for(root, config))
     if (error := prove(launcher)) is not None:
-        return Choice(None, f"{launcher.unlocked} does not start: {error}")
+        return Choice(None, f"the newest release does not start with uvx -p {launcher.python or BASE}: {error}")
     return Choice(launcher)

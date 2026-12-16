@@ -648,7 +648,7 @@ def test_the_server_serves_the_latest_release_unlocked_when_nothing_starts_offli
     lines: dict[str, str], fake_uvx: Path, tmp_path: Path
 ) -> None:
     out = sh(lines["mcp"], tmp_path, fake_uvx, OFFLINE_FAILS="1")
-    assert out.stdout == "ran unlocked 1.0.1: -p 3.14 stack-intel@latest mcp\n"
+    assert out.stdout == "ran unlocked 1.0.1: -p 3.14 stack-intel==1.0.1 mcp\n"
     assert out.stderr.endswith("stack-intel: no release in the cache starts; serving the latest one unlocked.\n")
 
 

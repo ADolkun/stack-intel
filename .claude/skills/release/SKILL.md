@@ -18,6 +18,7 @@ It builds with `uv run scripts/build_locked.py`, which adds the `locked` extra (
    - **The summary names:**
      - every new way the docs check or a command can fail where it passed before: a newly checked file kind, a new finding, a stricter exit status;
      - every file the tool moved or renamed, such as a cache or a store;
+     - a raised `requires-python`: every line `init` wrote with a `-p` Python it drops stays on the last release that supports it, until `init` runs again and writes a newer `-p`;
      - when the release turns a failing reference `ok` or `unresolved`, or stops reading it as one, that an `[[docs.ignore]]` entry written for it is now an `unused ignore entry` finding, to delete. One turned `not_checked` still uses its entry.
    - Find them in the entries and in `git diff v<previous>..origin/main --stat -- src/`. A summary that misses one is the usual no-go.
    - **The templates `init` writes.** A directory under `src/stack_intel/templates/` added since `v<previous>` holds the entries and workflow this release ships, and `init` replaces them with a later release's only if it knows them, so it must carry this release's version: `git mv` one named for another version to `src/stack_intel/templates/<version>`. Done when `git diff --stat v<previous> -- src/stack_intel/templates tests/templates` names no other new version and `uv run pytest tests/test_templates.py` passes.
