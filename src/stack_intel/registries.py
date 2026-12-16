@@ -221,7 +221,8 @@ class _Use:
 @dataclass
 class _Code:
     """One module's code, indexed once: calls by the last name of their callee, loads and attribute
-    stores by their last name, and the names an assignment or ``import ... as`` binds to a name."""
+    stores by their last name, the names an assignment or ``import ... as`` binds to a name, the target
+    of each single-target assignment by its value, and the classes by line and name."""
 
     module: str
     rel: str
@@ -236,6 +237,8 @@ class _Code:
     type_checks: set[int] = field(default_factory=set)
     types: dict[int, tuple[ast.expr | None, ...]] = field(default_factory=dict)
     top: set[int] = field(default_factory=set)
+    assigned: dict[int, tuple[ast.expr, int]] = field(default_factory=dict)
+    classes: dict[tuple[int, str], ast.ClassDef] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -299,6 +302,8 @@ def _code(module: str, rel: str, tree: ast.Module) -> _Code:
             value = _last_name(node.value) if node.value is not None else None
             if value is not None and len(targets) == 1 and isinstance(targets[0], ast.Name):
                 code.aliases.setdefault(value, set()).add(targets[0].id)
+            if node.value is not None and len(targets) == 1:
+                code.assigned[id(node.value)] = (targets[0], node.lineno)
         elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 if alias.asname:
@@ -309,6 +314,7 @@ def _code(module: str, rel: str, tree: ast.Module) -> _Code:
             outer = [*node.decorator_list, *node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)]
             children = [(child, ctx) for child in outer] + [(child, inner) for child in node.body]
         elif isinstance(node, ast.ClassDef):
+            code.classes.setdefault((node.lineno, node.name), node)
             code.bases.update(id(base) for base in node.bases)
             inner = _Ctx(ctx.owner, frozenset(router_bases.scope_names(node.body)[0]), ctx.hidden, ctx.deferred)
             outer = [*node.decorator_list, *node.bases, *(k.value for k in node.keywords)]
@@ -652,14 +658,7 @@ class Registries:
             found = None
             code = self._module_code(rec.module)
             if code is not None and code.rel == rec.file:
-                found = next(
-                    (
-                        node
-                        for node in ast.walk(code.tree)
-                        if isinstance(node, ast.ClassDef) and node.lineno == rec.line and node.name == rec.name
-                    ),
-                    None,
-                )
+                found = code.classes.get((rec.line, rec.name))
             self._class_nodes[rec.key] = found
         return self._class_nodes[rec.key]
 
@@ -1394,17 +1393,11 @@ class Registries:
             return None
         literal = values[0].loc
         code = self._module_code(literal.module)
-        if code is None:
+        assigned = code.assigned.get(id(literal.node)) if code is not None else None
+        if code is None or assigned is None:
             return None
-        for node in ast.walk(code.tree):
-            if isinstance(node, ast.Assign) and node.value is literal.node and len(node.targets) == 1:
-                target = node.targets[0]
-            elif isinstance(node, ast.AnnAssign) and node.value is literal.node:
-                target = node.target
-            else:
-                continue
-            return Constant(self._text(literal.module, target), code.rel, node.lineno)
-        return None
+        target, line = assigned
+        return Constant(self._text(literal.module, target), code.rel, line)
 
     # ── Providers and wiring ─────────────────────────────────────────────
 

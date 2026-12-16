@@ -182,7 +182,11 @@ class RepoModules:
     def _reset_index(self) -> None:
         self._all: tuple[_File, ...] = (*self._files.values(), *(f for group in self._shared.values() for f in group))
         self._by_word: dict[str, list[_File]] = {}
+        self._by_word_complete = False
+        self._scanned = 0
+        self._word_count = sum(len(f.words.words) for f in self._all if f.words is not None)
         self._indexed: set[str] = set()
+        self._indexed_words: set[str] = set()
         self._changes_exact: dict[str, list[_Hit]] = {}
         self._changes_under: dict[str, list[_Hit]] = {}
         self._escapes_exact: dict[str, list[_Hit]] = {}
@@ -233,24 +237,15 @@ class RepoModules:
         return self
 
     def spellers(self, words: AbstractSet[str]) -> dict[str, list[Speller]]:
-        """The files whose code spells each of ``words``, in one pass over the files for the words not asked
-        for before in this load. A file the index could not read or parse is listed for a word its plain
-        text spells (or for every word, when it cannot be read at all); so is a file under a module name
-        two files share, and one whose path is no module name."""
-        missing = [word for word in words if word not in self._by_word]
-        if missing:
-            wanted = frozenset(missing)
-            for word in missing:
-                self._by_word[word] = []
-            for file in self._all:
-                if file.words is not None:
-                    for word in wanted & file.words.words:
-                        self._by_word[word].append(file)
+        """The files whose code spells each of ``words``. A file the index could not read or parse is listed
+        for a word its plain text spells (or for every word, when it cannot be read at all); so is a file under
+        a module name two files share, and one whose path is no module name."""
+        self._find_spellers(words)
         out: dict[str, list[Speller]] = {}
         for word in words:
             found = [
                 Speller(f.source.rel, f.name, self.unseen_reason(f.name) if f.name in self._shared else None)
-                for f in self._by_word[word]
+                for f in self._spellers(word)
             ]
             found += [
                 Speller(f.source.rel, None, "its path is no module name")
@@ -455,15 +450,41 @@ class RepoModules:
 
     # ── Per-load index of what each file does to other modules ───────────
 
+    def _find_spellers(self, words: Iterable[str]) -> None:
+        """Fill ``_by_word`` for ``words``: one pass over the files for the words not asked for before, until
+        those passes have cost as much as indexing every word of every file, which is then done once. A query
+        asks for a few words or for a few per binding, so the total stays linear in the repository either way."""
+        if self._by_word_complete:
+            return
+        missing = frozenset(word for word in words if word not in self._by_word)
+        if not missing:
+            return
+        if self._scanned >= self._word_count:
+            by_word: dict[str, list[_File]] = {}
+            for file in self._all:
+                if file.words is not None:
+                    for word in file.words.words:
+                        by_word.setdefault(word, []).append(file)
+            self._by_word, self._by_word_complete = by_word, True
+            return
+        self._scanned += len(self._all)
+        for word in missing:
+            self._by_word[word] = []
+        for file in self._all:
+            if file.words is not None:
+                for word in missing & file.words.words:
+                    self._by_word[word].append(file)
+
     def _spellers(self, word: str) -> list[_File]:
-        found = self._by_word.get(word)
-        if found is None:
-            found = self._by_word[word] = [f for f in self._all if f.words is not None and word in f.words.words]
-        return found
+        self._find_spellers((word,))
+        return self._by_word.get(word, [])
 
     def _index_spelling(self, words: AbstractSet[str]) -> None:
-        """Index every file whose code words hold one of ``words``, once per load."""
-        for word in words:
+        """Index every file whose code words hold one of ``words``, once per load. A word is visited once per
+        load too: a common word (a package name, the registry class) is asked for once per binding, and its
+        spellers are every file."""
+        for word in words - self._indexed_words:
+            self._indexed_words.add(word)
             for file in self._spellers(word):
                 if file.key not in self._indexed:
                     self._index(file)
