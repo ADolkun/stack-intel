@@ -50,7 +50,9 @@ def test_the_launcher_forms() -> None:
     assert P.learned(offline=True, locked=False) == 'uvx --offline -p 3.15 stack-intel=="$v"'
     assert P.record == 'm="${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.15"'
     assert P.fetch == (
+        "case ${UV_OFFLINE:-} in 1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) false;; esac && "
         "v=$(uvx -p 3.15 stack-intel@latest --version) && v=${v#stack-intel } && "
+        "case $v in ''|*[!0-9A-Za-z.+!-]*) false;; esac && "
         "{ e=$(uvx -p 3.15 'stack-intel[locked]=='\"$v\" --version 2>&1 >/dev/null) && how=locked || "
         'case $e in *"No solution found"*) how=unlocked;; *) printf \'%s\\n\' "$e" >&2; false;; esac; } && '
         'mkdir -p "${m%/*}" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m"'
@@ -236,7 +238,8 @@ def test_every_line_starts_when_path_holds_only_an_older_python(tmp_path: Path) 
         ("python3", "#!/bin/sh\necho Python 3.12.1\n"),
         (
             "uvx",
-            '#!/bin/sh\ncase " $* " in *" -p 3.14 "*) echo "ran $*"; exit 0;; esac\n'
+            '#!/bin/sh\ncase " $* " in *" -p 3.14 "*" --version "*) echo "stack-intel 1.0.0"; exit 0;; '
+            '*" -p 3.14 "*) echo "ran $*"; exit 0;; esac\n'
             'echo "error: stack-intel==1.0.0 requires Python >=3.14 and $(python3 --version) is installed" >&2\n'
             "exit 1\n",
         ),
@@ -321,11 +324,13 @@ def test_the_offline_lines_run_what_the_last_refresh_found_never_an_older_cached
         "ran unlocked 1.0.1: --offline -p 3.14 stack-intel==1.0.1 hook post-edit\n",
         NOTE_101,
     )
+    before = record.stat().st_ino
     server = sh(L.mcp()[1], fake_uvx, tmp_path, LOCKED_FAILS="1")
     assert server.stdout == "ran unlocked 1.0.1: --offline -p 3.14 stack-intel==1.0.1 mcp\n"
     assert server.stderr == NOTE_101
-    assert len(fake_uvx_script.calls(log, 8)) == 8, "the server's own refresh has run"
-    wait_for(record, "1.0.1 unlocked\n")
+    assert len(fake_uvx_script.calls(log, 8)) == 8
+    replaced(record, before)
+    assert record.read_text() == "1.0.1 unlocked\n", "the server's own refresh has finished"
     fixed = sh(L.session_start("hook session-start"), fake_uvx, tmp_path)
     assert fixed.stdout.startswith("ran unlocked 1.0.1:"), "the record holds until a refresh finds the locked set"
     assert len(fake_uvx_script.calls(log, 11)) == 11
@@ -335,6 +340,16 @@ def test_the_offline_lines_run_what_the_last_refresh_found_never_an_older_cached
     )
 
 
+def replaced(path: Path, inode: int) -> None:
+    """``path`` replaced since it had ``inode``: a fetch renames a new record into place, even when it holds
+    the same text, so a late one cannot overwrite a later fetch's record."""
+    for _ in range(200):
+        if path.exists() and path.stat().st_ino != inode:
+            return
+        subprocess.run(["sleep", "0.05"], check=True)
+    raise AssertionError(f"{path} was never replaced")
+
+
 def wait_for(path: Path, text: str) -> None:
     """``path`` holding ``text``: the fetch's last step, a rename, may land just after its last ``uvx`` call."""
     for _ in range(200):
@@ -342,6 +357,37 @@ def wait_for(path: Path, text: str) -> None:
             return
         subprocess.run(["sleep", "0.05"], check=True)
     raise AssertionError(f"{path} never held {text!r}")
+
+
+@pytest.mark.parametrize("value", ["1", "true", "YES", "on"])
+def test_under_uv_offline_a_fetch_leaves_the_record_as_it_was(fake_uvx: Path, tmp_path: Path, value: str) -> None:
+    """Resolved against the cached index, a locked set that would install finds no solution."""
+    record = write(tmp_path / "cache" / "latest-3.14", "1.0.0 locked\n")
+    out = sh(f"{L.record}; {L.fetch}", fake_uvx, tmp_path, LOCKED_FAILS="1", UV_OFFLINE=value)
+    assert out.returncode != 0
+    assert record.read_text() == "1.0.0 locked\n"
+    assert not (tmp_path / "uvx.log").exists(), "no uvx call"
+    assert sh(f"{L.record}; {L.fetch}", fake_uvx, tmp_path, LOCKED_FAILS="1", UV_OFFLINE="0").returncode == 0
+    assert record.read_text() == "1.0.1 unlocked\n"
+
+
+@pytest.mark.parametrize(
+    "printed", ["", "stack-intel ", "warning: something odd"], ids=["empty", "no-version", "words"]
+)
+def test_a_fetch_or_ci_that_reads_no_version_changes_nothing(fake_uvx: Path, tmp_path: Path, printed: str) -> None:
+    bin_dir = tmp_path / "odd-bin"
+    write(bin_dir / "uvx", f'#!/bin/sh\necho "$*" >> "$UVX_LOG"\nprintf "%s\\n" "{printed}"\n').chmod(0o755)
+    record = write(tmp_path / "cache" / "latest-3.14", "1.0.0 locked\n")
+    assert sh(f"{L.record}; {L.fetch}", bin_dir, tmp_path).returncode != 0
+    assert record.read_text() == "1.0.0 locked\n"
+    ci = sh(L.ci("doc-check"), bin_dir, tmp_path)
+    assert ci.returncode == 1 and ci.stdout.startswith("::error::stack-intel: uvx gave no version")
+    assert fake_uvx_script.calls(tmp_path / "uvx.log") == ["-p 3.14 stack-intel@latest --version"] * 2
+
+
+def test_ci_prints_no_blank_line_when_uv_said_nothing(fake_uvx: Path, tmp_path: Path) -> None:
+    out = sh(L.ci("doc-check"), fake_uvx, tmp_path, LOCKED_NETWORK_FAILS="1", FAIL_QUIETLY="1")
+    assert (out.returncode, out.stderr) == (1, "")
 
 
 def test_a_network_failure_leaves_the_record_as_it_was(fake_uvx: Path, tmp_path: Path) -> None:
@@ -431,6 +477,11 @@ def test_a_proof_whose_locked_set_cannot_install_records_the_version(
     proof_env(monkeypatch, fake_uvx, tmp_path, LOCKED_FAILS="1")
     assert launcher.prove(L) is None
     assert (tmp_path / "cache" / "latest-3.14").read_text() == "1.0.1 unlocked\n"
+
+
+def test_the_proof_says_uv_offline_stops_it(fake_uvx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    proof_env(monkeypatch, fake_uvx, tmp_path, UV_OFFLINE="true")
+    assert launcher.prove(L) == "UV_OFFLINE is set, so the newest release cannot be learned; unset it for init"
 
 
 def test_a_failed_proof_gives_uvs_error(fake_uvx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

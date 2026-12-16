@@ -20,7 +20,7 @@ import re
 import shutil
 import subprocess
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -365,6 +365,69 @@ def _earlier(text: str, at: Launcher) -> bool:
     return any(seen == _without_push(launcher.move(form, at)) for form in template_snapshots.workflows())
 
 
+def _step_runs(node: yaml.Node | None) -> Iterator[tuple[yaml.ScalarNode, yaml.ScalarNode, yaml.MappingNode]]:
+    """Each step's ``run`` key and value, and the step, in a composed workflow."""
+    jobs = _member(node, "jobs")
+    for _, job in jobs.value if isinstance(jobs, yaml.MappingNode) else []:
+        steps = _member(job, "steps")
+        for step in steps.value if isinstance(steps, yaml.SequenceNode) else []:
+            run = _pair(step, "run")
+            if run is not None and isinstance(step, yaml.MappingNode) and isinstance(run[1], yaml.ScalarNode):
+                yield run[0], run[1], step
+
+
+def _pair(node: yaml.Node | None, name: str) -> tuple[yaml.ScalarNode, yaml.Node] | None:
+    if isinstance(node, yaml.MappingNode):
+        for key, value in node.value:
+            if isinstance(key, yaml.ScalarNode) and key.value == name:
+                return key, value
+    return None
+
+
+def _member(node: yaml.Node | None, name: str) -> yaml.Node | None:
+    pair = _pair(node, name)
+    return pair[1] if pair is not None else None
+
+
+def _named_runs(text: str) -> dict[str, str]:
+    """Each named step's ``run`` script in a workflow, by the step's name."""
+    found: dict[str, str] = {}
+    for _, value, step in _step_runs(yaml.compose(text)):
+        name = _member(step, "name")
+        if isinstance(name, yaml.ScalarNode):
+            found[name.value] = value.value
+    return found
+
+
+def _stale_runs(text: str, at: Launcher) -> str:
+    """``text`` with each ``run`` script that equals one an earlier template wrote, launchers aside, replaced
+    by the script today's template has in the step of the same name; the rest of the file keeps its bytes. A
+    step someone renamed is still found, by its script."""
+    try:
+        node = yaml.compose(text)
+    except yaml.YAMLError:
+        return text
+    today = _named_runs(workflow_text(at, None))
+    earlier = {
+        launcher.move(run, at): name
+        for form in template_snapshots.workflows()
+        for name, run in _named_runs(form).items()
+    }
+    edits: list[tuple[int, int, str]] = []
+    for key, value, _ in _step_runs(node):
+        new = today.get(earlier.get(value.value, ""))
+        if new is None or new == value.value:
+            continue
+        indent = " " * (key.start_mark.column + 2)
+        block = "|" + ("" if new.endswith("\n") else "-") + "\n"
+        block += "".join(f"{indent}{line}\n" for line in new.removesuffix("\n").split("\n"))
+        start, end = value.start_mark.index, value.end_mark.index
+        edits.append((start, end, block if text[end - 1 : end] == "\n" else block.removesuffix("\n")))
+    for start, end, block in reversed(edits):
+        text = text[:start] + block + text[end:]
+    return text
+
+
 def default_branch(root: Path) -> str | None:
     """The branch ``refs/remotes/origin/HEAD`` names; None when it is not set."""
     ref = _git(root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
@@ -442,6 +505,12 @@ class CiPiece:
         moved = launcher.move(text, setup.launcher)
         if moved == workflow_text(setup.launcher, branch) or _earlier(moved, setup.launcher):
             return [Change(WORKFLOW_REL, workflow_text(setup.launcher, branch), "the current template")]
+        if (upgraded := _stale_runs(moved, setup.launcher)) != moved:
+            setup.notes.append(
+                f"{WORKFLOW_REL} was edited, so init keeps it as it is and replaces only the run scripts an earlier "
+                "release wrote in it."
+            )
+            return [Change(WORKFLOW_REL, upgraded, "run scripts updated")]
         if moved == text:
             return []
         setup.notes.append(

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -36,6 +37,7 @@ from stack_intel import agent_json, problems
 from stack_intel.code_paths import is_test_path
 from stack_intel.config import DEFAULT_LAUNCHER, INIT_COMMAND, Config
 from stack_intel.file_reads import read_regular_file
+from stack_intel.newest_release import RECORD_PREFIX
 from stack_intel.repo_files import RepoFiles
 from stack_intel.toolchain_pins import normalized_name
 
@@ -78,6 +80,11 @@ _PATTERN = re.compile(
 # for the offline lines: stack-intel's user cache (`ts_bridge.cache_dir`), a file per `-p`, which `move` moves
 # with the launchers.
 _RECORD_FILE = re.compile(r'(?<=/stack-intel\}/latest-)\d+\.\d+(?=")')
+# What `stack-intel --version` printed, after the name, that is not a version: nothing, or a character no
+# version holds (uv's own words, a stray line).
+_NOT_VERSION = "''|*[!0-9A-Za-z.+!-]*"
+# The values uv reads as true in `UV_OFFLINE`.
+_TRUE = "1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]"
 _NOTE = (
     '[ "$how" != unlocked ] || '
     'echo "stack-intel $v: its locked dependencies could not be installed; running it unlocked" >&2'
@@ -147,17 +154,19 @@ class Launcher:
     @property
     def record(self) -> str:
         """``$m``: the file that records the newest version this ``-p`` runs, and how."""
-        return f'm="${{STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}}/latest-{self.python or BASE}"'
+        return f'm="${{STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}}/{RECORD_PREFIX}{self.python or BASE}"'
 
     @property
     def fetch(self) -> str:
         """``FETCH``: learn the newest version, download it locked and record ``V locked`` in ``$m``; when uv
         finds no solution for its locked set, record ``V unlocked`` (``U --version`` downloaded it). Any other
         failure (offline, the network) leaves the record as it was and prints uv's error. The record is
-        replaced whole, so a line never reads half of one."""
+        replaced whole, so a line never reads half of one. Under ``UV_OFFLINE`` it does nothing: resolved
+        against the cached index, a locked set that would install finds no solution."""
         no_solution = 'case $e in *"No solution found"*) how=unlocked;; *) printf \'%s\\n\' "$e" >&2; false;; esac'
         return (
-            f"v=$({self.unlocked} --version) && v=${{v#{PACKAGE} }} && "
+            f"case ${{UV_OFFLINE:-}} in {_TRUE}) false;; esac && "
+            f"v=$({self.unlocked} --version) && v=${{v#{PACKAGE} }} && case $v in {_NOT_VERSION}) false;; esac && "
             f"{{ e=$({self.learned()} --version 2>&1 >/dev/null) && how=locked || {no_solution}; }} && "
             'mkdir -p "${m%/*}" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m"'
         )
@@ -228,10 +237,11 @@ class Launcher:
         return (
             f"v=$({self.unlocked} --version) || exit 1\n"
             f"v=${{v#{PACKAGE} }}\n"
+            f'case $v in {_NOT_VERSION}) echo "::error::stack-intel: uvx gave no version: $v"; exit 1;; esac\n'
             f"if e=$({self.learned()} --version 2>&1 >/dev/null); then\n"
             f"  {self.learned()} {args}\n"
             "else\n"
-            """  printf '%s\\n' "$e" >&2\n"""
+            """  [ -z "$e" ] || printf '%s\\n' "$e" >&2\n"""
             """  case $e in *"No solution found"*) ;; *) exit 1;; esac\n"""
             '  echo "::warning::stack-intel $v: its locked dependencies could not be installed; running it unlocked"\n'
             f"  {self.learned(locked=False)} {args}\n"
@@ -377,6 +387,8 @@ def prove(launcher: Launcher) -> str | None:
     learns the newest version, else uv's first error line."""
     if shutil.which("uvx") is None:
         return "uvx is not on PATH (install uv: https://docs.astral.sh/uv/)"
+    if os.environ.get("UV_OFFLINE", "").lower() in ("1", "true", "yes", "on"):
+        return "UV_OFFLINE is set, so the newest release cannot be learned; unset it for init"
     try:
         out = subprocess.run(
             ["sh", "-c", f"{launcher.record}; {launcher.fetch}"],

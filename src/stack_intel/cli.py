@@ -249,6 +249,8 @@ def entry() -> NoReturn:
     exception, ``SystemExit`` included, leaves through Python's normal exit, so
     its status and output are unchanged."""
     args = build_parser().parse_args()
+    if args.command not in ("hook", "mcp"):
+        _note_a_newer_release()
     if args.command == "mcp":
         sys.exit(_main(args))
     gc.set_threshold(200_000, 50, 100)
@@ -260,6 +262,26 @@ def entry() -> NoReturn:
         if stream is not None and not stream.closed:
             stream.flush()
     os._exit(status)
+
+
+def _note_a_newer_release() -> None:
+    """One line on standard error when the lines ``init`` writes have recorded a newer release than this one.
+    Not for a hook or the server: their lines run the recorded release."""
+    from stack_intel import newest_release, ts_bridge
+
+    python, cache = newest_release.running_python(), ts_bridge.cache_dir()
+    if not (cache / f"{newest_release.RECORD_PREFIX}{python}").is_file():
+        return
+    # Imported only when there is a record to compare with: it is the dearest step.
+    import importlib.metadata
+
+    try:
+        running = importlib.metadata.version(newest_release.PACKAGE)
+    except importlib.metadata.PackageNotFoundError:
+        return
+    line = newest_release.note(running, python, cache)
+    if line is not None:
+        print(printable(line), file=sys.stderr)
 
 
 def _main(args: argparse.Namespace) -> int:

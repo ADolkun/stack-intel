@@ -591,6 +591,35 @@ def test_a_reformatted_workflow_still_upgrades_with_every_piece(
     assert read(repo, OURS) == wiring_git.hooks_text(NEW)
 
 
+def test_an_edited_rc6_workflow_takes_todays_run_scripts_and_keeps_the_rest(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """rc6's scripts ran `'stack-intel[locked]@latest'` once moved, which uv can resolve to an older release;
+    an edit elsewhere in the file must not keep them."""
+    repo = repo_with(tmp_path)
+    github_remote(repo)
+    origin_head(repo, "main")
+    rc6 = (template_snapshots.DIRECTORY / "0.3.0rc6" / template_snapshots.WORKFLOW).read_text(encoding="utf-8")
+    lint = "      - name: Lint\n        run: make lint\n"
+    edited = rc6.replace("name: stack-intel\n", "name: Docs gate\n").replace("name: Docs check", "name: Check docs")
+    write(repo / WORKFLOW, edited + lint)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "set up by rc6, then edited")
+    capsys.readouterr()
+    assert init(repo) == 0
+    out = capsys.readouterr().out
+    assert "replaces only the run scripts an earlier release wrote" in out
+    text = read(repo, WORKFLOW)
+    assert "@0.3.0rc6" not in text and text.endswith(lint) and "name: Docs gate\n" in text
+    steps = yaml.safe_load(text)["jobs"]["docs"]["steps"]
+    today = yaml.safe_load(wiring_git.workflow_text(L, "main"))["jobs"]["docs"]["steps"]
+    assert [step.get("name") for step in steps] == [None, None, "Check docs", "Doc impact", "Lint"]
+    assert [step["run"] for step in steps[2:4]] == [step["run"] for step in today[2:4]]
+    assert steps[4]["run"] == "make lint"
+    assert init(repo) == 0
+    assert read(repo, WORKFLOW) == text, "a second run writes nothing"
+
+
 @pytest.mark.parametrize("rel", [WORKFLOW, OURS])
 def test_a_file_an_older_template_wrote_without_p_is_inits_and_gains_it(
     machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], rel: str

@@ -8,7 +8,8 @@ release, and the bare ``stack-intel[locked]`` the newest release whose locked se
 
 Every call is logged to ``$UVX_LOG``. ``FAILS`` makes every call fail with ``$FAIL_MESSAGE``, ``OFFLINE_FAILS``
 every offline one, ``LOCKED_FAILS`` the newest release's locked set, as a refused or yanked pin does, and
-``LOCKED_NETWORK_FAILS`` every online locked call, as a dropped connection does.
+``LOCKED_NETWORK_FAILS`` every online locked call, as a dropped connection does (with no message under
+``FAIL_QUIETLY``).
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ case "$*" in
 esac
 if [ -n "$offline" ] && [ -n "$OFFLINE_FAILS" ]; then echo "error: offline: $*" >&2; exit 2; fi
 if [ "$kind" = locked ] && [ -z "$offline" ] && [ -n "$LOCKED_NETWORK_FAILS" ]; then
-  echo "error: Failed to fetch: \`https://pypi.org/simple/attrs/\`" >&2
+  [ -n "$FAIL_QUIETLY" ] || echo "error: Failed to fetch: \`https://pypi.org/simple/attrs/\`" >&2
   exit 2
 fi
 if [ "$kind" = locked ] && [ -n "$LOCKED_FAILS" ] && [ "$v" = "$newest" ]; then
