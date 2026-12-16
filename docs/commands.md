@@ -10,7 +10,7 @@ Without a config file, a command that needs one says so, keeps its exit code and
 | `init [--dry-run] [--yes] [--skip PIECE[,…]] [--add PIECE[,…]]` | Set the repository up: detect `.stack-intel/config.toml`, wire the agents, the git hooks and CI, then run `doc-sync` and the first `doc-check`; run it again to move to a newer release. See [`init`](#init). | 0 set up, or nothing to write (findings are printed, not counted), 2 could not, 130 interrupted at a prompt |
 | `mcp` | Serve the [tools](tools.md) over stdio. | |
 | `setup` | Install the [TypeScript](install.md#the-typescript-install) the frontend analysis needs: an explicit prewarm, for CI, with npm where a Node.js can run it and with bun otherwise. Prints the install, its installer and the runtime the helper will use: `ok: typescript 7.1.1-rc installed at … with bun 1.4.5 (runtime: bun 1.4.5)`. Other commands (but `refs`) and the MCP server install it on first use. | 0, 1 failed |
-| `doc-check [--json] [--files PATH …]` | Check the [docs](docs-check.md) and the agent instruction files against the code. Without `[docs]` it checks the agent files only. With `--files`, only the named docs and agent files. | 0 no findings, 1 findings, 2 could not run, incomplete, or nothing to check |
+| `doc-check [--json] [--files PATH …] [--timings]` | Check the [docs](docs-check.md) and the agent instruction files against the code. Without `[docs]` it checks the agent files only. With `--files`, only the named docs and agent files. With `--timings`, also the time each phase took, on standard error. | 0 no findings, 1 findings, 2 could not run, incomplete, or nothing to check |
 | `doc-impact [--base REV \| --staged] [--json] [--format text\|markdown] [--fail-on-broken]` | List the docs and agent-file references a change touches, `broken` or `changed`; see [Docs impact](docs-check.md#docs-impact). Silent when the change touches none; with no default config file it prints a note and exits 0. | 0, 1 `--fail-on-broken` and a broken impact, 2 usage error, or a `--config` that does not exist |
 | `doc-sync [DOC …] [--check] [--strict]` | Write what stack-intel generates: the [generated regions](docs-check.md#generated-regions) of the docs in scope and of the agent instruction files, the two [agent cards](agents.md#the-agent-cards), and the record of what they were generated from. See [`doc-sync`](#doc-sync). | 0 current or written, 1 `--check` found something stale, 2 a target was refused, an analysis a region needs raised, or it could not run, 3 `--strict` and a region could not be generated, nothing else failed |
 | `hook (session-start \| post-edit \| stop \| route-context --experimental)` | The [Claude Code hooks](agents.md#claude-code-hooks): read the hook's JSON on standard input and print nothing, or the JSON Claude Code reads. | always 0 |
@@ -36,6 +36,29 @@ The `dump` commands are for checking an analyzer by hand; their JSON is the same
 **Docs check.** `doc-check` needs only Python, git and the packaged Markdown parser. Standard output holds only the findings, one `path:line: message` line each, or with `--json` one JSON document (the [response contract](tools.md#response-contract) envelope with `findings`, `finding_count`, `doc_count` and `reference_counts`). Everything else goes to standard error: the `⚠ INCOMPLETE` banner with every diagnostic, the `ⓘ` limitations, and a one-line summary (`doc-check: N findings in D docs (R references, C checked); A agent files (AR references, AF findings)`, ending in `; INCOMPLETE` when the report is incomplete; D counts the agent files that are checked as docs, A the agent instruction files read, R every reference the docs name, C the ones whose status decides the verdict. When no docs are in scope (no `[docs]` table, or one without `scope`) it reads `doc-check: N findings in A agent files (R references, C checked); docs not configured`). No GitHub workflow commands (`::error`) are printed, because messages quote doc text that a pull request controls, and that text is printed with its control characters escaped.
 
 **One file at a time.** `doc-check --files PATH …` checks only the named docs and agent files, for a hook that runs after an edit. A path is taken from the current directory, or is absolute. Each named file gets exactly the findings the full check gives it. What is a verdict over every doc is left out: orphaned docs, and the unused `[[docs.ignore]]` entries of other docs. A named file that is not a checked doc or agent file is noted on standard error (`doc-check: PATH is not a checked doc or agent file; skipped`) and does not change the exit code, so a hook can pass whatever file was edited. Only what the named docs' checks read is analyzed: the backend model is built only when one of them names a route under the routes check, and definitions are read only when one runs the symbols check. Parsed files come from [the fact store](analysis.md#the-fact-store), as in every run.
+
+**Timings.** `doc-check --timings` ends standard error, after the summary, with the wall time of each phase of the check, for finding what makes a run slow. Standard output and the exit code are the same as without it, so `--json` output stays clean. One line per phase, in the order the phases first started, with its seconds and, for some, a count; then the total, the wall time of the whole check:
+
+```text
+timings:
+  symbol index            0.412 s
+  pages                   0.000 s
+  facts                   0.001 s
+  drafts                  0.037 s
+  words                   0.000 s
+  pending                 0.007 s
+  history roles           0.000 s
+  reader paths            0.008 s
+  ignores                 0.000 s
+  fixes                   0.100 s
+  renames                 0.037 s  4
+  removed definitions     0.062 s  4
+  close names             0.000 s  3
+  agent report            0.000 s
+  total                   0.640 s
+```
+
+`backend model` (with `[backend]`) and `frontend scan` (the TypeScript definitions, with `[frontend]`) are listed when the check builds them; a phase the check did not run is not listed. A phase that runs more than once, per doc or per name, is one line whose seconds and count are the sums of every run. A phase inside another is listed on its own line and counted in the outer one too: `renames` (the stale paths whose rename git is asked, with their number), `removed definitions` (the names whose removing commit is searched, with their number) and `close names` (the missing names given a close-name hint, with their number) are part of `fixes`, `words` of the phase that first reads the code's identifiers, and `frontend scan` runs beside `symbol index`, which waits for it. So the lines do not add up to the total.
 
 | Code | Meaning |
 | --- | --- |
