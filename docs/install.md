@@ -88,7 +88,7 @@ For a yanked pin, the fix is a patch release with a fresh set: run `uvx stack-in
       "command": "sh",
       "args": [
         "-c",
-        "uvx --offline -p 3.14 'stack-intel[locked]' --version >/dev/null 2>&1 || uvx -p 3.14 'stack-intel[locked]@latest' --version >/dev/null 2>&1 && { (uvx -p 3.14 'stack-intel[locked]@latest' --version </dev/null >/dev/null 2>&1 &); exec uvx --offline -p 3.14 'stack-intel[locked]' mcp; }; echo 'stack-intel: the locked release cannot start; serving the unlocked one.' >&2; exec uvx -p 3.14 stack-intel@latest mcp"
+        "m=\"${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-unlocked\"; if v=$(cat \"$m\" 2>/dev/null); then set -- uvx --offline -p 3.14 stack-intel==$v; else v=; set -- uvx --offline -p 3.14 'stack-intel[locked]'; fi; \"$@\" --version >/dev/null 2>&1 || { { v=$(uvx -p 3.14 stack-intel@latest --version) && v=${v#stack-intel } && if uvx -p 3.14 'stack-intel[locked]=='$v --version >/dev/null; then rm -f \"$m\"; else mkdir -p \"${m%/*}\" && echo \"$v\" > \"$m\"; fi; } >/dev/null 2>&1; if v=$(cat \"$m\" 2>/dev/null); then set -- uvx --offline -p 3.14 stack-intel==$v; else v=; set -- uvx --offline -p 3.14 'stack-intel[locked]'; fi; \"$@\" --version >/dev/null 2>&1; } && { ({ v=$(uvx -p 3.14 stack-intel@latest --version) && v=${v#stack-intel } && if uvx -p 3.14 'stack-intel[locked]=='$v --version >/dev/null; then rm -f \"$m\"; else mkdir -p \"${m%/*}\" && echo \"$v\" > \"$m\"; fi; } </dev/null >/dev/null 2>&1 &); [ -z \"$v\" ] || echo \"stack-intel $v: its locked dependencies could not be installed; running it unlocked\" >&2; exec \"$@\" mcp; }; echo 'stack-intel: no release in the cache starts; serving the latest one unlocked.' >&2; exec uvx -p 3.14 stack-intel@latest mcp"
       ]
     }
   }

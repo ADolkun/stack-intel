@@ -12,13 +12,14 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import fake_uvx
 import pytest
 import yaml
 from conftest import unavailable
 from fixture_repo import hermetic_git, write
 from init_repos import committed_repo, scratch_repo, snapshot
 
-from stack_intel import launcher, repo_init, ts_bridge, wiring_git
+from stack_intel import launcher, repo_init, template_snapshots, ts_bridge, wiring_git
 from stack_intel.launcher import Launcher
 
 L = Launcher()
@@ -297,23 +298,27 @@ def hook_lines() -> dict[str, str]:
 
 
 def run_line(line: str, bin_dir: Path, tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
-    full = {"PATH": f"{bin_dir}:/usr/bin:/bin", "UVX_LOG": str(tmp_path / "uvx.log"), "YANKED": YANKED, **env}
+    full = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "UVX_LOG": str(tmp_path / "uvx.log"),
+        "STACK_INTEL_CACHE_DIR": str(tmp_path / "user-cache"),
+        **env,
+    }
     return subprocess.run(["/bin/sh", "-c", line], capture_output=True, text=True, env=full, check=False)
 
 
 @pytest.fixture
 def uvx(tmp_path: Path) -> Path:
-    """A ``uvx`` that fails the locked spelling when ``LOCKED_FAILS`` is set, as uv does for a yanked pin,
-    and otherwise prints ``ran`` and a summary, exiting ``CHECK_EXIT``."""
-    bin_dir = tmp_path / "uvx-bin"
-    fake(
-        bin_dir / "uvx",
-        'echo "$*" >> "$UVX_LOG"\n'
-        'case "$*" in *"[locked]"*) if [ -n "$LOCKED_FAILS" ]; then printf %s "$YANKED" >&2; exit 1; fi;; esac\n'
-        'case "$*" in *--version*) echo "stack-intel 1.0.0";; *) echo "ran $*"; echo summary >&2; '
-        'exit "${CHECK_EXIT:-0}";; esac\n',
-    )
-    return bin_dir
+    return fake_uvx.install(tmp_path / "uvx-bin")
+
+
+def uvx_calls(tmp_path: Path, count: int) -> list[str]:
+    return fake_uvx.calls(tmp_path / "uvx.log", count)
+
+
+LEARN = "-p 3.14 stack-intel@latest --version"
+PROBE = "-p 3.14 stack-intel[locked]==1.0.1 --version"
+OFFLINE = "--offline -p 3.14 stack-intel[locked]"
 
 
 @pytest.mark.parametrize("hook", ["pre-commit", "pre-push"])
@@ -322,49 +327,47 @@ def test_a_hook_line_passes_with_a_note_without_uvx_or_when_it_fails(uvx: Path, 
     empty.mkdir()
     for out in (
         run_line(hook_lines()[hook], empty, tmp_path),
-        run_line(hook_lines()[hook], uvx, tmp_path, LOCKED_FAILS="1"),
+        run_line(hook_lines()[hook], uvx, tmp_path, FAILS="1"),
     ):
         assert out.returncode == 0
         assert out.stdout.startswith("stack-intel: could not start (") and out.stdout.endswith("); skipped\n")
 
 
 def test_a_finding_fails_the_hook(uvx: Path, tmp_path: Path) -> None:
+    fake_uvx.cache(tmp_path / "uvx.log", "locked-1.0.1")
     lines = hook_lines()
     commit = run_line(lines["pre-commit"], uvx, tmp_path, CHECK_EXIT="1")
     assert commit.returncode == 1
-    assert commit.stdout == "ran --offline -p 3.14 stack-intel[locked] doc-impact --staged --fail-on-broken\n"
+    assert commit.stdout == f"ran locked 1.0.1: {OFFLINE} doc-impact --staged --fail-on-broken\n"
     push = run_line(lines["pre-push"], uvx, tmp_path, CHECK_EXIT="3")
-    assert (push.returncode, push.stdout) == (1, "ran --offline -p 3.14 stack-intel[locked] doc-check\nsummary\n")
-
-
-def uvx_calls(tmp_path: Path, count: int) -> list[str]:
-    """The fake ``uvx``'s calls once there are ``count``: ``REFRESH`` runs detached and may log after the line
-    returns."""
-    log = tmp_path / "uvx.log"
-    for _ in range(200):
-        if log.exists() and len(log.read_text().splitlines()) >= count:
-            break
-        subprocess.run(["sleep", "0.05"], check=True)
-    return log.read_text().splitlines() if log.exists() else []
+    assert (push.returncode, push.stdout) == (1, f"ran locked 1.0.1: {OFFLINE} doc-check\n")
 
 
 @pytest.mark.parametrize(("hook", "args"), [("pre-commit", wiring_git.IMPACT_ARGS), ("pre-push", "doc-check")])
 def test_a_hook_line_refreshes_after_warm_and_checks_offline(uvx: Path, tmp_path: Path, hook: str, args: str) -> None:
+    fake_uvx.cache(tmp_path / "uvx.log", "locked-1.0.1")
     assert run_line(hook_lines()[hook], uvx, tmp_path).returncode == 0
-    found = uvx_calls(tmp_path, 3)
-    assert found[0] == "--offline -p 3.14 stack-intel[locked] --version"
-    assert sorted(found[1:]) == sorted(
-        ["-p 3.14 stack-intel[locked]@latest --version", f"--offline -p 3.14 stack-intel[locked] {args}"]
-    )
+    found = uvx_calls(tmp_path, 4)
+    assert found[0] == f"{OFFLINE} --version"
+    assert sorted(found[1:]) == sorted([LEARN, PROBE, f"{OFFLINE} {args}"])
+
+
+def test_with_nothing_cached_a_hook_line_fetches_the_newest_release_first(uvx: Path, tmp_path: Path) -> None:
+    out = run_line(hook_lines()["pre-commit"], uvx, tmp_path, LOCKED_FAILS="1")
+    assert out.returncode == 0
+    assert out.stderr == "stack-intel 1.0.1: its locked dependencies could not be installed; running it unlocked\n"
+    assert uvx_calls(tmp_path, 7)[:4] == [
+        f"{OFFLINE} --version",
+        LEARN,
+        PROBE,
+        "--offline -p 3.14 stack-intel==1.0.1 --version",
+    ]
 
 
 def test_a_hook_line_that_cannot_start_does_not_refresh(uvx: Path, tmp_path: Path) -> None:
-    assert run_line(hook_lines()["pre-commit"], uvx, tmp_path, LOCKED_FAILS="1").returncode == 0
+    assert run_line(hook_lines()["pre-commit"], uvx, tmp_path, OFFLINE_FAILS="1", FAILS="").returncode == 0
     subprocess.run(["sleep", "0.2"], check=True)
-    assert uvx_calls(tmp_path, 2) == [
-        "--offline -p 3.14 stack-intel[locked] --version",
-        "-p 3.14 stack-intel[locked]@latest --version",
-    ]
+    assert uvx_calls(tmp_path, 3) == [f"{OFFLINE} --version", LEARN, PROBE, f"{OFFLINE} --version"]
 
 
 def test_the_real_lefthook_returns_while_the_refresh_still_runs(machine: Machine, tmp_path: Path) -> None:
@@ -389,7 +392,7 @@ def test_the_real_lefthook_returns_while_the_refresh_still_runs(machine: Machine
     done.touch()
     assert out.returncode == 0, out.stdout + out.stderr
     assert elapsed < 30, "the commit waited for the download"
-    assert "-p 3.14 stack-intel[locked]@latest --version" in uvx_calls(tmp_path, 3)
+    assert LEARN in uvx_calls(tmp_path, 3)
 
 
 def test_a_clean_push_is_silent(uvx: Path, tmp_path: Path) -> None:
@@ -467,17 +470,20 @@ def test_the_workflow_passes_zizmor(tmp_path: Path) -> None:
     assert out.returncode == 0, out.stdout + out.stderr
 
 
-def test_the_check_step_warns_then_gives_the_unlocked_checks_exit_code(uvx: Path, tmp_path: Path) -> None:
+def test_the_check_step_runs_the_newest_release_and_gives_the_checks_exit_code(uvx: Path, tmp_path: Path) -> None:
+    fake_uvx.cache(tmp_path / "uvx.log", "locked-1.0.0")
     step = yaml.safe_load(wiring_git.workflow_text(L, "main"))["jobs"]["docs"]["steps"][2]
     assert step["name"] == "Docs check"
     out = run_line(step["run"], uvx, tmp_path, LOCKED_FAILS="1", CHECK_EXIT="1")
     assert out.returncode == 1
-    lines = out.stdout.splitlines()
-    assert lines[0].startswith(
-        "::warning::could not start the locked launcher uvx -p 3.14 'stack-intel[locked]@latest'"
-    )
-    assert lines[1:] == ["ran -p 3.14 stack-intel@latest doc-check"]
+    assert out.stdout.splitlines() == [
+        "::warning::stack-intel 1.0.1: its locked dependencies could not be installed; running it unlocked",
+        "ran unlocked 1.0.1: -p 3.14 stack-intel==1.0.1 doc-check",
+    ]
     assert run_line(step["run"], uvx, tmp_path, LOCKED_FAILS="1").returncode == 0
+    locked = run_line(step["run"], uvx, tmp_path, CHECK_EXIT="1")
+    assert (locked.returncode, locked.stdout) == (1, "ran locked 1.0.1: -p 3.14 stack-intel[locked]==1.0.1 doc-check\n")
+    assert run_line(step["run"], uvx, tmp_path, FAILS="1").returncode == 1, "no version learned fails the step"
 
 
 def test_an_upgrade_replaces_a_pristine_workflow_keeping_its_branch(
@@ -562,10 +568,10 @@ def test_a_reformatted_workflow_still_upgrades_with_every_piece(
     github_remote(repo)
     origin_head(repo, "main")
     assert init(repo) == 0
-    unlocked = f"; {L.unlocked} doc-check"
+    unlocked = f"; {L.learned(locked=False)} doc-check"
     original = read(repo, WORKFLOW)
     assert unlocked in original
-    reformatted = original.replace(unlocked, f"\n            {L.unlocked} doc-check")
+    reformatted = original.replace(unlocked, f"\n            {L.learned(locked=False)} doc-check")
     write(repo / WORKFLOW, reformatted)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "set up")
@@ -587,9 +593,10 @@ def test_a_file_an_older_template_wrote_without_p_is_inits_and_gains_it(
     github_remote(repo)
     origin_head(repo, "main")
     assert init(repo) == 0
-    write(repo / WORKFLOW, pinned_without_p(wiring_git.workflow_text(Launcher(None), "main")))
-    write(repo / OURS, pinned_without_p(wiring_git.hooks_text(Launcher(None))))
-    assert f"-p {launcher.BASE}" not in read(repo, rel) and "@1.0.0" in read(repo, rel)
+    rc6 = (template_snapshots.DIRECTORY / "0.3.0rc6" / template_snapshots.WORKFLOW).read_text(encoding="utf-8")
+    write(repo / WORKFLOW, rc6.replace("-p 3.14 ", ""))
+    write(repo / OURS, wiring_git.hooks_text(L).replace("-p 3.14 ", ""))
+    assert f"-p {launcher.BASE}" not in read(repo, rel)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "set up by an older release")
     machine.version = "1.1.0"
@@ -600,15 +607,3 @@ def test_a_file_an_older_template_wrote_without_p_is_inits_and_gains_it(
     assert read(repo, WORKFLOW) == wiring_git.workflow_text(L, "main")
     assert read(repo, OURS) == wiring_git.hooks_text(L)
     assert f"-p {launcher.BASE} " in read(repo, rel)
-
-
-def pinned_without_p(text: str) -> str:
-    """``text`` as a release before ``-p`` wrote it, each launcher naming that release."""
-    for new, old in (
-        ("uvx --offline 'stack-intel[locked]'", "uvx --offline 'stack-intel[locked]@1.0.0'"),
-        ("uvx 'stack-intel[locked]@latest'", "uvx 'stack-intel[locked]@1.0.0'"),
-        ("running uvx stack-intel@latest with", "running uvx stack-intel@1.0.0 with"),
-        ("; uvx stack-intel@latest doc-check", "; uvx stack-intel@1.0.0 doc-check"),
-    ):
-        text = text.replace(new, old)
-    return text

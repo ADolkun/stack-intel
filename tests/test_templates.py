@@ -100,13 +100,13 @@ def test_rc6s_workflow_is_an_earlier_form(branch: str | None) -> None:
     assert wiring_git._earlier(launcher.move(text, NOW), NOW)
 
 
-# rc6's MCP and SessionStart lines had no REFRESH; its edit hooks and the subagent hook are today's.
-RC6_STATES = {"mcp": "earlier", "mcp-vscode": "earlier", "SessionStart": "earlier"}
+# Every rc6 line that starts stack-intel has another shape now; the subagent hook, which prints the card, is today's.
+RC6_STATES = {"SubagentStart": "current"}
 
 
 @pytest.mark.parametrize("kind", wiring_json.TEMPLATES)
 def test_rc6s_entries_read_as_earlier_where_their_shape_changed(kind: str) -> None:
-    assert wiring_json.template_state(kind, snapshot_entries(RC6)[kind]) == RC6_STATES.get(kind, "current")
+    assert wiring_json.template_state(kind, snapshot_entries(RC6)[kind]) == RC6_STATES.get(kind, "earlier")
 
 
 def test_an_entry_a_release_wrote_before_reads_as_earlier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

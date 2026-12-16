@@ -84,7 +84,7 @@ def _argv(run: str, launcher: str) -> list[str]:
 def test_hook_commands_are_stack_intel_commands_with_real_flags() -> None:
     shown = Launcher()
     template = {
-        name: _argv(run, shown.offline) for name, run in _commands(yaml.safe_load(wiring_git.hooks_text(shown))).items()
+        name: _argv(run, '"$@"') for name, run in _commands(yaml.safe_load(wiring_git.hooks_text(shown))).items()
     }
     repo = {name: _argv(run, REPO_LAUNCHER) for name, run in _commands(yaml.safe_load(LEFTHOOK.read_text())).items()}
     assert repo == template, "this repository's hooks run the template's commands"
@@ -112,11 +112,12 @@ def test_ci_lint_job_runs_the_template_steps() -> None:
     shown = Launcher()
     template = yaml.safe_load(wiring_git.workflow_text(shown, "main"))["jobs"]["docs"]["steps"]
     actual = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["lint"]["steps"]
-    impact = _step(template, "doc-impact")
-    impact["run"] = impact["run"].replace(shown.text, REPO_CI_LAUNCHER)
-    assert _step(actual, "doc-impact") == impact
+    impact, own_impact = _step(template, "doc-impact"), _step(actual, "doc-impact")
+    assert impact.pop("run") == shown.ci(wiring_git.IMPACT_SUMMARY) + "\n"
+    assert own_impact.pop("run") == f"{REPO_CI_LAUNCHER} {wiring_git.IMPACT_SUMMARY}"
+    assert own_impact == impact
     assert _step(actual, "stack-intel doc-check")["run"] == f"{REPO_CI_LAUNCHER} doc-check"
-    assert _step(template, "--version")["run"] == shown.ci("doc-check") + "\n"
+    assert _step(template, "doc-check")["run"] == shown.ci("doc-check") + "\n"
     for steps in (actual, template):
         checkout = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
         assert [step["with"]["fetch-depth"] for step in checkout] == [0]

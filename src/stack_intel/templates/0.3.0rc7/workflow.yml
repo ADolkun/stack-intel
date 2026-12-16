@@ -21,10 +21,12 @@ jobs:
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
       - name: Docs check
         run: |
-          if uvx -p 3.14 'stack-intel[locked]@latest' --version >/dev/null; then
-            uvx -p 3.14 'stack-intel[locked]@latest' doc-check
+          v=$(uvx -p 3.14 stack-intel@latest --version) || exit 1
+          v=${v#stack-intel }
+          if uvx -p 3.14 'stack-intel[locked]=='$v --version >/dev/null; then
+            uvx -p 3.14 'stack-intel[locked]=='$v doc-check
           else
-            echo "::warning::could not start the locked launcher uvx -p 3.14 'stack-intel[locked]@latest'; running uvx -p 3.14 stack-intel@latest with current dependencies."; uvx -p 3.14 stack-intel@latest doc-check
+            echo "::warning::stack-intel $v: its locked dependencies could not be installed; running it unlocked"; uvx -p 3.14 stack-intel==$v doc-check
           fi
       - name: Doc impact
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
@@ -32,4 +34,11 @@ jobs:
         timeout-minutes: 2
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: uvx -p 3.14 'stack-intel[locked]@latest' doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          v=$(uvx -p 3.14 stack-intel@latest --version) || exit 1
+          v=${v#stack-intel }
+          if uvx -p 3.14 'stack-intel[locked]=='$v --version >/dev/null; then
+            uvx -p 3.14 'stack-intel[locked]=='$v doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::stack-intel $v: its locked dependencies could not be installed; running it unlocked"; uvx -p 3.14 stack-intel==$v doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
+          fi

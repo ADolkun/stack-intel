@@ -36,6 +36,7 @@ WORKFLOW_REL = ".github/workflows/stack-intel.yml"
 WORKFLOWS_DIR = ".github/workflows"
 IMPACT_ARGS = "doc-impact --staged --fail-on-broken"
 CHECK_ARGS = "doc-check"
+IMPACT_SUMMARY = 'doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"'
 # The refs of this repository's own CI (`.github/workflows/ci.yml`); a test keeps them equal.
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
 SETUP_UV = "astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1"
@@ -325,15 +326,20 @@ def workflow_text(value: Launcher, branch: str | None) -> str:
         f"      - uses: {SETUP_UV}\n"
         "      - name: Docs check\n"
         "        run: |\n"
-        f"{''.join(f'          {line}\n' for line in value.ci(CHECK_ARGS).splitlines())}"
+        f"{_script(value.ci(CHECK_ARGS))}"
         "      - name: Doc impact\n"
         "        if: ${{ !cancelled() && github.event_name == 'pull_request' }}\n"
         "        continue-on-error: true\n"
         "        timeout-minutes: 2\n"
         "        env:\n"
         "          BASE_REF: ${{ github.base_ref }}\n"
-        f'        run: {value.text} doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"\n'
+        "        run: |\n"
+        f"{_script(value.ci(IMPACT_SUMMARY))}"
     )
+
+
+def _script(text: str) -> str:
+    return "".join(f"          {line}\n" for line in text.splitlines())
 
 
 def _without_push(text: str) -> str:
