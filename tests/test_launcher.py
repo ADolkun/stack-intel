@@ -326,7 +326,6 @@ def test_the_offline_lines_run_what_the_last_refresh_found_never_an_older_cached
     fake_uvx_script.cache(log, "locked-1.0.0")
     start = sh(L.session_start("hook session-start"), fake_uvx, tmp_path, LOCKED_FAILS="1")
     assert start.stdout == "ran locked 1.0.0: --offline -p 3.14 stack-intel[locked] hook session-start\n"
-    fake_uvx_script.calls(log, 3)
     wait_for(record, "1.0.1 unlocked\n")
     edit = sh(L.hook("hook post-edit"), fake_uvx, tmp_path, LOCKED_FAILS="1")
     assert (edit.stdout, edit.stderr) == (
@@ -337,13 +336,13 @@ def test_the_offline_lines_run_what_the_last_refresh_found_never_an_older_cached
     server = sh(L.mcp()[1], fake_uvx, tmp_path, LOCKED_FAILS="1")
     assert server.stdout == "ran unlocked 1.0.1: --offline -p 3.14 stack-intel==1.0.1 mcp\n"
     assert server.stderr == NOTE_101
-    assert len(fake_uvx_script.calls(log, 8)) == 8
     replaced(record, before)
     assert record.read_text() == "1.0.1 unlocked\n", "the server's own refresh has finished"
+    assert len(fake_uvx_script.calls(log)) == 10
     fixed = sh(L.session_start("hook session-start"), fake_uvx, tmp_path)
     assert fixed.stdout.startswith("ran unlocked 1.0.1:"), "the record holds until a refresh finds the locked set"
-    assert len(fake_uvx_script.calls(log, 11)) == 11
     wait_for(record, "1.0.1 locked\n")
+    assert len(fake_uvx_script.calls(log)) == 13
     assert sh(L.hook("hook stop"), fake_uvx, tmp_path).stdout == (
         "ran locked 1.0.1: --offline -p 3.14 stack-intel[locked]==1.0.1 hook stop\n"
     )
