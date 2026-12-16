@@ -13,7 +13,7 @@ from fixture_repo import Clock, git_init, write
 
 from stack_intel import code_paths, repo_modules, symbol_resolve, ts_facts
 from stack_intel.backend_model import Located, Unknown
-from stack_intel.py_values import ValueEvaluator
+from stack_intel.py_values import IMPORT_CYCLE_REASON, ValueEvaluator
 
 pytestmark = pytest.mark.usefixtures("module_git")
 
@@ -93,6 +93,8 @@ def test_constant_resolves_across_import_roots(tmp_path: Path, routes: str, expr
         ('import billing.consts as c\n\ndef reset(m):\n    m.PREFIX = "/other"\n\nreset(c)\n', HANDED.format(6)),
         ('from billing import facade\nfacade.c.PREFIX = "/other"\n', CHANGED.format(2)),
         ('import billing\n\ndef reset(pkg):\n    pkg.consts.PREFIX = "/other"\n\nreset(billing)\n', HANDED.format(6)),
+        ('def setup():\n    import billing.consts as c\n    c.PREFIX = "/other"\n', CHANGED.format(3)),
+        ('import billing.consts\nbilling.consts.__dict__["PREFIX"] = "/other"\n', CHANGED.format(2)),
     ],
     ids=[
         "module_attribute",
@@ -106,6 +108,8 @@ def test_constant_resolves_across_import_roots(tmp_path: Path, routes: str, expr
         "module_passed_on",
         "module_reexported_under_another_name",
         "package_passed_on",
+        "function_local_import",
+        "module_dict",
     ],
 )
 def test_constant_rebound_from_another_module_is_unknown(tmp_path: Path, patch: str, reason: str) -> None:
@@ -117,6 +121,21 @@ def test_constant_rebound_from_another_module_is_unknown(tmp_path: Path, patch: 
     found = _string(_modules(root), "api.routes", "PREFIX")
     assert isinstance(found, Unknown)
     assert (found.reason, found.text) == (reason, "billing.consts.PREFIX")
+
+
+@pytest.mark.parametrize(("imported", "cycle"), [("pkg.b", True), ("pkg.c", False)], ids=["cycle", "no_cycle"])
+def test_a_key_rebound_around_an_import_cycle_is_unknown(tmp_path: Path, imported: str, cycle: bool) -> None:
+    root = _repo(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/a.py": f'KEY = "one"\nimport {imported}\nKEY = "two"\n',
+            "pkg/b.py": "import pkg.a\n\n@register(pkg.a.KEY)\nclass Plugin: ...\n",
+            "pkg/c.py": "",
+        },
+    )
+    found = _string(_modules(root), "pkg.b", "pkg.a.KEY")
+    assert found == (Unknown(IMPORT_CYCLE_REASON, "pkg.a.KEY") if cycle else "two")
 
 
 def test_module_that_does_not_spell_the_name_is_never_parsed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -483,7 +502,7 @@ def test_spellers_match_a_scan_of_every_file_before_and_after_the_word_index_is_
             if rng.random() < 0.5:
                 assert modules.spellers(words) == {w: _reference_spellers(modules, w) for w in words}
             for word in words:
-                assert modules._spellers(word) == [
+                assert modules.word_spellers(word) == [
                     f for f in modules._all if f.words is not None and word in f.words.words
                 ]
         switched["modules"] |= modules._module_words.complete

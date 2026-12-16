@@ -10,8 +10,9 @@ from pathlib import Path
 import pytest
 
 from stack_intel.backend_model import Def, External, Located, ModuleRef, Unknown, Value
+from stack_intel.module_changes import ImportCycles
 from stack_intel.py_sources import PySources
-from stack_intel.py_values import ESCAPED_REASON, ValueEvaluator
+from stack_intel.py_values import ESCAPED_REASON, IMPORT_CYCLE_REASON, ValueEvaluator
 
 
 def evaluator(tmp_path: Path, files: dict[str, str], **kwargs) -> ValueEvaluator:
@@ -393,10 +394,327 @@ def test_a_value_changed_in_place_has_no_value(tmp_path: Path) -> None:
     assert ev.sequence(expr(ev, "pkg.m", "COMMON")) == Unknown("changed in place", "COMMON")
     assert ev.mapping(expr(ev, "pkg.m", "OPTS")) == Unknown("changed in place", "OPTS")
     assert ev.sequence(expr(ev, "pkg.m", "LATER_LIST")) == Unknown("changed in place", "LATER_LIST")
-    assert ev.string(expr(ev, "pkg.m", "LATER")) == Unknown("changed in place by another module", "pkg.m.LATER")
+    assert ev.string(expr(ev, "pkg.m", "LATER")) == Unknown(
+        "changed in place by another module (pkg/other.py:3)", "pkg.m.LATER"
+    )
     assert ev.string(expr(ev, "pkg.m", "PREFIX")) == "/p"
     # Name resolution itself is unchanged: routers and dependencies still resolve.
     assert [type(t).__name__ for t in ev.resolve_name("pkg.m", "COMMON", None)] == ["Value"]
+
+
+REBOUND = {
+    **BASE,
+    "pkg/m.py": 'PREFIX = "/p"\nOTHER = "/o"\n\n\ndef helper(): ...\n',
+    "pkg/other.py": 'PREFIX = "/q"\n\n\ndef helper(): ...\n',
+    "pkg/api/__init__.py": "from pkg import m as c\n",
+    "pkg/routes.py": "from pkg.m import PREFIX\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("patch", "reason"),
+    [
+        (
+            'import pkg.m\nvars(pkg.m)["PREFIX"] = "/x"\n',
+            "handed on by another module (pkg/patch.py:2)",
+        ),
+        ('import pkg.other\nvars(pkg.other)["PREFIX"] = "/x"\n', None),
+        (
+            'import sys\nsys.modules["pkg.m"].PREFIX = "/x"\n',
+            "looked up by name by another module (pkg/patch.py:2)",
+        ),
+        ('import sys\nsys.modules["pkg.m"].OTHER = "/x"\n', None),
+        (
+            'import pkg.m\n\ndef setup(mod):\n    mod.PREFIX = "/x"\n\nsetup(pkg.m)\n',
+            "handed on by another module (pkg/patch.py:6)",
+        ),
+        ('import pkg.other\n\ndef setup(mod):\n    mod.PREFIX = "/x"\n\nsetup(pkg.other)\n', None),
+        (
+            'from pkg import m as alias\nalias.PREFIX = "/x"\n',
+            "changed in place by another module (pkg/patch.py:2)",
+        ),
+        (
+            'import pkg.m as alias\nalias.PREFIX = "/x"\n',
+            "changed in place by another module (pkg/patch.py:2)",
+        ),
+        (
+            'import pkg.api\npkg.api.c.PREFIX = "/x"\n',
+            "changed in place by another module (pkg/patch.py:2)",
+        ),
+        ('from pkg import m as alias\nalias.OTHER = "/x"\n', None),
+        ('import pkg.m\nsetattr(pkg.m, "PREFIX", "/x")\n', "changed in place by another module (pkg/patch.py:2)"),
+        ('import pkg.other\nsetattr(pkg.other, "PREFIX", "/x")\n', None),
+        (
+            'import importlib\nimportlib.import_module("pkg.m").PREFIX = "/x"\n',
+            "looked up by name by another module (pkg/patch.py:2)",
+        ),
+        ('import importlib\nimportlib.import_module("pkg.m").OTHER = "/x"\n', None),
+        ("import pkg.m\ndel pkg.m.PREFIX\n", "changed in place by another module (pkg/patch.py:2)"),
+        ("import pkg.m\ndel pkg.m.OTHER\n", None),
+        ('import pkg.m\npkg.m.PREFIX += "/x"\n', "changed in place by another module (pkg/patch.py:2)"),
+        ('import pkg.m\npkg.m.OTHER += "/x"\n', None),
+        (
+            'def setup():\n    import pkg.m\n    pkg.m.PREFIX = "/x"\n',
+            "changed in place by another module (pkg/patch.py:3)",
+        ),
+        (
+            'def setup():\n    from pkg import m as q\n    q.PREFIX = "/x"\n',
+            "changed in place by another module (pkg/patch.py:3)",
+        ),
+        (
+            "def setup():\n    import pkg.m\n    register(pkg.m)\n",
+            "handed on by another module (pkg/patch.py:3)",
+        ),
+        ('def setup():\n    import pkg.other\n    pkg.other.PREFIX = "/x"\n', None),
+        ('def setup():\n    from pkg import m as q\n    q.OTHER = "/x"\n', None),
+        ('import pkg.m\npkg.m.__dict__["PREFIX"] = "/x"\n', "changed in place by another module (pkg/patch.py:2)"),
+        ('import pkg.m\npkg.m.__dict__.update(PREFIX="/x")\n', "changed in place by another module (pkg/patch.py:2)"),
+        ("import pkg.m\nregister(pkg.m.__dict__)\n", "handed on by another module (pkg/patch.py:2)"),
+        ('import pkg.other\npkg.other.__dict__["PREFIX"] = "/x"\n', None),
+        (
+            'from pkg.m import helper\nhelper.__globals__["PREFIX"] = "/x"\n',
+            "changed in place by another module (pkg/patch.py:2)",
+        ),
+        ('from pkg.m import helper\nhelper.__globals__["OTHER"] = "/x"\n', None),
+    ],
+    ids=[
+        "vars",
+        "vars_of_another_module",
+        "sys_modules",
+        "sys_modules_another_name",
+        "module_passed_to_a_function",
+        "another_module_passed_to_a_function",
+        "from_import_under_another_name",
+        "import_under_another_name",
+        "package_reexport",
+        "alias_another_name",
+        "setattr",
+        "setattr_on_another_module",
+        "import_module",
+        "import_module_another_name",
+        "del",
+        "del_another_name",
+        "augmented_assign",
+        "augmented_assign_another_name",
+        "function_local_import",
+        "function_local_from_import",
+        "function_local_import_handed_on",
+        "function_local_import_of_another_module",
+        "function_local_import_another_name",
+        "dunder_dict_item",
+        "dunder_dict_update",
+        "dunder_dict_handed_on",
+        "dunder_dict_of_another_module",
+        "function_globals",
+        "function_globals_another_name",
+    ],
+)
+def test_a_constant_rebound_out_of_sight_has_no_value(tmp_path: Path, patch: str, reason: str | None) -> None:
+    ev = evaluator(tmp_path, {**REBOUND, "pkg/patch.py": patch})
+    found = ev.string(expr(ev, "pkg.routes", "PREFIX"))
+    if reason is None:
+        assert found == "/p"
+    else:
+        assert isinstance(found, Unknown) and found.reason == reason
+
+
+@pytest.mark.parametrize(
+    ("patch", "changed"),
+    [
+        ('from pkg.barrel import KW\nKW["name"] = "y"\n', True),
+        ('from pkg.barrel import OTHER\nOTHER["name"] = "y"\n', False),
+    ],
+    ids=["the_container", "another_container"],
+)
+def test_a_container_changed_through_a_star_reexport_has_no_value(tmp_path: Path, patch: str, changed: bool) -> None:
+    ev = evaluator(
+        tmp_path,
+        {
+            **BASE,
+            "pkg/m.py": 'KW = {"name": "x"}\n',
+            "pkg/n.py": 'OTHER = {"name": "x"}\n',
+            "pkg/barrel.py": "from pkg.m import *\nfrom pkg.n import *\n",
+            "pkg/patch.py": patch,
+        },
+    )
+    found = ev.mapping(expr(ev, "pkg.m", "KW"))
+    if changed:
+        assert found == Unknown("changed in place by another module (pkg/patch.py:2)", "pkg.m.KW")
+    else:
+        assert not isinstance(found, Unknown)
+
+
+A_REBINDS = 'PREFIX = "/one"\nimport pkg.b\nPREFIX = "/two"\n'
+FROM_A = "from pkg.a import PREFIX\nuse = PREFIX\n"
+
+
+@pytest.mark.parametrize(
+    ("files", "reader", "cycle"),
+    [
+        ({"a": A_REBINDS, "b": FROM_A}, "pkg.b", True),
+        ({"a": A_REBINDS, "b": "import pkg.a\nuse = pkg.a.PREFIX\n"}, "pkg.b", True),
+        ({"a": A_REBINDS, "b": "from pkg.a import *\nuse = PREFIX\n"}, "pkg.b", True),
+        (
+            {"a": 'PREFIX = "/one"\n\ndef load():\n    import pkg.b\n\nload()\nPREFIX = "/two"\n', "b": FROM_A},
+            "pkg.b",
+            True,
+        ),
+        ({"a": 'PREFIX = "/one"\nimport pkg.c\nPREFIX = "/two"\n', "b": FROM_A}, "pkg.b", False),
+        ({"a": 'import pkg.b\nPREFIX = "/two"\n', "b": FROM_A}, "pkg.b", False),
+        (
+            {"base": 'PREFIX = "/one"\n', "a": 'from pkg.base import *\nimport pkg.b\nPREFIX = "/two"\n', "b": FROM_A},
+            "pkg.b",
+            True,
+        ),
+        (
+            {"base": 'PREFIX = "/one"\n', "a": 'from pkg.base import *\nimport pkg.c\nPREFIX = "/two"\n', "b": FROM_A},
+            "pkg.b",
+            False,
+        ),
+        (
+            {"a": A_REBINDS, "b": "import pkg.a\n\nclass Cfg:\n    P = pkg.a.PREFIX\n\nuse = Cfg.P\n"},
+            "pkg.b",
+            True,
+        ),
+        (
+            {
+                "a": A_REBINDS.replace("pkg.b", "pkg.c"),
+                "b": "import pkg.a\n\nclass Cfg:\n    P = pkg.a.PREFIX\n\nuse = Cfg.P\n",
+            },
+            "pkg.b",
+            False,
+        ),
+        (
+            {
+                "a": 'PREFIX = "/one"\nimport importlib\nimportlib.import_module("pkg.b")\nPREFIX = "/two"\n',
+                "b": FROM_A,
+            },
+            "pkg.b",
+            True,
+        ),
+        (
+            {
+                "a": 'PREFIX = "/one"\nimport importlib\nimportlib.import_module(".b", "pkg")\nPREFIX = "/two"\n',
+                "b": FROM_A,
+            },
+            "pkg.b",
+            True,
+        ),
+        (
+            {"a": 'PREFIX = "/one"\n__import__("pkg.b")\nPREFIX = "/two"\n', "b": FROM_A},
+            "pkg.b",
+            True,
+        ),
+        (
+            {
+                "a": 'PREFIX = "/one"\nimport importlib\nimportlib.import_module(NAME)\nPREFIX = "/two"\n',
+                "b": FROM_A,
+            },
+            "pkg.b",
+            False,
+        ),
+        (
+            {
+                "a": 'from typing import TYPE_CHECKING\nPREFIX = "/one"\nif TYPE_CHECKING:\n    import pkg.b\nPREFIX = "/two"\n',
+                "b": FROM_A,
+            },
+            "pkg.b",
+            False,
+        ),
+        ({"a": 'PREFIX = "/one"\nimport pkg.c\nPREFIX = "/two"\n', "c": "import pkg.b\n", "b": FROM_A}, "pkg.b", True),
+        (
+            {"a": 'PREFIX = "/one"\nimport pkg.c\nPREFIX = "/two"\n', "c": "import pkg.b\n", "b": FROM_A, "d": FROM_A},
+            "pkg.d",
+            False,
+        ),
+        (
+            {
+                "base": '__all__ = ["OTHER"]\nOTHER = "/o"\nPREFIX = "/one"\n',
+                "a": 'from pkg.base import *\nimport pkg.b\nPREFIX = "/two"\n',
+                "b": FROM_A,
+            },
+            "pkg.b",
+            False,
+        ),
+        (
+            {
+                "base": '__all__ = ["PREFIX"]\nPREFIX = "/one"\n',
+                "a": 'from pkg.base import *\nimport pkg.b\nPREFIX = "/two"\n',
+                "b": FROM_A,
+            },
+            "pkg.b",
+            True,
+        ),
+    ],
+    ids=[
+        "from_import",
+        "module_attribute",
+        "star_import_reader",
+        "import_in_a_function",
+        "no_cycle",
+        "bound_once",
+        "star_import_before_the_binding",
+        "star_import_before_the_binding_no_cycle",
+        "class_body",
+        "class_body_no_cycle",
+        "import_module_literal",
+        "import_module_relative",
+        "dunder_import_literal",
+        "import_module_computed",
+        "type_checking_import",
+        "three_module_cycle",
+        "tail_outside_the_cycle",
+        "star_whose_exports_lack_the_name",
+        "star_whose_exports_hold_the_name",
+    ],
+)
+def test_a_name_rebound_around_an_import_cycle_has_no_value(
+    tmp_path: Path, files: dict[str, str], reader: str, cycle: bool
+) -> None:
+    modules = {"c": "", **files}
+    ev = evaluator(tmp_path, {**BASE, **{f"pkg/{name}.py": text for name, text in modules.items()}})
+    found = ev.string(expr(ev, reader, "use"))
+    assert found == (Unknown(IMPORT_CYCLE_REASON, "pkg.a.PREFIX") if cycle else "/two")
+
+
+@pytest.mark.parametrize(
+    ("init", "read", "expected"),
+    [
+        ("from .main import app\n", "from pkg.config import PREFIX\n", "/api"),
+        ('PREFIX = "/one"\nfrom .main import app\nPREFIX = "/two"\n', "from pkg import PREFIX\n", None),
+    ],
+    ids=["parent_package_above_both", "cycle_through_the_package"],
+)
+def test_a_package_above_the_importer_is_no_cycle_edge(
+    tmp_path: Path, init: str, read: str, expected: str | None
+) -> None:
+    ev = evaluator(
+        tmp_path,
+        {
+            "pkg/__init__.py": init,
+            "pkg/defaults.py": 'PREFIX = "/d"\n',
+            "pkg/config.py": 'from .defaults import *\nPREFIX = "/api"\n',
+            "pkg/main.py": read + "app = PREFIX\n",
+        },
+    )
+    found = ev.string(expr(ev, "pkg.main", "app"))
+    assert found == (expected if expected is not None else Unknown(IMPORT_CYCLE_REASON, "pkg.PREFIX"))
+
+
+def test_cycle_queries_of_one_load_reuse_the_finished_walk() -> None:
+    edges = {"a": ["b"], "b": ["a"], "c": ["d"], "d": ["c", "a"], "e": ["a"]}
+    asked: list[str] = []
+
+    def edges_of(module: str) -> list[str]:
+        asked.append(module)
+        return edges[module]
+
+    cycles = ImportCycles(edges_of)
+    assert cycles.same("b", "a")
+    assert cycles.same("d", "c")
+    assert not cycles.same("d", "a")
+    assert not cycles.same("e", "a")
+    assert sorted(asked) == ["a", "b", "c", "d", "e"]
 
 
 def test_an_instance_attribute_set_at_runtime_has_no_value(tmp_path: Path) -> None:
