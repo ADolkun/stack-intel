@@ -243,7 +243,7 @@ def test_a_card_over_its_budget_warns_and_still_writes(tmp_path: Path) -> None:
     code, _, err = run(root, config=config)
     assert code == 0
     assert re.search(
-        rf"{re.escape(agent_card.CARD_SUBAGENT)} is \d+ characters, over its 500 budget; shorten \[agents\] launcher",
+        rf"{re.escape(agent_card.CARD_SUBAGENT)} is \d+ characters, over its 600 budget; shorten \[agents\] launcher",
         err,
     )
     assert (root / agent_card.CARD_SUBAGENT).is_file()

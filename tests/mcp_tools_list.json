@@ -517,6 +517,62 @@
     }
   },
   {
+    "name": "protocol_implementers",
+    "description": "Which classes implement a Python Protocol, and which nearly do?\nExplicit and structural implementers (structural with a confidence),\nProtocols extending it, undecided classes with their reasons, and near\nmisses with the members that fail, as ty decides assignability. With no\nprotocol, lists every Protocol and its members. Python anywhere in the\nrepository, with or without [backend].\n\nArgs:\n    protocol: Name (\"Runner\"), qualname (\"Outer.Runner\") or\n        module:qualname id (\"pkg.run:Runner\").\n    file_hint: Substring or glob of the path; picks among same-named\n        Protocols, or filters the listing.\n    limit: Max rows per list; default 20, null for every row.\n    output_format: \"text\" (default) or \"json\".\n",
+    "inputSchema": {
+      "properties": {
+        "protocol": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Protocol"
+        },
+        "file_hint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File Hint"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 20,
+          "title": "Limit"
+        },
+        "output_format": {
+          "default": "text",
+          "enum": [
+            "text",
+            "json"
+          ],
+          "title": "Output Format",
+          "type": "string"
+        }
+      },
+      "title": "protocol_implementersArguments",
+      "type": "object"
+    }
+  },
+  {
     "name": "doc_refs",
     "description": "Which docs mention a file, route or symbol, and does each mention still\nmatch the code? Lists the docs with the line and the status; or, for a doc,\nits links, code references and the docs linking to it. Give exactly one\nargument.\n\nArgs:\n    file: Repository path of a file or directory; need not exist, so the\n        docs naming a deleted file are found. Also finds docs naming a\n        route it handles or a symbol it defines.\n    route: \"METHOD /path\" or \"/path\" (\"POST /items/{id}/checkout\");\n        parameter names are ignored, a mention without a method matches\n        any method, and a configured route prefix may be added or omitted.\n    symbol: Name or dotted name (\"CheckoutBlockedDetail\", \"Item.status\").\n        A name also matches the first or last part of a dotted mention,\n        and the reply says `ambiguous` when its definitions span more than\n        one owner or file; a dotted name matches only that owner's attribute.\n        A subagent, skill or command name (\"code-review\", \"/deploy\") finds\n        the file that defines it.\n    doc: A Markdown doc (\"docs/items.md\").\n    limit: Max rows per list; default 50, null for every row.\n    output_format: \"text\" (default) or \"json\".\n",
     "inputSchema": {
