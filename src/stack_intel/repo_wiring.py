@@ -309,7 +309,7 @@ def _cards(setup: Setup, config_changes: Sequence[Change], marked: Sequence[Chan
         config = parse_config(text.removeprefix("\ufeff")) if text is not None else setup.config
     except ConfigError:
         return []
-    generated = agent_card.generated(config)
+    generated = agent_card.generated(config, python=setup.files.has_python)
     body = generated.body(agent_card.ROUTING_KIND) or ""
     regions = dict.fromkeys([*_region_files(setup), *(change.rel for change in marked)])
     entries = {
