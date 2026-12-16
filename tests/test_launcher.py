@@ -49,12 +49,16 @@ def test_the_launcher_forms() -> None:
     assert P.learned() == "uvx -p 3.15 'stack-intel[locked]=='\"$v\""
     assert P.learned(offline=True, locked=False) == 'uvx --offline -p 3.15 stack-intel=="$v"'
     assert P.record == 'm="${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.15"'
+    assert P.learn == (
+        "v=$(printf '%s\\n' stack-intel | uv pip compile --no-cache --no-deps --no-header --no-annotate -q "
+        "--python-version 3.15 -) && v=${v#stack-intel==} && case $v in ''|*[!0-9A-Za-z.+!-]*) false;; esac"
+    )
     assert P.fetch == (
         "case ${UV_OFFLINE:-} in [Yy]|[Yy][Ee][Ss]|[Tt]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) false;; esac && "
-        "v=$(uvx -p 3.15 stack-intel@latest --version) && v=${v#stack-intel } && "
-        "case $v in ''|*[!0-9A-Za-z.+!-]*) false;; esac && "
+        f"{P.learn} && "
         "{ e=$(uvx -p 3.15 'stack-intel[locked]=='\"$v\" --version 2>&1 >/dev/null) && how=locked || "
-        'case $e in *"network was disabled"*) false;; *"No solution found"*) how=unlocked;; '
+        'case $e in *"network was disabled"*) false;; '
+        '*"No solution found"*) uvx -p 3.15 stack-intel=="$v" --version >/dev/null 2>&1 && how=unlocked;; '
         "*) printf '%s\\n' \"$e\" >&2; false;; esac; } && "
         'mkdir -p "${m%/*}" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m"'
     )
@@ -237,6 +241,7 @@ def test_every_line_starts_when_path_holds_only_an_older_python(tmp_path: Path) 
     bin_dir = tmp_path / "bin"
     for name, body in (
         ("python3", "#!/bin/sh\necho Python 3.12.1\n"),
+        ("uv", "#!/bin/sh\necho stack-intel==1.0.0\n"),
         (
             "uvx",
             '#!/bin/sh\ncase " $* " in *" -p 3.14 "*" --version "*) echo "stack-intel 1.0.0"; exit 0;; '
@@ -286,7 +291,7 @@ def test_ci_runs_the_newest_release_locked(fake_uvx: Path, tmp_path: Path) -> No
     out = sh(L.ci("doc-check"), fake_uvx, tmp_path, CHECK_EXIT="1")
     assert (out.returncode, out.stdout) == (1, "ran locked 1.0.1: -p 3.14 stack-intel[locked]==1.0.1 doc-check\n")
     assert fake_uvx_script.calls(tmp_path / "uvx.log") == [
-        "-p 3.14 stack-intel@latest --version",
+        fake_uvx_script.learn_call(),
         "-p 3.14 stack-intel[locked]==1.0.1 --version",
         "-p 3.14 stack-intel[locked]==1.0.1 doc-check",
     ]
@@ -307,8 +312,11 @@ def test_ci_runs_the_newest_release_unlocked_with_a_warning_when_its_locked_set_
 
 def test_ci_fails_when_it_cannot_learn_the_newest_release(fake_uvx: Path, tmp_path: Path) -> None:
     out = sh(L.ci("doc-check"), fake_uvx, tmp_path, FAILS="1")
-    assert (out.returncode, out.stdout) == (1, "")
-    assert fake_uvx_script.calls(tmp_path / "uvx.log") == ["-p 3.14 stack-intel@latest --version"]
+    assert (out.returncode, out.stdout) == (
+        1,
+        "::error::stack-intel: could not learn the newest version from the index\n",
+    )
+    assert fake_uvx_script.calls(tmp_path / "uvx.log") == [fake_uvx_script.learn_call()]
 
 
 def test_the_offline_lines_run_what_the_last_refresh_found_never_an_older_cached_release(
@@ -377,13 +385,13 @@ def test_under_uv_offline_a_fetch_leaves_the_record_as_it_was(fake_uvx: Path, tm
 )
 def test_a_fetch_or_ci_that_reads_no_version_changes_nothing(fake_uvx: Path, tmp_path: Path, printed: str) -> None:
     bin_dir = tmp_path / "odd-bin"
-    write(bin_dir / "uvx", f'#!/bin/sh\necho "$*" >> "$UVX_LOG"\nprintf "%s\\n" "{printed}"\n').chmod(0o755)
+    write(bin_dir / "uv", f'#!/bin/sh\necho "uv $*" >> "$UVX_LOG"\nprintf "%s\\n" "{printed}"\n').chmod(0o755)
     record = write(tmp_path / "cache" / "latest-3.14", "1.0.0 locked\n")
     assert sh(f"{L.record}; {L.fetch}", bin_dir, tmp_path).returncode != 0
     assert record.read_text() == "1.0.0 locked\n"
     ci = sh(L.ci("doc-check"), bin_dir, tmp_path)
-    assert ci.returncode == 1 and ci.stdout.startswith("::error::stack-intel: uvx gave no version")
-    assert fake_uvx_script.calls(tmp_path / "uvx.log") == ["-p 3.14 stack-intel@latest --version"] * 2
+    assert ci.returncode == 1 and ci.stdout.startswith("::error::stack-intel: could not learn the newest version")
+    assert fake_uvx_script.calls(tmp_path / "uvx.log") == [fake_uvx_script.learn_call()] * 2
 
 
 def test_ci_prints_no_blank_line_when_uv_said_nothing(fake_uvx: Path, tmp_path: Path) -> None:
@@ -419,6 +427,7 @@ def test_a_network_failure_leaves_the_record_as_it_was(fake_uvx: Path, tmp_path:
 def test_the_record_is_per_python(fake_uvx: Path, tmp_path: Path) -> None:
     """A fetch for one ``-p`` whose locked set installs does not take another ``-p``'s unlocked record."""
     newer = write(tmp_path / "cache" / "latest-3.15", "1.0.1 unlocked\n")
+    fake_uvx_script.cache(tmp_path / "uvx.log", "unlocked-1.0.1")
     assert sh(f"{L.record}; {L.fetch}", fake_uvx, tmp_path).returncode == 0
     assert (tmp_path / "cache" / "latest-3.14").read_text() == "1.0.1 locked\n"
     assert newer.read_text() == "1.0.1 unlocked\n"
@@ -483,7 +492,7 @@ def test_the_proof_fetches_the_newest_release_once(
     proof_env(monkeypatch, fake_uvx, tmp_path)
     assert launcher.prove(P) is None
     assert fake_uvx_script.calls(tmp_path / "uvx.log") == [
-        "-p 3.15 stack-intel@latest --version",
+        fake_uvx_script.learn_call("3.15"),
         "-p 3.15 stack-intel[locked]==1.0.1 --version",
     ]
     assert (tmp_path / "cache" / "latest-3.15").read_text() == "1.0.1 locked\n"
@@ -803,7 +812,7 @@ def test_a_release_records_itself_and_wires_the_proved_launcher(
     assert "[init]" not in (repo / CONFIG_REL).read_text(), "older releases read the config"
     assert json.loads((repo / ".mcp.json").read_text()) == L.mcp()
     assert fake_uvx_script.calls(tmp_path / "uvx.log") == [
-        "-p 3.14 stack-intel@latest --version",
+        fake_uvx_script.learn_call(),
         "-p 3.14 stack-intel[locked]==1.0.1 --version",
     ], "proved once"
     after = snapshot(repo)

@@ -76,10 +76,17 @@ _PATTERN = re.compile(
     rf"|(?P<unlocked>{PACKAGE}@(?:(?P<pin>{_VERSION})|(?(python){LATEST}(?![\w.-])|(?!)))"
     rf"|{PACKAGE}==\"\$v\"))"
 )
-# Where a line's background fetch records the newest version and how it runs (`1.0.1 locked`, `1.0.1 unlocked`)
-# for the offline lines: stack-intel's user cache (`ts_bridge.cache_dir`), a file per `-p`, which `move` moves
-# with the launchers.
-_RECORD_FILE = re.compile(r'(?<=/stack-intel\}/latest-)\d+\.\d+(?=")')
+# How a line learns the newest version: uv resolves the name alone against the index, with no dependencies, so
+# an unlocked requirement that cannot be installed does not pick an older release, and without uv's cache
+# (`--no-cache`), so it never invalidates the cached index entry that offline lines read at the same time, as
+# `uvx stack-intel@latest` does (it drops the entry, then fetches it again).
+_LEARN = "uv pip compile --no-cache --no-deps --no-header --no-annotate -q --python-version"
+# The Pythons a line names outside its launchers, which `move` moves with them: the file where a line's
+# background fetch records the newest version and how it runs (`1.0.1 locked`, `1.0.1 unlocked`) for the
+# offline lines, in stack-intel's user cache (`ts_bridge.cache_dir`), a file per `-p`; and the Python the
+# version is learned for.
+_LEARNING = re.compile(rf"{re.escape(_LEARN)} \d+\.\d+")
+_PYTHONS = re.compile(rf'(?<=/stack-intel\}}/latest-)\d+\.\d+(?=")|(?<={re.escape(_LEARN)} )\d+\.\d+')
 # What `stack-intel --version` printed, after the name, that is not a version: nothing, or a character no
 # version holds (uv's own words, a stray line).
 _NOT_VERSION = "''|*[!0-9A-Za-z.+!-]*"
@@ -158,20 +165,29 @@ class Launcher:
         return f'm="${{STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}}/{RECORD_PREFIX}{self.python or BASE}"'
 
     @property
+    def learn(self) -> str:
+        """Sets ``$v`` to the newest version on the index, or fails."""
+        return (
+            f"v=$(printf '%s\\n' {PACKAGE} | {_LEARN} {self.python or BASE} -) && v=${{v#{PACKAGE}==}} && "
+            f"case $v in {_NOT_VERSION}) false;; esac"
+        )
+
+    @property
     def fetch(self) -> str:
         """``FETCH``: learn the newest version, download it locked and record ``V locked`` in ``$m``; when uv
-        finds no solution for its locked set, record ``V unlocked`` (``U --version`` downloaded it). Any other
+        finds no solution for its locked set, download it unlocked and record ``V unlocked``. Any other
         failure (offline, the network) leaves the record as it was and prints uv's error. The record is
         replaced whole, so a line never reads half of one. Under ``UV_OFFLINE`` it does nothing, and a "no
         solution" that uv's hint puts down to a disabled network (``offline = true`` in ``uv.toml``) counts as a
         failure: resolved against the cached index, a locked set that would install finds no solution."""
         no_solution = (
-            'case $e in *"network was disabled"*) false;; *"No solution found"*) how=unlocked;; '
+            'case $e in *"network was disabled"*) false;; '
+            f'*"No solution found"*) {self.learned(locked=False)} --version >/dev/null 2>&1 && how=unlocked;; '
             "*) printf '%s\\n' \"$e\" >&2; false;; esac"
         )
         return (
             f"case ${{UV_OFFLINE:-}} in {_TRUE}) false;; esac && "
-            f"v=$({self.unlocked} --version) && v=${{v#{PACKAGE} }} && case $v in {_NOT_VERSION}) false;; esac && "
+            f"{self.learn} && "
             f"{{ e=$({self.learned()} --version 2>&1 >/dev/null) && how=locked || {no_solution}; }} && "
             'mkdir -p "${m%/*}" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m"'
         )
@@ -240,9 +256,7 @@ class Launcher:
         download the locked set, fails the step; otherwise only the check's own exit code does, since the locked
         set is probed with ``--version``."""
         return (
-            f"v=$({self.unlocked} --version) || exit 1\n"
-            f"v=${{v#{PACKAGE} }}\n"
-            f'case $v in {_NOT_VERSION}) echo "::error::stack-intel: uvx gave no version: $v"; exit 1;; esac\n'
+            f'{self.learn} || {{ echo "::error::stack-intel: could not learn the newest version from the index"; exit 1; }}\n'
             f"if e=$({self.learned()} --version 2>&1 >/dev/null); then\n"
             f"  {self.learned()} {args}\n"
             "else\n"
@@ -283,7 +297,7 @@ def without_launchers(text: str) -> str:
 
 def _on_inits_lines(text: str, replacement: Callable[[re.Match[str]], str], python: str) -> str:
     """``text`` with each launcher replaced, in the units that hold one naming no release (a locked one,
-    ``@latest``, or a learned version): each string of a JSON (or JSONC) file, each line of any other file; in
+    ``@latest``, or a learned version) or the step that learns it: each string of a JSON (or JSONC) file, each line of any other file; in
     a file that starts with ``HEADER``, everywhere. Elsewhere every line ``init`` generates (each caller's line,
     with its fallback) must stay in one unit: an unlocked launcher at a version, wrapped onto a line of its
     own, would read as someone else's pin, and would not move. In a JSON
@@ -292,7 +306,7 @@ def _on_inits_lines(text: str, replacement: Callable[[re.Match[str]], str], pyth
     units a record file's ``-p`` becomes ``python``."""
 
     def replaced(unit: str) -> str:
-        return _RECORD_FILE.sub(python, _PATTERN.sub(replacement, unit))
+        return _PYTHONS.sub(python, _PATTERN.sub(replacement, unit))
 
     if text.removeprefix("\ufeff").startswith(HEADER):
         return replaced(text)
@@ -302,7 +316,7 @@ def _on_inits_lines(text: str, replacement: Callable[[re.Match[str]], str], pyth
     for start, end in spans:
         unit = text[start:end]
         value = json.loads(unit) if literals else unit
-        if any(match["pin"] is None for match in _PATTERN.finditer(value)):
+        if any(match["pin"] is None for match in _PATTERN.finditer(value)) or _LEARNING.search(value):
             new = replaced(value)
             if new != value:
                 out.append(text[done:start] + (json.dumps(new, ensure_ascii=False) if literals else new))
@@ -406,7 +420,7 @@ def prove(launcher: Launcher) -> str | None:
         return f"sh could not start ({type(exc).__name__}: {exc})"
     if out.returncode == 0:
         return None
-    return _first_error(out.stderr or out.stdout) or f"{launcher.unlocked} --version exited {out.returncode}"
+    return _first_error(out.stderr or out.stdout) or f"learning the newest release ({_LEARN}) exited {out.returncode}"
 
 
 def _first_error(output: str) -> str:

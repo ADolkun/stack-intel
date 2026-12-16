@@ -318,7 +318,7 @@ def uvx_calls(tmp_path: Path, count: int) -> list[str]:
     return fake_uvx.calls(tmp_path / "uvx.log", count)
 
 
-LEARN = "-p 3.14 stack-intel@latest --version"
+LEARN = fake_uvx.learn_call()
 PROBE = "-p 3.14 stack-intel[locked]==1.0.1 --version"
 OFFLINE = "--offline -p 3.14 stack-intel[locked]"
 
@@ -362,10 +362,11 @@ def test_with_nothing_cached_a_hook_line_fetches_the_newest_release_first(uvx: P
     out = run_line(hook_lines()["pre-commit"], uvx, tmp_path, LOCKED_FAILS="1")
     assert out.returncode == 0
     assert out.stderr == "stack-intel 1.0.1: its locked dependencies could not be installed; running it unlocked\n"
-    assert uvx_calls(tmp_path, 7)[:4] == [
+    assert uvx_calls(tmp_path, 8)[:5] == [
         f"{OFFLINE} --version",
         LEARN,
         PROBE,
+        "-p 3.14 stack-intel==1.0.1 --version",
         "--offline -p 3.14 stack-intel==1.0.1 --version",
     ]
 
@@ -392,6 +393,11 @@ def test_the_real_lefthook_returns_while_the_refresh_still_runs(machine: Machine
         machine.bin / "uvx",
         f'echo "$*" >> {machine.uvx_log}\n'
         'case "$*" in *--offline*) exit 0;; esac\n'
+        f"i=0; while [ ! -e {done} ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done\n",
+    )
+    fake(
+        machine.bin / "uv",
+        f'echo "uv $*" >> {machine.uvx_log}\n'
         f"i=0; while [ ! -e {done} ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done\n",
     )
     env = {**os.environ, "PATH": f"{machine.bin}:/usr/bin:/bin"}
@@ -592,7 +598,9 @@ def test_a_reformatted_workflow_still_upgrades_with_every_piece(
     out = capsys.readouterr().out
     assert "already says how stack-intel runs" not in out
     assert "git-hooks:" not in out and "  ci:" not in out
-    assert read(repo, WORKFLOW) == reformatted.replace("-p 3.14", "-p 3.15")
+    assert read(repo, WORKFLOW) == reformatted.replace("-p 3.14", "-p 3.15").replace(
+        "--python-version 3.14", "--python-version 3.15"
+    )
     assert read(repo, OURS) == wiring_git.hooks_text(NEW)
 
 

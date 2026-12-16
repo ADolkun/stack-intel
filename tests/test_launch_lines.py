@@ -24,7 +24,7 @@ import subprocess
 import threading
 import time
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -52,7 +52,7 @@ def _has_python_314() -> bool:
 
 # The stand-in releases need no wheel of stack-intel: uv and a Python 3.14 it can find without a download.
 needs_uv = pytest.mark.skipif(
-    shutil.which("uvx") is None or not _has_python_314(), reason="uvx or a Python 3.14 is missing"
+    shutil.which("uvx") is None or not _has_python_314(), reason="uv or a Python 3.14 is missing"
 )
 
 
@@ -253,6 +253,31 @@ def _lines(at: Launcher, args: str) -> dict[str, str]:
     }
 
 
+# The lines that start a background fetch, which ends by renaming a new record into place.
+_REFRESHING = frozenset({"session-start", "mcp", "git-hook"})
+
+
+def _settled(record: Path, inode: int) -> None:
+    """Until ``record`` is replaced since it had ``inode``: the fetch a line started has finished, so the next
+    line runs alone, as each line does unless a test is about lines that overlap."""
+    deadline = time.monotonic() + WARM_S
+    while not (record.exists() and record.stat().st_ino != inode):
+        assert time.monotonic() < deadline, f"{record} was never replaced"
+        time.sleep(0.1)
+
+
+def _each_alone(
+    run: Callable[[str], subprocess.CompletedProcess[str]], lines: dict[str, str], record: Path
+) -> Iterator[tuple[str, subprocess.CompletedProcess[str]]]:
+    """Each line's result, run one after another, waiting for a line's fetch before the next line starts."""
+    for name, line in lines.items():
+        inode = record.stat().st_ino
+        out = run(line)
+        if name in _REFRESHING:
+            _settled(record, inode)
+        yield name, out
+
+
 def _wait_for(path: Path, text: str) -> None:
     deadline = time.monotonic() + WARM_S
     while not (path.exists() and path.read_text(encoding="utf-8") == text):
@@ -280,14 +305,16 @@ def test_when_the_locked_set_cannot_be_installed_every_line_runs_the_newest_rele
         assert uv.sh(uv.at.session_start("--version"), **refuse).returncode == 0
         _wait_for(marker, f"{version} unlocked\n")
         note = f"stack-intel {version}: its locked dependencies could not be installed; running it unlocked"
-        for name, line in _lines(uv.at, "--version").items():
-            out = uv.sh(line, **refuse)
+        for name, out in _each_alone(lambda line: uv.sh(line, **refuse), _lines(uv.at, "--version"), marker):
             assert f"stack-intel {version}\n" in out.stdout, (name, out.stdout, out.stderr[-2000:])
             assert note in out.stdout + out.stderr, name
         for event in ("SessionStart", "PostToolUse", "Stop"):
             line = next(hook for hook in wiring_json.HOOKS if hook.event == event).command(uv.at)
+            inode = marker.stat().st_ino
             out = uv.sh(line, {"session_id": "constrained", "cwd": str(uv.repo)}, **refuse)
             assert out.returncode == 0, event
+            if event == "SessionStart":
+                _settled(marker, inode)
         answer = _initialize(uv, **refuse)
         result = answer["result"]
         assert isinstance(result, dict) and result["serverInfo"]["name"] == "stack-intel"
@@ -432,10 +459,44 @@ def test_the_lines_run_the_newest_stand_in_unlocked_when_its_locked_pin_is_refus
     assert "No solution found" in ci.stderr, "uv's reason is in the log"
     assert stand_in.run(at.session_start("--version")).returncode == 0
     _wait_for(tmp_path / "cache" / "latest-3.14", "1.0.1 unlocked\n")
-    for name, line in _lines(at, "--version").items():
-        out = stand_in.run(line)
+    for name, out in _each_alone(stand_in.run, _lines(at, "--version"), tmp_path / "cache" / "latest-3.14"):
         assert out.stdout.endswith("stack-intel 1.0.1\n") and "1.0.0" not in out.stdout, (name, out.stderr)
         assert note in out.stdout + out.stderr, name
+
+
+@needs_uv
+def test_the_offline_lines_start_while_fetches_run_beside_them(stand_in: _StandIn, tmp_path: Path) -> None:
+    """Fetches from other sessions and hooks run at any time. Learning the newest version with
+    ``uvx stack-intel@latest`` dropped uv's cached index entry for stack-intel and fetched it again, and an
+    offline start that read the entry in between found nothing (about 1 in 40 here); the lines now learn it
+    without uv's cache, and the downloads they make name the version, which uv revalidates in place."""
+    _refused_newest(stand_in, tmp_path / "constraints.txt")
+    at = Launcher()
+    record = tmp_path / "cache" / "latest-3.14"
+    assert stand_in.run(f"{at.record}; {at.fetch}").returncode == 0
+    assert record.read_text() == "1.0.1 unlocked\n"
+    assert stand_in.run("uvx -p 3.14 'stack-intel[locked]==1.0.0' --version").returncode == 0
+    stop = threading.Event()
+
+    def fetch_again() -> None:
+        while not stop.is_set():
+            stand_in.run(f"{at.record}; {at.fetch}")
+
+    beside = [threading.Thread(target=fetch_again) for _ in range(2)]
+    for thread in beside:
+        thread.start()
+    try:
+        failed = [
+            out.stderr
+            for _ in range(40)
+            for line in (at.hook("--version"), f"{at.offline} --version")
+            if (out := stand_in.run(line)).returncode != 0 or not out.stdout.startswith("stack-intel 1.0.")
+        ]
+    finally:
+        stop.set()
+        for thread in beside:
+            thread.join()
+    assert failed == []
 
 
 @needs_uv

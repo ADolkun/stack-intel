@@ -21,9 +21,7 @@ jobs:
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
       - name: Docs check
         run: |
-          v=$(uvx -p 3.14 stack-intel@latest --version) || exit 1
-          v=${v#stack-intel }
-          case $v in ''|*[!0-9A-Za-z.+!-]*) echo "::error::stack-intel: uvx gave no version: $v"; exit 1;; esac
+          v=$(printf '%s\n' stack-intel | uv pip compile --no-cache --no-deps --no-header --no-annotate -q --python-version 3.14 -) && v=${v#stack-intel==} && case $v in ''|*[!0-9A-Za-z.+!-]*) false;; esac || { echo "::error::stack-intel: could not learn the newest version from the index"; exit 1; }
           if e=$(uvx -p 3.14 'stack-intel[locked]=='"$v" --version 2>&1 >/dev/null); then
             uvx -p 3.14 'stack-intel[locked]=='"$v" doc-check
           else
@@ -39,9 +37,7 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
-          v=$(uvx -p 3.14 stack-intel@latest --version) || exit 1
-          v=${v#stack-intel }
-          case $v in ''|*[!0-9A-Za-z.+!-]*) echo "::error::stack-intel: uvx gave no version: $v"; exit 1;; esac
+          v=$(printf '%s\n' stack-intel | uv pip compile --no-cache --no-deps --no-header --no-annotate -q --python-version 3.14 -) && v=${v#stack-intel==} && case $v in ''|*[!0-9A-Za-z.+!-]*) false;; esac || { echo "::error::stack-intel: could not learn the newest version from the index"; exit 1; }
           if e=$(uvx -p 3.14 'stack-intel[locked]=='"$v" --version 2>&1 >/dev/null); then
             uvx -p 3.14 'stack-intel[locked]=='"$v" doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
           else

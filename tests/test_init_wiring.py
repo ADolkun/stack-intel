@@ -542,7 +542,7 @@ def cache(tmp_path: Path, *entries: str) -> None:
     fake_uvx_script.cache(tmp_path / "uvx.log", *entries)
 
 
-LEARN = "-p 3.14 stack-intel@latest --version"
+LEARN = fake_uvx_script.learn_call()
 PROBE = "-p 3.14 stack-intel[locked]==1.0.1 --version"
 OFFLINE = "--offline -p 3.14 stack-intel[locked]"
 NOTE = "stack-intel 1.0.1: its locked dependencies could not be installed; running it unlocked\n"

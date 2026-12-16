@@ -1,6 +1,6 @@
 """A fake ``uvx`` for the lines ``init`` writes, with an index and a cache.
 
-The index's newest release is ``$NEWEST`` (default 1.0.1). An online call downloads what it asks for into the
+The index's newest release is ``$NEWEST`` (default 1.0.1), which the fake ``uv pip compile`` prints. An online call downloads what it asks for into the
 cache (a file per release and form under ``$UVX_LOG.cache``); an offline call needs it there. The spellings:
 ``stack-intel@latest`` is the newest release unlocked, ``stack-intel==V`` and ``stack-intel[locked]==V`` that
 release, and the bare ``stack-intel[locked]`` the newest release whose locked set is cached. ``--version`` prints
@@ -55,12 +55,26 @@ esac
 """
 
 
+# `uv pip compile`, as the lines learn the newest version: the index's newest release.
+UV_SCRIPT = r"""#!/bin/sh
+echo "uv $*" >> "$UVX_LOG"
+if [ -n "$FAILS" ]; then printf '%s\n' "${FAIL_MESSAGE:-error: Failed to fetch}" >&2; exit 2; fi
+cat >/dev/null
+echo "stack-intel==${NEWEST:-1.0.1}"
+"""
+
+
+def learn_call(python: str = "3.14") -> str:
+    """How the fake logs the lines' ``uv pip compile`` for ``python``."""
+    return f"uv pip compile --no-cache --no-deps --no-header --no-annotate -q --python-version {python} -"
+
+
 def install(bin_dir: Path) -> Path:
-    """The fake as ``bin_dir/uvx``; returns ``bin_dir``."""
+    """The fake as ``bin_dir/uvx`` and ``bin_dir/uv``; returns ``bin_dir``."""
     bin_dir.mkdir(parents=True, exist_ok=True)
-    uvx = bin_dir / "uvx"
-    uvx.write_text(SCRIPT, encoding="utf-8")
-    uvx.chmod(0o755)
+    for name, script in (("uvx", SCRIPT), ("uv", UV_SCRIPT)):
+        (bin_dir / name).write_text(script, encoding="utf-8")
+        (bin_dir / name).chmod(0o755)
     return bin_dir
 
 
