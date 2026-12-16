@@ -19,6 +19,8 @@ STALE_DOC = """\
 
 The handlers live in `src/alpha.py`, `src/beta.py` and `src/gamma.py`; see also `src/epsilon.py`.
 
+`src/alpha.py` again, and `src/delta.py`, renamed twice.
+
 Call `AlphaThin`, `BetaThings` and `GammaThing`, or `NeverDefinedName`.
 """
 
@@ -43,7 +45,8 @@ DOC_CHECK_SPANS = [
 @pytest.fixture(autouse=True)
 def _recording_off() -> Iterator[None]:
     yield
-    timings.report(io.StringIO())
+    while timings._RECORDER.depth:
+        timings.report(io.StringIO())
 
 
 def _phases(err: str) -> dict[str, list[str]]:
@@ -55,9 +58,12 @@ def _phases(err: str) -> dict[str, list[str]]:
     return {name: row[row.index("s") + 1 :] for name, row in zip(names, rows, strict=True)}
 
 
-def test_while_disabled_a_span_records_nothing() -> None:
+def test_while_disabled_a_span_records_nothing_and_a_report_prints_nothing() -> None:
     with timings.span("facts"):
         timings.count("facts", 3)
+    unrecorded = io.StringIO()
+    timings.report(unrecorded)
+    assert unrecorded.getvalue() == ""
     timings.enable()
     err = io.StringIO()
     timings.report(err)
@@ -87,6 +93,29 @@ def test_repeated_and_nested_spans_are_one_line_each_in_first_seen_order_and_rep
     assert list(_phases(again.getvalue())) == ["total"]
 
 
+def test_an_enable_inside_a_recording_keeps_it_and_only_the_outer_report_prints() -> None:
+    timings.enable()
+    with timings.span("outer"):
+        pass
+    timings.enable()
+    with timings.span("inner"):
+        pass
+    inner = io.StringIO()
+    timings.report(inner)
+    assert inner.getvalue() == ""
+    with timings.span("after inner"):
+        pass
+    outer = io.StringIO()
+    timings.report(outer)
+    assert list(_phases(outer.getvalue())) == ["outer", "inner", "after inner", "total"]
+    with timings.span("after outer"):
+        pass
+    timings.enable()
+    fresh = io.StringIO()
+    timings.report(fresh)
+    assert list(_phases(fresh.getvalue())) == ["total"]
+
+
 def test_a_span_in_a_worker_thread_adds_to_the_same_line() -> None:
     from concurrent.futures import ThreadPoolExecutor
 
@@ -111,7 +140,8 @@ def test_the_analysis_builds_are_spans_of_the_in_process_check(tmp_path: Path) -
     doc_check.check(make_runtime(repo, FakeAnalyzers()), out, err)
     timings.report(err)
     phases = list(_phases(err.getvalue()))
-    assert phases.index("symbol index") < phases.index("frontend scan") < phases.index("facts")
+    assert phases.index("typescript toolchain") < phases.index("symbol index") < phases.index("frontend scan")
+    assert phases.index("frontend scan") < phases.index("facts")
     assert {"backend model", "agent report", "total"} <= set(phases)
 
 
@@ -121,7 +151,8 @@ def _git(repo: Path, *args: str) -> None:
 
 @pytest.fixture
 def stale_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Two renamed files, a deleted one, a path never committed and four missing names."""
+    """Two renamed files, one renamed twice, a deleted one, a path never committed, a path named twice
+    and four missing names."""
     hermetic_git(monkeypatch, tmp_path / "home")
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "cache"))
     repo = tmp_path / "repo"
@@ -136,7 +167,10 @@ def stale_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     _git(repo, "mv", "src/alpha.py", "src/alpha_core.py")
     _git(repo, "mv", "src/beta.py", "src/beta_core.py")
     _git(repo, "rm", "-q", "src/gamma.py")
+    _git(repo, "mv", "src/delta.py", "src/delta_mid.py")
     _git(repo, "commit", "-qm", "move")
+    _git(repo, "mv", "src/delta_mid.py", "src/delta_new.py")
+    _git(repo, "commit", "-qm", "move again")
     write(repo / "docs" / "README.md", STALE_DOC)
     _git(repo, "commit", "-qam", "doc")
     return repo
@@ -171,8 +205,10 @@ def test_every_span_of_a_stale_doc_appears_once_in_order_with_its_counts(
     code, out, err = _run(capsys, "--repo-root", str(stale_repo), "--timings")
     assert code == 1
     assert "renamed to src/alpha_core.py" in out
+    assert "renamed to src/delta_new.py" in out
     phases = _phases(err)
     assert list(phases) == [*DOC_CHECK_SPANS, "total"]
-    assert phases["renames"] == ["4"]
+    # Each distinct stale path once, however often the doc names it, and the chain's middle path.
+    assert phases["renames"] == ["6"]
     assert phases["removed definitions"] == ["4"]
     assert phases["close names"] == ["3"]

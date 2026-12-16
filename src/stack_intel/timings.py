@@ -2,7 +2,11 @@
 
 A command calls `enable` when its flag is given and `report` at its end; the code it runs
 marks its phases with ``with span(name):`` and ``count(name, n)``. While recording is off a
-span costs one attribute test, so the phases stay marked in every run.
+span costs a flag test and a no-op context manager, so the phases stay marked in every run.
+
+A command that runs another in-process (``init`` runs ``doc-check``) may enable recording
+while it is already on: the inner `enable` and its `report` do nothing, and the outer
+command's `report` prints every phase of both.
 
 A phase is one line however often it runs: a span entered again, per doc or in a worker
 thread, adds its seconds and counts to the line its first entry made, and the lines keep
@@ -31,6 +35,7 @@ class _Phase:
 class _Recorder:
     def __init__(self) -> None:
         self.on = False
+        self.depth = 0
         self.started = 0.0
         self.phases: dict[str, _Phase] = {}
         self.lock = threading.Lock()
@@ -85,19 +90,28 @@ def count(name: str, n: int) -> None:
 
 
 def enable() -> None:
-    """Start recording, from no phases."""
     with _RECORDER.lock:
-        _RECORDER.phases = {}
-        _RECORDER.started = time.perf_counter()
-        _RECORDER.on = True
+        _RECORDER.depth += 1
+        if _RECORDER.depth == 1:
+            _RECORDER.phases = {}
+            _RECORDER.started = time.perf_counter()
+            _RECORDER.on = True
 
 
 def report(err: TextIO) -> None:
-    """Print one line per phase and the total to ``err``, and stop recording."""
-    total = time.perf_counter() - _RECORDER.started
+    """Print one line per phase and the total to ``err`` and stop recording, at the outermost
+    `enable`'s report; any other call prints nothing."""
     with _RECORDER.lock:
-        _RECORDER.on = False
+        if _RECORDER.depth == 0:
+            return
+        _RECORDER.depth -= 1
+        if _RECORDER.depth > 0:
+            return
+        total = time.perf_counter() - _RECORDER.started
         phases = list(_RECORDER.phases.items())
+        _RECORDER.on = False
+        _RECORDER.phases = {}
+        _RECORDER.started = 0.0
     width = max((len(name) for name, _ in phases), default=0)
     width = max(width, len("total"))
     print("timings:", file=err)

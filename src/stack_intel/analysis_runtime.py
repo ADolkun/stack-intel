@@ -1427,7 +1427,8 @@ class AnalysisRuntime:
             if cached is not None and cached.available and cached.typescript_dir is not None:
                 if self._identity(cached.typescript_dir) == self._toolchain_identity:
                     return cached
-            probed = self._find_toolchain(self.repo_root)
+            with timings.span("typescript toolchain"):
+                probed = self._find_toolchain(self.repo_root)
             self._toolchain = probed
             self._toolchain_identity = self._identity(probed.typescript_dir) if probed.typescript_dir else None
             return probed

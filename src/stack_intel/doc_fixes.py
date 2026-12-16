@@ -200,6 +200,7 @@ class FixBuilder:
         self.words = words
         self.history = history
         self._moved: dict[str, Rename | None] = {}
+        self._renames_asked: set[str] = set()
         self._pools: dict[str, ClosePool] = {}
         self.rows: dict[tuple[str, str], Callable[[Draft], str]] = {
             ("path", "missing"): self._gone,
@@ -232,7 +233,8 @@ class FixBuilder:
             draft for draft in broken if not draft.untracked and self.rows.get((draft.kind, draft.status)) == self._gone
         ]
         if gone:
-            paths = [path for draft in gone for path in self._renamed_candidates(draft)]
+            paths = list(dict.fromkeys(path for draft in gone for path in self._renamed_candidates(draft)))
+            self._renames_asked.update(paths)
             timings.count("renames", len(paths))
             with timings.span("renames"):
                 self.history.renamed_paths(paths)
@@ -362,6 +364,9 @@ class FixBuilder:
         seen = {path}
         current = path
         for _ in range(_RENAME_HOPS):
+            if current not in self._renames_asked:
+                self._renames_asked.add(current)
+                timings.count("renames", 1)
             with timings.span("renames"):
                 rename = self.history.renamed_path(current)
             if rename is None or rename.new in seen:

@@ -41,24 +41,26 @@ The `dump` commands are for checking an analyzer by hand; their JSON is the same
 
 ```text
 timings:
-  symbol index            0.412 s
-  pages                   0.000 s
-  facts                   0.001 s
-  drafts                  0.037 s
-  words                   0.000 s
-  pending                 0.007 s
-  history roles           0.000 s
-  reader paths            0.008 s
-  ignores                 0.000 s
-  fixes                   0.100 s
-  renames                 0.037 s  4
-  removed definitions     0.062 s  4
-  close names             0.000 s  3
-  agent report            0.000 s
-  total                   0.640 s
+  typescript toolchain     0.237 s
+  symbol index             0.264 s
+  frontend scan            0.264 s
+  pages                    0.000 s
+  facts                    0.001 s
+  drafts                   0.045 s
+  words                    0.000 s
+  pending                  0.007 s
+  history roles            0.000 s
+  reader paths             0.007 s
+  ignores                  0.000 s
+  fixes                    0.137 s
+  renames                  0.051 s  6
+  removed definitions      0.084 s  4
+  close names              0.000 s  3
+  agent report             0.000 s
+  total                    0.751 s
 ```
 
-`backend model` (with `[backend]`) and `frontend scan` (the TypeScript definitions, with `[frontend]`) are listed when the check builds them; a phase the check did not run is not listed. A phase that runs more than once, per doc or per name, is one line whose seconds and count are the sums of every run. A phase inside another is listed on its own line and counted in the outer one too: `renames` (the stale paths whose rename git is asked, with their number), `removed definitions` (the names whose removing commit is searched, with their number) and `close names` (the missing names given a close-name hint, with their number) are part of `fixes`, `words` of the phase that first reads the code's identifiers, and `frontend scan` runs beside `symbol index`, which waits for it. So the lines do not add up to the total.
+`backend model` (with `[backend]`), `typescript toolchain` (finding the JavaScript runtime and TypeScript, which installs TypeScript on first use, with `[frontend]`) and `frontend scan` (the TypeScript definitions, with `[frontend]`) are listed when the check runs them; a phase the check did not run is not listed. A phase that runs more than once, per doc or per name, is one line whose seconds and count are the sums of every run. A phase inside another is listed on its own line and counted in the outer one too: `renames` (with the number of distinct stale paths looked up, the steps of a rename chain included), `removed definitions` (with the number of names whose removing commit is searched) and `close names` (with the number of missing-name mentions searched for a close name) are part of `fixes`, `words` of the phase that first reads the code's identifiers, and `frontend scan` runs beside `symbol index`, which waits for it. So the lines do not add up to the total.
 
 | Code | Meaning |
 | --- | --- |
