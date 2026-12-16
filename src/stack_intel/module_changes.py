@@ -17,9 +17,11 @@ another module in ways the module's own text never shows, so the value is
   two files share, or a namespace package's full dotted name
   (``acme.billing.consts`` for the module the index names ``billing.consts``);
   or rebinds the module, or sets an attribute it does not name on the module
-  or a package above it (``setattr(m, attr, v)``, ``delattr(pkg, attr)``);
-- another file hands the module object or a package above it on, namespace
-  directories included (``f(m)``, ``vars(m)``, ``import acme; f(acme)``:
+  or a package above it (``setattr(m, attr, v)``, ``delattr(pkg, attr)``), or
+  changes its ``__dict__`` (``m.__dict__[k] = v``, ``m.__dict__.update(...)``);
+  or, in a file spelling ``NAME``, changes a function's ``__globals__``;
+- another file hands the module object, a package above it or its ``__dict__``
+  on, namespace directories included (``f(m)``, ``vars(m)``, ``import acme; f(acme)``:
   ``handed on by another module (path:line)``);
 - another file looks a module up by name (``importlib.import_module(n)``, any method or loop over ``sys.modules``,
   ``__import__(n)``, ``sys.modules[n]``), under a computed name or one that
@@ -32,6 +34,10 @@ another module in ways the module's own text never shows, so the value is
   plain text spells ``NAME`` or an alias of it, or that cannot be read at all
   (``an unreadable or unparsable Python file (path) may change it``).
 
+An import inside a function counts as one at module level would: a change or
+hand-on through the name it binds, anywhere in that function's body, is one
+whether or not the function is ever called.
+
 Each file is indexed once per host load, the first time a query needs a word it
 spells: the changes it makes and the uses it hands on, by dotted name, its
 from-imports and star imports, and its module lookups. Only files whose code
@@ -39,21 +45,31 @@ words spell ``NAME``, an alias of it or a part of the module's dotted name are
 read, since each of those uses spells one. Not seen: a module looked up under a
 computed name whose attribute is also computed (``setattr(import_module(n), attr, v)``
 in a file spelling none of those words), and a module reached through a name no
-file spells.
+file spells, and ``exec`` or ``eval`` of code that rebinds it.
+
+``import_edges`` and ``ImportCycles`` give the import cycles the value
+evaluator holds a twice-bound name to (``ValueSources.import_cycle``).
 """
 
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import Protocol
 
 from stack_intel import py_escapes
+from stack_intel.ast_nodes import FunctionNode, body_nodes
 from stack_intel.code_words import CodeWords
 from stack_intel.py_index import Import, module_imports
-from stack_intel.py_sources import MUTATING_METHODS, ModuleScope, import_bases
+from stack_intel.py_sources import (
+    MUTATING_METHODS,
+    ModuleScope,
+    import_bases,
+    resolve_relative,
+    static_names,
+)
 
 # Words of code that reaches a module by its name as a string.
 _MODULE_LOOKUPS = frozenset({"import_module", "__import__"})
@@ -197,6 +213,7 @@ class ChangesElsewhere[F: ModuleFile]:
         self._lookups_by_reading: dict[str, list[_Lookup[F]]] = {}
         self._lookups_by_attr: dict[str, list[_Lookup[F]]] = {}
         self._computed_lookups: list[_Lookup[F]] = []
+        self._globals_hits: list[_Hit[F]] = []
 
     def changed_elsewhere(self, module: str, name: str) -> str | None:
         """Why another module may change ``module.name`` in place or rebind it (see the module docstring);
@@ -220,9 +237,12 @@ class ChangesElsewhere[F: ModuleFile]:
         ancestors = {p for o in objects for p in _prefixes(o)}
         changed = [hit for t in targets for hit in self._changes_under.get(t, ())]
         changed += [hit for p in ancestors for hit in self._changes_exact.get(p, ())]
+        changed += [hit for p in ancestors for hit in self._changes_under.get(f"{p}.__dict__", ())]
+        changed += [hit for hit in self._globals_hits if _spells(hit.file, names)]
         if hit := _first(h for h in changed if h.file is not own):
             return f"changed in place by another module ({_place(hit)})"
         handed = [hit for p in ancestors for hit in self._escapes_exact.get(p, ())]
+        handed += [hit for p in ancestors for hit in self._escapes_under.get(f"{p}.__dict__", ())]
         if hit := _first(h for h in handed if h.file is not own):
             return f"handed on by another module ({_place(hit)})"
         candidates = {id(site): site for site in self._computed_lookups}
@@ -304,18 +324,25 @@ class ChangesElsewhere[F: ModuleFile]:
         scope = self._host.file_scope(file)
         if scope is None:
             return
-        for root, attrs in scope.mutation_receivers():
-            hit = _Hit(file, scope, root, attrs)
-            for dotted in self._bases(scope, root, attrs):
-                self._changes_exact.setdefault(dotted, []).append(hit)
-                for prefix in _prefixes(dotted):
-                    self._changes_under.setdefault(prefix, []).append(hit)
-        for root, attrs in scope.escapes().refs:
-            hit = _Hit(file, scope, root, attrs)
-            for dotted in self._bases(scope, root, attrs):
-                self._escapes_exact.setdefault(dotted, []).append(hit)
-                for prefix in _prefixes(dotted):
-                    self._escapes_under.setdefault(prefix, []).append(hit)
+        changes = [(root, attrs, import_bases(scope, root)) for root, attrs in scope.mutation_receivers()]
+        escapes = [(root, attrs, import_bases(scope, root)) for root, attrs in scope.escapes().refs]
+        for use in _local_import_uses(scope):
+            (changes if use.changes else escapes).append((use.root, use.attrs, list(use.bases)))
+            if use.changes and use.escapes:
+                escapes.append((use.root, use.attrs, list(use.bases)))
+        for found, exact, under in (
+            (changes, self._changes_exact, self._changes_under),
+            (escapes, self._escapes_exact, self._escapes_under),
+        ):
+            for root, attrs, bases in found:
+                hit = _Hit(file, scope, root, attrs)
+                if "__globals__" in attrs:
+                    self._globals_hits.append(hit)
+                for base in bases:
+                    for dotted in self._host.readings(".".join((base, *attrs))):
+                        exact.setdefault(dotted, []).append(hit)
+                        for prefix in _prefixes(dotted):
+                            under.setdefault(prefix, []).append(hit)
         for local, bindings in scope.bindings.items():
             for b in bindings:
                 if b.kind == "from_import" and b.imported_from and b.imported_name:
@@ -334,9 +361,167 @@ class ChangesElsewhere[F: ModuleFile]:
                 for reading in self._host.readings(site.named):
                     self._lookups_by_reading.setdefault(reading, []).append(site)
 
-    def _bases(self, scope: ModuleScope, root: str, attrs: tuple[str, ...]) -> Iterator[str]:
-        for base in import_bases(scope, root):
-            yield from self._host.readings(".".join((base, *attrs)))
+
+class ImportCycles:
+    """Which modules import each other, directly or through others (Tarjan's algorithm). A module's import
+    edges are asked for when the walk first reaches it, and what the walk has learnt is kept, so the
+    queries of one load visit each module once in all."""
+
+    def __init__(self, edges: Callable[[str], Iterable[str]]) -> None:
+        self._edges = edges
+        self._index: dict[str, int] = {}
+        self._low: dict[str, int] = {}
+        self._component: dict[str, int] = {}
+        self._stack: list[str] = []
+        self._on_stack: set[str] = set()
+
+    def same(self, a: str, b: str) -> bool:
+        """Whether ``a`` and ``b`` are two modules of one import cycle."""
+        return a != b and self._of(a) == self._of(b)
+
+    def _of(self, module: str) -> int:
+        if module not in self._index:
+            self._visit(module)
+        return self._component[module]
+
+    def _visit(self, root: str) -> None:
+        index, low, stack, on_stack = self._index, self._low, self._stack, self._on_stack
+        work: list[tuple[str, Iterator[str]]] = []
+
+        def enter(node: str) -> None:
+            index[node] = low[node] = len(index)
+            stack.append(node)
+            on_stack.add(node)
+            work.append((node, iter(sorted(set(self._edges(node)) - {node}))))
+
+        enter(root)
+        while work:
+            node, successors = work[-1]
+            nxt = next(successors, None)
+            if nxt is not None:
+                if nxt not in index:
+                    enter(nxt)
+                elif nxt in on_stack:
+                    low[node] = min(low[node], index[nxt])
+                continue
+            work.pop()
+            if low[node] == index[node]:
+                while True:
+                    member = stack.pop()
+                    on_stack.discard(member)
+                    self._component[member] = index[node]
+                    if member == node:
+                        break
+            if work:
+                parent = work[-1][0]
+                low[parent] = min(low[parent], low[node])
+
+
+def import_edges(scope: ModuleScope) -> frozenset[str]:
+    """Every module an import statement anywhere in the module may import, a function body or a lazy
+    import included, with the packages above it; also ``importlib.import_module`` and ``__import__`` of a
+    literal name. An ``if TYPE_CHECKING:`` body never runs, so it is left out."""
+    tree = scope.module.tree
+    static = static_names(tree, nested=True)
+    imports = module_imports(tree)
+    found: set[str] = set()
+    todo: list[ast.AST] = [tree]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, ast.If):
+            truth = static.truth(node.test)
+            todo.append(node.test)
+            if truth is not False:
+                todo.extend(node.body)
+            if truth is not True:
+                todo.extend(node.orelse)
+            continue
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                found.update(_prefixes(alias.name))
+        elif isinstance(node, ast.ImportFrom):
+            source = scope.resolve_import(node.level or 0, node.module)
+            if source is not None:
+                found.update(_prefixes(source))
+                found.update(f"{source}.{alias.name}" for alias in node.names if alias.name != "*")
+        elif isinstance(node, ast.Call) and (named := _imported_by_call(node, imports)) is not None:
+            found.update(_prefixes(named))
+        todo.extend(ast.iter_child_nodes(node))
+    return frozenset(found)
+
+
+def _imported_by_call(node: ast.Call, imports: Mapping[str, Import]) -> str | None:
+    """The module ``importlib.import_module("a.b")`` (``(".b", "a")`` too) or ``__import__("a.b")`` imports."""
+    dotted = _dotted(node.func, imports)
+    if dotted is None or dotted.rpartition(".")[2] not in _MODULE_LOOKUPS or not node.args:
+        return None
+    literals = [a.value if isinstance(a, ast.Constant) and isinstance(a.value, str) else None for a in node.args[:2]]
+    named = literals[0]
+    if named is None:
+        return None
+    if not named.startswith("."):
+        return named if named else None
+    if dotted.endswith("__import__") or len(literals) < 2 or literals[1] is None:
+        return None
+    rest = named.lstrip(".")
+    return resolve_relative(literals[1], True, len(named) - len(rest), rest or None)
+
+
+@dataclass(frozen=True)
+class _LocalUse:
+    """A use of a name a function binds by an import: the dotted names it may stand for, the attributes
+    read on it, and whether the use changes what it reaches in place or hands it on."""
+
+    root: str
+    bases: tuple[str, ...]
+    attrs: tuple[str, ...]
+    changes: bool
+    escapes: bool
+
+
+def _local_import_uses(scope: ModuleScope) -> Iterator[_LocalUse]:
+    """Uses of names an import inside a function binds, anywhere in that function's body, nested
+    functions included: an over-approximation of what they reach, since a later rebinding is not
+    followed. Module-level code is ``ModuleScope``'s."""
+    tree = scope.module.tree
+    parents: dict[int, ast.AST] | None = None
+    for fn in ast.walk(tree):
+        if not isinstance(fn, FunctionNode) or isinstance(fn, ast.Lambda):
+            continue
+        bound: dict[str, set[str]] = {}
+        for stmt in body_nodes(fn):
+            for node in ast.walk(stmt):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        local = alias.asname or alias.name.partition(".")[0]
+                        bound.setdefault(local, set()).add(alias.name if alias.asname else local)
+                elif isinstance(node, ast.ImportFrom):
+                    source = scope.resolve_import(node.level or 0, node.module)
+                    if source is not None:
+                        for alias in node.names:
+                            bound.setdefault(alias.asname or alias.name, set()).add(f"{source}.{alias.name}")
+        if not bound:
+            continue
+        if parents is None:
+            parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+        for stmt in body_nodes(fn):
+            for node in ast.walk(stmt):
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in bound:
+                    changes = _changes_in_place(node, parents)
+                    escapes = not py_escapes.reads_only(node, parents)
+                    if changes or escapes:
+                        attrs = _attribute_chain(node, parents)
+                        yield _LocalUse(node.id, tuple(sorted(bound[node.id])), attrs, changes, escapes)
+
+
+def _attribute_chain(name: ast.Name, parents: dict[int, ast.AST]) -> tuple[str, ...]:
+    attrs: list[str] = []
+    node: ast.AST = name
+    parent = parents.get(id(node))
+    while isinstance(parent, ast.Attribute) and parent.value is node:
+        attrs.append(parent.attr)
+        node, parent = parent, parents.get(id(parent))
+    return tuple(attrs)
 
 
 def unreadable_reason(rel: str) -> str:
@@ -435,7 +620,7 @@ def _module_lookups(tree: ast.Module) -> Iterator[tuple[str | None, str | None, 
             yield named, None, False, node.lineno
 
 
-def _changes_in_place(node: ast.Attribute, parents: dict[int, ast.AST]) -> bool:
+def _changes_in_place(node: ast.AST, parents: dict[int, ast.AST]) -> bool:
     """Whether ``node``, or what it holds reached through attributes and items, is set, deleted or
     changed by a mutating method."""
     current: ast.AST = node

@@ -42,7 +42,7 @@ from stack_intel.code_words import CodeWords, python_tree_words
 from stack_intel.problems import Problem, diagnostic, limitation
 
 if TYPE_CHECKING:
-    from stack_intel.module_changes import ChangesElsewhere, WordIndex
+    from stack_intel.module_changes import ChangesElsewhere, ImportCycles, WordIndex
 
 STAGE = "load backend sources"
 
@@ -719,6 +719,10 @@ class ModuleScope:
             self._add(name.id, "for", stmt, None, index, start, blocks, cond, always_maybe=True)
 
     # ── Queries ──────────────────────────────────────────────────────────
+
+    def resolve_import(self, level: int, target: str | None) -> str | None:
+        """Absolute module that ``from <level dots><target> import ...`` here reads."""
+        return self._resolve_import(level, target)
 
     def index_of(self, node: ast.AST) -> int | None:
         """Top-level statement index whose source span holds ``node``, if any."""
@@ -1587,7 +1591,8 @@ class PySources:
         self._words: dict[str, tuple[PyModule, CodeWords]] = {}
         self._word_index: WordIndex[_ModuleFile] | None = None
         self._files_by_name: dict[str, _ModuleFile] | None = None
-        self._cycles: dict[str, int] | None = None
+        self._cycles: ImportCycles | None = None
+        self._edges: dict[str, tuple[PyModule, frozenset[str]]] = {}
         self._shared: SharedModules | None = None
         self._tops: FlatTops | None = None
         self._unread: dict[str, str] = {}
@@ -1647,6 +1652,7 @@ class PySources:
         self._known = frozenset(self._module_prefixes(self.modules))
         self._scopes = {name: v for name, v in self._scopes.items() if self.modules.get(name) is v[0]}
         self._words = {name: v for name, v in self._words.items() if self.modules.get(name) is v[0]}
+        self._edges = {name: v for name, v in self._edges.items() if self.modules.get(name) is v[0]}
         self._elsewhere = None
         self._word_index = None
         self._files_by_name = None
@@ -1785,10 +1791,22 @@ class PySources:
         """Whether ``reader`` and ``module`` import each other, directly or through other modules of the
         package, by any import statement: in a function body or lazy ones too, since either may run while
         the other is still being imported."""
+        if reader not in self.modules or module not in self.modules:
+            return False
         if self._cycles is None:
-            self._cycles = _import_components(self.modules, self.resolve_import)
-        component = self._cycles.get(reader)
-        return reader != module and component is not None and component == self._cycles.get(module)
+            from stack_intel.module_changes import ImportCycles  # deferred: it imports this module
+
+            self._cycles = ImportCycles(self._import_edges)
+        return self._cycles.same(reader, module)
+
+    def _import_edges(self, module: str) -> list[str]:
+        from stack_intel.module_changes import import_edges  # deferred: it imports this module
+
+        mod = self.modules[module]
+        held = self._edges.get(module)
+        if held is None or held[0] is not mod:
+            held = self._edges[module] = (mod, import_edges(self.scope(module)))
+        return [target for target in held[1] if target in self.modules]
 
     def _changes(self) -> ChangesElsewhere[_ModuleFile]:
         if self._elsewhere is None:
@@ -1844,61 +1862,6 @@ class PySources:
 
     def text(self, module: str, node: ast.AST, limit: int = 200) -> str:
         return module_text(self.modules.get(module), node, limit)
-
-
-def _import_components(
-    modules: Mapping[str, PyModule], resolve: Callable[[str, int, str | None], str | None]
-) -> dict[str, int]:
-    """The strongly connected component of each module in the graph of every import statement anywhere in
-    it, to modules in ``modules`` (Tarjan's algorithm, iterative)."""
-    edges: dict[str, list[str]] = {}
-    for name, mod in modules.items():
-        targets: set[str] = set()
-        for node in ast.walk(mod.tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    targets.update(_module_and_parents(alias.name))
-            elif isinstance(node, ast.ImportFrom):
-                base = resolve(name, node.level or 0, node.module)
-                if base is not None:
-                    targets.update(_module_and_parents(base))
-                    targets.update(f"{base}.{alias.name}" for alias in node.names)
-        edges[name] = sorted(t for t in targets if t in modules and t != name)
-    index: dict[str, int] = {}
-    low: dict[str, int] = {}
-    component: dict[str, int] = {}
-    stack: list[str] = []
-    on_stack: set[str] = set()
-    for root in modules:
-        if root in index:
-            continue
-        work = [(root, 0)]
-        while work:
-            node, i = work.pop()
-            if i == 0:
-                index[node] = low[node] = len(index)
-                stack.append(node)
-                on_stack.add(node)
-            successors = edges[node]
-            if i < len(successors):
-                work.append((node, i + 1))
-                nxt = successors[i]
-                if nxt not in index:
-                    work.append((nxt, 0))
-                elif nxt in on_stack:
-                    low[node] = min(low[node], index[nxt])
-                continue
-            if low[node] == index[node]:
-                while True:
-                    member = stack.pop()
-                    on_stack.discard(member)
-                    component[member] = index[node]
-                    if member == node:
-                        break
-            if work:
-                parent = work[-1][0]
-                low[parent] = min(low[parent], low[node])
-    return component
 
 
 def module_text(mod: PyModule | None, node: ast.AST, limit: int = 200) -> str:

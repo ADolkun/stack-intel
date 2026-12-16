@@ -39,7 +39,7 @@ from stack_intel.backend_model import PyModule
 from stack_intel.code_paths import FileStamp, SourceFile
 from stack_intel.code_words import OVERSIZED, CodeWords, oversized, plain_words
 from stack_intel.file_reads import read_regular_file
-from stack_intel.module_changes import ChangesElsewhere, WordIndex
+from stack_intel.module_changes import ChangesElsewhere, ImportCycles, WordIndex, import_edges
 from stack_intel.problems import Problem, diagnostic
 from stack_intel.py_sources import ModuleScope, module_text, resolve_relative
 
@@ -106,6 +106,7 @@ class RepoModules:
         self._scopes: dict[str, tuple[PyModule, ModuleScope]] = {}
         self._opaque: list[tuple[str, frozenset[str] | None]] = []
         self._loose: tuple[_File, ...] = ()
+        self._edges: dict[str, tuple[PyModule, frozenset[str]]] = {}
         self._reset_index()
         self.problems: list[Problem] = []
         self.stamps: tuple[tuple[str, FileStamp], ...] | None = None
@@ -117,6 +118,7 @@ class RepoModules:
         self._opaque_words = WordIndex([(s, (i, rel)) for i, (rel, s) in enumerate(self._opaque) if s is not None])
         self._unreadable = [(i, rel) for i, (rel, spelled) in enumerate(self._opaque) if spelled is None]
         self._elsewhere = ChangesElsewhere(self)
+        self._cycles = ImportCycles(self._import_edges)
 
     def load(self) -> RepoModules:
         problems: list[Problem] = []
@@ -151,6 +153,7 @@ class RepoModules:
         keys = {file.key for files in by_name.values() for file in files}
         self._parsed = {key: parsed for key, parsed in self._parsed.items() if key in keys}
         self._scopes = {key: held for key, held in self._scopes.items() if key in keys}
+        self._edges = {key: held for key, held in self._edges.items() if key in keys}
         self._loaded = {}
         self._unread = {}
         self._reset_index()
@@ -297,9 +300,20 @@ class RepoModules:
         return self._elsewhere.escaped_elsewhere(module, name)
 
     def import_cycle(self, reader: str, module: str) -> bool:
-        """False: deciding it would parse every module on the import paths between them, which the lazy
-        reading here avoids; a registry key read in an import cycle is taken at the module's end."""
-        return False
+        """Whether ``reader`` and ``module`` import each other, directly or through other modules, by any
+        import statement (``module_changes.import_edges``). A module is parsed when the walk first needs its
+        imports; a cycle through a module name two files share, or a file that cannot be read, is not seen."""
+        return self._cycles.same(reader, module)
+
+    def _import_edges(self, module: str) -> list[str]:
+        file = self._files.get(module)
+        parsed = self._read(file) if file is not None else None
+        if file is None or parsed is None:
+            return []
+        held = self._edges.get(file.key)
+        if held is None or held[0] is not parsed:
+            held = self._edges[file.key] = (parsed, import_edges(self._scope(file, parsed)))
+        return [name for target in held[1] for name in self.readings(target) if name in self._files]
 
     # ── ModuleHost ───────────────────────────────────────────────────────
 
