@@ -543,7 +543,10 @@ def test_symbol_resolve_both_keeps_backend_candidates_without_a_frontend(server:
 
 
 def test_symbol_resolve_json_carries_the_protocol_fields(server: SimpleNamespace) -> None:
-    gateway = ProtocolMatch("Gateway", "service_backend.gateway:Gateway", "backend/service_backend/gateway.py", 7)
+    gateway = ProtocolMatch(
+        "Gateway", "service_backend.gateway:Gateway", "backend/service_backend/gateway.py", 7, "structural", "low"
+    )
+    sink = ProtocolMatch("Sink", "service_backend.sink:Sink", "backend/service_backend/sink.py", 4, "undecided")
     server.fakes.symbols = FakeSymbolResult(
         [
             FakeCandidate(
@@ -556,7 +559,7 @@ def test_symbol_resolve_json_carries_the_protocol_fields(server: SimpleNamespace
                 "python",
                 scope="class",
                 container="Impl",
-                protocols=[gateway],
+                protocols=[gateway, sink],
             )
         ]
     )
@@ -569,11 +572,24 @@ def test_symbol_resolve_json_carries_the_protocol_fields(server: SimpleNamespace
             "id": "service_backend.gateway:Gateway",
             "file": "backend/service_backend/gateway.py",
             "line": 7,
-        }
+            "match": "structural",
+            "confidence": "low",
+        },
+        {
+            "name": "Sink",
+            "id": "service_backend.sink:Sink",
+            "file": "backend/service_backend/sink.py",
+            "line": 4,
+            "match": "undecided",
+            "confidence": None,
+        },
     ]
     assert payload["schema_version"] == 3
     text = mcp_server.symbol_resolve("fetch", side="backend")
-    assert "resolve to: Gateway.fetch (backend/service_backend/gateway.py:7)" in text
+    assert (
+        "calls typed as a Protocol it implements resolve to: Gateway.fetch (backend/service_backend/gateway.py:7)"
+        " (names only); may implement (undecided): Sink.fetch (backend/service_backend/sink.py:4)"
+    ) in text
 
 
 def test_di_tools_work_without_the_toolchain(no_toolchain: SimpleNamespace) -> None:

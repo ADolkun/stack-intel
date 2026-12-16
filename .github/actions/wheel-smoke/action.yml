@@ -14,8 +14,13 @@ runs:
         node-version: 26
         package-manager-cache: false
 
-    # The wheel is installed the way users get it, by name and version from an index (here its
-    # directory): uv accepts a yanked == pin of a wheel given by path with only a warning.
+    # The locked set is resolved the way users get it, by name and version from an index: uv accepts a
+    # yanked == pin of a wheel given by path with only a warning. Two other copies share the wheel's name and
+    # version, so every install of it names the built file twice over:
+    # - --refresh-package stack-intel: setup-uv restores a uv cache saved by another run, which holds an
+    #   earlier build of a wheel with this filename at this path, and uv reuses it without reading the file.
+    # - the wheel goes in first from its directory alone (--no-deps --no-index), and the resolve keeps it:
+    #   until the version is bumped, PyPI holds a release of the same version, which the resolve could take.
     - name: Find the wheel
       id: wheel
       shell: bash
@@ -28,7 +33,9 @@ runs:
           exit 1
         fi
         version=$(basename "$1" | cut -d- -f2)
+        echo "path=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")" >> "$GITHUB_OUTPUT"
         echo "dir=$(cd "$(dirname "$1")" && pwd)" >> "$GITHUB_OUTPUT"
+        echo "pin=stack-intel==$version" >> "$GITHUB_OUTPUT"
         echo "requirement=stack-intel[locked]==$version" >> "$GITHUB_OUTPUT"
 
     # A pin without a wheel for a supported platform, or a yanked pin, fails here, not in a user's
@@ -38,14 +45,16 @@ runs:
       shell: bash
       env:
         WHEEL_DIR: ${{ steps.wheel.outputs.dir }}
+        PIN: ${{ steps.wheel.outputs.pin }}
         REQUIREMENT: ${{ steps.wheel.outputs.requirement }}
       run: |
         uv venv --python 3.14 "$RUNNER_TEMP/platforms"
+        uv pip install --python "$RUNNER_TEMP/platforms/bin/python" --refresh-package stack-intel --no-deps --no-index --find-links "$WHEEL_DIR" "$PIN"
         for python in 3.14 3.15; do
           for platform in x86_64-manylinux_2_28 aarch64-manylinux_2_28 aarch64-apple-darwin; do
             echo "Python $python on $platform"
             uv pip install --dry-run --only-binary :all: --python "$RUNNER_TEMP/platforms/bin/python" \
-              --python-version "$python" --python-platform "$platform" --find-links "$WHEEL_DIR" "$REQUIREMENT"
+              --refresh-package stack-intel --python-version "$python" --python-platform "$platform" --find-links "$WHEEL_DIR" "$REQUIREMENT"
           done
         done
 
@@ -53,11 +62,16 @@ runs:
       shell: bash
       env:
         WHEEL_DIR: ${{ steps.wheel.outputs.dir }}
+        PIN: ${{ steps.wheel.outputs.pin }}
         REQUIREMENT: ${{ steps.wheel.outputs.requirement }}
       run: |
         uv venv --python 3.14 "$RUNNER_TEMP/smoke"
-        uv pip install --python "$RUNNER_TEMP/smoke/bin/python" --find-links "$WHEEL_DIR" "$REQUIREMENT"
+        uv pip install --python "$RUNNER_TEMP/smoke/bin/python" --refresh-package stack-intel --no-deps --no-index --find-links "$WHEEL_DIR" "$PIN"
+        uv pip install --python "$RUNNER_TEMP/smoke/bin/python" --refresh-package stack-intel --find-links "$WHEEL_DIR" "$REQUIREMENT"
 
+    # The smoke test first checks that the installed package is this wheel's, file by file.
     - name: Smoke-test the installed wheel
       shell: bash
-      run: '"$RUNNER_TEMP/smoke/bin/python" tests/wheel_smoke.py'
+      env:
+        WHEEL_PATH: ${{ steps.wheel.outputs.path }}
+      run: '"$RUNNER_TEMP/smoke/bin/python" tests/wheel_smoke.py "$WHEEL_PATH"'

@@ -1,7 +1,7 @@
 """Smoke test of an installed stack-intel wheel, run by the venv's interpreter
 that has only the wheel and its dependencies installed:
 
-    <venv>/bin/python tests/wheel_smoke.py
+    <venv>/bin/python tests/wheel_smoke.py <the wheel it installed>
 
 Uses the stdlib and ``mcp`` only, so it runs without dev dependencies and
 without ``src/`` on the path. Not collected by pytest."""
@@ -9,7 +9,9 @@ without ``src/`` on the path. Not collected by pytest."""
 from __future__ import annotations
 
 import asyncio
+import csv
 import importlib.metadata
+import io
 import json
 import os
 import re
@@ -17,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import zipfile
 from importlib import resources
 from pathlib import Path
 
@@ -135,6 +138,22 @@ def check_ok(proc: subprocess.CompletedProcess[str], what: str) -> None:
     check(proc.returncode == 0, f"{what} exited {proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
 
 
+def check_installed_wheel(wheel: Path) -> None:
+    """The installed package is ``wheel``'s, not a copy of the same version from an index: every package file
+    has the hash ``wheel``'s RECORD gives it."""
+    with zipfile.ZipFile(wheel) as archive:
+        record = next(name for name in archive.namelist() if name.endswith(".dist-info/RECORD"))
+        rows = csv.reader(io.StringIO(archive.read(record).decode("utf-8")))
+        built = {row[0]: row[1] for row in rows if row and row[0].startswith("stack_intel/")}
+    files = importlib.metadata.distribution("stack-intel").files or []
+    installed = {
+        str(f): f"{f.hash.mode}={f.hash.value}"
+        for f in files
+        if f.hash is not None and str(f).startswith("stack_intel/")
+    }
+    check(installed == built, f"the installed stack_intel is not the one in {wheel.name}")
+
+
 def check_installed_package() -> None:
     package = Path(stack_intel.__file__).resolve().parent
     check(package.is_relative_to(Path(sys.prefix).resolve()), f"stack_intel imported from {package}, not the venv")
@@ -143,6 +162,11 @@ def check_installed_package() -> None:
     for rel in ("ts/helper.cjs", "ts/package.json", "ts/package-lock.json", "ts/bunfig-empty.toml", "ts/tsconfig.json"):
         check(files.joinpath(rel).is_file(), f"{rel} missing from the installed package")
     check(any(package.glob("ts/*.cjs")) and any(package.glob("oracles/*.cjs")), "no ts/*.cjs or oracles/*.cjs")
+    snapshots = [path.parent.name for path in package.glob("templates/*/entries.json")]
+    check("0.3.0rc6" in snapshots, f"the templates of earlier releases are missing: {snapshots}")
+    for version in snapshots:
+        for name in ("entries.json", "workflow.yml"):
+            check(files.joinpath(f"templates/{version}/{name}").is_file(), f"templates/{version}/{name} missing")
     leaked = [str(p) for p in package.rglob("node_modules")]
     check(not leaked, f"node_modules packaged: {leaked}")
     record = importlib.metadata.distribution("stack-intel").files or []
@@ -235,6 +259,9 @@ async def check_mcp(env: dict[str, str], repo: Path) -> None:
 
 
 def main() -> None:
+    if len(sys.argv) != 2:
+        sys.exit("usage: <venv>/bin/python tests/wheel_smoke.py <the wheel it installed>")
+    check_installed_wheel(Path(sys.argv[1]))
     check_installed_package()
     check_locked_set()
     with tempfile.TemporaryDirectory(prefix="stack-intel-smoke-") as tmp:

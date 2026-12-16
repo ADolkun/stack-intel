@@ -365,7 +365,9 @@ def test_symbol_rows_use_line_and_end_line_and_scope() -> None:
 
 
 def _protocol_symbols() -> FakeSymbolResult:
-    gateway = ProtocolMatch("Gateway", "service_backend.gateway:Gateway", "backend/service_backend/gateway.py", 7)
+    gateway = ProtocolMatch(
+        "Gateway", "service_backend.gateway:Gateway", "backend/service_backend/gateway.py", 7, "explicit"
+    )
     return FakeSymbolResult(
         [
             FakeCandidate(
@@ -407,8 +409,7 @@ def test_symbol_text_labels_protocol_methods_and_lists_the_protocols_a_class_mat
     assert "  1. method     backend/service_backend/gateway.py:7 in Gateway (Protocol)" in lines
     assert "  2. method     backend/service_backend/impl.py:3-4 in Impl" in lines
     assert (
-        "     calls typed as a Protocol it matches (by member names) resolve to: "
-        "Gateway.fetch (backend/service_backend/gateway.py:7)"
+        "     calls typed as a Protocol it implements resolve to: Gateway.fetch (backend/service_backend/gateway.py:7)"
     ) in lines
     assert sum("calls typed as a Protocol" in line for line in lines) == 1, "only the matching class gets the line"
 
@@ -428,6 +429,8 @@ def test_symbol_json_adds_protocol_fields_to_every_candidate() -> None:
                     "id": "service_backend.gateway:Gateway",
                     "file": "backend/service_backend/gateway.py",
                     "line": 7,
+                    "match": "explicit",
+                    "confidence": None,
                 }
             ],
         ),
