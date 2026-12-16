@@ -4,6 +4,7 @@ git repository for the renames."""
 
 from __future__ import annotations
 
+import random
 import re
 import subprocess
 from collections.abc import Callable, Collection, Iterable, Sequence
@@ -15,8 +16,8 @@ from doc_config import doc_config
 from fixture_repo import hermetic_git, partial_clone
 from test_doc_refs import PAGES, ROUTES, UNMOUNTED, build, disk_config, ref_findings, refs
 
-from stack_intel import doc_queries, doc_refs, git_history, ts_bridge
-from stack_intel.doc_fixes import CODE_PATHSPEC_GROUPS, FixBuilder
+from stack_intel import doc_fixes, doc_queries, doc_refs, git_history, ts_bridge
+from stack_intel.doc_fixes import CODE_PATHSPEC_GROUPS, ClosePool, FixBuilder, _close
 from stack_intel.doc_refs import DocIndex
 from stack_intel.doc_rules import BROKEN_STATUSES
 from stack_intel.git_history import Change, Rename
@@ -33,11 +34,15 @@ class FakeHistory:
         self.renames = renames or {}
         self.removals = removals or {}
         self.paths: list[str] = []
+        self.prepared: list[str] = []
         self.searched: list[tuple[set[str], tuple[tuple[str, ...], ...]]] = []
 
     def renamed_path(self, path: str) -> Rename | None:
         self.paths.append(path)
         return self.renames.get(path)
+
+    def renamed_paths(self, paths: Iterable[str]) -> None:
+        self.prepared.extend(paths)
 
     def find_removed(
         self, names: Iterable[str], groups: Sequence[Collection[str]], *, seconds: float | None = None
@@ -212,6 +217,7 @@ def test_a_dot_slash_path_is_looked_up_from_every_directory_it_was_read_from(
     fake = history(renames={"backend/gone.py": Rename("backend/gone.py", "backend/moved.py", "4f2a9c1", 100)})
     found = fixes(tmp_path, "`./backend/gone.py`\n", docs={"backend/moved.py": "x\n"})
     assert fake.paths == ["docs/backend/gone.py", "backend/gone.py"]
+    assert fake.prepared == ["docs/backend/gone.py", "backend/gone.py"]
     assert list(found.values()) == ["renamed to backend/moved.py in 4f2a9c1; point the mention at backend/moved.py"]
 
 
@@ -321,6 +327,47 @@ def test_a_symbol_git_knows_nothing_about_gets_a_close_name_or_the_ignore_hint(
         "_helpr()": "did you mean _helper?",
         "zzzzqqqq()": "remove the mention, or ignore it with a reason in [[docs.ignore]]",
     }
+
+
+def test_the_indexed_close_names_are_the_close_names_of_the_whole_pool() -> None:
+    rng = random.Random(18)
+    for _ in range(40):
+        pool = ["".join(rng.choice("abcde_") for _ in range(rng.randint(1, 14))) for _ in range(rng.randint(0, 400))]
+        indexed = ClosePool(pool, None, count=2, cutoff=0.75)
+        for word in [
+            *rng.sample(pool, min(5, len(pool))),
+            *("".join(rng.choice("abcde") for _ in range(rng.randint(1, 14))) for _ in range(20)),
+        ]:
+            assert indexed.close(word) == _close(word, pool, count=2, cutoff=0.75), (word, pool)
+
+
+def test_a_second_pool_of_the_same_names_answers_from_the_cache_and_a_changed_one_compares_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache_file = tmp_path / "hints" / "close-names.json"
+    names = ["fetch_user", "fetch_users", "load_account", "save_account"]
+    first = ClosePool(names, cache_file, count=2, cutoff=0.75)
+    assert first.close("fetch_usr") == ["fetch_user", "fetch_users"]
+    first.save()
+
+    def compares(*args: object, **kwargs: object) -> list[str]:
+        raise AssertionError("compared again")
+
+    monkeypatch.setattr(doc_fixes.difflib, "get_close_matches", compares)
+    assert ClosePool(reversed(names), cache_file, count=2, cutoff=0.75).close("fetch_usr") == [
+        "fetch_user",
+        "fetch_users",
+    ]
+    with pytest.raises(AssertionError, match="compared again"):
+        ClosePool([*names, "fetch_usrs"], cache_file, count=2, cutoff=0.75).close("fetch_usr")
+
+
+def test_a_symbols_close_name_is_kept_for_the_next_report(
+    tmp_path: Path, history: Callable[..., FakeHistory], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert fixes(tmp_path, "`_helpr()`\n") == {"_helpr()": "did you mean _helper?"}
+    monkeypatch.setattr(doc_fixes.difflib, "get_close_matches", lambda *args, **kwargs: [])
+    assert fixes(tmp_path, "`_helpr()`\n") == {"_helpr()": "did you mean _helper?"}
 
 
 def test_a_dotted_symbol_is_searched_by_its_last_part(tmp_path: Path, history: Callable[..., FakeHistory]) -> None:

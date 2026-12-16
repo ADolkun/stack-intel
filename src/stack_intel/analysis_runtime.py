@@ -50,6 +50,7 @@ from stack_intel import (
     problems,
     provision,
     route_strings,
+    timings,
     ts_bridge,
 )
 from stack_intel import include_model as include_models
@@ -101,6 +102,7 @@ STEP_ROUTES_HELPER = "run typescript helper (routes mode)"
 STEP_MATCH_ROUTES = "match routes"
 STEP_SEARCH_ROUTE_STRINGS = "search route strings"
 STEP_RESOLVE_SYMBOL = "resolve symbol"
+STEP_MATCH_PROTOCOLS = "match protocols"
 STEP_RESOLVE_REGISTRIES = "resolve registries"
 STEP_NAVIGATE = "ask the navigation engine"
 STEP_READ_DOC_CONFIG = "read docs config"
@@ -1413,7 +1415,8 @@ class AnalysisRuntime:
             if cached is not None and cached.available and cached.typescript_dir is not None:
                 if self._identity(cached.typescript_dir) == self._toolchain_identity:
                     return cached
-            probed = self._find_toolchain(self.repo_root)
+            with timings.span("typescript toolchain"):
+                probed = self._find_toolchain(self.repo_root)
             self._toolchain = probed
             self._toolchain_identity = self._identity(probed.typescript_dir) if probed.typescript_dir else None
             return probed
@@ -1564,7 +1567,7 @@ class AnalysisRuntime:
                 self._model_key = key
                 return self._model
         previous = getattr(self._model, "sources", None)
-        with self._step(analyzer, STEP_BUILD_GRAPH):
+        with self._step(analyzer, STEP_BUILD_GRAPH), timings.span("backend model"):
             model = self.analyzers.build_backend_model(self.repo_root, config.require_backend(), previous, visible)
         self._model, self._model_key = model, key
         return model
@@ -1871,6 +1874,46 @@ class AnalysisRuntime:
                 elif frontend_problem is None:
                     self._helper_failures.pop(FACTS_MODE, None)
             return result
+
+    def protocol_implementers(self, protocol: str | None, *, file_hint: str | None) -> Any:
+        """A `queries.ProtocolFound`: with ``protocol``, the classes listed against the Protocol it names
+        (`protocol_match.Matcher.implementers`), else every Protocol with its members. Python files anywhere
+        in the repository, with or without ``[backend]``."""
+        from stack_intel import queries
+        from stack_intel.protocol_match import Matcher
+
+        with self._lock:
+            index = self._symbol_index(self.config("protocol_implementers"))
+            with self._step("protocol_implementers", STEP_MATCH_PROTOCOLS):
+                found: list[problems.Problem] = []
+                table = index.class_table(found)
+                matcher = Matcher(table, index, found)
+
+                def entry(rec: Any) -> queries.ProtocolEntry:
+                    spec = matcher.spec(rec)
+                    shape = matcher.shape(rec)
+                    params = shape.type_params if shape is not None else ()
+                    return queries.ProtocolEntry(rec, params, spec.members, spec.open or spec.unreadable)
+
+                if protocol is None:
+                    listing = tuple(entry(rec) for rec in queries.listed_protocols(table.records, file_hint))
+                    return queries.ProtocolFound("listing", listing=listing, problems=tuple(found))
+                protocols, others = queries.named_classes(table.records, protocol, file_hint)
+                if len(protocols) > 1:
+                    return queries.ProtocolFound("ambiguous", candidates=tuple(protocols), problems=tuple(found))
+                if not protocols and others:
+                    return queries.ProtocolFound(
+                        "not_a_protocol",
+                        protocol=queries.ProtocolEntry(others[0], (), ()),
+                        candidates=tuple(others) if len(others) > 1 else (),
+                        problems=tuple(found),
+                    )
+                if not protocols:
+                    suggestions = tuple(queries.protocol_suggestions(table.records, protocol))
+                    return queries.ProtocolFound("not_found", suggestions=suggestions, problems=tuple(found))
+                lists = matcher.implementers(protocols[0])
+                chosen = entry(protocols[0])
+                return queries.ProtocolFound("found", protocol=chosen, implementers=lists, problems=tuple(found))
 
     def registry_lookup(self) -> Any:
         """Every configured registry resolved (`registries.resolve`). Raises `NotConfigured` without
@@ -2492,10 +2535,16 @@ class AnalysisRuntime:
         frontend: list[problems.Problem] = []
         unavailable: FrontendProblem | None = None
         rows: list[Any] = []
-        with ThreadPoolExecutor(max_workers=1) as pool:
+
+        def scan_frontend() -> list[Any]:
+            with timings.span("frontend scan"):
+                return index.typescript_universe(frontend)
+
+        # The span encloses the worker's, so it is listed first and its time is the phase's wall time.
+        with timings.span("symbol index"), ThreadPoolExecutor(max_workers=1) as pool:
             # With this call's context, so the worker reads the report's own git listing (`one_listing`).
             run = contextvars.copy_context().run
-            future = pool.submit(run, index.typescript_universe, frontend) if config.frontend is not None else None
+            future = pool.submit(run, scan_frontend) if config.frontend is not None else None
             with self._step("doc_refs", STEP_INDEX_DOC_SYMBOLS):
                 doc_index = self._doc_index_cache()
                 symbols, code_words = index.python_universe(backend)

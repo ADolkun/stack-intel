@@ -133,6 +133,8 @@ def test_the_budgets_and_default_limits_are_the_documented_ones() -> None:
         "di_reverse": 6_000,
         "jsx_usage": 3_000,
         "symbol_resolve": 2_000,
+        "protocol_implementers": 3_000,
+        "registry_lookup": 4_000,
         "doc_refs": 5_000,
         "status": 3_000,
     }
@@ -144,6 +146,8 @@ def test_the_budgets_and_default_limits_are_the_documented_ones() -> None:
         "jsx_usage": 50,
         "symbol_resolve": 20,
         "symbol_refs": 12,
+        "protocol_implementers": 20,
+        "registry_lookup": 50,
         "doc_refs": 50,
     }
     assert dict(nav.TEXT_BUDGET) == {"references": 2_000, "callers": 1_500}

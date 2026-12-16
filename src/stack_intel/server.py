@@ -45,6 +45,7 @@ from stack_intel import agent_card, analysis_runtime, loaded_code, presenters, p
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.cli import Context as CliContext
 from stack_intel.config import ConfigFile
+from stack_intel.repo_files import has_python
 from stack_intel.tool_answers import (
     TEXT_BUDGETS,
     ErrorText,
@@ -56,6 +57,8 @@ from stack_intel.tool_answers import (
     di_reverse,
     doc_refs,
     jsx_usage,
+    protocol_implementers,
+    registry_lookup,
     respond,
     route_match,
     route_unmatched,
@@ -208,6 +211,8 @@ for tool in (
     jsx_usage,
     symbol_resolve,
     symbol_refs,
+    protocol_implementers,
+    registry_lookup,
     doc_refs,
     refresh,
 ):
@@ -223,6 +228,6 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace, context: CliContext) -> int:
     configure(context.repo_root, ConfigFile.locate(context.repo_root, args.config))
-    mcp.set_instructions(agent_card.render_instructions(context.config))
+    mcp.set_instructions(agent_card.render_instructions(context.config, python=has_python(context.repo_root)))
     mcp.run(transport="stdio")
     return 0

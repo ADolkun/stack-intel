@@ -1,5 +1,6 @@
 """The commands that answer as the tools of the same names: ``route-match``,
-``route-unmatched``, ``di-deps``, ``di-reverse`` and ``symbol-resolve``.
+``route-unmatched``, ``di-deps``, ``di-reverse``, ``symbol-resolve``,
+``protocol-implementers`` and ``registry-lookup``.
 
 A command is its tool's name with dashes, and its flags come from the tool
 function's signature, so a tool argument cannot exist without its flag: a
@@ -35,6 +36,8 @@ TOOLS: dict[str, Callable[..., str]] = {
     "di-deps": tool_answers.di_deps,
     "di-reverse": tool_answers.di_reverse,
     "symbol-resolve": tool_answers.symbol_resolve,
+    "protocol-implementers": tool_answers.protocol_implementers,
+    "registry-lookup": tool_answers.registry_lookup,
 }
 
 _ARG_LINE = re.compile(r"^ {4}(\w+): (.*)$")

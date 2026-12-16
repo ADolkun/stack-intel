@@ -89,6 +89,8 @@ DEFAULT_LIMITS: Mapping[str, DefaultLimit] = {
     "jsx_usage": DefaultLimit(DEFAULT_LIMIT),
     "symbol_resolve": DefaultLimit(20),
     "symbol_refs": DefaultLimit(nav.DEFAULT_FILES),
+    "protocol_implementers": DefaultLimit(20),
+    "registry_lookup": DefaultLimit(DEFAULT_LIMIT),
     "doc_refs": DefaultLimit(DEFAULT_LIMIT),
 }
 # Characters a reply's text may take. It applies while `limit` is the tool's default; an explicit
@@ -100,6 +102,8 @@ TEXT_BUDGETS: Mapping[str, int] = {
     "di_reverse": 6_000,
     "jsx_usage": 3_000,
     "symbol_resolve": 2_000,
+    "protocol_implementers": 3_000,
+    "registry_lookup": 4_000,
     "doc_refs": 5_000,
     "status": 3_000,
 }
@@ -668,6 +672,88 @@ def symbol_refs(
         return respond(presenters.navigation(result, budget=budget), output_format, result.analysis)
 
     return answer("symbol_refs", output_format, body)
+
+
+def protocol_implementers(
+    protocol: str | None = None,
+    file_hint: str | None = None,
+    limit: Limit = DEFAULT_LIMITS["protocol_implementers"],
+    output_format: OutputFormat = "text",
+) -> str:
+    """Which classes implement a Python Protocol, and which nearly do?
+    Explicit and structural implementers (structural with a confidence),
+    Protocols extending it, undecided classes with their reasons, and near
+    misses with the members that fail, as ty decides assignability. With no
+    protocol, lists every Protocol and its members. Python anywhere in the
+    repository, with or without [backend].
+
+    Args:
+        protocol: Name ("Runner"), qualname ("Outer.Runner") or
+            module:qualname id ("pkg.run:Runner").
+        file_hint: Substring or glob of the path; picks among same-named
+            Protocols, or filters the listing.
+        limit: Max rows per list; default 20, null for every row.
+        output_format: "text" (default) or "json".
+    """
+
+    def body() -> str:
+        if invalid := _first_error(
+            _check_name("protocol", protocol),
+            _check_name("file_hint", file_hint),
+            _check_limit(limit),
+        ):
+            return respond(invalid, output_format)
+        if refusal := backend_refusal():
+            return respond(refusal, output_format)
+        found = current_runtime().protocol_implementers(protocol, file_hint=file_hint)
+        result = queries.protocol_implementers(protocol, found, file_hint=file_hint, limit=limit)
+        return respond(
+            presenters.protocol_implementers(result, budget=_budget("protocol_implementers", limit)),
+            output_format,
+            result.analysis,
+        )
+
+    return answer("protocol_implementers", output_format, body)
+
+
+def registry_lookup(
+    key: str | None = None,
+    registry: str | None = None,
+    limit: Limit = DEFAULT_LIMITS["registry_lookup"],
+    output_format: OutputFormat = "text",
+) -> str:
+    """Which class or call provides a registry key? For each [[registries]]
+    entry of the config: the provider, where the key's value is written and
+    the constant it comes from, and where the provider is wired in. Bindings
+    whose key is not proven are listed with their reasons, never dropped. With
+    no key, each registry's entry and unresolved counts; with a registry and no
+    key, its entries.
+
+    Args:
+        key: The key, exact ("search"); an entry whose key is an f-string with
+            unknown parts holds every key those parts can spell.
+        registry: The name of one [[registries]] entry; default all.
+        limit: Max rows per list; default 50, null for every row.
+        output_format: "text" (default) or "json".
+    """
+
+    def body() -> str:
+        if invalid := _first_error(_check_name("key", key), _check_name("registry", registry), _check_limit(limit)):
+            return respond(invalid, output_format)
+        if refusal := backend_refusal():
+            return respond(refusal, output_format)
+        rt = current_runtime()
+        names = tuple(entry.name for entry in rt.config("registry_lookup").registries)
+        if names and (invalid := _check_choice("registry", registry, names, optional=True)):
+            return respond(invalid, output_format)
+        result = queries.registry_lookup(key, registry, rt.registry_lookup(), limit=limit)
+        return respond(
+            presenters.registry_lookup(result, budget=_budget("registry_lookup", limit)),
+            output_format,
+            result.analysis,
+        )
+
+    return answer("registry_lookup", output_format, body)
 
 
 def doc_refs(

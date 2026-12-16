@@ -314,7 +314,8 @@ def test_protocol_implementers_provide_their_key_member(answer: dict[str, regist
 def test_a_pattern_matches_a_key_its_holes_can_spell() -> None:
     pattern = registries.Pattern(("x-", None, "-y"), ("pid",))
     assert pattern.text == "x-{pid}-y"
-    assert pattern.matches("x-12-y") and not pattern.matches("x--y") and not pattern.matches("x-1")
+    assert pattern.matches("x-12-y") and pattern.matches("x--y") and not pattern.matches("x-1")
+    assert registries.Pattern(("plugin_", None), ("X",)).matches("plugin_"), "a hole may be empty"
     place = registries.Place("a.py", 1, "")
     entry = registries.Entry(
         "r", None, pattern, False, registries.Provider("call", "C", "a.py", 1), (), place, None, (), 0
@@ -446,7 +447,7 @@ def test_the_runtime_keeps_the_answer_until_a_python_file_changes(tmp_path: Path
     assert [e.key for e in runtime.registry_lookup().registries[0].entries] == ["b"]
 
 
-def _scaled(root: Path, n: int) -> tuple[symbol_resolve.SymbolIndex, repo_modules.RepoModules]:
+def _scaled(root: Path, n: int, *, loose: bool = False) -> tuple[symbol_resolve.SymbolIndex, repo_modules.RepoModules]:
     files = {"pkg/__init__.py": "", "pkg/spec.py": SPEC}
     files["pkg/names.py"] = "".join(f'N{i} = "k{i}"\n' for i in range(n))
     for i in range(n):
@@ -454,7 +455,10 @@ def _scaled(root: Path, n: int) -> tuple[symbol_resolve.SymbolIndex, repo_module
             f"from pkg.names import N{i}\nfrom pkg.spec import PluginSpec\n\n"
             f"P{i} = PluginSpec(name=N{i})\nALL{i} = [P{i}]\n"
         )
-    index = _index(root / str(n), files)
+        if loose:
+            # A migration's path is no module name, so the index lists it apart from the modules.
+            files[f"alembic/versions/{i:04d}_revision.py"] = f"from pkg.p{i} import P{i}\n\nUSED = [P{i}]\n"
+    index = _index(root / f"{n}{'-loose' if loose else ''}", files)
     modules = repo_modules.RepoModules(index, clock=Clock()).load()
     [found] = registries.resolve(index, modules, (PLUGIN,)).registries
     assert len(found.entries) == n and found.unresolved == ()
@@ -470,6 +474,15 @@ def test_resolution_scales_linearly_with_the_bindings(tmp_path: Path) -> None:
     scaling_check.assert_scales_linearly(lambda n: _scaled(tmp_path, n), run, 150)
 
 
+@pytest.mark.scaling
+def test_resolution_scales_linearly_beside_files_whose_path_is_no_module_name(tmp_path: Path) -> None:
+    def run(made: tuple[symbol_resolve.SymbolIndex, repo_modules.RepoModules]) -> object:
+        index, modules = made
+        return registries.resolve(index, modules.load(), (PLUGIN,))
+
+    scaling_check.assert_scales_linearly(lambda n: _scaled(tmp_path, n, loose=True), run, 150)
+
+
 # ── Review cases: each binding below was a false entry or a silent drop ──
 
 
@@ -481,6 +494,104 @@ def _found(tmp_path: Path, files: dict[str, str], registry: RegistryConfig = PLU
 
 def _summary(found: registries.Resolved) -> tuple[list[str | None], list[tuple[int, str]]]:
     return [e.key for e in found.entries], [(u.line, u.reason) for u in found.unresolved]
+
+
+def test_a_key_names_the_single_target_assignment_that_binds_its_string(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/keys.py": """\
+            import os
+            from typing import Final
+
+            A: Final = "a"
+            if os.environ.get("X"):
+                B = "b"
+            try:
+                C = "c"
+            except ImportError:
+                pass
+
+
+            class K:
+                D = "d"
+
+
+            E, F = "e", "f"
+            G = H = "g"
+            I = "i"
+            I += "j"
+            """,
+            "pkg/use.py": """\
+            from pkg.keys import A, B, C, E, F, G, H, I, K
+            from pkg.spec import PluginSpec
+
+            PA = PluginSpec(name=A)
+            PB = PluginSpec(name=B)
+            PC = PluginSpec(name=C)
+            PD = PluginSpec(name=K.D)
+            PE = PluginSpec(name=E)
+            PF = PluginSpec(name=F)
+            PG = PluginSpec(name=G)
+            PH = PluginSpec(name=H)
+            PI = PluginSpec(name=I)
+            """,
+        },
+    )
+    keys = "pkg/keys.py"
+    assert [(e.provider.bound, e.key, e.constant) for e in found.entries] == [
+        ("PA", "a", registries.Constant("A", keys, 4)),
+        ("PB", "b", registries.Constant("B", keys, 6)),
+        ("PC", "c", registries.Constant("C", keys, 8)),
+        ("PD", "d", registries.Constant("D", keys, 14)),
+        ("PE", "e", None),
+        ("PF", "f", None),
+        ("PG", "g", None),
+        ("PH", "g", None),
+    ]
+    assert _summary(found)[1] == [(12, "I: augmented assignment")]
+
+
+def test_a_nested_or_decorated_target_is_read_from_its_own_class(tmp_path: Path) -> None:
+    files = {
+        "pkg/cls.py": """\
+        from pkg.spec import PluginSpec
+
+
+        class Outer:
+            class Spec(PluginSpec):
+                pass
+
+            class Inner:
+                class Spec(PluginSpec):
+                    pass
+
+
+        def deco(cls):
+            return cls
+
+
+        @deco
+        class Decorated(PluginSpec):
+            pass
+
+
+        X = Outer.Spec(name="x")
+        Y = Outer.Inner.Spec(name="y")
+        Z = Decorated(name="z")
+        """
+    }
+    index = _index(tmp_path, {"pkg/__init__.py": "", "pkg/spec.py": SPEC, **files})
+    found = {
+        target: (f.checked.note, _summary(f))
+        for target in ("pkg.cls:Outer.Spec", "pkg.cls:Outer.Inner.Spec", "pkg.cls:Decorated")
+        for f in _resolve(index, RegistryConfig("r", "constructor", target, "name"))
+    }
+    assert found == {
+        "pkg.cls:Outer.Spec": (None, (["x"], [])),
+        "pkg.cls:Outer.Inner.Spec": (None, (["y"], [])),
+        "pkg.cls:Decorated": ("not checked: Decorated's parameters may come from @deco", (["z"], [])),
+    }
 
 
 def test_a_subclass_init_stands_for_the_key_only_when_it_passes_its_parameter_on(tmp_path: Path) -> None:
@@ -970,3 +1081,332 @@ def test_annotated_metadata_hands_the_target_on(tmp_path: Path) -> None:
         },
     )
     assert _summary(found) == ([], [(6, HANDED)])
+
+
+def test_a_key_set_on_an_instance_after_construction_is_unresolved(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/frozen.py": """\
+            from dataclasses import dataclass
+
+
+            @dataclass(frozen=True)
+            class Fixed:
+                name: str
+            """,
+            "pkg/made.py": """\
+            from pkg.frozen import Fixed
+            from pkg.spec import PluginSpec
+
+            F = PluginSpec(name="mutated")
+            F.name = "after"
+            G = PluginSpec(name="set")
+            setattr(G, "name", "after")
+            H = PluginSpec(name="other")
+            setattr(H, "version", 2)
+            I = PluginSpec(name="listed")
+            ALL = [I]
+            J = PluginSpec(name="raw")
+            K = PluginSpec(name="namespace")
+            vars(K)["name"] = "after"
+            L = PluginSpec(name="kept")
+            HOLDER = {"j": J}
+
+
+            def local():
+                s = PluginSpec(name="local")
+                s.name = "after"
+                return s
+            """,
+            "pkg/far.py": """\
+            from pkg import made
+
+            made.ALL[0].name = "after"
+            object.__setattr__(made.HOLDER["j"], "name", "after")
+            made.L.__dict__.get("name")
+            """,
+        },
+    )
+    keys, unresolved = _summary(found)
+    assert keys == ["other", "kept"]
+    assert unresolved == [
+        (4, "name is set after construction at pkg/made.py:5"),
+        (6, "name is set after construction at pkg/made.py:7"),
+        (10, "name is set after construction at pkg/far.py:3"),
+        (12, "name is set after construction at pkg/far.py:4"),
+        (13, "name is set after construction at pkg/made.py:14"),
+        (20, "name is set after construction at pkg/made.py:21"),
+    ]
+
+    frozen = _found(
+        tmp_path / "frozen",
+        {
+            "pkg/frozen.py": """\
+            from dataclasses import dataclass
+
+
+            @dataclass(frozen=True)
+            class Fixed:
+                name: str
+
+
+            A = Fixed(name="kept")
+            A.name = "raises"
+            B = Fixed(name="bypassed")
+            object.__setattr__(B, "name", "after")
+            """,
+        },
+        RegistryConfig("fixed", "constructor", "Fixed", "name"),
+    )
+    assert _summary(frozen) == (["kept"], [(11, "name is set after construction at pkg/frozen.py:12")])
+
+
+def test_an_init_or_post_init_that_writes_through_object_setattr_sets_the_key(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/post.py": """\
+            from dataclasses import dataclass
+
+
+            @dataclass(frozen=True)
+            class Lowered:
+                name: str
+
+                def __post_init__(self):
+                    object.__setattr__(self, "name", self.name.lower())
+
+
+            A = Lowered(name="UP")
+            """,
+        },
+        RegistryConfig("post", "constructor", "Lowered", "name"),
+    )
+    assert _summary(found) == ([], [(12, "name is set by Lowered.__post_init__()")])
+
+
+def test_an_instance_of_a_protocol_provider_set_after_construction_is_unresolved(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/proto.py": """\
+            from typing import Protocol
+
+
+            class Exporter(Protocol):
+                format: str
+
+
+            class Csv:
+                format = "csv"
+
+
+            class Json:
+                format = "json"
+
+
+            ONE = Csv()
+            ONE.format = "tsv"
+            """,
+        },
+        RegistryConfig("proto", "protocol", "Exporter", "format"),
+    )
+    assert _summary(found) == (
+        ["json"],
+        [(8, "format is set on an instance after construction at pkg/proto.py:17")],
+    )
+
+
+def test_writes_through_loops_parameters_and_filled_containers_reach_the_instance(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/hops.py": """\
+            from pkg.spec import PluginSpec
+
+            A = PluginSpec(name="looped")
+            LOOP = [A]
+            for s in LOOP:
+                s.name = "after"
+
+            B = PluginSpec(name="appended")
+            ITEMS = []
+            ITEMS.append(B)
+            ITEMS[0].name = "after"
+
+            C = PluginSpec(name="mapped")
+            BY_NAME = {}
+            BY_NAME["c"] = C
+            BY_NAME["c"].name = "after"
+
+            K = PluginSpec(name="configured")
+
+
+            def configure(s):
+                s.name = "after"
+
+
+            configure(K)
+            KEPT = PluginSpec(name="kept")
+            """,
+        },
+    )
+    keys, unresolved = _summary(found)
+    assert keys == ["kept"]
+    assert unresolved == [
+        (3, "name is set after construction at pkg/hops.py:6"),
+        (8, "name is set after construction at pkg/hops.py:11"),
+        (13, "name is set after construction at pkg/hops.py:16"),
+        (18, "name is set after construction at pkg/hops.py:22"),
+    ]
+
+
+def test_a_write_on_an_object_that_is_not_followed_is_one_unresolved_row(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/far.py": """\
+            from functools import cache
+
+            from pkg.spec import PluginSpec
+
+            A = PluginSpec(name="alpha")
+
+
+            class Holder:
+                def rename(self, spec):
+                    spec.name = "after"
+
+                def reset(self):
+                    self.current.name = "after"
+
+
+            def make():
+                return PluginSpec(name="made")
+
+
+            M = make()
+            M.name = "after"
+
+
+            @cache
+            def cached():
+                return PluginSpec(name="cached")
+
+
+            N = cached()
+            N.name = "after"
+            """,
+        },
+    )
+    keys, unresolved = _summary(found)
+    assert keys == ["alpha", "cached"], "existing bindings are not flagged wholesale"
+    assert unresolved == [
+        (
+            10,
+            "name is set on an object that is not followed (spec is a parameter of Holder.rename(), whose callers "
+            "are not followed), which may be any entry",
+        ),
+        (
+            13,
+            "name is set on an object that is not followed (self is a parameter of Holder.reset(), whose callers "
+            "are not followed), which may be any entry",
+        ),
+        (17, "name is set after construction at pkg/far.py:21"),
+        (30, "name is set on an object that is not followed (cached() returns it), which may be any entry"),
+    ]
+    assert all(u.key is None for u in found.unresolved)
+    assert all(u.key is None for u in found.unresolved)
+
+
+def test_writes_of_the_key_on_unrelated_classes_add_no_rows(tmp_path: Path) -> None:
+    unrelated = "".join(
+        f"""
+        class User{i}:
+            def __init__(self, name):
+                self.name = name
+
+            def rename(self, name):
+                self.name = name
+
+
+        def rename{i}(user: User{i}):
+            user.name = "x"
+
+
+        def touch{i}(obj):
+            obj.name = "y"
+        """
+        for i in range(20)
+    )
+    found = _found(
+        tmp_path,
+        {
+            "pkg/users.py": unrelated + "".join(f"\ntouch{i}(load())\n" for i in range(20)),
+            "pkg/made.py": f"from pkg.spec import PluginSpec\n\nA = PluginSpec(name='alpha')\n\n{textwrap.dedent(unrelated)}",
+        },
+    )
+    assert _summary(found) == (["alpha"], [])
+
+
+def test_a_write_through_a_parameter_is_relevant_where_its_function_is_handed_on(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/plugins.py": 'from pkg.spec import PluginSpec\n\nKEEP = PluginSpec(name="kept")\n',
+            "pkg/hooks.py": 'def retitle(obj):\n    obj.name = "retitled"\n',
+            "pkg/run.py": """\
+            from pkg import plugins
+            from pkg.hooks import retitle
+
+            HOOKS = [retitle]
+            for h in HOOKS:
+                h(plugins.KEEP)
+            """,
+        },
+    )
+    assert _summary(found) == (
+        ["kept"],
+        [
+            (
+                2,
+                "name is set on an object that is not followed (obj is a parameter of retitle(), whose calls are "
+                "not all known), which may be any entry",
+            )
+        ],
+    )
+
+
+def test_a_write_on_what_a_generator_yields_reaches_the_instance(tmp_path: Path) -> None:
+    found = _found(
+        tmp_path,
+        {
+            "pkg/gen.py": """\
+            from pkg.spec import PluginSpec
+
+            KEPT = PluginSpec(name="kept")
+
+
+            def gen():
+                yield PluginSpec(name="gen")
+
+
+            def more():
+                yield from [PluginSpec(name="more")]
+
+
+            for g in gen():
+                g.name = "v"
+            for m in more():
+                m.name = "v"
+            """,
+        },
+    )
+    assert _summary(found) == (
+        ["kept"],
+        [
+            (7, "name is set after construction at pkg/gen.py:15"),
+            (11, "name is set after construction at pkg/gen.py:17"),
+        ],
+    )

@@ -750,8 +750,8 @@ def change_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     """What a change to the capability registry does: other generated text for the same config."""
     real = agent_card.generated
 
-    def generated(config: Any) -> doc_regions.Generated:
-        now = real(config)
+    def generated(config: Any, **options: Any) -> doc_regions.Generated:
+        now = real(config, **options)
         return dataclasses.replace(
             now,
             regions=tuple((kind, body + "\n- another capability") for kind, body in now.regions),

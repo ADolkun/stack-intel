@@ -10,13 +10,19 @@ spent budget or a missing file only make the text less exact.
 from __future__ import annotations
 
 import difflib
+import hashlib
+import json
+import os
 import posixpath
 import re
+import threading
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import Protocol
 from urllib.parse import quote, unquote
 
+from stack_intel import timings
 from stack_intel.code_words import CodeWords
 from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
 from stack_intel.doc_regions import DEFAULT_STALE_FIX
@@ -74,6 +80,8 @@ class History(Protocol):
 
     def renamed_path(self, path: str) -> Rename | None: ...
 
+    def renamed_paths(self, paths: Iterable[str]) -> None: ...
+
     def find_removed(
         self, names: Iterable[str], groups: Sequence[Collection[str]], *, seconds: float | None = None
     ) -> None: ...
@@ -91,6 +99,83 @@ def _close(word: str, pool: Iterable[str], *, count: int, cutoff: float) -> list
     window = max(2, len(word) // 3)
     near = [name for name in pool if abs(len(name) - len(word)) <= window and name != word]
     return difflib.get_close_matches(word, near, n=count, cutoff=cutoff)
+
+
+_CLOSE_CACHE_VERSION = 1
+
+
+def hints_cache_dir(repo_root: Path) -> Path | None:
+    """Where the close names are kept: the user's cache, never the audited repository (None there)."""
+    from stack_intel.ts_bridge import repo_cache_dir
+
+    return repo_cache_dir(repo_root, "hints")
+
+
+class ClosePool:
+    """``_close`` over one pool, for many names: the pool is indexed by length once, so a name compares
+    only the names within its window, and the answers are kept in ``cache_file`` under the digest of the
+    pool, so a later run over the same pool compares nothing. A changed pool starts an empty file.
+
+    ``get_close_matches`` ranks by score, then by name, so reading the window by length instead of in the
+    pool's order gives the same answer."""
+
+    def __init__(self, names: Iterable[str], cache_file: Path | None, *, count: int, cutoff: float) -> None:
+        self._by_length: dict[int, list[str]] = {}
+        for name in names:
+            self._by_length.setdefault(len(name), []).append(name)
+        self._count = count
+        self._cutoff = cutoff
+        self._file = cache_file
+        self._digest = self._pool_digest() if cache_file is not None else ""
+        self._answers = self._load()
+        self._changed = False
+
+    def _pool_digest(self) -> str:
+        every = sorted(name for names in self._by_length.values() for name in names)
+        head = f"{_CLOSE_CACHE_VERSION}\0{self._count}\0{self._cutoff!r}\0"
+        return hashlib.sha256((head + "\0".join(every)).encode("utf-8", "surrogatepass")).hexdigest()
+
+    def _load(self) -> dict[str, list[str]]:
+        if self._file is None:
+            return {}
+        try:
+            data = json.loads(self._file.read_text(encoding="utf-8"))
+            if data["digest"] != self._digest:
+                return {}
+            answers = data["answers"]
+            if all(isinstance(names, list) and all(isinstance(n, str) for n in names) for names in answers.values()):
+                return dict(answers)
+        except OSError, ValueError, KeyError, TypeError, AttributeError:
+            pass
+        return {}
+
+    def close(self, word: str) -> list[str]:
+        kept = self._answers.get(word)
+        if kept is not None:
+            return list(kept)
+        window = max(2, len(word) // 3)
+        near = [
+            name
+            for length in range(len(word) - window, len(word) + window + 1)
+            for name in self._by_length.get(length, ())
+            if name != word
+        ]
+        found = difflib.get_close_matches(word, near, n=self._count, cutoff=self._cutoff)
+        self._answers[word] = found
+        self._changed = True
+        return list(found)
+
+    def save(self) -> None:
+        if self._file is None or not self._changed:
+            return
+        try:
+            self._file.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self._file.with_name(f"{self._file.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            temporary.write_text(json.dumps({"digest": self._digest, "answers": self._answers}), encoding="utf-8")
+            temporary.replace(self._file)
+        except OSError:
+            return
+        self._changed = False
 
 
 class FixBuilder:
@@ -115,6 +200,8 @@ class FixBuilder:
         self.words = words
         self.history = history
         self._moved: dict[str, Rename | None] = {}
+        self._renames_asked: set[str] = set()
+        self._pools: dict[str, ClosePool] = {}
         self.rows: dict[tuple[str, str], Callable[[Draft], str]] = {
             ("path", "missing"): self._gone,
             ("link", "missing"): self._gone,
@@ -142,22 +229,48 @@ class FixBuilder:
         drafts = list(drafts)
         broken = [draft for draft in drafts if draft.status in BROKEN_STATUSES]
         symbols = [draft for draft in broken if (draft.kind, draft.status) == ("symbol", "missing")]
+        gone = [
+            draft for draft in broken if not draft.untracked and self.rows.get((draft.kind, draft.status)) == self._gone
+        ]
+        if gone:
+            paths = list(dict.fromkeys(path for draft in gone for path in self._renamed_candidates(draft)))
+            self._renames_asked.update(paths)
+            timings.count("renames", len(paths))
+            with timings.span("renames"):
+                self.history.renamed_paths(paths)
         for draft in broken:
             if draft.untracked:
                 draft.fix = f"run git add {' '.join(draft.untracked)}, then fix what still fails"
             elif draft not in symbols:
                 draft.fix = self.rows.get((draft.kind, draft.status), self._generic)(draft)
         if symbols:
-            self.history.find_removed({self._symbol_name(draft) for draft in symbols}, CODE_PATHSPEC_GROUPS)
+            names = {self._symbol_name(draft) for draft in symbols}
+            timings.count("removed definitions", len(names))
+            with timings.span("removed definitions"):
+                self.history.find_removed(names, CODE_PATHSPEC_GROUPS)
             for draft in symbols:
                 draft.fix = self._symbol(draft)
         hinted = [draft for draft in drafts if self._hinted(draft)] if hints else []
         if hinted:
-            self.history.find_removed(
-                {self._symbol_name(draft) for draft in hinted}, CODE_PATHSPEC_GROUPS, seconds=_HINT_SECONDS
-            )
+            names = {self._symbol_name(draft) for draft in hinted}
+            timings.count("removed definitions", len(names))
+            with timings.span("removed definitions"):
+                self.history.find_removed(names, CODE_PATHSPEC_GROUPS, seconds=_HINT_SECONDS)
             for draft in hinted:
                 self._hint(draft)
+        for pool in self._pools.values():
+            pool.save()
+
+    def _pool(self, kind: str, names: Callable[[], Iterable[str]]) -> ClosePool:
+        """The close-name pool of ``kind``, built on first use: the vocabulary is read only when the
+        symbol index has no close name."""
+        if kind not in self._pools:
+            root = self.ctx.repo.repo_root
+            cache = hints_cache_dir(root)
+            key = hashlib.sha256(str(root.resolve()).encode("utf-8", "surrogateescape")).hexdigest()[:24]
+            cache_file = None if cache is None else cache / f"close-{kind}-{key}.json"
+            self._pools[kind] = ClosePool(names(), cache_file, count=2, cutoff=_CLOSE_NAME)
+        return self._pools[kind]
 
     @staticmethod
     def _hinted(draft: Draft) -> bool:
@@ -182,6 +295,13 @@ class FixBuilder:
 
     def _generic(self, draft: Draft) -> str:
         return _REMOVE_OR_IGNORE
+
+    def _renamed_candidates(self, draft: Draft) -> list[str]:
+        """The paths ``_gone`` asks git the rename of."""
+        path = draft.target
+        if not path or has_glob(path) or draft.kind == "link" and self._linked(draft, path) is not None:
+            return []
+        return self._candidates(draft, path)
 
     def _gone(self, draft: Draft) -> str:
         path = draft.target
@@ -244,7 +364,11 @@ class FixBuilder:
         seen = {path}
         current = path
         for _ in range(_RENAME_HOPS):
-            rename = self.history.renamed_path(current)
+            if current not in self._renames_asked:
+                self._renames_asked.add(current)
+                timings.count("renames", 1)
+            with timings.span("renames"):
+                rename = self.history.renamed_path(current)
             if rename is None or rename.new in seen:
                 return None
             similarity = min(similarity, rename.similarity)
@@ -391,9 +515,11 @@ class FixBuilder:
                     f"removed in {change.sha}, which added {added[0]}; check whether the mention should name {added[0]}"
                 )
             return f"removed in {change.sha} ({change.date}); remove the mention"
-        names = _close(name, self.ctx.by_name, count=2, cutoff=_CLOSE_NAME) or _close(
-            name, self.words().words, count=2, cutoff=_CLOSE_NAME
-        )
+        timings.count("close names", 1)
+        with timings.span("close names"):
+            names = self._pool("names", lambda: self.ctx.by_name).close(name) or self._pool(
+                "words", lambda: self.words().words
+            ).close(name)
         if names:
             return f"did you mean {' or '.join(names)}?"
         return _REMOVE_OR_IGNORE

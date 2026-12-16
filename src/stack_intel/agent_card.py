@@ -12,8 +12,10 @@ the same on every run:
   characters hold the question to tool map (a client that reads only those
   still gets every tool name).
 
-A row the config cannot serve (its ``requires`` tables are missing) is not
-rendered, so a docs-only repository gets no route lines. Moving a navigation
+A row the repository cannot serve (its ``requires`` tables are missing) is not
+rendered, so a docs-only repository gets no route lines. ``python`` stands for
+a repository that tracks a ``.py`` file of its own, whatever its config says: the
+Python tools answer with or without ``[backend]``. Moving a navigation
 question to stack-intel is a change to ``PROVIDES`` and nothing else.
 
 ``[agents] tools`` picks what the block and the cards name: MCP tools
@@ -43,9 +45,9 @@ CARD_FILES = (CARD_SESSION, CARD_SUBAGENT)
 # Characters. The routing block counts its marker lines but not its blank lines, a card its text
 # (for the subagent card, the `additionalContext` string), the instructions
 # their whole text; the first 512 of the instructions hold the tool map.
-ROUTING_MAX_LINES = 12
-ROUTING_MAX_CHARS = 1200
-CARD_MAX_CHARS: Mapping[Form, int] = {"session": 700, "subagent": 500}
+ROUTING_MAX_LINES = 13
+ROUTING_MAX_CHARS = 1300
+CARD_MAX_CHARS: Mapping[Form, int] = {"session": 700, "subagent": 600}
 INSTRUCTIONS_MAX_CHARS = 1500
 INSTRUCTIONS_MAP_CHARS = 512
 
@@ -63,7 +65,7 @@ class Capability:
     none for a question only a command answers. ``commands``: the CLI commands
     that answer it, with their main argument and without the launcher; a brief
     text shows their first word. ``brief``: the wording of the cards and the
-    instructions. ``requires``: config tables, all needed.
+    instructions. ``requires``: config tables (or ``python``), all needed.
     ``languages``: the languages a navigation row covers. ``surfaces``: where the
     row is shown; none for a question no tool Claude Code has can answer."""
 
@@ -79,7 +81,7 @@ class Capability:
 
 NAV_LANGUAGES: tuple[str, ...] = ("python", "typescript")
 LANGUAGE_NAMES: Mapping[str, str] = {"python": "Python", "typescript": "TypeScript"}
-LANGUAGE_TABLES: Mapping[str, str] = {"python": "backend", "typescript": "frontend"}
+LANGUAGE_TABLES: Mapping[str, str] = {"python": "python", "typescript": "frontend"}
 
 CAPABILITIES: tuple[Capability, ...] = (
     Capability(
@@ -97,6 +99,22 @@ CAPABILITIES: tuple[Capability, ...] = (
         ("di_deps", "di_reverse"),
         ("di-deps --path <path>", "di-reverse <dependency>"),
         requires=("backend",),
+    ),
+    Capability(
+        "code.protocols",
+        "Which classes implement a Python Protocol, and the near misses",
+        "Protocol implementers",
+        ("protocol_implementers",),
+        ("protocol-implementers --protocol <protocol>",),
+        requires=("python",),
+    ),
+    Capability(
+        "code.registries",
+        "Which class provides a registry key",
+        "Registry keys",
+        ("registry_lookup",),
+        ("registry-lookup --key <key>",),
+        requires=("registries",),
     ),
     Capability(
         "docs.check",
@@ -123,7 +141,7 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "jsx.usage",
         "Where a React component renders",
-        "Component render sites",
+        "JSX render sites",
         ("jsx_usage",),
         requires=("frontend",),
         surfaces=("instructions",),
@@ -131,7 +149,7 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "server.status",
         "Server health, staleness and analysis limits; refresh rebuilds every cache, to troubleshoot only",
-        "Health and limits; refresh only to troubleshoot",
+        "Health, limits; refresh to troubleshoot",
         ("status", "refresh"),
         surfaces=("instructions",),
     ),
@@ -201,16 +219,24 @@ _CLI_LEAD = "stack-intel runs as `{launcher} <command>`; `--help` after a comman
 _CLI_SUBAGENT_LEAD = "Use stack-intel, as `{launcher} <command>`:"
 # `init`'s locked launcher fails when uv finds no solution for the newest release's locked set (a yanked or
 # refused pin); the same release unlocked then runs.
-_UNLOCKED = "If uv finds no solution for `stack-intel[locked]`, run `{unlocked}` with the same command."
+_UNLOCKED = "If uv finds no solution for `stack-intel[locked]`, use `{unlocked}`."
 _SUBAGENT_REST = "Else: LSP (other languages, packages); names or strings: `rg`."
 
 
-def _tables(config: Config | None) -> frozenset[str]:
-    """The config tables rows may require (``frontend.clients`` included); None stands for a repository that
-    has them all."""
+def _tables(config: Config | None, python: bool | None) -> frozenset[str]:
+    """The config tables rows may require (``frontend.clients`` included), and ``python`` when the repository
+    has Python; None stands for a repository that has them all. ``python`` None follows ``[backend]``, for a
+    caller that has no repository to look at."""
     if config is None:
-        return frozenset({"backend", "frontend", "frontend.clients", "docs"})
-    return frozenset({*config.tables, *(() if config.missing("frontend.clients") else ("frontend.clients",))})
+        return frozenset({"backend", "frontend", "frontend.clients", "docs", "python", "registries"})
+    has_python = "backend" in config.tables if python is None else python
+    return frozenset(
+        {
+            *config.tables,
+            *(() if config.missing("frontend.clients") else ("frontend.clients",)),
+            *(("python",) if has_python else ()),
+        }
+    )
 
 
 def launcher_of(config: Config | None) -> str:
@@ -325,6 +351,7 @@ def _lines(
     surface: Surface,
     spelling: _Spelling,
     *,
+    python: bool | None,
     answered_by: Literal["tool", "command"] | None = None,
     nav: Nav = "both",
     files: bool = True,
@@ -332,7 +359,7 @@ def _lines(
     """The ``question: answer`` lines of ``surface`` in registry order, the
     navigation lines (``nav`` says which parts) where the first navigation row
     stands. ``answered_by``: only the rows an MCP tool answers, or only those only a command answers."""
-    tables = _tables(config)
+    tables = _tables(config, python)
     lines: list[str] = []
     navigated = False
     for row in CAPABILITIES:
@@ -349,9 +376,11 @@ def _lines(
     return lines
 
 
-def tool_names(config: Config | None, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES) -> tuple[str, ...]:
+def tool_names(
+    config: Config | None, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES, *, python: bool | None = None
+) -> tuple[str, ...]:
     """The MCP tools the instructions name for ``config``."""
-    tables = _tables(config)
+    tables = _tables(config, python)
     languages = [language for language in NAV_LANGUAGES if LANGUAGE_TABLES[language] in tables]
     names: list[str] = []
     for row in CAPABILITIES:
@@ -378,9 +407,11 @@ def _unlocked(config: Config | None) -> list[str]:
     return [_UNLOCKED.format(unlocked=at.unlocked)] if at is not None else []
 
 
-def routing_body(config: Config | None, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES) -> str:
+def routing_body(
+    config: Config | None, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES, *, python: bool | None = None
+) -> str:
     """The lines of the ``agents`` region."""
-    lines = _lines(config, provides, "routing", _spelling(config, prefix="stack-intel ", brief=False))
+    lines = _lines(config, provides, "routing", _spelling(config, prefix="stack-intel ", brief=False), python=python)
     lead, unlocked = _cli_lead(config), _unlocked(config)
     if lead and unlocked:
         lead, unlocked = [f"{lead[0]} {unlocked[0]}"], []
@@ -393,67 +424,85 @@ def content_lines(text: str) -> int:
     return sum(1 for line in text.split("\n") if line.strip())
 
 
-def render_routing(config: Config | None, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES) -> str:
+def render_routing(
+    config: Config | None, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES, *, python: bool | None = None
+) -> str:
     """The ``AGENTS.md`` block: the ``agents`` region with its markers."""
-    return wrap(ROUTING_KIND, routing_body(config, provides))
+    return wrap(ROUTING_KIND, routing_body(config, provides, python=python))
 
 
-def card_text(config: Config | None, form: Form, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES) -> str:
+def card_text(
+    config: Config | None,
+    form: Form,
+    provides: Mapping[str, Mapping[str, Provider]] = PROVIDES,
+    *,
+    python: bool | None = None,
+) -> str:
     """The text an agent reads from a card. The subagent card names what stack-intel
     answers and sends everything else to LSP and `rg` in one line."""
     spelling = _spelling(config, prefix="", brief=True)
     if form == "session":
-        lines = [*_cli_lead(config), *_lines(config, provides, "card", spelling), _RG_BRIEF]
+        lines = [*_cli_lead(config), *_lines(config, provides, "card", spelling, python=python), _RG_BRIEF]
         return "\n".join([_ROUTING_TITLE, "", *(f"- {line}" for line in lines), ""])
-    tables = _tables(config)
+    tables = _tables(config, python)
     navigates = any(LANGUAGE_TABLES[language] in tables for language in NAV_LANGUAGES)
     spelling = replace(spelling, launcher_once=True)
     lines = [
-        *_lines(config, provides, "card", spelling, nav="stack-intel", files=False),
+        *_lines(config, provides, "card", spelling, python=python, nav="stack-intel", files=False),
         _SUBAGENT_REST if navigates else _RG_BRIEF,
     ]
     lead = (_CLI_SUBAGENT_LEAD if spelling.tools == "cli" else _SUBAGENT_LEAD).format(launcher=spelling.launcher)
     return "\n".join([lead, *(f"- {line}" for line in lines)])
 
 
-def render_card(config: Config | None, form: Form, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES) -> str:
+def render_card(
+    config: Config | None,
+    form: Form,
+    provides: Mapping[str, Mapping[str, Provider]] = PROVIDES,
+    *,
+    python: bool | None = None,
+) -> str:
     """The file of a card form: Markdown for ``session``; for ``subagent`` the
     JSON a ``SubagentStart`` hook prints."""
-    text = card_text(config, form, provides)
+    text = card_text(config, form, provides, python=python)
     if form == "session":
         return text
     hook = {"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": text}}
     return json.dumps(hook, indent=2, ensure_ascii=False) + "\n"
 
 
-def render_instructions(config: Config | None, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES) -> str:
+def render_instructions(
+    config: Config | None, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES, *, python: bool | None = None
+) -> str:
     """The MCP server instructions. ``config`` None names every tool."""
     spelling = _spelling(config, prefix="", brief=True, tools="mcp")
-    tools = _lines(config, provides, "instructions", spelling, answered_by="tool", nav="stack-intel")
-    stays = _navigation(_tables(config), provides, spelling, parts="lsp")
-    commands = _lines(config, provides, "instructions", spelling, answered_by="command")
+    tools = _lines(config, provides, "instructions", spelling, python=python, answered_by="tool", nav="stack-intel")
+    stays = _navigation(_tables(config, python), provides, spelling, parts="lsp")
+    commands = _lines(config, provides, "instructions", spelling, python=python, answered_by="command")
     lines = [
         _INSTRUCTIONS_LEAD,
         *(f"- {line}" for line in tools),
         *(f"- {line}" for line in (*stays, _RG_BRIEF, *commands)),
     ]
-    tables = _tables(config)
+    tables = _tables(config, python)
     caveats = [text for needs, text in _INSTRUCTIONS_CAVEATS if all(table in tables for table in needs)]
     return "\n".join([*lines, *caveats])
 
 
-def inputs(config: Config | None) -> str:
-    """What of ``config`` the routing block and the cards depend on, scheme v1 of ``generated_record``. Every
-    value shows in the texts, so a config change that moves one also changes them. ``launcher`` and ``tools``
+def inputs(config: Config | None, *, python: bool | None = None) -> str:
+    """What of ``config`` and the repository the routing block and the cards depend on, scheme v1 of
+    ``generated_record``. Every value shows in the texts, so a change that moves one also changes them. ``launcher`` and ``tools``
     are what the config sets, None when it sets nothing, so a release that changes a default words the text
     differently for the same inputs. A renderer that starts reading anything else needs a new scheme."""
-    tables = _tables(config)
+    tables = _tables(config, python)
     routes = next(row for row in CAPABILITIES if row.key == "routes.match")
     launcher, tools = launcher_of(config), tools_of(config)
     given = config.agents.given if config is not None and config.agents is not None else frozenset()
     shown = {
         "backend": "backend" in tables,
         "frontend": "frontend" in tables,
+        "python": "python" in tables,
+        "registries": "registries" in tables,
         "routes": all(table in tables for table in routes.requires),
         "launcher": launcher if "launcher" in given or launcher != DEFAULT_LAUNCHER else None,
         "tools": tools if "tools" in given or tools != "mcp" else None,
@@ -461,11 +510,15 @@ def inputs(config: Config | None) -> str:
     return json.dumps(shown, ensure_ascii=False)
 
 
-def generated(config: Config | None) -> Generated:
-    """The ``agents`` region body and the two card files for ``config``."""
+def generated(config: Config | None, *, python: bool | None = None) -> Generated:
+    """The ``agents`` region body and the two card files for ``config``, in a repository that has Python
+    when ``python`` says so (None: when ``config`` has ``[backend]``)."""
     return Generated(
-        regions=((ROUTING_KIND, routing_body(config)),),
-        files=((CARD_SESSION, render_card(config, "session")), (CARD_SUBAGENT, render_card(config, "subagent"))),
+        regions=((ROUTING_KIND, routing_body(config, python=python)),),
+        files=(
+            (CARD_SESSION, render_card(config, "session", python=python)),
+            (CARD_SUBAGENT, render_card(config, "subagent", python=python)),
+        ),
         fix=f"run {launcher_of(config)} doc-sync",
-        inputs=inputs(config),
+        inputs=inputs(config, python=python),
     )

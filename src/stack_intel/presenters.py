@@ -342,7 +342,9 @@ def omitted_note(
 
 
 def _singular(noun: str) -> str:
-    return noun.removesuffix("es") if noun.endswith("ches") else noun.removesuffix("s")
+    if noun.endswith("ies"):
+        return f"{noun[:-3]}y"
+    return noun.removesuffix("es") if noun.endswith(("ches", "sses")) else noun.removesuffix("s")
 
 
 # What a reply reserves beyond its rows: the limitations line, a banner and the note that rows were left out.
@@ -2213,3 +2215,603 @@ def _refresh_not_configured(result: Any) -> Body:
         "not_configured": exc.fields(),
     }
     return Body(text, payload)
+
+
+# ── Protocol implementers ────────────────────────────────────────────────
+
+# While the reply has a budget: the Protocol's member lines shown above the lists, and the longest row.
+_PROTOCOL_MEMBER_LINES = 8
+_SIGNATURE_CHARS = 160
+_PROTOCOL_ROW_CHARS = 300
+
+
+def protocol_rule(need: int, members: int) -> str:
+    """The rule line under a Protocol's answer, the threshold only when it leaves classes out; the whole rule is
+    in docs/tools.md."""
+    threshold = f"; classes defining fewer than {need} of its {members} members are not checked" if need > 1 else ""
+    return f"Verdicts as ty decides assignability; low confidence: no member's types were compared{threshold}."
+
+
+def protocol_implementers(
+    result: queries.ProtocolListing | queries.ProtocolAnswer, *, budget: int | None = None
+) -> Body:
+    if isinstance(result, queries.ProtocolListing):
+        return _protocol_listing(result, budget)
+    if result.status == "found":
+        return _protocol_found(result, budget)
+    return _protocol_not_found(result)
+
+
+def _class_ref(rec: Any) -> dict[str, Any]:
+    return {"name": rec.name, "id": rec.id, "file": rec.file, "line": rec.line, "is_test": is_test_path(rec.file)}
+
+
+_TEST_MARK = "  [test]"
+
+
+def _class_row(rec: Any, *details: str) -> str:
+    """``  Name  file:line  details``, with ``[test]`` last for a class under a test path."""
+    test = _TEST_MARK if is_test_path(rec.file) else ""
+    return "  ".join(["", rec.qualname, f"{rec.file}:{rec.line}", *details]) + test
+
+
+def _member_kind(member: Any) -> str:
+    attribute = member.attribute
+    if attribute is not None and attribute.classvar:
+        return "classvar"
+    if attribute is not None and attribute.final:
+        return "final"
+    return member.kind
+
+
+def _params_text(params: Sequence[Any]) -> str:
+    parts: list[str] = []
+    positional_only = [p for p in params if p.kind == "positional_only"]
+    # A `__x` name is positional-only without a `/` in the source (PEP 484); only a real `/` is shown.
+    slash = bool(positional_only) and not all(p.name.startswith("__") for p in positional_only)
+    starred = any(p.kind == "var_positional" for p in params)
+    for i, param in enumerate(params):
+        if param.kind == "keyword_only" and not starred:
+            parts.append("*")
+            starred = True
+        prefix = {"var_positional": "*", "var_keyword": "**"}.get(param.kind, "")
+        annotation = f": {param.annotation}" if param.annotation else ""
+        default = " = …" if param.has_default else ""
+        parts.append(f"{prefix}{param.name}{annotation}{default}")
+        if (
+            slash
+            and param.kind == "positional_only"
+            and (i + 1 == len(params) or params[i + 1].kind != "positional_only")
+        ):
+            parts.append("/")
+    return ", ".join(parts)
+
+
+def member_signature(name: str, member: Any) -> str:
+    """A Protocol member as its declaration reads, rebuilt from its shape (`py_members.Member`)."""
+    if (function := member.function) is not None:
+        binding = {"classmethod": "@classmethod ", "staticmethod": "@staticmethod "}.get(function.binding, "")
+        keyword = "async def" if function.is_async else "def"
+        returns = f" -> {function.returns}" if function.returns else ""
+        overloads = f"  ({function.overloads} overloads)" if function.overloads else ""
+        text = f"{binding}{keyword} {name}({_params_text(function.params)}){returns}{overloads}"
+    elif (prop := member.property) is not None:
+        returns = f" -> {prop.returns}" if prop.returns else ""
+        text = f"@property {name}{returns}{'  (settable)' if prop.settable else ''}"
+    elif (attribute := member.attribute) is not None:
+        annotation = attribute.annotation
+        for flag, wrapper in ((attribute.classvar, "ClassVar"), (attribute.final, "Final")):
+            if flag:
+                annotation = f"{wrapper}[{annotation}]" if annotation else wrapper
+        text = f"{name}: {annotation}" if annotation else name
+    else:
+        text = f"class {name}"
+    return _short_text(text, _SIGNATURE_CHARS)
+
+
+def _protocol_payload(entry: queries.ProtocolEntry, *, signatures: bool) -> dict[str, Any]:
+    members = []
+    for found in entry.members:
+        row: dict[str, Any] = {"name": found.name, "kind": _member_kind(found.member)}
+        if signatures:
+            row.update(
+                line=found.member.line, file=found.owner.file, signature=member_signature(found.name, found.member)
+            )
+        members.append(row)
+    payload = {**_class_ref(entry.rec), "type_params": list(entry.type_params), "members": members}
+    if signatures:
+        payload["open"] = entry.open or None
+    return payload
+
+
+def _protocol_title(entry: queries.ProtocolEntry) -> str:
+    params = f"[{', '.join(entry.type_params)}]" if entry.type_params else ""
+    return f"{entry.rec.qualname}{params}"
+
+
+def _protocol_listing(result: queries.ProtocolListing, budget: int | None) -> Body:
+    found = result.protocols
+    rows = []
+    for entry in found.items:
+        test = "  [test]" if is_test_path(entry.rec.file) else ""
+        names = _short_text(", ".join(m.name for m in entry.members) or "(no members)", _SIGNATURE_CHARS)
+        rows.append(f"  {_protocol_title(entry)}  {entry.rec.file}:{entry.rec.line}  {names}{test}")
+    where = f" in files matching '{printable(result.file_hint)}'" if result.file_hint else ""
+    if not found.total:
+        text = f"No Protocols{where}."
+    else:
+        closing = "Pass protocol=<name> for its implementers and near misses."
+        head = f"Protocols{where} ({found.total}):"
+        shown = fit_rows(rows, budget, len(head) + len(closing) + 2)
+        lines = [head, *shown]
+        if len(shown) < found.total:
+            lines.append(omitted_note(len(shown), found.total, "Protocols", "  ", narrow_with="file_hint"))
+        lines.append(closing)
+        text = "\n".join(lines)
+    payload = {
+        "file_hint": result.file_hint,
+        "protocols": [_protocol_payload(entry, signatures=False) for entry in found.items],
+        "protocol_count": found.total,
+        "omitted": found.omitted,
+    }
+    return Body(text, payload, relevance=result.relevance)
+
+
+def _check_reason(check: Any) -> str:
+    return printable(check.reason or check.outcome)
+
+
+def _check_payload(check: Any) -> dict[str, Any]:
+    """A member's line in the class's lineage; null with the file for a member the lineage does not define."""
+    defined = bool(check.file)
+    return {
+        "member": check.member,
+        "file": check.file if defined else None,
+        "line": check.line if defined else None,
+        "reason": _check_reason(check),
+    }
+
+
+def _undecided_reasons(verdict: Any) -> list[dict[str, Any]]:
+    """Why a class is undecided: the class-wide doubt first (a base or decorator that may make ty accept it),
+    with the members that fail without it, then each member that could not be decided."""
+    reasons: list[dict[str, Any]] = []
+    if verdict.reason:
+        reasons.append({"member": None, "file": None, "line": None, "reason": printable(verdict.reason)})
+        reasons.extend(_check_payload(check) for check in verdict.checks if check.outcome in ("mismatch", "missing"))
+    reasons.extend(_check_payload(check) for check in verdict.undecided)
+    return reasons
+
+
+def _reason_text(reasons: Sequence[Mapping[str, Any]]) -> str:
+    return "; ".join(f"{r['member']}: {r['reason']}" if r["member"] else r["reason"] for r in reasons)
+
+
+def _implementer_label(verdict: Any) -> str:
+    if verdict.match == "explicit":
+        return f"explicit via {verdict.via.qualname}" if verdict.via is not None else "explicit"
+    return "structural, low confidence" if verdict.confidence == "low" else "structural"
+
+
+def _near_miss_label(verdict: Any) -> str:
+    missing = ", ".join(check.member for check in verdict.missing)
+    undecided = "; ".join(f"undecided {check.member}: {_check_reason(check)}" for check in verdict.undecided)
+    if verdict.match == "mismatch":
+        parts = [f"{check.member}: {_check_reason(check)}" for check in verdict.mismatches]
+        if missing:
+            parts.append(f"missing: {missing}")
+        text = f"mismatch: {'; '.join(parts)}"
+    else:
+        text = f"partial (missing: {missing})"
+    return f"{text}; {undecided}" if undecided else text
+
+
+def _capped(row: str, budget: int | None) -> str:
+    if budget is None or len(row) <= _PROTOCOL_ROW_CHARS:
+        return row
+    mark = _TEST_MARK if row.endswith(_TEST_MARK) else ""
+    return f"{row[: _PROTOCOL_ROW_CHARS - 1 - len(mark)]}…{mark}"
+
+
+_CutList = tuple[str, list[str], queries.Page[Any], str]
+
+
+def _cut_list_reserve(section: _CutList) -> int:
+    """What a list needs at least: its heading, its first row and the note for the rest."""
+    head, rows, page, noun = section
+    if not page.total:
+        return len(head.partition(" (")[0]) + len(": none.") + 1
+    first = len(rows[0]) + 1 if rows else 0
+    return len(head) + 2 + first + len(omitted_note(0, page.total, noun, "  ")) + 1
+
+
+def _cut_lists(sections: Sequence[_CutList], budget: int | None, used: int) -> list[str]:
+    """Each list under its heading, with the note for the rows it leaves out. Under a budget, a list takes rows
+    only while the room left still holds what every later list needs at least, so a list with no room shows only
+    its heading and note."""
+    lines: list[str] = []
+    for index, (head, rows, page, noun) in enumerate(sections):
+        if not page.total:
+            lines.append(f"{head.partition(' (')[0]}: none.")
+            used += len(lines[-1]) + 1
+            continue
+        shown = rows
+        if budget is not None:
+            note = len(omitted_note(0, page.total, noun, "  ")) + 1
+            later = sum(_cut_list_reserve(other) for other in sections[index + 1 :])
+            room = budget - _REPLY_RESERVE - used - later - len(head) - 2 - note
+            shown = []
+            for row in rows:
+                room -= len(row) + 1
+                if room < 0:
+                    break
+                shown.append(row)
+        section = [f"{head}:", *shown]
+        if len(shown) < page.total:
+            section.append(omitted_note(len(shown), page.total, noun, "  "))
+        lines.extend(section)
+        used += sum(len(line) + 1 for line in section)
+    return lines
+
+
+def _empty_lists() -> dict[str, Any]:
+    return {
+        "implementers": [],
+        "implementer_count": 0,
+        "extending": [],
+        "extending_count": 0,
+        "undecided": [],
+        "undecided_count": 0,
+        "near_misses": [],
+        "near_miss_count": 0,
+        "omitted": 0,
+    }
+
+
+def _protocol_found(result: queries.ProtocolAnswer, budget: int | None) -> Body:
+    entry = result.protocol
+    assert entry is not None
+    implementers, extending, undecided, near = (
+        result.implementers,
+        result.extending,
+        result.undecided,
+        result.near_misses,
+    )
+    rule = protocol_rule(result.need, len(entry.members))
+    header = [f"{_protocol_title(entry)} (Protocol)  {entry.rec.file}:{entry.rec.line}  {entry.rec.id}"]
+    signatures = [f"  {member_signature(m.name, m.member)}" for m in entry.members]
+    shown_members = signatures if budget is None else signatures[:_PROTOCOL_MEMBER_LINES]
+    header.extend(shown_members)
+    if len(shown_members) < len(signatures):
+        left = len(signatures) - len(shown_members)
+        header.append(f"  … {left} more members; pass limit=null or output_format=json to see all")
+    if not entry.members:
+        header.append("  (no members: every class implements it)")
+    if entry.open:
+        header.append(f"  Its members may be more than these: {printable(entry.open)}.")
+
+    undecided_reasons = [_undecided_reasons(v) for v in undecided.items]
+    explicit = result.explicit
+    sections: tuple[_CutList, ...] = (
+        (
+            f"Implementers ({implementers.total}: {explicit} explicit, {implementers.total - explicit} structural)",
+            [_capped(_class_row(v.cls, _implementer_label(v)), budget) for v in implementers.items],
+            implementers,
+            "implementers",
+        ),
+        (
+            f"Protocols extending it ({extending.total})",
+            [_capped(_class_row(v.cls), budget) for v in extending.items],
+            extending,
+            "Protocols",
+        ),
+        (
+            f"Undecided ({undecided.total})",
+            [
+                _capped(_class_row(v.cls, _reason_text(reasons)), budget)
+                for v, reasons in zip(undecided.items, undecided_reasons, strict=True)
+            ],
+            undecided,
+            "classes",
+        ),
+        (
+            f"Near misses ({near.total})",
+            [_capped(_class_row(v.cls, _near_miss_label(v)), budget) for v in near.items],
+            near,
+            "near misses",
+        ),
+    )
+    used = sum(len(line) + 1 for line in [*header, rule])
+    lines = [*header, *_cut_lists(sections, budget, used), rule]
+
+    payload = {
+        "status": result.status,
+        "query": result.query,
+        "file_hint": result.file_hint,
+        "protocol": _protocol_payload(entry, signatures=True),
+        "candidates": [],
+        "suggestions": [],
+        "implementers": [
+            {
+                **_class_ref(v.cls),
+                "match": v.match,
+                "via": v.via.id if v.via is not None else None,
+                "confidence": v.confidence,
+            }
+            for v in implementers.items
+        ],
+        "implementer_count": implementers.total,
+        "extending": [_class_ref(v.cls) for v in extending.items],
+        "extending_count": extending.total,
+        "undecided": [
+            {**_class_ref(v.cls), "reasons": reasons}
+            for v, reasons in zip(undecided.items, undecided_reasons, strict=True)
+        ],
+        "undecided_count": undecided.total,
+        "near_misses": [
+            {
+                **_class_ref(v.cls),
+                "kind": v.match,
+                "missing": [check.member for check in v.missing],
+                "mismatches": [_check_payload(check) for check in v.mismatches],
+                "undecided": [_check_payload(check) for check in v.undecided],
+            }
+            for v in near.items
+        ],
+        "near_miss_count": near.total,
+        "omitted": result.omitted,
+        "rule": rule,
+    }
+    return Body("\n".join(lines), payload, relevance=result.relevance)
+
+
+def _protocol_not_found(result: queries.ProtocolAnswer) -> Body:
+    """``ambiguous``, ``not_found`` or ``not_a_protocol``: every list empty."""
+    query = printable(result.query)
+    where = f" in files matching '{printable(result.file_hint)}'" if result.file_hint else ""
+    if result.status == "ambiguous":
+        lines = [
+            f"{len(result.candidates)} Protocols named '{query}'{where}; pass file_hint or the module:qualname id:"
+        ]
+        lines.extend(_class_row(rec, rec.id) for rec in result.candidates)
+    elif result.status == "not_a_protocol":
+        assert result.protocol is not None
+        rec = result.protocol.rec
+        lines = [f"'{query}' is a class, not a Protocol:", _class_row(rec, rec.id)]
+        if result.candidates[1:]:
+            lines.append("Other classes of that name:")
+            lines.extend(_class_row(other, other.id) for other in result.candidates[1:])
+    else:
+        lines = [f"No Protocol named '{query}'{where}."]
+        if result.suggestions:
+            lines.append(f"Did you mean {', '.join(result.suggestions)}?")
+        lines.append("With no protocol, the tool lists every Protocol.")
+    protocol = None
+    if result.protocol is not None:
+        protocol = {**_protocol_payload(result.protocol, signatures=True), "open": None}
+    payload = {
+        "status": result.status,
+        "query": result.query,
+        "file_hint": result.file_hint,
+        "protocol": protocol,
+        "candidates": [_class_ref(rec) for rec in result.candidates],
+        "suggestions": list(result.suggestions),
+        **_empty_lists(),
+        "rule": None,
+    }
+    return Body("\n".join(lines), payload, relevance=result.relevance)
+
+
+# ── Registry keys ────────────────────────────────────────────────────────
+
+# While the reply has a budget, a line of an entry or a row is cut to this many characters.
+_REGISTRY_LINE_CHARS = 300
+
+# A part of a row, and whether it may be cut to keep the row within its length.
+_Part = tuple[str, bool]
+
+
+def _fit_parts(indent: str, parts: Sequence[_Part], budget: int | None) -> str:
+    """``parts`` joined by two spaces, the empty ones left out. Under a budget, a line past
+    `_REGISTRY_LINE_CHARS` cuts its cuttable parts, the last first, so the locations, the key and the reason
+    stay whole; only when those alone are too long is the line itself cut."""
+    shown = [(printable(text), cut) for text, cut in parts if text]
+    line = indent + "  ".join(text for text, _ in shown)
+    if budget is None or len(line) <= _REGISTRY_LINE_CHARS:
+        return line
+    over = len(line) - _REGISTRY_LINE_CHARS
+    for i in range(len(shown) - 1, -1, -1):
+        text, cut = shown[i]
+        if over <= 0 or not cut:
+            continue
+        keep = max(len(text) - over, 1)
+        over -= len(text) - keep
+        shown[i] = (_short_text(text, keep), cut)
+    return _short_text(indent + "  ".join(text for text, _ in shown), _REGISTRY_LINE_CHARS)
+
+
+def _place(file: str, line: int) -> str:
+    """``file:line``, or the file alone for a binding that stands for the whole file (line 0)."""
+    return f"{file}:{line}" if line else file
+
+
+def _registry_target(found: Any) -> dict[str, Any] | None:
+    rec = found.checked.target
+    if rec is None:
+        return None
+    return {"name": rec.name, "id": rec.id, "file": rec.file, "line": rec.line}
+
+
+def _registry_payload(found: Any) -> dict[str, Any]:
+    registry = found.checked.registry
+    return {
+        "name": registry.name,
+        "kind": registry.kind,
+        "target": _registry_target(found),
+        "key": registry.key,
+        "entry_count": len(found.entries),
+        "test_entry_count": sum(1 for e in found.entries if e.is_test),
+        "unresolved_count": len(found.unresolved),
+        "error": found.checked.error,
+        "note": found.checked.note,
+    }
+
+
+def _registry_row(found: Any) -> str:
+    """``plugin (constructor PluginSpec, key name): 42 entries, 5 in tests, 3 unresolved``."""
+    registry = found.checked.registry
+    head = f"{registry.name} ({registry.kind} {printable(registry.target)}, key {registry.key})"
+    if found.checked.error is not None:
+        return f"{head}: not searched: {printable(found.checked.error)}"
+    count = len(found.entries)
+    tests = sum(1 for e in found.entries if e.is_test)
+    counts = f"{count} {'entry' if count == 1 else 'entries'}, {tests} in tests, {len(found.unresolved)} unresolved"
+    note = f"; {printable(found.checked.note)}" if found.checked.note else ""
+    return f"{head}: {counts}{note}"
+
+
+def _entry_payload(m: queries.RegistryMatch) -> dict[str, Any]:
+    e = m.entry
+    return {
+        "registry": e.registry,
+        "key": e.key,
+        "pattern": e.pattern.text if e.pattern is not None else None,
+        "match": m.match,
+        "is_test": e.is_test,
+        "provider": {
+            "kind": e.provider.kind,
+            "name": e.provider.name,
+            "bound": e.provider.bound,
+            "file": e.provider.file,
+            "line": e.provider.line,
+        },
+        "via": [{"name": v.name, "file": v.file, "line": v.line} for v in e.via],
+        "value": {"file": e.value.file, "line": e.value.line, "text": e.value.text},
+        "constant": (
+            {"name": e.constant.name, "file": e.constant.file, "line": e.constant.line} if e.constant else None
+        ),
+        "wiring": [{"file": w.file, "line": w.line, "text": w.text} for w in e.wiring],
+        "wiring_count": e.wiring_count,
+    }
+
+
+def _unresolved_payload(u: Any) -> dict[str, Any]:
+    return {
+        "registry": u.registry,
+        "file": u.file,
+        "line": u.line,
+        "text": u.text,
+        "reason": u.reason,
+        "key": u.key,
+        "is_test": u.is_test,
+    }
+
+
+def _entry_block(e: Any, *, named: bool, budget: int | None) -> str:
+    """An entry as up to three lines: the key with the provider's place and the provider, where the value is
+    written with the constant it comes from, and the wiring::
+
+        exporter "csv"  pkg/export/csv.py:14  CsvExporter
+          pkg/export/csv.py:15  (constant CSV  pkg/export/names.py:3)  format = CSV
+          wired at pkg/export/__init__.py:22, pkg/app.py:40
+    """
+    label = f'"{e.key}"' if e.key is not None else f'pattern "{e.pattern.text}"'
+    provider = e.provider.name if e.provider.kind == "class" else f"{e.provider.name}(…)"
+    if e.provider.bound:
+        provider = f"{e.provider.bound} = {provider}"
+    via = ", ".join(f"{v.name}() {v.file}:{v.line}" for v in e.via)
+    head: list[_Part] = [
+        (f"{e.registry} {label}" if named else label, False),
+        (f"{e.provider.file}:{e.provider.line}", False),
+        ("[test]" if e.is_test else "", False),
+        (provider, True),
+        (f"via {via}" if via else "", False),
+    ]
+    lines = [_fit_parts("  ", head, budget)]
+    at_provider = (e.value.file, e.value.line) == (e.provider.file, e.provider.line)
+    if e.constant is not None or not at_provider:
+        c = e.constant
+        value: list[_Part] = [
+            (f"{e.value.file}:{e.value.line}", False),
+            (f"(constant {c.name}  {c.file}:{c.line})" if c is not None else "", False),
+            (e.value.text, True),
+        ]
+        lines.append(_fit_parts("    ", value, budget))
+    if e.wiring_count:
+        more = e.wiring_count - len(e.wiring)
+        tail = f", and {more} more" if more > 0 else ""
+        wired = f"wired at {', '.join(f'{w.file}:{w.line}' for w in e.wiring)}{tail}"
+        lines.append(_fit_parts("    ", [(wired, False)], budget))
+    return "\n".join(lines)
+
+
+def _unresolved_row(u: Any, *, named: bool, budget: int | None) -> str:
+    """``  plugin  pkg/a.py:12  key "k"  [test]  <reason>  <source text>``; the source text is cut first."""
+    parts: list[_Part] = [
+        (u.registry if named else "", False),
+        (_place(u.file, u.line), False),
+        (f'key "{u.key}"' if u.key is not None else "", False),
+        ("[test]" if u.is_test else "", False),
+        (u.reason, False),
+        (u.text, True),
+    ]
+    return _fit_parts("  ", parts, budget)
+
+
+def _suggestion_text(s: queries.KeySuggestion) -> str:
+    return f"{printable(s.key)} (undecided)" if s.undecided else printable(s.key)
+
+
+def registry_lookup(result: queries.RegistryAnswer, *, budget: int | None = None) -> Body:
+    entries, unresolved = result.entries, result.unresolved
+    named = len(result.registries) > 1
+    not_searched = result.not_searched
+    lines: list[str] = []
+    if result.status == "summary":
+        rows = [_fit_parts("  ", [(_registry_row(found), True)], budget) for found in result.registries]
+        closing = "Pass registry=<name> for its entries, or key=<key> for the entries holding it."
+        lines = [f"Registries ({len(rows)}):", *fit_rows(rows, budget, len(closing) + 20)]
+        if len(lines) - 1 < len(rows):
+            lines.append(omitted_note(len(lines) - 1, len(rows), "registries", "  "))
+        lines.append(closing)
+    else:
+        if result.status == "listing":
+            lines.append(_fit_parts("", [(_registry_row(result.registries[0]), True)], budget))
+        elif not_searched:
+            names = ", ".join(f"{f.checked.registry.name} ({f.checked.error})" for f in not_searched)
+            lines.append(_fit_parts("", [(f"Not searched: {names}", True)], budget))
+        query = printable(result.query or "")
+        where = f" in {result.registry}" if result.registry else ""
+        if result.status == "not_found":
+            lines.append(f'No entry holds the key "{query}"{where}.')
+            if result.suggestions:
+                close = ", ".join(_suggestion_text(s) for s in result.suggestions)
+                lines.append(_fit_parts("", [(f"Did you mean {close}?", True)], budget))
+        elif result.status == "pattern_only":
+            lines.append(f'No entry holds the key "{query}"{where} exactly; these patterns can spell it.')
+        sections: list[_CutList] = []
+        if result.status != "not_found":
+            blocks = [_entry_block(m.entry, named=named, budget=budget) for m in entries.items]
+            sections.append((f"Entries ({entries.total})", blocks, entries, "entries"))
+        if result.status == "listing" or unresolved.total:
+            head = f"Unresolved ({unresolved.total})"
+            if result.query is not None:
+                head = f'{head}, "{query}" may be among them'
+            rows = [_unresolved_row(u, named=named, budget=budget) for u in unresolved.items]
+            sections.append((head, rows, unresolved, "unresolved bindings"))
+        used = sum(len(line) + 1 for line in lines)
+        lines.extend(_cut_lists(sections, budget, used))
+    payload = {
+        "status": result.status,
+        "query": result.query,
+        "registry": result.registry,
+        "registries": [_registry_payload(found) for found in result.registries],
+        "not_searched": [{"name": f.checked.registry.name, "error": f.checked.error} for f in not_searched],
+        "entries": [_entry_payload(m) for m in entries.items],
+        "entry_count": None if result.status == "summary" else entries.total,
+        "unresolved": [_unresolved_payload(u) for u in unresolved.items],
+        "unresolved_count": None if result.status == "summary" else unresolved.total,
+        "suggestions": [{"key": s.key, "undecided": s.undecided} for s in result.suggestions],
+        "omitted": result.omitted,
+    }
+    return Body("\n".join(lines), payload, relevance=result.relevance, says_what_it_lacks=bool(not_searched))

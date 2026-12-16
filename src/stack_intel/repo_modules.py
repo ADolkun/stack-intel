@@ -54,8 +54,9 @@ those words), and a module reached through a name no file spells.
 from __future__ import annotations
 
 import ast
+import heapq
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -132,6 +133,43 @@ class _Lookup:
         return False
 
 
+class _WordIndex[T]:
+    """The items whose words hold a word, in the order given. Each word not asked for before costs one pass
+    over the items, until those passes have cost as much as indexing every word of every item, which is then
+    done once: a query asks for a few words, or for a few per binding, so the total stays linear either way."""
+
+    def __init__(self, items: Sequence[tuple[frozenset[str], T]]) -> None:
+        self._items = items
+        self._by_word: dict[str, list[T]] = {}
+        self.complete = False
+        self._scanned = 0
+        self._size = sum(len(words) for words, _ in items)
+
+    def get(self, word: str) -> list[T]:
+        self.find((word,))
+        return self._by_word.get(word, [])
+
+    def find(self, words: Iterable[str]) -> None:
+        if self.complete:
+            return
+        missing = frozenset(word for word in words if word not in self._by_word)
+        if not missing:
+            return
+        if self._scanned >= self._size:
+            by_word: dict[str, list[T]] = {}
+            for spelled, item in self._items:
+                for word in spelled:
+                    by_word.setdefault(word, []).append(item)
+            self._by_word, self.complete = by_word, True
+            return
+        self._scanned += len(self._items)
+        for word in missing:
+            self._by_word[word] = []
+        for spelled, item in self._items:
+            for word in missing & spelled:
+                self._by_word[word].append(item)
+
+
 @dataclass(frozen=True)
 class Speller:
     """A Python file whose code spells a word: ``module`` when ``RepoModules.module`` reads it by that name,
@@ -181,15 +219,21 @@ class RepoModules:
 
     def _reset_index(self) -> None:
         self._all: tuple[_File, ...] = (*self._files.values(), *(f for group in self._shared.values() for f in group))
-        self._by_word: dict[str, list[_File]] = {}
+        self._module_words = _WordIndex([(f.words.words, f) for f in self._all if f.words is not None])
+        self._loose_words = _WordIndex([(f.words.words, f) for f in self._loose if f.words is not None])
+        self._opaque_words = _WordIndex([(s, (i, rel)) for i, (rel, s) in enumerate(self._opaque) if s is not None])
+        self._unreadable = [(i, rel) for i, (rel, spelled) in enumerate(self._opaque) if spelled is None]
         self._indexed: set[str] = set()
+        self._indexed_words: set[str] = set()
         self._changes_exact: dict[str, list[_Hit]] = {}
         self._changes_under: dict[str, list[_Hit]] = {}
         self._escapes_exact: dict[str, list[_Hit]] = {}
         self._escapes_under: dict[str, list[_Hit]] = {}
         self._from_imports: dict[tuple[str, str], list[tuple[_File, str]]] = {}
         self._star_imports: dict[str, list[tuple[_File, frozenset[str]]]] = {}
-        self._lookups: list[_Lookup] = []
+        self._lookups_by_reading: dict[str, list[_Lookup]] = {}
+        self._lookups_by_attr: dict[str, list[_Lookup]] = {}
+        self._computed_lookups: list[_Lookup] = []
 
     def load(self) -> RepoModules:
         problems: list[Problem] = []
@@ -233,34 +277,20 @@ class RepoModules:
         return self
 
     def spellers(self, words: AbstractSet[str]) -> dict[str, list[Speller]]:
-        """The files whose code spells each of ``words``, in one pass over the files for the words not asked
-        for before in this load. A file the index could not read or parse is listed for a word its plain
-        text spells (or for every word, when it cannot be read at all); so is a file under a module name
-        two files share, and one whose path is no module name."""
-        missing = [word for word in words if word not in self._by_word]
-        if missing:
-            wanted = frozenset(missing)
-            for word in missing:
-                self._by_word[word] = []
-            for file in self._all:
-                if file.words is not None:
-                    for word in wanted & file.words.words:
-                        self._by_word[word].append(file)
+        """The files whose code spells each of ``words``. A file the index could not read or parse is listed
+        for a word its plain text spells (or for every word, when it cannot be read at all); so is a file under
+        a module name two files share, and one whose path is no module name."""
+        for index in (self._module_words, self._loose_words, self._opaque_words):
+            index.find(words)
         out: dict[str, list[Speller]] = {}
         for word in words:
             found = [
                 Speller(f.source.rel, f.name, self.unseen_reason(f.name) if f.name in self._shared else None)
-                for f in self._by_word[word]
+                for f in self._spellers(word)
             ]
+            found += [Speller(f.source.rel, None, "its path is no module name") for f in self._loose_words.get(word)]
             found += [
-                Speller(f.source.rel, None, "its path is no module name")
-                for f in self._loose
-                if f.words is not None and word in f.words.words
-            ]
-            found += [
-                Speller(rel, None, f"{rel} cannot be read or does not parse")
-                for rel, spelled in self._opaque
-                if spelled is None or word in spelled
+                Speller(rel, None, f"{rel} cannot be read or does not parse") for rel in self._opaque_spellers(word)
             ]
             out[word] = found
         return out
@@ -401,9 +431,12 @@ class RepoModules:
         handed = [hit for p in ancestors for hit in self._escapes_exact.get(p, ())]
         if hit := _first(h for h in handed if h.file is not own):
             return f"handed on by another module ({self._place(hit)})"
+        candidates = {id(site): site for site in self._computed_lookups}
+        for p in ancestors:
+            candidates.update((id(site), site) for site in self._lookups_by_reading.get(p, ()))
         looked_up = [
             site
-            for site in self._lookups
+            for site in candidates.values()
             if site.file is not own
             and site.reaches(self._readings(site.named or ""), objects)
             and (
@@ -415,8 +448,8 @@ class RepoModules:
         if looked_up:
             site = min(looked_up, key=lambda s: (s.file.source.rel, s.line))
             return f"looked up by name by another module ({_where(site.file, site.line)})"
-        opaque = sorted(rel for rel, spelled in self._opaque if spelled is None or not spelled.isdisjoint(names))
-        return _unreadable(opaque[0]) if opaque else None
+        opaque = [rel for name in names for rel in self._opaque_spellers(name)]
+        return _unreadable(min(opaque)) if opaque else None
 
     def escaped_elsewhere(self, module: str, name: str) -> bool:
         """Whether another module uses ``module.name`` anywhere but where its
@@ -432,7 +465,7 @@ class RepoModules:
             cached = (
                 any(self._escapes_under.get(t) for t in targets)
                 or any(self._escapes_exact.get(p) for t in targets for p in _prefixes(t) if p != t)
-                or any(site.attr in names for site in self._lookups)
+                or any(name in self._lookups_by_attr for name in names)
             )
             self._escaped_elsewhere[key] = cached
         return cached
@@ -456,14 +489,19 @@ class RepoModules:
     # ── Per-load index of what each file does to other modules ───────────
 
     def _spellers(self, word: str) -> list[_File]:
-        found = self._by_word.get(word)
-        if found is None:
-            found = self._by_word[word] = [f for f in self._all if f.words is not None and word in f.words.words]
-        return found
+        return self._module_words.get(word)
+
+    def _opaque_spellers(self, word: str) -> list[str]:
+        """The files the index could not read or parse whose plain text spells ``word``, and those that
+        cannot be read at all, in load order."""
+        return [rel for _, rel in heapq.merge(self._opaque_words.get(word), self._unreadable)]
 
     def _index_spelling(self, words: AbstractSet[str]) -> None:
-        """Index every file whose code words hold one of ``words``, once per load."""
-        for word in words:
+        """Index every file whose code words hold one of ``words``, once per load. A word is visited once per
+        load too: a common word (a package name, the registry class) is asked for once per binding, and its
+        spellers are every file."""
+        for word in words - self._indexed_words:
+            self._indexed_words.add(word)
             for file in self._spellers(word):
                 if file.key not in self._indexed:
                     self._index(file)
@@ -494,7 +532,15 @@ class RepoModules:
         for star in scope.star_imports:
             if star.imported_from:
                 self._star_imports.setdefault(star.imported_from, []).append((file, bound))
-        self._lookups.extend(_Lookup(file, *found) for found in _module_lookups(module.tree))
+        for found in _module_lookups(module.tree):
+            site = _Lookup(file, *found)
+            if site.attr is not None:
+                self._lookups_by_attr.setdefault(site.attr, []).append(site)
+            if site.named is None:
+                self._computed_lookups.append(site)
+            else:
+                for reading in self._readings(site.named):
+                    self._lookups_by_reading.setdefault(reading, []).append(site)
 
     def _object_aliases(self, module: str) -> set[str]:
         """``module``, its full names when it sits under namespace directories (``acme.billing.consts`` for

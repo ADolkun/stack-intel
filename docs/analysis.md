@@ -197,6 +197,32 @@ Not indexed: parameters, catch bindings, plain class fields, constructors, inter
 
 **Ranking.** Base score 0.5 for a path under one of `[symbols] primary_prefixes`, 0.4 elsewhere under the frontend or backend root (every Python file when there is no `[backend]`), 0.1 otherwise; minus 0.3 for a test path (including mocks and `tests` directories), 0.2 for `object` scope and 0.1 for `local` or `class` scope; never below 0. A `file_hint` match scores 1.0. Ties are broken by scope (module first), path depth, file and line, so neither language wins ties by default.
 
+### Protocol implementers
+
+`protocol_implementers` answers which classes implement a Protocol as the pinned ty decides it: a class is an implementer when ty accepts `p: P[Any, …] = c` for an instance `c` of it. What the static facts cannot prove either way is `undecided`, with its reason, and never left out, so a listed implementer is one ty accepts and a listed near miss one it rejects. The cases that pin each rule against ty are the [Protocol oracle](verification.md).
+
+**Protocols and members.** A Protocol is a class with a base that resolves, through the file's imports and in-repo re-exports, to `typing.Protocol` or `typing_extensions.Protocol` (a subclass of `asyncio.Protocol` is not one). Its type parameters compare as `Any`. Its members are the names its body and the bodies of its in-repo Protocol bases define: methods (with their overloads), properties, annotated and assigned class attributes, class variables and nested classes; attributes its methods assign on `self`, `__init__`, `__new__`, `__slots__` and the other names ty does not count are not members.
+
+**Verdicts**, in order:
+
+- **explicit:** the class's in-repo lineage names the Protocol, or an in-repo Protocol extending it (`via`). A nominal subclass is assignable whatever its members say.
+- **structural:** every member is found in the class's lineage (nearest class first) with a compatible kind, call shape and types. Confidence is `high` when at least one member's types were compared, `low` when every comparison rested on a missing annotation or `Any` on either side (ty accepts those).
+- **near miss, `mismatch`:** at least one member is incompatible; the reason names it (`run: takes 2 positional parameters (context, request), protocol passes 1 (request)`), and any missing or undecided members.
+- **near miss, `partial`:** no member is incompatible, and at least one is missing from a lineage the repository holds entirely.
+- **undecided:** a member could not be decided (an untyped decorator, an overload, an attribute standing in for a method, a type the comparison does not model), or a base outside the repository may supply a member or make ty accept the class.
+- A Protocol that extends it is listed apart, under "Protocols extending it".
+
+A class is listed as a near miss or undecided only when its lineage defines at least half of the Protocol's members, and at least two (one for a one-member Protocol); the answer's last line says so.
+
+**Methods.** The binding must fit (an instance method meets a protocol's instance method; a protocol's classmethod or staticmethod needs one of those), and the call result must fit: an `async def` without `yield` returns a coroutine, which meets only a protocol method that is a coroutine too or returns `Awaitable`, `Coroutine`, `Any`, `object`, a type parameter or no annotation. Parameters follow the callable rules ty applies: each parameter the protocol passes by position needs one at that position; one callable by keyword needs the same name (a renamed parameter is a near miss, as ty decides, though mypy accepts it); a protocol default needs a default; extra parameters need defaults; `*args: Any, **kwargs: Any` accepts any list. Parameter types are contravariant, results covariant.
+
+**Properties and attributes.** A read-only property is met by a property, a class attribute, a `self.x` attribute, a class variable, a `Final` or a dataclass or NamedTuple field of a compatible type. A settable attribute needs a settable member of exactly the same type: a read-only property, `ClassVar`, `Final`, frozen dataclass field or NamedTuple field is a mismatch, and on a class with a base outside the repository settability is undecided. A `ClassVar` member needs a `ClassVar`.
+
+**Types.** Annotations, string annotations included, are read as terms and resolved through each file's imports to in-repo classes, builtins and library names. An in-repo class is compared through its lineage, builtins and `collections.abc` through a fixed table of supertypes; two library names that differ, an in-repo type alias, a `ParamSpec` or a generic the table does not model are undecided unless both sides are identical.
+
+**Where checkers differ.** ty rejects a `Callable` attribute standing in for a method and does not let `__getattr__` supply members, where mypy or pyright accept them: the matcher leaves both undecided.
+
+
 ### Calls through a Protocol
 
 Python language servers resolve a call on a variable typed as a `typing.Protocol` (`gateway: JobGateway`) to the Protocol's method, not to the concrete class's method, so references and callers of `JobGatewayAdapter.active_jobs` list only the calls typed as the adapter. For a Python `method` candidate the reply therefore also says which Protocol methods to query:
@@ -207,6 +233,29 @@ Python language servers resolve a call on a variable typed as a `typing.Protocol
 A class implements a Protocol as the pinned ty (`nav_python.TESTED_TY`) decides assignability: when it names the Protocol as a base, or when each member the Protocol declares is compatible with the class's member of that name. A base counts as naming the Protocol only when it resolves to the Protocol's `module:qualname`, directly or through the bases of an in-repo base class; an unrelated imported class that shares the Protocol's short name does not. Members are methods, annotated or assigned class attributes and nested classes, plus attributes its methods assign on `self`, of the class and of its in-repo base classes in method resolution order; an attribute a Protocol's own methods assign on `self` is not one of its members, as type checkers have it. A member is compared in kind (method, property, settable attribute, class variable), call shape (sync or async, generator, binding, and the parameters by position, name, kind and default) and types (parameters contravariant, results covariant, settable attributes invariant), from the annotations as written. ty is never started for this; the matcher answers from the parsed files.
 
 A class with every member name but an incompatible member is a near miss, and is not listed: against `run(self, request: RunRequest) -> AsyncIterator[Event]`, a `def run(self, context, request)` takes two positional arguments where the Protocol passes one, and a `def run(self, tree)` fails a call that passes `request` by keyword. A class whose match the parsed files cannot settle is listed as `undecided`, since a call typed as the Protocol may still land on its method: a member that may come from a base outside the repository or one that does not resolve, or from `__getattr__`; a decorator whose result is not read; an overload; a type that does not resolve or that the matcher does not model. An undecided class is listed only when its lineage defines at least half of the Protocol's members, and at least two (one, for a one-member Protocol).
+
+## Registries
+
+What [`registry_lookup`](tools.md#registry_lookup) answers for each [`[[registries]]`](configuration.md#registries) entry. Every git-visible `.py` file is read, tests included and flagged, with module names as the symbol index computes them, so a repository of several import roots resolves imports across them.
+
+**Bindings.** For a `constructor` registry, each call of the class, of an in-repo subclass, or of an alias of either (`Spec = PluginSpec`, `import … as`) is a binding, found through imports, `__init__` re-exports and `import *`. Its key is the argument for `key`: by keyword, by position (through the parameters of the nearest `__init__` in the lineage, or the fields of a dataclass or NamedTuple), through `**mapping`, else the parameter's default. A call whose callee spells a target's name but does not resolve is unresolved (`callee not resolved`). For a `protocol` registry, the explicit and structural implementers of the Protocol are the providers, and the key is the value of the `key` member nearest in the lineage: a class attribute, a property whose body returns one expression, a dataclass field default, or `self.<key> = …` in `__init__`. When that value is an `__init__` parameter or a dataclass field, each instantiation of the class is a binding of its own, read as for a constructor. A class whose key member has no value and that has in-repo subclasses is a base, not a provider. An undecided implementer is unresolved (`may implement Exporter: …`), with its key when that is proven.
+
+**Values.** A key is an entry only when its string is proven: a literal; a module constant through imports, re-exports and `import *`; a name a function binds once at the top of its body; a member of a `StrEnum` used as the whole key; or a parameter of a module-level helper function, followed to each call of the helper, each call its own binding `via` the helper, up to 3 helpers deep. An f-string with unknown parts is a pattern, each unknown part written as its source (`x-{os.getpid()}`) and standing for any text, the empty one included.
+
+**Unresolved.** Every other binding is listed with its reason, never dropped:
+
+- several values that may reach the call (`if`/`else`), a member of a plain `Enum`, or any expression the evaluator cannot read;
+- a parameter past 3 helpers, of a method (whose callers are not followed), of a helper that rebinds it before the call, or of a recursive helper, whose depth decides the value (every call of it and of the helpers reaching it);
+- a call spread with `*args`, or a `**mapping` the evaluator cannot read;
+- a callee that spells a target's name but does not resolve, or that resolves to a class outside the repository of the same name;
+- a target, or a helper, handed on as a value (`partial(PluginSpec)`, `[PluginSpec]`, a default argument), so its calls are not all known;
+- an instance built without naming the class (`cls(...)`, `type(self)(...)`, `self.__class__(...)` in the lineage) or copied with another key (`dataclasses.replace`, `copy.replace`);
+- a key that a method of the lineage other than `__init__` sets (`__post_init__`, a setter, `object.__setattr__(self, …)`, a write through `vars(self)` or `self.__dict__`), or that `__init__` sets to anything but its own parameter;
+- a key set on the instance after construction: `x.key = …`, `del x.key`, `setattr`, `delattr`, `x.__setattr__`, `object.__setattr__` or a write through `vars(x)` or `x.__dict__`, on the name the call is assigned to (in its function, or imported from its module) or on an attribute or item of a value that holds it (`ALL[0].key = …` for `ALL = [A]`). A computed attribute name counts as the key. A plain write or `setattr` on an instance of a `@dataclass(frozen=True)` raises, so it leaves the binding resolved; `object.__setattr__` and the namespace writes do not. The write's object is followed through a loop variable to the loop's iterable, through a parameter of a module-level function to the argument at each of its calls, through a call of a plain module-level function (not async or decorated) to the values it returns or yields, and through a container to its items and every value written into it later (`append`, `extend`, `insert`, `add`, `setdefault`, `update`, `x[k] = …`). A write whose object is still not followed (a parameter of a method or of a function handed on, an attribute of `self`, the result of a method, a decorated function or a function outside the repository) is one unresolved binding of its own, with no key, so every query says the key may be among them; bindings it may change keep their keys. Left out of those rows: a write on `self` itself, which the lineage rules above decide, a write through a parameter annotated with a class that is neither a target nor a base or subclass of one, and a write in a file that spells no target, no module-level name a binding is assigned to and no module holding a binding, when no file that calls or hands on the function whose parameter it writes through spells one either. A change made outside the repository's Python (a library the instance is passed to, a C extension) is not seen;
+- for a Protocol registry, a key set on a class from outside it (`Cls.key = …`, `setattr(Cls, …)`) or on an instance built by a call that spells the class's name, a class whose lineage reaches outside the repository, and a class that may not implement the Protocol (with its key when that is proven);
+- a file that cannot be read or parsed.
+
+**Wiring.** One hop from the provider: for a class, the places that load it outside its definition and imports; for a call assigned to a module-level name, the loads of that name; otherwise the call's own statement. At most 3 are listed, with the count.
 
 ## Navigation
 
@@ -329,7 +378,7 @@ The runtime serializes access to its caches with a lock, so concurrent tool call
 
 When the interpreter is older than the backend's (`backend.python_version_file`), backend source cannot be parsed reliably, so the server refuses instead of returning results that silently miss files:
 
-- `di_deps`, `di_reverse`, `route_match`, `route_unmatched`, `doc_refs`, `refresh`, and `symbol_resolve` with `side="backend"` or `"both"` return `runtime_incompatible` with the running and required versions, before any analysis;
+- `di_deps`, `di_reverse`, `route_match`, `route_unmatched`, `doc_refs`, `refresh`, `protocol_implementers`, and `symbol_resolve` with `side="backend"` or `"both"` return `runtime_incompatible` with the running and required versions, before any analysis;
 - `status` keeps working and names the interpreter; with `load_counts=true` it runs nothing and returns `counts: null` with `counts_error`;
 - `jsx_usage` and `symbol_resolve` with `side="frontend"` keep working.
 

@@ -234,22 +234,36 @@ def test_a_walk_enters_only_directories_that_hold_a_visible_source(
 
 # ── The routing block, the cards and the MCP instructions with init's launcher ──
 
-# The launchers init writes; with `-p 3.15`, 40 characters, the longest.
-INIT_LAUNCHERS = {python: Launcher(python).text for python in ("3.14", "3.15")}
+# The launchers init writes (with `-p 3.15`, 40 characters), and the release spellings earlier releases wrote,
+# which stay until init runs again and, read as init's, get the unlocked fallback too (46 characters with
+# `-p 3.15`, the longest).
+INIT_LAUNCHERS = {
+    **{f"latest-{python}": Launcher(python).text for python in ("3.14", "3.15")},
+    **{
+        f"{version}-{python}": f"uvx -p {python} 'stack-intel[locked]@{version}'"
+        for version in ("0.3.0", "0.3.0rc6", "0.10.0rc10", "0.3.0.post1", "10.10.10rc10")
+        for python in ("3.14", "3.15")
+    },
+}
 
 
+@pytest.mark.parametrize("registries", [True, False])
+@pytest.mark.parametrize("python", [True, False])
 @pytest.mark.parametrize("tools", ["mcp", "cli"])
-@pytest.mark.parametrize("launcher", INIT_LAUNCHERS.values(), ids=INIT_LAUNCHERS.values())
+@pytest.mark.parametrize("launcher", INIT_LAUNCHERS.values(), ids=INIT_LAUNCHERS.keys())
 @pytest.mark.parametrize("shape", ["docs-only", "backend-only", "frontend-only", "backend-and-frontend", "no-clients"])
-def test_every_generated_text_fits_its_budget_with_inits_launcher(shape: str, launcher: str, tools: str) -> None:
-    config = parse_config(f'{SHAPES[shape]}\n[agents]\nlauncher = "{launcher}"\ntools = "{tools}"\n')
-    block = agent_card.render_routing(config)
+def test_every_generated_text_fits_its_budget_with_inits_launcher(
+    shape: str, launcher: str, tools: str, python: bool, registries: bool
+) -> None:
+    entry = '\n[[registries]]\nname = "plugin"\nconstructor = "PluginSpec"\nkey = "name"\n' if registries else ""
+    config = parse_config(f'{SHAPES[shape]}\n[agents]\nlauncher = "{launcher}"\ntools = "{tools}"\n{entry}')
+    block = agent_card.render_routing(config, python=python)
     assert (
         len(block) <= agent_card.ROUTING_MAX_CHARS and agent_card.content_lines(block) <= agent_card.ROUTING_MAX_LINES
     )
     for form, limit in agent_card.CARD_MAX_CHARS.items():
-        assert len(agent_card.card_text(config, form)) <= limit, form
-    instructions = agent_card.render_instructions(config)
+        assert len(agent_card.card_text(config, form, python=python)) <= limit, form
+    instructions = agent_card.render_instructions(config, python=python)
     assert len(instructions) <= agent_card.INSTRUCTIONS_MAX_CHARS
     head = instructions[: agent_card.INSTRUCTIONS_MAP_CHARS]
-    assert [name for name in agent_card.tool_names(config) if f"`{name}`" not in head] == []
+    assert [name for name in agent_card.tool_names(config, python=python) if f"`{name}`" not in head] == []
