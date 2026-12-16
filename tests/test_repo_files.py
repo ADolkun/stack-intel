@@ -591,3 +591,16 @@ def test_a_kept_answer_goes_stale_when_a_tracked_text_it_read_changes(repo: Path
     assert probes.still_hold(list_repo_files(repo))
     write(repo, {".gitignore": "build/\n*.log\n.env\n*.pb.go\n"})
     assert not probes.still_hold(list_repo_files(repo))
+
+
+def test_has_python_counts_only_tracked_python_files_of_the_repository_itself(tmp_path: Path) -> None:
+    root = committed_repo(tmp_path / "docs-repo", {"README.md": "# Repo\n"})
+    write(root, {"scratch.py": "x = 1\n"})
+    assert list_repo_files(root).has_python is False, "an untracked file is not in a clean checkout"
+    sub = committed_repo(tmp_path / "sub", {"tool.py": "x = 1\n"})
+    add_submodule(root, sub, "vendor/tool")
+    files = list_repo_files(root)
+    assert "vendor/tool/tool.py" in files.tracked
+    assert files.has_python is False, "a submodule's Python is not the repository's"
+    git(root, "add", "scratch.py")
+    assert list_repo_files(root).has_python is True

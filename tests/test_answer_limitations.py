@@ -143,6 +143,7 @@ def test_every_limitation_kind_has_a_row_and_every_row_a_kind() -> None:
         queries.DEPENDENCY,
         queries.REVERSE_DEPENDENCY,
         queries.SYMBOL,
+        queries.PROTOCOL,
         queries.JSX_USAGE,
         queries.DOCS,
     }

@@ -71,7 +71,7 @@ from stack_intel.doc_regions import (
 )
 from stack_intel.doc_rules import is_markdown, matches_any
 from stack_intel.file_reads import RefusedFile, read_regular_file
-from stack_intel.repo_files import RepoFiles, RepoFilesError, list_repo_files
+from stack_intel.repo_files import RepoFiles, RepoFilesError, has_python, list_repo_files, one_listing
 from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
@@ -471,15 +471,15 @@ def _normalize_docs(root: Path, docs: list[str]) -> list[str]:
     return out
 
 
-def _budget_warnings(config: Config) -> list[str]:
-    cards = agent_card.generated(config).files
+def _budget_warnings(config: Config, python: bool | None) -> list[str]:
+    cards = agent_card.generated(config, python=python).files
     out: list[str] = []
     for rel, text in cards:
         limit = agent_card.CARD_BUDGETS[rel]
         size = len(json.loads(text)["hookSpecificOutput"]["additionalContext"]) if rel.endswith(".json") else len(text)
         if size > limit:
             out.append(f"{rel} is {size} characters, over its {limit} budget; shorten [agents] launcher")
-    block = agent_card.render_routing(config)
+    block = agent_card.render_routing(config, python=python)
     if len(block) > agent_card.ROUTING_MAX_CHARS or agent_card.content_lines(block) > agent_card.ROUTING_MAX_LINES:
         out.append(
             f"the agents region is {len(block)} characters, over its {agent_card.ROUTING_MAX_CHARS} budget; shorten [agents] launcher"
@@ -499,56 +499,58 @@ def sync(
     strict: bool = False,
 ) -> int:
     """``config_path``: the config file the doc report reads, for the regions that need analysis (default: the repository's)."""
-    generated = agent_card.generated(config)
-    try:
-        planned = _plans(root, config, generated, _normalize_docs(root, docs), err, config_path, check=check)
-    except RepoFilesError as exc:
-        print(f"{PROG}: {exc}", file=err)
-        return EXIT_REFUSED
-    except Exception as exc:
-        if not _is_analysis_failure(exc):
-            raise
-        print(printable(f"{PROG}: {getattr(exc, 'message', None) or exc}"), file=err)
-        return EXIT_REFUSED
-    plans, refused = planned.plans, planned.refused
-    stale = False
-    for plan in plans:
-        if check:
-            for line, what in plan.changes:
-                if note := planned.notes.get((plan.rel, line)):
-                    print(note, file=err)
-                elif plan.rel != generated_record.RECORD_REL:
-                    stale = True
-                    print(f"{plan.rel}:{line}: stale generated {what}. Fix: {plan.fix}", file=out)
-            continue
+    with one_listing():
+        python = has_python(root)
+        generated = agent_card.generated(config, python=python)
         try:
-            write(plan)
-        except Refused as exc:
-            refused.append(exc)
-        else:
-            print(f"{plan.rel}: updated {', '.join(what for _, what in plan.changes)}", file=out)
-    for exc in refused:
-        print(f"{exc.rel}:{exc.line}: {exc.reason}. Fix: {exc.fix}", file=err)
-    for gap in planned.unavailable:
-        print(printable(f"{gap.rel}:{gap.line}: {gap.kind} region not generated: {gap.reason}"), file=err)
-    if planned.ignored is not None:
-        print(planned.ignored, file=err)
-    for warning in _budget_warnings(config):
-        print(f"{PROG}: {warning}", file=err)
-    if plans and not docs and not check and not planned.has_agents_region and not refused:
-        root_doc = next((rel for rel in ("AGENTS.md", "CLAUDE.md") if (root / rel).is_file()), None)
-        if root_doc is not None:
-            begin, end = (f"<!-- {MARKER_PREFIX}{verb} {agent_card.ROUTING_KIND} -->" for verb in ("begin", "end"))
-            print(
-                f"{PROG}: {root_doc} has no agents region; add `{begin}` and `{end}` on lines of their own "
-                "where the routing block belongs, then run doc-sync again",
-                file=err,
-            )
-    if refused or any(gap.failed for gap in planned.unavailable):
-        return EXIT_REFUSED
-    if stale:
-        return EXIT_STALE
-    return EXIT_UNAVAILABLE if strict and planned.unavailable else EXIT_OK
+            planned = _plans(root, config, generated, _normalize_docs(root, docs), err, config_path, check=check)
+        except RepoFilesError as exc:
+            print(f"{PROG}: {exc}", file=err)
+            return EXIT_REFUSED
+        except Exception as exc:
+            if not _is_analysis_failure(exc):
+                raise
+            print(printable(f"{PROG}: {getattr(exc, 'message', None) or exc}"), file=err)
+            return EXIT_REFUSED
+        plans, refused = planned.plans, planned.refused
+        stale = False
+        for plan in plans:
+            if check:
+                for line, what in plan.changes:
+                    if note := planned.notes.get((plan.rel, line)):
+                        print(note, file=err)
+                    elif plan.rel != generated_record.RECORD_REL:
+                        stale = True
+                        print(f"{plan.rel}:{line}: stale generated {what}. Fix: {plan.fix}", file=out)
+                continue
+            try:
+                write(plan)
+            except Refused as exc:
+                refused.append(exc)
+            else:
+                print(f"{plan.rel}: updated {', '.join(what for _, what in plan.changes)}", file=out)
+        for exc in refused:
+            print(f"{exc.rel}:{exc.line}: {exc.reason}. Fix: {exc.fix}", file=err)
+        for gap in planned.unavailable:
+            print(printable(f"{gap.rel}:{gap.line}: {gap.kind} region not generated: {gap.reason}"), file=err)
+        if planned.ignored is not None:
+            print(planned.ignored, file=err)
+        for warning in _budget_warnings(config, python):
+            print(f"{PROG}: {warning}", file=err)
+        if plans and not docs and not check and not planned.has_agents_region and not refused:
+            root_doc = next((rel for rel in ("AGENTS.md", "CLAUDE.md") if (root / rel).is_file()), None)
+            if root_doc is not None:
+                begin, end = (f"<!-- {MARKER_PREFIX}{verb} {agent_card.ROUTING_KIND} -->" for verb in ("begin", "end"))
+                print(
+                    f"{PROG}: {root_doc} has no agents region; add `{begin}` and `{end}` on lines of their own "
+                    "where the routing block belongs, then run doc-sync again",
+                    file=err,
+                )
+        if refused or any(gap.failed for gap in planned.unavailable):
+            return EXIT_REFUSED
+        if stale:
+            return EXIT_STALE
+        return EXIT_UNAVAILABLE if strict and planned.unavailable else EXIT_OK
 
 
 def _is_analysis_failure(exc: Exception) -> bool:

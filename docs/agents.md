@@ -8,12 +8,12 @@ stack-intel answers what grep and the language server (LSP) cannot: which Python
 
 | Text | Where | Read by | Budget |
 | --- | --- | --- | --- |
-| [Routing block](#the-routing-block) | the `agents` region of `AGENTS.md` | every session of an agent that reads `AGENTS.md` | 12 lines (blank lines not counted), 1,200 characters |
+| [Routing block](#the-routing-block) | the `agents` region of `AGENTS.md` | every session of an agent that reads `AGENTS.md` | 13 lines (blank lines not counted), 1,300 characters |
 | [Session card](#the-agent-cards) | `.stack-intel/agent-card.md` | a repository without the block, through a session hook | 700 characters |
-| [Subagent card](#the-agent-cards) | `.stack-intel/agent-card-subagent.json` | subagents that start without `AGENTS.md`, through a `SubagentStart` hook | 500 characters |
+| [Subagent card](#the-agent-cards) | `.stack-intel/agent-card-subagent.json` | subagents that start without `AGENTS.md`, through a `SubagentStart` hook | 600 characters |
 | [MCP instructions](#mcp-server-instructions) | the server's `instructions` | an MCP client | 1,500 characters, the tool map in the first 512 |
 
-A row is rendered only when the config can serve it: a docs-only repository gets no route lines, a repository without `[frontend]` no TypeScript, and one whose `[frontend]` has no `[[frontend.clients]]` entry no route-matching line, because without a client every backend route would look unused.
+A row is rendered only when the repository can serve it: a docs-only repository gets no route lines, a repository without `[frontend]` no TypeScript, one that tracks no `.py` file (an untracked one, or one in a submodule, does not count, since a clean checkout lacks it) no Python lines (with one, the Python lines appear with or without `[backend]`, since the Python tools answer without it), and one whose `[frontend]` has no `[[frontend.clients]]` entry no route-matching line, because without a client every backend route would look unused.
 
 ## The routing block
 
@@ -33,6 +33,7 @@ For a repository with `[backend]`, `[frontend]` and `[docs]` the block is:
 
 - Which backend handler a frontend call hits, and orphaned routes: stack-intel `route_match`, `route_unmatched`.
 - Which guards a route has, and which routes a dependency guards: stack-intel `di_deps`, `di_reverse`.
+- Which classes implement a Python Protocol, and the near misses: stack-intel `protocol_implementers`.
 - Whether docs and agent files still match the code: `stack-intel doc-check`.
 - What a change touches in docs and agent files: `stack-intel doc-impact`.
 - Definitions, references and callers of a Python or TypeScript name in repository files: stack-intel `symbol_resolve`, `symbol_refs`. Rename impact, types of expressions, errors while editing, every other language and installed packages: LSP.
@@ -77,6 +78,7 @@ With `[agents] tools = "cli"` the block and both cards name commands where they 
 - stack-intel runs as `stack-intel <command>`; `--help` after a command lists its options.
 - Which backend handler a frontend call hits, and orphaned routes: `route-match --path <path>`, `route-unmatched`.
 - Which guards a route has, and which routes a dependency guards: `di-deps --path <path>`, `di-reverse <dependency>`.
+- Which classes implement a Python Protocol, and the near misses: `protocol-implementers --protocol <protocol>`.
 - Whether docs and agent files still match the code: `doc-check`.
 - What a change touches in docs and agent files: `doc-impact`.
 - Definitions, references and callers of a Python or TypeScript name in repository files: `symbol-resolve <name>`, `refs <name>`, `refs <name> --callers`. Rename impact, types of expressions, errors while editing, every other language and installed packages: LSP.
@@ -211,7 +213,7 @@ What each hook says, and when:
 
 | Hook | When it speaks | What it gives |
 | --- | --- | --- |
-| SubagentStart | an Explore or Plan subagent starts | the subagent card (500 characters at most) as `additionalContext` |
+| SubagentStart | an Explore or Plan subagent starts | the subagent card (600 characters at most) as `additionalContext` |
 | PostToolUse | the edited file broke a reference, compared with the session's start | `additionalContext` to Claude: at most 5 findings and 1,200 characters, each reported once per session |
 | Stop | a `broken` reference in what the session changed | `decision: "block"` with the findings (at most 8 lines, 1,500 characters); the same set of findings is never blocked twice |
 | Stop | only `changed` references (a declaration a doc names was edited) | one `systemMessage` line to you; Claude gets nothing |
@@ -388,4 +390,4 @@ jobs:
 
 ## Sizes
 
-The budgets above are tested in characters for every config shape (docs only, backend only, frontend only, both), for the launchers `stack-intel` and `uv run stack-intel`, and for each state of the provider table: navigation as it is today, references, callers and rename impact moved to stack-intel for Python, and moved for both languages. In every state the subagent card stays within 500 characters and every tool name stays within the first 512 characters of the instructions. With `tools = "cli"` the block and the cards are tested in every state with those launchers, and with the launcher `uv run --project tools/stack-intel --frozen stack-intel` in every shape and in three states of the table (no reference question at stack-intel; today's; references, callers and rename impact moved for both languages): the block stays within 1,031 characters and 11 lines, the session card within 600 and the subagent card within 494. With them moved for Python alone, a full config's CLI block leaves room for a launcher of 19 characters. The subagent card is the tightest: it lists only what stack-intel answers and sends everything else to LSP and `rg` in one line. They are also tested in today's state, in every shape and both `tools` forms, with the launchers `stack-intel init` writes, `uvx -p 3.14 'stack-intel[locked]@<version>'` and the same with `-p 3.15`, for the versions `0.3.0`, `0.3.0rc6`, `0.10.0rc10`, `0.3.0.post1` and `10.10.10rc10` (46 characters with `-p`): the block stays within 1,022 characters, the session card within 591, the subagent card within 478 and the instructions within 938. A launcher much longer than these grows the texts; `doc-sync` writes them anyway and warns on standard error when one goes over its budget.
+The budgets above are tested in characters for every config shape (docs only, backend only, frontend only, both), for the launchers `stack-intel` and `uv run stack-intel`, and for each state of the provider table: navigation as it is today, references, callers and rename impact moved to stack-intel for Python, and moved for both languages. In every state the subagent card stays within 600 characters and every tool name stays within the first 512 characters of the instructions. With `tools = "cli"` the block and the cards are tested in every state with those launchers, and with the launcher `uv run --project tools/stack-intel --frozen stack-intel` in every shape and in three states of the table (no reference question at stack-intel; today's; references, callers and rename impact moved for both languages): the block stays within 1,144 characters and 12 lines, the session card within 650 and the subagent card within 528. With them moved for Python alone and TypeScript's references back at LSP, a state the table cannot reach again, a full config's CLI texts are not tested. The subagent card is the tightest: it lists only what stack-intel answers and sends everything else to LSP and `rg` in one line. They are also tested in today's state, in every shape and both `tools` forms, with the launchers `stack-intel init` writes, `uvx -p 3.14 'stack-intel[locked]@<version>'` and the same with `-p 3.15`, for the versions `0.3.0`, `0.3.0rc6`, `0.10.0rc10`, `0.3.0.post1` and `10.10.10rc10` (46 characters with `-p`), with and without Python files: the block stays within 1,135 characters, the session card within 641, the subagent card within 528 and the instructions within 988. A launcher much longer than these grows the texts; `doc-sync` writes them anyway and warns on standard error when one goes over its budget.
