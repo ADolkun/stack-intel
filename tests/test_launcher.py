@@ -46,42 +46,49 @@ def test_the_launcher_forms() -> None:
     assert P.text == "uvx -p 3.15 'stack-intel[locked]@latest'"
     assert P.offline == "uvx --offline -p 3.15 'stack-intel[locked]'"
     assert P.unlocked == "uvx -p 3.15 stack-intel@latest"
-    assert P.learned() == "uvx -p 3.15 'stack-intel[locked]=='$v"
-    assert P.learned(offline=True, locked=False) == "uvx --offline -p 3.15 stack-intel==$v"
+    assert P.learned() == "uvx -p 3.15 'stack-intel[locked]=='\"$v\""
+    assert P.learned(offline=True, locked=False) == 'uvx --offline -p 3.15 stack-intel=="$v"'
+    assert P.record == 'm="${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.15"'
     assert P.fetch == (
         "v=$(uvx -p 3.15 stack-intel@latest --version) && v=${v#stack-intel } && "
-        "if uvx -p 3.15 'stack-intel[locked]=='$v --version >/dev/null; then rm -f \"$m\"; "
-        'else mkdir -p "${m%/*}" && echo "$v" > "$m"; fi'
+        "{ e=$(uvx -p 3.15 'stack-intel[locked]=='\"$v\" --version 2>&1 >/dev/null) && how=locked || "
+        'case $e in *"No solution found"*) how=unlocked;; *) printf \'%s\\n\' "$e" >&2; false;; esac; } && '
+        'mkdir -p "${m%/*}" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m"'
     )
     assert P.refresh == f"({{ {P.fetch}; }} </dev/null >/dev/null 2>&1 &)"
 
 
-MARK = 'm="${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-unlocked"'
-NOTE = '[ -z "$v" ] || echo "stack-intel $v: its locked dependencies could not be installed; running it unlocked" >&2'
+RECORD = 'm="${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.14"'
+NOTE = (
+    '[ "$how" != unlocked ] || '
+    'echo "stack-intel $v: its locked dependencies could not be installed; running it unlocked" >&2'
+)
 
 
 def test_the_lines_per_site_kind() -> None:
     pick = (
-        'if v=$(cat "$m" 2>/dev/null); then set -- uvx --offline -p 3.14 stack-intel==$v; '
-        "else v=; set -- uvx --offline -p 3.14 'stack-intel[locked]'; fi"
+        'v= how=; { read -r v how <"$m"; } 2>/dev/null; case $how in '
+        "locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='\"$v\";; "
+        'unlocked) set -- uvx --offline -p 3.14 stack-intel=="$v";; '
+        "*) set -- uvx --offline -p 3.14 'stack-intel[locked]';; esac"
     )
     assert L.pick == pick
     assert (
         L.hook("hook stop")
-        == f'command -v uvx >/dev/null 2>&1 || exit 0; {MARK}; {pick}; {NOTE}; "$@" hook stop; exit 0'
+        == f'command -v uvx >/dev/null 2>&1 || exit 0; {RECORD}; {pick}; {NOTE}; "$@" hook stop; exit 0'
     )
     assert L.session_start("hook session-start") == (
-        f'command -v uvx >/dev/null 2>&1 || exit 0; {MARK}; {pick}; {NOTE}; "$@" hook session-start; {L.refresh}; '
+        f'command -v uvx >/dev/null 2>&1 || exit 0; {RECORD}; {pick}; {NOTE}; "$@" hook session-start; {L.refresh}; '
         "exit 0"
     )
     ready = f'{pick}; "$@" --version >/dev/null 2>&1 || {{ {{ {L.fetch}; }} >/dev/null 2>&1; {pick}; "$@" --version >/dev/null 2>&1; }}'
     assert L.ready == ready
     assert L.mcp() == [
         "-c",
-        f'{MARK}; {ready} && {{ {L.refresh}; {NOTE}; exec "$@" mcp; }}; '
+        f'{RECORD}; {ready} && {{ {L.refresh}; {NOTE}; exec "$@" mcp; }}; '
         f"echo 'stack-intel: no release in the cache starts; serving the latest one unlocked.' >&2; exec {L.unlocked} mcp",
     ]
-    assert L.git_hook("doc-impact").startswith(f"{MARK}; {ready} || {{ echo 'stack-intel: could not start (")
+    assert L.git_hook("doc-impact").startswith(f"{RECORD}; {ready} || {{ echo 'stack-intel: could not start (")
     assert L.git_hook("doc-impact").endswith(f'; skipped\'; exit 0; }}; {L.refresh}; {NOTE}; "$@" doc-impact')
 
 
@@ -123,7 +130,6 @@ def every_line(value: Launcher) -> str:
             f'launcher = "{value.text}"',
             value.hook("hook post-edit"),
             value.session_start("hook session-start"),
-            json.dumps(value.mcp()),
             value.git_hook("doc-impact --staged --fail-on-broken"),
             value.git_hook("doc-check", quiet=True),
             value.ci("doc-check"),
@@ -138,6 +144,8 @@ def every_line(value: Launcher) -> str:
 )
 def test_every_line_moves_with_its_python(old: Launcher, new: Launcher) -> None:
     assert launcher.move(every_line(old), new) == every_line(new)
+    entry = json.dumps({"command": "sh", "args": old.mcp()}, indent=2)
+    assert launcher.move(entry, new) == json.dumps({"command": "sh", "args": new.mcp()}, indent=2)
 
 
 @pytest.mark.parametrize("value", [L, P], ids=["base", "python"])
@@ -302,12 +310,12 @@ def test_ci_fails_when_it_cannot_learn_the_newest_release(fake_uvx: Path, tmp_pa
 def test_the_offline_lines_run_what_the_last_refresh_found_never_an_older_cached_release(
     fake_uvx: Path, tmp_path: Path
 ) -> None:
-    log, marker = tmp_path / "uvx.log", tmp_path / "cache" / "latest-unlocked"
+    log, record = tmp_path / "uvx.log", tmp_path / "cache" / "latest-3.14"
     fake_uvx_script.cache(log, "locked-1.0.0")
     start = sh(L.session_start("hook session-start"), fake_uvx, tmp_path, LOCKED_FAILS="1")
     assert start.stdout == "ran locked 1.0.0: --offline -p 3.14 stack-intel[locked] hook session-start\n"
-    fake_uvx_script.settled(log, marker)
-    assert marker.read_text() == "1.0.1\n"
+    fake_uvx_script.calls(log, 3)
+    wait_for(record, "1.0.1 unlocked\n")
     edit = sh(L.hook("hook post-edit"), fake_uvx, tmp_path, LOCKED_FAILS="1")
     assert (edit.stdout, edit.stderr) == (
         "ran unlocked 1.0.1: --offline -p 3.14 stack-intel==1.0.1 hook post-edit\n",
@@ -316,22 +324,56 @@ def test_the_offline_lines_run_what_the_last_refresh_found_never_an_older_cached
     server = sh(L.mcp()[1], fake_uvx, tmp_path, LOCKED_FAILS="1")
     assert server.stdout == "ran unlocked 1.0.1: --offline -p 3.14 stack-intel==1.0.1 mcp\n"
     assert server.stderr == NOTE_101
-    fake_uvx_script.settled(log, marker)
+    assert len(fake_uvx_script.calls(log, 8)) == 8, "the server's own refresh has run"
+    wait_for(record, "1.0.1 unlocked\n")
     fixed = sh(L.session_start("hook session-start"), fake_uvx, tmp_path)
     assert fixed.stdout.startswith("ran unlocked 1.0.1:"), "the record holds until a refresh finds the locked set"
-    for _ in range(100):
-        if not marker.exists():
-            break
-        subprocess.run(["sleep", "0.05"], check=True)
-    assert not marker.exists()
+    assert len(fake_uvx_script.calls(log, 11)) == 11
+    wait_for(record, "1.0.1 locked\n")
     assert sh(L.hook("hook stop"), fake_uvx, tmp_path).stdout == (
-        "ran locked 1.0.1: --offline -p 3.14 stack-intel[locked] hook stop\n"
+        "ran locked 1.0.1: --offline -p 3.14 stack-intel[locked]==1.0.1 hook stop\n"
+    )
+
+
+def wait_for(path: Path, text: str) -> None:
+    """``path`` holding ``text``: the fetch's last step, a rename, may land just after its last ``uvx`` call."""
+    for _ in range(200):
+        if path.exists() and path.read_text() == text:
+            return
+        subprocess.run(["sleep", "0.05"], check=True)
+    raise AssertionError(f"{path} never held {text!r}")
+
+
+def test_a_network_failure_leaves_the_record_as_it_was(fake_uvx: Path, tmp_path: Path) -> None:
+    record = write(tmp_path / "cache" / "latest-3.14", "1.0.0 unlocked\n")
+    out = sh(f"{L.record}; {L.fetch}", fake_uvx, tmp_path, LOCKED_NETWORK_FAILS="1")
+    assert out.returncode != 0
+    assert out.stderr == "error: Failed to fetch: `https://pypi.org/simple/attrs/`\n"
+    assert record.read_text() == "1.0.0 unlocked\n"
+
+
+def test_the_record_is_per_python(fake_uvx: Path, tmp_path: Path) -> None:
+    """A fetch for one ``-p`` whose locked set installs does not take another ``-p``'s unlocked record."""
+    newer = write(tmp_path / "cache" / "latest-3.15", "1.0.1 unlocked\n")
+    assert sh(f"{L.record}; {L.fetch}", fake_uvx, tmp_path).returncode == 0
+    assert (tmp_path / "cache" / "latest-3.14").read_text() == "1.0.1 locked\n"
+    assert newer.read_text() == "1.0.1 unlocked\n"
+    out = sh(P.hook("hook stop"), fake_uvx, tmp_path)
+    assert (out.stdout, out.stderr) == (
+        "ran unlocked 1.0.1: --offline -p 3.15 stack-intel==1.0.1 hook stop\n",
+        NOTE_101,
     )
 
 
 def test_the_mcp_server_downloads_the_newest_release_when_nothing_is_cached(fake_uvx: Path, tmp_path: Path) -> None:
     locked = sh(L.mcp()[1], fake_uvx, tmp_path)
-    assert (locked.stdout, locked.stderr) == ("ran locked 1.0.1: --offline -p 3.14 stack-intel[locked] mcp\n", "")
+    assert (locked.stdout, locked.stderr) == (
+        "ran locked 1.0.1: --offline -p 3.14 stack-intel[locked]==1.0.1 mcp\n",
+        "",
+    )
+    assert len(fake_uvx_script.calls(tmp_path / "uvx.log", 7)) == 7, "the server's refresh has run"
+    wait_for(tmp_path / "cache" / "latest-3.14", "1.0.1 locked\n")
+    (tmp_path / "cache" / "latest-3.14").unlink()
     (tmp_path / "uvx.log.cache" / "locked-1.0.1").unlink()
     unlocked = sh(L.mcp()[1], fake_uvx, tmp_path, LOCKED_FAILS="1")
     assert (unlocked.stdout, unlocked.stderr) == (
@@ -380,7 +422,7 @@ def test_the_proof_fetches_the_newest_release_once(
         "-p 3.15 stack-intel@latest --version",
         "-p 3.15 stack-intel[locked]==1.0.1 --version",
     ]
-    assert not (tmp_path / "cache" / "latest-unlocked").exists()
+    assert (tmp_path / "cache" / "latest-3.15").read_text() == "1.0.1 locked\n"
 
 
 def test_a_proof_whose_locked_set_cannot_install_records_the_version(
@@ -388,7 +430,7 @@ def test_a_proof_whose_locked_set_cannot_install_records_the_version(
 ) -> None:
     proof_env(monkeypatch, fake_uvx, tmp_path, LOCKED_FAILS="1")
     assert launcher.prove(L) is None
-    assert (tmp_path / "cache" / "latest-unlocked").read_text() == "1.0.1\n"
+    assert (tmp_path / "cache" / "latest-3.14").read_text() == "1.0.1 unlocked\n"
 
 
 def test_a_failed_proof_gives_uvs_error(fake_uvx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

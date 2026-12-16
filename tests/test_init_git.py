@@ -5,6 +5,7 @@ release."""
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -367,7 +368,12 @@ def test_with_nothing_cached_a_hook_line_fetches_the_newest_release_first(uvx: P
 def test_a_hook_line_that_cannot_start_does_not_refresh(uvx: Path, tmp_path: Path) -> None:
     assert run_line(hook_lines()["pre-commit"], uvx, tmp_path, OFFLINE_FAILS="1", FAILS="").returncode == 0
     subprocess.run(["sleep", "0.2"], check=True)
-    assert uvx_calls(tmp_path, 3) == [f"{OFFLINE} --version", LEARN, PROBE, f"{OFFLINE} --version"]
+    assert uvx_calls(tmp_path, 4) == [
+        f"{OFFLINE} --version",
+        LEARN,
+        PROBE,
+        "--offline -p 3.14 stack-intel[locked]==1.0.1 --version",
+    ]
 
 
 def test_the_real_lefthook_returns_while_the_refresh_still_runs(machine: Machine, tmp_path: Path) -> None:
@@ -568,10 +574,10 @@ def test_a_reformatted_workflow_still_upgrades_with_every_piece(
     github_remote(repo)
     origin_head(repo, "main")
     assert init(repo) == 0
-    unlocked = f"; {L.learned(locked=False)} doc-check"
     original = read(repo, WORKFLOW)
-    assert unlocked in original
-    reformatted = original.replace(unlocked, f"\n            {L.learned(locked=False)} doc-check")
+    unlocked = re.search(rf'unlocked"\n *{re.escape(L.learned(locked=False))} doc-check', original)
+    assert unlocked is not None
+    reformatted = original.replace(unlocked[0], f'unlocked"; {L.learned(locked=False)} doc-check')
     write(repo / WORKFLOW, reformatted)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "set up")

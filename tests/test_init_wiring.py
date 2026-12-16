@@ -13,7 +13,7 @@ from fixture_repo import hermetic_git, write
 from init_repos import committed_repo, earlier_release, scratch_repo, snapshot
 from markdown_it import MarkdownIt
 
-from stack_intel import launcher, repo_init, ts_bridge, wiring_json
+from stack_intel import launcher, repo_init, template_snapshots, ts_bridge, wiring_json
 from stack_intel.config import CONFIG_REL, parse_config
 from stack_intel.launcher import Launcher
 
@@ -446,6 +446,36 @@ def test_an_entry_equal_to_an_earlier_template_but_reformatted_is_replaced(
     assert "was edited" not in out
 
 
+def test_an_edited_entry_whose_command_an_earlier_release_wrote_takes_todays_command(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """rc6's SessionStart hook and server fetched a newer release only when nothing was cached; with only a
+    timeout or an env edited, each would stay on the cached release for good."""
+    rc6 = json.loads((template_snapshots.DIRECTORY / "0.3.0rc6" / template_snapshots.ENTRIES).read_text())
+    start = rc6["SessionStart"]
+    start["hooks"][0]["timeout"] = 30
+    server = {**rc6["mcp"], "env": {"A": "1"}}
+    settings = wiring_json.settings(L)
+    assert isinstance(settings["hooks"], dict)
+    settings["hooks"]["SessionStart"] = [start]
+    repo = repo_with(
+        tmp_path,
+        {
+            ".mcp.json": json.dumps({"mcpServers": {"stack-intel": server}}, indent=2) + "\n",
+            SETTINGS: json.dumps(settings, indent=2) + "\n",
+            launcher.RECORD_REL: launcher.record_text("0.3.0rc6"),
+        },
+    )
+    out = set_up_twice(repo, capsys)
+    assert data(repo, ".mcp.json") == {"mcpServers": {"stack-intel": {**wiring_json.mcp_entry(L), "env": {"A": "1"}}}}
+    hooks = data(repo, SETTINGS)
+    assert isinstance(hooks, dict)
+    assert hooks["hooks"]["SessionStart"] == [
+        {"hooks": [{"type": "command", "command": L.session_start("hook session-start"), "timeout": 30}]}
+    ]
+    assert "server 'stack-intel' was edited, so init replaced only the command an earlier release wrote" in out
+
+
 def test_an_entry_equal_to_the_current_template_but_reformatted_is_left_alone(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -568,9 +598,14 @@ def test_when_the_newest_locked_set_cannot_be_installed_every_line_runs_the_newe
 ) -> None:
     """An older release's locked set in the cache is never run once a refresh has seen the newer one."""
     cache(tmp_path, "locked-1.0.0")
-    marker = tmp_path / "user-cache" / "latest-unlocked"
+    record = tmp_path / "user-cache" / "latest-3.14"
     sh(lines["SessionStart"], tmp_path, fake_uvx, LOCKED_FAILS="1")
-    fake_uvx_script.settled(tmp_path / "uvx.log", marker)
+    calls(tmp_path, 3)
+    for _ in range(200):
+        if record.exists():
+            break
+        subprocess.run(["sleep", "0.05"], check=True)
+    assert record.read_text() == "1.0.1 unlocked\n"
     for event, args in (
         ("SessionStart", "hook session-start"),
         ("PostToolUse", "hook post-edit"),
@@ -605,7 +640,7 @@ def test_with_nothing_cached_the_server_fetches_the_newest_release_once_in_the_f
     if locked_fails:
         assert (out.stdout, out.stderr) == ("ran unlocked 1.0.1: --offline -p 3.14 stack-intel==1.0.1 mcp\n", NOTE)
     else:
-        assert (out.stdout, out.stderr) == (f"ran locked 1.0.1: {OFFLINE} mcp\n", "")
+        assert (out.stdout, out.stderr) == ("ran locked 1.0.1: --offline -p 3.14 stack-intel[locked]==1.0.1 mcp\n", "")
     assert calls(tmp_path, 6)[:3] == [f"{OFFLINE} --version", LEARN, PROBE]
 
 

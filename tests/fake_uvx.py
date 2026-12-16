@@ -7,7 +7,8 @@ release, and the bare ``stack-intel[locked]`` the newest release whose locked se
 ``stack-intel V``; any other command prints ``ran <locked|unlocked> V: <arguments>`` and exits ``$CHECK_EXIT``.
 
 Every call is logged to ``$UVX_LOG``. ``FAILS`` makes every call fail with ``$FAIL_MESSAGE``, ``OFFLINE_FAILS``
-every offline one, and ``LOCKED_FAILS`` the newest release's locked set, as a refused or yanked pin does.
+every offline one, ``LOCKED_FAILS`` the newest release's locked set, as a refused or yanked pin does, and
+``LOCKED_NETWORK_FAILS`` every online locked call, as a dropped connection does.
 """
 
 from __future__ import annotations
@@ -33,6 +34,10 @@ case "$*" in
   *) echo "error: not a stack-intel launcher: $*" >&2; exit 2;;
 esac
 if [ -n "$offline" ] && [ -n "$OFFLINE_FAILS" ]; then echo "error: offline: $*" >&2; exit 2; fi
+if [ "$kind" = locked ] && [ -z "$offline" ] && [ -n "$LOCKED_NETWORK_FAILS" ]; then
+  echo "error: Failed to fetch: \`https://pypi.org/simple/attrs/\`" >&2
+  exit 2
+fi
 if [ "$kind" = locked ] && [ -n "$LOCKED_FAILS" ] && [ "$v" = "$newest" ]; then
   echo "error: No solution found when resolving tool dependencies: stack-intel[locked]==$v cannot be used" >&2
   exit 1
@@ -73,15 +78,3 @@ def calls(log: Path, count: int = 0) -> list[str]:
             break
         subprocess.run(["sleep", "0.05"], check=True)
     return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
-
-
-def settled(log: Path, done: Path) -> None:
-    """Wait until ``done`` exists and the fake has logged no new call for a moment, so a detached ``REFRESH``
-    has finished."""
-    last = -1
-    for _ in range(200):
-        count = len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
-        if done.exists() and count == last:
-            return
-        last = count
-        subprocess.run(["sleep", "0.1"], check=True)

@@ -733,3 +733,15 @@ def test_the_routing_block_and_the_cards_read_only_what_the_v1_inputs_cover(shap
         "agents.launcher",
         "agents.tools",
     }
+
+
+@pytest.mark.parametrize("tools", ["mcp", "cli"])
+def test_the_block_gives_inits_launcher_its_unlocked_fallback(tools: str) -> None:
+    def block(launcher: str) -> str:
+        return agent_card.render_routing(
+            parse_config(f'[docs]\n[agents]\nlauncher = "{launcher}"\ntools = "{tools}"\n')
+        )
+
+    fallback = "If uv finds no solution for `stack-intel[locked]`, run `uvx -p 3.15 stack-intel@latest` with the same command.\n"
+    assert fallback in block("uvx -p 3.15 'stack-intel[locked]@latest'")
+    assert "no solution" not in block("uv run stack-intel")

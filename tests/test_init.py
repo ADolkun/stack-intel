@@ -600,11 +600,8 @@ def test_a_repository_rc6_set_up_moves_in_one_run(
     assert json.loads((repo / wiring_json.SETTINGS).read_text()) == wiring_json.settings(current)
     vscode = json.loads((repo / ".vscode" / "mcp.json").read_text())["servers"]["stack-intel"]
     entries = json.loads((template_snapshots.DIRECTORY / RC6 / template_snapshots.ENTRIES).read_text())
-    assert vscode == {
-        **entries["mcp-vscode"],
-        "args": ["-c", launcher.move(entries["mcp-vscode"]["args"][1], current)],
-        "env": {"A": "1"},
-    }
+    assert entries["mcp-vscode"]["args"] != current.mcp(), "rc6's server line, which never fetched a newer release"
+    assert vscode == {**wiring_json.vscode_entry(current), "env": {"A": "1"}}, "the command is today's, the env kept"
     assert (repo / wiring_git.WORKFLOW_REL).read_text() == wiring_git.workflow_text(current, None)
     assert (repo / wiring_git.LEFTHOOK_REL).read_text() == wiring_git.hooks_text(current)
     config = parse_config((repo / CONFIG_REL).read_text())

@@ -29,27 +29,28 @@ Bun installs TypeScript into a package cache of its own, new and empty for each 
 
 ## How `init` runs it
 
-Nothing is installed. `uvx stack-intel@latest init` runs the newest release with current dependencies, and every line it writes runs the release that ran it, with the dependencies that release was built and tested with:
+Nothing is installed. `uvx stack-intel@latest init` writes lines that name no version: each runs the latest release, with the dependencies that release was built and tested with, so a new release reaches the repository, CI included, without a commit:
 
 ```sh
-uvx -p 3.14 'stack-intel[locked]@<version>' <command>
+uvx -p 3.14 'stack-intel[locked]@latest' <command>
 ```
 
 - **`[locked]`** pins each dependency to the version the release was tested with ([the locked extra](#the-locked-extra)), so every caller on every machine runs the same set, online and offline.
 - **`-p 3.14`** asks uv for the Python the release supports, which uv downloads when none is installed. When the backend's `.python-version` names a newer Python, the lines ask for that one, so the analyzer can parse the backend's syntax.
-- **`<version>`** is the release that ran `init`, recorded in `.stack-intel/init.toml`. Running `uvx stack-intel@latest init` again moves it in every line at once ([Upgrade](getting-started.md#5-upgrade)), so a new release reaches CI and the hooks in a commit of its own, never unannounced.
+- **No line runs an older release than the newest it can know of.** A line that runs online (CI) first asks the index for the newest version (`uvx -p 3.14 stack-intel@latest --version`) and runs exactly that version locked. A line that runs offline (the hooks, the MCP server, the git hooks) runs the version a background fetch last recorded for its Python, in `~/.cache/stack-intel/latest-3.14` (under `STACK_INTEL_CACHE_DIR` when set); the fetch runs at each session start and at each start of the server and the git hooks, and nothing waits for it. Before the first record, an offline line runs the newest locked release in uv's cache.
+- **`.stack-intel/init.toml`** records the release that last ran `init`. A later `init` moves only what changes with the repository, such as the `-p`; an older release refuses to run `init` in a repository a newer one set up.
 
-The same launcher is `[agents] launcher` in the config, which the routing block and the cards name, so an agent runs `uvx -p 3.14 'stack-intel[locked]@<version>' doc-check` from any directory. Each caller runs it its own way:
+The same launcher is `[agents] launcher` in the config, which the routing block and the cards name, so an agent runs `uvx -p 3.14 'stack-intel[locked]@latest' doc-check` from any directory. Each caller runs it its own way:
 
-| Caller | How it runs | Without uv, or before the release is in uv's cache |
+| Caller | How it runs | Without uv, or before anything is in uv's cache |
 | --- | --- | --- |
-| Claude Code hooks | from uv's cache (`uvx --offline …`), never downloading inside a hook ([Claude Code hooks](agents.md#claude-code-hooks)) | print nothing and exit 0; SessionStart fetches the release in the background |
-| MCP server | from uv's cache, after one download the first time ([MCP client entry](#mcp-client-entry)) | downloads it once |
-| git hooks | from uv's cache, after one download the first time ([Git hooks](agents.md#git-hooks-lefthook)) | pass with a note: CI is the gate |
-| CI | after `astral-sh/setup-uv` ([CI](agents.md#ci)) | uv is installed by the job |
+| Claude Code hooks | from uv's cache (`uvx --offline …`), never downloading inside a hook ([Claude Code hooks](agents.md#claude-code-hooks)) | print nothing and exit 0; SessionStart fetches the latest release in the background |
+| MCP server | from uv's cache, after one fetch in the foreground the first time ([MCP client entry](#mcp-client-entry)) | fetches it once; without the network, serves `uvx -p 3.14 stack-intel@latest` with a warning |
+| git hooks | from uv's cache, after one fetch in the foreground the first time ([Git hooks](agents.md#git-hooks-lefthook)) | pass with a note: CI is the gate |
+| CI | after `astral-sh/setup-uv` ([CI](agents.md#ci)) | uv is installed by the job; a failure to learn the newest version fails the job |
 | an agent's shell | the launcher as written | uv's own message |
 
-Before it writes a line, `init` runs the launcher once (`--version`), which also puts the release into uv's cache, so the hooks work from the first edit. When that fails (no network on a new machine, a uv setting that contradicts a pin), it writes no such line and prints uv's first error line. `init` started from a checkout or a git URL, rather than a release, writes none either: no line could run what it is.
+Before it writes a line, `init` runs the fetch once, which also puts the latest release into uv's cache, so the hooks work from the first edit. When that fails (no network on a new machine), it writes no such line and prints uv's first error line. `init` started from a checkout or a git URL writes the same lines, since they run PyPI's release, not the build that ran it.
 
 ### The locked extra
 
@@ -65,21 +66,19 @@ The extra is generated when the release is built and is not in the repository's 
 
 ### When the locked set cannot be installed
 
-The locked form stops installing when uv refuses one of its pins: a pinned version was yanked from PyPI (uv refuses a yanked version even under `==`), or uv's settings on one machine contradict a pin, such as a `UV_CONSTRAINT` file or a `UV_EXCLUDE_NEWER` date in the environment or in `uv.toml`. A constraint that refuses one pin leaves the same release with current dependencies installable; a `UV_EXCLUDE_NEWER` date before the release's own upload usually does not, since the release pins `ty` exactly and sets lower bounds for the rest, so then nothing below starts, the MCP server included. `init` runs the launcher once before it writes a line that uses it, so on such a machine it writes none and says why, with uv's first error line. On a machine where it stops later, each caller does this:
+The locked form stops installing when uv finds no solution for one of its pins: a pinned version was yanked from PyPI (uv refuses a yanked version even under `==`), has no wheel for the Python, or uv's settings on one machine contradict it, such as a `UV_CONSTRAINT` file or a `UV_EXCLUDE_NEWER` date in the environment or in `uv.toml`. A constraint that refuses one pin leaves the same release with current dependencies installable; a `UV_EXCLUDE_NEWER` date before the release's own upload usually does not, since the release pins `ty` exactly and sets lower bounds for the rest. Left to itself, uv would then resolve a bare `'stack-intel[locked]'` to an older release whose set installs, so no line asks it that way once a fetch has run: each runs the newest version, unlocked, and says so:
 
 | Caller | What it does |
 | --- | --- |
-| Claude Code hooks | nothing; they print nothing and exit 0 |
-| MCP server | serves the same release with current dependencies, with a warning on standard error |
-| git hooks | pass, with a note that names `uvx stack-intel@latest init` |
-| CI | runs the same release with current dependencies and a warning annotation; it fails only on findings, or when that cannot start either |
-| the routing block and the cards (an agent's shell) | fail with uv's message, which names the package |
+| Claude Code hooks, MCP server, git hooks | run that version with current dependencies, with the note `stack-intel <version>: its locked dependencies could not be installed; running it unlocked` on standard error |
+| CI | prints uv's error, writes the same note as a `::warning::` annotation and runs that version with current dependencies; it fails only on findings |
+| the routing block and the cards (an agent's shell) | the locked launcher fails with uv's message; the routing block gives the unlocked command to run instead, `uvx -p 3.14 stack-intel@latest` |
 
-For a yanked pin, the fix is a patch release with a fresh set: run `uvx stack-intel@latest init` once it is out. For your own uv settings, leave stack-intel out of them, or unset them where the hooks run.
+Only uv's `No solution found` counts: a network failure while fetching leaves the lines on the version they ran. Once a patch release carries a fresh set, or your settings change, the next fetch records the locked form again and the note stops. No `init` is needed. When even the unlocked release cannot start, the hooks print nothing, the git hooks pass with a note, the MCP server fails to start, and CI fails.
 
 ## MCP client entry
 
-`init` registers the server in the repository's `.mcp.json` (Claude Code, Copilot CLI), creating the file when there is none, and in `.github/mcp.json` (Copilot CLI) and `.vscode/mcp.json` (VS Code, as `servers` with `"type": "stdio"`) when they exist. It adds the entry to the file as text, so the rest of the file keeps its bytes; a file with comments or trailing commas is left as it is and the entry printed to paste. By hand, with your release in place of `0.3.0`:
+`init` registers the server in the repository's `.mcp.json` (Claude Code, Copilot CLI), creating the file when there is none, and in `.github/mcp.json` (Copilot CLI) and `.vscode/mcp.json` (VS Code, as `servers` with `"type": "stdio"`) when they exist. It adds the entry to the file as text, so the rest of the file keeps its bytes; a file with comments or trailing commas is left as it is and the entry printed to paste. By hand:
 
 ```json
 {
@@ -88,14 +87,14 @@ For a yanked pin, the fix is a patch release with a fresh set: run `uvx stack-in
       "command": "sh",
       "args": [
         "-c",
-        "m=\"${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-unlocked\"; if v=$(cat \"$m\" 2>/dev/null); then set -- uvx --offline -p 3.14 stack-intel==$v; else v=; set -- uvx --offline -p 3.14 'stack-intel[locked]'; fi; \"$@\" --version >/dev/null 2>&1 || { { v=$(uvx -p 3.14 stack-intel@latest --version) && v=${v#stack-intel } && if uvx -p 3.14 'stack-intel[locked]=='$v --version >/dev/null; then rm -f \"$m\"; else mkdir -p \"${m%/*}\" && echo \"$v\" > \"$m\"; fi; } >/dev/null 2>&1; if v=$(cat \"$m\" 2>/dev/null); then set -- uvx --offline -p 3.14 stack-intel==$v; else v=; set -- uvx --offline -p 3.14 'stack-intel[locked]'; fi; \"$@\" --version >/dev/null 2>&1; } && { ({ v=$(uvx -p 3.14 stack-intel@latest --version) && v=${v#stack-intel } && if uvx -p 3.14 'stack-intel[locked]=='$v --version >/dev/null; then rm -f \"$m\"; else mkdir -p \"${m%/*}\" && echo \"$v\" > \"$m\"; fi; } </dev/null >/dev/null 2>&1 &); [ -z \"$v\" ] || echo \"stack-intel $v: its locked dependencies could not be installed; running it unlocked\" >&2; exec \"$@\" mcp; }; echo 'stack-intel: no release in the cache starts; serving the latest one unlocked.' >&2; exec uvx -p 3.14 stack-intel@latest mcp"
+        "m=\"${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.14\"; v= how=; { read -r v how <\"$m\"; } 2>/dev/null; case $how in locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='\"$v\";; unlocked) set -- uvx --offline -p 3.14 stack-intel==\"$v\";; *) set -- uvx --offline -p 3.14 'stack-intel[locked]';; esac; \"$@\" --version >/dev/null 2>&1 || { { v=$(uvx -p 3.14 stack-intel@latest --version) && v=${v#stack-intel } && { e=$(uvx -p 3.14 'stack-intel[locked]=='\"$v\" --version 2>&1 >/dev/null) && how=locked || case $e in *\"No solution found\"*) how=unlocked;; *) printf '%s\\n' \"$e\" >&2; false;; esac; } && mkdir -p \"${m%/*}\" && printf '%s %s\\n' \"$v\" \"$how\" >\"$m.$$\" && mv -f \"$m.$$\" \"$m\"; } >/dev/null 2>&1; v= how=; { read -r v how <\"$m\"; } 2>/dev/null; case $how in locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='\"$v\";; unlocked) set -- uvx --offline -p 3.14 stack-intel==\"$v\";; *) set -- uvx --offline -p 3.14 'stack-intel[locked]';; esac; \"$@\" --version >/dev/null 2>&1; } && { ({ v=$(uvx -p 3.14 stack-intel@latest --version) && v=${v#stack-intel } && { e=$(uvx -p 3.14 'stack-intel[locked]=='\"$v\" --version 2>&1 >/dev/null) && how=locked || case $e in *\"No solution found\"*) how=unlocked;; *) printf '%s\\n' \"$e\" >&2; false;; esac; } && mkdir -p \"${m%/*}\" && printf '%s %s\\n' \"$v\" \"$how\" >\"$m.$$\" && mv -f \"$m.$$\" \"$m\"; } </dev/null >/dev/null 2>&1 &); [ \"$how\" != unlocked ] || echo \"stack-intel $v: its locked dependencies could not be installed; running it unlocked\" >&2; exec \"$@\" mcp; }; echo 'stack-intel: no release in the cache starts; serving the latest one unlocked.' >&2; exec uvx -p 3.14 stack-intel@latest mcp"
       ]
     }
   }
 }
 ```
 
-The script starts the release `init` recorded with its [locked](#the-locked-extra) dependencies from uv's cache, after one download the first time (`uvx --offline … --version || uvx … --version`), so once cached the server never needs the network to start. When the locked set cannot be installed it prints a warning to standard error and serves the same release with current dependencies (`uvx -p 3.14 stack-intel@0.3.0 mcp`), since a server that does not start takes the tools from everyone ([When the locked set cannot be installed](#when-the-locked-set-cannot-be-installed)). `exec` makes the server the process the client holds. The launcher names no repository path, so it works from any subdirectory the client starts it in. Running `init` again with a newer release moves the version in the entry, whatever shape you gave it.
+The script starts, from uv's cache, the version the last fetch recorded in `latest-3.14`, with its [locked](#the-locked-extra) dependencies or, when they cannot be installed, without them and with a note on standard error ([When the locked set cannot be installed](#when-the-locked-set-cannot-be-installed)). When that does not start (the first run, a cleaned cache) it fetches once in the foreground, so once cached the server never needs the network to start; each start also fetches in the background for the next one. When nothing starts offline it serves `uvx -p 3.14 stack-intel@latest mcp` with a warning, since a server that does not start takes the tools from everyone. `exec` makes the server the process the client holds. The launcher names no repository path, so it works from any subdirectory the client starts it in. A new release reaches the server at its next start, with no change to the entry.
 
 The server serves the repository that contains the current directory; `--repo-root PATH` names another. Clients show the tools as `mcp__stack-intel__<tool>` (Claude Code) or under the server name `stack-intel`. Claude Code starts a server from a project's `.mcp.json` only once you approve it, which it asks for at the first session in the repository; until then `claude mcp list` shows it as pending approval.
 

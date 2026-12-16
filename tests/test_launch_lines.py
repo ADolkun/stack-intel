@@ -42,7 +42,18 @@ GUIDE = "# Guide\n\nBack to the [README](../README.md).\n"
 CONFIG = '[docs]\nscope = ["README.md", "docs/**/*.md"]\n'
 WARM_S = 300.0
 
-pytestmark = pytest.mark.skipif(not WHEEL_DIR, reason=f"{WHEEL_DIR_ENV} does not name a wheel directory")
+needs_wheel = pytest.mark.skipif(not WHEEL_DIR, reason=f"{WHEEL_DIR_ENV} does not name a wheel directory")
+
+
+def _has_python_314() -> bool:
+    uv = shutil.which("uv")
+    return uv is not None and subprocess.run([uv, "python", "find", "3.14"], capture_output=True).returncode == 0
+
+
+# The stand-in releases need no wheel of stack-intel: uv and a Python 3.14 it can find without a download.
+needs_uv = pytest.mark.skipif(
+    shutil.which("uvx") is None or not _has_python_314(), reason="uvx or a Python 3.14 is missing"
+)
 
 
 def _wheel() -> Path:
@@ -142,6 +153,7 @@ def warmed(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Warmed]:
     yield Warmed(uv, took, out)
 
 
+@needs_wheel
 def test_a_cold_post_tool_use_line_exits_0_and_prints_nothing(tmp_path: Path) -> None:
     uv = _uv(tmp_path)
     out = uv.hook("PostToolUse", "cold", DOC)
@@ -149,6 +161,7 @@ def test_a_cold_post_tool_use_line_exits_0_and_prints_nothing(tmp_path: Path) ->
     assert not uv.cached(), "a hook must not download"
 
 
+@needs_wheel
 def test_the_session_start_line_returns_and_leaves_the_cache_warm(warmed: Warmed) -> None:
     assert (warmed.session_start.returncode, warmed.session_start.stdout) == (0, "")
     assert warmed.session_start_s < 30
@@ -160,6 +173,7 @@ def _break_the_guide(uv: Uv, session: str) -> None:
     (uv.repo / DOC).write_text("# Guide\n\nSee [the missing page](missing.md).\n", encoding="utf-8")
 
 
+@needs_wheel
 def test_the_warm_lines_run_the_hooks(warmed: Warmed) -> None:
     uv = warmed.uv
     _break_the_guide(uv, "warm-2")
@@ -172,6 +186,7 @@ def test_the_warm_lines_run_the_hooks(warmed: Warmed) -> None:
     (uv.repo / DOC).write_text(GUIDE, encoding="utf-8")
 
 
+@needs_wheel
 def test_the_offline_line_still_runs_after_uv_sees_newer_dependencies(warmed: Warmed) -> None:
     """A metadata-only resolve elsewhere in the same cache moves what uv knows of uvicorn; the locked line
     keeps its own set and still starts offline."""
@@ -220,6 +235,7 @@ def _initialize(uv: Uv, **extra: str) -> dict[str, object]:
         server.wait()
 
 
+@needs_wheel
 def test_the_mcp_line_answers_initialize(warmed: Warmed) -> None:
     answer = _initialize(warmed.uv)
     result = answer["result"]
@@ -244,6 +260,7 @@ def _wait_for(path: Path, text: str) -> None:
         time.sleep(0.2)
 
 
+@needs_wheel
 def test_when_the_locked_set_cannot_be_installed_every_line_runs_the_newest_release_unlocked(
     warmed: Warmed, tmp_path: Path
 ) -> None:
@@ -258,10 +275,10 @@ def test_when_the_locked_set_cannot_be_installed_every_line_runs_the_newest_rele
     constraint = write(tmp_path / "constraints.txt", f"idna!={idna}\n")
     refuse = {"UV_CONSTRAINT": str(constraint)}
     assert uv.sh(f"uvx -p 3.14 'stack-intel[locked]=={version}' --version", **refuse).returncode != 0
-    marker = Path(uv.env["STACK_INTEL_CACHE_DIR"]) / "latest-unlocked"
+    marker = Path(uv.env["STACK_INTEL_CACHE_DIR"]) / "latest-3.14"
     try:
         assert uv.sh(uv.at.session_start("--version"), **refuse).returncode == 0
-        _wait_for(marker, f"{version}\n")
+        _wait_for(marker, f"{version} unlocked\n")
         note = f"stack-intel {version}: its locked dependencies could not be installed; running it unlocked"
         for name, line in _lines(uv.at, "--version").items():
             out = uv.sh(line, **refuse)
@@ -275,7 +292,7 @@ def test_when_the_locked_set_cannot_be_installed_every_line_runs_the_newest_rele
         result = answer["result"]
         assert isinstance(result, dict) and result["serverInfo"]["name"] == "stack-intel"
     finally:
-        _wait_for(marker, f"{version}\n")
+        _wait_for(marker, f"{version} unlocked\n")
         marker.unlink()
 
 
@@ -334,91 +351,101 @@ def _list(root: Path, project: str, wheels: list[str]) -> None:
     write(root / "simple" / project / "index.html", f"<!DOCTYPE html>\n<html><body>\n{links}</body></html>\n")
 
 
-def test_the_offline_line_runs_the_cached_release_while_the_index_lists_an_uncached_one(tmp_path: Path) -> None:
-    """A ``REFRESH`` that read the index and died before the download leaves uv's cached index naming a release
-    whose locked set is not in the cache. The offline line names no version, so it still runs the cached one."""
+@dataclass
+class _StandIn:
+    """A local index of stand-in releases, and ``sh`` against it with a uv cache of its own."""
+
+    root: Path
+    env: dict[str, str]
+
+    def run(self, line: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["/bin/sh", "-c", line], capture_output=True, text=True, env=self.env, timeout=WARM_S, check=False
+        )
+
+
+@pytest.fixture
+def stand_in(tmp_path: Path) -> Iterator[_StandIn]:
     uvx = shutil.which("uvx")
     assert uvx is not None, "uvx is not on PATH"
     root = tmp_path / "index"
-    files = root / "files"
-    files.mkdir(parents=True)
-    first = _standin_release(files, "1.0.0").name
-    depa = _standin_wheel(files, "depa", "1.0", {"depa/__init__.py": ""}).name
-    _list(root, "depa", [depa])
-    _list(root, "stack-intel", [first])
+    (root / "files").mkdir(parents=True)
     server, url = _serve(root)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("UV_")}
+    env |= {
+        "UV_CACHE_DIR": str(tmp_path / "uv-cache"),
+        "UV_DEFAULT_INDEX": url,
+        "UV_NO_CONFIG": "1",
+        "UV_PYTHON_DOWNLOADS": "never",
+        "STACK_INTEL_CACHE_DIR": str(tmp_path / "cache"),
+        "PATH": f"{Path(uvx).parent}:/usr/bin:/bin",
+    }
     try:
-        env = {key: value for key, value in os.environ.items() if not key.startswith("UV_")}
-        env |= {
-            "UV_CACHE_DIR": str(tmp_path / "uv-cache"),
-            "UV_DEFAULT_INDEX": url,
-            "UV_NO_CONFIG": "1",
-            "UV_PYTHON_DOWNLOADS": "never",
-            "PATH": f"{Path(uvx).parent}:/usr/bin:/bin",
-        }
-
-        def run(line: str) -> subprocess.CompletedProcess[str]:
-            return subprocess.run(
-                ["/bin/sh", "-c", line], capture_output=True, text=True, env=env, timeout=WARM_S, check=False
-            )
-
-        at = Launcher()
-        fetched = run(f"{at.text} --version")
-        assert (fetched.returncode, fetched.stdout) == (0, "stack-intel 1.0.0\n"), fetched.stderr
-        _list(root, "stack-intel", [first, "stack_intel-1.0.1-py3-none-any.whl"])
-        died = run(f"{at.text} --version")
-        assert died.returncode != 0, "the listed 1.0.1 has no wheel to download"
-        offline = run(f"{at.offline} --version")
-        assert (offline.returncode, offline.stdout) == (0, "stack-intel 1.0.0\n"), offline.stderr
+        yield _StandIn(root, env)
     finally:
         server.shutdown()
         server.server_close()
 
 
-def test_the_lines_run_the_newest_stand_in_unlocked_when_its_locked_pin_is_refused(tmp_path: Path) -> None:
-    """1.0.1 pins ``depa`` 1.1, which a constraint refuses; 1.0.0 pins 1.0, which installs, and is cached
-    locked. Every line runs 1.0.1 unlocked, never 1.0.0."""
-    uvx = shutil.which("uvx")
-    assert uvx is not None, "uvx is not on PATH"
-    root = tmp_path / "index"
-    files = root / "files"
-    files.mkdir(parents=True)
+def _refused_newest(index: _StandIn, constraint: Path) -> None:
+    """1.0.0 pins ``depa`` 1.0, which installs; 1.0.1 pins 1.1, which ``constraint`` refuses."""
+    files = index.root / "files"
     releases = [_standin_release(files, "1.0.0", "1.0").name, _standin_release(files, "1.0.1", "1.1").name]
     deps = [_standin_wheel(files, "depa", version, {"depa/__init__.py": ""}).name for version in ("1.0", "1.1")]
-    _list(root, "depa", deps)
-    _list(root, "stack-intel", releases)
-    constraint = write(tmp_path / "constraints.txt", "depa!=1.1\n")
-    server, url = _serve(root)
-    try:
-        env = {key: value for key, value in os.environ.items() if not key.startswith("UV_")}
-        env |= {
-            "UV_CACHE_DIR": str(tmp_path / "uv-cache"),
-            "UV_DEFAULT_INDEX": url,
-            "UV_NO_CONFIG": "1",
-            "UV_PYTHON_DOWNLOADS": "never",
-            "UV_CONSTRAINT": str(constraint),
-            "STACK_INTEL_CACHE_DIR": str(tmp_path / "cache"),
-            "PATH": f"{Path(uvx).parent}:/usr/bin:/bin",
-        }
+    _list(index.root, "depa", deps)
+    _list(index.root, "stack-intel", releases)
+    write(constraint, "depa!=1.1\n")
+    index.env["UV_CONSTRAINT"] = str(constraint)
 
-        def run(line: str) -> subprocess.CompletedProcess[str]:
-            return subprocess.run(
-                ["/bin/sh", "-c", line], capture_output=True, text=True, env=env, timeout=WARM_S, check=False
-            )
 
-        at = Launcher()
-        older = run("uvx -p 3.14 'stack-intel[locked]==1.0.0' --version")
-        assert older.stdout == "stack-intel 1.0.0\n", older.stderr
-        assert run(f"{at.offline} --version").stdout == "stack-intel 1.0.0\n", "1.0.0 is the cached locked release"
-        note = "stack-intel 1.0.1: its locked dependencies could not be installed; running it unlocked"
-        ci = run(at.ci("--version"))
-        assert ci.stdout == f"::warning::{note}\nstack-intel 1.0.1\n", ci.stderr
-        assert run(at.session_start("--version")).returncode == 0
-        _wait_for(tmp_path / "cache" / "latest-unlocked", "1.0.1\n")
-        for name, line in _lines(at, "--version").items():
-            out = run(line)
-            assert out.stdout.endswith("stack-intel 1.0.1\n") and "1.0.0" not in out.stdout, (name, out.stderr)
-            assert note in out.stdout + out.stderr, name
-    finally:
-        server.shutdown()
-        server.server_close()
+@needs_uv
+def test_the_offline_line_runs_the_cached_release_while_the_index_lists_an_uncached_one(stand_in: _StandIn) -> None:
+    """A ``REFRESH`` that read the index and died before the download leaves uv's cached index naming a release
+    whose locked set is not in the cache. The offline line names no version, so it still runs the cached one."""
+    files = stand_in.root / "files"
+    first = _standin_release(files, "1.0.0").name
+    _list(stand_in.root, "depa", [_standin_wheel(files, "depa", "1.0", {"depa/__init__.py": ""}).name])
+    _list(stand_in.root, "stack-intel", [first])
+    at = Launcher()
+    fetched = stand_in.run(f"{at.text} --version")
+    assert (fetched.returncode, fetched.stdout) == (0, "stack-intel 1.0.0\n"), fetched.stderr
+    _list(stand_in.root, "stack-intel", [first, "stack_intel-1.0.1-py3-none-any.whl"])
+    died = stand_in.run(f"{at.text} --version")
+    assert died.returncode != 0, "the listed 1.0.1 has no wheel to download"
+    offline = stand_in.run(f"{at.offline} --version")
+    assert (offline.returncode, offline.stdout) == (0, "stack-intel 1.0.0\n"), offline.stderr
+
+
+@needs_uv
+def test_the_lines_run_the_newest_stand_in_unlocked_when_its_locked_pin_is_refused(
+    stand_in: _StandIn, tmp_path: Path
+) -> None:
+    """1.0.0 is cached locked; 1.0.1's locked pin is refused. Every line runs 1.0.1 unlocked, never 1.0.0."""
+    _refused_newest(stand_in, tmp_path / "constraints.txt")
+    at = Launcher()
+    older = stand_in.run("uvx -p 3.14 'stack-intel[locked]==1.0.0' --version")
+    assert older.stdout == "stack-intel 1.0.0\n", older.stderr
+    assert stand_in.run(f"{at.offline} --version").stdout == "stack-intel 1.0.0\n", "the cached locked release"
+    note = "stack-intel 1.0.1: its locked dependencies could not be installed; running it unlocked"
+    ci = stand_in.run(at.ci("--version"))
+    assert ci.stdout == f"::warning::{note}\nstack-intel 1.0.1\n", ci.stderr
+    assert "No solution found" in ci.stderr, "uv's reason is in the log"
+    assert stand_in.run(at.session_start("--version")).returncode == 0
+    _wait_for(tmp_path / "cache" / "latest-3.14", "1.0.1 unlocked\n")
+    for name, line in _lines(at, "--version").items():
+        out = stand_in.run(line)
+        assert out.stdout.endswith("stack-intel 1.0.1\n") and "1.0.0" not in out.stdout, (name, out.stderr)
+        assert note in out.stdout + out.stderr, name
+
+
+@needs_uv
+def test_the_agents_locked_launcher_fails_rather_than_run_an_older_release(stand_in: _StandIn, tmp_path: Path) -> None:
+    """``[agents] launcher`` names no version and cannot learn one first. uv pins ``@latest`` to the newest
+    final release before it resolves the extra, so a refused locked pin fails the command; it never falls back
+    to 1.0.0 (the bare ``'stack-intel[locked]'`` does). The agent then runs the unlocked fallback the docs give.
+    (While an index holds only pre-releases, as PyPI did up to 0.3.0rc6, uv 0.13.15 does not pin ``@latest``
+    and does fall back.)"""
+    _refused_newest(stand_in, tmp_path / "constraints.txt")
+    out = stand_in.run(f"{Launcher().text} --version")
+    assert out.returncode != 0 and "1.0.0" not in out.stdout, out.stdout
+    assert stand_in.run(f"{Launcher().unlocked} --version").stdout == "stack-intel 1.0.1\n"

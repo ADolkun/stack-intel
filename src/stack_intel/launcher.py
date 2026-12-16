@@ -10,10 +10,11 @@ latest release online. ``init`` writes a launcher only when it can stand behind 
 - the launcher starts (``prove``: one ``L --version``, which also fills uv's cache, so the hooks work from the
   first edit).
 
-The line builders give each caller's behaviour when uv is missing, offline before the first download, or the
-locked set cannot be installed (a yanked pin, or the user's own ``UV_CONSTRAINT``): hooks stay silent, git
-hooks pass with a note, CI and the MCP server run the latest release unlocked. ``.stack-intel/init.toml``
-records the release that last ran ``init``; no line runs it.
+The line builders give each caller's behaviour when uv is missing, or offline before the first download: hooks
+stay silent, git hooks pass with a note, the MCP server serves the latest release unlocked with a warning, CI
+fails. When the newest release's locked set cannot be installed (a yanked pin, a pin with no wheel for the
+Python, or the user's own ``UV_CONSTRAINT``), every line runs that release unlocked, with a note.
+``.stack-intel/init.toml`` records the release that last ran ``init``; no line runs it.
 """
 
 from __future__ import annotations
@@ -60,25 +61,27 @@ HEADER = "# Written by stack-intel init"
 # optional `-p N.M`, then
 # - the locked spelling, at `latest` or a version (rc6 named the release that ran `init`), with no version after
 #   `--offline` (the newest release in uv's cache: an offline `@latest` fails while the cached index lists a
-#   release whose locked set is not downloaded), or at the version a line learned (`…=='$v`);
+#   release whose locked set is not downloaded), or at the version a line learned (`…=='"$v"`);
 # - the unlocked spelling at a version, at `latest` after a `-p` (so a message such as
 #   `uvx stack-intel@latest init` is not one), or at the version a line learned. The unlocked spelling at a
 #   version is `init`'s only on a line that also holds a locked one; anywhere else it is someone's own pin.
 # A version starts with a digit and ends with a letter or digit, so a sentence's period is not part of it.
 _VERSION = r"\d(?:[\w.!+-]*\w)?"
-_LEARNED = "$v"
 _PATTERN = re.compile(
     r"(?<![\w./-])uvx(?P<offline>[ \t]+--offline)?(?:[ \t]+-p[ \t]+(?P<python>\d+\.\d+))?[ \t]+"
     rf"(?:(?P<locked>'{PACKAGE}\[{EXTRA}\](?:@(?:{LATEST}|{_VERSION})|(?(offline)|(?!)))'"
-    rf"|'{PACKAGE}\[{EXTRA}\]=='\$v(?![\w.-]))"
+    rf"|'{PACKAGE}\[{EXTRA}\]=='\"\$v\")"
     rf"|(?P<unlocked>{PACKAGE}@(?:(?P<pin>{_VERSION})|(?(python){LATEST}(?![\w.-])|(?!)))"
-    rf"|{PACKAGE}==\$v(?![\w.-])))"
+    rf"|{PACKAGE}==\"\$v\"))"
 )
-# Where a line's background fetch leaves the version whose locked set could not be installed, for the offline
-# lines to run unlocked. stack-intel's user cache (`ts_bridge.cache_dir`); one file for every `-p`, since a line
-# cannot move a literal Python in a path.
-_MARK = 'm="${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-unlocked"'
-_NOTE = '[ -z "$v" ] || echo "stack-intel $v: its locked dependencies could not be installed; running it unlocked" >&2'
+# Where a line's background fetch records the newest version and how it runs (`1.0.1 locked`, `1.0.1 unlocked`)
+# for the offline lines: stack-intel's user cache (`ts_bridge.cache_dir`), a file per `-p`, which `move` moves
+# with the launchers.
+_RECORD_FILE = re.compile(r'(?<=/stack-intel\}/latest-)\d+\.\d+(?=")')
+_NOTE = (
+    '[ "$how" != unlocked ] || '
+    'echo "stack-intel $v: its locked dependencies could not be installed; running it unlocked" >&2'
+)
 # A stack-intel release named in a command or a pin: the name (with any extras) followed by a version
 # specifier or an `@` version or URL, or the name as the value of uv's `--from`.
 _RELEASE_NAMED = re.compile(
@@ -99,8 +102,13 @@ class Launcher:
     No line runs a release older than the newest it can know of: an online line asks the index for the newest
     version (``U --version``, unlocked, which does not backtrack to an older release when that version's
     locked set cannot be installed) and runs exactly that version, locked, else unlocked with a note; an
-    offline line runs the newest locked release in uv's cache, or the version the last fetch found it could
-    only run unlocked."""
+    offline line runs the version the last fetch recorded, locked or unlocked as it found, and the newest
+    locked release in uv's cache only before the first record.
+
+    The record is per ``-p``, not per uv configuration: two repositories on the same Python whose uv
+    configurations differ (a constraint in one) can flip it between locked and unlocked. Each line still runs
+    the newest version, and the MCP server and the git hooks fetch again when the recorded form does not
+    start."""
 
     python: str | None = BASE
 
@@ -118,7 +126,7 @@ class Launcher:
 
     def learned(self, *, offline: bool = False, locked: bool = True) -> str:
         """The version a line learned, in ``$v``, locked or unlocked."""
-        package = f"'{PACKAGE}[{EXTRA}]=='$v" if locked else f"{PACKAGE}==$v"
+        package = f"'{PACKAGE}[{EXTRA}]=='\"$v\"" if locked else f'{PACKAGE}=="$v"'
         return " ".join(["uvx", *self._options(offline), package])
 
     @property
@@ -137,14 +145,21 @@ class Launcher:
         return self.spelled(locked=False)
 
     @property
+    def record(self) -> str:
+        """``$m``: the file that records the newest version this ``-p`` runs, and how."""
+        return f'm="${{STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}}/latest-{self.python or BASE}"'
+
+    @property
     def fetch(self) -> str:
-        """``FETCH``: learn the newest version and download it locked; when its locked set cannot be installed,
-        record the version in ``$m`` for the offline lines, which then run it unlocked (``U --version`` cached
-        it). A failure to learn it (offline) leaves the record as it was."""
+        """``FETCH``: learn the newest version, download it locked and record ``V locked`` in ``$m``; when uv
+        finds no solution for its locked set, record ``V unlocked`` (``U --version`` downloaded it). Any other
+        failure (offline, the network) leaves the record as it was and prints uv's error. The record is
+        replaced whole, so a line never reads half of one."""
+        no_solution = 'case $e in *"No solution found"*) how=unlocked;; *) printf \'%s\\n\' "$e" >&2; false;; esac'
         return (
             f"v=$({self.unlocked} --version) && v=${{v#{PACKAGE} }} && "
-            f'if {self.learned()} --version >/dev/null; then rm -f "$m"; '
-            'else mkdir -p "${m%/*}" && echo "$v" > "$m"; fi'
+            f"{{ e=$({self.learned()} --version 2>&1 >/dev/null) && how=locked || {no_solution}; }} && "
+            'mkdir -p "${m%/*}" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m"'
         )
 
     @property
@@ -154,11 +169,13 @@ class Launcher:
 
     @property
     def pick(self) -> str:
-        """The offline launcher, in ``"$@"``: the recorded version unlocked, with that version in ``$v``, else
-        ``L_off`` with ``$v`` empty."""
+        """The offline launcher, in ``"$@"``: the recorded version, locked or unlocked as recorded, with the
+        version in ``$v`` and the form in ``$how``; ``L_off`` before the first record."""
         return (
-            f'if v=$(cat "$m" 2>/dev/null); then set -- {self.learned(offline=True, locked=False)}; '
-            f"else v=; set -- {self.offline}; fi"
+            'v= how=; { read -r v how <"$m"; } 2>/dev/null; case $how in '
+            f"locked) set -- {self.learned(offline=True)};; "
+            f"unlocked) set -- {self.learned(offline=True, locked=False)};; "
+            f"*) set -- {self.offline};; esac"
         )
 
     @property
@@ -170,13 +187,13 @@ class Launcher:
     def hook(self, args: str) -> str:
         """An edit-time hook (PostToolUse, Stop): silent and exit 0 without uv or before the first download;
         it never goes online."""
-        return f'command -v uvx >/dev/null 2>&1 || exit 0; {_MARK}; {self.pick}; {_NOTE}; "$@" {args}; exit 0'
+        return f'command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick}; {_NOTE}; "$@" {args}; exit 0'
 
     def session_start(self, args: str) -> str:
         """The SessionStart hook: as ``hook``, then ``REFRESH`` on every start, so the session's later hooks
         and the next session run the latest release."""
         return (
-            f"command -v uvx >/dev/null 2>&1 || exit 0; {_MARK}; {self.pick}; {_NOTE}; "
+            f"command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick}; {_NOTE}; "
             f'"$@" {args}; {self.refresh}; exit 0'
         )
 
@@ -187,7 +204,7 @@ class Launcher:
         the server the process the client holds."""
         return [
             "-c",
-            f'{_MARK}; {self.ready} && {{ {self.refresh}; {_NOTE}; exec "$@" {args}; }}; '
+            f'{self.record}; {self.ready} && {{ {self.refresh}; {_NOTE}; exec "$@" {args}; }}; '
             f"echo {_FALLBACK} >&2; exec {self.unlocked} {args}",
         ]
 
@@ -199,22 +216,25 @@ class Launcher:
         if quiet:
             check = f"out=$({check} 2>&1) || {{ printf '%s\\n' \"$out\"; exit 1; }}"
         return (
-            f"{_MARK}; {self.ready} || {{ echo 'stack-intel: could not start (no uv, or offline before the first "
+            f"{self.record}; {self.ready} || {{ echo 'stack-intel: could not start (no uv, or offline before the first "
             f"download); skipped'; exit 0; }}; {self.refresh}; {_NOTE}; {check}"
         )
 
     def ci(self, args: str) -> str:
-        """A CI step, as lines of a script: the newest version, locked, else unlocked with a warning annotation.
-        A failure to learn the version fails the step; otherwise only the check's own exit code does, since the
-        locked set is probed with ``--version``."""
+        """A CI step, as lines of a script: the newest version, locked, else, when uv finds no solution for its
+        locked set, unlocked with a warning annotation. A failure to learn the version, or any other failure to
+        download the locked set, fails the step; otherwise only the check's own exit code does, since the locked
+        set is probed with ``--version``."""
         return (
             f"v=$({self.unlocked} --version) || exit 1\n"
             f"v=${{v#{PACKAGE} }}\n"
-            f"if {self.learned()} --version >/dev/null; then\n"
+            f"if e=$({self.learned()} --version 2>&1 >/dev/null); then\n"
             f"  {self.learned()} {args}\n"
             "else\n"
-            f'  echo "::warning::stack-intel $v: its locked dependencies could not be installed; running it '
-            f'unlocked"; {self.learned(locked=False)} {args}\n'
+            """  printf '%s\\n' "$e" >&2\n"""
+            """  case $e in *"No solution found"*) ;; *) exit 1;; esac\n"""
+            '  echo "::warning::stack-intel $v: its locked dependencies could not be installed; running it unlocked"\n'
+            f"  {self.learned(locked=False)} {args}\n"
             "fi"
         )
 
@@ -233,42 +253,51 @@ def move(text: str, new: Launcher) -> str:
 
     def respelled(match: re.Match[str]) -> str:
         offline, locked = bool(match["offline"]), match["locked"] is not None
-        if match[0].endswith(_LEARNED):
+        if "==" in match[0]:
             return new.learned(offline=offline, locked=locked)
         return new.spelled(offline=offline, locked=locked)
 
-    return _on_inits_lines(text, respelled)
+    return _on_inits_lines(text, respelled, new.python or BASE)
 
 
 def without_launchers(text: str) -> str:
     """``text`` with every launcher ``init`` writes taken out, so what is left names stack-intel only when
     something else runs it."""
-    return _on_inits_lines(text, lambda m: "")
+    return _on_inits_lines(text, lambda m: "", "")
 
 
-def _on_inits_lines(text: str, replacement: Callable[[re.Match[str]], str]) -> str:
+def _on_inits_lines(text: str, replacement: Callable[[re.Match[str]], str], python: str) -> str:
     """``text`` with each launcher replaced, in the units that hold one naming no release (a locked one,
     ``@latest``, or a learned version): each string of a JSON (or JSONC) file, each line of any other file; in
     a file that starts with ``HEADER``, everywhere. Elsewhere every line ``init`` generates (each caller's line,
     with its fallback) must stay in one unit: an unlocked launcher at a version, wrapped onto a line of its
     own, would read as someone else's pin, and would not move. In a JSON
     file a unit is one value, so a pin of the user's on the same physical line as ``init``'s entry (a one-line
-    file) stays theirs."""
+    file) stays theirs, and a launcher is read and written unescaped (the lines hold double quotes). In those
+    units a record file's ``-p`` becomes ``python``."""
+
+    def replaced(unit: str) -> str:
+        return _RECORD_FILE.sub(python, _PATTERN.sub(replacement, unit))
+
     if text.removeprefix("\ufeff").startswith(HEADER):
-        return _PATTERN.sub(replacement, text)
+        return replaced(text)
     out: list[str] = []
     done = 0
-    for start, end in _units(text):
+    spans, literals = _units(text)
+    for start, end in spans:
         unit = text[start:end]
-        if any(match["pin"] is None for match in _PATTERN.finditer(unit)):
-            out.append(text[done:start] + _PATTERN.sub(replacement, unit))
-            done = end
+        value = json.loads(unit) if literals else unit
+        if any(match["pin"] is None for match in _PATTERN.finditer(value)):
+            new = replaced(value)
+            if new != value:
+                out.append(text[done:start] + (json.dumps(new, ensure_ascii=False) if literals else new))
+                done = end
     return "".join(out) + text[done:]
 
 
-def _units(text: str) -> list[tuple[int, int]]:
-    """The spans the launchers of ``text`` are judged in: its string literals when it is JSON or JSONC, else
-    its lines."""
+def _units(text: str) -> tuple[list[tuple[int, int]], bool]:
+    """The spans the launchers of ``text`` are judged in, and whether they are JSON string literals: its
+    string literals when it is JSON or JSONC, else its lines."""
     if text.lstrip("\ufeff \t\r\n")[:1] in ("{", "["):
         stripped = agent_json.strip_jsonc(text)
         try:
@@ -282,12 +311,12 @@ def _units(text: str) -> list[tuple[int, int]]:
                 end = agent_json.string_end(stripped, i)
                 spans.append((i, end))
                 i = end
-            return spans
+            return spans, True
     spans, start = [], 0
     for line in text.splitlines(keepends=True):
         spans.append((start, start + len(line)))
         start += len(line)
-    return spans
+    return spans, False
 
 
 def newer(recorded: str, running: str) -> bool:
@@ -350,7 +379,7 @@ def prove(launcher: Launcher) -> str | None:
         return "uvx is not on PATH (install uv: https://docs.astral.sh/uv/)"
     try:
         out = subprocess.run(
-            ["sh", "-c", f"{_MARK}; {launcher.fetch}"],
+            ["sh", "-c", f"{launcher.record}; {launcher.fetch}"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
