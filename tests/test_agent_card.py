@@ -45,6 +45,7 @@ ALL_TOOLS = (
     "di_deps",
     "di_reverse",
     "protocol_implementers",
+    "registry_lookup",
     "doc_refs",
     "jsx_usage",
     "status",
@@ -59,6 +60,7 @@ def config(shape: str, agents: str = ""):
 
 
 FULL = config("backend-and-frontend")
+REGISTRY = '\n[[registries]]\nname = "plugin"\nconstructor = "PluginSpec"\nkey = "name"\n'
 
 
 def flipped(*keys: str, language: str = "python") -> Mapping[str, Mapping[str, Provider]]:
@@ -211,6 +213,21 @@ def test_python_files_without_a_backend_table_get_the_protocol_row_and_python_na
     assert agent_card.generated(cfg, python=True) != agent_card.generated(cfg)
 
 
+def test_a_registries_entry_gets_the_registry_row_everywhere() -> None:
+    cfg = config("docs-only", REGISTRY)
+    for text in (agent_card.render_routing(FULL), agent_card.render_instructions(FULL), agent_card.inputs(FULL)):
+        assert "registry_lookup" not in text
+    block = agent_card.render_routing(cfg)
+    assert "- Which class provides a registry key: stack-intel `registry_lookup`." in block
+    assert "- Registry keys: `registry_lookup`." in agent_card.render_instructions(cfg)
+    for form in ("session", "subagent"):
+        assert "Registry keys: `registry_lookup`." in agent_card.card_text(cfg, form)
+    cli = config("docs-only", '\n[agents]\ntools = "cli"\n' + REGISTRY)
+    assert "- Which class provides a registry key: `registry-lookup --key <key>`." in agent_card.render_routing(cli)
+    assert '"registries": true' in agent_card.inputs(cfg)
+    assert agent_card.generated(cfg) != agent_card.generated(config("docs-only"))
+
+
 def test_a_backend_table_in_a_repository_without_python_files_gets_no_python_row() -> None:
     cfg = config("backend-only")
     for text in (agent_card.render_routing(cfg, python=False), agent_card.render_instructions(cfg, python=False)):
@@ -327,9 +344,10 @@ def test_the_instructions_name_every_configured_tool_in_their_first_512_characte
     assert len(text) <= INSTRUCTIONS_MAX_CHARS
 
 
-def test_the_instructions_of_a_full_repository_name_all_eleven_tools() -> None:
-    assert agent_card.tool_names(FULL) == ALL_TOOLS
+def test_the_instructions_of_a_full_repository_name_all_twelve_tools() -> None:
+    assert agent_card.tool_names(config("backend-and-frontend", REGISTRY)) == ALL_TOOLS
     assert agent_card.tool_names(None) == ALL_TOOLS
+    assert agent_card.tool_names(FULL) == tuple(name for name in ALL_TOOLS if name != "registry_lookup")
 
 
 def test_the_instructions_of_a_docs_only_repository_name_no_analysis_tool() -> None:
@@ -509,8 +527,9 @@ def test_doc_refs_is_named_only_where_a_docs_table_exists() -> None:
 
 # ── Commands instead of MCP tools ────────────────────────────────────────
 
-# sha256 of each text as 0.3.0rc3 rendered it, plus the Protocol row of a repository with Python, except the
-# subagent card, which states the launcher once since init's launchers: shape|launcher|flip state|text.
+# sha256 of each text as 0.3.0rc3 rendered it, plus the Protocol row of a repository with Python and the registry
+# row of one with every table, with the shorter health and JSX briefs of the instructions, except the subagent
+# card, which states the launcher once since init's launchers: shape|launcher|flip state|text.
 MCP_SNAPSHOT: Mapping[str, str] = json.loads((Path(__file__).parent / "agent_texts_mcp.json").read_text())
 
 
@@ -697,22 +716,22 @@ def test_two_configs_render_the_same_texts_exactly_when_their_v1_inputs_are_equa
         (
             "docs-only",
             "",
-            '{"backend": false, "frontend": false, "python": false, "routes": false, "launcher": null, "tools": null}',
+            '{"backend": false, "frontend": false, "python": false, "registries": false, "routes": false, "launcher": null, "tools": null}',
         ),
         (
             "backend-only",
             '\n[agents]\ntools = "cli"\n',
-            '{"backend": true, "frontend": false, "python": true, "routes": false, "launcher": null, "tools": "cli"}',
+            '{"backend": true, "frontend": false, "python": true, "registries": false, "routes": false, "launcher": null, "tools": "cli"}',
         ),
         (
             "no-clients",
             '\n[agents]\nlauncher = "uv run stack-intel"\n',
-            '{"backend": true, "frontend": true, "python": true, "routes": false, "launcher": "uv run stack-intel", "tools": null}',
+            '{"backend": true, "frontend": true, "python": true, "registries": false, "routes": false, "launcher": "uv run stack-intel", "tools": null}',
         ),
         (
             "backend-and-frontend",
             '\n[agents]\nlauncher = "stack-intel"\ntools = "mcp"\n',
-            '{"backend": true, "frontend": true, "python": true, "routes": true, "launcher": "stack-intel", "tools": "mcp"}',
+            '{"backend": true, "frontend": true, "python": true, "registries": false, "routes": true, "launcher": "stack-intel", "tools": "mcp"}',
         ),
     ],
 )

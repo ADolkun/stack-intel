@@ -242,14 +242,16 @@ INIT_LAUNCHERS = {
 }
 
 
+@pytest.mark.parametrize("registries", [True, False])
 @pytest.mark.parametrize("python", [True, False])
 @pytest.mark.parametrize("tools", ["mcp", "cli"])
 @pytest.mark.parametrize("launcher", INIT_LAUNCHERS.values(), ids=INIT_LAUNCHERS.values())
 @pytest.mark.parametrize("shape", ["docs-only", "backend-only", "frontend-only", "backend-and-frontend", "no-clients"])
 def test_every_generated_text_fits_its_budget_with_inits_launcher(
-    shape: str, launcher: str, tools: str, python: bool
+    shape: str, launcher: str, tools: str, python: bool, registries: bool
 ) -> None:
-    config = parse_config(f'{SHAPES[shape]}\n[agents]\nlauncher = "{launcher}"\ntools = "{tools}"\n')
+    entry = '\n[[registries]]\nname = "plugin"\nconstructor = "PluginSpec"\nkey = "name"\n' if registries else ""
+    config = parse_config(f'{SHAPES[shape]}\n[agents]\nlauncher = "{launcher}"\ntools = "{tools}"\n{entry}')
     block = agent_card.render_routing(config, python=python)
     assert (
         len(block) <= agent_card.ROUTING_MAX_CHARS and agent_card.content_lines(block) <= agent_card.ROUTING_MAX_LINES

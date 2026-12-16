@@ -111,6 +111,7 @@ DEPENDENCY = "dependency"  # one route's dependency chain
 REVERSE_DEPENDENCY = "reverse_dependency"  # the routes using a dependency, and the dependency index
 SYMBOL = "symbol"
 PROTOCOL = "protocol"
+REGISTRY = "registry"
 JSX_USAGE = "jsx_usage"
 DOCS = "docs"
 
@@ -138,7 +139,7 @@ RELEVANT_KINDS: Mapping[str, frozenset[str]] = {
     "unresolved_include": _ALTERING,
     # A Python file not parsed: the docs check's words, the symbol index's definitions, and the routes
     # of a backend file, which may shadow a route the analysis found.
-    "oversized_code_file": frozenset({*_ALTERING, SYMBOL, PROTOCOL}),
+    "oversized_code_file": frozenset({*_ALTERING, SYMBOL, PROTOCOL, REGISTRY}),
     **dict.fromkeys(("unresolved_route_router", "router_include_cycle"), _HIDING),
     **dict.fromkeys(
         (
@@ -2098,3 +2099,100 @@ def consumers_plan(result: RouteMatchResult, data: Mapping, conditions: Conditio
     files = {m["frontend"]["file"] for m in earlier}
     relevance = scoped(data, route_scope(data, {ROUTE}, rows, files, [b["path"] for b in rows]), conditions)
     return Consumers(tuple(earlier), relevance, CallIndex(data))
+
+
+# ── Registry keys ────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class RegistryMatch:
+    """A registry entry (`registries.Entry`) and how it matched the key asked: ``exact``, ``pattern``, or None
+    in a listing."""
+
+    entry: Any
+    match: str | None
+
+
+@dataclass(frozen=True)
+class KeySuggestion:
+    """A close key; ``undecided`` when only a class that may not implement the Protocol holds it."""
+
+    key: str
+    undecided: bool
+
+
+@dataclass(frozen=True)
+class RegistryAnswer:
+    """A `registry_lookup` answer. ``status`` is ``summary`` (no key, no registry: ``registries`` only),
+    ``listing`` (a registry and no key: its entries and unresolved bindings), ``found`` (an entry's key is the
+    key asked), ``pattern_only`` (only patterns can spell it) or ``not_found``. ``registries`` are the
+    `registries.Resolved` in scope, each with every binding; ``entries`` and ``unresolved`` are paged by the
+    same ``limit``, test files last."""
+
+    status: str
+    query: str | None
+    registry: str | None
+    registries: list[Any]
+    entries: Page[RegistryMatch]
+    unresolved: Page[Any]
+    suggestions: list[KeySuggestion] = field(default_factory=list)
+    problems: list[dict] = field(default_factory=list)
+
+    @property
+    def not_searched(self) -> list[Any]:
+        """The registries in scope whose entry names nothing usable, so nothing of theirs is listed."""
+        return [found for found in self.registries if found.checked.error is not None]
+
+    @property
+    def analysis(self) -> dict[str, Any]:
+        diagnostics = [p for p in self.problems if p.get("category")]
+        limitations = [p for p in self.problems if not p.get("category")]
+        complete = not diagnostics and not self.not_searched
+        return {"complete": complete, "diagnostics": diagnostics, "analysis_limitations": limitations}
+
+    @property
+    def omitted(self) -> int:
+        return self.entries.omitted + self.unresolved.omitted
+
+    @property
+    def relevance(self) -> Relevance:
+        files = {m.entry.provider.file for m in self.entries.items} | {u.file for u in self.unresolved.items}
+        scope = AnswerScope(frozenset({REGISTRY}), files=frozenset(files))
+        return relevance_of(scope, self.analysis["analysis_limitations"])
+
+
+def registry_lookup(key: str | None, registry: str | None, found: Any, *, limit: int | None) -> RegistryAnswer:
+    """``found`` (a `registries.Answer`) narrowed to ``registry`` and ``key``. An entry holds ``key`` when its key
+    equals it or its pattern can spell it; an unresolved binding may hold it unless its key is proven to be
+    another."""
+    from stack_intel.registries import key_match
+
+    scope = [r for r in found.registries if registry is None or r.checked.registry.name == registry]
+    found_problems = problem_dicts(found.problems)
+    if key is None and registry is None:
+        return RegistryAnswer("summary", None, None, scope, page([], 0), page([], 0), problems=found_problems)
+    matches: list[RegistryMatch] = []
+    unresolved: list[Any] = []
+    for resolved in scope:
+        for entry in resolved.entries:
+            match = key_match(entry, key) if key is not None else None
+            if key is None or match is not None:
+                matches.append(RegistryMatch(entry, match))
+        unresolved.extend(u for u in resolved.unresolved if key is None or u.key in (None, key))
+    matches.sort(key=lambda m: m.entry.is_test)
+    unresolved.sort(key=lambda u: u.is_test)
+    suggestions: list[KeySuggestion] = []
+    if key is None:
+        status = "listing"
+    elif any(m.match == "exact" for m in matches):
+        status = "found"
+    elif matches:
+        status = "pattern_only"
+    else:
+        status = "not_found"
+        proven = {e.key for r in scope for e in r.entries if e.key is not None}
+        undecided = {u.key for r in scope for u in r.unresolved if u.key is not None} - proven
+        suggestions = [KeySuggestion(k, k in undecided) for k in close_names(key, proven | undecided)]
+    return RegistryAnswer(
+        status, key, registry, scope, page(matches, limit), page(unresolved, limit), suggestions, found_problems
+    )

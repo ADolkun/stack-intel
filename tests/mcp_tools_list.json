@@ -573,6 +573,62 @@
     }
   },
   {
+    "name": "registry_lookup",
+    "description": "Which class or call provides a registry key? For each [[registries]]\nentry of the config: the provider, where the key's value is written and\nthe constant it comes from, and where the provider is wired in. Bindings\nwhose key is not proven are listed with their reasons, never dropped. With\nno key, each registry's entry and unresolved counts; with a registry and no\nkey, its entries.\n\nArgs:\n    key: The key, exact (\"search\"); an entry whose key is an f-string with\n        unknown parts holds every key those parts can spell.\n    registry: The name of one [[registries]] entry; default all.\n    limit: Max rows per list; default 50, null for every row.\n    output_format: \"text\" (default) or \"json\".\n",
+    "inputSchema": {
+      "properties": {
+        "key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key"
+        },
+        "registry": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Registry"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 50,
+          "title": "Limit"
+        },
+        "output_format": {
+          "default": "text",
+          "enum": [
+            "text",
+            "json"
+          ],
+          "title": "Output Format",
+          "type": "string"
+        }
+      },
+      "title": "registry_lookupArguments",
+      "type": "object"
+    }
+  },
+  {
     "name": "doc_refs",
     "description": "Which docs mention a file, route or symbol, and does each mention still\nmatch the code? Lists the docs with the line and the status; or, for a doc,\nits links, code references and the docs linking to it. Give exactly one\nargument.\n\nArgs:\n    file: Repository path of a file or directory; need not exist, so the\n        docs naming a deleted file are found. Also finds docs naming a\n        route it handles or a symbol it defines.\n    route: \"METHOD /path\" or \"/path\" (\"POST /items/{id}/checkout\");\n        parameter names are ignored, a mention without a method matches\n        any method, and a configured route prefix may be added or omitted.\n    symbol: Name or dotted name (\"CheckoutBlockedDetail\", \"Item.status\").\n        A name also matches the first or last part of a dotted mention,\n        and the reply says `ambiguous` when its definitions span more than\n        one owner or file; a dotted name matches only that owner's attribute.\n        A subagent, skill or command name (\"code-review\", \"/deploy\") finds\n        the file that defines it.\n    doc: A Markdown doc (\"docs/items.md\").\n    limit: Max rows per list; default 50, null for every row.\n    output_format: \"text\" (default) or \"json\".\n",
     "inputSchema": {
