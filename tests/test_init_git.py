@@ -336,13 +336,17 @@ def test_a_hook_line_passes_with_a_note_without_uvx_or_when_it_fails(uvx: Path, 
 
 
 def test_a_finding_fails_the_hook(uvx: Path, tmp_path: Path) -> None:
+    """The record is there before both lines: each line's detached refresh rewrites it, so a line run after
+    another reads it whether or not that refresh has finished."""
     fake_uvx.cache(tmp_path / "uvx.log", "locked-1.0.1")
+    write(tmp_path / "user-cache" / "latest-3.14", "1.0.1 locked\n")
+    named = "--offline -p 3.14 stack-intel[locked]==1.0.1"
     lines = hook_lines()
     commit = run_line(lines["pre-commit"], uvx, tmp_path, CHECK_EXIT="1")
     assert commit.returncode == 1
-    assert commit.stdout == f"ran locked 1.0.1: {OFFLINE} doc-impact --staged --fail-on-broken\n"
+    assert commit.stdout == f"ran locked 1.0.1: {named} doc-impact --staged --fail-on-broken\n"
     push = run_line(lines["pre-push"], uvx, tmp_path, CHECK_EXIT="3")
-    assert (push.returncode, push.stdout) == (1, f"ran locked 1.0.1: {OFFLINE} doc-check\n")
+    assert (push.returncode, push.stdout) == (1, f"ran locked 1.0.1: {named} doc-check\n")
 
 
 @pytest.mark.parametrize(("hook", "args"), [("pre-commit", wiring_git.IMPACT_ARGS), ("pre-push", "doc-check")])
