@@ -29,7 +29,7 @@ import time
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, NamedTuple
 from urllib.parse import urlsplit
@@ -300,13 +300,26 @@ _HISTORY_ENV = ("GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_GRAFT_FIL
 
 
 def _deleted_key(repo_root: Path, limit: int, timeout: float) -> str | None:
-    """What ``_scan_removed_paths`` gives depends on: the commits HEAD reaches, which the HEAD commit
-    names but replace refs and a grafts file rewrite, so the key holds HEAD, every replace ref with
-    its target and, when there is one, the ``core.useReplaceRefs`` that turns them off, the grafts
-    file's bytes and the environment that moves them; the commit limit; and
-    the git binary (path and stamp); and the code of this package, which chose the listing's
-    options. Those options leave no other setting of the user's in play. None when git cannot say
-    (an unborn HEAD) or the running code has no digest (``FactStore.running_code``)."""
+    """What ``_scan_removed_paths`` gives depends on: the commits HEAD reaches (``_history_inputs``) and
+    the commit limit. None when git cannot say (an unborn HEAD) or the running code has no digest."""
+    inputs = _history_inputs(repo_root, timeout=timeout)
+    if inputs is None:
+        return None
+    head, parts = inputs
+    return _digest([*parts, head, str(limit)])
+
+
+def _digest(parts: Sequence[str]) -> str:
+    return hashlib.sha256("\0".join(parts).encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def _history_inputs(repo_root: Path, *, timeout: float | None) -> tuple[str, list[str]] | None:
+    """HEAD's commit, and what else decides the commits ``git log HEAD`` walks and how this package reads
+    them: every replace ref with its target and, when there is one, the ``core.useReplaceRefs`` that turns
+    them off, the grafts file's bytes and the environment that moves them; the git binary (path and
+    stamp); and the code of this package, which chose the listings' options. Those options leave no
+    other setting of the user's in play. None when git cannot say (an unborn HEAD) or the running code
+    has no digest (``FactStore.running_code``)."""
     env = git_environment(_OVERRIDES)
     replace_base = env.get("GIT_REPLACE_REF_BASE") or "refs/replace/"
     glob = f"--glob={replace_base.rstrip('/')}/*"
@@ -314,11 +327,12 @@ def _deleted_key(repo_root: Path, limit: int, timeout: float) -> str | None:
     code, out = git(
         repo_root, "rev-parse", "--git-common-dir", "HEAD^{commit}", glob, "--symbolic-full-name", glob, timeout=timeout
     )
-    if code != 0:
+    lines = out.splitlines()
+    if code != 0 or len(lines) < 2:
         return None
-    common = out.partition("\n")[0]
+    common, head, replaced = lines[0], lines[1], lines[2:]
     settings = ""
-    if len(out.splitlines()) > 2:
+    if replaced:
         # Whether git applies the replace refs it has: config of any scope, `-c` or GIT_CONFIG_*.
         code, settings = git(repo_root, "config", "--type=bool", "--get", "core.useReplaceRefs", timeout=timeout)
         if code not in (0, 1):
@@ -344,14 +358,14 @@ def _deleted_key(repo_root: Path, limit: int, timeout: float) -> str | None:
     parts = [
         code_digest,
         str(repo_root.resolve()),
-        out,
+        common,
+        *replaced,
         settings,
         grafts,
         *(f"{name}={env.get(name)}" for name in _HISTORY_ENV),
-        str(limit),
         f"{Path(binary).resolve()} {stat.st_mtime_ns} {stat.st_size} {stat.st_ino}",
     ]
-    return hashlib.sha256("\0".join(parts).encode("utf-8", "surrogateescape")).hexdigest()
+    return head, parts
 
 
 def _analysis_code() -> str | None:
@@ -400,15 +414,32 @@ def renamed_path(repo_root: Path, path: str, *, budget: Budget | None = None) ->
     renames would drop it), and its rename pairs are read from that commit. A
     deletion made inside a merge commit finds nothing. The caller checks that
     ``new`` still exists and follows a chain."""
+    return _renamed_alone(repo_root, path, budget)[1]
+
+
+def _renamed_alone(repo_root: Path, path: str, budget: Budget | None) -> tuple[bool, Rename | None, str]:
+    """``renamed_path``, with whether git answered (a None it gives when git failed is no answer) and the
+    full name of the renaming commit."""
     code, out = git(
-        repo_root, "--literal-pathspecs", "log", "--diff-filter=D", "-n", "1", "--format=%h", "--", path, budget=budget
+        repo_root,
+        "--literal-pathspecs",
+        "log",
+        "--diff-filter=D",
+        "-n",
+        "1",
+        "--format=%H %h",
+        "--",
+        path,
+        budget=budget,
     )
-    sha = out.strip()
-    if code != 0 or not sha:
-        return None
-    code, listing = git(repo_root, "show", "-M", "--relative", "--name-status", "-z", "--format=", sha, budget=budget)
+    full, _, sha = out.strip().partition(" ")
     if code != 0:
-        return None
+        return False, None, ""
+    if not sha:
+        return True, None, ""
+    code, listing = git(repo_root, "show", "-M", "--relative", "--name-status", "-z", "--format=", full, budget=budget)
+    if code != 0:
+        return False, None, ""
     fields = iter(listing.split("\0"))
     for status in fields:
         if not status:
@@ -416,10 +447,312 @@ def renamed_path(repo_root: Path, path: str, *, budget: Budget | None = None) ->
         if status[0] in "RC":
             old, new = next(fields, ""), next(fields, "")
             if status[0] == "R" and old == path and new:
-                return Rename(old, new, sha, int(status[1:] or 0))
+                return True, Rename(old, new, sha, int(status[1:] or 0)), full
         else:
             next(fields, "")
-    return None
+    return True, None, ""
+
+
+class _Deletion(NamedTuple):
+    """The commit that deleted a path, by its full name and committer time; ``new`` where it renamed the
+    path. ``count``: how many of the commits read deleted the path, this one included."""
+
+    sha: str
+    time: int
+    new: str | None
+    similarity: int
+    count: int
+
+
+def _newer(kept: _Deletion | None, other: _Deletion) -> _Deletion:
+    """The later of two deletions of one path by committer time (``kept`` on a tie), so that the order in
+    which ranges of history were read does not change the answer."""
+    if kept is None:
+        return other
+    winner = other if other.time > kept.time else kept
+    return winner._replace(count=kept.count + other.count)
+
+
+def _merged(older: Mapping[str, _Deletion], newer: Mapping[str, _Deletion]) -> dict[str, _Deletion]:
+    out = dict(newer)
+    for path, deletion in older.items():
+        out[path] = _newer(out.get(path), deletion)
+    return out
+
+
+class _Segment(NamedTuple):
+    """A range of history still to read (``rev-list`` form), with the last commit read of it so far and
+    that commit's time: a commit of the range not read yet is no newer (the walk is newest first)."""
+
+    revision: str
+    last: str | None = None
+    frontier: int | None = None
+
+
+@dataclass(frozen=True)
+class Renames:
+    """The newest deletion of each path (``renames``). With ``todo`` left, a path's deletion is known only
+    when no commit still to read can be newer, and a path not held is unknown."""
+
+    older: Mapping[str, _Deletion]
+    found: Mapping[str, _Deletion]
+    todo: Sequence[_Segment] = ()
+    head: str = ""
+    key: str | None = None
+
+    @property
+    def complete(self) -> bool:
+        return not self.todo
+
+    def lookup(self, path: str) -> tuple[bool, _Deletion | None]:
+        """Whether the answer is known, and the deletion (None: the path was never deleted)."""
+        kept, read = self.older.get(path), self.found.get(path)
+        deletion = kept if read is None else _newer(read, kept) if kept is not None else read
+        if self.complete:
+            return True, deletion
+        if deletion is None or any(segment.frontier is None for segment in self.todo):
+            return False, deletion
+        return deletion.time >= max(segment.frontier or 0 for segment in self.todo), deletion
+
+
+class _RenamePass(NamedTuple):
+    """The state of ``renames`` at ``head``: ``older`` is complete for the history ``base`` reaches,
+    ``found`` holds what the commits read since gave, and ``todo`` the ranges still to read, newest
+    first. Complete when ``todo`` is empty."""
+
+    head: str
+    base: str | None
+    older: dict[str, _Deletion]
+    found: dict[str, _Deletion]
+    todo: list[_Segment]
+
+
+def renames(repo_root: Path, *, cache_dir: Path | None = None, budget: Budget | None = None) -> Renames:
+    """What ``renamed_path`` gives for every path at once, from one ``git log`` over the history. Merges
+    are left out, as there. A path's answer is its newest deletion by committer time. Unlike the log of
+    one path, the walk does not simplify the history to that path, so a deletion on a side branch can
+    name another commit, and can hide a rename on the mainline (``HistoryReader.renamed_path`` asks
+    such a path on its own).
+
+    The map is kept in ``cache_dir`` with HEAD, under a key of what else decides the walk
+    (``_history_inputs``). A HEAD that descends from the kept one reads the commits since first and
+    then what the kept pass had left; any other reads the whole history again. A pass the budget cuts
+    short keeps the commits it read to their end, and the next run reads on from the last of them."""
+    inputs = _history_inputs(repo_root, timeout=_timeout(budget))
+    if inputs is None:
+        head = (run_git(repo_root, "rev-parse", "HEAD", budget=budget) or "").strip()
+        key = None
+    else:
+        head, parts = inputs
+        code, limit = git(repo_root, "config", "--get", "diff.renameLimit", budget=budget)
+        key = _digest([*parts, "renames", limit.strip()]) if code in (0, 1) else None
+    if not head:
+        return Renames({}, {}, [_Segment("HEAD")])
+    cache_file = None if cache_dir is None or key is None else _cache_path(cache_dir, repo_root, (), "renames")
+    kept = None if cache_file is None or key is None else _load_renames(cache_file, key)
+    descends = None if kept is None or kept.head == head else _is_ancestor(repo_root, kept.head, head, budget)
+    if kept is not None and kept.head == head:
+        state = kept
+    elif kept is not None and descends is None:
+        # Git could not say, which keeps the map for a run that can.
+        return Renames({}, {}, [_Segment(head)], head)
+    elif kept is not None and descends:
+        state = kept._replace(head=head, todo=[_Segment(f"{kept.head}..{head}"), *kept.todo])
+    else:
+        state = _RenamePass(head, None, {}, {}, [_Segment(head)])
+    found, todo = dict(state.found), list(state.todo)
+    while todo:
+        segment = todo[0]
+        skip = 0
+        if segment.last is not None:
+            listed = run_git(repo_root, "rev-list", "--no-merges", segment.revision, budget=budget)
+            if listed is None:
+                break
+            commits = listed.split()
+            if segment.last not in commits:
+                # A range of fixed commits always lists them; reading it again would count them twice.
+                return Renames({}, {}, [_Segment(head)], head)
+            skip = commits.index(segment.last) + 1
+        read, last, complete = _read_deletions(repo_root, segment.revision, skip, budget)
+        found = _merged(read, found)
+        if not complete:
+            todo[0] = segment if last is None else segment._replace(last=last.sha, frontier=last.time)
+            break
+        todo.pop(0)
+    if todo:
+        state = state._replace(found=found, todo=todo)
+    else:
+        state = _RenamePass(head, head, _merged(state.older, found), {}, [])
+    if state != kept and cache_file is not None and key is not None:
+        _save_renames(cache_file, key, state)
+    return Renames(state.older, state.found, state.todo, head, key)
+
+
+def _load_asked(path: Path, key: str, head: str) -> dict[str, Rename | None]:
+    """The answers ``renamed_path`` gave alone at ``head`` (``HistoryReader.renamed_path``)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data["key"] != key or data["head"] != head:
+            return {}
+        out: dict[str, Rename | None] = {}
+        for old, row in data["answers"].items():
+            if row is None:
+                out[old] = None
+                continue
+            new, sha, similarity = row
+            if not (isinstance(new, str) and isinstance(sha, str) and isinstance(similarity, int)):
+                return {}
+            out[old] = Rename(old, new, sha, similarity)
+        return out
+    except OSError, ValueError, KeyError, TypeError, AttributeError:
+        return {}
+
+
+def _save_asked(path: Path, key: str, head: str, answers: Mapping[str, Rename | None]) -> None:
+    rows = {
+        old: None if rename is None else [rename.new, rename.sha, rename.similarity] for old, rename in answers.items()
+    }
+    _save_json(path, {"key": key, "head": head, "answers": rows})
+
+
+def _is_ancestor(repo_root: Path, older: str, newer: str, budget: Budget | None) -> bool | None:
+    """None when git ran out of time; a commit git no longer has (exit 128) is no ancestor."""
+    code = git(repo_root, "merge-base", "--is-ancestor", older, newer, budget=budget)[0]
+    return None if code is None else code == 0
+
+
+def _read_deletions(
+    repo_root: Path, revision: str, skip: int, budget: Budget | None
+) -> tuple[dict[str, _Deletion], _Deletion | None, bool]:
+    """The newest deletion of each path in ``revision`` past its first ``skip`` commits (``--skip`` counts
+    the commits the filter hides too, as ``rev-list --no-merges`` lists them), the last commit read to
+    its end (``sha`` and ``time`` only), and whether git read to the end of the range."""
+    if budget is not None and budget.expired:
+        return {}, None, False
+    argv = [
+        "git",
+        "-C",
+        str(repo_root),
+        "log",
+        "--no-merges",
+        "-M",
+        "--diff-filter=DR",
+        "--name-status",
+        "--relative",
+        "--no-show-signature",
+        "-z",
+        f"--format={_HEADER}%H %ct",
+        f"--skip={skip}",
+        revision,
+        "--",
+    ]
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=git_environment(_OVERRIDES),
+            creationflags=GIT_CREATIONFLAGS,
+        )
+    except GIT_ERRORS:
+        return {}, None, False
+    assert proc.stdout is not None
+    remaining = None if budget is None else budget.remaining()
+    watchdog = None if remaining is None else threading.Timer(remaining, proc.kill)
+    if watchdog is not None:
+        watchdog.start()
+    try:
+        out = proc.stdout.read()
+    finally:
+        if watchdog is not None:
+            watchdog.cancel()
+            watchdog.join()
+        if proc.poll() is None:
+            proc.kill()
+        proc.stdout.close()
+        returncode = proc.wait()
+    complete = returncode == 0
+    commits: list[tuple[str, int, list[tuple[str, str, str]]]] = []
+    tokens = iter(out.decode("utf-8", "replace").split("\0"))
+    for token in tokens:
+        if token.startswith(_HEADER):
+            sha, _, time_text = token[1:].partition(" ")
+            commits.append((sha, int(time_text) if time_text.isdigit() else 0, []))
+            continue
+        status = token.lstrip("\n")
+        if not status or not commits:
+            continue
+        old = next(tokens, "")
+        new = next(tokens, "") if status[0] in "RC" else ""
+        commits[-1][2].append((status, old, new))
+    if not complete:
+        # The commit git was killed in may be cut anywhere, a path included.
+        commits = commits[:-1]
+    found: dict[str, _Deletion] = {}
+    for sha, when, entries in commits:
+        for status, old, new in entries:
+            if status[0] == "R" and old and new:
+                found[old] = _newer(found.get(old), _Deletion(sha, when, new, int(status[1:] or 0), 1))
+            elif status[0] == "D" and old:
+                found[old] = _newer(found.get(old), _Deletion(sha, when, None, 0, 1))
+    last = None if not commits else _Deletion(commits[-1][0], commits[-1][1], None, 0, 1)
+    return found, last, complete
+
+
+def _deletion_rows(deletions: Mapping[str, _Deletion]) -> dict[str, list[object]]:
+    return {path: list(deletion) for path, deletion in sorted(deletions.items())}
+
+
+def _deletion_map(rows: Mapping[str, list[object]]) -> dict[str, _Deletion]:
+    out: dict[str, _Deletion] = {}
+    for path, row in rows.items():
+        sha, when, new, similarity, count = row
+        if not (
+            isinstance(sha, str)
+            and isinstance(when, int)
+            and (new is None or isinstance(new, str))
+            and isinstance(similarity, int)
+            and isinstance(count, int)
+        ):
+            raise TypeError(path)
+        out[path] = _Deletion(sha, when, new, similarity, count)
+    return out
+
+
+def _load_renames(path: Path, key: str) -> _RenamePass | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data["key"] != key:
+            return None
+        head, base = data["head"], data["base"]
+        if not isinstance(head, str) or not (base is None or isinstance(base, str)):
+            return None
+        todo: list[_Segment] = []
+        for revision, last, frontier in data["todo"]:
+            if not (
+                isinstance(revision, str)
+                and (last is None or isinstance(last, str))
+                and (frontier is None or isinstance(frontier, int))
+            ):
+                return None
+            todo.append(_Segment(revision, last, frontier))
+        return _RenamePass(head, base, _deletion_map(data["older"]), _deletion_map(data["found"]), todo)
+    except OSError, ValueError, KeyError, TypeError, AttributeError:
+        return None
+
+
+def _save_renames(path: Path, key: str, state: _RenamePass) -> None:
+    _save_json(
+        path,
+        {
+            "key": key,
+            "head": state.head,
+            "base": state.base,
+            "older": _deletion_rows(state.older),
+            "found": _deletion_rows(state.found),
+            "todo": [list(segment) for segment in state.todo],
+        },
+    )
 
 
 @dataclass(frozen=True)
@@ -883,11 +1216,17 @@ def _mark_capped(repo_root: Path, names: Iterable[str], pathspecs: Collection[st
 
 
 def history_cache_dir(repo_root: Path) -> Path | None:
-    """Where the per-name removal answers are kept: the user's cache, never the audited repository
+    """Where the per-name removal answers and the rename map are kept: the user's cache, never the audited repository
     (None there: the answers are not kept)."""
     from stack_intel.ts_bridge import repo_cache_dir
 
     return repo_cache_dir(repo_root, "history")
+
+
+# The rename map's pass takes at most this share of what the budget has left, and the lookups of the
+# paths it cannot answer stop while this reserve share is left for the removal searches after them.
+_RENAME_PASS_SHARE = 0.4
+_HISTORY_RESERVE_SHARE = 0.4
 
 
 class HistoryReader:
@@ -901,6 +1240,12 @@ class HistoryReader:
         self.budget = budget if budget is not None else Budget(10.0)
         self._full: bool | None = None
         self._removed: dict[str, Change] = {}
+        self._renames: Renames | None = None
+        self._lookups: Budget | None = None
+        self._short: dict[str, str] = {}
+        self._merges: bool | None = None
+        self._asked: dict[str, Rename | None] = {}
+        self._asked_file: Path | None = None
 
     @property
     def full(self) -> bool:
@@ -909,7 +1254,109 @@ class HistoryReader:
         return self._full
 
     def renamed_path(self, path: str) -> Rename | None:
-        return renamed_path(self.repo_root, path, budget=self.budget) if self.full else None
+        answer = self._answer(path)
+        if answer is None:
+            return None
+        self._abbreviate({answer.sha})
+        return replace(answer, sha=self._short.get(answer.sha, answer.sha))
+
+    def renamed_paths(self, paths: Iterable[str]) -> None:
+        """Answer ``paths`` ahead of ``renamed_path``, so their commits are abbreviated in one call."""
+        answers = [self._answer(path) for path in dict.fromkeys(paths)]
+        self._abbreviate({answer.sha for answer in answers if answer is not None})
+
+    def _answer(self, path: str) -> Rename | None:
+        """``renamed_path`` with the commit's full name. From the map of every deletion (``renames``), read within ``_RENAME_PASS_SHARE`` of the budget.
+        In a history with merges, the walk's newest deletion of a path deleted more than once can be one
+        on a side branch that ``git log -- <path>`` simplifies away, so there the map answers only a path
+        one commit deleted, and only once complete. Any other path is asked on its own while
+        ``_HISTORY_RESERVE_SHARE`` of the budget is left for the searches after it, and the answer git
+        gave is kept at HEAD."""
+        if not self.full:
+            return None
+        if self._renames is None:
+            remaining = self.budget.remaining()
+            if remaining is None:
+                self._renames = renames(self.repo_root, cache_dir=self.cache_dir, budget=self.budget)
+                self._lookups = self.budget
+            else:
+                share = Budget(remaining * _RENAME_PASS_SHARE)
+                self._renames = renames(self.repo_root, cache_dir=self.cache_dir, budget=share)
+                left = self.budget.remaining() or 0.0
+                self._lookups = Budget(max(0.0, left - remaining * _HISTORY_RESERVE_SHARE))
+            if self.cache_dir is not None and self._renames.key is not None:
+                self._asked_file = _cache_path(self.cache_dir, self.repo_root, (), "asked-renames")
+                self._asked = _load_asked(self._asked_file, self._renames.key, self._renames.head)
+        known, deletion = self._renames.lookup(path)
+        if known and deletion is None:
+            return None
+        if (
+            known
+            and deletion is not None
+            and (self._renames.complete and deletion.count == 1 or not self._has_merges())
+        ):
+            if deletion.new is None:
+                return None
+            return Rename(path, deletion.new, deletion.sha, deletion.similarity)
+        if path not in self._asked:
+            answered, answer, full = _renamed_alone(self.repo_root, path, self._lookups)
+            if not answered:
+                return None
+            if answer is not None:
+                self._short[full] = answer.sha
+                answer = replace(answer, sha=full)
+            self._asked[path] = answer
+            if self._asked_file is not None and self._renames.key is not None:
+                _save_asked(self._asked_file, self._renames.key, self._renames.head, self._asked)
+        return self._asked[path]
+
+    def _has_merges(self) -> bool:
+        """True also when git cannot say, which asks the path on its own."""
+        if self._merges is None:
+            self._merges = (
+                run_git(self.repo_root, "rev-list", "--merges", "-n", "1", "HEAD", budget=self._lookups) != ""
+            )
+        return self._merges
+
+    def _abbreviate(self, shas: Collection[str]) -> None:
+        """Each of ``shas`` as ``%h`` writes it now (an abbreviation kept from an earlier run could be shorter
+        than a fresh lookup's once the repository has grown), in one call under the whole budget, which the
+        lookups on their own may have spent; a commit git cannot abbreviate keeps its full name."""
+        missing = sorted(sha for sha in shas if sha not in self._short)
+        if not missing:
+            return
+        code, out = self._short_names(missing)
+        if code not in (0, None):
+            # ``--ignore-missing`` skips a name git cannot resolve, not a well-formed one it does not have.
+            code, listed = git_bytes(
+                self.repo_root,
+                "cat-file",
+                "--batch-check=%(objectname)",
+                budget=self.budget,
+                stdin="".join(f"{sha}\n" for sha in missing).encode(),
+            )
+            held = [line for line in listed.decode("utf-8", "replace").splitlines() if " " not in line]
+            if code != 0 or not held:
+                return
+            code, out = self._short_names(held)
+        if code != 0:
+            return
+        for line in out.decode("utf-8", "replace").splitlines():
+            full, _, short = line.partition(" ")
+            if short:
+                self._short[full] = short
+
+    def _short_names(self, shas: Sequence[str]) -> tuple[int | None, bytes]:
+        return git_bytes(
+            self.repo_root,
+            "log",
+            "--no-walk=unsorted",
+            "--stdin",
+            "--ignore-missing",
+            "--format=%H %h",
+            budget=self.budget,
+            stdin="".join(f"{sha}\n" for sha in shas).encode(),
+        )
 
     def find_removed(
         self, names: Iterable[str], groups: Sequence[Collection[str]], *, seconds: float | None = None
