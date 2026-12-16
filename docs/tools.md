@@ -10,6 +10,7 @@
 | `symbol_resolve` | Ranked definitions of a same-name symbol across the repository's Python and frontend TypeScript/JavaScript. | 20 |
 | `symbol_refs` | Where a Python, TypeScript or JavaScript name is used, who calls it, and what a rename would touch: the sites `ty` or the TypeScript compiler proves, then every other place that spells the name. | 12 files |
 | `protocol_implementers` | Which classes implement a Python Protocol, as ty decides assignability: explicit and structural implementers, Protocols extending it, undecided classes and near misses with the members that fail. With no `protocol`, every Protocol and its members. | 20 per list |
+| `registry_lookup` | Which class or call provides a key of a configured [`[[registries]]`](configuration.md#registries) entry, where its value is written and where the provider is wired in, with every binding whose key is not proven. With no `key`, each registry's counts, or one registry's entries. | 50 per list |
 | `doc_refs` | Docs that mention a file, route or symbol, each mention with its line and docs-check status; or, for a doc, its links, code references, the docs linking to it and whether the reachability root reaches it. | 50 per list |
 | `status` | Health: completeness, cache freshness, stale analyzer code, git SHA, Python, the config, the frontend toolchain (the JavaScript runtime and TypeScript), diagnostics, limitations; `load_counts=true` adds DI and routes counts. | |
 | `refresh` | Drop every cache and rebuild DI and routes. Troubleshooting only: caches refresh themselves, and refresh does not reload analyzer code. | |
@@ -38,6 +39,7 @@ Every tool returns text by default and accepts `output_format: "json"`. Tools ar
 | `symbol_resolve` | 20 | 2,000 |
 | `symbol_refs` | 12 files, or 12 callers | 2,000; 1,500 for `view="callers"` |
 | `protocol_implementers` | 20 per list | 3,000, shared by the lists |
+| `registry_lookup` | 50 per list | 4,000, shared by the lists |
 | `doc_refs` | 50 per list | 5,000 |
 | `status` | | 3,000 |
 
@@ -47,7 +49,7 @@ Every tool returns text by default and accepts `output_format: "json"`. Tools ar
 
 ## Commands for the tools
 
-`route_match`, `route_unmatched`, `di_deps`, `di_reverse`, `symbol_resolve` and `protocol_implementers` are also [commands](commands.md), for an agent without the MCP server: `stack-intel di-reverse get_db` prints what `di_reverse` with `dep_function="get_db"` returns. A command is the tool's name with dashes, and its options come from the tool's arguments: a required argument is positional, an optional one is `--its-name` (`--file-hint`), a boolean is a switch (`--consumers`), `limit` takes a number or `all` (for `null`), and `--json` is `output_format="json"`. An option left out gets the tool's default, so a default `limit` keeps its text budget. Standard output is the reply, with control characters escaped as for [every command](commands.md); `--help` lists the options. The exit code is 0 for a reply and 2 for an error body (the reply the server sends with `isError`) or a usage error. Each run starts a new process, so a route or DI command builds its model anew every time (seconds on a backend of a few hundred routes), where the server answers from its cache. `symbol_refs` already has a command, [`refs`](commands.md).
+`route_match`, `route_unmatched`, `di_deps`, `di_reverse`, `symbol_resolve`, `protocol_implementers` and `registry_lookup` are also [commands](commands.md), for an agent without the MCP server: `stack-intel di-reverse get_db` prints what `di_reverse` with `dep_function="get_db"` returns. A command is the tool's name with dashes, and its options come from the tool's arguments: a required argument is positional, an optional one is `--its-name` (`--file-hint`), a boolean is a switch (`--consumers`), `limit` takes a number or `all` (for `null`), and `--json` is `output_format="json"`. An option left out gets the tool's default, so a default `limit` keeps its text budget. Standard output is the reply, with control characters escaped as for [every command](commands.md); `--help` lists the options. The exit code is 0 for a reply and 2 for an error body (the reply the server sends with `isError`) or a usage error. Each run starts a new process, so a route or DI command builds its model anew every time (seconds on a backend of a few hundred routes), where the server answers from its cache. `symbol_refs` already has a command, [`refs`](commands.md).
 
 ## `di_deps` / `di_reverse`
 
@@ -383,6 +385,59 @@ The rule the last line shortens: a class is **structural** when every member is 
 With no `protocol`, the reply is `{"file_hint", "protocols": [{"name", "id", "file", "line", "is_test", "type_params", "members": [{"name", "kind"}]}], "protocol_count", "omitted"}`, Protocols of the repository before those of tests, then by file and line. The text has one line per Protocol: `Runner  pkg/run/base.py:7  run, stop, name`.
 
 A file the index could not parse makes `complete` false, as in `symbol_resolve`, and so does a file that changed while its members were read (`run the query again`).
+
+## `registry_lookup`
+
+Which class or call provides a key of a registry the config names in [`[[registries]]`](configuration.md#registries), resolved by the rules in [Registries](analysis.md#registries). Python files anywhere in the repository, tests included, with or without `[backend]`; refused on an [old interpreter](analysis.md#old-interpreter). Without a `[[registries]]` entry the reply is the `not_configured` error, with `tables: ["registries"]`.
+
+| Argument | Meaning |
+| --- | --- |
+| `key` | The key (`search`). An entry holds it when its key is equal, or when its key is an f-string with unknown parts that can spell it, each part standing for any text, the empty one included (`match: "pattern"`). |
+| `registry` | The `name` of one `[[registries]]` entry; any other value is an `invalid_argument` listing the names in `allowed`. Default: every registry. |
+| `limit` | Rows per list; default 50, `null` for every row. |
+
+With a `key`, the reply lists the entries holding it, each with the place and text of its provider (the class, or the call with the module-level name it is assigned to), the helper functions the key was passed through (`via`), where the value is written and the constant it comes from, and where the provider is wired in (one hop, at most three places and a count). Then the unresolved bindings of the registries searched whose key is not proven to be another, under a heading that says the key may be among them. A key only patterns can spell says so first (`pattern_only`). A key no entry holds gets up to three close keys, among the proven keys of the entries and of the classes that may not implement the Protocol (marked `(undecided)`). A registry whose entry names nothing usable (the [`config-check`](commands.md) line) is named on the first line, `Not searched: …`, and makes `complete` false; the others still answer.
+
+```text
+Entries (2):
+  exporter "csv"  pkg/export/csv.py:14  CsvExporter
+    pkg/export/csv.py:15  (constant CSV  pkg/export/names.py:3)  format = CSV
+    wired at pkg/export/__init__.py:22, pkg/app.py:40
+  plugin "csv"  pkg/plugins/builtin.py:9  CSV_PLUGIN = plugin(…)  via plugin() pkg/plugins/__init__.py:30
+Unresolved (1), "csv" may be among them:
+  plugin  pkg/plugins/dynamic.py:12  name is a parameter of Loader.make(), whose callers are not followed  PluginSpec(name=name)
+```
+
+An entry is one to three lines: the key (`pattern "x-{os.getpid()}"` for an f-string with unknown parts), the provider's place and the provider; then, when the value is not on the provider's line or comes through a constant, the value's place, the constant and the value's text; then the wiring. An unresolved row is its place (the file alone for a binding that stands for a whole file), the key when one is proven, `[test]`, the reason and the source text. The registry's name leads each row when more than one registry is searched, and the rows of test files come after the others. With `registry` and no `key`, the first line is the registry's counts and the lists are all its entries and all its unresolved bindings. With neither, one line per registry: `plugin (constructor PluginSpec, key name): 42 entries, 5 in tests, 3 unresolved`, or `not searched:` and why. Each list cut by `limit` or the budget ends with the note that says how to see the rest; under the budget the entries keep room for the unresolved list's heading, first row and note, and a line past 300 characters loses the end of its source text and of the provider's text first, so the places, the key and the reason stay whole.
+
+`status` is `summary` (neither argument), `listing` (`registry` alone), `found`, `pattern_only` or `not_found`. The keys are the same in every mode: `registries` (those searched, every one for `summary`), each `{"name", "kind" (constructor or protocol), "target": {"name", "id", "file", "line"} or null, "key", "entry_count", "test_entry_count", "unresolved_count", "error", "note"}`, where `note` is what `config-check` could not check; `not_searched`, each `{"name", "error"}`; `entries`, each `{"registry", "key", "pattern", "match" (exact, pattern, or null in a listing), "is_test", "provider": {"kind" (class or call), "name", "bound", "file", "line"}, "via": [{"name", "file", "line"}], "value": {"file", "line", "text"}, "constant": {"name", "file", "line"} or null, "wiring": [{"file", "line", "text"}], "wiring_count"}`; `unresolved`, each `{"registry", "file", "line", "text", "reason", "key", "is_test"}`, where `key` is set for a class that may not implement the Protocol but holds a proven key, and `line` is 0 for a binding that stands for a whole file; `entry_count`, `unresolved_count` (both null for `summary`), `suggestions` (each `{"key", "undecided"}`), `query`, `registry` and `omitted`.
+
+```json
+{
+  "status": "found",
+  "query": "csv",
+  "registry": null,
+  "registries": [{"name": "exporter", "kind": "protocol", "target": {"name": "Exporter", "id": "pkg.export.base:Exporter", "file": "pkg/export/base.py", "line": 8},
+                  "key": "format", "entry_count": 7, "test_entry_count": 1, "unresolved_count": 0, "error": null, "note": null}],
+  "not_searched": [],
+  "entries": [{"registry": "exporter", "key": "csv", "pattern": null, "match": "exact", "is_test": false,
+               "provider": {"kind": "class", "name": "CsvExporter", "bound": null, "file": "pkg/export/csv.py", "line": 14},
+               "via": [],
+               "value": {"file": "pkg/export/csv.py", "line": 15, "text": "format = CSV"},
+               "constant": {"name": "CSV", "file": "pkg/export/names.py", "line": 3},
+               "wiring": [{"file": "pkg/export/__init__.py", "line": 22, "text": "EXPORTERS = [CsvExporter(), …]"}],
+               "wiring_count": 2}],
+  "entry_count": 2,
+  "unresolved": [{"registry": "plugin", "file": "pkg/plugins/dynamic.py", "line": 12, "text": "PluginSpec(name=name)", "reason": "…", "key": null, "is_test": false}],
+  "unresolved_count": 1,
+  "suggestions": [],
+  "omitted": 0
+}
+```
+
+(trimmed: rows and the envelope fields of the [response contract](#response-contract) are left out.)
+
+A file that cannot be read or parsed makes `complete` false (`parse_failed`); its bindings are unresolved.
 
 ## `doc_refs`
 

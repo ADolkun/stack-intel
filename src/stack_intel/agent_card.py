@@ -109,6 +109,14 @@ CAPABILITIES: tuple[Capability, ...] = (
         requires=("python",),
     ),
     Capability(
+        "code.registries",
+        "Which class provides a registry key",
+        "Registry keys",
+        ("registry_lookup",),
+        ("registry-lookup --key <key>",),
+        requires=("registries",),
+    ),
+    Capability(
         "docs.check",
         "Whether docs and agent files still match the code",
         "Docs and agent files vs code",
@@ -133,7 +141,7 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "jsx.usage",
         "Where a React component renders",
-        "Component render sites",
+        "JSX render sites",
         ("jsx_usage",),
         requires=("frontend",),
         surfaces=("instructions",),
@@ -141,7 +149,7 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "server.status",
         "Server health, staleness and analysis limits; refresh rebuilds every cache, to troubleshoot only",
-        "Health and limits; refresh only to troubleshoot",
+        "Health, limits; refresh to troubleshoot",
         ("status", "refresh"),
         surfaces=("instructions",),
     ),
@@ -217,7 +225,7 @@ def _tables(config: Config | None, python: bool | None) -> frozenset[str]:
     has Python; None stands for a repository that has them all. ``python`` None follows ``[backend]``, for a
     caller that has no repository to look at."""
     if config is None:
-        return frozenset({"backend", "frontend", "frontend.clients", "docs", "python"})
+        return frozenset({"backend", "frontend", "frontend.clients", "docs", "python", "registries"})
     has_python = "backend" in config.tables if python is None else python
     return frozenset(
         {
@@ -477,6 +485,7 @@ def inputs(config: Config | None, *, python: bool | None = None) -> str:
         "backend": "backend" in tables,
         "frontend": "frontend" in tables,
         "python": "python" in tables,
+        "registries": "registries" in tables,
         "routes": all(table in tables for table in routes.requires),
         "launcher": launcher if "launcher" in given or launcher != DEFAULT_LAUNCHER else None,
         "tools": tools if "tools" in given or tools != "mcp" else None,

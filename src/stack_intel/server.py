@@ -58,6 +58,7 @@ from stack_intel.tool_answers import (
     doc_refs,
     jsx_usage,
     protocol_implementers,
+    registry_lookup,
     respond,
     route_match,
     route_unmatched,
@@ -211,6 +212,7 @@ for tool in (
     symbol_resolve,
     symbol_refs,
     protocol_implementers,
+    registry_lookup,
     doc_refs,
     refresh,
 ):
