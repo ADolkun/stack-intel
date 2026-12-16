@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import random
 import textwrap
 from pathlib import Path
 
@@ -335,6 +336,19 @@ def test_an_oversized_file_may_change_a_name_its_text_spells(
             "looked up by name by another module (tools/patch.py:3)",
         ),
         ('import importlib\n\nfor n in NAMES:\n    importlib.import_module(n).OTHER = "/b"\n', None),
+        (
+            'import importlib\n\nimportlib.import_module("acme.billing.consts").PREFIX = "/b"\n',
+            "looked up by name by another module (tools/patch.py:3)",
+        ),
+        ('import importlib\n\nimportlib.import_module(".consts", "billing").PREFIX = "/b"\n', None),
+        (
+            'import importlib\n\nregister(importlib.import_module("billing"))\n',
+            "looked up by name by another module (tools/patch.py:3)",
+        ),
+        (
+            'import importlib\n\nregister(importlib.import_module("acme.billing"))\n',
+            "looked up by name by another module (tools/patch.py:3)",
+        ),
     ],
     ids=[
         "attribute_set",
@@ -347,6 +361,10 @@ def test_an_oversized_file_may_change_a_name_its_text_spells(
         "other_module_by_literal_name",
         "module_by_literal_name",
         "other_attribute_set",
+        "module_by_a_full_name_under_a_namespace_directory",
+        "relative_name",
+        "package_above_handed_on",
+        "package_above_by_a_full_name_handed_on",
     ],
 )
 def test_module_looked_up_by_a_computed_name(tmp_path: Path, patch: str, reason: str | None) -> None:
@@ -356,6 +374,27 @@ def test_module_looked_up_by_a_computed_name(tmp_path: Path, patch: str, reason:
         assert found == "/billing"
     else:
         assert isinstance(found, Unknown) and found.reason == reason
+
+
+@pytest.mark.parametrize(
+    ("attribute", "escapes"),
+    [("KW", True), ("OTHER", False)],
+    ids=["the_name", "another_name"],
+)
+def test_a_container_whose_name_a_looked_up_module_hands_on_is_unknown(
+    tmp_path: Path, attribute: str, escapes: bool
+) -> None:
+    root = _repo(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/reg.py": 'KW = {"name": "csv"}\n',
+            "tools/patch.py": f"import importlib\n\nregister(importlib.import_module(NAME).{attribute})\n",
+        },
+    )
+    modules = _modules(root)
+    assert isinstance(_mapping(modules, "pkg.reg", "KW"), Unknown) == escapes
+    assert modules.escaped_elsewhere("pkg.reg", "KW") == escapes
 
 
 def test_answers_do_not_depend_on_query_order(tmp_path: Path) -> None:
@@ -390,3 +429,64 @@ def test_many_constants_cost_one_scan_of_the_files_that_spell_their_module(tmp_p
             assert _string(modules, "app.consts", f"C{k}") == f"/c{k}"
 
     scaling_check.assert_costs_like(constants, 1, query, max_ratio=3.0)
+
+
+def _reference_spellers(modules: repo_modules.RepoModules, word: str) -> list[repo_modules.Speller]:
+    """What ``spellers`` answers for ``word``, by a scan of every file."""
+    found = [
+        repo_modules.Speller(f.source.rel, f.name, modules.unseen_reason(f.name) if f.name in modules._shared else None)
+        for f in modules._all
+        if f.words is not None and word in f.words.words
+    ]
+    found += [
+        repo_modules.Speller(f.source.rel, None, "its path is no module name")
+        for f in modules._loose
+        if f.words is not None and word in f.words.words
+    ]
+    found += [
+        repo_modules.Speller(rel, None, f"{rel} cannot be read or does not parse")
+        for rel, spelled in modules._opaque
+        if spelled is None or word in spelled
+    ]
+    return found
+
+
+def test_spellers_match_a_scan_of_every_file_before_and_after_the_word_index_is_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(code_paths, "MAX_PARSE_SIZE", 200)
+    rng = random.Random(20261215)
+    vocabulary = [f"w{k}" for k in range(12)]
+    switched = {"modules": False, "loose": False, "opaque": False}
+    for repo in range(12):
+
+        def spelling() -> str:
+            return ", ".join(rng.sample(vocabulary, rng.randint(1, 4)))
+
+        files = {"pkg/__init__.py": ""}
+        files.update({f"pkg/m{k}.py": f"V = [{spelling()}]\n" for k in range(rng.randint(1, 8))})
+        files.update({f"root{k}/shared.py": f"V = [{spelling()}]\n" for k in range(rng.randint(0, 2))})
+        files.update({f"migrations/{k}_rev.py": f"V = [{spelling()}]\n" for k in range(rng.randint(1, 4))})
+        files.update({f"gen/big{k}.py": f"V = [{spelling()}]\n" + "#" * 200 + "\n" for k in range(rng.randint(2, 3))})
+        # Sorts between two oversized files, so the unreadable one is listed among them in load order.
+        files["gen/big0_locked.py"] = "V = [w0]\n"
+        root = _repo(tmp_path / str(repo), files)
+        (root / "gen/big0_locked.py").chmod(0)
+        try:
+            modules = _modules(root)
+        finally:
+            (root / "gen/big0_locked.py").chmod(0o644)
+        assert modules._loose and any(s is None for _, s in modules._opaque)
+        assert modules._opaque[-1][1] is not None, "the unreadable file sorts between oversized ones"
+        for _ in range(30):
+            words = frozenset(rng.sample([*vocabulary, "absent"], rng.randint(1, 3)))
+            if rng.random() < 0.5:
+                assert modules.spellers(words) == {w: _reference_spellers(modules, w) for w in words}
+            for word in words:
+                assert modules._spellers(word) == [
+                    f for f in modules._all if f.words is not None and word in f.words.words
+                ]
+        switched["modules"] |= modules._module_words.complete
+        switched["loose"] |= modules._loose_words.complete
+        switched["opaque"] |= modules._opaque_words.complete
+    assert switched == {"modules": True, "loose": True, "opaque": True}
