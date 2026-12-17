@@ -234,18 +234,23 @@ def test_a_walk_enters_only_directories_that_hold_a_visible_source(
 
 # ── The routing block, the cards and the MCP instructions with init's launcher ──
 
-# Real release spellings, each with `-p 3.15`, the longest form init writes.
+# The launchers init writes (with `-p 3.15`, 40 characters), and the release spellings earlier releases wrote,
+# which stay until init runs again and, read as init's, get the unlocked fallback too (46 characters with
+# `-p 3.15`, the longest).
 INIT_LAUNCHERS = {
-    version: Launcher(version, python).text
-    for version in ("0.3.0", "0.3.0rc6", "0.10.0rc10", "0.3.0.post1", "10.10.10rc10")
-    for python in ("3.14", "3.15")
+    **{f"latest-{python}": Launcher(python).text for python in ("3.14", "3.15")},
+    **{
+        f"{version}-{python}": f"uvx -p {python} 'stack-intel[locked]@{version}'"
+        for version in ("0.3.0", "0.3.0rc6", "0.10.0rc10", "0.3.0.post1", "10.10.10rc10")
+        for python in ("3.14", "3.15")
+    },
 }
 
 
 @pytest.mark.parametrize("registries", [True, False])
 @pytest.mark.parametrize("python", [True, False])
 @pytest.mark.parametrize("tools", ["mcp", "cli"])
-@pytest.mark.parametrize("launcher", INIT_LAUNCHERS.values(), ids=INIT_LAUNCHERS.values())
+@pytest.mark.parametrize("launcher", INIT_LAUNCHERS.values(), ids=INIT_LAUNCHERS.keys())
 @pytest.mark.parametrize("shape", ["docs-only", "backend-only", "frontend-only", "backend-and-frontend", "no-clients"])
 def test_every_generated_text_fits_its_budget_with_inits_launcher(
     shape: str, launcher: str, tools: str, python: bool, registries: bool

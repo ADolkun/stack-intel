@@ -217,6 +217,9 @@ _INSTRUCTIONS_CAVEATS: tuple[tuple[tuple[str, ...], str], ...] = (
 _SUBAGENT_LEAD = "Use stack-intel MCP tools; commands: `{launcher} <command>`:"
 _CLI_LEAD = "stack-intel runs as `{launcher} <command>`; `--help` after a command lists its options."
 _CLI_SUBAGENT_LEAD = "Use stack-intel, as `{launcher} <command>`:"
+# `init`'s locked launcher fails when uv finds no solution for the newest release's locked set (a yanked or
+# refused pin); the same release unlocked then runs.
+_UNLOCKED = "If uv finds no solution for `stack-intel[locked]`, use `{unlocked}`."
 _SUBAGENT_REST = "Else: LSP (other languages, packages); names or strings: `rg`."
 
 
@@ -394,12 +397,26 @@ def _cli_lead(config: Config | None) -> list[str]:
     return [_CLI_LEAD.format(launcher=launcher_of(config))] if tools_of(config) == "cli" else []
 
 
+def _unlocked(config: Config | None) -> list[str]:
+    """The line that gives ``init``'s launcher's unlocked fallback; none for any other launcher. A CLI text
+    adds it to the lead line, which names the launcher."""
+    # Imported here: the launcher module's imports lead back to this one.
+    from stack_intel import launcher
+
+    at = launcher.parse(launcher_of(config))
+    return [_UNLOCKED.format(unlocked=at.unlocked)] if at is not None else []
+
+
 def routing_body(
     config: Config | None, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES, *, python: bool | None = None
 ) -> str:
     """The lines of the ``agents`` region."""
     lines = _lines(config, provides, "routing", _spelling(config, prefix="stack-intel ", brief=False), python=python)
-    return "\n".join(["", _ROUTING_TITLE, "", *(f"- {line}" for line in (*_cli_lead(config), *lines, _RG)), ""])
+    lead, unlocked = _cli_lead(config), _unlocked(config)
+    if lead and unlocked:
+        lead, unlocked = [f"{lead[0]} {unlocked[0]}"], []
+    every = (*lead, *lines, *unlocked, _RG)
+    return "\n".join(["", _ROUTING_TITLE, "", *(f"- {line}" for line in every), ""])
 
 
 def content_lines(text: str) -> int:

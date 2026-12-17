@@ -15,7 +15,6 @@ from stack_intel.config import ConfigFile
 
 REQUIREMENTS = Path(".stack-intel") / "requirements.txt"
 CONFIG = Path(".stack-intel") / "config.toml"
-RECORD = Path(".stack-intel") / "init.toml"
 
 
 def lock_text(
@@ -62,20 +61,20 @@ def watched(repo: Path, prefix: Path) -> list[Path]:
 
 def test_the_requirements_file_and_the_config_are_watched_without_a_project(tmp_path: Path) -> None:
     pins = watched(tmp_path / "repo", tmp_path / "env" / ".venv")
-    assert pins == [tmp_path / "repo" / REQUIREMENTS, tmp_path / "repo" / CONFIG, tmp_path / "repo" / RECORD]
+    assert pins == [tmp_path / "repo" / REQUIREMENTS, tmp_path / "repo" / CONFIG]
 
 
 def test_the_project_that_owns_the_environment_is_watched_too(tmp_path: Path) -> None:
     project = tool_project(tmp_path / "repo")
     pins = watched(tmp_path / "repo", project / ".venv")
     repo = tmp_path / "repo"
-    assert pins == [repo / REQUIREMENTS, repo / CONFIG, repo / RECORD, project / "uv.lock"]
+    assert pins == [repo / REQUIREMENTS, repo / CONFIG, project / "uv.lock"]
 
 
 def test_an_interpreter_outside_a_virtual_environment_watches_no_project(tmp_path: Path) -> None:
     project = tool_project(tmp_path / "repo")
     pins = watched(tmp_path / "repo", Path(sys.base_prefix))
-    assert pins == [tmp_path / "repo" / REQUIREMENTS, tmp_path / "repo" / CONFIG, tmp_path / "repo" / RECORD]
+    assert pins == [tmp_path / "repo" / REQUIREMENTS, tmp_path / "repo" / CONFIG]
     assert project.exists()
 
 
@@ -184,12 +183,13 @@ def test_an_environment_with_no_project_adds_nothing_to_watch(tmp_path: Path) ->
     repo = make_repo(tmp_path / "repo")
     write(tmp_path / "env" / "uv.lock", lock_text())
     runtime = mcp_server.configure(repo, ConfigFile.locate(repo), prefix=tmp_path / "env" / ".venv")
-    assert runtime.code_watch.pins == (repo / REQUIREMENTS, (repo / CONFIG).resolve(), repo / RECORD)
+    assert runtime.code_watch.pins == (repo / REQUIREMENTS, (repo / CONFIG).resolve())
     write(tmp_path / "env" / "uv.lock", lock_text(version="2.0"), 3000)
     assert runtime.code_state().stale is False
 
 
-LOCKED = "uvx -p 3.14 'stack-intel[locked]@1.0.0'"
+RC6 = "uvx -p 3.14 'stack-intel[locked]@0.3.0rc6'"
+LOCKED = "uvx -p 3.14 'stack-intel[locked]@latest'"
 
 
 def launcher_repo(tmp_path: Path, launcher: str | None = LOCKED) -> tuple[Path, analysis_runtime.AnalysisRuntime]:
@@ -200,10 +200,15 @@ def launcher_repo(tmp_path: Path, launcher: str | None = LOCKED) -> tuple[Path, 
     return config, mcp_server.configure(repo, ConfigFile.locate(repo), prefix=Path(sys.base_prefix))
 
 
-def test_a_moved_launcher_in_the_config_warns(tmp_path: Path) -> None:
-    config, runtime = launcher_repo(tmp_path)
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [(RC6, LOCKED), (LOCKED, LOCKED.replace("3.14", "3.15"))],
+    ids=["from-a-release-to-latest", "python"],
+)
+def test_a_moved_launcher_in_the_config_warns(tmp_path: Path, before: str, after: str) -> None:
+    config, runtime = launcher_repo(tmp_path, before)
     assert runtime.code_state().stale is False
-    write(config, config.read_text(encoding="utf-8").replace("@1.0.0", "@1.1.0"), 4000)
+    write(config, config.read_text(encoding="utf-8").replace(before, after), 4000)
     assert config.resolve() in runtime.code_state().changed
     assert runtime.status().code_stale is True
 
@@ -229,18 +234,11 @@ def test_a_config_edit_that_leaves_the_launcher_does_not_warn(tmp_path: Path, ed
     assert runtime.code_state().stale is False
 
 
-@pytest.mark.parametrize("launcher", [None, LOCKED], ids=["no-launcher", "inits-launcher"])
-def test_a_moved_record_warns_when_the_server_runs_from_it(tmp_path: Path, launcher: str | None) -> None:
+@pytest.mark.parametrize("launcher", [None, LOCKED, "uv run --project tools/stack-intel stack-intel"])
+def test_a_moved_record_does_not_warn(tmp_path: Path, launcher: str | None) -> None:
+    """No line runs the release ``init`` recorded, so the record says nothing about the server."""
     config, runtime = launcher_repo(tmp_path, launcher)
     record = config.parent / "init.toml"
     write(record, 'version = "1.0.0"\n', 3000)
-    assert record in runtime.code_state().changed, "the record appearing"
-    runtime = mcp_server.configure(config.parent.parent, ConfigFile.locate(config.parent.parent), Path(sys.base_prefix))
     write(record, 'version = "1.1.0"\n', 4000)
-    assert set(runtime.code_state().changed) == {config.resolve(), record}
-
-
-def test_a_moved_record_says_nothing_beside_the_repositorys_own_launcher(tmp_path: Path) -> None:
-    config, runtime = launcher_repo(tmp_path, "uv run --project tools/stack-intel stack-intel")
-    write(config.parent / "init.toml", 'version = "1.1.0"\n', 3000)
     assert runtime.code_state().stale is False

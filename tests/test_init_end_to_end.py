@@ -18,7 +18,7 @@ from stack_intel import agent_card, cli, launcher, repo_init, ts_bridge, wiring_
 from stack_intel.config import load_config
 from stack_intel.launcher import Launcher
 
-L = Launcher("1.0.0")
+L = Launcher()
 BEGIN = "<!-- stack-intel:begin agents -->"
 DOCS = {
     "README.md": "# Shop\n\nSee [the guide](docs/guide.md).\n",
@@ -107,8 +107,7 @@ def machine(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.
     hermetic_git(monkeypatch, tmp_path / "home")
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(cache))
     monkeypatch.setattr(repo_init, "_interactive", lambda: False)
-    monkeypatch.setattr(launcher, "running_version", lambda: L.version)
-    monkeypatch.setattr(launcher, "release_problem", lambda dist: None)
+    monkeypatch.setattr(launcher, "running_version", lambda: "1.0.0")
     monkeypatch.setattr(launcher, "prove", lambda value: None)
     lefthook = tmp_path / "bin" / "lefthook"
     write(lefthook, f'#!/bin/sh\necho "$*" >> {tmp_path / "lefthook.log"}\n')

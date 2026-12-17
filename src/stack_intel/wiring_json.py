@@ -10,7 +10,7 @@ The files are edited as text (``json_splice``), so nothing around the addition c
 JSON is left as it is and the entry to add is printed. An entry is ``init``'s own when it holds ``init``'s
 launcher (the subagent hook: when it prints the card); any other entry that runs stack-intel is the
 repository's, kept as it is and reported. On a later run ``init``'s own entries are brought up to date: every
-launcher moves to the running release, whatever shape the entry has, and an entry equal to a template an
+launcher moves to the current spelling, whatever shape the entry has, and an entry equal to a template an
 earlier release wrote (compared as parsed data, launchers aside, so reformatting does not count as an edit) is
 replaced by the current one. An entry that matches none was edited by someone and keeps its shape. Nothing is
 added to a piece that is already there (a hook someone deleted stays deleted) unless the run sets it up.
@@ -35,9 +35,9 @@ APPROVE = (
     "Claude Code: approve the stack-intel MCP server when it asks (until then `claude mcp list` shows it pending)."
 )
 CARD_COMMAND = f'cat "$CLAUDE_PROJECT_DIR/{CARD_SUBAGENT}" 2>/dev/null; exit 0'
-# Every launcher in an entry is moved to this one before entries are compared, so the release an entry was
-# written with, and its ``-p``, do not make it differ from a template.
-_REFERENCE = Launcher("0")
+# Every launcher in an entry is moved to this one before entries are compared, so its ``-p``, and the release
+# an earlier one named, do not make it differ from a template.
+_REFERENCE = Launcher()
 _ADDED = "stack-intel server"
 # The command named in a server's command line; not a path such as ``.stack-intel/requirements.txt``.
 _HOOK_RUN = re.compile(r"(?<![\w-])hook[ \t]+(?:session-start|post-edit|stop|route-context)(?![\w-])")
@@ -139,6 +139,33 @@ def template_state(kind: str, value: object) -> str | None:
     return None
 
 
+def _leaves(value: object, path: json_splice.Path = ()) -> Iterator[tuple[json_splice.Path, str]]:
+    if isinstance(value, str):
+        yield path, value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _leaves(item, (*path, key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _leaves(item, (*path, index))
+
+
+def _stale_commands(kind: str, value: object, at: Launcher) -> list[tuple[json_splice.Path, str]]:
+    """Each string of an edited entry that holds a launcher and equals, launchers aside, the string an earlier
+    template has at the same place (its command, or its ``sh`` script), with the current template's string
+    there: the line an earlier release wrote, which the edit (a timeout, say) did not touch."""
+    current = TEMPLATES[kind](at)
+    stale = []
+    for path, text in _leaves(value):
+        new = json_splice.lookup(current, path)
+        if not isinstance(new, str) or new == text or not _holds_launcher(text):
+            continue
+        seen = _normalised(text)
+        if any(seen == _normalised(json_splice.lookup(form, path)) for form in template_snapshots.entries(kind)):
+            stale.append((path, new))
+    return stale
+
+
 @dataclass
 class _Edit:
     """One file's text as the piece changes it, and what the summary says about it."""
@@ -162,7 +189,8 @@ def _moved(rel: str, before: str | None, at: Launcher) -> _Edit:
 
 def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kind: str, label: str) -> None:
     """Bring ``init``'s entry at ``path`` up to date: replaced when it is an earlier template; when someone
-    edited it, only its launcher moves, and a note says so."""
+    edited it, its launcher moves, a command an earlier template wrote is replaced by the current one, the
+    rest stays, and a note says so."""
     value = json_splice.at(edit.text, path)
     state = template_state(kind, value)
     if state == "earlier":
@@ -171,8 +199,23 @@ def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kin
             edit.what.append(f"{label} updated")
         except json_splice.Refused as exc:
             setup.notes.append(f"{edit.rel}: {label} not updated: {exc}")
-    elif state is None and edit.before is not None and json_splice.at(edit.before, path) != value:
-        setup.notes.append(f"{edit.rel}: {label} was edited, so init moved its launcher and kept the rest as it is.")
+    elif state is None:
+        replaced = False
+        try:
+            for inner, command in _stale_commands(kind, value, at):
+                edit.text = json_splice.replace(edit.text, (*path, *inner), command)
+                edit.what.append(f"{label} command updated")
+                replaced = True
+        except json_splice.Refused as exc:
+            setup.notes.append(f"{edit.rel}: {label} command not updated: {exc}")
+        if replaced:
+            setup.notes.append(
+                f"{edit.rel}: {label} was edited, so init replaced only the command an earlier release wrote in it."
+            )
+        elif edit.before is not None and json_splice.at(edit.before, path) != value:
+            setup.notes.append(
+                f"{edit.rel}: {label} was edited, so init moved its launcher and kept the rest as it is."
+            )
 
 
 def _unwritable(setup: Setup, rels: Sequence[str]) -> str | None:

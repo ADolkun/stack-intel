@@ -76,8 +76,8 @@ def snapshot(root: Path) -> dict[str, bytes | None]:
 
 def write_template_snapshot(directory: Path, version: str, entries: Mapping[str, object] | None = None) -> Path:
     """The snapshot of release ``version`` under ``directory``: ``entries``, written as given, over the current
-    ones, and the current workflow, both of those with that release's launcher."""
-    at = Launcher(version)
+    ones, and the current workflow."""
+    at = Launcher()
     current = {kind: template(at) for kind, template in wiring_json.TEMPLATES.items()}
     snapshot_dir = directory / version
     write(snapshot_dir / template_snapshots.ENTRIES, json.dumps({**current, **(entries or {})}, indent=2) + "\n")

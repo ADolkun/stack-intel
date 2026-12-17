@@ -26,6 +26,8 @@ A row is rendered only when the repository can serve it: a docs-only repository 
 
 A `[[registries]]` entry adds a line after the Protocol line: ``- Which class provides a registry key: stack-intel `registry_lookup`.`` (with `tools = "cli"`, ``- Which class provides a registry key: `registry-lookup --key <key>`.``).
 
+With the launcher `init` writes, the block gives its unlocked fallback before the `rg` line, for when uv finds no solution for the locked set (a yanked or refused pin): ``- If uv finds no solution for `stack-intel[locked]`, use `uvx -p 3.14 stack-intel@latest`.`` With `tools = "cli"` the sentence ends the lead line instead, which names the launcher. The cards and the MCP instructions do not carry it.
+
 For a repository with `[backend]`, `[frontend]` and `[docs]` the block is:
 
 ```markdown
@@ -136,7 +138,7 @@ Each hook is silent when nothing broke, and capped when something did. `stack-in
         "hooks": [
           {
             "type": "command",
-            "command": "command -v uvx >/dev/null 2>&1 || exit 0; uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook session-start || (uvx -p 3.14 'stack-intel[locked]@0.3.0' --version </dev/null >/dev/null 2>&1 &); exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 || exit 0; m=\"${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.14\"; v= how=; { read -r v how <\"$m\"; } 2>/dev/null; case $how in locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='\"$v\";; unlocked) set -- uvx --offline -p 3.14 stack-intel==\"$v\";; *) set -- uvx --offline -p 3.14 'stack-intel[locked]';; esac; [ \"$how\" != unlocked ] || echo \"stack-intel $v: its locked dependencies could not be installed; running it unlocked\" >&2; \"$@\" hook session-start; ({ command -v uv >/dev/null 2>&1 && case ${UV_OFFLINE:-} in [Yy]|[Yy][Ee][Ss]|[Tt]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) false;; esac && v=$(printf '%s\\n' stack-intel | uv --directory / pip compile --no-cache --no-deps --no-header --no-annotate --no-emit-index-url --no-emit-find-links --no-generate-hashes --resolution highest -q --python-version 3.14 - | sed -n 's/^stack-intel==\\([0-9A-Za-z.+!-]*\\).*/\\1/p') && case $v in ''|*[!0-9A-Za-z.+!-]*) false;; esac && { e=$(uvx -p 3.14 'stack-intel[locked]=='\"$v\" --version 2>&1 >/dev/null) && how=locked || case $e in *\"network was disabled\"*) false;; *\"No solution found\"*) uvx -p 3.14 stack-intel==\"$v\" --version >/dev/null 2>&1 && how=unlocked;; *) printf '%s\\n' \"$e\" >&2; false;; esac; } && mkdir -p \"${m%/*}\" && printf '%s %s\\n' \"$v\" \"$how\" >\"$m.$$\" && mv -f \"$m.$$\" \"$m\"; } </dev/null >/dev/null 2>&1 &); exit 0",
             "timeout": 5
           }
         ]
@@ -160,7 +162,7 @@ Each hook is silent when nothing broke, and capped when something did. `stack-in
         "hooks": [
           {
             "type": "command",
-            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook post-edit; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 || exit 0; m=\"${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.14\"; v= how=; { read -r v how <\"$m\"; } 2>/dev/null; case $how in locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='\"$v\";; unlocked) set -- uvx --offline -p 3.14 stack-intel==\"$v\";; *) set -- uvx --offline -p 3.14 'stack-intel[locked]';; esac; [ \"$how\" != unlocked ] || echo \"stack-intel $v: its locked dependencies could not be installed; running it unlocked\" >&2; \"$@\" hook post-edit; exit 0",
             "timeout": 10
           }
         ]
@@ -171,7 +173,7 @@ Each hook is silent when nothing broke, and capped when something did. `stack-in
         "hooks": [
           {
             "type": "command",
-            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook stop; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 || exit 0; m=\"${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.14\"; v= how=; { read -r v how <\"$m\"; } 2>/dev/null; case $how in locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='\"$v\";; unlocked) set -- uvx --offline -p 3.14 stack-intel==\"$v\";; *) set -- uvx --offline -p 3.14 'stack-intel[locked]';; esac; [ \"$how\" != unlocked ] || echo \"stack-intel $v: its locked dependencies could not be installed; running it unlocked\" >&2; \"$@\" hook stop; exit 0",
             "timeout": 10
           }
         ]
@@ -181,15 +183,15 @@ Each hook is silent when nothing broke, and capped when something did. `stack-in
 }
 ```
 
-**The launcher.** Each line runs `uvx --offline -p 3.14 'stack-intel[locked]@0.3.0'`: the release `init` recorded, with the dependency set that release was built and tested with ([the locked extra](install.md#the-locked-extra)), so the hooks run what the MCP server, the git hooks and CI run, from any directory and in any worktree. `--offline` makes a hook run only from uv's cache: nothing downloads inside a hook, and each line ends with `exit 0`, so a hook that cannot start prints nothing on standard output and blocks nothing:
+**The launcher.** No line names a version: each runs the latest stack-intel release, with the dependency set that release was built and tested with ([the locked extra](install.md#the-locked-extra)), from any directory and in any worktree, so a new release reaches the repository without a commit. A hook runs `--offline`, only from uv's cache: nothing downloads inside a hook, and each line ends with `exit 0`, so a hook that cannot start prints nothing on standard output and blocks nothing. The release it runs is the one the last background fetch recorded for its Python, in `~/.cache/stack-intel/latest-3.14` (under `STACK_INTEL_CACHE_DIR` when that is set): the SessionStart hook fetches on every start, and the MCP server and the git hooks on each run. The fetch asks the index for the newest version (`uv pip compile` of `stack-intel` for the line's Python, from `/`: the name alone, so no requirement of a release can pick an older one; the highest version, whatever `UV_RESOLUTION` or a project's uv settings say; and without uv's cache, so it never drops the cached index entry an offline start of another hook is reading, as `uvx stack-intel@latest` does), downloads it with its locked set and records `1.0.1 locked`; when uv finds no solution for that set, it records `1.0.1 unlocked` instead, and the hooks run that version with current dependencies. Any other failure leaves the record as it was: no network, a fetch under `UV_OFFLINE`, or an error under `offline = true` in `uv.toml` that says the network was disabled. Under that setting, or with an unreachable index answered from uv's cache, the record can still say `unlocked` falsely, because a locked set resolved against a cached index that does not list a version it pins finds no solution. The newest version still runs, with a wrong note.
 
 | When | What the hooks do |
 | --- | --- |
 | uv is not installed | nothing (`command -v uvx` fails), in about 5 ms |
-| the release is not in uv's cache yet (a new machine, a cleaned cache, a moved release) | the offline start fails at once, with uv's message on standard error, which `claude --debug` shows; SessionStart then fetches the release in the background, so the hooks after it run |
-| its locked dependencies cannot be installed (a pinned version was yanked, or your own `UV_CONSTRAINT` or `UV_EXCLUDE_NEWER` contradicts a pin) | nothing; see [When the locked set cannot be installed](install.md#when-the-locked-set-cannot-be-installed) |
+| nothing is recorded or cached yet (a new machine, a cleaned cache) | the offline start fails at once, with uv's message on standard error, which `claude --debug` shows; SessionStart then fetches the latest release in the background, so the hooks after it run |
+| the newest release's locked dependencies cannot be installed (a pinned version was yanked, has no wheel for the Python, or your own `UV_CONSTRAINT` or `UV_EXCLUDE_NEWER` contradicts a pin) | run that release unlocked, with a one-line note on standard error; see [When the locked set cannot be installed](install.md#when-the-locked-set-cannot-be-installed) |
 
-`init` proves the launcher starts before it writes a line that uses it, which also fills the cache, so the hooks work from the first edit. Running `init` again with a newer release moves the version in every line, and in the MCP entry, the git hooks and CI, in one commit.
+`init` runs that fetch once before it writes a line that uses it, which also fills the cache, so the hooks work from the first edit. A later `init` moves only what changes with the repository, such as the `-p` when the backend's Python rises.
 
 **A repository that runs stack-intel its own way** (a pin in `.stack-intel/requirements.txt`, a uv project in `tools/stack-intel/`, a mise entry or a dependency on it) gets no hooks from `init`, which says why. Its lines run the virtual environment of that pin, behind a guard, so the hooks run the version its CI and git hooks run. With a uv project for the pin, `tools/stack-intel/` holds a `pyproject.toml` with `stack-intel` as its dependency and its `uv.lock` ([A uv project](install.md#a-uv-project)), and every other caller launches with `uv run --project tools/stack-intel --frozen stack-intel`; with the repository's root uv project (`uv add --dev stack-intel`), the lines fall back to `.venv/bin/stack-intel`. A fresh worktree has no `.venv` yet, so its hooks are silent until the next `uv run --project tools/stack-intel --frozen` call creates it. Use these commands in place of the snippet's:
 
@@ -255,7 +257,7 @@ A PostToolUse checks the change to the file just edited, and a Stop the session'
         "hooks": [
           {
             "type": "command",
-            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook route-context --experimental; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 || exit 0; m=\"${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.14\"; v= how=; { read -r v how <\"$m\"; } 2>/dev/null; case $how in locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='\"$v\";; unlocked) set -- uvx --offline -p 3.14 stack-intel==\"$v\";; *) set -- uvx --offline -p 3.14 'stack-intel[locked]';; esac; [ \"$how\" != unlocked ] || echo \"stack-intel $v: its locked dependencies could not be installed; running it unlocked\" >&2; \"$@\" hook route-context --experimental; exit 0",
             "timeout": 5
           }
         ]
@@ -266,7 +268,7 @@ A PostToolUse checks the change to the file just edited, and a Stop the session'
           {
             "type": "command",
             "if": "Bash(rg *)",
-            "command": "command -v uvx >/dev/null 2>&1 && uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' hook route-context --experimental; exit 0",
+            "command": "command -v uvx >/dev/null 2>&1 || exit 0; m=\"${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.14\"; v= how=; { read -r v how <\"$m\"; } 2>/dev/null; case $how in locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='\"$v\";; unlocked) set -- uvx --offline -p 3.14 stack-intel==\"$v\";; *) set -- uvx --offline -p 3.14 'stack-intel[locked]';; esac; [ \"$how\" != unlocked ] || echo \"stack-intel $v: its locked dependencies could not be installed; running it unlocked\" >&2; \"$@\" hook route-context --experimental; exit 0",
             "timeout": 5
           }
         ]
@@ -280,7 +282,7 @@ The fields used here are those of the [Claude Code hooks reference](https://code
 
 ## Git hooks (lefthook)
 
-A hook stops the break before it is committed, which an agent's reminder cannot. [lefthook](https://lefthook.dev) runs two commands, which `stack-intel init` writes into `.stack-intel/lefthook.yml` (shown for release 0.3.0; `init` writes the release that ran it):
+A hook stops the break before it is committed, which an agent's reminder cannot. [lefthook](https://lefthook.dev) runs two commands, which `stack-intel init` writes into `.stack-intel/lefthook.yml`:
 
 ```yaml
 # Written by stack-intel init, which rewrites it: run uvx stack-intel@latest init to update it.
@@ -288,12 +290,12 @@ pre-commit:
   commands:
     stack-intel-doc-impact:
       run: |
-        uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || uvx -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || { echo 'stack-intel: could not start (no uv, offline before the first download, or its locked dependencies cannot be installed: run uvx stack-intel@latest init); skipped'; exit 0; }; uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' doc-impact --staged --fail-on-broken
+        m="${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.14"; v= how=; { read -r v how <"$m"; } 2>/dev/null; case $how in locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='"$v";; unlocked) set -- uvx --offline -p 3.14 stack-intel=="$v";; *) set -- uvx --offline -p 3.14 'stack-intel[locked]';; esac; "$@" --version >/dev/null 2>&1 || { { command -v uv >/dev/null 2>&1 && case ${UV_OFFLINE:-} in [Yy]|[Yy][Ee][Ss]|[Tt]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) false;; esac && v=$(printf '%s\n' stack-intel | uv --directory / pip compile --no-cache --no-deps --no-header --no-annotate --no-emit-index-url --no-emit-find-links --no-generate-hashes --resolution highest -q --python-version 3.14 - | sed -n 's/^stack-intel==\([0-9A-Za-z.+!-]*\).*/\1/p') && case $v in ''|*[!0-9A-Za-z.+!-]*) false;; esac && { e=$(uvx -p 3.14 'stack-intel[locked]=='"$v" --version 2>&1 >/dev/null) && how=locked || case $e in *"network was disabled"*) false;; *"No solution found"*) uvx -p 3.14 stack-intel=="$v" --version >/dev/null 2>&1 && how=unlocked;; *) printf '%s\n' "$e" >&2; false;; esac; } && mkdir -p "${m%/*}" && printf '%s %s\n' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m"; } >/dev/null 2>&1; v= how=; { read -r v how <"$m"; } 2>/dev/null; case $how in locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='"$v";; unlocked) set -- uvx --offline -p 3.14 stack-intel=="$v";; *) set -- uvx --offline -p 3.14 'stack-intel[locked]';; esac; "$@" --version >/dev/null 2>&1; } || { echo 'stack-intel: could not start (no uv, or offline before the first download); skipped'; exit 0; }; ({ command -v uv >/dev/null 2>&1 && case ${UV_OFFLINE:-} in [Yy]|[Yy][Ee][Ss]|[Tt]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) false;; esac && v=$(printf '%s\n' stack-intel | uv --directory / pip compile --no-cache --no-deps --no-header --no-annotate --no-emit-index-url --no-emit-find-links --no-generate-hashes --resolution highest -q --python-version 3.14 - | sed -n 's/^stack-intel==\([0-9A-Za-z.+!-]*\).*/\1/p') && case $v in ''|*[!0-9A-Za-z.+!-]*) false;; esac && { e=$(uvx -p 3.14 'stack-intel[locked]=='"$v" --version 2>&1 >/dev/null) && how=locked || case $e in *"network was disabled"*) false;; *"No solution found"*) uvx -p 3.14 stack-intel=="$v" --version >/dev/null 2>&1 && how=unlocked;; *) printf '%s\n' "$e" >&2; false;; esac; } && mkdir -p "${m%/*}" && printf '%s %s\n' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m"; } </dev/null >/dev/null 2>&1 &); [ "$how" != unlocked ] || echo "stack-intel $v: its locked dependencies could not be installed; running it unlocked" >&2; "$@" doc-impact --staged --fail-on-broken
 pre-push:
   commands:
     stack-intel-doc-check:
       run: |
-        uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || uvx -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null 2>&1 || { echo 'stack-intel: could not start (no uv, offline before the first download, or its locked dependencies cannot be installed: run uvx stack-intel@latest init); skipped'; exit 0; }; out=$(uvx --offline -p 3.14 'stack-intel[locked]@0.3.0' doc-check 2>&1) || { printf '%s\n' "$out"; exit 1; }
+        m="${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.14"; v= how=; { read -r v how <"$m"; } 2>/dev/null; case $how in locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='"$v";; unlocked) set -- uvx --offline -p 3.14 stack-intel=="$v";; *) set -- uvx --offline -p 3.14 'stack-intel[locked]';; esac; "$@" --version >/dev/null 2>&1 || { { command -v uv >/dev/null 2>&1 && case ${UV_OFFLINE:-} in [Yy]|[Yy][Ee][Ss]|[Tt]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) false;; esac && v=$(printf '%s\n' stack-intel | uv --directory / pip compile --no-cache --no-deps --no-header --no-annotate --no-emit-index-url --no-emit-find-links --no-generate-hashes --resolution highest -q --python-version 3.14 - | sed -n 's/^stack-intel==\([0-9A-Za-z.+!-]*\).*/\1/p') && case $v in ''|*[!0-9A-Za-z.+!-]*) false;; esac && { e=$(uvx -p 3.14 'stack-intel[locked]=='"$v" --version 2>&1 >/dev/null) && how=locked || case $e in *"network was disabled"*) false;; *"No solution found"*) uvx -p 3.14 stack-intel=="$v" --version >/dev/null 2>&1 && how=unlocked;; *) printf '%s\n' "$e" >&2; false;; esac; } && mkdir -p "${m%/*}" && printf '%s %s\n' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m"; } >/dev/null 2>&1; v= how=; { read -r v how <"$m"; } 2>/dev/null; case $how in locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='"$v";; unlocked) set -- uvx --offline -p 3.14 stack-intel=="$v";; *) set -- uvx --offline -p 3.14 'stack-intel[locked]';; esac; "$@" --version >/dev/null 2>&1; } || { echo 'stack-intel: could not start (no uv, or offline before the first download); skipped'; exit 0; }; ({ command -v uv >/dev/null 2>&1 && case ${UV_OFFLINE:-} in [Yy]|[Yy][Ee][Ss]|[Tt]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) false;; esac && v=$(printf '%s\n' stack-intel | uv --directory / pip compile --no-cache --no-deps --no-header --no-annotate --no-emit-index-url --no-emit-find-links --no-generate-hashes --resolution highest -q --python-version 3.14 - | sed -n 's/^stack-intel==\([0-9A-Za-z.+!-]*\).*/\1/p') && case $v in ''|*[!0-9A-Za-z.+!-]*) false;; esac && { e=$(uvx -p 3.14 'stack-intel[locked]=='"$v" --version 2>&1 >/dev/null) && how=locked || case $e in *"network was disabled"*) false;; *"No solution found"*) uvx -p 3.14 stack-intel=="$v" --version >/dev/null 2>&1 && how=unlocked;; *) printf '%s\n' "$e" >&2; false;; esac; } && mkdir -p "${m%/*}" && printf '%s %s\n' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m"; } </dev/null >/dev/null 2>&1 &); [ "$how" != unlocked ] || echo "stack-intel $v: its locked dependencies could not be installed; running it unlocked" >&2; out=$("$@" doc-check 2>&1) || { printf '%s\n' "$out"; exit 1; }
 ```
 
 and adds that file to the `extends` of the repository's lefthook config. A repository without one gets a `lefthook.yml`:
@@ -367,10 +369,15 @@ jobs:
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
       - name: Docs check
         run: |
-          if uvx -p 3.14 'stack-intel[locked]@0.3.0' --version >/dev/null; then
-            uvx -p 3.14 'stack-intel[locked]@0.3.0' doc-check
+          command -v uv >/dev/null 2>&1 || { echo "::error::stack-intel: uv is not on PATH"; exit 1; }
+          v=$(printf '%s\n' stack-intel | uv --directory / pip compile --no-cache --no-deps --no-header --no-annotate --no-emit-index-url --no-emit-find-links --no-generate-hashes --resolution highest -q --python-version 3.14 - | sed -n 's/^stack-intel==\([0-9A-Za-z.+!-]*\).*/\1/p') && case $v in ''|*[!0-9A-Za-z.+!-]*) false;; esac || { echo "::error::stack-intel: could not learn the newest version from the index"; exit 1; }
+          if e=$(uvx -p 3.14 'stack-intel[locked]=='"$v" --version 2>&1 >/dev/null); then
+            uvx -p 3.14 'stack-intel[locked]=='"$v" doc-check
           else
-            echo "::warning::could not start the locked launcher uvx -p 3.14 'stack-intel[locked]@0.3.0'; running uvx -p 3.14 stack-intel@0.3.0 with current dependencies. If its locked dependencies cannot be installed, run uvx stack-intel@latest init to move to a fixed release."; uvx -p 3.14 stack-intel@0.3.0 doc-check
+            [ -z "$e" ] || printf '%s\n' "$e" >&2
+            case $e in *"network was disabled"*) exit 1;; *"No solution found"*) ;; *) exit 1;; esac
+            echo "::warning::stack-intel $v: its locked dependencies could not be installed; running it unlocked"
+            uvx -p 3.14 stack-intel=="$v" doc-check
           fi
       - name: Doc impact
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
@@ -378,18 +385,28 @@ jobs:
         timeout-minutes: 2
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: uvx -p 3.14 'stack-intel[locked]@0.3.0' doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          command -v uv >/dev/null 2>&1 || { echo "::error::stack-intel: uv is not on PATH"; exit 1; }
+          v=$(printf '%s\n' stack-intel | uv --directory / pip compile --no-cache --no-deps --no-header --no-annotate --no-emit-index-url --no-emit-find-links --no-generate-hashes --resolution highest -q --python-version 3.14 - | sed -n 's/^stack-intel==\([0-9A-Za-z.+!-]*\).*/\1/p') && case $v in ''|*[!0-9A-Za-z.+!-]*) false;; esac || { echo "::error::stack-intel: could not learn the newest version from the index"; exit 1; }
+          if e=$(uvx -p 3.14 'stack-intel[locked]=='"$v" --version 2>&1 >/dev/null); then
+            uvx -p 3.14 'stack-intel[locked]=='"$v" doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
+          else
+            [ -z "$e" ] || printf '%s\n' "$e" >&2
+            case $e in *"network was disabled"*) exit 1;; *"No solution found"*) ;; *) exit 1;; esac
+            echo "::warning::stack-intel $v: its locked dependencies could not be installed; running it unlocked"
+            uvx -p 3.14 stack-intel=="$v" doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
+          fi
 ```
 
 - **`push`** runs on the branch `origin/HEAD` named when `init` wrote the file (`main` here). Without `origin/HEAD` the workflow runs on pull requests only.
-- **The recorded release, with a fallback.** The gate runs the release that set the repository up, never `latest`, so a new release reaches CI in a commit of its own. When its locked dependencies cannot be installed (a pinned package was yanked), the step writes a `::warning::` annotation and runs the same release with current dependencies; the job then fails only on findings, or when that cannot start either. `uvx stack-intel@latest init` moves the repository to a fixed release.
+- **The latest release, unlocked only when it must be.** Each step asks the index for the newest version and runs exactly that version with its locked set, so a new release reaches CI without a commit and can report what an earlier one missed. When uv finds no solution for the locked set (a pinned package was yanked, or has no wheel), the step prints uv's error, writes a `::warning::` annotation naming the version and runs the same version with current dependencies; the job then fails only on findings. It runs no other release: a failure to learn the version, or any other failure to download it, fails the job.
 - **`fetch-depth: 0`** gives the history that a removed-name proof, a rename fix and the base of `doc-impact` read. A shallow clone still works: every verdict that needs history keeps the status it has without it, and `doc-impact` reports `history_unavailable` and lists nothing. So does a partial clone (`--filter=blob:none`) for a base that is not `HEAD`: stack-intel runs git with `GIT_NO_LAZY_FETCH=1` (git 2.45 or newer), so it never downloads a missing file from the remote, and a base from which a file has changed since, whose old version is not local, is reported as `history_unavailable`.
 - **`doc-check` is the gate.** It fails the job on a finding, and each finding names its fix.
 - **The impact table is advisory.** Without `--fail-on-broken` the step exits 0, `continue-on-error` keeps a failure of the step itself from blocking the pull request, and `timeout-minutes` stops a hang from failing the job through its own timeout. `!cancelled()` makes the step run after a failed check too, which is when a pull request most needs the list of what it broke; a bare `if:` carries an implicit `success() &&` and would skip it. It prints nothing when the change touches no doc, so most summaries stay empty. A pull request that renames a documented function shows the docs and agent-file lines that name it, `broken` first.
 - **The base name goes through `env`**, not into the command line: a branch name is attacker-controlled text, and `${{ }}` in a `run:` line would be pasted into the shell.
 - **Each action is pinned to a full commit SHA**, with the version in a comment: the ones this repository's own [workflow](https://github.com/ADolkun/stack-intel/blob/main/.github/workflows/ci.yml) uses.
-- **A later `init`** replaces a workflow that equals one an earlier release wrote (compared with the branch the file names, whatever `origin/HEAD` names now) with the current template, which is how a recipe fix or newer action refs arrive. An edited workflow keeps its shape: only the release in its launchers moves, and the summary says so. With another workflow that already runs `stack-intel doc-check`, `init` adds none. Outside GitHub, `init` prints the command to run in your CI.
+- **A later `init`** replaces a workflow that equals one an earlier release wrote (compared with the branch the file names, whatever `origin/HEAD` names now) with the current template, which is how a recipe fix or newer action refs arrive. An edited workflow keeps its shape: only its launchers move, and the summary says so. With another workflow that already runs `stack-intel doc-check`, `init` adds none. Outside GitHub, `init` prints the command to run in your CI.
 
 ## Sizes
 
-The budgets above are tested in characters for every config shape (docs only, backend only, frontend only, both), for the launchers `stack-intel` and `uv run stack-intel`, and for each state of the provider table: navigation as it is today, references, callers and rename impact moved to stack-intel for Python, and moved for both languages. In every state the subagent card stays within 600 characters and every tool name stays within the first 512 characters of the instructions. With `tools = "cli"` the block and the cards are tested in every state with those launchers, and with the launcher `uv run --project tools/stack-intel --frozen stack-intel` in every shape and in three states of the table (no reference question at stack-intel; today's; references, callers and rename impact moved for both languages): the block stays within 1,144 characters and 12 lines, the session card within 650 and the subagent card within 528. With them moved for Python alone and TypeScript's references back at LSP, a state the table cannot reach again, a full config's CLI texts are not tested. The subagent card is the tightest: it lists only what stack-intel answers and sends everything else to LSP and `rg` in one line. They are also tested in today's state, in every shape and both `tools` forms, with the launchers `stack-intel init` writes, `uvx -p 3.14 'stack-intel[locked]@<version>'` and the same with `-p 3.15`, for the versions `0.3.0`, `0.3.0rc6`, `0.10.0rc10`, `0.3.0.post1` and `10.10.10rc10` (46 characters with `-p`), with and without Python files and with and without a `[[registries]]` entry: the block stays within 1,205 characters and 13 lines, the session card within 677, the subagent card within 564 and the instructions within 1,010. A launcher much longer than these grows the texts; `doc-sync` writes them anyway and warns on standard error when one goes over its budget.
+The budgets above are tested in characters for every config shape (docs only, backend only, frontend only, both), for the launchers `stack-intel` and `uv run stack-intel`, and for each state of the provider table: navigation as it is today, references, callers and rename impact moved to stack-intel for Python, and moved for both languages. In every state the subagent card stays within 600 characters and every tool name stays within the first 512 characters of the instructions. With `tools = "cli"` the block and the cards are tested in every state with those launchers, and with the launcher `uv run --project tools/stack-intel --frozen stack-intel` in every shape and in three states of the table (no reference question at stack-intel; today's; references, callers and rename impact moved for both languages): the block stays within 1,144 characters and 12 lines, the session card within 650 and the subagent card within 528. With them moved for Python alone and TypeScript's references back at LSP, a state the table cannot reach again, a full config's CLI texts are not tested. The subagent card is the tightest: it lists only what stack-intel answers and sends everything else to LSP and `rg` in one line. They are also tested in today's state, in every shape and both `tools` forms, with and without Python files and with and without a `[[registries]]` entry, with the launcher `stack-intel init` writes, `uvx -p 3.14 'stack-intel[locked]@latest'`, and the same with `-p 3.15` (40 characters), and with the release spellings earlier releases wrote, which stay until `init` runs again: `uvx -p 3.14 'stack-intel[locked]@<version>'` and the same with `-p 3.15`, for the versions `0.3.0`, `0.3.0rc6`, `0.10.0rc10`, `0.3.0.post1` and `10.10.10rc10` (46 characters with `-p`). For each the block also gives the unlocked fallback, such as `uvx -p 3.15 stack-intel@latest`. The block stays within 1,294 characters and 13 lines, the session card within 677, the subagent card within 564 and the instructions within 1,010; with the `@latest` launchers alone, within 1,288, 671, 558 and 998. A launcher much longer than these grows the texts; `doc-sync` writes them anyway and warns on standard error when one goes over its budget.

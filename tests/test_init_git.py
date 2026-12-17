@@ -4,24 +4,28 @@ release."""
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
+import fake_uvx
 import pytest
 import yaml
 from conftest import unavailable
 from fixture_repo import hermetic_git, write
 from init_repos import committed_repo, scratch_repo, snapshot
 
-from stack_intel import launcher, repo_init, ts_bridge, wiring_git
+from stack_intel import launcher, repo_init, template_snapshots, ts_bridge, wiring_git
 from stack_intel.launcher import Launcher
 
-L = Launcher("1.0.0")
-NEW = Launcher("1.1.0")
+L = Launcher()
+NEW = Launcher("3.15")
 OURS = wiring_git.LEFTHOOK_REL
 WORKFLOW = wiring_git.WORKFLOW_REL
 EXTENDS = f"extends:\n  - {OURS}\n"
@@ -35,12 +39,13 @@ class Machine:
 
     def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.version = "1.0.0"
+        self.python = launcher.BASE
         self.bin = tmp_path / "bin"
         self.uvx_log = tmp_path / "uvx.log"
         self.lefthook_log = tmp_path / "lefthook.log"
         self.monkeypatch = monkeypatch
         monkeypatch.setattr(launcher, "running_version", lambda: self.version)
-        monkeypatch.setattr(launcher, "release_problem", lambda dist: None)
+        monkeypatch.setattr(launcher, "python_for", lambda root, config: self.python)
         monkeypatch.setattr(launcher, "prove", lambda value: None)
         fake(self.bin / "uvx", f'echo "$*" >> {self.uvx_log}\nexit 1\n')
         fake(self.bin / "lefthook", f'echo "$PWD $*" >> {self.lefthook_log}\n')
@@ -295,23 +300,27 @@ def hook_lines() -> dict[str, str]:
 
 
 def run_line(line: str, bin_dir: Path, tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
-    full = {"PATH": f"{bin_dir}:/usr/bin:/bin", "UVX_LOG": str(tmp_path / "uvx.log"), "YANKED": YANKED, **env}
+    full = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "UVX_LOG": str(tmp_path / "uvx.log"),
+        "STACK_INTEL_CACHE_DIR": str(tmp_path / "user-cache"),
+        **env,
+    }
     return subprocess.run(["/bin/sh", "-c", line], capture_output=True, text=True, env=full, check=False)
 
 
 @pytest.fixture
 def uvx(tmp_path: Path) -> Path:
-    """A ``uvx`` that fails the locked spelling when ``LOCKED_FAILS`` is set, as uv does for a yanked pin,
-    and otherwise prints ``ran`` and a summary, exiting ``CHECK_EXIT``."""
-    bin_dir = tmp_path / "uvx-bin"
-    fake(
-        bin_dir / "uvx",
-        'echo "$*" >> "$UVX_LOG"\n'
-        'case "$*" in *"[locked]"*) if [ -n "$LOCKED_FAILS" ]; then printf %s "$YANKED" >&2; exit 1; fi;; esac\n'
-        'case "$*" in *--version*) echo "stack-intel 1.0.0";; *) echo "ran $*"; echo summary >&2; '
-        'exit "${CHECK_EXIT:-0}";; esac\n',
-    )
-    return bin_dir
+    return fake_uvx.install(tmp_path / "uvx-bin")
+
+
+def uvx_calls(tmp_path: Path, count: int) -> list[str]:
+    return fake_uvx.calls(tmp_path / "uvx.log", count)
+
+
+LEARN = fake_uvx.learn_call()
+PROBE = "-p 3.14 stack-intel[locked]==1.0.1 --version"
+OFFLINE = "--offline -p 3.14 stack-intel[locked]"
 
 
 @pytest.mark.parametrize("hook", ["pre-commit", "pre-push"])
@@ -320,19 +329,87 @@ def test_a_hook_line_passes_with_a_note_without_uvx_or_when_it_fails(uvx: Path, 
     empty.mkdir()
     for out in (
         run_line(hook_lines()[hook], empty, tmp_path),
-        run_line(hook_lines()[hook], uvx, tmp_path, LOCKED_FAILS="1"),
+        run_line(hook_lines()[hook], uvx, tmp_path, FAILS="1"),
     ):
         assert out.returncode == 0
         assert out.stdout.startswith("stack-intel: could not start (") and out.stdout.endswith("); skipped\n")
 
 
 def test_a_finding_fails_the_hook(uvx: Path, tmp_path: Path) -> None:
+    """The record is there before both lines: each line's detached refresh rewrites it, so a line run after
+    another reads it whether or not that refresh has finished."""
+    fake_uvx.cache(tmp_path / "uvx.log", "locked-1.0.1")
+    write(tmp_path / "user-cache" / "latest-3.14", "1.0.1 locked\n")
+    named = "--offline -p 3.14 stack-intel[locked]==1.0.1"
     lines = hook_lines()
     commit = run_line(lines["pre-commit"], uvx, tmp_path, CHECK_EXIT="1")
     assert commit.returncode == 1
-    assert commit.stdout == "ran --offline -p 3.14 stack-intel[locked]@1.0.0 doc-impact --staged --fail-on-broken\n"
+    assert commit.stdout == f"ran locked 1.0.1: {named} doc-impact --staged --fail-on-broken\n"
     push = run_line(lines["pre-push"], uvx, tmp_path, CHECK_EXIT="3")
-    assert (push.returncode, push.stdout) == (1, "ran --offline -p 3.14 stack-intel[locked]@1.0.0 doc-check\nsummary\n")
+    assert (push.returncode, push.stdout) == (1, f"ran locked 1.0.1: {named} doc-check\n")
+
+
+@pytest.mark.parametrize(("hook", "args"), [("pre-commit", wiring_git.IMPACT_ARGS), ("pre-push", "doc-check")])
+def test_a_hook_line_refreshes_after_warm_and_checks_offline(uvx: Path, tmp_path: Path, hook: str, args: str) -> None:
+    fake_uvx.cache(tmp_path / "uvx.log", "locked-1.0.1")
+    assert run_line(hook_lines()[hook], uvx, tmp_path).returncode == 0
+    found = uvx_calls(tmp_path, 4)
+    assert found[0] == f"{OFFLINE} --version"
+    assert sorted(found[1:]) == sorted([LEARN, PROBE, f"{OFFLINE} {args}"])
+
+
+def test_with_nothing_cached_a_hook_line_fetches_the_newest_release_first(uvx: Path, tmp_path: Path) -> None:
+    out = run_line(hook_lines()["pre-commit"], uvx, tmp_path, LOCKED_FAILS="1")
+    assert out.returncode == 0
+    assert out.stderr == "stack-intel 1.0.1: its locked dependencies could not be installed; running it unlocked\n"
+    assert uvx_calls(tmp_path, 8)[:5] == [
+        f"{OFFLINE} --version",
+        LEARN,
+        PROBE,
+        "-p 3.14 stack-intel==1.0.1 --version",
+        "--offline -p 3.14 stack-intel==1.0.1 --version",
+    ]
+
+
+def test_a_hook_line_that_cannot_start_does_not_refresh(uvx: Path, tmp_path: Path) -> None:
+    assert run_line(hook_lines()["pre-commit"], uvx, tmp_path, OFFLINE_FAILS="1", FAILS="").returncode == 0
+    subprocess.run(["sleep", "0.2"], check=True)
+    assert uvx_calls(tmp_path, 4) == [
+        f"{OFFLINE} --version",
+        LEARN,
+        PROBE,
+        "--offline -p 3.14 stack-intel[locked]==1.0.1 --version",
+    ]
+
+
+def test_the_real_lefthook_returns_while_the_refresh_still_runs(machine: Machine, tmp_path: Path) -> None:
+    binary = real_lefthook()
+    machine.without_lefthook()
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    git(repo, "add", "README.md")
+    done = tmp_path / "refresh-may-end"
+    fake(
+        machine.bin / "uvx",
+        f'echo "$*" >> {machine.uvx_log}\n'
+        'case "$*" in *--offline*) exit 0;; esac\n'
+        f"i=0; while [ ! -e {done} ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done\n",
+    )
+    fake(
+        machine.bin / "uv",
+        f'echo "uv $*" >> {machine.uvx_log}\n'
+        f"i=0; while [ ! -e {done} ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done\n",
+    )
+    env = {**os.environ, "PATH": f"{machine.bin}:/usr/bin:/bin"}
+    start = time.monotonic()
+    out = subprocess.run(
+        [binary, "run", "pre-commit", "--no-auto-install"], cwd=repo, env=env, capture_output=True, text=True
+    )
+    elapsed = time.monotonic() - start
+    done.touch()
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert elapsed < 30, "the commit waited for the download"
+    assert LEARN in uvx_calls(tmp_path, 3)
 
 
 def test_a_clean_push_is_silent(uvx: Path, tmp_path: Path) -> None:
@@ -410,15 +487,20 @@ def test_the_workflow_passes_zizmor(tmp_path: Path) -> None:
     assert out.returncode == 0, out.stdout + out.stderr
 
 
-def test_the_check_step_warns_then_gives_the_unlocked_checks_exit_code(uvx: Path, tmp_path: Path) -> None:
+def test_the_check_step_runs_the_newest_release_and_gives_the_checks_exit_code(uvx: Path, tmp_path: Path) -> None:
+    fake_uvx.cache(tmp_path / "uvx.log", "locked-1.0.0")
     step = yaml.safe_load(wiring_git.workflow_text(L, "main"))["jobs"]["docs"]["steps"][2]
     assert step["name"] == "Docs check"
     out = run_line(step["run"], uvx, tmp_path, LOCKED_FAILS="1", CHECK_EXIT="1")
     assert out.returncode == 1
-    lines = out.stdout.splitlines()
-    assert lines[0].startswith("::warning::could not start the locked launcher uvx -p 3.14 'stack-intel[locked]@1.0.0'")
-    assert lines[1:] == ["ran -p 3.14 stack-intel@1.0.0 doc-check"]
+    assert out.stdout.splitlines() == [
+        "::warning::stack-intel 1.0.1: its locked dependencies could not be installed; running it unlocked",
+        "ran unlocked 1.0.1: -p 3.14 stack-intel==1.0.1 doc-check",
+    ]
     assert run_line(step["run"], uvx, tmp_path, LOCKED_FAILS="1").returncode == 0
+    locked = run_line(step["run"], uvx, tmp_path, CHECK_EXIT="1")
+    assert (locked.returncode, locked.stdout) == (1, "ran locked 1.0.1: -p 3.14 stack-intel[locked]==1.0.1 doc-check\n")
+    assert run_line(step["run"], uvx, tmp_path, FAILS="1").returncode == 1, "no version learned fails the step"
 
 
 def test_an_upgrade_replaces_a_pristine_workflow_keeping_its_branch(
@@ -429,7 +511,7 @@ def test_an_upgrade_replaces_a_pristine_workflow_keeping_its_branch(
     origin_head(repo, "main")
     assert init(repo) == 0
     origin_head(repo, "trunk")
-    machine.version = "1.1.0"
+    machine.python = "3.15"
     assert init(repo) == 0
     assert read(repo, WORKFLOW) == wiring_git.workflow_text(NEW, "main")
     assert read(repo, OURS) == wiring_git.hooks_text(NEW)
@@ -450,7 +532,7 @@ def test_an_upgrade_brings_a_changed_template(
         return shipped(value, branch).replace("timeout-minutes: 15", "timeout-minutes: 20")
 
     monkeypatch.setattr(wiring_git, "workflow_text", changed)
-    machine.version = "1.1.0"
+    machine.python = "3.15"
     assert init(repo) == 0
     assert read(repo, WORKFLOW) == changed(NEW, None)
 
@@ -462,14 +544,14 @@ def test_an_edited_workflow_keeps_its_shape_and_its_launchers_move(
     assert init(repo) == 0
     edited = read(repo, WORKFLOW).replace("runs-on: ubuntu-latest", "runs-on: self-hosted")
     write(repo / WORKFLOW, edited)
-    machine.version = "1.1.0"
+    machine.python = "3.15"
     capsys.readouterr()
     assert init(repo) == 0
     assert read(repo, WORKFLOW) == launcher.move(edited, NEW)
     assert "runs-on: self-hosted" in read(repo, WORKFLOW) and L.text not in read(repo, WORKFLOW)
     out = capsys.readouterr().out
     assert f"{WORKFLOW} was edited, so init keeps it as it is" in out
-    assert "  updated       .github/workflows/stack-intel.yml (stack-intel version)\n" in out
+    assert "  updated       .github/workflows/stack-intel.yml (launcher moved)\n" in out
 
 
 @pytest.mark.parametrize("branch", ["c++", "!x"])
@@ -503,34 +585,110 @@ def test_a_reformatted_workflow_still_upgrades_with_every_piece(
     github_remote(repo)
     origin_head(repo, "main")
     assert init(repo) == 0
-    unlocked = f"; {L.unlocked} doc-check"
     original = read(repo, WORKFLOW)
-    assert unlocked in original
-    reformatted = original.replace(unlocked, f"\n            {L.unlocked} doc-check")
+    unlocked = re.search(rf'unlocked"\n *{re.escape(L.learned(locked=False))} doc-check', original)
+    assert unlocked is not None
+    reformatted = original.replace(unlocked[0], f'unlocked"; {L.learned(locked=False)} doc-check')
     write(repo / WORKFLOW, reformatted)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "set up")
-    machine.version = "1.1.0"
+    machine.python = "3.15"
     capsys.readouterr()
     assert init(repo) == 0
     out = capsys.readouterr().out
     assert "already says how stack-intel runs" not in out
     assert "git-hooks:" not in out and "  ci:" not in out
-    assert read(repo, WORKFLOW) == reformatted.replace("1.0.0", "1.1.0")
+    assert read(repo, WORKFLOW) == reformatted.replace("-p 3.14", "-p 3.15").replace(
+        "--python-version 3.14", "--python-version 3.15"
+    )
     assert read(repo, OURS) == wiring_git.hooks_text(NEW)
+
+
+def test_an_edited_rc6_workflow_takes_todays_run_scripts_and_keeps_the_rest(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """rc6's scripts ran `'stack-intel[locked]@latest'` once moved, which uv can resolve to an older release;
+    an edit elsewhere in the file must not keep them."""
+    repo = repo_with(tmp_path)
+    github_remote(repo)
+    origin_head(repo, "main")
+    rc6 = (template_snapshots.DIRECTORY / "0.3.0rc6" / template_snapshots.WORKFLOW).read_text(encoding="utf-8")
+    lint = "      - name: Lint\n        run: make lint\n"
+    edited = rc6.replace("name: stack-intel\n", "name: Docs gate\n").replace("name: Docs check", "name: Check docs")
+    write(repo / WORKFLOW, edited + lint)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "set up by rc6, then edited")
+    capsys.readouterr()
+    assert init(repo) == 0
+    out = capsys.readouterr().out
+    assert "replaces only the run scripts an earlier release wrote" in out
+    text = read(repo, WORKFLOW)
+    assert "@0.3.0rc6" not in text and text.endswith(lint) and "name: Docs gate\n" in text
+    steps = yaml.safe_load(text)["jobs"]["docs"]["steps"]
+    today = yaml.safe_load(wiring_git.workflow_text(L, "main"))["jobs"]["docs"]["steps"]
+    assert [step.get("name") for step in steps] == [None, None, "Check docs", "Doc impact", "Lint"]
+    assert [step["run"] for step in steps[2:4]] == [step["run"] for step in today[2:4]]
+    assert steps[4]["run"] == "make lint"
+    assert init(repo) == 0
+    assert read(repo, WORKFLOW) == text, "a second run writes nothing"
+
+
+def rc6_runs() -> tuple[str, str]:
+    """rc6's Docs check and Doc impact scripts, their launchers moved as ``init`` moves them."""
+    rc6 = yaml.safe_load((template_snapshots.DIRECTORY / "0.3.0rc6" / template_snapshots.WORKFLOW).read_text())
+    check, impact = rc6["jobs"]["docs"]["steps"][2:4]
+    return launcher.move(check["run"], L), launcher.move(impact["run"], L)
+
+
+def todays_runs() -> list[str]:
+    return [step["run"] for step in yaml.safe_load(wiring_git.workflow_text(L, "main"))["jobs"]["docs"]["steps"][2:4]]
+
+
+def test_an_earlier_script_in_a_flow_style_step_is_replaced_as_a_quoted_scalar() -> None:
+    check, impact = rc6_runs()
+    text = (
+        "jobs:\n  docs:\n    steps:\n"
+        f"      - {{name: Docs check, run: {json.dumps(check)}}}\n"
+        f"      - {{name: Doc impact, run: {json.dumps(impact)}, continue-on-error: true}}\n"
+        "      - {name: Lint, run: make lint}\n"
+    )
+    steps = yaml.safe_load(wiring_git._stale_runs(text, L))["jobs"]["docs"]["steps"]
+    assert [step["run"] for step in steps] == [*todays_runs(), "make lint"]
+    assert steps[1]["continue-on-error"] is True
+
+
+def test_an_earlier_script_keeps_a_crlf_files_newlines() -> None:
+    check, _ = rc6_runs()
+    script = "".join(f"          {line}\n" for line in check.removesuffix("\n").split("\n"))
+    text = f"jobs:\n  docs:\n    steps:\n      - name: Docs check\n        run: |\n{script}      - run: make lint\n"
+    out = wiring_git._stale_runs(text.replace("\n", "\r\n"), L)
+    assert "\n" not in out.replace("\r\n", "")
+    steps = yaml.safe_load(out)["jobs"]["docs"]["steps"]
+    assert [step["run"] for step in steps] == [todays_runs()[0], "make lint"]
+
+
+def test_a_script_an_anchor_names_is_replaced_once() -> None:
+    check, _ = rc6_runs()
+    text = (
+        "jobs:\n  docs:\n    steps:\n"
+        f"      - name: Docs check\n        run: &check {json.dumps(check)}\n"
+        "      - name: Docs check again\n        run: *check\n"
+    )
+    steps = yaml.safe_load(wiring_git._stale_runs(text, L))["jobs"]["docs"]["steps"]
+    assert [step["run"] for step in steps] == [todays_runs()[0]] * 2
 
 
 @pytest.mark.parametrize("rel", [WORKFLOW, OURS])
 def test_a_file_an_older_template_wrote_without_p_is_inits_and_gains_it(
     machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], rel: str
 ) -> None:
-    old = Launcher("1.0.0", None)
     repo = repo_with(tmp_path)
     github_remote(repo)
     origin_head(repo, "main")
     assert init(repo) == 0
-    write(repo / WORKFLOW, wiring_git.workflow_text(old, "main"))
-    write(repo / OURS, wiring_git.hooks_text(old))
+    rc6 = (template_snapshots.DIRECTORY / "0.3.0rc6" / template_snapshots.WORKFLOW).read_text(encoding="utf-8")
+    write(repo / WORKFLOW, rc6.replace("-p 3.14 ", ""))
+    write(repo / OURS, wiring_git.hooks_text(L).replace("-p 3.14 ", ""))
     assert f"-p {launcher.BASE}" not in read(repo, rel)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "set up by an older release")
@@ -539,6 +697,6 @@ def test_a_file_an_older_template_wrote_without_p_is_inits_and_gains_it(
     assert init(repo) == 0
     out = capsys.readouterr().out
     assert "already says how stack-intel runs" not in out and "was edited" not in out
-    assert read(repo, WORKFLOW) == wiring_git.workflow_text(NEW, "main")
-    assert read(repo, OURS) == wiring_git.hooks_text(NEW)
+    assert read(repo, WORKFLOW) == wiring_git.workflow_text(L, "main")
+    assert read(repo, OURS) == wiring_git.hooks_text(L)
     assert f"-p {launcher.BASE} " in read(repo, rel)

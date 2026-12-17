@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import builtins
 import io
+import json
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -22,8 +24,22 @@ from fixture_repo import (
 from init_repos import no_markdown, readme_only, scratch_repo, snapshot, vitepress_outside_docs, with_docs
 from test_config import CAPTURE_CONFIG
 
-from stack_intel import config_text, doc_sync, launcher, repo_init, repo_shape, repo_wiring, ts_bridge
+from stack_intel import (
+    agent_card,
+    config_text,
+    doc_sync,
+    generated_record,
+    launcher,
+    repo_init,
+    repo_shape,
+    repo_wiring,
+    template_snapshots,
+    ts_bridge,
+    wiring_git,
+    wiring_json,
+)
 from stack_intel.config import CONFIG_REL, DocsConfig, parse_config
+from stack_intel.launcher import Launcher
 
 CONFIG_SHAPES = {
     "full": FULL_CONFIG,
@@ -86,7 +102,6 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "cache"))
     monkeypatch.setattr(repo_init, "_interactive", lambda: False)
     monkeypatch.setattr(launcher, "running_version", lambda: "1.0.0")
-    monkeypatch.setattr(launcher, "release_problem", lambda dist: None)
     monkeypatch.setattr(launcher, "prove", lambda value: None)
     # The core's behaviour, with the one piece that is not launched; the others have tests of their own.
     monkeypatch.setattr(repo_wiring, "PIECES", (repo_wiring.AgentsPiece(),))
@@ -102,7 +117,7 @@ def config_of(repo: Path) -> str:
 
 
 # What the agents piece adds to every config init creates.
-AGENTS_TABLE = '\n[agents]\nlauncher = "uvx -p 3.14 \'stack-intel[locked]@1.0.0\'"\ntools = "cli"\n'
+AGENTS_TABLE = '\n[agents]\nlauncher = "uvx -p 3.14 \'stack-intel[locked]@latest\'"\ntools = "cli"\n'
 
 
 @pytest.mark.parametrize(
@@ -492,3 +507,109 @@ def test_setup_text_keeps_a_byte_order_mark(isolated: Path) -> None:
     assert text == "\ufeff# Agents\n"
     plan = doc_sync.plan_card(repo, "AGENTS.md", text + "more\n")
     assert plan is not None and plan.after == b"\xef\xbb\xbf# Agents\nmore\n"
+
+
+# ── Moving a repository 0.3.0rc6 set up ──────────────────────────────────
+
+RC6 = "0.3.0rc6"
+RC6_LOCKED = f"uvx -p 3.14 'stack-intel[locked]@{RC6}'"
+RC6_OFFLINE = f"uvx --offline -p 3.14 'stack-intel[locked]@{RC6}'"
+RC6_UNLOCKED = f"uvx -p 3.14 stack-intel@{RC6}"
+RC6_WARM = f"{RC6_OFFLINE} --version >/dev/null 2>&1 || {RC6_LOCKED} --version >/dev/null 2>&1"
+RC6_SKIPPED = (
+    "{ echo 'stack-intel: could not start (no uv, offline before the first download, or its locked dependencies "
+    "cannot be installed: run uvx stack-intel@latest init); skipped'; exit 0; }"
+)
+RC6_LEFTHOOK = (
+    "# Written by stack-intel init, which rewrites it: run uvx stack-intel@latest init to update it.\n"
+    "pre-commit:\n  commands:\n    stack-intel-doc-impact:\n      run: |\n"
+    f"        {RC6_WARM} || {RC6_SKIPPED}; {RC6_OFFLINE} doc-impact --staged --fail-on-broken\n"
+    "pre-push:\n  commands:\n    stack-intel-doc-check:\n      run: |\n"
+    f"        {RC6_WARM} || {RC6_SKIPPED}; out=$({RC6_OFFLINE} doc-check 2>&1) || "
+    "{ printf '%s\\n' \"$out\"; exit 1; }\n"
+)
+VERSIONED = re.compile(r"stack-intel(?:\[locked\])?(?:@|==)\d")
+
+
+def as_rc6_wrote_it(text: str) -> str:
+    current = Launcher()
+    for new, old in ((current.text, RC6_LOCKED), (current.offline, RC6_OFFLINE), (current.unlocked, RC6_UNLOCKED)):
+        text = text.replace(new, old)
+    return text
+
+
+def rc6_repository(isolated: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> Path:
+    """A repository as ``init`` 0.3.0rc6 left it: its entries and workflow from rc6's snapshot (the VS Code
+    server edited by hand), its ``lefthook.yml``, the routing block and cards naming its launcher, no
+    ``generated.toml``, and its record."""
+    repo = readme_only(isolated / "repo")
+    write(repo / ".vscode" / "mcp.json", "{}\n")
+    write(repo / ".github" / "workflows" / "build.yml", "on: push\njobs: {}\n")
+    assert init(repo, "--yes") == 0
+    capsys.readouterr()
+    entries = json.loads((template_snapshots.DIRECTORY / RC6 / template_snapshots.ENTRIES).read_text())
+    write(repo / ".mcp.json", json.dumps({"mcpServers": {"stack-intel": entries["mcp"]}}, indent=2) + "\n")
+    edited = {**entries["mcp-vscode"], "env": {"A": "1"}}
+    write(repo / ".vscode" / "mcp.json", json.dumps({"servers": {"stack-intel": edited}}, indent=2) + "\n")
+    hooks = {event: [entries[event]] for event in ("SessionStart", "SubagentStart", "PostToolUse", "Stop")}
+    write(repo / wiring_json.SETTINGS, json.dumps({"hooks": hooks}, indent=2) + "\n")
+    rc6_workflow = (template_snapshots.DIRECTORY / RC6 / template_snapshots.WORKFLOW).read_text()
+    write(repo / wiring_git.WORKFLOW_REL, rc6_workflow.replace("  push:\n    branches: [main]\n", ""))
+    write(repo / wiring_git.LEFTHOOK_REL, RC6_LEFTHOOK)
+    for rel in (CONFIG_REL, "AGENTS.md", *agent_card.CARD_FILES):
+        write(repo / rel, as_rc6_wrote_it((repo / rel).read_text(encoding="utf-8")))
+    (repo / generated_record.RECORD_REL).unlink()
+    write(repo / launcher.RECORD_REL, launcher.record_text(RC6))
+    return repo
+
+
+def test_a_repository_rc6_set_up_moves_in_one_run(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(repo_wiring, "PIECES", REAL_PIECES)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")  # no lefthook: the run must not install hooks in the scratch repo
+    repo = rc6_repository(isolated, monkeypatch, capsys)
+    managed = [
+        rel
+        for rel, data in snapshot(repo).items()
+        if data is not None and rel != launcher.RECORD_REL and RC6 in data.decode("utf-8")
+    ]
+    assert sorted(managed) == sorted(
+        [
+            CONFIG_REL,
+            "AGENTS.md",
+            *agent_card.CARD_FILES,
+            ".mcp.json",
+            ".vscode/mcp.json",
+            wiring_json.SETTINGS,
+            wiring_git.WORKFLOW_REL,
+            wiring_git.LEFTHOOK_REL,
+        ]
+    )
+
+    assert init(repo, "--yes") == 0
+    capsys.readouterr()
+    current = Launcher()
+    after = snapshot(repo)
+    for rel in managed:
+        text = (after[rel] or b"").decode("utf-8")
+        assert VERSIONED.search(text) is None, f"{rel} still names a release"
+    assert json.loads((repo / ".mcp.json").read_text()) == {
+        "mcpServers": {"stack-intel": wiring_json.mcp_entry(current)}
+    }
+    assert json.loads((repo / wiring_json.SETTINGS).read_text()) == wiring_json.settings(current)
+    vscode = json.loads((repo / ".vscode" / "mcp.json").read_text())["servers"]["stack-intel"]
+    entries = json.loads((template_snapshots.DIRECTORY / RC6 / template_snapshots.ENTRIES).read_text())
+    assert entries["mcp-vscode"]["args"] != current.mcp(), "rc6's server line, which never fetched a newer release"
+    assert vscode == {**wiring_json.vscode_entry(current), "env": {"A": "1"}}, "the command is today's, the env kept"
+    assert (repo / wiring_git.WORKFLOW_REL).read_text() == wiring_git.workflow_text(current, None)
+    assert (repo / wiring_git.LEFTHOOK_REL).read_text() == wiring_git.hooks_text(current)
+    config = parse_config((repo / CONFIG_REL).read_text())
+    assert config.agents is not None and config.agents.launcher == current.text
+    assert current.text in (repo / "AGENTS.md").read_text()
+    assert (repo / generated_record.RECORD_REL).is_file()
+    assert launcher.read_record(repo) == "1.0.0"
+
+    assert init(repo, "--yes") == 0
+    assert snapshot(repo) == after
+    assert "Nothing to write." in capsys.readouterr().out

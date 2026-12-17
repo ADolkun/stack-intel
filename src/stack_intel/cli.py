@@ -251,6 +251,8 @@ def entry() -> NoReturn:
     exception, ``SystemExit`` included, leaves through Python's normal exit, so
     its status and output are unchanged."""
     args = build_parser().parse_args()
+    if args.command not in ("hook", "mcp"):
+        _note_a_newer_release()
     if args.command == "mcp":
         sys.exit(_main(args))
     gc.set_threshold(200_000, 50, 100)
@@ -262,6 +264,16 @@ def entry() -> NoReturn:
         if stream is not None and not stream.closed:
             stream.flush()
     os._exit(status)
+
+
+def _note_a_newer_release() -> None:
+    """One line on standard error when uvx started this release from its cache and the lines ``init`` writes
+    have recorded a newer one. Not for a hook or the server: their lines run the recorded release."""
+    from stack_intel import newest_release
+
+    line = newest_release.for_this_run(Path(sys.prefix))
+    if line is not None:
+        print(printable(line), file=sys.stderr)
 
 
 def _main(args: argparse.Namespace) -> int:
