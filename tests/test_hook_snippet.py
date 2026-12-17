@@ -18,7 +18,7 @@ from stack_intel.launcher import Launcher
 
 ROOT = Path(__file__).resolve().parent.parent
 AGENTS_DOC = ROOT / "docs" / "agents.md"
-SECTION = "Claude Code hooks"
+SECTION = "Claude Code and Copilot CLI hooks"
 SYSTEM_PATH = "/usr/bin:/bin"
 EVENTS = {"SessionStart": "session-start", "PostToolUse": "post-edit", "Stop": "stop", "PreToolUse": "route-context"}
 DOC_LAUNCHER = Launcher()

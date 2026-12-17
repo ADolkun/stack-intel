@@ -1,4 +1,4 @@
-"""The Claude Code hooks (``stack-intel hook``) over a hermetic git repository."""
+"""The hooks (``stack-intel hook``) over a hermetic git repository, with Claude Code's and Copilot CLI's payloads."""
 
 from __future__ import annotations
 
@@ -179,6 +179,77 @@ def test_a_file_outside_the_docs_and_code_loads_no_analysis(repo: Path, monkeypa
     assert (
         hooks.respond("post-edit", _payload(repo, "PostToolUse", tool_input={"file_path": "/elsewhere/x.md"})) is None
     )
+
+
+# Copilot CLI's changelog (1.0.62) says Claude-format payloads carry Claude's tool name; its own names are
+# covered too, since that is unconfirmed by a run.
+EDIT_NAMES = ["Edit", "edit"]
+CREATE_NAMES = ["Write", "create"]
+
+
+def _copilot_edit(
+    repo: Path, tool_name: str, tool_input: dict[str, Any], *, cwd: Path | None = None
+) -> dict[str, Any] | None:
+    payload = _payload(repo, "PostToolUse", tool_name=tool_name, tool_input=tool_input)
+    if cwd is not None:
+        payload["cwd"] = str(cwd)
+    return hooks.respond("post-edit", payload)
+
+
+def _top_level(out: dict[str, Any] | None) -> str:
+    assert out is not None and set(out) == {"additionalContext"}
+    return out["additionalContext"]
+
+
+@pytest.mark.parametrize("tool_name", EDIT_NAMES)
+def test_copilot_edit_gets_the_claude_code_text_at_the_top_level(repo: Path, tool_name: str) -> None:
+    copilot = {"session_id": "s2"}
+    start(repo)
+    assert hooks.respond("session-start", _payload(repo, "SessionStart", source="startup") | copilot) is None
+    _remove_render_page(repo)
+    claude = _context(edit(repo, "backend/svc/models.py"))
+    tool_input = {"path": str(repo / "backend/svc/models.py"), "old_str": "def render_page", "new_str": ""}
+    payload = _payload(repo, "PostToolUse", tool_name=tool_name, tool_input=tool_input) | copilot
+    assert hooks.respond("post-edit", payload) == {"additionalContext": claude}
+
+
+@pytest.mark.parametrize("tool_name", CREATE_NAMES)
+@pytest.mark.parametrize(("cwd", "path"), [("", "docs/new.md"), ("docs", "new.md")])
+def test_copilot_create_resolves_a_relative_path_from_cwd(repo: Path, tool_name: str, cwd: str, path: str) -> None:
+    start(repo)
+    _put(repo, "docs/new.md", "# New\n\nSee `backend/svc/settings.py`.\n")
+    text = _top_level(_copilot_edit(repo, tool_name, {"path": path, "file_text": "…"}, cwd=repo / cwd))
+    assert "docs/new.md:3" in text
+    assert "backend/svc/settings.py" in text
+
+
+def test_a_payload_with_file_path_and_path_gets_the_claude_code_shape(repo: Path) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    rel = "backend/svc/models.py"
+    out = _copilot_edit(repo, "Edit", {"file_path": str(repo / rel), "path": str(repo / rel)})
+    assert "render_page" in _context(out)
+
+
+def test_copilot_view_gets_nothing_and_its_next_edit_is_reported(repo: Path) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    path = str(repo / "backend/svc/models.py")
+    assert _copilot_edit(repo, "Edit", {"command": "view", "path": path}) is None
+    text = _top_level(_copilot_edit(repo, "Edit", {"command": "str_replace", "path": path, "old_str": "x"}))
+    assert "render_page" in text
+
+
+def test_copilot_apply_patch_and_a_path_outside_the_repository_get_nothing(repo: Path, tmp_path: Path) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    outside = tmp_path / "outside" / "backend/svc/models.py"
+    _put(tmp_path / "outside", "backend/svc/models.py", MODELS)
+    patch = "*** Begin Patch\n*** Update File: backend/svc/models.py\n*** End Patch\n"
+    assert _copilot_edit(repo, "apply_patch", {"input": patch}) is None
+    assert _copilot_edit(repo, "Edit", {"path": str(outside)}) is None
+    assert _copilot_edit(repo, "Edit", {"path": os.path.relpath(outside, repo)}) is None
+    assert "render_page" in _top_level(_copilot_edit(repo, "Edit", {"path": "backend/svc/models.py"}))
 
 
 def test_a_repository_without_a_config_gets_nothing(repo: Path) -> None:

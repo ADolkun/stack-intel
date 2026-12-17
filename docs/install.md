@@ -55,7 +55,7 @@ The same launcher is `[agents] launcher` in the config, which the routing block 
 
 | Caller | How it runs | Without uv, or before anything is in uv's cache |
 | --- | --- | --- |
-| Claude Code hooks | from uv's cache (`uvx --offline …`), never downloading inside a hook ([Claude Code hooks](agents.md#claude-code-hooks)) | print nothing and exit 0; SessionStart fetches the latest release in the background |
+| Claude Code hooks | from uv's cache (`uvx --offline …`), never downloading inside a hook ([Claude Code hooks](agents.md#claude-code-and-copilot-cli-hooks)) | print nothing and exit 0; SessionStart fetches the latest release in the background |
 | MCP server | from uv's cache, after one fetch in the foreground the first time ([MCP client entry](#mcp-client-entry)) | fetches it once; without the network, serves `uvx -p 3.14 stack-intel@latest` with a warning |
 | git hooks | from uv's cache, after one fetch in the foreground the first time ([Git hooks](agents.md#git-hooks-lefthook)) | pass with a note: CI is the gate |
 | CI | after `astral-sh/setup-uv` ([CI](agents.md#ci)) | uv is installed by the job; a failure to learn the newest version fails the job |
@@ -99,7 +99,7 @@ A release that uvx started from its cache some other way (an agent's shell, an o
 
 ## MCP client entry
 
-`init` registers the server in the repository's `.mcp.json` (Claude Code, Copilot CLI), creating the file when there is none, and in `.github/mcp.json` (Copilot CLI) and `.vscode/mcp.json` (VS Code, as `servers` with `"type": "stdio"`) when they exist. It adds the entry to the file as text, so the rest of the file keeps its bytes; a file with comments or trailing commas is left as it is and the entry printed to paste. By hand:
+`init` registers the server in the repository's `.mcp.json` (Claude Code, Copilot CLI), creating the file when there is none, and in `.github/mcp.json` (Copilot CLI) and `.vscode/mcp.json` (VS Code, as `servers` with `"type": "stdio"`) when they exist. Copilot CLI reads `.mcp.json` and `.github/mcp.json` from the working directory up to the repository root, not `.vscode/mcp.json`, and only once you trust the folder; where a directory has a `.mcp.json`, it ignores that directory's `.github/mcp.json`. It adds the entry to the file as text, so the rest of the file keeps its bytes; a file with comments or trailing commas is left as it is and the entry printed to paste. By hand:
 
 ```json
 {
@@ -236,7 +236,7 @@ Its MCP client entry is:
 }
 ```
 
-That entry runs the server through a git shell alias because git runs a shell alias from the top level of the work tree on every platform, while a client started in a subdirectory (for example in `frontend/`) can load the root file and then starts the server from that subdirectory, where the relative requirements path does not exist. Claude Code hooks cannot use this launcher; [Claude Code hooks](agents.md#claude-code-hooks) gives the lines for a repository that pins its own way.
+That entry runs the server through a git shell alias because git runs a shell alias from the top level of the work tree on every platform, while a client started in a subdirectory (for example in `frontend/`) can load the root file and then starts the server from that subdirectory, where the relative requirements path does not exist. Claude Code hooks cannot use this launcher; [Claude Code hooks](agents.md#claude-code-and-copilot-cli-hooks) gives the lines for a repository that pins its own way.
 
 ### A uv project
 
@@ -247,7 +247,7 @@ uv init --bare --no-workspace --name stack-intel-pin --python 3.14 tools/stack-i
   uv add --project tools/stack-intel stack-intel
 ```
 
-Commit `tools/stack-intel/pyproject.toml` and `uv.lock`; uv keeps the `.venv` out of git. The project's name must differ from `stack-intel`, which uv refuses as a dependency of itself. The [Claude Code hooks](agents.md#claude-code-hooks) for such a repository run its virtual environment, and its MCP entry's git alias runs `uv run --project tools/stack-intel --frozen stack-intel mcp`. The MCP server watches the `stack-intel` entry of that `uv.lock` for a bump, as it watches `.stack-intel/requirements.txt` (see [the restart rule](analysis.md#freshness-and-the-restart-rule)).
+Commit `tools/stack-intel/pyproject.toml` and `uv.lock`; uv keeps the `.venv` out of git. The project's name must differ from `stack-intel`, which uv refuses as a dependency of itself. The [Claude Code hooks](agents.md#claude-code-and-copilot-cli-hooks) for such a repository run its virtual environment, and its MCP entry's git alias runs `uv run --project tools/stack-intel --frozen stack-intel mcp`. The MCP server watches the `stack-intel` entry of that `uv.lock` for a bump, as it watches `.stack-intel/requirements.txt` (see [the restart rule](analysis.md#freshness-and-the-restart-rule)).
 
 ### With mise
 

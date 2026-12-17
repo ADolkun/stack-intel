@@ -1,13 +1,15 @@
-"""``stack-intel hook``: the Claude Code hook entry points.
+"""``stack-intel hook``: the hook entry points for Claude Code and Copilot CLI.
 
-Each reads the hook's JSON from standard input and prints nothing, or one JSON
-object Claude Code reads:
+Copilot CLI runs the hooks of a trusted repository's ``.claude/settings.json``
+and passes them Claude Code's field names. Each hook reads that JSON from
+standard input and prints nothing, or one JSON object the harness reads:
 
 - ``session-start`` records the session's start: ``HEAD``, and a snapshot of
   the files already changed then. It prints nothing.
 - ``post-edit`` (PostToolUse on Write and Edit) reports, as
   ``additionalContext``, the doc references the edited file broke since the
-  session started, each once per session.
+  session started, each once per session. Claude Code reads it inside
+  ``hookSpecificOutput``, Copilot CLI at the top level.
 - ``stop`` (Stop) checks what the session changed since it started, committed
   or not, made by any tool. A ``broken`` reference sends the turn back once per
   finding set (``decision: block``); a ``changed`` one is one line to the user
@@ -811,7 +813,16 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
     from stack_intel.terminal import printable
 
     tool_input = payload.get("tool_input")
-    file_path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
+    if not isinstance(tool_input, dict):
+        return None
+    # Claude Code's Write and Edit name the file `file_path`; the Copilot CLI tools the `Write|Edit`
+    # matcher selects (`edit`, `create`, `str_replace_editor`) name it `path`, so the key also says
+    # which harness asked and how to answer it. `str_replace_editor` also views a file, which is no
+    # edit. Copilot's `apply_patch` names no path (they are inside the patch); Stop checks it.
+    copilot = "file_path" not in tool_input
+    if copilot and tool_input.get("command") == "view":
+        return None
+    file_path = tool_input.get("path" if copilot else "file_path")
     if not isinstance(file_path, str) or not file_path:
         return None
     rel = _relative(session.root, Path(str(payload.get("cwd"))), file_path)
@@ -841,6 +852,8 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
     head = printable(f"stack-intel: this edit of {rel} broke {count} doc reference{'s' if count != 1 else ''}:")
     more = "- … {} more: `stack-intel doc-impact` lists them"
     text = _fit(head, [_finding(impact) for impact, _ in new], POST_EDIT_FINDINGS + 1, POST_EDIT_CHARS, more)
+    if copilot:
+        return {"additionalContext": text}
     return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}
 
 

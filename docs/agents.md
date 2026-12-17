@@ -96,7 +96,7 @@ The block shows each command with its main argument, since a command has no sche
 
 **When to choose it.** When an agent reads `AGENTS.md` without the MCP server: another harness, a subagent, or a CI job. Every agent with a shell can run a command, so a repository whose agents use both transports picks `"cli"`. The texts are the same on every machine, so the choice is the repository's, not each client's.
 
-**What a call costs.** A command is a new process: it reads the config and, for a route or DI question, builds the route or DI model anew on each run (about 1.5 s on a FastAPI and React repository of about 1,700 tracked files, [measured](#claude-code-hooks) for the route-context hook), where a running server answers from memory in milliseconds after its first call. A command also runs the version the launcher pins, while a server keeps the code it started with until it restarts.
+**What a call costs.** A command is a new process: it reads the config and, for a route or DI question, builds the route or DI model anew on each run (about 1.5 s on a FastAPI and React repository of about 1,700 tracked files, [measured](#claude-code-and-copilot-cli-hooks) for the route-context hook), where a running server answers from memory in milliseconds after its first call. A command also runs the version the launcher pins, while a server keeps the code it started with until it restarts.
 
 **The launcher** should work from any directory an agent may `cd` to, since the agent runs it from wherever it is: a command on `PATH` or `uv run --project <dir> --frozen stack-intel` does, a path relative to the repository root does not. A harness that asks before shell commands needs an allow rule for the launcher, or every call waits for a person to approve it.
 
@@ -119,7 +119,7 @@ The output is deterministic, so a second run changes nothing.
 
 `[agents] launcher` sets the command prefix the texts show for the CLI (default `stack-intel`); see [Configuration](configuration.md#agents).
 
-## Claude Code hooks
+## Claude Code and Copilot CLI hooks
 
 Claude Code hooks put the docs check where the agent acts, on the same turn:
 
@@ -279,6 +279,8 @@ A PostToolUse checks the change to the file just edited, and a Stop the session'
 ```
 
 The fields used here are those of the [Claude Code hooks reference](https://code.claude.com/docs/en/hooks), checked against Claude Code 2.1.337: the input's `session_id`, `cwd`, `tool_input.file_path` and `stop_hook_active`, and the outputs `hookSpecificOutput.additionalContext` (PostToolUse, SubagentStart, PreToolUse), `decision` with `reason` and `systemMessage` (Stop). Claude Code caps each of those strings at 10,000 characters and ends a run of Stop blocks after 8 in a row; the budgets above stay far below both. That Explore and Plan skip `CLAUDE.md` is in [Create custom subagents](https://code.claude.com/docs/en/sub-agents).
+
+Copilot CLI 1.0.115 or later runs the same hooks from `.claude/settings.json` (or `.claude/settings.local.json`) once you trust the folder, and passes them Claude Code's field names. Its edit tools (`edit`, `create`, `str_replace_editor`) match `Write|Edit` and name the file `tool_input.path`, so PostToolUse answers them with a top-level `additionalContext`, the form Copilot CLI reads; a `str_replace_editor` view gets nothing, and an `apply_patch` names no file, which Stop checks. What differs: Copilot's subagents get no card, the Stop hook's line to you (`systemMessage`) is not shown, and a Copilot subagent's first edit may be silent, while Stop still checks everything the session changed. Whether SessionStart's background fetch of a new release completes under Copilot CLI is unconfirmed; the MCP server and the git hooks fetch it too. Do not repeat these hooks in `.github/hooks/*.json`: Copilot CLI loads both and would run each twice.
 
 ## Git hooks (lefthook)
 
