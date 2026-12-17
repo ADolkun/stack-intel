@@ -639,7 +639,7 @@ class _Builder:
         for module, analysis in analyses:
             facts = analysis.facts
             for name, verdict in facts.module_end.items():
-                if verdict[0] in ("router", "router_rebound", "import", "call", "module"):
+                if verdict[0] in ("router", "router_rebound", "import", "star", "call", "module"):
                     out.add((module, name))
             for qualname, verdict in facts.function_returns.items():
                 if verdict[0] not in ("other",):
@@ -1291,6 +1291,17 @@ class _Builder:
             for attr in parts[1:]:
                 results = [r for res in results for r in self._attribute(res, attr)]
             return results
+        if kind == "star":
+            _, source, dotted, before, keeps, once = ref
+            head = dotted.split(".")[0]
+            exported = self.ev.star_exports(source, head)
+            if exported != "no" and once and self._reexports_back(source, head, module):
+                # The source re-exports this very name. Bound once before the star import,
+                # it is that binding the source read, or the source's import failed.
+                exported = "no"
+            kept = self.resolve(before, module, frame) if exported != "yes" or keeps else []
+            rebound = self.resolve(("import", source, dotted), module, frame) if exported != "no" else []
+            return kept + rebound
         if kind == "module":
             return [("module", ref[1])]
         if kind == "call":
@@ -1366,6 +1377,8 @@ class _Builder:
             verdict = analysis.facts.module_end.get(name) if analysis is not None else None
             if verdict is None or verdict[0] != "import" or verdict[1] is None or verdict[1] == module:
                 return hops
+            if self._deleted(module, name):
+                return hops
             source, dotted = verdict[1], verdict[2]
             if "." in dotted or (source, dotted) in seen or (source, dotted) in self._active:
                 return hops
@@ -1373,11 +1386,32 @@ class _Builder:
             seen.add((module, name))
             hops.append((module, name))
 
+    def _deleted(self, module: str, name: str) -> bool:
+        """Whether ``module`` may ``del`` the name, which the replay's verdicts do not show:
+        the evaluator then answers, with the submodule the package falls back to."""
+        return self.sources.module(module) is not None and name in self.sources.scope(module).deleted()
+
+    def _reexports_back(self, source: str, name: str, module: str) -> bool:
+        """Whether ``source.name`` is a chain of plain re-exports of ``module.name``."""
+        target = (module, name)
+        hop = (source, name)
+        seen: set[tuple[str, str]] = set()
+        while hop not in seen:
+            seen.add(hop)
+            analysis = self._analyses.get(hop[0])
+            verdict = analysis.facts.module_end.get(hop[1]) if analysis is not None else None
+            if verdict is None or verdict[0] != "import" or verdict[1] is None or "." in verdict[2]:
+                return False
+            hop = (verdict[1], verdict[2])
+            if hop == target:
+                return True
+        return False
+
     def _name_uncached(self, module: str, name: str) -> list[_Res]:
         # A module the prefilter skipped binds no router of its own; the evaluator
         # follows its imports and re-exports.
         analysis = self._analyses.get(module)
-        if analysis is not None and name in analysis.facts.module_end:
+        if analysis is not None and name in analysis.facts.module_end and not self._deleted(module, name):
             return self.resolve(analysis.facts.module_end[name], module, None)
         if self.sources.module(module) is not None:
             return self._targets(self.ev.resolve_name(module, name, None))
@@ -2065,6 +2099,10 @@ class _Builder:
             self._route_reg_problems(module, event, frame, owners, rest)
         elif isinstance(event, IncludeCall) and not owners:
             self._unresolved_parent(module, event, frame, rest)
+        elif isinstance(event, IncludeCall) and (
+            len(owners) > 1 or any(r[0] in ("unresolved", "external") for r in rest)
+        ):
+            self._ambiguous_parent(module, event, owners, rest)
         for owner in owners:
             if executed and self._not_imported(module, event, frame, owner):
                 continue
@@ -2144,9 +2182,19 @@ class _Builder:
                 f"{label} is counted as a route, but a function may reassign its router "
                 "(`global` or `nonlocal`) when it runs",
             )
+        unresolved = any(r[0] in ("unresolved", "external") for r in rest)
         if owners:
+            if len(owners) > 1 or unresolved:
+                at = self._at(module, event.call, event.context)
+                self._limit(
+                    "unresolved_route_router",
+                    file,
+                    event.call.lineno,
+                    f"{label} is counted on {', '.join(o.id for o in owners)}, but its router may be "
+                    f"another ({self.why(module, self._event_expr(event), at, rest)})",
+                )
             return
-        if any(r[0] in ("unresolved", "external") for r in rest):
+        if unresolved:
             at = self._at(module, event.call, event.context)
             detail = self.why(module, self._event_expr(event), at, rest)
             self._limit(
@@ -2165,16 +2213,41 @@ class _Builder:
             return f"@{name} on {endpoint.node.name}()"
         return name
 
+    def _ambiguous_parent(self, module: str, event: IncludeCall, owners: list[_Node], rest: list[_Res]) -> None:
+        mod = self.sources.module(module)
+        func = event.call.func
+        base = router_bases.dotted_label(func.value) if isinstance(func, ast.Attribute) else "?"
+        at = self._at(module, event.call, event.context)
+        self._limit(
+            "unresolved_include",
+            mod.rel if mod else module,
+            event.call.lineno,
+            f"{base}.include_router({self._child_text(module, event)}) is counted on "
+            f"{', '.join(o.id for o in owners)}, but the router it is included into may be another "
+            f"({self.why(module, self._event_expr(event), at, rest)})",
+        )
+
     def _unresolved_parent(self, module: str, event: IncludeCall, frame: _Frame | None, rest: list[_Res]) -> None:
         if not any(r[0] in ("unresolved", "external") for r in rest):
             return
         mod = self.sources.module(module)
-        children, _ = self.nodes_of(self._child_refs(module, event, frame))
-        if not children:
-            return
+        children, child_rest = self.nodes_of(self._child_refs(module, event, frame))
         func = event.call.func
         base = router_bases.dotted_label(func.value) if isinstance(func, ast.Attribute) else "?"
         at = self._at(module, event.call, event.context)
+        if not children:
+            if any(r[0] in ("unresolved", "external") for r in child_rest):
+                child_expr = router_bases.call_argument(event.call, 0, "router")
+                self._limit(
+                    "unresolved_include",
+                    mod.rel if mod else module,
+                    event.call.lineno,
+                    f"{base}.include_router({self._child_text(module, event)}): neither the router it is included "
+                    f"into ({self.why(module, self._event_expr(event), at, rest)}) nor the included router "
+                    f"({self.why(module, child_expr, at, child_rest)}) could be resolved, so routes may be "
+                    "mounted somewhere the analysis cannot see",
+                )
+            return
         self._limit(
             "unresolved_include",
             mod.rel if mod else module,
@@ -2199,18 +2272,22 @@ class _Builder:
         elif not children or len(children) + len(rest) > 1:
             at = self._at(module, event.call, event.context)
             reasons = self.why(module, router_bases.call_argument(event.call, 0, "router"), at, rest)
-            ambiguous = " (it may be one of several routers)" if children else ""
+            outcome = (
+                "; the routes listed for this include may come from any of them, and which one is not decided"
+                if children and not rest
+                else ", so its routes are missing here"
+            )
             absent = self._not_captured(module, event) if not children else ""
-            key = self._limit(
+            limit = self._limit(
                 "unresolved_include",
                 file,
                 line,
                 f"{parent.id}.include_router({child_text}): the included router could not be resolved "
-                f"({reasons}){ambiguous}, so its routes are missing here{absent}",
+                f"({reasons}){' (it may be one of several routers)' if children else ''}{outcome}{absent}",
                 fix=None if children else self._capture_fix(module, event, at),
             )
             own = self._include_prefix(event, module, at, self.lookup(module, event.context.deferred_in, frame), frame)
-            self._unresolved_includes[(id(event), frame.key if frame else None)] = (key, own[1])
+            self._unresolved_includes[(id(event), frame.key if frame else None)] = (limit, own[1])
             if not children:
                 self.open_includes.add((parent.id, module, line))
             if not children or rest:
