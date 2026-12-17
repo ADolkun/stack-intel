@@ -1,5 +1,5 @@
 """The ``git-hooks`` and ``ci`` pieces of ``init``: lefthook's commands added to the repository's own config
-and turned on where that is safe, and the GitHub workflow, with what each line does when uv cannot start the
+and turned on where that is safe, or pre-commit's entry, and the GitHub workflow, with what each line does when uv cannot start the
 release."""
 
 from __future__ import annotations
@@ -7,19 +7,21 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import fake_uvx
 import pytest
 import yaml
 from conftest import unavailable
 from fixture_repo import hermetic_git, write
-from init_repos import committed_repo, scratch_repo, snapshot
+from init_repos import committed_repo, earlier_release, scratch_repo, snapshot
 
 from stack_intel import launcher, repo_init, template_snapshots, ts_bridge, wiring_git
 from stack_intel.launcher import Launcher
@@ -204,11 +206,10 @@ def local_hooks_path(repo: Path) -> None:
 @pytest.mark.parametrize(
     ("files", "setup", "manager"),
     [
-        ({".pre-commit-config.yaml": "repos: []\n"}, None, "pre-commit (.pre-commit-config.yaml)"),
         ({".husky/pre-commit": "npm test\n"}, None, "husky (.husky/)"),
         ({}, local_hooks_path, "core.hooksPath (.githooks) in the repository's git config"),
     ],
-    ids=["pre-commit", "husky", "local-hooks-path"],
+    ids=["husky", "local-hooks-path"],
 )
 def test_another_hook_manager_skips_the_piece_with_the_commands(
     machine: Machine,
@@ -230,6 +231,221 @@ def test_another_hook_manager_skips_the_piece_with_the_commands(
         f"             before a commit: {L.text} doc-impact --staged --fail-on-broken\n"
         f"             before a push:   {L.text} doc-check\n"
     ) in out
+
+
+PRE_COMMIT = wiring_git.PRE_COMMIT_REL
+COMMENTED = (
+    "# Hooks for this repository.\n"
+    "default_stages: [pre-commit]\n"
+    "repos:\n"
+    "  # Formatting first.\n"
+    "  - repo: https://github.com/astral-sh/ruff-pre-commit\n"
+    "    rev: v0.8.0  # pinned\n"
+    "    hooks:\n"
+    "      - id: ruff\n"
+    "  - repo: local\n"
+    "    hooks:\n"
+    "      - id: lint\n"
+    "        entry: make lint\n"
+    "        language: system\n"
+    "        # - id: typecheck\n"
+    "\n"
+    "ci:\n"
+    "  autofix_prs: false   # keep\n"
+)
+PRE_PUSH_STEP = "pre-commit install --hook-type pre-push"
+
+
+def pre_commit_hooks(text: str) -> list[dict[str, Any]]:
+    return [hook for repo in yaml.safe_load(text)["repos"] for hook in repo["hooks"]]
+
+
+def test_a_pre_commit_config_gets_the_entry_and_keeps_every_other_byte(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {PRE_COMMIT: COMMENTED})
+    assert init(repo) == 0
+    split = COMMENTED.index("\nci:")
+    assert read(repo, PRE_COMMIT) == COMMENTED[:split] + wiring_git.pre_commit_text(L, indent="  ") + COMMENTED[split:]
+    assert not (repo / "lefthook.yml").exists() and not (repo / OURS).exists()
+    assert machine.installs() == []
+    out = capsys.readouterr().out
+    assert "  updated       .pre-commit-config.yaml (stack-intel's git hooks)\n" in out
+    assert PRE_PUSH_STEP in out and "every hook in .pre-commit-config.yaml that names no stages" not in out
+    after = snapshot(repo)
+    assert init(repo) == 0
+    assert snapshot(repo) == after
+    assert "Nothing to write." in capsys.readouterr().out
+
+
+def test_each_pre_commit_hook_runs_its_line_through_sh() -> None:
+    hooks = pre_commit_hooks(f"repos:\n{wiring_git.pre_commit_text(L)}")
+    lines = [L.git_hook(wiring_git.IMPACT_ARGS), L.git_hook(wiring_git.CHECK_ARGS, quiet=True)]
+    assert [[*shlex.split(str(hook["entry"])), *hook["args"]] for hook in hooks] == [
+        ["sh", "-c", line] for line in lines
+    ]
+    assert [hook["stages"] for hook in hooks] == [["pre-commit"], ["pre-push"]]
+    text = f"repos:\n{wiring_git.pre_commit_text(L)}"
+    assert launcher.move(text, NEW) == f"repos:\n{wiring_git.pre_commit_text(NEW)}", "every launcher in it moves"
+
+
+@pytest.mark.parametrize(
+    ("declared", "language"),
+    [
+        ("", "system"),
+        ("minimum_pre_commit_version: '4.3.1'\n", "system"),
+        ("minimum_pre_commit_version: '4.4.0'\n", "unsupported"),
+    ],
+    ids=["none", "4.3.1", "4.4.0"],
+)
+def test_the_language_follows_the_declared_minimum(
+    machine: Machine, tmp_path: Path, declared: str, language: str
+) -> None:
+    text = f"{declared}repos:\n  - repo: local\n    hooks:\n      - id: lint\n        entry: make lint\n"
+    text += "        language: system\n"
+    repo = repo_with(tmp_path, {PRE_COMMIT: text})
+    assert init(repo) == 0
+    assert [hook["language"] for hook in pre_commit_hooks(read(repo, PRE_COMMIT))] == ["system", language, language]
+    assert read(repo, PRE_COMMIT).startswith(text)
+
+
+def test_a_minimum_before_the_stage_names_refuses_with_the_entry(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = "minimum_pre_commit_version: 3.1.0\nrepos:\n  - repo: local\n    hooks: []\n"
+    repo = repo_with(tmp_path, {PRE_COMMIT: text})
+    assert init(repo) == 0
+    assert read(repo, PRE_COMMIT) == text and not (repo / "lefthook.yml").exists()
+    out = capsys.readouterr().out
+    assert "  git-hooks: .pre-commit-config.yaml declares minimum_pre_commit_version 3.1.0, older than 3.2.0" in out
+    assert "- id: stack-intel-doc-impact" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["repos: []\n", "repos: &all\n  - repo: local\n    hooks: []\n", "ci: {}\n", "repos:\n  - [not: closed\n"],
+    ids=["flow", "anchor", "no-repos", "unreadable"],
+)
+def test_a_pre_commit_config_init_cannot_edit_is_untouched_and_the_entry_printed(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str
+) -> None:
+    repo = repo_with(tmp_path, {PRE_COMMIT: text})
+    assert init(repo) == 0
+    assert read(repo, PRE_COMMIT) == text and not (repo / "lefthook.yml").exists()
+    out = capsys.readouterr().out
+    assert "Add this entry under repos in .pre-commit-config.yaml; init does not edit it (" in out
+    assert "  - repo: local\n" in out and "- id: stack-intel-doc-check" in out
+
+
+def test_a_foreign_doc_impact_hook_is_kept_with_a_note(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = (
+        "repos:\n  - repo: local\n    hooks:\n      - id: docs\n"
+        "        entry: uv run stack-intel doc-impact --staged\n        language: system\n"
+    )
+    repo = repo_with(tmp_path, {PRE_COMMIT: text})
+    assert init(repo) == 0
+    assert read(repo, PRE_COMMIT) == text
+    assert ".pre-commit-config.yaml already runs stack-intel doc-impact, so init left the git hooks as they are." in (
+        capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize(
+    ("types", "step", "also"),
+    [
+        ("", True, True),
+        ("default_install_hook_types: [pre-commit]\n", True, True),
+        ("default_install_hook_types: [pre-commit, pre-push]\n", False, False),
+        ("default_stages: [commit]\n", True, False),
+        ("default_stages: [pre-commit, push]\n", True, True),
+    ],
+    ids=["none", "pre-commit-only", "pre-push", "no-push-stage", "legacy-push-stage"],
+)
+def test_the_pre_push_step_appears_only_when_pre_commit_does_not_install_that_hook(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], types: str, step: bool, also: bool
+) -> None:
+    repo = repo_with(tmp_path, {PRE_COMMIT: f"{types}repos:\n  - repo: local\n    hooks: []\n"})
+    assert init(repo) == 0
+    out = capsys.readouterr().out
+    assert (PRE_PUSH_STEP in out) is step
+    assert ("every hook in .pre-commit-config.yaml that names no stages" in out) is also
+
+
+def test_lefthook_wins_over_pre_commit(machine: Machine, tmp_path: Path) -> None:
+    repo = repo_with(tmp_path, {"lefthook.yml": "pre-commit:\n  parallel: true\n", PRE_COMMIT: COMMENTED})
+    assert init(repo) == 0
+    assert read(repo, PRE_COMMIT) == COMMENTED
+    assert (repo / OURS).is_file()
+
+
+def test_a_later_run_moves_the_launchers_and_notes_an_edited_entry(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {PRE_COMMIT: COMMENTED})
+    assert init(repo) == 0
+    first = read(repo, PRE_COMMIT)
+    machine.python = "3.15"
+    capsys.readouterr()
+    assert init(repo) == 0
+    assert read(repo, PRE_COMMIT) == launcher.move(first, NEW)
+    assert "was edited" not in capsys.readouterr().out
+    edited = read(repo, PRE_COMMIT).replace("stages: [pre-push]", "stages: [manual]")
+    write(repo / PRE_COMMIT, edited)
+    machine.python = launcher.BASE
+    assert init(repo) == 0
+    assert read(repo, PRE_COMMIT) == launcher.move(edited, L)
+    assert "stack-intel's entry in .pre-commit-config.yaml was edited" in capsys.readouterr().out
+
+
+def test_an_entry_an_earlier_release_wrote_becomes_todays(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = wiring_git.pre_commit_text(L, indent="  ").replace("name: stack-intel doc-check", "name: docs before a push")
+    earlier_release(monkeypatch, tmp_path / "templates", "0.2.0", {wiring_git.PRE_COMMIT_KIND: yaml.safe_load(old)[0]})
+    head = "repos:\n  - repo: local\n    hooks:\n      - id: lint\n        entry: make lint\n        language: system\n"
+    tail = "# The end.\n"
+    repo = repo_with(tmp_path, {PRE_COMMIT: head + old.replace("-p 3.14", "-p 3.15") + tail})
+    assert init(repo) == 0
+    assert read(repo, PRE_COMMIT) == head + wiring_git.pre_commit_text(L, indent="  ") + tail
+    assert "  updated       .pre-commit-config.yaml (the current template)\n" in capsys.readouterr().out
+
+
+def real_pre_commit() -> str:
+    binary = Path(sys.executable).parent / "pre-commit"
+    if not binary.exists():
+        unavailable("pre-commit is not installed in the environment (uv sync)")
+    return str(binary)
+
+
+def test_the_real_pre_commit_reads_the_entry_and_runs_the_line(machine: Machine, uvx: Path, tmp_path: Path) -> None:
+    binary = real_pre_commit()
+    own = "# Local checks.\nrepos:\n  - repo: local\n    hooks:\n      - id: lint\n        name: lint\n"
+    own += "        entry: 'true'\n        language: system\n"
+    repo = repo_with(tmp_path, {PRE_COMMIT: own})
+    assert init(repo) == 0
+    git(repo, "add", "-A")
+    env = {
+        **os.environ,
+        "PATH": f"{uvx}:/usr/bin:/bin",
+        "PRE_COMMIT_HOME": str(tmp_path / "pre-commit-home"),
+        "UVX_LOG": str(tmp_path / "uvx.log"),
+        "STACK_INTEL_CACHE_DIR": str(tmp_path / "user-cache"),
+        "CHECK_EXIT": "1",
+    }
+    valid = subprocess.run([binary, "validate-config", PRE_COMMIT], cwd=repo, env=env, capture_output=True, text=True)
+    assert valid.returncode == 0, valid.stdout + valid.stderr
+    fake_uvx.cache(tmp_path / "uvx.log", "locked-1.0.1")
+    write(tmp_path / "user-cache" / "latest-3.14", "1.0.1 locked\n")
+    out = subprocess.run(
+        [binary, "run", "--hook-stage", "pre-commit"], cwd=repo, env=env, capture_output=True, text=True
+    )
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "ran locked 1.0.1: --offline -p 3.14 stack-intel[locked]==1.0.1 doc-impact --staged --fail-on-broken" in (
+        out.stdout
+    )
+    assert "doc-check" not in out.stdout
 
 
 def test_a_global_hooks_path_writes_the_piece_but_does_not_install(

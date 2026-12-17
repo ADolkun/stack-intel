@@ -60,6 +60,9 @@ def test_every_snapshot_directory_is_a_release_with_both_files() -> None:
 @pytest.mark.parametrize("version", versions())
 def test_every_entry_a_release_wrote_is_known(version: str) -> None:
     for kind, value in snapshot_entries(version).items():
+        if kind == wiring_git.PRE_COMMIT_KIND:
+            assert wiring_git.pre_commit_state(value, NOW) is not None, f"{version}: its {kind} entry reads as edited"
+            continue
         assert kind in wiring_json.TEMPLATES, f"{version}: init no longer knows the {kind} entry"
         assert wiring_json.template_state(kind, value) is not None, f"{version}: its {kind} entry reads as edited"
 

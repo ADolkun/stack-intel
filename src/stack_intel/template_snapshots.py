@@ -2,8 +2,9 @@
 
 ``init`` replaces an entry or a workflow equal to one of them, launchers aside, with the current template, and
 keeps the shape of one that matches none, as someone's edit. The current templates are code
-(``wiring_json.TEMPLATES``, ``wiring_git.workflow_text``); a release that changes one adds a directory here, and
-``tests/test_templates.py`` holds that the newest is what ``init`` writes now. The workflow is stored with a
+(``wiring_json.TEMPLATES``, ``wiring_git.pre_commit_entry``, ``wiring_git.workflow_text``); a release that
+changes one adds a directory here, and ``tests/test_templates.py`` holds that the newest is what ``init`` writes
+now. The workflow is stored with a
 ``push`` on ``main``; ``wiring_git`` drops that block from both sides before comparing.
 """
 

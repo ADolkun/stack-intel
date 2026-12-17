@@ -307,7 +307,7 @@ output: [failure, execution_out]
 ```
 
 - **Never a second config.** lefthook reads one config file, the first of `lefthook`, `.lefthook` and `.config/lefthook` with the extension `.yml`, `.yaml`, `.json`, `.jsonc` or `.toml` (extension first), so a new `lefthook.yml` would hide an existing `lefthook.toml`. To a YAML config without a top-level `extends`, `init` appends the two `extends` lines and nothing else; a config that already extends the file, or that runs `stack-intel doc-impact` itself, is kept as it is; for any other (TOML, JSON, or YAML with an `extends` of its own) it prints the entry to add. `output` is set only in a `lefthook.yml` that `init` creates.
-- **Another hook manager.** With `.pre-commit-config.yaml`, `.husky/`, or `core.hooksPath` in the repository's own git config (`git config --local`), and no lefthook config, `init` writes no hook and prints the two commands to add there.
+- **Another hook manager.** A lefthook config wins. Without one, a `.pre-commit-config.yaml` gets the two hooks in an entry of its own ([pre-commit](#pre-commit)). With `.husky/` or `core.hooksPath` in the repository's own git config (`git config --local`), `init` writes no hook and prints the two commands to add there.
 - **`.stack-intel/lefthook.yml` is `init`'s**: each run writes it again, so a newer release moves its launcher.
 - **A uv failure is never a finding.** When the release cannot start (no uv, offline before its first download, or its locked dependencies cannot be installed), each command prints `stack-intel: could not start (…); skipped` and passes; CI is the gate. Otherwise the commands run from uv's cache (`--offline`) and exit with the check's own code.
 - **Pre-commit** runs [`doc-impact --staged`](docs-check.md#docs-impact). It lists the docs and agent-file references the staged change touches, and fails only on `broken` ones: a reference that resolved before the change and fails now as `doc-check` reports it, with the line `Fix:` that repairs it. A removed name the check cannot prove missing, such as a bare lowercase name ([Symbol tiers](docs-check.md#symbol-tiers)), is listed as `changed` and does not fail. A change that touches no doc ends after reading git (about 0.11 s).
@@ -317,6 +317,41 @@ output: [failure, execution_out]
 - **Partly staged files** are fine: lefthook hides the unstaged hunks of a partly staged file while the pre-commit commands run and restores them afterwards, so `doc-impact` reads the staged content. Untracked files stay visible.
 
 Without `init`, put the same two commands in your lefthook config with a launcher from [Running it another way](install.md#running-it-another-way), or the one `[agents] launcher` names.
+
+### pre-commit
+
+In a repository with a `.pre-commit-config.yaml` and no lefthook config, `init` adds a `repo: local` entry at the end of its `repos`, with the same two lines:
+
+```yaml
+  - repo: local
+    hooks:
+      - id: stack-intel-doc-impact
+        name: stack-intel doc-impact
+        entry: sh -c
+        args:
+          - |-
+            <the pre-commit line above>
+        language: system
+        always_run: true
+        pass_filenames: false
+        stages: [pre-commit]
+      - id: stack-intel-doc-check
+        name: stack-intel doc-check
+        entry: sh -c
+        args:
+          - |-
+            <the pre-push line above>
+        language: system
+        always_run: true
+        pass_filenames: false
+        stages: [pre-push]
+```
+
+- **Every other byte stays**, comments included. `init` edits a block-style `repos` list only, and writes only when the file then reads as before plus the entry; for any other file (a flow-style `repos: []`, an anchor or alias on `repos`, no `repos`) it prints the entry to add.
+- **The line is `sh -c`'s argument.** pre-commit splits `entry` with `shlex` and runs no shell, then appends `args`, so each line goes in a block scalar, unquoted, and a later `init` moves its launcher.
+- **`language`** is `unsupported` when the file's `minimum_pre_commit_version` is 4.4.0 or later (where pre-commit added it as another name for `system`), and `system` otherwise. `init` never sets the minimum. One below 3.2.0, where the stages `pre-commit` and `pre-push` got their names, skips the piece with the entry printed.
+- **Already there.** A hook that runs `stack-intel doc-impact` is kept as it is, with a note. A later run moves the launchers in the file, replaces an entry an earlier release wrote, and keeps an edited one.
+- **The pre-push hook** runs only where pre-commit installed it. Unless `default_install_hook_types` lists `pre-push`, `init` says to run `pre-commit install --hook-type pre-push` once per clone, teammates too; that hook also runs, before a push, every hook that names no stages. `init` does not add `default_install_hook_types`, which would do that for every teammate unasked.
 
 Budgets, with the time measured on this repository (14 docs) and on a large FastAPI and React repository (62 docs, about 1,700 tracked files), on an Apple M-series laptop, through `uv run stack-intel` from an environment that was already synced (the `uv run` start is included, about 0.04 s):
 

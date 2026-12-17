@@ -79,6 +79,7 @@ def write_template_snapshot(directory: Path, version: str, entries: Mapping[str,
     ones, and the current workflow."""
     at = Launcher()
     current = {kind: template(at) for kind, template in wiring_json.TEMPLATES.items()}
+    current[wiring_git.PRE_COMMIT_KIND] = wiring_git.pre_commit_entry(at)
     snapshot_dir = directory / version
     write(snapshot_dir / template_snapshots.ENTRIES, json.dumps({**current, **(entries or {})}, indent=2) + "\n")
     write(
