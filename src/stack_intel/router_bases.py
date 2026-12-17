@@ -212,7 +212,7 @@ def _attribute_verdict(base: _Verdict, attr: str) -> _Verdict:
     if base[0] == "import":
         return ("import", base[1], f"{base[2]}.{attr}")
     if base[0] == "star":
-        return ("star", base[1], f"{base[2]}.{attr}", _attribute_verdict(base[3], attr))
+        return ("star", base[1], f"{base[2]}.{attr}", _attribute_verdict(base[3], attr), base[4])
     return _UNRESOLVED
 
 
@@ -229,6 +229,13 @@ def _join(a: _Verdict | None, b: _Verdict | None) -> _Verdict:
         return b if b is not None else _UNRESOLVED
     if b is None or a == b:
         return a
+    if a[0] == "star" or b[0] == "star":
+        # The value before a star import, joined with what the star import may make
+        # of it: the star verdict that keeps the value before in any case.
+        star, other = (a, b) if a[0] == "star" else (b, a)
+        if other == star[3] or (other[0] == "star" and other[:4] == star[:4]):
+            return (*star[:4], True)
+        return _UNRESOLVED
     if a[0] in _ROUTER_KINDS and b[0] in _ROUTER_KINDS:
         if a[1] is b[1]:
             return a if a[0] == "router_rebound" else b
@@ -445,8 +452,10 @@ class RouterBases:
       ``class``, a name bound nowhere);
     - ``import``: ``(module, dotted name)`` bound by an import, or an attribute
       of an imported module;
-    - ``star``: ``(module, dotted name, verdict before)`` for a name bound before
-      ``from module import *``, which rebinds it when the module exports it;
+    - ``star``: ``(module, dotted name, verdict before, keeps)`` for a name bound
+      before ``from module import *``, which rebinds it when the module exports it;
+      with ``keeps``, the value before stays possible either way (code that may run
+      before or after the star import);
     - ``module``: a name bound to a module object;
     - ``param``: a function parameter;
     - ``call``: the result of a call the graph resolves through the callee's returns;
@@ -1344,9 +1353,12 @@ class RouterBases:
 
     def _star_rebinds(self, source: str | None, scope: _Scope) -> None:
         """``from source import *`` may rebind every name bound in ``scope`` so far. Which it
-        does depends on the source's exports, so the graph decides (``star`` verdicts)."""
+        does depends on the source's exports, so the graph decides (``star`` verdicts). A
+        star import of the module itself rebinds each name to its own value."""
+        if source == self.module.name:
+            return
         for name, old in list(scope.state.items()):
-            self._bind(name, ("star", source, name, old) if source is not None else _UNRESOLVED, scope)
+            self._bind(name, ("star", source, name, old, False) if source is not None else _UNRESOLVED, scope)
 
     def _run_compound(self, stmt: _Compound, scope: _Scope) -> None:
         """Loops, ``with``, ``try`` and ``match``."""

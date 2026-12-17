@@ -559,6 +559,7 @@ class ModuleScope:
         self._escapes: py_escapes.Escapes | None = None
         self._loads: dict[str, list[_Load]] | None = None
         self._global_names: frozenset[str] | None = None
+        self._deleted: frozenset[str] | None = None
         for bound_list in self._by_name.values():
             bound_list.sort(key=lambda b: b.end)
         self._stars.sort(key=lambda b: b.end)
@@ -1049,6 +1050,19 @@ class ModuleScope:
         if self._mutations is None:
             self._mutations = _collect_mutations(self.module.tree)
         return self._mutations
+
+    def deleted(self) -> frozenset[str]:
+        """Names a ``del`` statement anywhere in the module removes. Bindings do not record a
+        ``del``, so a binding of one of these names may be gone by the time it is read."""
+        if self._deleted is None:
+            self._deleted = frozenset(
+                target.id
+                for node in ast.walk(self.module.tree)
+                if isinstance(node, ast.Delete)
+                for target in node.targets
+                if isinstance(target, ast.Name)
+            )
+        return self._deleted
 
     def exports(self) -> tuple[str, ...] | None:
         """Names ``from <module> import *`` binds: a literal ``__all__``, else every

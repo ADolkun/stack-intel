@@ -348,10 +348,17 @@ class ValueEvaluator:
         every public name of the module as it stands: one it binds unconditionally, one
         its own star imports surely bind, and, as maybe, one it binds only on some paths,
         one its star imports may bind, and a submodule, which is a public attribute of its
-        package once anything has imported it, which cannot be known statically."""
+        package once anything has imported it, which cannot be known statically. A name the
+        module deletes anywhere is maybe at best."""
         return self._star_exports(source, name, frozenset())
 
     def _star_exports(self, source: str | None, name: str, seen: frozenset[str]) -> StarExport:
+        found = self._star_exports_bound(source, name, seen)
+        if found == "yes" and source is not None and name in self.sources.scope(source).deleted():
+            return "maybe"
+        return found
+
+    def _star_exports_bound(self, source: str | None, name: str, seen: frozenset[str]) -> StarExport:
         if source is None or source in seen or self.sources.module(source) is None:
             return "maybe"
         if self.sources.changed_elsewhere(source, "__all__") is not None:
