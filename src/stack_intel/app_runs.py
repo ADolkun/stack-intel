@@ -43,7 +43,7 @@ from typing import Literal, NamedTuple
 import yaml
 
 from stack_intel import code_paths
-from stack_intel.docker_stages import compose_image, dockerfile_stages, stage_command
+from stack_intel.docker_stages import Image, compose_image, dockerfile_stages, stage_command
 from stack_intel.file_reads import read_regular_file
 from stack_intel.installed_project import Checkout, Env, installed_root, refused
 from stack_intel.shell_words import (
@@ -75,6 +75,13 @@ NOT_RUN_DIRS = frozenset(
 _SERVERS = frozenset({"uvicorn", "gunicorn", "hypercorn", "granian", "daphne"})
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ash"})
 _DIR_OPTIONS = frozenset({"--app-dir", "--chdir"})
+# The files fastapi run without a path or an entrypoint serves the first of (fastapi_cli/discover.py).
+_FASTAPI_DEFAULTS = ("main.py", "app.py", "api.py", "app/main.py", "app/app.py", "app/api.py")
+# The options of fastapi-cli's run and dev commands (fastapi_cli/cli.py) that take a value, and the flags.
+# --help and -h print help and exit, so neither is a flag here.
+_FASTAPI_SHARED = frozenset({"--host", "--port", "--root-path", "--app", "--entrypoint", "--forwarded-allow-ips"})
+_FASTAPI_VALUES = {"run": _FASTAPI_SHARED | {"--workers"}, "dev": _FASTAPI_SHARED | {"--reload-dir"}}
+_FASTAPI_FLAGS = frozenset({"--reload", "--no-reload", "--proxy-headers", "--no-proxy-headers", "--verbose", "-v"})
 # Options that put a directory on a server's import path (gunicorn's --pythonpath, granian's --working-dir).
 _PATH_OPTIONS = _DIR_OPTIONS | {"--pythonpath", "--working-dir"}
 _SPEC = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_]\w*")
@@ -138,7 +145,7 @@ class RunRef:
     command names no app. ``anchor``: the repository directory it is resolved from ("" for the root), None
     when that cannot be told. ``installed``: the repository directory (``<project>/src``) an installed
     project gives it (see `installed_root`), None unless proven; ``not_installed``: why not, when it runs in
-    an environment that installs a project."""
+    an environment that installs a project. ``unplaced``: why ``anchor`` is None, when init can say."""
 
     where: str
     file: str
@@ -151,6 +158,8 @@ class RunRef:
     evidence: bool = True  # whether it may prove an app, not only contradict one
     installed: str | None = None
     not_installed: str | None = None
+    unplaced: str | None = None
+    serves: str = ""  # fastapi-default run in an image: the module:attribute or file:app it serves, if known
 
 
 @dataclass
@@ -420,18 +429,63 @@ def segment_refs(
         at = names.index("fastapi")
         if words[at + 1 : at + 2] not in (["run"], ["dev"]):
             return
-        rest = words[at + 2 :]
-        attribute = "app"
-        for index, word in enumerate(rest):
-            option, _, value = word.partition("=")
-            if option == "--app":
-                attribute = value or (rest[index + 1] if index + 1 < len(rest) else "")
-        paths = [word for word in rest if not word.startswith("-") and (word.endswith(".py") or "/" in word)]
-        if not paths:
-            yield RunRef(where, file, anchor, "", attribute, kind="fastapi-default")
-        for word in paths:
-            path = repo_join(anchor, word) if word.endswith(".py") else None
-            yield RunRef(where, file, None if path is None else "", path or "", attribute, path=True)
+        yield _fastapi_ref(words[at + 1], words[at + 2 :], anchor, where, file)
+
+
+def _fastapi_options(command: str, args: Sequence[str]) -> tuple[list[str], dict[str, str]] | None:
+    """The positional arguments and the option values of ``fastapi run`` or ``fastapi dev`` (``command``);
+    None for an option it does not take, which stops it, or ``--help``."""
+    positional: list[str] = []
+    values: dict[str, str] = {}
+    at = 0
+    while at < len(args):
+        word = args[at]
+        option, equals, value = word.partition("=")
+        if word == "-e" or (word.startswith("-e") and not word.startswith("--")):
+            option, value, equals = "--entrypoint", word[2:], "=" if word[2:] else ""
+        if not word.startswith("-"):
+            positional.append(word)
+        elif option in _FASTAPI_FLAGS and not equals:
+            pass
+        elif option in _FASTAPI_VALUES[command]:
+            if not equals:
+                at += 1
+                if at == len(args):
+                    return None
+                value = args[at]
+            values[option] = value
+        else:
+            return None
+        at += 1
+    return positional, values
+
+
+def _fastapi_ref(command: str, args: Sequence[str], anchor: str | None, where: str, file: str) -> RunRef:
+    """What ``fastapi run|dev`` serves, in fastapi-cli's order (``cli.py`` ``_run``): a path argument or
+    ``--app`` first, then ``--entrypoint`` (a ``module:attribute`` imported from the working directory), then
+    ``[tool.fastapi] entrypoint`` in the working directory's ``pyproject.toml``, then the first of ``main.py``,
+    ``app.py``, ``api.py``, ``app/main.py``, ``app/app.py``, ``app/api.py`` (``discover.py``). An
+    ``--entrypoint`` beside a path or ``--app`` stops it with an error. A command init cannot read this way,
+    and ``--app`` without a path, which names the attribute of the module found by that last search, run an
+    app init cannot name."""
+    unknown = RunRef(where, file, None, "", "")
+    read = _fastapi_options(command, args)
+    if read is None or len(read[0]) > 1:
+        return unknown
+    positional, values = read
+    path = positional[0] if positional else None
+    attribute, entrypoint = values.get("--app"), values.get("--entrypoint")
+    if entrypoint is not None:
+        if path is not None or attribute is not None or not _SPEC.fullmatch(entrypoint):
+            return unknown
+        module, _, attribute = entrypoint.partition(":")
+        return RunRef(where, file, anchor, module, attribute)
+    if path is not None:
+        rel = repo_join(anchor, path) if path.endswith(".py") else None
+        return RunRef(where, file, None if rel is None else "", rel or "", attribute or "app", path=True)
+    if attribute is not None:
+        return unknown
+    return RunRef(where, file, anchor, "", "app", kind="fastapi-default")
 
 
 def _environment(
@@ -538,15 +592,81 @@ def _keeps_directory(prefix: Sequence[str]) -> bool:
 # ── Readers, one per file kind ───────────────────────────────────────────
 
 
-def _at(refs: Iterable[RunRef], lines: tuple[int, ...]) -> Iterator[RunRef]:
+def _at(refs: Iterable[RunRef], lines: tuple[int, ...], image: Image | None = None) -> Iterator[RunRef]:
+    """``refs`` read at ``lines``; run in ``image``, a reference has no directory when ``WORKDIR``'s cannot be
+    told, or when a ``.dockerignore`` may leave out the files its module resolves to, with the reason."""
+    cwd = image.cwd() if image is not None else None
     for ref in refs:
-        yield replace(ref, lines=lines)
+        unplaced, serves = None, ""
+        if image is not None and cwd is None and ref.anchor is None:
+            unplaced = image.unplaced()
+        elif image is not None and ref.anchor is not None and ref.path and ref.spec in image.files:
+            real = image.link_file(ref.spec)
+            if real is None:
+                unplaced = f"{ref.spec} is a symbolic link init cannot resolve to a tracked file"
+            else:
+                unplaced = image.dropped([*_inits_above(image.files, posixpath.dirname(real)), ref.spec, real])
+        elif image is not None and ref.anchor is not None and ref.kind == "fastapi-default":
+            found = _fastapi_default(image.checkout, ref.anchor)
+            serves = found[0] if found is not None else ""
+            unplaced = image.dropped(found[1] if found is not None else None)
+        elif image is not None and ref.anchor is not None and ref.spec:
+            command = ref.kind == "command" and not ref.path
+            module = _module_paths(image.files, ref.anchor, ref.spec) if command else None
+            unplaced = image.dropped(module)
+        anchor = None if unplaced else ref.anchor
+        yield replace(ref, lines=lines, anchor=anchor, unplaced=unplaced, serves=serves)
+
+
+def _fastapi_default(checkout: Checkout, anchor: str) -> tuple[str, list[str]] | None:
+    """What ``fastapi run`` with no path serves from ``anchor`` (``module:attribute``, or ``file:app``) and
+    the repository files that decide it, as fastapi-cli finds it: the ``[tool.fastapi] entrypoint`` of
+    ``pyproject.toml`` there, with that file and the entrypoint's module files; else the first of its
+    default files git lists (``discover.py`` ``get_default_path``; leaving it out moves discovery to the
+    next) and the ``__init__.py`` files it climbs from there to name the module. None when neither."""
+    files = checkout.files
+    config = checkout.pyproject(anchor)
+    entry = _table(_table(config, "tool"), "fastapi").get("entrypoint") if isinstance(config, dict) else None
+    if isinstance(entry, str):
+        found = _module_paths(files, anchor, entry.partition(":")[0])
+        return None if found is None else (entry, [posixpath.join(anchor, "pyproject.toml"), *found])
+    chosen = next((path for name in _FASTAPI_DEFAULTS if (path := posixpath.join(anchor, name)) in files), None)
+    if chosen is None:
+        return None
+    return f"{chosen}:app", [*_inits_above(files, posixpath.dirname(chosen)), chosen]
+
+
+def _inits_above(files: frozenset[str], directory: str) -> list[str]:
+    inits: list[str] = []
+    while directory and posixpath.join(directory, "__init__.py") in files:
+        inits.insert(0, posixpath.join(directory, "__init__.py"))
+        directory = posixpath.dirname(directory)
+    return inits
+
+
+def _module_paths(files: frozenset[str], anchor: str, spec: str) -> list[str] | None:
+    parts = spec.split(".")
+    module = posixpath.join(anchor, *parts)
+    here, name = posixpath.split(module)
+    own = [path for path in (f"{module}.py", f"{module}/__init__.py") if path in files]
+    own += sorted(
+        path
+        for path in files
+        if posixpath.dirname(path) == here
+        and posixpath.basename(path).startswith(f"{name}.")
+        and path.endswith((".so", ".pyd"))
+    )
+    if not own:
+        return None
+    packages = (posixpath.join(here, *[".."] * depth) for depth in range(len(parts) - 1))
+    inits = [posixpath.normpath(posixpath.join(package, "__init__.py")) for package in packages]
+    return [*reversed([path for path in inits if path in files]), *own]
 
 
 def _dockerfile(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
-    for lines, words, image in dockerfile_stages(text, (posixpath.dirname(rel), ""), repo.files):
+    for lines, words, image in dockerfile_stages(text, (posixpath.dirname(rel), ""), repo, rel):
         if words is not None:
-            yield from _at(segment_refs(words, image.cwd(), f"{rel}:{lines[0]}", rel), lines)
+            yield from _at(segment_refs(words, image.cwd(), f"{rel}:{lines[0]}", rel), lines, image)
             continue
         command = stage_command(image.entry[1] if image.entry else None, image.cmd[1] if image.cmd else None)
         if command is None:
@@ -554,7 +674,7 @@ def _dockerfile(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
         spans = (*(image.entry[0] if image.entry else ()), *(image.cmd[0] if image.cmd else ()))
         line = (image.cmd or image.entry or ((0,), None))[0][0]
         env = image.installed(repo)
-        yield from _at(segment_refs(command, image.cwd(), f"{rel}:{line}", rel, env=env), spans)
+        yield from _at(segment_refs(command, image.cwd(), f"{rel}:{line}", rel, env=env), spans, image)
 
 
 def _procfile(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
@@ -649,7 +769,8 @@ def _compose(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
         key = "command" if "command" in service else "entrypoint"
         span = (*lines.get((str(name), "entrypoint"), ()), *lines.get((str(name), "command"), ()))
         if command is not None:
-            yield from _at(segment_refs(command, base, f"{rel} (services.{name}.{key})", rel, env=env), span)
+            refs = segment_refs(command, base, f"{rel} (services.{name}.{key})", rel, env=env)
+            yield from _at(refs, span, image if "working_dir" not in service else None)
 
 
 def _merged_compose(repo: Checkout, rel: str) -> bool:
@@ -1301,10 +1422,18 @@ def _scanned(rel: str) -> bool:
     return not name.endswith(_PROSE) and name not in _LOCKS
 
 
-def run_refs(root: Path, files: frozenset[str], submodules: frozenset[str]) -> list[RunRef]:
+def run_refs(
+    root: Path,
+    files: frozenset[str],
+    submodules: frozenset[str],
+    uninitialized: frozenset[str],
+    links: frozenset[str],
+) -> list[RunRef]:
     """Every reference in the git-visible ``files`` of the repository at ``root``: what each run source runs,
-    and each server command the line scan finds that no parsed reference covers."""
-    repo = Checkout(root, files)
+    and each server command the line scan finds that no parsed reference covers. ``submodules`` are not
+    scanned; ``uninitialized`` ones are directories an image may copy without init seeing their files;
+    ``links`` are the files git tracks as symbolic links."""
+    repo = Checkout(root, files, uninitialized, links)
     skipped = tuple(f"{path}/" for path in submodules)
     found: list[RunRef] = []
     for rel in sorted(files):

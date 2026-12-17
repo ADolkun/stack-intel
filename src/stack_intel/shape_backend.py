@@ -877,6 +877,16 @@ def _runs(ref: RunRef, reading: _Reading, refs: Sequence[RunRef]) -> bool:
     return ref.kind == "command" and root in (ref.anchor, ref.installed) and _at_or_above(_parent(ref.file), root)
 
 
+def _names(ref: RunRef, reading: _Reading) -> bool:
+    """Whether ``ref`` names this reading's app, wherever it runs from: its module or file, or for ``fastapi
+    run`` with no path, the entrypoint or file it serves."""
+    attribute = reading.config.app.partition(":")[2]
+    if ref.kind == "fastapi-default":
+        return ref.serves in (reading.config.app, f"{reading.file}:{attribute}")
+    module = reading.config.app.partition(":")[0]
+    return ref.attribute == attribute and (ref.spec == reading.file if ref.path else ref.spec == module)
+
+
 def _only_file(files: _Files, ref: RunRef) -> str | None:
     """The one repository file ``ref``'s spec can name from any directory, if there is exactly one."""
     if ref.path:
@@ -1014,8 +1024,10 @@ def _unproven(
         through = next(
             (
                 f"; {ref.where} runs it, but not from {reading.config.root}: {ref.not_installed}"
+                if ref.not_installed
+                else f"; {ref.where} runs it, but init cannot tell it runs from {reading.config.root}: {ref.unplaced}"
                 for ref in refs
-                if ref.evidence and (ref.spec, ref.attribute) == (module, attribute) and ref.not_installed
+                if ref.evidence and (ref.not_installed or ref.unplaced) and _names(ref, reading)
             ),
             "",
         )
@@ -1036,7 +1048,10 @@ def _unproven(
                 runs = f"{ref.attribute} of {ref.file}"
             elif ref.spec and not ref.path:
                 runs = f"{ref.spec}:{ref.attribute}"
-            place = "" if ref.anchor is not None or not ref.spec else " from a directory init cannot tell"
+            unknown = ref.anchor is None and bool(ref.spec or ref.unplaced)
+            place = " from a directory init cannot tell" if unknown else ""
+            if place and ref.unplaced:
+                place += f" ({ref.unplaced})"
             if ref.not_installed and ref.spec == module:
                 place += f" (not through an installed project: {ref.not_installed})"
             return f"{ref.where} runs {runs}{place}, which is not shown to be this app"
@@ -1091,7 +1106,13 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     elif unreadable:
         reason = "a file that calls FastAPI( cannot be read as Python"
     else:
-        refs = run_refs(survey.root, survey.files.files, survey.files.submodules)
+        refs = run_refs(
+            survey.root,
+            survey.files.files,
+            survey.files.submodules,
+            survey.files.uninitialized_submodules,
+            frozenset(survey.files.symlinks),
+        )
         reason = _unproven(survey, files, top[0], attribute, refs, bool(stray))
     if reason is not None:
         return Row(LABEL, LeftOut(reason, tuple(r.config for r in shown)), _place_backend, notes=tuple(notes)), None

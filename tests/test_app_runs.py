@@ -3,11 +3,16 @@ declares."""
 
 from __future__ import annotations
 
+import io
+import json
+import tarfile
 from pathlib import Path
 
 import pytest
 
 from stack_intel.app_runs import RunRef, command_refs, run_refs
+from stack_intel.docker_stages import Image, dockerfile_stages
+from stack_intel.installed_project import Checkout
 
 APP = "svc.main:app"
 
@@ -202,11 +207,11 @@ def test_a_heredoc_body_is_not_run(tmp_path: Path) -> None:
     assert [(ref.anchor, ref.spec) for ref in refs_of(tmp_path, {"run.sh": script})] == [("", "svc.main")]
 
 
-def refs_of(root: Path, files: dict[str, str]) -> list[RunRef]:
+def refs_of(root: Path, files: dict[str, str], uninitialized: frozenset[str] = frozenset()) -> list[RunRef]:
     for rel, text in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(text, encoding="utf-8")
-    return [ref for ref in run_refs(root, frozenset(files), frozenset()) if ref.evidence]
+    return [ref for ref in run_refs(root, frozenset(files), uninitialized, uninitialized, frozenset()) if ref.evidence]
 
 
 UVICORN = f"uvicorn {APP} --reload --port 8000"
@@ -433,3 +438,362 @@ def test_a_venv_image_reads_what_its_builder_installs(tmp_path: Path, run: str, 
     (ref,) = refs_of(tmp_path, {**SRC_PROJECT, "Dockerfile": dockerfile})
     assert (ref.anchor, ref.installed) == (None, installed)
     assert (ref.not_installed is None) == (installed is not None)
+
+
+IMAGE_FILES = {"svc/__init__.py": "", "svc/main.py": "", "pyproject.toml": "", "uv.lock": ""}
+SERVE = f'CMD ["uvicorn", "{APP}"]\n'
+# The image's WORKDIR is /app unless the case sets another; the repository's lib/shared is a submodule that is not
+# checked out.
+WORKDIR_HOLDS = {
+    "lock-glob": ("COPY pyproject.toml uv.lock* ./\nCOPY svc/ svc/\n", {}, ""),
+    "lock-glob-no-lock": ("COPY pyproject.toml uv.lock* ./\nCOPY svc/ svc/\n", {"uv.lock": None}, ""),
+    "glob-with-no-match": ("COPY missing* ./\nCOPY svc/ svc/\n", {}, ""),
+    "two-matches": (
+        "COPY requirements*.txt ./\nCOPY svc/ svc/\n",
+        {"requirements.txt": "", "requirements-dev.txt": ""},
+        "",
+    ),
+    "glob-matching-a-directory": ("COPY back* /app\n", {"backend/svc/main.py": ""}, "backend"),
+    "star-star-is-one-segment": ("COPY **/pyproject.toml ./\n", {"backend/pyproject.toml": ""}, "backend"),
+    "matches-that-disagree": (
+        "COPY */pyproject.toml ./\n",
+        {"api/pyproject.toml": "", "worker/pyproject.toml": ""},
+        None,
+    ),
+    "class": ("COPY [p]yproject.toml ./\nCOPY svc/ svc/\n", {}, None),
+    "escape": ('COPY "uv.lock\\*" ./\nCOPY svc/ svc/\n', {}, None),
+    "variable": ("ARG LOCK=uv.lock\nCOPY ${LOCK}* ./\nCOPY svc/ svc/\n", {}, None),
+    "build-argument-source": ("ARG LOCK=uv.lock\nCOPY ${LOCK} ./\nCOPY svc/ svc/\n", {}, None),
+    "parents": ("COPY --parents svc/ ./\n", {}, None),
+    "exclude": ("COPY --exclude=*.pyc svc/ svc/\n", {}, None),
+    "dockerignore-excludes-a-match": ("COPY uv.lock* ./\nCOPY svc/ svc/\n", {".dockerignore": "uv.lock\n"}, None),
+    "dockerignore-double-star": ("COPY uv.lock* ./\nCOPY svc/ svc/\n", {".dockerignore": "**/*.lock\n"}, None),
+    "dockerignore-class": ("COPY uv.lock* ./\nCOPY svc/ svc/\n", {".dockerignore": "[a-z]v.cache\n"}, None),
+    "dockerfile-dockerignore": (
+        "COPY uv.lock* ./\nCOPY svc/ svc/\n",
+        {"Dockerfile.dockerignore": "# local only\nuv.*\n"},
+        None,
+    ),
+    "dockerignore-elsewhere": (
+        "COPY uv.lock* ./\nCOPY svc/ svc/\n",
+        {".dockerignore": "# caches\n.venv\n**/__pycache__\n!uv.lock\n"},
+        "",
+    ),
+    # BuildKit fails a COPY of a plain source its .dockerignore excludes, so the command never runs.
+    "dockerignore-and-a-plain-source": ("COPY uv.lock ./\nCOPY svc/ svc/\n", {".dockerignore": "uv.lock\n"}, ""),
+    "two-copies-that-disagree": (
+        "COPY pyproject.toml ./\nCOPY backend/pyproject.toml ./\n",
+        {"backend/pyproject.toml": ""},
+        None,
+    ),
+    "dockerignore-drops-a-module-a-directory-copies": (
+        "COPY svc/ svc/\n",
+        {".dockerignore": "svc/main.py\n"},
+        None,
+    ),
+    "dockerignore-drops-a-package-the-workdir-holds": ("COPY . .\n", {".dockerignore": "sv?\n"}, None),
+    "dockerignore-drops-every-file-of-the-workdir": (
+        "COPY . /app\nWORKDIR /app/deploy\n",
+        {"deploy/run.sh": "", ".dockerignore": "deploy\n"},
+        None,
+    ),
+    "dockerignore-drops-no-module": (
+        "COPY . .\n",
+        {".dockerignore": ".git\n*.md\ndocs/\n", "README.md": "", "docs/index.md": ""},
+        "",
+    ),
+    "dockerignore-drops-a-module-elsewhere": (
+        "COPY tools/ /opt/tools/\nCOPY svc/ svc/\n",
+        {"tools/gen.py": "", ".dockerignore": "tools/gen.py\n"},
+        "",
+    ),
+    "url-with-a-query": ("COPY svc/ svc/\nADD https://example.com/main.py?v=2 ./\n", {}, None),
+    "url-with-a-star": ("COPY svc/ svc/\nADD https://example.com/*.py ./\n", {}, None),
+    "git-source": ("COPY svc/ svc/\nADD git@example.com:org/repo.git ./\n", {}, None),
+    "add-by-wildcard": ("COPY svc/ svc/\nADD dist/* ./dist/\n", {"dist/vendor.tar.gz": ""}, None),
+    "add-of-a-text-file": ("COPY svc/ svc/\nADD notes.txt ./\n", {"notes.txt": "plain\n"}, ""),
+    "glob-with-a-trailing-slash": ("COPY uv.lock*/ ./\nCOPY svc/ svc/\n", {}, None),
+    "glob-with-a-dot-segment": ("COPY ./svc/./ma* ./svc/\nCOPY svc/ svc/\n", {}, None),
+    "glob-with-a-double-slash": ("COPY svc//ma* ./svc/\nCOPY svc/ svc/\n", {}, None),
+    "glob-after-a-leading-dot-slash": ("COPY ./uv.lock* ./\nCOPY svc/ svc/\n", {}, ""),
+    "question-mark": ("COPY uv.loc? ./\nCOPY svc/ svc/\n", {}, ""),
+    "star-matches-a-hidden-directory": (
+        "COPY */pyproject.toml ./\n",
+        {"api/pyproject.toml": "", ".cache/pyproject.toml": ""},
+        None,
+    ),
+    "dockerignore-caret": ("COPY back* /app\n", {"backend/svc/main.py": "", ".dockerignore": "^back*\n"}, None),
+    "dockerignore-parent-directory": (
+        "COPY cf*/app.toml ./\nCOPY svc/ svc/\n",
+        {"cfg/app.toml": "", ".dockerignore": "cfg\n"},
+        None,
+    ),
+    "dockerignore-leading-slash": ("COPY uv.lock* ./\nCOPY svc/ svc/\n", {".dockerignore": "/uv.lock\n"}, None),
+    "dockerignore-trailing-slash": (
+        "COPY cf*/app.toml ./\nCOPY svc/ svc/\n",
+        {"cfg/app.toml": "", ".dockerignore": "cfg/\n"},
+        None,
+    ),
+    "another-dockerfiles-dockerignore": (
+        "COPY uv.lock* ./\nCOPY svc/ svc/\n",
+        {"Other.Dockerfile.dockerignore": "uv.lock\n"},
+        "",
+    ),
+    "submodule-inside": ("COPY lib/shared /app/lib/shared\nCOPY svc/ svc/\n", {}, ""),
+    "submodule-alone-inside": ("COPY lib/shared ./lib/shared\n", {}, ""),
+    "submodule-at": ("COPY lib/shared .\n", {}, None),
+    "submodule-above": ("WORKDIR /app/src\nCOPY lib/shared /app\n", {}, None),
+    "workdir-in-a-submodule": ("WORKDIR /app/shared\nCOPY lib /app\n", {"lib/README": ""}, None),
+    "submodule-elsewhere": ("COPY lib/shared /opt/shared\nCOPY svc/ svc/\n", {}, ""),
+    "inside-a-submodule": ("COPY lib/shared/svc /app/svc\n", {}, None),
+    "glob-matching-a-submodule-at": ("COPY lib/sh* .\n", {}, None),
+    "glob-matching-a-submodule-inside": ("COPY lib/sh* ./lib/shared/\nCOPY svc/ svc/\n", {}, ""),
+    "glob-that-may-match-inside-a-submodule": ("COPY lib/*/pyproject.toml ./\nCOPY svc/ svc/\n", {}, None),
+}
+
+
+@pytest.mark.parametrize(("copies", "files", "holds"), WORKDIR_HOLDS.values(), ids=WORKDIR_HOLDS.keys())
+def test_an_image_workdir_holds_what_its_copies_place(
+    tmp_path: Path, copies: str, files: dict[str, str | None], holds: str | None
+) -> None:
+    tree = {rel: text for rel, text in {**IMAGE_FILES, **files}.items() if text is not None}
+    dockerfile = f"FROM python\nWORKDIR /app\n{copies}{SERVE}"
+    (ref,) = refs_of(tmp_path, {**tree, "Dockerfile": dockerfile}, frozenset({"lib/shared"}))
+    assert ref.anchor == holds
+
+
+def test_a_glob_through_a_symbolic_link_is_unknown(tmp_path: Path) -> None:
+    (tmp_path / "lib").symlink_to("svc")
+    files = {**IMAGE_FILES, "Dockerfile": f"FROM python\nWORKDIR /app\nCOPY lib/*.py ./svc/\nCOPY svc/ svc/\n{SERVE}"}
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    (ref,) = run_refs(tmp_path, frozenset({*files, "lib"}), frozenset(), frozenset(), frozenset())
+    assert ref.anchor is None
+
+
+LINK = "is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY copies what it points to"
+
+
+def symlinked_image(root: Path, copy: str, *, on_disk: bool) -> list[RunRef]:
+    """An image that copies ``conf``, a symbolic link to the ``svc`` directory, in the work tree or only in
+    git (a checkout that writes links as plain files)."""
+    files = {**IMAGE_FILES, "Dockerfile": f"FROM python\nWORKDIR /app\n{copy}{SERVE}"}
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    if on_disk:
+        (root / "conf").symlink_to("svc")
+    else:
+        (root / "conf").write_text("svc", encoding="utf-8")
+    links = frozenset() if on_disk else frozenset({"conf"})
+    return run_refs(root, frozenset({*files, "conf"}), frozenset(), frozenset(), links)
+
+
+@pytest.mark.parametrize("copy", ["COPY conf ./svc\n", "COPY con* ./svc/\n"], ids=["plain", "glob"])
+@pytest.mark.parametrize("on_disk", [True, False], ids=["work-tree", "git-only"])
+def test_a_symbolic_link_copied_as_a_source_leaves_the_workdir_unknown(
+    tmp_path: Path, copy: str, on_disk: bool
+) -> None:
+    (ref,) = symlinked_image(tmp_path, copy, on_disk=on_disk)
+    assert (ref.anchor, ref.unplaced) == (
+        None,
+        "conf is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY copies what it points to",
+    )
+
+
+def test_a_dockerignore_that_may_drop_a_module_says_so(tmp_path: Path) -> None:
+    dockerfile = f"FROM python\nWORKDIR /app\nCOPY svc/ svc/\n{SERVE}"
+    (ref,) = refs_of(tmp_path, {**IMAGE_FILES, ".dockerignore": "svc/main.py\n", "Dockerfile": dockerfile})
+    assert (ref.anchor, ref.unplaced) == (None, "a .dockerignore may leave svc/main.py out of the image")
+
+
+NESTED = {"svc/__init__.py": "", "svc/api/__init__.py": "", "svc/api/main.py": "", "tools/gen.py": ""}
+IGNORED_MODULES = {
+    "the-module": ("uvicorn svc.api.main:app", "svc/api/main.py\n", None),
+    "the-top-package-init": ("uvicorn svc.api.main:app", "svc/__init__.py\n", None),
+    "the-middle-package-init": ("uvicorn svc.api.main:app", "svc/api/__init__.py\n", None),
+    "another-module": ("uvicorn svc.api.main:app", "tools/gen.py\n**/*_test.py\n", ""),
+    "an-app-dir": ("uvicorn --app-dir svc api.main:app", "tools/gen.py\n", "svc"),
+    "an-app-dir-ignoring-its-module": ("uvicorn --app-dir svc api.main:app", "svc/api/main.py\n", None),
+    "an-app-dir-ignoring-no-module": ("uvicorn --app-dir svc api.main:app", "*.md\n", "svc"),
+}
+
+
+@pytest.mark.parametrize(("command", "ignore", "anchor"), IGNORED_MODULES.values(), ids=IGNORED_MODULES.keys())
+def test_a_dockerignore_counts_only_for_the_files_the_command_imports(
+    tmp_path: Path, command: str, ignore: str, anchor: str | None
+) -> None:
+    dockerfile = f"FROM python\nWORKDIR /app\nCOPY . .\nCMD {json.dumps(command.split())}\n"
+    (ref,) = refs_of(tmp_path, {**NESTED, ".dockerignore": ignore, "Dockerfile": dockerfile})
+    assert ref.anchor == anchor
+    if anchor is None:
+        assert (ref.unplaced or "").startswith("a .dockerignore may leave "), ref.unplaced
+
+
+def test_a_glob_matching_a_symbolic_link_does_not_read_it_as_a_file(tmp_path: Path) -> None:
+    dockerfile = f"FROM python\nWORKDIR /app\nCOPY lin* ./\n{SERVE}"
+    files = {"svc/__init__.py": "", "svc/main.py": "", "backend/svc/__init__.py": "", "backend/svc/main.py": ""}
+    write(tmp_path, {**files, "Dockerfile": dockerfile})
+    (tmp_path / "link").symlink_to("backend")
+    (ref,) = run_refs(tmp_path, frozenset({*files, "Dockerfile", "link"}), frozenset(), frozenset(), frozenset())
+    assert (ref.anchor, ref.unplaced) == (
+        None,
+        "link is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY copies what it points to",
+    )
+
+
+def write(root: Path, files: dict[str, str]) -> None:
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+
+
+def test_a_dockerignore_git_ignores_still_counts(tmp_path: Path) -> None:
+    files = {**IMAGE_FILES, "Dockerfile": f"FROM python\nWORKDIR /app\nCOPY uv.lock* ./\nCOPY svc/ svc/\n{SERVE}"}
+    write(tmp_path, {**files, ".dockerignore": "uv.lock\n"})
+    (ref,) = run_refs(tmp_path, frozenset(files), frozenset(), frozenset(), frozenset())
+    assert ref.anchor is None
+
+
+@pytest.mark.parametrize(
+    ("head", "archive"),
+    [(b"\x1f\x8b\x08\x00", True), (b"BZh91AY", True), (b"\xfd7zXZ\x00", True), (b"\x28\xb5\x2f\xfd", True)]
+    + [(b"\x50\x2a\x4d\x18", True), (b"plain text\n", False)]
+    + [(b"version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 9\n", True)]
+    + [(b"a" * 21 + b"'" + b"\x00" * 126 + b"4434\x007  " + b"\x00" * 356, True)],
+    ids=["gzip", "bzip2", "xz", "zstd", "zstd-skippable-frame", "text", "lfs-pointer", "tar-checksum-ended-by-a-nul"],
+)
+def test_an_add_may_unpack_a_file_whose_content_is_an_archive_whatever_its_name(
+    tmp_path: Path, head: bytes, archive: bool
+) -> None:
+    (tmp_path / "vendor.bin").write_bytes(head)
+    image = _stage(tmp_path, {"vendor.bin"}, "FROM python\nWORKDIR /app\nADD vendor.bin ./\n")
+    assert image.archives == (["/app"] if archive else [])
+
+
+def test_a_tar_without_a_compressed_stream_is_read_by_its_header(tmp_path: Path) -> None:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        archive.addfile(tarfile.TarInfo("pkg/__init__.py"), io.BytesIO(b""))
+    (tmp_path / "vendor.bin").write_bytes(buffer.getvalue())
+    image = _stage(tmp_path, {"vendor.bin"}, "FROM python\nWORKDIR /app\nADD vendor.bin ./\n")
+    assert image.archives == ["/app"]
+
+
+def _stage(root: Path, files: set[str], dockerfile: str) -> Image:
+    *_, (_, _, image) = dockerfile_stages(dockerfile, ("",), Checkout(root, frozenset(files)), "Dockerfile")
+    return image
+
+
+def test_a_compose_context_reads_its_own_dockerignore(tmp_path: Path) -> None:
+    compose = "services:\n  api:\n    build: ./backend\n    command: uvicorn svc.main:app\n"
+    dockerfile = "FROM python\nWORKDIR /app\nCOPY uv.lock* ./\nCOPY svc/ svc/\n"
+    backend = {"backend/svc/__init__.py": "", "backend/svc/main.py": "", "backend/uv.lock": ""}
+    files = {**backend, "backend/Dockerfile": dockerfile, "compose.yaml": compose}
+    assert [ref.anchor for ref in refs_of(tmp_path / "kept", files)] == ["backend"]
+    ignored = {**files, "backend/.dockerignore": "uv.lock\n"}
+    assert [ref.anchor for ref in refs_of(tmp_path / "ignored", ignored)] == [None]
+
+
+def test_a_compose_service_says_why_its_image_workdir_is_unknown(tmp_path: Path) -> None:
+    compose = "services:\n  api:\n    build: .\n    command: uvicorn svc.main:app\n"
+    dockerfile = "FROM python\nWORKDIR /app\nCOPY svc/ svc/\nADD https://example.com/x.py ./\n"
+    (ref,) = refs_of(tmp_path, {**IMAGE_FILES, "Dockerfile": dockerfile, "compose.yaml": compose})
+    assert (ref.anchor, ref.unplaced) == (
+        None,
+        "https://example.com/x.py is a remote source, whose files init does not read",
+    )
+
+
+def test_a_dockerignore_that_is_an_lfs_pointer_may_exclude_anything(tmp_path: Path) -> None:
+    dockerfile = f"FROM python\nWORKDIR /app\nCOPY uv.lock* ./\nCOPY svc/ svc/\n{SERVE}"
+    pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 9\n"
+    (ref,) = refs_of(tmp_path, {**IMAGE_FILES, ".dockerignore": pointer, "Dockerfile": dockerfile})
+    assert ref.anchor is None
+
+
+FASTAPI_COMMANDS = {
+    "entrypoint": ("fastapi run --entrypoint svc.main:app", ("", "svc.main", "app", "command")),
+    "entrypoint-equals": ("fastapi run --entrypoint=svc.main:api", ("", "svc.main", "api", "command")),
+    "short": ("fastapi run -e svc.main:app --port 80", ("", "svc.main", "app", "command")),
+    "short-joined": ("fastapi dev -esvc.main:app", ("", "svc.main", "app", "command")),
+    "entrypoint-and-path": ("fastapi run --entrypoint svc.main:app main.py", (None, "", "", "command")),
+    "app-without-a-path": ("fastapi run --app api", (None, "", "", "command")),
+    "unknown-option": ("fastapi run --unknown x", (None, "", "", "command")),
+    "two-paths": ("fastapi run main.py other.py", (None, "", "", "command")),
+    "path-and-app": ("fastapi run svc/main.py --app api", ("", "svc/main.py", "api", "command")),
+    "root-path-value": ("fastapi run --root-path /api", ("", "", "app", "fastapi-default")),
+    "default": ("fastapi run --host 0.0.0.0 --proxy-headers", ("", "", "app", "fastapi-default")),
+    "run-takes-workers": ("fastapi run --workers 2 svc/main.py", ("", "svc/main.py", "app", "command")),
+    "dev-takes-reload-dir": ("fastapi dev --reload-dir svc svc/main.py", ("", "svc/main.py", "app", "command")),
+    "run-has-no-reload-dir": ("fastapi run --reload-dir app app/main.py", (None, "", "", "command")),
+    "dev-has-no-workers": ("fastapi dev --workers 2 app/main.py", (None, "", "", "command")),
+    "help": ("fastapi run --help app/main.py", (None, "", "", "command")),
+    "short-help": ("fastapi dev -h", (None, "", "", "command")),
+}
+
+
+@pytest.mark.parametrize(("command", "read"), FASTAPI_COMMANDS.values(), ids=FASTAPI_COMMANDS.keys())
+def test_fastapi_run_serves_what_fastapi_cli_picks_first(command: str, read: tuple[str | None, str, str, str]) -> None:
+    (ref,) = command_refs(command, "", "Makefile:2", "Makefile")
+    assert (ref.anchor, ref.spec, ref.attribute, ref.kind) == read
+
+
+FASTAPI_DISCOVERY = {
+    "tests-ignored": ({}, "tests\n", None),
+    "module-ignored": ({}, "app/main.py\n", "app/main.py"),
+    "package-init-ignored": ({}, "app/__init__.py\n", "app/__init__.py"),
+    "an-earlier-candidate-is-served": ({"main.py": ""}, "app/main.py\n", None),
+    "the-earlier-candidate-ignored": ({"main.py": ""}, "main.py\n", "main.py"),
+}
+
+
+@pytest.mark.parametrize(("extra", "ignore", "dropped"), FASTAPI_DISCOVERY.values(), ids=FASTAPI_DISCOVERY.keys())
+def test_fastapi_run_alone_counts_the_file_fastapi_cli_discovers(
+    tmp_path: Path, extra: dict[str, str], ignore: str, dropped: str | None
+) -> None:
+    files = {"app/__init__.py": "", "app/main.py": "", "tests/test_x.py": "", **extra}
+    dockerfile = 'FROM python\nWORKDIR /app\nCOPY . .\nCMD ["fastapi", "run"]\n'
+    (ref,) = refs_of(tmp_path, {**files, ".dockerignore": ignore, "Dockerfile": dockerfile})
+    reason = None if dropped is None else f"a .dockerignore may leave {dropped} out of the image"
+    assert (ref.anchor, ref.unplaced) == (None if dropped else "", reason)
+
+
+def test_a_link_resolves_inside_the_build_context(tmp_path: Path) -> None:
+    dockerfile = f"FROM python\nWORKDIR /app\nCOPY cfg.txt ./\nCOPY svc/ svc/\n{SERVE}"
+    files = {
+        "backend/svc/__init__.py": "",
+        "backend/svc/main.py": "",
+        "shared/cfg.txt": "",
+        "backend/Dockerfile": dockerfile,
+    }
+    write(tmp_path, files)
+    (tmp_path / "backend/cfg.txt").symlink_to("../shared/cfg.txt")
+    (ref,) = run_refs(tmp_path, frozenset({*files, "backend/cfg.txt"}), frozenset(), frozenset(), frozenset())
+    assert (ref.anchor, ref.unplaced) == (None, f"backend/cfg.txt {LINK}")
+
+
+@pytest.mark.parametrize(
+    ("ignore", "link", "reason"),
+    [
+        ("tests\n", "../src/app/main.py", None),
+        (
+            "src/app/__init__.py\n",
+            "../src/app/main.py",
+            "a .dockerignore may leave src/app/__init__.py out of the image",
+        ),
+        ("tests\n", "../src/app", "app/main.py is a symbolic link init cannot resolve to a tracked file"),
+    ],
+    ids=["target-kept", "target-package-init-ignored", "unresolved"],
+)
+def test_fastapi_run_of_a_linked_path_climbs_from_its_target(
+    tmp_path: Path, ignore: str, link: str, reason: str | None
+) -> None:
+    files = {"src/app/__init__.py": "", "src/app/main.py": "", "tests/test_x.py": "", ".dockerignore": ignore}
+    files["Dockerfile"] = 'FROM python\nWORKDIR /app\nCOPY . .\nCMD ["fastapi", "run", "app/main.py"]\n'
+    write(tmp_path, files)
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app/main.py").symlink_to(link)
+    (ref,) = run_refs(tmp_path, frozenset({*files, "app/main.py"}), frozenset(), frozenset(), frozenset())
+    assert (ref.anchor, ref.unplaced) == (None if reason else "", reason)
