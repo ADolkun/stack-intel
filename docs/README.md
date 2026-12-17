@@ -2,7 +2,7 @@
 
 The reference for stack-intel. The [project README](../README.md) has the overview and the one command that sets a repository up.
 
-- [Getting started](getting-started.md): setting a repository up with `init`, fixing the first findings, what `init` leaves to you, teammates and upgrades.
+- [Getting started](getting-started.md): setting a repository up with `init`, fixing the first findings, what `init` leaves to you, teammates and new releases.
 - [Install](install.md): requirements, how the lines `init` writes run the tool, the MCP client entry, the automatic TypeScript install, environment variables, worktrees, and the other ways to run it (a requirements file, a uv project, mise).
 - [Commands](commands.md): every command, `init` included, its options and exit codes, and running the TypeScript helper by hand.
 - [Configuration](configuration.md): `.stack-intel/config.toml`, table by table, and partial configs.
