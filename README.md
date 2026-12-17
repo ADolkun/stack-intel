@@ -43,7 +43,7 @@ Then it runs the first `doc-check` and prints the first 10 findings, each with i
 
 - **Agents and scripts:** `uvx stack-intel@latest init --yes` asks nothing. What it could not decide alone, it leaves out and prints as a table to paste.
 - **Leave pieces out:** `--skip agents,mcp,hooks,git-hooks,ci`, any of them.
-- **Upgrade:** run `uvx stack-intel@latest init` again. Every line it writes runs the release that wrote it, with the dependencies that release was tested with, so nothing changes under you until you run it.
+- **New releases:** nothing to do (after one `init`, if 0.3.0rc6 set you up: its lines name `@0.3.0rc6`). CI runs the latest release on every run. The hooks, the git hooks and the MCP server run the release already on your machine and fetch a newer one in the background, which the next run uses: the edit hooks move up within the session after the release, the MCP server and the git hooks from the second start or commit after it. A new release can report something an earlier one missed. A routing block or agent card unchanged since `doc-sync` wrote it, which a newer release words differently, is a note until you run `doc-sync`, never a failure; the other generated regions are not recorded, so a release that renders one differently makes it `stale`. Run `init` again when the [changelog](https://github.com/ADolkun/stack-intel/blob/main/CHANGELOG.md) says what it writes has changed.
 - **Edit by hand:** every key of `.stack-intel/config.toml` is in [Configuration](https://github.com/ADolkun/stack-intel/blob/main/docs/configuration.md).
 
 Rather have your agent do it? Give it this line:
@@ -85,9 +85,10 @@ A short block, read at the start of every session, that says which tool answers 
 - Which backend handler a frontend call hits, and orphaned routes: stack-intel `route_match`, `route_unmatched`.
 - Which guards a route has, and which routes a dependency guards: stack-intel `di_deps`, `di_reverse`.
 - Which classes implement a Python Protocol, and the near misses: stack-intel `protocol_implementers`.
-- Whether docs and agent files still match the code: `uvx -p 3.14 'stack-intel[locked]@<version>' doc-check`.
-- What a change touches in docs and agent files: `uvx -p 3.14 'stack-intel[locked]@<version>' doc-impact`.
+- Whether docs and agent files still match the code: `uvx -p 3.14 'stack-intel[locked]@latest' doc-check`.
+- What a change touches in docs and agent files: `uvx -p 3.14 'stack-intel[locked]@latest' doc-impact`.
 - …
+- If uv finds no solution for `stack-intel[locked]`, use `uvx -p 3.14 stack-intel@latest`.
 - A known identifier or literal: `rg` with a path.
 
 <!-- stack-intel:end agents -->
@@ -100,7 +101,7 @@ It only lists what your repository can use: a docs-only repository gets no route
 Claude Code's Explore and Plan subagents start without `CLAUDE.md` and `AGENTS.md`. A hook hands them a card of 600 characters or fewer, in **5** ms:
 
 ```text
-Use stack-intel MCP tools; commands: `uvx -p 3.14 'stack-intel[locked]@<version>' <command>`:
+Use stack-intel MCP tools; commands: `uvx -p 3.14 'stack-intel[locked]@latest' <command>`:
 - Frontend call to handler, orphan routes: `route_match`, `route_unmatched`.
 - Route guards, routes a guard covers: `di_deps`, `di_reverse`.
 - Protocol implementers: `protocol_implementers`.
@@ -237,7 +238,7 @@ The full reference lives in [`docs/`](https://github.com/ADolkun/stack-intel/blo
 
 | Page | Covers |
 | --- | --- |
-| [Getting started](https://github.com/ADolkun/stack-intel/blob/main/docs/getting-started.md) | Setting a repository up with `init`, the first findings, what `init` leaves to you, teammates and upgrades |
+| [Getting started](https://github.com/ADolkun/stack-intel/blob/main/docs/getting-started.md) | Setting a repository up with `init`, the first findings, what `init` leaves to you, teammates and new releases |
 | [Install](https://github.com/ADolkun/stack-intel/blob/main/docs/install.md) | Requirements, how `init` runs the tool, the MCP client entry, the TypeScript install, environment variables, other ways to run it, worktrees |
 | [Commands](https://github.com/ADolkun/stack-intel/blob/main/docs/commands.md) | Every command, its options and exit codes |
 | [Configuration](https://github.com/ADolkun/stack-intel/blob/main/docs/configuration.md) | `.stack-intel/config.toml` table by table, and partial configs |

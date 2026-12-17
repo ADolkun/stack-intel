@@ -1,12 +1,12 @@
 # Getting started
 
-Setting stack-intel up in a repository is one command, `init`. This page says what it does, the few things it leaves to you, and what teammates and upgrades need. Run every command from the repository root, in a git repository, and check the [requirements](install.md#requirements) first: uv and git, and Node.js or Bun for a TypeScript frontend.
+Setting stack-intel up in a repository is one command, `init`. This page says what it does, the few things it leaves to you, and what teammates and new releases need. Run every command from the repository root, in a git repository, and check the [requirements](install.md#requirements) first: uv and git, and Node.js or Bun for a TypeScript frontend.
 
 1. [Run `init`](#1-run-init)
 2. [Fix the first findings](#2-fix-the-first-findings)
 3. [What `init` leaves to you](#3-what-init-leaves-to-you)
 4. [For teammates](#4-for-teammates)
-5. [Upgrade](#5-upgrade)
+5. [New releases](#5-new-releases)
 6. [When the routes are built at run time](#6-when-the-routes-are-built-at-run-time)
 
 ## 1. Run `init`
@@ -28,14 +28,14 @@ What it writes, each a piece `--skip` leaves out (`--skip mcp,ci`):
 
 | Piece | Files | What |
 | --- | --- | --- |
-| (always) | `.stack-intel/config.toml`, `.stack-intel/init.toml` | The config it detected, with the left-out candidates as comments at the end, and the release that set the repository up. An existing config is kept as it is but for `[agents]`: `init` adds that table when there is none, and moves the `launcher` of one it wrote on an upgrade. |
+| (always) | `.stack-intel/config.toml`, `.stack-intel/init.toml` | The config it detected, with the left-out candidates as comments at the end, and the release that last ran `init`, which no line runs. An existing config is kept as it is but for `[agents]`: `init` adds that table when there is none, and moves the `launcher` of one it wrote when an earlier release's spelling or the backend's Python changes. |
 | `agents` | `AGENTS.md`, `CLAUDE.md`, `.stack-intel/agent-card.md`, `.stack-intel/agent-card-subagent.json` | The [routing block](agents.md#the-routing-block), in the instruction files the repository has (`AGENTS.md`, and `CLAUDE.md` or `.claude/CLAUDE.md` unless it imports `AGENTS.md`), and the [agent cards](agents.md#the-agent-cards). It creates `AGENTS.md` only when there is none of them, and never creates `CLAUDE.md` or adds an `@AGENTS.md` import: Claude Code reads `AGENTS.md` itself when there is no `CLAUDE.md`. |
 | `mcp` | `.mcp.json`, and `.github/mcp.json` and `.vscode/mcp.json` when they exist | The [MCP server](install.md#mcp-client-entry). |
 | `hooks` | `.claude/settings.json` | The four [Claude Code hooks](agents.md#claude-code-hooks). |
 | `git-hooks` | `.stack-intel/lefthook.yml`, `lefthook.yml` | The [git hooks](agents.md#git-hooks-lefthook): `doc-impact` before a commit, `doc-check` before a push. It then runs `lefthook install` when `lefthook` is on `PATH` and no other hook would be switched off. Skipped beside pre-commit, husky or a `core.hooksPath`. |
 | `ci` | `.github/workflows/stack-intel.yml` | The [CI job](agents.md#ci), for a repository with `.github/workflows/` or a github.com remote. |
 
-A file it adds to keeps the rest of its bytes. A JSON file with comments or trailing commas, or a lefthook config it cannot extend, is left as it is, and the entry to add is printed. Every line it writes runs `uvx -p 3.14 'stack-intel[locked]@<version>'`, the release that ran `init` with the dependencies it was tested with ([how `init` runs it](install.md#how-init-runs-it)); before writing one, `init` runs it once, which also downloads it. A repository that already runs stack-intel its own way keeps it: `init` writes the config and the block with that launcher, adds no MCP entry, hook or workflow beside it, and names what it found ([Running it another way](install.md#running-it-another-way)).
+A file it adds to keeps the rest of its bytes. A JSON file with comments or trailing commas, or a lefthook config it cannot extend, is left as it is, and the entry to add is printed. No line it writes names a version: each runs the latest release, with the dependencies that release was tested with, as `uvx -p 3.14 'stack-intel[locked]@latest'` in an agent's shell and from uv's cache in the hooks ([how `init` runs it](install.md#how-init-runs-it)); before writing one, `init` fetches the latest release once, which also downloads it. A repository that already runs stack-intel its own way keeps it: `init` writes the config and the block with that launcher, adds no MCP entry, hook or workflow beside it, and names what it found ([Running it another way](install.md#running-it-another-way)).
 
 Review the changes with `git status` and commit them.
 
@@ -50,7 +50,7 @@ docs/api.md:6: route not found: GET /api/orders (not in the analyzed backend rou
 Fix each finding in the doc, or, when the doc is right and the check cannot know it (a route another service serves, an example path), add a [`[[docs.ignore]]`](configuration.md#docs) entry with its `reason`. Never silence a finding that is true. A doc whose content should only have working links (a changelog, imported material) gets a [`[[docs.rules]]`](configuration.md#docs) entry. Run the check again with the launcher `init` wrote into `[agents] launcher` until it exits 0:
 
 ```sh
-uvx -p 3.14 'stack-intel[locked]@<version>' doc-check
+uvx -p 3.14 'stack-intel[locked]@latest' doc-check
 ```
 
 With `[frontend]`, the first run installs TypeScript into a per-user cache, once per machine.
@@ -77,24 +77,32 @@ Check a config you edited with `config-check`, which prints each missing path wi
 
 ## 4. For teammates
 
-Nothing is installed but uv: every line `init` wrote downloads the release it names the first time it runs. Each teammate, once per clone:
+Nothing is installed but uv. On a teammate's machine the first session, MCP server start or git hook downloads the latest release; the edit hooks stay silent until then. Each teammate, once per clone:
 
 - runs `lefthook install` (after `uv tool install lefthook`), since git hooks are per clone and nothing committed can turn them on. `init` did it in your clone when it could, and said so;
 - approves the stack-intel MCP server when Claude Code asks, at the first session in the repository (until then `claude mcp list` shows it pending).
 
 A personal `CLAUDE.local.md` stops Claude Code from reading `AGENTS.md` for that person, so when the routing block is only in `AGENTS.md`, its owner adds a line `@AGENTS.md` to it; `init` notes such a file when it sees one.
 
-## 5. Upgrade
+## 5. New releases
 
-Run `init` again:
+Nothing to do. No line `init` wrote names a version, so a new release reaches the repository without a commit:
+
+- **CI** asks the index for the newest version on every run, and runs it.
+- **The hooks, the git hooks and the MCP server** run, from uv's cache, the newest release their last background fetch found, and fetch again in the background at each session start, server start and git hook run, which nothing waits for. Each run uses what the last fetch found, so a new release reaches the edit hooks within the session after it comes out (the session start fetches it), and the MCP server and the git hooks from their second start or commit after it, with no restart.
+- **An agent's shell** runs `[agents] launcher`, which asks the index on every call.
+
+A new release can report something an earlier one missed, in CI first; the [changelog](../CHANGELOG.md) names the findings each release adds. The routing block and the cards that a newer release words differently are a note, not a finding, as long as nothing in the repository changed since `doc-sync` wrote them ([across releases](docs-check.md#generated-regions)); run `doc-sync` to take the new wording.
+
+Run `init` again when the changelog says what it writes has changed, such as a hook's shape or the workflow's action refs:
 
 ```sh
 uvx stack-intel@latest init
 ```
 
-It moves the recorded release in every file it manages (the config's launcher, the MCP entries, the hooks, the lefthook commands and the workflow), whatever shape you gave each entry. It replaces an entry or workflow that an earlier release wrote and nobody edited with the current one, and keeps an edited one, moving only its launcher. It regenerates the routing block and the cards, and runs `doc-check`. It adds no piece that is absent, so one you deleted stays deleted; `--add <piece>` adds one. Commit the change in one commit, so the new release reaches CI, the hooks and your teammates together, and restart the MCP server in your client ([the restart rule](analysis.md#freshness-and-the-restart-rule)).
+It replaces an entry or workflow that an earlier release wrote and nobody edited with the current one, and keeps an edited one, moving only its launchers. It regenerates the routing block and the cards, and runs `doc-check`. It adds no piece that is absent, so one you deleted stays deleted; `--add <piece>` adds one. A repository an earlier release set up with a launcher that names a version (0.3.0rc6 wrote those) moves to the current lines in this one run; commit it in one commit.
 
-A repository only moves up: when it records a newer release than the one running, `init` writes nothing and names the command for that release. The [changelog](../CHANGELOG.md) lists what changed.
+A repository only moves up: when `.stack-intel/init.toml` records a newer release than the one running, `init` writes nothing and says to run `uvx stack-intel@latest init`.
 
 ## 6. When the routes are built at run time
 
@@ -107,7 +115,7 @@ Both need `[backend] lock` and a `[backend.capture]` table whose `python` is the
 
 ```sh
 (cd backend && uv sync --locked)   # in the backend's project directory
-uvx -p 3.14 'stack-intel[locked]@<version>' capture
+uvx -p 3.14 'stack-intel[locked]@latest' capture
 git add .stack-intel/library-capture.json
 ```
 
