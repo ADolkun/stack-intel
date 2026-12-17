@@ -1776,3 +1776,11 @@ def test_an_add_that_may_unpack_into_the_workdir_leaves_it_unknown(isolated: Pat
     files = {"app/__init__.py": "", "app/main.py": SERVED_APP, "vendor.tar.gz": "x", "Dockerfile": dockerfile}
     finding, _ = left_out(scratch_repo(isolated / "repo", files))
     assert finding.reason.endswith("init cannot tell it runs from .: an ADD may unpack an archive in its WORKDIR")
+
+
+def test_fastapi_run_with_an_entrypoint_runs_it_ahead_of_the_pyproject_one(isolated: Path) -> None:
+    dockerfile = 'FROM python\nWORKDIR /app\nCOPY . .\nCMD ["fastapi", "run", "--entrypoint", "other.main:app"]\n'
+    files = {"app/__init__.py": "", "app/main.py": SERVED_APP, "pyproject.toml": FASTAPI_PROJECT}
+    other = {"other/__init__.py": "", "other/main.py": "app = object()\n"}
+    finding, _ = left_out(scratch_repo(isolated / "repo", {**files, **other, "Dockerfile": dockerfile}))
+    assert finding.reason == "Dockerfile:4 runs other.main:app, which is not shown to be this app", finding.reason

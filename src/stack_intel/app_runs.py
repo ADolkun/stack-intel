@@ -75,6 +75,13 @@ NOT_RUN_DIRS = frozenset(
 _SERVERS = frozenset({"uvicorn", "gunicorn", "hypercorn", "granian", "daphne"})
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ash"})
 _DIR_OPTIONS = frozenset({"--app-dir", "--chdir"})
+# The options of fastapi-cli's run and dev commands (fastapi_cli/cli.py), with a value and without one.
+_FASTAPI_VALUES = frozenset(
+    {"--host", "--port", "--reload-dir", "--workers", "--root-path", "--app", "--entrypoint", "--forwarded-allow-ips"}
+)
+_FASTAPI_FLAGS = frozenset(
+    {"--reload", "--no-reload", "--proxy-headers", "--no-proxy-headers", "--verbose", "-v", "-h", "--help"}
+)
 # Options that put a directory on a server's import path (gunicorn's --pythonpath, granian's --working-dir).
 _PATH_OPTIONS = _DIR_OPTIONS | {"--pythonpath", "--working-dir"}
 _SPEC = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_]\w*")
@@ -421,18 +428,63 @@ def segment_refs(
         at = names.index("fastapi")
         if words[at + 1 : at + 2] not in (["run"], ["dev"]):
             return
-        rest = words[at + 2 :]
-        attribute = "app"
-        for index, word in enumerate(rest):
-            option, _, value = word.partition("=")
-            if option == "--app":
-                attribute = value or (rest[index + 1] if index + 1 < len(rest) else "")
-        paths = [word for word in rest if not word.startswith("-") and (word.endswith(".py") or "/" in word)]
-        if not paths:
-            yield RunRef(where, file, anchor, "", attribute, kind="fastapi-default")
-        for word in paths:
-            path = repo_join(anchor, word) if word.endswith(".py") else None
-            yield RunRef(where, file, None if path is None else "", path or "", attribute, path=True)
+        yield _fastapi_ref(words[at + 2 :], anchor, where, file)
+
+
+def _fastapi_options(args: Sequence[str]) -> tuple[list[str], dict[str, str]] | None:
+    """The positional arguments and the option values of ``fastapi run|dev``; None for an option it does not
+    take or one init does not read."""
+    positional: list[str] = []
+    values: dict[str, str] = {}
+    at = 0
+    while at < len(args):
+        word = args[at]
+        option, equals, value = word.partition("=")
+        if word == "-e" or (word.startswith("-e") and not word.startswith("--")):
+            option, value, equals = "--entrypoint", word[2:], "=" if word[2:] else ""
+        if not word.startswith("-"):
+            positional.append(word)
+        elif option in _FASTAPI_FLAGS and not equals:
+            pass
+        elif option in _FASTAPI_VALUES:
+            if not equals:
+                at += 1
+                if at == len(args):
+                    return None
+                value = args[at]
+            values[option] = value
+        else:
+            return None
+        at += 1
+    return positional, values
+
+
+def _fastapi_ref(args: Sequence[str], anchor: str | None, where: str, file: str) -> RunRef:
+    """What ``fastapi run|dev`` serves, in fastapi-cli's order (``cli.py`` ``_run``): a path argument or
+    ``--app`` first, then ``--entrypoint`` (a ``module:attribute`` imported from the working directory), then
+    ``[tool.fastapi] entrypoint`` in the working directory's ``pyproject.toml``, then the first of ``main.py``,
+    ``app.py``, ``api.py``, ``app/main.py``, ``app/app.py``, ``app/api.py`` (``discover.py``). An
+    ``--entrypoint`` beside a path or ``--app`` stops it with an error. A command init cannot read this way,
+    and ``--app`` without a path, which names the attribute of the module found by that last search, run an
+    app init cannot name."""
+    unknown = RunRef(where, file, None, "", "")
+    read = _fastapi_options(args)
+    if read is None or len(read[0]) > 1:
+        return unknown
+    positional, values = read
+    path = positional[0] if positional else None
+    attribute, entrypoint = values.get("--app"), values.get("--entrypoint")
+    if entrypoint is not None:
+        if path is not None or attribute is not None or not _SPEC.fullmatch(entrypoint):
+            return unknown
+        module, _, attribute = entrypoint.partition(":")
+        return RunRef(where, file, anchor, module, attribute)
+    if path is not None:
+        rel = repo_join(anchor, path) if path.endswith(".py") else None
+        return RunRef(where, file, None if rel is None else "", rel or "", attribute or "app", path=True)
+    if attribute is not None:
+        return unknown
+    return RunRef(where, file, anchor, "", "app", kind="fastapi-default")
 
 
 def _environment(

@@ -708,3 +708,24 @@ def test_a_dockerignore_that_is_an_lfs_pointer_may_exclude_anything(tmp_path: Pa
     pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 9\n"
     (ref,) = refs_of(tmp_path, {**IMAGE_FILES, ".dockerignore": pointer, "Dockerfile": dockerfile})
     assert ref.anchor is None
+
+
+FASTAPI_COMMANDS = {
+    "entrypoint": ("fastapi run --entrypoint svc.main:app", ("", "svc.main", "app", "command")),
+    "entrypoint-equals": ("fastapi run --entrypoint=svc.main:api", ("", "svc.main", "api", "command")),
+    "short": ("fastapi run -e svc.main:app --port 80", ("", "svc.main", "app", "command")),
+    "short-joined": ("fastapi dev -esvc.main:app", ("", "svc.main", "app", "command")),
+    "entrypoint-and-path": ("fastapi run --entrypoint svc.main:app main.py", (None, "", "", "command")),
+    "app-without-a-path": ("fastapi run --app api", (None, "", "", "command")),
+    "unknown-option": ("fastapi run --unknown x", (None, "", "", "command")),
+    "two-paths": ("fastapi run main.py other.py", (None, "", "", "command")),
+    "path-and-app": ("fastapi run svc/main.py --app api", ("", "svc/main.py", "api", "command")),
+    "root-path-value": ("fastapi run --root-path /api", ("", "", "app", "fastapi-default")),
+    "default": ("fastapi run --host 0.0.0.0 --proxy-headers", ("", "", "app", "fastapi-default")),
+}
+
+
+@pytest.mark.parametrize(("command", "read"), FASTAPI_COMMANDS.values(), ids=FASTAPI_COMMANDS.keys())
+def test_fastapi_run_serves_what_fastapi_cli_picks_first(command: str, read: tuple[str | None, str, str, str]) -> None:
+    (ref,) = command_refs(command, "", "Makefile:2", "Makefile")
+    assert (ref.anchor, ref.spec, ref.attribute, ref.kind) == read
