@@ -202,11 +202,11 @@ def test_a_heredoc_body_is_not_run(tmp_path: Path) -> None:
     assert [(ref.anchor, ref.spec) for ref in refs_of(tmp_path, {"run.sh": script})] == [("", "svc.main")]
 
 
-def refs_of(root: Path, files: dict[str, str]) -> list[RunRef]:
+def refs_of(root: Path, files: dict[str, str], uninitialized: frozenset[str] = frozenset()) -> list[RunRef]:
     for rel, text in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(text, encoding="utf-8")
-    return [ref for ref in run_refs(root, frozenset(files), frozenset()) if ref.evidence]
+    return [ref for ref in run_refs(root, frozenset(files), uninitialized, uninitialized) if ref.evidence]
 
 
 UVICORN = f"uvicorn {APP} --reload --port 8000"
@@ -433,3 +433,82 @@ def test_a_venv_image_reads_what_its_builder_installs(tmp_path: Path, run: str, 
     (ref,) = refs_of(tmp_path, {**SRC_PROJECT, "Dockerfile": dockerfile})
     assert (ref.anchor, ref.installed) == (None, installed)
     assert (ref.not_installed is None) == (installed is not None)
+
+
+IMAGE_FILES = {"svc/__init__.py": "", "svc/main.py": "", "pyproject.toml": "", "uv.lock": ""}
+SERVE = f'CMD ["uvicorn", "{APP}"]\n'
+# The image's WORKDIR is /app unless the case sets another; the repository's lib/shared is a submodule that is not
+# checked out.
+WORKDIR_HOLDS = {
+    "lock-glob": ("COPY pyproject.toml uv.lock* ./\nCOPY svc/ svc/\n", {}, ""),
+    "lock-glob-no-lock": ("COPY pyproject.toml uv.lock* ./\nCOPY svc/ svc/\n", {"uv.lock": None}, ""),
+    "glob-with-no-match": ("COPY missing* ./\nCOPY svc/ svc/\n", {}, ""),
+    "two-matches": (
+        "COPY requirements*.txt ./\nCOPY svc/ svc/\n",
+        {"requirements.txt": "", "requirements-dev.txt": ""},
+        "",
+    ),
+    "glob-matching-a-directory": ("COPY back* /app\n", {"backend/svc/main.py": ""}, "backend"),
+    "star-star-is-one-segment": ("COPY **/pyproject.toml ./\n", {"backend/pyproject.toml": ""}, "backend"),
+    "matches-that-disagree": (
+        "COPY */pyproject.toml ./\n",
+        {"api/pyproject.toml": "", "worker/pyproject.toml": ""},
+        None,
+    ),
+    "class": ("COPY [p]yproject.toml ./\nCOPY svc/ svc/\n", {}, None),
+    "escape": ('COPY "uv.lock\\*" ./\nCOPY svc/ svc/\n', {}, None),
+    "variable": ("ARG LOCK=uv.lock\nCOPY ${LOCK}* ./\nCOPY svc/ svc/\n", {}, None),
+    "build-argument-source": ("ARG LOCK=uv.lock\nCOPY ${LOCK} ./\nCOPY svc/ svc/\n", {}, None),
+    "parents": ("COPY --parents svc/ ./\n", {}, None),
+    "exclude": ("COPY --exclude=*.pyc svc/ svc/\n", {}, None),
+    "dockerignore-excludes-a-match": ("COPY uv.lock* ./\nCOPY svc/ svc/\n", {".dockerignore": "uv.lock\n"}, None),
+    "dockerignore-double-star": ("COPY uv.lock* ./\nCOPY svc/ svc/\n", {".dockerignore": "**/*.lock\n"}, None),
+    "dockerignore-class": ("COPY uv.lock* ./\nCOPY svc/ svc/\n", {".dockerignore": "[a-z]v.cache\n"}, None),
+    "dockerfile-dockerignore": (
+        "COPY uv.lock* ./\nCOPY svc/ svc/\n",
+        {"Dockerfile.dockerignore": "# local only\nuv.*\n"},
+        None,
+    ),
+    "dockerignore-elsewhere": (
+        "COPY uv.lock* ./\nCOPY svc/ svc/\n",
+        {".dockerignore": "# caches\n.venv\n**/__pycache__\n!uv.lock\n"},
+        "",
+    ),
+    # BuildKit fails a COPY of a plain source its .dockerignore excludes, so the command never runs.
+    "dockerignore-and-a-plain-source": ("COPY uv.lock ./\nCOPY svc/ svc/\n", {".dockerignore": "uv.lock\n"}, ""),
+    "two-copies-that-disagree": (
+        "COPY pyproject.toml ./\nCOPY backend/pyproject.toml ./\n",
+        {"backend/pyproject.toml": ""},
+        None,
+    ),
+    "submodule-inside": ("COPY lib/shared /app/lib/shared\nCOPY svc/ svc/\n", {}, ""),
+    "submodule-alone-inside": ("COPY lib/shared ./lib/shared\n", {}, ""),
+    "submodule-at": ("COPY lib/shared .\n", {}, None),
+    "submodule-above": ("WORKDIR /app/src\nCOPY lib/shared /app\n", {}, None),
+    "workdir-in-a-submodule": ("WORKDIR /app/shared\nCOPY lib /app\n", {"lib/README": ""}, None),
+    "submodule-elsewhere": ("COPY lib/shared /opt/shared\nCOPY svc/ svc/\n", {}, ""),
+    "inside-a-submodule": ("COPY lib/shared/svc /app/svc\n", {}, None),
+    "glob-matching-a-submodule-at": ("COPY lib/sh* .\n", {}, None),
+    "glob-matching-a-submodule-inside": ("COPY lib/sh* ./lib/shared/\nCOPY svc/ svc/\n", {}, ""),
+    "glob-that-may-match-inside-a-submodule": ("COPY lib/*/pyproject.toml ./\nCOPY svc/ svc/\n", {}, None),
+}
+
+
+@pytest.mark.parametrize(("copies", "files", "holds"), WORKDIR_HOLDS.values(), ids=WORKDIR_HOLDS.keys())
+def test_an_image_workdir_holds_what_its_copies_place(
+    tmp_path: Path, copies: str, files: dict[str, str | None], holds: str | None
+) -> None:
+    tree = {rel: text for rel, text in {**IMAGE_FILES, **files}.items() if text is not None}
+    dockerfile = f"FROM python\nWORKDIR /app\n{copies}{SERVE}"
+    (ref,) = refs_of(tmp_path, {**tree, "Dockerfile": dockerfile}, frozenset({"lib/shared"}))
+    assert ref.anchor == holds
+
+
+def test_a_glob_through_a_symbolic_link_is_unknown(tmp_path: Path) -> None:
+    (tmp_path / "lib").symlink_to("svc")
+    files = {**IMAGE_FILES, "Dockerfile": f"FROM python\nWORKDIR /app\nCOPY lib/*.py ./svc/\nCOPY svc/ svc/\n{SERVE}"}
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    (ref,) = run_refs(tmp_path, frozenset({*files, "lib"}), frozenset(), frozenset())
+    assert ref.anchor is None

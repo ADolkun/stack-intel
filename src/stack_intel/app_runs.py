@@ -544,7 +544,7 @@ def _at(refs: Iterable[RunRef], lines: tuple[int, ...]) -> Iterator[RunRef]:
 
 
 def _dockerfile(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
-    for lines, words, image in dockerfile_stages(text, (posixpath.dirname(rel), ""), repo.files):
+    for lines, words, image in dockerfile_stages(text, (posixpath.dirname(rel), ""), repo, rel):
         if words is not None:
             yield from _at(segment_refs(words, image.cwd(), f"{rel}:{lines[0]}", rel), lines)
             continue
@@ -1301,10 +1301,13 @@ def _scanned(rel: str) -> bool:
     return not name.endswith(_PROSE) and name not in _LOCKS
 
 
-def run_refs(root: Path, files: frozenset[str], submodules: frozenset[str]) -> list[RunRef]:
+def run_refs(
+    root: Path, files: frozenset[str], submodules: frozenset[str], uninitialized: frozenset[str]
+) -> list[RunRef]:
     """Every reference in the git-visible ``files`` of the repository at ``root``: what each run source runs,
-    and each server command the line scan finds that no parsed reference covers."""
-    repo = Checkout(root, files)
+    and each server command the line scan finds that no parsed reference covers. ``submodules`` are not
+    scanned; ``uninitialized`` ones are directories an image may copy without init seeing their files."""
+    repo = Checkout(root, files, uninitialized)
     skipped = tuple(f"{path}/" for path in submodules)
     found: list[RunRef] = []
     for rel in sorted(files):

@@ -1349,6 +1349,11 @@ VENV_IMAGES = {
         BUILDER + RUNTIME.replace('CMD ["uvicorn", "pkg.main:app", "--host", "0.0.0.0", "--port", "8000"]\n', ""),
         {"compose.yaml": "services:\n  api:\n    build: .\n    command: uvicorn pkg.main:app --port 9000\n"},
     ),
+    "lock-globs": (
+        BUILDER.replace("uv.lock ./", "uv.lock* ./")
+        + RUNTIME.replace("ENV PATH", "COPY pyproject.toml uv.lock* ./\nENV PATH"),
+        {".dockerignore": ".venv\n**/__pycache__\n"},
+    ),
 }
 
 
@@ -1561,6 +1566,20 @@ MORE_VENV_LEFT_OUT = {
 }
 
 
+MORE_VENV_LEFT_OUT |= {
+    "a-glob-the-dockerignore-may-exclude": (
+        BUILDER + RUNTIME.replace("ENV PATH", "COPY uv.lock* ./\nENV PATH"),
+        {".dockerignore": "*.lock\n"},
+        "init cannot tell what the runtime stage's WORKDIR holds",
+    ),
+    "a-glob-matching-the-package": (
+        BUILDER + RUNTIME.replace("ENV PATH", "COPY legac*/pkg ./pkg/\nENV PATH"),
+        {},
+        "its working directory may hold pkg",
+    ),
+}
+
+
 @pytest.mark.parametrize(("dockerfile", "extra", "reason"), MORE_VENV_LEFT_OUT.values(), ids=MORE_VENV_LEFT_OUT.keys())
 def test_an_image_that_may_import_other_code_than_the_project_is_left_out(
     isolated: Path, dockerfile: str, extra: dict[str, str], reason: str
@@ -1570,3 +1589,58 @@ def test_an_image_that_may_import_other_code_than_the_project_is_left_out(
     repo = venv_image(isolated / "repo", dockerfile, **legacy, **extra)
     finding, _ = left_out(repo)
     assert reason in finding.reason, finding.reason
+
+
+def uninitialized_submodule(repo: Path, path: str) -> None:
+    """Records a submodule at ``path`` whose files are not checked out."""
+    gitlink = f"160000,{'1' * 40},{path}"
+    subprocess.run(["git", "update-index", "--add", "--cacheinfo", gitlink], cwd=repo, check=True, capture_output=True)
+
+
+SUBMODULE_BESIDE_THE_VENV = {
+    "inside-the-workdir": ("COPY lib/shared ./lib/shared\n", None),
+    "at-the-workdir": ("COPY lib/shared ./\n", "its working directory may hold pkg"),
+    "above-the-workdir": ("COPY lib/shared /\n", "its working directory may hold pkg"),
+}
+
+
+@pytest.mark.parametrize(("copy", "reason"), SUBMODULE_BESIDE_THE_VENV.values(), ids=SUBMODULE_BESIDE_THE_VENV.keys())
+def test_a_submodule_that_is_not_checked_out_beside_the_venv(isolated: Path, copy: str, reason: str | None) -> None:
+    repo = venv_image(isolated / "repo", BUILDER + RUNTIME.replace("ENV PATH", f"{copy}ENV PATH"))
+    uninitialized_submodule(repo, "lib/shared")
+    if reason is None:
+        assert proven(repo) == config("src", "pkg.main:app", "pkg", "uv.lock")
+    else:
+        finding, _ = left_out(repo)
+        assert reason in finding.reason, finding.reason
+
+
+GLOB_IMAGE = (
+    'FROM python\nWORKDIR /app\nCOPY pyproject.toml uv.lock* ./\nCOPY app ./app\nCMD ["uvicorn", "app.main:app"]\n'
+)
+GLOB_IMAGES = {
+    "lock": ({"uv.lock": FASTAPI_LOCK}, "uv.lock"),
+    "no-lock": ({}, None),
+    "two-requirements-files": (
+        {
+            "Dockerfile": GLOB_IMAGE.replace("pyproject.toml uv.lock*", "requirements*.txt"),
+            "requirements.txt": "fastapi\n",
+        }
+        | {"requirements-dev.txt": "pytest\n"},
+        None,
+    ),
+    "submodule-inside-the-workdir": (
+        {"Dockerfile": GLOB_IMAGE.replace("COPY app", "COPY lib/shared ./lib/shared\nCOPY app")},
+        None,
+    ),
+}
+
+
+@pytest.mark.parametrize(("extra", "lock"), GLOB_IMAGES.values(), ids=GLOB_IMAGES.keys())
+def test_an_image_copying_by_wildcard_or_a_submodule_places_its_workdir(
+    isolated: Path, extra: dict[str, str], lock: str | None
+) -> None:
+    files = {"app/__init__.py": "", "app/main.py": SERVED_APP, "pyproject.toml": '[project]\nname = "app"\n'}
+    repo = scratch_repo(isolated / "repo", {**files, "Dockerfile": GLOB_IMAGE, **extra})
+    uninitialized_submodule(repo, "lib/shared")
+    assert proven(repo) == config(".", "app.main:app", package="app", lock=lock)

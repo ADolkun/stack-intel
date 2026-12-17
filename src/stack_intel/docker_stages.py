@@ -65,6 +65,13 @@ _INSTALLERS = frozenset({"pip", "pip3", "uv", "poetry", "pdm", "pipenv", "conda"
 _WRAPPERS = frozenset({"env", "sudo", "exec", "xargs", "nohup", "time", "command"})
 _ARCHIVES = (".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tbz", ".tar.xz", ".txz", ".tar.zst")
 _TRUE = frozenset({"1", "true", "yes", "on"})
+_WILDCARD = re.compile(r"[*?\[]")
+# COPY flags that change which of a source's files it copies, or where: init reads neither.
+_UNREAD_COPY_FLAGS = frozenset({"--parents", "--exclude"})
+
+
+class _Unread(Exception):
+    """A ``COPY`` source whose files init cannot tell."""
 
 
 def _under(path: str, directory: str) -> bool:
@@ -78,12 +85,15 @@ class Image:
     def __init__(
         self,
         contexts: Sequence[str],
-        files: frozenset[str],
+        checkout: Checkout,
+        dockerfile: str,
         name: str | None = None,
         base: str | None = None,
         earlier: tuple[Image, ...] = (),
     ) -> None:
-        self.files = files
+        self.checkout = checkout
+        self.files = checkout.files
+        self.dockerfile = dockerfile
         self.contexts = list(dict.fromkeys(contexts))
         self.name = name
         self.base = base  # the image or stage FROM names
@@ -92,6 +102,7 @@ class Image:
         self.entry: tuple[tuple[int, ...], list[str]] | None = None
         self.cmd: tuple[tuple[int, ...], list[str]] | None = None
         self.copies: list[tuple[list[str], str, bool]] = []
+        self.copy_unread = False  # a repository COPY whose flags init does not read
         self.stage_copies: list[tuple[str, str, str]] = []  # COPY --from: (stage or image, source, destination)
         self.env: dict[str, str] = {}
         self.env_unread = False  # an ENV or ARG that may set what an install or an import reads
@@ -99,7 +110,15 @@ class Image:
         self.archives: list[str] = []  # where an ADD extracts a local archive
 
     def _is_dir(self, rel: str) -> bool:
-        return rel == "" or any(path.startswith(f"{rel}/") for path in self.files)
+        return (
+            rel == ""
+            or any(path.startswith(f"{rel}/") for path in self.files)
+            or any(_under(sub, rel) for sub in self.checkout.uninitialized)
+        )
+
+    def _unchecked(self, rel: str) -> bool:
+        """Whether ``rel`` is in an uninitialized submodule, whose files init cannot see."""
+        return any(_under(rel, sub) for sub in self.checkout.uninitialized)
 
     def copy(self, words: list[str], *, add: bool = False) -> None:
         stage = next((word.partition("=")[2] for word in words if word.startswith("--from=")), None)
@@ -118,6 +137,8 @@ class Image:
             return
         if any(word.startswith("--from") for word in words):
             return
+        if any(word.partition("=")[0] in _UNREAD_COPY_FLAGS for word in words):
+            self.copy_unread = True
         into = into or posixpath.normpath(dest) == posixpath.normpath(self.workdir)
         if add and any(source.lower().endswith(_ARCHIVES) for source in sources):
             # ADD unpacks a local archive at its destination, with contents init does not read.
@@ -307,24 +328,93 @@ class Image:
 
     def _resolved(self) -> list[tuple[str, str, bool]] | None:
         """Each repository ``COPY`` source as (its repository path, where it lands, whether it is a file),
-        from the first build context in which every source exists."""
+        from the first build context in which every source exists; None when there is none, or when that
+        context has a source whose files init cannot tell. A wildcard source stands for each path it matches.
+        """
+        if self.copy_unread:
+            return None
         for context in self.contexts:
-            placed: list[tuple[str, str, bool]] = []
-            valid = True
-            for sources, dest, into in self.copies:
-                for source in sources:
-                    repo = repo_join(context, source.removesuffix("/") or ".")
-                    if repo is None:
-                        valid = False
-                    elif repo in self.files:
-                        placed.append((repo, posixpath.join(dest, posixpath.basename(repo)) if into else dest, True))
-                    elif self._is_dir(repo):
-                        placed.append((repo, dest, False))  # COPY puts a directory's contents at dest
-                    else:
-                        valid = False
-            if valid:
+            try:
+                placed = self._placed(context)
+            except _Unread:
+                return None
+            if placed is not None:
                 return placed
         return None
+
+    def _placed(self, context: str) -> list[tuple[str, str, bool]] | None:
+        placed: list[tuple[str, str, bool]] = []
+        for sources, dest, into in self.copies:
+            for source in sources:
+                if _WILDCARD.search(source):
+                    found = self._matches(context, source)
+                else:
+                    repo = repo_join(context, source.removesuffix("/") or ".")
+                    if repo is None or (repo not in self.files and not self._is_dir(repo)):
+                        return None
+                    found = [repo]
+                for repo in found:
+                    if repo in self.files:
+                        placed.append((repo, posixpath.join(dest, posixpath.basename(repo)) if into else dest, True))
+                    else:
+                        placed.append((repo, dest, False))  # COPY puts a directory's contents at dest
+        return placed
+
+    def _matches(self, context: str, source: str) -> list[str]:
+        """The git-visible files and directories under ``context`` that the wildcard ``source`` names, sorted.
+        BuildKit and the classic builder match it with Go's ``filepath.Match`` against each path's name under
+        the context, so ``*`` and ``?`` stay within one path segment (``**`` is two ``*``), and a pattern that
+        matches nothing copies nothing. Raises ``_Unread`` for a pattern init does not match exactly (a
+        ``[`` class, a ``\\`` escape, a variable, an absolute path or ``..``), one that may match inside an
+        uninitialized submodule or a symbolic link, and a match a ``.dockerignore`` may leave out of the
+        context. Not seen: a file or directory git ignores, which a local build context holds and a checkout
+        does not."""
+        pattern = posixpath.normpath(source)
+        segments = pattern.split("/")
+        if any(char in source for char in "[\\$") or pattern.startswith("/") or ".." in segments:
+            raise _Unread
+        matchers = [_segment(segment) for segment in segments]
+        prefix = f"{context}/" if context else ""
+        found: set[str] = set()
+        for path in (*self.files, *self.checkout.uninitialized):
+            parts = path[len(prefix) :].split("/")
+            if not path.startswith(prefix) or not all(map(re.Pattern.fullmatch, matchers, parts, strict=False)):
+                continue
+            if len(parts) >= len(matchers):
+                found.add(prefix + "/".join(parts[: len(matchers)]))
+            elif path in self.checkout.uninitialized or not self._regular(path):
+                raise _Unread  # the rest of the pattern may match inside it
+        if found and self._may_ignore(context, found):
+            raise _Unread
+        return sorted(found)
+
+    def _regular(self, rel: str) -> bool:
+        """Whether the file ``rel`` is no symbolic link, which BuildKit follows to what may be a directory."""
+        try:
+            return not (self.checkout.root / rel).is_symlink()
+        except OSError, ValueError:
+            return False
+
+    def _may_ignore(self, context: str, paths: set[str]) -> bool:
+        """Whether a ``.dockerignore`` of the build (the context's, or the one beside the Dockerfile named for
+        it, which BuildKit reads instead) may exclude one of ``paths`` or a directory above it. Exceptions
+        (``!``) are not read: they only bring paths back."""
+        rules: list[re.Pattern[str] | None] = []
+        for name in (repo_join(context, ".dockerignore"), f"{self.dockerfile}.dockerignore"):
+            if name is None or name not in self.files:
+                continue
+            text = self.checkout.read(name)
+            if text is None:
+                return True
+            rules.extend(_ignore_rules(text))
+        if None in rules:
+            return True
+        for path in paths:
+            parts = path[len(context) + 1 if context else 0 :].split("/")
+            above = ["/".join(parts[:depth]) for depth in range(1, len(parts) + 1)]
+            if any(rule is not None and rule.fullmatch(rel) for rule in rules for rel in above):
+                return True
+        return False
 
     def _lands(self, package: str) -> bool:
         """Whether a repository ``COPY`` places a ``package/`` or ``package.py`` in the ``WORKDIR``."""
@@ -337,19 +427,25 @@ class Image:
                 if at[len(workdir.rstrip("/")) + 1 :].split("/")[0] in (package, f"{package}.py"):
                     return True
             elif _under(workdir, at):
-                held = repo_join(repo, workdir[len(at.rstrip("/")) + 1 :] if workdir != at else ".")
+                held = _held(repo, at, workdir)
                 if held is not None and (
-                    (posixpath.join(held, f"{package}.py") if held else f"{package}.py") in self.files
+                    self._unchecked(held)
+                    or (posixpath.join(held, f"{package}.py") if held else f"{package}.py") in self.files
                     or self._is_dir(posixpath.join(held, package) if held else package)
                 ):
                     return True
         return False
 
     def cwd(self) -> str | None:
-        """The repository directory the stage's ``WORKDIR`` holds, when every ``COPY`` that places it agrees."""
+        """The repository directory the stage's ``WORKDIR`` holds, when every ``COPY`` that places it agrees.
+        An uninitialized submodule copied strictly inside ``WORKDIR`` places it like any directory; one
+        copied at or above it fills ``WORKDIR`` with files init cannot see, so the directory is unknown."""
         placed = self._resolved()
         if placed is None:
             return None
+        for repo, at, file in placed:
+            if not file and _under(self.workdir, at) and self._unchecked(_held(repo, at, self.workdir) or ""):
+                return None
         pairs = [(posixpath.dirname(at), posixpath.dirname(repo)) if file else (at, repo) for repo, at, file in placed]
         found = {held for pair in pairs if (held := _holds(pair, self.workdir, self._is_dir)) is not None}
         return found.pop() if len(found) == 1 else None
@@ -380,6 +476,41 @@ def _simple_commands(words: Sequence[str]) -> list[list[str]] | None:
     if any(changes_directory(command) or command[0] in SHELL_KEYWORDS for command in commands):
         return None
     return commands
+
+
+def _held(repo: str, at: str, workdir: str) -> str | None:
+    """The repository directory at ``workdir`` when the directory ``repo`` is copied to ``at`` above it."""
+    return repo_join(repo, workdir[len(at.rstrip("/")) + 1 :] if workdir != at else ".")
+
+
+def _segment(segment: str) -> re.Pattern[str]:
+    return re.compile("".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in segment))
+
+
+def _ignore_rules(text: str) -> Iterator[re.Pattern[str] | None]:
+    """The exclusions of a ``.dockerignore`` as BuildKit reads it (``moby/patternmatcher``), each widened to a
+    pattern that matches at least what it matches: ``**`` as any text. None for one init cannot widen
+    (a ``[`` class or a ``\\`` escape)."""
+    for line in text.removeprefix("\ufeff").split("\n"):
+        line = line.strip() if not line.startswith("#") else ""
+        if not line or line.startswith("!"):
+            continue
+        pattern = posixpath.normpath(line).lstrip("/")
+        if any(char in pattern for char in "[]\\"):
+            yield None
+            continue
+        yield re.compile(
+            "".join(
+                ".*"
+                if part.startswith("**")
+                else "[^/]*"
+                if part == "*"
+                else "[^/]"
+                if part == "?"
+                else re.escape(part)
+                for part in re.findall(r"\*\*/?|\*|\?|[^*?]+", pattern)
+            )
+        )
 
 
 def _holds(pair: tuple[str, str], workdir: str, is_dir: Callable[[str], bool]) -> str | None:
@@ -426,10 +557,11 @@ def stage_command(entry: list[str] | None, cmd: list[str] | None) -> list[str] |
 
 
 def dockerfile_stages(
-    text: str, contexts: Sequence[str], files: frozenset[str]
+    text: str, contexts: Sequence[str], checkout: Checkout, dockerfile: str
 ) -> Iterator[tuple[tuple[int, ...], list[str] | None, Image]]:
-    """Each ``RUN`` (lines, words, its stage) as it comes, and each finished stage ((), None, the stage)."""
-    image = Image(contexts, files)
+    """Each ``RUN`` (lines, words, its stage) as it comes, and each finished stage ((), None, the stage), of
+    the Dockerfile at ``dockerfile``."""
+    image = Image(contexts, checkout, dockerfile)
     built: list[Image] = []
     started = False
     for number, line in logical_lines(text):
@@ -442,7 +574,7 @@ def dockerfile_stages(
             started = True
             words = [word for word in argument.split() if not word.startswith("--")]
             name = words[2] if len(words) == 3 and words[1].lower() == "as" else None
-            image = Image(contexts, files, name, words[0] if words else None, tuple(built))
+            image = Image(contexts, checkout, dockerfile, name, words[0] if words else None, tuple(built))
         elif keyword == "WORKDIR":
             image.workdir = posixpath.normpath(posixpath.join(image.workdir, argument)) if "$" not in argument else "$"
         elif keyword in ("COPY", "ADD"):
@@ -472,9 +604,9 @@ def compose_image(checkout: Checkout, compose_dir: str, build: object) -> Image 
     base = repo_join(compose_dir, context)
     path = repo_join(base, dockerfile) if base is not None else None
     text = checkout.read(path) if path is not None else None
-    if base is None or text is None:
+    if base is None or path is None or text is None:
         return None
-    stages = [image for _, words, image in dockerfile_stages(text, (base,), checkout.files) if words is None]
+    stages = [image for _, words, image in dockerfile_stages(text, (base,), checkout, path) if words is None]
     stages = stages[1:]  # the first is what comes before any FROM
     if not stages:
         return None

@@ -1091,7 +1091,7 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     elif unreadable:
         reason = "a file that calls FastAPI( cannot be read as Python"
     else:
-        refs = run_refs(survey.root, survey.files.files, survey.files.submodules)
+        refs = run_refs(survey.root, survey.files.files, survey.files.submodules, survey.files.uninitialized_submodules)
         reason = _unproven(survey, files, top[0], attribute, refs, bool(stray))
     if reason is not None:
         return Row(LABEL, LeftOut(reason, tuple(r.config for r in shown)), _place_backend, notes=tuple(notes)), None
