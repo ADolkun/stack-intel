@@ -540,31 +540,49 @@ def _keeps_directory(prefix: Sequence[str]) -> bool:
 
 
 def _at(refs: Iterable[RunRef], lines: tuple[int, ...], image: Image | None = None) -> Iterator[RunRef]:
-    """``refs`` read at ``lines``; run in ``image``, a reference resolved from its ``WORKDIR`` has no directory
-    when a ``.dockerignore`` may leave out the files its module resolves to."""
+    """``refs`` read at ``lines``; run in ``image``, a reference has no directory when ``WORKDIR``'s cannot be
+    told, or when a ``.dockerignore`` may leave out the files its module resolves to, with the reason."""
     cwd = image.cwd() if image is not None else None
     for ref in refs:
         unplaced = None
         if image is not None and cwd is None and ref.anchor is None:
             unplaced = image.unplaced()
-        elif (
-            image is not None
-            and cwd is not None
-            and ref.anchor is not None
-            and (ref.spec or ref.kind == "fastapi-default")
-        ):
-            unplaced = image.dropped(_module_files(image.files, ref) if ref.anchor == cwd else None)
+        elif image is not None and ref.anchor is not None and (ref.spec or ref.kind == "fastapi-default"):
+            unplaced = image.dropped(_module_files(image.checkout, ref))
         yield replace(ref, lines=lines, anchor=None if unplaced else ref.anchor, unplaced=unplaced)
 
 
-def _module_files(files: frozenset[str], ref: RunRef) -> list[str] | None:
-    """The repository files ``ref``'s module resolves to from its directory: the module (``.py``, a package's
-    ``__init__.py``, an extension module) and each ``__init__.py`` git tracks along its dotted path; None
-    when they cannot be told (a ``.py`` path, a module no tracked file is)."""
-    if ref.path or ref.kind != "command" or ref.anchor is None:
+def _module_files(checkout: Checkout, ref: RunRef) -> list[str] | None:
+    """The repository files a reference imports its app from: for a module, the module (``.py``, a package's
+    ``__init__.py``, an extension module) and each ``__init__.py`` git tracks along its dotted path; for a
+    ``.py`` path, the file and the ``__init__.py`` files above it that fastapi-cli climbs to name its module;
+    for ``fastapi run`` with no path, the ``pyproject.toml`` whose ``[tool.fastapi] entrypoint`` it reads
+    first (else it falls back to ``main.py`` and others) and that entrypoint's files. None when they cannot
+    be told."""
+    files, anchor = checkout.files, ref.anchor
+    if anchor is None:
         return None
-    parts = ref.spec.split(".")
-    module = posixpath.join(ref.anchor, *parts) if ref.anchor else posixpath.join(*parts)
+    if ref.path:
+        return [*_inits_above(files, posixpath.dirname(ref.spec)), ref.spec] if ref.spec in files else None
+    if ref.kind == "fastapi-default":
+        config = checkout.pyproject(anchor)
+        entry = _table(_table(config, "tool"), "fastapi").get("entrypoint") if isinstance(config, dict) else None
+        found = _module_paths(files, anchor, entry.partition(":")[0]) if isinstance(entry, str) else None
+        return None if found is None else [posixpath.join(anchor, "pyproject.toml"), *found]
+    return _module_paths(files, anchor, ref.spec) if ref.kind == "command" else None
+
+
+def _inits_above(files: frozenset[str], directory: str) -> list[str]:
+    inits: list[str] = []
+    while directory and posixpath.join(directory, "__init__.py") in files:
+        inits.insert(0, posixpath.join(directory, "__init__.py"))
+        directory = posixpath.dirname(directory)
+    return inits
+
+
+def _module_paths(files: frozenset[str], anchor: str, spec: str) -> list[str] | None:
+    parts = spec.split(".")
+    module = posixpath.join(anchor, *parts)
     here, name = posixpath.split(module)
     own = [path for path in (f"{module}.py", f"{module}/__init__.py") if path in files]
     own += sorted(
@@ -576,7 +594,7 @@ def _module_files(files: frozenset[str], ref: RunRef) -> list[str] | None:
     )
     if not own:
         return None
-    packages = (posixpath.join(posixpath.dirname(module), *[".."] * depth) for depth in range(len(parts) - 1))
+    packages = (posixpath.join(here, *[".."] * depth) for depth in range(len(parts) - 1))
     inits = [posixpath.normpath(posixpath.join(package, "__init__.py")) for package in packages]
     return [*reversed([path for path in inits if path in files]), *own]
 
@@ -688,7 +706,7 @@ def _compose(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
         span = (*lines.get((str(name), "entrypoint"), ()), *lines.get((str(name), "command"), ()))
         if command is not None:
             refs = segment_refs(command, base, f"{rel} (services.{name}.{key})", rel, env=env)
-            yield from _at(refs, span, image if base is not None else None)
+            yield from _at(refs, span, image if "working_dir" not in service else None)
 
 
 def _merged_compose(repo: Checkout, rel: str) -> bool:

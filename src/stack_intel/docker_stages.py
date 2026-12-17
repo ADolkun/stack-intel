@@ -6,6 +6,7 @@ gets that project's installed root."""
 from __future__ import annotations
 
 import json
+import os
 import posixpath
 import re
 import shlex
@@ -112,6 +113,8 @@ class Image:
         self.env_unread = False  # an ENV or ARG that may set what an install or an import reads
         self.installs: list[Install | None] = []  # None: a RUN that installs in a way init cannot read
         self.adds: list[tuple[list[str], str]] = []  # each local ADD: its sources and destination
+        self._rules: dict[str, list[re.Pattern[str] | None]] = {}  # the ignore rules of each build context
+        self._unpacks: dict[str, bool] = {}  # whether ADD may unpack each source
 
     def _is_dir(self, rel: str) -> bool:
         return (
@@ -158,13 +161,12 @@ class Image:
     def _may_unpack(self, source: str) -> bool:
         """Whether ``ADD`` may unpack ``source``: BuildKit unpacks a file whose content is a tar archive,
         compressed or not, whatever its name."""
-        if source.lower().endswith(_ARCHIVES):
-            return True
-        for context in self.contexts:
-            repo = repo_join(context, source.removesuffix("/") or ".")
-            if repo is not None and repo in self.files and _archive_bytes(self.checkout.root / repo):
-                return True
-        return False
+        if source not in self._unpacks:
+            self._unpacks[source] = source.lower().endswith(_ARCHIVES) or any(
+                repo is not None and repo in self.files and _archive_bytes(self.checkout.root / repo)
+                for repo in (repo_join(context, source.removesuffix("/") or ".") for context in self.contexts)
+            )
+        return self._unpacks[source]
 
     def set_env(self, argument: str, *, arg: bool = False) -> None:
         try:
@@ -340,7 +342,7 @@ class Image:
         if any(_under(dest, venv) for dest in (*others, *placed, *self.archives)):
             return f"a COPY or ADD places files in {venv}"
         if any(_under(dest, self.workdir) or _under(self.workdir, dest) for dest in self.archives):
-            return "an ADD unpacks an archive in its WORKDIR"
+            return _MAY_UNPACK
         if "$" in self.workdir or self._resolved() is None:
             return "init cannot tell what the runtime stage's WORKDIR holds"
         if any(_under(dest, self.workdir) or _under(self.workdir, dest) for dest in others):
@@ -382,8 +384,11 @@ class Image:
                         return None
                     found = [repo]
                 for repo in found:
-                    if repo in self.files and not self._regular(repo):
-                        raise _Unread(f"{repo} is a symbolic link, and COPY copies what it points to")
+                    if repo in self.files and not self._regular(repo) and self._link_file(repo) is None:
+                        if _under(dest, self.workdir) or _under(self.workdir, dest):
+                            raise _Unread(f"{repo} is a symbolic link {_UNRESOLVED_LINK}")
+                        placed.append((repo, dest, False))
+                        continue
                     if repo in self.files:
                         placed.append((repo, posixpath.join(dest, posixpath.basename(repo)) if into else dest, True))
                     else:
@@ -430,9 +435,36 @@ class Image:
         except OSError, ValueError:
             return False
 
+    def _link_file(self, rel: str) -> str | None:
+        """The tracked regular file the symbolic link ``rel`` leads to, which ``COPY`` copies as a file; None
+        for a directory, a path outside the repository, or a link init cannot read. A checkout that writes
+        links as plain files holds the target as the file's text."""
+        for _ in range(40):
+            path = self.checkout.root / rel
+            try:
+                if path.is_symlink():
+                    target = os.readlink(path)
+                elif rel in self.checkout.links:
+                    target = path.read_text(encoding="utf-8")
+                else:
+                    return rel if rel in self.files else None
+            except OSError, UnicodeDecodeError:
+                return None
+            joined = repo_join(posixpath.dirname(rel), target)
+            if joined is None:
+                return None
+            rel = joined
+        return None
+
     def _ignore_rules(self, context: str) -> list[re.Pattern[str] | None]:
         """The exclusions of the build's ``.dockerignore`` files: the context's, and the one beside the
-        Dockerfile named for it, which BuildKit reads instead. ``[None]`` when one cannot be read."""
+        Dockerfile named for it, which BuildKit reads instead. ``[None]`` when one cannot be read, or is a
+        Git LFS pointer, whose file the build context holds instead."""
+        if context not in self._rules:
+            self._rules[context] = self._read_ignore_rules(context)
+        return self._rules[context]
+
+    def _read_ignore_rules(self, context: str) -> list[re.Pattern[str] | None]:
         rules: list[re.Pattern[str] | None] = []
         for name in (repo_join(context, ".dockerignore"), f"{self.dockerfile}.dockerignore"):
             path = self.checkout.root / name if name is not None else None
@@ -441,6 +473,8 @@ class Image:
             try:
                 text = read_regular_file(path, self.checkout.root).decode("utf-8")
             except OSError, UnicodeDecodeError:
+                return [None]
+            if text.startswith(_LFS_POINTER.decode()):
                 return [None]
             rules.extend(_ignore_rules(text))
         return rules
@@ -516,6 +550,8 @@ class Image:
         for repo, at, file in placed:
             if not file and _under(self.workdir, at) and self._unchecked(_held(repo, at, self.workdir) or ""):
                 return None
+        if self._unpacks_in_workdir():
+            return None
         chosen = self._chosen()
         if isinstance(chosen, tuple) and self._may_drop(*chosen) is not None:
             return None
@@ -523,11 +559,16 @@ class Image:
         found = {held for pair in pairs if (held := _holds(pair, self.workdir, self._is_dir)) is not None}
         return found.pop() if len(found) == 1 else None
 
+    def _unpacks_in_workdir(self) -> bool:
+        return any(_under(dest, self.workdir) or _under(self.workdir, dest) for dest in self.archives)
+
     def unplaced(self) -> str | None:
-        """Why `cwd` is None, for a symbolic link copied as a source or a ``.dockerignore`` that may leave out
-        what ``WORKDIR`` holds; None for every other cause."""
+        """Why `cwd` is None, for a symbolic link or a remote source, an ``ADD`` that may unpack an archive
+        there, or a ``.dockerignore`` that may leave out what ``WORKDIR`` holds; None for every other cause."""
         chosen = self._chosen()
-        return self._may_drop(*chosen) if isinstance(chosen, tuple) else chosen
+        if not isinstance(chosen, tuple):
+            return chosen
+        return _MAY_UNPACK if self._unpacks_in_workdir() else self._may_drop(*chosen)
 
 
 def _flat(words: Sequence[str]) -> list[str]:
@@ -567,23 +608,29 @@ def _remote(source: str) -> bool:
     return "://" in source or source.startswith("git@")
 
 
+_MAY_UNPACK = "an ADD may unpack an archive in its WORKDIR"
+_UNRESOLVED_LINK = (
+    "to a directory or to a path init cannot resolve to a tracked file, and COPY copies what it points to"
+)
+# A Git LFS pointer: the build context holds the blob it names, which init does not read.
+_LFS_POINTER = b"version https://git-lfs.github.com/spec/v1"
 # The magic numbers moby/go-archive's DecompressStream reads: gzip, bzip2, xz, zstd.
 _COMPRESSED = (b"\x1f\x8b\x08", b"BZh", b"\xfd7zXZ\x00", b"\x28\xb5\x2f\xfd")
 
 
 def _archive_bytes(path: Path) -> bool:
     """Whether the file at ``path`` may be what BuildKit's ``ADD`` unpacks (``isArchivePath``): a compressed
-    stream, or a tar header whose checksum holds. True when it cannot be read."""
+    stream, or a tar header whose checksum holds. True when it cannot be read, or is a Git LFS pointer."""
     try:
         with path.open("rb") as file:
             head = file.read(512)
     except OSError:
         return True
-    if head.startswith(_COMPRESSED) or (head[1:4] == b"\x2a\x4d\x18" and head[0] & 0xF0 == 0x50):
+    if head.startswith((*_COMPRESSED, _LFS_POINTER)) or (head[1:4] == b"\x2a\x4d\x18" and head[0] & 0xF0 == 0x50):
         return True  # the last: a zstd skippable frame
     if len(head) < 512:
         return False
-    field = head[148:156].strip(b" \x00")
+    field = head[148:156].strip(b" \x00").split(b"\x00")[0]  # Go's parseOctal ends the number at a NUL
     try:
         expected = int(field, 8)
     except ValueError:

@@ -1556,7 +1556,7 @@ MORE_VENV_LEFT_OUT = {
     "archive-in-the-workdir": (
         BUILDER + RUNTIME.replace("ENV PATH", "ADD legacy.tar.gz ./\nENV PATH"),
         {"legacy.tar.gz": "x"},
-        "an ADD unpacks an archive in its WORKDIR",
+        "an ADD may unpack an archive in its WORKDIR",
     ),
     "copy-into-site-packages": (
         BUILDER
@@ -1668,7 +1668,7 @@ LEFT_OUT_IMAGES = {
     ),
     "symbolic-link-source": (
         {"Dockerfile": GLOB_IMAGE.replace("COPY app ./app", "COPY app ./app\nCOPY conf ./")},
-        "conf is a symbolic link, and COPY copies what it points to",
+        "conf is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY copies what it points to",
     ),
 }
 
@@ -1681,7 +1681,7 @@ def test_an_image_that_may_not_hold_what_its_copies_name_is_left_out(
     repo = scratch_repo(isolated / "repo", {**files, "deploy/gunicorn.conf": "", "Dockerfile": GLOB_IMAGE, **extra})
     (repo / "conf").symlink_to("deploy")
     finding, _ = left_out(repo)
-    assert finding.reason.endswith(f" runs it, but not from .: {why}"), finding.reason
+    assert finding.reason.endswith(f" runs it, but init cannot tell it runs from .: {why}"), finding.reason
 
 
 def test_a_dockerignore_of_tests_leaves_the_image_proven(isolated: Path) -> None:
@@ -1693,8 +1693,86 @@ def test_a_dockerignore_of_tests_leaves_the_image_proven(isolated: Path) -> None
     assert proven(repo) == config(".", "app.main:app", package="app")
 
 
-def test_an_add_of_a_file_whose_content_is_an_archive_is_left_out(isolated: Path) -> None:
+def test_an_add_of_a_file_that_may_be_an_archive_is_left_out(isolated: Path) -> None:
+    # A gzip stream: BuildKit unpacks it only if it holds a tar, which init does not decompress to tell.
     repo = venv_image(isolated / "repo", BUILDER + RUNTIME.replace("ENV PATH", "ADD vendor.bin ./\nENV PATH"))
     (repo / "vendor.bin").write_bytes(gzip.compress(b"payload"))
     finding, _ = left_out(repo)
-    assert "an ADD unpacks an archive in its WORKDIR" in finding.reason, finding.reason
+    assert "an ADD may unpack an archive in its WORKDIR" in finding.reason, finding.reason
+
+
+COMMAND_FORMS = {
+    "path": 'CMD ["fastapi", "run", "app/main.py"]\n',
+    "default": 'CMD ["fastapi", "run"]\n',
+    "module": 'CMD ["uvicorn", "app.main:app"]\n',
+}
+FASTAPI_PROJECT = '[project]\nname = "app"\n\n[tool.fastapi]\nentrypoint = "app.main:app"\n'
+
+
+def form_image(root: Path, cmd: str, ignore: str) -> Path:
+    # Only fastapi run without a path reads [tool.fastapi], which proves the app on its own for the others.
+    project = FASTAPI_PROJECT if cmd == COMMAND_FORMS["default"] else '[project]\nname = "app"\n'
+    files = {"app/__init__.py": "", "app/main.py": SERVED_APP, "pyproject.toml": project}
+    tests = {"tests/__init__.py": "", "tests/test_main.py": "def test_y():\n    pass\n"}
+    image = {"Dockerfile": f"FROM python\nWORKDIR /app\nCOPY . .\n{cmd}", ".dockerignore": ignore}
+    return scratch_repo(root, {**files, **tests, **image})
+
+
+@pytest.mark.parametrize("cmd", COMMAND_FORMS.values(), ids=COMMAND_FORMS.keys())
+def test_every_command_form_stays_proven_beside_an_ignore_file_of_tests(isolated: Path, cmd: str) -> None:
+    repo = form_image(isolated / "repo", cmd, "tests\n")
+    assert proven(repo) == config(".", "app.main:app", package="app")
+
+
+IGNORED_FOR_A_FORM = {
+    "path-module": ("path", "app/main.py\n", "app/main.py"),
+    "path-package-init": ("path", "app/__init__.py\n", "app/__init__.py"),
+    "default-pyproject": ("default", "pyproject.toml\n", "pyproject.toml"),
+    "default-module": ("default", "app/main.py\n", "app/main.py"),
+    "module": ("module", "app/main.py\n", "app/main.py"),
+}
+
+
+@pytest.mark.parametrize(("form", "ignore", "dropped"), IGNORED_FOR_A_FORM.values(), ids=IGNORED_FOR_A_FORM.keys())
+def test_every_command_form_names_the_file_an_ignore_file_may_drop(
+    isolated: Path, form: str, ignore: str, dropped: str
+) -> None:
+    finding, _ = left_out(form_image(isolated / "repo", COMMAND_FORMS[form], ignore))
+    cause = f"a .dockerignore may leave {dropped} out of the image"
+    if form == "default":
+        # The [tool.fastapi] entry runs the app, so the image's command is one that may run another.
+        expected = f"Dockerfile:4 runs an app from a directory init cannot tell ({cause}), which is not shown"
+    else:
+        expected = f"Dockerfile:4 runs it, but init cannot tell it runs from .: {cause}"
+    assert expected in finding.reason, finding.reason
+
+
+SYMBOLIC_LINKS = {
+    "to-a-tracked-file-elsewhere": ("COPY req.txt /etc/req.txt\n", "conf/base.txt", True),
+    "to-a-tracked-file-in-the-workdir": ("COPY req.txt ./\n", "conf/base.txt", True),
+    "to-a-directory-elsewhere": ("COPY confdir /etc/conf\n", "conf", True),
+    "to-a-directory-in-the-workdir": ("COPY confdir ./conf\n", "conf", False),
+    "outside-the-repository": ("COPY req.txt ./\n", "../outside.txt", False),
+}
+
+
+@pytest.mark.parametrize(("copy", "target", "holds"), SYMBOLIC_LINKS.values(), ids=SYMBOLIC_LINKS.keys())
+def test_a_symbolic_link_source_matters_only_when_it_may_place_a_directory_in_the_workdir(
+    isolated: Path, copy: str, target: str, holds: bool
+) -> None:
+    dockerfile = f'FROM python\nWORKDIR /app\n{copy}COPY . .\nCMD ["uvicorn", "app.main:app"]\n'
+    files = {"app/__init__.py": "", "app/main.py": SERVED_APP, "conf/base.txt": "fastapi\n", "Dockerfile": dockerfile}
+    repo = scratch_repo(isolated / "repo", files)
+    (repo / ("confdir" if "confdir" in copy else "req.txt")).symlink_to(target)
+    if holds:
+        assert proven(repo) == config(".", "app.main:app", package="app")
+    else:
+        finding, _ = left_out(repo)
+        assert "is a symbolic link to a directory or to a path init cannot resolve" in finding.reason, finding.reason
+
+
+def test_an_add_that_may_unpack_into_the_workdir_leaves_it_unknown(isolated: Path) -> None:
+    dockerfile = 'FROM python\nWORKDIR /app\nCOPY app ./app\nADD vendor.tar.gz ./\nCMD ["uvicorn", "app.main:app"]\n'
+    files = {"app/__init__.py": "", "app/main.py": SERVED_APP, "vendor.tar.gz": "x", "Dockerfile": dockerfile}
+    finding, _ = left_out(scratch_repo(isolated / "repo", files))
+    assert finding.reason.endswith("init cannot tell it runs from .: an ADD may unpack an archive in its WORKDIR")

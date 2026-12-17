@@ -593,7 +593,10 @@ def test_a_symbolic_link_copied_as_a_source_leaves_the_workdir_unknown(
     tmp_path: Path, copy: str, on_disk: bool
 ) -> None:
     (ref,) = symlinked_image(tmp_path, copy, on_disk=on_disk)
-    assert (ref.anchor, ref.unplaced) == (None, "conf is a symbolic link, and COPY copies what it points to")
+    assert (ref.anchor, ref.unplaced) == (
+        None,
+        "conf is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY copies what it points to",
+    )
 
 
 def test_a_dockerignore_that_may_drop_a_module_says_so(tmp_path: Path) -> None:
@@ -608,7 +611,8 @@ IGNORED_MODULES = {
     "the-top-package-init": ("uvicorn svc.api.main:app", "svc/__init__.py\n", None),
     "the-middle-package-init": ("uvicorn svc.api.main:app", "svc/api/__init__.py\n", None),
     "another-module": ("uvicorn svc.api.main:app", "tools/gen.py\n**/*_test.py\n", ""),
-    "an-app-dir": ("uvicorn --app-dir svc api.main:app", "tools/gen.py\n", None),
+    "an-app-dir": ("uvicorn --app-dir svc api.main:app", "tools/gen.py\n", "svc"),
+    "an-app-dir-ignoring-its-module": ("uvicorn --app-dir svc api.main:app", "svc/api/main.py\n", None),
     "an-app-dir-ignoring-no-module": ("uvicorn --app-dir svc api.main:app", "*.md\n", "svc"),
 }
 
@@ -630,7 +634,10 @@ def test_a_glob_matching_a_symbolic_link_does_not_read_it_as_a_file(tmp_path: Pa
     write(tmp_path, {**files, "Dockerfile": dockerfile})
     (tmp_path / "link").symlink_to("backend")
     (ref,) = run_refs(tmp_path, frozenset({*files, "Dockerfile", "link"}), frozenset(), frozenset(), frozenset())
-    assert (ref.anchor, ref.unplaced) == (None, "link is a symbolic link, and COPY copies what it points to")
+    assert (ref.anchor, ref.unplaced) == (
+        None,
+        "link is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY copies what it points to",
+    )
 
 
 def write(root: Path, files: dict[str, str]) -> None:
@@ -649,8 +656,10 @@ def test_a_dockerignore_git_ignores_still_counts(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("head", "archive"),
     [(b"\x1f\x8b\x08\x00", True), (b"BZh91AY", True), (b"\xfd7zXZ\x00", True), (b"\x28\xb5\x2f\xfd", True)]
-    + [(b"\x50\x2a\x4d\x18", True), (b"plain text\n", False)],
-    ids=["gzip", "bzip2", "xz", "zstd", "zstd-skippable-frame", "text"],
+    + [(b"\x50\x2a\x4d\x18", True), (b"plain text\n", False)]
+    + [(b"version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 9\n", True)]
+    + [(b"a" * 21 + b"'" + b"\x00" * 126 + b"4434\x007  " + b"\x00" * 356, True)],
+    ids=["gzip", "bzip2", "xz", "zstd", "zstd-skippable-frame", "text", "lfs-pointer", "tar-checksum-ended-by-a-nul"],
 )
 def test_an_add_may_unpack_a_file_whose_content_is_an_archive_whatever_its_name(
     tmp_path: Path, head: bytes, archive: bool
@@ -682,3 +691,20 @@ def test_a_compose_context_reads_its_own_dockerignore(tmp_path: Path) -> None:
     assert [ref.anchor for ref in refs_of(tmp_path / "kept", files)] == ["backend"]
     ignored = {**files, "backend/.dockerignore": "uv.lock\n"}
     assert [ref.anchor for ref in refs_of(tmp_path / "ignored", ignored)] == [None]
+
+
+def test_a_compose_service_says_why_its_image_workdir_is_unknown(tmp_path: Path) -> None:
+    compose = "services:\n  api:\n    build: .\n    command: uvicorn svc.main:app\n"
+    dockerfile = "FROM python\nWORKDIR /app\nCOPY svc/ svc/\nADD https://example.com/x.py ./\n"
+    (ref,) = refs_of(tmp_path, {**IMAGE_FILES, "Dockerfile": dockerfile, "compose.yaml": compose})
+    assert (ref.anchor, ref.unplaced) == (
+        None,
+        "https://example.com/x.py is a remote source, whose files init does not read",
+    )
+
+
+def test_a_dockerignore_that_is_an_lfs_pointer_may_exclude_anything(tmp_path: Path) -> None:
+    dockerfile = f"FROM python\nWORKDIR /app\nCOPY uv.lock* ./\nCOPY svc/ svc/\n{SERVE}"
+    pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 9\n"
+    (ref,) = refs_of(tmp_path, {**IMAGE_FILES, ".dockerignore": pointer, "Dockerfile": dockerfile})
+    assert ref.anchor is None

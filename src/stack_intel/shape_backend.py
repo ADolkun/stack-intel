@@ -1013,11 +1013,16 @@ def _unproven(
     if not any(_runs(ref, reading, refs) for ref in refs):
         through = next(
             (
-                f"; {ref.where} runs it, but not from {reading.config.root}: {ref.not_installed or ref.unplaced}"
+                f"; {ref.where} runs it, but not from {reading.config.root}: {ref.not_installed}"
+                if ref.not_installed
+                else f"; {ref.where} runs it, but init cannot tell it runs from {reading.config.root}: {ref.unplaced}"
                 for ref in refs
                 if ref.evidence
-                and (ref.spec, ref.attribute) == (module, attribute)
-                and (ref.not_installed or ref.unplaced)
+                and ref.attribute == attribute
+                and (
+                    (ref.spec == module and (ref.not_installed or ref.unplaced))
+                    or (ref.unplaced and (ref.spec == reading.file or ref.kind == "fastapi-default"))
+                )
             ),
             "",
         )
@@ -1038,7 +1043,8 @@ def _unproven(
                 runs = f"{ref.attribute} of {ref.file}"
             elif ref.spec and not ref.path:
                 runs = f"{ref.spec}:{ref.attribute}"
-            place = "" if ref.anchor is not None or not ref.spec else " from a directory init cannot tell"
+            unknown = ref.anchor is None and bool(ref.spec or ref.unplaced)
+            place = " from a directory init cannot tell" if unknown else ""
             if place and ref.unplaced:
                 place += f" ({ref.unplaced})"
             if ref.not_installed and ref.spec == module:
