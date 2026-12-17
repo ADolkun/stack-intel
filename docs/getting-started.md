@@ -89,7 +89,7 @@ A personal `CLAUDE.local.md` stops Claude Code from reading `AGENTS.md` for that
 Nothing to do. No line `init` wrote names a version, so a new release reaches the repository without a commit:
 
 - **CI** asks the index for the newest version on every run, and runs it.
-- **The hooks, the git hooks and the MCP server** run, from uv's cache, the newest release their last background fetch found, and fetch again in the background at each session start, server start and git hook run, which nothing waits for. A new release reaches them by the next session or commit, with no restart.
+- **The hooks, the git hooks and the MCP server** run, from uv's cache, the newest release their last background fetch found, and fetch again in the background at each session start, server start and git hook run, which nothing waits for. Each run uses what the last fetch found, so a new release reaches the edit hooks within the session after it comes out (the session start fetches it), and the MCP server and the git hooks from their second start or commit after it, with no restart.
 - **An agent's shell** runs `[agents] launcher`, which asks the index on every call.
 
 A new release can report something an earlier one missed, in CI first; the [changelog](../CHANGELOG.md) names the findings each release adds. The routing block and the cards that a newer release words differently are a note, not a finding, as long as nothing in the repository changed since `doc-sync` wrote them ([across releases](docs-check.md#generated-regions)); run `doc-sync` to take the new wording.

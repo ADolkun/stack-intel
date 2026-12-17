@@ -63,7 +63,7 @@ The same launcher is `[agents] launcher` in the config, which the routing block 
 
 Before it writes a line, `init` runs the fetch once, which also puts the latest release into uv's cache, so the hooks work from the first edit. When that fails (no network on a new machine), it writes no such line and prints uv's first error line. `init` started from a checkout or a git URL writes the same lines, since they run PyPI's release, not the build that ran it.
 
-**An agent's sandbox.** The agent's shell runs `[agents] launcher` online, so an agent's `doc-check` reports what CI will. A sandbox that limits the agent's network must allow `pypi.org` (the index) and `files.pythonhosted.org` (the downloads), or point uv at a mirror (`UV_DEFAULT_INDEX`); otherwise every command fails with uv's network error. The hooks and the MCP server are not the agent's shell: they run from uv's cache, and only their background fetch needs those two hosts.
+**An agent's sandbox.** The agent's shell runs `[agents] launcher` online, so an agent's `doc-check` reports what CI will. A sandbox that limits the agent's network must allow `pypi.org` (the index) and `files.pythonhosted.org` (the downloads), or point uv at a mirror (`UV_DEFAULT_INDEX` from uv 0.4.23 on, `UV_INDEX_URL` before that); otherwise every command fails with uv's network error. A sandbox that limits where the agent's shell can write must also let it write uv's cache and `~/.cache/stack-intel`, or `UV_CACHE_DIR` and `STACK_INTEL_CACHE_DIR` must name directories inside its writable area. The hooks and the MCP server are not the agent's shell: they run from uv's cache, and only their background fetch needs those two hosts.
 
 **uv and its settings.** uv older than 0.3.0 cannot run the lines: `uvx` takes `@latest` from 0.3.0 on, and the global `--directory` the version lookup uses arrived in 0.2.32. The lines are tested with uv 0.13. The lookup runs `uv --directory / pip compile …`, so a relative path in uv's environment resolves against `/`, not the repository: a relative `UV_CONSTRAINT`, `UV_OVERRIDE`, `UV_CONFIG_FILE` or `UV_FIND_LINKS`, or an index given as a relative `file:` URL, makes the lookup fail. CI then fails with `could not learn the newest version from the index`, and the hooks keep running the version their record names. Give those settings absolute paths. Under Git Bash on Windows, `/` is Git's install directory, so a `pyproject.toml` or `uv.toml` with uv settings in it or above it would apply to the lookup; this is not tested, and Windows is not supported.
 
@@ -137,12 +137,12 @@ MCP clients do not reliably pass your shell environment to the servers they star
 For a self-hosted runner behind a proxy or an allowlist, the [workflow](agents.md#ci) `init` writes fetches:
 
 - the two actions it uses, `actions/checkout` and `astral-sh/setup-uv`, from GitHub;
-- uv itself, which `setup-uv` downloads;
-- a managed CPython 3.14 (or the `-p` Python) when the runner has none, which uv downloads from `releases.astral.sh` (uv 0.13.15; `UV_PYTHON_INSTALL_MIRROR` names another place);
-- the index on every run, since each step asks it for the newest version (`pypi.org`), and on a cold cache the release and its locked dependencies, about 30 packages with `ty` among them, from `files.pythonhosted.org` (`UV_DEFAULT_INDEX` names a mirror);
+- uv itself, which `setup-uv` (v10.4.1) downloads with its version list from `releases.astral.sh`, falling back to `raw.githubusercontent.com` and `github.com`;
+- a managed CPython 3.14 (or the `-p` Python) when the runner has none, which uv downloads from `releases.astral.sh`, falling back to `github.com` (uv 0.13.15; `UV_PYTHON_INSTALL_MIRROR` names another place);
+- the index on every run, since each step asks it for the newest version (`pypi.org`), and on a cold cache the release and its locked dependencies, about 30 packages with `ty` among them, from `files.pythonhosted.org` (`UV_DEFAULT_INDEX` names a mirror from uv 0.4.23 on, `UV_INDEX_URL` before that);
 - with `[frontend]`, on the first frontend analysis, TypeScript and the helper's dependencies, which `npm ci` (or `bun install`) downloads from the npm registry ([the TypeScript install](#the-typescript-install); npm's `registry` setting names a mirror, or `STACK_INTEL_TYPESCRIPT_DIR` a TypeScript already on the runner). Node.js 18 or newer, or Bun, must already be on the runner.
 
-uv honours `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE` and `UV_SYSTEM_CERTS`; npm reads its own `proxy`, `https-proxy` and `cafile` settings.
+uv honours `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `UV_TLS_CA_STORE` and `UV_SYSTEM_CERTS`; npm reads its own `proxy`, `https-proxy` and `cafile` settings.
 
 ## The TypeScript install
 

@@ -9,7 +9,7 @@ description: Release stack-intel to PyPI, a release candidate or a final release
 
 It builds with `uv run scripts/build_locked.py`, which adds the `locked` extra (every runtime dependency pinned to `uv.lock`) in an export of the HEAD commit and refuses a checkout with tracked changes; never build a release with a bare `uv build`.
 
-**Who gets it.** No line `init` writes names a version, so a release reaches every repository `init` set up on its next CI run, session or commit, with no commit there. Once a final release exists, `@latest` and the lines' version lookup take the newest final release, so a release candidate after it reaches only someone who names its version (`uvx -p 3.14 'stack-intel[locked]==<version>'`); until then each release candidate reaches everyone. So a release must hold to these rules, which no later `init` can soften:
+**Who gets it.** No line `init` writes names a version, so a release reaches every repository `init` set up with no commit there: CI on its next run, the edit hooks within the next session (SessionStart fetches it), and the MCP server and the git hooks from the run after their next one, since each runs the recorded release before its background fetch. Once a final release exists, `@latest` and the lines' version lookup take the newest final release, so a release candidate after it reaches only someone who names its version (`uvx -p 3.14 'stack-intel[locked]==<version>'`); until then each release candidate reaches everyone. So a release must hold to these rules, which no later `init` can soften:
 
 - **New findings.** Every check that can fail where it passed before is named in the summary (step 2), since CI meets it without warning.
 - **Generated regions (O14).** A change to how the `routes`, `commands`, `settings` or `env` regions render ships only with that generator returning the facts it renders and recording them as the inputs of its `.stack-intel/generated.toml` entry, as the `agents` region and the cards do. Without that, every repository holding such a region fails CI the moment the release is out.
@@ -59,6 +59,10 @@ It builds with `uv run scripts/build_locked.py`, which adds the `locked` extra (
 8. **Check what PyPI serves.** Done when `uv run scripts/verify-release.py <version>` exits 0. It checks the checksums, the attestations from `release.yml` in the `pypi` environment, and that the wheel runs with its dependencies from PyPI.
 9. **Move the pins.** Repositories on `init`'s launcher need no pull request: the release reaches them by itself, and only a capture table step 3 regenerated is committed there. Repositories that pin stack-intel move to the release, in one pull request each, with the files step 3 regenerated (capture table, doc-sync output) and the differences it explained.
    - uv's cached index can miss a version published minutes ago: lock with `uv lock --refresh-package stack-intel`.
+
+## A bad release
+
+Yank it on PyPI. The lines' version lookup and `@latest` both skip yanked files, so every repository moves back to the previous release by itself, with no `init` there. Until a line's next fetch, its record still names the yanked version, and the offline lines (the hooks, the MCP server, the git hooks) keep running it from uv's cache; the fetch then records the previous release. So CI and an agent's shell move at their next run, the edit hooks within the next session, and the MCP server and the git hooks from the run after their next one. A fixed release, published later, reaches everyone the same way.
 
 ## A pinned dependency was yanked
 
