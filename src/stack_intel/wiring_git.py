@@ -215,7 +215,16 @@ def _first_line(text: str) -> str:
 _STAGE_NAMES = Version("3.2.0")
 _UNSUPPORTED = Version("4.4.0")
 _LEGACY_STAGES = {"commit": "pre-commit", "push": "pre-push", "merge-commit": "pre-merge-commit"}
-_PRE_COMMIT_IMPACT = "stack-intel-doc-impact"
+_IMPACT_WORD = re.compile(r"(?<![\w-])doc-impact(?![\w-])")
+# What marks a hook script pre-commit wrote, as its `install_uninstall.is_our_script` reads it (4.7.0).
+_PRE_COMMIT_HASHES = (
+    b"138fd403232d2ddd5efb44317e38bf03",
+    b"4d9958c90bc262f47553e2c073f14cfe",
+    b"d8ee923c46731b42cd95cc869add4062",
+    b"49fd668cb42069aa1b6048464be5d395",
+    b"79f09a650522a87b0da915d0d983b2de",
+    b"e358c9dae00eac5d06b38dfdb1e33a8c",
+)
 _COMMENT = re.compile(r"#[^\n]*")
 
 
@@ -322,8 +331,10 @@ def _command(hook: dict[object, object]) -> str:
 
 
 def _is_inits(hook: dict[object, object]) -> bool:
+    """A doc-impact hook with ``init``'s launcher, under any id: its line runs ``"$@" doc-impact``, which
+    ``_RUNS`` does not read as stack-intel."""
     command = _command(hook)
-    return hook.get("id") == _PRE_COMMIT_IMPACT and launcher.without_launchers(command) != command
+    return _IMPACT_WORD.search(command) is not None and launcher.without_launchers(command) != command
 
 
 def _inits_entry(data: dict[object, object]) -> int | None:
@@ -371,24 +382,33 @@ def _after_comments(text: str, start: int, column: int) -> int:
     return end
 
 
+def _line_ending(text: str, end: int) -> str:
+    """The ending of the line that ends at ``end``; the file's most common one when that line has none."""
+    if text[:end].endswith("\n"):
+        return "\r\n" if text[:end].endswith("\r\n") else "\n"
+    crlf = text.count("\r\n")
+    return "\r\n" if crlf > text.count("\n") - crlf else "\n"
+
+
 def _spliced(text: str, data: dict[object, object], at: Launcher, replace: int | None) -> str | None:
     """``text`` with ``init``'s entry added at the end of ``repos``, or in place of the entry at index
     ``replace``, when the result reads as the old data with only that change and the same top-level keys."""
     seq = _block_repos(text)
     if seq is None:
         return None
-    newline = "\r\n" if "\r\n" in text else "\n"
+    item = seq.value[-1 if replace is None else replace]
+    last_line = _after_last_line(text, item)
+    newline = _line_ending(text, last_line)
     entry = pre_commit_text(at, _language(data), " " * seq.start_mark.column, newline)
     repos = list(_repos(data))
     if replace is None:
-        start = end = _after_comments(text, _after_last_line(text, seq.value[-1]), seq.start_mark.column)
+        start = end = _after_comments(text, last_line, seq.start_mark.column)
         repos.append(yaml.safe_load(entry)[0])
     else:
-        item = seq.value[replace]
         start = text.rfind("\n", 0, item.start_mark.index) + 1
         if text[start : item.start_mark.index].strip() != "-":
             return None
-        end = _after_last_line(text, item)
+        end = last_line
         repos[replace] = yaml.safe_load(entry)[0]
     head = text[:start]
     if head and not head.endswith("\n"):
@@ -401,21 +421,38 @@ def _spliced(text: str, data: dict[object, object], at: Launcher, replace: int |
     return new if same else None
 
 
+def _has_pre_push(root: Path) -> bool:
+    """Whether this clone's pre-push hook is one pre-commit installed."""
+    rel = _git(root, "rev-parse", "--git-path", "hooks/pre-push")
+    try:
+        script = (root / rel if rel is not None else root / ".git" / "hooks" / "pre-push").read_bytes()
+    except OSError:
+        return False
+    return any(mark in script for mark in _PRE_COMMIT_HASHES)
+
+
 def _pre_push_step(setup: Setup, data: dict[object, object]) -> None:
     """pre-commit installs only its pre-commit hook unless the file asks for more; the doc-check hook needs its
-    pre-push hook, in each clone."""
+    pre-push hook, in each clone. Only this clone's can be seen, so the step stays for the teammates'."""
     types = data.get("default_install_hook_types")
     if isinstance(types, list) and "pre-push" in types:
         return
     stages = data.get("default_stages")
     limited = isinstance(stages, list) and "pre-push" not in (_LEGACY_STAGES.get(str(s), s) for s in stages)
     also = (
-        "" if limited else f"\nThat also runs, before each push, every hook in {PRE_COMMIT_REL} that names no stages."
+        ""
+        if limited
+        else "\nThat hook also runs, before each push, every other hook whose stages include pre-push or are not set "
+        f"(in {PRE_COMMIT_REL}, in the hook's own .pre-commit-hooks.yaml, or by default_stages)."
     )
-    setup.next_steps.append(
-        "Turn on the pre-push hook that runs stack-intel doc-check, once per clone (teammates too):\n"
-        f"  pre-commit install --hook-type pre-push{also}"
+    step = (
+        "The pre-push hook that runs stack-intel doc-check is on in this clone; each teammate turns it on, "
+        "once per clone:"
+        if _has_pre_push(setup.root)
+        else "Turn on the pre-push hook that runs stack-intel doc-check, in this clone and each teammate's, once per "
+        "clone:"
     )
+    setup.next_steps.append(f"{step}\n  pre-commit install --hook-type pre-push{also}")
 
 
 def _by_hand(setup: Setup, why: str, data: dict[object, object] | None) -> list[Change]:
