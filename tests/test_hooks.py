@@ -1,4 +1,4 @@
-"""The Claude Code hooks (``stack-intel hook``) over a hermetic git repository."""
+"""The hooks (``stack-intel hook``) over a hermetic git repository, with Claude Code's and Copilot CLI's payloads."""
 
 from __future__ import annotations
 
@@ -179,6 +179,39 @@ def test_a_file_outside_the_docs_and_code_loads_no_analysis(repo: Path, monkeypa
     assert (
         hooks.respond("post-edit", _payload(repo, "PostToolUse", tool_input={"file_path": "/elsewhere/x.md"})) is None
     )
+
+
+def _copilot_edit(repo: Path, tool_name: str, tool_input: dict[str, Any]) -> dict[str, Any] | None:
+    return hooks.respond("post-edit", _payload(repo, "PostToolUse", tool_name=tool_name, tool_input=tool_input))
+
+
+def test_copilot_edit_gets_the_claude_code_text_at_the_top_level(repo: Path) -> None:
+    copilot = {"session_id": "s2"}
+    start(repo)
+    assert hooks.respond("session-start", _payload(repo, "SessionStart", source="startup") | copilot) is None
+    _remove_render_page(repo)
+    claude = _context(edit(repo, "backend/svc/models.py"))
+    tool_input = {"path": str(repo / "backend/svc/models.py"), "old_str": "def render_page", "new_str": ""}
+    payload = _payload(repo, "PostToolUse", tool_name="edit", tool_input=tool_input) | copilot
+    assert hooks.respond("post-edit", payload) == {"additionalContext": claude}
+
+
+def test_copilot_create_and_a_relative_path_resolve_from_cwd(repo: Path) -> None:
+    start(repo)
+    _put(repo, "docs/new.md", "# New\n\nSee `backend/svc/settings.py`.\n")
+    out = _copilot_edit(repo, "create", {"path": "docs/new.md", "file_text": "…"})
+    assert out is not None and set(out) == {"additionalContext"}
+    assert "docs/new.md:3" in out["additionalContext"]
+    assert "backend/svc/settings.py" in out["additionalContext"]
+
+
+def test_copilot_apply_patch_and_a_path_outside_the_repository_get_nothing(repo: Path) -> None:
+    start(repo)
+    _remove_render_page(repo)
+    patch = "*** Begin Patch\n*** Update File: backend/svc/models.py\n*** End Patch\n"
+    assert _copilot_edit(repo, "apply_patch", {"input": patch}) is None
+    assert _copilot_edit(repo, "edit", {"path": "/elsewhere/models.py"}) is None
+    assert "render_page" in _context(edit(repo, "backend/svc/models.py"))
 
 
 def test_a_repository_without_a_config_gets_nothing(repo: Path) -> None:
