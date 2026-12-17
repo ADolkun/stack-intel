@@ -3107,8 +3107,13 @@ def test_a_del_of_a_local_name_leaves_a_dependency_resolved(tmp_path: Path) -> N
 
 @pytest.mark.parametrize(
     "deleter",
-    ["if True:\n    del router\n", "def drop():\n    global router\n    del router\n"],
-    ids=["module-level-block", "global-in-a-function"],
+    [
+        "if True:\n    del router\n",
+        "def drop():\n    global router\n    del router\n",
+        "other = 1\ndel (other, router)\n",
+        "del [router]\n",
+    ],
+    ids=["module-level-block", "global-in-a-function", "tuple-target", "list-target"],
 )
 def test_a_del_at_module_level_or_under_global_may_remove_the_name(tmp_path: Path, deleter: str) -> None:
     model = build(

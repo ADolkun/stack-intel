@@ -1105,9 +1105,7 @@ def _module_deletes(tree: ast.Module) -> set[str]:
         scope, declared = todo.pop()
         for node in _own_scope(scope):
             if isinstance(node, ast.Delete):
-                out.update(
-                    t.id for t in node.targets if isinstance(t, ast.Name) and (declared is None or t.id in declared)
-                )
+                out.update(n for n in deleted_names(node) if declared is None or n in declared)
             elif isinstance(node, _SCOPES):
                 own = frozenset(n for g in _own_scope(node) if isinstance(g, ast.Global) for n in g.names)
                 todo.append((node, own))
@@ -1154,6 +1152,14 @@ def _child_blocks(stmt: ast.stmt, static: StaticNames | None = None) -> Iterator
     elif isinstance(stmt, ast.Match):
         for k, case in enumerate(stmt.cases):
             yield f"case{k}", case.body, True
+
+
+def deleted_names(stmt: ast.Delete) -> list[str]:
+    """The names ``stmt`` removes, through tuple and list targets (``del (a, b)``)."""
+    out: list[ast.Name] = []
+    for target in stmt.targets:
+        _target_names(target, out)
+    return [n.id for n in out]
 
 
 def _target_names(target: ast.expr, out: list[ast.Name]) -> None:

@@ -54,7 +54,14 @@ from stack_intel.backend_model import (
     Unknown,
 )
 from stack_intel.problems import Problem, diagnostic
-from stack_intel.py_sources import StaticNames, bound_name, resolve_relative, source_text, static_names
+from stack_intel.py_sources import (
+    StaticNames,
+    bound_name,
+    deleted_names,
+    resolve_relative,
+    source_text,
+    static_names,
+)
 
 STAGE = "analyze routers"
 
@@ -1394,9 +1401,8 @@ class RouterBases:
     def _run_simple(self, stmt: ast.stmt, scope: _Scope) -> None:
         """``del``, a type alias and ``return``."""
         if isinstance(stmt, ast.Delete):
-            for target in stmt.targets:
-                if isinstance(target, ast.Name):
-                    self._set(scope, target.id, None)
+            for name in deleted_names(stmt):
+                self._set(scope, name, None)
         elif isinstance(stmt, ast.TypeAlias):
             name = stmt.name
             if isinstance(name, ast.Name):
