@@ -559,6 +559,7 @@ class ModuleScope:
         self._escapes: py_escapes.Escapes | None = None
         self._loads: dict[str, list[_Load]] | None = None
         self._global_names: frozenset[str] | None = None
+        self._deleted: frozenset[str] | None = None
         for bound_list in self._by_name.values():
             bound_list.sort(key=lambda b: b.end)
         self._stars.sort(key=lambda b: b.end)
@@ -1050,6 +1051,14 @@ class ModuleScope:
             self._mutations = _collect_mutations(self.module.tree)
         return self._mutations
 
+    def deleted(self) -> frozenset[str]:
+        """Module names a ``del`` may remove: one at module level (in any block there), or
+        in a function or class body that declares the name ``global``. Bindings do not record
+        a ``del``, so a binding of one of these names may be gone by the time it is read."""
+        if self._deleted is None:
+            self._deleted = frozenset(_module_deletes(self.module.tree))
+        return self._deleted
+
     def exports(self) -> tuple[str, ...] | None:
         """Names ``from <module> import *`` binds: a literal ``__all__``, else every
         public module-level name. None when the names are not known for certain:
@@ -1074,6 +1083,33 @@ class ModuleScope:
         if self._stars:
             return None  # names a star import brings in are re-exported too
         return tuple(sorted(n for n in self._by_name if not n.startswith("_")))
+
+
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+
+def _own_scope(node: ast.AST) -> Iterator[ast.AST]:
+    """The nodes of ``node``'s scope, without those of the scopes nested in it."""
+    todo = list(ast.iter_child_nodes(node))
+    while todo:
+        child = todo.pop()
+        yield child
+        if not isinstance(child, _SCOPES):
+            todo.extend(ast.iter_child_nodes(child))
+
+
+def _module_deletes(tree: ast.Module) -> set[str]:
+    out: set[str] = set()
+    todo: list[tuple[ast.AST, frozenset[str] | None]] = [(tree, None)]
+    while todo:
+        scope, declared = todo.pop()
+        for node in _own_scope(scope):
+            if isinstance(node, ast.Delete):
+                out.update(n for n in deleted_names(node) if declared is None or n in declared)
+            elif isinstance(node, _SCOPES):
+                own = frozenset(n for g in _own_scope(node) if isinstance(g, ast.Global) for n in g.names)
+                todo.append((node, own))
+    return out
 
 
 def _stmt_start(stmt: ast.stmt) -> tuple[int, int]:
@@ -1116,6 +1152,14 @@ def _child_blocks(stmt: ast.stmt, static: StaticNames | None = None) -> Iterator
     elif isinstance(stmt, ast.Match):
         for k, case in enumerate(stmt.cases):
             yield f"case{k}", case.body, True
+
+
+def deleted_names(stmt: ast.Delete) -> list[str]:
+    """The names ``stmt`` removes, through tuple and list targets (``del (a, b)``)."""
+    out: list[ast.Name] = []
+    for target in stmt.targets:
+        _target_names(target, out)
+    return [n.id for n in out]
 
 
 def _target_names(target: ast.expr, out: list[ast.Name]) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import re
 import stat
 import threading
 from collections.abc import Mapping
@@ -31,15 +32,21 @@ def _find(
     )
 
 
-def test_a_missing_toolchain_is_provisioned_once_with_one_stderr_line(tmp_path: Path, capsys) -> None:
+def test_a_missing_toolchain_is_provisioned_once_with_a_line_at_its_start_and_end(tmp_path: Path, capsys) -> None:
     npm = FakeInstaller()
+    npm.before_exit = lambda cwd: threading.Event().wait(0.2)
     toolchain = _find(tmp_path, npm)
     assert toolchain.available
     assert toolchain.typescript_dir == ts_bridge.install_dir(_env(tmp_path)) / "node_modules" / "typescript"
     [call] = npm.calls
     assert call["cmd"][1:] == ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]
-    err = capsys.readouterr().err
-    assert err.count("\n") == 1 and "installing TypeScript into" in err
+    start, end = capsys.readouterr().err.splitlines()
+    assert (
+        start
+        == f"stack-intel: installing TypeScript into {ts_bridge.install_dir(_env(tmp_path))} (first use, one time)"
+    )
+    took = re.fullmatch(r"stack-intel: TypeScript installed in (\d+\.\d) s", end)
+    assert took is not None and float(took[1]) >= 0.2
 
     assert _find(tmp_path, npm).available
     assert len(npm.calls) == 1
@@ -74,9 +81,14 @@ def test_the_background_mode_answers_provisioning_then_the_toolchain(tmp_path: P
     assert capsys.readouterr().err == ""
 
 
-def test_a_failed_attempt_names_the_cause_and_is_not_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_failed_attempt_names_the_cause_and_is_not_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
     npm = FakeInstaller(exit_code=1)
     problem = _find(tmp_path, npm).problem
+    assert re.fullmatch(
+        r"stack-intel: TypeScript install failed after \d+\.\d s", capsys.readouterr().err.splitlines()[-1]
+    )
     assert problem is not None and problem.code == "typescript_not_found"
     assert "npm ci exited with code 1 (npm error 404)" in problem.fix
     assert 'run "stack-intel setup" to retry' in problem.fix
@@ -88,6 +100,28 @@ def test_a_failed_attempt_names_the_cause_and_is_not_retried(tmp_path: Path, mon
     monkeypatch.setattr(toolchain_pins, "HELPER_LOCK", other_lock)
     _find(tmp_path, npm)
     assert len(npm.calls) == 2
+
+
+def test_an_install_that_leaves_no_toolchain_does_not_say_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setattr(setup, "install", lambda *args, **kwargs: None)
+    assert not _find(tmp_path, FakeInstaller()).available
+    end = capsys.readouterr().err.splitlines()[-1]
+    assert re.fullmatch(r"stack-intel: TypeScript install failed after \d+\.\d s", end)
+
+
+def test_an_install_that_raises_says_it_failed_and_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    def broken(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(setup, "install", broken)
+    with pytest.raises(RuntimeError, match="boom"):
+        _find(tmp_path, FakeInstaller())
+    end = capsys.readouterr().err.splitlines()[-1]
+    assert re.fullmatch(r"stack-intel: TypeScript install failed after \d+\.\d s", end)
 
 
 def test_a_missing_installer_is_the_cause(tmp_path: Path) -> None:

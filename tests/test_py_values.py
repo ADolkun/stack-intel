@@ -142,6 +142,28 @@ def test_a_star_import_keeps_a_name_another_module_adds_to_all(tmp_path: Path) -
     assert ev.string(expr(ev, "pkg.barrel", "router")) == "a"
 
 
+@pytest.mark.parametrize(("init", "count"), [("X = 1\n", 2), ('X = 1\n__all__ = ["X"]\n', 1)], ids=["no-all", "all"])
+def test_a_star_import_of_a_package_without_all_may_bind_a_submodule(tmp_path: Path, init: str, count: int) -> None:
+    """Python sets an imported submodule as an attribute of its package, and ``*`` without
+    ``__all__`` binds every public attribute: ``deps`` may now be ``pkg.ns.deps``."""
+    ev = evaluator(
+        tmp_path,
+        {
+            **BASE,
+            "pkg/legacy/__init__.py": "",
+            "pkg/legacy/deps.py": "def check(): ...\n",
+            "pkg/ns/__init__.py": init,
+            "pkg/ns/deps.py": "def check(): ...\n",
+            "pkg/main.py": "from pkg.legacy import deps\nimport pkg.ns.deps\nfrom pkg.ns import *\n",
+        },
+    )
+    found = ev.resolve_name("pkg.main", "deps", None)
+    assert ModuleRef("pkg.legacy.deps") in found
+    assert len(found) == count
+    if count == 2:
+        assert ModuleRef("pkg.ns.deps") in found
+
+
 def test_builtins_unbound_and_missing_names(tmp_path: Path) -> None:
     ev = evaluator(tmp_path, {**BASE, "pkg/m.py": "from pkg.deps import nope\nfrom os.path import join\n"})
     assert ev.resolve_name("pkg.m", "dict", None) == [External("builtins.dict")]
@@ -645,6 +667,26 @@ FROM_A = "from pkg.a import PREFIX\nuse = PREFIX\n"
             "pkg.b",
             True,
         ),
+        (
+            {
+                "base/__init__": 'OTHER = "/o"\n',
+                "base/PREFIX": "",
+                "a": 'from pkg.base import *\nimport pkg.b\nPREFIX = "/two"\n',
+                "b": FROM_A,
+            },
+            "pkg.b",
+            True,
+        ),
+        (
+            {
+                "base/__init__": '__all__ = ["OTHER"]\nOTHER = "/o"\n',
+                "base/PREFIX": "",
+                "a": 'from pkg.base import *\nimport pkg.b\nPREFIX = "/two"\n',
+                "b": FROM_A,
+            },
+            "pkg.b",
+            False,
+        ),
     ],
     ids=[
         "from_import",
@@ -666,6 +708,8 @@ FROM_A = "from pkg.a import PREFIX\nuse = PREFIX\n"
         "tail_outside_the_cycle",
         "star_whose_exports_lack_the_name",
         "star_whose_exports_hold_the_name",
+        "star_of_a_package_with_a_submodule_of_the_name",
+        "star_of_a_package_whose_all_lacks_the_submodule",
     ],
 )
 def test_a_name_rebound_around_an_import_cycle_has_no_value(

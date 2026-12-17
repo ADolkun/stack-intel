@@ -379,6 +379,15 @@ SCENARIOS: dict[str, Callable[[dict[str, str]], dict[str, str]]] = {
         "backend/service_backend/main.py": MAIN
         + "from service_backend.api.more import router as more_router\napp.include_router(more_router)\n",
     },
+    # Each star import rebinds what is bound before it: `app` is stored as a star verdict inside another.
+    "star-imports": lambda f: {
+        **f,
+        API + "more.py": MORE,
+        "backend/service_backend/main.py": MAIN.replace(
+            "app = FastAPI()\n",
+            "app = FastAPI()\nfrom service_backend.api.more import *\nfrom service_backend.api.prefixes import *\n",
+        ),
+    },
     "move-router": lambda f: _moved(f, API + "items.py", API + "things.py"),
     "move-router-and-import": lambda f: {
         **_moved(f, API + "items.py", API + "things.py"),
