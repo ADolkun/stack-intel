@@ -11,8 +11,10 @@ import re
 import shlex
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import NamedTuple
 
+from stack_intel.file_reads import read_regular_file
 from stack_intel.installed_project import Checkout, Env, installed_root
 from stack_intel.shell_words import (
     ASSIGNMENT,
@@ -109,7 +111,7 @@ class Image:
         self.env: dict[str, str] = {}
         self.env_unread = False  # an ENV or ARG that may set what an install or an import reads
         self.installs: list[Install | None] = []  # None: a RUN that installs in a way init cannot read
-        self.archives: list[str] = []  # where an ADD extracts a local archive
+        self.adds: list[tuple[list[str], str]] = []  # each local ADD: its sources and destination
 
     def _is_dir(self, rel: str) -> bool:
         return (
@@ -142,10 +144,27 @@ class Image:
         if any(word.partition("=")[0] in _UNREAD_COPY_FLAGS for word in words):
             self.copy_unread = True
         into = into or posixpath.normpath(dest) == posixpath.normpath(self.workdir)
-        if add and any(source.lower().endswith(_ARCHIVES) for source in sources):
-            # ADD unpacks a local archive at its destination, with contents init does not read.
-            self.archives.append(posixpath.normpath(dest))
+        if add and any(_WILDCARD.search(source) for source in sources):
+            self.copy_unread = True  # each match may be an archive ADD unpacks
+        elif add:
+            self.adds.append((sources, posixpath.normpath(dest)))
         self.copies.append((sources, posixpath.normpath(dest), into))
+
+    @property
+    def archives(self) -> list[str]:
+        """Where an ``ADD`` may unpack a local archive, with contents init does not read."""
+        return [dest for sources, dest in self.adds if any(map(self._may_unpack, sources))]
+
+    def _may_unpack(self, source: str) -> bool:
+        """Whether ``ADD`` may unpack ``source``: BuildKit unpacks a file whose content is a tar archive,
+        compressed or not, whatever its name."""
+        if source.lower().endswith(_ARCHIVES):
+            return True
+        for context in self.contexts:
+            repo = repo_join(context, source.removesuffix("/") or ".")
+            if repo is not None and repo in self.files and _archive_bytes(self.checkout.root / repo):
+                return True
+        return False
 
     def set_env(self, argument: str, *, arg: bool = False) -> None:
         try:
@@ -353,6 +372,8 @@ class Image:
         placed: list[tuple[str, str, bool]] = []
         for sources, dest, into in self.copies:
             for source in sources:
+                if _remote(source):
+                    raise _Unread(f"{source} is a remote source, whose files init does not read")
                 if _WILDCARD.search(source):
                     found = self._matches(context, source)
                 else:
@@ -382,6 +403,8 @@ class Image:
         segments = pattern.split("/")
         if any(char in source for char in "[\\$") or pattern.startswith("/") or ".." in segments:
             raise _Unread
+        if pattern != source.removeprefix("./"):
+            raise _Unread  # BuildKit cleans the pattern and the classic builder does not: they match apart
         matchers = [_segment(segment) for segment in segments]
         prefix = f"{context}/" if context else ""
         found: set[str] = set()
@@ -412,10 +435,12 @@ class Image:
         Dockerfile named for it, which BuildKit reads instead. ``[None]`` when one cannot be read."""
         rules: list[re.Pattern[str] | None] = []
         for name in (repo_join(context, ".dockerignore"), f"{self.dockerfile}.dockerignore"):
-            if name is None or name not in self.files:
+            path = self.checkout.root / name if name is not None else None
+            if name is None or path is None or (name not in self.files and not path.exists()):
                 continue
-            text = self.checkout.read(name)
-            if text is None:
+            try:
+                text = read_regular_file(path, self.checkout.root).decode("utf-8")
+            except OSError, UnicodeDecodeError:
                 return [None]
             rules.extend(_ignore_rules(text))
         return rules
@@ -537,6 +562,36 @@ def _held(repo: str, at: str, workdir: str) -> str | None:
     return repo_join(repo, workdir[len(at.rstrip("/")) + 1 :] if workdir != at else ".")
 
 
+def _remote(source: str) -> bool:
+    """Whether BuildKit fetches ``source`` (a URL or a git repository) rather than read it from the context."""
+    return "://" in source or source.startswith("git@")
+
+
+# The magic numbers moby/go-archive's DecompressStream reads: gzip, bzip2, xz, zstd.
+_COMPRESSED = (b"\x1f\x8b\x08", b"BZh", b"\xfd7zXZ\x00", b"\x28\xb5\x2f\xfd")
+
+
+def _archive_bytes(path: Path) -> bool:
+    """Whether the file at ``path`` may be what BuildKit's ``ADD`` unpacks (``isArchivePath``): a compressed
+    stream, or a tar header whose checksum holds. True when it cannot be read."""
+    try:
+        with path.open("rb") as file:
+            head = file.read(512)
+    except OSError:
+        return True
+    if head.startswith(_COMPRESSED) or (head[1:4] == b"\x2a\x4d\x18" and head[0] & 0xF0 == 0x50):
+        return True  # the last: a zstd skippable frame
+    if len(head) < 512:
+        return False
+    field = head[148:156].strip(b" \x00")
+    try:
+        expected = int(field, 8)
+    except ValueError:
+        return False
+    blank = head[:148] + b" " * 8 + head[156:]
+    return expected in (sum(blank), sum(b - 256 if b > 127 else b for b in blank))
+
+
 def _in(path: str, directory: str) -> bool:
     return not directory or path.startswith(f"{directory}/")
 
@@ -554,14 +609,15 @@ def _segment(segment: str) -> re.Pattern[str]:
 
 def _ignore_rules(text: str) -> Iterator[re.Pattern[str] | None]:
     """The exclusions of a ``.dockerignore`` as BuildKit reads it (``moby/patternmatcher``), each widened to a
-    pattern that matches at least what it matches: ``**`` as any text. None for one init cannot widen
-    (a ``[`` class or a ``\\`` escape)."""
+    pattern that matches at least what it matches: ``**`` as any text. None for one init cannot widen: a
+    ``[`` class, a ``\\`` escape, or a ``^``, which patternmatcher leaves unescaped in its regular expression
+    (it escapes ``.+()|{}$``)."""
     for line in text.removeprefix("\ufeff").split("\n"):
         line = line.strip() if not line.startswith("#") else ""
         if not line or line.startswith("!"):
             continue
         pattern = posixpath.normpath(line).lstrip("/")
-        if any(char in pattern for char in "[]\\"):
+        if any(char in pattern for char in "[]\\^"):
             yield None
             continue
         yield re.compile(

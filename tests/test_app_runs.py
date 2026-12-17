@@ -3,12 +3,16 @@ declares."""
 
 from __future__ import annotations
 
+import io
 import json
+import tarfile
 from pathlib import Path
 
 import pytest
 
 from stack_intel.app_runs import RunRef, command_refs, run_refs
+from stack_intel.docker_stages import Image, dockerfile_stages
+from stack_intel.installed_project import Checkout
 
 APP = "svc.main:app"
 
@@ -503,6 +507,38 @@ WORKDIR_HOLDS = {
         {"tools/gen.py": "", ".dockerignore": "tools/gen.py\n"},
         "",
     ),
+    "url-with-a-query": ("COPY svc/ svc/\nADD https://example.com/main.py?v=2 ./\n", {}, None),
+    "url-with-a-star": ("COPY svc/ svc/\nADD https://example.com/*.py ./\n", {}, None),
+    "git-source": ("COPY svc/ svc/\nADD git@example.com:org/repo.git ./\n", {}, None),
+    "add-by-wildcard": ("COPY svc/ svc/\nADD dist/* ./dist/\n", {"dist/vendor.tar.gz": ""}, None),
+    "add-of-a-text-file": ("COPY svc/ svc/\nADD notes.txt ./\n", {"notes.txt": "plain\n"}, ""),
+    "glob-with-a-trailing-slash": ("COPY uv.lock*/ ./\nCOPY svc/ svc/\n", {}, None),
+    "glob-with-a-dot-segment": ("COPY ./svc/./ma* ./svc/\nCOPY svc/ svc/\n", {}, None),
+    "glob-with-a-double-slash": ("COPY svc//ma* ./svc/\nCOPY svc/ svc/\n", {}, None),
+    "glob-after-a-leading-dot-slash": ("COPY ./uv.lock* ./\nCOPY svc/ svc/\n", {}, ""),
+    "question-mark": ("COPY uv.loc? ./\nCOPY svc/ svc/\n", {}, ""),
+    "star-matches-a-hidden-directory": (
+        "COPY */pyproject.toml ./\n",
+        {"api/pyproject.toml": "", ".cache/pyproject.toml": ""},
+        None,
+    ),
+    "dockerignore-caret": ("COPY back* /app\n", {"backend/svc/main.py": "", ".dockerignore": "^back*\n"}, None),
+    "dockerignore-parent-directory": (
+        "COPY cf*/app.toml ./\nCOPY svc/ svc/\n",
+        {"cfg/app.toml": "", ".dockerignore": "cfg\n"},
+        None,
+    ),
+    "dockerignore-leading-slash": ("COPY uv.lock* ./\nCOPY svc/ svc/\n", {".dockerignore": "/uv.lock\n"}, None),
+    "dockerignore-trailing-slash": (
+        "COPY cf*/app.toml ./\nCOPY svc/ svc/\n",
+        {"cfg/app.toml": "", ".dockerignore": "cfg/\n"},
+        None,
+    ),
+    "another-dockerfiles-dockerignore": (
+        "COPY uv.lock* ./\nCOPY svc/ svc/\n",
+        {"Other.Dockerfile.dockerignore": "uv.lock\n"},
+        "",
+    ),
     "submodule-inside": ("COPY lib/shared /app/lib/shared\nCOPY svc/ svc/\n", {}, ""),
     "submodule-alone-inside": ("COPY lib/shared ./lib/shared\n", {}, ""),
     "submodule-at": ("COPY lib/shared .\n", {}, None),
@@ -586,3 +622,63 @@ def test_a_dockerignore_counts_only_for_the_files_the_command_imports(
     assert ref.anchor == anchor
     if anchor is None:
         assert (ref.unplaced or "").startswith("a .dockerignore may leave "), ref.unplaced
+
+
+def test_a_glob_matching_a_symbolic_link_does_not_read_it_as_a_file(tmp_path: Path) -> None:
+    dockerfile = f"FROM python\nWORKDIR /app\nCOPY lin* ./\n{SERVE}"
+    files = {"svc/__init__.py": "", "svc/main.py": "", "backend/svc/__init__.py": "", "backend/svc/main.py": ""}
+    write(tmp_path, {**files, "Dockerfile": dockerfile})
+    (tmp_path / "link").symlink_to("backend")
+    (ref,) = run_refs(tmp_path, frozenset({*files, "Dockerfile", "link"}), frozenset(), frozenset(), frozenset())
+    assert (ref.anchor, ref.unplaced) == (None, "link is a symbolic link, and COPY copies what it points to")
+
+
+def write(root: Path, files: dict[str, str]) -> None:
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+
+
+def test_a_dockerignore_git_ignores_still_counts(tmp_path: Path) -> None:
+    files = {**IMAGE_FILES, "Dockerfile": f"FROM python\nWORKDIR /app\nCOPY uv.lock* ./\nCOPY svc/ svc/\n{SERVE}"}
+    write(tmp_path, {**files, ".dockerignore": "uv.lock\n"})
+    (ref,) = run_refs(tmp_path, frozenset(files), frozenset(), frozenset(), frozenset())
+    assert ref.anchor is None
+
+
+@pytest.mark.parametrize(
+    ("head", "archive"),
+    [(b"\x1f\x8b\x08\x00", True), (b"BZh91AY", True), (b"\xfd7zXZ\x00", True), (b"\x28\xb5\x2f\xfd", True)]
+    + [(b"\x50\x2a\x4d\x18", True), (b"plain text\n", False)],
+    ids=["gzip", "bzip2", "xz", "zstd", "zstd-skippable-frame", "text"],
+)
+def test_an_add_may_unpack_a_file_whose_content_is_an_archive_whatever_its_name(
+    tmp_path: Path, head: bytes, archive: bool
+) -> None:
+    (tmp_path / "vendor.bin").write_bytes(head)
+    image = _stage(tmp_path, {"vendor.bin"}, "FROM python\nWORKDIR /app\nADD vendor.bin ./\n")
+    assert image.archives == (["/app"] if archive else [])
+
+
+def test_a_tar_without_a_compressed_stream_is_read_by_its_header(tmp_path: Path) -> None:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        archive.addfile(tarfile.TarInfo("pkg/__init__.py"), io.BytesIO(b""))
+    (tmp_path / "vendor.bin").write_bytes(buffer.getvalue())
+    image = _stage(tmp_path, {"vendor.bin"}, "FROM python\nWORKDIR /app\nADD vendor.bin ./\n")
+    assert image.archives == ["/app"]
+
+
+def _stage(root: Path, files: set[str], dockerfile: str) -> Image:
+    *_, (_, _, image) = dockerfile_stages(dockerfile, ("",), Checkout(root, frozenset(files)), "Dockerfile")
+    return image
+
+
+def test_a_compose_context_reads_its_own_dockerignore(tmp_path: Path) -> None:
+    compose = "services:\n  api:\n    build: ./backend\n    command: uvicorn svc.main:app\n"
+    dockerfile = "FROM python\nWORKDIR /app\nCOPY uv.lock* ./\nCOPY svc/ svc/\n"
+    backend = {"backend/svc/__init__.py": "", "backend/svc/main.py": "", "backend/uv.lock": ""}
+    files = {**backend, "backend/Dockerfile": dockerfile, "compose.yaml": compose}
+    assert [ref.anchor for ref in refs_of(tmp_path / "kept", files)] == ["backend"]
+    ignored = {**files, "backend/.dockerignore": "uv.lock\n"}
+    assert [ref.anchor for ref in refs_of(tmp_path / "ignored", ignored)] == [None]

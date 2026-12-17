@@ -3,6 +3,7 @@ non-test ``FastAPI(...)`` call is that app or one it mounts; anything else is le
 
 from __future__ import annotations
 
+import gzip
 import io
 import json
 import os
@@ -1567,6 +1568,16 @@ MORE_VENV_LEFT_OUT = {
 
 
 MORE_VENV_LEFT_OUT |= {
+    "a-url-with-a-query": (
+        BUILDER + RUNTIME.replace("ENV PATH", "ADD https://example.com/pkg.py?v=1 ./\nENV PATH"),
+        {},
+        "init cannot tell what the runtime stage's WORKDIR holds",
+    ),
+    "an-add-by-wildcard": (
+        BUILDER + RUNTIME.replace("ENV PATH", "ADD dist/* ./\nENV PATH"),
+        {"dist/vendor.tar.gz": "x"},
+        "init cannot tell what the runtime stage's WORKDIR holds",
+    ),
     "a-glob-the-dockerignore-may-exclude": (
         BUILDER + RUNTIME.replace("ENV PATH", "COPY uv.lock* ./\nENV PATH"),
         {".dockerignore": "*.lock\n"},
@@ -1680,3 +1691,10 @@ def test_a_dockerignore_of_tests_leaves_the_image_proven(isolated: Path) -> None
     ignore = {".dockerignore": "tests/\n**/*_test.py\n"}
     repo = scratch_repo(isolated / "repo", {**files, **tests, **ignore, "Dockerfile": dockerfile})
     assert proven(repo) == config(".", "app.main:app", package="app")
+
+
+def test_an_add_of_a_file_whose_content_is_an_archive_is_left_out(isolated: Path) -> None:
+    repo = venv_image(isolated / "repo", BUILDER + RUNTIME.replace("ENV PATH", "ADD vendor.bin ./\nENV PATH"))
+    (repo / "vendor.bin").write_bytes(gzip.compress(b"payload"))
+    finding, _ = left_out(repo)
+    assert "an ADD unpacks an archive in its WORKDIR" in finding.reason, finding.reason
