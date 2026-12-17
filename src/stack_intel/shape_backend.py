@@ -1013,9 +1013,11 @@ def _unproven(
     if not any(_runs(ref, reading, refs) for ref in refs):
         through = next(
             (
-                f"; {ref.where} runs it, but not from {reading.config.root}: {ref.not_installed}"
+                f"; {ref.where} runs it, but not from {reading.config.root}: {ref.not_installed or ref.unplaced}"
                 for ref in refs
-                if ref.evidence and (ref.spec, ref.attribute) == (module, attribute) and ref.not_installed
+                if ref.evidence
+                and (ref.spec, ref.attribute) == (module, attribute)
+                and (ref.not_installed or ref.unplaced)
             ),
             "",
         )
@@ -1037,6 +1039,8 @@ def _unproven(
             elif ref.spec and not ref.path:
                 runs = f"{ref.spec}:{ref.attribute}"
             place = "" if ref.anchor is not None or not ref.spec else " from a directory init cannot tell"
+            if place and ref.unplaced:
+                place += f" ({ref.unplaced})"
             if ref.not_installed and ref.spec == module:
                 place += f" (not through an installed project: {ref.not_installed})"
             return f"{ref.where} runs {runs}{place}, which is not shown to be this app"
@@ -1091,7 +1095,13 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     elif unreadable:
         reason = "a file that calls FastAPI( cannot be read as Python"
     else:
-        refs = run_refs(survey.root, survey.files.files, survey.files.submodules, survey.files.uninitialized_submodules)
+        refs = run_refs(
+            survey.root,
+            survey.files.files,
+            survey.files.submodules,
+            survey.files.uninitialized_submodules,
+            frozenset(survey.files.symlinks),
+        )
         reason = _unproven(survey, files, top[0], attribute, refs, bool(stray))
     if reason is not None:
         return Row(LABEL, LeftOut(reason, tuple(r.config for r in shown)), _place_backend, notes=tuple(notes)), None

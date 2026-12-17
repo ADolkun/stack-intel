@@ -9,7 +9,7 @@ import json
 import posixpath
 import re
 import shlex
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import replace
 from typing import NamedTuple
 
@@ -68,10 +68,12 @@ _TRUE = frozenset({"1", "true", "yes", "on"})
 _WILDCARD = re.compile(r"[*?\[]")
 # COPY flags that change which of a source's files it copies, or where: init reads neither.
 _UNREAD_COPY_FLAGS = frozenset({"--parents", "--exclude"})
+# Files whose absence from an image can change what an import from its WORKDIR finds.
+_MODULES = (".py", ".so", ".pyd")
 
 
 class _Unread(Exception):
-    """A ``COPY`` source whose files init cannot tell."""
+    """A ``COPY`` source whose files init cannot tell; its message says why, when init can."""
 
 
 def _under(path: str, directory: str) -> bool:
@@ -331,15 +333,20 @@ class Image:
         from the first build context in which every source exists; None when there is none, or when that
         context has a source whose files init cannot tell. A wildcard source stands for each path it matches.
         """
+        chosen = self._chosen()
+        return chosen[1] if isinstance(chosen, tuple) else None
+
+    def _chosen(self) -> tuple[str, list[tuple[str, str, bool]]] | str | None:
+        """The build context `_resolved` reads, with what it places there; else why not, when init can say."""
         if self.copy_unread:
             return None
         for context in self.contexts:
             try:
                 placed = self._placed(context)
-            except _Unread:
-                return None
+            except _Unread as unread:
+                return str(unread) or None
             if placed is not None:
-                return placed
+                return context, placed
         return None
 
     def _placed(self, context: str) -> list[tuple[str, str, bool]] | None:
@@ -354,6 +361,8 @@ class Image:
                         return None
                     found = [repo]
                 for repo in found:
+                    if repo in self.files and not self._regular(repo):
+                        raise _Unread(f"{repo} is a symbolic link, and COPY copies what it points to")
                     if repo in self.files:
                         placed.append((repo, posixpath.join(dest, posixpath.basename(repo)) if into else dest, True))
                     else:
@@ -389,32 +398,58 @@ class Image:
         return sorted(found)
 
     def _regular(self, rel: str) -> bool:
-        """Whether the file ``rel`` is no symbolic link, which BuildKit follows to what may be a directory."""
+        """Whether the file ``rel`` is no symbolic link, in git or in the work tree, which BuildKit follows to
+        what may be a directory."""
+        if rel in self.checkout.links:
+            return False
         try:
             return not (self.checkout.root / rel).is_symlink()
         except OSError, ValueError:
             return False
 
-    def _may_ignore(self, context: str, paths: set[str]) -> bool:
-        """Whether a ``.dockerignore`` of the build (the context's, or the one beside the Dockerfile named for
-        it, which BuildKit reads instead) may exclude one of ``paths`` or a directory above it. Exceptions
-        (``!``) are not read: they only bring paths back."""
+    def _ignore_rules(self, context: str) -> list[re.Pattern[str] | None]:
+        """The exclusions of the build's ``.dockerignore`` files: the context's, and the one beside the
+        Dockerfile named for it, which BuildKit reads instead. ``[None]`` when one cannot be read."""
         rules: list[re.Pattern[str] | None] = []
         for name in (repo_join(context, ".dockerignore"), f"{self.dockerfile}.dockerignore"):
             if name is None or name not in self.files:
                 continue
             text = self.checkout.read(name)
             if text is None:
-                return True
+                return [None]
             rules.extend(_ignore_rules(text))
-        if None in rules:
-            return True
-        for path in paths:
-            parts = path[len(context) + 1 if context else 0 :].split("/")
-            above = ["/".join(parts[:depth]) for depth in range(1, len(parts) + 1)]
-            if any(rule is not None and rule.fullmatch(rel) for rule in rules for rel in above):
-                return True
-        return False
+        return rules
+
+    def _may_ignore(self, context: str, paths: Iterable[str]) -> bool:
+        """Whether a ``.dockerignore`` of the build may exclude one of ``paths`` or a directory above it.
+        Exceptions (``!``) are not read: they only bring paths back."""
+        return any(_excluded(self._ignore_rules(context), context, path) for path in paths)
+
+    def _may_drop(self, context: str, placed: list[tuple[str, str, bool]]) -> str | None:
+        """Why a ``.dockerignore`` may leave out of a directory source a module file it places in or under
+        ``WORKDIR``, or every file of the directory ``WORKDIR`` holds, which a reading of ``WORKDIR`` counts
+        on; None when it cannot."""
+        rules = self._ignore_rules(context)
+        if not rules:
+            return None
+        for repo, at, file in placed:
+            if file:
+                continue  # BuildKit fails a COPY of a file the context left out
+            if _under(self.workdir, at):
+                held = _held(repo, at, self.workdir)
+                if held is None:
+                    continue
+                under = [path for path in self.files if _in(path, held)]
+                if under and all(_excluded(rules, context, path) for path in under):
+                    return f"a .dockerignore may leave every file of {held or '.'} out of the image"
+            elif _under(at, self.workdir):
+                under = [path for path in self.files if _in(path, repo)]
+            else:
+                continue
+            dropped = next((p for p in under if p.endswith(_MODULES) and _excluded(rules, context, p)), None)
+            if dropped is not None:
+                return f"a .dockerignore may leave {dropped} out of the image"
+        return None
 
     def _lands(self, package: str) -> bool:
         """Whether a repository ``COPY`` places a ``package/`` or ``package.py`` in the ``WORKDIR``."""
@@ -446,9 +481,18 @@ class Image:
         for repo, at, file in placed:
             if not file and _under(self.workdir, at) and self._unchecked(_held(repo, at, self.workdir) or ""):
                 return None
+        chosen = self._chosen()
+        if isinstance(chosen, tuple) and self._may_drop(*chosen) is not None:
+            return None
         pairs = [(posixpath.dirname(at), posixpath.dirname(repo)) if file else (at, repo) for repo, at, file in placed]
         found = {held for pair in pairs if (held := _holds(pair, self.workdir, self._is_dir)) is not None}
         return found.pop() if len(found) == 1 else None
+
+    def unplaced(self) -> str | None:
+        """Why `cwd` is None, for a symbolic link copied as a source or a ``.dockerignore`` that may leave out
+        what ``WORKDIR`` holds; None for every other cause."""
+        chosen = self._chosen()
+        return self._may_drop(*chosen) if isinstance(chosen, tuple) else chosen
 
 
 def _flat(words: Sequence[str]) -> list[str]:
@@ -481,6 +525,17 @@ def _simple_commands(words: Sequence[str]) -> list[list[str]] | None:
 def _held(repo: str, at: str, workdir: str) -> str | None:
     """The repository directory at ``workdir`` when the directory ``repo`` is copied to ``at`` above it."""
     return repo_join(repo, workdir[len(at.rstrip("/")) + 1 :] if workdir != at else ".")
+
+
+def _in(path: str, directory: str) -> bool:
+    return not directory or path.startswith(f"{directory}/")
+
+
+def _excluded(rules: Sequence[re.Pattern[str] | None], context: str, path: str) -> bool:
+    """Whether one of the widened ``rules`` may exclude ``path``, or a directory above it, from ``context``."""
+    parts = path[len(context) + 1 if context else 0 :].split("/")
+    above = ["/".join(parts[:depth]) for depth in range(1, len(parts) + 1)]
+    return any(rule is None or rule.fullmatch(rel) for rule in rules for rel in above)
 
 
 def _segment(segment: str) -> re.Pattern[str]:

@@ -36,12 +36,14 @@ _OWN_SOURCES = frozenset({"editable", "virtual"})
 
 @dataclass(frozen=True)
 class Checkout:
-    """The git-visible ``files`` of the repository at ``root`` and its ``uninitialized`` submodules (no file
-    checked out), with each project's ``pyproject.toml`` and installed root read at most once."""
+    """The git-visible ``files`` of the repository at ``root``, its ``uninitialized`` submodules (no file
+    checked out) and the ``links`` git tracks as symbolic links, with each project's ``pyproject.toml`` and
+    installed root read at most once."""
 
     root: Path
     files: frozenset[str]
     uninitialized: frozenset[str] = frozenset()
+    links: frozenset[str] = frozenset()
     pyprojects: dict[str, dict[str, object] | str] = field(default_factory=dict, compare=False)
     packages: dict[str, tuple[str, str] | str] = field(default_factory=dict, compare=False)
 

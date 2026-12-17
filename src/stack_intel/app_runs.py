@@ -43,7 +43,7 @@ from typing import Literal, NamedTuple
 import yaml
 
 from stack_intel import code_paths
-from stack_intel.docker_stages import compose_image, dockerfile_stages, stage_command
+from stack_intel.docker_stages import Image, compose_image, dockerfile_stages, stage_command
 from stack_intel.file_reads import read_regular_file
 from stack_intel.installed_project import Checkout, Env, installed_root, refused
 from stack_intel.shell_words import (
@@ -138,7 +138,7 @@ class RunRef:
     command names no app. ``anchor``: the repository directory it is resolved from ("" for the root), None
     when that cannot be told. ``installed``: the repository directory (``<project>/src``) an installed
     project gives it (see `installed_root`), None unless proven; ``not_installed``: why not, when it runs in
-    an environment that installs a project."""
+    an environment that installs a project. ``unplaced``: why ``anchor`` is None, when init can say."""
 
     where: str
     file: str
@@ -151,6 +151,7 @@ class RunRef:
     evidence: bool = True  # whether it may prove an app, not only contradict one
     installed: str | None = None
     not_installed: str | None = None
+    unplaced: str | None = None
 
 
 @dataclass
@@ -538,15 +539,16 @@ def _keeps_directory(prefix: Sequence[str]) -> bool:
 # ── Readers, one per file kind ───────────────────────────────────────────
 
 
-def _at(refs: Iterable[RunRef], lines: tuple[int, ...]) -> Iterator[RunRef]:
+def _at(refs: Iterable[RunRef], lines: tuple[int, ...], image: Image | None = None) -> Iterator[RunRef]:
+    unplaced = image.unplaced() if image is not None and image.cwd() is None else None
     for ref in refs:
-        yield replace(ref, lines=lines)
+        yield replace(ref, lines=lines, unplaced=unplaced if ref.anchor is None else None)
 
 
 def _dockerfile(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
     for lines, words, image in dockerfile_stages(text, (posixpath.dirname(rel), ""), repo, rel):
         if words is not None:
-            yield from _at(segment_refs(words, image.cwd(), f"{rel}:{lines[0]}", rel), lines)
+            yield from _at(segment_refs(words, image.cwd(), f"{rel}:{lines[0]}", rel), lines, image)
             continue
         command = stage_command(image.entry[1] if image.entry else None, image.cmd[1] if image.cmd else None)
         if command is None:
@@ -554,7 +556,7 @@ def _dockerfile(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
         spans = (*(image.entry[0] if image.entry else ()), *(image.cmd[0] if image.cmd else ()))
         line = (image.cmd or image.entry or ((0,), None))[0][0]
         env = image.installed(repo)
-        yield from _at(segment_refs(command, image.cwd(), f"{rel}:{line}", rel, env=env), spans)
+        yield from _at(segment_refs(command, image.cwd(), f"{rel}:{line}", rel, env=env), spans, image)
 
 
 def _procfile(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
@@ -1302,12 +1304,17 @@ def _scanned(rel: str) -> bool:
 
 
 def run_refs(
-    root: Path, files: frozenset[str], submodules: frozenset[str], uninitialized: frozenset[str]
+    root: Path,
+    files: frozenset[str],
+    submodules: frozenset[str],
+    uninitialized: frozenset[str],
+    links: frozenset[str],
 ) -> list[RunRef]:
     """Every reference in the git-visible ``files`` of the repository at ``root``: what each run source runs,
     and each server command the line scan finds that no parsed reference covers. ``submodules`` are not
-    scanned; ``uninitialized`` ones are directories an image may copy without init seeing their files."""
-    repo = Checkout(root, files, uninitialized)
+    scanned; ``uninitialized`` ones are directories an image may copy without init seeing their files;
+    ``links`` are the files git tracks as symbolic links."""
+    repo = Checkout(root, files, uninitialized, links)
     skipped = tuple(f"{path}/" for path in submodules)
     found: list[RunRef] = []
     for rel in sorted(files):

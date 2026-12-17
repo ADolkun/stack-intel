@@ -1644,3 +1644,26 @@ def test_an_image_copying_by_wildcard_or_a_submodule_places_its_workdir(
     repo = scratch_repo(isolated / "repo", {**files, "Dockerfile": GLOB_IMAGE, **extra})
     uninitialized_submodule(repo, "lib/shared")
     assert proven(repo) == config(".", "app.main:app", package="app", lock=lock)
+
+
+LEFT_OUT_IMAGES = {
+    "dockerignore-drops-the-app": (
+        {".dockerignore": "app/main.py\n"},
+        "a .dockerignore may leave app/main.py out of the image",
+    ),
+    "symbolic-link-source": (
+        {"Dockerfile": GLOB_IMAGE.replace("COPY app ./app", "COPY app ./app\nCOPY conf ./")},
+        "conf is a symbolic link, and COPY copies what it points to",
+    ),
+}
+
+
+@pytest.mark.parametrize(("extra", "why"), LEFT_OUT_IMAGES.values(), ids=LEFT_OUT_IMAGES.keys())
+def test_an_image_that_may_not_hold_what_its_copies_name_is_left_out(
+    isolated: Path, extra: dict[str, str], why: str
+) -> None:
+    files = {"app/__init__.py": "", "app/main.py": SERVED_APP, "pyproject.toml": '[project]\nname = "app"\n'}
+    repo = scratch_repo(isolated / "repo", {**files, "deploy/gunicorn.conf": "", "Dockerfile": GLOB_IMAGE, **extra})
+    (repo / "conf").symlink_to("deploy")
+    finding, _ = left_out(repo)
+    assert finding.reason.endswith(f" runs it, but not from .: {why}"), finding.reason

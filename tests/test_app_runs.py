@@ -206,7 +206,7 @@ def refs_of(root: Path, files: dict[str, str], uninitialized: frozenset[str] = f
     for rel, text in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(text, encoding="utf-8")
-    return [ref for ref in run_refs(root, frozenset(files), uninitialized, uninitialized) if ref.evidence]
+    return [ref for ref in run_refs(root, frozenset(files), uninitialized, uninitialized, frozenset()) if ref.evidence]
 
 
 UVICORN = f"uvicorn {APP} --reload --port 8000"
@@ -481,6 +481,27 @@ WORKDIR_HOLDS = {
         {"backend/pyproject.toml": ""},
         None,
     ),
+    "dockerignore-drops-a-module-a-directory-copies": (
+        "COPY svc/ svc/\n",
+        {".dockerignore": "svc/main.py\n"},
+        None,
+    ),
+    "dockerignore-drops-a-package-the-workdir-holds": ("COPY . .\n", {".dockerignore": "sv?\n"}, None),
+    "dockerignore-drops-every-file-of-the-workdir": (
+        "COPY . /app\nWORKDIR /app/deploy\n",
+        {"deploy/run.sh": "", ".dockerignore": "deploy\n"},
+        None,
+    ),
+    "dockerignore-drops-no-module": (
+        "COPY . .\n",
+        {".dockerignore": ".git\n*.md\ndocs/\n", "README.md": "", "docs/index.md": ""},
+        "",
+    ),
+    "dockerignore-drops-a-module-elsewhere": (
+        "COPY tools/ /opt/tools/\nCOPY svc/ svc/\n",
+        {"tools/gen.py": "", ".dockerignore": "tools/gen.py\n"},
+        "",
+    ),
     "submodule-inside": ("COPY lib/shared /app/lib/shared\nCOPY svc/ svc/\n", {}, ""),
     "submodule-alone-inside": ("COPY lib/shared ./lib/shared\n", {}, ""),
     "submodule-at": ("COPY lib/shared .\n", {}, None),
@@ -510,5 +531,35 @@ def test_a_glob_through_a_symbolic_link_is_unknown(tmp_path: Path) -> None:
     for rel, text in files.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text(text, encoding="utf-8")
-    (ref,) = run_refs(tmp_path, frozenset({*files, "lib"}), frozenset(), frozenset())
+    (ref,) = run_refs(tmp_path, frozenset({*files, "lib"}), frozenset(), frozenset(), frozenset())
     assert ref.anchor is None
+
+
+def symlinked_image(root: Path, copy: str, *, on_disk: bool) -> list[RunRef]:
+    """An image that copies ``conf``, a symbolic link to the ``svc`` directory, in the work tree or only in
+    git (a checkout that writes links as plain files)."""
+    files = {**IMAGE_FILES, "Dockerfile": f"FROM python\nWORKDIR /app\n{copy}{SERVE}"}
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    if on_disk:
+        (root / "conf").symlink_to("svc")
+    else:
+        (root / "conf").write_text("svc", encoding="utf-8")
+    links = frozenset() if on_disk else frozenset({"conf"})
+    return run_refs(root, frozenset({*files, "conf"}), frozenset(), frozenset(), links)
+
+
+@pytest.mark.parametrize("copy", ["COPY conf ./svc\n", "COPY con* ./svc/\n"], ids=["plain", "glob"])
+@pytest.mark.parametrize("on_disk", [True, False], ids=["work-tree", "git-only"])
+def test_a_symbolic_link_copied_as_a_source_leaves_the_workdir_unknown(
+    tmp_path: Path, copy: str, on_disk: bool
+) -> None:
+    (ref,) = symlinked_image(tmp_path, copy, on_disk=on_disk)
+    assert (ref.anchor, ref.unplaced) == (None, "conf is a symbolic link, and COPY copies what it points to")
+
+
+def test_a_dockerignore_that_may_drop_a_module_says_so(tmp_path: Path) -> None:
+    dockerfile = f"FROM python\nWORKDIR /app\nCOPY svc/ svc/\n{SERVE}"
+    (ref,) = refs_of(tmp_path, {**IMAGE_FILES, ".dockerignore": "svc/main.py\n", "Dockerfile": dockerfile})
+    assert (ref.anchor, ref.unplaced) == (None, "a .dockerignore may leave svc/main.py out of the image")
