@@ -2957,7 +2957,7 @@ def test_an_include_whose_router_and_parent_are_both_unresolved_is_reported(tmp_
 def test_a_star_import_of_a_module_that_deletes_the_name_may_not_rebind_it(tmp_path: Path) -> None:
     ns_init = "from pkg.ns.users import router\nother = router\ndel router\n"
     model = build(tmp_path, _star_main(ns_init, _LEGACY_THEN_STAR))
-    assert "/legacy/u" in [r.path for r in model.routes]
+    assert "/new/u" not in [r.path for r in model.routes]
     assert ("unresolved_include", "pkg/main.py", 5) in limits(model)
 
 
@@ -3015,3 +3015,64 @@ def test_an_event_on_a_router_that_may_be_one_of_several_is_reported(tmp_path: P
     )
     kind = "unresolved_route_router" if event == "route" else "unresolved_include"
     assert (kind, "pkg/main.py", 6) in limits(model)
+
+
+def test_a_module_that_read_the_name_part_way_through_may_star_export_a_later_value(tmp_path: Path) -> None:
+    """``views`` ran while ``main`` had bound ``router`` once of twice: the star import may
+    put back either value, so the include is not certain."""
+    files = {
+        **_star_main("", ""),
+        "pkg/ns/__init__.py": "from pkg.ns.users import router\n",
+        "pkg/other.py": "import pkg.views\n",
+        "pkg/views.py": "from pkg.main import router\n",
+        "pkg/main.py": "from fastapi import FastAPI\nfrom pkg.legacy.users import router\nimport pkg.other\n"
+        "from pkg.ns import router\nfrom pkg.views import *\napp = FastAPI()\napp.include_router(router)\n",
+    }
+    model = build(tmp_path, files)
+    assert ("unresolved_include", "pkg/main.py", 7) in limits(model)
+
+
+@pytest.mark.parametrize("delete", ["del users\n", "import os\nif os.environ.get('X'):\n    del users\n"])
+def test_a_name_the_source_deletes_may_be_its_submodule(tmp_path: Path, delete: str) -> None:
+    files = {
+        **_TWO_USERS,
+        "pkg/api/__init__.py": "from pkg.legacy import users\n" + delete,
+        "pkg/api/users.py": _TWO_USERS["pkg/ns/users.py"],
+        "pkg/main.py": "from fastapi import FastAPI\nfrom pkg.api import users\napp = FastAPI()\n"
+        "app.include_router(users.router)\n",
+    }
+    del files["pkg/ns/users.py"]
+    model = build(tmp_path, files)
+    assert "/new/u" in [r.path for r in model.routes]
+    assert ("unresolved_include", "pkg/main.py", 4) in limits(model)
+
+
+def test_two_star_imports_after_a_function_that_export_nothing_it_reads_keep_its_names(tmp_path: Path) -> None:
+    model = build(
+        tmp_path,
+        {
+            **_API,
+            "pkg/schemas.py": "Y = 2\n",
+            "pkg/main.py": """
+                from fastapi import FastAPI
+                from pkg.api import router
+                app = FastAPI()
+                def setup():
+                    app.include_router(router)
+                from pkg.models import *
+                from pkg.schemas import *
+                setup()
+                """,
+        },
+    )
+    assert [(r.method, r.path) for r in model.routes] == [("GET", "/api/x")]
+    assert limits(model) == []
+
+
+def test_an_include_of_one_of_several_routers_says_the_routes_may_come_from_either(tmp_path: Path) -> None:
+    ns_init = "from pkg.ns.users import router\n__all__ = [n for n in ['router']]\n"
+    model = build(tmp_path, _star_main(ns_init, _LEGACY_THEN_STAR))
+    (include,) = (p for p in model.limitations if p.kind == "unresolved_include")
+    assert "missing" not in include.message
+    assert "may come from any of them" in include.message
+    assert sorted(r.path for r in model.routes) == ["/legacy/u", "/new/u"]

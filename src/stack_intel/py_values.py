@@ -187,6 +187,11 @@ class ValueEvaluator:
             return [changed]
         for binding in reaching:
             out.extend(self._binding_targets(module, name, binding))
+        if out and at is None and name in self.sources.scope(module).deleted():
+            # Bindings do not record `del`: after import the name may be gone, and a
+            # package then gives the submodule of that name.
+            sub = f"{module}.{name}"
+            out.append(ModuleRef(sub) if self.sources.has_module(sub) else Unknown("may be deleted", sub))
         if not out:
             if self.sources.has_module(f"{module}.{name}"):
                 # A submodule is an attribute of its package once imported.

@@ -212,7 +212,7 @@ def _attribute_verdict(base: _Verdict, attr: str) -> _Verdict:
     if base[0] == "import":
         return ("import", base[1], f"{base[2]}.{attr}")
     if base[0] == "star":
-        return ("star", base[1], f"{base[2]}.{attr}", _attribute_verdict(base[3], attr), base[4])
+        return ("star", base[1], f"{base[2]}.{attr}", _attribute_verdict(base[3], attr), *base[4:])
     return _UNRESOLVED
 
 
@@ -230,11 +230,16 @@ def _join(a: _Verdict | None, b: _Verdict | None) -> _Verdict:
     if b is None or a == b:
         return a
     if a[0] == "star" or b[0] == "star":
-        # The value before a star import, joined with what the star import may make
-        # of it: the star verdict that keeps the value before in any case.
-        star, other = (a, b) if a[0] == "star" else (b, a)
-        if other == star[3] or (other[0] == "star" and other[:4] == star[:4]):
-            return (*star[:4], True)
+        # A value joined with what a star import may make of a value: the star verdict
+        # over the join of the two values before, which it then keeps in any case.
+        for star, other in ((a, b), (b, a)):
+            if star[0] != "star":
+                continue
+            if other[0] == "star" and other[:4] == star[:4]:
+                return (*star[:4], True, star[5] and other[5])
+            before = _join(other, star[3])
+            if before != _UNRESOLVED:
+                return (*star[:3], before, True, star[5])
         return _UNRESOLVED
     if a[0] in _ROUTER_KINDS and b[0] in _ROUTER_KINDS:
         if a[1] is b[1]:
@@ -452,10 +457,11 @@ class RouterBases:
       ``class``, a name bound nowhere);
     - ``import``: ``(module, dotted name)`` bound by an import, or an attribute
       of an imported module;
-    - ``star``: ``(module, dotted name, verdict before, keeps)`` for a name bound
-      before ``from module import *``, which rebinds it when the module exports it;
-      with ``keeps``, the value before stays possible either way (code that may run
-      before or after the star import);
+    - ``star``: ``(module, dotted name, verdict before, keeps, once)`` for a name
+      bound before ``from module import *``, which rebinds it when the module exports
+      it; with ``keeps``, the value before stays possible either way (code that may
+      run before or after the star import); ``once`` when the scope bound the name
+      exactly once before the star import;
     - ``module``: a name bound to a module object;
     - ``param``: a function parameter;
     - ``call``: the result of a call the graph resolves through the callee's returns;
@@ -1358,7 +1364,15 @@ class RouterBases:
         if source == self.module.name:
             return
         for name, old in list(scope.state.items()):
-            self._bind(name, ("star", source, name, old, False) if source is not None else _UNRESOLVED, scope)
+            if source is None:
+                self._bind(name, _UNRESOLVED, scope)
+                continue
+            once = (
+                len(scope.history.get(name, ((),))[0]) == 1
+                and name not in scope.written
+                and not (scope is self._module and name in self._rebound)
+            )
+            self._bind(name, ("star", source, name, old, False, once), scope)
 
     def _run_compound(self, stmt: _Compound, scope: _Scope) -> None:
         """Loops, ``with``, ``try`` and ``match``."""

@@ -1292,11 +1292,13 @@ class _Builder:
                 results = [r for res in results for r in self._attribute(res, attr)]
             return results
         if kind == "star":
-            _, source, dotted, before, keeps = ref
+            _, source, dotted, before, keeps, once = ref
             head = dotted.split(".")[0]
             exported = self.ev.star_exports(source, head)
-            if exported != "no" and self._reexports_back(source, head, module):
-                exported = "no"  # the source re-exports this very name, as it stood before the star import
+            if exported != "no" and once and self._reexports_back(source, head, module):
+                # The source re-exports this very name. Bound once before the star import,
+                # it is that binding the source read, or the source's import failed.
+                exported = "no"
             kept = self.resolve(before, module, frame) if exported != "yes" or keeps else []
             rebound = self.resolve(("import", source, dotted), module, frame) if exported != "no" else []
             return kept + rebound
@@ -1375,12 +1377,19 @@ class _Builder:
             verdict = analysis.facts.module_end.get(name) if analysis is not None else None
             if verdict is None or verdict[0] != "import" or verdict[1] is None or verdict[1] == module:
                 return hops
+            if self._deleted(module, name):
+                return hops
             source, dotted = verdict[1], verdict[2]
             if "." in dotted or (source, dotted) in seen or (source, dotted) in self._active:
                 return hops
             module, name = source, dotted
             seen.add((module, name))
             hops.append((module, name))
+
+    def _deleted(self, module: str, name: str) -> bool:
+        """Whether ``module`` may ``del`` the name, which the replay's verdicts do not show:
+        the evaluator then answers, with the submodule the package falls back to."""
+        return self.sources.module(module) is not None and name in self.sources.scope(module).deleted()
 
     def _reexports_back(self, source: str, name: str, module: str) -> bool:
         """Whether ``source.name`` is a chain of plain re-exports of ``module.name``."""
@@ -1402,7 +1411,7 @@ class _Builder:
         # A module the prefilter skipped binds no router of its own; the evaluator
         # follows its imports and re-exports.
         analysis = self._analyses.get(module)
-        if analysis is not None and name in analysis.facts.module_end:
+        if analysis is not None and name in analysis.facts.module_end and not self._deleted(module, name):
             return self.resolve(analysis.facts.module_end[name], module, None)
         if self.sources.module(module) is not None:
             return self._targets(self.ev.resolve_name(module, name, None))
@@ -2263,14 +2272,18 @@ class _Builder:
         elif not children or len(children) + len(rest) > 1:
             at = self._at(module, event.call, event.context)
             reasons = self.why(module, router_bases.call_argument(event.call, 0, "router"), at, rest)
-            ambiguous = " (it may be one of several routers)" if children else ""
+            outcome = (
+                "; the routes listed for this include may come from any of them, and which one is not decided"
+                if children
+                else ", so its routes are missing here"
+            )
             absent = self._not_captured(module, event) if not children else ""
             limit = self._limit(
                 "unresolved_include",
                 file,
                 line,
                 f"{parent.id}.include_router({child_text}): the included router could not be resolved "
-                f"({reasons}){ambiguous}, so its routes are missing here{absent}",
+                f"({reasons}){' (it may be one of several routers)' if children else ''}{outcome}{absent}",
                 fix=None if children else self._capture_fix(module, event, at),
             )
             own = self._include_prefix(event, module, at, self.lookup(module, event.context.deferred_in, frame), frame)
