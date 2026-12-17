@@ -9,7 +9,7 @@ release, and the bare ``stack-intel[locked]`` the newest release whose locked se
 Every call is logged to ``$UVX_LOG``. ``FAILS`` makes every call fail with ``$FAIL_MESSAGE``, ``OFFLINE_FAILS``
 every offline one, ``LOCKED_FAILS`` the newest release's locked set, as a refused or yanked pin does (with ``$LOCKED_MESSAGE``), and
 ``LOCKED_NETWORK_FAILS`` every online locked call, as a dropped connection does (with no message under
-``FAIL_QUIETLY``).
+``FAIL_QUIETLY``). ``SLEEP`` makes every call (``uv``'s too) take that many seconds, as a cold download does.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ NEWEST = "1.0.1"
 
 SCRIPT = r"""#!/bin/sh
 echo "$*" >> "$UVX_LOG"
+[ -z "$SLEEP" ] || sleep "$SLEEP"
 if [ -n "$FAILS" ]; then printf '%s\n' "${FAIL_MESSAGE:-error: Failed to fetch}" >&2; exit 2; fi
 cache="$UVX_LOG.cache"
 mkdir -p "$cache"
@@ -60,6 +61,7 @@ esac
 # `uv pip compile`, as the lines learn the newest version: the index's newest release.
 UV_SCRIPT = r"""#!/bin/sh
 echo "uv $*" >> "$UVX_LOG"
+[ -z "$SLEEP" ] || sleep "$SLEEP"
 if [ -n "$FAILS$LEARN_FAILS" ]; then printf '%s\n' "${FAIL_MESSAGE:-error: Failed to fetch}" >&2; exit 2; fi
 cat >/dev/null
 echo "stack-intel==${NEWEST:-1.0.1}"

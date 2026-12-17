@@ -31,6 +31,7 @@ from stack_intel import (
     launcher,
     markdown_facts,
     repo_shape,
+    timings,
     wiring_git,
     wiring_json,
 )
@@ -355,7 +356,8 @@ class AgentsPiece:
         written = (*agent_card.CARD_FILES, generated_record.RECORD_REL)
         new = {rel for rel in written if not os.path.lexists(setup.root / rel)}
         out, err = io.StringIO(), io.StringIO()
-        doc_sync.sync(setup.root, config, [], check=False, out=out, err=err)
+        with timings.span("doc-sync"):
+            doc_sync.sync(setup.root, config, [], check=False, out=out, err=err)
         return [*(_written(line, new) for line in out.getvalue().splitlines()), *err.getvalue().splitlines()]
 
 

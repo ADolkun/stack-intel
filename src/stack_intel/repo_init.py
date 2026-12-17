@@ -11,6 +11,12 @@ is written. An existing config is kept as it is.
 - Not a terminal and no ``--yes``: the plan is printed, nothing is written, exit 2.
 - ``--dry-run``: nothing is written in the repository; the first check runs
   against the proposed config from a temporary file outside it.
+- ``--timings``: the wall time of each phase on standard error at the end
+  (`timings`), the first check's own phases among them.
+
+Proving the launcher and installing TypeScript can each take a minute on a
+cold machine, so each says on standard error when it starts and how long it
+took; standard output holds only the plan and the summary.
 
 Every run that writes records the running release in ``.stack-intel/init.toml``,
 whatever pieces it sets up: that record is what makes a later run one that
@@ -38,7 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from stack_intel import cli, config_text, doc_sync, launcher, repo_shape, repo_wiring
+from stack_intel import cli, config_text, doc_sync, launcher, repo_shape, repo_wiring, timings
 from stack_intel.cli import Context, UsageError, resolve_repo_root, version_text
 from stack_intel.config import CONFIG_REL, DEFAULT_LAUNCHER, Config, ConfigError, ConfigFile, parse_config
 from stack_intel.config_paths import missing_paths
@@ -84,6 +90,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--skip", default="", metavar="PIECE[,...]", help=f"pieces to leave out ({pieces})")
     parser.add_argument("--add", default="", metavar="PIECE[,...]", help="pieces to add on a later run")
+    parser.add_argument(
+        "--timings", action="store_true", help="print the wall time of each phase to standard error at the end"
+    )
 
 
 def main(argv: Sequence[str]) -> int:
@@ -397,7 +406,8 @@ def _first_check(root: Path, file: ConfigFile, launcher: str | None) -> int:
     from stack_intel.analysis_runtime import AnalysisRuntime
 
     out, err = io.StringIO(), io.StringIO()
-    code = doc_check.check(AnalysisRuntime(root, file, []), out, err)
+    with timings.span("first check"):
+        code = doc_check.check(AnalysisRuntime(root, file, []), out, err)
     findings = out.getvalue().splitlines()
     notes = err.getvalue().splitlines()
     summary = next((line for line in reversed(notes) if line.startswith(f"{doc_check.PROG}: ")), "")
@@ -478,8 +488,11 @@ def _init(args: argparse.Namespace) -> int:
     root, existing = _resolve(args.repo_root)
     version, recorded = _running_version(), repo_wiring.recorded_version(root)
     _only_upward(recorded, version)
-    files = list_repo_files(root)
-    state = _Run(root, files, repo_shape.detect(root, files, existing), existing, version, recorded)
+    with timings.span("list files"):
+        files = list_repo_files(root)
+    with timings.span("detect"):
+        rows = repo_shape.detect(root, files, existing)
+    state = _Run(root, files, rows, existing, version, recorded)
     _say(f"{version_text()} · {root}{' · dry run: nothing is written' if args.dry_run else ''}")
     _print_rows(state)
     if existing is not None:
@@ -487,9 +500,11 @@ def _init(args: argparse.Namespace) -> int:
     asking = not args.yes and not args.dry_run and _interactive()
     if asking and existing is None:
         _questions(state)
-    setup = _plan(state, skip, add)
+    with timings.span("plan"):
+        setup = _plan(state, skip, add)
     _print_pieces(state, setup)
-    plans = _writes(setup)
+    with timings.span("plan"):
+        plans = _writes(setup)
     if args.dry_run:
         _print_files(setup, plans, "dry-run")
         _next_steps(setup, _preview_check(setup), wrote=False)
@@ -509,7 +524,8 @@ def _init(args: argparse.Namespace) -> int:
         if not _confirm():
             _say("Nothing written.")
             return EXIT_OK
-    _write(plans)
+    with timings.span("write"):
+        _write(plans)
     _print_files(setup, plans, "wrote")
     _finish(state, setup)
     _next_steps(setup, _check_written(root), wrote=True)
@@ -517,6 +533,16 @@ def _init(args: argparse.Namespace) -> int:
 
 
 def run(args: argparse.Namespace, context: Context | None) -> int:
+    if not args.timings:
+        return _run(args)
+    timings.enable()
+    try:
+        return _run(args)
+    finally:
+        timings.report(sys.stderr)
+
+
+def _run(args: argparse.Namespace) -> int:
     try:
         return _init(args)
     except (Stop, RepoFilesError) as exc:

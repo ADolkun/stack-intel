@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -100,7 +101,13 @@ def find_toolchain(
         ).start()
     elif owner:
         print(f"stack-intel: installing TypeScript into {target} (first use, one time)", file=sys.stderr)
+        started = time.perf_counter()
         _install(attempt, env, which, run)
+        took = f"{time.perf_counter() - started:.1f} s"
+        if attempt.failure is None:
+            print(f"stack-intel: TypeScript installed in {took}", file=sys.stderr)
+        else:
+            print(f"stack-intel: TypeScript install failed after {took}", file=sys.stderr)
     elif not background:
         attempt.done.wait()
     if not attempt.done.is_set():

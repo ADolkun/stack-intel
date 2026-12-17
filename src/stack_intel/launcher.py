@@ -25,6 +25,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import time
 import tomllib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -33,12 +35,13 @@ from pathlib import Path
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.version import InvalidVersion, Version
 
-from stack_intel import agent_json, problems
+from stack_intel import agent_json, problems, timings
 from stack_intel.code_paths import is_test_path
 from stack_intel.config import DEFAULT_LAUNCHER, INIT_COMMAND, Config
 from stack_intel.file_reads import read_regular_file
 from stack_intel.newest_release import RECORD_PREFIX
 from stack_intel.repo_files import RepoFiles
+from stack_intel.terminal import printable
 from stack_intel.toolchain_pins import normalized_name
 
 PACKAGE = "stack-intel"
@@ -51,6 +54,7 @@ BASE_PYTHON = (3, 14)
 BASE = f"{BASE_PYTHON[0]}.{BASE_PYTHON[1]}"
 UPGRADE = INIT_COMMAND
 LATEST = "latest"
+_PROG = "stack-intel init"
 _FALLBACK = "'stack-intel: no release in the cache starts; serving the latest one unlocked.'"
 # The record of the release that last ran ``init``. A file of its own, not a table of the config: a
 # repository that pins an older release would otherwise give that release's parser a key it refuses.
@@ -411,24 +415,42 @@ def python_for(root: Path, config: Config | None) -> str:
 
 def prove(launcher: Launcher) -> str | None:
     """Run ``FETCH`` once, which also fills uv's cache, so the hooks work from the first edit; None when it
-    learns the newest version, else uv's first error line."""
+    learns the newest version, else uv's first error line. A cold run downloads the release and its locked
+    set, which can take a minute, so it says on standard error what it is doing and how long it took."""
     if shutil.which("uvx") is None or shutil.which("uv") is None:
         return "uv or uvx is not on PATH (install uv: https://docs.astral.sh/uv/)"
     if os.environ.get("UV_OFFLINE", "").lower() in _TRUE_VALUES:
         return "UV_OFFLINE is set, so the newest release cannot be learned; unset it for init"
+    print(
+        f"{_PROG}: checking that the latest release starts (the first run downloads it and its locked dependencies)…",
+        file=sys.stderr,
+    )
+    started = time.perf_counter()
     try:
         out = subprocess.run(
-            ["sh", "-c", f"{launcher.record}; {launcher.fetch}"],
+            ["sh", "-c", f'{launcher.record}; {launcher.fetch} && printf \'%s %s\\n\' "$v" "$how"'],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             check=False,
         )
     except OSError as exc:
-        return f"sh could not start ({type(exc).__name__}: {exc})"
-    if out.returncode == 0:
-        return None
-    return _first_error(out.stderr or out.stdout) or f"learning the newest release ({_LEARN}) exited {out.returncode}"
+        error = f"sh could not start ({type(exc).__name__}: {exc})"
+    else:
+        if out.returncode == 0:
+            version, _, how = out.stdout.strip().partition(" ")
+            unlocked = " (unlocked)" if how == "unlocked" else ""
+            print(printable(f"{_PROG}: {PACKAGE} {version} started in {_seconds(started)}{unlocked}"), file=sys.stderr)
+            return None
+        error = _first_error(out.stderr or out.stdout) or (
+            f"learning the newest release ({_LEARN}) exited {out.returncode}"
+        )
+    print(printable(f"{_PROG}: the latest release did not start ({_seconds(started)}): {error}"), file=sys.stderr)
+    return error
+
+
+def _seconds(started: float) -> str:
+    return f"{time.perf_counter() - started:.1f} s"
 
 
 def _first_error(output: str) -> str:
@@ -571,6 +593,8 @@ def choose(root: Path, files: RepoFiles, config: Config | None) -> Choice:
         ]
         return Choice(None, "the repository runs stack-intel its own way (see Notes)", tuple(notes))
     launcher = Launcher(python_for(root, config))
-    if (error := prove(launcher)) is not None:
+    with timings.span("launcher proof"):
+        error = prove(launcher)
+    if error is not None:
         return Choice(None, f"the newest release does not start with uvx -p {launcher.python or BASE}: {error}")
     return Choice(launcher)

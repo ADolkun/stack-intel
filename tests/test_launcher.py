@@ -6,11 +6,13 @@ from __future__ import annotations
 import importlib.metadata
 import json
 import os
+import re
 import subprocess
 import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import fake_uvx as fake_uvx_script
 import pytest
@@ -495,11 +497,47 @@ def proof_env(monkeypatch: pytest.MonkeyPatch, fake_uvx: Path, tmp_path: Path, *
         monkeypatch.setenv(name, value)
 
 
+CHECKING = (
+    "stack-intel init: checking that the latest release starts (the first run downloads it and its locked "
+    "dependencies)…"
+)
+
+
+def proof_lines(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], value: Launcher
+) -> tuple[str | None, str, list[str]]:
+    """``prove``'s answer, what it had printed on standard error when ``FETCH`` started, and every line it
+    printed there. Standard output stays empty."""
+    run = subprocess.run
+    before: list[str] = []
+
+    def fetch(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        before.append(capsys.readouterr().err)
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(launcher.subprocess, "run", fetch)
+    error = launcher.prove(value)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    [printed] = before
+    return error, printed, (printed + captured.err).splitlines()
+
+
+def took(line: str, pattern: str) -> float:
+    match = re.fullmatch(pattern.replace("(?P<s>)", r"(?P<s>\d+\.\d) s"), line)
+    assert match is not None, line
+    return float(match["s"])
+
+
 def test_the_proof_fetches_the_newest_release_once(
-    fake_uvx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    fake_uvx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    proof_env(monkeypatch, fake_uvx, tmp_path)
-    assert launcher.prove(P) is None
+    proof_env(monkeypatch, fake_uvx, tmp_path, SLEEP="0.2")
+    error, printed, lines = proof_lines(monkeypatch, capsys, P)
+    assert error is None
+    assert printed == f"{CHECKING}\n", "said before the download starts"
+    assert lines[0] == CHECKING and len(lines) == 2
+    assert took(lines[1], r"stack-intel init: stack-intel 1\.0\.1 started in (?P<s>)") >= 0.4
     assert fake_uvx_script.calls(tmp_path / "uvx.log") == [
         fake_uvx_script.learn_call("3.15"),
         "-p 3.15 stack-intel[locked]==1.0.1 --version",
@@ -508,10 +546,13 @@ def test_the_proof_fetches_the_newest_release_once(
 
 
 def test_a_proof_whose_locked_set_cannot_install_records_the_version(
-    fake_uvx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    fake_uvx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    proof_env(monkeypatch, fake_uvx, tmp_path, LOCKED_FAILS="1")
-    assert launcher.prove(L) is None
+    proof_env(monkeypatch, fake_uvx, tmp_path, LOCKED_FAILS="1", SLEEP="0.1")
+    error, printed, lines = proof_lines(monkeypatch, capsys, L)
+    assert error is None
+    assert printed == f"{CHECKING}\n"
+    assert took(lines[-1], r"stack-intel init: stack-intel 1\.0\.1 started in (?P<s>) \(unlocked\)") >= 0.3
     assert (tmp_path / "cache" / "latest-3.14").read_text() == "1.0.1 unlocked\n"
 
 
@@ -520,13 +561,29 @@ def test_the_proof_says_uv_offline_stops_it(fake_uvx: Path, tmp_path: Path, monk
     assert launcher.prove(L) == "UV_OFFLINE is set, so the newest release cannot be learned; unset it for init"
 
 
-def test_a_failed_proof_gives_uvs_error(fake_uvx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    proof_env(monkeypatch, fake_uvx, tmp_path, FAILS="1", FAIL_MESSAGE=YANKED)
-    assert launcher.prove(L) == (
+def test_a_failed_proof_gives_uvs_error(
+    fake_uvx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    proof_env(monkeypatch, fake_uvx, tmp_path, FAILS="1", FAIL_MESSAGE=YANKED, SLEEP="0.1")
+    error, printed, lines = proof_lines(monkeypatch, capsys, L)
+    assert error == (
         "No solution found when resolving tool dependencies: Because attrs==21.1.0 was yanked (reason: broken)"
         " and stack-intel[locked]==1.0.0 depends on it, we can conclude that stack-intel[locked]==1.0.0 cannot"
         " be used."
     )
+    assert printed == f"{CHECKING}\n"
+    assert lines[1:] == [lines[-1]]
+    assert (
+        took(lines[-1], rf"stack-intel init: the latest release did not start \((?P<s>)\): {re.escape(error)}") >= 0.1
+    )
+
+
+def test_a_proof_that_cannot_start_prints_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert launcher.prove(L) is not None
+    assert capsys.readouterr() == ("", "")
 
 
 def test_the_proof_skips_uvs_warnings(fake_uvx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
