@@ -43,7 +43,7 @@ Then it runs the first `doc-check` and prints the first 10 findings, each with i
 
 - **Agents and scripts:** `uvx stack-intel@latest init --yes` asks nothing. What it could not decide alone, it leaves out and prints as a table to paste.
 - **Leave pieces out:** `--skip agents,mcp,hooks,git-hooks,ci`, any of them.
-- **Upgrade:** run `uvx stack-intel@latest init` again. Every line it writes runs the release that wrote it, with the dependencies that release was tested with, so nothing changes under you until you run it.
+- **New releases:** nothing to do. CI runs the latest release on every run. The hooks, the git hooks and the MCP server run the newest release already on your machine and fetch a newer one in the background, so they move up by the next session or commit. A new release can report something an earlier one missed. Generated text that a newer release words differently is a note until you run `doc-sync`, never a failure. Run `init` again when the [changelog](https://github.com/ADolkun/stack-intel/blob/main/CHANGELOG.md) says what it writes has changed.
 - **Edit by hand:** every key of `.stack-intel/config.toml` is in [Configuration](https://github.com/ADolkun/stack-intel/blob/main/docs/configuration.md).
 
 Rather have your agent do it? Give it this line:
@@ -54,20 +54,20 @@ Run uvx stack-intel@latest init --yes in this repository, then fix what it repor
 
 ## Fast enough to run on every edit
 
-The checks run as an agent edits, as you commit and as you push, so they have to be quick. Warm, on an Apple M4 laptop, through `uvx` as `init` runs them, in milliseconds:
+The checks run as an agent edits, as you commit and as you push, so they have to be quick. Warm, on an Apple M4 laptop, through the lines `init` writes, in milliseconds:
 
 | What | ms |
 | --- | --- |
-| A subagent gets the tool card (SubagentStart) | **5** |
-| Session start hook | **101** |
-| Hook after an agent edits a file (PostToolUse) | **86** a non-doc file · **134** a code file · **334** a doc |
-| Hook at the end of an agent's turn (Stop) | **101** nothing changed · **334** after a doc edit |
-| Git pre-commit (`doc-impact --staged`) | **145** nothing relevant staged · **432** a doc staged |
-| Git pre-push (`doc-check`) | **692** |
+| A subagent gets the tool card (SubagentStart) | **6** |
+| Session start hook | **147** |
+| Hook after an agent edits a file (PostToolUse) | **134** a non-doc file · **187** a code file · **446** a doc |
+| Hook at the end of an agent's turn (Stop) | **146** nothing changed · **485** after a doc edit |
+| Git pre-commit (`doc-impact --staged`) | **239** nothing relevant staged · **572** a doc staged |
+| Git pre-push (`doc-check`) | **903** |
 | MCP answer, warm server | **20**–**60**, by tool |
-| Full `doc-check` | **597** this repository (17 docs) · about **750** a 1,746-file FastAPI and React app (62 docs) |
+| Full `doc-check` | **753** this repository (17 docs) · about **830** a 1,746-file FastAPI and React app (62 docs) |
 
-The first run on a machine downloads the release and builds a cache, which takes a few seconds. After that, a run re-reads only the files that changed.
+The hooks and the git hooks run the release already in uv's cache and fetch a newer one in the background, so a new release costs them nothing. An agent's own commands ask the index for the latest release first, about **230** ms more. The first run on a machine downloads the release and builds a cache, which takes a few seconds. After that, a run re-reads only the files that changed.
 
 ## Built for your agents
 
@@ -85,9 +85,10 @@ A short block, read at the start of every session, that says which tool answers 
 - Which backend handler a frontend call hits, and orphaned routes: stack-intel `route_match`, `route_unmatched`.
 - Which guards a route has, and which routes a dependency guards: stack-intel `di_deps`, `di_reverse`.
 - Which classes implement a Python Protocol, and the near misses: stack-intel `protocol_implementers`.
-- Whether docs and agent files still match the code: `uvx -p 3.14 'stack-intel[locked]@<version>' doc-check`.
-- What a change touches in docs and agent files: `uvx -p 3.14 'stack-intel[locked]@<version>' doc-impact`.
+- Whether docs and agent files still match the code: `uvx -p 3.14 'stack-intel[locked]@latest' doc-check`.
+- What a change touches in docs and agent files: `uvx -p 3.14 'stack-intel[locked]@latest' doc-impact`.
 - …
+- If uv finds no solution for `stack-intel[locked]`, use `uvx -p 3.14 stack-intel@latest`.
 - A known identifier or literal: `rg` with a path.
 
 <!-- stack-intel:end agents -->
@@ -97,10 +98,10 @@ It only lists what your repository can use: a docs-only repository gets no route
 
 ### Cards for subagents
 
-Claude Code's Explore and Plan subagents start without `CLAUDE.md` and `AGENTS.md`. A hook hands them a card of 600 characters or fewer, in **5** ms:
+Claude Code's Explore and Plan subagents start without `CLAUDE.md` and `AGENTS.md`. A hook hands them a card of 600 characters or fewer, in **6** ms:
 
 ```text
-Use stack-intel MCP tools; commands: `uvx -p 3.14 'stack-intel[locked]@<version>' <command>`:
+Use stack-intel MCP tools; commands: `uvx -p 3.14 'stack-intel[locked]@latest' <command>`:
 - Frontend call to handler, orphan routes: `route_match`, `route_unmatched`.
 - Route guards, routes a guard covers: `di_deps`, `di_reverse`.
 - Protocol implementers: `protocol_implementers`.
@@ -133,10 +134,10 @@ The agent's edits are checked on the same turn, so a stale doc is fixed before t
 
 | Hook | When | What the agent sees | ms |
 | --- | --- | --- | --- |
-| SubagentStart | An Explore or Plan subagent starts | The card above. | **5** |
-| PostToolUse | After a `Write` or `Edit` | The doc references that edit broke, each with its fix. At most 5, each reported once. | **86**–**334** |
-| Stop | At the end of a turn | If the session broke a reference, the turn goes back with the findings, never twice for the same ones. | **101**–**334** |
-| SessionStart | A session begins | Nothing. It notes where the session started. | **101** |
+| SubagentStart | An Explore or Plan subagent starts | The card above. | **6** |
+| PostToolUse | After a `Write` or `Edit` | The doc references that edit broke, each with its fix. At most 5, each reported once. | **134**–**446** |
+| Stop | At the end of a turn | If the session broke a reference, the turn goes back with the findings, never twice for the same ones. | **146**–**485** |
+| SessionStart | A session begins | Nothing. It notes where the session started, and fetches the latest release in the background. | **147** |
 
 They are built to stay out of the way:
 

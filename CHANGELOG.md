@@ -8,6 +8,8 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 Three checks can now fail where they passed before: an `[[docs.ignore]]` entry written for a path with a `|`, or for a file a command writes by redirect or `tee`, neither of which is a finding any more, is an `unused ignore entry` finding, to delete; `config-check` fails on a `[[registries]]` entry that names no class, several, a Protocol that is not one, or a key the class does not take; and the routing region and the agent cards are `stale` until `doc-sync` writes them again in a repository that tracks a `.py` file, which gains the Protocol row and, without `[backend]`, the Python navigation lines, in one with `[backend]` but no tracked `.py` file, which loses its Python lines, and in one with a `[[registries]]` entry, which gains the registry row.
 
+After upgrading from 0.3.0rc6, run `uvx stack-intel@latest init` once (or `doc-sync`, in a repository that pins its own launcher): 0.3.0rc6 wrote no `.stack-intel/generated.toml`, so the routing block and the cards it wrote are `stale` until they are written again. From this release on, no line `init` writes names a version, so later releases need nothing from you, and the record turns a later release's wording of the block and the cards into a note.
+
 The history cache gains `renames-*.json` and `asked-renames-*.json` files in its `history` directory, and close names are kept in a new `hints` directory beside it; neither changes a verdict, only the text of some fixes, and only to hold a hint that was missing.
 
 ### Added

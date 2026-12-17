@@ -35,10 +35,21 @@ Nothing is installed. `uvx stack-intel@latest init` writes lines that name no ve
 uvx -p 3.14 'stack-intel[locked]@latest' <command>
 ```
 
+- **`@latest`** is the newest release on the index. Once a final release exists, it is the newest final release, so a release candidate reaches no one who does not ask for it by version; while every release is a pre-release, it is the newest pre-release whose locked set installs ([below](#when-the-locked-set-cannot-be-installed)).
 - **`[locked]`** pins each dependency to the version the release was tested with ([the locked extra](#the-locked-extra)), so every caller on every machine runs the same set, online and offline.
 - **`-p 3.14`** asks uv for the Python the release supports, which uv downloads when none is installed. When the backend's `.python-version` names a newer Python, the lines ask for that one, so the analyzer can parse the backend's syntax.
 - **No line `init` writes runs an older release than the newest it can know of**, except while every release is a pre-release ([below](#when-the-locked-set-cannot-be-installed)). A line that runs online (CI) first asks the index for the newest version and runs exactly that version locked. It asks with `uv pip compile` of the name alone for the line's Python: without dependencies, so no requirement of a release picks an older one; with `--resolution highest`, whatever `UV_RESOLUTION` says; without uv's cache, which it leaves untouched; and from `/`, so a project's `[tool.uv]` settings, which `uvx` does not read, do not change the answer, while user and environment settings reach both. A release that drops support for a line's `-p` Python leaves that line on the last release that supports it. A line that runs offline (the hooks, the MCP server, the git hooks) runs the version a background fetch last recorded for its Python, in `~/.cache/stack-intel/latest-3.14` (under `STACK_INTEL_CACHE_DIR` when set); the fetch runs at each session start and at each start of the server and the git hooks, and nothing waits for it. Before the first record, an offline line runs the newest locked release in uv's cache. A fetch under `UV_OFFLINE` does nothing. One under `offline = true` in `uv.toml` leaves the record alone when uv's error says the network was disabled. Under that setting, or with an unreachable index answered from uv's cache, a locked set that would install can still find no solution when the cached index does not list a version it pins. The record can then say `unlocked` falsely: the newest version still runs, with a wrong note.
-- **`.stack-intel/init.toml`** records the release that last ran `init`. A later `init` moves only what changes with the repository, such as the `-p`; an older release refuses to run `init` in a repository a newer one set up.
+- **`.stack-intel/init.toml`** records the release that last ran `init`; no line runs it. A later `init` moves only what changes with the repository, such as the `-p`, and the versioned launchers 0.3.0rc6 wrote; an older release refuses to run `init` in a repository a newer one set up.
+
+Each line is spelled one of three ways, with the same `-p`:
+
+| Spelling | Where | What it runs |
+| --- | --- | --- |
+| `uvx -p 3.14 'stack-intel[locked]@latest'` | `[agents] launcher`, so the routing block and the cards: an agent's shell | the latest release with its locked set; it asks the index on every call |
+| `uvx --offline -p 3.14 'stack-intel[locked]=='"$v"`, or `'stack-intel[locked]'` before the first fetch | the Claude Code hooks, the MCP server, the git hooks | the version the last fetch recorded, from uv's cache; it never downloads |
+| `uvx -p 3.14 'stack-intel[locked]=='"$v"` | CI, and the fetch | the newest version, which the line has just learned from the index |
+
+When uv finds no solution for the locked set, the lines run the same version unlocked (`stack-intel=="$v"`), and the routing block gives the agent `uvx -p 3.14 stack-intel@latest` ([below](#when-the-locked-set-cannot-be-installed)).
 
 The same launcher is `[agents] launcher` in the config, which the routing block and the cards name, so an agent runs `uvx -p 3.14 'stack-intel[locked]@latest' doc-check` from any directory. Each caller runs it its own way:
 
@@ -52,15 +63,19 @@ The same launcher is `[agents] launcher` in the config, which the routing block 
 
 Before it writes a line, `init` runs the fetch once, which also puts the latest release into uv's cache, so the hooks work from the first edit. When that fails (no network on a new machine), it writes no such line and prints uv's first error line. `init` started from a checkout or a git URL writes the same lines, since they run PyPI's release, not the build that ran it.
 
+**An agent's sandbox.** The agent's shell runs `[agents] launcher` online, so an agent's `doc-check` reports what CI will. A sandbox that limits the agent's network must allow `pypi.org` (the index) and `files.pythonhosted.org` (the downloads), or point uv at a mirror (`UV_DEFAULT_INDEX`); otherwise every command fails with uv's network error. The hooks and the MCP server are not the agent's shell: they run from uv's cache, and only their background fetch needs those two hosts.
+
+**uv and its settings.** uv older than 0.3.0 cannot run the lines: `uvx` takes `@latest` from 0.3.0 on, and the global `--directory` the version lookup uses arrived in 0.2.32. The lines are tested with uv 0.13. The lookup runs `uv --directory / pip compile …`, so a relative path in uv's environment resolves against `/`, not the repository: a relative `UV_CONSTRAINT`, `UV_OVERRIDE`, `UV_CONFIG_FILE` or `UV_FIND_LINKS`, or an index given as a relative `file:` URL, makes the lookup fail. CI then fails with `could not learn the newest version from the index`, and the hooks keep running the version their record names. Give those settings absolute paths. Under Git Bash on Windows, `/` is Git's install directory, so a `pyproject.toml` or `uv.toml` with uv settings in it or above it would apply to the lookup; this is not tested, and Windows is not supported.
+
 ### The locked extra
 
 Every release after 0.3.0rc5 carries an extra, `locked`, that pins each of its runtime dependencies to the exact version the release was built and tested with (the `uv.lock` of its tag, with each package's platform marker):
 
 ```sh
-uvx 'stack-intel[locked]@<version>' <command>
+uvx -p 3.14 'stack-intel[locked]@latest' <command>
 ```
 
-Without it, `uvx stack-intel@<version>` pins only stack-intel and resolves its dependencies again: an online run can install newer ones with no change in the repository, and an offline run fails once uv has seen newer versions elsewhere (`Failed to download … Network connectivity is disabled`). With it, online and offline runs use the same set on every machine. The extra exists for this `uvx` form. Do not install it into an application's environment, where its exact pins would conflict with the application's own dependencies. When a pinned version is yanked from PyPI, uv refuses it even under `==`, and the locked form of that release no longer installs; a patch release carries a fresh set.
+Without it, `uvx -p 3.14 stack-intel@latest` resolves the release's dependencies again: an online run can install newer ones with no change in the repository, and an offline run fails once uv has seen newer versions elsewhere (`Failed to download … Network connectivity is disabled`). With it, online and offline runs use the same set on every machine. The extra exists for this `uvx` form. Do not install it into an application's environment, where its exact pins would conflict with the application's own dependencies. When a pinned version is yanked from PyPI, uv refuses it even under `==`, and the locked form of that release no longer installs. Until a patch release carries a fresh set, the lines run that release unlocked, with a note ([below](#when-the-locked-set-cannot-be-installed)); the patch release reaches every repository by itself, with no `init`.
 
 The extra is generated when the release is built and is not in the repository's `pyproject.toml`.
 
@@ -115,7 +130,19 @@ MCP clients do not reliably pass your shell environment to the servers they star
 
 `status` shows the runtime and TypeScript the server actually found.
 
-**After a new release, restart the MCP server in your client**; see [Freshness and the restart rule](analysis.md#freshness-and-the-restart-rule).
+**A new release needs no restart.** A running server keeps the release it started with; its next start, such as your next session, runs the newest release its background fetch found. Restart it in your client when `init` moves `[agents] launcher` (from an earlier release's versioned spelling, or to a new `-p`): until then every reply says so. See [Freshness and the restart rule](analysis.md#freshness-and-the-restart-rule).
+
+## What the CI job downloads
+
+For a self-hosted runner behind a proxy or an allowlist, the [workflow](agents.md#ci) `init` writes fetches:
+
+- the two actions it uses, `actions/checkout` and `astral-sh/setup-uv`, from GitHub;
+- uv itself, which `setup-uv` downloads;
+- a managed CPython 3.14 (or the `-p` Python) when the runner has none, which uv downloads from `releases.astral.sh` (uv 0.13.15; `UV_PYTHON_INSTALL_MIRROR` names another place);
+- the index on every run, since each step asks it for the newest version (`pypi.org`), and on a cold cache the release and its locked dependencies, about 30 packages with `ty` among them, from `files.pythonhosted.org` (`UV_DEFAULT_INDEX` names a mirror);
+- with `[frontend]`, on the first frontend analysis, TypeScript and the helper's dependencies, which `npm ci` (or `bun install`) downloads from the npm registry ([the TypeScript install](#the-typescript-install); npm's `registry` setting names a mirror, or `STACK_INTEL_TYPESCRIPT_DIR` a TypeScript already on the runner). Node.js 18 or newer, or Bun, must already be on the runner.
+
+uv honours `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE` and `UV_SYSTEM_CERTS`; npm reads its own `proxy`, `https-proxy` and `cafile` settings.
 
 ## The TypeScript install
 
@@ -139,7 +166,7 @@ A command or tool that needs the frontend and finds no TypeScript installs it it
 | `STACK_INTEL_NO_AUTO_SETUP` | Set to `1` to turn off the automatic TypeScript install: a missing TypeScript is reported as `frontend_unavailable`, as before 0.2.1. |
 | `STACK_INTEL_REQUIRE_TOOLCHAIN` | Set to `1` in the test suite: a test that needs a JavaScript runtime, TypeScript, git or FastAPI fails instead of skipping when it is missing. |
 | `STACK_INTEL_TEST_BUN` | In the test suite, the path of a Bun binary: the tests that install and analyze with a real Bun run only when it is set, as in the CI job that has Bun and no Node.js. |
-| `STACK_INTEL_TEST_WHEEL_DIR` | In the test suite, a directory holding one wheel `scripts/build_locked.py` built: `tests/test_launch_lines.py` runs only when it is set, and runs the hook and MCP lines `init` writes through `sh` with real uv against that wheel (it needs network access to PyPI). |
+| `STACK_INTEL_TEST_WHEEL_DIR` | In the test suite, a directory holding one wheel `scripts/build_locked.py` built: `tests/test_launch_lines.py` runs the hook and MCP lines `init` writes through `sh` with real uv against that wheel only when it is set (it needs network access to PyPI); its stand-in cases, on a local index, run without it. |
 
 ## Worktrees
 
