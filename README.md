@@ -148,7 +148,7 @@ They are built to stay out of the way:
 
 ### GitHub Copilot
 
-Copilot gets the routing block (it reads `AGENTS.md`), the MCP server (Copilot CLI reads `.mcp.json`; `init` adds the server to `.github/mcp.json` and `.vscode/mcp.json` too when they exist), and the same git hooks and CI job. `doc-check` also checks `.github/copilot-instructions.md`, `.github/instructions/` and `.github/agents/` against the code. Copilot CLI 1.0.63 or later also runs the edit-time hooks from `.claude/settings.json` once you trust the folder ([details](https://github.com/ADolkun/stack-intel/blob/main/docs/agents.md#claude-code-and-copilot-cli-hooks)).
+Copilot gets the routing block (it reads `AGENTS.md`), the MCP server (Copilot CLI reads `.mcp.json`; `init` adds the server to `.github/mcp.json` and `.vscode/mcp.json` too when they exist), and the same git hooks and CI job. `doc-check` also checks `.github/copilot-instructions.md`, `.github/instructions/` and `.github/agents/` against the code. Copilot CLI 1.0.115 or later also runs the edit-time hooks from `.claude/settings.json` once you trust the folder ([details](https://github.com/ADolkun/stack-intel/blob/main/docs/agents.md#claude-code-and-copilot-cli-hooks)).
 
 The details of each piece are in [Agents](https://github.com/ADolkun/stack-intel/blob/main/docs/agents.md).
 

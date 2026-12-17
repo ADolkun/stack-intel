@@ -815,10 +815,13 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
         return None
-    # Claude Code names the edited file `file_path`; Copilot CLI's `edit` and `create` name it `path`,
-    # which no Claude Code tool uses, so the key also says which harness asked and how to answer it.
-    # Copilot's `apply_patch` names no path (they are inside the patch); its Stop hook checks it.
+    # Claude Code's Write and Edit name the file `file_path`; the Copilot CLI tools the `Write|Edit`
+    # matcher selects (`edit`, `create`, `str_replace_editor`) name it `path`, so the key also says
+    # which harness asked and how to answer it. `str_replace_editor` also views a file, which is no
+    # edit. Copilot's `apply_patch` names no path (they are inside the patch); Stop checks it.
     copilot = "file_path" not in tool_input
+    if copilot and tool_input.get("command") == "view":
+        return None
     file_path = tool_input.get("path" if copilot else "file_path")
     if not isinstance(file_path, str) or not file_path:
         return None
