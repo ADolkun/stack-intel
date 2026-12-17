@@ -540,9 +540,45 @@ def _keeps_directory(prefix: Sequence[str]) -> bool:
 
 
 def _at(refs: Iterable[RunRef], lines: tuple[int, ...], image: Image | None = None) -> Iterator[RunRef]:
-    unplaced = image.unplaced() if image is not None and image.cwd() is None else None
+    """``refs`` read at ``lines``; run in ``image``, a reference resolved from its ``WORKDIR`` has no directory
+    when a ``.dockerignore`` may leave out the files its module resolves to."""
+    cwd = image.cwd() if image is not None else None
     for ref in refs:
-        yield replace(ref, lines=lines, unplaced=unplaced if ref.anchor is None else None)
+        unplaced = None
+        if image is not None and cwd is None and ref.anchor is None:
+            unplaced = image.unplaced()
+        elif (
+            image is not None
+            and cwd is not None
+            and ref.anchor is not None
+            and (ref.spec or ref.kind == "fastapi-default")
+        ):
+            unplaced = image.dropped(_module_files(image.files, ref) if ref.anchor == cwd else None)
+        yield replace(ref, lines=lines, anchor=None if unplaced else ref.anchor, unplaced=unplaced)
+
+
+def _module_files(files: frozenset[str], ref: RunRef) -> list[str] | None:
+    """The repository files ``ref``'s module resolves to from its directory: the module (``.py``, a package's
+    ``__init__.py``, an extension module) and each ``__init__.py`` git tracks along its dotted path; None
+    when they cannot be told (a ``.py`` path, a module no tracked file is)."""
+    if ref.path or ref.kind != "command" or ref.anchor is None:
+        return None
+    parts = ref.spec.split(".")
+    module = posixpath.join(ref.anchor, *parts) if ref.anchor else posixpath.join(*parts)
+    here, name = posixpath.split(module)
+    own = [path for path in (f"{module}.py", f"{module}/__init__.py") if path in files]
+    own += sorted(
+        path
+        for path in files
+        if posixpath.dirname(path) == here
+        and posixpath.basename(path).startswith(f"{name}.")
+        and path.endswith((".so", ".pyd"))
+    )
+    if not own:
+        return None
+    packages = (posixpath.join(posixpath.dirname(module), *[".."] * depth) for depth in range(len(parts) - 1))
+    inits = [posixpath.normpath(posixpath.join(package, "__init__.py")) for package in packages]
+    return [*reversed([path for path in inits if path in files]), *own]
 
 
 def _dockerfile(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
@@ -651,7 +687,8 @@ def _compose(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
         key = "command" if "command" in service else "entrypoint"
         span = (*lines.get((str(name), "entrypoint"), ()), *lines.get((str(name), "command"), ()))
         if command is not None:
-            yield from _at(segment_refs(command, base, f"{rel} (services.{name}.{key})", rel, env=env), span)
+            refs = segment_refs(command, base, f"{rel} (services.{name}.{key})", rel, env=env)
+            yield from _at(refs, span, image if base is not None else None)
 
 
 def _merged_compose(repo: Checkout, rel: str) -> bool:

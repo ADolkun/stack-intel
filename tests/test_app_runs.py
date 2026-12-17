@@ -3,6 +3,7 @@ declares."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -563,3 +564,25 @@ def test_a_dockerignore_that_may_drop_a_module_says_so(tmp_path: Path) -> None:
     dockerfile = f"FROM python\nWORKDIR /app\nCOPY svc/ svc/\n{SERVE}"
     (ref,) = refs_of(tmp_path, {**IMAGE_FILES, ".dockerignore": "svc/main.py\n", "Dockerfile": dockerfile})
     assert (ref.anchor, ref.unplaced) == (None, "a .dockerignore may leave svc/main.py out of the image")
+
+
+NESTED = {"svc/__init__.py": "", "svc/api/__init__.py": "", "svc/api/main.py": "", "tools/gen.py": ""}
+IGNORED_MODULES = {
+    "the-module": ("uvicorn svc.api.main:app", "svc/api/main.py\n", None),
+    "the-top-package-init": ("uvicorn svc.api.main:app", "svc/__init__.py\n", None),
+    "the-middle-package-init": ("uvicorn svc.api.main:app", "svc/api/__init__.py\n", None),
+    "another-module": ("uvicorn svc.api.main:app", "tools/gen.py\n**/*_test.py\n", ""),
+    "an-app-dir": ("uvicorn --app-dir svc api.main:app", "tools/gen.py\n", None),
+    "an-app-dir-ignoring-no-module": ("uvicorn --app-dir svc api.main:app", "*.md\n", "svc"),
+}
+
+
+@pytest.mark.parametrize(("command", "ignore", "anchor"), IGNORED_MODULES.values(), ids=IGNORED_MODULES.keys())
+def test_a_dockerignore_counts_only_for_the_files_the_command_imports(
+    tmp_path: Path, command: str, ignore: str, anchor: str | None
+) -> None:
+    dockerfile = f"FROM python\nWORKDIR /app\nCOPY . .\nCMD {json.dumps(command.split())}\n"
+    (ref,) = refs_of(tmp_path, {**NESTED, ".dockerignore": ignore, "Dockerfile": dockerfile})
+    assert ref.anchor == anchor
+    if anchor is None:
+        assert (ref.unplaced or "").startswith("a .dockerignore may leave "), ref.unplaced

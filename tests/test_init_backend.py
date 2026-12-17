@@ -1651,6 +1651,10 @@ LEFT_OUT_IMAGES = {
         {".dockerignore": "app/main.py\n"},
         "a .dockerignore may leave app/main.py out of the image",
     ),
+    "dockerignore-drops-the-package-init": (
+        {".dockerignore": "app/__init__.py\n"},
+        "a .dockerignore may leave app/__init__.py out of the image",
+    ),
     "symbolic-link-source": (
         {"Dockerfile": GLOB_IMAGE.replace("COPY app ./app", "COPY app ./app\nCOPY conf ./")},
         "conf is a symbolic link, and COPY copies what it points to",
@@ -1667,3 +1671,12 @@ def test_an_image_that_may_not_hold_what_its_copies_name_is_left_out(
     (repo / "conf").symlink_to("deploy")
     finding, _ = left_out(repo)
     assert finding.reason.endswith(f" runs it, but not from .: {why}"), finding.reason
+
+
+def test_a_dockerignore_of_tests_leaves_the_image_proven(isolated: Path) -> None:
+    dockerfile = 'FROM python\nWORKDIR /app\nCOPY . .\nCMD ["uvicorn", "app.main:app"]\n'
+    files = {"app/__init__.py": "", "app/main.py": SERVED_APP, "app/main_test.py": "def test_x():\n    pass\n"}
+    tests = {"tests/__init__.py": "", "tests/test_main.py": "def test_y():\n    pass\n"}
+    ignore = {".dockerignore": "tests/\n**/*_test.py\n"}
+    repo = scratch_repo(isolated / "repo", {**files, **tests, **ignore, "Dockerfile": dockerfile})
+    assert proven(repo) == config(".", "app.main:app", package="app")

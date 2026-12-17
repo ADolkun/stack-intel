@@ -426,30 +426,40 @@ class Image:
         return any(_excluded(self._ignore_rules(context), context, path) for path in paths)
 
     def _may_drop(self, context: str, placed: list[tuple[str, str, bool]]) -> str | None:
-        """Why a ``.dockerignore`` may leave out of a directory source a module file it places in or under
-        ``WORKDIR``, or every file of the directory ``WORKDIR`` holds, which a reading of ``WORKDIR`` counts
-        on; None when it cannot."""
+        """Why a ``.dockerignore`` may leave out every file a directory source places in the directory
+        ``WORKDIR`` holds, which a reading of ``WORKDIR`` counts on; None when it cannot."""
         rules = self._ignore_rules(context)
-        if not rules:
+        for repo, at, file in placed if rules else ():
+            held = _held(repo, at, self.workdir) if not file and _under(self.workdir, at) else None
+            if held is None:
+                continue  # BuildKit fails a COPY of a file the context left out
+            under = [path for path in self.files if _in(path, held)]
+            if under and all(_excluded(rules, context, path) for path in under):
+                return f"a .dockerignore may leave every file of {held or '.'} out of the image"
+        return None
+
+    def dropped(self, paths: Sequence[str] | None) -> str | None:
+        """Why a ``.dockerignore`` may leave one of the repository files ``paths`` out of the image: the files
+        a command's module resolves to from ``WORKDIR``. With None, for a command whose files init cannot
+        tell, any module file a directory source places in or under ``WORKDIR``."""
+        chosen = self._chosen()
+        if not isinstance(chosen, tuple) or not (rules := self._ignore_rules(chosen[0])):
             return None
+        context, placed = chosen
+        found = paths if paths is not None else self._placed_modules(placed)
+        dropped = next((p for p in found if _in(p, context) and _excluded(rules, context, p)), None)
+        return None if dropped is None else f"a .dockerignore may leave {dropped} out of the image"
+
+    def _placed_modules(self, placed: list[tuple[str, str, bool]]) -> Iterator[str]:
         for repo, at, file in placed:
             if file:
-                continue  # BuildKit fails a COPY of a file the context left out
+                continue
             if _under(self.workdir, at):
                 held = _held(repo, at, self.workdir)
-                if held is None:
-                    continue
-                under = [path for path in self.files if _in(path, held)]
-                if under and all(_excluded(rules, context, path) for path in under):
-                    return f"a .dockerignore may leave every file of {held or '.'} out of the image"
-            elif _under(at, self.workdir):
-                under = [path for path in self.files if _in(path, repo)]
             else:
-                continue
-            dropped = next((p for p in under if p.endswith(_MODULES) and _excluded(rules, context, p)), None)
-            if dropped is not None:
-                return f"a .dockerignore may leave {dropped} out of the image"
-        return None
+                held = repo if _under(at, self.workdir) else None
+            if held is not None:
+                yield from (path for path in self.files if _in(path, held) and path.endswith(_MODULES))
 
     def _lands(self, package: str) -> bool:
         """Whether a repository ``COPY`` places a ``package/`` or ``package.py`` in the ``WORKDIR``."""
