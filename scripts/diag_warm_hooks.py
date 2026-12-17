@@ -38,7 +38,10 @@ def scenario(name, settle, compile_env):
         t._settled(m, inode)
 
 
-for round in range(2):
-    scenario("overlap", False, False)
-    scenario("settled", True, False)
-    scenario("settled, env compiled by the fetch", True, True)
+for k in range(3):
+    s = time.monotonic()
+    out = subprocess.run(["/usr/bin/git", "--version"], capture_output=True, text=True)
+    print(f"/usr/bin/git --version #{k}: {time.monotonic() - s:.2f}s {out.stdout.strip()} {out.stderr.strip()}", flush=True)
+print(subprocess.run(["which", "-a", "git"], capture_output=True, text=True).stdout, flush=True)
+scenario("overlap", False, False)
+scenario("overlap again", False, False)
