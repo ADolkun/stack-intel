@@ -384,7 +384,7 @@ class Image:
                         return None
                     found = [repo]
                 for repo in found:
-                    if repo in self.files and not self._regular(repo) and self._link_file(repo) is None:
+                    if repo in self.files and not self._regular(repo) and self._link_file(context, repo) is None:
                         if _under(dest, self.workdir) or _under(self.workdir, dest):
                             raise _Unread(f"{repo} is a symbolic link {_UNRESOLVED_LINK}")
                         placed.append((repo, dest, False))
@@ -435,10 +435,17 @@ class Image:
         except OSError, ValueError:
             return False
 
-    def _link_file(self, rel: str) -> str | None:
-        """The tracked regular file the symbolic link ``rel`` leads to, which ``COPY`` copies as a file; None
-        for a directory, a path outside the repository, or a link init cannot read. A checkout that writes
+    def link_file(self, rel: str) -> str | None:
+        """`_link_file` in the build context `cwd` reads; None when there is none."""
+        chosen = self._chosen()
+        return self._link_file(chosen[0], rel) if isinstance(chosen, tuple) else None
+
+    def _link_file(self, context: str, rel: str) -> str | None:
+        """The tracked regular file the file ``rel`` is, or the symbolic link ``rel`` leads to, which ``COPY``
+        copies as a file; None for a directory, a target outside the build ``context`` (BuildKit resolves a
+        link inside it: an absolute target from its root), or a link init cannot read. A checkout that writes
         links as plain files holds the target as the file's text."""
+        prefix = f"{context}/" if context else ""
         for _ in range(40):
             path = self.checkout.root / rel
             try:
@@ -450,10 +457,15 @@ class Image:
                     return rel if rel in self.files else None
             except OSError, UnicodeDecodeError:
                 return None
-            joined = repo_join(posixpath.dirname(rel), target)
-            if joined is None:
+            inner = rel[len(prefix) :]
+            joined = posixpath.normpath(
+                target.lstrip("/") or "."
+                if target.startswith("/")
+                else posixpath.join(posixpath.dirname(inner), target)
+            )
+            if not rel.startswith(prefix) or joined == "." or joined == ".." or joined.startswith("../"):
                 return None
-            rel = joined
+            rel = prefix + joined
         return None
 
     def _ignore_rules(self, context: str) -> list[re.Pattern[str] | None]:

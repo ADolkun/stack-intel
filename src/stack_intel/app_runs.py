@@ -75,6 +75,8 @@ NOT_RUN_DIRS = frozenset(
 _SERVERS = frozenset({"uvicorn", "gunicorn", "hypercorn", "granian", "daphne"})
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ash"})
 _DIR_OPTIONS = frozenset({"--app-dir", "--chdir"})
+# The files fastapi run without a path or an entrypoint serves the first of (fastapi_cli/discover.py).
+_FASTAPI_DEFAULTS = ("main.py", "app.py", "api.py", "app/main.py", "app/app.py", "app/api.py")
 # The options of fastapi-cli's run and dev commands (fastapi_cli/cli.py), with a value and without one.
 _FASTAPI_VALUES = frozenset(
     {"--host", "--port", "--reload-dir", "--workers", "--root-path", "--app", "--entrypoint", "--forwarded-allow-ips"}
@@ -159,6 +161,7 @@ class RunRef:
     installed: str | None = None
     not_installed: str | None = None
     unplaced: str | None = None
+    serves: str = ""  # fastapi-default run in an image: the module:attribute or file:app it serves, if known
 
 
 @dataclass
@@ -596,32 +599,43 @@ def _at(refs: Iterable[RunRef], lines: tuple[int, ...], image: Image | None = No
     told, or when a ``.dockerignore`` may leave out the files its module resolves to, with the reason."""
     cwd = image.cwd() if image is not None else None
     for ref in refs:
-        unplaced = None
+        unplaced, serves = None, ""
         if image is not None and cwd is None and ref.anchor is None:
             unplaced = image.unplaced()
-        elif image is not None and ref.anchor is not None and (ref.spec or ref.kind == "fastapi-default"):
-            unplaced = image.dropped(_module_files(image.checkout, ref))
-        yield replace(ref, lines=lines, anchor=None if unplaced else ref.anchor, unplaced=unplaced)
+        elif image is not None and ref.anchor is not None and ref.path and ref.spec in image.files:
+            real = image.link_file(ref.spec)
+            if real is None:
+                unplaced = f"{ref.spec} is a symbolic link init cannot resolve to a tracked file"
+            else:
+                unplaced = image.dropped([*_inits_above(image.files, posixpath.dirname(real)), ref.spec, real])
+        elif image is not None and ref.anchor is not None and ref.kind == "fastapi-default":
+            found = _fastapi_default(image.checkout, ref.anchor)
+            serves = found[0] if found is not None else ""
+            unplaced = image.dropped(found[1] if found is not None else None)
+        elif image is not None and ref.anchor is not None and ref.spec:
+            command = ref.kind == "command" and not ref.path
+            module = _module_paths(image.files, ref.anchor, ref.spec) if command else None
+            unplaced = image.dropped(module)
+        anchor = None if unplaced else ref.anchor
+        yield replace(ref, lines=lines, anchor=anchor, unplaced=unplaced, serves=serves)
 
 
-def _module_files(checkout: Checkout, ref: RunRef) -> list[str] | None:
-    """The repository files a reference imports its app from: for a module, the module (``.py``, a package's
-    ``__init__.py``, an extension module) and each ``__init__.py`` git tracks along its dotted path; for a
-    ``.py`` path, the file and the ``__init__.py`` files above it that fastapi-cli climbs to name its module;
-    for ``fastapi run`` with no path, the ``pyproject.toml`` whose ``[tool.fastapi] entrypoint`` it reads
-    first (else it falls back to ``main.py`` and others) and that entrypoint's files. None when they cannot
-    be told."""
-    files, anchor = checkout.files, ref.anchor
-    if anchor is None:
+def _fastapi_default(checkout: Checkout, anchor: str) -> tuple[str, list[str]] | None:
+    """What ``fastapi run`` with no path serves from ``anchor`` (``module:attribute``, or ``file:app``) and
+    the repository files that decide it, as fastapi-cli finds it: the ``[tool.fastapi] entrypoint`` of
+    ``pyproject.toml`` there, with that file and the entrypoint's module files; else the first of its
+    default files git lists (``discover.py`` ``get_default_path``; leaving it out moves discovery to the
+    next) and the ``__init__.py`` files it climbs from there to name the module. None when neither."""
+    files = checkout.files
+    config = checkout.pyproject(anchor)
+    entry = _table(_table(config, "tool"), "fastapi").get("entrypoint") if isinstance(config, dict) else None
+    if isinstance(entry, str):
+        found = _module_paths(files, anchor, entry.partition(":")[0])
+        return None if found is None else (entry, [posixpath.join(anchor, "pyproject.toml"), *found])
+    chosen = next((path for name in _FASTAPI_DEFAULTS if (path := posixpath.join(anchor, name)) in files), None)
+    if chosen is None:
         return None
-    if ref.path:
-        return [*_inits_above(files, posixpath.dirname(ref.spec)), ref.spec] if ref.spec in files else None
-    if ref.kind == "fastapi-default":
-        config = checkout.pyproject(anchor)
-        entry = _table(_table(config, "tool"), "fastapi").get("entrypoint") if isinstance(config, dict) else None
-        found = _module_paths(files, anchor, entry.partition(":")[0]) if isinstance(entry, str) else None
-        return None if found is None else [posixpath.join(anchor, "pyproject.toml"), *found]
-    return _module_paths(files, anchor, ref.spec) if ref.kind == "command" else None
+    return f"{chosen}:app", [*_inits_above(files, posixpath.dirname(chosen)), chosen]
 
 
 def _inits_above(files: frozenset[str], directory: str) -> list[str]:

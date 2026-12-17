@@ -877,6 +877,16 @@ def _runs(ref: RunRef, reading: _Reading, refs: Sequence[RunRef]) -> bool:
     return ref.kind == "command" and root in (ref.anchor, ref.installed) and _at_or_above(_parent(ref.file), root)
 
 
+def _names(ref: RunRef, reading: _Reading) -> bool:
+    """Whether ``ref`` names this reading's app, wherever it runs from: its module or file, or for ``fastapi
+    run`` with no path, the entrypoint or file it serves."""
+    attribute = reading.config.app.partition(":")[2]
+    if ref.kind == "fastapi-default":
+        return ref.serves in (reading.config.app, f"{reading.file}:{attribute}")
+    module = reading.config.app.partition(":")[0]
+    return ref.attribute == attribute and (ref.spec == reading.file if ref.path else ref.spec == module)
+
+
 def _only_file(files: _Files, ref: RunRef) -> str | None:
     """The one repository file ``ref``'s spec can name from any directory, if there is exactly one."""
     if ref.path:
@@ -1017,12 +1027,7 @@ def _unproven(
                 if ref.not_installed
                 else f"; {ref.where} runs it, but init cannot tell it runs from {reading.config.root}: {ref.unplaced}"
                 for ref in refs
-                if ref.evidence
-                and ref.attribute == attribute
-                and (
-                    (ref.spec == module and (ref.not_installed or ref.unplaced))
-                    or (ref.unplaced and (ref.spec == reading.file or ref.kind == "fastapi-default"))
-                )
+                if ref.evidence and (ref.not_installed or ref.unplaced) and _names(ref, reading)
             ),
             "",
         )

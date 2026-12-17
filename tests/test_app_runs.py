@@ -572,6 +572,9 @@ def test_a_glob_through_a_symbolic_link_is_unknown(tmp_path: Path) -> None:
     assert ref.anchor is None
 
 
+LINK = "is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY copies what it points to"
+
+
 def symlinked_image(root: Path, copy: str, *, on_disk: bool) -> list[RunRef]:
     """An image that copies ``conf``, a symbolic link to the ``svc`` directory, in the work tree or only in
     git (a checkout that writes links as plain files)."""
@@ -729,3 +732,62 @@ FASTAPI_COMMANDS = {
 def test_fastapi_run_serves_what_fastapi_cli_picks_first(command: str, read: tuple[str | None, str, str, str]) -> None:
     (ref,) = command_refs(command, "", "Makefile:2", "Makefile")
     assert (ref.anchor, ref.spec, ref.attribute, ref.kind) == read
+
+
+FASTAPI_DISCOVERY = {
+    "tests-ignored": ({}, "tests\n", None),
+    "module-ignored": ({}, "app/main.py\n", "app/main.py"),
+    "package-init-ignored": ({}, "app/__init__.py\n", "app/__init__.py"),
+    "an-earlier-candidate-is-served": ({"main.py": ""}, "app/main.py\n", None),
+    "the-earlier-candidate-ignored": ({"main.py": ""}, "main.py\n", "main.py"),
+}
+
+
+@pytest.mark.parametrize(("extra", "ignore", "dropped"), FASTAPI_DISCOVERY.values(), ids=FASTAPI_DISCOVERY.keys())
+def test_fastapi_run_alone_counts_the_file_fastapi_cli_discovers(
+    tmp_path: Path, extra: dict[str, str], ignore: str, dropped: str | None
+) -> None:
+    files = {"app/__init__.py": "", "app/main.py": "", "tests/test_x.py": "", **extra}
+    dockerfile = 'FROM python\nWORKDIR /app\nCOPY . .\nCMD ["fastapi", "run"]\n'
+    (ref,) = refs_of(tmp_path, {**files, ".dockerignore": ignore, "Dockerfile": dockerfile})
+    reason = None if dropped is None else f"a .dockerignore may leave {dropped} out of the image"
+    assert (ref.anchor, ref.unplaced) == (None if dropped else "", reason)
+
+
+def test_a_link_resolves_inside_the_build_context(tmp_path: Path) -> None:
+    dockerfile = f"FROM python\nWORKDIR /app\nCOPY cfg.txt ./\nCOPY svc/ svc/\n{SERVE}"
+    files = {
+        "backend/svc/__init__.py": "",
+        "backend/svc/main.py": "",
+        "shared/cfg.txt": "",
+        "backend/Dockerfile": dockerfile,
+    }
+    write(tmp_path, files)
+    (tmp_path / "backend/cfg.txt").symlink_to("../shared/cfg.txt")
+    (ref,) = run_refs(tmp_path, frozenset({*files, "backend/cfg.txt"}), frozenset(), frozenset(), frozenset())
+    assert (ref.anchor, ref.unplaced) == (None, f"backend/cfg.txt {LINK}")
+
+
+@pytest.mark.parametrize(
+    ("ignore", "link", "reason"),
+    [
+        ("tests\n", "../src/app/main.py", None),
+        (
+            "src/app/__init__.py\n",
+            "../src/app/main.py",
+            "a .dockerignore may leave src/app/__init__.py out of the image",
+        ),
+        ("tests\n", "../src/app", "app/main.py is a symbolic link init cannot resolve to a tracked file"),
+    ],
+    ids=["target-kept", "target-package-init-ignored", "unresolved"],
+)
+def test_fastapi_run_of_a_linked_path_climbs_from_its_target(
+    tmp_path: Path, ignore: str, link: str, reason: str | None
+) -> None:
+    files = {"src/app/__init__.py": "", "src/app/main.py": "", "tests/test_x.py": "", ".dockerignore": ignore}
+    files["Dockerfile"] = 'FROM python\nWORKDIR /app\nCOPY . .\nCMD ["fastapi", "run", "app/main.py"]\n'
+    write(tmp_path, files)
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app/main.py").symlink_to(link)
+    (ref,) = run_refs(tmp_path, frozenset({*files, "app/main.py"}), frozenset(), frozenset(), frozenset())
+    assert (ref.anchor, ref.unplaced) == (None if reason else "", reason)

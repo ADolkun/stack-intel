@@ -1784,3 +1784,25 @@ def test_fastapi_run_with_an_entrypoint_runs_it_ahead_of_the_pyproject_one(isola
     other = {"other/__init__.py": "", "other/main.py": "app = object()\n"}
     finding, _ = left_out(scratch_repo(isolated / "repo", {**files, **other, "Dockerfile": dockerfile}))
     assert finding.reason == "Dockerfile:4 runs other.main:app, which is not shown to be this app", finding.reason
+
+
+def test_fastapi_run_serving_another_entrypoint_is_not_said_to_run_the_app(isolated: Path) -> None:
+    dockerfile = 'FROM python\nWORKDIR /app\nCOPY . .\nCMD ["fastapi", "run"]\n'
+    project = '[project]\nname = "app"\n\n[tool.fastapi]\nentrypoint = "tools.web:app"\n'
+    files = {"app/__init__.py": "", "app/main.py": SERVED_APP, "tools/__init__.py": "", "tools/web.py": "app = 1\n"}
+    image = {"pyproject.toml": project, ".dockerignore": "pyproject.toml\n", "Dockerfile": dockerfile}
+    finding, _ = left_out(scratch_repo(isolated / "repo", {**files, **image}))
+    assert "Dockerfile:4 runs it" not in finding.reason, finding.reason
+
+
+def test_fastapi_run_discovering_the_app_says_why_it_is_unproven(isolated: Path) -> None:
+    dockerfile = 'FROM python\nWORKDIR /app\nCOPY . .\nCMD ["fastapi", "run"]\n'
+    files = {
+        "app/__init__.py": "",
+        "app/main.py": SERVED_APP,
+        ".dockerignore": "app/main.py\n",
+        "Dockerfile": dockerfile,
+    }
+    finding, _ = left_out(scratch_repo(isolated / "repo", files))
+    cause = "Dockerfile:4 runs it, but init cannot tell it runs from .: a .dockerignore may leave app/main.py out"
+    assert cause in finding.reason, finding.reason
