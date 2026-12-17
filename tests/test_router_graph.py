@@ -2726,3 +2726,167 @@ def test_a_router_handed_to_same_named_functions_is_reported_once_and_both_are_r
         ("pkg/a.py", "setup", "r"),
         ("pkg/b.py", "setup", "r"),
     }
+
+
+# ── A star import rebinds the names it may export ─────────────────────────
+
+_TWO_USERS = {
+    "pkg/legacy/__init__.py": "",
+    "pkg/legacy/users.py": """
+        from fastapi import APIRouter
+        router = APIRouter(prefix="/legacy")
+        @router.get("/u")
+        def u(): ...
+        """,
+    "pkg/ns/users.py": """
+        from fastapi import APIRouter
+        router = APIRouter(prefix="/new")
+        @router.get("/u")
+        def u(): ...
+        """,
+}
+
+
+def _star_main(ns_init: str, main: str) -> dict[str, str]:
+    return {**_TWO_USERS, "pkg/ns/__init__.py": ns_init, "pkg/main.py": main}
+
+
+_LEGACY_THEN_STAR = """
+    from fastapi import FastAPI
+    from pkg.legacy.users import router
+    from pkg.ns import *
+    app = FastAPI()
+    app.include_router(router)
+    """
+
+
+@pytest.mark.parametrize(
+    "ns_init",
+    ['from pkg.ns.users import router\n__all__ = ["router"]\n', "from pkg.ns.users import router\n"],
+    ids=["all", "public-names"],
+)
+def test_a_star_import_that_exports_the_name_rebinds_it(tmp_path: Path, ns_init: str) -> None:
+    model = build(tmp_path, _star_main(ns_init, _LEGACY_THEN_STAR))
+    assert [(r.method, r.path) for r in model.routes] == [("GET", "/new/u")]
+    assert limits(model) == [("unmounted_router", "pkg/legacy/users.py", 2)]
+
+
+def test_a_star_import_whose_exports_lack_the_name_keeps_it(tmp_path: Path) -> None:
+    ns_init = 'from pkg.ns.users import router\n__all__ = ["other"]\nother = 1\n'
+    model = build(tmp_path, _star_main(ns_init, _LEGACY_THEN_STAR))
+    assert [(r.method, r.path) for r in model.routes] == [("GET", "/legacy/u")]
+    assert limits(model) == [("unmounted_router", "pkg/ns/users.py", 2)]
+
+
+@pytest.mark.parametrize(
+    "ns_init",
+    [
+        "from pkg.ns.users import router\n__all__ = [n for n in ['router']]\n",
+        "from pkg.ns.users import *\n",
+    ],
+    ids=["computed-all", "own-star-of-unknown-exports"],
+)
+def test_a_star_import_whose_exports_are_unknown_makes_the_name_ambiguous(tmp_path: Path, ns_init: str) -> None:
+    """Either router may be the one included: both are listed, under a limitation."""
+    files = _star_main(ns_init, _LEGACY_THEN_STAR)
+    if "import *" in ns_init:
+        files["pkg/ns/users.py"] = files["pkg/ns/users.py"] + "__all__ = [n for n in ['router']]\n"
+    model = build(tmp_path, files)
+    assert sorted(r.path for r in model.routes) == ["/legacy/u", "/new/u"]
+    assert limits(model) == [("unresolved_include", "pkg/main.py", 5)]
+    assert "may hold one of 2 values" in model.limitations[0].message
+
+
+def test_a_star_import_from_outside_the_package_makes_the_name_unresolved(tmp_path: Path) -> None:
+    main = _LEGACY_THEN_STAR.replace("from pkg.ns import *", "from os.path import *")
+    model = build(tmp_path, _star_main("", main))
+    assert model.routes == ()
+    assert ("unresolved_include", "pkg/main.py", 5) in limits(model)
+
+
+def test_a_star_import_in_a_block_that_may_run_rebinds_too(tmp_path: Path) -> None:
+    main = """
+        from fastapi import FastAPI
+        from pkg.legacy.users import router
+        try:
+            from pkg.ns import *
+        except ImportError:
+            pass
+        app = FastAPI()
+        app.include_router(router)
+        """
+    model = build(tmp_path, _star_main('from pkg.ns.users import router\n__all__ = ["router"]\n', main))
+    assert [r.path for r in model.routes if r.path == "/legacy/u"] == []
+    assert ("unresolved_include", "pkg/main.py", 8) in limits(model)
+
+
+def test_an_explicit_import_after_a_star_import_wins(tmp_path: Path) -> None:
+    main = """
+        from fastapi import FastAPI
+        from pkg.ns import *
+        from pkg.legacy.users import router
+        app = FastAPI()
+        app.include_router(router)
+        """
+    model = build(tmp_path, _star_main('from pkg.ns.users import router\n__all__ = ["router"]\n', main))
+    assert [(r.method, r.path) for r in model.routes] == [("GET", "/legacy/u")]
+    assert limits(model) == [("unmounted_router", "pkg/ns/users.py", 2)]
+
+
+def test_a_star_import_rebinds_a_module_whose_attribute_is_read(tmp_path: Path) -> None:
+    main = """
+        from fastapi import FastAPI
+        from pkg.legacy import users
+        from pkg.ns import *
+        app = FastAPI()
+        app.include_router(users.router)
+        """
+    model = build(tmp_path, _star_main('from . import users\n__all__ = ["users"]\n', main))
+    assert [(r.method, r.path) for r in model.routes] == [("GET", "/new/u")]
+    assert limits(model) == [("unmounted_router", "pkg/legacy/users.py", 2)]
+
+
+_TWO_DEPS = {
+    "pkg/legacy/__init__.py": "",
+    "pkg/legacy/deps.py": "def check(): ...\n",
+    "pkg/ns/deps.py": "def check(): ...\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("ns_init", "expected"),
+    [
+        ("X = 1\n", None),
+        ('X = 1\n__all__ = ["deps"]\n', None),
+        ('X = 1\n__all__ = ["X"]\n', ["pkg.legacy.deps:check"]),
+    ],
+    ids=["no-all", "all-with-the-submodule", "all-without-it"],
+)
+def test_a_star_import_of_a_package_may_bind_a_submodule(
+    tmp_path: Path, ns_init: str, expected: list[str] | None
+) -> None:
+    """Without ``__all__``, ``from pkg.ns import *`` binds every public attribute of the package,
+    which includes ``pkg.ns.deps`` once anything has imported it."""
+    model = build(
+        tmp_path,
+        {
+            **_TWO_DEPS,
+            "pkg/ns/__init__.py": ns_init,
+            "pkg/main.py": """
+                from fastapi import Depends, FastAPI
+                from pkg.legacy import deps
+                import pkg.ns.deps
+                from pkg.ns import *
+                app = FastAPI()
+                @app.get("/x", dependencies=[Depends(deps.check)])
+                def x(): ...
+                """,
+        },
+    )
+    (route,) = model.routes
+    ids = [use.target.id for use in model.dependencies.route_deps(route)]
+    if expected is None:
+        assert ids != ["pkg.legacy.deps:check"]
+        assert all(i.startswith("unresolved:") for i in ids), ids
+    else:
+        assert ids == expected

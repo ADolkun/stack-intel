@@ -107,7 +107,9 @@ _OTHER: _Verdict = ("other", None)
 # later rebind with `global` (`router_rebound`).
 _ROUTER_KINDS = frozenset({"router", "router_rebound"})
 # Verdicts that may denote a router: a local one, or one the graph resolves.
-ROUTERISH_KINDS = frozenset({"router", "router_rebound", "import", "call", "unresolved"})
+ROUTERISH_KINDS = frozenset({"router", "router_rebound", "import", "star", "call", "unresolved"})
+# Verdicts of a name an import binds, or may have rebound.
+_IMPORT_KINDS = frozenset({"import", "star"})
 # Values that are provably not a router instance.
 _NOT_ROUTER_VALUES = (
     ast.Constant,
@@ -200,6 +202,18 @@ def _bound_by(results: list[dict[str, _Verdict | None]]) -> tuple[dict[str, _Ver
             bound[name] = _join_known(bound.get(name), value)
             counts[name] = counts.get(name, 0) + 1
     return bound, counts
+
+
+def _attribute_verdict(base: _Verdict, attr: str) -> _Verdict:
+    if base[0] in _ROUTER_KINDS and attr == "router":
+        return base  # `app.router` is the app's own router
+    if base[0] == "module":
+        return ("import", base[1], attr)
+    if base[0] == "import":
+        return ("import", base[1], f"{base[2]}.{attr}")
+    if base[0] == "star":
+        return ("star", base[1], f"{base[2]}.{attr}", _attribute_verdict(base[3], attr))
+    return _UNRESOLVED
 
 
 def _join_known(a: _Verdict | None, b: _Verdict | None) -> _Verdict | None:
@@ -431,6 +445,8 @@ class RouterBases:
       ``class``, a name bound nowhere);
     - ``import``: ``(module, dotted name)`` bound by an import, or an attribute
       of an imported module;
+    - ``star``: ``(module, dotted name, verdict before)`` for a name bound before
+      ``from module import *``, which rebinds it when the module exports it;
     - ``module``: a name bound to a module object;
     - ``param``: a function parameter;
     - ``call``: the result of a call the graph resolves through the callee's returns;
@@ -680,14 +696,7 @@ class RouterBases:
                 return _UNRESOLVED
             return self._lookup(value.id, scope)
         if isinstance(value, ast.Attribute):
-            base = self._eval(value.value, scope, shadow, depth + 1)
-            if base[0] in _ROUTER_KINDS and value.attr == "router":
-                return base  # `app.router` is the app's own router
-            if base[0] == "module":
-                return ("import", base[1], value.attr)
-            if base[0] == "import":
-                return ("import", base[1], f"{base[2]}.{value.attr}")
-            return _UNRESOLVED
+            return _attribute_verdict(self._eval(value.value, scope, shadow, depth + 1), value.attr)
         if isinstance(value, ast.IfExp):
             return _join(
                 self._eval(value.body, scope, shadow, depth + 1), self._eval(value.orelse, scope, shadow, depth + 1)
@@ -849,7 +858,7 @@ class RouterBases:
     def _on_method_reference(self, ref: ast.Attribute, scope: _Scope, expr_ctx: ExprCtx) -> None:
         """``router.get`` (or another router method) not called where written."""
         base = self._eval(ref.value, scope, expr_ctx.shadow)
-        if base[0] in _ROUTER_KINDS or base[0] == "import":
+        if base[0] in _ROUTER_KINDS or base[0] in _IMPORT_KINDS:
             self.events.append(RouterEscape(base, ref, ref, self._context(scope, expr_ctx), self._next_seq()))
 
     def _on_call(self, call: ast.Call, scope: _Scope, expr_ctx: ExprCtx) -> None:
@@ -965,7 +974,7 @@ class RouterBases:
             verdict = self._eval(value, scope, shadow)
             # A parameter may hold a router the caller passed: the graph follows it
             # through each call running the function.
-            if verdict[0] in _ROUTER_KINDS or verdict[0] in ("import", "param"):
+            if verdict[0] in _ROUTER_KINDS or verdict[0] in _IMPORT_KINDS or verdict[0] == "param":
                 seq = self._next_seq()
                 self.escape_args[seq] = arg
                 self.events.append(RouterEscape(verdict, call, func, ctx, seq))
@@ -982,14 +991,14 @@ class RouterBases:
             for node in ast.walk(target):
                 if isinstance(node, ast.Attribute) and node.attr in MUTATED_ATTRIBUTES:
                     owner = self._eval(node.value, scope)
-                    if owner[0] in _ROUTER_KINDS or owner[0] == "import":
+                    if owner[0] in _ROUTER_KINDS or owner[0] in _IMPORT_KINDS:
                         self.events.append(RouterEscape(owner, stmt, node, self._context(scope), self._next_seq()))
 
     def _router_state(self, value: ast.expr, scope: _Scope, shadow: frozenset[str] = frozenset()) -> _Verdict | None:
         """The router whose ``.dependencies`` or ``.routes`` list ``value`` is."""
         if isinstance(value, ast.Attribute) and value.attr in ALIASED_ATTRIBUTES:
             owner = self._eval(value.value, scope, shadow)
-            if (owner[0] in ROUTERISH_KINDS and owner[0] != "unresolved") or owner[0] == "import":
+            if owner[0] in ROUTERISH_KINDS and owner[0] != "unresolved":
                 return owner
         return None
 
@@ -1328,9 +1337,16 @@ class RouterBases:
         source = resolve_relative(self.module.name, self.module.is_package, stmt.level or 0, stmt.module)
         for alias in stmt.names:
             if alias.name == "*":
+                self._star_rebinds(source, scope)
                 continue
             verdict = ("import", source, alias.name) if source is not None else _UNRESOLVED
             self._bind(alias.asname or alias.name, verdict, scope)
+
+    def _star_rebinds(self, source: str | None, scope: _Scope) -> None:
+        """``from source import *`` may rebind every name bound in ``scope`` so far. Which it
+        does depends on the source's exports, so the graph decides (``star`` verdicts)."""
+        for name, old in list(scope.state.items()):
+            self._bind(name, ("star", source, name, old) if source is not None else _UNRESOLVED, scope)
 
     def _run_compound(self, stmt: _Compound, scope: _Scope) -> None:
         """Loops, ``with``, ``try`` and ``match``."""

@@ -149,13 +149,15 @@ class NameResolver(Protocol):
 #   ("unresolved", None)            may be a router, cannot tell
 #   ("unreachable", None)           under `if TYPE_CHECKING:`
 #   ("import", module, name)        bound by `from module import name`
+#   ("star", module, name, before)  bound to `before`, then maybe rebound by `from module import *`
 #   ("module", module)              bound to a module object (`mod.router` bases)
 #   ("param", function_qualname, param_name)   a parameter, for escape analysis
 #   ("call", Located)               result of calling a module-level function
-RouterRef = (
+type RouterRef = (
     tuple[Literal["router", "router_rebound"], ast.Call]
     | tuple[Literal["other", "unresolved", "unreachable"], None]
     | tuple[Literal["import"], str, str]
+    | tuple[Literal["star"], str, str, RouterRef]
     | tuple[Literal["module"], str]
     | tuple[Literal["param"], str, str]
     | tuple[Literal["call"], Located]

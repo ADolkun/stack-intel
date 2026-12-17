@@ -438,6 +438,12 @@ def _codec(tp: Any) -> tuple[_Encode, _Decode]:
         return _exact(tp)
     if tp is Problem:
         return _encode_problem, _decode_problem
+    if isinstance(tp, typing.TypeAliasType):
+        # Looked up at use, so an alias that refers to itself is built once.
+        return (
+            lambda value, nodes: _codec(tp.__value__)[0](value, nodes),
+            lambda data, nodes: _codec(tp.__value__)[1](data, nodes),
+        )
     origin, args = typing.get_origin(tp), typing.get_args(tp)
     if origin is Literal:
         allowed = frozenset(args)

@@ -639,7 +639,7 @@ class _Builder:
         for module, analysis in analyses:
             facts = analysis.facts
             for name, verdict in facts.module_end.items():
-                if verdict[0] in ("router", "router_rebound", "import", "call", "module"):
+                if verdict[0] in ("router", "router_rebound", "import", "star", "call", "module"):
                     out.add((module, name))
             for qualname, verdict in facts.function_returns.items():
                 if verdict[0] not in ("other",):
@@ -1291,6 +1291,12 @@ class _Builder:
             for attr in parts[1:]:
                 results = [r for res in results for r in self._attribute(res, attr)]
             return results
+        if kind == "star":
+            _, source, dotted, before = ref
+            exported = self.ev.star_exports(source, dotted.split(".")[0])
+            kept = self.resolve(before, module, frame) if exported != "yes" else []
+            rebound = self.resolve(("import", source, dotted), module, frame) if exported != "no" else []
+            return kept + rebound
         if kind == "module":
             return [("module", ref[1])]
         if kind == "call":
@@ -2201,7 +2207,7 @@ class _Builder:
             reasons = self.why(module, router_bases.call_argument(event.call, 0, "router"), at, rest)
             ambiguous = " (it may be one of several routers)" if children else ""
             absent = self._not_captured(module, event) if not children else ""
-            key = self._limit(
+            limit = self._limit(
                 "unresolved_include",
                 file,
                 line,
@@ -2210,7 +2216,7 @@ class _Builder:
                 fix=None if children else self._capture_fix(module, event, at),
             )
             own = self._include_prefix(event, module, at, self.lookup(module, event.context.deferred_in, frame), frame)
-            self._unresolved_includes[(id(event), frame.key if frame else None)] = (key, own[1])
+            self._unresolved_includes[(id(event), frame.key if frame else None)] = (limit, own[1])
             if not children:
                 self.open_includes.add((parent.id, module, line))
             if not children or rest:

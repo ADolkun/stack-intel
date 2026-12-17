@@ -24,7 +24,7 @@ import ast
 import builtins
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from stack_intel import py_escapes
 from stack_intel.ast_nodes import start_position
@@ -35,6 +35,7 @@ from stack_intel.py_sources import ModuleScope
 # element True when the function may change that container in place.
 type LocalFound = tuple[Located, LocalLookup | None] | tuple[Located, LocalLookup | None, bool]
 type LocalLookup = Callable[[str], LocalFound | Unknown | None]
+type StarExport = Literal["yes", "no", "maybe"]
 
 _BUILTINS = frozenset(dir(builtins))
 # Binding kinds bound to a module, whose attributes are checked where they are defined.
@@ -255,12 +256,7 @@ class ValueEvaluator:
                     else "outside the package"
                 )
                 return [Unknown(f"star import from {where}", f"{source}.*")]
-            exports = self.sources.scope(source).exports()
-            if (
-                exports is not None
-                and name not in exports
-                and self.sources.changed_elsewhere(source, "__all__") is None
-            ):
+            if self.star_exports(source, name) == "no":
                 return []
             return self._import_member(source, name, reader=module, star=True)
         return [Unknown(f"binding kind {kind}", name)]
@@ -282,7 +278,9 @@ class ValueEvaluator:
             if not unbound:
                 return self._follow(targets)
             if star:
-                return []
+                # Without `__all__`, `*` binds a submodule imported anywhere before it.
+                sub = f"{source}.{name}"
+                return [ModuleRef(sub)] if self.sources.has_module(sub) else []
         if not star and self.sources.has_module(f"{source}.{name}"):
             return [ModuleRef(f"{source}.{name}")]
         if (unseen := self.sources.unseen_reason(f"{source}.{name}")) is not None:
@@ -337,17 +335,46 @@ class ValueEvaluator:
         module of its import cycle: which binding it sees at import depends on which of them Python imports
         first. A read after import is held to it too, since a function body or class body may run at import."""
         scope = self.sources.scope(module)
-        stars = sum(1 for star in scope.star_imports if self._may_export(star.imported_from, name))
+        stars = sum(1 for star in scope.star_imports if self.star_exports(star.imported_from, name) != "no")
         if len(scope.bindings.get(name, ())) + stars > 1 and self.sources.import_cycle(reader, module):
             return Unknown(IMPORT_CYCLE_REASON, f"{module}.{name}")
         return None
 
-    def _may_export(self, source: str | None, name: str) -> bool:
-        """Whether ``from source import *`` may bind ``name``: unless its exports are known and lack it."""
-        if source is None or self.sources.module(source) is None:
-            return True
-        exports = self.sources.scope(source).exports()
-        return exports is None or name in exports or self.sources.changed_elsewhere(source, "__all__") is not None
+    def star_exports(self, source: str | None, name: str) -> StarExport:
+        """Whether ``from source import *`` binds ``name``: ``yes`` when it surely does, as
+        ``from source import name`` would; ``no`` when it surely does not; else ``maybe``.
+
+        A literal ``__all__`` nothing else changes decides it. Without one, ``*`` takes
+        every public name of the module as it stands: one it binds unconditionally, one
+        its own star imports surely bind, and, as maybe, one it binds only on some paths,
+        one its star imports may bind, and a submodule, which is a public attribute of its
+        package once anything has imported it, which cannot be known statically."""
+        return self._star_exports(source, name, frozenset())
+
+    def _star_exports(self, source: str | None, name: str, seen: frozenset[str]) -> StarExport:
+        if source is None or source in seen or self.sources.module(source) is None:
+            return "maybe"
+        if self.sources.changed_elsewhere(source, "__all__") is not None:
+            return "maybe"
+        scope = self.sources.scope(source)
+        if scope.bindings.get("__all__"):
+            exports = scope.exports()
+            if exports is None:
+                return "maybe"
+            return "yes" if name in exports else "no"
+        if name.startswith("_"):
+            return "no"
+        bindings = scope.bindings.get(name, ())
+        if any(not b.conditional for b in bindings):
+            return "yes"
+        found: StarExport = "maybe" if bindings or self.sources.has_module(f"{source}.{name}") else "no"
+        for star in scope.star_imports:
+            inner = self._star_exports(star.imported_from, name, seen | {source})
+            if inner == "yes" and not star.conditional:
+                return "yes"
+            if inner != "no":
+                found = "maybe"
+        return found
 
     def _attribute(self, base: Target, attr: str, loc: Located) -> list[Target]:
         if isinstance(base, ModuleRef):
