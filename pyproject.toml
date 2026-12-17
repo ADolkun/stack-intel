@@ -51,6 +51,7 @@ dev = [
     "types-PyYAML>=6.0.12.20261122",
     "zizmor>=1.33.1",
     "twine>=7.0.0",
+    "pre-commit>=4.7.0",
 ]
 # The oracle tests run the locked FastAPI of the repository under analysis; its
 # include_router model depends on the version (live from 0.137, copy before).

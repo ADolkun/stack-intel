@@ -37,9 +37,9 @@ uvx stack-intel@latest init             # set it up
 
 - **Config.** It finds your FastAPI app, your TypeScript frontend and how it calls the API, and your docs and agent files, and writes `.stack-intel/config.toml`. Anything it cannot prove, it leaves out and tells you.
 - **Your agents.** A routing block in the instruction files you already have (`AGENTS.md`, `CLAUDE.md`), or in a new `AGENTS.md` when there is none; cards for subagents; the MCP server; and the Claude Code hooks. [More below](#built-for-your-agents).
-- **Your team.** Git hooks through lefthook, and a GitHub Actions job.
+- **Your team.** Git hooks through lefthook, or through pre-commit when the repository uses it, and a GitHub Actions job.
 
-Then it runs the first `doc-check` and prints the first 10 findings, each with its fix, and, when there are more, the command that lists them all. Fix them and commit. Each teammate runs `lefthook install` once per clone, and Claude Code asks each of you to approve the MCP server the first time.
+Then it runs the first `doc-check` and prints the first 10 findings, each with its fix, and, when there are more, the command that lists them all. Fix them and commit. Each teammate runs `lefthook install` once per clone (with pre-commit, `pre-commit install --hook-type pre-push`), and Claude Code asks each of you to approve the MCP server the first time.
 
 - **Agents and scripts:** `uvx stack-intel@latest init --yes` asks nothing. What it could not decide alone, it leaves out and prints as a table to paste.
 - **Leave pieces out:** `--skip agents,mcp,hooks,git-hooks,ci`, any of them.

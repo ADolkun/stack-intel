@@ -1,4 +1,4 @@
-"""The lefthook and CI recipes in docs/agents.md, the templates ``init`` writes, and this repository's own copies
+"""The lefthook, pre-commit and CI recipes in docs/agents.md, the templates ``init`` writes, and this repository's own copies
 of them."""
 
 from __future__ import annotations
@@ -69,6 +69,11 @@ def test_the_documented_recipes_are_the_templates() -> None:
     assert hooks == wiring_git.hooks_text(shown)
     assert main == wiring_git._MAIN_TEXT
     assert workflow == wiring_git.workflow_text(_shown_launcher(workflow), "main")
+
+
+def test_the_documented_pre_commit_entry_is_the_template() -> None:
+    (entry,) = _fences("Git hooks (pre-commit)", 1)
+    assert entry == "repos:\n" + wiring_git.pre_commit_text(_shown_launcher(entry), indent="  ")
 
 
 def test_the_main_config_shows_failures_and_output_only() -> None:
