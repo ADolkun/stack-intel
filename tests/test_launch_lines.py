@@ -46,14 +46,28 @@ WARM_S = 300.0
 needs_wheel = pytest.mark.skipif(not WHEEL_DIR, reason=f"{WHEEL_DIR_ENV} does not name a wheel directory")
 
 
+def _uv_env() -> dict[str, str]:
+    """The environment the lines run in: none of the caller's uv settings except where its Pythons are installed
+    (setup-uv moves them), and only uvx's directory and the system's on ``PATH``."""
+    uvx = shutil.which("uvx")
+    env = {key: value for key, value in os.environ.items() if not key.startswith("UV_")}
+    if installed := os.environ.get("UV_PYTHON_INSTALL_DIR"):
+        env["UV_PYTHON_INSTALL_DIR"] = installed
+    return env | {"UV_NO_CONFIG": "1", "PATH": f"{Path(uvx).parent if uvx else '/usr/bin'}:/usr/bin:/bin"}
+
+
 def _has_python_314() -> bool:
-    uv = shutil.which("uv")
-    return uv is not None and subprocess.run([uv, "python", "find", "3.14"], capture_output=True).returncode == 0
+    """Whether uvx finds a Python 3.14 without a download, the way the stand-in lines look for one."""
+    if shutil.which("uvx") is None:
+        return False
+    probe = "uvx -p 3.14 --offline python -c ''"
+    env = _uv_env() | {"UV_PYTHON_DOWNLOADS": "never"}
+    return subprocess.run(["/bin/sh", "-c", probe], capture_output=True, env=env, check=False).returncode == 0
 
 
 # The stand-in releases need no wheel of stack-intel: uv and a Python 3.14 it can find without a download.
 needs_uv = pytest.mark.skipif(
-    shutil.which("uvx") is None or not _has_python_314(), reason="uv or a Python 3.14 is missing"
+    not _has_python_314(), reason="uv or a Python 3.14 it finds without a download is missing"
 )
 
 
@@ -115,14 +129,11 @@ def _uv(root: Path) -> Uv:
     write(repo / ".stack-intel" / "config.toml", CONFIG)
     for argv in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "first"]):
         subprocess.run(["git", *argv], cwd=repo, check=True, capture_output=True)
-    env = {key: value for key, value in os.environ.items() if not key.startswith("UV_")}
-    env |= {
+    env = _uv_env() | {
         "UV_CACHE_DIR": str(root / "uv-cache"),
         "UV_FIND_LINKS": WHEEL_DIR,
-        "UV_NO_CONFIG": "1",
         "STACK_INTEL_CACHE_DIR": str(root / "cache"),
         "CLAUDE_PROJECT_DIR": str(repo),
-        "PATH": f"{Path(uvx).parent}:/usr/bin:/bin",
     }
     return Uv(repo, env, Launcher())
 
@@ -399,14 +410,11 @@ def stand_in(tmp_path: Path) -> Iterator[_StandIn]:
     root = tmp_path / "index"
     (root / "files").mkdir(parents=True)
     server, url = _serve(root)
-    env = {key: value for key, value in os.environ.items() if not key.startswith("UV_")}
-    env |= {
+    env = _uv_env() | {
         "UV_CACHE_DIR": str(tmp_path / "uv-cache"),
         "UV_DEFAULT_INDEX": url,
-        "UV_NO_CONFIG": "1",
         "UV_PYTHON_DOWNLOADS": "never",
         "STACK_INTEL_CACHE_DIR": str(tmp_path / "cache"),
-        "PATH": f"{Path(uvx).parent}:/usr/bin:/bin",
     }
     try:
         yield _StandIn(root, env)
