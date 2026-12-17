@@ -102,6 +102,28 @@ def test_a_failed_attempt_names_the_cause_and_is_not_retried(
     assert len(npm.calls) == 2
 
 
+def test_an_install_that_leaves_no_toolchain_does_not_say_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setattr(setup, "install", lambda *args, **kwargs: None)
+    assert not _find(tmp_path, FakeInstaller()).available
+    end = capsys.readouterr().err.splitlines()[-1]
+    assert re.fullmatch(r"stack-intel: TypeScript install failed after \d+\.\d s", end)
+
+
+def test_an_install_that_raises_says_it_failed_and_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    def broken(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(setup, "install", broken)
+    with pytest.raises(RuntimeError, match="boom"):
+        _find(tmp_path, FakeInstaller())
+    end = capsys.readouterr().err.splitlines()[-1]
+    assert re.fullmatch(r"stack-intel: TypeScript install failed after \d+\.\d s", end)
+
+
 def test_a_missing_installer_is_the_cause(tmp_path: Path) -> None:
     toolchain = provision.find_toolchain(
         tmp_path / "repo", env=_env(tmp_path), which=lambda name: NODE if name == "node" else None, run=FakeInstaller()

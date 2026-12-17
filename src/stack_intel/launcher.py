@@ -416,7 +416,8 @@ def python_for(root: Path, config: Config | None) -> str:
 def prove(launcher: Launcher) -> str | None:
     """Run ``FETCH`` once, which also fills uv's cache, so the hooks work from the first edit; None when it
     learns the newest version, else uv's first error line. A cold run downloads the release and its locked
-    set, which can take a minute, so it says on standard error what it is doing and how long it took."""
+    set, which can take a minute, so it says on standard error what it is doing and how long it took; the
+    error itself is ``init``'s to print, once, on standard output."""
     if shutil.which("uvx") is None or shutil.which("uv") is None:
         return "uv or uvx is not on PATH (install uv: https://docs.astral.sh/uv/)"
     if os.environ.get("UV_OFFLINE", "").lower() in _TRUE_VALUES:
@@ -445,7 +446,7 @@ def prove(launcher: Launcher) -> str | None:
         error = _first_error(out.stderr or out.stdout) or (
             f"learning the newest release ({_LEARN}) exited {out.returncode}"
         )
-    print(printable(f"{_PROG}: the latest release did not start ({_seconds(started)}): {error}"), file=sys.stderr)
+    print(f"{_PROG}: the latest release did not start after {_seconds(started)}; the reason is below", file=sys.stderr)
     return error
 
 

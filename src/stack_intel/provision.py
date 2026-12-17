@@ -102,12 +102,16 @@ def find_toolchain(
     elif owner:
         print(f"stack-intel: installing TypeScript into {target} (first use, one time)", file=sys.stderr)
         started = time.perf_counter()
-        _install(attempt, env, which, run)
-        took = f"{time.perf_counter() - started:.1f} s"
-        if attempt.failure is None:
-            print(f"stack-intel: TypeScript installed in {took}", file=sys.stderr)
-        else:
-            print(f"stack-intel: TypeScript install failed after {took}", file=sys.stderr)
+        installed = False
+        try:
+            _install(attempt, env, which, run)
+            found = probe() if attempt.failure is None else _failed(toolchain, problem, attempt.failure)
+            installed = found.available
+            return found
+        finally:
+            took = f"{time.perf_counter() - started:.1f} s"
+            done = f"installed in {took}" if installed else f"install failed after {took}"
+            print(f"stack-intel: TypeScript {done}", file=sys.stderr)
     elif not background:
         attempt.done.wait()
     if not attempt.done.is_set():

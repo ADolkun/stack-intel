@@ -327,10 +327,13 @@ def _plan(state: _Run, skip: set[str], add: set[str]) -> repo_wiring.Setup:
     if text := state.new_config_text():
         setup.pending[CONFIG_REL] = repo_wiring.Change(CONFIG_REL, text)
     _record(state, setup)
+    unshown = ""
     if any(piece.name not in skip and _kept(piece, setup, add) for piece in repo_wiring.PIECES):
         choice = launcher.choose(state.root, state.files, setup.config)
         setup.launcher, setup.no_launcher = choice.launcher, choice.reason
         setup.notes.extend(choice.notes)
+        # A launcher that did not start: why is said under each piece skipped for it, else in Notes.
+        unshown = "" if choice.notes else choice.reason
     for piece in repo_wiring.PIECES:
         if (reason := piece.applies(setup)) is not None:
             state.skipped.append((piece.name, reason))
@@ -342,6 +345,8 @@ def _plan(state: _Run, skip: set[str], add: set[str]) -> repo_wiring.Setup:
             state.skipped.append((piece.name, setup.no_launcher))
         else:
             state.planned.append(piece)
+    if unshown and unshown not in (reason for _, reason in state.skipped):
+        setup.notes.append(f"{unshown[0].upper()}{unshown[1:]}")
     setup.pieces = frozenset(piece.name for piece in state.planned)
     for piece in state.planned:
         for change in piece.plan(setup):

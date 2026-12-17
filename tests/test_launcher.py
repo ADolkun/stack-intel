@@ -497,6 +497,11 @@ def proof_env(monkeypatch: pytest.MonkeyPatch, fake_uvx: Path, tmp_path: Path, *
         monkeypatch.setenv(name, value)
 
 
+NOT_STARTED = (
+    "the newest release does not start with uvx -p 3.14: No solution found when resolving tool "
+    "dependencies: Because attrs==21.1.0 was yanked"
+)
+DID_NOT_START = r"stack-intel init: the latest release did not start after \d+\.\d s; the reason is below"
 CHECKING = (
     "stack-intel init: checking that the latest release starts (the first run downloads it and its locked "
     "dependencies)…"
@@ -573,9 +578,7 @@ def test_a_failed_proof_gives_uvs_error(
     )
     assert printed == f"{CHECKING}\n"
     assert lines[1:] == [lines[-1]]
-    assert (
-        took(lines[-1], rf"stack-intel init: the latest release did not start \((?P<s>)\): {re.escape(error)}") >= 0.1
-    )
+    assert took(lines[-1], DID_NOT_START.replace(r"\d+\.\d s", "(?P<s>)")) >= 0.1
 
 
 def test_a_proof_that_cannot_start_prints_nothing(
@@ -962,20 +965,42 @@ def test_a_build_from_a_checkout_writes_the_launched_pieces(
     assert recorded(repo) == "1.0.0"
 
 
+@pytest.mark.parametrize("args", [("--yes",), ("--dry-run",), ()], ids=["yes", "dry-run", "no-terminal"])
 def test_a_launcher_that_does_not_start_skips_only_the_launched_pieces(
+    release: Release,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    args: tuple[str, ...],
+) -> None:
+    """uv's error is said once, on standard output, below the line on standard error that points to it."""
+    monkeypatch.setenv("FAILS", "1")
+    monkeypatch.setenv("FAIL_MESSAGE", YANKED)
+    repo = repo_with_readme(tmp_path)
+    init(repo, *args)
+    out, err = capsys.readouterr()
+    assert f"Skipped\n  mcp: {NOT_STARTED}" in out
+    assert re.fullmatch(DID_NOT_START, err.splitlines()[1])
+    assert (out + err).count("attrs==21.1.0 was yanked") == 1
+    assert not (repo / ".mcp.json").exists()
+    if args == ("--yes",):
+        assert (repo / "AGENTS.md").exists()
+        assert recorded(repo) == "1.0.0"
+
+
+def test_a_launcher_that_does_not_start_is_noted_when_no_piece_is_skipped_for_it(
     release: Release, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("FAILS", "1")
     monkeypatch.setenv("FAIL_MESSAGE", YANKED)
     repo = repo_with_readme(tmp_path)
-    assert init(repo, "--yes") == 0
-    out = capsys.readouterr().out
-    assert (
-        "  mcp: the newest release does not start with uvx -p 3.14: No solution found when resolving tool "
-        "dependencies: Because attrs==21.1.0 was yanked"
-    ) in out
-    assert (repo / "AGENTS.md").exists() and not (repo / ".mcp.json").exists()
-    assert recorded(repo) == "1.0.0"
+    assert init(repo, "--yes", "--skip", "mcp") == 0
+    out, err = capsys.readouterr()
+    assert "  mcp: --skip" in out
+    notes = out[out.index("\nNotes\n") :]
+    assert f"  {NOT_STARTED[0].upper()}{NOT_STARTED[1:]}" in notes
+    assert re.fullmatch(DID_NOT_START, err.splitlines()[1])
+    assert (out + err).count("attrs==21.1.0 was yanked") == 1
 
 
 def test_a_later_run_with_nothing_present_proves_nothing(
