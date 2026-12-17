@@ -45,7 +45,7 @@ CHECK_ARGS = "doc-check"
 IMPACT_SUMMARY = 'doc-impact --base "origin/$BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"'
 # The refs of this repository's own CI (`.github/workflows/ci.yml`); a test keeps them equal.
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
-SETUP_UV = "astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1"
+SETUP_UV = "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2"
 
 # The configs lefthook 2.3.2 reads, in its order: it reads the first that exists and ignores the rest.
 _LEFTHOOK_CONFIGS = tuple(
