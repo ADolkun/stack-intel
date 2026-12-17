@@ -3076,3 +3076,55 @@ def test_an_include_of_one_of_several_routers_says_the_routes_may_come_from_eith
     assert "missing" not in include.message
     assert "may come from any of them" in include.message
     assert sorted(r.path for r in model.routes) == ["/legacy/u", "/new/u"]
+
+
+def test_a_del_of_a_local_name_leaves_the_module_name_alone(tmp_path: Path) -> None:
+    model = build(
+        tmp_path,
+        {
+            "pkg/deps.py": "from fastapi import APIRouter\nrouter = APIRouter(prefix='/d')\n@router.get('/x')\ndef x(): ...\n"
+            "def cleanup(items):\n    for router in items:\n        del router\n"
+            "class Holder:\n    router = 1\n    del router\n",
+            "pkg/main.py": "from fastapi import FastAPI\nfrom pkg.deps import router\napp = FastAPI()\napp.include_router(router)\n",
+        },
+    )
+    assert [(r.method, r.path) for r in model.routes] == [("GET", "/d/x")]
+    assert limits(model) == []
+
+
+def test_a_del_of_a_local_name_leaves_a_dependency_resolved(tmp_path: Path) -> None:
+    model = build(
+        tmp_path,
+        {
+            "pkg/deps.py": "def get_db(): ...\ndef cleanup():\n    get_db = None\n    del get_db\n",
+            "pkg/main.py": "from fastapi import Depends, FastAPI\nfrom pkg.deps import get_db\napp = FastAPI()\n"
+            "@app.get('/x', dependencies=[Depends(get_db)])\ndef x(): ...\n",
+        },
+    )
+    (route,) = model.routes
+    assert [use.target.id for use in model.dependencies.route_deps(route)] == ["pkg.deps:get_db"]
+
+
+@pytest.mark.parametrize(
+    "deleter",
+    ["if True:\n    del router\n", "def drop():\n    global router\n    del router\n"],
+    ids=["module-level-block", "global-in-a-function"],
+)
+def test_a_del_at_module_level_or_under_global_may_remove_the_name(tmp_path: Path, deleter: str) -> None:
+    model = build(
+        tmp_path,
+        {
+            "pkg/deps.py": "from fastapi import APIRouter\nrouter = APIRouter(prefix='/d')\n@router.get('/x')\ndef x(): ...\n"
+            + deleter,
+            "pkg/main.py": "from fastapi import FastAPI\nfrom pkg.deps import router\napp = FastAPI()\napp.include_router(router)\n",
+        },
+    )
+    assert ("unresolved_include", "pkg/main.py", 4) in limits(model)
+
+
+def test_an_include_of_a_router_and_an_unresolved_candidate_lists_no_routes_and_says_so(tmp_path: Path) -> None:
+    model = build(tmp_path, _star_main("__all__ = [n for n in ['router']]\n", _LEGACY_THEN_STAR))
+    assert model.routes == ()
+    (include,) = (p for p in model.limitations if p.kind == "unresolved_include")
+    assert "listed" not in include.message
+    assert "missing" in include.message

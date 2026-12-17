@@ -2274,7 +2274,7 @@ class _Builder:
             reasons = self.why(module, router_bases.call_argument(event.call, 0, "router"), at, rest)
             outcome = (
                 "; the routes listed for this include may come from any of them, and which one is not decided"
-                if children
+                if children and not rest
                 else ", so its routes are missing here"
             )
             absent = self._not_captured(module, event) if not children else ""
