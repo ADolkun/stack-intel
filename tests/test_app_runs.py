@@ -725,6 +725,12 @@ FASTAPI_COMMANDS = {
     "path-and-app": ("fastapi run svc/main.py --app api", ("", "svc/main.py", "api", "command")),
     "root-path-value": ("fastapi run --root-path /api", ("", "", "app", "fastapi-default")),
     "default": ("fastapi run --host 0.0.0.0 --proxy-headers", ("", "", "app", "fastapi-default")),
+    "run-takes-workers": ("fastapi run --workers 2 svc/main.py", ("", "svc/main.py", "app", "command")),
+    "dev-takes-reload-dir": ("fastapi dev --reload-dir svc svc/main.py", ("", "svc/main.py", "app", "command")),
+    "run-has-no-reload-dir": ("fastapi run --reload-dir app app/main.py", (None, "", "", "command")),
+    "dev-has-no-workers": ("fastapi dev --workers 2 app/main.py", (None, "", "", "command")),
+    "help": ("fastapi run --help app/main.py", (None, "", "", "command")),
+    "short-help": ("fastapi dev -h", (None, "", "", "command")),
 }
 
 

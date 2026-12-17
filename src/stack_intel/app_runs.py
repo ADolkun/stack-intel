@@ -77,13 +77,11 @@ _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ash"})
 _DIR_OPTIONS = frozenset({"--app-dir", "--chdir"})
 # The files fastapi run without a path or an entrypoint serves the first of (fastapi_cli/discover.py).
 _FASTAPI_DEFAULTS = ("main.py", "app.py", "api.py", "app/main.py", "app/app.py", "app/api.py")
-# The options of fastapi-cli's run and dev commands (fastapi_cli/cli.py), with a value and without one.
-_FASTAPI_VALUES = frozenset(
-    {"--host", "--port", "--reload-dir", "--workers", "--root-path", "--app", "--entrypoint", "--forwarded-allow-ips"}
-)
-_FASTAPI_FLAGS = frozenset(
-    {"--reload", "--no-reload", "--proxy-headers", "--no-proxy-headers", "--verbose", "-v", "-h", "--help"}
-)
+# The options of fastapi-cli's run and dev commands (fastapi_cli/cli.py) that take a value, and the flags.
+# --help and -h print help and exit, so neither is a flag here.
+_FASTAPI_SHARED = frozenset({"--host", "--port", "--root-path", "--app", "--entrypoint", "--forwarded-allow-ips"})
+_FASTAPI_VALUES = {"run": _FASTAPI_SHARED | {"--workers"}, "dev": _FASTAPI_SHARED | {"--reload-dir"}}
+_FASTAPI_FLAGS = frozenset({"--reload", "--no-reload", "--proxy-headers", "--no-proxy-headers", "--verbose", "-v"})
 # Options that put a directory on a server's import path (gunicorn's --pythonpath, granian's --working-dir).
 _PATH_OPTIONS = _DIR_OPTIONS | {"--pythonpath", "--working-dir"}
 _SPEC = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_]\w*")
@@ -431,12 +429,12 @@ def segment_refs(
         at = names.index("fastapi")
         if words[at + 1 : at + 2] not in (["run"], ["dev"]):
             return
-        yield _fastapi_ref(words[at + 2 :], anchor, where, file)
+        yield _fastapi_ref(words[at + 1], words[at + 2 :], anchor, where, file)
 
 
-def _fastapi_options(args: Sequence[str]) -> tuple[list[str], dict[str, str]] | None:
-    """The positional arguments and the option values of ``fastapi run|dev``; None for an option it does not
-    take or one init does not read."""
+def _fastapi_options(command: str, args: Sequence[str]) -> tuple[list[str], dict[str, str]] | None:
+    """The positional arguments and the option values of ``fastapi run`` or ``fastapi dev`` (``command``);
+    None for an option it does not take, which stops it, or ``--help``."""
     positional: list[str] = []
     values: dict[str, str] = {}
     at = 0
@@ -449,7 +447,7 @@ def _fastapi_options(args: Sequence[str]) -> tuple[list[str], dict[str, str]] | 
             positional.append(word)
         elif option in _FASTAPI_FLAGS and not equals:
             pass
-        elif option in _FASTAPI_VALUES:
+        elif option in _FASTAPI_VALUES[command]:
             if not equals:
                 at += 1
                 if at == len(args):
@@ -462,7 +460,7 @@ def _fastapi_options(args: Sequence[str]) -> tuple[list[str], dict[str, str]] | 
     return positional, values
 
 
-def _fastapi_ref(args: Sequence[str], anchor: str | None, where: str, file: str) -> RunRef:
+def _fastapi_ref(command: str, args: Sequence[str], anchor: str | None, where: str, file: str) -> RunRef:
     """What ``fastapi run|dev`` serves, in fastapi-cli's order (``cli.py`` ``_run``): a path argument or
     ``--app`` first, then ``--entrypoint`` (a ``module:attribute`` imported from the working directory), then
     ``[tool.fastapi] entrypoint`` in the working directory's ``pyproject.toml``, then the first of ``main.py``,
@@ -471,7 +469,7 @@ def _fastapi_ref(args: Sequence[str], anchor: str | None, where: str, file: str)
     and ``--app`` without a path, which names the attribute of the module found by that last search, run an
     app init cannot name."""
     unknown = RunRef(where, file, None, "", "")
-    read = _fastapi_options(args)
+    read = _fastapi_options(command, args)
     if read is None or len(read[0]) > 1:
         return unknown
     positional, values = read
