@@ -6,11 +6,13 @@ from __future__ import annotations
 import builtins
 import io
 import json
+import os
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+import fake_uvx
 import pytest
 from fixture_repo import (
     BACKEND_ONLY_CONFIG,
@@ -274,6 +276,64 @@ def test_a_dry_run_with_every_real_piece_plans_them_and_writes_nothing(
     assert "  ci: not a GitHub repository" in out
     assert init(repo, "--yes", "--skip", "bogus") == 2
     assert "(pieces: agents, mcp, hooks, git-hooks, ci)" in capsys.readouterr().err
+
+
+# ── What a run says on standard error ───────────────────────────────────
+
+
+@pytest.fixture
+def slow_uvx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """``isolated``, with the real proof through a fake uvx that takes a while, as a cold download does."""
+    hermetic_git(monkeypatch, tmp_path / "home")
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "cache"))
+    monkeypatch.setattr(repo_init, "_interactive", lambda: False)
+    monkeypatch.setattr(launcher, "running_version", lambda: "1.0.0")
+    monkeypatch.setattr(repo_wiring, "PIECES", (repo_wiring.AgentsPiece(),))
+    bin_dir = fake_uvx.install(tmp_path / "bin")
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setenv("UVX_LOG", str(tmp_path / "uvx.log"))
+    monkeypatch.setenv("STACK_INTEL_CACHE_DIR", str(tmp_path / "uv-cache"))
+    monkeypatch.setenv("SLEEP", "0.1")
+    return tmp_path
+
+
+def _timed_phases(err: str) -> list[str]:
+    lines = err.splitlines()
+    rows = [line.split() for line in lines[lines.index("timings:") + 1 :]]
+    return [" ".join(row[: row.index("s") - 1]) for row in rows]
+
+
+INIT_PHASES = ["list files", "detect", "plan", "launcher proof", "write", "doc-sync", "first check"]
+
+
+def test_progress_and_timings_go_to_standard_error_and_leave_standard_output_as_it_was(
+    slow_uvx: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plain, timed = with_docs(slow_uvx / "plain"), with_docs(slow_uvx / "timed")
+    assert init(plain, "--yes") == 0
+    first = capsys.readouterr()
+    assert init(timed, "--yes", "--timings") == 0
+    second = capsys.readouterr()
+    assert second.out.replace(str(timed), str(plain)) == first.out
+    assert "stack-intel init: checking that the latest release starts" not in first.out
+    assert "timings:" not in first.out + first.err
+    progress = [line for line in first.err.splitlines() if line.startswith("stack-intel init: ")]
+    assert progress[0].startswith("stack-intel init: checking that the latest release starts (the first run")
+    assert re.fullmatch(r"stack-intel init: stack-intel 1\.0\.1 started in \d+\.\d s", progress[1])
+    phases = _timed_phases(second.err)
+    assert phases[: len(INIT_PHASES)] == INIT_PHASES, "each phase once, in order"
+    assert "agent report" in phases[len(INIT_PHASES) : -1], "the first check's own phases, after it"
+    assert phases[-1] == "total"
+
+
+def test_a_dry_run_times_the_phases_it_runs(slow_uvx: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = with_docs(slow_uvx / "repo")
+    before = snapshot(repo)
+    assert init(repo, "--dry-run", "--timings") == 0
+    assert snapshot(repo) == before
+    phases = _timed_phases(capsys.readouterr().err)
+    assert phases[:5] == ["list files", "detect", "plan", "launcher proof", "first check"]
+    assert "write" not in phases and "doc-sync" not in phases
 
 
 # ── Ambiguities: a detector that leaves a table out with candidates ─────
