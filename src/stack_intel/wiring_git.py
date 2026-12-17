@@ -1,10 +1,13 @@
-"""The ``git-hooks`` and ``ci`` pieces of ``init``: lefthook's two commands and the GitHub workflow.
+"""The ``git-hooks`` and ``ci`` pieces of ``init``: two git hooks, through lefthook or pre-commit, and the GitHub
+workflow.
 
 ``git-hooks`` writes ``.stack-intel/lefthook.yml``, wholly ``init``'s, and adds
 it to the ``extends`` of the repository's lefthook config, never beside it: a
 second config file would hide the first. After the writes it runs ``lefthook
 install`` when that is safe (``_install_blocker``); otherwise the command is a
-next step with the reason.
+next step with the reason. A repository with a ``.pre-commit-config.yaml`` and
+no lefthook config gets a ``repo: local`` entry in that file instead, added as
+text so every other byte stays (``_pre_commit_plan``).
 
 ``ci`` writes ``.github/workflows/stack-intel.yml``. On a later run a workflow
 that equals one an earlier release wrote (``template_snapshots``) is replaced
@@ -25,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
+from packaging.version import InvalidVersion, Version
 
 from stack_intel import agent_json, git_history, launcher, template_snapshots
 from stack_intel.launcher import Launcher
@@ -32,6 +36,8 @@ from stack_intel.wiring_plan import Change, Setup, appended
 
 LEFTHOOK_REL = ".stack-intel/lefthook.yml"
 LEFTHOOK_MAIN = "lefthook.yml"
+PRE_COMMIT_REL = ".pre-commit-config.yaml"
+PRE_COMMIT_KIND = "pre-commit"
 WORKFLOW_REL = ".github/workflows/stack-intel.yml"
 WORKFLOWS_DIR = ".github/workflows"
 IMPACT_ARGS = "doc-impact --staged --fail-on-broken"
@@ -148,10 +154,8 @@ def _extends_entry(rel: str) -> str:
 
 
 def _hook_managers(root: Path) -> str | None:
-    """What runs the repository's git hooks other than lefthook, as the repository itself configures it. A
+    """What runs the repository's git hooks other than lefthook and pre-commit, as the repository itself configures it. A
     ``core.hooksPath`` of the user's own config says nothing about the repository."""
-    if os.path.lexists(root / ".pre-commit-config.yaml"):
-        return "pre-commit (.pre-commit-config.yaml)"
     if (root / ".husky").is_dir():
         return "husky (.husky/)"
     if (hooks_path := _git(root, "config", "--local", "--get", "core.hooksPath")) is not None:
@@ -206,14 +210,326 @@ def _first_line(text: str) -> str:
     return next((line.strip() for line in text.splitlines() if line.strip()), "")
 
 
+# pre-commit 3.2.0 named the stages after git's hooks (`pre-commit`, `pre-push`); 4.4.0 added `unsupported` as
+# another name for `system`, which 4.7.0 still takes without a warning.
+_STAGE_NAMES = Version("3.2.0")
+_UNSUPPORTED = Version("4.4.0")
+_LEGACY_STAGES = {"commit": "pre-commit", "push": "pre-push", "merge-commit": "pre-merge-commit"}
+_IMPACT_WORD = re.compile(r"(?<![\w-])doc-impact(?![\w-])")
+# What marks a hook script pre-commit wrote, as its `install_uninstall.is_our_script` reads it (4.7.0).
+_PRE_COMMIT_HASHES = (
+    b"138fd403232d2ddd5efb44317e38bf03",
+    b"4d9958c90bc262f47553e2c073f14cfe",
+    b"d8ee923c46731b42cd95cc869add4062",
+    b"49fd668cb42069aa1b6048464be5d395",
+    b"79f09a650522a87b0da915d0d983b2de",
+    b"e358c9dae00eac5d06b38dfdb1e33a8c",
+)
+_COMMENT = re.compile(r"#[^\n]*")
+
+
+def pre_commit_text(value: Launcher, language: str = "system", indent: str = "", newline: str = "\n") -> str:
+    """The ``repo: local`` entry, its ``-`` at ``indent``. pre-commit splits ``entry`` with ``shlex`` and runs
+    no shell, then appends ``args``: each line is ``sh -c``'s one argument, in a block scalar, so it needs no
+    quoting at either level and stays on one line, where a later ``init`` moves its launcher."""
+    lines = ["- repo: local", "  hooks:"]
+    for name, line, stage in (
+        ("doc-impact", value.git_hook(IMPACT_ARGS), "pre-commit"),
+        ("doc-check", value.git_hook(CHECK_ARGS, quiet=True), "pre-push"),
+    ):
+        lines += [
+            f"    - id: stack-intel-{name}",
+            f"      name: stack-intel {name}",
+            "      entry: sh -c",
+            "      args:",
+            "        - |-",
+            f"          {line}",
+            f"      language: {language}",
+            "      always_run: true",
+            "      pass_filenames: false",
+            f"      stages: [{stage}]",
+        ]
+    return "".join(f"{indent}{line}{newline}" for line in lines)
+
+
+def pre_commit_entry(value: Launcher) -> object:
+    """The entry as data, as a release's snapshot stores it (kind ``pre-commit``)."""
+    return yaml.safe_load(pre_commit_text(value))[0]
+
+
+def _moved(value: object, at: Launcher) -> object:
+    if isinstance(value, str):
+        return launcher.move(value, at)
+    if isinstance(value, dict):
+        return {key: _moved(item, at) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_moved(item, at) for item in value]
+    return value
+
+
+def _one_language(entry: object) -> object:
+    """``entry`` with ``unsupported`` read as ``system``: ``init`` writes either, as the file's minimum asks."""
+    if not isinstance(entry, dict) or not isinstance(hooks := entry.get("hooks"), list):
+        return entry
+    same = [
+        {**hook, "language": "system"} if isinstance(hook, dict) and hook.get("language") == "unsupported" else hook
+        for hook in hooks
+    ]
+    return {**entry, "hooks": same}
+
+
+def pre_commit_state(entry: object, at: Launcher) -> str | None:
+    """``"current"`` when ``entry``, its launchers moved to ``at``, is the entry ``init`` writes now,
+    ``"earlier"`` when it is one an earlier release wrote, None when someone edited it."""
+    seen = _one_language(_moved(entry, at))
+    if seen == pre_commit_entry(at):
+        return "current"
+    if any(seen == _moved(form, at) for form in template_snapshots.entries(PRE_COMMIT_KIND)):
+        return "earlier"
+    return None
+
+
+def _uses_pre_commit(setup: Setup) -> bool:
+    """Whether pre-commit runs the git hooks ``init`` adds: a lefthook config wins."""
+    return _main_config(setup) is None and _exists(setup, PRE_COMMIT_REL)
+
+
+def _pre_commit_data(text: str | None) -> dict[object, object] | None:
+    try:
+        data = yaml.safe_load(text) if text is not None else None
+    except yaml.YAMLError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _declared_minimum(data: dict[object, object]) -> Version | None:
+    raw = data.get("minimum_pre_commit_version")
+    try:
+        return Version(str(raw)) if raw is not None else None
+    except InvalidVersion:
+        return None
+
+
+def _language(data: dict[object, object]) -> str:
+    minimum = _declared_minimum(data)
+    return "unsupported" if minimum is not None and minimum >= _UNSUPPORTED else "system"
+
+
+def _repos(data: dict[object, object]) -> list[object]:
+    repos = data.get("repos")
+    return repos if isinstance(repos, list) else []
+
+
+def _hooks(item: object) -> list[dict[object, object]]:
+    hooks = item.get("hooks") if isinstance(item, dict) else None
+    return [hook for hook in hooks if isinstance(hook, dict)] if isinstance(hooks, list) else []
+
+
+def _command(hook: dict[object, object]) -> str:
+    args = hook.get("args")
+    return " ".join(str(part) for part in [hook.get("entry", ""), *(args if isinstance(args, list) else [])])
+
+
+def _is_inits(hook: dict[object, object]) -> bool:
+    """A doc-impact hook with ``init``'s launcher, under any id: its line runs ``"$@" doc-impact``, which
+    ``_RUNS`` does not read as stack-intel."""
+    command = _command(hook)
+    return _IMPACT_WORD.search(command) is not None and launcher.without_launchers(command) != command
+
+
+def _inits_entry(data: dict[object, object]) -> int | None:
+    """The index in ``repos`` of the entry that holds ``init``'s doc-impact hook."""
+    return next((i for i, item in enumerate(_repos(data)) if any(map(_is_inits, _hooks(item)))), None)
+
+
+def _runs_impact(data: dict[object, object]) -> bool:
+    return any(_is_inits(hook) or _runs(_command(hook), "doc-impact") for item in _repos(data) for hook in _hooks(item))
+
+
+def _block_repos(text: str) -> yaml.SequenceNode | None:
+    """The top-level ``repos`` list of ``text`` when it is a block list ``init`` may edit as text: no flow style,
+    and no anchor, tag or alias on it."""
+    try:
+        node = yaml.compose(text, Loader=yaml.SafeLoader)
+    except yaml.YAMLError:
+        return None
+    pair = _pair(node, "repos")
+    if pair is None or not isinstance(seq := pair[1], yaml.SequenceNode) or seq.flow_style or not seq.value:
+        return None
+    if _COMMENT.sub("", text[pair[0].end_mark.index : seq.start_mark.index]).strip() != ":":
+        return None
+    return seq
+
+
+def _after_last_line(text: str, node: yaml.Node) -> int:
+    """Where the line after ``node``'s last line with content starts."""
+    while isinstance(node, yaml.CollectionNode) and not node.flow_style and node.value:
+        node = node.value[-1][1] if isinstance(node, yaml.MappingNode) else node.value[-1]
+    end = len(text[: node.end_mark.index].rstrip())
+    line_end = text.find("\n", end)
+    return len(text) if line_end < 0 else line_end + 1
+
+
+def _after_comments(text: str, start: int, column: int) -> int:
+    """Past the comment lines from ``start`` indented deeper than ``column``: they read as the last item's."""
+    end = start
+    for line in text[start:].splitlines(keepends=True):
+        start += len(line)
+        if line.strip() and not (line.lstrip().startswith("#") and len(line) - len(line.lstrip()) > column):
+            break
+        if line.strip():
+            end = start
+    return end
+
+
+def _line_ending(text: str, end: int) -> str:
+    """The ending of the line that ends at ``end``; the file's most common one when that line has none."""
+    if text[:end].endswith("\n"):
+        return "\r\n" if text[:end].endswith("\r\n") else "\n"
+    crlf = text.count("\r\n")
+    return "\r\n" if crlf > text.count("\n") - crlf else "\n"
+
+
+def _spliced(text: str, data: dict[object, object], at: Launcher, replace: int | None) -> str | None:
+    """``text`` with ``init``'s entry added at the end of ``repos``, or in place of the entry at index
+    ``replace``, when the result reads as the old data with only that change and the same top-level keys."""
+    seq = _block_repos(text)
+    if seq is None:
+        return None
+    item = seq.value[-1 if replace is None else replace]
+    last_line = _after_last_line(text, item)
+    newline = _line_ending(text, last_line)
+    entry = pre_commit_text(at, _language(data), " " * seq.start_mark.column, newline)
+    repos = list(_repos(data))
+    if replace is None:
+        start = end = _after_comments(text, last_line, seq.start_mark.column)
+        repos.append(yaml.safe_load(entry)[0])
+    else:
+        start = text.rfind("\n", 0, item.start_mark.index) + 1
+        if text[start : item.start_mark.index].strip() != "-":
+            return None
+        end = last_line
+        repos[replace] = yaml.safe_load(entry)[0]
+    head = text[:start]
+    if head and not head.endswith("\n"):
+        head += newline
+    new = head + entry + text[end:]
+    try:
+        same = yaml.safe_load(new) == {**data, "repos": repos} and _top_keys(new) == _top_keys(text)
+    except yaml.YAMLError:
+        return None
+    return new if same else None
+
+
+def _has_pre_push(root: Path) -> bool:
+    """Whether this clone's pre-push hook is one pre-commit installed."""
+    rel = _git(root, "rev-parse", "--git-path", "hooks/pre-push")
+    try:
+        script = (root / rel if rel is not None else root / ".git" / "hooks" / "pre-push").read_bytes()
+    except OSError:
+        return False
+    return any(mark in script for mark in _PRE_COMMIT_HASHES)
+
+
+def _pre_push_step(setup: Setup, data: dict[object, object]) -> None:
+    """pre-commit installs only its pre-commit hook unless the file asks for more; the doc-check hook needs its
+    pre-push hook, in each clone. Only this clone's can be seen, so the step stays for the teammates'."""
+    types = data.get("default_install_hook_types")
+    if isinstance(types, list) and "pre-push" in types:
+        return
+    stages = data.get("default_stages")
+    limited = isinstance(stages, list) and "pre-push" not in (_LEGACY_STAGES.get(str(s), s) for s in stages)
+    also = (
+        ""
+        if limited
+        else "\nThat hook also runs, before each push, every other hook whose stages include pre-push or are not set "
+        f"(in {PRE_COMMIT_REL}, in the hook's own .pre-commit-hooks.yaml, or by default_stages)."
+    )
+    step = (
+        "The pre-push hook that runs stack-intel doc-check is on in this clone; each teammate turns it on, "
+        "once per clone:"
+        if _has_pre_push(setup.root)
+        else "Turn on the pre-push hook that runs stack-intel doc-check, in this clone and each teammate's, once per "
+        "clone:"
+    )
+    setup.next_steps.append(f"{step}\n  pre-commit install --hook-type pre-push{also}")
+
+
+def _by_hand(setup: Setup, why: str, data: dict[object, object] | None) -> list[Change]:
+    assert setup.launcher is not None
+    entry = pre_commit_text(setup.launcher, _language(data or {}), "  ").rstrip("\n")
+    setup.next_steps.append(f"Add this entry under repos in {PRE_COMMIT_REL}; init does not edit it ({why}):\n{entry}")
+    _pre_push_step(setup, data or {})
+    return []
+
+
+def _pre_commit_refusal(setup: Setup) -> str | None:
+    """Why ``init`` adds no entry: the file declares a pre-commit older than the stage names the entry uses."""
+    data = _pre_commit_data(setup.text(PRE_COMMIT_REL))
+    minimum = _declared_minimum(data) if data is not None else None
+    if minimum is None or minimum >= _STAGE_NAMES:
+        return None
+    why = (
+        f"{PRE_COMMIT_REL} declares minimum_pre_commit_version {minimum}, older than {_STAGE_NAMES}, where the "
+        f"stages pre-commit and pre-push were named; once it declares {_STAGE_NAMES} or later"
+    )
+    if setup.launcher is None:
+        return f"{why}, run init again."
+    return f"{why}, add this entry under repos:\n{pre_commit_text(setup.launcher, indent='  ').rstrip()}"
+
+
+def _pre_commit_plan(setup: Setup) -> list[Change]:
+    at = setup.launcher
+    assert at is not None
+    text = setup.text(PRE_COMMIT_REL)
+    data = _pre_commit_data(text)
+    if text is None or data is None:
+        return _by_hand(setup, "it does not read as a YAML mapping", None)
+    if _inits_entry(data) is not None:
+        return _pre_commit_update(setup, text, at)
+    if _runs_impact(data):
+        setup.notes.append(
+            f"{PRE_COMMIT_REL} already runs stack-intel doc-impact, so init left the git hooks as they are."
+        )
+        return []
+    new = _spliced(text, data, at, None)
+    if new is None:
+        return _by_hand(setup, "init adds to a block-style repos list with no anchor, alias or tag only", data)
+    _pre_push_step(setup, data)
+    return [Change(PRE_COMMIT_REL, new, "stack-intel's git hooks")]
+
+
+def _pre_commit_update(setup: Setup, text: str, at: Launcher) -> list[Change]:
+    """A later run: the launchers in the file move; ``init``'s entry, when an earlier release wrote it, becomes
+    today's; an edited one keeps its shape."""
+    moved = launcher.move(text, at)
+    data = _pre_commit_data(moved) or {}
+    index = _inits_entry(data)
+    _pre_push_step(setup, data)
+    state = pre_commit_state(_repos(data)[index], at) if index is not None else None
+    if state == "earlier" and (new := _spliced(moved, data, at, index)) is not None:
+        return [Change(PRE_COMMIT_REL, new, "the current template")]
+    if moved == text:
+        return []
+    if state is None:
+        setup.notes.append(
+            f"stack-intel's entry in {PRE_COMMIT_REL} was edited, so init keeps it as it is and moves only the "
+            "stack-intel launchers in the file."
+        )
+    return [Change(PRE_COMMIT_REL, moved, "launcher moved")]
+
+
 @dataclass
 class GitHooksPiece:
-    """lefthook's two commands: ``doc-impact --staged`` before a commit, ``doc-check`` before a push."""
+    """Two git hooks, through lefthook or pre-commit: ``doc-impact --staged`` before a commit, ``doc-check``
+    before a push."""
 
     name: str = "git-hooks"
     launched: bool = True
 
     def applies(self, setup: Setup) -> str | None:
+        if _uses_pre_commit(setup):
+            return _pre_commit_refusal(setup)
         if _main_config(setup) is not None or (manager := _hook_managers(setup.root)) is None:
             return None
         shown = _shown(setup.launcher)
@@ -224,6 +540,9 @@ class GitHooksPiece:
         )
 
     def present(self, setup: Setup) -> bool:
+        if _uses_pre_commit(setup):
+            data = _pre_commit_data(setup.text(PRE_COMMIT_REL))
+            return data is not None and _runs_impact(data)
         if _exists(setup, LEFTHOOK_REL):
             return True
         main = _main_config(setup)
@@ -232,6 +551,8 @@ class GitHooksPiece:
 
     def plan(self, setup: Setup) -> Sequence[Change]:
         assert setup.launcher is not None
+        if _uses_pre_commit(setup):
+            return _pre_commit_plan(setup)
         ours = Change(LEFTHOOK_REL, hooks_text(setup.launcher))
         main = _main_config(setup)
         if main is None:
