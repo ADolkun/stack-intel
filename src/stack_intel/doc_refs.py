@@ -2071,7 +2071,9 @@ class _Run:
         ``METHOD /path``, read before any bare ``/path`` is judged so the
         verdict does not depend on the order the docs are walked in. Every
         scope doc counts, also for a scoped report, whose verdicts must be the
-        full report's; one that names no route itself needs none of them."""
+        full report's; one that names no route itself needs none of them, nor one without route references."""
+        if not self.route_refs:
+            return frozenset()
         if self.only is not None and not any(
             (reads := self._reads(doc)) is not None and reads.route_mentions() for doc in self.checked
         ):

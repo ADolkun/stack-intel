@@ -220,6 +220,20 @@ def test_an_edit_of_a_route_declaration_still_reports_the_route_it_breaks(
     assert reads != []
 
 
+def test_a_backend_that_does_not_build_silences_only_an_edit_that_can_break_a_route(
+    repo: Path, analysis_fails: Callable[..., None]
+) -> None:
+    _put(repo, "docs/api.md", DOC + ROUTE_LINE)
+    _commit(repo)
+    analysis_fails("_doc_di")
+    start(repo)
+    _remove_render_page(repo)
+    text = _context(edit(repo, "backend/svc/models.py"))
+    assert "docs/api.md:4" in text and "render_page" in text
+    _put(repo, "backend/svc/main.py", MAIN.replace('"/api/printers"', '"/api/devices"'))
+    assert edit(repo, "backend/svc/main.py") is None
+
+
 def test_a_file_outside_the_docs_and_code_loads_no_analysis(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(*args: object, **kwargs: object) -> None:
         raise AssertionError("analyzed")
