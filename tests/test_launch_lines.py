@@ -32,7 +32,7 @@ from pathlib import Path
 import pytest
 from fixture_repo import git_init, write
 
-from stack_intel import wiring_json
+from stack_intel import hooks, wiring_json
 from stack_intel.launcher import Launcher
 
 WHEEL_DIR_ENV = "STACK_INTEL_TEST_WHEEL_DIR"
@@ -40,6 +40,7 @@ WHEEL_DIR_ENV = "STACK_INTEL_TEST_WHEEL_DIR"
 WHEEL_DIR = str(Path(os.environ[WHEEL_DIR_ENV]).resolve()) if os.environ.get(WHEEL_DIR_ENV) else ""
 DOC = "docs/guide.md"
 GUIDE = "# Guide\n\nBack to the [README](../README.md).\n"
+BROKEN_GUIDE = "# Guide\n\nSee [the missing page](missing.md).\n"
 CONFIG = '[docs]\nscope = ["README.md", "docs/**/*.md"]\n'
 WARM_S = 300.0
 
@@ -116,6 +117,29 @@ class Uv:
             payload["stop_hook_active"] = False
         return self.sh(line, payload)
 
+    def started(self, session: str) -> bool:
+        """Whether the session's start is recorded, which every later hook of the session compares with."""
+        return any((Path(self.env["STACK_INTEL_CACHE_DIR"]) / "hooks" / session).glob("start-*.json"))
+
+    def ran(self, event: str, session: str, file: str | None = None) -> subprocess.CompletedProcess[str]:
+        """The hook line's result, after asserting that it exited 0 and, for SessionStart, recorded the start.
+        A hook that reaches its own limit gives up silently, so a failure says how long the line took against
+        that limit, whether the start is recorded and what the hook wrote to standard error."""
+        hook = next(hook for hook in wiring_json.HOOKS if hook.event == event)
+        assert hook.args is not None
+        limit = hooks.GIVE_UP_S[hook.args.split()[-1]]
+        before = self.started(session)
+        began = time.monotonic()
+        out = self.hook(event, session, file)
+        took = time.monotonic() - began
+        after = self.started(session)
+        assert out.returncode == 0 and (after if event == "SessionStart" else out.stdout), (
+            f"the {event} line exited {out.returncode} after {took:.2f} s (the hook gives up at {limit} s); "
+            f"start recorded before it: {before}, after it: {after}; stdout: {out.stdout!r}; "
+            f"stderr: {out.stderr[-2000:]}"
+        )
+        return out
+
     def cached(self) -> bool:
         return self.sh(f"{self.at.offline} --version").returncode == 0
 
@@ -134,6 +158,7 @@ def _uv(root: Path) -> Uv:
         "UV_FIND_LINKS": WHEEL_DIR,
         "STACK_INTEL_CACHE_DIR": str(root / "cache"),
         "CLAUDE_PROJECT_DIR": str(repo),
+        hooks.DEBUG_ENV: "1",
     }
     return Uv(repo, env, Launcher())
 
@@ -147,21 +172,30 @@ class Warmed:
 
 @pytest.fixture(scope="module")
 def warmed(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Warmed]:
-    """A cold cache warmed by the SessionStart line alone: it returns at once and fetches in the background."""
+    """A cold cache warmed by the SessionStart line alone: it returns at once and fetches in the background,
+    which ends by writing the record. Then one more SessionStart, unchecked, so that no checked hook is the
+    first to run: on a macOS runner in its first minutes (load average above 100) the first one makes the
+    first call to ``/usr/bin/git``, Xcode's shim (0.85 s), and compiles the release and the standard library,
+    which took it to 1.84 s of its 2.0 s limit."""
     uv = _uv(tmp_path_factory.mktemp("warm"))
+    record = Path(uv.env["STACK_INTEL_CACHE_DIR"]) / f"latest-{uv.at.python}"
     start = time.monotonic()
     out = uv.hook("SessionStart", "warm-1")
     took = time.monotonic() - start
     deadline = time.monotonic() + WARM_S
-    while not uv.cached():
+    while not (record.exists() and uv.cached()):
         if time.monotonic() >= deadline:
             fore = uv.sh(f"{uv.at.text} --version")
             offline = uv.sh(f"{uv.at.offline} --version")
             pytest.fail(
-                "the SessionStart line did not fill uv's cache; in the foreground the download gives "
-                f"{fore.returncode}: {fore.stderr[-2000:]}\nand the offline line {offline.returncode}: {offline.stderr[-2000:]}"
+                f"the SessionStart line did not fill uv's cache and write {record.name}; in the foreground the "
+                f"download gives {fore.returncode}: {fore.stderr[-2000:]}\n"
+                f"and the offline line {offline.returncode}: {offline.stderr[-2000:]}"
             )
         time.sleep(1)
+    inode = record.stat().st_ino
+    uv.hook("SessionStart", "first-run")
+    _settled(record, inode)
     yield Warmed(uv, took, out)
 
 
@@ -180,22 +214,26 @@ def test_the_session_start_line_returns_and_leaves_the_cache_warm(warmed: Warmed
     assert warmed.uv.cached()
 
 
-def _break_the_guide(uv: Uv, session: str) -> None:
-    assert uv.hook("SessionStart", session).returncode == 0
-    (uv.repo / DOC).write_text("# Guide\n\nSee [the missing page](missing.md).\n", encoding="utf-8")
+@contextlib.contextmanager
+def _broken_guide(uv: Uv, session: str) -> Generator[None]:
+    """A session started on the intact guide, which then links a missing page; the guide is intact again
+    after, whatever the test asserted, so the next session starts where this one did."""
+    uv.ran("SessionStart", session)
+    try:
+        (uv.repo / DOC).write_text(BROKEN_GUIDE, encoding="utf-8")
+        yield
+    finally:
+        (uv.repo / DOC).write_text(GUIDE, encoding="utf-8")
 
 
 @needs_wheel
 def test_the_warm_lines_run_the_hooks(warmed: Warmed) -> None:
     uv = warmed.uv
-    _break_the_guide(uv, "warm-2")
-    edit = uv.hook("PostToolUse", "warm-2", DOC)
-    assert edit.returncode == 0
-    context = json.loads(edit.stdout)["hookSpecificOutput"]["additionalContext"]
-    assert "missing.md" in context
-    stop = uv.hook("Stop", "warm-2")
-    assert stop.returncode == 0 and json.loads(stop.stdout)["decision"] == "block"
-    (uv.repo / DOC).write_text(GUIDE, encoding="utf-8")
+    with _broken_guide(uv, "warm-2"):
+        edit = uv.ran("PostToolUse", "warm-2", DOC)
+        assert "missing.md" in json.loads(edit.stdout)["hookSpecificOutput"]["additionalContext"]
+        stop = uv.ran("Stop", "warm-2")
+        assert json.loads(stop.stdout)["decision"] == "block"
 
 
 @needs_wheel
@@ -208,10 +246,9 @@ def test_the_offline_line_still_runs_after_uv_sees_newer_dependencies(warmed: Wa
     newest = re.search(r"^uvicorn==(\S+)", compiled.stdout, re.MULTILINE)
     assert newest is not None
     assert uv.cached()
-    _break_the_guide(uv, "warm-3")
-    edit = uv.hook("PostToolUse", "warm-3", DOC)
-    assert "missing.md" in json.loads(edit.stdout)["hookSpecificOutput"]["additionalContext"]
-    (uv.repo / DOC).write_text(GUIDE, encoding="utf-8")
+    with _broken_guide(uv, "warm-3"):
+        edit = uv.ran("PostToolUse", "warm-3", DOC)
+        assert "missing.md" in json.loads(edit.stdout)["hookSpecificOutput"]["additionalContext"]
 
 
 INITIALIZE = {
