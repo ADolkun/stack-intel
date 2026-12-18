@@ -137,12 +137,17 @@ class Head(Protocol):
     """The work tree's doc report. ``docs`` are the docs that need checking; an
     implementation may check only those (``RuntimeHead`` does), and with
     ``lines`` only what `AnalysisRuntime.get_doc_report` resolves of them for
-    those lines. Its settings are those of the whole report, and with
-    ``symbols`` so are its symbol rows and frontend problems; without, they
-    may be empty."""
+    those lines, and without ``route_refs`` no route mention or routes region.
+    Its settings are those of the whole report, and with ``symbols`` so are its
+    symbol rows and frontend problems; without, they may be empty."""
 
     def report(
-        self, docs: Sequence[str], *, lines: Mapping[str, Sequence[range]] | None = None, symbols: bool = False
+        self,
+        docs: Sequence[str],
+        *,
+        lines: Mapping[str, Sequence[range]] | None = None,
+        symbols: bool = False,
+        route_refs: bool = True,
     ) -> DocReportResult: ...
 
     def facts_cache(self) -> FactsCache: ...
@@ -173,11 +178,22 @@ class RuntimeHead:
         return self._runtime
 
     def report(
-        self, docs: Sequence[str], *, lines: Mapping[str, Sequence[range]] | None = None, symbols: bool = False
+        self,
+        docs: Sequence[str],
+        *,
+        lines: Mapping[str, Sequence[range]] | None = None,
+        symbols: bool = False,
+        route_refs: bool = True,
     ) -> DocReportResult:
         # No hints: an impact is a failing reference, or a passing one touched by what the change itself did.
         return self.runtime.get_doc_report(
-            docs, symbols=symbols, hints=False, lines=lines, whole_reads=self._whole_reads, prose_commands=True
+            docs,
+            symbols=symbols,
+            hints=False,
+            lines=lines,
+            whole_reads=self._whole_reads,
+            prose_commands=True,
+            route_refs=route_refs,
         )
 
     def facts_cache(self) -> FactsCache:
@@ -547,9 +563,10 @@ class _Analysis:
         from stack_intel.analysis_runtime import AnalysisFailed
         from stack_intel.config import NotConfigured
 
+        route_refs = not self.broken_only or self._may_break_a_route(candidates, lines, delta)
         try:
             # The symbol rows are read only to confirm a removed definition (`_confirmed_removals`, `_removal`).
-            result = self.head.report(candidates, lines=focus, symbols=bool(delta.removed))
+            result = self.head.report(candidates, lines=focus, symbols=bool(delta.removed), route_refs=route_refs)
         except NotConfigured:
             return []
         except AnalysisFailed as exc:
@@ -566,6 +583,24 @@ class _Analysis:
             if problem.kind == UNTRACKED_CODE_FILE
         )
         return _Classifier(self, result, candidates, docs, lines, delta, changed).impacts()
+
+    def _may_break_a_route(
+        self, candidates: Sequence[str], lines: Mapping[str, tuple[range, ...]], delta: CodeDelta
+    ) -> bool:
+        """Whether ``_Classifier._impact`` can find a route reference ``broken``, so a report of broken
+        impacts alone needs the routes. A failing route mention is broken in three ways only: a route path
+        the change removed fits it (``_removal``, from ``delta.fragments``), its line is one the change wrote
+        (``_on_changed_line``), or the decorators of a definition that serves it changed (``_through_target``).
+        When none can hold, leaving the route references out of the head report lists the same impacts."""
+        if delta.fragments or any(lines.get(doc) for doc in candidates):
+            return True
+        for file, definitions in delta.head.items():
+            before: dict[tuple[str | None, str], str] = {}
+            for definition in delta.base.get(file, ()):
+                before.setdefault(definition.key, definition.decorators)
+            if any(d.key in before and before[d.key] != d.decorators for d in definitions):
+                return True
+        return False
 
     def _captured_stale(self) -> str | None:
         """Why a captured app's table is stale, when the change edits the lock and no analysis ran to say:

@@ -21,6 +21,7 @@ from fixture_repo import git_init, hermetic_git
 from hook_runs import BUDGET_S, UNHURRIED
 
 from stack_intel import cli, hooks, ts_bridge
+from stack_intel.analysis_runtime import AnalysisRuntime
 
 CONFIG = """\
 [backend]
@@ -166,6 +167,57 @@ def test_a_removed_function_is_reported_once(repo: Path) -> None:
     assert "render_page" in text
     assert "render_list" not in text
     assert edit(repo, "backend/svc/models.py") is None
+
+
+ROUTE_LINE = "- `GET /api/printers` lists the printers.\n"
+
+
+def _route_reads(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """The calls that read the routes for the docs check (from the fact store or a model build)."""
+    reads: list[object] = []
+    doc_di = AnalysisRuntime._doc_di
+
+    def counted(self: AnalysisRuntime, *args: Any, **kwargs: Any) -> Any:
+        reads.append(args)
+        return doc_di(self, *args, **kwargs)
+
+    monkeypatch.setattr(AnalysisRuntime, "_doc_di", counted)
+    return reads
+
+
+def test_a_code_edit_that_cannot_break_a_route_reads_no_routes(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _put(repo, "docs/api.md", DOC + ROUTE_LINE)
+    _commit(repo)
+    reads = _route_reads(monkeypatch)
+    start(repo)
+    _remove_render_page(repo)
+    text = _context(edit(repo, "backend/svc/models.py"))
+    assert "docs/api.md:4" in text and "render_page" in text
+    assert reads == []
+    stop(repo)
+    assert len(reads) == 1
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "cause"),
+    [
+        ('@app.get("/api/printers")', '@app.get("/api/devices")', "the route path /api/printers was removed"),
+        ('@app.get("/api/printers")', '@app.post("/api/printers")', "no longer serves GET"),
+    ],
+    ids=["path", "method"],
+)
+def test_an_edit_of_a_route_declaration_still_reports_the_route_it_breaks(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, before: str, after: str, cause: str
+) -> None:
+    _put(repo, "docs/api.md", DOC + ROUTE_LINE)
+    _commit(repo)
+    reads = _route_reads(monkeypatch)
+    start(repo)
+    _put(repo, "backend/svc/main.py", MAIN.replace(before, after))
+    text = _context(edit(repo, "backend/svc/main.py"))
+    assert "docs/api.md:6: GET /api/printers" in text
+    assert cause in text
+    assert reads != []
 
 
 def test_a_file_outside_the_docs_and_code_loads_no_analysis(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

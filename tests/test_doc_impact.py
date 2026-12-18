@@ -117,26 +117,45 @@ def _on_lines(entry: Any, lines: Sequence[range]) -> Any:
     return dataclasses.replace(entry, references=held)
 
 
-@pytest.fixture(autouse=True, params=["scoped", "whole", "focused"])
+def _without_routes(entry: Any) -> Any:
+    """``entry`` with the references a report without ``route_refs`` holds of it: all but those reading the routes."""
+    held = tuple(
+        ref
+        for ref in entry.references
+        if ref.kind != "route" and not (ref.kind == "region" and ref.text.startswith("routes "))
+    )
+    return dataclasses.replace(entry, references=held)
+
+
+@pytest.fixture(autouse=True, params=["scoped", "whole", "focused", "broken"])
 def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Every case runs on the scoped report (what the command uses), on the whole one, and focused as
     the hooks run it, with the same expectations, so the impacts are the same. The scoped and the
     focused run also compare everything the classifier reads from the report with the whole report.
+    The broken run also lists the broken impacts alone, focused, as a PostToolUse does, and finds the
+    broken impacts of the same change listed whole.
     Each report searches git with an empty cache of its own, so no answer of one reaches the other."""
     caches = itertools.count()
     monkeypatch.setattr(git_history, "history_cache_dir", lambda root: tmp_path / "history" / str(next(caches)))
     scoped = doc_impact.RuntimeHead.report
 
     def compared(
-        self: doc_impact.RuntimeHead, docs: Sequence[str], *, lines: Lines | None = None, symbols: bool = False
+        self: doc_impact.RuntimeHead,
+        docs: Sequence[str],
+        *,
+        lines: Lines | None = None,
+        symbols: bool = False,
+        route_refs: bool = True,
     ) -> DocReportResult:
-        result = scoped(self, docs, lines=lines, symbols=symbols)
+        result = scoped(self, docs, lines=lines, symbols=symbols, route_refs=route_refs)
         whole = self.runtime.get_doc_report(hints=False)
         assert result.report.only == frozenset(docs) & frozenset(whole.report.docs)
         expected = {doc: whole.report.docs.get(doc) for doc in docs}
         if lines is not None:
             expected = {doc: entry and _on_lines(entry, lines.get(doc, ())) for doc, entry in expected.items()}
             assert result.report.config_findings == ()
+        if not route_refs:
+            expected = {doc: entry and _without_routes(entry) for doc, entry in expected.items()}
         assert {doc: result.report.docs.get(doc) for doc in docs} == expected
         assert result.report.config == whole.report.config
         if symbols:
@@ -146,7 +165,12 @@ def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
         return result
 
     def whole_report(
-        self: doc_impact.RuntimeHead, docs: Sequence[str], *, lines: Lines | None = None, symbols: bool = False
+        self: doc_impact.RuntimeHead,
+        docs: Sequence[str],
+        *,
+        lines: Lines | None = None,
+        symbols: bool = False,
+        route_refs: bool = True,
     ) -> DocReportResult:
         return self.runtime.get_doc_report()
 
@@ -159,6 +183,21 @@ def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
             return analyze(*args, **kwargs)
 
         monkeypatch.setattr(doc_impact, "analyze", focused)
+    if request.param == "broken":
+        listed = doc_impact.analyze
+
+        def broken_alone(*args: Any, **kwargs: Any) -> doc_impact.ImpactReport:
+            report = listed(*args, **kwargs)
+            if not kwargs.get("broken_only"):
+                # A head of its own, so a test that counts what its head is asked sees only its own run.
+                repo_root, config, kind, rev, _ = args
+                head = doc_impact.RuntimeHead(repo_root, None)
+                options: dict[str, Any] = {**kwargs, "broken_only": True, "focus": True}
+                alone = listed(repo_root, config, kind, rev, head, **options)
+                assert alone.impacts == tuple(impact for impact in report.impacts if impact.cls == "broken")
+            return report
+
+        monkeypatch.setattr(doc_impact, "analyze", broken_alone)
 
 
 Run = Callable[..., tuple[int, str, str]]
@@ -614,10 +653,12 @@ class _Counting(doc_impact.RuntimeHead):
         self.asked: list[Sequence[str]] = []
         self.options: list[tuple[Lines | None, bool]] = []
 
-    def report(self, docs: Sequence[str], *, lines: Lines | None = None, symbols: bool = False) -> DocReportResult:
+    def report(
+        self, docs: Sequence[str], *, lines: Lines | None = None, symbols: bool = False, route_refs: bool = True
+    ) -> DocReportResult:
         self.asked.append(list(docs))
         self.options.append((lines, symbols))
-        return super().report(docs, lines=lines, symbols=symbols)
+        return super().report(docs, lines=lines, symbols=symbols, route_refs=route_refs)
 
 
 def _analysis(repo: Path) -> tuple[Any, _Counting]:

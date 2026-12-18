@@ -194,6 +194,28 @@ def test_a_line_without_a_symbol_or_a_route_builds_neither_universe(corpus: Chec
     assert counts.python_indexes > 0
 
 
+def _reads_routes(ref: Any) -> bool:
+    return ref.kind == "route" or (ref.kind == "region" and ref.text.startswith("routes "))
+
+
+def test_a_report_without_route_refs_builds_no_backend_model_and_resolves_everything_else(corpus: Checkout) -> None:
+    full = report(corpus, hints=False)
+    docs = sorted(full.docs)
+    assert {doc for doc, entry in full.docs.items() if any(map(_reads_routes, entry.references))} >= {FORMS, AGENT}
+    with corpus.process(store=False) as runtime:
+        counts = corpus.counted(lambda: runtime.get_doc_report(docs, hints=False, route_refs=False))
+        without = runtime.get_doc_report(docs, hints=False, route_refs=False).report
+    assert (counts.backend_models, counts.di_builds) == (0, 0)
+    assert not without.routes
+    for doc, entry in full.docs.items():
+        assert without.docs[doc].references == tuple(r for r in entry.references if not _reads_routes(r)), doc
+
+
+def test_a_whole_report_without_route_refs_is_refused(corpus: Checkout) -> None:
+    with corpus.process(store=False) as runtime, pytest.raises(ValueError, match="route_refs=False needs the docs"):
+        runtime.get_doc_report(route_refs=False)
+
+
 # (doc, line, the table the report must refuse to do without, None when the line reads neither)
 READS = [
     (FORMS, 3, "symbols"),
