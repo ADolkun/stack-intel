@@ -332,8 +332,9 @@ def test_a_compiler_death_fails_only_the_file_that_caused_it(
 def test_requests_written_to_a_dead_compiler_fail_only_the_file_that_killed_it(
     runtime: str, real_typescript: Path, tmp_path: Path, position: int
 ) -> None:
-    """A request written after the compiler died, but before its exit was
-    reported, fails in the write. The client then raises the write's error a
+    """A request made after the compiler died, but before its exit was
+    reported, fails in the write, or on a connection that has seen the
+    compiler's stdout end. The client then raises a write's error a
     second time where nothing can catch it, which must not end the helper.
     Whether the write or the exit is seen first for the file retried alone is
     the runtime's choice, and so is the wording of a failed write."""
