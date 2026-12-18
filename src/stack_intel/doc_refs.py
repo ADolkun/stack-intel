@@ -657,6 +657,7 @@ class DocIndex:
         hints: bool = True,
         index_problems: Sequence[Problem] = (),
         prose_commands: bool = False,
+        route_refs: bool = True,
     ) -> DocReport:
         """Resolve every scope doc, or with ``only`` just those of them
         (``DocReport.only`` says what such a report leaves out; the caller may
@@ -673,7 +674,9 @@ class DocIndex:
         without one only the backend routes are known. ``hints=False`` leaves out the removal hints of the
         names that pass (``FixBuilder.apply``). A code span of ``just`` or ``task`` and plain words
         (`just works`) is a command only when a recipe or task has its first word; ``prose_commands``
-        keeps it as one anyway, for ``doc-impact``, whose change may have removed that recipe."""
+        keeps it as one anyway, for ``doc-impact``, whose change may have removed that recipe.
+        ``route_refs=False`` leaves out the references that read the routes (route mentions and
+        ``routes`` regions); every other reference is resolved as with them."""
         with self._lock:
             self.last_read = {}
             provider = pages or NoPages()
@@ -698,6 +701,7 @@ class DocIndex:
                 loaded,
                 prose_commands,
                 untracked_pages,
+                route_refs,
             )
             self._report_words.clear()
             try:
@@ -729,9 +733,12 @@ class DocIndex:
         config: DocRefsConfig,
         only: Collection[str],
         lines: Mapping[str, Sequence[range]] | None = None,
+        *,
+        route_refs: bool = True,
     ) -> Loaded:
-        """Whether a report limited to ``only`` (and to ``lines``, as ``report`` takes them) reads the routes
-        and pages and the symbol table with the code words: what the references it resolves read (``_Reads``)."""
+        """Whether a report limited to ``only`` (and to ``lines`` and ``route_refs``, as ``report`` takes them)
+        reads the routes and pages and the symbol table with the code words: what the references it resolves
+        read (``_Reads``)."""
         with self._lock:
             routes = symbols = False
             forms = mention_forms(repo.tracked)
@@ -743,7 +750,7 @@ class DocIndex:
                     continue
                 reads = _Reads(facts, config.checks_for(doc), doc in config.agent_files, _selects(lines, doc), forms)
                 symbols = symbols or reads.symbols()
-                routes = routes or reads.routes()
+                routes = routes or (route_refs and reads.routes())
             return Loaded(routes, symbols)
 
 
@@ -1089,9 +1096,11 @@ class _Run:
         loaded: Loaded = EVERYTHING,
         prose_commands: bool = False,
         untracked_pages: Sequence[FrontendPage] = (),
+        route_refs: bool = True,
     ) -> None:
         self.index = index
         self.lines = lines
+        self.route_refs = route_refs
         self.prose_commands = prose_commands
         self.loaded = loaded
         self.route_diagnostics = route_diagnostics
@@ -1661,6 +1670,8 @@ class _Run:
                 continue
             if region.kind in doc_generate.KINDS:
                 if region.kind == "routes":
+                    if not self.route_refs:
+                        continue
                     self._need("routes", doc, region.begin)
                 body = self._generated_body(region, route_limitations)
                 self.region_bodies[(doc, region.kind, region.args, region.begin)] = body
@@ -1896,7 +1907,7 @@ class _Run:
                     if found_name is not None:
                         named[index] = found_name
         slash_spans = {(draft.line, draft.text) for draft in named.values() if draft.text.startswith("/")}
-        if "routes" in checks:
+        if "routes" in checks and self.route_refs:
             for mention, line, context, bare in _route_mentions(facts):
                 if not selected(line) or (bare and (line, mention.text) in slash_spans):
                     continue
@@ -2060,7 +2071,9 @@ class _Run:
         ``METHOD /path``, read before any bare ``/path`` is judged so the
         verdict does not depend on the order the docs are walked in. Every
         scope doc counts, also for a scoped report, whose verdicts must be the
-        full report's; one that names no route itself needs none of them."""
+        full report's; one that names no route itself needs none of them, nor one without route references."""
+        if not self.route_refs:
+            return frozenset()
         if self.only is not None and not any(
             (reads := self._reads(doc)) is not None and reads.route_mentions() for doc in self.checked
         ):
@@ -2218,8 +2231,8 @@ class _Run:
                     used = True
                     # An ignored reference names no untracked file to add (`_untracked`).
                     draft.untracked = ()
-            # Nor is it known of a doc a focused report resolved in part.
-            if not used and self.lines is None:
+            # Nor is it known of a doc a focused report resolved in part, or of a route one left out.
+            if not used and self.lines is None and (self.route_refs or entry.kind != "route"):
                 findings.append(
                     ConfigFinding(
                         file=self.config.path,

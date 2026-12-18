@@ -2220,6 +2220,7 @@ class AnalysisRuntime:
         lines: Mapping[str, Sequence[range]] | None = None,
         whole_reads: bool = False,
         prose_commands: bool = False,
+        route_refs: bool = True,
     ) -> DocReportResult:
         """The docs-vs-code report (`doc_refs.DocReport`) for the current
         checkout, with its frontend problems (`DocReportResult`).
@@ -2273,6 +2274,11 @@ class AnalysisRuntime:
         that fails, or a stale captured table, reaches the caller as it does
         without ``lines``.
 
+        ``route_refs=False`` (with ``docs``) leaves out the route mentions and
+        ``routes`` regions, so the routes are not read (unless ``whole_reads``)
+        and the backend model is not built for them; every other reference is
+        resolved as without it.
+
         ``hints=False`` leaves out the search for the commit that removed a
         name that passes (`doc_fixes.FixBuilder.apply`), for a caller that
         shows no detail or fix of a passing reference. ``prose_commands``
@@ -2286,6 +2292,8 @@ class AnalysisRuntime:
         """
         if lines is not None and docs is None:
             raise ValueError("lines needs the docs it focuses")
+        if not route_refs and docs is None:
+            raise ValueError("route_refs=False needs the docs it leaves the route references out of")
         with self._lock, one_listing():
             from stack_intel import agent_files, agent_json, doc_refs
 
@@ -2314,7 +2322,11 @@ class AnalysisRuntime:
             needs_routes, needs_symbols = (
                 doc_refs.EVERYTHING
                 if only is None
-                else index.needs(files, doc_config, only, None if whole_reads else lines)
+                else (
+                    index.needs(files, doc_config, only, None)
+                    if whole_reads
+                    else index.needs(files, doc_config, only, lines, route_refs=route_refs)
+                )
             )
             needs_symbols = needs_symbols or symbols
             di, routes_error = _NO_DI, None
@@ -2369,6 +2381,7 @@ class AnalysisRuntime:
                         hints=hints,
                         index_problems=list(dict.fromkeys(p for p in symbol_problems if kept(p.file))),
                         prose_commands=prose_commands,
+                        route_refs=route_refs,
                     )
                 except RepoFilesError as exc:
                     raise AnalysisFailed.build(
