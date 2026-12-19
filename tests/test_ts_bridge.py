@@ -40,7 +40,7 @@ def _cached_typescript(tmp_path: Path) -> Path:
     return ts_bridge.install_dir(_env(tmp_path)) / "node_modules" / "typescript"
 
 
-def _fake_repo(tmp_path: Path, ts_version: str | None = "7.1.1-rc") -> Path:
+def _fake_repo(tmp_path: Path, ts_version: str | None = "7.1.2") -> Path:
     repo = tmp_path / "repo"
     (repo / "frontend").mkdir(parents=True)
     if ts_version is not None:
@@ -96,9 +96,9 @@ def test_find_toolchain_ok(tmp_path: Path) -> None:
     )
     assert tc.typescript_dir == _cached_typescript(tmp_path)
     assert (tc.typescript_version, tc.typescript_source, tc.lockfile_typescript_version) == (
-        "7.1.1-rc",
+        "7.1.2",
         "helper",
-        "7.1.1-rc",
+        "7.1.2",
     )
     assert tc.warnings == ()
     assert run.calls[0]["cmd"] == ["/usr/local/bin/node", *PROBE_ARGS]
@@ -107,7 +107,7 @@ def test_find_toolchain_ok(tmp_path: Path) -> None:
     assert stamp[:3] == ("node", "24.21.0", "/usr/local/bin/node")
     # No "./async" export: the compiler is stamped by its package.json.
     assert tc.compiler_stamp is not None and tc.compiler_stamp
-    assert stamp[4:7] == (str(tc.typescript_dir), "7.1.1-rc", tc.compiler_stamp) and len(stamp[7]) == 64
+    assert stamp[4:7] == (str(tc.typescript_dir), "7.1.2", tc.compiler_stamp) and len(stamp[7]) == 64
 
 
 def test_a_node_replaced_in_place_changes_the_stamp(tmp_path: Path) -> None:
@@ -135,7 +135,7 @@ def test_a_same_version_compiler_replacement_changes_the_stamp(tmp_path: Path) -
     ts_dir = _cached_typescript(tmp_path)
     _write(
         ts_dir / "package.json",
-        json.dumps({"name": "typescript", "version": "7.1.1-rc", "exports": {"./async": "./dist/api/async/api.js"}}),
+        json.dumps({"name": "typescript", "version": "7.1.2", "exports": {"./async": "./dist/api/async/api.js"}}),
     )
     entry = ts_dir / "dist" / "api" / "async" / "api.js"
     _write(entry, "export {};\n")
@@ -144,7 +144,7 @@ def test_a_same_version_compiler_replacement_changes_the_stamp(tmp_path: Path) -
     _write(entry, "export const patched = true;\n")
     after = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_which(), run=_fake_run())
     assert ts_bridge.typescript_entry(ts_dir) == entry
-    assert before.typescript_version == after.typescript_version == "7.1.1-rc"
+    assert before.typescript_version == after.typescript_version == "7.1.2"
     assert before.compiler_stamp is not None and before.stamp() != after.stamp()
 
 
@@ -286,7 +286,7 @@ def test_find_toolchain_env_override(tmp_path: Path) -> None:
     )
     assert tc.available
     assert (tc.typescript_dir, tc.typescript_source, tc.typescript_version) == (other, "env", "7.1.1")
-    assert len(tc.warnings) == 1 and "differs from the packaged lockfile (7.1.1-rc)" in tc.warnings[0]
+    assert len(tc.warnings) == 1 and "differs from the packaged lockfile (7.1.2)" in tc.warnings[0]
 
     impostor = tmp_path / "impostor"
     _write(impostor / "package.json", json.dumps({"name": "not-typescript", "version": "1.0.0"}))
@@ -314,7 +314,7 @@ def test_find_toolchain_env_override(tmp_path: Path) -> None:
     assert rel.problem.message == (
         f"{ts_bridge.TS_DIR_ENV}=vendor/ts ({repo / 'vendor' / 'ts'}): vendor/ts/package.json not found"
     )
-    _write(repo / "vendor" / "ts" / "package.json", json.dumps({"name": "typescript", "version": "7.1.1-rc"}))
+    _write(repo / "vendor" / "ts" / "package.json", json.dumps({"name": "typescript", "version": "7.1.2"}))
     found = ts_bridge.find_toolchain(
         repo, env=_env(tmp_path, {ts_bridge.TS_DIR_ENV: "vendor/ts"}), which=_which(), run=_fake_run()
     )
@@ -447,9 +447,9 @@ def _available_toolchain(tmp_path: Path) -> ts_bridge.Toolchain:
         runtime_version="24.21.0",
         runtime_source="path",
         typescript_dir=tmp_path / "typescript",
-        typescript_version="7.1.1-rc",
+        typescript_version="7.1.2",
         typescript_source="helper",
-        lockfile_typescript_version="7.1.1-rc",
+        lockfile_typescript_version="7.1.2",
         problem=None,
         warnings=(),
         repo_root=tmp_path,

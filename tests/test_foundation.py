@@ -957,12 +957,12 @@ def test_lock_packages_refuses_what_is_not_a_lock(data: bytes, reason: str) -> N
 
 def test_helper_typescript_version(tmp_path: Path) -> None:
     lock = tmp_path / "package-lock.json"
-    lock.write_text(json.dumps({"packages": {"node_modules/typescript": {"version": "7.1.1-rc"}}}), encoding="utf-8")
-    assert toolchain_pins.helper_typescript_version(lock) == "7.1.1-rc"
+    lock.write_text(json.dumps({"packages": {"node_modules/typescript": {"version": "7.1.2"}}}), encoding="utf-8")
+    assert toolchain_pins.helper_typescript_version(lock) == "7.1.2"
     lock.write_text(json.dumps({"packages": {}}), encoding="utf-8")
     assert toolchain_pins.helper_typescript_version(lock) is None
     assert toolchain_pins.helper_typescript_version(tmp_path / "missing.json") is None
 
 
 def test_the_packaged_helper_lock_pins_typescript_7_1() -> None:
-    assert toolchain_pins.helper_typescript_version() == "7.1.1-rc"
+    assert toolchain_pins.helper_typescript_version() == "7.1.2"

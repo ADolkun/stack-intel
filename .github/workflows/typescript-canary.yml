@@ -29,20 +29,23 @@ jobs:
           node-version: 26
           package-manager-cache: false
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Main's CI tests the pinned TypeScript; a tag whose build is not newer than the pin
+      # (a beta or rc of a release already out) has nothing left to warn about.
       - name: Resolve the dist-tag
         id: resolve
         run: |
           version=$(npm view "typescript@$TS_TAG" version)
-          if node -e 'const [major, minor] = process.argv[1].split(".").map(Number); process.exit(major > 7 || (major === 7 && minor >= 1) ? 0 : 1)' "$version"; then
+          pinned=$(node -p 'require("./src/stack_intel/ts/package-lock.json").packages["node_modules/typescript"].version')
+          semver="$(npm root -g)/npm/node_modules/semver"
+          if node -e 'process.exit(require(process.argv[1]).gt(process.argv[2], process.argv[3]) ? 0 : 1)' "$semver" "$version" "$pinned"; then
             echo "version=$version" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::typescript@$TS_TAG is $version, older than 7.1: skipped"
+            echo "::notice::typescript@$TS_TAG is $version, not newer than the pinned $pinned: skipped"
           fi
-
-      - if: steps.resolve.outputs.version
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
 
       - if: steps.resolve.outputs.version
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2

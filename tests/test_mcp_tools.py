@@ -1384,7 +1384,7 @@ def test_a_real_helper_crash_carries_its_problem_code_on_every_symbol_side(
     """A TypeScript directory whose package.json says typescript but holds no
     compiler makes the real helper crash; every side names `helper_failed`."""
     fake_ts = tmp_path / "fake-typescript"
-    write(fake_ts / "package.json", '{"name": "typescript", "version": "7.1.1-rc"}\n')
+    write(fake_ts / "package.json", '{"name": "typescript", "version": "7.1.2"}\n')
     monkeypatch.setenv("STACK_INTEL_TYPESCRIPT_DIR", str(fake_ts))
     hermetic_git(monkeypatch, tmp_path / "home")
     repo = make_repo(git_init(tmp_path / "repo"))
@@ -2569,13 +2569,13 @@ def test_status_names_the_runtime_and_the_installer(
     assert block["runtime"] == {"kind": kind, "path": runtime, "version": version, "source": source}
     assert block["typescript"] == {
         "dir": "ts-cache/node_modules/typescript",
-        "version": "7.1.1-rc",
+        "version": "7.1.2",
         "source": "helper",
-        "lockfile_version": "7.1.1-rc",
+        "lockfile_version": "7.1.2",
         "installer": installer,
     }
     line = next(line for line in mcp_server.status().splitlines() if "Frontend toolchain:" in line)
-    assert line == f"  Frontend toolchain: {shown}, typescript 7.1.1-rc (ts-cache/node_modules/typescript): ok"
+    assert line == f"  Frontend toolchain: {shown}, typescript 7.1.2 (ts-cache/node_modules/typescript): ok"
 
 
 def test_status_without_a_frontend_has_the_same_toolchain_keys(

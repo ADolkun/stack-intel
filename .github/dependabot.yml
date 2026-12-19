@@ -35,10 +35,12 @@ updates:
 
   - package-ecosystem: npm
     directory: /src/stack_intel/ts
-    # The TypeScript pin moves only in the TypeScript 7.1 release step; Dependabot would
-    # propose the 7.2 nightly builds, which sort above 7.1.1-rc.
+    # The pin is a stable release, so Dependabot proposes no prereleases: 7.x patches and
+    # minors arrive as pull requests that CI tests against the real compiler. A new major
+    # can move the compiler API the helper calls, so it stays a deliberate change.
     ignore:
       - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
     schedule:
       interval: weekly
     cooldown:
