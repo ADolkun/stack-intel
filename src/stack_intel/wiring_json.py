@@ -304,10 +304,11 @@ def _hides_copilot(setup: Setup) -> bool:
     return setup.text(agent_json.COPILOT_MCP) is not None
 
 
-def _claude_step(setup: Setup, at: Launcher, copilot: str | None, in_copilot: bool) -> str:
+def _claude_step(setup: Setup, at: Launcher, copilot: str | None, in_copilot: bool, unread: bool) -> str:
     """How each person gives Claude Code, which reads only ``.mcp.json``, the server when that file does not
     hold it beside a ``.github/mcp.json`` (``copilot``, as the run leaves it): their own entry, or one
-    ``.mcp.json`` both read. ``in_copilot``: a stack-intel server is in ``.github/mcp.json``. Where that file holds
+    ``.mcp.json`` both read. ``in_copilot``: a stack-intel server is in ``.github/mcp.json``; ``unread``: Copilot
+    CLI reads nothing there, its servers being under ``servers``. Where that file holds
     the entry as plain JSON, the line reads it from there, so a teammate who runs it later gets the launcher
     committed then; else the entry is inline. The entry is read before anything is removed, so a read that fails
     (not at the repository root, no uv) changes nothing; the remove then makes the line a re-run too (``add-json``
@@ -324,23 +325,32 @@ def _claude_step(setup: Setup, at: Launcher, copilot: str | None, in_copilot: bo
         f"  e={entry} && {{ claude mcp remove -s local {SERVER} 2>/dev/null; "
         f'claude mcp add-json -s local {SERVER} "$e"; }}'
     )
+    again = f"{launcher.UPGRADE} --add mcp"
     if setup.text(agent_json.CLAUDE_MCP) is not None:
         return (
             f"init could not add the stack-intel server to {agent_json.CLAUDE_MCP} (see Notes), the only file "
-            f"Claude Code reads MCP servers from. Fix it and run {launcher.UPGRADE} again, or each person adds it "
-            f"once per clone, from the repository root:\n{command}"
+            f"Claude Code reads MCP servers from. Fix it, then run:\n  {again}\n"
+            f"Or each person adds it once per clone, from the repository root:\n{command}"
         )
-    where = (
-        f"so init put the stack-intel server in {agent_json.COPILOT_MCP} and created no {agent_json.CLAUDE_MCP}"
-        if in_copilot
-        else f"and init could not add the stack-intel server to {agent_json.COPILOT_MCP} (see Notes)"
-    )
+    if unread:
+        why = (
+            f"Copilot CLI reads none of {agent_json.COPILOT_MCP} while its servers are under `servers`, so init "
+            "added the stack-intel server to neither file"
+        )
+        move = f"into a {agent_json.CLAUDE_MCP}, under `mcpServers`, which both read"
+    else:
+        where = (
+            f"so init put the stack-intel server in {agent_json.COPILOT_MCP} and created no {agent_json.CLAUDE_MCP}"
+            if in_copilot
+            else f"and init could not add the stack-intel server to {agent_json.COPILOT_MCP} (see Notes)"
+        )
+        why = f"Copilot CLI ignores {agent_json.COPILOT_MCP} where a {agent_json.CLAUDE_MCP} sits beside it, {where}"
+        move = f"into a {agent_json.CLAUDE_MCP}, which both read"
     return (
-        f"Claude Code reads MCP servers only from {agent_json.CLAUDE_MCP}, and Copilot CLI ignores "
-        f"{agent_json.COPILOT_MCP} where a {agent_json.CLAUDE_MCP} sits beside it, {where}. For Claude Code, "
-        f"each person adds it once per clone, from the repository root:\n{command}\n"
-        f"Or move the servers of {agent_json.COPILOT_MCP} into a {agent_json.CLAUDE_MCP}, which both read, and run "
-        f"{launcher.UPGRADE} again."
+        f"Claude Code reads MCP servers only from {agent_json.CLAUDE_MCP}, and {why}. For Claude Code, each person "
+        f"adds it once per clone, from the repository root:\n{command}\n"
+        f"Or move the servers of {agent_json.COPILOT_MCP} {move}, delete {agent_json.COPILOT_MCP}, and run:\n"
+        f"  {again}"
     )
 
 
@@ -377,8 +387,8 @@ def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, adding: bool) -> list[
         )
         setup.next_steps.append(
             f"Copilot CLI loads none of the servers in {file.rel}: they are under `servers`, where it reads only "
-            f"`mcpServers`. Rename that key to `mcpServers`, then run {launcher.UPGRADE} again, which adds "
-            "stack-intel there."
+            "`mcpServers`. Rename that key to `mcpServers`, then run this, which adds stack-intel there:\n"
+            f"  {launcher.UPGRADE} --add mcp"
         )
         return cleaned
     if before is None and not (file.created and adding and not _hides_copilot(setup)):
@@ -423,7 +433,7 @@ class McpPiece:
         at = setup.launcher
         if at is None:
             return []
-        adding = setup.first_run or not self.present(setup)
+        adding = setup.first_run or self.name in setup.added or not self.present(setup)
         changes = [change for file in MCP_FILES for change in _plan_mcp(setup, at, file, adding)]
         planned = {change.rel: change.text for change in changes}
 
@@ -437,7 +447,7 @@ class McpPiece:
         unread = _vscode_keyed(setup.text(_COPILOT.rel))
         if (adding or unread) and copilot is not None and not holds(MCP_FILES[0]):
             in_copilot = not unread and holds(_COPILOT)
-            setup.next_steps.append(_claude_step(setup, at, None if unread else copilot, in_copilot))
+            setup.next_steps.append(_claude_step(setup, at, None if unread else copilot, in_copilot, unread))
         return changes
 
     def finish(self, setup: Setup) -> Sequence[str]:
@@ -482,7 +492,7 @@ class HooksPiece:
 
     def plan(self, setup: Setup) -> Sequence[Change]:
         at = setup.launcher
-        adding = setup.first_run or not self.present(setup)
+        adding = setup.first_run or self.name in setup.added or not self.present(setup)
         before = setup.text(SETTINGS)
         if at is None or (before is None and not adding):
             return []

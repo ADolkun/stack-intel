@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -15,7 +16,7 @@ from fixture_repo import hermetic_git, write
 from init_repos import committed_repo, earlier_release, scratch_repo, snapshot
 from markdown_it import MarkdownIt
 
-from stack_intel import launcher, repo_init, template_snapshots, ts_bridge, wiring_json
+from stack_intel import agent_json, launcher, repo_init, template_snapshots, ts_bridge, wiring_json
 from stack_intel.config import CONFIG_REL, parse_config
 from stack_intel.launcher import Launcher
 
@@ -848,3 +849,74 @@ def test_the_server_serves_the_latest_release_unlocked_when_nothing_starts_offli
 
 def test_without_uv_the_server_does_not_start(lines: dict[str, str], tmp_path: Path) -> None:
     assert sh(lines["mcp"], tmp_path, None).returncode != 0
+
+
+# ── Each "run init again" step, followed as printed ─────────────────────
+
+
+def _rerun(out: str, after: str) -> list[str]:
+    """The arguments of the ``init`` command the step that holds ``after`` prints, which must be the launcher's."""
+    step = out[out.index(after) :]
+    command = re.search(rf"{re.escape(launcher.UPGRADE)}((?: --[a-z]+ [\w,-]+)*)", step)
+    assert command is not None, step
+    return command.group(1).split()
+
+
+def _moved_to_mcp_json(repo: Path, key: str) -> None:
+    """The servers of ``.github/mcp.json`` moved into a ``.mcp.json`` under ``mcpServers``, as the step says."""
+    servers = json.loads(agent_json.strip_jsonc(read(repo, ".github/mcp.json")))[key]
+    write(repo / ".mcp.json", json.dumps({"mcpServers": servers}, indent=2) + "\n")
+    (repo / ".github" / "mcp.json").unlink()
+
+
+COMMENTED = '{\n  // ours\n  "mcpServers": {"db": {"command": "db-mcp"}},\n}\n'
+SERVERS = '{\n  "servers": {\n    "db": {"command": "db-mcp"}\n  }\n}\n'
+
+
+@pytest.mark.parametrize(
+    ("copilot", "key"), [(COMMENTED, "mcpServers"), (SERVERS, "servers")], ids=["uneditable", "servers"]
+)
+def test_moving_the_copilot_servers_into_mcp_json_as_printed_gives_claude_code_the_server(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], copilot: str, key: str
+) -> None:
+    repo = repo_with(tmp_path, {".github/mcp.json": copilot})
+    assert init(repo, "--skip", "hooks") == 0
+    out = capsys.readouterr().out
+    args = _rerun(out, "Or move the servers of .github/mcp.json into a .mcp.json")
+    assert args == ["--add", "mcp"]
+    _moved_to_mcp_json(repo, key)
+    assert init(repo, *args) == 0
+    assert data(repo, ".mcp.json") == {
+        "mcpServers": {"db": {"command": "db-mcp"}, "stack-intel": wiring_json.mcp_entry(L)}
+    }
+
+
+def test_renaming_servers_as_printed_gives_copilot_cli_the_server(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {".github/mcp.json": SERVERS})
+    assert init(repo, "--skip", "hooks") == 0
+    out = capsys.readouterr().out
+    args = _rerun(out, "Rename that key to `mcpServers`")
+    assert args == ["--add", "mcp"]
+    write(repo / ".github" / "mcp.json", SERVERS.replace('"servers"', '"mcpServers"'))
+    assert init(repo, *args) == 0
+    servers = {"db": {"command": "db-mcp"}, "stack-intel": wiring_json.mcp_entry(L)}
+    assert data(repo, ".github/mcp.json") == {"mcpServers": servers}
+    assert not (repo / ".mcp.json").exists()
+
+
+def test_fixing_an_uneditable_mcp_json_as_printed_gives_claude_code_the_server(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The server is in .github/mcp.json, so mcp is present: only --add makes init add it to the fixed file."""
+    repo = repo_with(tmp_path, {".mcp.json": COMMENTED, ".github/mcp.json": "{}\n"})
+    assert init(repo, "--skip", "hooks") == 0
+    out = capsys.readouterr().out
+    assert '"stack-intel"' in read(repo, ".github/mcp.json")
+    args = _rerun(out, "init could not add the stack-intel server to .mcp.json")
+    assert args == ["--add", "mcp"]
+    write(repo / ".mcp.json", '{\n  "mcpServers": {"db": {"command": "db-mcp"}}\n}\n')
+    assert init(repo, *args) == 0
+    servers = {"db": {"command": "db-mcp"}, "stack-intel": wiring_json.mcp_entry(L)}
+    assert data(repo, ".mcp.json") == {"mcpServers": servers}

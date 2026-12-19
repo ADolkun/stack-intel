@@ -387,6 +387,7 @@ def _plan(state: _Run, skip: set[str], add: set[str]) -> repo_wiring.Setup:
     if unshown and unshown not in (reason for _, reason in state.skipped):
         setup.notes.append(f"{unshown[0].upper()}{unshown[1:]}")
     setup.pieces = frozenset(piece.name for piece in state.planned)
+    setup.added = frozenset(add)
     for piece in state.planned:
         for change in piece.plan(setup):
             setup.pending[change.rel] = change
