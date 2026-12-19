@@ -165,11 +165,89 @@ def test_the_copilot_and_vscode_files_get_the_server_only_when_they_exist(
     repo = repo_with(tmp_path, files)
     out = set_up_twice(repo, capsys)
     assert data(repo, ".mcp.json") == servers(L)
-    assert data(repo, ".github/mcp.json") == servers(L)
-    assert "starts the stack-intel MCP server in .mcp.json\n" in out, "Copilot CLI ignores .github/mcp.json here"
+    assert read(repo, ".github/mcp.json") == "{}\n", "Copilot CLI ignores it here"
+    assert IGNORED in out and "move its servers" not in out, "no server to keep"
+    assert "starts the stack-intel MCP server in .mcp.json\n" in out
     assert "claude mcp add-json" not in out
     assert read(repo, ".vscode/mcp.json").startswith('{\n\t"servers": {\n\t\t"stack-intel": {\n\t\t\t"type": "stdio",')
     assert data(repo, ".vscode/mcp.json") == {"servers": {"stack-intel": wiring_json.vscode_entry(L)}}
+
+
+IGNORED = (
+    "Copilot CLI ignores .github/mcp.json, since the repository root has a .mcp.json, which Claude Code and "
+    "Copilot CLI both read; init left it as it is."
+)
+
+
+@pytest.mark.parametrize(
+    "copilot",
+    [
+        '{"mcpServers": {"gh-srv": {"command": "g"}}}\n',
+        '{"gh-srv": {"command": "g"}}\n',
+        '{\n  // c\n  "mcpServers": {"gh-srv": {"command": "g"}},\n}\n',
+    ],
+    ids=["wrapped", "bare", "jsonc"],
+)
+def test_a_copilot_file_beside_mcp_json_is_left_with_the_way_to_keep_its_servers(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], copilot: str
+) -> None:
+    """Copilot CLI 1.0.129 loads only .mcp.json's root-srv here, whatever .github/mcp.json holds."""
+    root = '{"mcpServers": {"root-srv": {"command": "r"}}}\n'
+    repo = repo_with(tmp_path, {".mcp.json": root, ".github/mcp.json": copilot})
+    out = set_up_twice(repo, capsys, "--skip", "hooks")
+    assert read(repo, ".github/mcp.json") == copilot
+    assert data(repo, ".mcp.json") == {
+        "mcpServers": {"root-srv": {"command": "r"}, "stack-intel": wiring_json.mcp_entry(L)}
+    }
+    assert IGNORED in out
+    assert "move its servers into .mcp.json and delete .github/mcp.json." in out
+
+
+def test_a_copilot_file_beside_mcp_json_holding_only_inits_entry_gets_no_move_step(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    copilot = json.dumps({"mcpServers": {"stack-intel": wiring_json.mcp_entry(NEW)}}) + "\n"
+    repo = repo_with(tmp_path, {".mcp.json": "{}\n", ".github/mcp.json": copilot})
+    out = set_up_twice(repo, capsys, "--skip", "hooks")
+    assert read(repo, ".github/mcp.json") == copilot, "not even its launcher moves"
+    assert IGNORED in out and "move its servers" not in out
+
+
+@pytest.mark.parametrize("link", [".mcp.json", ".github/mcp.json"])
+def test_mcp_files_linked_either_way_are_one_file_written_once(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], link: str
+) -> None:
+    """Copilot CLI 1.0.129 loads the file through either link."""
+    text = '{\n  "mcpServers": {"db": {"command": "db-mcp"}}\n}\n'
+    target = ".github/mcp.json" if link == ".mcp.json" else ".mcp.json"
+    repo = repo_with(tmp_path, {target: text})
+    (repo / link).parent.mkdir(exist_ok=True)
+    (repo / link).symlink_to(Path(os.path.relpath(repo / target, (repo / link).parent)))
+    out = set_up_twice(repo, capsys, "--skip", "hooks")
+    assert (repo / link).is_symlink()
+    assert data(repo, target) == {"mcpServers": {"db": {"command": "db-mcp"}, "stack-intel": wiring_json.mcp_entry(L)}}
+    assert read(repo, target).count('"stack-intel"') == 1
+    assert "Copilot CLI ignores" not in out and "add-json" not in out
+    assert "  updated       .mcp.json (stack-intel server)\n" in out and ".github/mcp.json (" not in out
+
+
+def test_a_dangling_mcp_json_link_leaves_copilot_reading_the_copilot_file(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Copilot CLI 1.0.129 reads .github/mcp.json when .mcp.json leads nowhere."""
+    repo = repo_with(tmp_path, {".github/mcp.json": '{"mcpServers": {"db": {"command": "db-mcp"}}}\n'})
+    (repo / ".mcp.json").symlink_to("missing.json")
+    assert init(repo, "--skip", "hooks") == 0
+    out = capsys.readouterr().out
+    assert init(repo, "--skip", "hooks") == 0
+    assert "Nothing to write." in capsys.readouterr().out
+    assert (repo / ".mcp.json").is_symlink() and not (repo / "missing.json").exists()
+    assert data(repo, ".github/mcp.json") == {
+        "mcpServers": {"db": {"command": "db-mcp"}, "stack-intel": wiring_json.mcp_entry(L)}
+    }
+    assert ".mcp.json is a symlink that leads nowhere, so Copilot CLI reads .github/mcp.json" in out
+    assert "Copilot CLI ignores .github/mcp.json," not in out
+    assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
 
 
 CLAUDE_COMMAND = (
@@ -394,9 +472,8 @@ def test_a_servers_keyed_copilot_file_beside_mcp_json_is_ignored_and_gets_no_ren
     repo = repo_with(tmp_path, {".mcp.json": OTHER_SERVER, ".github/mcp.json": copilot})
     out = set_up_twice(repo, capsys, "--skip", "hooks")
     assert read(repo, ".github/mcp.json") == copilot
-    assert (
-        ".github/mcp.json: Copilot CLI ignores it, since a .mcp.json sits beside it, so init left it as it is." in out
-    )
+    assert IGNORED in out
+    assert "Copilot CLI ignores .github/mcp.json (see Notes): move its servers into .mcp.json and delete" in out
     assert "`servers`" not in out and "add-json" not in out
     assert data(repo, ".mcp.json") == {
         "mcpServers": {"db": {"command": "db-mcp", "args": ["--port", "5432"]}, "stack-intel": wiring_json.mcp_entry(L)}
@@ -1075,11 +1152,10 @@ def test_moving_the_copilot_servers_into_mcp_json_as_printed_gives_claude_code_t
 def test_fixing_an_uneditable_mcp_json_as_printed_gives_claude_code_the_server(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The server is in .github/mcp.json, so mcp is present: only --add makes init add it to the fixed file."""
     repo = repo_with(tmp_path, {".mcp.json": COMMENTED, ".github/mcp.json": "{}\n"})
     assert init(repo, "--skip", "hooks") == 0
     out = capsys.readouterr().out
-    assert '"stack-intel"' in read(repo, ".github/mcp.json")
+    assert read(repo, ".github/mcp.json") == "{}\n"
     args = _rerun(out, "init could not add the stack-intel server to .mcp.json")
     assert args == ["--add", "mcp"]
     write(repo / ".mcp.json", '{\n  "mcpServers": {"db": {"command": "db-mcp"}}\n}\n')

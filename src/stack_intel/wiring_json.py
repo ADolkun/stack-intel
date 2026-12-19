@@ -310,6 +310,48 @@ def foreign_entry(rel: str, text: str) -> str | None:
     return None
 
 
+def _one_file(setup: Setup) -> bool:
+    """Whether ``.mcp.json`` and ``.github/mcp.json`` are one file, through a symlink either way: Copilot CLI
+    loads it through ``.mcp.json``, and ``init`` writes it once, there."""
+    claude, copilot = (setup.root / file.rel for file in MCP_FILES[:2])
+    return claude.exists() and copilot.exists() and os.path.realpath(claude) == os.path.realpath(copilot)
+
+
+def _beside(setup: Setup) -> bool:
+    """Whether Copilot CLI ignores ``.github/mcp.json`` because of the root's ``.mcp.json``, by the docs check's
+    rule, which #181 makes ``agent_json.hides_copilot_mcp``: a git-visible ``.mcp.json`` (a directory too) that
+    exists after links are followed, inside the checkout, and is not ``.github/mcp.json`` itself."""
+    rel = agent_json.CLAUDE_MCP
+    if rel not in setup.files.files and rel not in setup.files.dirs:
+        return False
+    try:
+        target = (setup.root / rel).resolve(strict=True)
+    except OSError:
+        return False
+    if not target.is_relative_to(setup.root.resolve()):
+        return False
+    try:
+        return not os.path.samefile(target, setup.root / _COPILOT.rel)
+    except OSError:
+        return True
+
+
+def _dangling(setup: Setup) -> bool:
+    path = setup.root / agent_json.CLAUDE_MCP
+    return path.is_symlink() and not path.exists()
+
+
+def _team_servers(text: str | None) -> bool:
+    """Whether an MCP file holds a server that is not ``init``'s, in any of the shapes its readers know."""
+    data = _parsed(text)
+    if not isinstance(data, dict):
+        return False
+    maps = [data[key] for key in ("mcpServers", "servers") if isinstance(data.get(key), dict)]
+    if agent_json.bare_map(data):
+        maps.append({name: value for name, value in data.items() if agent_json.bare_map({name: value})})
+    return any(not _holds_launcher(server) for servers in maps for server in servers.values())
+
+
 def _hides_copilot(setup: Setup) -> bool:
     """Whether a new ``.mcp.json`` would hide ``.github/mcp.json``: Copilot CLI reads a directory's
     ``.github/mcp.json`` only when that directory has no ``.mcp.json``, so creating one drops every server
@@ -400,6 +442,20 @@ def _parsed(text: str | None) -> object:
     return json_splice.at(agent_json.strip_jsonc(text), ()) if text is not None else None
 
 
+def _ignored(setup: Setup, text: str) -> None:
+    """The note for a ``.github/mcp.json`` Copilot CLI ignores beside ``.mcp.json``, whatever it holds, and the
+    way to keep the servers it holds that are not ``init``'s."""
+    rel = _COPILOT.rel
+    setup.notes.append(
+        f"Copilot CLI ignores {rel}, since the repository root has a {agent_json.CLAUDE_MCP}, which Claude Code and "
+        "Copilot CLI both read; init left it as it is."
+    )
+    if _team_servers(text):
+        setup.next_steps.append(
+            f"Copilot CLI ignores {rel} (see Notes): move its servers into {agent_json.CLAUDE_MCP} and delete {rel}."
+        )
+
+
 def _servers_unloaded(data: object) -> bool:
     """Whether an MCP file keeps its servers under VS Code's ``servers`` key, so that neither Claude Code nor
     Copilot CLI loads any (Copilot CLI 1.0.129: "malformed: mcpServers: Required"). ``agent_json.vscode_keyed``
@@ -479,17 +535,20 @@ def _misplaced(setup: Setup, edit: _Edit) -> None:
 def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, adding: bool) -> list[Change]:
     before = setup.text(file.rel)
     data = _parsed(before)
-    ignored = file is _COPILOT and setup.text(agent_json.CLAUDE_MCP) is not None
-    if file.rel != agent_json.VSCODE_MCP and _servers_unloaded(data):
-        if ignored:
-            setup.notes.append(
-                f"{file.rel}: Copilot CLI ignores it, since a {agent_json.CLAUDE_MCP} sits beside it, so init left "
-                "it as it is."
-            )
-        else:
-            _servers_keyed(setup, file.rel)
+    if file is _COPILOT and before is not None and _beside(setup):
+        _ignored(setup, before)
         return []
-    if file is _COPILOT and not ignored and _beside_servers_key(data):
+    if file is _COPILOT and _one_file(setup):
+        return []
+    if file is _COPILOT and before is not None and _dangling(setup):
+        setup.notes.append(
+            f"{agent_json.CLAUDE_MCP} is a symlink that leads nowhere, so Copilot CLI reads {file.rel}, which init "
+            f"wrote, and Claude Code reads no MCP file."
+        )
+    if file.rel != agent_json.VSCODE_MCP and _servers_unloaded(data):
+        _servers_keyed(setup, file.rel)
+        return []
+    if file is _COPILOT and _beside_servers_key(data):
         _beside_servers(setup, file.rel, plain=json_splice.at(before or "", ()) is not None)
     if before is None and not (file.created and adding and not _hides_copilot(setup)):
         return []
@@ -522,7 +581,12 @@ class McpPiece:
     launched: bool = True
 
     def applies(self, setup: Setup) -> str | None:
-        return _unwritable(setup, [file.rel for file in MCP_FILES])
+        """A ``.mcp.json`` that leads nowhere is skipped beside a ``.github/mcp.json``, which Copilot CLI then
+        reads: ``init`` writes no ``.mcp.json`` there."""
+        rels = [file.rel for file in MCP_FILES]
+        if _dangling(setup) and setup.text(_COPILOT.rel) is not None:
+            rels.remove(agent_json.CLAUDE_MCP)
+        return _unwritable(setup, rels)
 
     def present(self, setup: Setup) -> bool:
         for file in MCP_FILES:
