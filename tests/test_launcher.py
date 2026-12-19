@@ -48,49 +48,54 @@ def test_the_launcher_forms() -> None:
     assert P.text == "uvx -p 3.15 'stack-intel[locked]@latest'"
     assert P.offline == "uvx --offline -p 3.15 'stack-intel[locked]'"
     assert P.unlocked == "uvx -p 3.15 stack-intel@latest"
-    assert P.learned() == "uvx -p 3.15 'stack-intel[locked]=='\"$v\""
-    assert P.learned(offline=True, locked=False) == 'uvx --offline -p 3.15 stack-intel=="$v"'
-    assert P.record == 'd="$STACK_INTEL_CACHE_DIR"; [ -n "$d" ] || d="$HOME/.cache/stack-intel"; m="$d/latest-3.15"'
+    assert P.learned() == "uvx -p 3.15 'stack-intel[locked]=='\"$_si_v\""
+    assert P.learned(offline=True, locked=False) == 'uvx --offline -p 3.15 stack-intel=="$_si_v"'
+    assert (
+        P.record
+        == '_si_d="$STACK_INTEL_CACHE_DIR"; [ -n "$_si_d" ] || _si_d="$HOME/.cache/stack-intel"; _si_m="$_si_d/latest-3.15"'
+    )
     assert P.learn == (
-        "v=$(printf '%s\\n' stack-intel | uv --directory / pip compile --no-cache --no-deps --no-header "
+        "_si_v=$(printf '%s\\n' stack-intel | uv --directory / pip compile --no-cache --no-deps --no-header "
         "--no-annotate --no-emit-index-url --no-emit-find-links --no-generate-hashes --resolution highest -q "
         "--python-version 3.15 - | sed -n 's/^stack-intel==\\([0-9A-Za-z.+!-]*\\).*/\\1/p') && "
-        "case $v in ''|*[!0-9A-Za-z.+!-]*) false;; esac"
+        "case $_si_v in ''|*[!0-9A-Za-z.+!-]*) false;; esac"
     )
     assert P.fetch == (
         'command -v uv >/dev/null 2>&1 && case "$UV_OFFLINE" in [Yy]|[Yy][Ee][Ss]|[Tt]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) false;; esac && '
         f"{P.learn} && "
-        "{ e=$(uvx -p 3.15 'stack-intel[locked]=='\"$v\" --version 2>&1 >/dev/null) && how=locked || "
-        'case $e in *"network was disabled"*) false;; '
-        '*"No solution found"*) case $e in *"no version of stack-intel"*|*"no versions of stack-intel"*) '
-        "{ e=$(uvx -p 3.15 --refresh-package stack-intel 'stack-intel[locked]=='\"$v\" --version 2>&1 >/dev/null) "
-        "&& how=locked || "
-        'case $e in *"network was disabled"*) false;; '
-        '*"No solution found"*) uvx -p 3.15 stack-intel=="$v" --version >/dev/null 2>&1 && how=unlocked;; '
-        "*) printf '%s\\n' \"$e\" >&2; false;; esac; };; "
-        '*) uvx -p 3.15 stack-intel=="$v" --version >/dev/null 2>&1 && how=unlocked;; esac;; '
-        "*) printf '%s\\n' \"$e\" >&2; false;; esac; } && "
-        '{ mkdir -p "$d" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m" || '
-        '{ rm -f "$m.$$"; false; }; } 2>/dev/null'
+        "{ _si_e=$(uvx -p 3.15 'stack-intel[locked]=='\"$_si_v\" --version 2>&1 >/dev/null) && _si_how=locked || "
+        'case $_si_e in *"network was disabled"*) false;; '
+        '*"No solution found"*) case $_si_e in *"no version of stack-intel"*|*"no versions of stack-intel"*) '
+        "{ _si_e=$(uvx -p 3.15 --refresh-package stack-intel 'stack-intel[locked]=='\"$_si_v\" --version 2>&1 >/dev/null) "
+        "&& _si_how=locked || "
+        'case $_si_e in *"network was disabled"*) false;; '
+        '*"No solution found"*) uvx -p 3.15 stack-intel=="$_si_v" --version >/dev/null 2>&1 && _si_how=unlocked;; '
+        "*) printf '%s\\n' \"$_si_e\" >&2; false;; esac; };; "
+        '*) uvx -p 3.15 stack-intel=="$_si_v" --version >/dev/null 2>&1 && _si_how=unlocked;; esac;; '
+        "*) printf '%s\\n' \"$_si_e\" >&2; false;; esac; } && "
+        '{ mkdir -p "$_si_d" && printf \'%s %s\\n\' "$_si_v" "$_si_how" >"$_si_m.$$" && mv -f "$_si_m.$$" "$_si_m" || '
+        '{ rm -f "$_si_m.$$"; false; }; } 2>/dev/null'
     )
     assert P.refresh == f"({{ {P.fetch}; }} </dev/null >/dev/null 2>&1 &)"
 
 
-RECORD = 'd="$STACK_INTEL_CACHE_DIR"; [ -n "$d" ] || d="$HOME/.cache/stack-intel"; m="$d/latest-3.14"'
+RECORD = (
+    '_si_d="$STACK_INTEL_CACHE_DIR"; [ -n "$_si_d" ] || _si_d="$HOME/.cache/stack-intel"; _si_m="$_si_d/latest-3.14"'
+)
 NOTE = (
-    '[ "$how" != unlocked ] || '
-    'echo "stack-intel $v: its locked dependencies could not be installed; running it unlocked" >&2'
+    '[ "$_si_how" != unlocked ] || '
+    'echo "stack-intel $_si_v: its locked dependencies could not be installed; running it unlocked" >&2'
 )
 
 
 def test_the_lines_per_site_kind() -> None:
     use = (
-        "case $how in "
-        "locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='\"$v\";; "
-        'unlocked) set -- uvx --offline -p 3.14 stack-intel=="$v";; '
-        "*) v=; false;; esac"
+        "case $_si_how in "
+        "locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='\"$_si_v\";; "
+        'unlocked) set -- uvx --offline -p 3.14 stack-intel=="$_si_v";; '
+        "*) _si_v=; false;; esac"
     )
-    pick = f'v= how=; {{ read -r v how <"$m"; }} 2>/dev/null; {use}'
+    pick = f'_si_v= _si_how=; {{ read -r _si_v _si_how <"$_si_m"; }} 2>/dev/null; {use}'
     assert L.pick == pick
     assert (
         L.hook("hook stop")
@@ -102,14 +107,14 @@ def test_the_lines_per_site_kind() -> None:
     )
     probe = '"$@" --version >/dev/null 2>&1'
     ready = (
-        f'r=; {pick} && {probe} || {{ r=$v; v= how=; {{ {L.fetch}; }} >/dev/null || [ -z "$how" ] || '
-        'echo "stack-intel: could not write $m; running stack-intel $v without recording it" >&2; '
+        f'_si_r=; {pick} && {probe} || {{ _si_r=$_si_v; _si_v= _si_how=; {{ {L.fetch}; }} >/dev/null || [ -z "$_si_how" ] || '
+        'echo "stack-intel: could not write $_si_m; running stack-intel $_si_v without recording it" >&2; '
         f"{use} && {probe}; }}"
     )
     assert L.ready == ready
     why = (
-        'if [ -n "$how" ]; then echo "stack-intel: $v was fetched but does not start from uv\'s cache{end}"; '
-        'elif [ -n "$r" ]; then echo "stack-intel: $r, the recorded release, does not start from uv\'s cache and '
+        'if [ -n "$_si_how" ]; then echo "stack-intel: $_si_v was fetched but does not start from uv\'s cache{end}"; '
+        'elif [ -n "$_si_r" ]; then echo "stack-intel: $_si_r, the recorded release, does not start from uv\'s cache and '
         'could not be fetched; one online run fetches it{end}"; else echo "stack-intel: no release is recorded '
         'yet and the newest could not be fetched; one online run records it{end}"; fi'
     )
@@ -122,7 +127,7 @@ def test_the_lines_per_site_kind() -> None:
     assert L.git_hook("doc-impact").startswith(
         "command -v uvx >/dev/null 2>&1 || { echo 'stack-intel: uv is not installed (https://docs.astral.sh/uv/); "
         f"skipped'; exit 0; }}; {RECORD}; {ready} || {{ {why.format(end='; skipped')}; exit 0; }}; "
-        f'{L.refresh}; {NOTE}; out=$("$@" doc-impact 2>&1); rc=$?; '
+        f'{L.refresh}; {NOTE}; _si_out=$("$@" doc-impact 2>&1); _si_rc=$?; '
     )
 
 

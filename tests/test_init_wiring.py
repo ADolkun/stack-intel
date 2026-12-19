@@ -1135,22 +1135,32 @@ def copilot_cli_expanded(text: str, env: dict[str, str]) -> str:
     return _BARE_REFERENCE.sub(lambda match: env.get(match[1], match[0]), text)
 
 
-# The parts builds between 0.3.0rc6 and 0.3.0rc7 spelled with `${…}`, as they spelled them.
+# The parts the first builds after 0.3.0rc6 spelled with `${…}`, as they spelled them, once `_si_` is dropped.
 _BRACED = (
-    (L.record, 'm="${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.14"'),
+    (L.record.replace("_si_", ""), 'm="${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.14"'),
     ('case "$UV_OFFLINE" in', "case ${UV_OFFLINE:-} in"),
     ('mkdir -p "$d"', 'mkdir -p "${m%/*}"'),
 )
 
 
+def unprefixed(text: str) -> str:
+    """``text`` with ``init``'s lines spelled as the build before the ``_si_`` prefix spelled them."""
+    return text.replace("_si_", "")
+
+
 def braced(text: str) -> str:
-    """``text`` with ``init``'s lines spelled as those builds spelled them, in YAML and in JSON text alike."""
+    """``text`` with ``init``'s lines spelled as the builds before that spelled them, in YAML and in JSON alike."""
+    text = unprefixed(text)
     for new, old in _BRACED:
         text = text.replace(new, old).replace(json.dumps(new)[1:-1], json.dumps(old)[1:-1])
     return text
 
 
+SPELLINGS = {"braced": braced, "unprefixed": unprefixed}
+
+
 WIRED = {**README, ".vscode/mcp.json": '{"servers": {}}\n', ".github/workflows/build.yml": "on: push\njobs: {}\n"}
+WORKFLOW = ".github/workflows/stack-intel.yml"
 # init writes `.mcp.json`, or the `.github/mcp.json` it finds when there is no `.mcp.json`, never both.
 MCP_FILE = {".mcp.json": {}, ".github/mcp.json": {".github/mcp.json": '{"mcpServers": {}}\n'}}
 
@@ -1175,15 +1185,16 @@ def test_no_file_init_writes_holds_a_brace_expansion(release: Release, tmp_path:
         assert all("${" not in line for line in text.splitlines() if "uvx" in line), rel
 
 
+@pytest.mark.parametrize("spelling", list(SPELLINGS))
 @pytest.mark.parametrize("mcp", list(MCP_FILE))
-def test_one_init_moves_the_braced_lines_of_a_build_before_rc7(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], mcp: str
+def test_one_init_moves_the_lines_of_a_build_before_rc7(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], mcp: str, spelling: str
 ) -> None:
     repo = repo_with(tmp_path, {**WIRED, **MCP_FILE[mcp]})
     assert init(repo) == 0
     now = snapshot(repo)
-    olds = {rel: braced(text) for rel, text in launching(repo).items()}
-    assert {rel for rel, old in olds.items() if "${UV_OFFLINE:-}" in old} == launching_files(mcp)
+    olds = {rel: SPELLINGS[spelling](text) for rel, text in launching(repo).items()}
+    assert {rel for rel, old in olds.items() if "$v" in old} == launching_files(mcp) | {WORKFLOW}
     for rel, old in olds.items():
         write(repo / rel, old)
     capsys.readouterr()
@@ -1200,11 +1211,13 @@ def test_each_line_runs_after_a_clients_expansion(
     lines: dict[str, str], fake_uvx: Path, tmp_path: Path, event: str, client: str
 ) -> None:
     """With ``UV_OFFLINE`` set to nothing, which both clients read as empty (``${UV_OFFLINE:-}`` left
-    ``case  in``), and a cache directory whose path holds a space."""
+    ``case  in``), a cache directory whose path holds a space, and junk in every name a line could have used
+    for a variable of its own, which Copilot CLI would put in place of a bare ``$v``."""
     cache = tmp_path / "user cache"
     fake_uvx_script.cache(tmp_path / "uvx.log", "locked-1.0.1")
     write(cache / "latest-3.14", "1.0.1 locked\n")
-    env = {"HOME": str(tmp_path / "home"), "STACK_INTEL_CACHE_DIR": str(cache), "UV_OFFLINE": ""}
+    junk = {"v": "JUNK", "how": "JUNK", "m": "JUNK", "d": "a b", "r": "JUNK", "e": "1", "out": "JUNK", "rc": "x"}
+    env = {"HOME": str(tmp_path / "home"), "STACK_INTEL_CACHE_DIR": str(cache), "UV_OFFLINE": "", **junk}
     line = EXPANSIONS[client](lines[event], env)
     for shell in ("/bin/sh", shutil.which("dash")):
         if shell is not None:
