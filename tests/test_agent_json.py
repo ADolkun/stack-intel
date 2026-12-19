@@ -312,13 +312,35 @@ def test_a_copilot_mcp_json_with_no_mcp_servers_and_no_bare_map_loads_no_server(
     ]
 
 
-@pytest.mark.parametrize("rel", [".mcp.json", ".github/mcp.json", ".vscode/mcp.json"])
-@pytest.mark.parametrize("kind", ['["http"]', '{"a": 1}', "null", "3"], ids=["list", "object", "null", "number"])
+NOT_A_STRING = pytest.mark.parametrize(
+    "kind", ['["http"]', '{"a": 1}', "null", "3"], ids=["list", "object", "null", "number"]
+)
+
+
+@pytest.mark.parametrize("rel", [".mcp.json", ".github/mcp.json"])
+@NOT_A_STRING
 def test_a_type_that_is_not_a_string_is_reported(tmp_path: Path, rel: str, kind: str) -> None:
     """Copilot CLI ("type: Expected string") and Claude Code ("type: expected \"stdio\"") skip the server."""
-    key = "servers" if rel == ".vscode/mcp.json" else "mcpServers"
-    write(tmp_path / rel, f'{{"{key}": {{"x": {{"type": {kind}, "url": "https://example.com/mcp"}}}}}}')
+    write(tmp_path / rel, f'{{"mcpServers": {{"x": {{"type": {kind}, "url": "https://example.com/mcp"}}}}}}')
     assert lines(tmp_path) == [f"{rel}:1: MCP server 'x' has 'type' that is not a string"]
+
+
+@NOT_A_STRING
+@pytest.mark.parametrize(
+    ("server", "expected"),
+    [
+        ('"command": "npx"', []),
+        ('"url": "https://example.com/mcp"', []),
+        ('"args": ["x"]', [".vscode/mcp.json:1: MCP server 'x' needs a non-blank string 'command' or 'url'"]),
+    ],
+    ids=["command", "url", "neither"],
+)
+def test_vscode_reads_a_type_that_is_not_a_string_as_no_type(
+    tmp_path: Path, kind: str, server: str, expected: list[str]
+) -> None:
+    """VS Code's sanitizeServer replaces any type but stdio and http by command ? stdio : http."""
+    write(tmp_path / ".vscode/mcp.json", f'{{"servers": {{"x": {{"type": {kind}, {server}}}}}}}')
+    assert lines(tmp_path) == expected
 
 
 def test_the_servers_under_vscode_servers_in_a_copilot_mcp_json_are_checked_as_vscode_reads_them(

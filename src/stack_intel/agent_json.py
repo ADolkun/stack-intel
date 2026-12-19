@@ -206,10 +206,19 @@ def _is_string_list(value: object) -> bool:
 
 
 def _check_server(
-    source: _Source, name: str, server: object, line: int, findings: list[Finding], *, typeless_url: str | None
+    source: _Source,
+    name: str,
+    server: object,
+    line: int,
+    findings: list[Finding],
+    *,
+    typeless_url: str | None,
+    vscode: bool = False,
 ) -> None:
     """``typeless_url``: why a typeless server with only a ``url`` is skipped (Claude Code),
-    or None for a reader that takes it as remote (VS Code, Copilot CLI)."""
+    or None for a reader that takes it as remote (VS Code, Copilot CLI). ``vscode``: a ``type`` that is
+    not a string is no type, as VS Code replaces any type but ``stdio`` and ``http`` by ``command ? stdio
+    : http`` (``sanitizeServer``); Claude Code and Copilot CLI skip such a server."""
     rel = source.rel
 
     def report(message: str) -> None:
@@ -219,9 +228,10 @@ def _check_server(
         report("must be a JSON object")
         return
     kind = server.get("type")
-    if "type" in server and not isinstance(kind, str):
+    typed = "type" in server and (isinstance(kind, str) or not vscode)
+    if typed and not isinstance(kind, str):
         report("has 'type' that is not a string")
-    elif "type" not in server:
+    elif not typed:
         if typeless_url is None:
             if is_blank(server.get("command")) and is_blank(server.get("url")):
                 report("needs a non-blank string 'command' or 'url'")
@@ -369,7 +379,7 @@ def check_vscode_mcp(text: str, findings: list[Finding]) -> None:
     )
     for name, server in servers.items():
         line = source.line("servers", name)
-        _check_server(source, name, server, line, findings, typeless_url=None)
+        _check_server(source, name, server, line, findings, typeless_url=None, vscode=True)
         if not isinstance(server, dict):
             continue
         for ref in dict.fromkeys(_input_refs(server)):
