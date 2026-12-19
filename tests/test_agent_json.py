@@ -313,10 +313,11 @@ def test_a_copilot_mcp_json_with_no_mcp_servers_and_no_bare_map_loads_no_server(
     ]
 
 
-IGNORED = (
-    ".github/mcp.json:1: Copilot CLI ignores this file, as the repository root has a .mcp.json"
-    " (move its servers into .mcp.json and delete this file)"
+IGNORED_MESSAGE = (
+    "Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and"
+    " Copilot CLI both read (move its servers into .mcp.json and delete this file)"
 )
+IGNORED = f".github/mcp.json:1: {IGNORED_MESSAGE}"
 CLAUDE_OK = '{"mcpServers": {"a": {"command": "uv"}}}'
 
 
@@ -415,6 +416,53 @@ def test_a_git_ignored_mcp_json_does_not_hide_the_copilot_mcp_json(
     assert [f"{f.file}:{f.line}: {f.message}" for f in report.findings] == [
         f".github/mcp.json:1: Copilot CLI loads {VSCODE_KEYED}"
     ]
+
+
+@pytest.mark.parametrize(
+    ("link", "target"),
+    [(".mcp.json", ".github/mcp.json"), (".github/mcp.json", "../.mcp.json")],
+    ids=["mcp-json-to-github", "github-to-mcp-json"],
+)
+def test_an_mcp_json_linked_with_the_copilot_mcp_json_does_not_hide_it(tmp_path: Path, link: str, target: str) -> None:
+    """Copilot CLI 1.0.129 loads the one content through ``.mcp.json`` either way: deleting the
+    ``.github/mcp.json`` side would break the link or the servers, so the Copilot CLI rules apply as for
+    the file alone."""
+    real = ".mcp.json" if link == ".github/mcp.json" else ".github/mcp.json"
+    write(tmp_path / real, '{"servers": {"a": {"command": "uv"}}}')
+    (tmp_path / link).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / link).symlink_to(target)
+    assert lines(tmp_path) == [
+        f".github/mcp.json:1: Copilot CLI loads {VSCODE_KEYED}",
+        f".mcp.json:1: Claude Code and Copilot CLI load {VSCODE_KEYED}",
+    ]
+
+
+@pytest.mark.parametrize("target", ["missing.json", "../outside.json"], ids=["dangling", "outside-the-checkout"])
+def test_an_mcp_json_link_to_no_file_in_the_checkout_does_not_hide_the_copilot_mcp_json(
+    tmp_path: Path, target: str
+) -> None:
+    """Copilot CLI 1.0.129 reads ``.github/mcp.json`` beside a dangling ``.mcp.json``, and a clone lacks a
+    target outside the checkout."""
+    root = tmp_path / "repo"
+    write(tmp_path / "outside.json", CLAUDE_OK)
+    write(root / ".github/mcp.json", '{"servers": {"a": {"command": "uv"}}}')
+    (root / ".mcp.json").symlink_to(target)
+    assert f".github/mcp.json:1: Copilot CLI loads {VSCODE_KEYED}" in lines(root)
+    assert IGNORED not in lines(root)
+
+
+def test_an_mcp_json_link_to_a_file_in_the_checkout_hides_the_copilot_mcp_json(tmp_path: Path) -> None:
+    write(tmp_path / "config/mcp.json", CLAUDE_OK)
+    write(tmp_path / ".github/mcp.json", '{"servers": {"a": {"command": "uv"}}}')
+    (tmp_path / ".mcp.json").symlink_to("config/mcp.json")
+    assert lines(tmp_path) == [IGNORED]
+
+
+def test_an_mcp_json_directory_hides_the_copilot_mcp_json(tmp_path: Path) -> None:
+    """Copilot CLI 1.0.129 skips it ("Is a directory") and still ignores ``.github/mcp.json``."""
+    write(tmp_path / ".mcp.json/notes.txt", "x")
+    write(tmp_path / ".github/mcp.json", '{"servers": {"a": {"command": "uv"}}}')
+    assert lines(tmp_path) == [IGNORED]
 
 
 NOT_A_STRING = pytest.mark.parametrize(

@@ -536,7 +536,12 @@ def check(repo_root: Path, agents: AgentsConfig, files: RepoFiles) -> AgentRepor
         (agent_json.CLAUDE_MCP, agent_json.check_claude_mcp),
         (
             agent_json.COPILOT_MCP,
-            functools.partial(agent_json.check_copilot_mcp, beside_claude_mcp=agent_json.CLAUDE_MCP in visible),
+            functools.partial(
+                agent_json.check_copilot_mcp,
+                hidden=agent_json.hides_copilot_mcp(
+                    repo_root, agent_json.CLAUDE_MCP in visible or agent_json.CLAUDE_MCP in files.dirs
+                ),
+            ),
         ),
         (agent_json.VSCODE_MCP, agent_json.check_vscode_mcp),
     )
