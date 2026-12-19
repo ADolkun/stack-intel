@@ -54,10 +54,15 @@ def _install_problem(toolchain: Toolchain, env: Mapping[str, str]) -> ToolchainP
 
 
 def _install(
-    attempt: _Attempt, env: Mapping[str, str], which: Callable[[str], str | None], run: Callable[..., Any]
+    attempt: _Attempt,
+    env: Mapping[str, str],
+    which: Callable[[str], str | None],
+    run: Callable[..., Any],
+    repo_root: Path,
+    frontend_root: str | None,
 ) -> None:
     try:
-        setup.install(env, which=which, run=run)
+        setup.install(env, which=which, run=run, repo_root=repo_root, frontend_root=frontend_root)
     except setup.SetupError as exc:
         attempt.failure = exc.summary
     except OSError as exc:
@@ -77,13 +82,14 @@ def _failed(toolchain: Toolchain, problem: ToolchainProblem, cause: str) -> Tool
 def find_toolchain(
     repo_root: Path,
     *,
+    frontend_root: str | None = None,
     background: bool = False,
     env: Mapping[str, str] = os.environ,
     which: Callable[[str], str | None] = shutil.which,
     run: Callable[..., Any] = subprocess.run,
 ) -> Toolchain:
     def probe() -> Toolchain:
-        return ts_bridge.find_toolchain(repo_root, env=env, which=which, run=run)
+        return ts_bridge.find_toolchain(repo_root, frontend_root=frontend_root, env=env, which=which, run=run)
 
     toolchain = probe()
     problem = _install_problem(toolchain, env)
@@ -97,14 +103,17 @@ def find_toolchain(
             attempt = _attempts[target] = _Attempt()
     if owner and background:
         threading.Thread(
-            target=_install, args=(attempt, env, which, run), name="stack-intel-setup", daemon=True
+            target=_install,
+            args=(attempt, env, which, run, repo_root, frontend_root),
+            name="stack-intel-setup",
+            daemon=True,
         ).start()
     elif owner:
         print(f"stack-intel: installing TypeScript into {target} (first use, one time)", file=sys.stderr)
         started = time.perf_counter()
         installed = False
         try:
-            _install(attempt, env, which, run)
+            _install(attempt, env, which, run, repo_root, frontend_root)
             found = probe() if attempt.failure is None else _failed(toolchain, problem, attempt.failure)
             installed = found.available
             return found

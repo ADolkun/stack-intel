@@ -889,36 +889,46 @@ def _clients_row(
 
 
 def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
-    """``[frontend]``, and the ``[[frontend.clients]]`` whose calls match the backend's routes: against the
-    existing config's ``[backend]`` and ``[frontend]`` where it has them, else the ones proven here. An existing
-    ``[frontend]`` that has clients gets none."""
-    from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
-
+    """``[frontend]``, with what its TypeScript reading needs that is missing."""
     row, detected = _frontend_finding(survey)
-    existing = survey.existing
-    frontend = existing.frontend if existing is not None and existing.frontend is not None else detected
-    if frontend is None:
-        yield row
-        return
-    toolchain = provision.find_toolchain(survey.root)
     if detected is None:
         yield row
-    else:
-        notes = row.notes
-        if not toolchain.available:
-            problem = ts_bridge.incomplete_toolchain_problem(toolchain)
-            notes = (*notes, f"no JavaScript runtime and TypeScript yet: {problem.message}")
-        yield replace(row, detail=_detail(detected, toolchain), notes=notes)
-    if frontend.clients:
+        return
+    existing = survey.existing
+    frontend = existing.frontend if existing is not None and existing.frontend is not None else detected
+    toolchain = provision.find_toolchain(survey.root, frontend_root=frontend.root)
+    notes = row.notes
+    if not toolchain.available:
+        problem = ts_bridge.incomplete_toolchain_problem(toolchain)
+        notes = (*notes, f"no JavaScript runtime and TypeScript yet: {problem.message}")
+    yield replace(row, detail=_detail(detected, toolchain), notes=notes)
+
+
+def detect_clients(survey: Survey) -> Iterable[Row[Any]]:
+    """The ``[[frontend.clients]]`` whose calls match the backend's routes: against the existing config's
+    ``[backend]`` and ``[frontend]`` where it has them, else the ones proven before (a pick at a question
+    included). An existing ``[frontend]`` that has clients gets none."""
+    from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
+
+    existing = survey.existing
+    frontend = existing.frontend if existing is not None else None
+    if frontend is None:
+        row = next((r for r in survey.rows if r.label == LABEL), None)
+        frontend = row.finding.value if row is not None and isinstance(row.finding, Proven) else None
+    if frontend is None or frontend.clients:
         return
     if existing is not None and existing.backend is not None:
-        yield _clients_row(survey, frontend, existing.backend, toolchain)
+        yield _clients_row(
+            survey, frontend, existing.backend, provision.find_toolchain(survey.root, frontend_root=frontend.root)
+        )
         return
     backend = next((r for r in survey.rows if r.label == "backend"), None)
     if backend is None or isinstance(backend.finding, Absent):
         return
     if isinstance(backend.finding, Proven):
-        yield _clients_row(survey, frontend, backend.finding.value, toolchain)
+        yield _clients_row(
+            survey, frontend, backend.finding.value, provision.find_toolchain(survey.root, frontend_root=frontend.root)
+        )
         return
     found = _found_clients(survey, frontend)
     if found:
@@ -927,4 +937,4 @@ def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
         yield Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, notes=notes)
 
 
-__all__ = ["CLIENTS_LABEL", "LABEL", "detect_frontend"]
+__all__ = ["CLIENTS_LABEL", "LABEL", "detect_clients", "detect_frontend"]

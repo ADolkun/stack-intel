@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, hermetic_git
+from init_repos import snapshot
 from mcp_fixtures import (
     CONFIG_FILE,
     E2E_LAYOUT,
@@ -239,6 +240,8 @@ def test_a_missing_typescript_toolchain_is_only_a_note(repo: Path) -> None:
     assert (code, out) == (0, "")
     assert "ⓘ 1 analysis limitation(s)" in err
     assert "[frontend_definitions_unavailable] frontend:" in err
+    problem = missing_typescript()
+    assert f"not indexed ({problem.message}), so" in err and f"tracked code. Fix: {problem.fix}" in err
 
 
 def test_route_gap_limitations_are_notes_and_others_are_not(repo: Path) -> None:
@@ -725,6 +728,31 @@ def test_end_to_end_react_router_pages_resolve_bare_paths(
         "docs/a.md:9: route not found: /groups/{id}/edit (not in the analyzed backend routes). "
         "Fix: remove the mention, or add the route"
     ]
+
+
+@pytest.mark.usefixtures("_hermetic_git")
+def test_end_to_end_the_check_writes_nothing_in_the_repository(
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
+    """With the TypeScript helper, the backend analysis and the command checks all running: no tracked,
+    untracked or ignored file is added, changed or removed."""
+    assert typescript_toolchain.typescript_dir is not None
+    repo = e2e_repo(tmp_path / "repo")
+    write(repo / "frontend/package.json", '{"name": "web", "private": true, "scripts": {"build": "vite build"}}\n')
+    write(repo / "frontend/tsconfig.json", '{"compilerOptions": {"jsx": "react-jsx"}, "include": ["src"]}\n')
+    write(repo / "pyproject.toml", '[project]\nname = "service"\nversion = "0"\n')
+    write(repo / ".gitignore", "build/\n")
+    write(repo / "docs/c.md", "# Changelog\n\nBuild with `cd frontend && npm run build`, test with `uv run pytest`.\n")
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+    write(repo / "build/out.txt", "ignored\n")
+    write(repo / "notes.txt", "untracked\n")
+    before = snapshot(repo)
+
+    code, out, err = run_cli(repo, {ts_bridge.TS_DIR_ENV: str(typescript_toolchain.typescript_dir)})
+    assert code in (0, 1), err
+    assert "frontend_definitions_unavailable" not in err
+    assert snapshot(repo) == before
 
 
 @pytest.mark.usefixtures("_hermetic_git")

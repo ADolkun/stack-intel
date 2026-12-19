@@ -122,11 +122,13 @@ def test_every_line_is_silent_and_exits_zero_without_a_working_stack_intel(
 def test_every_uvx_line_runs_the_hook_it_names_from_uvs_cache(line: str, tmp_path: Path) -> None:
     calls = tmp_path / "calls"
     tools = _fake(tmp_path / "tools", f'printf "%s\\n" "$*" >> "{calls}"', "uvx").parent
+    (tmp_path / ".cache" / "stack-intel").mkdir(parents=True)
+    (tmp_path / ".cache" / "stack-intel" / "latest-3.14").write_text("1.0.1 locked\n", encoding="utf-8")
     proc = _run(line, tmp_path, f"{tools}:{SYSTEM_PATH}", tmp_path)
     assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
     # The first call: SessionStart's detached REFRESH may log a second one at any time.
     argv = calls.read_text(encoding="utf-8").splitlines()[0].split()
-    assert argv[:4] == ["--offline", "-p", "3.14", "stack-intel[locked]"]
+    assert argv[:4] == ["--offline", "-p", "3.14", "stack-intel[locked]==1.0.1"]
     assert argv[4] == "hook" and argv[5] in hooks.GIVE_UP_S
     assert argv[6:] == (["--experimental"] if argv[5] == "route-context" else [])
 

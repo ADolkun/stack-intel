@@ -102,8 +102,8 @@ def test_hook_commands_are_stack_intel_commands_with_real_flags() -> None:
 def test_the_repository_holds_back_a_clean_doc_check_as_the_template_does() -> None:
     repo = _commands(yaml.safe_load(LEFTHOOK.read_text()))["stack-intel-doc-check"]
     template = _commands(yaml.safe_load(wiring_git.hooks_text(Launcher())))["stack-intel-doc-check"]
-    tail = "doc-check 2>&1) || { printf '%s\\n' \"$out\"; exit 1; }"
-    assert repo.endswith(tail) and template.rstrip("\n").endswith(tail)
+    assert repo.endswith("doc-check 2>&1) || { printf '%s\\n' \"$out\"; exit 1; }")
+    assert 'out=$("$@" doc-check 2>&1); rc=$?; [ $rc -eq 0 ] && exit 0; printf \'%s\\n\' "$out"; ' in template
     assert yaml.safe_load(LEFTHOOK.read_text())["output"] == ["failure", "execution_out"]
 
 
@@ -134,6 +134,31 @@ def test_the_templates_action_refs_are_the_repositorys() -> None:
         action = ref.split("@")[0]
         used = set(re.findall(rf"uses: ({re.escape(action)}@\S+ # \S+)", text))
         assert used == {ref}, f"{action}: ci.yml uses {sorted(used)}, the template {ref}"
+
+
+def test_every_workflow_and_doc_names_the_templates_action_versions() -> None:
+    workflows = {path.name: path.read_text(encoding="utf-8") for path in (ROOT / ".github" / "workflows").glob("*.yml")}
+    docs = {path.name: path.read_text(encoding="utf-8") for path in [ROOT / "README.md", *(ROOT / "docs").glob("*.md")]}
+    # Where each pin must show: the workflows that run the docs check and the suite, and the docs that name it.
+    expected = {
+        wiring_git.CHECKOUT: ({"ci.yml", "release.yml"}, {"agents.md"}),
+        wiring_git.SETUP_UV: ({"ci.yml", "release.yml"}, {"agents.md", "install.md"}),
+    }
+    for ref, (in_workflows, in_docs) in expected.items():
+        action, version = ref.split("@")[0], ref.rsplit("# ", 1)[1]
+        # Any `uses:` of the action, with or without a version comment, must be the template's line.
+        uses = re.compile(rf"uses: ({re.escape(action)}@[^\n]*?)[ \t]*$", re.MULTILINE)
+        found = {name for name, text in workflows.items() if uses.search(text)}
+        assert in_workflows <= found, f"{action}: no pin in {sorted(in_workflows - found)}"
+        for name in found:
+            used = set(uses.findall(workflows[name]))
+            assert used == {ref}, f"{name} uses {sorted(used)}, the template {ref}"
+        # `astral-sh/setup-uv@<sha> # v10.4.2` in a snippet, or `setup-uv` (v10.4.2) in prose.
+        named = re.compile(rf"{re.escape(action.split('/')[1])}(?:@[0-9a-f]+ #|`? \()[ ]?(v\d[\w.]*)")
+        stated = {name: set(named.findall(text)) for name, text in docs.items()}
+        assert in_docs <= {name for name, versions in stated.items() if versions}, f"{action}: {sorted(in_docs)}"
+        for name, versions in stated.items():
+            assert versions <= {version}, f"{name} names {action} {sorted(versions)}, the template {version}"
 
 
 def test_ci_impact_step_is_advisory_and_keeps_the_base_name_out_of_the_shell() -> None:

@@ -1327,7 +1327,8 @@ def _print_text(body: dict, problems: list[Problem], *, dump: bool) -> None:
 def run(args: argparse.Namespace, context: Context) -> int:
     repo_root = context.repo_root
     config = context.config
-    toolchain = functools.cache(functools.partial(find_toolchain, repo_root))
+    frontend_root = config.frontend.root if config.frontend is not None else None
+    toolchain = functools.cache(functools.partial(find_toolchain, repo_root, frontend_root=frontend_root))
     # The shared store, so that what this reads is there for `symbol_refs` (`nav_ts.fix_index`).
     facts = FactsCache(repo_root, toolchain, store=fact_store.shared(repo_root))
     index = SymbolIndex(repo_root, facts, SymbolLayout.from_config(config), store=fact_store.shared(repo_root))

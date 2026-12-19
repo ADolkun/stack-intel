@@ -52,7 +52,7 @@ import re
 import stat
 import sys
 import tempfile
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
@@ -208,31 +208,89 @@ def plan_doc(
     """The write that brings the regions of ``doc`` up to date, or None when they are current.
     ``bodies``: the text of the regions of the ``doc_generate`` kinds; a region it holds no text for
     is added to ``unavailable`` and left as it is."""
-    lines = doc.text.split("\n")
-    changes: list[tuple[int, str]] = []
-    for region in sorted(doc.regions, key=lambda region: region.begin, reverse=True):
-        if region.kind in doc_generate.KINDS:
-            found = (bodies or {}).get((doc.rel, region.kind, region.args, region.begin))
-            if found is None:
-                found = Unavailable(
-                    "doc-check reads no text for this region: put the doc in [docs] scope, or run doc-sync again if it changed"
-                )
-            if isinstance(found, Unavailable):
-                if unavailable is not None:
-                    unavailable.append(NotGenerated(doc.rel, region.begin, region.kind, found.reason, found.failed))
-                continue
-            body: str | None = found
-        else:
-            body = generated.body(region.kind)
-        if body is None or same_lines(body, region.body):
-            continue
-        lines[region.begin : region.end - 1] = _body_lines(lines[region.begin - 1], body)
-        changes.append((region.begin, f"{region.kind} region"))
+    text, changes = _filled(doc.text, doc.regions, _body_of(doc.rel, generated, bodies, unavailable))
     if not changes:
         return None
-    after = (codecs.BOM_UTF8 if doc.bom else b"") + "\n".join(lines).encode()
+    after = (codecs.BOM_UTF8 if doc.bom else b"") + text.encode()
     mode = stat.S_IMODE(os.stat(doc.target).st_mode)
     return Plan(doc.rel, doc.target, doc.data, after, mode, tuple(sorted(changes)), generated.fix)
+
+
+def _body_of(
+    rel: str, generated: Generated, bodies: Bodies | None, unavailable: list[NotGenerated] | None
+) -> Callable[[Region], str | None]:
+    """The text a region of ``rel`` gets: ``generated``'s for its kind, or ``bodies``' for a ``doc_generate`` kind;
+    None, with the region added to ``unavailable``, when ``bodies`` holds none for it."""
+
+    def body(region: Region) -> str | None:
+        if region.kind not in doc_generate.KINDS:
+            return generated.body(region.kind)
+        found = (bodies or {}).get((rel, region.kind, region.args, region.begin))
+        if found is None:
+            found = Unavailable(
+                "doc-check reads no text for this region: put the doc in [docs] scope, or run doc-sync again if it changed"
+            )
+        if isinstance(found, Unavailable):
+            if unavailable is not None:
+                unavailable.append(NotGenerated(rel, region.begin, region.kind, found.reason, found.failed))
+            return None
+        return found
+
+    return body
+
+
+def _filled(
+    text: str, regions: Iterable[Region], body: Callable[[Region], str | None]
+) -> tuple[str, list[tuple[int, str]]]:
+    """``text`` with each region whose ``body`` differs from what it holds rewritten, and the ``(line, what)``
+    of each rewrite. A region ``body`` gives None for is left as it is."""
+    lines = text.split("\n")
+    changes: list[tuple[int, str]] = []
+    for region in sorted(regions, key=lambda region: region.begin, reverse=True):
+        new = body(region)
+        if new is None or same_lines(new, region.body):
+            continue
+        lines[region.begin : region.end - 1] = _body_lines(lines[region.begin - 1], new)
+        changes.append((region.begin, f"{region.kind} region"))
+    return "\n".join(lines), changes
+
+
+def regions_of(rel: str, text: str) -> tuple[Region, ...]:
+    """The generated regions of ``text``, the whole of ``rel`` (a byte-order mark as ``\ufeff``); ``Refused``
+    when ``doc-sync`` would refuse the file."""
+    body = text.removeprefix("\ufeff")
+    if _BARE_CR.search(body):
+        raise Refused(rel, "has line ends other than LF and CRLF", "convert the file to LF or CRLF line ends")
+    facts, _ = markdown_facts.doc_facts_from_text(rel, body)
+    if facts is None:
+        raise Refused(rel, "could not be parsed as Markdown", "fix the file, then run doc-sync again")
+    if facts.region_problems:
+        first = facts.region_problems[0]
+        raise Refused(rel, f"has an invalid generated region ({first.message})", first.fix, first.line)
+    return facts.regions
+
+
+def generated_regions(
+    rel: str, text: str, generated: Generated, bodies: Bodies, unavailable: list[NotGenerated]
+) -> tuple[str, list[str]]:
+    """``text``, the whole of ``rel`` (a byte-order mark as ``\ufeff``), with every region brought up to date as
+    ``doc-sync`` writes it, and the kinds of the regions that changed. ``bodies`` and ``unavailable`` as for
+    ``plan_doc``; ``Refused`` when ``doc-sync`` would refuse the file."""
+    regions = regions_of(rel, text)
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    filled, changes = _filled(text.removeprefix("\ufeff"), regions, _body_of(rel, generated, bodies, unavailable))
+    kinds = [what.removesuffix(" region") for _, what in sorted(changes)]
+    return bom + filled, list(dict.fromkeys(kinds))
+
+
+def region_bodies(root: Path, config_path: Path | None, docs: Sequence[str]) -> Bodies:
+    """The text of the regions of ``docs`` that ``doc_generate`` writes, as ``doc-sync`` reads them."""
+    return _generated_bodies(root, config_path, docs)
+
+
+def is_analysis_failure(exc: Exception) -> bool:
+    """Whether ``exc`` is an analysis a region needs that raised, which ``doc-sync`` reports and survives."""
+    return _is_analysis_failure(exc)
 
 
 def _body_lines(begin_line: str, body: str) -> list[str]:
@@ -296,7 +354,7 @@ def write(plan: Plan) -> None:
         raise
 
 
-def _candidates(root: Path, files: RepoFiles, config: Config) -> list[str]:
+def sync_candidates(root: Path, files: RepoFiles, config: Config) -> list[str]:
     """Every doc in scope and every agent instruction file, except the card files."""
     scope = config.docs.scope if config.docs is not None else ()
     instruction = agent_files.instruction_scope(root, files, config.agents or AgentsConfig())
@@ -315,7 +373,8 @@ def _checked_cards(root: Path, generated: Generated, files: RepoFiles) -> list[s
     ]
 
 
-def _holds_markers(root: Path, rel: str) -> bool:
+def holds_markers(root: Path, rel: str) -> bool:
+    """Whether ``rel`` holds a stack-intel marker: the docs in scope ``doc-sync`` reads."""
     try:
         return b"stack-intel:" in read_regular_file(root / rel, root)
     except OSError:
@@ -361,7 +420,7 @@ def _plans(
     files = list_repo_files(root)
     if not docs:
         card_docs = _checked_cards(root, generated, files) if check else list(cards)
-        docs = [*card_docs, *(rel for rel in _candidates(root, files, config) if _holds_markers(root, rel))]
+        docs = [*card_docs, *(rel for rel in sync_candidates(root, files, config) if holds_markers(root, rel))]
     has_agents_region = False
     read: dict[str, Doc] = {}
     for rel in docs:
@@ -396,7 +455,7 @@ def _plans(
     synced = _entries(generated, read.values(), [rel for rel in docs if rel in cards and rel not in unwritable])
     entries = {**record, **synced} if named else synced
     if entries and generated_record.RECORD_REL not in files.files and files.ignored([generated_record.RECORD_REL]):
-        ignored = generated_record.ignored_note(generated.fix)
+        ignored = generated_record.ignored_note(generated.record_fix)
     else:
         ignored = None
     if entries != record:
@@ -407,11 +466,10 @@ def _plans(
         else:
             if plan is not None:
                 plan = replace(plan, changes=((1, "record"),))
-                if not plans and not refused and ignored is None:
-                    texts = [
-                        generated_record.text_name(key) for key in sorted(entries) if entries[key] != record.get(key)
-                    ]
-                    notes[(plan.rel, 1)] = generated_record.unrecorded_note(texts, generated.fix)
+                texts = [generated_record.text_name(key) for key in sorted(entries) if entries[key] != record.get(key)]
+                # A record that only drops entries (a text no longer generated) names no text to note.
+                if texts and not plans and not refused and ignored is None:
+                    notes[(plan.rel, 1)] = generated_record.unrecorded_note(texts, generated.record_fix)
                 plans[plan.target] = plan
     return Planned(list(plans.values()), refused, has_agents_region, unavailable, notes, ignored)
 
@@ -471,7 +529,7 @@ def _normalize_docs(root: Path, docs: list[str]) -> list[str]:
     return out
 
 
-def _budget_warnings(config: Config, python: bool | None) -> list[str]:
+def budget_warnings(config: Config, python: bool | None) -> list[str]:
     cards = agent_card.generated(config, python=python).files
     out: list[str] = []
     for rel, text in cards:
@@ -535,7 +593,7 @@ def sync(
             print(printable(f"{gap.rel}:{gap.line}: {gap.kind} region not generated: {gap.reason}"), file=err)
         if planned.ignored is not None:
             print(planned.ignored, file=err)
-        for warning in _budget_warnings(config, python):
+        for warning in budget_warnings(config, python):
             print(f"{PROG}: {warning}", file=err)
         if plans and not docs and not check and not planned.has_agents_region and not refused:
             root_doc = next((rel for rel in ("AGENTS.md", "CLAUDE.md") if (root / rel).is_file()), None)

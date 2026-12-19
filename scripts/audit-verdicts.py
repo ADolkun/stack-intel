@@ -294,6 +294,37 @@ def prepare_clone(entry: CorpusEntry, repos_dir: Path) -> tuple[Path, str]:
     return clone, commit
 
 
+def worktree_state(clone: Path) -> dict[str, str]:
+    """A digest of each path ``git status`` lists, tracked or not, ignored included. A checkout can differ from
+    its commit before any run (paths that differ only by case, on a case-insensitive file system), so a run is
+    judged by what it changes in this state, not by whether the tree is clean."""
+    out = subprocess.run(
+        ["git", "-C", str(clone), "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=traditional"],
+        capture_output=True,
+        check=True,
+    ).stdout
+    entries = iter(out.split(b"\0"))
+    state: dict[str, str] = {}
+    for entry in entries:
+        if not entry:
+            continue
+        if entry[:1] in (b"R", b"C"):
+            next(entries)
+        rel = os.fsdecode(entry[3:])
+        path = clone / rel
+        if path.is_symlink():
+            state[rel] = "link " + os.readlink(path)
+        elif path.is_file():
+            state[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+        else:
+            state[rel] = "absent"
+    return state
+
+
+def changed_paths(before: Mapping[str, str], after: Mapping[str, str]) -> list[str]:
+    return sorted(rel for rel in before.keys() | after.keys() if before.get(rel, "clean") != after.get(rel, "clean"))
+
+
 def _run_ok(argv: Sequence[str | Path]) -> bool:
     return subprocess.run([str(a) for a in argv], capture_output=True, check=False).returncode == 0
 
@@ -312,6 +343,7 @@ def audit_repo(entry: CorpusEntry, sides: Sequence[Side], work: Path, default_co
     result = RepoResult(entry)
     try:
         clone, result.commit = prepare_clone(entry, work / "repos")
+        before = worktree_state(clone)
         config = None if (clone / CONFIG_REL).is_file() else default_config
         for side in sides:
             run = run_side(side, clone, config, work / "cache" / side.label)
@@ -329,8 +361,8 @@ def audit_repo(entry: CorpusEntry, sides: Sequence[Side], work: Path, default_co
                 "seconds": run["seconds"],
             }
             result.verdicts[side.label] = verdict_rows(run["references"], check["findings"])
-        if _git(clone, "status", "--porcelain", "--untracked-files=no"):
-            raise AuditError("the check changed tracked files of the clone")
+        if changed := changed_paths(before, worktree_state(clone)):
+            raise AuditError(f"the check changed files of the clone: {', '.join(changed[:10])}")
     except AuditError as exc:
         result.error = str(exc)
     except Exception as exc:

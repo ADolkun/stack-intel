@@ -116,6 +116,13 @@ def test_the_command_of_an_mcp_server_is_checked_in_each_mcp_file() -> None:
         assert [path.token for path in found] == ["${workspaceFolder}/tools/mcp.py"], rel
 
 
+@pytest.mark.parametrize("rel", [".mcp.json", ".github/mcp.json"])
+def test_the_command_of_a_server_under_vscode_servers_is_checked(rel: str) -> None:
+    text = mcp("${workspaceFolder}/tools/mcp.py", key="servers")
+    found = agent_json.project_paths(rel, text)
+    assert [(path.line, path.token) for path in found] == [(4, "${workspaceFolder}/tools/mcp.py")]
+
+
 def test_a_bare_copilot_server_map_is_read() -> None:
     text = json.dumps({"docs": {"command": "${workspaceFolder}/tools/mcp.py"}})
     assert len(agent_json.project_paths(".github/mcp.json", text)) == 1
@@ -181,6 +188,14 @@ def test_an_mcp_script_in_the_workspace_is_checked(tmp_path: Path) -> None:
     assert refs(repo(tmp_path, files), ".vscode/mcp.json") == [(6, "path", "${workspaceFolder}/tools/mcp.py", "ok")]
     gone = {".vscode/mcp.json": mcp("python3", "${workspaceFolder}/tools/gone.py", key="servers")}
     assert [r[3] for r in refs(repo(tmp_path / "b", gone), ".vscode/mcp.json")] == ["missing"]
+
+
+def test_the_scripts_of_a_copilot_mcp_json_that_copilot_ignores_are_still_checked(tmp_path: Path) -> None:
+    files = {
+        ".mcp.json": mcp("uv"),
+        ".github/mcp.json": mcp(f"{PROJECT}/tools/gone.py"),
+    }
+    assert refs(repo(tmp_path, files), ".github/mcp.json") == [(4, "path", f"{PROJECT}/tools/gone.py", "missing")]
 
 
 def test_a_relative_command_has_no_reference(tmp_path: Path) -> None:
