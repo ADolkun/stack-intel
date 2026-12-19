@@ -652,7 +652,20 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
     assert since_git_started < DEADLINE_S + hooks.GRACE_S + LATE_S
     started_pids = [int(line) for line in pids.read_text(encoding="utf-8").split()]
     assert len(started_pids) >= 2
-    assert _wait_until_gone(started_pids) == []
+    survivors = _wait_until_gone(started_pids)  # DEBUG-b7c1
+    if survivors:  # DEBUG-b7c1
+        for pid in survivors:  # DEBUG-b7c1
+            one = subprocess.run(["ps", "-p", str(pid), "-o", "pid,ppid,pgid,sess,stat,etime,command"], capture_output=True, text=True)  # DEBUG-b7c1
+            print("DEBUG-b7c1 ps -p", pid, one.returncode, repr(one.stdout), repr(one.stderr))  # DEBUG-b7c1
+            try:  # DEBUG-b7c1
+                print("DEBUG-b7c1 getpgid", os.getpgid(pid), "getsid", os.getsid(pid))  # DEBUG-b7c1
+            except OSError as exc:  # DEBUG-b7c1
+                print("DEBUG-b7c1 getpgid failed", exc)  # DEBUG-b7c1
+        table = subprocess.run(["ps", "-ax", "-o", "pid,ppid,pgid,stat,etime,command"], capture_output=True, text=True).stdout.splitlines()  # DEBUG-b7c1
+        print("DEBUG-b7c1 started", started_pids, "table rows", len(table))  # DEBUG-b7c1
+        print("DEBUG-b7c1 rows\n" + "\n".join(l for l in table if "sleep" in l or " Z" in l or "fake-bin" in l or "stack_intel" in l or l.split()[1:2] == ["1"] or l.split()[0] in map(str, started_pids)))  # DEBUG-b7c1
+        print("DEBUG-b7c1 pids file", pids.read_text(encoding="utf-8").split())  # DEBUG-b7c1
+    assert survivors == []
 
 
 def _status(repo: Path) -> str:
