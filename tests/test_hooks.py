@@ -22,6 +22,7 @@ from hook_runs import BUDGET_S, UNHURRIED
 
 from stack_intel import cli, hooks, ts_bridge
 from stack_intel.analysis_runtime import AnalysisRuntime
+from stack_intel.process_group import REAP_S
 
 CONFIG = """\
 [backend]
@@ -651,10 +652,7 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
     assert since_git_started < DEADLINE_S + hooks.GRACE_S + LATE_S
     started_pids = [int(line) for line in pids.read_text(encoding="utf-8").split()]
     assert len(started_pids) >= 2
-    time.sleep(1.0)
-    for pid in started_pids:
-        with pytest.raises(ProcessLookupError):
-            os.kill(pid, 0)
+    assert _wait_until_gone(started_pids) == []
 
 
 def _status(repo: Path) -> str:
@@ -791,6 +789,17 @@ def _gone(pid: int) -> bool:
     return False
 
 
+def _wait_until_gone(pids: list[int]) -> list[int]:
+    """The pids still there after ``REAP_S``. A killed process stays visible to ``kill(pid, 0)`` until the kernel has
+    reaped it, which for an orphan is launchd's job, and on a macOS runner that took longer than the 1 s the test gave."""
+    deadline = time.monotonic() + REAP_S
+    while True:
+        alive = [pid for pid in pids if not _gone(pid)]
+        if not alive or time.monotonic() >= deadline:
+            return alive
+        time.sleep(0.05)
+
+
 def _wait_for_git(guard: subprocess.Popen[bytes], pids: Path, count: int) -> None:
     """Wait for the fake git to have recorded ``count`` pids. A hook that gave up or failed before it reached git
     fails here with what it printed, instead of looking like a git that was only slow."""
@@ -846,10 +855,7 @@ def test_a_hook_cancelled_by_a_signal_to_its_shell_leaves_nothing_running(
     os.killpg(guard.pid, sig)
     guard.wait(timeout=10)
     started = [int(pid) for pid in pids.read_text(encoding="utf-8").split()]
-    deadline = time.monotonic() + 1.5
-    while not all(_gone(pid) for pid in started) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert [pid for pid in started if not _gone(pid)] == []
+    assert _wait_until_gone(started) == []
 
 
 @pytest.mark.skipif(os.name == "nt", reason="process groups")
@@ -1308,10 +1314,7 @@ def test_a_git_hung_in_the_worker_of_the_worktree_listing_ends_with_the_group(
     assert (out, err) == (b"", b"")
     assert time.monotonic() - began < (0.0 if how == "SIGTERM" else DEADLINE_S) + hooks.GRACE_S + LATE_S
     started = [int(pid) for pid in pids.read_text(encoding="utf-8").split()]
-    deadline = time.monotonic() + 1.5
-    while not all(_gone(pid) for pid in started) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert [pid for pid in started if not _gone(pid)] == []
+    assert _wait_until_gone(started) == []
 
 
 def test_a_post_edit_of_a_code_file_loads_neither_the_symbol_index_nor_the_backend_model(repo: Path) -> None:
