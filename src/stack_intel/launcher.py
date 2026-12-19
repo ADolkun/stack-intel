@@ -116,11 +116,13 @@ _RELEASE_NAMED = re.compile(
     rf"|--from[ \t=]+['\"]?{PACKAGE}(?![\w/-])"
 )
 # What a launcher names of stack-intel: the name in any letter case and with any of `-_.` (as pip normalizes
-# it), any extras, then an `@` version or a specifier list (`==0.2.0`, `==0.2.*`, `>=0.2,<0.3`).
+# it), any extras, then an `@` version or a specifier list (`==0.2.0`, `==0.2.*`, `>=0.2,<0.3`). Not a
+# segment of a path (`/opt/stack-intel@0.2.0/bin/stack-intel`, `C:\tools\stack-intel@0.2.0\bin`).
 _OPERATOR = r"(?:===|==|~=|!=|<=|>=|<|>)"
 _PINNED = re.compile(
-    rf"(?<![\w./-])stack[-_.]intel(?:\[[^\]\s]*\])?[ \t]*(?:@[ \t]*['\"]?(?P<at>{_VERSION})"
-    rf"|(?P<spec>{_OPERATOR}[ \t]*[\w.*!+-]+(?:[ \t]*,[ \t]*{_OPERATOR}[ \t]*[\w.*!+-]+)*))",
+    rf"(?<![\w./\\-])stack[-_.]intel(?:\[[^\]\s]*\])?[ \t]*(?:@[ \t]*['\"]?(?P<at>{_VERSION})"
+    rf"|(?P<spec>{_OPERATOR}[ \t]*[\w.*!+-]+(?:[ \t]*,[ \t]*{_OPERATOR}[ \t]*[\w.*!+-]+)*))"
+    r"(?![\w.*!+-]*[/\\])",
     re.IGNORECASE,
 )
 _PROSE_SUFFIXES = (".md", ".mdx", ".markdown", ".rst", ".txt", ".adoc")
@@ -331,19 +333,23 @@ def other_release(text: str) -> OtherRelease | None:
     exact = [s for s in specifiers if s.operator in ("==", "===") and not s.version.endswith(".*")]
     if len(specifiers) == 1 and exact:
         return other_release(f"{PACKAGE}@{exact[0].version}")
-    if specifiers.contains(running, prereleases=True):
+    # A `!=` excludes a release without naming one to run, so it alone never makes another release.
+    bounds = [s for s in specifiers if s.operator != "!="]
+    if all(s.contains(running, prereleases=True) for s in bounds):
         return None
-    return OtherRelease(f"{PACKAGE}{spec}", any(_floor(s) > running for s in specifiers))
+    return OtherRelease(f"{PACKAGE}{spec}", any(_above(s, running) for s in bounds))
 
 
-def _floor(specifier: Specifier) -> Version:
-    """The lowest version ``specifier`` admits, for one that sets a floor; ``0`` otherwise."""
+def _above(specifier: Specifier, running: Version) -> bool:
+    """Whether ``specifier`` admits only releases newer than ``running``: its floor is above it, or ``>``
+    starts at it."""
     if specifier.operator not in ("==", "===", ">", ">=", "~="):
-        return Version("0")
+        return False
     try:
-        return Version(specifier.version.removesuffix(".*"))
+        floor = Version(specifier.version.removesuffix(".*"))
     except InvalidVersion:
-        return Version("0")
+        return False
+    return floor >= running if specifier.operator == ">" else floor > running
 
 
 def current(text: str) -> str:
@@ -366,8 +372,18 @@ def sync_fix(text: str) -> str:
         return f"run {UPGRADE} (it moves [agents] launcher off {other.named})"
     running = Version(running_version()).public
     if other.newer:
-        return f"check it with [agents] launcher, which runs {other.named}, newer than this release ({running})"
+        return f"run {text} doc-check: this release ({running}) is older than the {other.named} [agents] launcher runs"
     return f"move [agents] launcher from {other.named} to {running}, then run it with doc-sync"
+
+
+def record_fix(text: str) -> str:
+    """The fix for a record of the generated text that is missing or git ignores, given ``[agents] launcher``
+    ``text``: as ``sync_fix``, except that a newer release a launcher of the repository's own runs writes the
+    text and the record, so its ``doc-sync`` is the fix."""
+    other = other_release(text)
+    if other is not None and other.newer and parse(text) is None:
+        return f"run {text} doc-sync"
+    return sync_fix(text)
 
 
 def move(text: str, new: Launcher) -> str:

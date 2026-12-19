@@ -523,5 +523,6 @@ def generated(config: Config | None, *, python: bool | None = None) -> Generated
             (CARD_SUBAGENT, render_card(config, "subagent", python=python)),
         ),
         fix=launcher.sync_fix(launcher_of(config)),
+        record_fix=launcher.record_fix(launcher_of(config)),
         inputs=inputs(config, python=python),
     )

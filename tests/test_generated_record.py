@@ -377,27 +377,43 @@ def test_doc_check_gives_inits_launcher_at_another_release_the_fix_that_moves_it
     ) in out.splitlines()
 
 
+INIT_FIX = "run uvx stack-intel@latest init (it moves [agents] launcher off stack-intel 0.3.0rc6)"
+OLDER_FIX = "move [agents] launcher from stack-intel 0.2.0 to 0.3.0rc7, then run it with doc-sync"
+
+
 @pytest.mark.parametrize(
-    ("given", "fix"),
+    ("given", "fix", "record_fix"),
     [
-        ("stack-intel", "run stack-intel doc-sync"),
-        (RC6, "run uvx stack-intel@latest init (it moves [agents] launcher off stack-intel 0.3.0rc6)"),
-        (
-            "uvx stack-intel==0.2.0",
-            "move [agents] launcher from stack-intel 0.2.0 to 0.3.0rc7, then run it with doc-sync",
-        ),
+        ("stack-intel", "run stack-intel doc-sync", "run stack-intel doc-sync"),
+        (RC6, INIT_FIX, INIT_FIX),
+        ("uvx stack-intel==0.2.0", OLDER_FIX, OLDER_FIX),
         (
             "uvx stack-intel==0.4.0",
-            "check it with [agents] launcher, which runs stack-intel 0.4.0, newer than this release (0.3.0rc7)",
+            "run uvx stack-intel==0.4.0 doc-check: this release (0.3.0rc7) is older than the stack-intel 0.4.0 "
+            "[agents] launcher runs",
+            "run uvx stack-intel==0.4.0 doc-sync",
         ),
     ],
     ids=["plain", "init", "older", "newer"],
 )
-def test_the_notes_hold_every_form_of_the_fix(running_rc7: None, given: str, fix: str) -> None:
-    assert launcher.sync_fix(given) == fix
-    assert generated_record.unrecorded_note(["AGENTS.md:3"], fix) == (
+def test_the_notes_hold_every_form_of_the_fix(running_rc7: None, given: str, fix: str, record_fix: str) -> None:
+    generated = agent_card.generated(parse_config(f'{CONFIG_TEXT}[agents]\nlauncher = "{given}"\n', CONFIG_REL))
+    assert (generated.fix, generated.record_fix) == (fix, record_fix)
+    assert generated_record.unrecorded_note(["AGENTS.md:3"], record_fix) == (
         f"{RECORD}: no entry for the current generated text of AGENTS.md:3, so a later release's wording would "
-        f"read as a change. Fix: {fix}"
+        f"read as a change. Fix: {record_fix}"
     )
-    assert generated_record.ignored_note(fix).endswith(f"Fix: remove it from the ignore rules; {fix}; commit it")
+    assert generated_record.ignored_note(record_fix).endswith(
+        f"Fix: remove it from the ignore rules; {record_fix}; commit it"
+    )
     assert generated_record.other_release_note("AGENTS.md", 3, fix).endswith(f". Fix: {fix}")
+
+
+def test_a_record_git_ignores_names_the_newer_launchers_doc_sync(tmp_path: Path, running_rc7: None) -> None:
+    root = make_repo(
+        tmp_path,
+        {".gitignore": f"{RECORD}\n", CONFIG_REL: f'{CONFIG_TEXT}[agents]\nlauncher = "uvx stack-intel==0.4.0"\n'},
+    )
+    code, _, err = sync(root)
+    assert code == 0
+    assert generated_record.ignored_note("run uvx stack-intel==0.4.0 doc-sync") in err

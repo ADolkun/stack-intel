@@ -163,6 +163,10 @@ OLDER, NEWER = False, True
         ("uvx stack-intel==0.2.*", ("stack-intel==0.2.*", OLDER)),
         ("uvx 'stack-intel>=0.2, <0.3'", ("stack-intel>=0.2,<0.3", OLDER)),
         ("uvx 'stack-intel>=0.4'", ("stack-intel>=0.4", NEWER)),
+        ("uvx 'stack-intel>0.3.0rc7'", ("stack-intel>0.3.0rc7", NEWER)),
+        ("uvx 'stack-intel!=0.3.0rc7,<0.3'", ("stack-intel!=0.3.0rc7,<0.3", OLDER)),
+        ("uvx 'stack-intel>0.3.0rc6'", None),
+        ("uvx stack-intel!=0.3.0rc7", None),
         ("uvx -p 3.14 'stack-intel[locked]@0.3.0rc7'", None),
         ("uvx stack-intel==0.3.0-rc7", None),
         ("uvx stack-intel==0.3.0rc7+local", None),
@@ -171,6 +175,9 @@ OLDER, NEWER = False, True
         (L.text, None),
         (".venv/bin/stack-intel", None),
         ("/opt/stack-intel-0.2.0/bin/stack-intel", None),
+        ("stack-intel@0.2.0/bin/stack-intel", None),
+        ("/opt/stack-intel@0.2.0/bin/stack-intel", None),
+        ("C:\\tools\\stack-intel@0.2.0\\stack-intel.exe", None),
         ("uv run stack-intel", None),
     ],
     ids=[
@@ -191,6 +198,10 @@ OLDER, NEWER = False, True
         "wildcard",
         "range",
         "newer-range",
+        "above-running",
+        "not-running-and-below",
+        "above-older",
+        "not-running",
         "running",
         "running-unnormalized",
         "running-local",
@@ -199,6 +210,9 @@ OLDER, NEWER = False, True
         "latest",
         "venv",
         "path",
+        "relative-path-at-version",
+        "path-at-version",
+        "windows-path-at-version",
         "uv-run",
     ],
 )
@@ -239,9 +253,14 @@ def test_the_stale_fix_of_an_older_launcher_of_the_repositorys_own_moves_it_by_h
 
 
 def test_the_stale_fix_of_a_newer_launcher_of_the_repositorys_own_checks_with_it(running_rc7: None) -> None:
-    assert launcher.sync_fix("uvx stack-intel==0.4.0") == (
-        "check it with [agents] launcher, which runs stack-intel 0.4.0, newer than this release (0.3.0rc7)"
+    text = "uvx stack-intel==0.4.0"
+    assert launcher.sync_fix(text) == (
+        "run uvx stack-intel==0.4.0 doc-check: this release (0.3.0rc7) is older than the stack-intel 0.4.0 "
+        "[agents] launcher runs"
     )
+    assert launcher.record_fix(text) == "run uvx stack-intel==0.4.0 doc-sync"
+    assert launcher.record_fix(RC6_LOCKED) == launcher.sync_fix(RC6_LOCKED)
+    assert launcher.record_fix("uvx stack-intel==0.2.0") == launcher.sync_fix("uvx stack-intel==0.2.0")
 
 
 @pytest.mark.parametrize(
@@ -1134,3 +1153,16 @@ def test_a_broken_record_stops_the_run(release: Release, tmp_path: Path, capsys:
     assert init(repo, "--yes") == 2
     assert snapshot(repo) == before
     assert "init.toml does not hold a version" in capsys.readouterr().err
+
+
+def test_the_doc_sync_docs_give_every_form_of_the_fix(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(launcher, "running_version", lambda: "0.3.0")
+    text = " ".join((Path(__file__).resolve().parent.parent / "docs" / "commands.md").read_text().split())
+    forms = [
+        launcher.sync_fix("stack-intel"),
+        launcher.sync_fix(RC6_LOCKED),
+        launcher.sync_fix("uvx stack-intel==0.2.0"),
+        launcher.sync_fix("uvx stack-intel==0.4.0"),
+        launcher.record_fix("uvx stack-intel==0.4.0"),
+    ]
+    assert [form for form in forms if f"`{form}`" not in text] == []
