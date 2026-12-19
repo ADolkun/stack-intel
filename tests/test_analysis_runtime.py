@@ -1957,7 +1957,8 @@ def test_a_missing_toolchain_is_a_limitation_of_the_report_only(docs: Path) -> N
     found = rt.get_doc_report()
     report = found.report
     assert report.complete
-    assert [p.kind for p in report.limitations] == ["frontend_definitions_unavailable"]
+    assert [(p.kind, p.fix) for p in report.limitations] == [("frontend_definitions_unavailable", "stack-intel setup")]
+    assert report.limitations[0].message.startswith("frontend definitions were not indexed (typescript not found), so")
     assert [(p.kind, p.problem, p.fix) for p in found.frontend_problems] == [
         ("frontend_unavailable", "typescript_not_found", "stack-intel setup")
     ]

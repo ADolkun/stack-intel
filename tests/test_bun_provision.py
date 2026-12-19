@@ -75,7 +75,8 @@ def test_the_probe_names_bun_and_reads_nothing_from_the_repository(bun: str, tmp
     as_node = ts_bridge.find_toolchain(
         repo, env={ts_bridge.CACHE_ENV: str(tmp_path / "cache"), ts_bridge.NODE_ENV: str(link)}, which=_only(bun)
     )
-    assert (as_node.runtime, as_node.runtime_kind) == (str(link), "bun"), "Bun behind a node link is still Bun"
+    assert (as_node.runtime_found, as_node.runtime_kind) == (str(link), "bun"), "Bun behind a node link is still Bun"
+    assert as_node.runtime == os.path.realpath(bun), "the binary runs, under its own name"
     assert as_node.runtime_version == toolchain.runtime_version
     assert as_node.runtime_binary == toolchain.runtime_binary == os.path.realpath(bun)
     assert sprung(repo) == []
@@ -202,7 +203,11 @@ def test_bun_behind_a_wrapper_script_named_node_installs_as_the_binary_it_is(bun
     wrapper.chmod(0o755)
     which = {"node": str(wrapper)}.get
     toolchain = ts_bridge.find_toolchain(tmp_path, env={ts_bridge.CACHE_ENV: str(tmp_path / "cache")}, which=which)
-    assert (toolchain.runtime, toolchain.runtime_kind) == (str(wrapper), "bun")
+    assert (toolchain.runtime_found, toolchain.runtime, toolchain.runtime_kind) == (
+        str(wrapper),
+        os.path.realpath(bun),
+        "bun",
+    )
     installer = setup._find_installer(toolchain, which)
     assert installer is not None and (installer.name, installer.path) == ("bun", os.path.realpath(bun))
 

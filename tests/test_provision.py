@@ -198,6 +198,19 @@ def test_a_typescript_a_checkout_planted_in_the_cache_directory_is_not_run(tmp_p
     assert chosen.available and chosen.typescript_dir == elsewhere
 
 
+def test_the_install_takes_the_runtime_the_repository_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every probe, the install's too, runs in the repository, where a version manager's shim
+    picks the version it pins, whatever the directory the process was started in."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    npm = FakeInstaller()
+    assert _find(tmp_path, npm).available and len(npm.calls) == 1
+    assert set(npm.probed_in) == {repo}
+
+
 def test_an_explicit_node_is_still_provisioned_with_the_npm_beside_it(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     node = write(bin_dir / "node", "")

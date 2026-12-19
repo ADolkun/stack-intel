@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -227,7 +228,7 @@ def test_an_interrupted_install_leaves_nothing_the_probe_accepts(tmp_path: Path)
     with pytest.raises(KeyboardInterrupt):
         setup.install(_env(tmp_path), which=which, run=npm)
     assert not target.exists() and _entries(target) == []
-    assert not setup._toolchain(_env(tmp_path), which, FakeInstaller()).available
+    assert not setup._toolchain(_env(tmp_path), which, FakeInstaller(), tmp_path).available
 
 
 def test_a_killed_install_s_staging_directory_is_never_accepted_and_is_cleaned_up(tmp_path: Path) -> None:
@@ -237,7 +238,7 @@ def test_a_killed_install_s_staging_directory_is_never_accepted_and_is_cleaned_u
     (dead / "node_modules" / "typescript" / "package.json").write_text(
         json.dumps({"name": "typescript", "version": "7.1.1-rc"})
     )
-    assert not setup._toolchain(_env(tmp_path), which, FakeInstaller()).available
+    assert not setup._toolchain(_env(tmp_path), which, FakeInstaller(), tmp_path).available
     setup.install(_env(tmp_path), which=which, run=FakeInstaller())
     assert _entries(target) == [target.name]
 
@@ -312,6 +313,22 @@ def test_npm_beside_an_explicit_node_comes_first(tmp_path: Path) -> None:
     bun = _executable(tmp_path / "bun-bin" / "bun")
     _executable(tmp_path / "bun-bin" / "npm")
     assert _chosen(_runtime(bun, "bun", "env"), {}) == ("bun", str(bun))
+
+
+def test_the_installer_is_beside_the_binary_a_version_manager_s_shim_started(tmp_path: Path) -> None:
+    """A version manager's npm or bun on PATH is a shim that works only where its config pins a
+    version, and the install runs in the cache, so the installer is the one beside the binary the
+    runtime reported when it was probed in the repository."""
+    shims = {name: str(tmp_path / "shims" / name) for name in ("node", "npm", "bun")}
+    node = _executable(tmp_path / "node" / "bin" / "node")
+    npm = _executable(tmp_path / "node" / "bin" / "npm")
+    from_shim = dataclasses.replace(_runtime(node, "node", "path"), runtime_found=shims["node"])
+    installer = setup._find_installer(from_shim, shims.get)
+    assert installer is not None and (installer.name, installer.path) == ("npm", str(npm))
+    assert installer.env is not None and installer.env["PATH"].split(os.pathsep)[0] == str(node.parent)
+    bun = _executable(tmp_path / "bun" / "bin" / "bun")
+    from_bun_shim = dataclasses.replace(_runtime(bun, "bun", "path"), runtime_found=shims["bun"])
+    assert _chosen(from_bun_shim, shims) == ("bun", str(bun))
 
 
 def test_npm_on_path_needs_a_node_on_path(tmp_path: Path) -> None:

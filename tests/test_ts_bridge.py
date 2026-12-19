@@ -6,6 +6,7 @@ import dataclasses
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -122,9 +123,9 @@ def test_a_node_replaced_in_place_changes_the_stamp(tmp_path: Path) -> None:
     assert before.runtime == after.runtime and before.runtime_version == after.runtime_version
     assert before.runtime_stamp is not None and before.stamp() != after.stamp()
     identity = ts_bridge.runtime_identity(repo, env=_env(tmp_path), which=_which(str(node)))
-    assert identity == (str(node), after.runtime_stamp)
+    assert identity[:2] == (str(node), after.runtime_stamp)
     node.unlink()
-    assert ts_bridge.runtime_identity(repo, env=_env(tmp_path), which=_which(str(node))) == (str(node), None)
+    assert ts_bridge.runtime_identity(repo, env=_env(tmp_path), which=_which(str(node)))[:2] == (str(node), None)
 
 
 def test_a_same_version_compiler_replacement_changes_the_stamp(tmp_path: Path) -> None:
@@ -224,13 +225,14 @@ def test_find_toolchain_node_problems(tmp_path: Path) -> None:
         repo, env=_env(tmp_path), which=_which(), run=_fake_run(returncode=3, stderr=b"boom\n")
     )
     assert failed.problem is not None and failed.problem.code == "runtime_failed"
-    assert "(it exited with code 3: boom)" in failed.problem.message
+    assert f"run in {repo}: it exited with code 3: boom)" in failed.problem.message
+    assert failed.problem.fix == ts_bridge.RUNTIME_FAILED_FIX
 
     crashed = ts_bridge.find_toolchain(
         repo, env=_env(tmp_path), which=_which(), run=_fake_run(raises=PermissionError("denied"))
     )
     assert crashed.problem is not None and crashed.problem.code == "runtime_failed"
-    assert "(it could not be run: PermissionError: denied)" in crashed.problem.message
+    assert ": it could not be run: PermissionError: denied)" in crashed.problem.message
 
     garbage = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_which(), run=_fake_run(stdout=b"hello\n"))
     assert garbage.problem is not None and garbage.problem.code == "runtime_failed"
@@ -861,6 +863,41 @@ def test_typescript_dir_env_override_runs_the_helper(typescript_toolchain, tmp_p
     assert [f["status"] for f in response["files"]] == ["ok"]
 
 
+def test_a_version_manager_s_shim_runs_the_version_the_repository_pins(typescript_toolchain, tmp_path: Path) -> None:
+    """A shim (mise, asdf, volta, proto) starts the runtime only in a directory
+    whose config pins a version. Probed in the repository, it reports the binary
+    it started, and that binary runs the helper outside the repository."""
+    real, kind = typescript_toolchain.runtime_binary, typescript_toolchain.runtime_kind
+    assert real is not None and kind is not None
+    shim = _write(
+        tmp_path / "shims" / kind,
+        f"#!/bin/sh\n[ -f .runtime-version ] || {{ echo 'shim: no {kind} version is set here' >&2; exit 1; }}\n"
+        f'exec {shlex.quote(real)} "$@"\n',
+    )
+    shim.chmod(0o755)
+    repo = _fake_repo(tmp_path, ts_version=None)
+    _write(repo / ".runtime-version", f"{kind} pinned\n")
+    env = {ts_bridge.TS_DIR_ENV: str(typescript_toolchain.typescript_dir)}
+    on_path = _on_path(**{kind: str(shim)})
+    tc = ts_bridge.find_toolchain(repo, env=env, which=on_path)
+    assert tc.problem is None and tc.available
+    assert (tc.runtime_found, tc.runtime, tc.runtime_kind, tc.runtime_argv()[0]) == (str(shim), real, kind, real)
+    source = _write(repo / "frontend" / "x.tsx", "export const A = () => <b />;\n")
+    response = ts_bridge.run_helper(tc, "facts", {"files": [str(source)]}, timeout_s=ts_bridge.FACTS_TIMEOUT_S)
+    assert [f["status"] for f in response["files"]] == ["ok"]
+
+    unpinned = tmp_path / "unpinned"
+    unpinned.mkdir()
+    failed = ts_bridge.find_toolchain(unpinned, env=env, which=on_path)
+    assert failed.problem == ts_bridge.ToolchainProblem(
+        "runtime_failed",
+        f'{shim}: could not tell which JavaScript runtime it is ("{shim} --print …" run in {unpinned}: '
+        f"it exited with code 1: shim: no {kind} version is set here); expected Node.js or Bun",
+        str(shim),
+        ts_bridge.RUNTIME_FAILED_FIX,
+    )
+
+
 # ── Node.js or Bun ───────────────────────────────────────────────────────
 
 
@@ -921,18 +958,61 @@ class TestRuntimeDiscovery:
         nothing = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_which(None), run=run)
         assert (nothing.runtime_binary, nothing.runtime_platform) == (None, None)
 
-    def test_the_probe_runs_in_the_neutral_directory_not_the_callers_or_the_repository(
+    def test_the_probe_runs_in_the_repository_with_bun_kept_from_its_settings(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Bun would run a ``bunfig.toml`` preload, load ``.env`` and follow a
-        ``tsconfig.json`` from the probe's working directory or above it, and the
-        tool itself can be installed inside the repository."""
+        """A version manager's shim picks the version the repository pins, from
+        the directory it runs in, not the caller's. Bun would run a
+        ``bunfig.toml`` preload and load ``.env`` there; ``BUN_OPTIONS`` turns
+        that off, and Node does not read it."""
         repo = _fake_repo(tmp_path)
-        monkeypatch.chdir(repo)
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        monkeypatch.chdir(elsewhere)
         run = _fake_run(stdout=BUN_PROBE)
         ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_on_path(bun="/opt/bun/bin/bun"), run=run)
-        assert run.calls[0]["cwd"] == str(ts_bridge.NEUTRAL_DIR)
+        [call] = run.calls
+        assert call["cwd"] == str(repo)
+        assert call["env"]["BUN_OPTIONS"] == (
+            f"--no-env-file --no-install --config={os.devnull} --tsconfig-override={os.devnull}"
+        )
+        no_root = _fake_run(stdout=BUN_PROBE)
+        ts_bridge.find_toolchain(tmp_path / "gone", env=_env(tmp_path), which=_on_path(bun="/x/bun"), run=no_root)
+        assert no_root.calls[0]["cwd"] == str(ts_bridge.NEUTRAL_DIR)
         assert ts_bridge.NEUTRAL_DIR.parent == ts_bridge.NEUTRAL_DIR, "nothing is above it"
+
+    @pytest.mark.parametrize(
+        "version,refused",
+        [(b"1.1.45\n", True), (b"1.4.5\n", False), (b"v26.14.0\n", False), (b"", False)],
+    )
+    def test_where_a_bunfig_could_run_code_an_old_bun_is_refused_from_its_version(
+        self, tmp_path: Path, version: bytes, refused: bool
+    ) -> None:
+        """A Bun too old to read ``BUN_OPTIONS`` would run the repository's
+        preload; ``--version`` runs no code. Node prints a ``v``, and a Bun
+        started as ``node`` prints nothing and exits 1."""
+        repo = _fake_repo(tmp_path)
+        _write(repo / "bunfig.toml", 'preload = ["./trap.js"]\n')
+        calls: list[list[str]] = []
+
+        def run(cmd, **kwargs):
+            calls.append(cmd[1:])
+            assert kwargs["cwd"] == str(repo)
+            if cmd[1] == "--version":
+                return SimpleNamespace(returncode=0 if version else 1, stdout=version, stderr=b"")
+            return SimpleNamespace(returncode=0, stdout=BUN_PROBE, stderr=b"")
+
+        tc = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_on_path(bun="/x/bun"), run=run)
+        if refused:
+            assert calls == [["--version"]]
+            assert tc.problem == ts_bridge.ToolchainProblem(
+                "runtime_too_old",
+                "bun 1.1.45 at /x/bun is older than the 1.4.5 the helper needs",
+                "/x/bun",
+                ts_bridge.RUNTIME_FIX,
+            )
+        else:
+            assert calls == [["--version"], PROBE_ARGS] and tc.available
 
     @pytest.mark.parametrize(
         "printed,kind,version",
@@ -1004,8 +1084,8 @@ class TestRuntimeDiscovery:
         )
         assert tc.problem == ts_bridge.ToolchainProblem(
             "runtime_failed",
-            f"STACK_INTEL_NODE={tool}: could not tell which JavaScript runtime it is ({cause}); "
-            "expected Node.js or Bun",
+            f'STACK_INTEL_NODE={tool}: could not tell which JavaScript runtime it is ("{tool} --print …" run in '
+            f"{tmp_path / 'repo'}: {cause}); expected Node.js or Bun",
             str(tool),
             "set STACK_INTEL_NODE to a Node.js 18+ or Bun 1.4.5+ binary, or unset it",
         )

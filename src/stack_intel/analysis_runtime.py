@@ -1258,7 +1258,7 @@ class AnalysisRuntime:
         self._config: _LoadedConfig | None = None
 
         self._toolchain: Toolchain | None = None
-        self._toolchain_identity: tuple[tuple[str | None, str | None], FileStamp | None, str | None] | None = None
+        self._toolchain_identity: tuple[object, ...] | None = None
         self._facts: Any = None
         self._symbols: Any = None
         self._symbols_layout: SymbolLayout | None = None
@@ -1407,29 +1407,36 @@ class AnalysisRuntime:
 
     def toolchain(self) -> Toolchain:
         """The probed toolchain, re-probed on every call while unavailable and
-        whenever the runtime it would choose, the TypeScript package.json or the
-        compiler file it loads changes, so a removed, replaced or newly
+        whenever the runtime it would choose, a version manager's file that
+        picks the version, the binary that runs, the TypeScript package.json or
+        the compiler file it loads changes, so a removed, replaced or newly
         shadowing node or bun, or a same-version reinstall, reaches the caches."""
         with self._toolchain_lock:
             cached = self._toolchain
             if cached is not None and cached.available and cached.typescript_dir is not None:
-                if self._identity(cached.typescript_dir) == self._toolchain_identity:
+                if self._identity(cached, cached.typescript_dir) == self._toolchain_identity:
                     return cached
             with timings.span("typescript toolchain"):
                 probed = self._find_toolchain(self.repo_root)
             self._toolchain = probed
-            self._toolchain_identity = self._identity(probed.typescript_dir) if probed.typescript_dir else None
+            self._toolchain_identity = self._identity(probed, probed.typescript_dir) if probed.typescript_dir else None
             return probed
 
-    def _identity(self, ts_dir: Path) -> tuple[tuple[str | None, str | None], FileStamp | None, str | None]:
+    def _identity(self, toolchain: Toolchain, ts_dir: Path) -> tuple[object, ...]:
         """Stat-only facts that change when a probe would answer differently;
-        the runtime probe itself is cached by the binary's stamp, so a re-probe
-        after a change runs the binary only when it is new."""
+        the runtime probe itself is cached by the binary's stamp and the version
+        manager's files, so a re-probe after a change runs the binary only when
+        something it reads is new."""
         try:
             package = FileStamp.from_stat((ts_dir / "package.json").stat())
         except OSError:
             package = None
-        return ts_bridge.runtime_identity(self.repo_root), package, ts_bridge.compiler_stamp(ts_dir)
+        return (
+            ts_bridge.runtime_identity(self.repo_root),
+            ts_bridge.runtime_stamp(toolchain.runtime),
+            package,
+            ts_bridge.compiler_stamp(ts_dir),
+        )
 
     def _toolchain_key(self, toolchain: Toolchain) -> tuple[str, ...]:
         if toolchain.available:
@@ -2347,8 +2354,8 @@ class AnalysisRuntime:
                         if not keep_going:
                             raise
                         routes_error = exc.message.splitlines()[0]
-            symbol_rows, symbol_problems, frontend_problems, frontend_available = (
-                self._doc_symbols(config) if needs_symbols else ([], [], [], True)
+            symbol_rows, symbol_problems, frontend_problems, unindexed = (
+                self._doc_symbols(config) if needs_symbols else ([], [], [], None)
             )
 
             def kept(file: Any) -> bool:
@@ -2369,7 +2376,7 @@ class AnalysisRuntime:
                         di["unmounted_routes"],
                         route_gaps,
                         symbol_rows,
-                        frontend_available,
+                        unindexed is None,
                         doc_config,
                         list(dict.fromkeys(extra)),
                         pages=self._page_provider(config) if needs_routes else None,
@@ -2382,6 +2389,7 @@ class AnalysisRuntime:
                         index_problems=list(dict.fromkeys(p for p in symbol_problems if kept(p.file))),
                         prose_commands=prose_commands,
                         route_refs=route_refs,
+                        frontend_cause=None if unindexed is None else (unindexed.message, unindexed.fix),
                     )
                 except RepoFilesError as exc:
                     raise AnalysisFailed.build(
@@ -2536,9 +2544,11 @@ class AnalysisRuntime:
             self._doc_index = self.analyzers.make_doc_index(self.repo_root, self._clock)
         return self._doc_index
 
-    def _doc_symbols(self, config: Config) -> tuple[list[Any], list[problems.Problem], list[problems.Problem], bool]:
-        """(symbol rows, Python index problems, frontend problems, whether
-        frontend definitions were indexed). The TypeScript helper runs in a
+    def _doc_symbols(
+        self, config: Config
+    ) -> tuple[list[Any], list[problems.Problem], list[problems.Problem], FrontendProblem | None]:
+        """(symbol rows, Python index problems, frontend problems, why frontend
+        definitions were not indexed, None when they were). The TypeScript helper runs in a
         worker thread while the Python index builds, as symbol search does
         with ``side="both"``. Python is indexed whatever the config says;
         without ``[frontend]`` TypeScript is not, and the toolchain is never
@@ -2588,7 +2598,7 @@ class AnalysisRuntime:
                     problem=unavailable.code,
                 )
             )
-        return rows, backend, frontend, unavailable is None
+        return rows, backend, frontend, unavailable
 
     # ── Refresh and status ───────────────────────────────────────────────
 
