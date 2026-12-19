@@ -652,6 +652,12 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
     started_pids = [int(line) for line in pids.read_text(encoding="utf-8").split()]
     assert len(started_pids) >= 2
     time.sleep(1.0)
+    alive = [pid for pid in started_pids if not _gone(pid)]  # DEBUG-a4f2
+    if alive:  # DEBUG-a4f2
+        table = subprocess.run(["ps", "-ax", "-o", "pid,ppid,pgid,stat,etime,command"], capture_output=True, text=True).stdout  # DEBUG-a4f2
+        rows = [line for line in table.splitlines()[:1] + [l for l in table.splitlines() if l.split()[:1] and l.split()[0].isdigit() and int(l.split()[0]) in started_pids or "sleep 30" in l or str(tmp_path) in l]]  # DEBUG-a4f2
+        print("DEBUG-a4f2 started", started_pids, "alive", alive, "since_git_started", since_git_started, "proc.returncode", proc.returncode)  # DEBUG-a4f2
+        print("DEBUG-a4f2 ps\n" + "\n".join(rows))  # DEBUG-a4f2
     for pid in started_pids:
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
