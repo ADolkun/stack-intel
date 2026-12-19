@@ -450,9 +450,7 @@ def test_the_stale_fix_of_a_launcher_at_another_release_moves_it(
     code, out, _ = run(root, check=True, config=config)
     assert code == 1 and out
     assert all(
-        line.endswith(
-            f"Fix: run {INIT_COMMAND}, which moves [agents] launcher off stack-intel 0.3.0rc6 and writes the text again"
-        )
+        line.endswith(f"Fix: run {INIT_COMMAND} (it moves [agents] launcher off stack-intel 0.3.0rc6)")
         for line in out.splitlines()
     )
 

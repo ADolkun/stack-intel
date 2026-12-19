@@ -137,17 +137,28 @@ def test_the_templates_action_refs_are_the_repositorys() -> None:
 
 
 def test_every_workflow_and_doc_names_the_templates_action_versions() -> None:
-    docs = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
-    for ref in (wiring_git.CHECKOUT, wiring_git.SETUP_UV):
+    workflows = {path.name: path.read_text(encoding="utf-8") for path in (ROOT / ".github" / "workflows").glob("*.yml")}
+    docs = {path.name: path.read_text(encoding="utf-8") for path in [ROOT / "README.md", *(ROOT / "docs").glob("*.md")]}
+    # Where each pin must show: the workflows that run the docs check and the suite, and the docs that name it.
+    expected = {
+        wiring_git.CHECKOUT: ({"ci.yml", "release.yml"}, {"agents.md"}),
+        wiring_git.SETUP_UV: ({"ci.yml", "release.yml"}, {"agents.md", "install.md"}),
+    }
+    for ref, (in_workflows, in_docs) in expected.items():
         action, version = ref.split("@")[0], ref.rsplit("# ", 1)[1]
-        for workflow in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
-            used = set(re.findall(rf"uses: ({re.escape(action)}@\S+ # \S+)", workflow.read_text(encoding="utf-8")))
-            assert used <= {ref}, f"{workflow.name} uses {sorted(used)}, the template {ref}"
+        # Any `uses:` of the action, with or without a version comment, must be the template's line.
+        uses = re.compile(rf"uses: ({re.escape(action)}@[^\n]*?)[ \t]*$", re.MULTILINE)
+        found = {name for name, text in workflows.items() if uses.search(text)}
+        assert in_workflows <= found, f"{action}: no pin in {sorted(in_workflows - found)}"
+        for name in found:
+            used = set(uses.findall(workflows[name]))
+            assert used == {ref}, f"{name} uses {sorted(used)}, the template {ref}"
         # `astral-sh/setup-uv@<sha> # v10.4.2` in a snippet, or `setup-uv` (v10.4.2) in prose.
         named = re.compile(rf"{re.escape(action.split('/')[1])}(?:@[0-9a-f]+ #|`? \()[ ]?(v\d[\w.]*)")
-        for doc in docs:
-            stated = set(named.findall(doc.read_text(encoding="utf-8")))
-            assert stated <= {version}, f"{doc.name} names {action} {sorted(stated)}, the template {version}"
+        stated = {name: set(named.findall(text)) for name, text in docs.items()}
+        assert in_docs <= {name for name, versions in stated.items() if versions}, f"{action}: {sorted(in_docs)}"
+        for name, versions in stated.items():
+            assert versions <= {version}, f"{name} names {action} {sorted(versions)}, the template {version}"
 
 
 def test_ci_impact_step_is_advisory_and_keeps_the_base_name_out_of_the_shell() -> None:

@@ -140,17 +140,35 @@ def running_rc7(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(launcher, "running_version", lambda: "0.3.0rc7")
 
 
+OLDER, NEWER = False, True
+
+
 @pytest.mark.parametrize(
     ("text", "other"),
     [
-        (RC6_LOCKED, "0.3.0rc6"),
-        (RC6_UNLOCKED, "0.3.0rc6"),
-        ("uvx stack-intel==0.2.0", "0.2.0"),
-        ("uvx --from 'stack-intel[locked]===0.2.0' stack-intel", "0.2.0"),
+        (RC6_LOCKED, ("stack-intel 0.3.0rc6", OLDER)),
+        (RC6_UNLOCKED, ("stack-intel 0.3.0rc6", OLDER)),
+        (RC6_OFFLINE, ("stack-intel 0.3.0rc6", OLDER)),
+        ('uvx -p 3.14 "stack-intel[locked]@0.3.0rc6"', ("stack-intel 0.3.0rc6", OLDER)),
+        ("uvx stack-intel==0.2.0", ("stack-intel 0.2.0", OLDER)),
+        ("uvx stack-intel==0.4.0", ("stack-intel 0.4.0", NEWER)),
+        ("uvx stack-intel==0.3.0.post1", ("stack-intel 0.3.0.post1", NEWER)),
+        ("uvx --from 'stack-intel[locked]===0.2.0' stack-intel", ("stack-intel 0.2.0", OLDER)),
+        ("uvx stack_intel==0.2.0", ("stack-intel 0.2.0", OLDER)),
+        ("uvx Stack.Intel==0.2.0", ("stack-intel 0.2.0", OLDER)),
+        ("pipx run --spec stack-intel==0.2.0 stack-intel", ("stack-intel 0.2.0", OLDER)),
+        ("mise exec pipx:stack-intel@0.2.0 -- stack-intel", ("stack-intel 0.2.0", OLDER)),
+        ("uvx 'stack-intel<0.3'", ("stack-intel<0.3", OLDER)),
+        ("uvx stack-intel~=0.2.0", ("stack-intel~=0.2.0", OLDER)),
+        ("uvx stack-intel==0.2.*", ("stack-intel==0.2.*", OLDER)),
+        ("uvx 'stack-intel>=0.2, <0.3'", ("stack-intel>=0.2,<0.3", OLDER)),
+        ("uvx 'stack-intel>=0.4'", ("stack-intel>=0.4", NEWER)),
         ("uvx -p 3.14 'stack-intel[locked]@0.3.0rc7'", None),
         ("uvx stack-intel==0.3.0-rc7", None),
-        (L.text, None),
+        ("uvx stack-intel==0.3.0rc7+local", None),
+        ("uvx stack-intel==0.3.*", None),
         ("uvx stack-intel>=0.2", None),
+        (L.text, None),
         (".venv/bin/stack-intel", None),
         ("/opt/stack-intel-0.2.0/bin/stack-intel", None),
         ("uv run stack-intel", None),
@@ -158,37 +176,72 @@ def running_rc7(monkeypatch: pytest.MonkeyPatch) -> None:
     ids=[
         "rc6",
         "rc6-unlocked",
+        "rc6-offline",
+        "double-quoted",
         "pin",
+        "newer-pin",
+        "post-release",
         "from-requirement",
+        "underscore",
+        "letter-case",
+        "pipx",
+        "mise-exec",
+        "below",
+        "compatible",
+        "wildcard",
+        "range",
+        "newer-range",
         "running",
         "running-unnormalized",
+        "running-local",
+        "running-wildcard",
+        "open-range",
         "latest",
-        "range",
         "venv",
         "path",
         "uv-run",
     ],
 )
-def test_a_launcher_names_another_release_only_with_a_version(running_rc7: None, text: str, other: str | None) -> None:
-    assert launcher.other_release(text) == other
+def test_a_launcher_names_another_release_only_when_it_excludes_the_running_one(
+    running_rc7: None, text: str, other: tuple[str, bool] | None
+) -> None:
+    assert launcher.other_release(text) == (launcher.OtherRelease(*other) if other else None)
+
+
+def test_a_local_build_is_the_release_it_was_built_from(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(launcher, "running_version", lambda: "0.3.0rc7+g1234abc")
+    assert launcher.other_release("uvx stack-intel==0.3.0rc7") is None
+
+
+def test_without_the_distribution_no_launcher_names_another_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing() -> str:
+        raise importlib.metadata.PackageNotFoundError("stack-intel")
+
+    monkeypatch.setattr(launcher, "running_version", missing)
+    assert launcher.other_release(RC6_LOCKED) is None
+    assert launcher.sync_fix(RC6_LOCKED) == f"run {RC6_LOCKED} doc-sync"
 
 
 def test_the_stale_fix_of_inits_launcher_at_another_release_runs_init(running_rc7: None) -> None:
     assert launcher.sync_fix(RC6_LOCKED) == (
-        "run uvx stack-intel@latest init, which moves [agents] launcher off stack-intel 0.3.0rc6 "
-        "and writes the text again"
+        "run uvx stack-intel@latest init (it moves [agents] launcher off stack-intel 0.3.0rc6)"
     )
     assert launcher.current(RC6_LOCKED) == L.text
     assert launcher.current("uvx -p 3.15 'stack-intel[locked]@0.3.0rc6'") == P.text
 
 
-def test_the_stale_fix_of_a_launcher_of_the_repositorys_own_at_another_release_keeps_it(running_rc7: None) -> None:
+def test_the_stale_fix_of_an_older_launcher_of_the_repositorys_own_moves_it_by_hand(running_rc7: None) -> None:
     text = "uvx stack-intel==0.2.0"
     assert launcher.sync_fix(text) == (
-        "[agents] launcher runs stack-intel 0.2.0, whose doc-sync writes that release's text: "
-        "point it at 0.3.0rc7, then run it with doc-sync"
+        "move [agents] launcher from stack-intel 0.2.0 to 0.3.0rc7, then run it with doc-sync"
     )
     assert launcher.current(text) == text
+
+
+def test_the_stale_fix_of_a_newer_launcher_of_the_repositorys_own_checks_with_it(running_rc7: None) -> None:
+    assert launcher.sync_fix("uvx stack-intel==0.4.0") == (
+        "check it with [agents] launcher, which runs stack-intel 0.4.0, newer than this release (0.3.0rc7)"
+    )
 
 
 @pytest.mark.parametrize(

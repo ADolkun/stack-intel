@@ -417,6 +417,38 @@ def test_the_changed_message_runs_doc_impact_through_the_launcher(repo: Path) ->
     assert out["systemMessage"].endswith(f" (`uv run stack-intel doc-impact --base {base}`)")
 
 
+def test_a_launcher_with_braces_keeps_the_hooks_speaking(repo: Path) -> None:
+    _put(repo, ".stack-intel/config.toml", f'{CONFIG}\n[agents]\nlauncher = "${{STACK_INTEL:-stack-intel}}"\n')
+    _commit(repo)
+    start(repo)
+    _put(repo, "backend/svc/models.py", "class Printer:\n    def save(self, force: bool = False):\n        return 1\n")
+    context = _context(edit(repo, "backend/svc/models.py"))
+    assert "render_page" in context and "render_list" in context
+    out = stop(repo, active=True)
+    assert out is not None and "render_page" in out["reason"] and "render_list" in out["reason"]
+
+
+def test_a_long_launcher_keeps_the_changed_message_in_its_budget(repo: Path) -> None:
+    launcher = "uv run --project " + "x" * 400 + " stack-intel"
+    _put(repo, ".stack-intel/config.toml", f'{CONFIG}\n[agents]\nlauncher = "{launcher}"\n')
+    _commit(repo)
+    start(repo)
+    _put(
+        repo, "backend/svc/models.py", MODELS.replace("force: bool = False", "force: bool = False, quiet: bool = True")
+    )
+    out = stop(repo)
+    assert out is not None
+    message = out["systemMessage"]
+    assert len(message) <= hooks.MESSAGE_CHARS and "docs/api.md:3" in message
+    assert message.endswith("` through [agents] launcher)") and "doc-impact --base" in message
+
+
+def test_the_more_line_names_the_command_as_given() -> None:
+    lines = [f"- line {n}" for n in range(5)]
+    text = hooks._fit("head", lines, 3, 1_000, "${X:-stack-intel} doc-impact")
+    assert text.splitlines()[-1] == "- … 4 more: `${X:-stack-intel} doc-impact` lists them"
+
+
 def test_a_hook_names_the_latest_release_for_inits_launcher_at_another_release(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
