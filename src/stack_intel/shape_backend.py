@@ -1138,9 +1138,14 @@ def detect_backend(survey: Survey) -> Iterable[Row[Any]]:
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
     row, proven = _backend_finding(survey)
-    if survey.existing is not None and survey.existing.backend is not None:
-        # The kept [backend] settles it: no "pick one" or note about the table it already sets.
-        row = Row(LABEL, Absent() if isinstance(row.finding, LeftOut) else row.finding, _place_backend, row.detail)
+    kept = survey.existing.backend if survey.existing is not None else None
+    if kept is not None:
+        # The kept [backend] names the app, so a left-out reading and its notes are moot; a lock note stays
+        # unless the kept table sets lock.
+        if isinstance(row.finding, LeftOut):
+            row = replace(row, finding=Absent(), notes=())
+        elif kept.lock is not None:
+            row = replace(row, notes=())
     yield row
     docs = next((r for r in survey.rows if r.label == "docs" and isinstance(r.finding, Proven)), None)
     if proven is None or proven.model is None or docs is None:

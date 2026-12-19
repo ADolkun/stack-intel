@@ -12,6 +12,7 @@ summary, its notes and ``place``, which puts a value into a config.
 
 from __future__ import annotations
 
+import posixpath
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -81,16 +82,23 @@ def empty_config(path: Path, display: str = CONFIG_REL) -> Config:
 _DOCS_DIR = "docs"
 
 
-def _site_roots(survey: Survey, paths: Sequence[str]) -> tuple[list[str], list[str]]:
+def _project(config_rel: str) -> str:
+    """The directory a site config belongs to: above its ``.vitepress`` or ``.vuepress`` directory."""
+    directory = posixpath.dirname(config_rel)
+    return posixpath.dirname(directory) if posixpath.basename(directory) in (".vitepress", ".vuepress") else directory
+
+
+def _site_roots(survey: Survey, paths: Sequence[str]) -> tuple[list[str], list[tuple[str, str]]]:
     """The source roots of the docs sites outside ``docs/`` that hold Markdown, and a note for each site
-    whose source root cannot be read."""
+    whose source root cannot be read, with the directory of the site's files it is about."""
     roots: list[str] = []
-    notes: list[str] = []
+    notes: list[tuple[str, str]] = []
     for rel in doc_sites.site_config_files(paths):
         try:
             data = read_regular_file(survey.root / rel, survey.root)
         except OSError as exc:
-            notes.append(f"{rel}: the site's config cannot be read ({type(exc).__name__}); its pages are not in scope")
+            note = f"{rel}: the site's config cannot be read ({type(exc).__name__}); its pages are not in scope"
+            notes.append((_project(rel), note))
             continue
         site_config = doc_sites.parse_site_config(rel, data)
         try:
@@ -100,10 +108,12 @@ def _site_roots(survey: Survey, paths: Sequence[str]) -> tuple[list[str], list[s
         if site is None:
             continue
         if not site.readable:
-            notes.append(f"{rel}: {site.name} site whose source directory is not a literal path; add it to scope")
+            note = f"{rel}: {site.name} site whose source directory is not a literal path; add it to scope"
+            notes.append((site.root, note))
             continue
         if not site.root:
-            notes.append(f"{rel}: {site.name} site at the repository root; add its pages to scope by hand")
+            note = f"{rel}: {site.name} site at the repository root; add its pages to scope by hand"
+            notes.append(("", note))
             continue
         if site.root == _DOCS_DIR or site.root.startswith(f"{_DOCS_DIR}/"):
             continue
@@ -136,15 +146,23 @@ def detect_docs(survey: Survey) -> Iterable[Row[DocsConfig]]:
     scope = _readmes(paths)
     if any(rel.startswith(f"{_DOCS_DIR}/") and rel.endswith(".md") for rel in paths):
         scope.append(f"{_DOCS_DIR}/**/*.md")
-    site_roots, notes = _site_roots(survey, paths)
+    site_roots, site_notes = _site_roots(survey, paths)
     scope.extend(f"{root}/**/*.md" for root in site_roots)
-    kept = survey.existing is not None and survey.existing.docs is not None and bool(survey.existing.docs.scope)
-    if kept:
-        notes = []
-    elif other := _other_markdown_dirs(paths, scope):
+    kept = survey.existing.docs if survey.existing is not None else None
+    notes = [
+        note
+        for root, note in site_notes
+        if kept is None
+        or not any(
+            (not root or rel.startswith(f"{root}/")) and is_markdown(rel) and matches_any(rel, kept.scope)
+            for rel in paths
+        )
+    ]
+    if other := _other_markdown_dirs(paths, scope if kept is None else kept.scope):
         notes.append(f"Markdown also under {', '.join(f'{d}/' for d in other)}: add what is documentation to scope")
     if not scope:
-        notes.append("no README.md, docs/ or docs site; the agent files are checked regardless")
+        if kept is None:
+            notes.append("no README.md, docs/ or docs site; the agent files are checked regardless")
         yield Row("docs", Absent(), _place_docs, notes=tuple(notes))
         return
     count = sum(1 for rel in paths if is_markdown(rel) and matches_any(rel, scope))

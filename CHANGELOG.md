@@ -6,7 +6,9 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
-- `init` prints no note about a table the kept `.stack-intel/config.toml` already sets: no "pick one" with candidate blocks or other note about `[backend]`, no React Router or Next.js pages note when `[frontend.pages]` is set (any kind or `public_dir`), no note about Markdown outside the scope or a docs site when `[docs] scope` is set. A note about a table the config lacks still prints, and a run without a config prints as before.
+### Fixed
+
+- `init` no longer prints a note that the kept `.stack-intel/config.toml` makes false. A kept `[backend]` removes the left-out `[backend]` reading, its "pick one" and its candidate blocks, and the lock note when the table sets `lock`. A kept `[frontend]` removes the left-out `[frontend]` reading ("pick one" and its candidates) and the lockfile note when it sets `lockfile`. A kept `[frontend.pages]` removes the pages notes (React Router, Next.js, `public/`), except that an explicit `kind = "none"` with no other key reads as no table, so those notes still print. A kept `[docs]` removes the note that no README, `docs/` or docs site was found, a docs-site note when the kept scope matches that site's files, and judges "Markdown also under" against the kept scope. A note about anything the kept config does not set still prints, and a run with no config prints as before.
 
 ## 0.3.0rc7 - 2026-12-19
 

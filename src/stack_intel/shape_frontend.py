@@ -350,7 +350,7 @@ def _reading(survey: Survey, directory: str) -> _Reading:
     kept = survey.existing.frontend if survey.existing is not None else None
     if kept is not None and kept.pages != PagesConfig():
         notes = []
-    if lock_note is not None:
+    if lock_note is not None and (kept is None or kept.lockfile is None):
         notes.append(lock_note)
     root = directory or "."
     configs = tuple(FrontendConfig(root, tsconfig, lockfile, (), pages) for tsconfig in tsconfigs)
@@ -416,20 +416,27 @@ def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConf
     owners = _owners(survey, kept)
     if not owners:
         return Row(LABEL, Absent(), _place_frontend, notes=tuple(notes)), None
+    configured = survey.existing is not None and survey.existing.frontend is not None
+
+    def left_out(reason: str, choices: tuple[FrontendConfig, ...]) -> tuple[Row[FrontendConfig], None]:
+        # A kept [frontend] names the project, so a reading left out is moot.
+        finding = Absent() if configured else LeftOut(reason, choices)
+        return Row(LABEL, finding, _place_frontend, notes=tuple(notes)), None
+
     readings = [_reading(survey, directory) for directory in sorted(owners)]
     if len(readings) > 1:
         shown = ", ".join(_shown(r.directory) for r in readings)
         choices = tuple(c for r in readings for c in ((r.config,) if r.config is not None else r.choices))
-        notes.extend(f"{_shown(r.directory)}: {r.why_not}" for r in readings if r.config is None)
-        reason = f"{len(readings)} TypeScript projects ({shown}); pick one"
-        return Row(LABEL, LeftOut(reason, choices), _place_frontend, notes=tuple(notes)), None
+        if not configured:
+            notes.extend(f"{_shown(r.directory)}: {r.why_not}" for r in readings if r.config is None)
+        return left_out(f"{len(readings)} TypeScript projects ({shown}); pick one", choices)
     reading = readings[0]
     notes.extend(reading.notes)
     if reading.config is None:
-        return Row(LABEL, LeftOut(reading.why_not, reading.choices), _place_frontend, notes=tuple(notes)), None
+        return left_out(reading.why_not, reading.choices)
     why_not = _not_the_frontend(survey, reading.directory, manifests)
     if why_not is not None:
-        return Row(LABEL, LeftOut(why_not, (reading.config,)), _place_frontend, notes=tuple(notes)), None
+        return left_out(why_not, (reading.config,))
     return Row(LABEL, Proven(reading.config), _place_frontend, notes=tuple(notes)), reading.config
 
 
