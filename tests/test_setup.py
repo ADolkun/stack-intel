@@ -279,6 +279,18 @@ def test_the_command_needs_no_repository_or_config(tmp_path: Path, monkeypatch: 
     assert capsys.readouterr().err == "stack-intel setup: no package installer on PATH\n"
 
 
+def test_setup_probes_where_the_config_s_frontend_lives(tmp_path: Path) -> None:
+    """Without a config, or with one setup cannot read, the runtime is probed in the repository root."""
+    assert setup._frontend_root(None) is None
+    assert setup._frontend_root(tmp_path) is None
+    config = tmp_path / ".stack-intel" / "config.toml"
+    config.parent.mkdir()
+    config.write_text("[frontend\n")
+    assert setup._frontend_root(tmp_path) is None
+    config.write_text('[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n')
+    assert setup._frontend_root(tmp_path) == "web"
+
+
 # ── Which installer ──────────────────────────────────────────────────────
 
 

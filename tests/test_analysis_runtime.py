@@ -529,11 +529,11 @@ def test_a_vanished_or_replaced_node_is_rediscovered(
     old = _node_binary(first / "node", "24.2.0")
     probes: list[str | None] = []
 
-    def find(root: Path) -> ts_bridge.Toolchain:
+    def find(root: Path, frontend_root: str | None = None) -> ts_bridge.Toolchain:
         def run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[bytes]:
             return subprocess.run(cmd, capture_output=True, check=False)
 
-        tc = ts_bridge.find_toolchain(root, run=run)
+        tc = ts_bridge.find_toolchain(root, frontend_root=frontend_root, run=run)
         probes.append(tc.runtime)
         return tc
 
@@ -1193,7 +1193,7 @@ def _e2e_runtime(repo: Path, typescript_toolchain: ts_bridge.Toolchain) -> analy
         ConfigFile.locate(repo),
         [],
         clock=Clock(LATE_NS),
-        find_toolchain=lambda root: _with_root(typescript_toolchain, root),
+        find_toolchain=lambda root, **_: _with_root(typescript_toolchain, root),
     )
 
 
@@ -1319,7 +1319,7 @@ def _counting_runtime(
         ConfigFile.locate(repo),
         [],
         clock=clock,
-        find_toolchain=lambda root: _with_root(typescript_toolchain, root),
+        find_toolchain=lambda root, **_: _with_root(typescript_toolchain, root),
         analyzers=dataclasses.replace(real, scan_frontend=scan),
     )
     return rt, scans

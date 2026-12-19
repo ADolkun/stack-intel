@@ -55,7 +55,7 @@ def no_clients_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def no_clients_runtime(root: Path, real: Toolchain | None = None) -> analysis_runtime.AnalysisRuntime:
     """With ``real``, the real toolchain; else a fake one reported usable. Either way only the missing
     clients keep the frontend out of route matching."""
-    probe = (lambda r: toolchain(r)) if real is None else (lambda r: dataclasses.replace(real, repo_root=r))
+    probe = (lambda r, **_: toolchain(r)) if real is None else (lambda r, **_: dataclasses.replace(real, repo_root=r))
     return analysis_runtime.AnalysisRuntime(
         root, ConfigFile.locate(root), [], clock=lambda: 10**19, find_toolchain=probe
     )

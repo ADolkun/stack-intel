@@ -75,8 +75,7 @@ def test_the_probe_names_bun_and_reads_nothing_from_the_repository(bun: str, tmp
     as_node = ts_bridge.find_toolchain(
         repo, env={ts_bridge.CACHE_ENV: str(tmp_path / "cache"), ts_bridge.NODE_ENV: str(link)}, which=_only(bun)
     )
-    assert (as_node.runtime_found, as_node.runtime_kind) == (str(link), "bun"), "Bun behind a node link is still Bun"
-    assert as_node.runtime == os.path.realpath(bun), "the binary runs, under its own name"
+    assert (as_node.runtime, as_node.runtime_kind) == (str(link), "bun"), "Bun behind a node link is still Bun"
     assert as_node.runtime_version == toolchain.runtime_version
     assert as_node.runtime_binary == toolchain.runtime_binary == os.path.realpath(bun)
     assert sprung(repo) == []

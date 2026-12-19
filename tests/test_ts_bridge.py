@@ -863,18 +863,25 @@ def test_typescript_dir_env_override_runs_the_helper(typescript_toolchain, tmp_p
     assert [f["status"] for f in response["files"]] == ["ok"]
 
 
-def test_a_version_manager_s_shim_runs_the_version_the_repository_pins(typescript_toolchain, tmp_path: Path) -> None:
-    """A shim (mise, asdf, volta, proto) starts the runtime only in a directory
-    whose config pins a version. Probed in the repository, it reports the binary
-    it started, and that binary runs the helper outside the repository."""
-    real, kind = typescript_toolchain.runtime_binary, typescript_toolchain.runtime_kind
+def _version_manager_shim(toolchain: ts_bridge.Toolchain, directory: Path) -> tuple[Path, str, str]:
+    """(shim, the real binary, its kind): a shim that starts the real runtime only in a directory
+    holding ``.runtime-version``, as a version manager's does where no config pins a version."""
+    real, kind = toolchain.runtime_binary, toolchain.runtime_kind
     assert real is not None and kind is not None
     shim = _write(
-        tmp_path / "shims" / kind,
+        directory / kind,
         f"#!/bin/sh\n[ -f .runtime-version ] || {{ echo 'shim: no {kind} version is set here' >&2; exit 1; }}\n"
         f'exec {shlex.quote(real)} "$@"\n',
     )
     shim.chmod(0o755)
+    return shim, real, kind
+
+
+def test_a_version_manager_s_shim_runs_the_version_the_repository_pins(typescript_toolchain, tmp_path: Path) -> None:
+    """A shim (mise, asdf, volta, proto) starts the runtime only in a directory
+    whose config pins a version. Probed in the repository, it reports the binary
+    it started, and that binary runs the helper outside the repository."""
+    shim, real, kind = _version_manager_shim(typescript_toolchain, tmp_path / "shims")
     repo = _fake_repo(tmp_path, ts_version=None)
     _write(repo / ".runtime-version", f"{kind} pinned\n")
     env = {ts_bridge.TS_DIR_ENV: str(typescript_toolchain.typescript_dir)}
@@ -896,6 +903,45 @@ def test_a_version_manager_s_shim_runs_the_version_the_repository_pins(typescrip
         str(shim),
         ts_bridge.RUNTIME_FAILED_FIX,
     )
+
+
+def test_a_pin_in_the_frontend_directory_alone_is_the_one_the_probe_sees(typescript_toolchain, tmp_path: Path) -> None:
+    """Volta's key in ``web/package.json``, or a ``web/.tool-versions``: with ``[frontend] root``, the
+    probe runs there, where the version manager applies it."""
+    shim, real, kind = _version_manager_shim(typescript_toolchain, tmp_path / "shims")
+    repo = _fake_repo(tmp_path, ts_version=None)
+    _write(repo / "frontend" / ".runtime-version", f"{kind} pinned\n")
+    env = {ts_bridge.TS_DIR_ENV: str(typescript_toolchain.typescript_dir)}
+    on_path = _on_path(**{kind: str(shim)})
+    tc = ts_bridge.find_toolchain(repo, frontend_root="frontend", env=env, which=on_path)
+    assert tc.problem is None and tc.available and tc.runtime == real
+    identity = ts_bridge.runtime_identity(repo, frontend_root="frontend", env=env, which=on_path)
+    assert identity[2] == repo / "frontend"
+    from_root = ts_bridge.find_toolchain(repo, env=env, which=on_path)
+    assert from_root.problem is not None and f"run in {repo}: it exited with code 1" in from_root.problem.message
+    gone = ts_bridge.find_toolchain(repo, frontend_root="web", env=env, which=on_path)
+    assert gone.problem is not None and f"run in {repo}:" in gone.problem.message, "a missing root falls back"
+
+
+def test_a_wrapper_set_in_stack_intel_node_is_what_runs_the_helper(typescript_toolchain, tmp_path: Path) -> None:
+    """``STACK_INTEL_NODE`` is used as it is set: a wrapper there may set options on purpose, so it is
+    started, not the binary it reports."""
+    real = typescript_toolchain.runtime_binary
+    assert real is not None
+    log = tmp_path / "started.txt"
+    wrapper = _write(
+        tmp_path / "bin" / "runtime-wrapper",
+        f'#!/bin/sh\necho "$*" >> {shlex.quote(str(log))}\nexec {shlex.quote(real)} "$@"\n',
+    )
+    wrapper.chmod(0o755)
+    repo = _fake_repo(tmp_path, ts_version=None)
+    env = {ts_bridge.TS_DIR_ENV: str(typescript_toolchain.typescript_dir), ts_bridge.NODE_ENV: str(wrapper)}
+    tc = ts_bridge.find_toolchain(repo, env=env, which=_on_path())
+    assert tc.available and (tc.runtime, tc.runtime_found, tc.runtime_binary) == (str(wrapper), str(wrapper), real)
+    source = _write(repo / "frontend" / "x.tsx", "export const A = () => <b />;\n")
+    response = ts_bridge.run_helper(tc, "facts", {"files": [str(source)]}, timeout_s=ts_bridge.FACTS_TIMEOUT_S)
+    assert [f["status"] for f in response["files"]] == ["ok"]
+    assert log.read_text().splitlines()[-1].endswith(str(ts_bridge.HELPER)), "the wrapper started the helper"
 
 
 # ── Node.js or Bun ───────────────────────────────────────────────────────

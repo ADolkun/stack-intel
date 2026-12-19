@@ -188,7 +188,7 @@ class InstallRecord:
 
 @dataclass(frozen=True)
 class RuntimeProbe:
-    """What a runtime binary says about itself, run in the repository."""
+    """What a runtime binary says about itself, run in ``probe_directory``."""
 
     kind: RuntimeKind
     version: str
@@ -200,9 +200,10 @@ class RuntimeProbe:
 
 @dataclass(frozen=True)
 class Toolchain:
-    # Absolute path of the node or bun binary that runs: the one `runtime_found` reported itself to be
-    # (`runtime_binary`) when that is an executable file, else `runtime_found`. A version manager's shim
-    # runs only in a directory its config pins a version for; the binary it started runs anywhere.
+    # Absolute path of what runs the helper. For a runtime found on PATH, the binary it reported itself
+    # to be (`runtime_binary`) when that is an executable file: a version manager's shim runs only in a
+    # directory its config pins a version for, and the binary it started runs anywhere. Otherwise
+    # `runtime_found`: $STACK_INTEL_NODE runs as it is set, so a wrapper there keeps its options.
     runtime: str | None
     # What the binary reports itself to be, whatever its name: a `node` that links to bun is "bun".
     runtime_kind: RuntimeKind | None
@@ -228,7 +229,7 @@ class Toolchain:
     runtime_binary: str | None = None
     runtime_platform: str | None = None
     # What was found: $STACK_INTEL_NODE when set, else node, else bun, from PATH (`runtime_source`);
-    # probed in the repository. None where it is `runtime` (a toolchain made by hand).
+    # probed in `probe_directory`. None in a toolchain made by hand.
     runtime_found: str | None = None
 
     @property
@@ -360,10 +361,16 @@ def _creationflags() -> int:
     return _CREATE_NO_WINDOW if _IS_WINDOWS else 0
 
 
-def probe_directory(repo_root: Path) -> Path:
-    """Where the runtime is probed: the repository root, so that a version manager's shim starts the
-    version the repository pins. ``NEUTRAL_DIR`` for a root that is not a directory."""
-    return repo_root if repo_root.is_dir() else NEUTRAL_DIR
+def probe_directory(repo_root: Path, frontend_root: str | None = None) -> Path:
+    """Where the runtime is probed: the frontend's root (``[frontend] root``) when it is configured and
+    there, else the repository root, so that a version manager's shim starts the version pinned where
+    the frontend lives. Version managers apply a directory's config to the directories below it, so
+    the frontend sees the repository's pin and one of its own (volta's key in its ``package.json``, a
+    ``.tool-versions`` or ``mise.toml`` there). ``NEUTRAL_DIR`` when neither is a directory."""
+    for directory in (repo_root / frontend_root if frontend_root else None, repo_root):
+        if directory is not None and directory.is_dir():
+            return directory
+    return NEUTRAL_DIR
 
 
 def version_files(directory: Path) -> VersionFiles:
@@ -395,14 +402,13 @@ def _runtime_probe_key(runtime: str, directory: Path) -> tuple[str, FileStamp, s
 
 
 def _probe_runtime(
-    runtime: str | None, source: Literal["env", "path"] | None, raw: str, run: Callable[..., Any], repo_root: Path
+    runtime: str | None, source: Literal["env", "path"] | None, raw: str, run: Callable[..., Any], directory: Path
 ) -> tuple[RuntimeProbe | None, ToolchainProblem | None]:
     """(probe, problem) for a found runtime; a problem names ``$STACK_INTEL_NODE`` when it chose the binary."""
     if runtime is None:
         return None, None
     env_chosen = source == "env"
     where = _env_label(NODE_ENV, raw, runtime) if env_chosen else runtime
-    directory = probe_directory(repo_root)
     # Only the real subprocess.run is cached, so injected fakes stay deterministic.
     key = _runtime_probe_key(runtime, directory) if run is subprocess.run else None
     if key is not None:
@@ -433,10 +439,10 @@ def _run_runtime_probe(
     """Ask the binary which runtime and version it is, and check the minimum.
 
     One command that Node and Bun both accept, because which of them this is
-    is the question. It runs in ``directory``, the repository's root, where a
-    version manager's shim picks the version the repository pins, and reports
-    the binary that ran (``process.execPath``), which then runs the helper from
-    anywhere. Bun is kept from the repository's settings by ``BUN_OPTIONS``
+    is the question. It runs in ``directory`` (``probe_directory``), where a
+    version manager's shim picks the version pinned for the frontend, and
+    reports the binary that ran (``process.execPath``), which runs the helper
+    from anywhere when the runtime came from PATH. Bun is kept from the repository's settings by ``BUN_OPTIONS``
     (``_probe_environment``). An older Bun may not read that variable (1.1 does
     not), so where a ``bunfig.toml`` could run code, a Bun older than ``MIN_BUN``
     is refused from its ``--version``, which runs none. A Bun started as ``node``
@@ -578,6 +584,7 @@ def _major_minor(version: str) -> tuple[int, int] | None:
 def find_toolchain(
     repo_root: Path,
     *,
+    frontend_root: str | None = None,
     env: Mapping[str, str] = os.environ,
     which: Callable[[str], str | None] = shutil.which,
     run: Callable[..., Any] = subprocess.run,
@@ -587,8 +594,10 @@ def find_toolchain(
     The runtime comes from ``$STACK_INTEL_NODE`` when it is set and non-empty (a
     path, or a command name looked up on PATH; a Node.js or a Bun binary),
     otherwise from ``node`` on PATH, otherwise from ``bun`` on PATH
-    (``runtime_found``). It is probed in ``repo_root``, and the binary it
-    reports itself to be runs the helper (``runtime``).
+    (``runtime_found``). It is probed in ``probe_directory`` (the frontend's
+    root, else ``repo_root``). One found on PATH runs the helper as the binary
+    it reports itself to be; ``$STACK_INTEL_NODE`` runs as it is set
+    (``runtime``).
     TypeScript comes from ``$STACK_INTEL_TYPESCRIPT_DIR`` when it is set and
     non-empty (a relative value is taken relative to ``repo_root``), otherwise
     from the install ``stack-intel setup`` made in the cache (``install_dir``). A
@@ -596,8 +605,9 @@ def find_toolchain(
     not a problem. When several things are wrong, ``problem`` reports the runtime first.
     """
     found, runtime_source, runtime_problem = _find_runtime(env, which, repo_root)
-    probe, probe_problem = _probe_runtime(found, runtime_source, env.get(NODE_ENV, ""), run, repo_root)
-    runtime = _executable(found, probe)
+    directory = probe_directory(repo_root, frontend_root)
+    probe, probe_problem = _probe_runtime(found, runtime_source, env.get(NODE_ENV, ""), run, directory)
+    runtime = _executable(found, probe) if runtime_source == "path" else found
     ts_dir, source, raw = _typescript_dir(env, repo_root)
     if source == "helper" and inside_repository(ts_dir, repo_root):
         typescript_version, ts_problem = None, cache_inside_repository(cache_dir(env))
@@ -634,14 +644,19 @@ def _executable(runtime: str | None, probe: RuntimeProbe | None) -> str | None:
 
 
 def runtime_identity(
-    repo_root: Path, *, env: Mapping[str, str] = os.environ, which: Callable[[str], str | None] = shutil.which
-) -> tuple[str | None, str | None, VersionFiles]:
+    repo_root: Path,
+    *,
+    frontend_root: str | None = None,
+    env: Mapping[str, str] = os.environ,
+    which: Callable[[str], str | None] = shutil.which,
+) -> tuple[str | None, str | None, Path, VersionFiles]:
     """(the runtime path ``find_toolchain`` would choose now, its stat facts, the
-    ``version_files`` where it is probed), without running it: a stat per PATH
-    entry and per version manager file, so callers can check a cached
-    toolchain's runtime on every call."""
+    directory it is probed in and the ``version_files`` there), without running
+    it: a stat per PATH entry and per version manager file, so callers can check
+    a cached toolchain's runtime on every call."""
     runtime, _, _ = _find_runtime(env, which, repo_root)
-    return runtime, runtime_stamp(runtime), version_files(probe_directory(repo_root))
+    directory = probe_directory(repo_root, frontend_root)
+    return runtime, runtime_stamp(runtime), directory, version_files(directory)
 
 
 def typescript_entry(ts_dir: Path) -> Path:

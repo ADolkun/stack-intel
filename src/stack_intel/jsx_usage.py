@@ -297,7 +297,7 @@ def run(args: argparse.Namespace, context: Context) -> int:
     missing = frontend_not_found_problem(repo_root, frontend_root)
     if missing is not None:
         return _unavailable(missing, as_json=args.json)
-    toolchain = find_toolchain(repo_root)
+    toolchain = find_toolchain(repo_root, frontend_root=frontend_root)
     if not toolchain.available:
         return _unavailable(incomplete_toolchain_problem(toolchain), as_json=args.json)
     facts = FactsCache(repo_root, lambda: toolchain)

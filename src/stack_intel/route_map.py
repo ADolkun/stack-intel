@@ -610,7 +610,7 @@ def compute_routes(
     build instead of adding to it.
     """
     backend, frontend = config.require_backend(), config.require_frontend()
-    toolchain = toolchain or provision.find_toolchain(repo_root)
+    toolchain = toolchain or provision.find_toolchain(repo_root, frontend_root=frontend.root)
     with ThreadPoolExecutor(max_workers=1) as pool:
         scan_future = pool.submit(scan_frontend, repo_root, frontend, toolchain)
         model = (model_builder or build_backend_model)(repo_root, backend)

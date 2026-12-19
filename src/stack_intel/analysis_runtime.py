@@ -1230,7 +1230,7 @@ class AnalysisRuntime:
         tool_dir: Path = PACKAGE_DIR,
         pin_files: Mapping[Path, PinDigest] | None = None,
         clock: Callable[[], int] = time.time_ns,
-        find_toolchain: Callable[[Path], Toolchain] = provision.find_toolchain,
+        find_toolchain: Callable[..., Toolchain] = provision.find_toolchain,
         analyzers: Analyzers | None = None,
         version_info: tuple[int, int] | None = None,
         code_loaded_at_ns: int | None = None,
@@ -1411,18 +1411,25 @@ class AnalysisRuntime:
         picks the version, the binary that runs, the TypeScript package.json or
         the compiler file it loads changes, so a removed, replaced or newly
         shadowing node or bun, or a same-version reinstall, reaches the caches."""
+        # The config last read, not `config()`: that waits on `_lock`, which the thread whose worker
+        # probes here may hold. A newer `[frontend] root` moves the probe directory in the identity.
+        loaded = self._config
+        frontend = loaded.config.frontend if loaded is not None else None
+        frontend_root = frontend.root if frontend is not None else None
         with self._toolchain_lock:
             cached = self._toolchain
             if cached is not None and cached.available and cached.typescript_dir is not None:
-                if self._identity(cached, cached.typescript_dir) == self._toolchain_identity:
+                if self._identity(cached, cached.typescript_dir, frontend_root) == self._toolchain_identity:
                     return cached
             with timings.span("typescript toolchain"):
-                probed = self._find_toolchain(self.repo_root)
+                probed = self._find_toolchain(self.repo_root, frontend_root=frontend_root)
             self._toolchain = probed
-            self._toolchain_identity = self._identity(probed, probed.typescript_dir) if probed.typescript_dir else None
+            self._toolchain_identity = (
+                self._identity(probed, probed.typescript_dir, frontend_root) if probed.typescript_dir else None
+            )
             return probed
 
-    def _identity(self, toolchain: Toolchain, ts_dir: Path) -> tuple[object, ...]:
+    def _identity(self, toolchain: Toolchain, ts_dir: Path, frontend_root: str | None) -> tuple[object, ...]:
         """Stat-only facts that change when a probe would answer differently;
         the runtime probe itself is cached by the binary's stamp and the version
         manager's files, so a re-probe after a change runs the binary only when
@@ -1432,7 +1439,7 @@ class AnalysisRuntime:
         except OSError:
             package = None
         return (
-            ts_bridge.runtime_identity(self.repo_root),
+            ts_bridge.runtime_identity(self.repo_root, frontend_root=frontend_root),
             ts_bridge.runtime_stamp(toolchain.runtime),
             package,
             ts_bridge.compiler_stamp(ts_dir),

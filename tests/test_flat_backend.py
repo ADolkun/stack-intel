@@ -671,7 +671,7 @@ def test_di_deps_and_route_match_answer_for_a_flat_backend(
     )
     toolchain = dataclasses.replace(typescript_toolchain, repo_root=repo)
     runtime = analysis_runtime.AnalysisRuntime(
-        repo, ConfigFile.locate(repo), [], clock=lambda: 10**19, find_toolchain=lambda _root: toolchain
+        repo, ConfigFile.locate(repo), [], clock=lambda: 10**19, find_toolchain=lambda _root, **_: toolchain
     )
     monkeypatch.setattr(tool_answers, "runtime", runtime)
     deps = json.loads(mcp_server.di_deps(handler="read_item", output_format="json"))

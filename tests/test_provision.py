@@ -211,6 +211,16 @@ def test_the_install_takes_the_runtime_the_repository_runs(tmp_path: Path, monke
     assert set(npm.probed_in) == {repo}
 
 
+def test_the_install_takes_the_runtime_the_frontend_runs(tmp_path: Path) -> None:
+    """With ``[frontend] root``, every probe, the install's too, runs where the frontend lives."""
+    web = tmp_path / "repo" / "web"
+    web.mkdir(parents=True)
+    npm = FakeInstaller()
+    found = provision.find_toolchain(tmp_path / "repo", frontend_root="web", env=_env(tmp_path), which=which, run=npm)
+    assert found.available and len(npm.calls) == 1
+    assert set(npm.probed_in) == {web}
+
+
 def test_an_explicit_node_is_still_provisioned_with_the_npm_beside_it(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     node = write(bin_dir / "node", "")
