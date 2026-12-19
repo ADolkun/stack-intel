@@ -49,7 +49,7 @@ function exitWithParent(killCompiler) {
 // How often the compiler is sent a `ping`, which it answers beside whatever else it is doing.
 //
 // Workaround for golang/go#81759 (docs/analysis.md, "A compiler that stops"): the compiler in
-// TypeScript 7.1.1-rc can stop every thread of its process for up to 60 s while one of them waits in
+// TypeScript 7.1.2 can stop every thread of its process for up to 60 s while one of them waits in
 // its read of stdin, until a message arrives there. While the oracle waits for an answer, a ping is
 // the only message that does. Not needed once the pinned TypeScript ships a compiler built with a Go
 // that has the fix.

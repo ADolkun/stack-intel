@@ -82,13 +82,13 @@ def other_release_note(path: str, line: int, fix: str) -> str:
 def unrecorded_note(texts: Sequence[str], fix: str) -> str:
     """The note for current generated text (``path:line`` each) that the record does not hold."""
     return (
-        f"{RECORD_REL}: no entry for the current generated text of {', '.join(texts)}. "
-        f"Fix: {fix} once, so a later release's wording is not read as a change"
+        f"{RECORD_REL}: no entry for the current generated text of {', '.join(texts)}, so a later release's "
+        f"wording would read as a change. Fix: {fix}"
     )
 
 
 def ignored_note(fix: str) -> str:
     return (
         f"{RECORD_REL}: git ignores it, so neither doc-check nor doc-sync reads it and generated text from another "
-        f"release fails as stale. Fix: remove it from the ignore rules, {fix} and commit it"
+        f"release fails as stale. Fix: remove it from the ignore rules; {fix}; commit it"
     )

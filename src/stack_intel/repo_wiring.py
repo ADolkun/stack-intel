@@ -354,7 +354,7 @@ def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[
     entries.update({rel: generated_record.digest(generated.inputs, card) for rel, card in generated.files})
     record = generated_record.RECORD_REL
     if record not in setup.files.files and setup.files.ignored([record]):
-        setup.notes.append(generated_record.ignored_note(generated.fix))
+        setup.notes.append(generated_record.ignored_note(generated.record_fix))
     if config is not None:
         setup.notes.extend(doc_sync.budget_warnings(config, python))
     return [

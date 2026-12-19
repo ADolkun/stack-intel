@@ -57,7 +57,7 @@ class FakeInstaller:
         self,
         *,
         exit_code: int = 0,
-        version: str = "7.1.1-rc",
+        version: str = "7.1.2",
         probe_out: bytes | None = None,
         typescript: Path | None = None,
         runtime: str = NODE,

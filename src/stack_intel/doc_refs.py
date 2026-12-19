@@ -1603,7 +1603,7 @@ class _Run:
         file_references = self._generated_files()
         notes = sorted(self.notes)
         if self.unrecorded:
-            notes.append(generated_record.unrecorded_note(sorted(self.unrecorded), self.config.generated.fix))
+            notes.append(generated_record.unrecorded_note(sorted(self.unrecorded), self.config.generated.record_fix))
         return DocReport(
             docs=docs,
             inbound=inbound,
