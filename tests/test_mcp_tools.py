@@ -1712,7 +1712,7 @@ def _orphan_server(
         write(root / "frontend" / "lib" / name, text, 1000)
     toolchain = dataclasses.replace(typescript_toolchain, repo_root=root)
     rt = analysis_runtime.AnalysisRuntime(
-        root, ConfigFile.locate(root), [], clock=lambda: 10**19, find_toolchain=lambda _root: toolchain
+        root, ConfigFile.locate(root), [], clock=lambda: 10**19, find_toolchain=lambda _root, **_: toolchain
     )
     monkeypatch.setattr(tool_answers, "runtime", rt)
 

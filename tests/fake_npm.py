@@ -8,11 +8,12 @@ from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
-from stack_intel import ts_bridge
-
-NODE = "/usr/local/bin/node"
-NPM = "/usr/local/bin/npm"
-BUN = "/usr/local/bin/bun"
+# A directory no machine has, so no real npm is ever beside the fake node: the installer
+# prefers the npm beside the runtime, and CI images ship one in /usr/local/bin.
+FAKE_BIN = "/nonexistent/stack-intel-test/fake-bin"
+NODE = f"{FAKE_BIN}/node"
+NPM = f"{FAKE_BIN}/npm"
+BUN = f"{FAKE_BIN}/bun"
 NPM_VERSION = "11.6.2"
 BUN_VERSION = "1.4.5"
 PLATFORM = ("linux", "x64")
@@ -29,11 +30,16 @@ def which_bun(name: str) -> str | None:
     return {"bun": BUN}.get(name)
 
 
-def node_probe(version: str = "24.21.0", binary: str = NODE) -> bytes:
+# The binary a fake probe reports by default: no machine has it, so the path that was found runs,
+# whether or not the machine has a node or a bun at NODE or BUN.
+ABSENT_BINARY = "/nonexistent/stack-intel-test/bin/runtime"
+
+
+def node_probe(version: str = "24.21.0", binary: str = ABSENT_BINARY) -> bytes:
     return json.dumps([version, None, binary, *PLATFORM]).encode() + b"\n"
 
 
-def bun_probe(version: str = BUN_VERSION, binary: str = BUN) -> bytes:
+def bun_probe(version: str = BUN_VERSION, binary: str = ABSENT_BINARY) -> bytes:
     """Bun reports the Node.js version it is compatible with next to its own."""
     return json.dumps(["26.3.0", version, binary, *PLATFORM]).encode() + b"\n"
 
@@ -44,7 +50,9 @@ def _package(directory: Path, name: str, version: str) -> None:
 
 
 class FakeInstaller:
-    """Answers three commands: the runtime probe (``probe_out``), ``--version``
+    """Answers three commands: the runtime probe (``probe_out``; the directory
+    it runs in is recorded in ``probed_in``, and with ``works_in`` it answers
+    only there, as a version manager's shim with no global version), ``--version``
     of npm or bun, and the install, which is recorded in ``calls``.
 
     ``npm ci`` writes a TypeScript package under ``node_modules``, or, with
@@ -61,11 +69,14 @@ class FakeInstaller:
         probe_out: bytes | None = None,
         typescript: Path | None = None,
         runtime: str = NODE,
+        works_in: Path | None = None,
     ) -> None:
         self.calls: list[dict] = []
         self.exit_code = exit_code
         self.version = version
         self.probe_out = probe_out if probe_out is not None else node_probe()
+        self.probed_in: list[Path] = []
+        self.works_in = works_in
         self.typescript = typescript
         self.runtime = runtime
         self.before_exit: Callable[[Path], object] = lambda cwd: None
@@ -73,7 +84,9 @@ class FakeInstaller:
 
     def __call__(self, cmd, **kwargs):
         if cmd[0] == self.runtime and cmd[1] == "--print":
-            assert kwargs["cwd"] == str(ts_bridge.NEUTRAL_DIR), "the probe runs in no directory of the repository"
+            self.probed_in.append(Path(kwargs["cwd"]))
+            if self.works_in is not None and Path(kwargs["cwd"]) != self.works_in:
+                return SimpleNamespace(returncode=1, stdout=b"", stderr=b"shim: no version is set here\n")
             return SimpleNamespace(returncode=0, stdout=self.probe_out, stderr=b"")
         bun = cmd[1] == "install" or (cmd[1] == "--version" and Path(cmd[0]).name != "npm")
         if cmd[1] == "--version":

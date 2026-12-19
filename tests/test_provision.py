@@ -198,6 +198,30 @@ def test_a_typescript_a_checkout_planted_in_the_cache_directory_is_not_run(tmp_p
     assert chosen.available and chosen.typescript_dir == elsewhere
 
 
+def test_the_install_probes_the_runtime_where_the_helper_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A runtime that works in the filesystem root is probed there, the install's probes too,
+    whatever the directory the process was started in."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    npm = FakeInstaller()
+    assert _find(tmp_path, npm).available and len(npm.calls) == 1
+    assert set(npm.probed_in) == {ts_bridge.NEUTRAL_DIR}
+
+
+def test_the_install_takes_the_runtime_the_frontend_runs(tmp_path: Path) -> None:
+    """A shim that works only where the frontend's config pins a version is probed there, by the
+    install too, after it fails in the filesystem root."""
+    web = tmp_path / "repo" / "web"
+    web.mkdir(parents=True)
+    npm = FakeInstaller(works_in=web)
+    found = provision.find_toolchain(tmp_path / "repo", frontend_root="web", env=_env(tmp_path), which=which, run=npm)
+    assert found.available and len(npm.calls) == 1
+    assert set(npm.probed_in) == {ts_bridge.NEUTRAL_DIR, web}
+
+
 def test_an_explicit_node_is_still_provisioned_with_the_npm_beside_it(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     node = write(bin_dir / "node", "")

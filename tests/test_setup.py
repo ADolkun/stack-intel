@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -157,13 +158,32 @@ def test_a_missing_runtime_or_installer_stops_before_installing(tmp_path: Path) 
     npm = FakeInstaller()
     with pytest.raises(setup.SetupError, match=r"neither node nor bun found on PATH. Fix: install Node.js 18\+ or Bun"):
         setup.install(_env(tmp_path), which=lambda name: None, run=npm)
-    with pytest.raises(setup.SetupError, match="node 16.20.0 at /usr/local/bin/node is older than the 18"):
+    with pytest.raises(setup.SetupError, match=f"node 16.20.0 at {NODE} is older than the 18"):
         setup.install(_env(tmp_path), which=which, run=FakeInstaller(probe_out=node_probe("16.20.0")))
-    with pytest.raises(setup.SetupError, match="bun 1.4.3 at /usr/local/bin/bun is older than the 1.4.5"):
+    with pytest.raises(setup.SetupError, match=f"bun 1.4.3 at {BUN} is older than the 1.4.5"):
         setup.install(_env(tmp_path), which=which_bun, run=FakeInstaller(runtime=BUN, probe_out=bun_probe("1.4.3")))
     with pytest.raises(setup.SetupError, match="no package installer on PATH: neither npm .* nor bun"):
         setup.install(_env(tmp_path), which=lambda name: NODE if name == "node" else None, run=npm)
     assert npm.calls == []
+
+
+def test_a_real_node_with_no_npm_beside_it_or_on_path_is_a_missing_installer(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    """The npm beside the runtime is taken first, so this only holds where that directory has none."""
+    if typescript_toolchain.runtime_kind != "node" or typescript_toolchain.runtime_binary is None:
+        pytest.skip("this job has no Node.js")
+    node = tmp_path / "bin" / "node"
+    node.parent.mkdir()
+    node.symlink_to(typescript_toolchain.runtime_binary)
+    with pytest.raises(setup.SetupError, match="no package installer on PATH: neither npm .* nor bun"):
+        setup.install(_env(tmp_path), which={"node": str(node)}.get)
+    real_npm = Path(typescript_toolchain.runtime_binary).with_name("npm")
+    if real_npm.is_file():
+        (node.parent / "npm").symlink_to(real_npm)
+        toolchain = ts_bridge.find_toolchain(tmp_path, env=_env(tmp_path), which={"node": str(node)}.get)
+        installer = setup._find_installer(toolchain, lambda name: None)
+        assert installer is not None and installer.path == str(node.parent / "npm")
 
 
 def test_an_install_that_is_not_usable_is_reported(tmp_path: Path) -> None:
@@ -227,7 +247,7 @@ def test_an_interrupted_install_leaves_nothing_the_probe_accepts(tmp_path: Path)
     with pytest.raises(KeyboardInterrupt):
         setup.install(_env(tmp_path), which=which, run=npm)
     assert not target.exists() and _entries(target) == []
-    assert not setup._toolchain(_env(tmp_path), which, FakeInstaller()).available
+    assert not setup._toolchain(_env(tmp_path), which, FakeInstaller(), tmp_path).available
 
 
 def test_a_killed_install_s_staging_directory_is_never_accepted_and_is_cleaned_up(tmp_path: Path) -> None:
@@ -237,7 +257,7 @@ def test_a_killed_install_s_staging_directory_is_never_accepted_and_is_cleaned_u
     (dead / "node_modules" / "typescript" / "package.json").write_text(
         json.dumps({"name": "typescript", "version": "7.1.2"})
     )
-    assert not setup._toolchain(_env(tmp_path), which, FakeInstaller()).available
+    assert not setup._toolchain(_env(tmp_path), which, FakeInstaller(), tmp_path).available
     setup.install(_env(tmp_path), which=which, run=FakeInstaller())
     assert _entries(target) == [target.name]
 
@@ -278,6 +298,18 @@ def test_the_command_needs_no_repository_or_config(tmp_path: Path, monkeypatch: 
     assert capsys.readouterr().err == "stack-intel setup: no package installer on PATH\n"
 
 
+def test_setup_probes_where_the_config_s_frontend_lives(tmp_path: Path) -> None:
+    """Without a config, or with one setup cannot read, the runtime is probed in the repository root."""
+    assert setup._frontend_root(None) is None
+    assert setup._frontend_root(tmp_path) is None
+    config = tmp_path / ".stack-intel" / "config.toml"
+    config.parent.mkdir()
+    config.write_text("[frontend\n")
+    assert setup._frontend_root(tmp_path) is None
+    config.write_text('[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n')
+    assert setup._frontend_root(tmp_path) == "web"
+
+
 # ── Which installer ──────────────────────────────────────────────────────
 
 
@@ -312,6 +344,22 @@ def test_npm_beside_an_explicit_node_comes_first(tmp_path: Path) -> None:
     bun = _executable(tmp_path / "bun-bin" / "bun")
     _executable(tmp_path / "bun-bin" / "npm")
     assert _chosen(_runtime(bun, "bun", "env"), {}) == ("bun", str(bun))
+
+
+def test_the_installer_is_beside_the_binary_a_version_manager_s_shim_started(tmp_path: Path) -> None:
+    """A version manager's npm or bun on PATH is a shim that works only where its config pins a
+    version, and the install runs in the cache, so the installer is the one beside the binary the
+    runtime reported when it was probed in the repository."""
+    shims = {name: str(tmp_path / "shims" / name) for name in ("node", "npm", "bun")}
+    node = _executable(tmp_path / "node" / "bin" / "node")
+    npm = _executable(tmp_path / "node" / "bin" / "npm")
+    from_shim = dataclasses.replace(_runtime(node, "node", "path"), runtime_found=shims["node"])
+    installer = setup._find_installer(from_shim, shims.get)
+    assert installer is not None and (installer.name, installer.path) == ("npm", str(npm))
+    assert installer.env is not None and installer.env["PATH"].split(os.pathsep)[0] == str(node.parent)
+    bun = _executable(tmp_path / "bun" / "bin" / "bun")
+    from_bun_shim = dataclasses.replace(_runtime(bun, "bun", "path"), runtime_found=shims["bun"])
+    assert _chosen(from_bun_shim, shims) == ("bun", str(bun))
 
 
 def test_npm_on_path_needs_a_node_on_path(tmp_path: Path) -> None:
