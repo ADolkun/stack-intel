@@ -101,15 +101,16 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 # A run's own alarm ends it `ceil(GIVE_UP_S) + 2` s after the fork, too close to the deadline for a wall-clock
 # bound to tell the two apart on a loaded runner. Pushed `ALARM_PUSHED_S` later, the alarm is out of reach of
-# `LATE_S`, so a run that only the alarm ends fails the bound by seconds rather than by scheduling noise. In the
-# hung-git tests git's own timeout (`git_history._GIT_TIMEOUT_S`, 10 s) ends such a run first, so their bounds
-# must stay under it too.
+# `LATE_S`, so a run that only the alarm ends fails the bound by seconds rather than by scheduling noise.
 ALARM_PUSHED_S = 10
 PUSH_ALARM = f"import signal; alarm = signal.alarm; signal.alarm = lambda s: alarm(s and s + {ALARM_PUSHED_S}); "
 LATE_S = 3.0
 # The budget of a test that ends the run at its limit, with a fake git to reach first: on a loaded machine a run
 # took up to 6.5 s to reach that git, against 0.2 s idle.
 DEADLINE_S = 10.0
+# git's own timeout (`git_history._GIT_TIMEOUT_S`, 10 s) kills a hung git and lets the run end by itself, leaving
+# whatever that git started: a deadline test lifts it, or the two limits race.
+NO_GIT_TIMEOUT = "from stack_intel import git_history; git_history._GIT_TIMEOUT_S = 600; "
 
 
 def _payload(repo: Path, event: str, **fields: Any) -> dict[str, Any]:
@@ -632,7 +633,7 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
     event = "session-start"
     run = (
-        f"{PUSH_ALARM}import sys; from stack_intel import cli, hooks; hooks.GIVE_UP_S['{event}'] = {DEADLINE_S}; "
+        f"{PUSH_ALARM}{NO_GIT_TIMEOUT}import sys; from stack_intel import cli, hooks; hooks.GIVE_UP_S['{event}'] = {DEADLINE_S}; "
         f"sys.argv[1:] = ['hook', '{event}']; cli.entry()"
     )
     # As the documented command runs it: its `exit 0` hides the SIGKILL the run ends with.
@@ -1284,7 +1285,7 @@ def test_a_git_hung_in_the_worker_of_the_worktree_listing_ends_with_the_group(
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
     budget = DEADLINE_S if how == "deadline" else BUDGET_S
     shorter = (
-        f"{PUSH_ALARM}from stack_intel import cli, hooks; "
+        f"{PUSH_ALARM}{NO_GIT_TIMEOUT}from stack_intel import cli, hooks; "
         f"hooks.GIVE_UP_S['session-start'] = {budget}; cli.main(['hook', 'session-start'])"
     )
     guard = subprocess.Popen(
