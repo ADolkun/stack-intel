@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+- `init` prints no note about a table the kept `.stack-intel/config.toml` already sets: no "pick one" with candidate blocks or other note about `[backend]`, no React Router or Next.js pages note when `[frontend.pages]` is set (any kind or `public_dir`), no note about Markdown outside the scope or a docs site when `[docs] scope` is set. A note about a table the config lacks still prints, and a run without a config prints as before.
+
 ## 0.3.0rc7 - 2026-12-19
 
 0.3.0rc7 follows 0.3.0rc6. **What to do:** run `uvx stack-intel@latest init` once in each repository an earlier release set up. 0.3.0rc6's lines name `@0.3.0rc6`, so such a repository stays on 0.3.0rc6 until then. A repository that runs stack-intel through a launcher of its own moves it and runs `doc-sync` once. `requires-python` stays `>=3.14` and the capture schema (`app_routes.SCHEMA`) is unchanged, so no repository on 0.3.0rc6 needs a recapture.

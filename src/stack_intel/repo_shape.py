@@ -138,7 +138,10 @@ def detect_docs(survey: Survey) -> Iterable[Row[DocsConfig]]:
         scope.append(f"{_DOCS_DIR}/**/*.md")
     site_roots, notes = _site_roots(survey, paths)
     scope.extend(f"{root}/**/*.md" for root in site_roots)
-    if other := _other_markdown_dirs(paths, scope):
+    kept = survey.existing is not None and survey.existing.docs is not None and bool(survey.existing.docs.scope)
+    if kept:
+        notes = []
+    elif other := _other_markdown_dirs(paths, scope):
         notes.append(f"Markdown also under {', '.join(f'{d}/' for d in other)}: add what is documentation to scope")
     if not scope:
         notes.append("no README.md, docs/ or docs site; the agent files are checked regardless")

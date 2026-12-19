@@ -1135,9 +1135,12 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
 def detect_backend(survey: Survey) -> Iterable[Row[Any]]:
     """``[backend]``, and with it proven and ``[docs]`` proven, the ``route_prefixes`` the analysis applies to
     every route."""
-    from stack_intel.repo_shape import LeftOut, Proven, Row
+    from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
     row, proven = _backend_finding(survey)
+    if survey.existing is not None and survey.existing.backend is not None:
+        # The kept [backend] settles it: no "pick one" or note about the table it already sets.
+        row = Row(LABEL, Absent() if isinstance(row.finding, LeftOut) else row.finding, _place_backend, row.detail)
     yield row
     docs = next((r for r in survey.rows if r.label == "docs" and isinstance(r.finding, Proven)), None)
     if proven is None or proven.model is None or docs is None:

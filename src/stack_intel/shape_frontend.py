@@ -347,6 +347,9 @@ def _reading(survey: Survey, directory: str) -> _Reading:
     tsconfigs, why_not = _tsconfigs(survey, directory)
     lockfile, lock_note = _lockfile(survey, directory)
     pages, notes = _pages(survey, directory)
+    kept = survey.existing.frontend if survey.existing is not None else None
+    if kept is not None and kept.pages != PagesConfig():
+        notes = []
     if lock_note is not None:
         notes.append(lock_note)
     root = directory or "."
