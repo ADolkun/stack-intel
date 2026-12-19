@@ -107,9 +107,8 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 ALARM_PUSHED_S = 10
 PUSH_ALARM = f"import signal; alarm = signal.alarm; signal.alarm = lambda s: alarm(s and s + {ALARM_PUSHED_S}); "
 LATE_S = 3.0
-# The budget of a test whose subject is the run ending at its limit, with a fake git that has to be reached first.
-# The default budget (1 to 2 s) ran out before git on a loaded runner, so the test saw no git at all. With 700
-# busy processes on 10 cores a run took up to 6.5 s from its start to that git, against 0.2 s idle.
+# The budget of a test that ends the run at its limit, with a fake git to reach first: on a loaded machine a run
+# took up to 6.5 s to reach that git, against 0.2 s idle.
 DEADLINE_S = 10.0
 
 
@@ -796,12 +795,19 @@ def _wait_for_git(guard: subprocess.Popen[bytes], pids: Path, count: int) -> Non
     """Wait for the fake git to have recorded ``count`` pids. A hook that gave up or failed before it reached git
     fails here with what it printed, instead of looking like a git that was only slow."""
     deadline = time.monotonic() + BUDGET_S
-    while True:
-        if len(pids.read_text(encoding="utf-8").split() if pids.exists() else []) >= count:
-            return
+
+    def recorded() -> int:
+        return len(pids.read_text(encoding="utf-8").split() if pids.exists() else [])
+
+    while recorded() < count:
         if guard.poll() is not None:
+            if recorded() >= count:
+                return
             out, err = guard.communicate(timeout=5)
-            pytest.fail(f"the hook exited with {guard.returncode} before it ran git: stdout={out!r} stderr={err!r}")
+            pytest.fail(
+                f"the hook exited with {guard.returncode} before it ran git (exit 0 with no output means it gave up): "
+                f"stdout={out!r} stderr={err!r}"
+            )
         assert time.monotonic() < deadline, "the hook was still running, but had not run git"
         time.sleep(0.02)
 
