@@ -405,7 +405,8 @@ def test_with_yes_each_candidate_is_printed_to_paste(ambiguous: Path, capsys: py
     out = capsys.readouterr().out
     assert (
         "[docs] is left out: two readings.\n"
-        "     .stack-intel/config.toml holds the 2 candidates as comments: uncomment the right one, then commit it.\n"
+        "     .stack-intel/config.toml holds the 2 candidates as comments: uncomment the right one, then run "
+        "uvx stack-intel@latest init again, which brings the generated text up to date with it.\n"
     ) in out
     assert (
         "Left out (not proven)\n  docs   two readings\n"

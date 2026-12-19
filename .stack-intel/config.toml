@@ -30,12 +30,6 @@ text = ".stack-intel/requirements.txt"
 reason = "Names the version pin an analyzed repository keeps; this repository does not launch stack-intel through a pin."
 
 [[docs.ignore]]
-file = "docs/install.md"
-kind = "path"
-text = '.github/mcp.json"))["mcpServers"]["stack-intel"]'
-reason = "The Python one-liner init prints to read the server from an analyzed repository's .github/mcp.json; the path ends at the quote, and this repository has no such file."
-
-[[docs.ignore]]
 file = "docs/analysis.md"
 kind = "path"
 text = ".stack-intel/requirements.txt"

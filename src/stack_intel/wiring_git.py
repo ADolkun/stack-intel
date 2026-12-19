@@ -440,8 +440,7 @@ def _install_step(setup: Setup, data: dict[object, object]) -> None:
     the entry needs both its pre-commit and its pre-push hook, in each clone. Only this clone's can be seen, so
     the step stays for the teammates'."""
     types = data.get("default_install_hook_types")
-    if isinstance(types, list) and all(hook in types for hook in _HOOK_TYPES):
-        return
+    defaults = isinstance(types, list) and all(hook in types for hook in _HOOK_TYPES)
     stages = data.get("default_stages")
     limited = isinstance(stages, list) and "pre-push" not in (_LEGACY_STAGES.get(str(s), s) for s in stages)
     also = (
@@ -457,7 +456,7 @@ def _install_step(setup: Setup, data: dict[object, object]) -> None:
         else "Turn on the git hooks that run stack-intel (doc-impact before a commit, doc-check before a push), in "
         "this clone and each teammate's, once per clone:"
     )
-    setup.next_steps.append(f"{step}\n  {INSTALL_HOOKS}{also}")
+    setup.next_steps.append(f"{step}\n  {'pre-commit install' if defaults else INSTALL_HOOKS}{also}")
 
 
 def _by_hand(setup: Setup, why: str, data: dict[object, object] | None) -> list[Change]:

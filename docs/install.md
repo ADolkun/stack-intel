@@ -99,13 +99,13 @@ A release that uvx started from its cache some other way (an agent's shell, an o
 
 ## MCP client entry
 
-`init` registers the server in the repository's `.mcp.json` (Claude Code, Copilot CLI), and in `.github/mcp.json` (Copilot CLI) and `.vscode/mcp.json` (VS Code, as `servers` with `"type": "stdio"`) when they exist. Copilot CLI reads `.mcp.json` and `.github/mcp.json` from the working directory up to the repository root, not `.vscode/mcp.json`, and only once you trust the folder; where a directory has a `.mcp.json`, it ignores that directory's `.github/mcp.json` (`copilot help mcp` says so). So `init` creates `.mcp.json` only when there is no `.github/mcp.json`: creating it beside one would take every server the team keeps there away from Copilot CLI. Claude Code reads only `.mcp.json`, so in that case Next says how each person adds the server to Claude Code, once per clone, from the entry `init` wrote:
+`init` registers the server in the repository's `.mcp.json` (Claude Code, Copilot CLI), and in `.github/mcp.json` (Copilot CLI) and `.vscode/mcp.json` (VS Code, as `servers` with `"type": "stdio"`) when they exist. Copilot CLI reads `.mcp.json` and `.github/mcp.json` from the working directory up to the repository root, not `.vscode/mcp.json`, and only once you trust the folder; where a directory has a `.mcp.json`, it ignores that directory's `.github/mcp.json` (`copilot help mcp` says so). So `init` creates `.mcp.json` only when there is no `.github/mcp.json`: creating it beside one would take every server the team keeps there away from Copilot CLI. Claude Code reads only `.mcp.json`, so whenever a `.github/mcp.json` is there and `.mcp.json` ends up without the server (`init` created none, or could not edit one of the two files), Next gives the line that adds it to Claude Code, once per clone, from the repository root, with the entry below inline as one JSON string quoted for `sh`:
 
 ```sh
-claude mcp add-json stack-intel "$(uv run --no-project python -c 'import json; print(json.dumps(json.load(open(".github/mcp.json"))["mcpServers"]["stack-intel"]))')"
+claude mcp remove -s local stack-intel 2>/dev/null; claude mcp add-json -s local stack-intel '<the stack-intel entry below, as one line of JSON>'
 ```
 
-or to move the servers of `.github/mcp.json` into a `.mcp.json`, which both read, and run `init` again. `init` adds the entry to a file as text, so the rest of the file keeps its bytes; a file with comments or trailing commas is left as it is and the entry printed to paste. By hand:
+The `remove` first makes the line safe to run again after the launcher moves: `add-json` refuses a name it already has, and `remove` of one that is not there fails, silenced. Next also offers to move the servers of `.github/mcp.json` into a `.mcp.json`, which both read, and to run `init` again. `init` adds the entry to a file as text, so the rest of the file keeps its bytes; a file with comments or trailing commas is left as it is and the entry printed to paste. By hand:
 
 ```json
 {

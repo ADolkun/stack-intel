@@ -373,7 +373,8 @@ def _checked_cards(root: Path, generated: Generated, files: RepoFiles) -> list[s
     ]
 
 
-def _holds_markers(root: Path, rel: str) -> bool:
+def holds_markers(root: Path, rel: str) -> bool:
+    """Whether ``rel`` holds a stack-intel marker: the docs in scope ``doc-sync`` reads."""
     try:
         return b"stack-intel:" in read_regular_file(root / rel, root)
     except OSError:
@@ -419,7 +420,7 @@ def _plans(
     files = list_repo_files(root)
     if not docs:
         card_docs = _checked_cards(root, generated, files) if check else list(cards)
-        docs = [*card_docs, *(rel for rel in sync_candidates(root, files, config) if _holds_markers(root, rel))]
+        docs = [*card_docs, *(rel for rel in sync_candidates(root, files, config) if holds_markers(root, rel))]
     has_agents_region = False
     read: dict[str, Doc] = {}
     for rel in docs:
@@ -465,10 +466,9 @@ def _plans(
         else:
             if plan is not None:
                 plan = replace(plan, changes=((1, "record"),))
-                if not plans and not refused and ignored is None:
-                    texts = [
-                        generated_record.text_name(key) for key in sorted(entries) if entries[key] != record.get(key)
-                    ]
+                texts = [generated_record.text_name(key) for key in sorted(entries) if entries[key] != record.get(key)]
+                # A record that only drops entries (a text no longer generated) names no text to note.
+                if texts and not plans and not refused and ignored is None:
                     notes[(plan.rel, 1)] = generated_record.unrecorded_note(texts, generated.fix)
                 plans[plan.target] = plan
     return Planned(list(plans.values()), refused, has_agents_region, unavailable, notes, ignored)

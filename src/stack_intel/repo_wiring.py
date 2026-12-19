@@ -16,7 +16,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -43,7 +43,7 @@ from stack_intel.config import (
     ConfigError,
     parse_config,
 )
-from stack_intel.doc_regions import MARKER_PREFIX, Region
+from stack_intel.doc_regions import MARKER_PREFIX, Region, Unavailable
 from stack_intel.wiring_plan import Change, Piece, Setup, Stop, appended
 
 AGENTS_REL = "AGENTS.md"
@@ -78,7 +78,7 @@ def _region_files(setup: Setup) -> list[str]:
     return [
         rel
         for rel in dict.fromkeys((AGENTS_REL, *agent_files.instruction_scope(setup.root, setup.files, agents)))
-        if (text := setup.text(rel)) is not None and _has_region(rel, text)
+        if rel in setup.files.files and (text := setup.text(rel)) is not None and _has_region(rel, text)
     ]
 
 
@@ -322,16 +322,19 @@ def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[
         target = os.path.realpath(setup.root / rel)
         before = setup.text(rel)
         current = planned[target].text if target in planned else before
-        if current is None:
+        if target not in planned and not doc_sync.holds_markers(setup.root, rel):
             continue
         try:
+            if current is None:
+                doc_sync.read_doc(setup.root, rel)  # the refusal doc-sync gives a file init cannot read as text
+                continue
             regions = doc_sync.regions_of(rel, current)
         except doc_sync.Refused as exc:
             setup.notes.append(f"{exc}; init left it as it is")
             continue
         if regions:
             texts[rel] = (before, current, regions)
-    bodies = _region_bodies(setup, text, [rel for rel, (_, _, regions) in texts.items() if _analysed(regions)])
+    bodies = _region_bodies(setup, text, {rel: regions for rel, (_, _, regions) in texts.items()})
     unavailable: list[doc_sync.NotGenerated] = []
     filled: list[Change] = []
     entries: dict[str, str] = {}
@@ -349,6 +352,9 @@ def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[
             filled.append(Change(rel, new, what or "routing block"))
     setup.notes.extend(f"{gap.rel}:{gap.line}: {gap.kind} region not generated: {gap.reason}" for gap in unavailable)
     entries.update({rel: generated_record.digest(generated.inputs, card) for rel, card in generated.files})
+    record = generated_record.RECORD_REL
+    if record not in setup.files.files and setup.files.ignored([record]):
+        setup.notes.append(generated_record.ignored_note(generated.fix))
     if config is not None:
         setup.notes.extend(doc_sync.budget_warnings(config, python))
     return [
@@ -358,26 +364,24 @@ def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[
     ]
 
 
-def _analysed(regions: Sequence[Region]) -> bool:
-    return any(region.kind in doc_generate.KINDS for region in regions)
-
-
-def _region_bodies(setup: Setup, config: str | None, docs: Sequence[str]) -> doc_sync.Bodies:
+def _region_bodies(setup: Setup, config: str | None, docs: Mapping[str, Sequence[Region]]) -> doc_sync.Bodies:
     """The text of the regions of ``docs`` the doc report writes, read with the config the run leaves (written
-    outside the repository, as the dry run's first check reads it). Empty, with a note, when an analysis a
-    region needs raised: those regions stay as they are, as ``doc-sync`` leaves them."""
-    if not docs or config is None:
+    outside the repository, as the dry run's first check reads it). When an analysis a region needs raised,
+    each such region answers with that failure and stays as it is, as ``doc-sync`` leaves it."""
+    analysed = {rel: [r for r in regions if r.kind in doc_generate.KINDS] for rel, regions in docs.items()}
+    analysed = {rel: regions for rel, regions in analysed.items() if regions}
+    if not analysed or config is None:
         return {}
     with tempfile.TemporaryDirectory(prefix="stack-intel-init-") as scratch:
         path = Path(scratch) / "config.toml"
         path.write_text(config, encoding="utf-8")
         try:
-            return doc_sync.region_bodies(setup.root, path, docs)
+            return doc_sync.region_bodies(setup.root, path, list(analysed))
         except Exception as exc:
             if not doc_sync.is_analysis_failure(exc):
                 raise
-            setup.notes.append(f"Generated regions not written: {getattr(exc, 'message', None) or exc}")
-            return {}
+            failure = Unavailable(f"the analysis failed: {getattr(exc, 'message', None) or exc}", failed=True)
+            return {(rel, r.kind, r.args, r.begin): failure for rel, regions in analysed.items() for r in regions}
 
 
 @dataclass

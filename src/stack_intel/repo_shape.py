@@ -23,7 +23,7 @@ from stack_intel.doc_rules import is_markdown, matches_any
 from stack_intel.file_reads import read_regular_file
 from stack_intel.repo_files import RepoFiles, one_listing
 from stack_intel.shape_backend import detect_backend
-from stack_intel.shape_frontend import detect_frontend
+from stack_intel.shape_frontend import detect_clients, detect_frontend
 
 
 @dataclass(frozen=True)
@@ -150,7 +150,7 @@ def detect_docs(survey: Survey) -> Iterable[Row[DocsConfig]]:
     yield Row("docs", Proven(docs), _place_docs, detail, tuple(notes))
 
 
-DETECTORS: tuple[Detector, ...] = (detect_docs, detect_backend, detect_frontend)
+DETECTORS: tuple[Detector, ...] = (detect_docs, detect_backend, detect_frontend, detect_clients)
 
 
 def detect(root: Path, files: RepoFiles, existing: Config | None = None) -> tuple[Row[Any], ...]:

@@ -13,7 +13,7 @@ import pytest
 from fixture_repo import hermetic_git
 from init_repos import scratch_repo, snapshot
 
-from stack_intel import agent_card, launcher, repo_init, repo_wiring, ts_bridge
+from stack_intel import agent_card, cli, launcher, repo_init, repo_wiring, ts_bridge
 from stack_intel.config import CONFIG_REL, parse_config
 from stack_intel.launcher import Launcher
 
@@ -436,3 +436,39 @@ def test_a_block_only_a_subtree_loads_does_not_serve_a_session_at_the_root(
     set_up_twice(repo, capsys)
     assert block_in(repo, "AGENTS.md")
     assert block_in(repo, holder)
+
+
+def test_a_routing_block_git_ignores_is_neither_written_nor_recorded(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """doc-sync never reads a file git ignores, so init writing or recording it would undo each other."""
+    ignored = f"# Mine\n\n{BEGIN}\nAn outdated block.\n{END}\n"
+    repo = repo_with(tmp_path, {".gitignore": "AGENTS.md\n", "AGENTS.md": ignored})
+    assert init(repo) == 0
+    capsys.readouterr()
+    assert read(repo, "AGENTS.md") == ignored
+    assert "AGENTS.md#" not in read(repo, ".stack-intel/generated.toml")
+    before = snapshot(repo)
+    assert cli.main(["doc-sync", "--repo-root", str(repo)]) == 0
+    assert snapshot(repo) == before
+    assert capsys.readouterr().err == ""
+
+
+def test_a_record_git_ignores_is_noted(release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = repo_with(tmp_path, {".gitignore": ".stack-intel/generated.toml\n"})
+    assert init(repo) == 0
+    out = capsys.readouterr().out
+    assert ".stack-intel/generated.toml: git ignores it, so neither doc-check nor doc-sync reads it" in out
+
+
+def test_a_doc_with_markers_that_is_not_utf8_is_refused_with_the_reason(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    guide = f"# Caf\xe9\n\n{BEGIN}\n{END}\n".encode("latin-1")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "guide.md").write_bytes(guide)
+    assert init(repo) == 0
+    out = capsys.readouterr().out
+    assert "docs/guide.md:1: is not UTF-8 text, so doc-sync does not touch it" in out
+    assert (repo / "docs" / "guide.md").read_bytes() == guide

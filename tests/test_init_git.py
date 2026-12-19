@@ -356,22 +356,23 @@ def test_a_foreign_doc_impact_hook_is_kept_with_a_note(
 @pytest.mark.parametrize(
     ("types", "step", "also"),
     [
-        ("", True, True),
-        ("default_install_hook_types: [pre-commit]\n", True, True),
-        ("default_install_hook_types: [pre-commit, pre-push]\n", False, False),
-        ("default_install_hook_types: [pre-push]\n", True, True),
-        ("default_stages: [commit]\n", True, False),
-        ("default_stages: [pre-commit, push]\n", True, True),
+        ("", INSTALL_STEP, True),
+        ("default_install_hook_types: [pre-commit]\n", INSTALL_STEP, True),
+        ("default_install_hook_types: [pre-commit, pre-push]\n", "once per clone:\n       pre-commit install\n", True),
+        ("default_install_hook_types: [pre-push]\n", INSTALL_STEP, True),
+        ("default_stages: [commit]\n", INSTALL_STEP, False),
+        ("default_stages: [pre-commit, push]\n", INSTALL_STEP, True),
     ],
     ids=["none", "pre-commit-only", "both", "pre-push-only", "no-push-stage", "legacy-push-stage"],
 )
-def test_the_install_step_appears_only_when_pre_commit_does_not_install_both_hooks(
-    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], types: str, step: bool, also: bool
+def test_the_install_step_installs_both_hooks_pre_commit_needs(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], types: str, step: str, also: bool
 ) -> None:
+    """A plain pre-commit install is enough only where default_install_hook_types names both hook types."""
     repo = repo_with(tmp_path, {PRE_COMMIT: f"{types}repos:\n  - repo: local\n    hooks: []\n"})
     assert init(repo) == 0
     out = capsys.readouterr().out
-    assert (INSTALL_STEP in out) is step
+    assert step in out
     assert (ALSO in out) is also
 
 

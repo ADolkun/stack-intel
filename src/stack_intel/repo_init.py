@@ -428,12 +428,13 @@ def _left_out_step(state: _Run, row: Row[Any]) -> str:
         costs = " Without [backend], the docs check does not check route mentions" + (
             ", and no frontend client is proven." if clients else "."
         )
+    # Every table can move the generated texts (the routing block, the cards, a routes region), so a commit of
+    # the config alone would fail the docs check as stale: the way back is always another run.
+    again = f"run {INIT_COMMAND} again, which brings the generated text up to date with it"
     if row.label == shape_backend.LABEL and clients:
-        again = f"run {INIT_COMMAND} again, which proves the frontend clients against it and prints them to paste"
+        again += ", proves the frontend clients against it and prints them to paste"
     elif row.label == shape_frontend.LABEL:
-        again = f"run {INIT_COMMAND} again, which proves the frontend clients, if any, and prints them to paste"
-    else:
-        again = "commit it"
+        again += ", proves the frontend clients, if any, and prints them to paste"
     return f"[{row.label}] is left out: {row.finding.reason}.{costs}\n{CONFIG_REL} holds {which}, then {again}."
 
 
