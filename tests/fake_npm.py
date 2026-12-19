@@ -48,8 +48,9 @@ def _package(directory: Path, name: str, version: str) -> None:
 
 class FakeInstaller:
     """Answers three commands: the runtime probe (``probe_out``; the directory
-    it runs in is recorded in ``probed_in``), ``--version`` of npm or bun, and
-    the install, which is recorded in ``calls``.
+    it runs in is recorded in ``probed_in``, and with ``works_in`` it answers
+    only there, as a version manager's shim with no global version), ``--version``
+    of npm or bun, and the install, which is recorded in ``calls``.
 
     ``npm ci`` writes a TypeScript package under ``node_modules``, or, with
     ``typescript``, a link to an existing one. ``bun install`` also writes the
@@ -65,12 +66,14 @@ class FakeInstaller:
         probe_out: bytes | None = None,
         typescript: Path | None = None,
         runtime: str = NODE,
+        works_in: Path | None = None,
     ) -> None:
         self.calls: list[dict] = []
         self.exit_code = exit_code
         self.version = version
         self.probe_out = probe_out if probe_out is not None else node_probe()
         self.probed_in: list[Path] = []
+        self.works_in = works_in
         self.typescript = typescript
         self.runtime = runtime
         self.before_exit: Callable[[Path], object] = lambda cwd: None
@@ -79,6 +82,8 @@ class FakeInstaller:
     def __call__(self, cmd, **kwargs):
         if cmd[0] == self.runtime and cmd[1] == "--print":
             self.probed_in.append(Path(kwargs["cwd"]))
+            if self.works_in is not None and Path(kwargs["cwd"]) != self.works_in:
+                return SimpleNamespace(returncode=1, stdout=b"", stderr=b"shim: no version is set here\n")
             return SimpleNamespace(returncode=0, stdout=self.probe_out, stderr=b"")
         bun = cmd[1] == "install" or (cmd[1] == "--version" and Path(cmd[0]).name != "npm")
         if cmd[1] == "--version":

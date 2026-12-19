@@ -202,11 +202,11 @@ def test_bun_behind_a_wrapper_script_named_node_installs_as_the_binary_it_is(bun
     wrapper.chmod(0o755)
     which = {"node": str(wrapper)}.get
     toolchain = ts_bridge.find_toolchain(tmp_path, env={ts_bridge.CACHE_ENV: str(tmp_path / "cache")}, which=which)
-    assert (toolchain.runtime_found, toolchain.runtime, toolchain.runtime_kind) == (
+    assert (toolchain.runtime, toolchain.runtime_binary, toolchain.runtime_kind) == (
         str(wrapper),
         os.path.realpath(bun),
         "bun",
-    )
+    ), "it works where the helper runs, so it runs as found"
     installer = setup._find_installer(toolchain, which)
     assert installer is not None and (installer.name, installer.path) == ("bun", os.path.realpath(bun))
 

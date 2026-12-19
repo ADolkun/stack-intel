@@ -50,15 +50,19 @@ TSCONFIG_EMPTY = HELPER_DIR / "tsconfig.json"
 NEUTRAL_DIR = Path(TOOL_DIR.anchor)
 # What a version manager (mise, asdf, volta, proto) reads, in the directory its shim runs in and in each one
 # above, to pick the version the shim starts; with the home directory, which holds the global settings.
+# `version_files` adds mise's `mise.<env>.toml` files for each environment `MISE_ENV` names.
 VERSION_MANAGER_FILES = (
     "mise.toml",
     ".mise.toml",
     "mise.local.toml",
     ".mise.local.toml",
+    "mise.lock",
     "mise/config.toml",
+    "mise/config.local.toml",
     ".mise/config.toml",
     ".config/mise.toml",
     ".config/mise/config.toml",
+    ".config/mise/config.local.toml",
     ".tool-versions",
     ".prototools",
     ".proto/.prototools",
@@ -67,6 +71,10 @@ VERSION_MANAGER_FILES = (
     ".nvmrc",
     ".bun-version",
 )
+# Set for every probe: a version manager's shim that finds no install of the version a config pins
+# fails, rather than downloading and installing it (mise's default; proto's when its own config
+# leaves `auto-install` unset). Volta has no such setting and fetches a pinned Node it lacks.
+NO_AUTO_INSTALL = {"MISE_NOT_FOUND_AUTO_INSTALL": "0", "PROTO_AUTO_INSTALL": "false"}
 # Tells a script which process started it, so that it can end when that one is gone.
 PARENT_PID_ENV = "STACK_INTEL_PARENT_PID"
 
@@ -82,6 +90,9 @@ MIN_BUN = (1, 4, 5)
 # The first TypeScript with a stable compiler API; 7.0 only has it under unstable paths.
 MIN_TYPESCRIPT = (7, 1)
 RUNTIME_PROBE_TIMEOUT_S = 5.0
+# A runtime that failed is not asked again for this long: one command looks for the toolchain many
+# times, and a version installed since (`mise install`) changes no file the probe cache keys on.
+FAILED_PROBE_TTL_S = 10.0
 FACTS_TIMEOUT_S = 120.0
 ROUTES_TIMEOUT_S = 180.0
 # Each helper starts a compiler that uses every core and some hundred megabytes, so no more than
@@ -99,7 +110,7 @@ RUNTIME_FIX = f"install {_RUNTIMES_NEEDED} and put it on PATH, or set {NODE_ENV}
 RUNTIME_ENV_FIX = f"set {NODE_ENV} to a {_RUNTIMES_NEEDED} binary, or unset it"
 RUNTIME_FAILED_FIX = (
     "make it run in that directory (a version manager's shim, such as mise's, asdf's, volta's or proto's, "
-    f"needs a version set for that directory or a global one), or set {NODE_ENV} to a {_RUNTIMES_NEEDED} binary"
+    f"needs a version set for that directory or a global one, and installed), or set {NODE_ENV} to a {_RUNTIMES_NEEDED} binary"
 )
 PROVISIONING_MESSAGE = "TypeScript is not installed yet; it is being installed in the background (one-time, first use)"
 PROVISIONING_FIX = "retry in a minute: the frontend answers once the install finishes"
@@ -343,9 +354,13 @@ def frontend_not_found_problem(repo_root: Path, frontend_root: str) -> Toolchain
 # ── Discovery ────────────────────────────────────────────────────────────
 
 VersionFiles = tuple[tuple[str, str], ...]
-# (runtime path, its stamp, the directory it is probed in, `version_files` there) -> probe, so repeated
-# probes do not respawn it, and a shim that runs another version per repository is asked in each.
-_runtime_probes: dict[tuple[str, FileStamp, str, VersionFiles], RuntimeProbe] = {}
+ProbeKey = tuple[str, FileStamp, str, VersionFiles]
+# (runtime path, its stamp, the directory it is probed in, `version_files` there) -> (probe, the stat
+# facts of the binary it reported), so repeated probes do not respawn it, a shim that runs another
+# version per directory is asked in each, and a binary removed or replaced since is asked again.
+_runtime_probes: dict[ProbeKey, tuple[RuntimeProbe, str | None]] = {}
+# The same key -> (when it failed, the probe and problem), for `FAILED_PROBE_TTL_S`.
+_failed_probes: dict[ProbeKey, tuple[float, RuntimeProbe | None, ToolchainProblem]] = {}
 _runtime_probes_lock = threading.Lock()
 
 
@@ -362,36 +377,48 @@ def _creationflags() -> int:
 
 
 def probe_directory(repo_root: Path, frontend_root: str | None = None) -> Path:
-    """Where the runtime is probed: the frontend's root (``[frontend] root``) when it is configured and
-    there, else the repository root, so that a version manager's shim starts the version pinned where
-    the frontend lives. Version managers apply a directory's config to the directories below it, so
-    the frontend sees the repository's pin and one of its own (volta's key in its ``package.json``, a
-    ``.tool-versions`` or ``mise.toml`` there). ``NEUTRAL_DIR`` when neither is a directory."""
+    """Where a runtime from PATH that fails in ``NEUTRAL_DIR`` is probed again: the frontend's root
+    (``[frontend] root``) when it is configured and there, else the repository root, so that a version
+    manager's shim starts the version pinned where the frontend lives. Version managers apply a
+    directory's config to the directories below it, so the frontend sees the repository's pin and one
+    of its own (volta's key in its ``package.json``, a ``.tool-versions`` or ``mise.toml`` there).
+    ``NEUTRAL_DIR`` when neither is a directory, which leaves no second place."""
     for directory in (repo_root / frontend_root if frontend_root else None, repo_root):
         if directory is not None and directory.is_dir():
             return directory
     return NEUTRAL_DIR
 
 
-def version_files(directory: Path) -> VersionFiles:
-    """(path, stat facts) of each ``VERSION_MANAGER_FILES`` file in ``directory``, the directories above it
-    and the home directory: what a version manager's shim started there reads to choose a version. A
-    change another way (an environment variable, another global setting) reaches a new process only."""
+def version_files(directory: Path, env: Mapping[str, str] = os.environ) -> VersionFiles:
+    """(path, stat facts) of each ``VERSION_MANAGER_FILES`` file, and each ``mise.<env>.toml`` for the
+    environments ``MISE_ENV`` names, in ``directory``, the directories above it and the home
+    directory: what a version manager's shim started there reads to choose a version. A change
+    another way (an environment variable, a file not listed) reaches a new process only."""
     directory = directory.absolute()
     directories = [directory, *directory.parents]
     home = Path.home()
     if home not in directories:
         directories.append(home)
+    environments = [name for name in env.get("MISE_ENV", "").split(",") if name.strip()]
+    names = [
+        *VERSION_MANAGER_FILES,
+        *(
+            f"{prefix}mise.{name.strip()}{suffix}.toml"
+            for name in environments
+            for prefix in ("", ".")
+            for suffix in ("", ".local")
+        ),
+    ]
     found: list[tuple[str, str]] = []
     for each in directories:
-        for name in VERSION_MANAGER_FILES:
+        for name in names:
             facts = _stat_facts(each / name)
             if facts is not None:
                 found.append((str(each / name), facts))
     return tuple(found)
 
 
-def _runtime_probe_key(runtime: str, directory: Path) -> tuple[str, FileStamp, str, VersionFiles] | None:
+def _runtime_probe_key(runtime: str, directory: Path) -> ProbeKey | None:
     """The probe cache key: a binary replaced in place gets a new key, even
     one copied over with its modification time preserved (the stamp has ctime)."""
     try:
@@ -402,35 +429,71 @@ def _runtime_probe_key(runtime: str, directory: Path) -> tuple[str, FileStamp, s
 
 
 def _probe_runtime(
-    runtime: str | None, source: Literal["env", "path"] | None, raw: str, run: Callable[..., Any], directory: Path
+    runtime: str, where: str, env_chosen: bool, run: Callable[..., Any], directory: Path
 ) -> tuple[RuntimeProbe | None, ToolchainProblem | None]:
-    """(probe, problem) for a found runtime; a problem names ``$STACK_INTEL_NODE`` when it chose the binary."""
-    if runtime is None:
-        return None, None
-    env_chosen = source == "env"
-    where = _env_label(NODE_ENV, raw, runtime) if env_chosen else runtime
+    """(probe, problem) for ``runtime`` run in ``directory``; ``where`` is how a problem names it."""
     # Only the real subprocess.run is cached, so injected fakes stay deterministic.
     key = _runtime_probe_key(runtime, directory) if run is subprocess.run else None
     if key is not None:
         with _runtime_probes_lock:
             cached = _runtime_probes.get(key)
-        if cached is not None:
-            return cached, None
+            failed = _failed_probes.get(key)
+        # A version manager prunes or upgrades installs while a server runs.
+        if cached is not None and _stat_facts(Path(cached[0].binary)) == cached[1]:
+            return cached[0], None
+        if failed is not None and time.monotonic() - failed[0] < FAILED_PROBE_TTL_S:
+            return failed[1], failed[2]
     probe, problem = _run_runtime_probe(runtime, where, env_chosen, directory, run)
-    if problem is None and key is not None and probe is not None:
+    if key is not None:
         with _runtime_probes_lock:
-            _runtime_probes[key] = probe
+            if problem is None and probe is not None:
+                _runtime_probes[key] = (probe, _stat_facts(Path(probe.binary)))
+            elif problem is not None:
+                _failed_probes[key] = (time.monotonic(), probe, problem)
     return probe, problem
 
 
+def _choose_runtime(
+    candidates: list[str],
+    env_chosen: bool,
+    raw: str,
+    run: Callable[..., Any],
+    directory: Path,
+) -> tuple[str | None, str | None, RuntimeProbe | None, ToolchainProblem | None]:
+    """(the candidate chosen, what runs it, its probe, its problem): the first candidate that works.
+
+    Each is probed in ``NEUTRAL_DIR`` first, where the helper runs, so a runtime that works there runs
+    nothing in the repository and runs as it was found. Only one from PATH that fails there is probed
+    again in ``directory``, where a version manager's shim runs with the repository's config, and then
+    runs as the binary it reports (``_executable``). ``$STACK_INTEL_NODE`` is used as it is set, so it is
+    probed only where it runs. With no candidate that works, the first one's last problem."""
+    first: tuple[str, RuntimeProbe | None, ToolchainProblem | None] | None = None
+    for found in candidates:
+        where = _env_label(NODE_ENV, raw, found) if env_chosen else found
+        probe, problem = _probe_runtime(found, where, env_chosen, run, NEUTRAL_DIR)
+        if problem is None:
+            return found, found, probe, None
+        if not env_chosen and directory != NEUTRAL_DIR:
+            probe, problem = _probe_runtime(found, where, env_chosen, run, directory)
+            if problem is None:
+                return found, _executable(found, probe), probe, None
+        if first is None:
+            first = (found, probe, problem)
+    if first is None:
+        return None, None, None, None
+    found, probe, problem = first
+    return found, found, probe, problem
+
+
 def _probe_environment() -> dict[str, str]:
-    """``neutral_environment`` with ``BUN_OPTIONS``, which Node ignores, set to the flags ``runtime_argv``
-    gives Bun: the probe runs in the repository, where Bun would otherwise run the preload of its
-    ``bunfig.toml`` and load its ``.env``. ``/dev/null`` stands for the empty files because Bun splits
-    the variable at spaces, quotes or not, and ignores the whole of it for a quoted argument."""
+    """``neutral_environment`` with ``NO_AUTO_INSTALL``, and ``BUN_OPTIONS``, which Node ignores, set to
+    the flags ``runtime_argv`` gives Bun: the probe may run in the repository, where Bun would otherwise
+    run the preload of its ``bunfig.toml`` and load its ``.env``. ``/dev/null`` stands for the empty
+    files because Bun splits the variable at spaces, quotes or not, and ignores the whole of it for a
+    quoted argument."""
     empty = os.devnull
     flags = f"--no-env-file --no-install --config={empty} --tsconfig-override={empty}"
-    return {**neutral_environment(), "BUN_OPTIONS": flags}
+    return {**neutral_environment(), **NO_AUTO_INSTALL, "BUN_OPTIONS": flags}
 
 
 def _run_runtime_probe(
@@ -439,10 +502,8 @@ def _run_runtime_probe(
     """Ask the binary which runtime and version it is, and check the minimum.
 
     One command that Node and Bun both accept, because which of them this is
-    is the question. It runs in ``directory`` (``probe_directory``), where a
-    version manager's shim picks the version pinned for the frontend, and
-    reports the binary that ran (``process.execPath``), which runs the helper
-    from anywhere when the runtime came from PATH. Bun is kept from the repository's settings by ``BUN_OPTIONS``
+    is the question. It runs in ``directory`` (``_choose_runtime``), and
+    reports the binary that ran (``process.execPath``). Bun is kept from the repository's settings by ``BUN_OPTIONS``
     (``_probe_environment``). An older Bun may not read that variable (1.1 does
     not), so where a ``bunfig.toml`` could run code, a Bun older than ``MIN_BUN``
     is refused from its ``--version``, which runs none. A Bun started as ``node``
@@ -468,7 +529,7 @@ def _run_runtime_probe(
     try:
         if (directory / "bunfig.toml").is_file():
             # Node prints "v26.1.0" and Bun started as `node` fails; only Bun under its own name matches.
-            proc = started(("--version",), neutral_environment())
+            proc = started(("--version",), _probe_environment())
             version = _text(proc.stdout).strip() if proc.returncode == 0 else ""
             match = _RUNTIME_VERSION_RE.fullmatch(version)
             if match is not None and tuple(map(int, match.groups())) < MIN_BUN:
@@ -594,20 +655,20 @@ def find_toolchain(
     The runtime comes from ``$STACK_INTEL_NODE`` when it is set and non-empty (a
     path, or a command name looked up on PATH; a Node.js or a Bun binary),
     otherwise from ``node`` on PATH, otherwise from ``bun`` on PATH
-    (``runtime_found``). It is probed in ``probe_directory`` (the frontend's
-    root, else ``repo_root``). One found on PATH runs the helper as the binary
-    it reports itself to be; ``$STACK_INTEL_NODE`` runs as it is set
-    (``runtime``).
+    (``runtime_found``); the first that works is taken (``_choose_runtime``):
+    one that works in the filesystem root runs as found, and only one from PATH
+    that fails there is probed in ``probe_directory`` and then runs as the
+    binary it reports itself to be (``runtime``).
     TypeScript comes from ``$STACK_INTEL_TYPESCRIPT_DIR`` when it is set and
     non-empty (a relative value is taken relative to ``repo_root``), otherwise
     from the install ``stack-intel setup`` made in the cache (``install_dir``). A
     version that differs from the packaged ``ts/package-lock.json`` is a warning,
     not a problem. When several things are wrong, ``problem`` reports the runtime first.
     """
-    found, runtime_source, runtime_problem = _find_runtime(env, which, repo_root)
-    directory = probe_directory(repo_root, frontend_root)
-    probe, probe_problem = _probe_runtime(found, runtime_source, env.get(NODE_ENV, ""), run, directory)
-    runtime = _executable(found, probe) if runtime_source == "path" else found
+    candidates, runtime_source, runtime_problem = _find_runtime(env, which, repo_root)
+    found, runtime, probe, probe_problem = _choose_runtime(
+        candidates, runtime_source == "env", env.get(NODE_ENV, ""), run, probe_directory(repo_root, frontend_root)
+    )
     ts_dir, source, raw = _typescript_dir(env, repo_root)
     if source == "helper" and inside_repository(ts_dir, repo_root):
         typescript_version, ts_problem = None, cache_inside_repository(cache_dir(env))
@@ -649,14 +710,14 @@ def runtime_identity(
     frontend_root: str | None = None,
     env: Mapping[str, str] = os.environ,
     which: Callable[[str], str | None] = shutil.which,
-) -> tuple[str | None, str | None, Path, VersionFiles]:
-    """(the runtime path ``find_toolchain`` would choose now, its stat facts, the
-    directory it is probed in and the ``version_files`` there), without running
-    it: a stat per PATH entry and per version manager file, so callers can check
-    a cached toolchain's runtime on every call."""
-    runtime, _, _ = _find_runtime(env, which, repo_root)
+) -> tuple[tuple[tuple[str, str | None], ...], Path, VersionFiles]:
+    """(each runtime ``find_toolchain`` would try now with its stat facts, the
+    directory it would probe one from PATH in, and the ``version_files`` there),
+    without running any: a stat per PATH entry and per version manager file, so
+    callers can check a cached toolchain's runtime on every call."""
+    candidates, _, _ = _find_runtime(env, which, repo_root)
     directory = probe_directory(repo_root, frontend_root)
-    return runtime, runtime_stamp(runtime), directory, version_files(directory)
+    return tuple((found, runtime_stamp(found)) for found in candidates), directory, version_files(directory)
 
 
 def typescript_entry(ts_dir: Path) -> Path:
@@ -771,22 +832,23 @@ def _lockfile_warnings(
 
 def _find_runtime(
     env: Mapping[str, str], which: Callable[[str], str | None], repo_root: Path
-) -> tuple[str | None, Literal["env", "path"] | None, ToolchainProblem | None]:
-    """(absolute runtime path, where it came from, problem). ``$STACK_INTEL_NODE``
-    must name an executable file, either as a path (a relative one is taken
-    relative to ``repo_root``, like ``$STACK_INTEL_TYPESCRIPT_DIR``) or as a command
-    found on PATH. Without it, ``node`` on PATH is taken before ``bun``. The path
-    is absolute because the runtime is not started in the caller's directory."""
+) -> tuple[list[str], Literal["env", "path"] | None, ToolchainProblem | None]:
+    """(absolute runtime paths to try in order, where they came from, problem).
+    ``$STACK_INTEL_NODE`` must name an executable file, either as a path (a
+    relative one is taken relative to ``repo_root``, like
+    ``$STACK_INTEL_TYPESCRIPT_DIR``) or as a command found on PATH, and is the
+    only one. Without it, ``node`` on PATH comes before ``bun``. The paths are
+    absolute because the runtime is not started in the caller's directory."""
     override = env.get(NODE_ENV, "")
     if not override:
-        found = which("node") or which("bun")
-        if found is None:
+        found = [os.path.abspath(path) for name in ("node", "bun") if (path := which(name)) is not None]
+        if not found:
             return (
-                None,
+                [],
                 None,
                 ToolchainProblem("runtime_not_found", "neither node nor bun found on PATH", "node or bun", RUNTIME_FIX),
             )
-        return os.path.abspath(found), "path", None
+        return found, "path", None
     candidate = Path(override).expanduser()
     if os.sep in override or (os.altsep and os.altsep in override) or candidate.is_absolute():
         if not candidate.is_absolute():
@@ -795,27 +857,27 @@ def _find_runtime(
         where = _env_label(NODE_ENV, override, resolved)
         if not candidate.is_file():
             return (
-                None,
+                [],
                 "env",
                 ToolchainProblem("runtime_not_found", f"{where}: no such file", override, RUNTIME_ENV_FIX),
             )
         if not os.access(resolved, os.X_OK):
             return (
-                None,
+                [],
                 "env",
                 ToolchainProblem("runtime_not_found", f"{where}: file is not executable", override, RUNTIME_ENV_FIX),
             )
-        return resolved, "env", None
+        return [resolved], "env", None
     found = which(override)
     if found is None:
         return (
-            None,
+            [],
             "env",
             ToolchainProblem(
                 "runtime_not_found", f"{NODE_ENV}={override}: command not found on PATH", override, RUNTIME_ENV_FIX
             ),
         )
-    return os.path.abspath(found), "env", None
+    return [os.path.abspath(found)], "env", None
 
 
 # ── Helper code identity ─────────────────────────────────────────────────
