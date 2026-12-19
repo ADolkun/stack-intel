@@ -2,17 +2,17 @@
 
 The ``locked`` extra pins the dependency set a release was built and tested with. No line names a version, so
 a new release reaches a repository without ``init``. What starts by itself on a person's machine (the hooks,
-the MCP server, the git hooks) runs the newest release in uv's cache and never waits on the network once one
-is there; a detached ``REFRESH`` fetches the latest one for the next run. CI and the agent's shell run the
+the MCP server, the git hooks) runs the version a fetch last recorded, from uv's cache, and never waits on the
+network once it is there; a detached ``REFRESH`` fetches the latest one for the next run. CI and the agent's shell run the
 latest release online. ``init`` writes a launcher only when it can stand behind it:
 
 - the repository does not already say how stack-intel runs (``evidence``);
 - the launcher starts (``prove``: one ``L --version``, which also fills uv's cache, so the hooks work from the
   first edit).
 
-The line builders give each caller's behaviour when uv is missing, or offline before the first download: hooks
-stay silent, git hooks pass with a note, the MCP server serves the latest release unlocked with a warning, CI
-fails. When the newest release's locked set cannot be installed (a yanked pin, a pin with no wheel for the
+The line builders give each caller's behaviour when uv is missing, or when the release to run is neither
+recorded and in uv's cache nor fetchable: hooks stay silent, git hooks pass with a note, the MCP server exits
+with one, CI fails. None of them then runs a release it merely finds in uv's cache, which may be older. When the newest release's locked set cannot be installed (a yanked pin, a pin with no wheel for the
 Python, or the user's own ``UV_CONSTRAINT``), every line runs that release unlocked, with a note.
 ``.stack-intel/init.toml`` records the release that last ran ``init``; no line runs it.
 """
@@ -56,7 +56,6 @@ BASE = f"{BASE_PYTHON[0]}.{BASE_PYTHON[1]}"
 UPGRADE = INIT_COMMAND
 LATEST = "latest"
 _PROG = "stack-intel init"
-_FALLBACK = "'stack-intel: no release in the cache starts; serving the latest one unlocked.'"
 # The record of the release that last ran ``init``. A file of its own, not a table of the config: a
 # repository that pins an older release would otherwise give that release's parser a key it refuses.
 RECORD_REL = ".stack-intel/init.toml"
@@ -65,7 +64,7 @@ RECORD_REL = ".stack-intel/init.toml"
 HEADER = "# Written by stack-intel init"
 
 # Every launcher `init` writes, and the forms earlier releases wrote: `uvx`, an optional `--offline`, an
-# optional `-p N.M`, then
+# optional `-p N.M`, an optional `--refresh-package stack-intel` (the fetch's retry), then
 # - the locked spelling, at `latest` or a version (rc6 named the release that ran `init`), with no version after
 #   `--offline` (the newest release in uv's cache: an offline `@latest` fails while the cached index lists a
 #   release whose locked set is not downloaded), or at the version a line learned (`…=='"$v"`);
@@ -75,7 +74,8 @@ HEADER = "# Written by stack-intel init"
 # A version starts with a digit and ends with a letter or digit, so a sentence's period is not part of it.
 _VERSION = r"\d(?:[\w.!+-]*\w)?"
 _PATTERN = re.compile(
-    r"(?<![\w./-])uvx(?P<offline>[ \t]+--offline)?(?:[ \t]+-p[ \t]+(?P<python>\d+\.\d+))?[ \t]+"
+    r"(?<![\w./-])uvx(?P<offline>[ \t]+--offline)?(?:[ \t]+-p[ \t]+(?P<python>\d+\.\d+))?"
+    rf"(?P<refresh>[ \t]+--refresh-package[ \t]+{PACKAGE})?[ \t]+"
     rf"(?:(?P<locked>'{PACKAGE}\[{EXTRA}\](?:@(?:{LATEST}|{_VERSION})|(?(offline)|(?!)))'"
     rf"|'{PACKAGE}\[{EXTRA}\]=='\"\$v\")"
     rf"|(?P<unlocked>{PACKAGE}@(?:(?P<pin>{_VERSION})|(?(python){LATEST}(?![\w.-])|(?!)))"
@@ -105,6 +105,9 @@ _NOT_VERSION = "''|*[!0-9A-Za-z.+!-]*"
 # The values uv reads as true in `UV_OFFLINE` (clap's boolish values, in any case).
 _TRUE_VALUES = ("y", "yes", "t", "true", "on", "1")
 _TRUE = "|".join("".join(f"[{c.upper()}{c}]" if c.isalpha() else c for c in value) for value in _TRUE_VALUES)
+# uv's reason when its cached index page for stack-intel does not list the version asked for, as opposed to a
+# locked set it cannot install (`Because there is no version of stack-intel[locked]==1.0.1 and you require …`).
+_NO_SUCH_VERSION = f'*"no version of {PACKAGE}"*|*"no versions of {PACKAGE}"*'
 _NOTE = (
     '[ "$how" != unlocked ] || '
     'echo "stack-intel $v: its locked dependencies could not be installed; running it unlocked" >&2'
@@ -131,6 +134,16 @@ _NAMED = re.compile(rf"(?<![\w./-]){PACKAGE}(?![\w/-])")
 _REQUIREMENTS_FILE = re.compile(r"(?:^|/)requirements[^/]*\.txt$")
 
 
+def _download(locked: str, no_solution: str) -> str:
+    """Download ``locked`` and set ``how=locked``; when uv finds no solution for it, run ``no_solution``. A "no
+    solution" that uv puts down to a disabled network, or any other failure, fails, printing uv's error."""
+    return (
+        f"{{ e=$({locked} --version 2>&1 >/dev/null) && how=locked || "
+        f'case $e in *"network was disabled"*) false;; *"No solution found"*) {no_solution};; '
+        "*) printf '%s\\n' \"$e\" >&2; false;; esac; }"
+    )
+
+
 @dataclass(frozen=True)
 class Launcher:
     """``uvx -p python 'stack-intel[locked]@latest'`` and the lines built from it. ``python`` is None only for a
@@ -139,8 +152,10 @@ class Launcher:
     No line runs a release older than the newest it can know of: an online line asks the index for the newest
     version (``U --version``, unlocked, which does not backtrack to an older release when that version's
     locked set cannot be installed) and runs exactly that version, locked, else unlocked with a note; an
-    offline line runs the version the last fetch recorded, locked or unlocked as it found, and the newest
-    locked release in uv's cache only before the first record.
+    offline line runs the version the last fetch recorded, locked or unlocked as it found. Before the first
+    record it runs nothing it finds in uv's cache, which can hold any older release (0.3.0rc6 and earlier wrote
+    no record): it fetches first where it may wait (the MCP server, the git hooks), else stays silent, as when
+    nothing is cached.
 
     The record is per ``-p``, not per uv configuration: two repositories on the same Python whose uv
     configurations differ (a constraint in one) can flip it between locked and unlocked. Each line still runs
@@ -149,22 +164,27 @@ class Launcher:
 
     python: str | None = BASE
 
-    def _options(self, offline: bool) -> list[str]:
-        return [*(["--offline"] if offline else []), *(["-p", self.python] if self.python else [])]
+    def _options(self, offline: bool, refresh: bool) -> list[str]:
+        return [
+            *(["--offline"] if offline else []),
+            *(["-p", self.python] if self.python else []),
+            *(["--refresh-package", PACKAGE] if refresh else []),
+        ]
 
-    def spelled(self, *, offline: bool = False, locked: bool = True) -> str:
+    def spelled(self, *, offline: bool = False, locked: bool = True, refresh: bool = False) -> str:
         if not locked:
             package = f"{PACKAGE}@{LATEST}"
         elif offline:
             package = f"'{PACKAGE}[{EXTRA}]'"
         else:
             package = f"'{PACKAGE}[{EXTRA}]@{LATEST}'"
-        return " ".join(["uvx", *self._options(offline), package])
+        return " ".join(["uvx", *self._options(offline, refresh), package])
 
-    def learned(self, *, offline: bool = False, locked: bool = True) -> str:
-        """The version a line learned, in ``$v``, locked or unlocked."""
+    def learned(self, *, offline: bool = False, locked: bool = True, refresh: bool = False) -> str:
+        """The version a line learned, in ``$v``, locked or unlocked; ``refresh`` revalidates uv's cached index
+        page for stack-intel first."""
         package = f"'{PACKAGE}[{EXTRA}]=='\"$v\"" if locked else f'{PACKAGE}=="$v"'
-        return " ".join(["uvx", *self._options(offline), package])
+        return " ".join(["uvx", *self._options(offline, refresh), package])
 
     @property
     def text(self) -> str:
@@ -173,7 +193,9 @@ class Launcher:
 
     @property
     def offline(self) -> str:
-        """``L_off``: the newest release whose locked set is in uv's cache; it never downloads."""
+        """``L_off``: the newest release whose locked set is in uv's cache; it never downloads. No line ``init``
+        writes runs it, since that release can be older than the newest; ``move`` gives it to an offline launcher
+        someone wrote into a line of their own, which reads no record."""
         return self.spelled(offline=True)
 
     @property
@@ -201,17 +223,23 @@ class Launcher:
         failure (offline, the network) leaves the record as it was and prints uv's error. The record is
         replaced whole, so a line never reads half of one. Under ``UV_OFFLINE`` it does nothing, and a "no
         solution" that uv's hint puts down to a disabled network (``offline = true`` in ``uv.toml``) counts as a
-        failure: resolved against the cached index, a locked set that would install finds no solution."""
-        no_solution = (
-            'case $e in *"network was disabled"*) false;; '
-            f'*"No solution found"*) {self.learned(locked=False)} --version >/dev/null 2>&1 && how=unlocked;; '
-            "*) printf '%s\\n' \"$e\" >&2; false;; esac"
-        )
+        failure: resolved against the cached index, a locked set that would install finds no solution.
+
+        The version is learned without uv's cache, but the download reads uv's cached index page, which uv holds
+        fresh for a while (PyPI's for 10 minutes) and which may predate the release just learned; uv then finds
+        no solution because the page has no such version. Only then is the download retried, locked, with
+        ``--refresh-package``, which reads the page again; a locked set uv finds no solution for otherwise (a
+        refused pin) goes straight to the unlocked form. Each refresh fetches again the page that offline starts
+        read at the same moment, and some of them then fail, so a refused pin, which every fetch meets, must not
+        refresh."""
+        unlocked = f"{self.learned(locked=False)} --version >/dev/null 2>&1 && how=unlocked"
+        retry = _download(self.learned(refresh=True), unlocked)
         return (
             f"command -v uv >/dev/null 2>&1 && case ${{UV_OFFLINE:-}} in {_TRUE}) false;; esac && "
             f"{self.learn} && "
-            f"{{ e=$({self.learned()} --version 2>&1 >/dev/null) && how=locked || {no_solution}; }} && "
-            'mkdir -p "${m%/*}" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m"'
+            f"{_download(self.learned(), f'case $e in {_NO_SUCH_VERSION}) {retry};; *) {unlocked};; esac')} && "
+            '{ mkdir -p "${m%/*}" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m" || '
+            '{ rm -f "$m.$$"; false; }; } 2>/dev/null'
         )
 
     @property
@@ -220,67 +248,109 @@ class Launcher:
         return f"({{ {self.fetch}; }} </dev/null >/dev/null 2>&1 &)"
 
     @property
-    def pick(self) -> str:
-        """The offline launcher, in ``"$@"``: the recorded version, locked or unlocked as recorded, with the
-        version in ``$v`` and the form in ``$how``; ``L_off`` before the first record."""
+    def use(self) -> str:
+        """The offline launcher of version ``$v`` in the form ``$how``, in ``"$@"``; fails, clearing ``$v``,
+        when ``$how`` is neither form."""
         return (
-            'v= how=; { read -r v how <"$m"; } 2>/dev/null; case $how in '
+            "case $how in "
             f"locked) set -- {self.learned(offline=True)};; "
             f"unlocked) set -- {self.learned(offline=True, locked=False)};; "
-            f"*) set -- {self.offline};; esac"
+            "*) v=; false;; esac"
         )
 
     @property
+    def pick(self) -> str:
+        """``use`` for the recorded version and form; fails, with ``$v`` empty, before the first record."""
+        return f'v= how=; {{ read -r v how <"$m"; }} 2>/dev/null; {self.use}'
+
+    @property
     def ready(self) -> str:
-        """``WARM``: succeeds when the offline launcher starts, from the cache or after one ``FETCH``."""
+        """``WARM``: succeeds when the offline launcher starts: the recorded release from the cache, else the
+        release one ``FETCH`` in the foreground downloads. ``$r`` keeps the recorded version that did not start.
+        When the fetch downloads a release but cannot write the record, the release still runs, and a line on
+        standard error names the record's path. uv's errors show on standard error."""
         probe = '"$@" --version >/dev/null 2>&1'
-        return f"{self.pick}; {probe} || {{ {{ {self.fetch}; }} >/dev/null 2>&1; {self.pick}; {probe}; }}"
+        unwritten = 'echo "stack-intel: could not write $m; running stack-intel $v without recording it" >&2'
+        return (
+            f"r=; {self.pick} && {probe} || {{ r=$v; v= how=; "
+            f'{{ {self.fetch}; }} >/dev/null || [ -z "$how" ] || {unwritten}; {self.use} && {probe}; }}'
+        )
+
+    @staticmethod
+    def _cannot_start(end: str) -> str:
+        """Says why ``ready`` failed: the fetch downloaded ``$v`` (``$how`` is set) but it does not start from uv's
+        cache; or no fetch succeeded and the recorded release ``$r`` does not start from the cache, or nothing
+        is recorded. Never a release found in the cache without a record, which may be older than the newest."""
+        return (
+            f'if [ -n "$how" ]; then echo "stack-intel: $v was fetched but does not start from uv\'s cache{end}"; '
+            'elif [ -n "$r" ]; then echo "stack-intel: $r, the recorded release, does not start from uv\'s cache '
+            f'and could not be fetched; one online run fetches it{end}"; '
+            'else echo "stack-intel: no release is recorded yet and the newest could not be fetched; '
+            f'one online run records it{end}"; fi'
+        )
 
     def hook(self, args: str) -> str:
-        """An edit-time hook (PostToolUse, Stop): silent and exit 0 without uv or before the first download;
+        """An edit-time hook (PostToolUse, Stop): silent and exit 0 without uv or before the first record;
         it never goes online."""
-        return f'command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick}; {_NOTE}; "$@" {args}; exit 0'
+        return (
+            f'command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick} || exit 0; {_NOTE}; "$@" {args}; '
+            "exit 0"
+        )
 
     def session_start(self, args: str) -> str:
-        """The SessionStart hook: as ``hook``, then ``REFRESH`` on every start, so the session's later hooks
-        and the next session run the latest release."""
+        """The SessionStart hook: as ``hook``, then ``REFRESH`` on every start, also before the first record,
+        so the session's later hooks and the next session run the latest release."""
         return (
-            f"command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick}; {_NOTE}; "
-            f'"$@" {args}; {self.refresh}; exit 0'
+            f"command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick} && {{ {_NOTE}; "
+            f'"$@" {args}; }}; {self.refresh}; exit 0'
         )
 
     def mcp(self, args: str = "mcp") -> list[str]:
         """The MCP server's ``sh`` arguments: the offline launcher, after one ``FETCH`` in the foreground only
-        when it does not start, with ``REFRESH`` at each start; else the newest release unlocked with a warning
-        on standard error (``@latest`` only when the version cannot be learned), since a server that does not start takes the tools from everyone. ``exec`` makes
-        the server the process the client holds."""
+        when it does not start, with ``REFRESH`` at each start. When it still does not start, it exits 1 with
+        the reason on standard error: no other attempt could run the newest release where the fetch could not
+        (offline, ``uv @latest`` serves what uv's cached index lists, which may be older; with an unreachable
+        index it waits on uv's retries a second time and fails). ``exec`` makes the server the process the
+        client holds."""
         return [
             "-c",
-            f'{self.record}; {self.ready} && {{ {self.refresh}; {_NOTE}; exec "$@" {args}; }}; '
-            f"echo {_FALLBACK} >&2; {self.learn} && exec {self.learned(locked=False)} {args}; exec {self.unlocked} {args}",
+            "command -v uvx >/dev/null 2>&1 || { echo 'stack-intel: uv is not installed (https://docs.astral.sh/uv/)' >&2; "
+            f'exit 1; }}; {self.record}; {self.ready} && {{ {self.refresh}; {_NOTE}; exec "$@" {args}; }}; '
+            f"{{ {self._cannot_start('')}; }} >&2; exit 1",
         ]
 
     def git_hook(self, args: str, *, quiet: bool = False) -> str:
         """A lefthook command: passes with a note when the launcher cannot start, so a uv failure is never
-        read as a finding; CI is the gate. It runs offline, after ``REFRESH``. ``quiet``: the check's output is
-        printed only when it fails, for a command that prints a summary even when clean (``doc-check``)."""
-        check = f'"$@" {args}'
-        if quiet:
-            check = f"out=$({check} 2>&1) || {{ printf '%s\\n' \"$out\"; exit 1; }}"
+        read as a finding; CI is the gate. It runs offline, after ``REFRESH``. The check's exit code is the
+        command's, except when uv itself failed to start it (its first line, past uv's warnings, is uv's
+        ``error:``; stack-intel never starts a line so): a fetch beside it can refresh uv's cached index page
+        between the probe and the check. ``quiet``: the check's output is printed only when it fails, for a
+        command that prints a summary even when clean (``doc-check``)."""
+        first = "$(printf '%s\\n' \"$out\" | sed -n '/^warning:/d; /^[[:space:]]*$/d; p; q')"
+        shown = "printf '%s\\n' \"$out\"; "
         return (
-            f"{self.record}; {self.ready} || {{ echo 'stack-intel: could not start (no uv, or offline before the first "
-            f"download); skipped'; exit 0; }}; {self.refresh}; {_NOTE}; {check}"
+            "command -v uvx >/dev/null 2>&1 || { echo 'stack-intel: uv is not installed (https://docs.astral.sh/uv/); "
+            f"skipped'; exit 0; }}; {self.record}; {self.ready} || {{ {self._cannot_start('; skipped')}; exit 0; }}; "
+            f'{self.refresh}; {_NOTE}; out=$("$@" {args} 2>&1); rc=$?; '
+            f"{'[ $rc -eq 0 ] && exit 0; ' + shown if quiet else '[ -z "$out" ] || ' + shown + '[ $rc -eq 0 ] && exit 0; '}"
+            f'case {first} in error:*) echo "stack-intel: uv could not start stack-intel $v; skipped"; exit 0;; esac; '
+            "exit $rc"
         )
 
     def ci(self, args: str) -> str:
         """A CI step, as lines of a script: the newest version, locked, else, when uv finds no solution for its
         locked set, unlocked with a warning annotation. A failure to learn the version, or any other failure to
         download the locked set, fails the step; otherwise only the check's own exit code does, since the locked
-        set is probed with ``--version``."""
+        set is probed with ``--version``. A "no solution" because the index page has no such version is first
+        retried with ``--refresh-package``, as in ``fetch``: a restored uv cache can hold a page older than the
+        version just learned."""
         return (
             'command -v uv >/dev/null 2>&1 || { echo "::error::stack-intel: uv is not on PATH"; exit 1; }\n'
             f'{self.learn} || {{ echo "::error::stack-intel: could not learn the newest version from the index"; exit 1; }}\n'
-            f"if e=$({self.learned()} --version 2>&1 >/dev/null); then\n"
+            f"if e=$({self.learned()} --version 2>&1 >/dev/null) || "
+            '{ case $e in *"network was disabled"*) false;; '
+            f"{_NO_SUCH_VERSION}) e=$({self.learned(refresh=True)} --version 2>&1 >/dev/null);; "
+            "*) false;; esac; }; then\n"
             f"  {self.learned()} {args}\n"
             "else\n"
             """  [ -z "$e" ] || printf '%s\\n' "$e" >&2\n"""
@@ -294,7 +364,7 @@ class Launcher:
 def parse(text: str) -> Launcher | None:
     """``text`` as a launcher ``init`` writes for ``[agents] launcher``; None when it is not one."""
     match = _PATTERN.fullmatch(text)
-    if match is None or match["offline"] or match["locked"] is None:
+    if match is None or match["offline"] or match["refresh"] or match["locked"] is None:
         return None
     return Launcher(match["python"])
 
@@ -387,14 +457,15 @@ def record_fix(text: str) -> str:
 
 
 def move(text: str, new: Launcher) -> str:
-    """``text`` with every launcher in it moved to ``new``'s spelling: each keeps its ``--offline`` and its
-    locked or unlocked form, and takes ``new``'s ``-p``. A version an earlier release wrote goes."""
+    """``text`` with every launcher in it moved to ``new``'s spelling: each keeps its ``--offline``, its
+    ``--refresh-package`` and its locked or unlocked form, and takes ``new``'s ``-p``. A version an earlier
+    release wrote goes."""
 
     def respelled(match: re.Match[str]) -> str:
-        offline, locked = bool(match["offline"]), match["locked"] is not None
+        offline, locked, refresh = bool(match["offline"]), match["locked"] is not None, bool(match["refresh"])
         if "==" in match[0]:
-            return new.learned(offline=offline, locked=locked)
-        return new.spelled(offline=offline, locked=locked)
+            return new.learned(offline=offline, locked=locked, refresh=refresh)
+        return new.spelled(offline=offline, locked=locked, refresh=refresh)
 
     return _on_inits_lines(text, respelled, new.python or BASE)
 
@@ -527,7 +598,12 @@ def prove(launcher: Launcher) -> str | None:
     started = time.perf_counter()
     try:
         out = subprocess.run(
-            ["sh", "-c", f'{launcher.record}; {launcher.fetch} && printf \'%s %s\\n\' "$v" "$how"'],
+            [
+                "sh",
+                "-c",
+                f'{launcher.record}; how=; {launcher.fetch} && printf \'%s %s\\n\' "$v" "$how" || '
+                '{ [ -z "$how" ] || echo "could not write $m" >&2; false; }',
+            ],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,

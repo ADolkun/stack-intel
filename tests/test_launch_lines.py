@@ -12,6 +12,7 @@ offer. Each uv cache is new, so nothing on the machine decides the outcome.
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import contextlib
 import functools
 import hashlib
@@ -542,7 +543,7 @@ def test_the_offline_lines_start_while_fetches_run_beside_them(stand_in: _StandI
         stop.set()
         for thread in beside:
             thread.join()
-    assert failed == []
+    assert failed == [], "\n".join(map(repr, failed))
 
 
 def _three_releases(index: _StandIn) -> None:
@@ -610,6 +611,124 @@ def test_a_projects_uv_settings_do_not_make_learning_differ_from_what_uvx_runs(
         assert stand_in.run(f"{at.unlocked} --version", cwd=project).stdout == "stack-intel 1.0.2\n"
         ci = stand_in.run(at.ci("--version"), cwd=project)
         assert (ci.returncode, ci.stdout) == (0, "stack-intel 1.0.2\n"), ci.stderr
+
+
+def _older_release_cached(index: _StandIn) -> None:
+    """1.0.0 in uv's cache with its locked set, as a release that wrote no record (0.3.0rc6 and earlier) leaves
+    it, and 1.0.1 newer on the index; no line has fetched, so there is no record. The index lists 1.0.1 before
+    uv caches its page: a download of a version that page does not list finds no solution while uv holds the
+    page fresh, as it does PyPI's for 10 minutes."""
+    files = index.root / "files"
+    _list(index.root, "depa", [_standin_wheel(files, "depa", "1.0", {"depa/__init__.py": ""}).name])
+    releases = [_standin_release(files, version).name for version in ("1.0.0", "1.0.1")]
+    _list(index.root, "stack-intel", releases)
+    cached = index.run("uvx -p 3.14 'stack-intel[locked]==1.0.0' --version")
+    assert cached.stdout == "stack-intel 1.0.0\n", cached.stderr
+
+
+def _without_record(index: _StandIn, root: Path) -> None:
+    """A stack-intel cache of its own, so no record is there and no other line's fetch writes one."""
+    index.env["STACK_INTEL_CACHE_DIR"] = str(root)
+
+
+@needs_uv
+def test_without_a_record_no_line_runs_the_older_release_in_uvs_cache(stand_in: _StandIn, tmp_path: Path) -> None:
+    """The git hooks and the MCP server fetch the newest release in the foreground and run it, also two at
+    once, which race to write the record; the agent hooks print nothing and run nothing, and SessionStart
+    fetches in the background."""
+    _older_release_cached(stand_in)
+    at = Launcher()
+    _without_record(stand_in, tmp_path / "edit")
+    edit = stand_in.run(at.hook("--version"))
+    assert (edit.returncode, edit.stdout) == (0, ""), edit.stderr
+    assert not (tmp_path / "edit" / "latest-3.14").exists(), "an edit hook never fetches"
+    _without_record(stand_in, tmp_path / "racing")
+    lines = {"git-hook": at.git_hook("--version"), "mcp": at.mcp("--version")[1]}
+    with concurrent.futures.ThreadPoolExecutor(len(lines)) as pool:
+        racing = dict(zip(lines, pool.map(stand_in.run, lines.values()), strict=True))
+    for name, out in racing.items():
+        assert (out.returncode, out.stdout) == (0, "stack-intel 1.0.1\n"), (name, out.stderr[-2000:])
+    assert (tmp_path / "racing" / "latest-3.14").read_text() == "1.0.1 locked\n"
+    _without_record(stand_in, tmp_path / "start")
+    start = stand_in.run(at.session_start("--version"))
+    assert (start.returncode, start.stdout) == (0, ""), start.stderr
+    _wait_for(tmp_path / "start" / "latest-3.14", "1.0.1 locked\n")
+
+
+@needs_uv
+@pytest.mark.parametrize("refused", [False, True], ids=["locked-installs", "locked-pin-refused"])
+def test_a_release_published_after_uv_cached_the_index_page_is_fetched(
+    stand_in: _StandIn, tmp_path: Path, refused: bool
+) -> None:
+    """uv caches the index page that lists 1.0.0 and holds it fresh (PyPI's for 10 minutes); then 1.0.1 is
+    published. The lookup, which reads no cache, learns 1.0.1, and the download, reading the cached page, finds
+    no solution; the retry refreshes the page. A locked pin that is refused for real still ends unlocked."""
+    files = stand_in.root / "files"
+    _list(
+        stand_in.root, "depa", [_standin_wheel(files, "depa", v, {"depa/__init__.py": ""}).name for v in ("1.0", "1.1")]
+    )
+    older = _standin_release(files, "1.0.0").name
+    _list(stand_in.root, "stack-intel", [older])
+    uv_caches = {name: str(tmp_path / f"uv-cache-{name}") for name in ("git-hook", "ci")}
+    for uv_cache in uv_caches.values():
+        stand_in.env["UV_CACHE_DIR"] = uv_cache
+        assert stand_in.run("uvx -p 3.14 'stack-intel[locked]==1.0.0' --version").stdout == "stack-intel 1.0.0\n"
+    _list(stand_in.root, "stack-intel", [older, _standin_release(files, "1.0.1", "1.1" if refused else "1.0").name])
+    if refused:
+        stand_in.env["UV_CONSTRAINT"] = str(write(tmp_path / "constraints.txt", "depa!=1.1\n"))
+    how = "unlocked" if refused else "locked"
+    note = "stack-intel 1.0.1: its locked dependencies could not be installed; running it unlocked"
+    at = Launcher()
+    stand_in.env["UV_CACHE_DIR"] = uv_caches["git-hook"]
+    git = stand_in.run(at.git_hook("--version"))
+    assert (git.returncode, git.stdout.endswith("stack-intel 1.0.1\n")) == (0, True), (git.stdout, git.stderr[-2000:])
+    assert (note in git.stderr) is refused
+    assert (tmp_path / "cache" / "latest-3.14").read_text() == f"1.0.1 {how}\n"
+    stand_in.env["UV_CACHE_DIR"] = uv_caches["ci"]
+    ci = stand_in.run(at.ci("--version"))
+    assert (ci.returncode, ci.stdout) == (0, f"::warning::{note}\n" * refused + "stack-intel 1.0.1\n"), ci.stderr
+
+
+_UNREACHABLE = {
+    "UV_OFFLINE": {"UV_OFFLINE": "1"},
+    "uv.toml": {},
+    "index-unreachable": {"UV_DEFAULT_INDEX": "http://127.0.0.1:9/simple/", "UV_HTTP_RETRIES": "0"},
+}
+_NO_RECORD = "stack-intel: no release is recorded yet and the newest could not be fetched; one online run records it"
+
+
+@needs_uv
+@pytest.mark.parametrize("setting", _UNREACHABLE)
+def test_with_no_record_and_no_index_no_line_runs_the_older_cached_release(
+    stand_in: _StandIn, tmp_path: Path, setting: str
+) -> None:
+    """A machine where only an older release ran: uv's cache holds 1.0.0 and its cached index page lists only
+    1.0.0, so an offline ``@latest`` would run it. With no record and no index, the agent hooks print nothing,
+    the git hooks pass with a note, the MCP server exits 1 saying why, and none of them runs 1.0.0."""
+    files = stand_in.root / "files"
+    _list(stand_in.root, "depa", [_standin_wheel(files, "depa", "1.0", {"depa/__init__.py": ""}).name])
+    _list(stand_in.root, "stack-intel", [_standin_release(files, "1.0.0").name])
+    cached = stand_in.run("uvx -p 3.14 'stack-intel[locked]==1.0.0' --version")
+    assert cached.stdout == "stack-intel 1.0.0\n", cached.stderr
+    assert stand_in.run("uvx --offline -p 3.14 stack-intel@latest --version").stdout == "stack-intel 1.0.0\n"
+    stand_in.env |= _UNREACHABLE[setting]
+    if setting == "uv.toml":
+        del stand_in.env["UV_NO_CONFIG"]
+        stand_in.env["XDG_CONFIG_HOME"] = str(
+            write(tmp_path / "config" / "uv" / "uv.toml", "offline = true\n").parents[1]
+        )
+    at = Launcher()
+    record = tmp_path / "cache" / "latest-3.14"
+    for name, line in (("hook", at.hook("--version")), ("session-start", at.session_start("--version"))):
+        out = stand_in.run(line)
+        assert (out.returncode, out.stdout) == (0, ""), (name, out.stderr)
+    git = stand_in.run(at.git_hook("--version"))
+    assert (git.returncode, git.stdout) == (0, f"{_NO_RECORD}; skipped\n"), git.stderr
+    server = stand_in.run(at.mcp("--version")[1])
+    assert (server.returncode, server.stdout) == (1, ""), server.stderr
+    assert server.stderr.endswith(f"{_NO_RECORD}\n")
+    assert stand_in.run(f"{at.record}; {at.fetch}").returncode != 0
+    assert not record.exists()
 
 
 @needs_uv
