@@ -309,8 +309,8 @@ def _hides_copilot(setup: Setup) -> bool:
 def _claude_step(setup: Setup, at: Launcher, copilot: str | None, in_copilot: bool, unread: bool) -> str:
     """How each person gives Claude Code, which reads only ``.mcp.json``, the server when that file does not
     hold it beside a ``.github/mcp.json`` (``copilot``, as the run leaves it): their own entry, or one
-    ``.mcp.json`` both read. ``in_copilot``: a stack-intel server is in ``.github/mcp.json``; ``unread``: Copilot
-    CLI reads nothing there, its servers being under ``servers``. Where that file holds
+    ``.mcp.json`` both read. ``in_copilot``: Copilot CLI reads a stack-intel server in ``.github/mcp.json``; ``unread``:
+    it loads nothing there, the file being keyed by ``servers``. Where that file holds
     the entry as plain JSON, the line reads it from there, so a teammate who runs it later gets the launcher
     committed then; else the entry is inline. The entry is read before anything is removed, so a read that fails
     (not at the repository root, no uv) changes nothing; the remove then makes the line a re-run too (``add-json``
@@ -328,16 +328,22 @@ def _claude_step(setup: Setup, at: Launcher, copilot: str | None, in_copilot: bo
         f'claude mcp add-json -s local {SERVER} "$e"; }}'
     )
     again = f"{launcher.UPGRADE} --add mcp"
-    if setup.text(agent_json.CLAUDE_MCP) is not None:
+    claude = setup.text(agent_json.CLAUDE_MCP)
+    if claude is not None:
+        way = (
+            "Until its key is renamed (the step above),"
+            if _vscode_keyed(_parsed(claude))
+            else f"Fix it, then run:\n  {again}\nOr"
+        )
         return (
             f"init could not add the stack-intel server to {agent_json.CLAUDE_MCP} (see Notes), the only file "
-            f"Claude Code reads MCP servers from. Fix it, then run:\n  {again}\n"
-            f"Or each person adds it once per clone, from the repository root:\n{command}"
+            f"Claude Code reads MCP servers from. {way} each person adds it once per clone, from the repository "
+            f"root:\n{command}"
         )
     if unread:
         why = (
-            f"Copilot CLI reads none of {agent_json.COPILOT_MCP} while its servers are under `servers`, so init "
-            "added the stack-intel server to neither file"
+            f"Copilot CLI loads no server from {agent_json.COPILOT_MCP} while it has VS Code's `servers` key, so "
+            "init added the stack-intel server to neither file"
         )
         move = f"into a {agent_json.CLAUDE_MCP}, under `mcpServers`, which both read"
     else:
@@ -356,46 +362,97 @@ def _claude_step(setup: Setup, at: Launcher, copilot: str | None, in_copilot: bo
     )
 
 
-def _vscode_keyed(text: str | None) -> bool:
-    """Whether ``.github/mcp.json`` holds its servers under VS Code's ``servers`` key. Copilot CLI reads only
-    ``mcpServers`` (or a bare map) there and loads none of them (``copilot help mcp``, 1.0.129)."""
-    data = json_splice.at(agent_json.strip_jsonc(text), ()) if text is not None else None
-    return isinstance(data, dict) and "mcpServers" not in data and isinstance(data.get("servers"), dict)
+def _parsed(text: str | None) -> object:
+    """An MCP file's data, read as the JSONC its readers accept; None when absent or unreadable."""
+    return json_splice.at(agent_json.strip_jsonc(text), ()) if text is not None else None
 
 
-def _misplaced_removed(setup: Setup, rel: str, text: str | None) -> list[Change]:
-    """An earlier ``init`` read a ``.github/mcp.json`` keyed by ``servers`` as a bare map and wrote ``stack-intel``
-    beside ``servers``, where no client reads it: that entry removed when the file is plain JSON, else the file
-    as it is, with a note. One that does not hold ``init``'s launcher never gets here: it makes the repository
-    one that runs stack-intel its own way (``foreign_entry``), and the piece is skipped with that note."""
-    data = json_splice.at(agent_json.strip_jsonc(text), ()) if text is not None else None
-    if text is None or not isinstance(data, dict) or not _holds_launcher(data.get(SERVER)):
-        return []
+def _vscode_keyed(data: object) -> bool:
+    """Whether an MCP file keeps its servers under VS Code's ``servers`` key, so that neither Claude Code nor
+    Copilot CLI loads any (Copilot CLI 1.0.129: "malformed: mcpServers: Required"). Not a bare map: Copilot CLI
+    reads a file without ``mcpServers`` as one when a top-level value is an object with a ``command`` or ``url``,
+    and then loads those and skips ``servers``. The docs check's rule, which #180 makes ``agent_json.vscode_keyed``."""
+    if not isinstance(data, dict):
+        return False
+    return "servers" in data and "mcpServers" not in data and not any(map(_is_server, data.values()))
+
+
+def _is_server(value: object) -> bool:
+    """Whether Copilot CLI takes a top-level value for a server of a bare map: an object with a ``command`` or
+    ``url``."""
+    return isinstance(value, dict) and ("command" in value or "url" in value)
+
+
+def _readers(rel: str) -> str:
+    return "Claude Code and Copilot CLI load" if rel == agent_json.CLAUDE_MCP else "Copilot CLI loads"
+
+
+def _servers_keyed(setup: Setup, rel: str) -> None:
+    """The note and the way back for a file keyed by ``servers``, which ``init`` leaves as it is."""
+    setup.notes.append(
+        f"{rel}: {_readers(rel)} no server from it: it has VS Code's `servers` key where they read `mcpServers`. "
+        "init did not add stack-intel to it."
+    )
+    setup.next_steps.append(
+        f"{_readers(rel)} no server from {rel}: put its servers in an `mcpServers` object in place of VS Code's "
+        f"`servers` key, then run this, which adds stack-intel there:\n  {launcher.UPGRADE} --add mcp"
+    )
+
+
+def _beside_servers_key(data: object) -> bool:
+    """Whether Copilot CLI reads a file as a bare map that also has a ``servers`` key that is not a server's
+    name, whose servers it skips."""
+    return (
+        isinstance(data, dict)
+        and "servers" in data
+        and "mcpServers" not in data
+        and not _is_server(data["servers"])
+        and not _vscode_keyed(data)
+    )
+
+
+def _beside_servers(setup: Setup, rel: str) -> None:
+    """The way back for a ``.github/mcp.json`` Copilot CLI reads as a bare map beside a ``servers`` key, as an
+    earlier ``init`` left it: Copilot CLI loads the servers at its top level, stack-intel among them, and skips
+    those under ``servers``."""
+    setup.next_steps.append(
+        f"Copilot CLI loads the servers at the top level of {rel} but none under its `servers` key (VS Code's). "
+        f"Rename that key to `mcpServers`, then run this, which moves stack-intel under it:\n"
+        f"  {launcher.UPGRADE} --add mcp"
+    )
+
+
+def _misplaced(setup: Setup, edit: _Edit) -> None:
+    """Remove ``init``'s ``stack-intel`` from the top level of a ``.github/mcp.json`` that has ``mcpServers``,
+    where Copilot CLI no longer reads it (1.0.129 loads only ``mcpServers`` then): an earlier ``init`` put it
+    beside a ``servers`` key, which has since been renamed. In a file that is not plain JSON it stays, with a
+    note."""
+    data = _parsed(edit.text)
+    if not isinstance(data, dict) or "mcpServers" not in data or not _holds_launcher(data.get(SERVER)):
+        return
     try:
-        new = json_splice.remove(text, (), SERVER)
+        edit.text = json_splice.remove(edit.text, (), SERVER)
+        edit.what.append("removed the misplaced stack-intel entry")
     except json_splice.Refused as exc:
-        setup.notes.append(f"{rel}: an earlier init put {SERVER!r} beside `servers`, where no client reads it; {exc}")
-        return []
-    return [Change(rel, new, "removed the misplaced stack-intel entry")]
+        setup.notes.append(
+            f"{edit.rel}: the {SERVER!r} at its top level, which an earlier init wrote, is not read beside "
+            f"`mcpServers`; {exc}"
+        )
 
 
 def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, adding: bool) -> list[Change]:
     before = setup.text(file.rel)
-    if file is _COPILOT and _vscode_keyed(before):
-        cleaned = _misplaced_removed(setup, file.rel, before)
-        setup.notes.append(
-            f"{file.rel}: its servers are under `servers`, VS Code's key, and Copilot CLI reads only `mcpServers` "
-            "there, so it loads none of them; init did not add stack-intel to it."
-        )
-        setup.next_steps.append(
-            f"Copilot CLI loads none of the servers in {file.rel}: they are under `servers`, where it reads only "
-            "`mcpServers`. Rename that key to `mcpServers`, then run this, which adds stack-intel there:\n"
-            f"  {launcher.UPGRADE} --add mcp"
-        )
-        return cleaned
+    data = _parsed(before)
+    if file.rel != agent_json.VSCODE_MCP and _vscode_keyed(data):
+        _servers_keyed(setup, file.rel)
+        return []
+    if file is _COPILOT and _beside_servers_key(data):
+        _beside_servers(setup, file.rel)
     if before is None and not (file.created and adding and not _hides_copilot(setup)):
         return []
     edit = _moved(file.rel, before, at)
+    if file is _COPILOT:
+        _misplaced(setup, edit)
     path = file.servers_path(json_splice.at(edit.text, ()))
     servers = _servers(edit.text, file)
     own = [name for name, server in servers.items() if _holds_launcher(server)]
@@ -444,9 +501,7 @@ class McpPiece:
             return any(_runs_stack_intel(name, server) for name, server in servers.items())
 
         copilot = planned.get(_COPILOT.rel, setup.text(_COPILOT.rel))
-        # Copilot CLI reads nothing in a file keyed by `servers`, so a stack-intel entry left beside that key is
-        # in no file Copilot reads, and the line must not read it from there.
-        unread = _vscode_keyed(setup.text(_COPILOT.rel))
+        unread = _vscode_keyed(_parsed(copilot))
         if (adding or unread) and copilot is not None and not holds(MCP_FILES[0]):
             in_copilot = not unread and holds(_COPILOT)
             setup.next_steps.append(_claude_step(setup, at, None if unread else copilot, in_copilot, unread))

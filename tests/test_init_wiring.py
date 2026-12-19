@@ -251,79 +251,112 @@ def test_the_line_removes_nothing_when_it_cannot_read_the_entry(
     assert calls == [], "no remove before the entry is read"
 
 
+KEYED = {
+    "empty": '{\n  "servers": {}\n}\n',
+    "servers": '{\n  "servers": {\n    "db": {"command": "db-mcp"}\n  }\n}\n',
+    "jsonc": '{\n  // VS Code\n  "servers": {"db": {"command": "db-mcp"}},\n}\n',
+    "null": '{\n  "servers": null\n}\n',
+    "string": '{\n  "servers": "x"\n}\n',
+    "list": '{\n  "servers": []\n}\n',
+}
+
+
+def _with_mcp_servers(text: str) -> tuple[str, dict[str, object]]:
+    """The file as its step says to fix it, its servers in an ``mcpServers`` object in place of ``servers``, and
+    those servers."""
+    data = json.loads(agent_json.strip_jsonc(text))
+    servers = data.pop("servers")
+    servers = servers if isinstance(servers, dict) else {}
+    return json.dumps({**data, "mcpServers": servers}, indent=2) + "\n", servers
+
+
+@pytest.mark.parametrize("text", KEYED.values(), ids=KEYED.keys())
 @pytest.mark.parametrize(
-    "mcp", ['{\n  "servers": {}\n}\n', '{\n  // VS Code\n  "servers": {"db": {"command": "db-mcp"}},\n}\n']
+    ("rel", "readers"), [(".github/mcp.json", "Copilot CLI loads"), (".mcp.json", "Claude Code and Copilot CLI load")]
 )
-def test_a_copilot_file_with_vscodes_servers_key_is_left_alone_and_the_rename_given(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], mcp: str
+def test_a_file_keyed_by_servers_is_left_and_its_step_followed_adds_the_server(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str, rel: str, readers: str
 ) -> None:
-    """Copilot CLI 1.0.129 reads only mcpServers in .github/mcp.json: with servers it loads none of them."""
-    repo = repo_with(tmp_path, {".github/mcp.json": mcp})
-    out = set_up_twice(repo, capsys)
-    assert read(repo, ".github/mcp.json") == mcp and not (repo / ".mcp.json").exists()
-    assert ".github/mcp.json: its servers are under `servers`, VS Code's key" in out
-    assert "Copilot CLI loads none of the servers in .github/mcp.json: they are under `servers`" in out
-    assert READ_COMMITTED not in out
-    assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
+    """Copilot CLI 1.0.129 finds such a file malformed ("mcpServers: Required"), Claude Code too ("Missing
+    mcpServers"): init adds nothing to it, never stack-intel at its top level nor an mcpServers beside it."""
+    repo = repo_with(tmp_path, {rel: text})
+    out = set_up_twice(repo, capsys, "--skip", "hooks")
+    assert read(repo, rel) == text
+    assert not (repo / (".mcp.json" if rel != ".mcp.json" else ".github/mcp.json")).exists()
+    assert f"{rel}: {readers} no server from it: it has VS Code's `servers` key" in out
+    args = _rerun(out, f"{readers} no server from {rel}: put its servers in an `mcpServers` object")
+    assert args == ["--add", "mcp"]
+    if rel == ".github/mcp.json":
+        assert READ_COMMITTED not in out
+        assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
+    fixed, servers = _with_mcp_servers(text)
+    write(repo / rel, fixed)
+    assert init(repo, *args) == 0
+    assert data(repo, rel) == {"mcpServers": {**servers, "stack-intel": wiring_json.mcp_entry(L)}}
 
 
-MISPLACED = '{{\n  "servers": {{\n    "db": {{"command": "db-mcp"}}\n  }},\n  "stack-intel": {entry}\n}}\n'
+EARLIER = '{{\n  "servers": {{\n    "db": {{"command": "db-mcp"}}\n  }},\n  "stack-intel": {entry}\n}}\n'
 
 
-def test_an_entry_an_earlier_init_put_beside_servers_is_removed(
+def test_the_entry_an_earlier_init_put_beside_servers_stays_and_the_rename_followed_moves_it(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    misplaced = MISPLACED.format(entry=json.dumps(wiring_json.mcp_entry(L), indent=2).replace("\n", "\n  "))
-    repo = repo_with(tmp_path, {".github/mcp.json": misplaced})
-    assert init(repo, "--dry-run") == 0
-    planned = capsys.readouterr().out
-    assert "would update  .github/mcp.json (removed the misplaced stack-intel entry)\n" in planned
-    out = set_up_twice(repo, capsys)
-    assert read(repo, ".github/mcp.json") == '{\n  "servers": {\n    "db": {"command": "db-mcp"}\n  }\n}\n'
-    assert "  updated       .github/mcp.json (removed the misplaced stack-intel entry)\n" in out
-    assert ".github/mcp.json: its servers are under `servers`, VS Code's key" in out
-    assert "Rename that key to `mcpServers`" in out
-    assert READ_COMMITTED not in out
-    assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
-
-
-def test_a_later_run_removes_the_entry_an_earlier_init_put_beside_servers(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    servers = '{\n  "servers": {\n    "db": {"command": "db-mcp"}\n  }\n}\n'
-    repo = repo_with(tmp_path, {".github/mcp.json": servers})
-    assert init(repo) == 0
-    capsys.readouterr()
-    entry = json.dumps(wiring_json.mcp_entry(L), indent=2).replace("\n", "\n  ")
-    write(repo / ".github" / "mcp.json", MISPLACED.format(entry=entry))
-    assert init(repo) == 0
-    out = capsys.readouterr().out
-    assert read(repo, ".github/mcp.json") == servers
-    assert "  updated       .github/mcp.json (removed the misplaced stack-intel entry)\n" in out
-    assert "Rename that key to `mcpServers`" in out
-    assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
-
-
-def test_an_entry_beside_servers_in_jsonc_is_left_with_a_note(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    text = MISPLACED.format(entry=json.dumps(wiring_json.mcp_entry(L)) + ", // ours")
+    """Copilot CLI 1.0.129 reads such a file as a bare map and loads stack-intel from it, so it stays; once the key
+    is renamed, it loads only mcpServers, so init moves stack-intel under it."""
+    text = EARLIER.format(entry=json.dumps(wiring_json.mcp_entry(L), indent=2).replace("\n", "\n  "))
     repo = repo_with(tmp_path, {".github/mcp.json": text})
-    out = set_up_twice(repo, capsys)
+    out = set_up_twice(repo, capsys, "--skip", "hooks")
+    assert read(repo, ".github/mcp.json") == text
+    assert "Copilot CLI loads the servers at the top level of .github/mcp.json but none under its `servers` key" in out
+    assert READ_COMMITTED in out
+    assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
+    args = _rerun(out, "Rename that key to `mcpServers`")
+    assert args == ["--add", "mcp"]
+    write(repo / ".github" / "mcp.json", text.replace('"servers"', '"mcpServers"', 1))
+    assert init(repo, *args) == 0
+    out = capsys.readouterr().out
+    assert "  updated       .github/mcp.json (removed the misplaced stack-intel entry, stack-intel server)\n" in out
+    assert data(repo, ".github/mcp.json") == {
+        "mcpServers": {"db": {"command": "db-mcp"}, "stack-intel": wiring_json.mcp_entry(L)}
+    }
+    assert read(repo, ".github/mcp.json").count('"stack-intel"') == 1
+
+
+def test_the_entry_beside_mcp_servers_in_jsonc_is_left_with_a_note(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = (
+        '{\n  // ours\n  "mcpServers": {"db": {"command": "db-mcp"}},\n  "stack-intel": '
+        + json.dumps(wiring_json.mcp_entry(L))
+        + "\n}\n"
+    )
+    repo = repo_with(tmp_path, {".github/mcp.json": text})
+    assert init(repo, "--skip", "hooks") == 0
+    out = capsys.readouterr().out
     assert read(repo, ".github/mcp.json") == text
     assert (
-        ".github/mcp.json: an earlier init put 'stack-intel' beside `servers`, where no client reads it; "
-        "it is not plain JSON"
+        ".github/mcp.json: the 'stack-intel' at its top level, which an earlier init wrote, is not read beside "
+        "`mcpServers`; it is not plain JSON"
     ) in out
-    assert "Rename that key to `mcpServers`" in out
-    assert READ_COMMITTED not in out
-    assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
+
+
+def test_a_bare_map_with_a_server_named_servers_gets_the_server_as_before(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Copilot CLI reads it as a bare map and loads a server named servers: it is not keyed by servers."""
+    repo = repo_with(tmp_path, {".github/mcp.json": '{\n  "servers": {"command": "npx", "args": ["x"]}\n}\n'})
+    out = set_up_twice(repo, capsys, "--skip", "hooks")
+    assert data(repo, ".github/mcp.json") == {
+        "servers": {"command": "npx", "args": ["x"]},
+        "stack-intel": wiring_json.mcp_entry(L),
+    }
+    assert "`servers`" not in out
 
 
 def test_an_entry_beside_servers_that_is_not_inits_is_left_and_the_piece_skipped(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    text = MISPLACED.format(entry='{"command": "stack-intel", "args": ["mcp"]}')
+    text = EARLIER.format(entry='{"command": "stack-intel", "args": ["mcp"]}')
     repo = repo_with(tmp_path, {".github/mcp.json": text})
     assert init(repo) == 0
     out = capsys.readouterr().out
@@ -889,21 +922,6 @@ def test_moving_the_copilot_servers_into_mcp_json_as_printed_gives_claude_code_t
     assert data(repo, ".mcp.json") == {
         "mcpServers": {"db": {"command": "db-mcp"}, "stack-intel": wiring_json.mcp_entry(L)}
     }
-
-
-def test_renaming_servers_as_printed_gives_copilot_cli_the_server(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    repo = repo_with(tmp_path, {".github/mcp.json": SERVERS})
-    assert init(repo, "--skip", "hooks") == 0
-    out = capsys.readouterr().out
-    args = _rerun(out, "Rename that key to `mcpServers`")
-    assert args == ["--add", "mcp"]
-    write(repo / ".github" / "mcp.json", SERVERS.replace('"servers"', '"mcpServers"'))
-    assert init(repo, *args) == 0
-    servers = {"db": {"command": "db-mcp"}, "stack-intel": wiring_json.mcp_entry(L)}
-    assert data(repo, ".github/mcp.json") == {"mcpServers": servers}
-    assert not (repo / ".mcp.json").exists()
 
 
 def test_fixing_an_uneditable_mcp_json_as_printed_gives_claude_code_the_server(
