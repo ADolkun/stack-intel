@@ -1143,71 +1143,119 @@ def copilot_cli_expanded(text: str, env: dict[str, str]) -> str:
     return _REFERENCE.sub(one, text)
 
 
-# The parts the first builds after 0.3.0rc6 spelled with `${…}`, as they spelled them, once `_si_` is dropped.
-_BRACED = (
-    (L.record.replace("_si_", ""), 'm="${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.14"'),
-    ('case "$UV_OFFLINE" in', "case ${UV_OFFLINE:-} in"),
-    ('mkdir -p "$d"', 'mkdir -p "${m%/*}"'),
+# What `init` wrote at bbb27b8, the last commit on main whose lines held `${…}`, per Python and file, in three
+# repositories: `.vscode/mcp.json`, `.github/mcp.json`, and `.pre-commit-config.yaml` with one entry, each beside a README.
+BRACED_INIT: dict[str, dict[str, str]] = json.loads(
+    (Path(__file__).parent / "init_bbb27b8.json").read_text(encoding="utf-8")
 )
+LEFTHOOK = ".stack-intel/lefthook.yml"
+PRE_COMMIT_OWN = (
+    "repos:\n  - repo: local\n    hooks:\n      - id: lint\n        entry: make lint\n        language: system\n"
+)
+SHAPES = {
+    "vscode": ({".vscode/mcp.json": '{"servers": {}}\n'}, (".mcp.json", ".vscode/mcp.json", SETTINGS, LEFTHOOK)),
+    "github": ({".github/mcp.json": '{"mcpServers": {}}\n'}, (".github/mcp.json",)),
+    "pre-commit": ({".pre-commit-config.yaml": PRE_COMMIT_OWN}, (".pre-commit-config.yaml",)),
+}
 
 
-def unprefixed(text: str) -> str:
-    """``text`` with ``init``'s lines spelled as the build before the ``_si_`` prefix spelled them."""
-    return text.replace("_si_", "")
+def _commands(rel: str, text: str) -> set[str]:
+    """Each line of ``text`` that runs stack-intel: a JSON file's strings, another file's lines, unindented."""
+    if rel.endswith(".json"):
+        found: set[str] = set()
+        stack: list[object] = [json.loads(text)]
+        while stack:
+            value = stack.pop()
+            if isinstance(value, dict):
+                stack += value.values()
+            elif isinstance(value, list):
+                stack += value
+            elif isinstance(value, str):
+                found.add(value)
+    else:
+        found = {line.strip() for line in text.splitlines()}
+    return {line for line in found if "uvx --offline" in line}
 
 
-def braced(text: str) -> str:
-    """``text`` with ``init``'s lines spelled as the builds before that spelled them, in YAML and in JSON alike."""
-    text = unprefixed(text)
-    for new, old in _BRACED:
-        text = text.replace(new, old).replace(json.dumps(new)[1:-1], json.dumps(old)[1:-1])
-    return text
-
-
-SPELLINGS = {"braced": braced, "unprefixed": unprefixed}
-
-
-WIRED = {**README, ".vscode/mcp.json": '{"servers": {}}\n', ".github/workflows/build.yml": "on: push\njobs: {}\n"}
-WORKFLOW = ".github/workflows/stack-intel.yml"
-# init writes `.mcp.json`, or the `.github/mcp.json` it finds when there is no `.mcp.json`, never both.
-MCP_FILE = {".mcp.json": {}, ".github/mcp.json": {".github/mcp.json": '{"mcpServers": {}}\n'}}
-
-
-def launching_files(mcp: str) -> set[str]:
-    return {mcp, ".vscode/mcp.json", SETTINGS, ".stack-intel/lefthook.yml"}
-
-
-def launching(repo: Path) -> dict[str, str]:
-    """Each file ``init`` wrote a line into that runs stack-intel."""
-    found = {rel: body.decode() for rel, body in snapshot(repo).items() if body is not None and rel != "README.md"}
-    return {rel: text for rel, text in found.items() if "uvx" in text}
-
-
-@pytest.mark.parametrize("mcp", list(MCP_FILE))
-def test_no_file_init_writes_holds_a_brace_expansion(release: Release, tmp_path: Path, mcp: str) -> None:
-    repo = repo_with(tmp_path, {**WIRED, **MCP_FILE[mcp]})
+@pytest.mark.parametrize("shape", list(SHAPES))
+def test_no_file_init_writes_holds_a_brace_expansion(release: Release, tmp_path: Path, shape: str) -> None:
+    files, rels = SHAPES[shape]
+    repo = repo_with(tmp_path, files)
     assert init(repo) == 0
-    written = launching(repo)
-    assert launching_files(mcp) <= set(written)
-    for rel, text in written.items():
-        assert all("${" not in line for line in text.splitlines() if "uvx" in line), rel
+    for rel in rels:
+        commands = _commands(rel, read(repo, rel))
+        assert commands, rel
+        assert all("${" not in command for command in commands), rel
 
 
-@pytest.mark.parametrize("spelling", list(SPELLINGS))
-@pytest.mark.parametrize("mcp", list(MCP_FILE))
-def test_one_init_moves_the_lines_of_a_build_before_rc7(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], mcp: str, spelling: str
+@pytest.mark.parametrize("python", ["3.14", "3.15"])
+def test_the_braced_lines_init_recognises_are_those_it_wrote(python: str) -> None:
+    written = {command for rel, text in BRACED_INIT[python].items() for command in _commands(rel, text)}
+    data = json.loads(launcher.BRACED_LINES.read_text(encoding="utf-8"))
+    assert written == {item["line"].replace("3.14", python) for item in data}
+
+
+@pytest.mark.parametrize("python", ["3.14", "3.15"])
+@pytest.mark.parametrize("shape", list(SHAPES))
+def test_one_init_moves_the_braced_lines_to_what_it_writes_now(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], shape: str, python: str
 ) -> None:
-    repo = repo_with(tmp_path, {**WIRED, **MCP_FILE[mcp]})
-    assert init(repo) == 0
-    now = snapshot(repo)
-    olds = {rel: SPELLINGS[spelling](text) for rel, text in launching(repo).items()}
-    assert {rel for rel, old in olds.items() if "$v" in old} == launching_files(mcp) | {WORKFLOW}
-    for rel, old in olds.items():
-        write(repo / rel, old)
+    files, rels = SHAPES[shape]
+    fresh = repo_with(tmp_path / "fresh", files)
+    assert init(fresh) == 0
+    repo = repo_with(tmp_path / "braced", files)
+    for rel in rels:
+        write(repo / rel, BRACED_INIT[python][rel])
     capsys.readouterr()
     assert init(repo) == 0
-    assert snapshot(repo) == now
+    assert {rel: read(repo, rel) for rel in rels} == {rel: read(fresh, rel) for rel in rels}
+
+
+# Lines of someone's own that read like the braced ones, in the files bbb27b8's `init` wrote: each stays as it is.
+OWN_HOOKS = {
+    "pre-commit-mkdir": (
+        "      - id: report\n        name: report\n        entry: sh -c\n        args:\n          - |-\n"
+        '            m="$PWD/out/report.txt"; mkdir -p "${m%/*}" && '
+        "uvx -p 3.14 'stack-intel[locked]@latest' doc-check > \"$m\"\n"
+        "        language: system\n"
+    ),
+    "pre-commit-two-lines": (
+        "      - id: pinned\n        name: pinned\n        entry: sh -c\n        args:\n          - |-\n"
+        "            v=$(cat .si-version)\n"
+        "            uvx --offline -p 3.14 'stack-intel[locked]=='\"$v\" doc-check\n"
+        "        language: system\n"
+    ),
+}
+OWN_STOP = {
+    "type": "command",
+    "command": 'v=1.0.0; uvx --offline -p 3.14 \'stack-intel[locked]==\'"$v" hook stop; echo "$m"',
+}
+
+
+@pytest.mark.parametrize("case", list(OWN_HOOKS))
+def test_init_leaves_someones_own_pre_commit_line_that_reads_like_a_braced_one(
+    release: Release, tmp_path: Path, case: str
+) -> None:
+    rel = ".pre-commit-config.yaml"
+    braced = BRACED_INIT["3.14"][rel]
+    lint = "        entry: make lint\n        language: system\n"
+    text = braced.replace(lint, lint + OWN_HOOKS[case], 1)
+    repo = repo_with(tmp_path, {rel: text})
+    assert init(repo) == 0
+    after = read(repo, rel)
+    assert OWN_HOOKS[case] in after
+    assert "${" not in after.replace(OWN_HOOKS[case], "")
+
+
+def test_init_leaves_someones_own_stop_hook_that_reads_like_a_braced_one(release: Release, tmp_path: Path) -> None:
+    braced = json.loads(BRACED_INIT["3.14"][SETTINGS])
+    braced["hooks"]["Stop"].append({"hooks": [OWN_STOP]})
+    repo = repo_with(tmp_path, {SETTINGS: json.dumps(braced, indent=2) + "\n"})
+    assert init(repo) == 0
+    after = data(repo, SETTINGS)
+    assert isinstance(after, dict)
+    assert {"hooks": [OWN_STOP]} in after["hooks"]["Stop"]
+    assert "${" not in json.dumps(after).replace(json.dumps(OWN_STOP), "")
 
 
 EXPANSIONS = {"claude-code": claude_code_expanded, "copilot-cli": copilot_cli_expanded}

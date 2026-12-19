@@ -19,6 +19,7 @@ Python, or the user's own ``UV_CONSTRAINT``), every line runs that release unloc
 
 from __future__ import annotations
 
+import functools
 import importlib.metadata
 import json
 import os
@@ -107,24 +108,11 @@ _PYTHONS = re.compile(rf"(?<=\${_OWN}d/{RECORD_PREFIX})\d+\.\d+(?![\d.])|(?<={re
 # `${UV_OFFLINE:-}` with the variable unset left `case  in`, a syntax error, so the server never started. The
 # Copilot command-line tool also replaces a bare `$VAR` that is set, even to nothing, so each word an environment
 # variable fills is quoted.
-# What the first builds after 0.3.0rc6 spelled with `${…}`, which `move` spells as the lines do now.
-_BRACED = (
-    (
-        re.compile(rf'm="\$\{{STACK_INTEL_CACHE_DIR:-\$HOME/\.cache/stack-intel\}}/{RECORD_PREFIX}(\d+\.\d+)"'),
-        rf'd="$STACK_INTEL_CACHE_DIR"; [ -n "$d" ] || d="$HOME/.cache/stack-intel"; m="$d/{RECORD_PREFIX}\1"',
-    ),
-    (re.compile(r"case \$\{UV_OFFLINE:-\} in"), 'case "$UV_OFFLINE" in'),
-    (re.compile(r'mkdir -p "\$\{m%/\*\}"'), 'mkdir -p "$d"'),
-)
-# A line those builds wrote for an MCP server, a hook or a git hook, whose variables `move` names with `_OWN`: it
-# runs the recorded version offline under its unprefixed name. Only the whole line is renamed, so a line of
-# someone's own that sets a `v` keeps it.
-_UNPREFIXED = re.compile(rf"uvx --offline (?:-p \d+\.\d+ )?(?:'{PACKAGE}\[{EXTRA}\]=='\"\$v\"|{PACKAGE}==\"\$v\")")
-_NAMES = (
-    (re.compile(r"read -r v how\b"), f"read -r {_OWN}v {_OWN}how"),
-    (re.compile(r"\$(v|how|m|d|r|e|out|rc)\b"), rf"${_OWN}\1"),
-    (re.compile(r"(?<![\w$.-])(v|how|m|d|r|e|out|rc)=(?!=)"), rf"{_OWN}\1="),
-)
+# Each line the builds between 0.3.0rc6 and 0.3.0rc7 wrote with `${…}`, at `-p 3.14`, and the kind and arguments
+# of the line that replaces it: `move` replaces a line equal to one of them, and no other.
+BRACED_LINES = Path(__file__).resolve().parent / "braced_lines.json"
+_BRACED_PYTHON = "3.14"
+_PYTHON_OPTION = re.compile(r"(?<=-p )\d+\.\d+(?= )")
 # What `stack-intel --version` printed, after the name, that is not a version: nothing, or a character no
 # version holds (uv's own words, a stray line).
 _NOT_VERSION = "''|*[!0-9A-Za-z.+!-]*"
@@ -206,10 +194,10 @@ class Launcher:
             package = f"'{PACKAGE}[{EXTRA}]@{LATEST}'"
         return " ".join(["uvx", *self._options(offline, refresh), package])
 
-    def learned(self, *, offline: bool = False, locked: bool = True, refresh: bool = False) -> str:
-        """The version a line learned, in ``$_si_v``, locked or unlocked; ``refresh`` revalidates uv's cached index
-        page for stack-intel first."""
-        package = f"'{PACKAGE}[{EXTRA}]=='\"$_si_v\"" if locked else f'{PACKAGE}=="$_si_v"'
+    def learned(self, *, offline: bool = False, locked: bool = True, refresh: bool = False, own: str = _OWN) -> str:
+        """The version a line learned, in ``$_si_v`` (``$v`` with ``own`` empty), locked or unlocked; ``refresh``
+        revalidates uv's cached index page for stack-intel first."""
+        package = f"'{PACKAGE}[{EXTRA}]=='\"${own}v\"" if locked else f'{PACKAGE}=="${own}v"'
         return " ".join(["uvx", *self._options(offline, refresh), package])
 
     @property
@@ -237,12 +225,11 @@ class Launcher:
             f'_si_m="$_si_d/{RECORD_PREFIX}{self.python or BASE}"'
         )
 
-    @property
-    def learn(self) -> str:
-        """Sets ``$_si_v`` to the newest version on the index, or fails."""
+    def learn(self, own: str = _OWN) -> str:
+        """Sets ``$_si_v`` (``$v`` with ``own`` empty) to the newest version on the index, or fails."""
         return (
-            f"_si_v=$(printf '%s\\n' {PACKAGE} | {_LEARN} {self.python or BASE} - | "
-            f"sed -n 's/^{PACKAGE}==\\([0-9A-Za-z.+!-]*\\).*/\\1/p') && case $_si_v in {_NOT_VERSION}) false;; esac"
+            f"{own}v=$(printf '%s\\n' {PACKAGE} | {_LEARN} {self.python or BASE} - | "
+            f"sed -n 's/^{PACKAGE}==\\([0-9A-Za-z.+!-]*\\).*/\\1/p') && case ${own}v in {_NOT_VERSION}) false;; esac"
         )
 
     @property
@@ -265,7 +252,7 @@ class Launcher:
         retry = _download(self.learned(refresh=True), unlocked)
         return (
             f'command -v uv >/dev/null 2>&1 && case "$UV_OFFLINE" in {_TRUE}) false;; esac && '
-            f"{self.learn} && "
+            f"{self.learn()} && "
             f"{_download(self.learned(), f'case $_si_e in {_NO_SUCH_VERSION}) {retry};; *) {unlocked};; esac')} && "
             '{ mkdir -p "$_si_d" && printf \'%s %s\\n\' "$_si_v" "$_si_how" >"$_si_m.$$" && mv -f "$_si_m.$$" "$_si_m" || '
             '{ rm -f "$_si_m.$$"; false; }; } 2>/dev/null'
@@ -374,22 +361,21 @@ class Launcher:
         retried with ``--refresh-package``, as in ``fetch``: a restored uv cache can hold a page older than the
         version just learned. No MCP client reads it, and a workflow someone copied it into is moved a line at a
         time, so it names its variables without ``_OWN``."""
-        script = (
+        return (
             'command -v uv >/dev/null 2>&1 || { echo "::error::stack-intel: uv is not on PATH"; exit 1; }\n'
-            f'{self.learn} || {{ echo "::error::stack-intel: could not learn the newest version from the index"; exit 1; }}\n'
-            f"if e=$({self.learned()} --version 2>&1 >/dev/null) || "
+            f'{self.learn(own="")} || {{ echo "::error::stack-intel: could not learn the newest version from the index"; exit 1; }}\n'
+            f"if e=$({self.learned(own='')} --version 2>&1 >/dev/null) || "
             '{ case $e in *"network was disabled"*) false;; '
-            f"{_NO_SUCH_VERSION}) e=$({self.learned(refresh=True)} --version 2>&1 >/dev/null);; "
+            f"{_NO_SUCH_VERSION}) e=$({self.learned(refresh=True, own='')} --version 2>&1 >/dev/null);; "
             "*) false;; esac; }; then\n"
-            f"  {self.learned()} {args}\n"
+            f"  {self.learned(own='')} {args}\n"
             "else\n"
             """  [ -z "$e" ] || printf '%s\\n' "$e" >&2\n"""
             """  case $e in *"network was disabled"*) exit 1;; *"No solution found"*) ;; *) exit 1;; esac\n"""
             '  echo "::warning::stack-intel $v: its locked dependencies could not be installed; running it unlocked"\n'
-            f"  {self.learned(locked=False)} {args}\n"
+            f"  {self.learned(locked=False, own='')} {args}\n"
             "fi"
         )
-        return script.replace(_OWN, "")
 
 
 def parse(text: str) -> Launcher | None:
@@ -495,11 +481,43 @@ def move(text: str, new: Launcher) -> str:
     def respelled(match: re.Match[str]) -> str:
         offline, locked, refresh = bool(match["offline"]), match["locked"] is not None, bool(match["refresh"])
         if "==" in match[0]:
-            learned = new.learned(offline=offline, locked=locked, refresh=refresh)
-            return learned if f"${_OWN}v" in match[0] else learned.replace(_OWN, "")
+            own = _OWN if f"${_OWN}v" in match[0] else ""
+            return new.learned(offline=offline, locked=locked, refresh=refresh, own=own)
         return new.spelled(offline=offline, locked=locked, refresh=refresh)
 
-    return _on_inits_lines(text, respelled, new.python or BASE)
+    return _on_inits_lines(text, respelled, new.python or BASE, lambda unit: _unbraced(unit, new))
+
+
+@functools.cache
+def _braced_lines() -> tuple[tuple[str, str, str], ...]:
+    data = json.loads(BRACED_LINES.read_text(encoding="utf-8"))
+    return tuple((item["kind"], item["args"], item["line"]) for item in data)
+
+
+def _current(kind: str, args: str, at: Launcher) -> str:
+    if kind == "mcp":
+        return at.mcp(args)[1]
+    if kind == "session-start":
+        return at.session_start(args)
+    if kind == "hook":
+        return at.hook(args)
+    return at.git_hook(args, quiet=kind == "git-hook-quiet")
+
+
+def _unbraced(unit: str, at: Launcher) -> str:
+    """``unit`` with each of its lines that equals, but for its indentation, one in ``BRACED_LINES`` at any
+    ``-p`` replaced by the line ``at`` writes now."""
+    pythons = set(_PYTHON_OPTION.findall(unit))
+    if not pythons:
+        return unit
+    earlier = {
+        line.replace(_BRACED_PYTHON, python): (kind, args) for python in pythons for kind, args, line in _braced_lines()
+    }
+    lines = unit.split("\n")
+    for index, line in enumerate(lines):
+        if (found := earlier.get(line.strip())) is not None:
+            lines[index] = line.replace(line.strip(), _current(*found, at))
+    return "\n".join(lines)
 
 
 def without_launchers(text: str) -> str:
@@ -508,7 +526,9 @@ def without_launchers(text: str) -> str:
     return _on_inits_lines(text, lambda m: "", "")
 
 
-def _on_inits_lines(text: str, replacement: Callable[[re.Match[str]], str], python: str) -> str:
+def _on_inits_lines(
+    text: str, replacement: Callable[[re.Match[str]], str], python: str, first: Callable[[str], str] = str
+) -> str:
     """``text`` with each launcher replaced, in the units that hold one naming no release (a locked one,
     ``@latest``, or a learned version) or the step that learns it: each string of a JSON (or JSONC) file, each line of any other file; in
     a file that starts with ``HEADER``, everywhere. Elsewhere every line ``init`` generates (each caller's line,
@@ -516,15 +536,10 @@ def _on_inits_lines(text: str, replacement: Callable[[re.Match[str]], str], pyth
     own, would read as someone else's pin, and would not move. In a JSON
     file a unit is one value, so a pin of the user's on the same physical line as ``init``'s entry (a one-line
     file) stays theirs, and a launcher is read and written unescaped (the lines hold double quotes). In those
-    units a record file's ``-p`` becomes ``python``."""
+    units a record file's ``-p`` becomes ``python``, after ``first`` has replaced what it replaces."""
 
     def replaced(unit: str) -> str:
-        for earlier, spelled in _BRACED:
-            unit = earlier.sub(spelled, unit)
-        if _UNPREFIXED.search(unit):
-            for earlier, spelled in _NAMES:
-                unit = earlier.sub(spelled, unit)
-        return _PYTHONS.sub(python, _PATTERN.sub(replacement, unit))
+        return _PYTHONS.sub(python, _PATTERN.sub(replacement, first(unit)))
 
     if text.removeprefix("\ufeff").startswith(HEADER):
         return replaced(text)

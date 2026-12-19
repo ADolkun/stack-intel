@@ -53,9 +53,9 @@ Each line is spelled one of three ways, with the same `-p`:
 | --- | --- | --- |
 | `uvx -p 3.14 'stack-intel[locked]@latest'` | `[agents] launcher`, so the routing block and the cards: an agent's shell | the latest release with its locked set; it asks the index on every call |
 | `uvx --offline -p 3.14 'stack-intel[locked]=='"$_si_v"` | the Claude Code hooks, the MCP server, the git hooks | the version the last fetch recorded, from uv's cache; it never downloads |
-| `uvx -p 3.14 'stack-intel[locked]=='"$v"` | CI, and the fetch | the newest version, which the line has just learned from the index |
+| `uvx -p 3.14 'stack-intel[locked]=='"$_si_v"` | the fetch in those lines; CI, as `"$v"` | the newest version, which the line has just learned from the index |
 
-When uv finds no solution for the locked set, the lines run the same version unlocked (`stack-intel=="$v"`), and the routing block gives the agent `uvx -p 3.14 stack-intel@latest` ([below](#when-the-locked-set-cannot-be-installed)).
+When uv finds no solution for the locked set, the lines run the same version unlocked (`stack-intel=="$_si_v"`, or `stack-intel=="$v"` in CI), and the routing block gives the agent `uvx -p 3.14 stack-intel@latest` ([below](#when-the-locked-set-cannot-be-installed)).
 
 The same launcher is `[agents] launcher` in the config, which the routing block and the cards name, so an agent runs `uvx -p 3.14 'stack-intel[locked]@latest' doc-check` from any directory. Each caller runs it its own way:
 

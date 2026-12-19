@@ -873,7 +873,7 @@ def test_a_reformatted_workflow_still_upgrades_with_every_piece(
     origin_head(repo, "main")
     assert init(repo) == 0
     original = read(repo, WORKFLOW)
-    learned = L.learned(locked=False).replace("_si_", "")  # CI's script names its variables without the prefix
+    learned = L.learned(locked=False, own="")
     unlocked = re.search(rf'unlocked"\n *{re.escape(learned)} doc-check', original)
     assert unlocked is not None
     reformatted = original.replace(unlocked[0], f'unlocked"; {learned} doc-check')

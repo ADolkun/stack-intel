@@ -54,7 +54,7 @@ def test_the_launcher_forms() -> None:
         P.record
         == '_si_d="$STACK_INTEL_CACHE_DIR"; [ -n "$_si_d" ] || _si_d="$HOME/.cache/stack-intel"; _si_m="$_si_d/latest-3.15"'
     )
-    assert P.learn == (
+    assert P.learn() == (
         "_si_v=$(printf '%s\\n' stack-intel | uv --directory / pip compile --no-cache --no-deps --no-header "
         "--no-annotate --no-emit-index-url --no-emit-find-links --no-generate-hashes --resolution highest -q "
         "--python-version 3.15 - | sed -n 's/^stack-intel==\\([0-9A-Za-z.+!-]*\\).*/\\1/p') && "
@@ -62,7 +62,7 @@ def test_the_launcher_forms() -> None:
     )
     assert P.fetch == (
         'command -v uv >/dev/null 2>&1 && case "$UV_OFFLINE" in [Yy]|[Yy][Ee][Ss]|[Tt]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) false;; esac && '
-        f"{P.learn} && "
+        f"{P.learn()} && "
         "{ _si_e=$(uvx -p 3.15 'stack-intel[locked]=='\"$_si_v\" --version 2>&1 >/dev/null) && _si_how=locked || "
         'case $_si_e in *"network was disabled"*) false;; '
         '*"No solution found"*) case $_si_e in *"no version of stack-intel"*|*"no versions of stack-intel"*) '
