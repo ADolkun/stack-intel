@@ -91,7 +91,7 @@ def _site_roots(survey: Survey, paths: Sequence[str]) -> tuple[list[str], list[t
             data = read_regular_file(survey.root / rel, survey.root)
         except OSError as exc:
             note = f"{rel}: the site's config cannot be read ({type(exc).__name__}); its pages are not in scope"
-            notes.append((doc_sites.project_dir(rel), note))
+            notes.append((doc_sites.project_dir(rel, None), note))
             continue
         site_config = doc_sites.parse_site_config(rel, data)
         try:

@@ -1149,12 +1149,14 @@ def detect_backend(survey: Survey) -> Iterable[Row[Any]]:
     row, proven = _backend_finding(survey)
     kept = survey.existing.backend if survey.existing is not None else None
     if kept is not None:
-        # The kept [backend] names the app, so a left-out reading and its notes are moot; a lock note stays
-        # unless the kept table sets lock.
+        # The kept [backend] names the app, so a left-out reading and its notes are moot. A lock note stays
+        # unless the kept table sets a lock that holds; one that does not is the note, worded for a set lock.
         if isinstance(row.finding, LeftOut):
             row = replace(row, finding=Absent(), notes=())
-        elif kept.lock is not None and _lock_holds(survey, kept.lock):
-            row = replace(row, notes=())
+        elif kept.lock is not None:
+            held = _lock_holds(survey, kept.lock)
+            notes = () if held else (f"{kept.lock} does not lock one fastapi version, so the include model is unknown",)
+            row = replace(row, notes=notes)
     yield row
     docs = next((r for r in survey.rows if r.label == "docs" and isinstance(r.finding, Proven)), None)
     if proven is None or proven.model is None or docs is None:

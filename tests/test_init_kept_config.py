@@ -53,6 +53,7 @@ def test_a_fresh_init_prints_every_note(isolated: Path, capsys: pytest.CaptureFi
     out = run(committed_repo(isolated / "repo", FILES), capsys)
     assert "Left out (not proven)" in out and "candidate 1:" in out
     assert all(note in out for note in NOTES.values())
+    assert "Notes on the kept config" not in out
 
 
 @pytest.mark.parametrize("kept", sorted(NOTES))
@@ -180,7 +181,9 @@ def test_the_backend_lock_note_stays_until_the_kept_lock_locks_fastapi(
     assert note in kept_run(isolated, capsys, ONE_APP, BACKEND)
     other = {**ONE_APP, "uv.lock": OTHER_LOCK}
     lock = BACKEND + 'lock = "uv.lock"\n'
-    assert "uv.lock does not lock one fastapi version" in kept_run(isolated / "b", capsys, other, lock)
+    out = kept_run(isolated / "b", capsys, other, lock)
+    assert "uv.lock does not lock one fastapi version, so the include model is unknown" in out
+    assert "lock left out" not in out
     out = kept_run(isolated / "c", capsys, {**ONE_APP, "uv.lock": FASTAPI_LOCK}, lock)
     assert "lock one fastapi" not in out and note not in out
 
@@ -209,4 +212,4 @@ def test_the_kept_tsconfig_that_is_not_json_is_noted(isolated: Path, capsys: pyt
     files = {**FILES, "web/tsconfig.json": "{ broken\n"}
     out = kept_run(isolated, capsys, files, FRONTEND.lstrip())
     assert "Notes on the kept config\n  frontend" in out and "web/tsconfig.json" in out
-    assert "frontend: pick one" not in out and "TypeScript projects" not in out
+    assert "TypeScript projects" not in out

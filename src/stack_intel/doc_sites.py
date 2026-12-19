@@ -61,10 +61,16 @@ def site_config_files(tracked: Iterable[str]) -> list[str]:
     return sorted(rel for rel in tracked if any(pattern.search(rel) for pattern, _ in _CONFIG_NAMES))
 
 
-def project_dir(config_rel: str) -> str:
-    """The directory a site config belongs to: above its ``.vitepress`` or ``.vuepress`` directory."""
+def project_dir(config_rel: str, generator: Generator | None) -> str:
+    """The directory a site config belongs to: above the config's directory for VitePress and VuePress, whose
+    config sits in ``.vitepress`` or ``.vuepress``. With no ``generator`` (a config that cannot be read), above
+    a directory of that name."""
     directory = posixpath.dirname(config_rel)
-    return posixpath.dirname(directory) if posixpath.basename(directory) in (".vitepress", ".vuepress") else directory
+    if generator is None:
+        above = posixpath.basename(directory) in (".vitepress", ".vuepress")
+    else:
+        above = generator in ("vitepress", "vuepress")
+    return posixpath.dirname(directory) if above else directory
 
 
 @dataclass(frozen=True)
@@ -630,7 +636,7 @@ def build_site(
     generator = config.generator
     if generator is None:
         return None
-    project = project_dir(config_rel)
+    project = project_dir(config_rel, generator)
     root = posixpath.normpath(posixpath.join(project, config.source)) if config.source else project
     root = "" if root == "." else root
     if config.source is None or not _inside(root):
@@ -694,7 +700,7 @@ def failed_site(config_rel: str, config: SiteConfig, error: Exception) -> Site |
     """The site of a config whose site could not be built: every miss under its project is a doubt."""
     if config.generator is None:
         return None
-    project = project_dir(config_rel)
+    project = project_dir(config_rel, config.generator)
     doubt = f"the check could not read the site's config ({type(error).__name__})"
     return Site(config.generator, config_rel, project, link_doubt=doubt, readable=False)
 

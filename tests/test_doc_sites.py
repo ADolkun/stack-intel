@@ -14,7 +14,7 @@ from fake_repo_files import repo_files_on_disk
 
 from stack_intel import doc_refs
 from stack_intel.doc_refs import DocIndex, Reference
-from stack_intel.doc_sites import Site, build_site, parse_site_config
+from stack_intel.doc_sites import Generator, Site, build_site, parse_site_config, project_dir
 from stack_intel.markdown_facts import parse_markdown, vitepress_slug
 
 LINKS_ONLY = {"scope": ["**/*.md", "**/*.mdx"], "route_prefixes": [], "reachability": None}
@@ -751,3 +751,20 @@ def test_a_long_heading_of_underscore_runs_parses_in_linear_time() -> None:
     import scaling_check
 
     scaling_check.assert_scales_linearly(lambda n: "## " + "a_🎉_" * n + "\n", parse_markdown, 5_000)
+
+
+@pytest.mark.parametrize(
+    ("config_rel", "generator", "expected"),
+    [
+        ("docs/.vitepress/config.ts", "vitepress", "docs"),
+        ("docs/.vuepress/config.js", "vuepress", "docs"),
+        ("docs/mkdocs.yml", "mkdocs", "docs"),
+        ("docs/.vitepress/mkdocs.yml", "mkdocs", "docs/.vitepress"),
+        ("docs/.vitepress/mkdocs.yml", None, "docs"),
+        ("docs/mkdocs.yml", None, "docs"),
+    ],
+)
+def test_the_project_directory_follows_the_generator(
+    config_rel: str, generator: Generator | None, expected: str
+) -> None:
+    assert project_dir(config_rel, generator) == expected
