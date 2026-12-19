@@ -996,10 +996,21 @@ def _token_parts(token: str) -> list[str]:
 
 # A string literal of code opens a token or follows one of these, and is closed by its own quote before
 # the token ends or before one of `_LITERAL_FOLLOWERS`: `open(".github/mcp.json")["servers"]`,
-# `Path('src/a.py').read_text()`, `{"path":"docs/x.md"}`, `"src/*.py"|head`. A quote with a path
-# character or `/` right after it (`"$dir"/x.py`) joins shell words, so the token is read whole.
+# `Path('src/a.py').read_text()`, `{"path":"docs/x.md"}`, `"src/*.py"|head`. A quote with any other
+# character right after it (`"$dir"/x.py`) joins shell words, so the token is read whole.
 _LITERAL_OPENERS = "([{,=:"
 _LITERAL_FOLLOWERS = ")]},;:.|&<>"
+
+
+def _subscript(token: str, quote: int) -> bool:
+    """Whether the literal at ``quote`` is a subscript's key (``labels["app/menu.title"]``,
+    ``load(f)["servers"]``): a key, not a path, though it may be spelled like one. A list literal
+    (``["src/a.py"][0]``, ``(["cat","src/a.py"])``) is not one."""
+    return (
+        quote >= 2
+        and token[quote - 1] == "["
+        and (token[quote - 2] in ")]" or token[quote - 2].isalnum() or token[quote - 2] == "_")
+    )
 
 
 def _literal_words(token: str) -> list[str]:
@@ -1014,7 +1025,9 @@ def _literal_words(token: str) -> list[str]:
         if quote in _QUOTES and (index == 0 or token[index - 1] in _LITERAL_OPENERS):
             close = token.find(quote, index + 1)
             if close > 0 and (close + 1 == len(token) or token[close + 1] in _LITERAL_FOLLOWERS):
-                words += [token[start:index], token[index + 1 : close]]
+                words.append(token[start:index])
+                if not _subscript(token, index):
+                    words.append(token[index + 1 : close])
                 start = index = close + 1
                 continue
         index += 1

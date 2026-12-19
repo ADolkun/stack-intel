@@ -1061,3 +1061,24 @@ def test_a_path_in_a_string_literal_of_a_code_span_ends_with_the_literal(
         ".github/mcp.json": "ok",
         ".github/nope.json": "missing",
     }
+
+
+SUBSCRIPT_FILES = {"app/main.py": "", "errors/codes.py": ""}
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        '```python\ntitle = labels["app/menu.title"]\n```\n',
+        "```python\nif settings['app/feature.enabled']:\n```\n",
+        '```python\nvalue = os.environ["app/x.y"]\n```\n',
+        '```python\nraise NotFound(messages["errors/not_found.message"])\n```\n',
+        '```js\nconst title = labels["app/menu.title"];\n```\n',
+        "```ts\nconst on = settings['app/feature.enabled'] ?? false;\n```\n",
+        'Read `labels["app/menu.title"]` and `messages["errors/not_found.message"]`.\n',
+    ],
+)
+def test_a_subscript_key_spelled_like_a_path_is_not_a_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str
+) -> None:
+    assert path_status(tmp_path, monkeypatch, markdown, SUBSCRIPT_FILES) == {}
