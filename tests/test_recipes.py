@@ -136,6 +136,20 @@ def test_the_templates_action_refs_are_the_repositorys() -> None:
         assert used == {ref}, f"{action}: ci.yml uses {sorted(used)}, the template {ref}"
 
 
+def test_every_workflow_and_doc_names_the_templates_action_versions() -> None:
+    docs = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
+    for ref in (wiring_git.CHECKOUT, wiring_git.SETUP_UV):
+        action, version = ref.split("@")[0], ref.rsplit("# ", 1)[1]
+        for workflow in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+            used = set(re.findall(rf"uses: ({re.escape(action)}@\S+ # \S+)", workflow.read_text(encoding="utf-8")))
+            assert used <= {ref}, f"{workflow.name} uses {sorted(used)}, the template {ref}"
+        # `astral-sh/setup-uv@<sha> # v10.4.2` in a snippet, or `setup-uv` (v10.4.2) in prose.
+        named = re.compile(rf"{re.escape(action.split('/')[1])}(?:@[0-9a-f]+ #|`? \()[ ]?(v\d[\w.]*)")
+        for doc in docs:
+            stated = set(named.findall(doc.read_text(encoding="utf-8")))
+            assert stated <= {version}, f"{doc.name} names {action} {sorted(stated)}, the template {version}"
+
+
 def test_ci_impact_step_is_advisory_and_keeps_the_base_name_out_of_the_shell() -> None:
     step = _step(yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["lint"]["steps"], "doc-impact")
     assert step["if"] == "${{ !cancelled() && github.event_name == 'pull_request' }}"

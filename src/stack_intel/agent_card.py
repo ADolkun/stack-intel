@@ -513,12 +513,15 @@ def inputs(config: Config | None, *, python: bool | None = None) -> str:
 def generated(config: Config | None, *, python: bool | None = None) -> Generated:
     """The ``agents`` region body and the two card files for ``config``, in a repository that has Python
     when ``python`` says so (None: when ``config`` has ``[backend]``)."""
+    # Imported here: the launcher module's imports lead back to this one.
+    from stack_intel import launcher
+
     return Generated(
         regions=((ROUTING_KIND, routing_body(config, python=python)),),
         files=(
             (CARD_SESSION, render_card(config, "session", python=python)),
             (CARD_SUBAGENT, render_card(config, "subagent", python=python)),
         ),
-        fix=f"run {launcher_of(config)} doc-sync",
+        fix=launcher.sync_fix(launcher_of(config)),
         inputs=inputs(config, python=python),
     )

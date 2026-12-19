@@ -135,6 +135,70 @@ def test_other_launchers_are_not_inits(text: str) -> None:
     assert launcher.parse(text) is None
 
 
+@pytest.fixture
+def running_rc7(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(launcher, "running_version", lambda: "0.3.0rc7")
+
+
+@pytest.mark.parametrize(
+    ("text", "other"),
+    [
+        (RC6_LOCKED, "0.3.0rc6"),
+        (RC6_UNLOCKED, "0.3.0rc6"),
+        ("uvx stack-intel==0.2.0", "0.2.0"),
+        ("uvx --from 'stack-intel[locked]===0.2.0' stack-intel", "0.2.0"),
+        ("uvx -p 3.14 'stack-intel[locked]@0.3.0rc7'", None),
+        ("uvx stack-intel==0.3.0-rc7", None),
+        (L.text, None),
+        ("uvx stack-intel>=0.2", None),
+        (".venv/bin/stack-intel", None),
+        ("/opt/stack-intel-0.2.0/bin/stack-intel", None),
+        ("uv run stack-intel", None),
+    ],
+    ids=[
+        "rc6",
+        "rc6-unlocked",
+        "pin",
+        "from-requirement",
+        "running",
+        "running-unnormalized",
+        "latest",
+        "range",
+        "venv",
+        "path",
+        "uv-run",
+    ],
+)
+def test_a_launcher_names_another_release_only_with_a_version(running_rc7: None, text: str, other: str | None) -> None:
+    assert launcher.other_release(text) == other
+
+
+def test_the_stale_fix_of_inits_launcher_at_another_release_runs_init(running_rc7: None) -> None:
+    assert launcher.sync_fix(RC6_LOCKED) == (
+        "run uvx stack-intel@latest init, which moves [agents] launcher off stack-intel 0.3.0rc6 "
+        "and writes the text again"
+    )
+    assert launcher.current(RC6_LOCKED) == L.text
+    assert launcher.current("uvx -p 3.15 'stack-intel[locked]@0.3.0rc6'") == P.text
+
+
+def test_the_stale_fix_of_a_launcher_of_the_repositorys_own_at_another_release_keeps_it(running_rc7: None) -> None:
+    text = "uvx stack-intel==0.2.0"
+    assert launcher.sync_fix(text) == (
+        "[agents] launcher runs stack-intel 0.2.0, whose doc-sync writes that release's text: "
+        "point it at 0.3.0rc7, then run it with doc-sync"
+    )
+    assert launcher.current(text) == text
+
+
+@pytest.mark.parametrize(
+    "text", [L.text, "uvx -p 3.14 'stack-intel[locked]@0.3.0rc7'", ".venv/bin/stack-intel", "uv run stack-intel"]
+)
+def test_the_stale_fix_runs_doc_sync_through_a_launcher_of_the_running_release(running_rc7: None, text: str) -> None:
+    assert launcher.sync_fix(text) == f"run {text} doc-sync"
+    assert launcher.current(text) == text
+
+
 def every_line(value: Launcher) -> str:
     """Every line a caller gets, one per line, as the files hold them."""
     return "\n".join(

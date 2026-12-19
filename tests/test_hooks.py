@@ -404,6 +404,31 @@ def test_a_changed_signature_only_tells_the_user(repo: Path) -> None:
     assert "\n" not in message and len(message) <= hooks.MESSAGE_CHARS
 
 
+def test_the_changed_message_runs_doc_impact_through_the_launcher(repo: Path) -> None:
+    _put(repo, ".stack-intel/config.toml", f'{CONFIG}\n[agents]\nlauncher = "uv run stack-intel"\n')
+    _commit(repo)
+    base = _git(repo, "rev-parse", "HEAD")[:12]
+    start(repo)
+    _put(
+        repo, "backend/svc/models.py", MODELS.replace("force: bool = False", "force: bool = False, quiet: bool = True")
+    )
+    out = stop(repo)
+    assert out is not None
+    assert out["systemMessage"].endswith(f" (`uv run stack-intel doc-impact --base {base}`)")
+
+
+def test_a_hook_names_the_latest_release_for_inits_launcher_at_another_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from stack_intel import launcher
+    from stack_intel.config import parse_config
+
+    monkeypatch.setattr(launcher, "running_version", lambda: "0.3.0rc7")
+    config = parse_config(f"{CONFIG}\n[agents]\nlauncher = \"uvx -p 3.14 'stack-intel[locked]@0.3.0rc6'\"\n")
+    assert hooks._doc_impact(config) == "uvx -p 3.14 'stack-intel[locked]@latest' doc-impact"
+    assert hooks._doc_impact(parse_config(CONFIG), "0123456789abcdef") == "stack-intel doc-impact --base 0123456789ab"
+
+
 def test_without_a_start_the_first_hook_takes_one_and_says_nothing(repo: Path) -> None:
     _remove_render_page(repo)
     assert stop(repo) is None

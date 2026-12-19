@@ -114,6 +114,8 @@ _RELEASE_NAMED = re.compile(
     rf"(?<![\w./-]){PACKAGE}(?:\[[^\]\s]*\])?[ \t]*(?:===?|~=|>=|<=|@)[ \t]*['\"]?(?:\d|git\+|https?://|file:)"
     rf"|--from[ \t=]+['\"]?{PACKAGE}(?![\w/-])"
 )
+# The release a launcher runs when it names one: `@X`, `==X` or `===X` after the name and any extras.
+_PINNED = re.compile(rf"(?<![\w./-]){PACKAGE}(?:\[[^\]\s]*\])?[ \t]*(?:===?|@)[ \t]*['\"]?(?P<version>{_VERSION})")
 _PROSE_SUFFIXES = (".md", ".mdx", ".markdown", ".rst", ".txt", ".adoc")
 _MISE_FILES = ("mise.toml", ".mise.toml", ".config/mise.toml", ".tool-versions")
 _NAMED = re.compile(rf"(?<![\w./-]){PACKAGE}(?![\w/-])")
@@ -286,6 +288,42 @@ def parse(text: str) -> Launcher | None:
     if match is None or match["offline"] or match["locked"] is None:
         return None
     return Launcher(match["python"])
+
+
+def other_release(text: str) -> str | None:
+    """The stack-intel release the launcher ``text`` names (``@X``, ``==X``) when it is not the running one;
+    None when it names none (``@latest``, a range, a path, a venv's binary) or names the running one."""
+    match = _PINNED.search(text)
+    if match is None:
+        return None
+    try:
+        same = Version(match["version"]) == Version(running_version())
+    except InvalidVersion:
+        same = False
+    return None if same else match["version"]
+
+
+def current(text: str) -> str:
+    """How a next step runs stack-intel, given ``[agents] launcher`` ``text``: the launcher, except ``init``'s
+    naming another release, whose commands are that release's: then the launcher ``init`` moves it to. A
+    launcher of the repository's own is its choice and stays."""
+    at = parse(text)
+    return at.text if at is not None and other_release(text) is not None else text
+
+
+def sync_fix(text: str) -> str:
+    """The fix for stale generated text, given ``[agents] launcher`` ``text``. Through a launcher that runs
+    another release, ``doc-sync`` writes that release's text, which stays stale: ``init`` moves its own launcher
+    and writes the text; a launcher of the repository's own has to be moved by hand."""
+    other = other_release(text)
+    if other is None:
+        return f"run {text} doc-sync"
+    if parse(text) is not None:
+        return f"run {UPGRADE}, which moves [agents] launcher off stack-intel {other} and writes the text again"
+    return (
+        f"[agents] launcher runs stack-intel {other}, whose doc-sync writes that release's text: point it at "
+        f"{running_version()}, then run it with doc-sync"
+    )
 
 
 def move(text: str, new: Launcher) -> str:

@@ -850,7 +850,7 @@ def post_edit(payload: dict[str, Any], config: Config, session: Session) -> dict
     session.defer("reported", sorted(key for _, key in new))
     count = len(new)
     head = printable(f"stack-intel: this edit of {rel} broke {count} doc reference{'s' if count != 1 else ''}:")
-    more = "- … {} more: `stack-intel doc-impact` lists them"
+    more = f"- … {{}} more: `{_doc_impact(config)}` lists them"
     text = _fit(head, [_finding(impact) for impact, _ in new], POST_EDIT_FINDINGS + 1, POST_EDIT_CHARS, more)
     if copilot:
         return {"additionalContext": text}
@@ -900,28 +900,36 @@ def stop(config: Config, session: Session) -> dict[str, Any] | None:
     if broken and (key := _set_key(broken)) not in session.events("blocked"):
         session.defer("blocked", key)
         out["decision"] = "block"
-        out["reason"] = _block_reason(broken, since)
+        out["reason"] = _block_reason(broken, _doc_impact(config, since))
     if changed and (key := _set_key(changed)) not in session.events("told"):
         session.defer("told", key)
-        out["systemMessage"] = _changed_message(changed, since)
+        out["systemMessage"] = _changed_message(changed, _doc_impact(config, since))
     return out or None
 
 
-def _block_reason(broken: Sequence[Impact], since: str) -> str:
+def _doc_impact(config: Config, since: str | None = None) -> str:
+    """The ``doc-impact`` command a text names, through the config's launcher."""
+    from stack_intel import agent_card, launcher
+
+    command = launcher.current(agent_card.launcher_of(config))
+    return f"{command} doc-impact" + (f" --base {since[:12]}" if since is not None else "")
+
+
+def _block_reason(broken: Sequence[Impact], command: str) -> str:
     head = (
         f"stack-intel: the changes of this session broke {len(broken)} doc reference"
         f"{'s' if len(broken) != 1 else ''}. Fix each, or tell the user why it stays:"
     )
-    more = f"- … {{}} more: `stack-intel doc-impact --base {since[:12]}` lists them"
+    more = f"- … {{}} more: `{command}` lists them"
     return _fit(head, [_finding(impact) for impact in broken], STOP_LINES, STOP_CHARS, more)
 
 
-def _changed_message(changed: Sequence[Impact], since: str) -> str:
+def _changed_message(changed: Sequence[Impact], command: str) -> str:
     from stack_intel.terminal import printable
 
     places = ", ".join(dict.fromkeys(f"{impact.doc}:{impact.line}" for impact in changed))
     noun = "reference" if len(changed) == 1 else "references"
-    tail = f" (`stack-intel doc-impact --base {since[:12]}`)"
+    tail = f" (`{command}`)"
     text = f"stack-intel: {len(changed)} doc {noun} name code this session changed: {places}"
     if len(text) + len(tail) > MESSAGE_CHARS:
         text = text[: MESSAGE_CHARS - len(tail) - 1] + "…"
