@@ -318,22 +318,9 @@ def _one_file(setup: Setup) -> bool:
 
 
 def _beside(setup: Setup) -> bool:
-    """Whether Copilot CLI ignores ``.github/mcp.json`` because of the root's ``.mcp.json``, by the docs check's
-    rule, which #181 makes ``agent_json.hides_copilot_mcp``: a git-visible ``.mcp.json`` (a directory too) that
-    exists after links are followed, inside the checkout, and is not ``.github/mcp.json`` itself."""
+    """Whether Copilot CLI ignores ``.github/mcp.json`` because of the root's ``.mcp.json``, in any clone."""
     rel = agent_json.CLAUDE_MCP
-    if rel not in setup.files.files and rel not in setup.files.dirs:
-        return False
-    try:
-        target = (setup.root / rel).resolve(strict=True)
-    except OSError:
-        return False
-    if not target.is_relative_to(setup.root.resolve()):
-        return False
-    try:
-        return not os.path.samefile(target, setup.root / _COPILOT.rel)
-    except OSError:
-        return True
+    return agent_json.hides_copilot_mcp(setup.root, rel in setup.files.files or rel in setup.files.dirs)
 
 
 def _dangling(setup: Setup) -> bool:

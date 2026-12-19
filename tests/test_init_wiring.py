@@ -166,13 +166,14 @@ def test_the_copilot_and_vscode_files_get_the_server_only_when_they_exist(
     out = set_up_twice(repo, capsys)
     assert data(repo, ".mcp.json") == servers(L)
     assert read(repo, ".github/mcp.json") == "{}\n", "Copilot CLI ignores it here"
-    assert IGNORED in out and "move its servers" not in out, "no server to keep"
+    assert IGNORED in out and MOVE_STEP not in out, "no server to keep"
     assert "starts the stack-intel MCP server in .mcp.json\n" in out
     assert "claude mcp add-json" not in out
     assert read(repo, ".vscode/mcp.json").startswith('{\n\t"servers": {\n\t\t"stack-intel": {\n\t\t\t"type": "stdio",')
     assert data(repo, ".vscode/mcp.json") == {"servers": {"stack-intel": wiring_json.vscode_entry(L)}}
 
 
+MOVE_STEP = "Copilot CLI ignores .github/mcp.json (see Notes): move its servers into .mcp.json"
 IGNORED = (
     "Copilot CLI ignores .github/mcp.json, since the repository root has a .mcp.json, which Claude Code and "
     "Copilot CLI both read; init left it as it is."
@@ -210,7 +211,7 @@ def test_a_copilot_file_beside_mcp_json_holding_only_inits_entry_gets_no_move_st
     repo = repo_with(tmp_path, {".mcp.json": "{}\n", ".github/mcp.json": copilot})
     out = set_up_twice(repo, capsys, "--skip", "hooks")
     assert read(repo, ".github/mcp.json") == copilot, "not even its launcher moves"
-    assert IGNORED in out and "move its servers" not in out
+    assert IGNORED in out and MOVE_STEP not in out
 
 
 @pytest.mark.parametrize("link", [".mcp.json", ".github/mcp.json"])
