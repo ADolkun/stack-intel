@@ -1143,10 +1143,11 @@ def copilot_cli_expanded(text: str, env: dict[str, str]) -> str:
     return _REFERENCE.sub(one, text)
 
 
-# What `init` wrote at bbb27b8, the last commit on main whose lines held `${…}`, per Python and file, in three
-# repositories: `.vscode/mcp.json`, `.github/mcp.json`, and `.pre-commit-config.yaml` with one entry, each beside a README.
-BRACED_INIT: dict[str, dict[str, str]] = json.loads(
-    (Path(__file__).parent / "init_bbb27b8.json").read_text(encoding="utf-8")
+# What `init` wrote in the two forms main's lines held `${…}` in, per build, Python and file: 6953ab2 (#158)
+# through 3f6d8c7, then #173 through bbb27b8. Three repositories: `.vscode/mcp.json`, `.github/mcp.json`, and
+# `.pre-commit-config.yaml` with one entry, each beside a README.
+BRACED_INIT: dict[str, dict[str, dict[str, str]]] = json.loads(
+    (Path(__file__).parent / "init_braced.json").read_text(encoding="utf-8")
 )
 LEFTHOOK = ".stack-intel/lefthook.yml"
 PRE_COMMIT_OWN = (
@@ -1190,22 +1191,28 @@ def test_no_file_init_writes_holds_a_brace_expansion(release: Release, tmp_path:
 
 @pytest.mark.parametrize("python", ["3.14", "3.15"])
 def test_the_braced_lines_init_recognises_are_those_it_wrote(python: str) -> None:
-    written = {command for rel, text in BRACED_INIT[python].items() for command in _commands(rel, text)}
+    written = {
+        command
+        for files in BRACED_INIT.values()
+        for rel, text in files[python].items()
+        for command in _commands(rel, text)
+    }
     data = json.loads(launcher.BRACED_LINES.read_text(encoding="utf-8"))
     assert written == {item["line"].replace("3.14", python) for item in data}
 
 
 @pytest.mark.parametrize("python", ["3.14", "3.15"])
 @pytest.mark.parametrize("shape", list(SHAPES))
+@pytest.mark.parametrize("build", list(BRACED_INIT))
 def test_one_init_moves_the_braced_lines_to_what_it_writes_now(
-    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], shape: str, python: str
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], build: str, shape: str, python: str
 ) -> None:
     files, rels = SHAPES[shape]
     fresh = repo_with(tmp_path / "fresh", files)
     assert init(fresh) == 0
     repo = repo_with(tmp_path / "braced", files)
     for rel in rels:
-        write(repo / rel, BRACED_INIT[python][rel])
+        write(repo / rel, BRACED_INIT[build][python][rel])
     capsys.readouterr()
     assert init(repo) == 0
     assert {rel: read(repo, rel) for rel in rels} == {rel: read(fresh, rel) for rel in rels}
@@ -1237,7 +1244,7 @@ def test_init_leaves_someones_own_pre_commit_line_that_reads_like_a_braced_one(
     release: Release, tmp_path: Path, case: str
 ) -> None:
     rel = ".pre-commit-config.yaml"
-    braced = BRACED_INIT["3.14"][rel]
+    braced = BRACED_INIT["bbb27b8"]["3.14"][rel]
     lint = "        entry: make lint\n        language: system\n"
     text = braced.replace(lint, lint + OWN_HOOKS[case], 1)
     repo = repo_with(tmp_path, {rel: text})
@@ -1248,7 +1255,7 @@ def test_init_leaves_someones_own_pre_commit_line_that_reads_like_a_braced_one(
 
 
 def test_init_leaves_someones_own_stop_hook_that_reads_like_a_braced_one(release: Release, tmp_path: Path) -> None:
-    braced = json.loads(BRACED_INIT["3.14"][SETTINGS])
+    braced = json.loads(BRACED_INIT["bbb27b8"]["3.14"][SETTINGS])
     braced["hooks"]["Stop"].append({"hooks": [OWN_STOP]})
     repo = repo_with(tmp_path, {SETTINGS: json.dumps(braced, indent=2) + "\n"})
     assert init(repo) == 0
