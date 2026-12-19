@@ -1,4 +1,5 @@
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 
@@ -254,3 +255,48 @@ def test_a_crash_of_the_audit_exits_2_with_the_traceback(monkeypatch, tmp_path, 
     assert audit.main(["--base", "a", "--head", "b", "--corpus", str(corpus), "--work", str(tmp_path / "w")]) == 2
     err = capsys.readouterr().err
     assert "Traceback" in err and "RuntimeError: boom" in err
+
+
+def _clone_with_a_dirty_checkout(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    for args in (["init", "-q"], ["config", "user.name", "t"], ["config", "user.email", "t@t"]):
+        subprocess.run(["git", "-C", str(clone), *args], check=True)
+    (clone / ".gitignore").write_text("cache/\n")
+    (clone / "a.md").write_text("committed\n")
+    subprocess.run(["git", "-C", str(clone), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(clone), "commit", "-q", "-m", "init"], check=True)
+    # As a checkout of `A.md` and `a.md` leaves it on a case-insensitive file system.
+    (clone / "a.md").write_text("the other file's text\n")
+    return clone
+
+
+def _clean_run(side, clone, config, cache):
+    return {"exit": 0, "check": {"complete": True, "findings": []}, "references": [], "stderr": "", "seconds": 0}
+
+
+def _audit(monkeypatch, tmp_path, run_side):
+    clone = _clone_with_a_dirty_checkout(tmp_path, monkeypatch)
+    monkeypatch.setattr(audit, "prepare_clone", lambda entry, repos_dir: (clone, "abc"))
+    monkeypatch.setattr(audit, "run_side", run_side)
+    return audit.audit_repo(ENTRY, SIDES, tmp_path, tmp_path / "config.toml")
+
+
+def test_a_checkout_that_differs_from_its_commit_before_the_runs_is_not_a_write(monkeypatch, tmp_path):
+    assert _audit(monkeypatch, tmp_path, _clean_run).error is None
+
+
+@pytest.mark.parametrize(
+    ("rel", "text"),
+    [("a.md", "rewritten\n"), (".gitignore", "other/\n"), ("new.txt", "x\n"), ("cache/x", "x\n")],
+    ids=["already-modified", "tracked", "untracked", "ignored"],
+)
+def test_any_file_a_run_writes_in_the_clone_is_an_error(monkeypatch, tmp_path, rel, text):
+    def writes(side, clone, config, cache):
+        (clone / rel).parent.mkdir(exist_ok=True)
+        (clone / rel).write_text(text)
+        return _clean_run(side, clone, config, cache)
+
+    assert _audit(monkeypatch, tmp_path, writes).error == f"the check changed files of the clone: {rel}"
