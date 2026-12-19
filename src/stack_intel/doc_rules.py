@@ -980,16 +980,46 @@ def path_tokens(text: str, form: PathForm) -> list[str]:
     raw = [text.strip()] if form == "span" else [w.replace("\\ ", " ") for w in _UNESCAPED_SPACE_RE.split(text) if w]
     out: list[str] = []
     for token in raw:
-        if "=" in token:
-            token = token.rsplit("=", 1)[1]
-        if "(" in token[1:]:
-            token = token[token.rindex("(") + 1 :]
-        parts = token.split(",") if "{" not in token else [token]
-        for part in parts:
-            trimmed = _balanced_trim(part)
-            if trimmed:
-                out.append(trimmed)
+        for word in _literal_words(token):
+            out += _token_parts(word)
     return out
+
+
+def _token_parts(token: str) -> list[str]:
+    if "=" in token:
+        token = token.rsplit("=", 1)[1]
+    if "(" in token[1:]:
+        token = token[token.rindex("(") + 1 :]
+    parts = token.split(",") if "{" not in token else [token]
+    return [trimmed for part in parts if (trimmed := _balanced_trim(part))]
+
+
+# A string literal of code opens a token or follows one of these, and is closed by its own quote before
+# the token ends or before one of `_LITERAL_FOLLOWERS`: `open(".github/mcp.json")["servers"]`,
+# `Path('src/a.py').read_text()`, `{"path":"docs/x.md"}`, `"src/*.py"|head`. A quote with a path
+# character or `/` right after it (`"$dir"/x.py`) joins shell words, so the token is read whole.
+_LITERAL_OPENERS = "([{,=:"
+_LITERAL_FOLLOWERS = ")]},;:.|&<>"
+
+
+def _literal_words(token: str) -> list[str]:
+    """``token`` cut at the string literals it holds, as code writes them: each literal's contents and
+    the text between them, in order. The path a literal holds ends with it, so the brackets and quotes
+    after it are not read as a glob, while a path written unquoted beside one (``ls src/a.py,"b.py"``)
+    is still read."""
+    words: list[str] = []
+    start = index = 0
+    while index < len(token):
+        quote = token[index]
+        if quote in _QUOTES and (index == 0 or token[index - 1] in _LITERAL_OPENERS):
+            close = token.find(quote, index + 1)
+            if close > 0 and (close + 1 == len(token) or token[close + 1] in _LITERAL_FOLLOWERS):
+                words += [token[start:index], token[index + 1 : close]]
+                start = index = close + 1
+                continue
+        index += 1
+    words.append(token[start:])
+    return [word for word in words if word]
 
 
 def shell_words(text: str) -> list[tuple[int, str]]:

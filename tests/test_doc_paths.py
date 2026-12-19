@@ -1011,3 +1011,53 @@ def test_a_path_read_and_written_on_one_line_is_checked_where_it_is_read(
     report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
     found = [(ref.text, ref.status) for ref in report.docs["docs/a.md"].references if ref.kind == "path"]
     assert sorted(found) == [("backend/app/gone.py", "missing"), ("backend/app/gone.py", "skipped")]
+
+
+# ── A path in a string literal of code ───────────────────────────────────
+
+LITERAL_FILES = {".github/mcp.json": "{}\n", "src/a.py": "", "tests/test_ab.py": "", "docs/b.md": ""}
+MCP_LINE = (
+    "claude mcp remove -s local stack-intel 2>/dev/null; claude mcp add-json -s local stack-intel "
+    """"$(uv run --no-project python -c 'import json; print(json.dumps(json.load(open(".github/mcp.json"))"""
+    """["mcpServers"]["stack-intel"]))')\""""
+)
+
+
+@pytest.mark.parametrize(
+    ("fence", "status"),
+    [
+        (f"```sh\n{MCP_LINE}\n```", {".github/mcp.json": "ok"}),
+        (
+            f"```sh\n{MCP_LINE.replace('mcp.json', 'nope.json')}\n```",
+            {".github/nope.json": "missing"},
+        ),
+        ("```python\ncfg = json.load(open('.github/mcp.json'))['mcpServers']\n```", {".github/mcp.json": "ok"}),
+        ("```js\nconst cfg = require(`.github/mcp.json`)[name];\n```", {".github/mcp.json": "ok"}),
+        ('```python\ntext = Path("src/a.py").read_text()\n```', {"src/a.py": "ok"}),
+        ('```python\ntext = Path("src/gone.py").read_text()\n```', {"src/gone.py": "missing"}),
+        ('```json\n{"docs":{"path":"docs/b.md"}}\n```', {"docs/b.md": "ok"}),
+        ('```python\nfirst = glob.glob("src/*.py")[0]\n```', {"src/*.py": "ok"}),
+        ('```python\nfirst = glob.glob("src/*.ts")[0]\n```', {"src/*.ts": "missing"}),
+        ("```python\nfirst = glob.glob('tests/test_[a-z]*.py')[0]\n```", {"tests/test_[a-z]*.py": "ok"}),
+        ('```python\nfirst = sorted(root.glob("docs/**/*.md"))[0]\n```', {"docs/**/*.md": "ok"}),
+        ('```sh\nls "src/*.py"|head -1\n```', {"src/*.py": "ok"}),
+        ('```python\nsubprocess.run(["cat","src/a.py,docs/b.md"])[0]\n```', {"src/a.py": "ok", "docs/b.md": "ok"}),
+        ('```python\nsubprocess.run(["ruff","--config=src/gone.toml"])[0]\n```', {"src/gone.toml": "missing"}),
+        ('```sh\ndocker run -e "CFG=src/gone.py"|head\n```', {"src/gone.py": "missing"}),
+        ('```sh\nls src/gone.py,"src/a.py"|head\n```', {"src/gone.py": "missing", "src/a.py": "ok"}),
+    ],
+)
+def test_a_path_in_a_string_literal_ends_with_the_literal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fence: str, status: dict[str, str]
+) -> None:
+    assert path_status(tmp_path, monkeypatch, f"Run:\n\n{fence}\n", LITERAL_FILES) == status
+
+
+def test_a_path_in_a_string_literal_of_a_code_span_ends_with_the_literal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = "Read `open(\".github/mcp.json\")[\"a\"]` and `open('.github/nope.json')['a']`.\n"
+    assert path_status(tmp_path, monkeypatch, markdown, LITERAL_FILES) == {
+        ".github/mcp.json": "ok",
+        ".github/nope.json": "missing",
+    }

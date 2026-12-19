@@ -556,6 +556,10 @@ def test_dot_slash_in_a_fence_is_not_doc_relative(tmp_path: Path) -> None:
         ("'backend/app.py',", "fence", ["backend/app.py"]),
         ("[frontend/app/[id]/page.tsx]", "span", ["frontend/app/[id]/page.tsx"]),
         ("(backend/app.py)", "span", ["backend/app.py"]),
+        ('open(".github/mcp.json"))["mcpServers"]', "fence", [".github/mcp.json", "))[", "mcpServers"]),
+        ("Path('backend/app.py').read_text()", "fence", ["backend/app.py"]),
+        ('{"path":"docs/a.md"}', "span", ["path", ":", "docs/a.md"]),
+        ('glob("tests/test_[a-z]*.py")[0]', "span", ["tests/test_[a-z]*.py", ")[0]"]),
     ],
 )
 def test_path_tokens(text: str, form: Any, tokens: list[str]) -> None:
