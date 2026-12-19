@@ -170,26 +170,41 @@ def test_the_copilot_and_vscode_files_get_the_server_only_when_they_exist(
     assert data(repo, ".vscode/mcp.json") == {"servers": {"stack-intel": wiring_json.vscode_entry(L)}}
 
 
-CLAUDE_COMMAND = "claude mcp remove -s local stack-intel 2>/dev/null; claude mcp add-json -s local stack-intel "
-
-
+CLAUDE_COMMAND = (
+    ' && { claude mcp remove -s local stack-intel 2>/dev/null; claude mcp add-json -s local stack-intel "$e"; }'
+)
 READ_COMMITTED = '"$(uv run --no-project python -c \'import json; print(json.dumps(json.load(open(".github/mcp.json"))'
 
 
-def _claude_entry(out: str, repo: Path) -> object:
-    """The entry the Next step's line gives Claude Code, run by sh from the repository root against a ``claude``
-    that fails to remove a server that is not there, as Claude Code's does, and prints what it is asked to add;
-    ``uv run --no-project python`` is this interpreter."""
-    line = next(line.strip() for line in out.splitlines() if line.strip().startswith("claude mcp "))
-    assert line.startswith(CLAUDE_COMMAND)
-    bin_dir = repo.parent / "fake-bin"
-    claude = '#!/bin/sh\nif [ "$3" = remove ]; then echo "No MCP server named $5" >&2; exit 1; fi\nprintf %s "$6"\n'
+def _claude_line(out: str) -> str:
+    """The line the Next step gives to add the server to Claude Code."""
+    return next(line.strip() for line in out.splitlines() if line.strip().startswith("e="))
+
+
+def _run_claude_line(line: str, cwd: Path, bin_dir: Path) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """``line`` run by sh from ``cwd`` against a ``claude`` that logs each call, fails to remove a server that is
+    not there, as Claude Code's does, and prints what it is asked to add; ``uv run --no-project python`` is
+    this interpreter. The result, and the ``claude`` subcommands called."""
+    log = bin_dir / "claude.log"
+    claude = (
+        f'#!/bin/sh\necho "$2" >> "{log}"\n'
+        'if [ "$2" = remove ]; then echo "No MCP server named $5" >&2; exit 1; fi\nprintf %s "$6"\n'
+    )
     uv = f'#!/bin/sh\n[ "$1 $2 $3" = "run --no-project python" ] || exit 9\nshift 3\nexec "{sys.executable}" "$@"\n'
     for name, script in (("claude", claude), ("uv", uv)):
         write(bin_dir / name, script).chmod(0o755)
+    log.unlink(missing_ok=True)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-    ran = subprocess.run(["sh", "-c", line], cwd=repo, capture_output=True, text=True, check=True, env=env)
-    assert ran.stderr == ""
+    ran = subprocess.run(["sh", "-c", line], cwd=cwd, capture_output=True, text=True, env=env)
+    return ran, log.read_text().split() if log.exists() else []
+
+
+def _claude_entry(out: str, repo: Path) -> object:
+    """The entry the Next step's line gives Claude Code, run from the repository root."""
+    line = _claude_line(out)
+    assert line.endswith(CLAUDE_COMMAND)
+    ran, calls = _run_claude_line(line, repo, repo.parent / "fake-bin")
+    assert (ran.returncode, ran.stderr, calls) == (0, "", ["remove", "add-json"])
     return json.loads(ran.stdout)
 
 
@@ -221,6 +236,34 @@ def test_a_copilot_file_alone_gets_the_server_and_no_mcp_json_hides_it(
     assert COPILOT_STEP.format(uses=f"{uses}.github/mcp.json") in out
     assert READ_COMMITTED in out
     assert _claude_entry(out, repo) == wiring_json.mcp_entry(L), "the entry the file holds, read from it"
+
+
+def test_the_line_removes_nothing_when_it_cannot_read_the_entry(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path, {".github/mcp.json": "{}\n"})
+    out = set_up_twice(repo, capsys)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    ran, calls = _run_claude_line(_claude_line(out), elsewhere, tmp_path / "fake-bin")
+    assert ran.returncode != 0 and "No such file or directory" in ran.stderr
+    assert calls == [], "no remove before the entry is read"
+
+
+@pytest.mark.parametrize(
+    "mcp", ['{\n  "servers": {}\n}\n', '{\n  // VS Code\n  "servers": {"db": {"command": "db-mcp"}},\n}\n']
+)
+def test_a_copilot_file_with_vscodes_servers_key_is_left_alone_and_the_rename_given(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], mcp: str
+) -> None:
+    """Copilot CLI 1.0.129 reads only mcpServers in .github/mcp.json: with servers it loads none of them."""
+    repo = repo_with(tmp_path, {".github/mcp.json": mcp})
+    out = set_up_twice(repo, capsys)
+    assert read(repo, ".github/mcp.json") == mcp and not (repo / ".mcp.json").exists()
+    assert ".github/mcp.json: its servers are under `servers`, VS Code's key" in out
+    assert "Copilot CLI loads none of the servers in .github/mcp.json: they are under `servers`" in out
+    assert READ_COMMITTED not in out
+    assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
 
 
 def test_without_hooks_the_copilot_step_names_no_release(

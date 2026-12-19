@@ -307,10 +307,11 @@ def _hides_copilot(setup: Setup) -> bool:
 def _claude_step(setup: Setup, at: Launcher, copilot: str | None, in_copilot: bool) -> str:
     """How each person gives Claude Code, which reads only ``.mcp.json``, the server when that file does not
     hold it beside a ``.github/mcp.json`` (``copilot``, as the run leaves it): their own entry, or one
-    ``.mcp.json`` both read. ``in_copilot``: a stack-intel server is in ``.github/mcp.json``. Where ``.github/mcp.json`` holds the entry as plain JSON, the line reads it from
-    there, so a teammate who runs it later gets the launcher committed then; else the entry is inline. The remove
-    first makes the line a re-run too (``add-json`` refuses a name that is there; ``remove`` of one that is not
-    fails, silenced)."""
+    ``.mcp.json`` both read. ``in_copilot``: a stack-intel server is in ``.github/mcp.json``. Where that file holds
+    the entry as plain JSON, the line reads it from there, so a teammate who runs it later gets the launcher
+    committed then; else the entry is inline. The entry is read before anything is removed, so a read that fails
+    (not at the repository root, no uv) changes nothing; the remove then makes the line a re-run too (``add-json``
+    refuses a name that is there; ``remove`` of one that is not fails, silenced)."""
     data = json_splice.at(copilot, ()) if copilot is not None else None
     keys = (*_COPILOT.servers_path(data), SERVER)
     if json_splice.lookup(data, keys) is not None:
@@ -319,7 +320,10 @@ def _claude_step(setup: Setup, at: Launcher, copilot: str | None, in_copilot: bo
         entry = f'"$(uv run --no-project python -c {shlex.quote(read)})"'
     else:
         entry = shlex.quote(json.dumps(TEMPLATES["mcp"](at), ensure_ascii=False))
-    command = f"  claude mcp remove -s local {SERVER} 2>/dev/null; claude mcp add-json -s local {SERVER} {entry}"
+    command = (
+        f"  e={entry} && {{ claude mcp remove -s local {SERVER} 2>/dev/null; "
+        f'claude mcp add-json -s local {SERVER} "$e"; }}'
+    )
     if setup.text(agent_json.CLAUDE_MCP) is not None:
         return (
             f"init could not add the stack-intel server to {agent_json.CLAUDE_MCP} (see Notes), the only file "
@@ -340,8 +344,27 @@ def _claude_step(setup: Setup, at: Launcher, copilot: str | None, in_copilot: bo
     )
 
 
+def _vscode_keyed(text: str | None) -> bool:
+    """Whether ``.github/mcp.json`` holds its servers under VS Code's ``servers`` key. Copilot CLI reads only
+    ``mcpServers`` (or a bare map) there and loads none of them (``copilot help mcp``, 1.0.129)."""
+    data = json_splice.at(agent_json.strip_jsonc(text), ()) if text is not None else None
+    return isinstance(data, dict) and "mcpServers" not in data and isinstance(data.get("servers"), dict)
+
+
 def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, adding: bool) -> list[Change]:
     before = setup.text(file.rel)
+    if file is _COPILOT and _vscode_keyed(before):
+        if adding:
+            setup.notes.append(
+                f"{file.rel}: its servers are under `servers`, VS Code's key, and Copilot CLI reads only `mcpServers` "
+                "there, so it loads none of them; init did not add stack-intel to it."
+            )
+            setup.next_steps.append(
+                f"Copilot CLI loads none of the servers in {file.rel}: they are under `servers`, where it reads only "
+                f"`mcpServers`. Rename that key to `mcpServers`, then run {launcher.UPGRADE} again, which adds "
+                "stack-intel there."
+            )
+        return []
     if before is None and not (file.created and adding and not _hides_copilot(setup)):
         return []
     edit = _moved(file.rel, before, at)
