@@ -103,9 +103,9 @@ NO_SERVERS = (
         ),
         ("[]", NO_SERVERS),
         ('{"mcpServers": []}', NO_SERVERS),
-        ('{"servers": {}}', NO_SERVERS),
+        ('{"servers": {"a": {"command": "x"}}, "b": {"command": "y"}}', NO_SERVERS),
     ],
-    ids=["unclosed", "trailing-comma", "comment", "array", "servers-not-an-object", "vscode-key"],
+    ids=["unclosed", "trailing-comma", "comment", "array", "servers-not-an-object", "vscode-key-in-a-bare-map"],
 )
 def test_an_mcp_json_that_is_not_an_object_with_servers_is_reported(tmp_path: Path, text: str, expected: str) -> None:
     write(tmp_path / ".mcp.json", text)
@@ -144,6 +144,37 @@ def test_each_server_rule_is_reported_at_the_servers_line(tmp_path: Path, server
     assert lines(tmp_path) == [f".mcp.json:4: MCP server 'bad' {message}"]
 
 
+VSCODE_KEYED = "no server from this file: its servers are under VS Code's 'servers' key (rename it to 'mcpServers')"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{\n  "servers": {\n    "github": {"type": "http", "url": "https://api.githubcopilot.com/mcp/"}\n  }\n}\n',
+        '{\n  "servers": {}\n}\n',
+    ],
+    ids=["vscode-file", "empty"],
+)
+def test_an_mcp_json_keyed_by_vscode_servers_is_one_finding_at_that_key(tmp_path: Path, text: str) -> None:
+    write(tmp_path / ".mcp.json", text)
+    assert lines(tmp_path) == [f".mcp.json:2: Claude Code and Copilot CLI load {VSCODE_KEYED}"]
+
+
+def test_the_servers_under_vscode_servers_in_an_mcp_json_are_checked_as_claude_code_reads_them(
+    tmp_path: Path,
+) -> None:
+    write(
+        tmp_path / ".mcp.json",
+        '{\n  "servers": {\n    "a": {"command": "x", "args": "run"},\n    "b": {"url": "https://example.com/mcp"}\n  }\n}\n',
+    )
+    assert lines(tmp_path) == [
+        f".mcp.json:2: Claude Code and Copilot CLI load {VSCODE_KEYED}",
+        ".mcp.json:3: MCP server 'a' has 'args' that is not a list of strings",
+        ".mcp.json:4: MCP server 'b' has a url but no type; Claude Code reads it as a stdio server and skips it "
+        '(add "type": "http")',
+    ]
+
+
 def test_an_empty_mcp_servers_object_is_valid(tmp_path: Path) -> None:
     write(tmp_path / ".mcp.json", '{"mcpServers": {}}')
     assert lines(tmp_path) == []
@@ -164,8 +195,9 @@ def test_a_server_named_like_a_key_is_found_after_the_servers_key(tmp_path: Path
         '{"mcpServers": {"a": {"command": "x"}}}',
         '{"a": {"command": "x"}, "b": {"type": "http", "url": "u", "tools": ["*"]}}',
         "{}",
+        '{"servers": {"command": "npx", "args": ["-y", "server"]}}',
     ],
-    ids=["mcp-servers", "bare-map", "empty"],
+    ids=["mcp-servers", "bare-map", "empty", "a-server-named-servers"],
 )
 def test_a_valid_copilot_mcp_json_has_no_findings(tmp_path: Path, text: str) -> None:
     write(tmp_path / ".github/mcp.json", text)
@@ -190,12 +222,58 @@ def test_a_valid_copilot_mcp_json_has_no_findings(tmp_path: Path, text: str) -> 
             "{\n",
             ".github/mcp.json:2: invalid JSON: Expecting property name enclosed in double quotes; Copilot CLI cannot read the file",
         ),
+        (
+            '{\n  "servers": {"a": {"command": "x"}},\n  "b": {"command": "y"}\n}',
+            ".github/mcp.json:2: MCP server 'servers' needs a non-blank string 'command'",
+        ),
     ],
-    ids=["not-an-object", "servers-not-an-object", "typeless-url", "local-without-command", "invalid"],
+    ids=[
+        "not-an-object",
+        "servers-not-an-object",
+        "typeless-url",
+        "local-without-command",
+        "invalid",
+        "vscode-key-in-a-bare-map",
+    ],
 )
 def test_a_broken_copilot_mcp_json_is_reported(tmp_path: Path, text: str, expected: str) -> None:
     write(tmp_path / ".github/mcp.json", text)
     assert lines(tmp_path) == [expected]
+
+
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        ('{\n  "servers": {\n    "github": {"type": "http", "url": "https://api.githubcopilot.com/mcp/"}\n  }\n}\n', 2),
+        (
+            '{\n  // copied from .vscode\n  "inputs": [],\n  "servers": {"a": {"command": "x"}},\n  "b": {"x": 1}\n}\n',
+            4,
+        ),
+        ('{\n  "servers": {}\n}\n', 2),
+        ('{\n  "servers": "x"\n}\n', 2),
+    ],
+    ids=["vscode-file", "beside-inputs", "empty", "not-an-object"],
+)
+def test_a_copilot_mcp_json_keyed_by_vscode_servers_is_one_finding_at_that_key(
+    tmp_path: Path, text: str, line: int
+) -> None:
+    write(tmp_path / ".github/mcp.json", text)
+    assert lines(tmp_path) == [f".github/mcp.json:{line}: Copilot CLI loads {VSCODE_KEYED}"]
+
+
+def test_the_servers_under_vscode_servers_in_a_copilot_mcp_json_are_checked_as_vscode_reads_them(
+    tmp_path: Path,
+) -> None:
+    write(
+        tmp_path / ".github/mcp.json",
+        '{\n  "servers": {\n    "a": {"type": "local"},\n    "b": {"url": "https://example.com/mcp"},\n'
+        '    "c": {"args": ["x"]}\n  }\n}\n',
+    )
+    assert lines(tmp_path) == [
+        f".github/mcp.json:2: Copilot CLI loads {VSCODE_KEYED}",
+        ".github/mcp.json:3: MCP server 'a' of type 'local' needs a non-blank string 'command'",
+        ".github/mcp.json:5: MCP server 'c' needs a non-blank string 'command' or 'url'",
+    ]
 
 
 @pytest.mark.parametrize("rel", [".github/mcp.json"])
