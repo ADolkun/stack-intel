@@ -22,7 +22,6 @@ from hook_runs import BUDGET_S, UNHURRIED
 
 from stack_intel import cli, hooks, ts_bridge
 from stack_intel.analysis_runtime import AnalysisRuntime
-from stack_intel.process_group import REAP_S
 
 CONFIG = """\
 [backend]
@@ -102,15 +101,16 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 # A run's own alarm ends it `ceil(GIVE_UP_S) + 2` s after the fork, too close to the deadline for a wall-clock
 # bound to tell the two apart on a loaded runner. Pushed `ALARM_PUSHED_S` later, the alarm is out of reach of
-# `LATE_S`, so a run that only the alarm ends fails the bound by seconds rather than by scheduling noise. In the
-# hung-git tests git's own timeout (`git_history._GIT_TIMEOUT_S`, 10 s) ends such a run first, so their bounds
-# must stay under it too.
+# `LATE_S`, so a run that only the alarm ends fails the bound by seconds rather than by scheduling noise.
 ALARM_PUSHED_S = 10
 PUSH_ALARM = f"import signal; alarm = signal.alarm; signal.alarm = lambda s: alarm(s and s + {ALARM_PUSHED_S}); "
 LATE_S = 3.0
 # The budget of a test that ends the run at its limit, with a fake git to reach first: on a loaded machine a run
 # took up to 6.5 s to reach that git, against 0.2 s idle.
 DEADLINE_S = 10.0
+# git's own timeout (`git_history._GIT_TIMEOUT_S`, 10 s) kills a hung git and lets the run end by itself, leaving
+# whatever that git started: a deadline test lifts it, or the two limits race.
+NO_GIT_TIMEOUT = "from stack_intel import git_history; git_history._GIT_TIMEOUT_S = 600; "
 
 
 def _payload(repo: Path, event: str, **fields: Any) -> dict[str, Any]:
@@ -633,29 +633,9 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
     event = "session-start"
     run = (
-        f"{PUSH_ALARM}import sys; from stack_intel import cli, hooks; hooks.GIVE_UP_S['{event}'] = {DEADLINE_S}; "
+        f"{PUSH_ALARM}{NO_GIT_TIMEOUT}import sys; from stack_intel import cli, hooks; hooks.GIVE_UP_S['{event}'] = {DEADLINE_S}; "
         f"sys.argv[1:] = ['hook', '{event}']; cli.entry()"
     )
-    probe_file = tmp_path / "probe.py"  # DEBUG-b7c1
-    probe_file.write_text(  # DEBUG-b7c1
-        "import subprocess, time\n"  # DEBUG-b7c1
-        "from stack_intel import process_group as pg\n"  # DEBUG-b7c1
-        "orig = pg._signal\n"  # DEBUG-b7c1
-        "def wrapped(group, sig):\n"  # DEBUG-b7c1
-        f"    log = open({str(tmp_path / 'signals')!r}, 'a')\n"  # DEBUG-b7c1
-        "    log.write('%f before %s group %s\\n' % (time.time(), sig.name, group))\n"  # DEBUG-b7c1
-        "    rows = subprocess.run(['ps', '-ax', '-o', 'pid,ppid,pgid,stat,command'], capture_output=True, text=True).stdout.splitlines()\n"  # DEBUG-b7c1
-        "    log.write('\\n'.join(l for l in rows if (' %s ' % group) in l or 'sleep 30' in l or 'fake-bin' in l) + '\\n')\n"  # DEBUG-b7c1
-        "    try:\n"  # DEBUG-b7c1
-        "        orig(group, sig)\n"  # DEBUG-b7c1
-        "        log.write('ok\\n')\n"  # DEBUG-b7c1
-        "    except BaseException as e:\n"  # DEBUG-b7c1
-        "        log.write('raised %r\\n' % (e,))\n"  # DEBUG-b7c1
-        "    log.close()\n"  # DEBUG-b7c1
-        "pg._signal = wrapped\n",  # DEBUG-b7c1
-        encoding="utf-8",  # DEBUG-b7c1
-    )  # DEBUG-b7c1
-    run = f"exec(open('{probe_file}').read()); " + run  # DEBUG-b7c1
     # As the documented command runs it: its `exit 0` hides the SIGKILL the run ends with.
     proc = subprocess.run(
         ["sh", "-c", f'"{sys.executable}" -c "{run}"; exit 0'],
@@ -672,21 +652,10 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
     assert since_git_started < DEADLINE_S + hooks.GRACE_S + LATE_S
     started_pids = [int(line) for line in pids.read_text(encoding="utf-8").split()]
     assert len(started_pids) >= 2
-    survivors = _wait_until_gone(started_pids)  # DEBUG-b7c1
-    if survivors:  # DEBUG-b7c1
-        for pid in survivors:  # DEBUG-b7c1
-            one = subprocess.run(["ps", "-p", str(pid), "-o", "pid,ppid,pgid,sess,stat,etime,command"], capture_output=True, text=True)  # DEBUG-b7c1
-            print("DEBUG-b7c1 ps -p", pid, one.returncode, repr(one.stdout), repr(one.stderr))  # DEBUG-b7c1
-            try:  # DEBUG-b7c1
-                print("DEBUG-b7c1 getpgid", os.getpgid(pid), "getsid", os.getsid(pid))  # DEBUG-b7c1
-            except OSError as exc:  # DEBUG-b7c1
-                print("DEBUG-b7c1 getpgid failed", exc)  # DEBUG-b7c1
-        table = subprocess.run(["ps", "-ax", "-o", "pid,ppid,pgid,stat,etime,command"], capture_output=True, text=True).stdout.splitlines()  # DEBUG-b7c1
-        print("DEBUG-b7c1 started", started_pids, "table rows", len(table))  # DEBUG-b7c1
-        print("DEBUG-b7c1 rows\n" + "\n".join(l for l in table if "sleep" in l or " Z" in l or "fake-bin" in l or "stack_intel" in l or l.split()[1:2] == ["1"] or l.split()[0] in map(str, started_pids)))  # DEBUG-b7c1
-        print("DEBUG-b7c1 signals\n" + (tmp_path / "signals").read_text(encoding="utf-8"))  # DEBUG-b7c1
-        print("DEBUG-b7c1 pids file", pids.read_text(encoding="utf-8").split())  # DEBUG-b7c1
-    assert survivors == []
+    time.sleep(1.0)
+    for pid in started_pids:
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
 
 
 def _status(repo: Path) -> str:
@@ -823,17 +792,6 @@ def _gone(pid: int) -> bool:
     return False
 
 
-def _wait_until_gone(pids: list[int]) -> list[int]:
-    """The pids still there after ``REAP_S``. A killed process stays visible to ``kill(pid, 0)`` until the kernel has
-    reaped it, which for an orphan is launchd's job, and on a macOS runner that took longer than the 1 s the test gave."""
-    deadline = time.monotonic() + REAP_S
-    while True:
-        alive = [pid for pid in pids if not _gone(pid)]
-        if not alive or time.monotonic() >= deadline:
-            return alive
-        time.sleep(0.05)
-
-
 def _wait_for_git(guard: subprocess.Popen[bytes], pids: Path, count: int) -> None:
     """Wait for the fake git to have recorded ``count`` pids. A hook that gave up or failed before it reached git
     fails here with what it printed, instead of looking like a git that was only slow."""
@@ -889,7 +847,10 @@ def test_a_hook_cancelled_by_a_signal_to_its_shell_leaves_nothing_running(
     os.killpg(guard.pid, sig)
     guard.wait(timeout=10)
     started = [int(pid) for pid in pids.read_text(encoding="utf-8").split()]
-    assert _wait_until_gone(started) == []
+    deadline = time.monotonic() + 1.5
+    while not all(_gone(pid) for pid in started) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert [pid for pid in started if not _gone(pid)] == []
 
 
 @pytest.mark.skipif(os.name == "nt", reason="process groups")
@@ -1324,7 +1285,7 @@ def test_a_git_hung_in_the_worker_of_the_worktree_listing_ends_with_the_group(
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
     budget = DEADLINE_S if how == "deadline" else BUDGET_S
     shorter = (
-        f"{PUSH_ALARM}from stack_intel import cli, hooks; "
+        f"{PUSH_ALARM}{NO_GIT_TIMEOUT}from stack_intel import cli, hooks; "
         f"hooks.GIVE_UP_S['session-start'] = {budget}; cli.main(['hook', 'session-start'])"
     )
     guard = subprocess.Popen(
@@ -1348,7 +1309,10 @@ def test_a_git_hung_in_the_worker_of_the_worktree_listing_ends_with_the_group(
     assert (out, err) == (b"", b"")
     assert time.monotonic() - began < (0.0 if how == "SIGTERM" else DEADLINE_S) + hooks.GRACE_S + LATE_S
     started = [int(pid) for pid in pids.read_text(encoding="utf-8").split()]
-    assert _wait_until_gone(started) == []
+    deadline = time.monotonic() + 1.5
+    while not all(_gone(pid) for pid in started) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert [pid for pid in started if not _gone(pid)] == []
 
 
 def test_a_post_edit_of_a_code_file_loads_neither_the_symbol_index_nor_the_backend_model(repo: Path) -> None:
