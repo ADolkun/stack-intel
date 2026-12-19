@@ -12,6 +12,7 @@ and ``backend/uv.lock`` locks every distribution installed there.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
@@ -130,12 +131,22 @@ def site_of(python: Path) -> Path:
 
 
 def new_venv(where: Path, copy_of: Path) -> Path:
-    """A virtual environment at ``where`` whose site-packages holds ``copy_of``'s files as hard links."""
+    """A virtual environment at ``where`` whose site-packages holds ``copy_of``'s files as hard links, or as
+    copies where ``copy_of`` is on another volume than the temporary directory."""
     venv = where / "venv"
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
     python = venv / "bin" / "python"
-    shutil.copytree(copy_of, site_of(python), dirs_exist_ok=True, copy_function=os.link, symlinks=True)
+    shutil.copytree(copy_of, site_of(python), dirs_exist_ok=True, copy_function=_link_or_copy, symlinks=True)
     return python
+
+
+def _link_or_copy(source: str, target: str) -> None:
+    try:
+        os.link(source, target)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        shutil.copy2(source, target)
 
 
 @pytest.fixture(scope="session")
