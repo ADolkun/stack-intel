@@ -131,12 +131,14 @@ const liveCompilers = new Set();
 const exitStatus = new WeakMap();
 // The client's code for a request it could not write.
 const MESSAGE_WRITE_ERROR = -32099;
+// vscode-jsonrpc's `ConnectionErrors.Closed`: a request made after the compiler's stdout ended.
+const CONNECTION_CLOSED = 1;
 // The errors that writes to a compiler's stdin failed with.
 const stdinWriteErrors = new WeakSet();
 
 // How often an open compiler is sent a `ping`, which it answers beside whatever else it is doing.
 //
-// Workaround for golang/go#81759. The compiler in TypeScript 7.1.1-rc is built with Go 1.27.4, and
+// Workaround for golang/go#81759. The compiler in TypeScript 7.1.2 is built with Go 1.27.5, and
 // since 1.26 a garbage collection that starts while a thread enters a blocking read can miss that
 // thread: it then waits for the read to return, with every other thread of the compiler stopped,
 // until the runtime's monitor wakes, up to 60 s later. The compiler's read of its stdin is such a
@@ -204,12 +206,21 @@ function recordWriteErrors(stdin) {
 
 // Why a request to `api` failed. After the compiler's death the client's own
 // error only says that its connection was disposed, or, when the request was
-// written before the exit was reported, that the write failed.
+// made before the exit was reported, that the write failed or that the
+// connection had already seen the compiler's stdout end. Which one a request
+// meets is timing: since TypeScript 7.1.2 the client runs its writes on
+// microtasks, not setImmediate, and under Bun the closed connection can come first.
 function requestFailure(api, err) {
   const status = exitStatus.get(api);
   if (status !== undefined) return new Error(`the compiler process exited (${status})`);
-  if (err && err.code === MESSAGE_WRITE_ERROR) return new Error(`the compiler process is gone (${err.message})`);
+  if (err && (err.code === MESSAGE_WRITE_ERROR || isConnectionClosed(err))) {
+    return new Error(`the compiler process is gone (${err.message})`);
+  }
   return err;
+}
+
+function isConnectionClosed(err) {
+  return err.code === CONNECTION_CLOSED && err.constructor && err.constructor.name === "ConnectionError";
 }
 
 // A request that cannot be written (the compiler has died, or was closed with
