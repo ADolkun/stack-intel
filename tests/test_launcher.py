@@ -50,7 +50,7 @@ def test_the_launcher_forms() -> None:
     assert P.unlocked == "uvx -p 3.15 stack-intel@latest"
     assert P.learned() == "uvx -p 3.15 'stack-intel[locked]=='\"$v\""
     assert P.learned(offline=True, locked=False) == 'uvx --offline -p 3.15 stack-intel=="$v"'
-    assert P.record == 'm="${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.15"'
+    assert P.record == 'd="$STACK_INTEL_CACHE_DIR"; [ -n "$d" ] || d="$HOME/.cache/stack-intel"; m="$d/latest-3.15"'
     assert P.learn == (
         "v=$(printf '%s\\n' stack-intel | uv --directory / pip compile --no-cache --no-deps --no-header "
         "--no-annotate --no-emit-index-url --no-emit-find-links --no-generate-hashes --resolution highest -q "
@@ -58,7 +58,7 @@ def test_the_launcher_forms() -> None:
         "case $v in ''|*[!0-9A-Za-z.+!-]*) false;; esac"
     )
     assert P.fetch == (
-        "command -v uv >/dev/null 2>&1 && case ${UV_OFFLINE:-} in [Yy]|[Yy][Ee][Ss]|[Tt]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) false;; esac && "
+        'command -v uv >/dev/null 2>&1 && case "$UV_OFFLINE" in [Yy]|[Yy][Ee][Ss]|[Tt]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) false;; esac && '
         f"{P.learn} && "
         "{ e=$(uvx -p 3.15 'stack-intel[locked]=='\"$v\" --version 2>&1 >/dev/null) && how=locked || "
         'case $e in *"network was disabled"*) false;; '
@@ -70,13 +70,13 @@ def test_the_launcher_forms() -> None:
         "*) printf '%s\\n' \"$e\" >&2; false;; esac; };; "
         '*) uvx -p 3.15 stack-intel=="$v" --version >/dev/null 2>&1 && how=unlocked;; esac;; '
         "*) printf '%s\\n' \"$e\" >&2; false;; esac; } && "
-        '{ mkdir -p "${m%/*}" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m" || '
+        '{ mkdir -p "$d" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m" || '
         '{ rm -f "$m.$$"; false; }; } 2>/dev/null'
     )
     assert P.refresh == f"({{ {P.fetch}; }} </dev/null >/dev/null 2>&1 &)"
 
 
-RECORD = 'm="${STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}/latest-3.14"'
+RECORD = 'd="$STACK_INTEL_CACHE_DIR"; [ -n "$d" ] || d="$HOME/.cache/stack-intel"; m="$d/latest-3.14"'
 NOTE = (
     '[ "$how" != unlocked ] || '
     'echo "stack-intel $v: its locked dependencies could not be installed; running it unlocked" >&2'

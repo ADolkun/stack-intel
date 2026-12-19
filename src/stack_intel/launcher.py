@@ -98,7 +98,20 @@ _LEARN = (
 # offline lines, in stack-intel's user cache (`ts_bridge.cache_dir`), a file per `-p`; and the Python the
 # version is learned for.
 _LEARNING = re.compile(rf"{re.escape(_LEARN)} \d+\.\d+")
-_PYTHONS = re.compile(rf'(?<=/stack-intel\}}/latest-)\d+\.\d+(?=")|(?<={re.escape(_LEARN)} )\d+\.\d+')
+_PYTHONS = re.compile(rf"(?<=\$d/{RECORD_PREFIX})\d+\.\d+(?![\d.])|(?<={re.escape(_LEARN)} )\d+\.\d+")
+# No line holds `${`: Claude Code expands `${VAR}` and `${VAR:-default}` in an MCP entry's command and args, and
+# `${UV_OFFLINE:-}` with the variable unset left `case  in`, a syntax error, so the server never started. The
+# Copilot command-line tool also replaces a bare `$VAR` that is set, even to nothing, so each word an environment
+# variable fills is quoted.
+# Builds between 0.3.0rc6 and 0.3.0rc7 wrote these parts with braces; `move` spells them as the lines do now.
+_BRACED = (
+    (
+        re.compile(rf'm="\$\{{STACK_INTEL_CACHE_DIR:-\$HOME/\.cache/stack-intel\}}/{RECORD_PREFIX}(\d+\.\d+)"'),
+        rf'd="$STACK_INTEL_CACHE_DIR"; [ -n "$d" ] || d="$HOME/.cache/stack-intel"; m="$d/{RECORD_PREFIX}\1"',
+    ),
+    (re.compile(r"case \$\{UV_OFFLINE:-\} in"), 'case "$UV_OFFLINE" in'),
+    (re.compile(r'mkdir -p "\$\{m%/\*\}"'), 'mkdir -p "$d"'),
+)
 # What `stack-intel --version` printed, after the name, that is not a version: nothing, or a character no
 # version holds (uv's own words, a stray line).
 _NOT_VERSION = "''|*[!0-9A-Za-z.+!-]*"
@@ -205,8 +218,11 @@ class Launcher:
 
     @property
     def record(self) -> str:
-        """``$m``: the file that records the newest version this ``-p`` runs, and how."""
-        return f'm="${{STACK_INTEL_CACHE_DIR:-$HOME/.cache/stack-intel}}/{RECORD_PREFIX}{self.python or BASE}"'
+        """``$m``: the file that records the newest version this ``-p`` runs, and how, in the directory ``$d``."""
+        return (
+            'd="$STACK_INTEL_CACHE_DIR"; [ -n "$d" ] || d="$HOME/.cache/stack-intel"; '
+            f'm="$d/{RECORD_PREFIX}{self.python or BASE}"'
+        )
 
     @property
     def learn(self) -> str:
@@ -235,10 +251,10 @@ class Launcher:
         unlocked = f"{self.learned(locked=False)} --version >/dev/null 2>&1 && how=unlocked"
         retry = _download(self.learned(refresh=True), unlocked)
         return (
-            f"command -v uv >/dev/null 2>&1 && case ${{UV_OFFLINE:-}} in {_TRUE}) false;; esac && "
+            f'command -v uv >/dev/null 2>&1 && case "$UV_OFFLINE" in {_TRUE}) false;; esac && '
             f"{self.learn} && "
             f"{_download(self.learned(), f'case $e in {_NO_SUCH_VERSION}) {retry};; *) {unlocked};; esac')} && "
-            '{ mkdir -p "${m%/*}" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m" || '
+            '{ mkdir -p "$d" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m" || '
             '{ rm -f "$m.$$"; false; }; } 2>/dev/null'
         )
 
@@ -487,6 +503,8 @@ def _on_inits_lines(text: str, replacement: Callable[[re.Match[str]], str], pyth
     units a record file's ``-p`` becomes ``python``."""
 
     def replaced(unit: str) -> str:
+        for braced, spelled in _BRACED:
+            unit = braced.sub(spelled, unit)
         return _PYTHONS.sub(python, _PATTERN.sub(replacement, unit))
 
     if text.removeprefix("\ufeff").startswith(HEADER):
