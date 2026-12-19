@@ -543,7 +543,7 @@ def test_the_offline_lines_start_while_fetches_run_beside_them(stand_in: _StandI
         stop.set()
         for thread in beside:
             thread.join()
-    assert failed == []
+    assert failed == [], "\n".join(map(repr, failed))
 
 
 def _three_releases(index: _StandIn) -> None:
@@ -653,6 +653,40 @@ def test_without_a_record_no_line_runs_the_older_release_in_uvs_cache(stand_in: 
     start = stand_in.run(at.session_start("--version"))
     assert (start.returncode, start.stdout) == (0, ""), start.stderr
     _wait_for(tmp_path / "start" / "latest-3.14", "1.0.1 locked\n")
+
+
+@needs_uv
+@pytest.mark.parametrize("refused", [False, True], ids=["locked-installs", "locked-pin-refused"])
+def test_a_release_published_after_uv_cached_the_index_page_is_fetched(
+    stand_in: _StandIn, tmp_path: Path, refused: bool
+) -> None:
+    """uv caches the index page that lists 1.0.0 and holds it fresh (PyPI's for 10 minutes); then 1.0.1 is
+    published. The lookup, which reads no cache, learns 1.0.1, and the download, reading the cached page, finds
+    no solution; the retry refreshes the page. A locked pin that is refused for real still ends unlocked."""
+    files = stand_in.root / "files"
+    _list(
+        stand_in.root, "depa", [_standin_wheel(files, "depa", v, {"depa/__init__.py": ""}).name for v in ("1.0", "1.1")]
+    )
+    older = _standin_release(files, "1.0.0").name
+    _list(stand_in.root, "stack-intel", [older])
+    uv_caches = {name: str(tmp_path / f"uv-cache-{name}") for name in ("git-hook", "ci")}
+    for uv_cache in uv_caches.values():
+        stand_in.env["UV_CACHE_DIR"] = uv_cache
+        assert stand_in.run("uvx -p 3.14 'stack-intel[locked]==1.0.0' --version").stdout == "stack-intel 1.0.0\n"
+    _list(stand_in.root, "stack-intel", [older, _standin_release(files, "1.0.1", "1.1" if refused else "1.0").name])
+    if refused:
+        stand_in.env["UV_CONSTRAINT"] = str(write(tmp_path / "constraints.txt", "depa!=1.1\n"))
+    how = "unlocked" if refused else "locked"
+    note = "stack-intel 1.0.1: its locked dependencies could not be installed; running it unlocked"
+    at = Launcher()
+    stand_in.env["UV_CACHE_DIR"] = uv_caches["git-hook"]
+    git = stand_in.run(at.git_hook("--version"))
+    assert (git.returncode, git.stdout.endswith("stack-intel 1.0.1\n")) == (0, True), (git.stdout, git.stderr[-2000:])
+    assert (note in git.stderr) is refused
+    assert (tmp_path / "cache" / "latest-3.14").read_text() == f"1.0.1 {how}\n"
+    stand_in.env["UV_CACHE_DIR"] = uv_caches["ci"]
+    ci = stand_in.run(at.ci("--version"))
+    assert (ci.returncode, ci.stdout) == (0, f"::warning::{note}\n" * refused + "stack-intel 1.0.1\n"), ci.stderr
 
 
 _OFFLINE_SETTINGS = {"UV_OFFLINE": {"UV_OFFLINE": "1"}, "uv.toml": {}}

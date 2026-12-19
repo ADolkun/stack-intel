@@ -64,7 +64,7 @@ RECORD_REL = ".stack-intel/init.toml"
 HEADER = "# Written by stack-intel init"
 
 # Every launcher `init` writes, and the forms earlier releases wrote: `uvx`, an optional `--offline`, an
-# optional `-p N.M`, then
+# optional `-p N.M`, an optional `--refresh-package stack-intel` (the fetch's retry), then
 # - the locked spelling, at `latest` or a version (rc6 named the release that ran `init`), with no version after
 #   `--offline` (the newest release in uv's cache: an offline `@latest` fails while the cached index lists a
 #   release whose locked set is not downloaded), or at the version a line learned (`…=='"$v"`);
@@ -74,7 +74,8 @@ HEADER = "# Written by stack-intel init"
 # A version starts with a digit and ends with a letter or digit, so a sentence's period is not part of it.
 _VERSION = r"\d(?:[\w.!+-]*\w)?"
 _PATTERN = re.compile(
-    r"(?<![\w./-])uvx(?P<offline>[ \t]+--offline)?(?:[ \t]+-p[ \t]+(?P<python>\d+\.\d+))?[ \t]+"
+    r"(?<![\w./-])uvx(?P<offline>[ \t]+--offline)?(?:[ \t]+-p[ \t]+(?P<python>\d+\.\d+))?"
+    rf"(?P<refresh>[ \t]+--refresh-package[ \t]+{PACKAGE})?[ \t]+"
     rf"(?:(?P<locked>'{PACKAGE}\[{EXTRA}\](?:@(?:{LATEST}|{_VERSION})|(?(offline)|(?!)))'"
     rf"|'{PACKAGE}\[{EXTRA}\]=='\"\$v\")"
     rf"|(?P<unlocked>{PACKAGE}@(?:(?P<pin>{_VERSION})|(?(python){LATEST}(?![\w.-])|(?!)))"
@@ -104,6 +105,9 @@ _NOT_VERSION = "''|*[!0-9A-Za-z.+!-]*"
 # The values uv reads as true in `UV_OFFLINE` (clap's boolish values, in any case).
 _TRUE_VALUES = ("y", "yes", "t", "true", "on", "1")
 _TRUE = "|".join("".join(f"[{c.upper()}{c}]" if c.isalpha() else c for c in value) for value in _TRUE_VALUES)
+# uv's reason when its cached index page for stack-intel does not list the version asked for, as opposed to a
+# locked set it cannot install (`Because there is no version of stack-intel[locked]==1.0.1 and you require …`).
+_NO_SUCH_VERSION = f'*"no version of {PACKAGE}"*|*"no versions of {PACKAGE}"*'
 _NOTE = (
     '[ "$how" != unlocked ] || '
     'echo "stack-intel $v: its locked dependencies could not be installed; running it unlocked" >&2'
@@ -118,6 +122,16 @@ _PROSE_SUFFIXES = (".md", ".mdx", ".markdown", ".rst", ".txt", ".adoc")
 _MISE_FILES = ("mise.toml", ".mise.toml", ".config/mise.toml", ".tool-versions")
 _NAMED = re.compile(rf"(?<![\w./-]){PACKAGE}(?![\w/-])")
 _REQUIREMENTS_FILE = re.compile(r"(?:^|/)requirements[^/]*\.txt$")
+
+
+def _download(locked: str, no_solution: str) -> str:
+    """Download ``locked`` and set ``how=locked``; when uv finds no solution for it, run ``no_solution``. A "no
+    solution" that uv puts down to a disabled network, or any other failure, fails, printing uv's error."""
+    return (
+        f"{{ e=$({locked} --version 2>&1 >/dev/null) && how=locked || "
+        f'case $e in *"network was disabled"*) false;; *"No solution found"*) {no_solution};; '
+        "*) printf '%s\\n' \"$e\" >&2; false;; esac; }"
+    )
 
 
 @dataclass(frozen=True)
@@ -140,22 +154,27 @@ class Launcher:
 
     python: str | None = BASE
 
-    def _options(self, offline: bool) -> list[str]:
-        return [*(["--offline"] if offline else []), *(["-p", self.python] if self.python else [])]
+    def _options(self, offline: bool, refresh: bool) -> list[str]:
+        return [
+            *(["--offline"] if offline else []),
+            *(["-p", self.python] if self.python else []),
+            *(["--refresh-package", PACKAGE] if refresh else []),
+        ]
 
-    def spelled(self, *, offline: bool = False, locked: bool = True) -> str:
+    def spelled(self, *, offline: bool = False, locked: bool = True, refresh: bool = False) -> str:
         if not locked:
             package = f"{PACKAGE}@{LATEST}"
         elif offline:
             package = f"'{PACKAGE}[{EXTRA}]'"
         else:
             package = f"'{PACKAGE}[{EXTRA}]@{LATEST}'"
-        return " ".join(["uvx", *self._options(offline), package])
+        return " ".join(["uvx", *self._options(offline, refresh), package])
 
-    def learned(self, *, offline: bool = False, locked: bool = True) -> str:
-        """The version a line learned, in ``$v``, locked or unlocked."""
+    def learned(self, *, offline: bool = False, locked: bool = True, refresh: bool = False) -> str:
+        """The version a line learned, in ``$v``, locked or unlocked; ``refresh`` revalidates uv's cached index
+        page for stack-intel first."""
         package = f"'{PACKAGE}[{EXTRA}]=='\"$v\"" if locked else f'{PACKAGE}=="$v"'
-        return " ".join(["uvx", *self._options(offline), package])
+        return " ".join(["uvx", *self._options(offline, refresh), package])
 
     @property
     def text(self) -> str:
@@ -194,16 +213,21 @@ class Launcher:
         failure (offline, the network) leaves the record as it was and prints uv's error. The record is
         replaced whole, so a line never reads half of one. Under ``UV_OFFLINE`` it does nothing, and a "no
         solution" that uv's hint puts down to a disabled network (``offline = true`` in ``uv.toml``) counts as a
-        failure: resolved against the cached index, a locked set that would install finds no solution."""
-        no_solution = (
-            'case $e in *"network was disabled"*) false;; '
-            f'*"No solution found"*) {self.learned(locked=False)} --version >/dev/null 2>&1 && how=unlocked;; '
-            "*) printf '%s\\n' \"$e\" >&2; false;; esac"
-        )
+        failure: resolved against the cached index, a locked set that would install finds no solution.
+
+        The version is learned without uv's cache, but the download reads uv's cached index page, which uv holds
+        fresh for a while (PyPI's for 10 minutes) and which may predate the release just learned; uv then finds
+        no solution because the page has no such version. Only then is the download retried, locked, with
+        ``--refresh-package``, which reads the page again; a locked set uv finds no solution for otherwise (a
+        refused pin) goes straight to the unlocked form. Each refresh fetches again the page that offline starts
+        read at the same moment, and some of them then fail, so a refused pin, which every fetch meets, must not
+        refresh."""
+        unlocked = f"{self.learned(locked=False)} --version >/dev/null 2>&1 && how=unlocked"
+        retry = _download(self.learned(refresh=True), unlocked)
         return (
             f"command -v uv >/dev/null 2>&1 && case ${{UV_OFFLINE:-}} in {_TRUE}) false;; esac && "
             f"{self.learn} && "
-            f"{{ e=$({self.learned()} --version 2>&1 >/dev/null) && how=locked || {no_solution}; }} && "
+            f"{_download(self.learned(), f'case $e in {_NO_SUCH_VERSION}) {retry};; *) {unlocked};; esac')} && "
             'mkdir -p "${m%/*}" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m"'
         )
 
@@ -272,11 +296,16 @@ class Launcher:
         """A CI step, as lines of a script: the newest version, locked, else, when uv finds no solution for its
         locked set, unlocked with a warning annotation. A failure to learn the version, or any other failure to
         download the locked set, fails the step; otherwise only the check's own exit code does, since the locked
-        set is probed with ``--version``."""
+        set is probed with ``--version``. A "no solution" because the index page has no such version is first
+        retried with ``--refresh-package``, as in ``fetch``: a restored uv cache can hold a page older than the
+        version just learned."""
         return (
             'command -v uv >/dev/null 2>&1 || { echo "::error::stack-intel: uv is not on PATH"; exit 1; }\n'
             f'{self.learn} || {{ echo "::error::stack-intel: could not learn the newest version from the index"; exit 1; }}\n'
-            f"if e=$({self.learned()} --version 2>&1 >/dev/null); then\n"
+            f"if e=$({self.learned()} --version 2>&1 >/dev/null) || "
+            '{ case $e in *"network was disabled"*) false;; '
+            f"{_NO_SUCH_VERSION}) e=$({self.learned(refresh=True)} --version 2>&1 >/dev/null);; "
+            "*) false;; esac; }; then\n"
             f"  {self.learned()} {args}\n"
             "else\n"
             """  [ -z "$e" ] || printf '%s\\n' "$e" >&2\n"""
@@ -290,20 +319,21 @@ class Launcher:
 def parse(text: str) -> Launcher | None:
     """``text`` as a launcher ``init`` writes for ``[agents] launcher``; None when it is not one."""
     match = _PATTERN.fullmatch(text)
-    if match is None or match["offline"] or match["locked"] is None:
+    if match is None or match["offline"] or match["refresh"] or match["locked"] is None:
         return None
     return Launcher(match["python"])
 
 
 def move(text: str, new: Launcher) -> str:
-    """``text`` with every launcher in it moved to ``new``'s spelling: each keeps its ``--offline`` and its
-    locked or unlocked form, and takes ``new``'s ``-p``. A version an earlier release wrote goes."""
+    """``text`` with every launcher in it moved to ``new``'s spelling: each keeps its ``--offline``, its
+    ``--refresh-package`` and its locked or unlocked form, and takes ``new``'s ``-p``. A version an earlier
+    release wrote goes."""
 
     def respelled(match: re.Match[str]) -> str:
-        offline, locked = bool(match["offline"]), match["locked"] is not None
+        offline, locked, refresh = bool(match["offline"]), match["locked"] is not None, bool(match["refresh"])
         if "==" in match[0]:
-            return new.learned(offline=offline, locked=locked)
-        return new.spelled(offline=offline, locked=locked)
+            return new.learned(offline=offline, locked=locked, refresh=refresh)
+        return new.spelled(offline=offline, locked=locked, refresh=refresh)
 
     return _on_inits_lines(text, respelled, new.python or BASE)
 

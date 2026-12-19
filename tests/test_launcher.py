@@ -62,7 +62,13 @@ def test_the_launcher_forms() -> None:
         f"{P.learn} && "
         "{ e=$(uvx -p 3.15 'stack-intel[locked]=='\"$v\" --version 2>&1 >/dev/null) && how=locked || "
         'case $e in *"network was disabled"*) false;; '
+        '*"No solution found"*) case $e in *"no version of stack-intel"*|*"no versions of stack-intel"*) '
+        "{ e=$(uvx -p 3.15 --refresh-package stack-intel 'stack-intel[locked]=='\"$v\" --version 2>&1 >/dev/null) "
+        "&& how=locked || "
+        'case $e in *"network was disabled"*) false;; '
         '*"No solution found"*) uvx -p 3.15 stack-intel=="$v" --version >/dev/null 2>&1 && how=unlocked;; '
+        "*) printf '%s\\n' \"$e\" >&2; false;; esac; };; "
+        '*) uvx -p 3.15 stack-intel=="$v" --version >/dev/null 2>&1 && how=unlocked;; esac;; '
         "*) printf '%s\\n' \"$e\" >&2; false;; esac; } && "
         'mkdir -p "${m%/*}" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m"'
     )
@@ -102,6 +108,13 @@ def test_the_lines_per_site_kind() -> None:
     ]
     assert L.git_hook("doc-impact").startswith(f"{RECORD}; {ready} || {{ echo 'stack-intel: could not start (")
     assert L.git_hook("doc-impact").endswith(f'; skipped\'; exit 0; }}; {L.refresh}; {NOTE}; "$@" doc-impact')
+
+
+def test_the_fetchs_refreshing_retry_moves_with_the_python_and_is_not_a_launcher_setting() -> None:
+    for locked in (True, False):
+        retry = L.learned(locked=locked, refresh=True)
+        assert launcher.move(f"x; {retry} --version", P) == f"x; {P.learned(locked=locked, refresh=True)} --version"
+    assert launcher.parse("uvx -p 3.14 --refresh-package stack-intel 'stack-intel[locked]@latest'") is None
 
 
 @pytest.mark.parametrize("value", [L, P, Launcher("3.16")], ids=["plain", "python", "newer-python"])
@@ -393,6 +406,35 @@ def wait_for(path: Path, text: str) -> None:
     raise AssertionError(f"{path} never held {text!r}")
 
 
+REFRESHED = "-p 3.14 --refresh-package stack-intel stack-intel[locked]==1.0.1 --version"
+
+
+@pytest.mark.parametrize(
+    ("env", "recorded", "refreshes"),
+    [
+        ({"STALE_PAGE": "1"}, "1.0.1 locked", 1),
+        ({"STALE_PAGE": "1", "LOCKED_FAILS": "1"}, "1.0.1 unlocked", 1),
+        ({"LOCKED_FAILS": "1"}, "1.0.1 unlocked", 0),
+    ],
+    ids=["stale-page", "stale-page-and-refused-pin", "refused-pin"],
+)
+def test_a_fetch_refreshes_the_index_page_only_when_it_lacks_the_version(
+    fake_uvx: Path, tmp_path: Path, env: dict[str, str], recorded: str, refreshes: int
+) -> None:
+    """A refused pin never refreshes (every fetch meets it, and a refresh can fail an offline start beside it),
+    and a refresh never turns a refused pin into ``locked``."""
+    assert sh(f"{L.record}; {L.fetch}", fake_uvx, tmp_path, **env).returncode == 0
+    assert (tmp_path / "cache" / "latest-3.14").read_text() == f"{recorded}\n"
+    assert fake_uvx_script.calls(tmp_path / "uvx.log").count(REFRESHED) == refreshes
+    ci_dir = tmp_path / "ci"
+    ci_dir.mkdir()
+    ci = sh(L.ci("doc-check"), fake_uvx, ci_dir, **env)
+    how = recorded.split()[1]
+    package = "stack-intel[locked]" if how == "locked" else "stack-intel"
+    assert ci.stdout.endswith(f"ran {how} 1.0.1: -p 3.14 {package}==1.0.1 doc-check\n"), ci.stdout
+    assert fake_uvx_script.calls(ci_dir / "uvx.log").count(REFRESHED) == refreshes
+
+
 @pytest.mark.parametrize("value", ["1", "true", "YES", "on", "y", "T"])
 def test_under_uv_offline_a_fetch_leaves_the_record_as_it_was(fake_uvx: Path, tmp_path: Path, value: str) -> None:
     """Resolved against the cached index, a locked set that would install finds no solution."""
@@ -439,6 +481,7 @@ def test_a_no_solution_uv_puts_down_to_a_disabled_network_leaves_the_record_as_i
     assert record.read_text() == "1.0.0 locked\n"
     ci = sh(L.ci("doc-check"), fake_uvx, tmp_path, LOCKED_FAILS="1", LOCKED_MESSAGE=disabled)
     assert ci.returncode == 1 and "ran unlocked" not in ci.stdout
+    assert not any("--refresh-package" in call for call in fake_uvx_script.calls(tmp_path / "uvx.log")), "no retry"
 
 
 def test_a_network_failure_leaves_the_record_as_it_was(fake_uvx: Path, tmp_path: Path) -> None:
