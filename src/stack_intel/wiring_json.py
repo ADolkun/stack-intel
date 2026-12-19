@@ -14,7 +14,9 @@ repository's, kept as it is and reported. On a later run ``init``'s own entries 
 launcher moves to the current spelling, whatever shape the entry has, and an entry equal to a template an
 earlier release wrote (compared as parsed data, launchers aside, so reformatting does not count as an edit) is
 replaced by the current one. An entry that matches none was edited by someone and keeps its shape. Nothing is
-added to a piece that is already there (a hook someone deleted stays deleted) unless the run sets it up.
+added to a piece that is already there (a hook someone deleted stays deleted) unless ``--add`` names it: then
+whatever is missing from the files it manages is added back (that hook, the server in a ``.vscode/mcp.json``
+without it), and ``.mcp.json`` is still never created beside ``.github/mcp.json``.
 """
 
 from __future__ import annotations

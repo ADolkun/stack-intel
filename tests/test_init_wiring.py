@@ -920,3 +920,29 @@ def test_fixing_an_uneditable_mcp_json_as_printed_gives_claude_code_the_server(
     assert init(repo, *args) == 0
     servers = {"db": {"command": "db-mcp"}, "stack-intel": wiring_json.mcp_entry(L)}
     assert data(repo, ".mcp.json") == {"mcpServers": servers}
+
+
+def test_a_deleted_hook_comes_back_only_with_add(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    settings = json.loads(read(repo, SETTINGS))
+    del settings["hooks"]["Stop"]
+    write(repo / SETTINGS, json.dumps(settings, indent=2) + "\n")
+    assert init(repo) == 0
+    assert "Stop" not in json.loads(read(repo, SETTINGS))["hooks"]
+    assert init(repo, "--add", "hooks") == 0
+    assert json.loads(read(repo, SETTINGS))["hooks"]["Stop"] == [wiring_json.HOOKS[3].group(L)]
+
+
+def test_add_mcp_gives_a_vscode_file_without_the_server_the_server(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    write(repo / ".vscode" / "mcp.json", '{\n  "servers": {}\n}\n')
+    assert init(repo) == 0
+    assert data(repo, ".vscode/mcp.json") == {"servers": {}}
+    assert init(repo, "--add", "mcp") == 0
+    assert data(repo, ".vscode/mcp.json") == {"servers": {"stack-intel": wiring_json.vscode_entry(L)}}
