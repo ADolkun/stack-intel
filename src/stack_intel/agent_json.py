@@ -2,8 +2,10 @@
 
 - ``.mcp.json`` (Claude Code, Copilot CLI): an object with an ``mcpServers`` object.
 - ``.github/mcp.json`` (Copilot CLI): ``mcpServers``, or a bare map of servers.
-- In either, VS Code's ``servers`` key in place of ``mcpServers`` loads no server (``_vscode_keyed``):
-  a finding at that key, and its servers still get the server checks.
+- Without ``mcpServers``, Copilot CLI reads a file as a bare map only when a top-level value is an object
+  with a ``command`` or ``url`` (``bare_map``), and loads no server otherwise: a finding for the file. In
+  either file, a ``servers`` object in place of ``mcpServers`` is VS Code's key (``vscode_keyed``): a
+  finding at that key, and its servers get the checks every reader agrees on.
 - ``.github/mcp.json`` and ``.vscode/mcp.json`` are read as JSONC, as Copilot CLI and VS Code read them:
   comments and trailing commas are not findings. ``.mcp.json`` must be plain JSON: Claude Code rejects a
   comment or a trailing comma there ("MCP config is not a valid JSON") and finds no server, though Copilot
@@ -217,7 +219,9 @@ def _check_server(
         report("must be a JSON object")
         return
     kind = server.get("type")
-    if "type" not in server:
+    if "type" in server and not isinstance(kind, str):
+        report("has 'type' that is not a string")
+    elif "type" not in server:
         if typeless_url is None:
             if is_blank(server.get("command")) and is_blank(server.get("url")):
                 report("needs a non-blank string 'command' or 'url'")
@@ -249,27 +253,34 @@ def _check_servers(
         _check_server(source, name, server, line, findings, typeless_url=typeless_url)
 
 
-def _bare_map(data: dict[str, object]) -> bool:
+def bare_map(data: dict[str, object]) -> bool:
     """Whether Copilot CLI reads a file without ``mcpServers`` as a bare map of servers: some top-level
-    value is an object with a ``command`` or ``url`` key. Without one it skips the whole file
+    value is an object with a ``command`` or ``url`` key, of any type. Without one it skips the whole file
     ("malformed: mcpServers: Required", Copilot CLI 1.0.129)."""
     return any(isinstance(value, dict) and ("command" in value or "url" in value) for value in data.values())
 
 
-def _vscode_keyed(data: dict[str, object]) -> bool:
-    """Whether a Claude Code or Copilot CLI file keeps its servers under VS Code's ``servers`` key, from
-    which neither loads any: Claude Code reads only ``mcpServers``, and Copilot CLI reads ``servers`` as a
-    server's name only in a bare map."""
-    return "servers" in data and "mcpServers" not in data and not _bare_map(data)
+def vscode_keyed(data: dict[str, object]) -> bool:
+    """Whether a ``.mcp.json`` or ``.github/mcp.json`` keeps its servers in a ``servers`` object, VS Code's
+    key, with no ``mcpServers``. Neither Claude Code nor Copilot CLI loads a server from it: Claude Code
+    reads only ``mcpServers``, and Copilot CLI reads ``servers`` as a server's name only in a bare map.
+    Renaming the key to ``mcpServers`` makes the servers load."""
+    return _vscode_servers(data) is not None
 
 
-def _check_vscode_keyed(
-    source: _Source, servers: object, findings: list[Finding], readers: str, typeless_url: str | None
-) -> None:
+def _vscode_servers(data: dict[str, object]) -> dict[str, object] | None:
+    servers = data.get("servers")
+    if not isinstance(servers, dict) or "mcpServers" in data or bare_map(data):
+        return None
+    return servers
+
+
+def _check_vscode_keyed(source: _Source, servers: dict[str, object], findings: list[Finding], readers: str) -> None:
+    """The servers are checked by what every reader agrees on: the reader-specific rule for a typeless
+    ``url`` (Claude Code skips it) waits until a reader can load the file."""
     message = f"{readers} from this file: {_VSCODE_KEY}"
     findings.append(finding(source.rel, source.line("servers"), "servers", message))
-    if isinstance(servers, dict):
-        _check_servers(source, servers, "servers", findings, typeless_url)
+    _check_servers(source, servers, "servers", findings, None)
 
 
 def check_claude_mcp(text: str, findings: list[Finding]) -> None:
@@ -279,16 +290,15 @@ def check_claude_mcp(text: str, findings: list[Finding]) -> None:
     data, source = loaded
     if data == {}:
         return
-    reason = "Claude Code reads it as a stdio server and skips it"
-    if isinstance(data, dict) and _vscode_keyed(data):
-        _check_vscode_keyed(source, data["servers"], findings, "Claude Code and Copilot CLI load no server", reason)
+    if isinstance(data, dict) and (vscode := _vscode_servers(data)) is not None:
+        _check_vscode_keyed(source, vscode, findings, "Claude Code and Copilot CLI load no server")
         return
     servers = data.get("mcpServers") if isinstance(data, dict) else None
     if not isinstance(servers, dict):
         message = "the file must be a JSON object with an 'mcpServers' object; Claude Code finds no servers in it"
         findings.append(finding(CLAUDE_MCP, source.line("mcpServers"), "mcpServers", message))
         return
-    _check_servers(source, servers, "mcpServers", findings, reason)
+    _check_servers(source, servers, "mcpServers", findings, "Claude Code reads it as a stdio server and skips it")
 
 
 def check_copilot_mcp(text: str, findings: list[Finding]) -> None:
@@ -299,8 +309,12 @@ def check_copilot_mcp(text: str, findings: list[Finding]) -> None:
     if not isinstance(data, dict):
         findings.append(finding(COPILOT_MCP, 1, COPILOT_MCP, "the file must be a JSON object"))
         return
-    if _vscode_keyed(data):
-        _check_vscode_keyed(source, data["servers"], findings, "Copilot CLI loads no server", None)
+    if (vscode := _vscode_servers(data)) is not None:
+        _check_vscode_keyed(source, vscode, findings, "Copilot CLI loads no server")
+        return
+    if data and "mcpServers" not in data and not bare_map(data):
+        message = "Copilot CLI loads no server from this file: it has no 'mcpServers' object"
+        findings.append(finding(COPILOT_MCP, 1, COPILOT_MCP, message))
         return
     servers = data.get("mcpServers", data)
     if not isinstance(servers, dict):
@@ -348,7 +362,11 @@ def check_vscode_mcp(text: str, findings: list[Finding]) -> None:
         findings.append(finding(VSCODE_MCP, source.line("servers"), "servers", "'servers' must be an object"))
         return
     inputs = data.get("inputs")
-    declared = {item.get("id") for item in inputs if isinstance(item, dict)} if isinstance(inputs, list) else set()
+    declared = (
+        {item.get("id") for item in inputs if isinstance(item, dict) and isinstance(item.get("id"), str)}
+        if isinstance(inputs, list)
+        else set()
+    )
     for name, server in servers.items():
         line = source.line("servers", name)
         _check_server(source, name, server, line, findings, typeless_url=None)
@@ -408,7 +426,7 @@ def _parsed(rel: str, text: str) -> tuple[object, _Source] | None:
 
 def _mcp_servers(rel: str, data: dict[str, object]) -> tuple[str | None, dict[str, object]]:
     """The key that holds an MCP file's servers (None for a bare map) and the servers."""
-    if rel == VSCODE_MCP or _vscode_keyed(data):
+    if rel == VSCODE_MCP or vscode_keyed(data):
         container: str | None = "servers"
     elif rel == COPILOT_MCP and "mcpServers" not in data:
         container = None
