@@ -36,7 +36,8 @@ class Setup:
     planning, printed in the summary (a step may span lines). ``launcher``: the proved launcher the lines this
     run writes use, None when it writes none, with ``no_launcher`` the reason. ``init`` sets both before
     any piece is planned, and only when one may be, so ``present`` must not read them. ``pieces``: the names
-    of the pieces this run sets up or brings up to date, set before any is planned."""
+    of the pieces this run sets up or brings up to date, set before any is planned. ``added``: the pieces
+    ``--add`` names, which a piece adds wherever it is missing even when it is present elsewhere."""
 
     root: Path
     files: RepoFiles
@@ -48,6 +49,7 @@ class Setup:
     launcher: Launcher | None = None
     no_launcher: str = ""
     pieces: frozenset[str] = frozenset()
+    added: frozenset[str] = frozenset()
 
     def text(self, rel: str) -> str | None:
         """What ``rel`` holds once the planned changes are written: the planned text, else the file's own

@@ -13,10 +13,10 @@ repository and a file that changed while it was written.
 
 from __future__ import annotations
 
-import io
 import os
 import re
-from collections.abc import Sequence
+import tempfile
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -26,12 +26,12 @@ from stack_intel import (
     agent_frontmatter,
     agent_imports,
     config_text,
+    doc_generate,
     doc_sync,
     generated_record,
     launcher,
     markdown_facts,
     repo_shape,
-    timings,
     wiring_git,
     wiring_json,
 )
@@ -41,10 +41,9 @@ from stack_intel.config import (
     AgentsConfig,
     AgentTools,
     ConfigError,
-    ConfigFile,
     parse_config,
 )
-from stack_intel.doc_regions import MARKER_PREFIX
+from stack_intel.doc_regions import MARKER_PREFIX, Region, Unavailable
 from stack_intel.wiring_plan import Change, Piece, Setup, Stop, appended
 
 AGENTS_REL = "AGENTS.md"
@@ -79,7 +78,7 @@ def _region_files(setup: Setup) -> list[str]:
     return [
         rel
         for rel in dict.fromkeys((AGENTS_REL, *agent_files.instruction_scope(setup.root, setup.files, agents)))
-        if (text := setup.text(rel)) is not None and _has_region(rel, text)
+        if rel in setup.files.files and (text := setup.text(rel)) is not None and _has_region(rel, text)
     ]
 
 
@@ -301,31 +300,88 @@ def _agents_config(setup: Setup) -> list[Change]:
     return [Change(CONFIG_REL, new, f"[agents] {', '.join(changed)}")]
 
 
-def _cards(setup: Setup, config_changes: Sequence[Change], marked: Sequence[Change]) -> list[Change]:
-    """The two cards and the record of what they and the routing regions (in the files that hold one and in
-    ``marked``) are generated from, from the config the run leaves, so the plan names them; ``finish`` writes the
-    same text through ``doc-sync``. None when that config does not parse: ``finish`` then says why."""
+def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[Change]) -> list[Change]:
+    """Every file ``doc-sync`` writes, from the config the run leaves, so the plan names each file the run writes:
+    the generated regions brought up to date in each doc and agent file that holds one or gets the routing block
+    (``marked``), the two cards, and the record of what they are generated from. Only ``marked`` when that
+    config does not parse, with a note saying why."""
     text = config_changes[-1].text if config_changes else setup.text(CONFIG_REL)
     try:
         config = parse_config(text.removeprefix("\ufeff")) if text is not None else setup.config
-    except ConfigError:
-        return []
-    generated = agent_card.generated(config, python=setup.files.has_python)
-    body = generated.body(agent_card.ROUTING_KIND) or ""
-    regions = dict.fromkeys([*_region_files(setup), *(change.rel for change in marked)])
-    entries = {
-        **{
-            generated_record.region_key(rel, agent_card.ROUTING_KIND): generated_record.region_entry(
-                generated.inputs, body
-            )
-            for rel in regions
-        },
-        **{rel: generated_record.digest(generated.inputs, card) for rel, card in generated.files},
-    }
+    except ConfigError as exc:
+        setup.notes.append(f"Routing block and cards not written: {exc}")
+        return list(marked)
+    python = setup.files.has_python
+    generated = agent_card.generated(config, python=python)
+    entry = generated_record.region_entry(generated.inputs, generated.body(agent_card.ROUTING_KIND) or "")
+    # A symlink (CLAUDE.md to AGENTS.md) is one file: written once, recorded under each name, as doc-sync does.
+    planned = {os.path.realpath(setup.root / change.rel): change for change in marked}
+    scope = doc_sync.sync_candidates(setup.root, setup.files, config) if config is not None else []
+    texts: dict[str, tuple[str | None, str, tuple[Region, ...]]] = {}
+    for rel in dict.fromkeys([*(change.rel for change in marked), *_region_files(setup), *scope]):
+        target = os.path.realpath(setup.root / rel)
+        before = setup.text(rel)
+        current = planned[target].text if target in planned else before
+        if target not in planned and not doc_sync.holds_markers(setup.root, rel):
+            continue
+        try:
+            if current is None:
+                doc_sync.read_doc(setup.root, rel)  # the refusal doc-sync gives a file init cannot read as text
+                continue
+            regions = doc_sync.regions_of(rel, current)
+        except doc_sync.Refused as exc:
+            setup.notes.append(f"{exc}; init left it as it is")
+            continue
+        if regions:
+            texts[rel] = (before, current, regions)
+    bodies = _region_bodies(setup, text, {rel: regions for rel, (_, _, regions) in texts.items()})
+    unavailable: list[doc_sync.NotGenerated] = []
+    filled: list[Change] = []
+    entries: dict[str, str] = {}
+    targets: set[str] = set()
+    for rel, (before, current, regions) in texts.items():
+        if any(region.kind == agent_card.ROUTING_KIND for region in regions):
+            entries[generated_record.region_key(rel, agent_card.ROUTING_KIND)] = entry
+        target = os.path.realpath(setup.root / rel)
+        if target in targets:
+            continue
+        targets.add(target)
+        new, kinds = doc_sync.generated_regions(rel, current, generated, bodies, unavailable)
+        if new != before:
+            what = ", ".join("routing block" if kind == agent_card.ROUTING_KIND else f"{kind} region" for kind in kinds)
+            filled.append(Change(rel, new, what or "routing block"))
+    setup.notes.extend(f"{gap.rel}:{gap.line}: {gap.kind} region not generated: {gap.reason}" for gap in unavailable)
+    entries.update({rel: generated_record.digest(generated.inputs, card) for rel, card in generated.files})
+    record = generated_record.RECORD_REL
+    if record not in setup.files.files and setup.files.ignored([record]):
+        setup.notes.append(generated_record.ignored_note(generated.record_fix))
+    if config is not None:
+        setup.notes.extend(doc_sync.budget_warnings(config, python))
     return [
+        *filled,
         *(Change(rel, card, "agent card") for rel, card in generated.files),
         Change(generated_record.RECORD_REL, generated_record.render(entries), "record of the generated text"),
     ]
+
+
+def _region_bodies(setup: Setup, config: str | None, docs: Mapping[str, Sequence[Region]]) -> doc_sync.Bodies:
+    """The text of the regions of ``docs`` the doc report writes, read with the config the run leaves (written
+    outside the repository, as the dry run's first check reads it). When an analysis a region needs raised,
+    each such region answers with that failure and stays as it is, as ``doc-sync`` leaves it."""
+    analysed = {rel: [r for r in regions if r.kind in doc_generate.KINDS] for rel, regions in docs.items()}
+    analysed = {rel: regions for rel, regions in analysed.items() if regions}
+    if not analysed or config is None:
+        return {}
+    with tempfile.TemporaryDirectory(prefix="stack-intel-init-") as scratch:
+        path = Path(scratch) / "config.toml"
+        path.write_text(config, encoding="utf-8")
+        try:
+            return doc_sync.region_bodies(setup.root, path, list(analysed))
+        except Exception as exc:
+            if not doc_sync.is_analysis_failure(exc):
+                raise
+            failure = Unavailable(f"the analysis failed: {getattr(exc, 'message', None) or exc}", failed=True)
+            return {(rel, r.kind, r.args, r.begin): failure for rel, regions in analysed.items() for r in regions}
 
 
 @dataclass
@@ -343,32 +399,10 @@ class AgentsPiece:
 
     def plan(self, setup: Setup) -> Sequence[Change]:
         config = _agents_config(setup)
-        marked = _agents_marked(setup)
-        return [*config, *marked, *_cards(setup, config, marked)]
+        return [*config, *_generated(setup, config, _agents_marked(setup))]
 
     def finish(self, setup: Setup) -> Sequence[str]:
-        """``doc-sync``: the block and the cards, from the config the run left."""
-        file = ConfigFile.locate(setup.root)
-        try:
-            config = file.parse(file.read_bytes())
-        except ConfigError as exc:
-            return [f"routing block and cards not written: {exc}"]
-        written = (*agent_card.CARD_FILES, generated_record.RECORD_REL)
-        new = {rel for rel in written if not os.path.lexists(setup.root / rel)}
-        out, err = io.StringIO(), io.StringIO()
-        with timings.span("doc-sync"):
-            doc_sync.sync(setup.root, config, [], check=False, out=out, err=err)
-        return [*(_written(line, new) for line in out.getvalue().splitlines()), *err.getvalue().splitlines()]
-
-
-def _written(line: str, new: set[str]) -> str:
-    """A ``doc-sync`` line (``AGENTS.md: updated agents region``) as a line of the summary's file list."""
-    rel, found, what = line.partition(": updated ")
-    if not found:
-        return line
-    names = {"file": "", "record": "record of the generated text", f"{agent_card.ROUTING_KIND} region": "routing block"}
-    what = ", ".join(name for name in dict.fromkeys(names.get(item, item) for item in what.split(", ")) if name)
-    return f"{'created' if rel in new else 'updated':<14}{rel}{f' ({what})' if what else ''}"
+        return []
 
 
 PIECES: tuple[Piece, ...] = (
