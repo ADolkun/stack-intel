@@ -217,11 +217,15 @@ def _resolve(repo_root: Path | None) -> tuple[Path, Config | None]:
 
 
 def _print_rows(state: _Run, rows: Sequence[Row[Any]], after: str = "") -> None:
-    """Detected, left out (with each candidate as TOML to paste) and not found; ``after`` ends each heading."""
+    """Detected, left out (with each candidate as TOML to paste), not found, and notes on a table the kept config
+    sets; ``after`` ends each heading."""
+    kept = set(state.existing.tables) if state.existing is not None else set()
+    noted = [row for row in rows if not isinstance(row.finding, Proven | LeftOut) and row.notes]
     sections: list[tuple[str, list[Row[Any]]]] = [
         (f"Detected{after}", [row for row in rows if isinstance(row.finding, Proven)]),
         (f"Left out (not proven){after}", [row for row in rows if isinstance(row.finding, LeftOut)]),
-        (f"Not found{after}", [row for row in rows if not isinstance(row.finding, Proven | LeftOut) and row.notes]),
+        (f"Not found{after}", [row for row in noted if row.label not in kept]),
+        (f"Notes on the kept config{after}", [row for row in noted if row.label in kept]),
     ]
     width = max((len(row.label) for _, rows in sections for row in rows), default=0) + 3
     for heading, rows in sections:

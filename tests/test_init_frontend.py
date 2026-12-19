@@ -982,6 +982,7 @@ def test_an_existing_frontend_proves_the_client_where_detection_leaves_it_out(wi
     files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH}), **frontend_files("admin")}
     repo = committed_repo(with_toolchain / "repo", files)
     hand = FrontendConfig("web", "web/tsconfig.json", None, (), PagesConfig())
+    assert isinstance(detect(repo)[shape_frontend.LABEL].finding, LeftOut)
     rows = detect(repo, existing=existing_config(frontend=hand))
     assert isinstance(rows[shape_frontend.LABEL].finding, Absent)
     assert rows[shape_frontend.CLIENTS_LABEL].finding == Proven((FETCH_CLIENT,))

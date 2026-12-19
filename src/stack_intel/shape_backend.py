@@ -1132,6 +1132,15 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     return Row(LABEL, Proven(config), _place_backend, detail, proven_notes), proven
 
 
+def _lock_holds(survey: Survey, lock: str) -> bool:
+    """Whether the kept ``lock`` locks one ``fastapi`` version, which is what the lock note is about."""
+    try:
+        locked_versions(survey.root / lock, ("fastapi",), survey.root)
+    except PinError:
+        return False
+    return True
+
+
 def detect_backend(survey: Survey) -> Iterable[Row[Any]]:
     """``[backend]``, and with it proven and ``[docs]`` proven, the ``route_prefixes`` the analysis applies to
     every route."""
@@ -1144,7 +1153,7 @@ def detect_backend(survey: Survey) -> Iterable[Row[Any]]:
         # unless the kept table sets lock.
         if isinstance(row.finding, LeftOut):
             row = replace(row, finding=Absent(), notes=())
-        elif kept.lock is not None:
+        elif kept.lock is not None and _lock_holds(survey, kept.lock):
             row = replace(row, notes=())
     yield row
     docs = next((r for r in survey.rows if r.label == "docs" and isinstance(r.finding, Proven)), None)

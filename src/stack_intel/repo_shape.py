@@ -12,7 +12,6 @@ summary, its notes and ``place``, which puts a value into a config.
 
 from __future__ import annotations
 
-import posixpath
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -82,12 +81,6 @@ def empty_config(path: Path, display: str = CONFIG_REL) -> Config:
 _DOCS_DIR = "docs"
 
 
-def _project(config_rel: str) -> str:
-    """The directory a site config belongs to: above its ``.vitepress`` or ``.vuepress`` directory."""
-    directory = posixpath.dirname(config_rel)
-    return posixpath.dirname(directory) if posixpath.basename(directory) in (".vitepress", ".vuepress") else directory
-
-
 def _site_roots(survey: Survey, paths: Sequence[str]) -> tuple[list[str], list[tuple[str, str]]]:
     """The source roots of the docs sites outside ``docs/`` that hold Markdown, and a note for each site
     whose source root cannot be read, with the directory of the site's files it is about."""
@@ -98,7 +91,7 @@ def _site_roots(survey: Survey, paths: Sequence[str]) -> tuple[list[str], list[t
             data = read_regular_file(survey.root / rel, survey.root)
         except OSError as exc:
             note = f"{rel}: the site's config cannot be read ({type(exc).__name__}); its pages are not in scope"
-            notes.append((_project(rel), note))
+            notes.append((doc_sites.project_dir(rel), note))
             continue
         site_config = doc_sites.parse_site_config(rel, data)
         try:
@@ -136,6 +129,15 @@ def _other_markdown_dirs(paths: Iterable[str], scope: Sequence[str]) -> list[str
     return sorted(found)
 
 
+def _covers(paths: Iterable[str], scope: Sequence[str], directory: str) -> bool:
+    """Whether ``scope`` takes in every Markdown file under ``directory``."""
+    return all(
+        matches_any(rel, scope)
+        for rel in paths
+        if is_markdown(rel) and (not directory or rel.startswith(f"{directory}/"))
+    )
+
+
 def _place_docs(config: Config, docs: DocsConfig) -> Config:
     return replace(config, docs=docs)
 
@@ -149,15 +151,7 @@ def detect_docs(survey: Survey) -> Iterable[Row[DocsConfig]]:
     site_roots, site_notes = _site_roots(survey, paths)
     scope.extend(f"{root}/**/*.md" for root in site_roots)
     kept = survey.existing.docs if survey.existing is not None else None
-    notes = [
-        note
-        for root, note in site_notes
-        if kept is None
-        or not any(
-            (not root or rel.startswith(f"{root}/")) and is_markdown(rel) and matches_any(rel, kept.scope)
-            for rel in paths
-        )
-    ]
+    notes = [note for root, note in site_notes if kept is None or not _covers(paths, kept.scope, root)]
     if other := _other_markdown_dirs(paths, scope if kept is None else kept.scope):
         notes.append(f"Markdown also under {', '.join(f'{d}/' for d in other)}: add what is documentation to scope")
     if not scope:

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from fixture_repo import hermetic_git
-from init_repos import FACTORY, OTHER_LOCK, committed_repo, snapshot
+from init_repos import FACTORY, FASTAPI_LOCK, OTHER_LOCK, committed_repo, snapshot
 
 from stack_intel import repo_init, ts_bridge
 from stack_intel.config import CONFIG_REL
@@ -173,12 +173,40 @@ def test_a_kept_lockfile_gets_no_lockfile_note(isolated: Path, capsys: pytest.Ca
     assert note not in kept_run(isolated / "again", capsys, files, FRONTEND + 'lockfile = "web/yarn.lock"\n')
 
 
-def test_the_backend_lock_note_stays_until_the_kept_backend_sets_a_lock(
+def test_the_backend_lock_note_stays_until_the_kept_lock_locks_fastapi(
     isolated: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     note = "no uv.lock at or above"
     assert note in kept_run(isolated, capsys, ONE_APP, BACKEND)
-    with_lock = {**ONE_APP, "uv.lock": OTHER_LOCK}
-    assert "uv.lock does not lock one fastapi version" in kept_run(isolated / "b", capsys, with_lock, BACKEND)
-    out = kept_run(isolated / "c", capsys, with_lock, BACKEND + 'lock = "uv.lock"\n')
-    assert "does not lock one fastapi" not in out and note not in out
+    other = {**ONE_APP, "uv.lock": OTHER_LOCK}
+    lock = BACKEND + 'lock = "uv.lock"\n'
+    assert "uv.lock does not lock one fastapi version" in kept_run(isolated / "b", capsys, other, lock)
+    out = kept_run(isolated / "c", capsys, {**ONE_APP, "uv.lock": FASTAPI_LOCK}, lock)
+    assert "lock one fastapi" not in out and note not in out
+
+
+ROOT_SITE = {
+    ".vitepress/config.ts": "export default { title: 'x' }\n",
+    "README.md": "# Shop\n",
+    "index.md": "# Home\n",
+    "api.md": "# Api\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("scope", "noted"),
+    [('["README.md"]', True), ('["*.md"]', False)],
+    ids=["partial", "full"],
+)
+def test_a_root_site_note_stays_until_the_kept_scope_covers_every_page(
+    isolated: Path, capsys: pytest.CaptureFixture[str], scope: str, noted: bool
+) -> None:
+    out = kept_run(isolated, capsys, ROOT_SITE, f"[docs]\nscope = {scope}\n")
+    assert ("VitePress site at the repository root" in out) is noted
+
+
+def test_the_kept_tsconfig_that_is_not_json_is_noted(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    files = {**FILES, "web/tsconfig.json": "{ broken\n"}
+    out = kept_run(isolated, capsys, files, FRONTEND.lstrip())
+    assert "Notes on the kept config\n  frontend" in out and "web/tsconfig.json" in out
+    assert "frontend: pick one" not in out and "TypeScript projects" not in out
