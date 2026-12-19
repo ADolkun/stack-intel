@@ -81,18 +81,18 @@ def test_the_lines_per_site_kind() -> None:
         'v= how=; { read -r v how <"$m"; } 2>/dev/null; case $how in '
         "locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='\"$v\";; "
         'unlocked) set -- uvx --offline -p 3.14 stack-intel=="$v";; '
-        "*) set -- uvx --offline -p 3.14 'stack-intel[locked]';; esac"
+        "*) false;; esac"
     )
     assert L.pick == pick
     assert (
         L.hook("hook stop")
-        == f'command -v uvx >/dev/null 2>&1 || exit 0; {RECORD}; {pick}; {NOTE}; "$@" hook stop; exit 0'
+        == f'command -v uvx >/dev/null 2>&1 || exit 0; {RECORD}; {pick} || exit 0; {NOTE}; "$@" hook stop; exit 0'
     )
     assert L.session_start("hook session-start") == (
-        f'command -v uvx >/dev/null 2>&1 || exit 0; {RECORD}; {pick}; {NOTE}; "$@" hook session-start; {L.refresh}; '
-        "exit 0"
+        f'command -v uvx >/dev/null 2>&1 || exit 0; {RECORD}; {pick} && {{ {NOTE}; "$@" hook session-start; }}; '
+        f"{L.refresh}; exit 0"
     )
-    ready = f'{pick}; "$@" --version >/dev/null 2>&1 || {{ {{ {L.fetch}; }} >/dev/null 2>&1; {pick}; "$@" --version >/dev/null 2>&1; }}'
+    ready = f'{pick} && "$@" --version >/dev/null 2>&1 || {{ {{ {L.fetch}; }} >/dev/null 2>&1; {pick} && "$@" --version >/dev/null 2>&1; }}'
     assert L.ready == ready
     assert L.mcp() == [
         "-c",
@@ -256,6 +256,7 @@ def test_every_line_starts_when_path_holds_only_an_older_python(tmp_path: Path) 
         ),
     ):
         write(bin_dir / name, body).chmod(0o755)
+    write(tmp_path / "cache" / "latest-3.14", "1.0.0 locked\n")
     lines = {
         "hook": L.hook("hook post-edit"),
         "session": L.session_start("hook session-start"),
@@ -282,13 +283,33 @@ def test_without_uv_a_hook_is_silent(tmp_path: Path) -> None:
 NOTE_101 = "stack-intel 1.0.1: its locked dependencies could not be installed; running it unlocked\n"
 
 
-def test_a_hook_is_silent_before_the_first_download(fake_uvx: Path, tmp_path: Path) -> None:
-    out = sh(L.hook("hook post-edit"), fake_uvx, tmp_path)
-    assert (out.returncode, out.stdout, out.stderr) == (
-        0,
-        "",
-        "error: network disabled: --offline -p 3.14 stack-intel[locked] hook post-edit\n",
-    )
+@pytest.mark.parametrize("cached", [(), ("locked-1.0.0",)], ids=["empty", "older-release-cached"])
+def test_before_the_first_record_a_hook_is_silent_and_runs_no_cached_release(
+    fake_uvx: Path, tmp_path: Path, cached: tuple[str, ...]
+) -> None:
+    """uv's cache can hold any older release, which wrote no record (0.3.0rc6 and earlier), so a hook runs
+    nothing; SessionStart only fetches, in the background."""
+    log, record = tmp_path / "uvx.log", tmp_path / "cache" / "latest-3.14"
+    fake_uvx_script.cache(log, *cached)
+    edit = sh(L.hook("hook post-edit"), fake_uvx, tmp_path)
+    assert (edit.returncode, edit.stdout, edit.stderr) == (0, "", "")
+    assert not log.exists(), "no uvx call"
+    start = sh(L.session_start("hook session-start"), fake_uvx, tmp_path)
+    assert (start.returncode, start.stdout, start.stderr) == (0, "", "")
+    wait_for(record, "1.0.1 locked\n")
+    assert fake_uvx_script.calls(log) == [fake_uvx_script.learn_call(), "-p 3.14 stack-intel[locked]==1.0.1 --version"]
+
+
+def test_when_uvs_cache_no_longer_holds_the_recorded_release(fake_uvx: Path, tmp_path: Path) -> None:
+    """A cleaned uv cache: a hook runs the recorded version, which uv cannot start offline, so it prints
+    nothing and exits 0; the git hooks and the MCP server fetch it again in the foreground and run it."""
+    record = write(tmp_path / "cache" / "latest-3.14", "1.0.1 locked\n")
+    edit = sh(L.hook("hook post-edit"), fake_uvx, tmp_path)
+    assert (edit.returncode, edit.stdout) == (0, "")
+    assert "network disabled" in edit.stderr, "uv's own error"
+    git = sh(L.git_hook("doc-check"), fake_uvx, tmp_path)
+    assert git.stdout == "ran locked 1.0.1: --offline -p 3.14 stack-intel[locked]==1.0.1 doc-check\n"
+    assert record.read_text() == "1.0.1 locked\n"
 
 
 def test_ci_runs_the_newest_release_locked(fake_uvx: Path, tmp_path: Path) -> None:
@@ -330,7 +351,7 @@ def test_the_offline_lines_run_what_the_last_refresh_found_never_an_older_cached
     log, record = tmp_path / "uvx.log", tmp_path / "cache" / "latest-3.14"
     fake_uvx_script.cache(log, "locked-1.0.0")
     start = sh(L.session_start("hook session-start"), fake_uvx, tmp_path, LOCKED_FAILS="1")
-    assert start.stdout == "ran locked 1.0.0: --offline -p 3.14 stack-intel[locked] hook session-start\n"
+    assert (start.stdout, start.stderr) == ("", ""), "no record yet, and 1.0.0 is older than the newest"
     wait_for(record, "1.0.1 unlocked\n")
     edit = sh(L.hook("hook post-edit"), fake_uvx, tmp_path, LOCKED_FAILS="1")
     assert (edit.stdout, edit.stderr) == (
@@ -343,11 +364,11 @@ def test_the_offline_lines_run_what_the_last_refresh_found_never_an_older_cached
     assert server.stderr == NOTE_101
     replaced(record, before)
     assert record.read_text() == "1.0.1 unlocked\n", "the server's own refresh has finished"
-    assert len(fake_uvx_script.calls(log)) == 10
+    assert len(fake_uvx_script.calls(log)) == 9
     fixed = sh(L.session_start("hook session-start"), fake_uvx, tmp_path)
     assert fixed.stdout.startswith("ran unlocked 1.0.1:"), "the record holds until a refresh finds the locked set"
     wait_for(record, "1.0.1 locked\n")
-    assert len(fake_uvx_script.calls(log)) == 13
+    assert len(fake_uvx_script.calls(log)) == 12
     assert sh(L.hook("hook stop"), fake_uvx, tmp_path).stdout == (
         "ran locked 1.0.1: --offline -p 3.14 stack-intel[locked]==1.0.1 hook stop\n"
     )
@@ -448,7 +469,7 @@ def test_the_mcp_server_downloads_the_newest_release_when_nothing_is_cached(fake
         "ran locked 1.0.1: --offline -p 3.14 stack-intel[locked]==1.0.1 mcp\n",
         "",
     )
-    assert len(fake_uvx_script.calls(tmp_path / "uvx.log", 7)) == 7, "the server's refresh has run"
+    assert len(fake_uvx_script.calls(tmp_path / "uvx.log", 6)) == 6, "the server's refresh has run"
     wait_for(tmp_path / "cache" / "latest-3.14", "1.0.1 locked\n")
     (tmp_path / "cache" / "latest-3.14").unlink()
     (tmp_path / "uvx.log.cache" / "locked-1.0.1").unlink()
@@ -727,8 +748,8 @@ def test_an_unlocked_launcher_naming_no_release_is_inits_on_a_line_of_its_own() 
 
 def test_a_pin_on_the_same_line_as_inits_entry_in_a_json_file_is_not_moved() -> None:
     moved = launcher.move(ONE_LINE, P)
-    assert "uvx stack-intel@0.3.0 mcp" in moved and L.offline not in moved
-    assert P.offline in moved
+    assert "uvx stack-intel@0.3.0 mcp" in moved and "-p 3.14" not in moved
+    assert "--offline -p 3.15" in moved
     assert "uvx stack-intel@0.3.0 mcp" in launcher.without_launchers(ONE_LINE)
 
 

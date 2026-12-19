@@ -10,7 +10,7 @@ latest release online. ``init`` writes a launcher only when it can stand behind 
 - the launcher starts (``prove``: one ``L --version``, which also fills uv's cache, so the hooks work from the
   first edit).
 
-The line builders give each caller's behaviour when uv is missing, or offline before the first download: hooks
+The line builders give each caller's behaviour when uv is missing, or offline before the first fetch: hooks
 stay silent, git hooks pass with a note, the MCP server serves the latest release unlocked with a warning, CI
 fails. When the newest release's locked set cannot be installed (a yanked pin, a pin with no wheel for the
 Python, or the user's own ``UV_CONSTRAINT``), every line runs that release unlocked, with a note.
@@ -128,8 +128,10 @@ class Launcher:
     No line runs a release older than the newest it can know of: an online line asks the index for the newest
     version (``U --version``, unlocked, which does not backtrack to an older release when that version's
     locked set cannot be installed) and runs exactly that version, locked, else unlocked with a note; an
-    offline line runs the version the last fetch recorded, locked or unlocked as it found, and the newest
-    locked release in uv's cache only before the first record.
+    offline line runs the version the last fetch recorded, locked or unlocked as it found. Before the first
+    record it runs nothing it finds in uv's cache, which can hold any older release (0.3.0rc6 and earlier wrote
+    no record): it fetches first where it may wait (the MCP server, the git hooks), else stays silent, as when
+    nothing is cached.
 
     The record is per ``-p``, not per uv configuration: two repositories on the same Python whose uv
     configurations differ (a constraint in one) can flip it between locked and unlocked. Each line still runs
@@ -162,7 +164,9 @@ class Launcher:
 
     @property
     def offline(self) -> str:
-        """``L_off``: the newest release whose locked set is in uv's cache; it never downloads."""
+        """``L_off``: the newest release whose locked set is in uv's cache; it never downloads. No line ``init``
+        writes runs it, since that release can be older than the newest; ``move`` gives it to an offline launcher
+        someone wrote into a line of their own, which reads no record."""
         return self.spelled(offline=True)
 
     @property
@@ -211,31 +215,34 @@ class Launcher:
     @property
     def pick(self) -> str:
         """The offline launcher, in ``"$@"``: the recorded version, locked or unlocked as recorded, with the
-        version in ``$v`` and the form in ``$how``; ``L_off`` before the first record."""
+        version in ``$v`` and the form in ``$how``. Fails, setting nothing, before the first record."""
         return (
             'v= how=; { read -r v how <"$m"; } 2>/dev/null; case $how in '
             f"locked) set -- {self.learned(offline=True)};; "
             f"unlocked) set -- {self.learned(offline=True, locked=False)};; "
-            f"*) set -- {self.offline};; esac"
+            "*) false;; esac"
         )
 
     @property
     def ready(self) -> str:
         """``WARM``: succeeds when the offline launcher starts, from the cache or after one ``FETCH``."""
         probe = '"$@" --version >/dev/null 2>&1'
-        return f"{self.pick}; {probe} || {{ {{ {self.fetch}; }} >/dev/null 2>&1; {self.pick}; {probe}; }}"
+        return f"{self.pick} && {probe} || {{ {{ {self.fetch}; }} >/dev/null 2>&1; {self.pick} && {probe}; }}"
 
     def hook(self, args: str) -> str:
-        """An edit-time hook (PostToolUse, Stop): silent and exit 0 without uv or before the first download;
+        """An edit-time hook (PostToolUse, Stop): silent and exit 0 without uv or before the first record;
         it never goes online."""
-        return f'command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick}; {_NOTE}; "$@" {args}; exit 0'
+        return (
+            f'command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick} || exit 0; {_NOTE}; "$@" {args}; '
+            "exit 0"
+        )
 
     def session_start(self, args: str) -> str:
-        """The SessionStart hook: as ``hook``, then ``REFRESH`` on every start, so the session's later hooks
-        and the next session run the latest release."""
+        """The SessionStart hook: as ``hook``, then ``REFRESH`` on every start, also before the first record,
+        so the session's later hooks and the next session run the latest release."""
         return (
-            f"command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick}; {_NOTE}; "
-            f'"$@" {args}; {self.refresh}; exit 0'
+            f"command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick} && {{ {_NOTE}; "
+            f'"$@" {args}; }}; {self.refresh}; exit 0'
         )
 
     def mcp(self, args: str = "mcp") -> list[str]:
@@ -258,7 +265,7 @@ class Launcher:
             check = f"out=$({check} 2>&1) || {{ printf '%s\\n' \"$out\"; exit 1; }}"
         return (
             f"{self.record}; {self.ready} || {{ echo 'stack-intel: could not start (no uv, or offline before the first "
-            f"download); skipped'; exit 0; }}; {self.refresh}; {_NOTE}; {check}"
+            f"fetch); skipped'; exit 0; }}; {self.refresh}; {_NOTE}; {check}"
         )
 
     def ci(self, args: str) -> str:
