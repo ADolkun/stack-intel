@@ -99,7 +99,13 @@ A release that uvx started from its cache some other way (an agent's shell, an o
 
 ## MCP client entry
 
-`init` registers the server in the repository's `.mcp.json` (Claude Code, Copilot CLI), and in `.github/mcp.json` (Copilot CLI) and `.vscode/mcp.json` (VS Code, as `servers` with `"type": "stdio"`) when they exist. Copilot CLI reads `.mcp.json` and `.github/mcp.json` from the working directory up to the repository root, not `.vscode/mcp.json`, and only once you trust the folder; where a directory has a `.mcp.json`, it ignores that directory's `.github/mcp.json` (`copilot help mcp` says so). So `init` creates `.mcp.json` only when there is no `.github/mcp.json`: creating it beside one would take every server the team keeps there away from Copilot CLI. Claude Code reads only `.mcp.json`, so whenever a `.github/mcp.json` is there and `.mcp.json` ends up without the server (`init` created none, or could not edit one of the two files), Next gives the line that adds it to Claude Code, once per clone, from the repository root, with the entry below inline as one JSON string quoted for `sh`:
+`init` registers the server in the repository's `.mcp.json` (Claude Code, Copilot CLI), and in `.github/mcp.json` (Copilot CLI) and `.vscode/mcp.json` (VS Code, as `servers` with `"type": "stdio"`) when they exist. Copilot CLI reads `.mcp.json` and `.github/mcp.json` from the working directory up to the repository root, not `.vscode/mcp.json`, and only once you trust the folder; where a directory has a `.mcp.json`, it ignores that directory's `.github/mcp.json` (`copilot help mcp` says so). So `init` creates `.mcp.json` only when there is no `.github/mcp.json`: creating it beside one would take every server the team keeps there away from Copilot CLI. Claude Code reads only `.mcp.json`, so whenever a `.github/mcp.json` is there and `.mcp.json` ends up without the server (`init` created none, or could not edit one of the two files), Next gives the line that adds it to Claude Code, once per clone, from the repository root. Where `.github/mcp.json` holds the entry, the line reads it from there, so a teammate who runs it later gets the launcher committed then:
+
+```sh
+claude mcp remove -s local stack-intel 2>/dev/null; claude mcp add-json -s local stack-intel "$(uv run --no-project python -c 'import json; print(json.dumps(json.load(open(".github/mcp.json"))["mcpServers"]["stack-intel"]))')"
+```
+
+(with `["stack-intel"]` alone for a file that is a bare map of servers). Where neither file holds it, the line carries the entry below inline, as one JSON string quoted for `sh`:
 
 ```sh
 claude mcp remove -s local stack-intel 2>/dev/null; claude mcp add-json -s local stack-intel '<the stack-intel entry below, as one line of JSON>'

@@ -304,18 +304,27 @@ def _hides_copilot(setup: Setup) -> bool:
     return setup.text(agent_json.COPILOT_MCP) is not None
 
 
-def _claude_step(setup: Setup, at: Launcher, in_copilot: bool) -> str:
+def _claude_step(setup: Setup, at: Launcher, copilot: str | None, in_copilot: bool) -> str:
     """How each person gives Claude Code, which reads only ``.mcp.json``, the server when that file does not
-    hold it beside a ``.github/mcp.json``: their own entry, or one ``.mcp.json`` both read. ``in_copilot``: the
-    server is in ``.github/mcp.json``. The remove first makes the line a re-run too, after the launcher moves
-    (``add-json`` refuses a name that is there; ``remove`` of one that is not fails, silenced)."""
-    entry = shlex.quote(json.dumps(TEMPLATES["mcp"](at), ensure_ascii=False))
+    hold it beside a ``.github/mcp.json`` (``copilot``, as the run leaves it): their own entry, or one
+    ``.mcp.json`` both read. ``in_copilot``: a stack-intel server is in ``.github/mcp.json``. Where ``.github/mcp.json`` holds the entry as plain JSON, the line reads it from
+    there, so a teammate who runs it later gets the launcher committed then; else the entry is inline. The remove
+    first makes the line a re-run too (``add-json`` refuses a name that is there; ``remove`` of one that is not
+    fails, silenced)."""
+    data = json_splice.at(copilot, ()) if copilot is not None else None
+    keys = (*_COPILOT.servers_path(data), SERVER)
+    if json_splice.lookup(data, keys) is not None:
+        path = "".join(f"[{json.dumps(key)}]" for key in keys)
+        read = f"import json; print(json.dumps(json.load(open({json.dumps(_COPILOT.rel)})){path}))"
+        entry = f'"$(uv run --no-project python -c {shlex.quote(read)})"'
+    else:
+        entry = shlex.quote(json.dumps(TEMPLATES["mcp"](at), ensure_ascii=False))
     command = f"  claude mcp remove -s local {SERVER} 2>/dev/null; claude mcp add-json -s local {SERVER} {entry}"
     if setup.text(agent_json.CLAUDE_MCP) is not None:
         return (
             f"init could not add the stack-intel server to {agent_json.CLAUDE_MCP} (see Notes), the only file "
-            f"Claude Code reads MCP servers from. Fix it and run {launcher.UPGRADE} again, or each person adds it once per clone, "
-            f"from the repository root:\n{command}"
+            f"Claude Code reads MCP servers from. Fix it and run {launcher.UPGRADE} again, or each person adds it "
+            f"once per clone, from the repository root:\n{command}"
         )
     where = (
         f"so init put the stack-intel server in {agent_json.COPILOT_MCP} and created no {agent_json.CLAUDE_MCP}"
@@ -384,7 +393,9 @@ class McpPiece:
             return any(_runs_stack_intel(name, server) for name, server in servers.items())
 
         if adding and setup.text(_COPILOT.rel) is not None and not holds(MCP_FILES[0]):
-            setup.next_steps.append(_claude_step(setup, at, holds(_COPILOT)))
+            setup.next_steps.append(
+                _claude_step(setup, at, planned.get(_COPILOT.rel, setup.text(_COPILOT.rel)), holds(_COPILOT))
+            )
         return changes
 
     def finish(self, setup: Setup) -> Sequence[str]:

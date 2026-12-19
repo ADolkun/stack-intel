@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import fake_uvx as fake_uvx_script
@@ -172,19 +173,22 @@ def test_the_copilot_and_vscode_files_get_the_server_only_when_they_exist(
 CLAUDE_COMMAND = "claude mcp remove -s local stack-intel 2>/dev/null; claude mcp add-json -s local stack-intel "
 
 
-def _claude_entry(out: str, tmp_path: Path) -> object:
-    """The entry the Next step's line gives Claude Code, run by sh against a ``claude`` that fails to remove a
-    server that is not there, as Claude Code's does, and prints what it is asked to add."""
+READ_COMMITTED = '"$(uv run --no-project python -c \'import json; print(json.dumps(json.load(open(".github/mcp.json"))'
+
+
+def _claude_entry(out: str, repo: Path) -> object:
+    """The entry the Next step's line gives Claude Code, run by sh from the repository root against a ``claude``
+    that fails to remove a server that is not there, as Claude Code's does, and prints what it is asked to add;
+    ``uv run --no-project python`` is this interpreter."""
     line = next(line.strip() for line in out.splitlines() if line.strip().startswith("claude mcp "))
     assert line.startswith(CLAUDE_COMMAND)
-    bin_dir = tmp_path / "fake-bin"
-    fake = write(
-        bin_dir / "claude",
-        '#!/bin/sh\nif [ "$3" = remove ]; then echo "No MCP server named $5" >&2; exit 1; fi\nprintf %s "$6"\n',
-    )
-    fake.chmod(0o755)
+    bin_dir = repo.parent / "fake-bin"
+    claude = '#!/bin/sh\nif [ "$3" = remove ]; then echo "No MCP server named $5" >&2; exit 1; fi\nprintf %s "$6"\n'
+    uv = f'#!/bin/sh\n[ "$1 $2 $3" = "run --no-project python" ] || exit 9\nshift 3\nexec "{sys.executable}" "$@"\n'
+    for name, script in (("claude", claude), ("uv", uv)):
+        write(bin_dir / name, script).chmod(0o755)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-    ran = subprocess.run(["sh", "-c", line], capture_output=True, text=True, check=True, env=env)
+    ran = subprocess.run(["sh", "-c", line], cwd=repo, capture_output=True, text=True, check=True, env=env)
     assert ran.stderr == ""
     return json.loads(ran.stdout)
 
@@ -215,7 +219,11 @@ def test_a_copilot_file_alone_gets_the_server_and_no_mcp_json_hides_it(
     assert "so init put the stack-intel server in .github/mcp.json and created no .mcp.json" in out
     uses = f"runs the hooks in {SETTINGS} (release 1.0.115 or later) and starts the stack-intel MCP server in "
     assert COPILOT_STEP.format(uses=f"{uses}.github/mcp.json") in out
-    assert _claude_entry(out, tmp_path) == wiring_json.mcp_entry(L)
+    assert READ_COMMITTED in out
+    entry = _claude_entry(out, repo)
+    assert entry == wiring_json.mcp_entry(L)
+    committed = data(repo, ".github/mcp.json")
+    assert entry == committed.get("mcpServers", committed)["stack-intel"]
 
 
 def test_without_hooks_the_copilot_step_names_no_release(
@@ -234,7 +242,8 @@ def test_a_copilot_file_init_cannot_edit_gets_the_claude_step_with_the_entry(
     out = set_up_twice(repo, capsys, "--skip", "hooks")
     assert read(repo, ".github/mcp.json") == copilot and not (repo / ".mcp.json").exists()
     assert "and init could not add the stack-intel server to .github/mcp.json (see Notes)" in out
-    assert _claude_entry(out, tmp_path) == wiring_json.mcp_entry(L)
+    assert READ_COMMITTED not in out, "the entry is in no file to read, so it is inline"
+    assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
     assert "GitHub Copilot CLI" not in out
 
 
