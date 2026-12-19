@@ -7,11 +7,12 @@ from pathlib import Path
 
 import pytest
 from fake_repo_files import repo_files_on_disk
-from fixture_repo import write
+from fixture_repo import git_init, hermetic_git, write
 
 from stack_intel import agent_files
 from stack_intel.agent_json import _input_refs, strip_jsonc
 from stack_intel.config import AgentsConfig
+from stack_intel.repo_files import list_repo_files
 
 
 def lines(root: Path) -> list[str]:
@@ -309,6 +310,110 @@ def test_a_copilot_mcp_json_with_no_mcp_servers_and_no_bare_map_loads_no_server(
     write(tmp_path / ".github/mcp.json", text)
     assert lines(tmp_path) == [
         ".github/mcp.json:1: Copilot CLI loads no server from this file: it has no 'mcpServers' object"
+    ]
+
+
+IGNORED = (
+    ".github/mcp.json:1: Copilot CLI ignores this file, as the repository root has a .mcp.json"
+    " (move its servers into .mcp.json and delete this file)"
+)
+CLAUDE_OK = '{"mcpServers": {"a": {"command": "uv"}}}'
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{\n  "servers": {\n    "github": {"type": "http", "url": "https://api.githubcopilot.com/mcp/"}\n  }\n}\n',
+        '{"inputs": []}',
+        '{"mcpServers": {"a": {"type": "stdio"}}}',
+        '{"mcpServers": {"a": {"type": null, "command": "x"}}}',
+        '{"mcpServers": "x"}',
+        "[]",
+        '{"mcpServers": ',
+        '{"mcpServers": {"a": {"command": "uv"}}}',
+        "{}",
+    ],
+    ids=[
+        "vscode-keyed",
+        "no-mcp-servers",
+        "no-command",
+        "type-not-a-string",
+        "mcp-servers-not-an-object",
+        "not-an-object",
+        "invalid-json",
+        "valid",
+        "no-keys",
+    ],
+)
+def test_a_copilot_mcp_json_beside_an_mcp_json_is_one_finding_that_copilot_ignores_it(
+    tmp_path: Path, text: str
+) -> None:
+    """Copilot CLI 1.0.129 reads ``.mcp.json``, else ``.github/mcp.json``, per directory: with both at the
+    root it lists only the servers of ``.mcp.json``, so no rule about this file's content applies."""
+    write(tmp_path / ".mcp.json", CLAUDE_OK)
+    write(tmp_path / ".github/mcp.json", text)
+    assert lines(tmp_path) == [IGNORED]
+
+
+@pytest.mark.parametrize(
+    ("claude", "claude_findings"),
+    [
+        ("", []),
+        ('{"mcpServers": ', [".mcp.json:1: invalid JSON: Expecting value; Claude Code cannot read the file"]),
+        (
+            '{"servers": {"a": {"command": "uv"}}}',
+            [".mcp.json:1: Claude Code and Copilot CLI load " + VSCODE_KEYED],
+        ),
+    ],
+    ids=["blank", "invalid-json", "vscode-keyed"],
+)
+def test_any_mcp_json_hides_the_copilot_mcp_json(tmp_path: Path, claude: str, claude_findings: list[str]) -> None:
+    """Copilot CLI 1.0.129 skips a blank, malformed or ``servers``-keyed ``.mcp.json`` with a warning and
+    still ignores ``.github/mcp.json``: the file's existence decides."""
+    write(tmp_path / ".mcp.json", claude)
+    write(tmp_path / ".github/mcp.json", '{"mcpServers": {"a": {"command": "uv"}}}')
+    assert lines(tmp_path) == [IGNORED, *claude_findings]
+
+
+def test_a_blank_copilot_mcp_json_beside_an_mcp_json_is_not_reported(tmp_path: Path) -> None:
+    write(tmp_path / ".mcp.json", CLAUDE_OK)
+    write(tmp_path / ".github/mcp.json", "\n")
+    assert lines(tmp_path) == []
+
+
+def test_a_copilot_mcp_json_alone_still_gets_its_copilot_findings(tmp_path: Path) -> None:
+    write(tmp_path / ".github/mcp.json", '{"servers": {"a": {"command": "uv"}}}')
+    assert lines(tmp_path) == [f".github/mcp.json:1: Copilot CLI loads {VSCODE_KEYED}"]
+
+
+def test_an_mcp_json_alone_still_gets_its_findings(tmp_path: Path) -> None:
+    write(tmp_path / ".mcp.json", '{"mcpServers": {"a": {"url": "https://example.com/mcp"}}}')
+    assert lines(tmp_path) == [
+        ".mcp.json:1: MCP server 'a' has a url but no type; Claude Code reads it as a stdio server and skips it"
+        ' (add "type": "http")'
+    ]
+
+
+def test_an_mcp_json_in_a_subdirectory_does_not_hide_the_root_copilot_mcp_json(tmp_path: Path) -> None:
+    """Copilot CLI looks per directory: started in ``sub/`` it loads ``sub/.mcp.json`` and the root's
+    ``.github/mcp.json`` both."""
+    write(tmp_path / "sub/.mcp.json", CLAUDE_OK)
+    write(tmp_path / ".github/mcp.json", '{"servers": {"a": {"command": "uv"}}}')
+    assert lines(tmp_path) == [f".github/mcp.json:1: Copilot CLI loads {VSCODE_KEYED}"]
+
+
+def test_a_git_ignored_mcp_json_does_not_hide_the_copilot_mcp_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A clone has no ignored ``.mcp.json``, so Copilot CLI reads the committed ``.github/mcp.json`` there."""
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    write(root / ".gitignore", ".mcp.json\n")
+    write(root / ".mcp.json", CLAUDE_OK)
+    write(root / ".github/mcp.json", '{"servers": {"a": {"command": "uv"}}}')
+    report = agent_files.check(root, AgentsConfig(), list_repo_files(root))
+    assert [f"{f.file}:{f.line}: {f.message}" for f in report.findings] == [
+        f".github/mcp.json:1: Copilot CLI loads {VSCODE_KEYED}"
     ]
 
 

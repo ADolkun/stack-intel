@@ -130,7 +130,13 @@ def test_every_conventional_location_is_found_without_configuration(tmp_path: Pa
     for rel, text in files.items():
         put(tmp_path, rel, text)
     report = agent_files.check(tmp_path, DEFAULT, repo_files_on_disk(tmp_path))
-    assert report.findings == []
+    assert [(f.file, f.message) for f in report.findings] == [
+        (
+            ".github/mcp.json",
+            "Copilot CLI ignores this file, as the repository root has a .mcp.json"
+            " (move its servers into .mcp.json and delete this file)",
+        )
+    ]
     assert report.files == tuple(sorted(files))
 
 

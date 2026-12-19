@@ -1,7 +1,12 @@
 """The agents' JSON files: the three MCP server configs and Copilot's hooks.
 
 - ``.mcp.json`` (Claude Code, Copilot CLI): an object with an ``mcpServers`` object.
-- ``.github/mcp.json`` (Copilot CLI): ``mcpServers``, or a bare map of servers.
+- ``.github/mcp.json`` (Copilot CLI): ``mcpServers``, or a bare map of servers. Copilot CLI reads
+  ``.mcp.json``, else ``.github/mcp.json``, in each directory from the working directory up to the
+  repository root, so beside a root ``.mcp.json`` this file is ignored whole (Copilot CLI 1.0.129, even
+  when that ``.mcp.json`` is blank or malformed): one finding for the file, and no rule about its content.
+  The cloud agent takes its servers from the repository's settings and VS Code from ``.vscode/mcp.json``
+  and ``.mcp.json``, so no other reader gives the file a use.
 - Without ``mcpServers``, Copilot CLI reads a file as a bare map only when a top-level value is an object
   with a ``command`` or ``url`` (``bare_map``), and loads no server otherwise: a finding for the file. In
   either file, a ``servers`` object in place of ``mcpServers`` is VS Code's key (``vscode_keyed``): a
@@ -49,6 +54,10 @@ SETTINGS = ".claude/settings.json"
 
 _LOCAL_TYPES = frozenset({"stdio", "local"})
 _REMOTE_TYPES = frozenset({"http", "streamable-http", "sse", "ws"})
+_IGNORED = (
+    f"Copilot CLI ignores this file, as the repository root has a {CLAUDE_MCP}"
+    f" (move its servers into {CLAUDE_MCP} and delete this file)"
+)
 _VSCODE_KEY = "its servers are under VS Code's 'servers' key (rename it to 'mcpServers')"
 _INPUT_REF = re.compile(r"\$\{input:([^}]*)\}")
 _HOOK_COMMAND_KEYS = frozenset({"command", "bash", "powershell"})
@@ -311,7 +320,11 @@ def check_claude_mcp(text: str, findings: list[Finding]) -> None:
     _check_servers(source, servers, "mcpServers", findings, "Claude Code reads it as a stdio server and skips it")
 
 
-def check_copilot_mcp(text: str, findings: list[Finding]) -> None:
+def check_copilot_mcp(text: str, findings: list[Finding], *, beside_claude_mcp: bool) -> None:
+    if beside_claude_mcp:
+        if text.strip():
+            findings.append(finding(COPILOT_MCP, 1, COPILOT_MCP, _IGNORED))
+        return
     loaded = _load(COPILOT_MCP, text, findings, jsonc=True, reader="Copilot CLI", blank_ok=True)
     if loaded is None:
         return

@@ -534,7 +534,10 @@ def check(repo_root: Path, agents: AgentsConfig, files: RepoFiles) -> AgentRepor
 
     json_checks = (
         (agent_json.CLAUDE_MCP, agent_json.check_claude_mcp),
-        (agent_json.COPILOT_MCP, agent_json.check_copilot_mcp),
+        (
+            agent_json.COPILOT_MCP,
+            functools.partial(agent_json.check_copilot_mcp, beside_claude_mcp=agent_json.CLAUDE_MCP in visible),
+        ),
         (agent_json.VSCODE_MCP, agent_json.check_vscode_mcp),
     )
     for rel, check_json in json_checks:
