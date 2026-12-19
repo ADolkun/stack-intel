@@ -636,6 +636,26 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
         f"{PUSH_ALARM}import sys; from stack_intel import cli, hooks; hooks.GIVE_UP_S['{event}'] = {DEADLINE_S}; "
         f"sys.argv[1:] = ['hook', '{event}']; cli.entry()"
     )
+    probe_file = tmp_path / "probe.py"  # DEBUG-b7c1
+    probe_file.write_text(  # DEBUG-b7c1
+        "import subprocess, time\n"  # DEBUG-b7c1
+        "from stack_intel import process_group as pg\n"  # DEBUG-b7c1
+        "orig = pg._signal\n"  # DEBUG-b7c1
+        "def wrapped(group, sig):\n"  # DEBUG-b7c1
+        f"    log = open({str(tmp_path / 'signals')!r}, 'a')\n"  # DEBUG-b7c1
+        "    log.write('%f before %s group %s\\n' % (time.time(), sig.name, group))\n"  # DEBUG-b7c1
+        "    rows = subprocess.run(['ps', '-ax', '-o', 'pid,ppid,pgid,stat,command'], capture_output=True, text=True).stdout.splitlines()\n"  # DEBUG-b7c1
+        "    log.write('\\n'.join(l for l in rows if (' %s ' % group) in l or 'sleep 30' in l or 'fake-bin' in l) + '\\n')\n"  # DEBUG-b7c1
+        "    try:\n"  # DEBUG-b7c1
+        "        orig(group, sig)\n"  # DEBUG-b7c1
+        "        log.write('ok\\n')\n"  # DEBUG-b7c1
+        "    except BaseException as e:\n"  # DEBUG-b7c1
+        "        log.write('raised %r\\n' % (e,))\n"  # DEBUG-b7c1
+        "    log.close()\n"  # DEBUG-b7c1
+        "pg._signal = wrapped\n",  # DEBUG-b7c1
+        encoding="utf-8",  # DEBUG-b7c1
+    )  # DEBUG-b7c1
+    run = f"exec(open('{probe_file}').read()); " + run  # DEBUG-b7c1
     # As the documented command runs it: its `exit 0` hides the SIGKILL the run ends with.
     proc = subprocess.run(
         ["sh", "-c", f'"{sys.executable}" -c "{run}"; exit 0'],
@@ -664,6 +684,7 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
         table = subprocess.run(["ps", "-ax", "-o", "pid,ppid,pgid,stat,etime,command"], capture_output=True, text=True).stdout.splitlines()  # DEBUG-b7c1
         print("DEBUG-b7c1 started", started_pids, "table rows", len(table))  # DEBUG-b7c1
         print("DEBUG-b7c1 rows\n" + "\n".join(l for l in table if "sleep" in l or " Z" in l or "fake-bin" in l or "stack_intel" in l or l.split()[1:2] == ["1"] or l.split()[0] in map(str, started_pids)))  # DEBUG-b7c1
+        print("DEBUG-b7c1 signals\n" + (tmp_path / "signals").read_text(encoding="utf-8"))  # DEBUG-b7c1
         print("DEBUG-b7c1 pids file", pids.read_text(encoding="utf-8").split())  # DEBUG-b7c1
     assert survivors == []
 
