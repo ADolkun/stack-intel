@@ -70,7 +70,8 @@ def test_the_launcher_forms() -> None:
         "*) printf '%s\\n' \"$e\" >&2; false;; esac; };; "
         '*) uvx -p 3.15 stack-intel=="$v" --version >/dev/null 2>&1 && how=unlocked;; esac;; '
         "*) printf '%s\\n' \"$e\" >&2; false;; esac; } && "
-        'mkdir -p "${m%/*}" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m"'
+        '{ mkdir -p "${m%/*}" && printf \'%s %s\\n\' "$v" "$how" >"$m.$$" && mv -f "$m.$$" "$m" || '
+        '{ rm -f "$m.$$"; false; }; } 2>/dev/null'
     )
     assert P.refresh == f"({{ {P.fetch}; }} </dev/null >/dev/null 2>&1 &)"
 
@@ -83,12 +84,13 @@ NOTE = (
 
 
 def test_the_lines_per_site_kind() -> None:
-    pick = (
-        'v= how=; { read -r v how <"$m"; } 2>/dev/null; case $how in '
+    use = (
+        "case $how in "
         "locked) set -- uvx --offline -p 3.14 'stack-intel[locked]=='\"$v\";; "
         'unlocked) set -- uvx --offline -p 3.14 stack-intel=="$v";; '
-        "*) false;; esac"
+        "*) v=; false;; esac"
     )
+    pick = f'v= how=; {{ read -r v how <"$m"; }} 2>/dev/null; {use}'
     assert L.pick == pick
     assert (
         L.hook("hook stop")
@@ -98,16 +100,29 @@ def test_the_lines_per_site_kind() -> None:
         f'command -v uvx >/dev/null 2>&1 || exit 0; {RECORD}; {pick} && {{ {NOTE}; "$@" hook session-start; }}; '
         f"{L.refresh}; exit 0"
     )
-    ready = f'{pick} && "$@" --version >/dev/null 2>&1 || {{ {{ {L.fetch}; }} >/dev/null 2>&1; {pick} && "$@" --version >/dev/null 2>&1; }}'
+    probe = '"$@" --version >/dev/null 2>&1'
+    ready = (
+        f'r=; {pick} && {probe} || {{ r=$v; v= how=; {{ {L.fetch}; }} >/dev/null || [ -z "$how" ] || '
+        'echo "stack-intel: could not write $m; running stack-intel $v without recording it" >&2; '
+        f"{use} && {probe}; }}"
+    )
     assert L.ready == ready
+    why = (
+        'if [ -n "$r" ]; then echo "stack-intel: $r, the recorded release, does not start from uv\'s cache and '
+        'could not be fetched; one online run fetches it{end}"; else echo "stack-intel: no release is recorded '
+        'yet and the newest could not be fetched; one online run records it{end}"; fi'
+    )
     assert L.mcp() == [
         "-c",
-        f'{RECORD}; {ready} && {{ {L.refresh}; {NOTE}; exec "$@" mcp; }}; '
-        "echo 'stack-intel: no release in the cache starts; serving the latest one unlocked.' >&2; "
-        f'{L.learn} && exec uvx -p 3.14 stack-intel=="$v" mcp; exec {L.unlocked} mcp',
+        "command -v uvx >/dev/null 2>&1 || { echo 'stack-intel: uv is not installed (https://docs.astral.sh/uv/)' "
+        f'>&2; exit 1; }}; {RECORD}; {ready} && {{ {L.refresh}; {NOTE}; exec "$@" mcp; }}; '
+        f"{{ {why.format(end='')}; }} >&2; exit 1",
     ]
-    assert L.git_hook("doc-impact").startswith(f"{RECORD}; {ready} || {{ echo 'stack-intel: could not start (")
-    assert L.git_hook("doc-impact").endswith(f'; skipped\'; exit 0; }}; {L.refresh}; {NOTE}; "$@" doc-impact')
+    assert L.git_hook("doc-impact").startswith(
+        "command -v uvx >/dev/null 2>&1 || { echo 'stack-intel: uv is not installed (https://docs.astral.sh/uv/); "
+        f"skipped'; exit 0; }}; {RECORD}; {ready} || {{ {why.format(end='; skipped')}; exit 0; }}; "
+        f'{L.refresh}; {NOTE}; out=$("$@" doc-impact 2>&1); rc=$?; '
+    )
 
 
 def test_the_fetchs_refreshing_retry_moves_with_the_python_and_is_not_a_launcher_setting() -> None:
@@ -523,29 +538,84 @@ def test_the_mcp_server_downloads_the_newest_release_when_nothing_is_cached(fake
     )
 
 
-def test_the_mcp_server_serves_the_latest_release_unlocked_when_nothing_starts_offline(
-    fake_uvx: Path, tmp_path: Path
+NO_RECORD = "stack-intel: no release is recorded yet and the newest could not be fetched; one online run records it"
+NOT_CACHED = (
+    "stack-intel: 1.0.1, the recorded release, does not start from uv's cache and could not be fetched; "
+    "one online run fetches it"
+)
+
+
+@pytest.mark.parametrize("recorded", [False, True], ids=["no-record", "recorded-but-not-cached"])
+@pytest.mark.parametrize("failure", [{"FAILS": "1"}, {"UV_OFFLINE": "1"}], ids=["unreachable", "uv-offline"])
+def test_when_nothing_starts_or_fetches_the_server_exits_and_the_git_hook_skips_saying_why(
+    fake_uvx: Path, tmp_path: Path, recorded: bool, failure: dict[str, str]
 ) -> None:
-    out = sh(L.mcp()[1], fake_uvx, tmp_path, OFFLINE_FAILS="1")
-    assert out.stdout == "ran unlocked 1.0.1: -p 3.14 stack-intel==1.0.1 mcp\n"
-    assert out.stderr.endswith("stack-intel: no release in the cache starts; serving the latest one unlocked.\n")
+    """One attempt, no fallback: offline, ``@latest`` would run what uv's cached index lists, which may be an
+    older release, and with an unreachable index it waits on uv's retries again and fails."""
+    fake_uvx_script.cache(tmp_path / "uvx.log", "locked-1.0.0")
+    if recorded:
+        write(tmp_path / "cache" / "latest-3.14", "1.0.1 locked\n")
+    reason = NOT_CACHED if recorded else NO_RECORD
+    server = sh(L.mcp()[1], fake_uvx, tmp_path, **failure)
+    assert (server.returncode, server.stdout) == (1, "")
+    assert server.stderr.endswith(f"{reason}\n")
+    git = sh(L.git_hook("doc-check"), fake_uvx, tmp_path, **failure)
+    assert (git.returncode, git.stdout) == (0, f"{reason}; skipped\n")
+    assert "init" not in git.stdout, "a patch release is the cure, and it arrives by itself"
+    assert not any("1.0.0" in call for call in fake_uvx_script.calls(tmp_path / "uvx.log")), "never the cached 1.0.0"
 
 
-def test_the_mcp_server_serves_latest_unlocked_only_when_it_cannot_learn_the_version(
-    fake_uvx: Path, tmp_path: Path
-) -> None:
-    out = sh(L.mcp()[1], fake_uvx, tmp_path, OFFLINE_FAILS="1", LEARN_FAILS="1")
-    assert out.stdout == "ran unlocked 1.0.1: -p 3.14 stack-intel@latest mcp\n"
+def test_without_uv_the_git_hook_skips_and_the_server_exits_saying_so(tmp_path: Path) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    git = sh(L.git_hook("doc-check"), empty, tmp_path)
+    assert (git.returncode, git.stdout) == (
+        0,
+        "stack-intel: uv is not installed (https://docs.astral.sh/uv/); skipped\n",
+    )
+    server = sh(L.mcp()[1], empty, tmp_path)
+    assert (server.returncode, server.stderr) == (1, "stack-intel: uv is not installed (https://docs.astral.sh/uv/)\n")
 
 
-def test_a_git_hook_passes_with_a_note_when_the_launcher_cannot_start(fake_uvx: Path, tmp_path: Path) -> None:
-    line = L.git_hook("doc-impact --staged --fail-on-broken")
-    out = sh(line, fake_uvx, tmp_path, FAILS="1")
-    assert out.returncode == 0
-    assert out.stdout.startswith("stack-intel: could not start (") and out.stdout.endswith("; skipped\n")
-    assert "init" not in out.stdout, "a patch release is the cure, and it arrives by itself"
-    finding = sh(line, fake_uvx, tmp_path, CHECK_EXIT="1")
-    assert finding.returncode == 1, "the check's own exit code once the launcher starts"
+def test_when_the_record_cannot_be_written_the_fetched_release_runs_and_says_so(fake_uvx: Path, tmp_path: Path) -> None:
+    blocked = write(tmp_path / "blocked", "a file where the cache directory would be\n")
+    record = blocked / "latest-3.14"
+    for line in (L.git_hook("doc-check"), L.mcp()[1]):
+        out = sh(line, fake_uvx, tmp_path, STACK_INTEL_CACHE_DIR=str(blocked))
+        assert out.returncode == 0
+        assert out.stdout.startswith("ran locked 1.0.1: --offline -p 3.14 stack-intel[locked]==1.0.1 "), out.stdout
+        assert f"stack-intel: could not write {record}; running stack-intel 1.0.1 without recording it\n" in out.stderr
+
+
+def test_a_git_hook_tells_uv_failing_to_start_the_check_from_the_checks_findings(tmp_path: Path) -> None:
+    """A fetch beside the hook can refresh uv's cached index page between the probe and the check, and the
+    offline start then fails with uv's error and exit 1, the code of a finding."""
+    bin_dir = tmp_path / "bin"
+    write(
+        bin_dir / "uvx",
+        '#!/bin/sh\ncase " $* " in *" --version "*) echo "stack-intel 1.0.1"; exit 0;; esac\n'
+        'echo "warning: an unrelated warning" >&2\n'
+        'echo "error: No solution found when resolving tool dependencies" >&2\nexit 1\n',
+    ).chmod(0o755)
+    write(tmp_path / "cache" / "latest-3.14", "1.0.1 locked\n")
+    for quiet in (False, True):
+        out = sh(L.git_hook("doc-check", quiet=quiet), bin_dir, tmp_path)
+        assert out.returncode == 0, quiet
+        assert out.stdout.endswith("stack-intel: uv could not start stack-intel 1.0.1; skipped\n")
+        assert "error: No solution found" in out.stdout, "uv's error is shown"
+
+
+@pytest.mark.parametrize("quiet", [False, True], ids=["doc-impact", "doc-check"])
+def test_a_git_hook_exits_with_the_checks_own_code(fake_uvx: Path, tmp_path: Path, quiet: bool) -> None:
+    write(tmp_path / "cache" / "latest-3.14", "1.0.1 locked\n")
+    fake_uvx_script.cache(tmp_path / "uvx.log", "locked-1.0.1")
+    for code in ("0", "1", "2"):
+        out = sh(L.git_hook("doc-check", quiet=quiet), fake_uvx, tmp_path, CHECK_EXIT=code)
+        assert out.returncode == int(code)
+        shown = code != "0" or not quiet
+        assert out.stdout == (
+            "ran locked 1.0.1: --offline -p 3.14 stack-intel[locked]==1.0.1 doc-check\n" if shown else ""
+        )
 
 
 # ── The proof and the release ────────────────────────────────────────────

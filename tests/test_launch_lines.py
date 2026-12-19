@@ -689,19 +689,29 @@ def test_a_release_published_after_uv_cached_the_index_page_is_fetched(
     assert (ci.returncode, ci.stdout) == (0, f"::warning::{note}\n" * refused + "stack-intel 1.0.1\n"), ci.stderr
 
 
-_OFFLINE_SETTINGS = {"UV_OFFLINE": {"UV_OFFLINE": "1"}, "uv.toml": {}}
+_UNREACHABLE = {
+    "UV_OFFLINE": {"UV_OFFLINE": "1"},
+    "uv.toml": {},
+    "index-unreachable": {"UV_DEFAULT_INDEX": "http://127.0.0.1:9/simple/", "UV_HTTP_RETRIES": "0"},
+}
+_NO_RECORD = "stack-intel: no release is recorded yet and the newest could not be fetched; one online run records it"
 
 
 @needs_uv
-@pytest.mark.parametrize("setting", _OFFLINE_SETTINGS)
-def test_offline_without_a_record_the_lines_do_as_with_nothing_cached(
+@pytest.mark.parametrize("setting", _UNREACHABLE)
+def test_with_no_record_and_no_index_no_line_runs_the_older_cached_release(
     stand_in: _StandIn, tmp_path: Path, setting: str
 ) -> None:
-    """The agent hooks print nothing and the git hooks pass with their note; neither runs the cached 1.0.0.
-    The fetch fails and writes no record. The MCP server serves ``@latest`` unlocked with its warning, which
-    offline is what uv's cached index lists."""
-    _older_release_cached(stand_in)
-    stand_in.env |= _OFFLINE_SETTINGS[setting]
+    """A machine where only an older release ran: uv's cache holds 1.0.0 and its cached index page lists only
+    1.0.0, so an offline ``@latest`` would run it. With no record and no index, the agent hooks print nothing,
+    the git hooks pass with a note, the MCP server exits 1 saying why, and none of them runs 1.0.0."""
+    files = stand_in.root / "files"
+    _list(stand_in.root, "depa", [_standin_wheel(files, "depa", "1.0", {"depa/__init__.py": ""}).name])
+    _list(stand_in.root, "stack-intel", [_standin_release(files, "1.0.0").name])
+    cached = stand_in.run("uvx -p 3.14 'stack-intel[locked]==1.0.0' --version")
+    assert cached.stdout == "stack-intel 1.0.0\n", cached.stderr
+    assert stand_in.run("uvx --offline -p 3.14 stack-intel@latest --version").stdout == "stack-intel 1.0.0\n"
+    stand_in.env |= _UNREACHABLE[setting]
     if setting == "uv.toml":
         del stand_in.env["UV_NO_CONFIG"]
         stand_in.env["XDG_CONFIG_HOME"] = str(
@@ -709,18 +719,15 @@ def test_offline_without_a_record_the_lines_do_as_with_nothing_cached(
         )
     at = Launcher()
     record = tmp_path / "cache" / "latest-3.14"
-    assert stand_in.run(f"{at.record}; {at.fetch}").returncode != 0
-    assert not record.exists()
     for name, line in (("hook", at.hook("--version")), ("session-start", at.session_start("--version"))):
         out = stand_in.run(line)
         assert (out.returncode, out.stdout) == (0, ""), (name, out.stderr)
     git = stand_in.run(at.git_hook("--version"))
-    assert (git.returncode, git.stdout) == (
-        0,
-        "stack-intel: could not start (no uv, or offline before the first fetch); skipped\n",
-    ), git.stderr
+    assert (git.returncode, git.stdout) == (0, f"{_NO_RECORD}; skipped\n"), git.stderr
     server = stand_in.run(at.mcp("--version")[1])
-    assert "stack-intel: no release in the cache starts; serving the latest one unlocked." in server.stderr
+    assert (server.returncode, server.stdout) == (1, ""), server.stderr
+    assert server.stderr.endswith(f"{_NO_RECORD}\n")
+    assert stand_in.run(f"{at.record}; {at.fetch}").returncode != 0
     assert not record.exists()
 
 

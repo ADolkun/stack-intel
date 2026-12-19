@@ -663,12 +663,14 @@ def test_without_a_record_the_server_fetches_the_newest_release_once_in_the_fore
     assert calls(tmp_path, 5)[:2] == [LEARN, PROBE]
 
 
-def test_the_server_serves_the_latest_release_unlocked_when_nothing_starts_offline(
+def test_the_server_exits_saying_why_when_nothing_starts_offline(
     lines: dict[str, str], fake_uvx: Path, tmp_path: Path
 ) -> None:
-    out = sh(lines["mcp"], tmp_path, fake_uvx, OFFLINE_FAILS="1")
-    assert out.stdout == "ran unlocked 1.0.1: -p 3.14 stack-intel==1.0.1 mcp\n"
-    assert out.stderr.endswith("stack-intel: no release in the cache starts; serving the latest one unlocked.\n")
+    out = sh(lines["mcp"], tmp_path, fake_uvx, OFFLINE_FAILS="1", LEARN_FAILS="1")
+    assert (out.returncode, out.stdout) == (1, "")
+    assert out.stderr.endswith(
+        "stack-intel: no release is recorded yet and the newest could not be fetched; one online run records it\n"
+    )
 
 
 def test_without_uv_the_server_does_not_start(lines: dict[str, str], tmp_path: Path) -> None:
