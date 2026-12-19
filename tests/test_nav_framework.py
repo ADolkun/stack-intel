@@ -187,7 +187,7 @@ def use(
 ) -> analysis_runtime.AnalysisRuntime:
     found = dataclasses.replace(toolchain, repo_root=root)
     rt = analysis_runtime.AnalysisRuntime(
-        root, ConfigFile.locate(root), [], clock=lambda: 10**19, find_toolchain=lambda _root: found
+        root, ConfigFile.locate(root), [], clock=lambda: 10**19, find_toolchain=lambda _root, **_: found
     )
     monkeypatch.setattr(tool_answers, "runtime", rt)
     return rt
@@ -572,7 +572,7 @@ def test_without_the_frontend_a_handler_says_its_calls_are_not_checked(
 ) -> None:
     missing = dataclasses.replace(typescript_toolchain, repo_root=repo, runtime=None)
     rt = analysis_runtime.AnalysisRuntime(
-        repo, ConfigFile.locate(repo), [], clock=lambda: 10**19, find_toolchain=lambda _r: missing
+        repo, ConfigFile.locate(repo), [], clock=lambda: 10**19, find_toolchain=lambda _r, **_: missing
     )
     monkeypatch.setattr(tool_answers, "runtime", rt)
     text = refs("get_item")
@@ -667,7 +667,7 @@ def test_consumers_without_a_toolchain_name_the_helper_and_keep_the_rows(
 ) -> None:
     missing = dataclasses.replace(typescript_toolchain, repo_root=repo, runtime=None)
     rt = analysis_runtime.AnalysisRuntime(
-        repo, ConfigFile.locate(repo), [], clock=lambda: 10**19, find_toolchain=lambda _r: missing
+        repo, ConfigFile.locate(repo), [], clock=lambda: 10**19, find_toolchain=lambda _r, **_: missing
     )
     monkeypatch.setattr(tool_answers, "runtime", rt)
     plain = mcp_server.route_match(path="/api/items/{item_id}")

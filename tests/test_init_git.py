@@ -559,7 +559,7 @@ def test_the_real_lefthook_runs_the_hook_and_passes_with_the_note(machine: Machi
         [binary, "run", "pre-commit", "--no-auto-install"], cwd=repo, env=env, capture_output=True, text=True
     )
     assert out.returncode == 0, out.stdout + out.stderr
-    assert "stack-intel: could not start (" in out.stdout + out.stderr
+    assert f"{NO_RECORD}; skipped\n" in out.stdout + out.stderr, "no record, and no uv to fetch one with"
 
 
 def hook_lines() -> dict[str, str]:
@@ -588,19 +588,31 @@ def uvx_calls(tmp_path: Path, count: int) -> list[str]:
 
 LEARN = fake_uvx.learn_call()
 PROBE = "-p 3.14 stack-intel[locked]==1.0.1 --version"
-OFFLINE = "--offline -p 3.14 stack-intel[locked]"
+OFFLINE = "--offline -p 3.14 stack-intel[locked]==1.0.1"
+
+
+NO_RECORD = "stack-intel: no release is recorded yet and the newest could not be fetched; one online run records it"
+NOT_CACHED = (
+    "stack-intel: 1.0.1, the recorded release, does not start from uv's cache and could not be fetched; "
+    "one online run fetches it"
+)
 
 
 @pytest.mark.parametrize("hook", ["pre-commit", "pre-push"])
-def test_a_hook_line_passes_with_a_note_without_uvx_or_when_it_fails(uvx: Path, tmp_path: Path, hook: str) -> None:
+def test_a_hook_line_passes_with_a_note_that_names_the_cause(uvx: Path, tmp_path: Path, hook: str) -> None:
     empty = tmp_path / "empty"
     empty.mkdir()
-    for out in (
-        run_line(hook_lines()[hook], empty, tmp_path),
-        run_line(hook_lines()[hook], uvx, tmp_path, FAILS="1"),
-    ):
-        assert out.returncode == 0
-        assert out.stdout.startswith("stack-intel: could not start (") and out.stdout.endswith("); skipped\n")
+    line = hook_lines()[hook]
+    no_uv = run_line(line, empty, tmp_path)
+    assert (no_uv.returncode, no_uv.stdout) == (
+        0,
+        "stack-intel: uv is not installed (https://docs.astral.sh/uv/); skipped\n",
+    )
+    no_record = run_line(line, uvx, tmp_path, FAILS="1")
+    assert (no_record.returncode, no_record.stdout) == (0, f"{NO_RECORD}; skipped\n")
+    write(tmp_path / "user-cache" / "latest-3.14", "1.0.1 locked\n")
+    not_cached = run_line(line, uvx, tmp_path, FAILS="1")
+    assert (not_cached.returncode, not_cached.stdout) == (0, f"{NOT_CACHED}; skipped\n")
 
 
 def test_a_finding_fails_the_hook(uvx: Path, tmp_path: Path) -> None:
@@ -614,24 +626,28 @@ def test_a_finding_fails_the_hook(uvx: Path, tmp_path: Path) -> None:
     assert commit.returncode == 1
     assert commit.stdout == f"ran locked 1.0.1: {named} doc-impact --staged --fail-on-broken\n"
     push = run_line(lines["pre-push"], uvx, tmp_path, CHECK_EXIT="3")
-    assert (push.returncode, push.stdout) == (1, f"ran locked 1.0.1: {named} doc-check\n")
+    assert (push.returncode, push.stdout) == (3, f"ran locked 1.0.1: {named} doc-check\n"), "the check's own code"
 
 
 @pytest.mark.parametrize(("hook", "args"), [("pre-commit", wiring_git.IMPACT_ARGS), ("pre-push", "doc-check")])
 def test_a_hook_line_refreshes_after_warm_and_checks_offline(uvx: Path, tmp_path: Path, hook: str, args: str) -> None:
     fake_uvx.cache(tmp_path / "uvx.log", "locked-1.0.1")
+    write(tmp_path / "user-cache" / "latest-3.14", "1.0.1 locked\n")
     assert run_line(hook_lines()[hook], uvx, tmp_path).returncode == 0
     found = uvx_calls(tmp_path, 4)
     assert found[0] == f"{OFFLINE} --version"
     assert sorted(found[1:]) == sorted([LEARN, PROBE, f"{OFFLINE} {args}"])
 
 
-def test_with_nothing_cached_a_hook_line_fetches_the_newest_release_first(uvx: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("cached", [(), ("locked-1.0.0",)], ids=["empty", "older-cached-without-record"])
+def test_without_a_record_a_hook_line_fetches_the_newest_release_first(
+    uvx: Path, tmp_path: Path, cached: tuple[str, ...]
+) -> None:
+    fake_uvx.cache(tmp_path / "uvx.log", *cached)
     out = run_line(hook_lines()["pre-commit"], uvx, tmp_path, LOCKED_FAILS="1")
     assert out.returncode == 0
     assert out.stderr == "stack-intel 1.0.1: its locked dependencies could not be installed; running it unlocked\n"
-    assert uvx_calls(tmp_path, 8)[:5] == [
-        f"{OFFLINE} --version",
+    assert uvx_calls(tmp_path, 7)[:4] == [
         LEARN,
         PROBE,
         "-p 3.14 stack-intel==1.0.1 --version",
@@ -640,14 +656,13 @@ def test_with_nothing_cached_a_hook_line_fetches_the_newest_release_first(uvx: P
 
 
 def test_a_hook_line_that_cannot_start_does_not_refresh(uvx: Path, tmp_path: Path) -> None:
-    assert run_line(hook_lines()["pre-commit"], uvx, tmp_path, OFFLINE_FAILS="1", FAILS="").returncode == 0
+    out = run_line(hook_lines()["pre-commit"], uvx, tmp_path, OFFLINE_FAILS="1", FAILS="")
+    assert (out.returncode, out.stdout) == (
+        0,
+        "stack-intel: 1.0.1 was fetched but does not start from uv's cache; skipped\n",
+    )
     subprocess.run(["sleep", "0.2"], check=True)
-    assert uvx_calls(tmp_path, 4) == [
-        f"{OFFLINE} --version",
-        LEARN,
-        PROBE,
-        "--offline -p 3.14 stack-intel[locked]==1.0.1 --version",
-    ]
+    assert uvx_calls(tmp_path, 3) == [LEARN, PROBE, f"{OFFLINE} --version"]
 
 
 def test_the_real_lefthook_returns_while_the_refresh_still_runs(machine: Machine, tmp_path: Path) -> None:
@@ -656,6 +671,7 @@ def test_the_real_lefthook_returns_while_the_refresh_still_runs(machine: Machine
     repo = repo_with(tmp_path)
     assert init(repo) == 0
     git(repo, "add", "README.md")
+    write(tmp_path / "cache" / f"latest-{launcher.BASE}", "1.0.1 locked\n")
     done = tmp_path / "refresh-may-end"
     fake(
         machine.bin / "uvx",

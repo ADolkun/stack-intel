@@ -239,6 +239,8 @@ def test_a_missing_typescript_toolchain_is_only_a_note(repo: Path) -> None:
     assert (code, out) == (0, "")
     assert "ⓘ 1 analysis limitation(s)" in err
     assert "[frontend_definitions_unavailable] frontend:" in err
+    problem = missing_typescript()
+    assert f"not indexed ({problem.message}), so" in err and f"tracked code. Fix: {problem.fix}" in err
 
 
 def test_route_gap_limitations_are_notes_and_others_are_not(repo: Path) -> None:

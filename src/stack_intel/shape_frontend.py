@@ -900,7 +900,7 @@ def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
     if frontend is None:
         yield row
         return
-    toolchain = provision.find_toolchain(survey.root)
+    toolchain = provision.find_toolchain(survey.root, frontend_root=frontend.root)
     if detected is None:
         yield row
     else:
