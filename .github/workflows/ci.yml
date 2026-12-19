@@ -172,8 +172,10 @@ jobs:
           dir=$(uv run --no-sync python -c 'from stack_intel import ts_bridge; print(ts_bridge.install_dir() / "node_modules" / "typescript")')
           echo "STACK_INTEL_TYPESCRIPT_DIR=$dir" >> "$GITHUB_ENV"
 
-      # Empty without Bun, and the tests that need a real Bun skip.
+      # Empty without Bun, and the tests that need a real Bun skip. The step's own limit ends a stuck run before the
+      # job's does, so the job still uploads the log, with the stack faulthandler_timeout printed for the stuck test.
       - run: uv run --no-sync pytest -n auto --dist worksteal -m "not scaling"
+        timeout-minutes: 26
         env:
           STACK_INTEL_TEST_BUN: ${{ steps.bun.outputs.bun }}
 
