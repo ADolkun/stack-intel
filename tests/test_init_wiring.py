@@ -1117,22 +1117,30 @@ def test_without_uv_the_server_does_not_start(lines: dict[str, str], tmp_path: P
 # (https://code.claude.com/docs/en/mcp#environment-variable-expansion-in-mcp-json, and so 2.1.353 does): `${VAR}`
 # is the variable's value, even an empty one, and stays as written when it is unset; `${VAR:-default}` is the
 # value, else the default. Other forms (`${m%/*}`, a bare `$VAR`) stay. The Copilot command-line tool (1.0.129)
-# does the same in `.mcp.json` and `.github/mcp.json`, and also replaces a bare `$VAR` that is set.
-_BRACED_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:-)([^}]*))?\}")
-_BARE_REFERENCE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
+# does the same in `.mcp.json` and `.github/mcp.json`, in one pass, and also replaces a bare `$VAR`, the longest
+# ASCII name, when it is set; a `$` before anything else stays, with no escape (as VS Code's port of it,
+# `src/vs/platform/mcp/common/envVarResolution.ts`, does). Neither expands a hook's command.
+_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+_BRACED_REFERENCE = re.compile(rf"\$\{{({_NAME})(?:(:-)([^}}]*))?\}}")
+_REFERENCE = re.compile(rf"{_BRACED_REFERENCE.pattern}|\$({_NAME})")
+
+
+def _braced(match: re.Match[str], env: dict[str, str]) -> str:
+    name, default, fallback = match.group(1, 2, 3)
+    return env[name] if name in env else fallback if default else match[0]
 
 
 def claude_code_expanded(text: str, env: dict[str, str]) -> str:
-    def one(match: re.Match[str]) -> str:
-        name, default, fallback = match.groups()
-        return env[name] if name in env else fallback if default else match[0]
-
-    return _BRACED_REFERENCE.sub(one, text)
+    return _BRACED_REFERENCE.sub(lambda match: _braced(match, env), text)
 
 
 def copilot_cli_expanded(text: str, env: dict[str, str]) -> str:
-    text = claude_code_expanded(text, env)
-    return _BARE_REFERENCE.sub(lambda match: env.get(match[1], match[0]), text)
+    def one(match: re.Match[str]) -> str:
+        if match[4] is None:
+            return _braced(match, env)
+        return env.get(match[4], match[0])
+
+    return _REFERENCE.sub(one, text)
 
 
 # The parts the first builds after 0.3.0rc6 spelled with `${…}`, as they spelled them, once `_si_` is dropped.
@@ -1205,8 +1213,10 @@ def test_one_init_moves_the_lines_of_a_build_before_rc7(
 EXPANSIONS = {"claude-code": claude_code_expanded, "copilot-cli": copilot_cli_expanded}
 
 
-@pytest.mark.parametrize("client", list(EXPANSIONS))
-@pytest.mark.parametrize("event", ["mcp", "SessionStart", "PostToolUse", "Stop"])
+@pytest.mark.parametrize(
+    ("event", "client"),
+    [*((event, "claude-code") for event in ("mcp", "SessionStart", "PostToolUse", "Stop")), ("mcp", "copilot-cli")],
+)
 def test_each_line_runs_after_a_clients_expansion(
     lines: dict[str, str], fake_uvx: Path, tmp_path: Path, event: str, client: str
 ) -> None:
