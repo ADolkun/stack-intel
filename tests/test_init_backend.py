@@ -169,10 +169,33 @@ def test_docs_that_name_a_route_the_app_does_not_serve_leave_it_out(
     scratch_repo(repo, {"README.md": "# Shop\n\n`GET /` and `GET /orders`.\n"})
     commit(repo)
     finding, _ = left_out(repo)
-    assert finding.reason == (
-        "the docs name routes it does not serve: GET /orders; if this is the right app, paste the candidate"
-    )
+    assert finding.reason == "the docs name routes it does not serve: GET /orders (README.md:3)"
     assert finding.candidates == (config(".", "main:app"),)
+
+
+def test_a_left_out_backend_comes_back_with_another_run_and_no_stale_generated_text(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(repo_wiring, "PIECES", (repo_wiring.AgentsPiece(),))
+    repo = lone_main(isolated / "repo")
+    scratch_repo(repo, {"README.md": "# Shop\n\n`GET /` and `GET /orders`.\n"})
+    commit(repo)
+    assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
+    assert "then run uvx stack-intel@latest init again, which brings the generated text up to date" in (
+        capsys.readouterr().out
+    )
+    config = (repo / CONFIG_REL).read_text(encoding="utf-8")
+    block = config[config.index("# [backend]\n") :].split("\n\n", 1)[0]
+    (repo / CONFIG_REL).write_text(config.replace(block, block.replace("# ", "")), encoding="utf-8")
+    args = ["--repo-root", str(repo)]
+    assert cli.main(["doc-check", *args]) == 1
+    assert "stale generated text" in capsys.readouterr().out
+    assert repo_init.main([*args, "--yes"]) == 0
+    capsys.readouterr()
+    cli.main(["doc-check", *args])
+    out = capsys.readouterr().out
+    assert "GET /orders" in out
+    assert "stale generated text" not in out
 
 
 def test_docs_whose_routes_resolve_under_no_part_of_the_app_leave_it_out(isolated: Path) -> None:

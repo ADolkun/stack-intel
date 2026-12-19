@@ -1513,7 +1513,7 @@ class _BunArgs:
             return after
         if flag in _BUN_EVAL or flag in _BUN_NO_SCRIPT:
             self.no_script = True
-            return index + (1 if written or flag in _BUN_NO_SCRIPT else 2)
+            return index + 1 if flag in _BUN_NO_SCRIPT else _option_value(words, index, flag)[1]
         if flag == "--workspaces":
             self.workspaces = True
         elif flag in ("--parallel", "--sequential"):
@@ -1522,7 +1522,7 @@ class _BunArgs:
             self.if_present = True
         elif flag in _BUN_VALUED:
             self.spaced = self.spaced or not written
-            return index + (1 if written else 2)
+            return _option_value(words, index, flag)[1]
         elif flag in _BUN_FLAGS or (flag in _BUN_OPTIONAL_VALUE and written):
             pass
         else:

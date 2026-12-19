@@ -190,6 +190,14 @@ def test_an_mcp_script_in_the_workspace_is_checked(tmp_path: Path) -> None:
     assert [r[3] for r in refs(repo(tmp_path / "b", gone), ".vscode/mcp.json")] == ["missing"]
 
 
+def test_the_scripts_of_a_copilot_mcp_json_that_copilot_ignores_are_still_checked(tmp_path: Path) -> None:
+    files = {
+        ".mcp.json": mcp("uv"),
+        ".github/mcp.json": mcp(f"{PROJECT}/tools/gone.py"),
+    }
+    assert refs(repo(tmp_path, files), ".github/mcp.json") == [(4, "path", f"{PROJECT}/tools/gone.py", "missing")]
+
+
 def test_a_relative_command_has_no_reference(tmp_path: Path) -> None:
     root = repo(
         tmp_path, {".mcp.json": mcp("./tools/gone.sh", "tools/gone.py"), SETTINGS: hooks("./gone.sh", "uvx tool")}

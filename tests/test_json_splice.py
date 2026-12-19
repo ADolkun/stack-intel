@@ -113,3 +113,27 @@ def test_at_reads_a_value() -> None:
     assert json_splice.at('{"a": [1, {"b": 2}]}', ("a", 1, "b")) == 2
     assert json_splice.at('{"a": 1}', ("b",)) is None
     assert json_splice.at("// no", ()) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('{\n  "a": 1.50,\n  "s": {"x": 1},\n  "b": 2\n}\n', '{\n  "a": 1.50,\n  "b": 2\n}\n'),
+        ('{\n  "a": 1.50,\n  "s": {\n    "x": 1\n  }\n}\n', '{\n  "a": 1.50\n}\n'),
+        ('{\n  "s": 1,\n  "a": 1.50\n}\n', '{\n  "a": 1.50\n}\n'),
+        ('{"s": 1}', "{}"),
+        ('\ufeff{"a": [1, 2], "s": 1}\r\n', '\ufeff{"a": [1, 2]}\r\n'),
+    ],
+    ids=["middle", "last", "first", "only", "bom-crlf"],
+)
+def test_a_member_is_removed_with_its_separator_and_every_other_byte_stays(text: str, expected: str) -> None:
+    assert json_splice.remove(text, (), "s") == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [('{"a": 1}', "is not there"), ('{"s": 1, "s": 2}', "is repeated"), ('{"s": 1,}', "not plain JSON")],
+)
+def test_a_removal_that_cannot_be_made_exactly_is_refused(text: str, why: str) -> None:
+    with pytest.raises(json_splice.Refused, match=why):
+        json_splice.remove(text, (), "s")

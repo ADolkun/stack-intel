@@ -182,6 +182,9 @@ BUN: list[tuple[str, list[Row]]] = [
     ("bun -v", []),
     ("bun -e 'console.log(1)'", []),
     ("bun --print 1", []),
+    ("bun -e", []),
+    ("bun --port", []),
+    ("bun run --define", []),
     ("bun --cwd web", []),
     ("bun index.ts", [("bun", "index.ts", None, "check")]),
     ("bun run index.ts", [("bun", "index.ts", None, "check")]),
@@ -439,6 +442,15 @@ TASK: list[tuple[str, list[Row]]] = [
 )
 def test_command_mentions(text: str, expected: list[Row]) -> None:
     assert _mentions(text) == expected
+
+
+def test_a_command_cut_short_after_any_word_still_parses() -> None:
+    """Prose cuts commands short, as in "check it with `bun -e`": an option
+    that takes a value can be the last word."""
+    for text, _ in [*NPM, *PNPM, *YARN_BUN, *BUN, *NODE, *UV, *MAKE, *MISE, *JUST, *TASK, *LINES]:
+        words = text.split(" ")
+        for end in range(1, len(words)):
+            command_mentions(" ".join(words[:end]))
 
 
 def test_the_text_runs_from_the_runner_to_the_end_of_its_command() -> None:

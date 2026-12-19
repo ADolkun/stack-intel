@@ -1,7 +1,13 @@
 """The agents' JSON files: the three MCP server configs and Copilot's hooks.
 
 - ``.mcp.json`` (Claude Code, Copilot CLI): an object with an ``mcpServers`` object.
-- ``.github/mcp.json`` (Copilot CLI): ``mcpServers``, or a bare map of servers.
+- ``.github/mcp.json`` (Copilot CLI): ``mcpServers``, or a bare map of servers. Copilot CLI reads
+  ``.mcp.json``, else ``.github/mcp.json``, in each directory from the working directory up to the
+  repository root, so beside a root ``.mcp.json`` this file is ignored whole (Copilot CLI 1.0.129, even
+  when that ``.mcp.json`` is blank or malformed): one finding for the file, and no rule about its content
+  (``hides_copilot_mcp`` says when, links included).
+  The cloud agent takes its servers from the repository's settings and VS Code from ``.vscode/mcp.json``
+  and ``.mcp.json``, so no other reader gives the file a use.
 - Without ``mcpServers``, Copilot CLI reads a file as a bare map only when a top-level value is an object
   with a ``command`` or ``url`` (``bare_map``), and loads no server otherwise: a finding for the file. In
   either file, a ``servers`` object in place of ``mcpServers`` is VS Code's key (``vscode_keyed``): a
@@ -32,10 +38,12 @@ unknown ``type`` gets only the checks that do not depend on it.
 from __future__ import annotations
 
 import json
+import os
 import posixpath
 import re
 from collections.abc import Collection
 from dataclasses import dataclass
+from pathlib import Path
 from typing import NamedTuple
 
 from stack_intel.agent_frontmatter import finding, is_blank
@@ -49,6 +57,10 @@ SETTINGS = ".claude/settings.json"
 
 _LOCAL_TYPES = frozenset({"stdio", "local"})
 _REMOTE_TYPES = frozenset({"http", "streamable-http", "sse", "ws"})
+_IGNORED = (
+    f"Copilot CLI ignores this file, since the repository root has a {CLAUDE_MCP}, which Claude Code and"
+    f" Copilot CLI both read (move its servers into {CLAUDE_MCP} and delete this file)"
+)
 _VSCODE_KEY = "its servers are under VS Code's 'servers' key (rename it to 'mcpServers')"
 _INPUT_REF = re.compile(r"\$\{input:([^}]*)\}")
 _HOOK_COMMAND_KEYS = frozenset({"command", "bash", "powershell"})
@@ -311,7 +323,31 @@ def check_claude_mcp(text: str, findings: list[Finding]) -> None:
     _check_servers(source, servers, "mcpServers", findings, "Claude Code reads it as a stdio server and skips it")
 
 
-def check_copilot_mcp(text: str, findings: list[Finding]) -> None:
+def hides_copilot_mcp(repo_root: Path, claude_mcp_visible: bool) -> bool:
+    """Whether Copilot CLI ignores the root's ``.github/mcp.json`` in any clone: a git-visible ``.mcp.json``
+    (a directory too) exists there after links are followed, inside the checkout, and is not
+    ``.github/mcp.json`` itself. Copilot CLI 1.0.129 reads ``.github/mcp.json`` beside a dangling link, and
+    a clone may lack a target outside the checkout. When one file links to the other, Copilot CLI loads
+    their one content through ``.mcp.json``, so the Copilot CLI rules still hold for it."""
+    if not claude_mcp_visible:
+        return False
+    try:
+        target = (repo_root / CLAUDE_MCP).resolve(strict=True)
+    except OSError:
+        return False
+    if not target.is_relative_to(repo_root.resolve()):
+        return False
+    try:
+        return not os.path.samefile(target, repo_root / COPILOT_MCP)
+    except OSError:
+        return True
+
+
+def check_copilot_mcp(text: str, findings: list[Finding], *, hidden: bool) -> None:
+    if hidden:
+        if text.strip():
+            findings.append(finding(COPILOT_MCP, 1, COPILOT_MCP, _IGNORED))
+        return
     loaded = _load(COPILOT_MCP, text, findings, jsonc=True, reader="Copilot CLI", blank_ok=True)
     if loaded is None:
         return

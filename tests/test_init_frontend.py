@@ -4,6 +4,7 @@ its calls match the proven backend's routes."""
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 from dataclasses import replace
@@ -72,11 +73,12 @@ def frontend_files(root: str = "web", tsconfig: str = TSCONFIG, **sources: str) 
 
 
 def detect(repo: Path, backend: Row | None = None, existing: Config | None = None) -> dict[str, Row]:
-    """The frontend detector's rows, after ``backend`` when given, beside the ``existing`` config."""
+    """The frontend and clients detectors' rows, after ``backend`` when given, beside the ``existing`` config."""
     files = list_repo_files(repo)
     with one_listing():
         rows = (backend,) if backend is not None else ()
-        found = shape_frontend.detect_frontend(Survey(repo, files, rows, existing))
+        found = tuple(shape_frontend.detect_frontend(Survey(repo, files, rows, existing)))
+        found += tuple(shape_frontend.detect_clients(Survey(repo, files, (*rows, *found), existing)))
         return {row.label: row for row in found}
 
 
@@ -856,6 +858,71 @@ def test_init_writes_the_frontend_and_its_client_beside_a_proven_backend(
     cli.main(["dump", "routes", "--json", "--repo-root", str(repo)])
     routes = json.loads(capsys.readouterr().out)
     assert routes["summary"]["matched_calls"] == 1
+
+
+def stale_route_repo(root: Path) -> Path:
+    """A proven backend and frontend whose README names a route the app does not serve, which leaves the
+    backend out, and the client proven against it with it."""
+    repo = package_backend(
+        root,
+        **frontend_files("frontend", **{"src/api.ts": 'export const items = () => fetch("/api/items");\n'}),
+        **{"README.md": "# Shop\n\nOrders: `GET /api/orders`.\n"},
+    )
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
+    return repo
+
+
+SKIP_PIECES = ("--skip", "agents,mcp,hooks,git-hooks,ci")
+
+
+def test_with_yes_next_names_the_left_out_backend_its_mention_and_how_it_comes_back(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = stale_route_repo(with_toolchain / "repo")
+    assert repo_init.main(["--repo-root", str(repo), "--yes", *SKIP_PIECES]) == 0
+    out = capsys.readouterr().out
+    next_steps = out.split("\nNext\n", 1)[1]
+    assert (
+        "[backend] is left out: the docs name routes it does not serve: GET /api/orders (README.md:3). Without "
+        "[backend], the docs check does not check route mentions, and no frontend client is proven.\n"
+        "     .stack-intel/config.toml holds the candidate as a comment: uncomment it when it is right, then run "
+        "uvx stack-intel@latest init again, which brings the generated text up to date with it, proves the frontend "
+        "clients against it and prints them to paste.\n"
+    ) in next_steps
+    written = load_config(repo)
+    assert written.backend is None and written.frontend is not None and written.frontend.clients == ()
+    assert '# [backend]\n# root = "backend"\n' in (repo / CONFIG_REL).read_text(encoding="utf-8")
+
+
+def test_a_backend_picked_at_the_question_gets_the_client_proven_against_it_in_the_same_run(
+    with_toolchain: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = stale_route_repo(with_toolchain / "repo")
+    monkeypatch.setattr(repo_init, "_interactive", lambda: True)
+    monkeypatch.setattr("sys.stdin", io.StringIO("1\n\n"))
+    assert repo_init.main(["--repo-root", str(repo), *SKIP_PIECES]) == 0
+    out = capsys.readouterr().out
+    assert "\nDetected with your choice\n" in out
+    written = load_config(repo)
+    assert written.backend is not None and written.backend.app == "app.main:app"
+    assert written.frontend is not None and written.frontend.clients == (FETCH_CLIENT,)
+    assert "[backend] is left out" not in out.split("\nNext\n", 1)[1]
+
+
+def test_a_frontend_picked_at_the_question_gets_the_client_proven_against_it_in_the_same_run(
+    with_toolchain: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH}), **frontend_files("admin")}
+    repo = committed_repo(with_toolchain / "repo", files)
+    monkeypatch.setattr(repo_init, "_interactive", lambda: True)
+    monkeypatch.setattr("sys.stdin", io.StringIO("1\n2\n\n"))
+    assert repo_init.main(["--repo-root", str(repo), *SKIP_PIECES]) == 0
+    out = capsys.readouterr().out
+    assert "\nDetected with your choice\n" in out
+    written = load_config(repo)
+    assert written.frontend is not None and written.frontend.root == "web"
+    assert written.frontend.clients == (FETCH_CLIENT,)
 
 
 # ── An existing config ───────────────────────────────────────────────────
