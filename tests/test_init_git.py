@@ -873,9 +873,10 @@ def test_a_reformatted_workflow_still_upgrades_with_every_piece(
     origin_head(repo, "main")
     assert init(repo) == 0
     original = read(repo, WORKFLOW)
-    unlocked = re.search(rf'unlocked"\n *{re.escape(L.learned(locked=False))} doc-check', original)
+    learned = L.learned(locked=False, own="")
+    unlocked = re.search(rf'unlocked"\n *{re.escape(learned)} doc-check', original)
     assert unlocked is not None
-    reformatted = original.replace(unlocked[0], f'unlocked"; {L.learned(locked=False)} doc-check')
+    reformatted = original.replace(unlocked[0], f'unlocked"; {learned} doc-check')
     write(repo / WORKFLOW, reformatted)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "set up")

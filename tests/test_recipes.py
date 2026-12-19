@@ -103,7 +103,10 @@ def test_the_repository_holds_back_a_clean_doc_check_as_the_template_does() -> N
     repo = _commands(yaml.safe_load(LEFTHOOK.read_text()))["stack-intel-doc-check"]
     template = _commands(yaml.safe_load(wiring_git.hooks_text(Launcher())))["stack-intel-doc-check"]
     assert repo.endswith("doc-check 2>&1) || { printf '%s\\n' \"$out\"; exit 1; }")
-    assert 'out=$("$@" doc-check 2>&1); rc=$?; [ $rc -eq 0 ] && exit 0; printf \'%s\\n\' "$out"; ' in template
+    assert (
+        '_si_out=$("$@" doc-check 2>&1); _si_rc=$?; [ $_si_rc -eq 0 ] && exit 0; printf \'%s\\n\' "$_si_out"; '
+        in template
+    )
     assert yaml.safe_load(LEFTHOOK.read_text())["output"] == ["failure", "execution_out"]
 
 

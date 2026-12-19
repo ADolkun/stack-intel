@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -1108,6 +1109,242 @@ def test_the_server_exits_saying_why_when_nothing_starts_offline(
 
 def test_without_uv_the_server_does_not_start(lines: dict[str, str], tmp_path: Path) -> None:
     assert sh(lines["mcp"], tmp_path, None).returncode != 0
+
+
+# ── No `${` in any line ──────────────────────────────────────────────────
+
+# Claude Code's expansion of an MCP entry's command and args
+# (https://code.claude.com/docs/en/mcp#environment-variable-expansion-in-mcp-json, and so 2.1.353 does): `${VAR}`
+# is the variable's value, even an empty one, and stays as written when it is unset; `${VAR:-default}` is the
+# value, else the default. Other forms (`${m%/*}`, a bare `$VAR`) stay. The Copilot command-line tool (1.0.129)
+# does the same in `.mcp.json` and `.github/mcp.json`, in one pass, and also replaces a bare `$VAR`, the longest
+# ASCII name, when it is set; a `$` before anything else stays, with no escape (as VS Code's port of it,
+# `src/vs/platform/mcp/common/envVarResolution.ts`, does). Neither expands a hook's command.
+_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+_BRACED_REFERENCE = re.compile(rf"\$\{{({_NAME})(?:(:-)([^}}]*))?\}}")
+_REFERENCE = re.compile(rf"{_BRACED_REFERENCE.pattern}|\$({_NAME})")
+
+
+def _braced(match: re.Match[str], env: dict[str, str]) -> str:
+    name, default, fallback = match.group(1, 2, 3)
+    return env[name] if name in env else fallback if default else match[0]
+
+
+def claude_code_expanded(text: str, env: dict[str, str]) -> str:
+    return _BRACED_REFERENCE.sub(lambda match: _braced(match, env), text)
+
+
+def copilot_cli_expanded(text: str, env: dict[str, str]) -> str:
+    def one(match: re.Match[str]) -> str:
+        if match[4] is None:
+            return _braced(match, env)
+        return env.get(match[4], match[0])
+
+    return _REFERENCE.sub(one, text)
+
+
+# What `init` wrote in the two forms main's lines held `${…}` in, per build, Python and file: 6953ab2 (#158)
+# through 3f6d8c7, then #173 through bbb27b8. Three repositories: `.vscode/mcp.json`, `.github/mcp.json`, and
+# `.pre-commit-config.yaml` with one entry, each beside a README.
+BRACED_INIT: dict[str, dict[str, dict[str, str]]] = json.loads(
+    (Path(__file__).parent / "init_braced.json").read_text(encoding="utf-8")
+)
+LEFTHOOK = ".stack-intel/lefthook.yml"
+PRE_COMMIT_OWN = (
+    "repos:\n  - repo: local\n    hooks:\n      - id: lint\n        entry: make lint\n        language: system\n"
+)
+SHAPES = {
+    "vscode": ({".vscode/mcp.json": '{"servers": {}}\n'}, (".mcp.json", ".vscode/mcp.json", SETTINGS, LEFTHOOK)),
+    "github": ({".github/mcp.json": '{"mcpServers": {}}\n'}, (".github/mcp.json",)),
+    "pre-commit": ({".pre-commit-config.yaml": PRE_COMMIT_OWN}, (".pre-commit-config.yaml",)),
+}
+
+
+def _commands(rel: str, text: str) -> set[str]:
+    """Each line of ``text`` that runs stack-intel: a JSON file's strings, another file's lines, unindented."""
+    if rel.endswith(".json"):
+        found: set[str] = set()
+        stack: list[object] = [json.loads(text)]
+        while stack:
+            value = stack.pop()
+            if isinstance(value, dict):
+                stack += value.values()
+            elif isinstance(value, list):
+                stack += value
+            elif isinstance(value, str):
+                found.add(value)
+    else:
+        found = {line.strip() for line in text.splitlines()}
+    return {line for line in found if "uvx --offline" in line}
+
+
+@pytest.mark.parametrize("shape", list(SHAPES))
+def test_no_file_init_writes_holds_a_brace_expansion(release: Release, tmp_path: Path, shape: str) -> None:
+    files, rels = SHAPES[shape]
+    repo = repo_with(tmp_path, files)
+    assert init(repo) == 0
+    for rel in rels:
+        commands = _commands(rel, read(repo, rel))
+        assert commands, rel
+        assert all("${" not in command for command in commands), rel
+
+
+@pytest.mark.parametrize("python", ["3.14", "3.15"])
+def test_the_braced_lines_init_recognises_are_those_it_wrote(python: str) -> None:
+    written = {
+        command
+        for files in BRACED_INIT.values()
+        for rel, text in files[python].items()
+        for command in _commands(rel, text)
+    }
+    data = json.loads(launcher.BRACED_LINES.read_text(encoding="utf-8"))
+    assert written == {item["line"].replace("3.14", python) for item in data}
+
+
+@pytest.mark.parametrize("python", ["3.14", "3.15"])
+@pytest.mark.parametrize("shape", list(SHAPES))
+@pytest.mark.parametrize("build", list(BRACED_INIT))
+def test_one_init_moves_the_braced_lines_to_what_it_writes_now(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], build: str, shape: str, python: str
+) -> None:
+    files, rels = SHAPES[shape]
+    fresh = repo_with(tmp_path / "fresh", files)
+    assert init(fresh) == 0
+    repo = repo_with(tmp_path / "braced", files)
+    for rel in rels:
+        write(repo / rel, BRACED_INIT[build][python][rel])
+    capsys.readouterr()
+    assert init(repo) == 0
+    assert {rel: read(repo, rel) for rel in rels} == {rel: read(fresh, rel) for rel in rels}
+
+
+# Lines of someone's own that read like the braced ones, in the files bbb27b8's `init` wrote: each stays as it is.
+OWN_HOOKS = {
+    "pre-commit-mkdir": (
+        "      - id: report\n        name: report\n        entry: sh -c\n        args:\n          - |-\n"
+        '            m="$PWD/out/report.txt"; mkdir -p "${m%/*}" && '
+        "uvx -p 3.14 'stack-intel[locked]@latest' doc-check > \"$m\"\n"
+        "        language: system\n"
+    ),
+    "pre-commit-two-lines": (
+        "      - id: pinned\n        name: pinned\n        entry: sh -c\n        args:\n          - |-\n"
+        "            v=$(cat .si-version)\n"
+        "            uvx --offline -p 3.14 'stack-intel[locked]=='\"$v\" doc-check\n"
+        "        language: system\n"
+    ),
+}
+OWN_STOP = {
+    "type": "command",
+    "command": 'v=1.0.0; uvx --offline -p 3.14 \'stack-intel[locked]==\'"$v" hook stop; echo "$m"',
+}
+
+
+@pytest.mark.parametrize("case", list(OWN_HOOKS))
+def test_init_leaves_someones_own_pre_commit_line_that_reads_like_a_braced_one(
+    release: Release, tmp_path: Path, case: str
+) -> None:
+    rel = ".pre-commit-config.yaml"
+    braced = BRACED_INIT["bbb27b8"]["3.14"][rel]
+    lint = "        entry: make lint\n        language: system\n"
+    text = braced.replace(lint, lint + OWN_HOOKS[case], 1)
+    repo = repo_with(tmp_path, {rel: text})
+    assert init(repo) == 0
+    after = read(repo, rel)
+    assert OWN_HOOKS[case] in after
+    assert "${" not in after.replace(OWN_HOOKS[case], "")
+
+
+def test_init_leaves_someones_own_stop_hook_that_reads_like_a_braced_one(release: Release, tmp_path: Path) -> None:
+    braced = json.loads(BRACED_INIT["bbb27b8"]["3.14"][SETTINGS])
+    braced["hooks"]["Stop"].append({"hooks": [OWN_STOP]})
+    repo = repo_with(tmp_path, {SETTINGS: json.dumps(braced, indent=2) + "\n"})
+    assert init(repo) == 0
+    after = data(repo, SETTINGS)
+    assert isinstance(after, dict)
+    assert {"hooks": [OWN_STOP]} in after["hooks"]["Stop"]
+    assert "${" not in json.dumps(after).replace(json.dumps(OWN_STOP), "")
+
+
+EXPANSIONS = {"claude-code": claude_code_expanded, "copilot-cli": copilot_cli_expanded}
+
+
+@pytest.mark.parametrize(
+    ("event", "client"),
+    [*((event, "claude-code") for event in ("mcp", "SessionStart", "PostToolUse", "Stop")), ("mcp", "copilot-cli")],
+)
+def test_each_line_runs_after_a_clients_expansion(
+    lines: dict[str, str], fake_uvx: Path, tmp_path: Path, event: str, client: str
+) -> None:
+    """With ``UV_OFFLINE`` set to nothing, which both clients read as empty (``${UV_OFFLINE:-}`` left
+    ``case  in``), a cache directory whose path holds a space, and junk in every name a line could have used
+    for a variable of its own, which Copilot CLI would put in place of a bare ``$v``."""
+    cache = tmp_path / "user cache"
+    fake_uvx_script.cache(tmp_path / "uvx.log", "locked-1.0.1")
+    write(cache / "latest-3.14", "1.0.1 locked\n")
+    junk = {"v": "JUNK", "how": "JUNK", "m": "JUNK", "d": "a b", "r": "JUNK", "e": "1", "out": "JUNK", "rc": "x"}
+    env = {"HOME": str(tmp_path / "home"), "STACK_INTEL_CACHE_DIR": str(cache), "UV_OFFLINE": "", **junk}
+    line = EXPANSIONS[client](lines[event], env)
+    for shell in ("/bin/sh", shutil.which("dash")):
+        if shell is not None:
+            checked = subprocess.run([shell, "-n", "-c", line], capture_output=True, text=True, check=False)
+            assert checked.returncode == 0, (shell, checked.stderr)
+    out = sh(line, tmp_path, fake_uvx, **env)
+    assert out.stdout.startswith("ran locked 1.0.1: --offline -p 3.14 stack-intel[locked]==1.0.1 "), out.stderr
+
+
+# A `uvx` that is the recorded release: `--version` names it, and anything else answers MCP's requests on stdin.
+MCP_STAND_IN = """#!/bin/sh
+case " $* " in *" --version "*) echo "stack-intel 1.0.1"; exit 0;; esac
+exec python3 -c '
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    method = message["method"]
+    result = {}
+    if method == "initialize":
+        info = {"name": "stand-in", "version": "1.0.1"}
+        result = {"protocolVersion": message["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": info}
+    elif method == "tools/list":
+        result = {"tools": []}
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+'
+"""
+
+
+@pytest.mark.skipif(shutil.which("claude") is None, reason="Claude Code is not installed")
+@pytest.mark.parametrize("offline", [None, "", "1"], ids=["unset", "empty", "set"])
+def test_claude_code_connects_to_the_server_init_writes(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], offline: str | None
+) -> None:
+    """Claude Code itself, with a home of its own that trusts the repository and approves the server."""
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    capsys.readouterr()
+    bin_dir = tmp_path / "bin"
+    write(bin_dir / "uvx", MCP_STAND_IN)
+    (bin_dir / "uvx").chmod(0o755)
+    cache = tmp_path / "user-cache"
+    write(cache / "latest-3.14", "1.0.1 locked\n")
+    home = tmp_path / "claude-home"
+    project = {"hasTrustDialogAccepted": True, "enabledMcpjsonServers": ["stack-intel"]}
+    write(home / ".claude.json", json.dumps({"projects": {str(repo.resolve()): project}}))
+    env = {"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin", "STACK_INTEL_CACHE_DIR": str(cache)}
+    if offline is not None:
+        env["UV_OFFLINE"] = offline
+    listed = subprocess.run(
+        [str(shutil.which("claude")), "mcp", "list"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=120,
+        check=False,
+    )
+    status = listed.stdout.rpartition(" - ")[2].strip()
+    assert status == "✔ Connected", listed.stdout[-500:] + listed.stderr
 
 
 # ── Each "run init again" step, followed as printed ─────────────────────
