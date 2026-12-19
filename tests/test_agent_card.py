@@ -13,7 +13,7 @@ from typing import cast
 
 import pytest
 
-from stack_intel import agent_card, cli, doc_regions
+from stack_intel import agent_card, cli, doc_regions, launcher
 from stack_intel.agent_card import (
     CAPABILITIES,
     CARD_MAX_CHARS,
@@ -485,6 +485,12 @@ def test_the_stale_fix_names_the_launcher() -> None:
     cfg = config("docs-only", '\n[agents]\nlauncher = "uv run stack-intel"\n')
     assert agent_card.generated(cfg).fix == "run uv run stack-intel doc-sync"
     assert agent_card.generated(FULL).fix == "run stack-intel doc-sync"
+
+
+def test_the_stale_fix_of_a_launcher_at_another_release_runs_init(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(launcher, "running_version", lambda: "0.3.0rc7")
+    cfg = config("docs-only", "\n[agents]\nlauncher = \"uvx -p 3.14 'stack-intel[locked]@0.3.0rc6'\"\n")
+    assert agent_card.generated(cfg).fix.startswith("run uvx stack-intel@latest init (")
 
 
 def test_the_launcher_defaults_to_stack_intel() -> None:

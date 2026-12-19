@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import agent_card, cli, doc_sync, generated_record
+from stack_intel import agent_card, cli, doc_sync, generated_record, launcher
 from stack_intel.config import CONFIG_REL, parse_config
 
 CONFIG_TEXT = '[docs]\nscope = ["docs/**/*.md"]\n'
@@ -351,3 +351,69 @@ def test_a_release_that_changes_a_default_reads_text_of_the_old_default_as_anoth
     code, out, err = doc_check(root, capsys)
     assert (code, out) == (0, "")
     assert f"AGENTS.md:3: {NOTE.replace('run stack-intel', 'run uvx stack-intel')}" in notes(err)
+
+
+# ── A launcher at another release ────────────────────────────────────────
+
+RC6 = "uvx -p 3.14 'stack-intel[locked]@0.3.0rc6'"
+
+
+@pytest.fixture
+def running_rc7(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(launcher, "running_version", lambda: "0.3.0rc7")
+
+
+def test_doc_check_gives_inits_launcher_at_another_release_the_fix_that_moves_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], running_rc7: None
+) -> None:
+    root = make_repo(tmp_path, {CONFIG_REL: f'{CONFIG_TEXT}[agents]\nlauncher = "{RC6}"\n'})
+    sync(root)
+    (root / "AGENTS.md").write_text((root / "AGENTS.md").read_text().replace("`rg` with a path", "`rg`, given a path"))
+    code, out, _ = doc_check(root, capsys)
+    assert code == 1
+    assert (
+        f"AGENTS.md:3: {STALE} (differs from what stack-intel generates for this repository). "
+        "Fix: run uvx stack-intel@latest init (it moves [agents] launcher off stack-intel 0.3.0rc6)"
+    ) in out.splitlines()
+
+
+INIT_FIX = "run uvx stack-intel@latest init (it moves [agents] launcher off stack-intel 0.3.0rc6)"
+OLDER_FIX = "move [agents] launcher from stack-intel 0.2.0 to 0.3.0rc7, then run it with doc-sync"
+
+
+@pytest.mark.parametrize(
+    ("given", "fix", "record_fix"),
+    [
+        ("stack-intel", "run stack-intel doc-sync", "run stack-intel doc-sync"),
+        (RC6, INIT_FIX, INIT_FIX),
+        ("uvx stack-intel==0.2.0", OLDER_FIX, OLDER_FIX),
+        (
+            "uvx stack-intel==0.4.0",
+            "run uvx stack-intel==0.4.0 doc-check: this release (0.3.0rc7) is older than the stack-intel 0.4.0 "
+            "[agents] launcher runs",
+            "run uvx stack-intel==0.4.0 doc-sync",
+        ),
+    ],
+    ids=["plain", "init", "older", "newer"],
+)
+def test_the_notes_hold_every_form_of_the_fix(running_rc7: None, given: str, fix: str, record_fix: str) -> None:
+    generated = agent_card.generated(parse_config(f'{CONFIG_TEXT}[agents]\nlauncher = "{given}"\n', CONFIG_REL))
+    assert (generated.fix, generated.record_fix) == (fix, record_fix)
+    assert generated_record.unrecorded_note(["AGENTS.md:3"], record_fix) == (
+        f"{RECORD}: no entry for the current generated text of AGENTS.md:3, so a later release's wording would "
+        f"read as a change. Fix: {record_fix}"
+    )
+    assert generated_record.ignored_note(record_fix).endswith(
+        f"Fix: remove it from the ignore rules; {record_fix}; commit it"
+    )
+    assert generated_record.other_release_note("AGENTS.md", 3, fix).endswith(f". Fix: {fix}")
+
+
+def test_a_record_git_ignores_names_the_newer_launchers_doc_sync(tmp_path: Path, running_rc7: None) -> None:
+    root = make_repo(
+        tmp_path,
+        {".gitignore": f"{RECORD}\n", CONFIG_REL: f'{CONFIG_TEXT}[agents]\nlauncher = "uvx stack-intel==0.4.0"\n'},
+    )
+    code, _, err = sync(root)
+    assert code == 0
+    assert generated_record.ignored_note("run uvx stack-intel==0.4.0 doc-sync") in err

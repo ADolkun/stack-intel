@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import agent_card, cli, doc_sync, generated_record
-from stack_intel.config import CONFIG_REL, Config, parse_config
+from stack_intel import agent_card, cli, doc_sync, generated_record, launcher
+from stack_intel.config import CONFIG_REL, INIT_COMMAND, Config, parse_config
 
 CONFIG_TEXT = '[docs]\nscope = ["docs/**/*.md"]\n'
 BEGIN = "<!-- stack-intel:begin agents -->"
@@ -438,6 +438,21 @@ def test_the_stale_fix_names_the_launcher(tmp_path: Path) -> None:
     assert code == 1
     assert out.splitlines()[0].endswith("Fix: run uv run stack-intel doc-sync")
     assert all("Fix: run uv run stack-intel doc-sync" in line for line in out.splitlines())
+
+
+def test_the_stale_fix_of_a_launcher_at_another_release_moves_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(launcher, "running_version", lambda: "0.3.0rc7")
+    root = make_repo(tmp_path, {"AGENTS.md": STALE})
+    rc6 = "uvx -p 3.14 'stack-intel[locked]@0.3.0rc6'"
+    config = parse_config(f'{CONFIG_TEXT}[agents]\nlauncher = "{rc6}"\n', CONFIG_REL)
+    code, out, _ = run(root, check=True, config=config)
+    assert code == 1 and out
+    assert all(
+        line.endswith(f"Fix: run {INIT_COMMAND} (it moves [agents] launcher off stack-intel 0.3.0rc6)")
+        for line in out.splitlines()
+    )
 
 
 def test_a_card_file_with_bare_cr_line_ends_that_otherwise_matches_is_current(tmp_path: Path) -> None:

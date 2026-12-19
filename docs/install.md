@@ -143,7 +143,7 @@ MCP clients do not reliably pass your shell environment to the servers they star
 For a self-hosted runner behind a proxy or an allowlist, the [workflow](agents.md#ci) `init` writes fetches:
 
 - the two actions it uses, `actions/checkout` and `astral-sh/setup-uv`, from GitHub;
-- uv itself, which `setup-uv` (v10.4.1) downloads with its version list from `releases.astral.sh`, falling back to `raw.githubusercontent.com` and `github.com`;
+- uv itself, which `setup-uv` (v10.4.2) downloads with its version list from `releases.astral.sh`, falling back to `raw.githubusercontent.com` and `github.com`;
 - a managed CPython 3.14 (or the `-p` Python) when the runner has none, which uv downloads from `releases.astral.sh`, falling back to `github.com` (uv 0.13.15; `UV_PYTHON_INSTALL_MIRROR` names another place);
 - the index on every run, since each step asks it for the newest version (`pypi.org`), and on a cold cache the release and its locked dependencies, about 30 packages with `ty` among them, from `files.pythonhosted.org` (`UV_DEFAULT_INDEX` names a mirror from uv 0.4.23 on, `UV_INDEX_URL` before that);
 - with `[frontend]`, on the first frontend analysis, TypeScript and the helper's dependencies, which `npm ci` (or `bun install`) downloads from the npm registry ([the TypeScript install](#the-typescript-install); npm's `registry` setting names a mirror, or `STACK_INTEL_TYPESCRIPT_DIR` a TypeScript already on the runner). Node.js 18 or newer, or Bun, must already be on the runner.

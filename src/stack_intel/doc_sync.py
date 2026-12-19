@@ -396,7 +396,7 @@ def _plans(
     synced = _entries(generated, read.values(), [rel for rel in docs if rel in cards and rel not in unwritable])
     entries = {**record, **synced} if named else synced
     if entries and generated_record.RECORD_REL not in files.files and files.ignored([generated_record.RECORD_REL]):
-        ignored = generated_record.ignored_note(generated.fix)
+        ignored = generated_record.ignored_note(generated.record_fix)
     else:
         ignored = None
     if entries != record:
@@ -411,7 +411,7 @@ def _plans(
                     texts = [
                         generated_record.text_name(key) for key in sorted(entries) if entries[key] != record.get(key)
                     ]
-                    notes[(plan.rel, 1)] = generated_record.unrecorded_note(texts, generated.fix)
+                    notes[(plan.rel, 1)] = generated_record.unrecorded_note(texts, generated.record_fix)
                 plans[plan.target] = plan
     return Planned(list(plans.values()), refused, has_agents_region, unavailable, notes, ignored)
 
