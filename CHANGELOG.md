@@ -6,17 +6,17 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## 0.3.0rc7 - 2026-12-19
 
-0.3.0rc7 follows 0.3.0rc6. **What to do:** run `uvx stack-intel@latest init` once in each repository an earlier release set up. 0.3.0rc6's lines name `@0.3.0rc6`, so such a repository stays on 0.3.0rc6 until then. A repository that runs stack-intel through a launcher of its own moves it and runs `doc-sync` once. `requires-python` stays `>=3.14` and the capture schema (`app_routes.SCHEMA`) is unchanged, so no repository needs a recapture.
+0.3.0rc7 follows 0.3.0rc6. **What to do:** run `uvx stack-intel@latest init` once in each repository an earlier release set up. 0.3.0rc6's lines name `@0.3.0rc6`, so such a repository stays on 0.3.0rc6 until then. A repository that runs stack-intel through a launcher of its own moves it and runs `doc-sync` once. `requires-python` stays `>=3.14` and the capture schema (`app_routes.SCHEMA`) is unchanged, so no repository on 0.3.0rc6 needs a recapture.
 
 **What that one run changes:**
 
-- It moves every launcher an earlier release wrote (`@0.3.0rc6`, `@0.3.0rc5`, `@0.2.3`) to the current lines, which name no version, hold no `${…}` and give their own variables `_si_` names: Claude Code, VS Code and Copilot CLI replace `${VAR:-default}` in an MCP entry, which left `case  in` and a server that never started.
+- It moves the lines 0.3.0rc6 wrote (they name `@0.3.0rc6`; `init` is new in 0.3.0rc6) to the current lines, which name no version, hold no `${…}` and give their own variables `_si_` names: Claude Code, VS Code and Copilot CLI replace `${VAR:-default}` in an MCP entry, which left `case  in` and a server that never started.
 - It replaces a braced `${…}` line that unreleased builds of main wrote only when the line is exactly equal to one of theirs, at any `-p`; a line of your own with `${…}` stays.
 - It replaces an entry or workflow an earlier release wrote and nobody edited. The workflow now learns the newest version and uses `setup-uv` v10.4.2.
 - It reads and writes `.mcp.json` and `.github/mcp.json` as Claude Code and Copilot CLI load them.
 - It writes `.stack-intel/generated.toml`, which belongs in the commit with the texts.
 - A second run writes nothing.
-- Without that run, the routing block and the agent cards 0.3.0rc6 wrote are `stale` once, since 0.3.0rc6 wrote no `.stack-intel/generated.toml`: `init` (or `doc-sync`) writes them again. From this release on, the record turns a later release's wording into a note.
+- Where this release runs before that run (a launcher of your own, or `uvx stack-intel@latest` by hand), the routing block and the agent cards 0.3.0rc6 wrote are `stale` once, since 0.3.0rc6 wrote no `.stack-intel/generated.toml`: `doc-sync` writes them again. From this release on, the record turns a later release's wording into a note.
 
 **A check can fail where it passed before:**
 
