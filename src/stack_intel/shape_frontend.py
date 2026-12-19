@@ -134,6 +134,7 @@ class _Reading:
     why_not: str = ""
     choices: tuple[FrontendConfig, ...] = ()
     notes: tuple[str, ...] = ()
+    kept_tsconfig_problem: str = ""
 
 
 def _dir(rel: str) -> str:
@@ -196,20 +197,21 @@ def _tooling_only(survey: Survey, rel: str) -> bool:
     return bool(names) and all(isinstance(name, str) and _TOOL_CONFIG.search(name) for name in names)
 
 
-def _tsconfigs(survey: Survey, directory: str) -> tuple[list[str], str | None]:
+def _tsconfigs(survey: Survey, directory: str) -> tuple[list[str], str | None, bool]:
     """The tsconfig files that may hold the project's options: one when it is proven, several for a person to
-    pick from, with the reason when it is not one."""
+    pick from, with the reason when it is not one, and whether that reason is about the file itself (it cannot
+    be read, is not an object or has no options) rather than its references."""
     rel = _join(directory, "tsconfig.json")
     data, problem = _read_json(survey, rel, jsonc=True)
     if problem is not None:
-        return [], problem
+        return [], problem, True
     if not isinstance(data, dict):
-        return [], f"{rel} is not a JSON object"
+        return [], f"{rel} is not a JSON object", True
     references = data.get("references")
     if references is None:
         if "compilerOptions" in data or "extends" in data:
-            return [rel], None
-        return [], f"{rel} has no compilerOptions"
+            return [rel], None, False
+        return [], f"{rel} has no compilerOptions", True
     paths: list[str] = []
     for ref in references if isinstance(references, list) else ():
         path = ref.get("path") if isinstance(ref, dict) else None
@@ -219,11 +221,11 @@ def _tsconfigs(survey: Survey, directory: str) -> tuple[list[str], str | None]:
     visible = [path for path in dict.fromkeys(paths) if path in survey.files.files]
     app = _join(directory, _SOLUTION_APP)
     if data.get("files") == [] and "include" not in data and app in visible:
-        return [app], None
+        return [app], None, False
     if "compilerOptions" in data and data.get("files") != [] and all(_tooling_only(survey, path) for path in paths):
-        return [rel], None
+        return [rel], None, False
     names = ", ".join(visible) or "none git sees"
-    return visible, f"{rel} has references ({names}), and which one holds the app's options is not known"
+    return visible, f"{rel} has references ({names}), and which one holds the app's options is not known", False
 
 
 def _package_manager(survey: Survey, manifests: Iterable[str]) -> str | None:
@@ -344,16 +346,20 @@ def _pages(survey: Survey, directory: str) -> tuple[PagesConfig, list[str]]:
 
 
 def _reading(survey: Survey, directory: str) -> _Reading:
-    tsconfigs, why_not = _tsconfigs(survey, directory)
+    tsconfigs, why_not, file_level = _tsconfigs(survey, directory)
     lockfile, lock_note = _lockfile(survey, directory)
     pages, notes = _pages(survey, directory)
-    if lock_note is not None:
+    kept = survey.existing.frontend if survey.existing is not None else None
+    if kept is not None and kept.pages != PagesConfig():
+        notes = []
+    if lock_note is not None and (kept is None or kept.lockfile is None):
         notes.append(lock_note)
     root = directory or "."
     configs = tuple(FrontendConfig(root, tsconfig, lockfile, (), pages) for tsconfig in tsconfigs)
     if why_not is None:
         return _Reading(directory, configs[0], notes=tuple(notes))
-    return _Reading(directory, None, why_not, configs, tuple(notes))
+    own = why_not if file_level and kept is not None and kept.tsconfig == _join(directory, "tsconfig.json") else ""
+    return _Reading(directory, None, why_not, configs, tuple(notes), own)
 
 
 def _place_frontend(config: Config, frontend: FrontendConfig) -> Config:
@@ -413,20 +419,31 @@ def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConf
     owners = _owners(survey, kept)
     if not owners:
         return Row(LABEL, Absent(), _place_frontend, notes=tuple(notes)), None
+    configured = survey.existing is not None and survey.existing.frontend is not None
+
+    def left_out(reason: str, choices: tuple[FrontendConfig, ...]) -> tuple[Row[FrontendConfig], None]:
+        # A kept [frontend] names the project, so a reading left out is moot.
+        finding = Absent() if configured else LeftOut(reason, choices)
+        return Row(LABEL, finding, _place_frontend, notes=tuple(notes)), None
+
     readings = [_reading(survey, directory) for directory in sorted(owners)]
     if len(readings) > 1:
         shown = ", ".join(_shown(r.directory) for r in readings)
         choices = tuple(c for r in readings for c in ((r.config,) if r.config is not None else r.choices))
-        notes.extend(f"{_shown(r.directory)}: {r.why_not}" for r in readings if r.config is None)
-        reason = f"{len(readings)} TypeScript projects ({shown}); pick one"
-        return Row(LABEL, LeftOut(reason, choices), _place_frontend, notes=tuple(notes)), None
+        if not configured:
+            notes.extend(f"{_shown(r.directory)}: {r.why_not}" for r in readings if r.config is None)
+        else:
+            notes.extend(r.kept_tsconfig_problem for r in readings if r.kept_tsconfig_problem)
+        return left_out(f"{len(readings)} TypeScript projects ({shown}); pick one", choices)
     reading = readings[0]
     notes.extend(reading.notes)
+    if reading.kept_tsconfig_problem:
+        notes.append(reading.kept_tsconfig_problem)
     if reading.config is None:
-        return Row(LABEL, LeftOut(reading.why_not, reading.choices), _place_frontend, notes=tuple(notes)), None
+        return left_out(reading.why_not, reading.choices)
     why_not = _not_the_frontend(survey, reading.directory, manifests)
     if why_not is not None:
-        return Row(LABEL, LeftOut(why_not, (reading.config,)), _place_frontend, notes=tuple(notes)), None
+        return left_out(why_not, (reading.config,))
     return Row(LABEL, Proven(reading.config), _place_frontend, notes=tuple(notes)), reading.config
 
 

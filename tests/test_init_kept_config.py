@@ -1,0 +1,215 @@
+"""``init`` keeps an existing config, and prints no note about a table that config already sets."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fixture_repo import hermetic_git
+from init_repos import FACTORY, FASTAPI_LOCK, OTHER_LOCK, committed_repo, snapshot
+
+from stack_intel import repo_init, ts_bridge
+from stack_intel.config import CONFIG_REL
+
+BACKEND = '[backend]\nroot = "."\npackage = "app"\napp = "app.main:app"\n'
+FRONTEND = '\n[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n'
+PAGES = '\n[frontend.pages]\nkind = "react-router"\nmodules = ["web/src/main.ts"]\n'
+DOCS = '\n[docs]\nscope = ["README.md", "notes/**/*.md"]\n'
+
+APP = 'from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get("/items")\ndef items():\n    return []\n'
+FILES = {
+    "app/__init__.py": "",
+    "app/main.py": APP,
+    "other/__init__.py": "",
+    "other/main.py": APP,
+    "web/package.json": '{"dependencies": {"react": "19", "react-router-dom": "7"}, "devDependencies": {"vite": "7"}}\n',
+    "web/tsconfig.json": '{"compilerOptions": {"strict": true}, "include": ["src"]}\n',
+    "web/src/main.ts": "export const x = 1;\n",
+    "README.md": "# Shop\n",
+    "notes/todo.md": "# Todo\n",
+}
+NOTES = {
+    "backend": "apps or import roots fit; pick one",
+    "pages": "React Router pages are not detected",
+    "docs": "Markdown also under notes/",
+}
+TABLES = {"backend": BACKEND, "pages": FRONTEND + PAGES, "docs": DOCS}
+
+
+@pytest.fixture
+def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "cache"))
+    monkeypatch.setattr(repo_init, "_interactive", lambda: False)
+    return tmp_path
+
+
+def run(repo: Path, capsys: pytest.CaptureFixture[str]) -> str:
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    return capsys.readouterr().out
+
+
+def test_a_fresh_init_prints_every_note(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = run(committed_repo(isolated / "repo", FILES), capsys)
+    assert "Left out (not proven)" in out and "candidate 1:" in out
+    assert all(note in out for note in NOTES.values())
+    assert "Notes on the kept config" not in out
+
+
+@pytest.mark.parametrize("kept", sorted(NOTES))
+def test_a_kept_config_that_sets_a_table_gets_no_note_about_it(
+    isolated: Path, capsys: pytest.CaptureFixture[str], kept: str
+) -> None:
+    repo = committed_repo(isolated / "repo", {**FILES, CONFIG_REL: TABLES[kept]})
+    before = snapshot(repo)[CONFIG_REL]
+    out = run(repo, capsys)
+    assert snapshot(repo)[CONFIG_REL] == before
+    assert "Kept .stack-intel/config.toml" in out
+    assert NOTES[kept] not in out
+    for other in NOTES.keys() - {kept}:
+        assert NOTES[other] in out
+    if kept == "backend":
+        assert "candidate 1:" not in out and "Left out (not proven)" not in out
+
+
+def test_a_kept_config_that_sets_all_three_gets_none_of_them(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = BACKEND + FRONTEND + PAGES + DOCS
+    out = run(committed_repo(isolated / "repo", {**FILES, CONFIG_REL: config}), capsys)
+    assert "Kept .stack-intel/config.toml" in out
+    assert not any(note in out for note in NOTES.values())
+    assert "Left out (not proven)" not in out
+
+
+PACKAGE = '{"dependencies": {"react": "19"}, "devDependencies": {"vite": "7"}}\n'
+TSCONFIG = '{"compilerOptions": {"strict": true}, "include": ["src"]}\n'
+ONE_APP = {
+    "app/__init__.py": "",
+    "app/main.py": APP,
+    "Dockerfile": 'FROM python:3.14\nWORKDIR /app\nCOPY . .\nCMD ["fastapi", "run", "app/main.py", "--port", "80"]\n',
+}
+TWO_PROJECTS = {
+    "web/package.json": PACKAGE,
+    "web/tsconfig.json": TSCONFIG,
+    "web/src/main.ts": "export const x = 1;\n",
+    "admin/package.json": PACKAGE,
+    "admin/tsconfig.json": TSCONFIG,
+    "admin/src/main.ts": "export const x = 1;\n",
+}
+TWO_LOCKS = {"web/package-lock.json": "{}\n", "web/yarn.lock": "\n"}
+GUIDE = {"README.md": "# Shop\n", "guide/intro.md": "# Intro\n"}
+VITEPRESS_COMPUTED = {
+    "other/.vitepress/config.ts": "export default { srcDir: process.env.SRC }\n",
+    "other/page.md": "# Page\n",
+}
+
+
+def kept_run(isolated: Path, capsys: pytest.CaptureFixture[str], files: dict[str, str], config: str) -> str:
+    return run(committed_repo(isolated / "repo", {**files, CONFIG_REL: config}), capsys)
+
+
+def test_a_kept_frontend_without_pages_still_gets_the_pages_note(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = kept_run(isolated, capsys, FILES, FRONTEND.lstrip())
+    assert NOTES["pages"] in out
+
+
+def test_a_kept_backend_with_a_capture_source_has_no_left_out_backend(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {"app/__init__.py": "", "app/factory.py": FACTORY, ".stack-intel/capture.py": ""}
+    config = '[backend]\nroot = "."\npackage = "app"\napp = "app.factory:create_app()"\nsource = "capture"\n'
+    config += '\n[backend.capture]\npython = ".stack-intel/capture.py"\n'
+    assert "Left out" in run(committed_repo(isolated / "fresh", files), capsys)
+    out = kept_run(isolated, capsys, files, config)
+    assert "Kept .stack-intel/config.toml" in out and "Left out" not in out
+
+
+@pytest.mark.parametrize(
+    ("scope", "noted"),
+    [('["README.md"]', True), ('["README.md", "guide/**/*.md"]', False)],
+    ids=["missing", "covering"],
+)
+def test_markdown_outside_a_kept_scope_is_noted_until_it_covers_it(
+    isolated: Path, capsys: pytest.CaptureFixture[str], scope: str, noted: bool
+) -> None:
+    out = kept_run(isolated, capsys, GUIDE, f"[docs]\nscope = {scope}\n")
+    assert ("Markdown also under guide/" in out) is noted
+
+
+@pytest.mark.parametrize(
+    ("scope", "noted"),
+    [('["README.md"]', True), ('["README.md", "other/**/*.md"]', False)],
+    ids=["missing", "covering"],
+)
+def test_a_docs_site_note_stays_until_the_kept_scope_matches_its_files(
+    isolated: Path, capsys: pytest.CaptureFixture[str], scope: str, noted: bool
+) -> None:
+    files = {"README.md": "# Shop\n", **VITEPRESS_COMPUTED}
+    out = kept_run(isolated, capsys, files, f"[docs]\nscope = {scope}\n")
+    assert ("site whose source directory is not a literal path" in out) is noted
+
+
+def test_a_kept_scope_gets_no_not_found_docs_note(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    files = {"guide/intro.md": "# Intro\n"}
+    assert "no README.md, docs/ or docs site" in run(committed_repo(isolated / "fresh", files), capsys)
+    out = kept_run(isolated, capsys, files, '[docs]\nscope = ["guide/**/*.md"]\n')
+    assert "Kept .stack-intel/config.toml" in out
+    assert "no README.md, docs/ or docs site" not in out and "Not found" not in out
+
+
+def test_a_kept_frontend_root_gets_no_pick_one(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert "TypeScript projects" in run(committed_repo(isolated / "fresh", TWO_PROJECTS), capsys)
+    out = kept_run(isolated, capsys, TWO_PROJECTS, FRONTEND.lstrip())
+    assert "Kept .stack-intel/config.toml" in out
+    assert "TypeScript projects" not in out and "Left out" not in out
+
+
+def test_a_kept_lockfile_gets_no_lockfile_note(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    files = {**FILES, **TWO_LOCKS}
+    note = "lockfile left out"
+    assert note in kept_run(isolated, capsys, files, FRONTEND.lstrip())
+    assert note not in kept_run(isolated / "again", capsys, files, FRONTEND + 'lockfile = "web/yarn.lock"\n')
+
+
+def test_the_backend_lock_note_stays_until_the_kept_lock_locks_fastapi(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    note = "no uv.lock at or above"
+    assert note in kept_run(isolated, capsys, ONE_APP, BACKEND)
+    other = {**ONE_APP, "uv.lock": OTHER_LOCK}
+    lock = BACKEND + 'lock = "uv.lock"\n'
+    out = kept_run(isolated / "b", capsys, other, lock)
+    assert "uv.lock does not lock one fastapi version, so the include model is unknown" in out
+    assert "lock left out" not in out
+    out = kept_run(isolated / "c", capsys, {**ONE_APP, "uv.lock": FASTAPI_LOCK}, lock)
+    assert "lock one fastapi" not in out and note not in out
+
+
+ROOT_SITE = {
+    ".vitepress/config.ts": "export default { title: 'x' }\n",
+    "README.md": "# Shop\n",
+    "index.md": "# Home\n",
+    "api.md": "# Api\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("scope", "noted"),
+    [('["README.md"]', True), ('["*.md"]', False)],
+    ids=["partial", "full"],
+)
+def test_a_root_site_note_stays_until_the_kept_scope_covers_every_page(
+    isolated: Path, capsys: pytest.CaptureFixture[str], scope: str, noted: bool
+) -> None:
+    out = kept_run(isolated, capsys, ROOT_SITE, f"[docs]\nscope = {scope}\n")
+    assert ("VitePress site at the repository root" in out) is noted
+
+
+def test_the_kept_tsconfig_that_is_not_json_is_noted(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    files = {**FILES, "web/tsconfig.json": "{ broken\n"}
+    out = kept_run(isolated, capsys, files, FRONTEND.lstrip())
+    assert "Notes on the kept config\n  frontend" in out and "web/tsconfig.json" in out
+    assert "TypeScript projects" not in out

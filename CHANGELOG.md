@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+### Fixed
+
+- `init` no longer prints a note that the kept `.stack-intel/config.toml` makes false. A kept `[backend]` removes the left-out `[backend]` reading, its "pick one" and its candidate blocks, and the lock note when the table sets a `lock` that locks one `fastapi` version. A kept `[frontend]` removes the left-out `[frontend]` reading ("pick one" and its candidates) and the lockfile note when it sets `lockfile`; a problem with the kept `tsconfig` file itself (not JSON, not an object, no `compilerOptions`) still prints, under "Notes on the kept config" instead of "Not found". A kept `[frontend.pages]` removes the pages notes (React Router, Next.js, `public/`), except that an explicit `kind = "none"` with no other key reads as no table, so those notes still print. A kept `[docs]` removes the note that no README, `docs/` or docs site was found, a docs-site note when the kept scope covers every Markdown file under the site, and judges "Markdown also under" against the kept scope. A note about anything the kept config does not set still prints, and a run with no config prints as before.
+
 ## 0.3.0rc7 - 2026-12-19
 
 0.3.0rc7 follows 0.3.0rc6. **What to do:** run `uvx stack-intel@latest init` once in each repository an earlier release set up. 0.3.0rc6's lines name `@0.3.0rc6`, so such a repository stays on 0.3.0rc6 until then. A repository that runs stack-intel through a launcher of its own moves it and runs `doc-sync` once. `requires-python` stays `>=3.14` and the capture schema (`app_routes.SCHEMA`) is unchanged, so no repository on 0.3.0rc6 needs a recapture.
