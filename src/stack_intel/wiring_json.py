@@ -332,7 +332,7 @@ def _claude_step(setup: Setup, at: Launcher, copilot: str | None, in_copilot: bo
     if claude is not None:
         way = (
             "Until its key is renamed (the step above),"
-            if _vscode_keyed(_parsed(claude))
+            if _servers_unloaded(_parsed(claude))
             else f"Fix it, then run:\n  {again}\nOr"
         )
         return (
@@ -367,20 +367,16 @@ def _parsed(text: str | None) -> object:
     return json_splice.at(agent_json.strip_jsonc(text), ()) if text is not None else None
 
 
-def _vscode_keyed(data: object) -> bool:
+def _servers_unloaded(data: object) -> bool:
     """Whether an MCP file keeps its servers under VS Code's ``servers`` key, so that neither Claude Code nor
-    Copilot CLI loads any (Copilot CLI 1.0.129: "malformed: mcpServers: Required"). Not a bare map: Copilot CLI
-    reads a file without ``mcpServers`` as one when a top-level value is an object with a ``command`` or ``url``,
-    and then loads those and skips ``servers``. The docs check's rule, which #180 makes ``agent_json.vscode_keyed``."""
-    if not isinstance(data, dict):
+    Copilot CLI loads any (Copilot CLI 1.0.129: "malformed: mcpServers: Required"). ``agent_json.vscode_keyed``
+    decides for a ``servers`` object; one that holds anything else (``null``, a string, a list) loads nothing
+    either, unless Copilot CLI reads the file as a bare map."""
+    if not isinstance(data, dict) or "servers" not in data:
         return False
-    return "servers" in data and "mcpServers" not in data and not any(map(_is_server, data.values()))
-
-
-def _is_server(value: object) -> bool:
-    """Whether Copilot CLI takes a top-level value for a server of a bare map: an object with a ``command`` or
-    ``url``."""
-    return isinstance(value, dict) and ("command" in value or "url" in value)
+    if isinstance(data["servers"], dict):
+        return agent_json.vscode_keyed(data)
+    return "mcpServers" not in data and not agent_json.bare_map(data)
 
 
 def _readers(rel: str) -> str:
@@ -406,8 +402,8 @@ def _beside_servers_key(data: object) -> bool:
         isinstance(data, dict)
         and "servers" in data
         and "mcpServers" not in data
-        and not _is_server(data["servers"])
-        and not _vscode_keyed(data)
+        and agent_json.bare_map(data)
+        and not agent_json.bare_map({"servers": data["servers"]})
     )
 
 
@@ -443,7 +439,7 @@ def _misplaced(setup: Setup, edit: _Edit) -> None:
 def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, adding: bool) -> list[Change]:
     before = setup.text(file.rel)
     data = _parsed(before)
-    if file.rel != agent_json.VSCODE_MCP and _vscode_keyed(data):
+    if file.rel != agent_json.VSCODE_MCP and _servers_unloaded(data):
         _servers_keyed(setup, file.rel)
         return []
     if file is _COPILOT and _beside_servers_key(data):
@@ -501,7 +497,7 @@ class McpPiece:
             return any(_runs_stack_intel(name, server) for name, server in servers.items())
 
         copilot = planned.get(_COPILOT.rel, setup.text(_COPILOT.rel))
-        unread = _vscode_keyed(_parsed(copilot))
+        unread = _servers_unloaded(_parsed(copilot))
         if (adding or unread) and copilot is not None and not holds(MCP_FILES[0]):
             in_copilot = not unread and holds(_COPILOT)
             setup.next_steps.append(_claude_step(setup, at, None if unread else copilot, in_copilot, unread))
