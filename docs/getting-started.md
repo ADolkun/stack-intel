@@ -102,7 +102,7 @@ Run `init` again when the changelog says what it writes has changed, such as a h
 uvx stack-intel@latest init
 ```
 
-It replaces an entry or workflow that an earlier release wrote and nobody edited with the current one, and keeps an edited one, moving only its launchers. It regenerates the routing block and the cards, and runs `doc-check`. It adds no piece that is absent, so one you deleted stays deleted; it lists each under Not set up, and Next gives the command that adds them, `uvx stack-intel@latest init --add <piece>`. A repository an earlier release set up with a launcher that names a version (0.3.0rc6 wrote those) moves to the current lines in this one run; commit it in one commit.
+It replaces an entry or workflow that an earlier release wrote and nobody edited with the current one, and keeps an edited one, moving only its launchers. It brings the routing block, every other generated region and the cards up to date, as `doc-sync` does, and runs `doc-check`. It adds no piece that is absent, so one you deleted stays deleted; it lists each under Not set up, and Next gives the command that adds them, `uvx stack-intel@latest init --add <piece>`. A repository an earlier release set up with a launcher that names a version (0.3.0rc6 wrote those) moves to the current lines in this one run; commit it in one commit.
 
 A repository only moves up: when `.stack-intel/init.toml` records a newer release than the one running, `init` writes nothing and says to run `uvx stack-intel@latest init`.
 

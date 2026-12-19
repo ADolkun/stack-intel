@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -25,6 +26,7 @@ from stack_intel import (
     agent_frontmatter,
     agent_imports,
     config_text,
+    doc_generate,
     doc_sync,
     generated_record,
     launcher,
@@ -41,7 +43,7 @@ from stack_intel.config import (
     ConfigError,
     parse_config,
 )
-from stack_intel.doc_regions import MARKER_PREFIX
+from stack_intel.doc_regions import MARKER_PREFIX, Region
 from stack_intel.wiring_plan import Change, Piece, Setup, Stop, appended
 
 AGENTS_REL = "AGENTS.md"
@@ -299,9 +301,10 @@ def _agents_config(setup: Setup) -> list[Change]:
 
 
 def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[Change]) -> list[Change]:
-    """What ``doc-sync`` writes, from the config the run leaves, so the plan names every file the run writes: the
-    routing region filled in each file that holds one or gets one (``marked``), the two cards, and the record of
-    what they are generated from. Only ``marked`` when that config does not parse, with a note saying why."""
+    """Every file ``doc-sync`` writes, from the config the run leaves, so the plan names each file the run writes:
+    the generated regions brought up to date in each doc and agent file that holds one or gets the routing block
+    (``marked``), the two cards, and the record of what they are generated from. Only ``marked`` when that
+    config does not parse, with a note saying why."""
     text = config_changes[-1].text if config_changes else setup.text(CONFIG_REL)
     try:
         config = parse_config(text.removeprefix("\ufeff")) if text is not None else setup.config
@@ -314,24 +317,37 @@ def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[
     # A symlink (CLAUDE.md to AGENTS.md) is one file: written once, recorded under each name, as doc-sync does.
     planned = {os.path.realpath(setup.root / change.rel): change for change in marked}
     scope = doc_sync.sync_candidates(setup.root, setup.files, config) if config is not None else []
-    filled: list[Change] = []
-    entries: dict[str, str] = {}
-    targets: set[str] = set()
+    texts: dict[str, tuple[str | None, str, tuple[Region, ...]]] = {}
     for rel in dict.fromkeys([*(change.rel for change in marked), *_region_files(setup), *scope]):
         target = os.path.realpath(setup.root / rel)
         before = setup.text(rel)
         current = planned[target].text if target in planned else before
-        if current is None or not _has_region(rel, current):
+        if current is None:
             continue
         try:
-            new = doc_sync.generated_regions(rel, current, generated)
+            regions = doc_sync.regions_of(rel, current)
         except doc_sync.Refused as exc:
             setup.notes.append(f"{exc}; init left it as it is")
             continue
-        entries[generated_record.region_key(rel, agent_card.ROUTING_KIND)] = entry
-        if target not in targets and new != before:
-            filled.append(Change(rel, new, "routing block"))
+        if regions:
+            texts[rel] = (before, current, regions)
+    bodies = _region_bodies(setup, text, [rel for rel, (_, _, regions) in texts.items() if _analysed(regions)])
+    unavailable: list[doc_sync.NotGenerated] = []
+    filled: list[Change] = []
+    entries: dict[str, str] = {}
+    targets: set[str] = set()
+    for rel, (before, current, regions) in texts.items():
+        if any(region.kind == agent_card.ROUTING_KIND for region in regions):
+            entries[generated_record.region_key(rel, agent_card.ROUTING_KIND)] = entry
+        target = os.path.realpath(setup.root / rel)
+        if target in targets:
+            continue
         targets.add(target)
+        new, kinds = doc_sync.generated_regions(rel, current, generated, bodies, unavailable)
+        if new != before:
+            what = ", ".join("routing block" if kind == agent_card.ROUTING_KIND else f"{kind} region" for kind in kinds)
+            filled.append(Change(rel, new, what or "routing block"))
+    setup.notes.extend(f"{gap.rel}:{gap.line}: {gap.kind} region not generated: {gap.reason}" for gap in unavailable)
     entries.update({rel: generated_record.digest(generated.inputs, card) for rel, card in generated.files})
     if config is not None:
         setup.notes.extend(doc_sync.budget_warnings(config, python))
@@ -340,6 +356,28 @@ def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[
         *(Change(rel, card, "agent card") for rel, card in generated.files),
         Change(generated_record.RECORD_REL, generated_record.render(entries), "record of the generated text"),
     ]
+
+
+def _analysed(regions: Sequence[Region]) -> bool:
+    return any(region.kind in doc_generate.KINDS for region in regions)
+
+
+def _region_bodies(setup: Setup, config: str | None, docs: Sequence[str]) -> doc_sync.Bodies:
+    """The text of the regions of ``docs`` the doc report writes, read with the config the run leaves (written
+    outside the repository, as the dry run's first check reads it). Empty, with a note, when an analysis a
+    region needs raised: those regions stay as they are, as ``doc-sync`` leaves them."""
+    if not docs or config is None:
+        return {}
+    with tempfile.TemporaryDirectory(prefix="stack-intel-init-") as scratch:
+        path = Path(scratch) / "config.toml"
+        path.write_text(config, encoding="utf-8")
+        try:
+            return doc_sync.region_bodies(setup.root, path, docs)
+        except Exception as exc:
+            if not doc_sync.is_analysis_failure(exc):
+                raise
+            setup.notes.append(f"Generated regions not written: {getattr(exc, 'message', None) or exc}")
+            return {}
 
 
 @dataclass

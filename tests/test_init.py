@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import subprocess
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -23,11 +24,20 @@ from fixture_repo import (
     hermetic_git,
     write,
 )
-from init_repos import no_markdown, readme_only, scratch_repo, snapshot, vitepress_outside_docs, with_docs
+from init_repos import (
+    committed_repo,
+    no_markdown,
+    readme_only,
+    scratch_repo,
+    snapshot,
+    vitepress_outside_docs,
+    with_docs,
+)
 from test_config import CAPTURE_CONFIG
 
 from stack_intel import (
     agent_card,
+    cli,
     config_text,
     doc_sync,
     generated_record,
@@ -700,3 +710,37 @@ def test_the_dry_run_lists_each_file_the_run_writes_once(
     assert wrote == planned
     assert len({line.partition(" (")[0] for line in wrote}) == len(wrote)
     assert "AGENTS.md (routing block)" in wrote
+
+
+def test_a_later_run_brings_every_generated_region_up_to_date_and_lists_each_file_once(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    guide = "# Guide\n\n<!-- stack-intel:begin commands file=Makefile -->\n<!-- stack-intel:end commands -->\n"
+    repo = committed_repo(
+        isolated / "repo", {"README.md": "# Shop\n", "Makefile": "test:\n\tpytest\n", "docs/guide.md": guide}
+    )
+    assert init(repo, "--yes") == 0
+    capsys.readouterr()
+    agents = (repo / "AGENTS.md").read_text(encoding="utf-8")
+    begin = agents.index("<!-- stack-intel:begin agents")
+    body = agents.index("\n", begin) + 1
+    write(
+        repo / "AGENTS.md",
+        agents[:body] + "An outdated routing block.\n" + agents[agents.index("<!-- stack-intel:end agents") :],
+    )
+    assert "make test" in (repo / "docs" / "guide.md").read_text(encoding="utf-8")
+    write(repo / "docs" / "guide.md", guide)
+    for argv in (["git", "add", "-A"], ["git", "commit", "-q", "-m", "stale"]):
+        subprocess.run(argv, cwd=repo, check=True, capture_output=True)
+    assert init(repo, "--dry-run") == 0
+    planned = _file_list(capsys.readouterr().out, "Would write")
+    assert init(repo, "--yes") == 0
+    out = capsys.readouterr().out
+    wrote = _file_list(out, "Wrote")
+    assert wrote == planned
+    assert "AGENTS.md (routing block)" in wrote
+    assert "docs/guide.md (commands region)" in wrote
+    assert len({line.partition(" (")[0] for line in wrote}) == len(wrote)
+    assert "First check: 0 findings" in out
+    assert "make test" in (repo / "docs" / "guide.md").read_text(encoding="utf-8")
+    assert cli.main(["doc-sync", "--check", "--repo-root", str(repo)]) == 0

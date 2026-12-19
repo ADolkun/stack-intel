@@ -208,27 +208,35 @@ def plan_doc(
     """The write that brings the regions of ``doc`` up to date, or None when they are current.
     ``bodies``: the text of the regions of the ``doc_generate`` kinds; a region it holds no text for
     is added to ``unavailable`` and left as it is."""
+    text, changes = _filled(doc.text, doc.regions, _body_of(doc.rel, generated, bodies, unavailable))
+    if not changes:
+        return None
+    after = (codecs.BOM_UTF8 if doc.bom else b"") + text.encode()
+    mode = stat.S_IMODE(os.stat(doc.target).st_mode)
+    return Plan(doc.rel, doc.target, doc.data, after, mode, tuple(sorted(changes)), generated.fix)
+
+
+def _body_of(
+    rel: str, generated: Generated, bodies: Bodies | None, unavailable: list[NotGenerated] | None
+) -> Callable[[Region], str | None]:
+    """The text a region of ``rel`` gets: ``generated``'s for its kind, or ``bodies``' for a ``doc_generate`` kind;
+    None, with the region added to ``unavailable``, when ``bodies`` holds none for it."""
 
     def body(region: Region) -> str | None:
         if region.kind not in doc_generate.KINDS:
             return generated.body(region.kind)
-        found = (bodies or {}).get((doc.rel, region.kind, region.args, region.begin))
+        found = (bodies or {}).get((rel, region.kind, region.args, region.begin))
         if found is None:
             found = Unavailable(
                 "doc-check reads no text for this region: put the doc in [docs] scope, or run doc-sync again if it changed"
             )
         if isinstance(found, Unavailable):
             if unavailable is not None:
-                unavailable.append(NotGenerated(doc.rel, region.begin, region.kind, found.reason, found.failed))
+                unavailable.append(NotGenerated(rel, region.begin, region.kind, found.reason, found.failed))
             return None
         return found
 
-    text, changes = _filled(doc.text, doc.regions, body)
-    if not changes:
-        return None
-    after = (codecs.BOM_UTF8 if doc.bom else b"") + text.encode()
-    mode = stat.S_IMODE(os.stat(doc.target).st_mode)
-    return Plan(doc.rel, doc.target, doc.data, after, mode, tuple(sorted(changes)), generated.fix)
+    return body
 
 
 def _filled(
@@ -247,11 +255,9 @@ def _filled(
     return "\n".join(lines), changes
 
 
-def generated_regions(rel: str, text: str, generated: Generated) -> str:
-    """``text``, the whole of ``rel`` (a byte-order mark as ``\\ufeff``), with each region of a kind ``generated``
-    holds brought up to date, as ``doc-sync`` writes it; the regions of the ``doc_generate`` kinds stay as they
-    are. ``Refused`` when ``doc-sync`` would refuse the file."""
-    bom = "\ufeff" if text.startswith("\ufeff") else ""
+def regions_of(rel: str, text: str) -> tuple[Region, ...]:
+    """The generated regions of ``text``, the whole of ``rel`` (a byte-order mark as ``\ufeff``); ``Refused``
+    when ``doc-sync`` would refuse the file."""
     body = text.removeprefix("\ufeff")
     if _BARE_CR.search(body):
         raise Refused(rel, "has line ends other than LF and CRLF", "convert the file to LF or CRLF line ends")
@@ -261,10 +267,30 @@ def generated_regions(rel: str, text: str, generated: Generated) -> str:
     if facts.region_problems:
         first = facts.region_problems[0]
         raise Refused(rel, f"has an invalid generated region ({first.message})", first.fix, first.line)
-    filled, _ = _filled(
-        body, facts.regions, lambda region: None if region.kind in doc_generate.KINDS else generated.body(region.kind)
-    )
-    return bom + filled
+    return facts.regions
+
+
+def generated_regions(
+    rel: str, text: str, generated: Generated, bodies: Bodies, unavailable: list[NotGenerated]
+) -> tuple[str, list[str]]:
+    """``text``, the whole of ``rel`` (a byte-order mark as ``\ufeff``), with every region brought up to date as
+    ``doc-sync`` writes it, and the kinds of the regions that changed. ``bodies`` and ``unavailable`` as for
+    ``plan_doc``; ``Refused`` when ``doc-sync`` would refuse the file."""
+    regions = regions_of(rel, text)
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    filled, changes = _filled(text.removeprefix("\ufeff"), regions, _body_of(rel, generated, bodies, unavailable))
+    kinds = [what.removesuffix(" region") for _, what in sorted(changes)]
+    return bom + filled, list(dict.fromkeys(kinds))
+
+
+def region_bodies(root: Path, config_path: Path | None, docs: Sequence[str]) -> Bodies:
+    """The text of the regions of ``docs`` that ``doc_generate`` writes, as ``doc-sync`` reads them."""
+    return _generated_bodies(root, config_path, docs)
+
+
+def is_analysis_failure(exc: Exception) -> bool:
+    """Whether ``exc`` is an analysis a region needs that raised, which ``doc-sync`` reports and survives."""
+    return _is_analysis_failure(exc)
 
 
 def _body_lines(begin_line: str, body: str) -> list[str]:
