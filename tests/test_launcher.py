@@ -108,7 +108,8 @@ def test_the_lines_per_site_kind() -> None:
     )
     assert L.ready == ready
     why = (
-        'if [ -n "$r" ]; then echo "stack-intel: $r, the recorded release, does not start from uv\'s cache and '
+        'if [ -n "$how" ]; then echo "stack-intel: $v was fetched but does not start from uv\'s cache{end}"; '
+        'elif [ -n "$r" ]; then echo "stack-intel: $r, the recorded release, does not start from uv\'s cache and '
         'could not be fetched; one online run fetches it{end}"; else echo "stack-intel: no release is recorded '
         'yet and the newest could not be fetched; one online run records it{end}"; fi'
     )

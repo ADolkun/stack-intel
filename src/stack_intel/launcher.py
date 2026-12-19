@@ -267,11 +267,12 @@ class Launcher:
 
     @staticmethod
     def _cannot_start(end: str) -> str:
-        """Says why ``ready`` failed: the recorded release ``$r`` does not start from uv's cache, or nothing
-        is recorded, and in either case no fetch succeeded. Never a release found in the cache without a
-        record, which may be older than the newest."""
+        """Says why ``ready`` failed: the fetch downloaded ``$v`` (``$how`` is set) but it does not start from uv's
+        cache; or no fetch succeeded and the recorded release ``$r`` does not start from the cache, or nothing
+        is recorded. Never a release found in the cache without a record, which may be older than the newest."""
         return (
-            'if [ -n "$r" ]; then echo "stack-intel: $r, the recorded release, does not start from uv\'s cache '
+            f'if [ -n "$how" ]; then echo "stack-intel: $v was fetched but does not start from uv\'s cache{end}"; '
+            'elif [ -n "$r" ]; then echo "stack-intel: $r, the recorded release, does not start from uv\'s cache '
             f'and could not be fetched; one online run fetches it{end}"; '
             'else echo "stack-intel: no release is recorded yet and the newest could not be fetched; '
             f'one online run records it{end}"; fi'
