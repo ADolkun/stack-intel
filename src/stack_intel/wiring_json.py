@@ -255,6 +255,12 @@ class _McpFile:
         return ("mcpServers",)
 
 
+def _claude_loads(text: str | None) -> bool:
+    """Whether Claude Code loads ``init``'s server from a ``.mcp.json``: under its ``mcpServers`` object."""
+    servers = json_splice.lookup(_parsed(text), ("mcpServers",))
+    return isinstance(servers, dict) and _holds_launcher(servers.get(SERVER))
+
+
 def _bare(data: object) -> bool:
     """Whether Copilot CLI reads an MCP file as a bare map of servers. Claude Code reads none."""
     return isinstance(data, dict) and "mcpServers" not in data and agent_json.bare_map(data)
@@ -454,10 +460,10 @@ def _beside_servers(setup: Setup, rel: str, plain: bool) -> None:
 
 
 def _misplaced(setup: Setup, edit: _Edit) -> None:
-    """Remove ``init``'s ``stack-intel`` from the top level of a ``.github/mcp.json`` that has ``mcpServers``,
-    where Copilot CLI no longer reads it (1.0.129 loads only ``mcpServers`` then): an earlier ``init`` put it
-    beside a ``servers`` key, which has since been renamed. In a file that is not plain JSON it stays, with a
-    note."""
+    """Remove ``init``'s ``stack-intel`` from the top level of an MCP file that has an ``mcpServers`` object,
+    where Copilot CLI no longer reads it (1.0.129 loads only ``mcpServers`` then): ``init`` put it in a bare map,
+    or beside a ``servers`` key, whose servers have since moved under ``mcpServers``. In a file that is not plain
+    JSON it stays, with a note."""
     data = _parsed(edit.text)
     if not isinstance(data, dict) or not isinstance(data.get("mcpServers"), dict):
         return
@@ -467,10 +473,7 @@ def _misplaced(setup: Setup, edit: _Edit) -> None:
         edit.text = json_splice.remove(edit.text, (), SERVER)
         edit.what.append("removed the misplaced stack-intel entry")
     except json_splice.Refused as exc:
-        setup.notes.append(
-            f"{edit.rel}: the {SERVER!r} at its top level, which an earlier init wrote, is not read beside "
-            f"`mcpServers`; {exc}"
-        )
+        setup.notes.append(f"{edit.rel}: init's {SERVER!r} at its top level is not read beside `mcpServers`; {exc}")
 
 
 def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, adding: bool) -> list[Change]:
@@ -491,9 +494,9 @@ def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, adding: bool) -> list[
     if before is None and not (file.created and adding and not _hides_copilot(setup)):
         return []
     edit = _moved(file.rel, before, at)
-    if file is _COPILOT:
+    if file.rel != agent_json.VSCODE_MCP:
         _misplaced(setup, edit)
-    path = file.servers_path(json_splice.at(edit.text, ()))
+    path = file.servers_path(_parsed(edit.text))
     servers = _servers(edit.text, file)
     own = [name for name, server in servers.items() if _holds_launcher(server)]
     for name in own:
@@ -552,9 +555,13 @@ class McpPiece:
         return changes
 
     def finish(self, setup: Setup) -> Sequence[str]:
-        """The approval Claude Code asks for before it starts a server from ``.mcp.json``."""
+        """The approval Claude Code asks for before it starts a server from ``.mcp.json``: when this run added it
+        there, and on ``--add mcp``, which every way that gives Claude Code the server from ``.mcp.json`` ends with
+        (``init`` keeps no record of the file's earlier shape to tell whether Claude Code has seen it)."""
         change = setup.pending.get(agent_json.CLAUDE_MCP)
-        if change is not None and _ADDED in change.what and not _bare(_parsed(change.text)):
+        added = change is not None and _ADDED in change.what
+        text = change.text if change is not None else setup.text(agent_json.CLAUDE_MCP)
+        if (added or self.name in setup.added) and _claude_loads(text):
             setup.next_steps.append(APPROVE)
         return []
 

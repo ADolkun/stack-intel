@@ -83,7 +83,8 @@ def set_up_twice(repo: Path, capsys: pytest.CaptureFixture[str], *args: str) -> 
     assert snapshot(repo) == after
     second = capsys.readouterr().out
     assert "Nothing to write." in second
-    assert wiring_json.APPROVE not in second
+    asked = any("mcp" in arg.split(",") for arg in args)
+    assert (wiring_json.APPROVE in second) == (asked and wiring_json.APPROVE in out), "asked again only on --add mcp"
     assert "GitHub Copilot CLI" not in second, "nothing added, nothing for Copilot CLI to pick up"
     return out
 
@@ -335,8 +336,7 @@ def test_the_entry_beside_mcp_servers_in_jsonc_is_left_with_a_note(
     out = capsys.readouterr().out
     assert read(repo, ".github/mcp.json") == text
     assert (
-        ".github/mcp.json: the 'stack-intel' at its top level, which an earlier init wrote, is not read beside "
-        "`mcpServers`; it is not plain JSON"
+        ".github/mcp.json: init's 'stack-intel' at its top level is not read beside `mcpServers`; it is not plain JSON"
     ) in out
 
 
@@ -433,6 +433,38 @@ def test_a_bare_map_mcp_json_gets_the_server_in_the_map_and_claude_code_its_ways
     out = capsys.readouterr().out
     assert data(repo, ".mcp.json") == {"mcpServers": {**db, "stack-intel": wiring_json.mcp_entry(L)}}
     assert "bare map" not in out
+    assert wiring_json.APPROVE in out, "Claude Code asks for the server it had not loaded"
+
+
+def test_the_entry_left_in_a_bare_map_mcp_json_moves_under_mcp_servers_with_the_teams_servers(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = {"db": {"command": "db-mcp"}}
+    repo = repo_with(tmp_path, {".mcp.json": json.dumps(db) + "\n"})
+    assert init(repo, "--skip", "hooks") == 0
+    out = capsys.readouterr().out
+    args = _rerun(out, "Or put the servers of .mcp.json in an `mcpServers` object")
+    entry = json.dumps(wiring_json.mcp_entry(L))
+    write(repo / ".mcp.json", '{\n  "mcpServers": {"db": {"command": "db-mcp"}},\n  "stack-intel": ' + entry + "\n}\n")
+    assert init(repo, *args, "--skip", "hooks") == 0
+    out = capsys.readouterr().out
+    assert "  updated       .mcp.json (removed the misplaced stack-intel entry, stack-intel server)\n" in out
+    assert data(repo, ".mcp.json") == {"mcpServers": {**db, "stack-intel": wiring_json.mcp_entry(L)}}
+    assert read(repo, ".mcp.json").count('"stack-intel"') == 1
+    assert wiring_json.APPROVE in out
+
+
+def test_a_bare_map_mcp_json_with_comments_gets_the_entry_to_paste_at_its_top_level(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Pasted under an added mcpServers, the entry would make Copilot CLI drop the team's servers."""
+    text = '{\n  // team\n  "db": {"command": "db-mcp"},\n}\n'
+    repo = repo_with(tmp_path, {".mcp.json": text})
+    out = set_up_twice(repo, capsys, "--skip", "hooks")
+    assert read(repo, ".mcp.json") == text
+    assert ".mcp.json was not changed: it is not plain JSON" in out
+    assert "to the top level by hand" in out and "to mcpServers by hand" not in out
+    assert ".mcp.json: Claude Code loads none of its servers until they are under `mcpServers`" in out
 
 
 def test_a_bare_map_with_a_server_named_servers_gets_the_server_as_before(
