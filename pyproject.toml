@@ -81,6 +81,8 @@ source-exclude = ["node_modules"]
 testpaths = ["tests"]
 pythonpath = ["tests"]
 addopts = "-ra"
+# A test still running after 5 minutes prints every thread's stack and goes on; the slowest take under a minute locally.
+faulthandler_timeout = 300
 
 [tool.ruff]
 line-length = 120

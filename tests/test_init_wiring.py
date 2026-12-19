@@ -770,9 +770,15 @@ def cache(tmp_path: Path, *entries: str) -> None:
     fake_uvx_script.cache(tmp_path / "uvx.log", *entries)
 
 
+def fetched(tmp_path: Path) -> None:
+    """What an earlier fetch leaves: 1.0.1 locked in uv's cache, and its record."""
+    cache(tmp_path, "locked-1.0.1")
+    write(tmp_path / "user-cache" / "latest-3.14", "1.0.1 locked\n")
+
+
 LEARN = fake_uvx_script.learn_call()
 PROBE = "-p 3.14 stack-intel[locked]==1.0.1 --version"
-OFFLINE = "--offline -p 3.14 stack-intel[locked]"
+OFFLINE = "--offline -p 3.14 stack-intel[locked]==1.0.1"
 NOTE = "stack-intel 1.0.1: its locked dependencies could not be installed; running it unlocked\n"
 HOOK_EVENTS = ("SessionStart", "SubagentStart", "PostToolUse", "Stop")
 
@@ -791,28 +797,39 @@ def test_a_failing_uvx_leaves_every_hook_quiet_on_stdout(
     assert (out.returncode, out.stdout) == (0, "")
 
 
+# Without a record, a release in uv's cache may be older than the newest (0.3.0rc6 and earlier wrote none).
+WARMTH = {"warm": True, "empty": False, "older-cached-without-record": False}
+
+
+def warm_up(tmp_path: Path, name: str) -> None:
+    if name == "warm":
+        fetched(tmp_path)
+    elif name == "older-cached-without-record":
+        cache(tmp_path, "locked-1.0.0")
+
+
 @pytest.mark.parametrize(("event", "args"), [("PostToolUse", "hook post-edit"), ("Stop", "hook stop")])
-@pytest.mark.parametrize("cached", [True, False], ids=["warm", "empty"])
+@pytest.mark.parametrize("warmth", WARMTH)
 def test_an_edit_hook_runs_from_the_cache_and_never_goes_online(
-    lines: dict[str, str], fake_uvx: Path, tmp_path: Path, event: str, args: str, cached: bool
+    lines: dict[str, str], fake_uvx: Path, tmp_path: Path, event: str, args: str, warmth: str
 ) -> None:
-    if cached:
-        cache(tmp_path, "locked-1.0.1")
+    warm_up(tmp_path, warmth)
     out = sh(lines[event], tmp_path, fake_uvx)
-    assert (out.returncode, out.stdout) == (0, f"ran locked 1.0.1: {OFFLINE} {args}\n" if cached else "")
+    assert (out.returncode, out.stdout) == (0, f"ran locked 1.0.1: {OFFLINE} {args}\n" if WARMTH[warmth] else "")
     subprocess.run(["sleep", "0.2"], check=True)
-    assert calls(tmp_path) == [f"{OFFLINE} {args}"]
+    assert calls(tmp_path) == ([f"{OFFLINE} {args}"] if WARMTH[warmth] else [])
 
 
-@pytest.mark.parametrize("cached", [True, False], ids=["warm", "empty"])
+@pytest.mark.parametrize("warmth", WARMTH)
 def test_session_start_runs_the_hook_from_the_cache_and_refreshes_on_every_start(
-    lines: dict[str, str], fake_uvx: Path, tmp_path: Path, cached: bool
+    lines: dict[str, str], fake_uvx: Path, tmp_path: Path, warmth: str
 ) -> None:
-    if cached:
-        cache(tmp_path, "locked-1.0.1")
+    warm_up(tmp_path, warmth)
     out = sh(lines["SessionStart"], tmp_path, fake_uvx)
-    assert (out.returncode, out.stdout) == (0, f"ran locked 1.0.1: {OFFLINE} hook session-start\n" if cached else "")
-    assert calls(tmp_path, 3) == [f"{OFFLINE} hook session-start", LEARN, PROBE]
+    ran = WARMTH[warmth]
+    assert (out.returncode, out.stdout) == (0, f"ran locked 1.0.1: {OFFLINE} hook session-start\n" if ran else "")
+    hook = [f"{OFFLINE} hook session-start"] if ran else []
+    assert calls(tmp_path, len(hook) + 2) == [*hook, LEARN, PROBE]
 
 
 def test_the_subagent_hook_prints_the_card(lines: dict[str, str], tmp_path: Path) -> None:
@@ -852,7 +869,7 @@ def test_when_the_newest_locked_set_cannot_be_installed_every_line_runs_the_newe
 def test_the_server_runs_the_locked_release_from_the_cache_and_refreshes(
     lines: dict[str, str], fake_uvx: Path, tmp_path: Path
 ) -> None:
-    cache(tmp_path, "locked-1.0.1")
+    fetched(tmp_path)
     out = sh(lines["mcp"], tmp_path, fake_uvx)
     assert (out.stdout, out.stderr) == (f"ran locked 1.0.1: {OFFLINE} mcp\n", "")
     found = calls(tmp_path, 4)
@@ -860,24 +877,28 @@ def test_the_server_runs_the_locked_release_from_the_cache_and_refreshes(
     assert sorted(found[1:]) == sorted([LEARN, PROBE, f"{OFFLINE} mcp"]), "REFRESH beside the server"
 
 
+@pytest.mark.parametrize("cached", [(), ("locked-1.0.0",)], ids=["empty", "older-cached-without-record"])
 @pytest.mark.parametrize("locked_fails", [False, True], ids=["locked", "unlocked"])
-def test_with_nothing_cached_the_server_fetches_the_newest_release_once_in_the_foreground(
-    lines: dict[str, str], fake_uvx: Path, tmp_path: Path, locked_fails: bool
+def test_without_a_record_the_server_fetches_the_newest_release_once_in_the_foreground(
+    lines: dict[str, str], fake_uvx: Path, tmp_path: Path, locked_fails: bool, cached: tuple[str, ...]
 ) -> None:
+    cache(tmp_path, *cached)
     out = sh(lines["mcp"], tmp_path, fake_uvx, **({"LOCKED_FAILS": "1"} if locked_fails else {}))
     if locked_fails:
         assert (out.stdout, out.stderr) == ("ran unlocked 1.0.1: --offline -p 3.14 stack-intel==1.0.1 mcp\n", NOTE)
     else:
-        assert (out.stdout, out.stderr) == ("ran locked 1.0.1: --offline -p 3.14 stack-intel[locked]==1.0.1 mcp\n", "")
-    assert calls(tmp_path, 6)[:3] == [f"{OFFLINE} --version", LEARN, PROBE]
+        assert (out.stdout, out.stderr) == (f"ran locked 1.0.1: {OFFLINE} mcp\n", "")
+    assert calls(tmp_path, 5)[:2] == [LEARN, PROBE]
 
 
-def test_the_server_serves_the_latest_release_unlocked_when_nothing_starts_offline(
+def test_the_server_exits_saying_why_when_nothing_starts_offline(
     lines: dict[str, str], fake_uvx: Path, tmp_path: Path
 ) -> None:
-    out = sh(lines["mcp"], tmp_path, fake_uvx, OFFLINE_FAILS="1")
-    assert out.stdout == "ran unlocked 1.0.1: -p 3.14 stack-intel==1.0.1 mcp\n"
-    assert out.stderr.endswith("stack-intel: no release in the cache starts; serving the latest one unlocked.\n")
+    out = sh(lines["mcp"], tmp_path, fake_uvx, OFFLINE_FAILS="1", LEARN_FAILS="1")
+    assert (out.returncode, out.stdout) == (1, "")
+    assert out.stderr.endswith(
+        "stack-intel: no release is recorded yet and the newest could not be fetched; one online run records it\n"
+    )
 
 
 def test_without_uv_the_server_does_not_start(lines: dict[str, str], tmp_path: Path) -> None:

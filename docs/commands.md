@@ -112,4 +112,4 @@ echo '{"protocol": 1, "mode": "facts", "typescript_dir": "'"$TS_DIR"'",
   | node "$HELPER"   # or: bun "$HELPER"
 ```
 
-Bun reads settings from the directory it is started in (see [Which runtime](install.md#which-runtime)), so in a repository you do not trust, run it the way the tool does: from another directory, with `bun --no-env-file --no-install --config=<empty file> --tsconfig-override=<empty file> "$HELPER"`. The request's paths are absolute either way.
+Bun reads settings from the directory it is started in (see [Which runtime](install.md#which-runtime)), so in a repository you do not trust, set `STACK_INTEL_NODE` to an absolute runtime, so the tool runs nothing in it, and run the helper the way the tool does: from another directory, with `bun --no-env-file --no-install --config=<empty file> --tsconfig-override=<empty file> "$HELPER"`. The request's paths are absolute either way.

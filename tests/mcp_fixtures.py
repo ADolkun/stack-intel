@@ -749,7 +749,7 @@ def make_runtime(
         code_files = [watched]
     state = {"available": toolchain_available, "probes": 0}
 
-    def find_toolchain(root: Path) -> Toolchain:
+    def find_toolchain(root: Path, **_: object) -> Toolchain:
         state["probes"] += 1
         return toolchain(root, available=state["available"])
 

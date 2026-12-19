@@ -9,7 +9,8 @@ release, and the bare ``stack-intel[locked]`` the newest release whose locked se
 Every call is logged to ``$UVX_LOG``. ``FAILS`` makes every call fail with ``$FAIL_MESSAGE``, ``OFFLINE_FAILS``
 every offline one, ``LOCKED_FAILS`` the newest release's locked set, as a refused or yanked pin does (with ``$LOCKED_MESSAGE``), and
 ``LOCKED_NETWORK_FAILS`` every online locked call, as a dropped connection does (with no message under
-``FAIL_QUIETLY``). ``SLEEP`` makes every call (``uv``'s too) take that many seconds, as a cold download does.
+``FAIL_QUIETLY``), and ``STALE_PAGE`` every online call for the newest release, as uv's cached index page from
+before it was published does, until a call with ``--refresh-package`` reads the page again. ``SLEEP`` makes every call (``uv``'s too) take that many seconds, as a cold download does.
 """
 
 from __future__ import annotations
@@ -41,6 +42,11 @@ if [ -n "$offline" ] && [ -n "$OFFLINE_FAILS" ]; then echo "error: offline: $*" 
 if [ "$kind" = locked ] && [ -z "$offline" ] && [ -n "$LOCKED_NETWORK_FAILS" ]; then
   [ -n "$FAIL_QUIETLY" ] || echo "error: Failed to fetch: \`https://pypi.org/simple/attrs/\`" >&2
   exit 2
+fi
+case " $* " in *" --refresh-package "*) touch "$cache/refreshed";; esac
+if [ -n "$STALE_PAGE" ] && [ -z "$offline" ] && [ "$v" = "$newest" ] && [ ! -e "$cache/refreshed" ]; then
+  echo "error: No solution found when resolving tool dependencies: Because there is no version of stack-intel==$v and you require stack-intel==$v" >&2
+  exit 1
 fi
 if [ "$kind" = locked ] && [ -n "$LOCKED_FAILS" ] && [ "$v" = "$newest" ]; then
   printf '%s\n' "${LOCKED_MESSAGE:-error: No solution found when resolving tool dependencies: stack-intel[locked]==$v cannot be used}" >&2

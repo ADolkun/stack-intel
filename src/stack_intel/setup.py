@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from stack_intel import git_history, ts_bridge
+from stack_intel.config import ConfigError, load_config
 
 # `stack-intel setup` works without a repository or a config file.
 NEEDS_CONFIG = False
@@ -82,11 +83,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _toolchain(
-    env: Mapping[str, str], which: Callable[[str], str | None], run: Callable[..., Any]
+    env: Mapping[str, str],
+    which: Callable[[str], str | None],
+    run: Callable[..., Any],
+    root: Path,
+    frontend_root: str | None = None,
 ) -> ts_bridge.Toolchain:
     """The toolchain as ``setup`` would leave it: the cache install, whatever
-    ``STACK_INTEL_TYPESCRIPT_DIR`` says."""
-    return ts_bridge.find_toolchain(Path.cwd(), env={**env, ts_bridge.TS_DIR_ENV: ""}, which=which, run=run)
+    ``STACK_INTEL_TYPESCRIPT_DIR`` says, with the runtime probed as for ``root``
+    (``ts_bridge.probe_directory``)."""
+    return ts_bridge.find_toolchain(
+        root, frontend_root=frontend_root, env={**env, ts_bridge.TS_DIR_ENV: ""}, which=which, run=run
+    )
 
 
 @dataclass(frozen=True)
@@ -115,18 +123,22 @@ def _install_failure(installer: _Installer, proc: subprocess.CompletedProcess) -
 def _find_installer(toolchain: ts_bridge.Toolchain, which: Callable[[str], str | None]) -> _Installer | None:
     """npm where a Node.js can run it, else Bun.
 
-    ``STACK_INTEL_NODE`` can name a node that is not on PATH; its sibling npm is
-    used then, with that directory first on PATH because npm starts ``node``
-    from there. npm on PATH is a script that starts ``node`` from PATH, so it
-    counts only when PATH has a Node.js. Bun installs as the runtime itself,
-    run under the name ``bun`` (``_named_bun``).
+    The npm beside the Node.js that runs (``runtime``, or the
+    ``STACK_INTEL_NODE`` path that led to it) comes first, with that directory
+    first on PATH because npm starts ``node`` from there: a version manager's
+    npm on PATH is a shim that works only where its config pins a version, and
+    the install runs in the cache. npm on PATH is a script that starts ``node``
+    from PATH, so it counts only when PATH has a Node.js. Bun installs as the
+    runtime itself, run under the name ``bun`` (``_named_bun``).
     """
     runtime, kind = toolchain.runtime, toolchain.runtime_kind
-    if runtime is not None and kind == "node" and toolchain.runtime_source == "env":
-        beside = Path(runtime).with_name("npm")
-        if beside.is_file() and os.access(beside, os.X_OK):
-            path = os.pathsep.join([str(beside.parent), os.environ.get("PATH", "")])
-            return _Installer("npm", str(beside), {**os.environ, "PATH": path})
+    if runtime is not None and kind == "node":
+        found = toolchain.runtime_found if toolchain.runtime_source == "env" else None
+        for node in dict.fromkeys([runtime, *([found] if found else [])]):
+            beside = Path(node).with_name("npm")
+            if beside.is_file() and os.access(beside, os.X_OK):
+                path = os.pathsep.join([str(beside.parent), os.environ.get("PATH", "")])
+                return _Installer("npm", str(beside), {**os.environ, "PATH": path})
     # A runtime that came from PATH is PATH's `node` whenever PATH has one, and it has been probed.
     node_on_path = kind == "node" if toolchain.runtime_source == "path" else which("node") is not None
     if node_on_path and (npm := which("npm")) is not None:
@@ -267,9 +279,12 @@ def install(
     which: Callable[[str], str | None] = shutil.which,
     run: Callable[..., Any] = subprocess.run,
     repo_root: Path | None = None,
+    frontend_root: str | None = None,
 ) -> tuple[ts_bridge.Toolchain, bool]:
     """Make the cache install usable. Returns the toolchain and whether the
     installer ran (not when another run installed it while this one waited for the lock).
+    The runtime is the one a version manager picks in ``frontend_root`` under ``repo_root``,
+    else in ``repo_root``, else in the current directory.
 
     Raises ``SetupError`` when the cache directory is inside ``repo_root``, no runtime is
     found or it is too old, no installer is found or it fails, or the install does not
@@ -278,7 +293,8 @@ def install(
     if repo_root is not None and ts_bridge.inside_repository(ts_bridge.install_dir(env), repo_root):
         problem = ts_bridge.cache_inside_repository(ts_bridge.cache_dir(env))
         raise SetupError(f"{problem.message}. Fix: {problem.fix}")
-    toolchain = _toolchain(env, which, run)
+    root = repo_root if repo_root is not None else Path.cwd()
+    toolchain = _toolchain(env, which, run, root, frontend_root)
     if toolchain.available:
         return toolchain, False
     problem = toolchain.problem
@@ -298,7 +314,7 @@ def install(
         raise SetupError(f"no package installer on PATH: neither npm (which also needs node there) nor bun{renamed}")
     target = ts_bridge.install_dir(env)
     with _exclusive(target.parent / f".{target.name}.lock"):
-        toolchain = _toolchain(env, which, run)
+        toolchain = _toolchain(env, which, run, root, frontend_root)
         if toolchain.available:
             return toolchain, False
         # Under the lock no install is running, so a staging directory is a killed run's.
@@ -307,18 +323,31 @@ def install(
         if target.exists():
             shutil.rmtree(target)
         _build(target, installer, platform, run)
-    toolchain = _toolchain(env, which, run)
+    toolchain = _toolchain(env, which, run, root, frontend_root)
     if not toolchain.available:
         detail = f"{toolchain.problem.message}. Fix: {toolchain.problem.fix}" if toolchain.problem else "unknown"
         raise SetupError(f"{installer.command} finished but the install is not usable: {detail}")
     return toolchain, True
 
 
+def _frontend_root(repo_root: Path | None) -> str | None:
+    """The config's ``[frontend] root``, or None without one. Setup needs no config, so one it
+    cannot read leaves the runtime probed in the repository root rather than failing setup."""
+    if repo_root is None:
+        return None
+    try:
+        frontend = load_config(repo_root).frontend
+    except ConfigError:
+        return None
+    return frontend.root if frontend is not None else None
+
+
 def run(args: argparse.Namespace, context: object = None) -> int:
     del args, context
     top = git_history.run_git(Path.cwd(), "rev-parse", "--show-toplevel")
+    repo_root = Path(top.removesuffix("\n")) if top else None
     try:
-        toolchain, installed = install(repo_root=Path(top.removesuffix("\n")) if top else None)
+        toolchain, installed = install(repo_root=repo_root, frontend_root=_frontend_root(repo_root))
     except (SetupError, OSError) as exc:
         print(f"stack-intel setup: {exc}", file=sys.stderr)
         return 1

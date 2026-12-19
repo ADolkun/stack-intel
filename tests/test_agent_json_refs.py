@@ -116,6 +116,13 @@ def test_the_command_of_an_mcp_server_is_checked_in_each_mcp_file() -> None:
         assert [path.token for path in found] == ["${workspaceFolder}/tools/mcp.py"], rel
 
 
+@pytest.mark.parametrize("rel", [".mcp.json", ".github/mcp.json"])
+def test_the_command_of_a_server_under_vscode_servers_is_checked(rel: str) -> None:
+    text = mcp("${workspaceFolder}/tools/mcp.py", key="servers")
+    found = agent_json.project_paths(rel, text)
+    assert [(path.line, path.token) for path in found] == [(4, "${workspaceFolder}/tools/mcp.py")]
+
+
 def test_a_bare_copilot_server_map_is_read() -> None:
     text = json.dumps({"docs": {"command": "${workspaceFolder}/tools/mcp.py"}})
     assert len(agent_json.project_paths(".github/mcp.json", text)) == 1

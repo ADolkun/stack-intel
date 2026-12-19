@@ -237,7 +237,7 @@ class Checkout:
             self.root,
             ConfigFile.locate(self.root),
             [],
-            find_toolchain=lambda root: self.toolchain or toolchain(root, available=False),
+            find_toolchain=lambda root, **_: self.toolchain or toolchain(root, available=False),
             analyzers=analyzers,
             store=fact_store.shared(self.root) if store else fact_store.NO_STORE,
         )

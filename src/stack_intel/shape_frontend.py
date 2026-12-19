@@ -894,7 +894,9 @@ def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
     if detected is None:
         yield row
         return
-    toolchain = provision.find_toolchain(survey.root)
+    existing = survey.existing
+    frontend = existing.frontend if existing is not None and existing.frontend is not None else detected
+    toolchain = provision.find_toolchain(survey.root, frontend_root=frontend.root)
     notes = row.notes
     if not toolchain.available:
         problem = ts_bridge.incomplete_toolchain_problem(toolchain)
@@ -916,13 +918,17 @@ def detect_clients(survey: Survey) -> Iterable[Row[Any]]:
     if frontend is None or frontend.clients:
         return
     if existing is not None and existing.backend is not None:
-        yield _clients_row(survey, frontend, existing.backend, provision.find_toolchain(survey.root))
+        yield _clients_row(
+            survey, frontend, existing.backend, provision.find_toolchain(survey.root, frontend_root=frontend.root)
+        )
         return
     backend = next((r for r in survey.rows if r.label == "backend"), None)
     if backend is None or isinstance(backend.finding, Absent):
         return
     if isinstance(backend.finding, Proven):
-        yield _clients_row(survey, frontend, backend.finding.value, provision.find_toolchain(survey.root))
+        yield _clients_row(
+            survey, frontend, backend.finding.value, provision.find_toolchain(survey.root, frontend_root=frontend.root)
+        )
         return
     found = _found_clients(survey, frontend)
     if found:

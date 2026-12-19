@@ -102,8 +102,8 @@ def test_hook_commands_are_stack_intel_commands_with_real_flags() -> None:
 def test_the_repository_holds_back_a_clean_doc_check_as_the_template_does() -> None:
     repo = _commands(yaml.safe_load(LEFTHOOK.read_text()))["stack-intel-doc-check"]
     template = _commands(yaml.safe_load(wiring_git.hooks_text(Launcher())))["stack-intel-doc-check"]
-    tail = "doc-check 2>&1) || { printf '%s\\n' \"$out\"; exit 1; }"
-    assert repo.endswith(tail) and template.rstrip("\n").endswith(tail)
+    assert repo.endswith("doc-check 2>&1) || { printf '%s\\n' \"$out\"; exit 1; }")
+    assert 'out=$("$@" doc-check 2>&1); rc=$?; [ $rc -eq 0 ] && exit 0; printf \'%s\\n\' "$out"; ' in template
     assert yaml.safe_load(LEFTHOOK.read_text())["output"] == ["failure", "execution_out"]
 
 

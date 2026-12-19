@@ -658,6 +658,7 @@ class DocIndex:
         index_problems: Sequence[Problem] = (),
         prose_commands: bool = False,
         route_refs: bool = True,
+        frontend_cause: tuple[str, str] | None = None,
     ) -> DocReport:
         """Resolve every scope doc, or with ``only`` just those of them
         (``DocReport.only`` says what such a report leaves out; the caller may
@@ -676,7 +677,8 @@ class DocIndex:
         (`just works`) is a command only when a recipe or task has its first word; ``prose_commands``
         keeps it as one anyway, for ``doc-impact``, whose change may have removed that recipe.
         ``route_refs=False`` leaves out the references that read the routes (route mentions and
-        ``routes`` regions); every other reference is resolved as with them."""
+        ``routes`` regions); every other reference is resolved as with them. ``frontend_cause`` is the
+        message and the fix of why ``frontend_available`` is false, when known."""
         with self._lock:
             self.last_read = {}
             provider = pages or NoPages()
@@ -713,6 +715,7 @@ class DocIndex:
                     [*extra_problems, *page_set.problems],
                     hints,
                     index_problems,
+                    frontend_cause,
                 )
             finally:
                 self._report_words.clear()
@@ -1490,6 +1493,7 @@ class _Run:
         extra_problems: Sequence[Problem],
         hints: bool = True,
         index_problems: Sequence[Problem] = (),
+        frontend_cause: tuple[str, str] | None = None,
     ) -> DocReport:
         scope = self.checked
         unknown = next(
@@ -1585,6 +1589,7 @@ class _Run:
             ]
         )
         if not frontend_available:
+            cause, fix = frontend_cause or ("JavaScript runtime or TypeScript unavailable", None)
             problems.append(
                 Problem(
                     kind=FRONTEND_LIMITATION_KIND,
@@ -1594,10 +1599,11 @@ class _Run:
                     file="frontend",
                     line=None,
                     message=(
-                        "frontend definitions were not indexed (JavaScript runtime or TypeScript unavailable), so frontend "
-                        "symbols "
-                        "carry no definition location; their existence still resolves through tracked code"
+                        f"frontend definitions were not indexed ({cause}), so frontend symbols carry no definition "
+                        "location; their existence still resolves through tracked code"
+                        + ("" if fix is None else f". Fix: {fix}")
                     ),
+                    fix=fix,
                 )
             )
         file_references = self._generated_files()
