@@ -141,12 +141,14 @@ class RegionProblem:
 class Generated:
     """What stack-intel generates for a repository: the body of each region
     kind (lines joined with ``\\n``, no final newline), each whole generated
-    file by repository-relative path, ``fix``, what to run when one is stale, and ``inputs``, what of the
-    config the texts depend on (``generated_record``), which ``doc-sync`` records with them."""
+    file by repository-relative path, ``fix``, what to run when one is stale, ``record_fix``, what writes
+    the record when it is missing or git ignores it, and ``inputs``, what of the config the texts depend on
+    (``generated_record``), which ``doc-sync`` records with them."""
 
     regions: tuple[tuple[str, str], ...] = ()
     files: tuple[tuple[str, str], ...] = ()
     fix: str = DEFAULT_STALE_FIX
+    record_fix: str = DEFAULT_STALE_FIX
     inputs: str = ""
 
     def body(self, kind: str) -> str | None:

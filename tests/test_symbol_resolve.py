@@ -1312,9 +1312,7 @@ def test_edge_declarations_exports_namespaces_and_lines(symbols: Repo) -> None:
 def test_both_sides_keep_the_backend_when_the_helper_fails(tmp_path: Path) -> None:
     _write_tree(tmp_path / "backend", PY_FIXTURES)
     _write_tree(tmp_path / "frontend", {"a.ts": "export const Appointment = 1;\n"})
-    toolchain = ts_bridge.Toolchain(
-        "/node", "node", "24.0.0", "path", Path("/ts"), "7.1.1-rc", "env", "7.1.1-rc", None, ()
-    )
+    toolchain = ts_bridge.Toolchain("/node", "node", "24.0.0", "path", Path("/ts"), "7.1.2", "env", "7.1.2", None, ())
 
     def crashed(*_args, **_kwargs):
         raise ts_bridge.HelperError("facts", "exit", "node exited with code 1: RangeError")
@@ -1352,9 +1350,7 @@ def test_a_checkout_without_frontend_reports_frontend_not_found(typescript_toolc
 
 def test_resolve_typescript_extract_failures_are_diagnostics(tmp_path: Path) -> None:
     """A file the helper could not analyze is a named diagnostic; others still resolve."""
-    toolchain = ts_bridge.Toolchain(
-        "/node", "node", "24.0.0", "path", Path("/ts"), "7.1.1-rc", "env", "7.1.1-rc", None, ()
-    )
+    toolchain = ts_bridge.Toolchain("/node", "node", "24.0.0", "path", Path("/ts"), "7.1.2", "env", "7.1.2", None, ())
 
     def helper(toolchain, mode, request, *, timeout_s):
         files = []

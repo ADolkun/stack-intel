@@ -164,6 +164,142 @@ def test_other_launchers_are_not_inits(text: str) -> None:
     assert launcher.parse(text) is None
 
 
+@pytest.fixture
+def running_rc7(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(launcher, "running_version", lambda: "0.3.0rc7")
+
+
+OLDER, NEWER = False, True
+
+
+@pytest.mark.parametrize(
+    ("text", "other"),
+    [
+        (RC6_LOCKED, ("stack-intel 0.3.0rc6", OLDER)),
+        (RC6_UNLOCKED, ("stack-intel 0.3.0rc6", OLDER)),
+        (RC6_OFFLINE, ("stack-intel 0.3.0rc6", OLDER)),
+        ('uvx -p 3.14 "stack-intel[locked]@0.3.0rc6"', ("stack-intel 0.3.0rc6", OLDER)),
+        ("uvx stack-intel==0.2.0", ("stack-intel 0.2.0", OLDER)),
+        ("uvx stack-intel==0.4.0", ("stack-intel 0.4.0", NEWER)),
+        ("uvx stack-intel==0.3.0.post1", ("stack-intel 0.3.0.post1", NEWER)),
+        ("uvx --from 'stack-intel[locked]===0.2.0' stack-intel", ("stack-intel 0.2.0", OLDER)),
+        ("uvx stack_intel==0.2.0", ("stack-intel 0.2.0", OLDER)),
+        ("uvx Stack.Intel==0.2.0", ("stack-intel 0.2.0", OLDER)),
+        ("pipx run --spec stack-intel==0.2.0 stack-intel", ("stack-intel 0.2.0", OLDER)),
+        ("mise exec pipx:stack-intel@0.2.0 -- stack-intel", ("stack-intel 0.2.0", OLDER)),
+        ("uvx 'stack-intel<0.3'", ("stack-intel<0.3", OLDER)),
+        ("uvx stack-intel~=0.2.0", ("stack-intel~=0.2.0", OLDER)),
+        ("uvx stack-intel==0.2.*", ("stack-intel==0.2.*", OLDER)),
+        ("uvx 'stack-intel>=0.2, <0.3'", ("stack-intel>=0.2,<0.3", OLDER)),
+        ("uvx 'stack-intel>=0.4'", ("stack-intel>=0.4", NEWER)),
+        ("uvx 'stack-intel>0.3.0rc7'", ("stack-intel>0.3.0rc7", NEWER)),
+        ("uvx 'stack-intel!=0.3.0rc7,<0.3'", ("stack-intel!=0.3.0rc7,<0.3", OLDER)),
+        ("uvx 'stack-intel>0.3.0rc6'", None),
+        ("uvx stack-intel!=0.3.0rc7", None),
+        ("uvx -p 3.14 'stack-intel[locked]@0.3.0rc7'", None),
+        ("uvx stack-intel==0.3.0-rc7", None),
+        ("uvx stack-intel==0.3.0rc7+local", None),
+        ("uvx stack-intel==0.3.*", None),
+        ("uvx stack-intel>=0.2", None),
+        (L.text, None),
+        (".venv/bin/stack-intel", None),
+        ("/opt/stack-intel-0.2.0/bin/stack-intel", None),
+        ("stack-intel@0.2.0/bin/stack-intel", None),
+        ("/opt/stack-intel@0.2.0/bin/stack-intel", None),
+        ("C:\\tools\\stack-intel@0.2.0\\stack-intel.exe", None),
+        ("uv run stack-intel", None),
+    ],
+    ids=[
+        "rc6",
+        "rc6-unlocked",
+        "rc6-offline",
+        "double-quoted",
+        "pin",
+        "newer-pin",
+        "post-release",
+        "from-requirement",
+        "underscore",
+        "letter-case",
+        "pipx",
+        "mise-exec",
+        "below",
+        "compatible",
+        "wildcard",
+        "range",
+        "newer-range",
+        "above-running",
+        "not-running-and-below",
+        "above-older",
+        "not-running",
+        "running",
+        "running-unnormalized",
+        "running-local",
+        "running-wildcard",
+        "open-range",
+        "latest",
+        "venv",
+        "path",
+        "relative-path-at-version",
+        "path-at-version",
+        "windows-path-at-version",
+        "uv-run",
+    ],
+)
+def test_a_launcher_names_another_release_only_when_it_excludes_the_running_one(
+    running_rc7: None, text: str, other: tuple[str, bool] | None
+) -> None:
+    assert launcher.other_release(text) == (launcher.OtherRelease(*other) if other else None)
+
+
+def test_a_local_build_is_the_release_it_was_built_from(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(launcher, "running_version", lambda: "0.3.0rc7+g1234abc")
+    assert launcher.other_release("uvx stack-intel==0.3.0rc7") is None
+
+
+def test_without_the_distribution_no_launcher_names_another_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing() -> str:
+        raise importlib.metadata.PackageNotFoundError("stack-intel")
+
+    monkeypatch.setattr(launcher, "running_version", missing)
+    assert launcher.other_release(RC6_LOCKED) is None
+    assert launcher.sync_fix(RC6_LOCKED) == f"run {RC6_LOCKED} doc-sync"
+
+
+def test_the_stale_fix_of_inits_launcher_at_another_release_runs_init(running_rc7: None) -> None:
+    assert launcher.sync_fix(RC6_LOCKED) == (
+        "run uvx stack-intel@latest init (it moves [agents] launcher off stack-intel 0.3.0rc6)"
+    )
+    assert launcher.current(RC6_LOCKED) == L.text
+    assert launcher.current("uvx -p 3.15 'stack-intel[locked]@0.3.0rc6'") == P.text
+
+
+def test_the_stale_fix_of_an_older_launcher_of_the_repositorys_own_moves_it_by_hand(running_rc7: None) -> None:
+    text = "uvx stack-intel==0.2.0"
+    assert launcher.sync_fix(text) == (
+        "move [agents] launcher from stack-intel 0.2.0 to 0.3.0rc7, then run it with doc-sync"
+    )
+    assert launcher.current(text) == text
+
+
+def test_the_stale_fix_of_a_newer_launcher_of_the_repositorys_own_checks_with_it(running_rc7: None) -> None:
+    text = "uvx stack-intel==0.4.0"
+    assert launcher.sync_fix(text) == (
+        "run uvx stack-intel==0.4.0 doc-check: this release (0.3.0rc7) is older than the stack-intel 0.4.0 "
+        "[agents] launcher runs"
+    )
+    assert launcher.record_fix(text) == "run uvx stack-intel==0.4.0 doc-sync"
+    assert launcher.record_fix(RC6_LOCKED) == launcher.sync_fix(RC6_LOCKED)
+    assert launcher.record_fix("uvx stack-intel==0.2.0") == launcher.sync_fix("uvx stack-intel==0.2.0")
+
+
+@pytest.mark.parametrize(
+    "text", [L.text, "uvx -p 3.14 'stack-intel[locked]@0.3.0rc7'", ".venv/bin/stack-intel", "uv run stack-intel"]
+)
+def test_the_stale_fix_runs_doc_sync_through_a_launcher_of_the_running_release(running_rc7: None, text: str) -> None:
+    assert launcher.sync_fix(text) == f"run {text} doc-sync"
+    assert launcher.current(text) == text
+
+
 def every_line(value: Launcher) -> str:
     """Every line a caller gets, one per line, as the files hold them."""
     return "\n".join(
@@ -1152,3 +1288,16 @@ def test_a_broken_record_stops_the_run(release: Release, tmp_path: Path, capsys:
     assert init(repo, "--yes") == 2
     assert snapshot(repo) == before
     assert "init.toml does not hold a version" in capsys.readouterr().err
+
+
+def test_the_doc_sync_docs_give_every_form_of_the_fix(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(launcher, "running_version", lambda: "0.3.0")
+    text = " ".join((Path(__file__).resolve().parent.parent / "docs" / "commands.md").read_text().split())
+    forms = [
+        launcher.sync_fix("stack-intel"),
+        launcher.sync_fix(RC6_LOCKED),
+        launcher.sync_fix("uvx stack-intel==0.2.0"),
+        launcher.sync_fix("uvx stack-intel==0.4.0"),
+        launcher.record_fix("uvx stack-intel==0.4.0"),
+    ]
+    assert [form for form in forms if f"`{form}`" not in text] == []

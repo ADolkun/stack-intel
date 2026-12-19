@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from packaging.requirements import InvalidRequirement, Requirement
+from packaging.specifiers import InvalidSpecifier, Specifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 from stack_intel import agent_json, problems, timings
@@ -116,6 +117,16 @@ _NOTE = (
 _RELEASE_NAMED = re.compile(
     rf"(?<![\w./-]){PACKAGE}(?:\[[^\]\s]*\])?[ \t]*(?:===?|~=|>=|<=|@)[ \t]*['\"]?(?:\d|git\+|https?://|file:)"
     rf"|--from[ \t=]+['\"]?{PACKAGE}(?![\w/-])"
+)
+# What a launcher names of stack-intel: the name in any letter case and with any of `-_.` (as pip normalizes
+# it), any extras, then an `@` version or a specifier list (`==0.2.0`, `==0.2.*`, `>=0.2,<0.3`). Not a
+# segment of a path (`/opt/stack-intel@0.2.0/bin/stack-intel`, `C:\tools\stack-intel@0.2.0\bin`).
+_OPERATOR = r"(?:===|==|~=|!=|<=|>=|<|>)"
+_PINNED = re.compile(
+    rf"(?<![\w./\\-])stack[-_.]intel(?:\[[^\]\s]*\])?[ \t]*(?:@[ \t]*['\"]?(?P<at>{_VERSION})"
+    rf"|(?P<spec>{_OPERATOR}[ \t]*[\w.*!+-]+(?:[ \t]*,[ \t]*{_OPERATOR}[ \t]*[\w.*!+-]+)*))"
+    r"(?![\w.*!+-]*[/\\])",
+    re.IGNORECASE,
 )
 _PROSE_SUFFIXES = (".md", ".mdx", ".markdown", ".rst", ".txt", ".adoc")
 _MISE_FILES = ("mise.toml", ".mise.toml", ".config/mise.toml", ".tool-versions")
@@ -356,6 +367,93 @@ def parse(text: str) -> Launcher | None:
     if match is None or match["offline"] or match["refresh"] or match["locked"] is None:
         return None
     return Launcher(match["python"])
+
+
+@dataclass(frozen=True)
+class OtherRelease:
+    """The stack-intel a launcher names when the running release is not it: ``named`` as a text gives it
+    (``stack-intel 0.2.0``, ``stack-intel==0.2.*``), and whether it is newer than the running release."""
+
+    named: str
+    newer: bool
+
+
+def other_release(text: str) -> OtherRelease | None:
+    """What the launcher ``text`` names of stack-intel when that excludes the running release (``@X``, ``==X``,
+    a range or wildcard without it), a local version label aside; None when it names none (``@latest``, a path,
+    a venv's binary), includes the running release, or the running release is unknown."""
+    match = _PINNED.search(text)
+    if match is None:
+        return None
+    try:
+        running = Version(Version(running_version()).public)
+    except importlib.metadata.PackageNotFoundError, InvalidVersion:
+        return None
+    if match["at"] is not None:
+        try:
+            pinned = Version(Version(match["at"]).public)
+        except InvalidVersion:
+            return None
+        return None if pinned == running else OtherRelease(f"{PACKAGE} {match['at']}", pinned > running)
+    spec = re.sub(r"[ \t]", "", match["spec"])
+    try:
+        specifiers = SpecifierSet(spec)
+    except InvalidSpecifier:
+        return None
+    exact = [s for s in specifiers if s.operator in ("==", "===") and not s.version.endswith(".*")]
+    if len(specifiers) == 1 and exact:
+        return other_release(f"{PACKAGE}@{exact[0].version}")
+    # A `!=` excludes a release without naming one to run, so it alone never makes another release.
+    bounds = [s for s in specifiers if s.operator != "!="]
+    if all(s.contains(running, prereleases=True) for s in bounds):
+        return None
+    return OtherRelease(f"{PACKAGE}{spec}", any(_above(s, running) for s in bounds))
+
+
+def _above(specifier: Specifier, running: Version) -> bool:
+    """Whether ``specifier`` admits only releases newer than ``running``: its floor is above it, or ``>``
+    starts at it."""
+    if specifier.operator not in ("==", "===", ">", ">=", "~="):
+        return False
+    try:
+        floor = Version(specifier.version.removesuffix(".*"))
+    except InvalidVersion:
+        return False
+    return floor >= running if specifier.operator == ">" else floor > running
+
+
+def current(text: str) -> str:
+    """How a next step runs stack-intel, given ``[agents] launcher`` ``text``: the launcher, except ``init``'s
+    naming another release, whose commands are that release's: then the launcher ``init`` moves it to. A
+    launcher of the repository's own is its choice and stays."""
+    at = parse(text)
+    return at.text if at is not None and other_release(text) is not None else text
+
+
+def sync_fix(text: str) -> str:
+    """The fix for stale generated text, given ``[agents] launcher`` ``text``, as an imperative a note can
+    hold. Through a launcher that runs another release, ``doc-sync`` writes that release's text, which stays
+    stale here: ``init`` moves its own launcher (only ever up) and writes the text; a launcher of the
+    repository's own is moved by hand when it is older, and is the one to check with when it is newer."""
+    other = other_release(text)
+    if other is None:
+        return f"run {text} doc-sync"
+    if parse(text) is not None:
+        return f"run {UPGRADE} (it moves [agents] launcher off {other.named})"
+    running = Version(running_version()).public
+    if other.newer:
+        return f"run {text} doc-check: this release ({running}) is older than the {other.named} [agents] launcher runs"
+    return f"move [agents] launcher from {other.named} to {running}, then run it with doc-sync"
+
+
+def record_fix(text: str) -> str:
+    """The fix for a record of the generated text that is missing or git ignores, given ``[agents] launcher``
+    ``text``: as ``sync_fix``, except that a newer release a launcher of the repository's own runs writes the
+    text and the record, so its ``doc-sync`` is the fix."""
+    other = other_release(text)
+    if other is not None and other.newer and parse(text) is None:
+        return f"run {text} doc-sync"
+    return sync_fix(text)
 
 
 def move(text: str, new: Launcher) -> str:
