@@ -59,13 +59,13 @@ The checks run as an agent edits, as you commit and as you push, so they have to
 | What | ms |
 | --- | --- |
 | A subagent gets the tool card (SubagentStart) | **5** |
-| Session start hook | **101** |
-| Hook after an agent edits a file (PostToolUse) | **86** a non-doc file · **134** a code file · **334** a doc |
-| Hook at the end of an agent's turn (Stop) | **101** nothing changed · **334** after a doc edit |
-| Git pre-commit (`doc-impact --staged`) | **145** nothing relevant staged · **432** a doc staged |
-| Git pre-push (`doc-check`) | **692** |
+| Session start hook | **163** |
+| Hook after an agent edits a file (PostToolUse) | **126** a non-doc file · **186** a code file · **423** a doc |
+| Hook at the end of an agent's turn (Stop) | **120** nothing changed · **428** after a doc edit |
+| Git pre-commit (`doc-impact --staged`) | **217** nothing relevant staged · **559** a doc staged |
+| Git pre-push (`doc-check`) | **923** |
 | MCP answer, warm server | **20**–**60**, by tool |
-| Full `doc-check` | **597** this repository (17 docs) · about **750** a 1,746-file FastAPI and React app (62 docs) |
+| Full `doc-check` | **791** this repository (17 docs) · about **830** a 1,746-file FastAPI and React app (62 docs) |
 
 The first run on a machine downloads the release and builds a cache, which takes a few seconds. After that, a run re-reads only the files that changed.
 
@@ -135,9 +135,9 @@ The agent's edits are checked on the same turn, so a stale doc is fixed before t
 | Hook | When | What the agent sees | ms |
 | --- | --- | --- | --- |
 | SubagentStart | An Explore or Plan subagent starts | The card above. | **5** |
-| PostToolUse | After a `Write` or `Edit` | The doc references that edit broke, each with its fix. At most 5, each reported once. | **86**–**334** |
-| Stop | At the end of a turn | If the session broke a reference, the turn goes back with the findings, never twice for the same ones. | **101**–**334** |
-| SessionStart | A session begins | Nothing. It notes where the session started. | **101** |
+| PostToolUse | After a `Write` or `Edit` | The doc references that edit broke, each with its fix. At most 5, each reported once. | **126**–**423** |
+| Stop | At the end of a turn | If the session broke a reference, the turn goes back with the findings, never twice for the same ones. | **120**–**428** |
+| SessionStart | A session begins | Nothing. It notes where the session started. | **163** |
 
 They are built to stay out of the way:
 
@@ -191,7 +191,7 @@ A docs checker that cries wolf gets switched off, so the design rule is zero fal
 
 - **A corpus audit.** The checks are measured on 44 real repositories, each pinned to a commit: 42 open-source projects and two of the author's own apps. On 0.3.0rc5, `doc-check` reports 139 true findings (real broken references) in 13 of them, and 7 false ones, all of one kind: build-output paths that a tool's manual tells its reader to create. [The docs check page](https://github.com/ADolkun/stack-intel/blob/main/docs/docs-check.md) gives the ignore entry for them. Four more are unclear. Of the 146 findings with a verdict, 139 are true (about 95%).
 - **A release gate.** Every change to a check rule is run over the corpus with `scripts/audit-verdicts.py`, and a change that moves any reference toward a finding needs each one triaged as real. `scripts/verify-release.py` checks each published release's checksums and attestations, and runs its wheel. The corpus list itself is kept outside the repository.
-- **Tests and CI.** 11,301 tests. Every pull request runs on macOS and Linux, Python 3.14 and 3.15, Node.js 26 and 24, and Bun 1.4.5 with no Node.js installed, under two FastAPI router models, with a workflow audit (zizmor), CodeQL, and `doc-check` on this repository's own docs. A weekly job runs the suite against the TypeScript beta, rc and next builds that are newer than the pinned TypeScript.
+- **Tests and CI.** More than 14,000 tests. Every pull request runs on macOS and Linux, Python 3.14 and 3.15, Node.js 26 and 24, and Bun 1.4.5 with no Node.js installed, under two FastAPI router models, with a workflow audit (zizmor), CodeQL, and `doc-check` on this repository's own docs. A weekly job runs the suite against the TypeScript beta, rc and next builds that are newer than the pinned TypeScript.
 - **Attested releases.** Releases are built and published by [`release.yml`](https://github.com/ADolkun/stack-intel/blob/main/.github/workflows/release.yml) through trusted publishing, with Sigstore attestations on every file, and a GitHub ruleset makes release tags immutable.
 
 The current release is a release candidate, 0.3.0rc6. TypeScript 7.1, which 0.3.0 was waiting for, is now stable, and the next release's helper uses 7.1.2.
