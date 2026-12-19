@@ -3,7 +3,7 @@
 The fixture app is built by a factory that hands the repository's router to an
 installed "library" (``fakehost``, a distribution with ``.dist-info`` metadata in
 the site-packages of a virtual environment made for these tests, whose other
-packages are hard links to this interpreter's) whose ``build_app`` builds the
+packages are hard links to this interpreter's, or copies across volumes) whose ``build_app`` builds the
 FastAPI app and adds routes of its own. Static analysis reads it as
 ``unresolved_app``. Other fake distributions there (``write_site``) are read by
 the import in the ways that count a distribution's lock entries, or not at all,
