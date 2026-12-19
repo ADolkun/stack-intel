@@ -225,19 +225,19 @@ What each hook says, and when:
 
 `broken` and `changed` are the classes of [`doc-impact`](docs-check.md#docs-impact): a reference is `broken` only when it resolved when the session started and fails now, or when the session wrote it and it fails. Only what the session itself did counts. SessionStart keeps a copy of the docs, code and definition files you had already changed (up to 200 files and 4 MB), and every check compares the work tree with the tree as it was then, within the same limit: in a file you had changed, only the session's own edits count. A finding in any other file you had changed, or in a file past that limit, or caused by one, is never reported. The session's commits count while git's `HEAD` reflog records every commit since its start as made in that work tree (a commit, an amend, a cherry-pick or a revert); after a branch switch, a merge, fast-forward or pull, a rebase or a reset, or in a work tree with no reflog, the hooks start again from there and say nothing for that turn. So does the first hook in a work tree the session has no start for, such as a second repository or a worktree. A Stop with nothing changed since the last one ends after reading git, and so does one with the same changes as a Stop that ran out of time analyzing them.
 
-Budgets, with the time measured warm on this repository and on a large FastAPI and React repository (62 docs, about 1,750 tracked files), on an Apple M-series laptop, through the snippet's lines with uv 0.13.13 (the median of five runs). `uvx` costs about 15 ms over running the virtual environment's binary; one reached through a version manager's shim (mise) costs that shim's start on top.
+Budgets, with the time measured warm on this repository and on a large FastAPI and React repository (62 docs, about 1,750 tracked files), on an Apple M-series laptop, through the snippet's lines with uv 0.13.17 (the median of five runs). `uvx` costs about 15 ms over running the virtual environment's binary; one reached through a version manager's shim (mise) costs that shim's start on top.
 
 | Hook | Budget (warm) | This repository | Large repository |
 | --- | --- | --- | --- |
-| SessionStart | 150 ms | 0.10 s | 0.11 s |
+| SessionStart | 200 ms | 0.16 s | 0.16 s |
 | SubagentStart | 20 ms | under 0.01 s | under 0.01 s |
-| PostToolUse, a file that is neither a doc nor code | 100 ms | 0.09 s | 0.09 s |
-| PostToolUse, a code file, no name removed | 150 ms | 0.13 s | 0.15 s |
-| PostToolUse, a code file, a documented name removed | 800 ms | 0.67 s | 0.58 s |
-| PostToolUse, a doc | 600 ms | 0.33 s | 0.44 s |
-| Stop, nothing changed since the last Stop | 150 ms | 0.10 s | 0.11 s |
-| Stop, after a doc edit | 1.5 s | 0.33 s | 0.44 s |
-| Stop, after a route decorator changed | 4.5 s | n/a | 1.87 s |
+| PostToolUse, a file that is neither a doc nor code | 180 ms | 0.14 s | 0.14 s |
+| PostToolUse, a code file, no name removed | 250 ms | 0.18 s | 0.19 s |
+| PostToolUse, a code file, a documented name removed | 800 ms | n/a | 0.73 s |
+| PostToolUse, a doc | 600 ms | 0.41 s | 0.33 s |
+| Stop, nothing changed since the last Stop | 150 ms | 0.12 s | 0.12 s |
+| Stop, after a doc edit | 1.5 s | 0.42 s | 0.33 s |
+| Stop, after a route decorator changed | 4.5 s | n/a | 2.07 s |
 
 The first time a doc edit writes a backticked name the code lacks in a clone, the PostToolUse hook costs about 2.6 s on the large repository, because it reads the git history once for the commit that removed a definition of that name, to put it in the finding's fix. That pass keeps the name of every definition the history removed in the cache directory, so a later new name that is none of them costs what a name already seen costs (about 0.6 s there), and after a commit only the commits since are read; both are inside the hook's 5 s limit.
 
@@ -323,13 +323,13 @@ output: [failure, execution_out]
 
 Without `init`, put the same two commands in your lefthook config with a launcher from [Running it another way](install.md#running-it-another-way), or the one `[agents] launcher` names.
 
-Budgets, with the time measured on this repository (14 docs) and on a large FastAPI and React repository (62 docs, about 1,700 tracked files), on an Apple M-series laptop, through `uv run stack-intel` from an environment that was already synced (the `uv run` start is included, about 0.04 s):
+Budgets, with the time measured warm on this repository (17 docs) and on a large FastAPI and React repository (62 docs, about 1,750 tracked files), on an Apple M-series laptop, through the two lines `init` writes into `.stack-intel/lefthook.yml` with uv 0.13.17 (the median of five runs). Each line starts the release once (`--version`) before its command, about 0.1 s of each time:
 
 | Hook | Budget (warm) | This repository | Large repository |
 | --- | --- | --- | --- |
-| pre-commit, nothing staged that can matter | none: it reads git only | 0.11 s | 0.11 s |
-| pre-commit, a doc staged | 1.5 s | 0.38 s | 0.55 s |
-| pre-push | 2.5 s | 0.44 s | 0.72 s |
+| pre-commit, nothing staged that can matter | none: it reads git only | 0.21 s | 0.21 s |
+| pre-commit, a doc staged | 1.5 s | 0.53 s | 0.56 s |
+| pre-push | 2.5 s | 0.88 s | 0.90 s |
 
 These are warm times: what each file's parse produced is kept between runs in [the fact store](analysis.md#the-fact-store), so a run parses only the files that changed. The first run on a machine fills the store (3.5 s here, about 8 s on the large repository), and so does the first run after a new stack-intel release reaches the machine or Python is upgraded. A commit that edits backend Python and touches a doc naming a route rebuilds the backend model once, which took about 1.5 s on the large repository; the next run is warm again.
 
