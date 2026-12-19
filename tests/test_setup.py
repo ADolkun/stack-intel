@@ -158,13 +158,32 @@ def test_a_missing_runtime_or_installer_stops_before_installing(tmp_path: Path) 
     npm = FakeInstaller()
     with pytest.raises(setup.SetupError, match=r"neither node nor bun found on PATH. Fix: install Node.js 18\+ or Bun"):
         setup.install(_env(tmp_path), which=lambda name: None, run=npm)
-    with pytest.raises(setup.SetupError, match="node 16.20.0 at /usr/local/bin/node is older than the 18"):
+    with pytest.raises(setup.SetupError, match=f"node 16.20.0 at {NODE} is older than the 18"):
         setup.install(_env(tmp_path), which=which, run=FakeInstaller(probe_out=node_probe("16.20.0")))
-    with pytest.raises(setup.SetupError, match="bun 1.4.3 at /usr/local/bin/bun is older than the 1.4.5"):
+    with pytest.raises(setup.SetupError, match=f"bun 1.4.3 at {BUN} is older than the 1.4.5"):
         setup.install(_env(tmp_path), which=which_bun, run=FakeInstaller(runtime=BUN, probe_out=bun_probe("1.4.3")))
     with pytest.raises(setup.SetupError, match="no package installer on PATH: neither npm .* nor bun"):
         setup.install(_env(tmp_path), which=lambda name: NODE if name == "node" else None, run=npm)
     assert npm.calls == []
+
+
+def test_a_real_node_with_no_npm_beside_it_or_on_path_is_a_missing_installer(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    """The npm beside the runtime is taken first, so this only holds where that directory has none."""
+    if typescript_toolchain.runtime_kind != "node" or typescript_toolchain.runtime_binary is None:
+        pytest.skip("this job has no Node.js")
+    node = tmp_path / "bin" / "node"
+    node.parent.mkdir()
+    node.symlink_to(typescript_toolchain.runtime_binary)
+    with pytest.raises(setup.SetupError, match="no package installer on PATH: neither npm .* nor bun"):
+        setup.install(_env(tmp_path), which={"node": str(node)}.get)
+    real_npm = Path(typescript_toolchain.runtime_binary).with_name("npm")
+    if real_npm.is_file():
+        (node.parent / "npm").symlink_to(real_npm)
+        toolchain = ts_bridge.find_toolchain(tmp_path, env=_env(tmp_path), which={"node": str(node)}.get)
+        installer = setup._find_installer(toolchain, lambda name: None)
+        assert installer is not None and installer.path == str(node.parent / "npm")
 
 
 def test_an_install_that_is_not_usable_is_reported(tmp_path: Path) -> None:

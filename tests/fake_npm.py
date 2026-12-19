@@ -8,9 +8,12 @@ from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
-NODE = "/usr/local/bin/node"
-NPM = "/usr/local/bin/npm"
-BUN = "/usr/local/bin/bun"
+# A directory no machine has, so no real npm is ever beside the fake node: the installer
+# prefers the npm beside the runtime, and CI images ship one in /usr/local/bin.
+FAKE_BIN = "/nonexistent/stack-intel-test/fake-bin"
+NODE = f"{FAKE_BIN}/node"
+NPM = f"{FAKE_BIN}/npm"
+BUN = f"{FAKE_BIN}/bun"
 NPM_VERSION = "11.6.2"
 BUN_VERSION = "1.4.5"
 PLATFORM = ("linux", "x64")
