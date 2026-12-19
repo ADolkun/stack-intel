@@ -71,9 +71,9 @@ VERSION_MANAGER_FILES = (
     ".nvmrc",
     ".bun-version",
 )
-# Set for every probe: a version manager's shim that finds no install of the version a config pins
-# fails, rather than downloading and installing it (mise's default; proto's when its own config
-# leaves `auto-install` unset). Volta has no such setting and fetches a pinned Node it lacks.
+# Set for every probe: a mise shim that finds no install of the version a config pins fails, rather
+# than downloading and installing it. proto's variable is only a default, which a `.prototools`
+# `auto-install = true` overrides; volta has no such setting and fetches a pinned Node it lacks.
 NO_AUTO_INSTALL = {"MISE_NOT_FOUND_AUTO_INSTALL": "0", "PROTO_AUTO_INSTALL": "false"}
 # Tells a script which process started it, so that it can end when that one is gone.
 PARENT_PID_ENV = "STACK_INTEL_PARENT_PID"
@@ -110,7 +110,8 @@ RUNTIME_FIX = f"install {_RUNTIMES_NEEDED} and put it on PATH, or set {NODE_ENV}
 RUNTIME_ENV_FIX = f"set {NODE_ENV} to a {_RUNTIMES_NEEDED} binary, or unset it"
 RUNTIME_FAILED_FIX = (
     "make it run in that directory (a version manager's shim, such as mise's, asdf's, volta's or proto's, "
-    f"needs a version set for that directory or a global one, and installed), or set {NODE_ENV} to a {_RUNTIMES_NEEDED} binary"
+    "needs a version set for that directory or a global one, and installed), or try again in "
+    f"{FAILED_PROBE_TTL_S:g} seconds after installing it, or set {NODE_ENV} to a {_RUNTIMES_NEEDED} binary"
 )
 PROVISIONING_MESSAGE = "TypeScript is not installed yet; it is being installed in the background (one-time, first use)"
 PROVISIONING_FIX = "retry in a minute: the frontend answers once the install finishes"
