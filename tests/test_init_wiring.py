@@ -266,6 +266,71 @@ def test_a_copilot_file_with_vscodes_servers_key_is_left_alone_and_the_rename_gi
     assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
 
 
+MISPLACED = '{{\n  "servers": {{\n    "db": {{"command": "db-mcp"}}\n  }},\n  "stack-intel": {entry}\n}}\n'
+
+
+def test_an_entry_an_earlier_init_put_beside_servers_is_removed(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    misplaced = MISPLACED.format(entry=json.dumps(wiring_json.mcp_entry(L), indent=2).replace("\n", "\n  "))
+    repo = repo_with(tmp_path, {".github/mcp.json": misplaced})
+    assert init(repo, "--dry-run") == 0
+    planned = capsys.readouterr().out
+    assert "would update  .github/mcp.json (removed the misplaced stack-intel entry)\n" in planned
+    out = set_up_twice(repo, capsys)
+    assert read(repo, ".github/mcp.json") == '{\n  "servers": {\n    "db": {"command": "db-mcp"}\n  }\n}\n'
+    assert "  updated       .github/mcp.json (removed the misplaced stack-intel entry)\n" in out
+    assert ".github/mcp.json: its servers are under `servers`, VS Code's key" in out
+    assert "Rename that key to `mcpServers`" in out
+    assert READ_COMMITTED not in out
+    assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
+
+
+def test_a_later_run_removes_the_entry_an_earlier_init_put_beside_servers(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    servers = '{\n  "servers": {\n    "db": {"command": "db-mcp"}\n  }\n}\n'
+    repo = repo_with(tmp_path, {".github/mcp.json": servers})
+    assert init(repo) == 0
+    capsys.readouterr()
+    entry = json.dumps(wiring_json.mcp_entry(L), indent=2).replace("\n", "\n  ")
+    write(repo / ".github" / "mcp.json", MISPLACED.format(entry=entry))
+    assert init(repo) == 0
+    out = capsys.readouterr().out
+    assert read(repo, ".github/mcp.json") == servers
+    assert "  updated       .github/mcp.json (removed the misplaced stack-intel entry)\n" in out
+    assert "Rename that key to `mcpServers`" in out
+    assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
+
+
+def test_an_entry_beside_servers_in_jsonc_is_left_with_a_note(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = MISPLACED.format(entry=json.dumps(wiring_json.mcp_entry(L)) + ", // ours")
+    repo = repo_with(tmp_path, {".github/mcp.json": text})
+    out = set_up_twice(repo, capsys)
+    assert read(repo, ".github/mcp.json") == text
+    assert (
+        ".github/mcp.json: an earlier init put 'stack-intel' beside `servers`, where no client reads it; "
+        "it is not plain JSON"
+    ) in out
+    assert "Rename that key to `mcpServers`" in out
+    assert READ_COMMITTED not in out
+    assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
+
+
+def test_an_entry_beside_servers_that_is_not_inits_is_left_and_the_piece_skipped(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = MISPLACED.format(entry='{"command": "stack-intel", "args": ["mcp"]}')
+    repo = repo_with(tmp_path, {".github/mcp.json": text})
+    assert init(repo) == 0
+    out = capsys.readouterr().out
+    assert read(repo, ".github/mcp.json") == text
+    assert "  mcp: the repository runs stack-intel its own way (see Notes)\n" in out
+    assert ".github/mcp.json: the MCP server 'stack-intel' runs stack-intel without init's launcher" in out
+
+
 def test_without_hooks_the_copilot_step_names_no_release(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

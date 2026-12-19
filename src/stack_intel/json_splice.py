@@ -1,4 +1,5 @@
-"""Edits of a JSON file as text: a member added to an object, an item appended to an array, a value replaced.
+"""Edits of a JSON file as text: a member added to or removed from an object, an item appended to an array, a
+value replaced.
 
 The file is scanned, never loaded and dumped, so every byte outside the edit stays: key order, inline arrays,
 number spellings (``1.50``), indentation, line ends and a byte-order mark. A new value goes after the last
@@ -130,7 +131,7 @@ class _Doc:
         except ValueError:
             same = False
         if not same:
-            raise Refused(f"the edited file would not read back as the old one with the addition; {what}")
+            raise Refused(f"the edited file would not read back as the old one with the edit; {what}")
         return self.bom + new
 
 
@@ -265,6 +266,32 @@ def replace(text: str, path: Path, value: object) -> str:
         raise Refused(f"{_dotted(path)} is not there; {what}")
     expected = _with(doc.data, path, value)
     new = doc.text[: node.start] + doc.render(value, doc.line_indent(node.start)) + doc.text[node.end :]
+    return doc.finish(new, expected, what)
+
+
+def remove(text: str, path: Path, key: str) -> str:
+    """``text`` without member ``key`` of the object at ``path``, and without the comma and the space that
+    separated it from its neighbour. Raises ``Refused``, also when the key is not there or is repeated."""
+    what = f"remove {json.dumps(key, ensure_ascii=False)} from {_dotted(path)} by hand"
+    doc = _load(text, what)
+    node = doc.find(path)
+    if node is None or node.kind != "object":
+        raise Refused(f"{_dotted(path)} is not an object; {what}")
+    places = [index for index, (name, _, _) in enumerate(node.children) if name == key]
+    if len(places) != 1:
+        raise Refused(f"{_dotted((*path, key))} is {'not there' if not places else 'repeated'}; {what}")
+    index = places[0]
+    _, first, value = node.children[index]
+    if len(node.children) == 1:
+        new = doc.text[: node.start + 1] + doc.text[node.end - 1 :]
+    elif index + 1 < len(node.children):
+        new = doc.text[:first] + doc.text[node.children[index + 1][1] :]
+    else:
+        new = doc.text[: node.children[index - 1][2].end] + doc.text[value.end :]
+    expected = copy.deepcopy(doc.data)
+    parent = lookup(expected, path)
+    if isinstance(parent, dict):
+        del parent[key]
     return doc.finish(new, expected, what)
 
 

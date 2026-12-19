@@ -351,20 +351,36 @@ def _vscode_keyed(text: str | None) -> bool:
     return isinstance(data, dict) and "mcpServers" not in data and isinstance(data.get("servers"), dict)
 
 
+def _misplaced_removed(setup: Setup, rel: str, text: str | None) -> list[Change]:
+    """An earlier ``init`` read a ``.github/mcp.json`` keyed by ``servers`` as a bare map and wrote ``stack-intel``
+    beside ``servers``, where no client reads it: that entry removed when the file is plain JSON, else the file
+    as it is, with a note. One that does not hold ``init``'s launcher never gets here: it makes the repository
+    one that runs stack-intel its own way (``foreign_entry``), and the piece is skipped with that note."""
+    data = json_splice.at(agent_json.strip_jsonc(text), ()) if text is not None else None
+    if text is None or not isinstance(data, dict) or not _holds_launcher(data.get(SERVER)):
+        return []
+    try:
+        new = json_splice.remove(text, (), SERVER)
+    except json_splice.Refused as exc:
+        setup.notes.append(f"{rel}: an earlier init put {SERVER!r} beside `servers`, where no client reads it; {exc}")
+        return []
+    return [Change(rel, new, "removed the misplaced stack-intel entry")]
+
+
 def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, adding: bool) -> list[Change]:
     before = setup.text(file.rel)
     if file is _COPILOT and _vscode_keyed(before):
-        if adding:
-            setup.notes.append(
-                f"{file.rel}: its servers are under `servers`, VS Code's key, and Copilot CLI reads only `mcpServers` "
-                "there, so it loads none of them; init did not add stack-intel to it."
-            )
-            setup.next_steps.append(
-                f"Copilot CLI loads none of the servers in {file.rel}: they are under `servers`, where it reads only "
-                f"`mcpServers`. Rename that key to `mcpServers`, then run {launcher.UPGRADE} again, which adds "
-                "stack-intel there."
-            )
-        return []
+        cleaned = _misplaced_removed(setup, file.rel, before)
+        setup.notes.append(
+            f"{file.rel}: its servers are under `servers`, VS Code's key, and Copilot CLI reads only `mcpServers` "
+            "there, so it loads none of them; init did not add stack-intel to it."
+        )
+        setup.next_steps.append(
+            f"Copilot CLI loads none of the servers in {file.rel}: they are under `servers`, where it reads only "
+            f"`mcpServers`. Rename that key to `mcpServers`, then run {launcher.UPGRADE} again, which adds "
+            "stack-intel there."
+        )
+        return cleaned
     if before is None and not (file.created and adding and not _hides_copilot(setup)):
         return []
     edit = _moved(file.rel, before, at)
@@ -415,10 +431,13 @@ class McpPiece:
             servers = _servers(planned.get(file.rel, setup.text(file.rel)), file)
             return any(_runs_stack_intel(name, server) for name, server in servers.items())
 
-        if adding and setup.text(_COPILOT.rel) is not None and not holds(MCP_FILES[0]):
-            setup.next_steps.append(
-                _claude_step(setup, at, planned.get(_COPILOT.rel, setup.text(_COPILOT.rel)), holds(_COPILOT))
-            )
+        copilot = planned.get(_COPILOT.rel, setup.text(_COPILOT.rel))
+        # Copilot CLI reads nothing in a file keyed by `servers`, so a stack-intel entry left beside that key is
+        # in no file Copilot reads, and the line must not read it from there.
+        unread = _vscode_keyed(setup.text(_COPILOT.rel))
+        if (adding or unread) and copilot is not None and not holds(MCP_FILES[0]):
+            in_copilot = not unread and holds(_COPILOT)
+            setup.next_steps.append(_claude_step(setup, at, None if unread else copilot, in_copilot))
         return changes
 
     def finish(self, setup: Setup) -> Sequence[str]:
