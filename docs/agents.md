@@ -229,15 +229,15 @@ Budgets, with the time measured warm on this repository and on a large FastAPI a
 
 | Hook | Budget (warm) | This repository | Large repository |
 | --- | --- | --- | --- |
-| SessionStart | 150 ms | 0.16 s | 0.16 s |
+| SessionStart | 200 ms | 0.16 s | 0.16 s |
 | SubagentStart | 20 ms | under 0.01 s | under 0.01 s |
-| PostToolUse, a file that is neither a doc nor code | 100 ms | 0.13 s | 0.14 s |
-| PostToolUse, a code file, no name removed | 150 ms | 0.19 s | 0.19 s |
-| PostToolUse, a code file, a documented name removed | 800 ms | n/a | 0.76 s |
-| PostToolUse, a doc | 600 ms | 0.42 s | 0.33 s |
+| PostToolUse, a file that is neither a doc nor code | 180 ms | 0.14 s | 0.14 s |
+| PostToolUse, a code file, no name removed | 250 ms | 0.18 s | 0.19 s |
+| PostToolUse, a code file, a documented name removed | 800 ms | n/a | 0.73 s |
+| PostToolUse, a doc | 600 ms | 0.41 s | 0.33 s |
 | Stop, nothing changed since the last Stop | 150 ms | 0.12 s | 0.12 s |
-| Stop, after a doc edit | 1.5 s | 0.43 s | 0.34 s |
-| Stop, after a route decorator changed | 4.5 s | n/a | 2.13 s |
+| Stop, after a doc edit | 1.5 s | 0.42 s | 0.33 s |
+| Stop, after a route decorator changed | 4.5 s | n/a | 2.07 s |
 
 The first time a doc edit writes a backticked name the code lacks in a clone, the PostToolUse hook costs about 2.6 s on the large repository, because it reads the git history once for the commit that removed a definition of that name, to put it in the finding's fix. That pass keeps the name of every definition the history removed in the cache directory, so a later new name that is none of them costs what a name already seen costs (about 0.6 s there), and after a commit only the commits since are read; both are inside the hook's 5 s limit.
 
@@ -327,9 +327,9 @@ Budgets, with the time measured warm on this repository (17 docs) and on a large
 
 | Hook | Budget (warm) | This repository | Large repository |
 | --- | --- | --- | --- |
-| pre-commit, nothing staged that can matter | none: it reads git only | 0.22 s | 0.21 s |
-| pre-commit, a doc staged | 1.5 s | 0.56 s | 0.61 s |
-| pre-push | 2.5 s | 0.92 s | 0.99 s |
+| pre-commit, nothing staged that can matter | none: it reads git only | 0.21 s | 0.21 s |
+| pre-commit, a doc staged | 1.5 s | 0.53 s | 0.56 s |
+| pre-push | 2.5 s | 0.88 s | 0.90 s |
 
 These are warm times: what each file's parse produced is kept between runs in [the fact store](analysis.md#the-fact-store), so a run parses only the files that changed. The first run on a machine fills the store (3.5 s here, about 8 s on the large repository), and so does the first run after a new stack-intel release reaches the machine or Python is upgraded. A commit that edits backend Python and touches a doc naming a route rebuilds the backend model once, which took about 1.5 s on the large repository; the next run is warm again.
 

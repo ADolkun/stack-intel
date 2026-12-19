@@ -59,13 +59,13 @@ The checks run as an agent edits, as you commit and as you push, so they have to
 | What | ms |
 | --- | --- |
 | A subagent gets the tool card (SubagentStart) | **5** |
-| Session start hook | **163** |
-| Hook after an agent edits a file (PostToolUse) | **126** a non-doc file · **186** a code file · **423** a doc |
-| Hook at the end of an agent's turn (Stop) | **120** nothing changed · **428** after a doc edit |
-| Git pre-commit (`doc-impact --staged`) | **217** nothing relevant staged · **559** a doc staged |
-| Git pre-push (`doc-check`) | **923** |
+| Session start hook | **156** |
+| Hook after an agent edits a file (PostToolUse) | **142** a non-doc file · **182** a code file · **409** a doc |
+| Hook at the end of an agent's turn (Stop) | **116** nothing changed · **415** after a doc edit |
+| Git pre-commit (`doc-impact --staged`) | **210** nothing relevant staged · **534** a doc staged |
+| Git pre-push (`doc-check`) | **875** |
 | MCP answer, warm server | **20**–**60**, by tool |
-| Full `doc-check` | **791** this repository (17 docs) · about **830** a 1,746-file FastAPI and React app (62 docs) |
+| Full `doc-check` | **754** this repository (17 docs) · about **770** a 1,746-file FastAPI and React app (62 docs) |
 
 The first run on a machine downloads the release and builds a cache, which takes a few seconds. After that, a run re-reads only the files that changed.
 
@@ -135,9 +135,9 @@ The agent's edits are checked on the same turn, so a stale doc is fixed before t
 | Hook | When | What the agent sees | ms |
 | --- | --- | --- | --- |
 | SubagentStart | An Explore or Plan subagent starts | The card above. | **5** |
-| PostToolUse | After a `Write` or `Edit` | The doc references that edit broke, each with its fix. At most 5, each reported once. | **126**–**423** |
-| Stop | At the end of a turn | If the session broke a reference, the turn goes back with the findings, never twice for the same ones. | **120**–**428** |
-| SessionStart | A session begins | Nothing. It notes where the session started. | **163** |
+| PostToolUse | After a `Write` or `Edit` | The doc references that edit broke, each with its fix. At most 5, each reported once. | **142**–**409** |
+| Stop | At the end of a turn | If the session broke a reference, the turn goes back with the findings, never twice for the same ones. | **116**–**415** |
+| SessionStart | A session begins | Nothing. It notes where the session started. | **156** |
 
 They are built to stay out of the way:
 
