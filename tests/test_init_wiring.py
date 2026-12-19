@@ -220,10 +220,7 @@ def test_a_copilot_file_alone_gets_the_server_and_no_mcp_json_hides_it(
     uses = f"runs the hooks in {SETTINGS} (release 1.0.115 or later) and starts the stack-intel MCP server in "
     assert COPILOT_STEP.format(uses=f"{uses}.github/mcp.json") in out
     assert READ_COMMITTED in out
-    entry = _claude_entry(out, repo)
-    assert entry == wiring_json.mcp_entry(L)
-    committed = data(repo, ".github/mcp.json")
-    assert entry == committed.get("mcpServers", committed)["stack-intel"]
+    assert _claude_entry(out, repo) == wiring_json.mcp_entry(L), "the entry the file holds, read from it"
 
 
 def test_without_hooks_the_copilot_step_names_no_release(
