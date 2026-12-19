@@ -12,7 +12,7 @@ summary, its notes and ``place``, which puts a value into a config.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -156,21 +156,26 @@ DETECTORS: tuple[Detector, ...] = (detect_docs, detect_backend, detect_frontend)
 def detect(root: Path, files: RepoFiles, existing: Config | None = None) -> tuple[Row[Any], ...]:
     """Every detector's rows, in order, over ``files``, the git-visible files of ``root``, beside the
     ``existing`` config."""
-    rows: list[Row[Any]] = []
+    return tuple(row for stage in detect_stages(root, files, existing) for row in stage)
+
+
+def detect_stages(
+    root: Path, files: RepoFiles, existing: Config | None = None, done: Sequence[tuple[Row[Any], ...]] = ()
+) -> tuple[tuple[Row[Any], ...], ...]:
+    """The rows of each detector, one tuple per detector in order. ``done``: the rows of the first detectors,
+    which are not run again; the rest read them, so a candidate picked there as ``Proven`` reaches them."""
+    stages = list(done)
     with one_listing():
-        for detector in DETECTORS:
-            rows.extend(detector(Survey(root, files, tuple(rows), existing)))
-    return tuple(rows)
+        for detector in DETECTORS[len(stages) :]:
+            seen = tuple(row for stage in stages for row in stage)
+            stages.append(tuple(detector(Survey(root, files, seen, existing))))
+    return tuple(stages)
 
 
-def proposal(rows: Sequence[Row[Any]], base: Config, chosen: Mapping[int, int] | None = None) -> Config:
-    """``base`` with every proven value placed, and for each left-out row whose index ``chosen`` maps,
-    the candidate at that index."""
+def proposal(rows: Sequence[Row[Any]], base: Config) -> Config:
+    """``base`` with every proven value placed."""
     config = base
-    for index, row in enumerate(rows):
-        finding = row.finding
-        if isinstance(finding, Proven):
-            config = row.place(config, finding.value)
-        elif isinstance(finding, LeftOut) and chosen is not None and index in chosen:
-            config = row.place(config, finding.candidates[chosen[index]])
+    for row in rows:
+        if isinstance(row.finding, Proven):
+            config = row.place(config, row.finding.value)
     return config

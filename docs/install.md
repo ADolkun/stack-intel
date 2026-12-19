@@ -99,7 +99,13 @@ A release that uvx started from its cache some other way (an agent's shell, an o
 
 ## MCP client entry
 
-`init` registers the server in the repository's `.mcp.json` (Claude Code, Copilot CLI), creating the file when there is none, and in `.github/mcp.json` (Copilot CLI) and `.vscode/mcp.json` (VS Code, as `servers` with `"type": "stdio"`) when they exist. Copilot CLI reads `.mcp.json` and `.github/mcp.json` from the working directory up to the repository root, not `.vscode/mcp.json`, and only once you trust the folder; where a directory has a `.mcp.json`, it ignores that directory's `.github/mcp.json`. It adds the entry to the file as text, so the rest of the file keeps its bytes; a file with comments or trailing commas is left as it is and the entry printed to paste. By hand:
+`init` registers the server in the repository's `.mcp.json` (Claude Code, Copilot CLI), and in `.github/mcp.json` (Copilot CLI) and `.vscode/mcp.json` (VS Code, as `servers` with `"type": "stdio"`) when they exist. Copilot CLI reads `.mcp.json` and `.github/mcp.json` from the working directory up to the repository root, not `.vscode/mcp.json`, and only once you trust the folder; where a directory has a `.mcp.json`, it ignores that directory's `.github/mcp.json` (`copilot help mcp` says so). So `init` creates `.mcp.json` only when there is no `.github/mcp.json`: creating it beside one would take every server the team keeps there away from Copilot CLI. Claude Code reads only `.mcp.json`, so in that case Next says how each person adds the server to Claude Code, once per clone, from the entry `init` wrote:
+
+```sh
+claude mcp add-json stack-intel "$(uv run --no-project python -c 'import json; print(json.dumps(json.load(open(".github/mcp.json"))["mcpServers"]["stack-intel"]))')"
+```
+
+or to move the servers of `.github/mcp.json` into a `.mcp.json`, which both read, and run `init` again. `init` adds the entry to a file as text, so the rest of the file keeps its bytes; a file with comments or trailing commas is left as it is and the entry printed to paste. By hand:
 
 ```json
 {

@@ -421,45 +421,50 @@ def _spliced(text: str, data: dict[object, object], at: Launcher, replace: int |
     return new if same else None
 
 
-def _has_pre_push(root: Path) -> bool:
-    """Whether this clone's pre-push hook is one pre-commit installed."""
-    rel = _git(root, "rev-parse", "--git-path", "hooks/pre-push")
+_HOOK_TYPES = ("pre-commit", "pre-push")
+INSTALL_HOOKS = "pre-commit install " + " ".join(f"--hook-type {hook}" for hook in _HOOK_TYPES)
+
+
+def _installed(root: Path, hook: str) -> bool:
+    """Whether this clone's ``hook`` (``pre-push``) is one pre-commit installed."""
+    rel = _git(root, "rev-parse", "--git-path", f"hooks/{hook}")
     try:
-        script = (root / rel if rel is not None else root / ".git" / "hooks" / "pre-push").read_bytes()
+        script = (root / rel if rel is not None else root / ".git" / "hooks" / hook).read_bytes()
     except OSError:
         return False
     return any(mark in script for mark in _PRE_COMMIT_HASHES)
 
 
-def _pre_push_step(setup: Setup, data: dict[object, object]) -> None:
-    """pre-commit installs only its pre-commit hook unless the file asks for more; the doc-check hook needs its
-    pre-push hook, in each clone. Only this clone's can be seen, so the step stays for the teammates'."""
+def _install_step(setup: Setup, data: dict[object, object]) -> None:
+    """pre-commit installs the hook types ``default_install_hook_types`` names (only ``pre-commit`` by default);
+    the entry needs both its pre-commit and its pre-push hook, in each clone. Only this clone's can be seen, so
+    the step stays for the teammates'."""
     types = data.get("default_install_hook_types")
-    if isinstance(types, list) and "pre-push" in types:
+    if isinstance(types, list) and all(hook in types for hook in _HOOK_TYPES):
         return
     stages = data.get("default_stages")
     limited = isinstance(stages, list) and "pre-push" not in (_LEGACY_STAGES.get(str(s), s) for s in stages)
     also = (
         ""
         if limited
-        else "\nThat hook also runs, before each push, every other hook whose stages include pre-push or are not set "
-        f"(in {PRE_COMMIT_REL}, in the hook's own .pre-commit-hooks.yaml, or by default_stages)."
+        else "\nThe pre-push hook also runs, before each push, every other hook whose stages include pre-push or are "
+        f"not set (in {PRE_COMMIT_REL}, in the hook's own .pre-commit-hooks.yaml, or by default_stages)."
     )
     step = (
-        "The pre-push hook that runs stack-intel doc-check is on in this clone; each teammate turns it on, "
-        "once per clone:"
-        if _has_pre_push(setup.root)
-        else "Turn on the pre-push hook that runs stack-intel doc-check, in this clone and each teammate's, once per "
-        "clone:"
+        "The git hooks that run stack-intel (doc-impact before a commit, doc-check before a push) are on in this "
+        "clone; each teammate turns them on, once per clone:"
+        if all(_installed(setup.root, hook) for hook in _HOOK_TYPES)
+        else "Turn on the git hooks that run stack-intel (doc-impact before a commit, doc-check before a push), in "
+        "this clone and each teammate's, once per clone:"
     )
-    setup.next_steps.append(f"{step}\n  pre-commit install --hook-type pre-push{also}")
+    setup.next_steps.append(f"{step}\n  {INSTALL_HOOKS}{also}")
 
 
 def _by_hand(setup: Setup, why: str, data: dict[object, object] | None) -> list[Change]:
     assert setup.launcher is not None
     entry = pre_commit_text(setup.launcher, _language(data or {}), "  ").rstrip("\n")
     setup.next_steps.append(f"Add this entry under repos in {PRE_COMMIT_REL}; init does not edit it ({why}):\n{entry}")
-    _pre_push_step(setup, data or {})
+    _install_step(setup, data or {})
     return []
 
 
@@ -495,7 +500,7 @@ def _pre_commit_plan(setup: Setup) -> list[Change]:
     new = _spliced(text, data, at, None)
     if new is None:
         return _by_hand(setup, "init adds to a block-style repos list with no anchor, alias or tag only", data)
-    _pre_push_step(setup, data)
+    _install_step(setup, data)
     return [Change(PRE_COMMIT_REL, new, "stack-intel's git hooks")]
 
 
@@ -505,7 +510,7 @@ def _pre_commit_update(setup: Setup, text: str, at: Launcher) -> list[Change]:
     moved = launcher.move(text, at)
     data = _pre_commit_data(moved) or {}
     index = _inits_entry(data)
-    _pre_push_step(setup, data)
+    _install_step(setup, data)
     state = pre_commit_state(_repos(data)[index], at) if index is not None else None
     if state == "earlier" and (new := _spliced(moved, data, at, index)) is not None:
         return [Change(PRE_COMMIT_REL, new, "the current template")]

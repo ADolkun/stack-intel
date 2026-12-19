@@ -229,6 +229,7 @@ def test_a_dry_run_writes_nothing_and_shows_the_first_findings(
     assert init(repo, "--dry-run") == 0
     assert snapshot(repo) == before
     out = capsys.readouterr().out
+    assert out.splitlines()[0].endswith(" · dry run: nothing is written in the repository")
     assert "Would write\n  would create  .stack-intel/config.toml\n" in out
     assert "First check: 1 finding in 3 docs" in out
     assert "  docs/broken.md:3: broken link: gone.md" in out
@@ -303,7 +304,7 @@ def _timed_phases(err: str) -> list[str]:
     return [" ".join(row[: row.index("s") - 1]) for row in rows]
 
 
-INIT_PHASES = ["list files", "detect", "plan", "launcher proof", "write", "doc-sync", "first check"]
+INIT_PHASES = ["list files", "detect", "plan", "launcher proof", "write", "first check"]
 
 
 def test_progress_and_timings_go_to_standard_error_and_leave_standard_output_as_it_was(
@@ -333,7 +334,7 @@ def test_a_dry_run_times_the_phases_it_runs(slow_uvx: Path, capsys: pytest.Captu
     assert snapshot(repo) == before
     phases = _timed_phases(capsys.readouterr().err)
     assert phases[:5] == ["list files", "detect", "plan", "launcher proof", "first check"]
-    assert "write" not in phases and "doc-sync" not in phases
+    assert "write" not in phases
 
 
 # ── Ambiguities: a detector that leaves a table out with candidates ─────
@@ -392,6 +393,10 @@ def test_on_a_terminal_declining_writes_nothing(ambiguous: Path, monkeypatch: py
 def test_with_yes_each_candidate_is_printed_to_paste(ambiguous: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert init(ambiguous, "--yes") == 0
     out = capsys.readouterr().out
+    assert (
+        "[docs] is left out: two readings.\n"
+        "     .stack-intel/config.toml holds the 2 candidates as comments: uncomment the right one, then commit it.\n"
+    ) in out
     assert (
         "Left out (not proven)\n  docs   two readings\n"
         '         candidate 1:\n           [docs]\n           scope = ["README.md"]\n'
@@ -673,3 +678,25 @@ def test_a_repository_rc6_set_up_moves_in_one_run(
     assert init(repo, "--yes") == 0
     assert snapshot(repo) == after
     assert "Nothing to write." in capsys.readouterr().out
+
+
+def _file_list(out: str, heading: str) -> list[str]:
+    """The files under ``heading``, each as ``path (what)`` without its verb."""
+    lines = out.split(f"\n{heading}\n", 1)[1].split("\n\n", 1)[0].splitlines()
+    return [line[16:] for line in lines if line.startswith("  ")]
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["first-run", "from-rc6"])
+def test_the_dry_run_lists_each_file_the_run_writes_once(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], moved: bool
+) -> None:
+    repo = rc6_repository(isolated, monkeypatch, capsys) if moved else readme_only(isolated / "repo")
+    monkeypatch.setattr(repo_wiring, "PIECES", REAL_PIECES)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    assert init(repo, "--dry-run") == 0
+    planned = _file_list(capsys.readouterr().out, "Would write")
+    assert init(repo, "--yes") == 0
+    wrote = _file_list(capsys.readouterr().out, "Wrote")
+    assert wrote == planned
+    assert len({line.partition(" (")[0] for line in wrote}) == len(wrote)
+    assert "AGENTS.md (routing block)" in wrote

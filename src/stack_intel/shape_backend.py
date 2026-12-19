@@ -956,12 +956,15 @@ def _doc_disagreement(survey: Survey, config: BackendConfig, prefixes: tuple[str
         return "the docs check did not run with it"
     if not report.get("complete"):
         return "the docs check is incomplete with it"
-    missing = sorted({f["text"] for f in report.get("findings", ()) if f.get("kind") == "route"})
-    paste = "; if this is the right app, paste the candidate"
-    if missing:
-        shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
-        return f"the docs name routes it does not serve: {shown}{paste}"
-    return None
+    places: dict[str, list[str]] = {}
+    for found in report.get("findings", ()):
+        if found.get("kind") == "route":
+            places.setdefault(found["text"], []).append(f"{found.get('file')}:{found.get('line')}")
+    if not places:
+        return None
+    missing = [f"{text} ({', '.join(places[text])})" for text in sorted(places)]
+    shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
+    return f"the docs name routes it does not serve: {shown}"
 
 
 # ── Route prefixes ───────────────────────────────────────────────────────

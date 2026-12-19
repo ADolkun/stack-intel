@@ -124,7 +124,7 @@ def test_without_instruction_files_only_agents_md_is_created_and_the_check_is_cl
         "  created       .stack-intel/agent-card-subagent.json (agent card)\n"
         "  created       .stack-intel/generated.toml (record of the generated text)\n"
     ) in out
-    assert "  updated       AGENTS.md (routing block)\n" in out
+    assert out.count("AGENTS.md (routing block)") == 1
     assert "updated       .stack-intel/generated.toml" not in out
     assert "First check: 0 findings" in out and "stale" not in out
     assert release.proved == [L.text, L.text]

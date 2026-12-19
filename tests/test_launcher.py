@@ -928,7 +928,7 @@ def test_skip_agents_still_records_setup(release: Release, tmp_path: Path, capsy
     assert init(repo, "--yes", "--skip", "agents") == 0
     assert recorded(repo) == "1.0.0" and not (repo / "AGENTS.md").exists()
     out = later_run_after_deleting(repo, capsys, ".mcp.json")
-    assert "Not set up\n  agents: stack-intel init --add agents\n  mcp: stack-intel init --add mcp\n" in out
+    assert "Not set up (see Next)\n  agents\n  mcp\n" in out
 
 
 def test_a_repository_with_its_own_launcher_still_records_setup(
@@ -941,9 +941,7 @@ def test_a_repository_with_its_own_launcher_still_records_setup(
     assert "  .stack-intel/requirements.txt: a requirements file that pins stack-intel\n" in out
     assert not (repo / ".mcp.json").exists() and not (tmp_path / "uvx.log").exists(), "nothing proved"
     assert recorded(repo) == "1.0.0" and (repo / "AGENTS.md").exists()
-    assert "Not set up\n  agents: stack-intel init --add agents\n" in later_run_after_deleting(
-        repo, capsys, "AGENTS.md"
-    )
+    assert "Not set up (see Next)\n  agents\n" in later_run_after_deleting(repo, capsys, "AGENTS.md")
 
 
 def test_a_build_from_a_checkout_writes_the_launched_pieces(

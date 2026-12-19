@@ -19,7 +19,7 @@ uvx stack-intel@latest init             # set it up
 `init` reads the repository and prints what it found:
 
 - **Detected.** The tables it proved: the FastAPI app (`[backend]`), the TypeScript frontend (`[frontend]`) and how it calls the API (`[[frontend.clients]]`), the docs (`[docs]`). The analyzers themselves are the proof: a backend is written only when its routes resolve and nothing seen contradicts it, such as a second app or a doc naming a route it does not serve.
-- **Left out (not proven).** Each table it could not prove, with the reason and each candidate as TOML to paste. On a terminal it asks a numbered question for each choice, "none" included.
+- **Left out (not proven).** Each table it could not prove, with the reason and each candidate as TOML to paste. On a terminal it asks a numbered question for each choice, "none" included; a backend picked there gets the frontend clients proven against it in the same run. With `--yes`, Next names each table left out, why (for a backend whose docs name routes it does not serve, each such mention with its file and line), what is not checked without it, and how it comes back.
 - **Skipped.** Each piece of wiring that does not apply here, with the reason and the commands to add yourself.
 
 Then it lists every file it will create or update and asks `Proceed? [Y/n]`. With `--yes` it asks nothing and leaves every choice out; an agent or a script runs that. Without a terminal and without `--yes` it writes nothing and exits 2. The options and exit codes are in [Commands](commands.md).
@@ -30,7 +30,7 @@ What it writes, each a piece `--skip` leaves out (`--skip mcp,ci`):
 | --- | --- | --- |
 | (always) | `.stack-intel/config.toml`, `.stack-intel/init.toml` | The config it detected, with the left-out candidates as comments at the end, and the release that last ran `init`, which no line runs. An existing config is kept as it is but for `[agents]`: `init` adds that table when there is none, and moves the `launcher` of one it wrote when an earlier release's spelling or the backend's Python changes. |
 | `agents` | `AGENTS.md`, `CLAUDE.md`, `.stack-intel/agent-card.md`, `.stack-intel/agent-card-subagent.json` | The [routing block](agents.md#the-routing-block), in the instruction files the repository has (`AGENTS.md`, and `CLAUDE.md` or `.claude/CLAUDE.md` unless it imports `AGENTS.md`), and the [agent cards](agents.md#the-agent-cards). It creates `AGENTS.md` only when there is none of them, and never creates `CLAUDE.md` or adds an `@AGENTS.md` import: Claude Code reads `AGENTS.md` itself when there is no `CLAUDE.md`. |
-| `mcp` | `.mcp.json`, and `.github/mcp.json` and `.vscode/mcp.json` when they exist | The [MCP server](install.md#mcp-client-entry). |
+| `mcp` | `.mcp.json`, and `.github/mcp.json` and `.vscode/mcp.json` when they exist | The [MCP server](install.md#mcp-client-entry). Beside a `.github/mcp.json` it creates no `.mcp.json`, which would hide that file from Copilot CLI; Next then says how each person adds the server to Claude Code. |
 | `hooks` | `.claude/settings.json` | The four [Claude Code hooks](agents.md#claude-code-and-copilot-cli-hooks). |
 | `git-hooks` | `.stack-intel/lefthook.yml`, `lefthook.yml`, or `.pre-commit-config.yaml` | The [git hooks](agents.md#git-hooks-lefthook): `doc-impact` before a commit, `doc-check` before a push. It then runs `lefthook install` when `lefthook` is on `PATH` and no other hook would be switched off. With a `.pre-commit-config.yaml` and no lefthook config, it adds [an entry there](agents.md#git-hooks-pre-commit) instead. Skipped beside husky or a `core.hooksPath`. |
 | `ci` | `.github/workflows/stack-intel.yml` | The [CI job](agents.md#ci), for a repository with `.github/workflows/` or a github.com remote. |
@@ -80,8 +80,9 @@ Check a config you edited with `config-check`, which prints each missing path wi
 
 Nothing is installed but uv. On a teammate's machine the first session, MCP server start or git hook downloads the latest release; the edit hooks stay silent until then. Each teammate, once per clone:
 
-- runs `lefthook install` (after `uv tool install lefthook`), since git hooks are per clone and nothing committed can turn them on. `init` did it in your clone when it could, and said so. With pre-commit instead, runs `pre-commit install --hook-type pre-push`;
-- approves the stack-intel MCP server when Claude Code asks, at the first session in the repository (until then `claude mcp list` shows it pending).
+- runs `lefthook install` (after `uv tool install lefthook`), since git hooks are per clone and nothing committed can turn them on. `init` did it in your clone when it could, and said so. With pre-commit instead, runs `pre-commit install --hook-type pre-commit --hook-type pre-push`, since `pre-commit install` alone installs only the hook types `default_install_hook_types` names (`pre-commit` by default);
+- approves the stack-intel MCP server when Claude Code asks, at the first session in the repository (until then `claude mcp list` shows it pending);
+- with GitHub Copilot CLI, uses 1.0.115 or later and trusts the folder when it asks: it runs the hooks and starts the MCP server only in a trusted folder.
 
 A personal `CLAUDE.local.md` stops Claude Code from reading `AGENTS.md` for that person, so when the routing block is only in `AGENTS.md`, its owner adds a line `@AGENTS.md` to it; `init` notes such a file when it sees one.
 
@@ -101,7 +102,7 @@ Run `init` again when the changelog says what it writes has changed, such as a h
 uvx stack-intel@latest init
 ```
 
-It replaces an entry or workflow that an earlier release wrote and nobody edited with the current one, and keeps an edited one, moving only its launchers. It regenerates the routing block and the cards, and runs `doc-check`. It adds no piece that is absent, so one you deleted stays deleted; `--add <piece>` adds one. A repository an earlier release set up with a launcher that names a version (0.3.0rc6 wrote those) moves to the current lines in this one run; commit it in one commit.
+It replaces an entry or workflow that an earlier release wrote and nobody edited with the current one, and keeps an edited one, moving only its launchers. It regenerates the routing block and the cards, and runs `doc-check`. It adds no piece that is absent, so one you deleted stays deleted; it lists each under Not set up, and Next gives the command that adds them, `uvx stack-intel@latest init --add <piece>`. A repository an earlier release set up with a launcher that names a version (0.3.0rc6 wrote those) moves to the current lines in this one run; commit it in one commit.
 
 A repository only moves up: when `.stack-intel/init.toml` records a newer release than the one running, `init` writes nothing and says to run `uvx stack-intel@latest init`.
 

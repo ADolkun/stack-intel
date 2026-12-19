@@ -40,13 +40,32 @@ import os
 import sys
 import tempfile
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from stack_intel import cli, config_text, doc_sync, launcher, repo_shape, repo_wiring, timings
+from stack_intel import (
+    cli,
+    config_text,
+    doc_sync,
+    launcher,
+    repo_shape,
+    repo_wiring,
+    shape_backend,
+    shape_frontend,
+    timings,
+    wiring_json,
+)
 from stack_intel.cli import Context, UsageError, resolve_repo_root, version_text
-from stack_intel.config import CONFIG_REL, DEFAULT_LAUNCHER, Config, ConfigError, ConfigFile, parse_config
+from stack_intel.config import (
+    CONFIG_REL,
+    DEFAULT_LAUNCHER,
+    INIT_COMMAND,
+    Config,
+    ConfigError,
+    ConfigFile,
+    parse_config,
+)
 from stack_intel.config_paths import missing_paths
 from stack_intel.repo_files import RepoFiles, RepoFilesError, list_repo_files
 from stack_intel.repo_shape import LeftOut, Proven, Row
@@ -60,7 +79,7 @@ EXIT_CANNOT = 2
 EXIT_INTERRUPTED = 130
 FIRST_FINDINGS = 10
 NOT_A_TERMINAL = f"{PROG}: not a terminal; pass --yes to write this, or --dry-run to preview"
-_FIX = "run stack-intel init again"
+_FIX = f"run {INIT_COMMAND} again"
 
 type Stage = Literal["plan", "dry-run", "wrote"]
 _FILE_HEADINGS: dict[Stage, tuple[str, str, str]] = {
@@ -130,14 +149,18 @@ def _commented(text: str) -> list[str]:
 class _Run:
     root: Path
     files: RepoFiles
-    rows: tuple[Row[Any], ...]
+    stages: tuple[tuple[Row[Any], ...], ...]
     existing: Config | None
     version: str
     recorded: str | None
-    chosen: dict[int, int] = field(default_factory=dict)
     skipped: list[tuple[str, str]] = field(default_factory=list)
     not_set_up: list[str] = field(default_factory=list)
     planned: list[repo_wiring.Piece] = field(default_factory=list)
+
+    @property
+    def rows(self) -> tuple[Row[Any], ...]:
+        """Every detector's rows, in order; a candidate picked at a question is ``Proven``."""
+        return tuple(row for stage in self.stages for row in stage)
 
     @property
     def base(self) -> Config:
@@ -153,13 +176,13 @@ class _Run:
         read back as the proposal."""
         if self.existing is not None:
             return ""
-        proposal = repo_shape.proposal(self.rows, self.base, self.chosen)
+        proposal = repo_shape.proposal(self.rows, self.base)
         text = config_text.render(proposal)
         if not text:
             return ""
         comments: list[str] = []
-        for index, row in enumerate(self.rows):
-            if isinstance(row.finding, LeftOut) and index not in self.chosen:
+        for row in self.rows:
+            if isinstance(row.finding, LeftOut):
                 comments.extend(_commented(f"{row.label}: {row.finding.reason}"))
                 for candidate in row.finding.candidates:
                     comments.extend(_commented(self.table(row, candidate)))
@@ -193,12 +216,12 @@ def _resolve(repo_root: Path | None) -> tuple[Path, Config | None]:
     return root, existing
 
 
-def _print_rows(state: _Run) -> None:
-    """Detected, left out (with each candidate as TOML to paste) and not found."""
+def _print_rows(state: _Run, rows: Sequence[Row[Any]], after: str = "") -> None:
+    """Detected, left out (with each candidate as TOML to paste) and not found; ``after`` ends each heading."""
     sections: list[tuple[str, list[Row[Any]]]] = [
-        ("Detected", [row for row in state.rows if isinstance(row.finding, Proven)]),
-        ("Left out (not proven)", [row for row in state.rows if isinstance(row.finding, LeftOut)]),
-        ("Not found", [row for row in state.rows if not isinstance(row.finding, Proven | LeftOut) and row.notes]),
+        (f"Detected{after}", [row for row in rows if isinstance(row.finding, Proven)]),
+        (f"Left out (not proven){after}", [row for row in rows if isinstance(row.finding, LeftOut)]),
+        (f"Not found{after}", [row for row in rows if not isinstance(row.finding, Proven | LeftOut) and row.notes]),
     ]
     width = max((len(row.label) for _, rows in sections for row in rows), default=0) + 3
     for heading, rows in sections:
@@ -279,13 +302,29 @@ def _confirm() -> bool:
 
 
 def _questions(state: _Run) -> None:
-    for index, row in enumerate(state.rows):
-        finding = row.finding
-        if isinstance(finding, LeftOut) and finding.candidates:
-            options = [state.table(row, candidate) for candidate in finding.candidates]
-            picked = _ask(f"{row.label}: {finding.reason}. Which one?", options)
-            if picked is not None:
-                state.chosen[index] = picked
+    """A question for each left-out row with candidates, detector by detector. A pick is proven from then on, and
+    the detectors after its own run again against it, so what they prove only beside it (a frontend client
+    beside the backend) is in the same run; what they find is printed, and their questions follow."""
+    stage = 0
+    while stage < len(state.stages):
+        rows = list(state.stages[stage])
+        picked = False
+        for index, row in enumerate(rows):
+            finding = row.finding
+            if isinstance(finding, LeftOut) and finding.candidates:
+                options = [state.table(row, candidate) for candidate in finding.candidates]
+                choice = _ask(f"{row.label}: {finding.reason}. Which one?", options)
+                if choice is not None:
+                    rows[index] = replace(row, finding=Proven(finding.candidates[choice]))
+                    picked = True
+        if picked and stage + 1 < len(state.stages):
+            done = (*state.stages[:stage], tuple(rows))
+            with timings.span("detect"):
+                state.stages = repo_shape.detect_stages(state.root, state.files, state.existing, done)
+            _print_rows(state, [row for later in state.stages[stage + 1 :] for row in later], " with your choice")
+        elif picked:
+            state.stages = (*state.stages[:stage], tuple(rows))
+        stage += 1
 
 
 def _running_version() -> str:
@@ -321,7 +360,7 @@ def _kept(piece: repo_wiring.Piece, setup: repo_wiring.Setup, add: set[str]) -> 
 def _plan(state: _Run, skip: set[str], add: set[str]) -> repo_wiring.Setup:
     """The version record and the config file, then every piece this run sets up or brings up to date."""
     existing = state.existing
-    config = existing or repo_shape.proposal(state.rows, state.base, state.chosen)
+    config = existing or repo_shape.proposal(state.rows, state.base)
     first_run = state.recorded is None
     setup = repo_wiring.Setup(state.root, state.files, config if config.tables else None, first_run)
     if text := state.new_config_text():
@@ -354,7 +393,48 @@ def _plan(state: _Run, skip: set[str], add: set[str]) -> repo_wiring.Setup:
     if existing is None and list(setup.pending) == [launcher.RECORD_REL]:
         # Nothing was detected and no piece wrote: a record alone would set nothing up.
         setup.pending.clear()
+    if CONFIG_REL in setup.pending and existing is None:
+        setup.next_steps.extend(_left_out_step(state, row) for row in state.rows if _has_candidates(row))
+    if state.not_set_up:
+        names = ",".join(state.not_set_up)
+        setup.next_steps.append(
+            f"Add what this repository does not have; a later run adds a piece only when --add names it:\n"
+            f"  {INIT_COMMAND} --add {names}"
+        )
+    if (step := wiring_json.copilot_step(setup)) is not None:
+        setup.next_steps.append(step)
     return setup
+
+
+def _has_candidates(row: Row[Any]) -> bool:
+    return isinstance(row.finding, LeftOut) and bool(row.finding.candidates)
+
+
+def _left_out_step(state: _Run, row: Row[Any]) -> str:
+    """What a table left out of the config costs and how it comes back: the config holds its candidates as
+    comments, and a later run proves what depends on it against the config's table."""
+    assert isinstance(row.finding, LeftOut)
+    count = len(row.finding.candidates)
+    which = (
+        "the candidate as a comment: uncomment it when it is right"
+        if count == 1
+        else f"the {count} candidates as comments: uncomment the right one"
+    )
+    clients = any(
+        other.label == shape_frontend.CLIENTS_LABEL and isinstance(other.finding, LeftOut) for other in state.rows
+    )
+    costs = ""
+    if row.label == shape_backend.LABEL:
+        costs = " Without [backend], the docs check does not check route mentions" + (
+            ", and no frontend client is proven." if clients else "."
+        )
+    if row.label == shape_backend.LABEL and clients:
+        again = f"run {INIT_COMMAND} again, which proves the frontend clients against it and prints them to paste"
+    elif row.label == shape_frontend.LABEL:
+        again = f"run {INIT_COMMAND} again, which proves the frontend clients, if any, and prints them to paste"
+    else:
+        again = "commit it"
+    return f"[{row.label}] is left out: {row.finding.reason}.{costs}\n{CONFIG_REL} holds {which}, then {again}."
 
 
 def _writes(setup: repo_wiring.Setup) -> list[doc_sync.Plan]:
@@ -388,9 +468,9 @@ def _print_pieces(state: _Run, setup: repo_wiring.Setup) -> None:
             _say_indented(f"  {name}: ", reason, len(name) + 4)
     if state.not_set_up:
         _say()
-        _say("Not set up")
+        _say("Not set up (see Next)")
         for name in state.not_set_up:
-            _say(f"  {name}: stack-intel init --add {name}")
+            _say(f"  {name}")
     if setup.notes:
         _say()
         _say("Notes")
@@ -496,10 +576,10 @@ def _init(args: argparse.Namespace) -> int:
     with timings.span("list files"):
         files = list_repo_files(root)
     with timings.span("detect"):
-        rows = repo_shape.detect(root, files, existing)
-    state = _Run(root, files, rows, existing, version, recorded)
-    _say(f"{version_text()} · {root}{' · dry run: nothing is written' if args.dry_run else ''}")
-    _print_rows(state)
+        stages = repo_shape.detect_stages(root, files, existing)
+    state = _Run(root, files, stages, existing, version, recorded)
+    _say(f"{version_text()} · {root}{' · dry run: nothing is written in the repository' if args.dry_run else ''}")
+    _print_rows(state, state.rows)
     if existing is not None:
         _new_tables(state, existing)
     asking = not args.yes and not args.dry_run and _interactive()

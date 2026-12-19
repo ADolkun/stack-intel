@@ -4,7 +4,9 @@ they move on an upgrade, and each written line through ``sh`` with a fake ``uvx`
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import fake_uvx as fake_uvx_script
@@ -81,7 +83,14 @@ def set_up_twice(repo: Path, capsys: pytest.CaptureFixture[str], *args: str) -> 
     second = capsys.readouterr().out
     assert "Nothing to write." in second
     assert wiring_json.APPROVE not in second
+    assert "GitHub Copilot CLI" not in second, "nothing added, nothing for Copilot CLI to pick up"
     return out
+
+
+COPILOT_STEP = (
+    "GitHub Copilot CLI{release} {uses}\n"
+    "     once you trust this folder: trust it when Copilot CLI asks at the start of a session.\n"
+)
 
 
 def servers(at: Launcher) -> dict[str, object]:
@@ -105,6 +114,13 @@ def test_without_the_files_both_are_created_and_the_server_is_to_be_approved(
     assert "  created       .mcp.json (stack-intel server)\n" in out
     assert "  created       .claude/settings.json (4 hooks)\n" in out
     assert "Claude Code: approve the stack-intel MCP server when it asks" in out
+    assert (
+        COPILOT_STEP.format(
+            release=" 1.0.115 or later",
+            uses=f"runs the hooks in {SETTINGS} and starts the stack-intel MCP server in .mcp.json",
+        )
+        in out
+    )
     assert "First check: 0 findings" in out
 
 
@@ -143,20 +159,62 @@ def test_other_servers_and_hooks_are_kept_byte_for_byte(
 def test_the_copilot_and_vscode_files_get_the_server_only_when_they_exist(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    files = {".github/mcp.json": "{}\n", ".vscode/mcp.json": '{\n\t"servers": {}\n}\n'}
+    files = {".mcp.json": "{}\n", ".github/mcp.json": "{}\n", ".vscode/mcp.json": '{\n\t"servers": {}\n}\n'}
     repo = repo_with(tmp_path, files)
     set_up_twice(repo, capsys)
+    assert data(repo, ".mcp.json") == servers(L)
     assert data(repo, ".github/mcp.json") == servers(L)
     assert read(repo, ".vscode/mcp.json").startswith('{\n\t"servers": {\n\t\t"stack-intel": {\n\t\t\t"type": "stdio",')
     assert data(repo, ".vscode/mcp.json") == {"servers": {"stack-intel": wiring_json.vscode_entry(L)}}
 
 
-def test_a_copilot_file_with_a_bare_map_of_servers_gets_one_more(
+def _claude_command(out: str) -> str:
+    """The command the Next step gives to add the server to Claude Code."""
+    return next(line.strip() for line in out.splitlines() if line.strip().startswith("claude mcp add-json "))
+
+
+@pytest.mark.parametrize(
+    "copilot",
+    ['{\n  "mcpServers": {"db": {"command": "db-mcp"}}\n}\n', '{"db": {"command": "db-mcp"}}\n'],
+    ids=["wrapped", "bare"],
+)
+def test_a_copilot_file_alone_gets_the_server_and_no_mcp_json_hides_it(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], copilot: str
+) -> None:
+    """Copilot CLI ignores a directory's .github/mcp.json once that directory has a .mcp.json."""
+    repo = repo_with(tmp_path, {".github/mcp.json": copilot})
+    out = set_up_twice(repo, capsys)
+    assert not (repo / ".mcp.json").exists()
+    db = {"db": {"command": "db-mcp"}}
+    expected = (
+        {"mcpServers": {**db, "stack-intel": wiring_json.mcp_entry(L)}}
+        if "mcpServers" in copilot
+        else {
+            **db,
+            "stack-intel": wiring_json.mcp_entry(L),
+        }
+    )
+    assert data(repo, ".github/mcp.json") == expected
+    assert wiring_json.APPROVE not in out
+    assert "so init put the stack-intel server in .github/mcp.json and created no .mcp.json" in out
+    uses = f"runs the hooks in {SETTINGS} and starts the stack-intel MCP server in .github/mcp.json"
+    assert COPILOT_STEP.format(release=" 1.0.115 or later", uses=uses) in out
+    command = _claude_command(out)
+    assert command.startswith('claude mcp add-json stack-intel "$(uv run --no-project python -c ')
+    script = command.removeprefix('claude mcp add-json stack-intel "$(uv run --no-project python -c ').removesuffix(
+        ')"'
+    )
+    python = shlex.quote(sys.executable)
+    entry = subprocess.run(["sh", "-c", f"{python} -c {script}"], cwd=repo, capture_output=True, text=True, check=True)
+    assert json.loads(entry.stdout) == wiring_json.mcp_entry(L)
+
+
+def test_without_hooks_the_copilot_step_names_no_release(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo = repo_with(tmp_path, {".github/mcp.json": '{"db": {"command": "db-mcp"}}\n'})
-    set_up_twice(repo, capsys)
-    assert data(repo, ".github/mcp.json") == {"db": {"command": "db-mcp"}, "stack-intel": wiring_json.mcp_entry(L)}
+    repo = repo_with(tmp_path, {".github/mcp.json": "{}\n"})
+    out = set_up_twice(repo, capsys, "--skip", "hooks")
+    assert COPILOT_STEP.format(release="", uses="starts the stack-intel MCP server in .github/mcp.json") in out
 
 
 def test_a_file_with_comments_is_left_alone_and_the_entry_given(
@@ -382,7 +440,8 @@ def test_a_later_run_without_the_pieces_lists_them_and_adds_them_only_when_asked
     (repo / ".mcp.json").unlink()
     (repo / SETTINGS).unlink()
     out = set_up_twice(repo, capsys)
-    assert "Not set up\n  mcp: stack-intel init --add mcp\n  hooks: stack-intel init --add hooks\n" in out
+    assert "Not set up (see Next)\n  mcp\n  hooks\n" in out
+    assert "\n       uvx stack-intel@latest init --add mcp,hooks\n" in out
     assert not (repo / ".mcp.json").exists() and not (repo / SETTINGS).exists()
     out = set_up_twice(repo, capsys, "--add", "mcp,hooks")
     assert data(repo, ".mcp.json") == servers(L) and data(repo, SETTINGS) == wiring_json.settings(L)

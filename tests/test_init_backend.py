@@ -169,9 +169,7 @@ def test_docs_that_name_a_route_the_app_does_not_serve_leave_it_out(
     scratch_repo(repo, {"README.md": "# Shop\n\n`GET /` and `GET /orders`.\n"})
     commit(repo)
     finding, _ = left_out(repo)
-    assert finding.reason == (
-        "the docs name routes it does not serve: GET /orders; if this is the right app, paste the candidate"
-    )
+    assert finding.reason == "the docs name routes it does not serve: GET /orders (README.md:3)"
     assert finding.candidates == (config(".", "main:app"),)
 
 

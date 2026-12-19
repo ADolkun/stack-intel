@@ -1,8 +1,9 @@
 """The ``mcp`` and ``hooks`` pieces of ``init``: the stack-intel MCP server in the MCP files, and Claude Code's
 four hooks in ``.claude/settings.json``.
 
-- ``.mcp.json`` (Claude Code, Copilot CLI) is created when absent; ``.github/mcp.json`` and ``.vscode/mcp.json``
-  get the server only when they exist, in their own shape (``servers`` and ``"type": "stdio"`` for VS Code).
+- ``.mcp.json`` (Claude Code, Copilot CLI) is created when absent, unless ``.github/mcp.json`` exists: Copilot CLI
+  would then ignore that file. ``.github/mcp.json`` and ``.vscode/mcp.json`` get the server only when they exist,
+  in their own shape (``servers`` and ``"type": "stdio"`` for VS Code).
 - ``.claude/settings.json`` gets SessionStart, SubagentStart, PostToolUse and Stop, each unless a hook of that
   event already runs it there or in ``.claude/settings.local.json``.
 
@@ -18,8 +19,10 @@ added to a piece that is already there (a hook someone deleted stays deleted) un
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shlex
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 
@@ -29,6 +32,8 @@ from stack_intel.launcher import Launcher
 from stack_intel.wiring_plan import Change, Setup
 
 SERVER = "stack-intel"
+# The first Copilot CLI release that runs the hooks of `.claude/settings.json` with Claude Code's field names.
+COPILOT_HOOKS = "1.0.115"
 SETTINGS = agent_json.SETTINGS
 LOCAL_SETTINGS = ".claude/settings.local.json"
 APPROVE = (
@@ -39,6 +44,7 @@ CARD_COMMAND = f'cat "$CLAUDE_PROJECT_DIR/{CARD_SUBAGENT}" 2>/dev/null; exit 0'
 # an earlier one named, do not make it differ from a template.
 _REFERENCE = Launcher()
 _ADDED = "stack-intel server"
+_HOOKS_ADDED = "hooks"
 # The command named in a server's command line; not a path such as ``.stack-intel/requirements.txt``.
 _HOOK_RUN = re.compile(r"(?<![\w-])hook[ \t]+(?:session-start|post-edit|stop|route-context)(?![\w-])")
 _COMMAND = re.compile(r"(?<![\w./-])stack-intel(?![\w/-])")
@@ -247,9 +253,10 @@ class _McpFile:
         return ("mcpServers",)
 
 
+_COPILOT = _McpFile(agent_json.COPILOT_MCP, "mcp", created=False)
 MCP_FILES = (
     _McpFile(agent_json.CLAUDE_MCP, "mcp", created=True),
-    _McpFile(agent_json.COPILOT_MCP, "mcp", created=False),
+    _COPILOT,
     _McpFile(agent_json.VSCODE_MCP, "mcp-vscode", created=False),
 )
 
@@ -290,9 +297,32 @@ def foreign_entry(rel: str, text: str) -> str | None:
     return None
 
 
+def _hides_copilot(setup: Setup) -> bool:
+    """Whether a new ``.mcp.json`` would hide ``.github/mcp.json``: Copilot CLI reads a directory's
+    ``.github/mcp.json`` only when that directory has no ``.mcp.json``, so creating one drops every server
+    the team keeps there."""
+    return setup.text(agent_json.COPILOT_MCP) is not None
+
+
+def _claude_step(file: _McpFile, data: object) -> str:
+    """How each person gives Claude Code, which reads only ``.mcp.json``, the server ``init`` put in
+    ``.github/mcp.json`` alone: their own entry, read from that file, or one ``.mcp.json`` both read."""
+    keys = "".join(f"[{json.dumps(key)}]" for key in (*file.servers_path(data), SERVER))
+    read = f"import json; print(json.dumps(json.load(open({json.dumps(file.rel)})){keys}))"
+    return (
+        f"Claude Code reads MCP servers only from {agent_json.CLAUDE_MCP}, and Copilot CLI ignores "
+        f"{agent_json.COPILOT_MCP} where a {agent_json.CLAUDE_MCP} sits beside it, so init put the stack-intel "
+        f"server in {agent_json.COPILOT_MCP} and created no {agent_json.CLAUDE_MCP}. For Claude Code, each person "
+        "adds it once per clone, from the repository root:\n"
+        f'  claude mcp add-json stack-intel "$(uv run --no-project python -c {shlex.quote(read)})"\n'
+        f"Or move the servers of {agent_json.COPILOT_MCP} into a {agent_json.CLAUDE_MCP}, which both read, and run "
+        f"{launcher.UPGRADE} again."
+    )
+
+
 def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, adding: bool) -> list[Change]:
     before = setup.text(file.rel)
-    if before is None and not (file.created and adding):
+    if before is None and not (file.created and adding and not _hides_copilot(setup)):
         return []
     edit = _moved(file.rel, before, at)
     path = file.servers_path(json_splice.at(edit.text, ()))
@@ -335,7 +365,11 @@ class McpPiece:
         if at is None:
             return []
         adding = setup.first_run or not self.present(setup)
-        return [change for file in MCP_FILES for change in _plan_mcp(setup, at, file, adding)]
+        changes = [change for file in MCP_FILES for change in _plan_mcp(setup, at, file, adding)]
+        copilot = next((change for change in changes if change.rel == _COPILOT.rel), None)
+        if copilot is not None and _ADDED in copilot.what and setup.text(agent_json.CLAUDE_MCP) is None:
+            setup.next_steps.append(_claude_step(_COPILOT, json_splice.at(copilot.text, ())))
+        return changes
 
     def finish(self, setup: Setup) -> Sequence[str]:
         """The approval Claude Code asks for before it starts a server from ``.mcp.json``."""
@@ -408,8 +442,29 @@ class HooksPiece:
                 except json_splice.Refused as exc:
                     setup.notes.append(f"{SETTINGS}: the {hook.event} hook was not added: {exc}")
         if added:
-            edit.what.append("4 hooks" if len(added) == len(HOOKS) else f"hooks: {', '.join(added)}")
+            edit.what.append(
+                f"{len(HOOKS)} {_HOOKS_ADDED}" if len(added) == len(HOOKS) else f"{_HOOKS_ADDED}: {', '.join(added)}"
+            )
         return edit.change()
 
     def finish(self, setup: Setup) -> Sequence[str]:
         return []
+
+
+def copilot_step(setup: Setup) -> str | None:
+    """What GitHub Copilot CLI needs to use what this run adds for it: the hooks in ``.claude/settings.json``
+    and the server in ``.mcp.json`` or ``.github/mcp.json``. None when the run adds neither."""
+    added = {rel: change.what for rel, change in setup.pending.items()}
+    hooks = re.search(rf"(?:^|, )(?:{len(HOOKS)} )?{_HOOKS_ADDED}\b", added.get(SETTINGS, "")) is not None
+    mcp = [rel for rel in (agent_json.CLAUDE_MCP, agent_json.COPILOT_MCP) if _ADDED in added.get(rel, "")]
+    uses = [
+        *([f"runs the hooks in {SETTINGS}"] if hooks else []),
+        *([f"starts the stack-intel MCP server in {' and '.join(mcp)}"] if mcp else []),
+    ]
+    if not uses:
+        return None
+    release = f" {COPILOT_HOOKS} or later" if hooks else ""
+    return (
+        f"GitHub Copilot CLI{release} {' and '.join(uses)}\n"
+        "once you trust this folder: trust it when Copilot CLI asks at the start of a session."
+    )
