@@ -522,6 +522,9 @@ def test_a_vanished_or_replaced_node_is_rediscovered(
         repo / TS_DIR / "package.json",
         '{"name": "typescript", "version": "7.1.2"}\n',
     )
+    # Without it the probe reads the install `stack-intel setup` made in the cache, and an
+    # empty or missing one leaves the toolchain unavailable, so every call re-probes.
+    monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(repo / TS_DIR))
     first, second = tmp_path / "bin-a", tmp_path / "bin-b"
     monkeypatch.delenv(ts_bridge.NODE_ENV, raising=False)
     monkeypatch.setenv("PATH", f"{first}{os.pathsep}{second}")
