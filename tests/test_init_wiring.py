@@ -232,7 +232,7 @@ def test_a_copilot_file_alone_gets_the_server_and_no_mcp_json_hides_it(
     )
     assert data(repo, ".github/mcp.json") == expected
     assert wiring_json.APPROVE not in out
-    assert "so init put the stack-intel server in .github/mcp.json and created no .mcp.json" in out
+    assert "so the stack-intel server is in .github/mcp.json and init created no .mcp.json" in out
     uses = f"runs the hooks in {SETTINGS} (release 1.0.115 or later) and starts the stack-intel MCP server in "
     assert COPILOT_STEP.format(uses=f"{uses}.github/mcp.json") in out
     assert READ_COMMITTED in out
@@ -338,6 +338,101 @@ def test_the_entry_beside_mcp_servers_in_jsonc_is_left_with_a_note(
         ".github/mcp.json: the 'stack-intel' at its top level, which an earlier init wrote, is not read beside "
         "`mcpServers`; it is not plain JSON"
     ) in out
+
+
+def test_a_jsonc_file_with_the_entry_beside_servers_is_moved_by_hand_as_printed(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """init edits no file with comments, so the rename step asks for the move by hand and names no init run."""
+    entry = json.dumps(wiring_json.mcp_entry(L))
+    text = '{\n  // ours\n  "servers": {"db": {"command": "db-mcp"}},\n  "stack-intel": ' + entry + "\n}\n"
+    repo = repo_with(tmp_path, {".github/mcp.json": text})
+    out = set_up_twice(repo, capsys, "--skip", "hooks")
+    assert read(repo, ".github/mcp.json") == text
+    step = out[out.index("Copilot CLI loads the servers at the top level") :].split("\n  ")[0]
+    assert "stack-intel's too, into it by hand: init edits no file with comments or trailing commas." in step
+    assert launcher.UPGRADE not in step
+    moved = '{\n  // ours\n  "mcpServers": {"db": {"command": "db-mcp"}, "stack-intel": ' + entry + "}\n}\n"
+    write(repo / ".github" / "mcp.json", moved)
+    after = snapshot(repo)
+    assert init(repo, "--skip", "hooks") == 0
+    assert snapshot(repo) == after
+    assert "`servers`" not in capsys.readouterr().out
+
+
+def test_a_servers_list_beside_top_level_servers_gets_no_rename_step(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Copilot CLI 1.0.129 loads the top-level servers and skips ``servers``; renamed, ``mcpServers: []`` would make
+    it reject the whole file (Expected object)."""
+    text = json.dumps(
+        {"servers": [], "other": {"command": "other-mcp"}, "stack-intel": wiring_json.mcp_entry(L)}, indent=2
+    )
+    repo = repo_with(tmp_path, {".github/mcp.json": text + "\n"})
+    out = set_up_twice(repo, capsys, "--skip", "hooks")
+    assert read(repo, ".github/mcp.json") == text + "\n"
+    assert "Rename" not in out
+
+
+def test_the_entry_beside_an_mcp_servers_that_is_no_object_stays(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = json.dumps({"mcpServers": [], "stack-intel": wiring_json.mcp_entry(L)}, indent=2) + "\n"
+    repo = repo_with(tmp_path, {".github/mcp.json": text})
+    assert init(repo, "--skip", "hooks") == 0
+    out = capsys.readouterr().out
+    assert read(repo, ".github/mcp.json") == text
+    assert "misplaced" not in out
+
+
+def test_a_servers_keyed_copilot_file_beside_mcp_json_is_ignored_and_gets_no_rename_step(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Copilot CLI reads .mcp.json there and lists the same servers before and after a rename of .github/mcp.json's
+    key (1.0.129)."""
+    copilot = KEYED["servers"]
+    repo = repo_with(tmp_path, {".mcp.json": OTHER_SERVER, ".github/mcp.json": copilot})
+    out = set_up_twice(repo, capsys, "--skip", "hooks")
+    assert read(repo, ".github/mcp.json") == copilot
+    assert (
+        ".github/mcp.json: Copilot CLI ignores it, since a .mcp.json sits beside it, so init left it as it is." in out
+    )
+    assert "`servers`" not in out and "add-json" not in out
+    assert data(repo, ".mcp.json") == {
+        "mcpServers": {"db": {"command": "db-mcp", "args": ["--port", "5432"]}, "stack-intel": wiring_json.mcp_entry(L)}
+    }
+
+
+def test_a_copilot_file_with_no_server_gets_the_server_under_mcp_servers(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """At its top level Copilot CLI 1.0.129 would warn each session: Skipping invalid MCP server "inputs"."""
+    repo = repo_with(tmp_path, {".github/mcp.json": '{"inputs": []}\n'})
+    out = set_up_twice(repo, capsys, "--skip", "hooks")
+    assert data(repo, ".github/mcp.json") == {"inputs": [], "mcpServers": {"stack-intel": wiring_json.mcp_entry(L)}}
+    assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
+
+
+def test_a_bare_map_mcp_json_gets_the_server_in_the_map_and_claude_code_its_ways(
+    release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Copilot CLI loads a bare map from .mcp.json and would drop the team's servers beside an added mcpServers;
+    Claude Code loads no server from a bare map."""
+    db = {"db": {"command": "db-mcp"}}
+    repo = repo_with(tmp_path, {".mcp.json": json.dumps(db) + "\n"})
+    out = set_up_twice(repo, capsys, "--skip", "hooks")
+    assert data(repo, ".mcp.json") == {**db, "stack-intel": wiring_json.mcp_entry(L)}
+    assert ".mcp.json: Claude Code loads none of its servers until they are under `mcpServers`" in out
+    assert wiring_json.APPROVE not in out
+    assert """json.load(open(".mcp.json"))["stack-intel"]""" in out
+    assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
+    args = _rerun(out, "Or put the servers of .mcp.json in an `mcpServers` object")
+    assert args == ["--add", "mcp"]
+    write(repo / ".mcp.json", json.dumps({"mcpServers": data(repo, ".mcp.json")}, indent=2) + "\n")
+    assert init(repo, *args, "--skip", "hooks") == 0
+    out = capsys.readouterr().out
+    assert data(repo, ".mcp.json") == {"mcpServers": {**db, "stack-intel": wiring_json.mcp_entry(L)}}
+    assert "bare map" not in out
 
 
 def test_a_bare_map_with_a_server_named_servers_gets_the_server_as_before(
