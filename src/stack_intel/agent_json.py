@@ -3,8 +3,7 @@
 - ``.mcp.json`` (Claude Code, Copilot CLI): an object with an ``mcpServers`` object.
 - ``.github/mcp.json`` (Copilot CLI): ``mcpServers``, or a bare map of servers.
 - In either, VS Code's ``servers`` key in place of ``mcpServers`` loads no server (``_vscode_keyed``):
-  a finding at that key, and its servers still get the server checks (in ``.github/mcp.json`` VS Code's,
-  which take a typeless server with a ``url`` as remote).
+  a finding at that key, and its servers still get the server checks.
 - ``.github/mcp.json`` and ``.vscode/mcp.json`` are read as JSONC, as Copilot CLI and VS Code read them:
   comments and trailing commas are not findings. ``.mcp.json`` must be plain JSON: Claude Code rejects a
   comment or a trailing comma there ("MCP config is not a valid JSON") and finds no server, though Copilot
@@ -19,8 +18,10 @@ The scripts these files launch and the commands ``.claude/settings.json``
 allows are references the docs check resolves (``project_paths``,
 ``allowed_commands``); that file gets no shape checks.
 
-A blank MCP file means no servers. Every server is an object; a typeless or ``stdio``/``local`` one needs a
-``command``, a typeless one with only a ``url`` is read as stdio and skipped,
+A blank MCP file means no servers. Every server is an object; a ``stdio``/``local`` one needs a ``command``;
+a typeless one needs a ``command`` or a ``url``, one with only a ``url`` being remote (VS Code; Copilot CLI
+since 1.0.29), but Claude Code reads every typeless server as stdio, so for it one with only a ``url`` is
+skipped;
 a remote one needs a ``url``; ``args`` is a list of strings and ``env`` and
 ``headers`` are objects (VS Code also takes numbers and null as values). An
 unknown ``type`` gets only the checks that do not depend on it.
@@ -205,8 +206,8 @@ def _is_string_list(value: object) -> bool:
 def _check_server(
     source: _Source, name: str, server: object, line: int, findings: list[Finding], *, typeless_url: str | None
 ) -> None:
-    """``typeless_url``: why a typeless server with only a ``url`` is skipped,
-    or None for VS Code, which takes a typeless server with a ``url`` as remote."""
+    """``typeless_url``: why a typeless server with only a ``url`` is skipped (Claude Code),
+    or None for a reader that takes it as remote (VS Code, Copilot CLI)."""
     rel = source.rel
 
     def report(message: str) -> None:
@@ -299,16 +300,14 @@ def check_copilot_mcp(text: str, findings: list[Finding]) -> None:
         findings.append(finding(COPILOT_MCP, 1, COPILOT_MCP, "the file must be a JSON object"))
         return
     if _vscode_keyed(data):
-        # VS Code's own reading: Copilot CLI 1.0.129 also takes a typeless server with a url as http.
         _check_vscode_keyed(source, data["servers"], findings, "Copilot CLI loads no server", None)
         return
     servers = data.get("mcpServers", data)
     if not isinstance(servers, dict):
         findings.append(finding(COPILOT_MCP, source.line("mcpServers"), "mcpServers", "'mcpServers' must be an object"))
         return
-    reason = "Copilot CLI reads it as a local server and skips it"
     container = "mcpServers" if "mcpServers" in data else None
-    _check_servers(source, servers, container, findings, reason)
+    _check_servers(source, servers, container, findings, None)
 
 
 def _input_refs(value: object) -> list[str]:

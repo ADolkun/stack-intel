@@ -210,9 +210,8 @@ def test_a_valid_copilot_mcp_json_has_no_findings(tmp_path: Path, text: str) -> 
         ("[1]", ".github/mcp.json:1: the file must be a JSON object"),
         ('{\n"mcpServers": 3}', ".github/mcp.json:2: 'mcpServers' must be an object"),
         (
-            '{\n  "docs": {"url": "u"}\n}',
-            ".github/mcp.json:2: MCP server 'docs' has a url but no type; Copilot CLI reads it as a local server "
-            'and skips it (add "type": "http")',
+            '{\n  "docs": {"args": ["x"]}\n}',
+            ".github/mcp.json:2: MCP server 'docs' needs a non-blank string 'command' or 'url'",
         ),
         (
             '{"mcpServers": {\n"a": {"type": "local"}}}',
@@ -224,13 +223,13 @@ def test_a_valid_copilot_mcp_json_has_no_findings(tmp_path: Path, text: str) -> 
         ),
         (
             '{\n  "servers": {"a": {"command": "x"}},\n  "b": {"command": "y"}\n}',
-            ".github/mcp.json:2: MCP server 'servers' needs a non-blank string 'command'",
+            ".github/mcp.json:2: MCP server 'servers' needs a non-blank string 'command' or 'url'",
         ),
     ],
     ids=[
         "not-an-object",
         "servers-not-an-object",
-        "typeless-url",
+        "neither-command-nor-url",
         "local-without-command",
         "invalid",
         "vscode-key-in-a-bare-map",
@@ -239,6 +238,17 @@ def test_a_valid_copilot_mcp_json_has_no_findings(tmp_path: Path, text: str) -> 
 def test_a_broken_copilot_mcp_json_is_reported(tmp_path: Path, text: str, expected: str) -> None:
     write(tmp_path / ".github/mcp.json", text)
     assert lines(tmp_path) == [expected]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['{"mcpServers": {"docs": {"url": "https://example.com/mcp"}}}', '{"docs": {"url": "https://example.com/mcp"}}'],
+    ids=["mcp-servers", "bare-map"],
+)
+def test_copilot_reads_a_typeless_server_with_a_url_as_http(tmp_path: Path, text: str) -> None:
+    """Since Copilot CLI 1.0.29 ("Remote MCP server config now allows omitting the type field, defaulting to http")."""
+    write(tmp_path / ".github/mcp.json", text)
+    assert lines(tmp_path) == []
 
 
 @pytest.mark.parametrize(
