@@ -96,9 +96,23 @@ class CannotRun:
     exc: BaseException | None = None
 
 
+_UNCHECKED_ORDER = ("not_checked", "unresolved", "skipped", "historical", "ignored")
+
+
+def references_text(result: doc_queries.DocCheck) -> str:
+    """``8 references, 6 checked``, then what the ones not checked are: ``; not checked: 1 not_checked, 1 skipped``.
+    An unchecked ``ok`` is a Tier B symbol, which passes without deciding the verdict."""
+    text = f"{result.reference_count} references, {result.checked_count} checked"
+    unchecked = {("Tier B" if status == "ok" else status): n for status, n in result.unchecked.items() if n}
+    rest = sorted(name for name in unchecked if name not in _UNCHECKED_ORDER and name != "Tier B")
+    order = [*_UNCHECKED_ORDER, "Tier B", *rest]
+    parts = [f"{unchecked[name]} {name}" for name in order if name in unchecked]
+    return f"{text}; not checked: {', '.join(parts)}" if parts else text
+
+
 def summary(result: doc_queries.DocCheck) -> str:
     noun = "finding" if len(result.findings) == 1 else "findings"
-    references = f"{result.reference_count} references, {result.checked_count} checked"
+    references = references_text(result)
     covered = result.agent_files
     state = "" if result.complete else "; INCOMPLETE"
     defaults = f"; {result.default_rule_docs} docs under default rules" if result.default_rule_docs else ""

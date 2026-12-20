@@ -117,7 +117,9 @@ def test_a_rows_verbose_detail_is_one_line_per_part() -> None:
     ]
 
 
-def checked(findings: int = 0, *, complete: bool = True, configured: bool = True, notes: int = 0) -> doc_check.Checked:
+def checked(
+    findings: int = 0, *, complete: bool = True, configured: bool = True, notes: int = 0, unchecked: int = 0
+) -> doc_check.Checked:
     rows = [
         doc_report.Finding("docs/a.md", n, "link", "broken", "x", f"broken link {n}") for n in range(1, findings + 1)
     ]
@@ -134,6 +136,7 @@ def checked(findings: int = 0, *, complete: bool = True, configured: bool = True
         docs_configured=configured,
         agent_files=doc_queries.AgentFiles(files=2),
         notes=["a note"] * notes,
+        unchecked={"skipped": unchecked - 1, "not_checked": 1} if unchecked else {},
     )
     return doc_check.Checked(result)
 
@@ -180,6 +183,14 @@ def test_without_docs_only_the_agent_files_are_counted() -> None:
 def test_verbose_adds_the_reference_counts() -> None:
     lines = init_output.check_lines(checked(), proposed=False, verbose=True)
     assert lines[1] == "Docs check: no problems (3 docs, 2 agent files; 40 references, 30 checked)"
+
+
+def test_verbose_says_what_the_references_not_checked_are() -> None:
+    lines = init_output.check_lines(checked(unchecked=10), proposed=False, verbose=True)
+    assert lines[1] == (
+        "Docs check: no problems (3 docs, 2 agent files; 40 references, 30 checked; "
+        "not checked: 1 not_checked, 9 skipped)"
+    )
 
 
 def test_a_check_that_did_not_run_says_why() -> None:

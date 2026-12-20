@@ -15,6 +15,7 @@ the rest of the server.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -54,6 +55,7 @@ class DocCheck:
     ``[docs]`` table or it has no scope: only the agent files were checked.
     ``rule_docs`` lists each doc a rule narrowed (``doc``, ``checks``,
     ``reason``, ``default``: a built-in rule, not the config's).
+    ``unchecked``: the status of each reference that is not checked, counted.
     ``agent_files``: the part of the above that lies in agent files."""
 
     findings: list[Any]
@@ -68,6 +70,7 @@ class DocCheck:
     rule_docs: list[dict[str, Any]] = field(default_factory=list)
     agent_files: AgentFiles = AgentFiles()
     notes: list[str] = field(default_factory=list)
+    unchecked: dict[str, int] = field(default_factory=dict)
 
     @property
     def default_rule_docs(self) -> int:
@@ -147,6 +150,7 @@ def doc_check(
     findings = sorted([*report.findings(), *extra], key=lambda f: (f.file, f.line, f.kind, f.text))
     agent_docs = {entry.doc for entry in report.docs.values() if entry.agent}
     agent_paths = agent_docs | set(agent_files)
+    unchecked = Counter(ref.status for ref in references if not ref.checked)
     return DocCheck(
         findings=findings,
         doc_count=len(report.docs),
@@ -168,6 +172,7 @@ def doc_check(
             if entry.rule_reason is not None
         ],
         notes=list(report.notes),
+        unchecked=dict(unchecked),
     )
 
 

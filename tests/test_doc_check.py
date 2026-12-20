@@ -218,6 +218,22 @@ def test_a_doc_symlinked_to_a_device_or_outside_the_repository_is_not_read(repo:
     assert body["reference_counts"]["link"] == {"ok": 4, "not_checked": 1}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="devices and symlinks are POSIX here")
+def test_the_summary_says_what_the_references_not_checked_are(repo: Path) -> None:
+    (repo / "docs" / "zero.md").symlink_to("/dev/zero")
+    append(repo / "docs" / "README.md", "- [Zero](zero.md#top)\n- [Site](https://example.com/a)\n")
+    code, out, err = check(repo, fixture_fakes(), as_json=True)
+    assert code == 0, out + err
+    counts = json.loads(out)["reference_counts"]["link"]
+    assert counts["not_checked"] == 1 and counts["skipped"] == 1
+    assert "checked; not checked: 1 not_checked, 1 skipped); " in err.splitlines()[-1]
+
+
+def test_a_summary_with_every_reference_checked_has_no_not_checked_clause(repo: Path) -> None:
+    _, _, err = check(repo, fixture_fakes())
+    assert "not checked" not in err
+
+
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
 def test_a_doc_symlinked_inside_the_repository_is_checked_under_its_own_name(repo: Path) -> None:
     write(repo / "notes" / "shared.md", "# Shared\n\nOld code was in `backend/gone.py`.\n")
@@ -900,7 +916,8 @@ def test_an_agents_only_config_checks_the_agent_files(tmp_path: Path) -> None:
     code, out, err = check(root, FakeAnalyzers())
     assert (code, out) == (0, ""), err
     assert err.splitlines()[-1] == (
-        "doc-check: 0 findings in 2 agent files (2 references, 1 checked); docs not configured"
+        "doc-check: 0 findings in 2 agent files (2 references, 1 checked; not checked: 1 unresolved); "
+        "docs not configured"
     )
     write(root / ".claude" / "rules" / "api.md", API_RULE.replace("backend/**", "backend/gone/**"))
     code, out, _ = check(root, FakeAnalyzers())
