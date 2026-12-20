@@ -45,6 +45,7 @@ from init_repos import (
 
 from stack_intel import cli, config_text, repo_init, repo_shape, repo_wiring, shape_backend, ts_bridge
 from stack_intel.config import CONFIG_REL, BackendConfig, DocsConfig
+from stack_intel.init_text import Item
 from stack_intel.repo_files import list_repo_files
 from stack_intel.repo_shape import Absent, LeftOut, Proven, Row, empty_config
 
@@ -79,7 +80,7 @@ def proven(repo: Path) -> BackendConfig:
 def left_out(repo: Path) -> tuple[LeftOut, tuple[str, ...]]:
     row = backend(repo)
     assert isinstance(row.finding, LeftOut), row.finding
-    return row.finding, row.notes
+    return row.finding, (*row.lines, *(note.text for note in row.notes))
 
 
 def config(root: str, app: str, package: str | None = None, lock: str | None = None, pvf: str | None = None):
@@ -238,7 +239,7 @@ def test_a_flat_backend_including_from_a_directory_without_init_is_left_out(
     before = snapshot(repo)
     assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
     assert snapshot(repo) == before
-    assert "candidate 1:\n" in capsys.readouterr().out
+    assert "\n              1. main:app\n" in capsys.readouterr().out
 
 
 def test_a_relative_import_at_the_root_is_left_out(isolated: Path) -> None:
@@ -303,7 +304,9 @@ def test_two_services_are_left_out_and_a_terminal_user_picks_one(
         .read_text(encoding="utf-8")
         .startswith('[backend]\nroot = "services/shop"\napp = "main:app"\n')
     )
-    assert "backend: 2 apps or import roots fit; pick one. Which one?" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "\nWhich [backend] should the config use? Choose 1-2, or 0 to leave it out: " in out
+    assert "\nWith your choice\n  backend   main:app in services/shop/\n" in out
 
 
 def test_with_yes_two_services_are_printed_as_candidates(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -312,13 +315,13 @@ def test_with_yes_two_services_are_printed_as_candidates(isolated: Path, capsys:
     assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
     assert snapshot(repo) == before
     out = capsys.readouterr().out
-    assert "candidate 2:\n" in out and 'root = "services/shop"' in out
+    assert "\n              1. main:app in services/billing/\n              2. main:app in services/shop/\n" in out
 
 
 @pytest.mark.parametrize("build", [readme_only, router_named_app, apps_in_tests], ids=["none", "router", "tests"])
 def test_no_app_outside_tests_is_absent(isolated: Path, build) -> None:
     row = backend(build(isolated / "repo"))
-    assert isinstance(row.finding, Absent) and not row.notes
+    assert isinstance(row.finding, Absent) and not row.notes and not row.lines
 
 
 def test_a_backend_on_a_newer_python_is_left_out(isolated: Path) -> None:
@@ -554,7 +557,7 @@ def test_the_nearest_lock_is_the_only_one_read(isolated: Path) -> None:
     repo = package_backend(isolated / "repo", **{"backend/uv.lock": OTHER_LOCK, "uv.lock": FASTAPI_LOCK})
     assert proven(repo).lock is None
     assert backend(repo).notes == (
-        "backend/uv.lock does not lock one fastapi version; lock left out, so the include model is unknown",
+        Item("backend/uv.lock does not lock one fastapi version; lock left out, so the include model is unknown"),
     )
 
 
@@ -1173,11 +1176,12 @@ def test_a_poe_task_proves_the_backend_it_runs_end_to_end(isolated: Path, capsys
     commit(repo)
     before = snapshot(repo)
     capsys.readouterr()
-    assert repo_init.main(["--repo-root", str(repo), "--dry-run"]) == 0
+    assert repo_init.main(["--repo-root", str(repo), "--dry-run", "--verbose"]) == 0
     out = capsys.readouterr().out
-    assert "svc_api.main:app in backend (backend/svc_api/main.py, package svc_api)" in out
-    assert "run by backend/pyproject.toml [tool.poe.tasks] dev" in out
-    assert "Left out" not in out
+    assert "  backend   svc_api.main:app in backend/\n" in out
+    assert "svc_api.main:app in backend (backend/svc_api/main.py, package svc_api)" in flat(out)
+    assert "run by backend/pyproject.toml [tool.poe.tasks] dev" in flat(out)
+    assert "left out" not in out
     assert proven(repo) == config("backend", "svc_api.main:app", "svc_api")
     assert snapshot(repo) == before
 

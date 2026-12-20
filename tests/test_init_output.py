@@ -3,6 +3,7 @@ standard output (and standard error where it matters), word for word."""
 
 from __future__ import annotations
 
+import builtins
 import re
 import subprocess
 from pathlib import Path
@@ -12,6 +13,7 @@ from fixture_repo import hermetic_git, write
 from init_repos import notes_app, snapshot, two_services
 
 from stack_intel import doc_check, doc_queries, doc_report, doc_sync, init_output, launcher, repo_init, ts_bridge
+from stack_intel.config import CONFIG_REL
 from stack_intel.init_text import Item
 
 # ── The renderer ─────────────────────────────────────────────────────────
@@ -143,6 +145,61 @@ def test_a_check_that_did_not_run_says_why() -> None:
     assert lines == ["", "Docs check: did not run.", "  nothing to check"]
 
 
+def test_a_file_label_has_room_for_the_longest_path_init_writes() -> None:
+    longest = ".stack-intel/agent-card-subagent.json"
+    workflow = ".github/workflows/stack-intel.yml"
+    assert len(longest) == init_output.FILE_LABEL_CAP
+    files = [
+        init_output.FileLine(workflow, True),
+        init_output.FileLine(longest, True, "agent card"),
+        init_output.FileLine("AGENTS.md", True),
+    ]
+    assert init_output.files_block("Wrote", files, verbose=True) == [
+        "",
+        "Wrote 3 files",
+        f"  {workflow:<{len(longest)}}  new",
+        f"  {longest}  new, with agent card",
+        f"  {'AGENTS.md':<{len(longest)}}  new",
+    ]
+
+
+def test_the_table_labels_form_a_column_of_at_least_10_columns() -> None:
+    short = init_output.Table("docs", (Item("README.md"),))
+    wide = init_output.Table("route prefixes", (Item("/api"),))
+    assert init_output.tables_block("Detected", [short]) == ["", "Detected", "  docs      README.md"]
+    assert init_output.tables_block("Detected", [short, wide]) == [
+        "",
+        "Detected",
+        "  docs            README.md",
+        "  route prefixes  /api",
+    ]
+    assert init_output.tables_block("Detected", []) == []
+
+
+def test_candidates_hang_under_the_text_and_their_toml_under_the_number() -> None:
+    parts = (
+        Item("left out: two fit"),
+        init_output.Candidates(
+            (
+                init_output.Candidate("web/", '[frontend]\nroot = "web"'),
+                init_output.Candidate("", '[frontend]\nroot = "a"'),
+            )
+        ),
+        Item("Found it."),
+    )
+    assert init_output.tables_block("Detected", [init_output.Table("frontend", parts)]) == [
+        "",
+        "Detected",
+        "  frontend  left out: two fit",
+        "              1. web/",
+        "                   [frontend]",
+        '                   root = "web"',
+        "              2. [frontend]",
+        '                 root = "a"',
+        "            Found it.",
+    ]
+
+
 # ── Each state ───────────────────────────────────────────────────────────
 
 
@@ -199,10 +256,10 @@ FRESH = """\
 stack-intel <version> · <repo>
 
 Detected
-  docs       README.md, docs/**/*.md · 2 files
-  backend    api.main:app in . (api/main.py, package api) · 1 route · run by Procfile:1
-  frontend   web/ · web/tsconfig.json · pages: next-app, public web/public/ · runtime: node 26.15.1
-  clients    fetch: 1 call, 1 match a route
+  docs      README.md, docs/**/*.md
+  backend   api.main:app
+  frontend  web/ · Next.js app pages
+  clients   fetch
 
 Not set up
   CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote); in another
@@ -249,36 +306,29 @@ SHOP = """\
 stack-intel <version> · <repo>
 
 Detected
-  docs       README.md, docs/**/*.md · 2 files
-             Markdown also under notes/: add what is documentation to scope
-  frontend   web/ · web/tsconfig.json · runtime: node 26.15.1
-
-Left out (not proven)
-  backend    2 apps or import roots fit; pick one
-             candidate 1:
-               [backend]
-               root = "services/billing"
-               app = "main:app"
-             candidate 2:
-               [backend]
-               root = "services/shop"
-               app = "main:app"
-  clients    [backend] is left out, and a client is written only beside a proven one
-             candidate: fetch (web/src/api.ts:1)
+  docs      README.md, docs/**/*.md
+  backend   left out: 2 apps or import roots fit; pick one
+              1. main:app in services/billing/
+              2. main:app in services/shop/
+  frontend  web/
+  clients   left out: [backend] is left out, and a client is written only beside a proven one
+            candidate: fetch (web/src/api.ts:1)
 
 Wrote 11 files
-  .stack-intel/          config.toml, init.toml, agent-card.md (agent card),
-                         agent-card-subagent.json (agent card), generated.toml (record of the
-                         generated text), lefthook.yml
-  AGENTS.md              new, with routing block
-  .mcp.json              new, with stack-intel server
-  .claude/settings.json  new, with 4 hooks
-  lefthook.yml           new
-  .github/workflows/stack-intel.yml
-    new
+  .stack-intel/                      config.toml, init.toml, agent-card.md (agent card),
+                                     agent-card-subagent.json (agent card), generated.toml (record
+                                     of the generated text), lefthook.yml
+  AGENTS.md                          new, with routing block
+  .mcp.json                          new, with stack-intel server
+  .claude/settings.json              new, with 4 hooks
+  lefthook.yml                       new
+  .github/workflows/stack-intel.yml  new
 git hooks are on in this clone (lefthook install)
 
 Docs check: no problems (3 docs, 2 agent files)
+
+Worth a look
+  Markdown also under notes/: add what is documentation to scope
 
 Next
   1. Choose the backend: uncomment one of its 2 candidates in .stack-intel/config.toml, then run:
@@ -307,12 +357,11 @@ def test_a_repository_with_left_out_tables_and_a_hook_manager(
 KEPT = """\
 stack-intel <version> · <repo>
 
-Detected
-  docs       README.md, docs/**/*.md · 2 files
-  backend    api.main:app in . (api/main.py, package api) · 1 route · run by Procfile:1
-  frontend   web/ · web/tsconfig.json · pages: next-app, public web/public/ · runtime: node 26.15.1
-
-Kept .stack-intel/config.toml
+Using .stack-intel/config.toml
+  docs      README.md, docs/**/*.md
+  backend   api.main:app
+  frontend  web/ · Next.js app pages
+  clients   fetch
 
 Not set up
   CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote); in another
@@ -345,35 +394,28 @@ DRY_RUN = """\
 stack-intel <version> · <repo> · dry run (writes nothing in the repository)
 
 Detected
-  docs       README.md, docs/**/*.md · 2 files
-             Markdown also under notes/: add what is documentation to scope
-  frontend   web/ · web/tsconfig.json · runtime: node 26.15.1
-
-Left out (not proven)
-  backend    2 apps or import roots fit; pick one
-             candidate 1:
-               [backend]
-               root = "services/billing"
-               app = "main:app"
-             candidate 2:
-               [backend]
-               root = "services/shop"
-               app = "main:app"
-  clients    [backend] is left out, and a client is written only beside a proven one
-             candidate: fetch (web/src/api.ts:1)
+  docs      README.md, docs/**/*.md
+  backend   left out: 2 apps or import roots fit; pick one
+              1. main:app in services/billing/
+              2. main:app in services/shop/
+  frontend  web/
+  clients   left out: [backend] is left out, and a client is written only beside a proven one
+            candidate: fetch (web/src/api.ts:1)
 
 Would write 11 files
-  .stack-intel/          config.toml, init.toml, agent-card.md (agent card),
-                         agent-card-subagent.json (agent card), generated.toml (record of the
-                         generated text), lefthook.yml
-  AGENTS.md              new, with routing block
-  .mcp.json              new, with stack-intel server
-  .claude/settings.json  new, with 4 hooks
-  lefthook.yml           new
-  .github/workflows/stack-intel.yml
-    new
+  .stack-intel/                      config.toml, init.toml, agent-card.md (agent card),
+                                     agent-card-subagent.json (agent card), generated.toml (record
+                                     of the generated text), lefthook.yml
+  AGENTS.md                          new, with routing block
+  .mcp.json                          new, with stack-intel server
+  .claude/settings.json              new, with 4 hooks
+  lefthook.yml                       new
+  .github/workflows/stack-intel.yml  new
 
 Docs check, against the config init would write: no problems (2 docs, 0 agent files)
+
+Worth a look
+  Markdown also under notes/: add what is documentation to scope
 
 Next
   Choose the backend once init has written .stack-intel/config.toml: uncomment one of its 2
@@ -395,33 +437,26 @@ NO_TERMINAL = """\
 stack-intel <version> · <repo>
 
 Detected
-  docs       README.md, docs/**/*.md · 2 files
-             Markdown also under notes/: add what is documentation to scope
-  frontend   web/ · web/tsconfig.json · runtime: node 26.15.1
-
-Left out (not proven)
-  backend    2 apps or import roots fit; pick one
-             candidate 1:
-               [backend]
-               root = "services/billing"
-               app = "main:app"
-             candidate 2:
-               [backend]
-               root = "services/shop"
-               app = "main:app"
-  clients    [backend] is left out, and a client is written only beside a proven one
-             candidate: fetch (web/src/api.ts:1)
+  docs      README.md, docs/**/*.md
+  backend   left out: 2 apps or import roots fit; pick one
+              1. main:app in services/billing/
+              2. main:app in services/shop/
+  frontend  web/
+  clients   left out: [backend] is left out, and a client is written only beside a proven one
+            candidate: fetch (web/src/api.ts:1)
 
 Would write 11 files
-  .stack-intel/          config.toml, init.toml, agent-card.md (agent card),
-                         agent-card-subagent.json (agent card), generated.toml (record of the
-                         generated text), lefthook.yml
-  AGENTS.md              new, with routing block
-  .mcp.json              new, with stack-intel server
-  .claude/settings.json  new, with 4 hooks
-  lefthook.yml           new
-  .github/workflows/stack-intel.yml
-    new
+  .stack-intel/                      config.toml, init.toml, agent-card.md (agent card),
+                                     agent-card-subagent.json (agent card), generated.toml (record
+                                     of the generated text), lefthook.yml
+  AGENTS.md                          new, with routing block
+  .mcp.json                          new, with stack-intel server
+  .claude/settings.json              new, with 4 hooks
+  lefthook.yml                       new
+  .github/workflows/stack-intel.yml  new
+
+Worth a look
+  Markdown also under notes/: add what is documentation to scope
 
 Next
   Choose the backend once init has written .stack-intel/config.toml: uncomment one of its 2
@@ -449,10 +484,10 @@ PROBLEMS = """\
 stack-intel <version> · <repo>
 
 Detected
-  docs       README.md, docs/**/*.md · 2 files
-  backend    api.main:app in . (api/main.py, package api) · 1 route · run by Procfile:1
-  frontend   web/ · web/tsconfig.json · pages: next-app, public web/public/ · runtime: node 26.15.1
-  clients    fetch: 1 call, 1 match a route
+  docs      README.md, docs/**/*.md
+  backend   api.main:app
+  frontend  web/ · Next.js app pages
+  clients   fetch
 
 Not set up
   CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote); in another
@@ -513,12 +548,11 @@ def test_a_check_that_finds_problems(with_toolchain: Path, capsys: pytest.Captur
 NOT_IN_THE_REPOSITORY = """\
 stack-intel <version> · <repo>
 
-Detected
-  docs       README.md, docs/**/*.md · 2 files
-  backend    api.main:app in . (api/main.py, package api) · 1 route · run by Procfile:1
-  frontend   web/ · web/tsconfig.json · pages: next-app, public web/public/ · runtime: node 26.15.1
-
-Kept .stack-intel/config.toml
+Using .stack-intel/config.toml
+  docs      README.md, docs/**/*.md
+  backend   api.main:app
+  frontend  web/ · Next.js app pages
+  clients   fetch
 
 Not set up
   MCP server, agent hooks  not in this repository. To add them, run:
@@ -553,10 +587,10 @@ LAUNCHER_DOES_NOT_START = """\
 stack-intel <version> · <repo>
 
 Detected
-  docs       README.md, docs/**/*.md · 2 files
-  backend    api.main:app in . (api/main.py, package api) · 1 route · run by Procfile:1
-  frontend   web/ · web/tsconfig.json · pages: next-app, public web/public/ · runtime: node 26.15.1
-  clients    fetch: 1 call, 1 match a route
+  docs      README.md, docs/**/*.md
+  backend   api.main:app
+  frontend  web/ · Next.js app pages
+  clients   fetch
 
 Not set up
   MCP server, agent hooks, git hooks
@@ -611,10 +645,10 @@ CHANGING = """\
 stack-intel <version> · <repo>
 
 Detected
-  docs       README.md, docs/**/*.md · 2 files
-  backend    api.main:app in . (api/main.py, package api) · 1 route · run by Procfile:1
-  frontend   web/ · web/tsconfig.json · pages: next-app, public web/public/ · runtime: node 26.15.1
-  clients    fetch: 1 call, 1 match a route
+  docs      README.md, docs/**/*.md
+  backend   api.main:app
+  frontend  web/ · Next.js app pages
+  clients   fetch
 
 Not set up
   CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote); in another
@@ -645,3 +679,322 @@ def test_a_refusal_while_writing_names_the_files_written(
         "Fix: run uvx stack-intel@latest init again\n"
         "stack-intel init: it wrote 2 of 9 files before stopping: .stack-intel/config.toml, .stack-intel/init.toml\n"
     )
+
+
+DOCS_ONLY = '[docs]\nscope = ["README.md", "docs/**/*.md"]\n'
+ROUTER = (
+    'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/notes")\ndef notes():\n    return []\n'
+)
+UNDER_API = 'from fastapi import FastAPI\n\nfrom api.routes import router\n\napp = FastAPI()\napp.include_router(router, prefix="/api")\n'
+ROUTES_UNDER_API = {"api/main.py": UNDER_API, "api/routes.py": ROUTER}
+
+KEPT_WITH_SUGGESTIONS = """\
+stack-intel <version> · <repo>
+
+Using .stack-intel/config.toml
+  docs            README.md, docs/**/*.md
+  backend         not set
+                  init found api.main:app. To use it, add:
+                    [backend]
+                    root = "."
+                    package = "api"
+                    app = "api.main:app"
+                    lock = "uv.lock"
+  route prefixes  not set
+                  init found that every route is under /api. To use it, add under [docs]:
+                    route_prefixes = ["/api"]
+  frontend        not set
+                  init found web/ · Next.js app pages. To use it, add:
+                    [frontend]
+                    root = "web"
+                    tsconfig = "web/tsconfig.json"
+
+                    [frontend.pages]
+                    kind = "next-app"
+                    public_dir = "web/public"
+  clients         none configured, so the frontend's calls are not matched to routes
+                  init found fetch, whose calls match the backend's routes. To use it, add:
+                    [[frontend.clients]]
+                    kind = "global"
+                    name = "fetch"
+                    same_origin_only = true
+
+Not set up
+  routing block, MCP server, agent hooks, git hooks
+    left out with --skip
+  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote); in another
+               CI, run:
+                 stack-intel doc-check
+
+Wrote 1 file
+  .stack-intel/  init.toml
+
+Docs check: no problems (2 docs, 0 agent files)
+
+Next
+  1. To use what init found, add it to .stack-intel/config.toml, then run:
+       uvx stack-intel@latest init
+     Running init again brings the generated text up to date with the config.
+  2. Review and commit what init wrote:
+       git status
+"""
+
+
+def test_a_kept_config_gets_what_it_lacks_with_its_toml(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = notes_app(with_toolchain / "notes-app", **ROUTES_UNDER_API, **{CONFIG_REL: DOCS_ONLY})
+    before = snapshot(repo)[CONFIG_REL]
+    code, out, err = run(repo, capsys, "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci")
+    assert code == 0 and snapshot(repo)[CONFIG_REL] == before
+    assert out == KEPT_WITH_SUGGESTIONS
+
+
+KEPT_WITHOUT_DOCS = """\
+stack-intel <version> · <repo> · dry run (writes nothing in the repository)
+
+Using .stack-intel/config.toml
+  docs      not set
+            init found README.md, docs/**/*.md. To use it, add:
+              [docs]
+              scope = ["README.md", "docs/**/*.md"]
+  backend   not set
+            init found api.main:app. To use it, add:
+              [backend]
+              root = "."
+              package = "api"
+              app = "api.main:app"
+              lock = "uv.lock"
+  frontend  not set
+            init found web/ · Next.js app pages. To use it, add:
+              [frontend]
+              root = "web"
+              tsconfig = "web/tsconfig.json"
+
+              [frontend.pages]
+              kind = "next-app"
+              public_dir = "web/public"
+  clients   none configured, so the frontend's calls are not matched to routes
+            init found fetch, whose calls match the backend's routes. To use it, add:
+              [[frontend.clients]]
+              kind = "global"
+              name = "fetch"
+              same_origin_only = true
+
+Not set up
+  routing block, MCP server, agent hooks, git hooks
+    left out with --skip
+  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote); in another
+               CI, run:
+                 stack-intel doc-check
+
+Would write 1 file
+  .stack-intel/  init.toml
+
+Docs check: did not run.
+  .stack-intel/config.toml has no [docs] table and there are no agent files to check
+
+Next
+  To use what init found, add it to .stack-intel/config.toml, then run:
+    uvx stack-intel@latest init
+  Running init again brings the generated text up to date with the config.
+"""
+
+
+def test_a_kept_config_without_docs_has_no_route_prefix_row(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = notes_app(with_toolchain / "notes-app", **ROUTES_UNDER_API, **{CONFIG_REL: "[agents]\nstrict = true\n"})
+    code, out, err = run(repo, capsys, "--dry-run", "--skip", "agents,mcp,hooks,git-hooks,ci")
+    assert code == 0
+    assert out == KEPT_WITHOUT_DOCS
+    assert "route prefixes" not in out and "route_prefixes" not in out
+
+
+LOOK_ALIKE = """\
+stack-intel <version> · <repo> · dry run (writes nothing in the repository)
+
+Detected
+  docs      README.md, docs/**/*.md
+  backend   api.main:app
+  frontend  left out: web/tsconfig.json has references (web/tsconfig.a.json, web/tsconfig.b.json),
+            and which one holds the app's options is not known
+              1. [frontend]
+                 root = "web"
+                 tsconfig = "web/tsconfig.a.json"
+
+                 [frontend.pages]
+                 kind = "next-app"
+                 public_dir = "web/public"
+              2. [frontend]
+                 root = "web"
+                 tsconfig = "web/tsconfig.b.json"
+
+                 [frontend.pages]
+                 kind = "next-app"
+                 public_dir = "web/public"
+
+Not set up
+  routing block, MCP server, agent hooks, git hooks
+    left out with --skip
+  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote); in another
+               CI, run:
+                 stack-intel doc-check
+
+Would write 2 files
+  .stack-intel/  config.toml, init.toml
+
+Docs check, against the config init would write: no problems (2 docs, 0 agent files)
+
+Next
+  Choose the frontend once init has written .stack-intel/config.toml: uncomment one of its 2
+  candidates there, then run init again.
+"""
+
+
+def test_candidates_that_describe_alike_show_their_toml(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    solution = '{"files": [], "references": [{"path": "./tsconfig.a.json"}, {"path": "./tsconfig.b.json"}]}\n'
+    options = '{"compilerOptions": {"strict": true, "jsx": "react-jsx"}, "include": ["src"]}\n'
+    repo = notes_app(
+        with_toolchain / "notes-app",
+        **{
+            "web/tsconfig.json": solution,
+            "web/tsconfig.a.json": options,
+            "web/tsconfig.b.json": options,
+        },
+    )
+    code, out, err = run(repo, capsys, "--dry-run", "--skip", "agents,mcp,hooks,git-hooks,ci")
+    assert code == 0
+    assert out == LOOK_ALIKE
+
+
+INTERACTIVE = """\
+stack-intel <version> · <repo>
+
+Detected
+  docs      README.md, docs/**/*.md
+  backend   left out: 2 apps or import roots fit; pick one
+              1. main:app in services/billing/
+              2. main:app in services/shop/
+  frontend  web/
+  clients   left out: [backend] is left out, and a client is written only beside a proven one
+            candidate: fetch (web/src/api.ts:1)
+
+Which [backend] should the config use? Choose 1-2, or 0 to leave it out: x
+Answer a number from 0 to 2.
+Which [backend] should the config use? Choose 1-2, or 0 to leave it out: 2
+
+With your choice
+  backend   main:app in services/shop/
+  clients   fetch
+
+Will write 11 files
+  .stack-intel/                      config.toml, init.toml, agent-card.md (agent card),
+                                     agent-card-subagent.json (agent card), generated.toml (record
+                                     of the generated text), lefthook.yml
+  AGENTS.md                          new, with routing block
+  .mcp.json                          new, with stack-intel server
+  .claude/settings.json              new, with 4 hooks
+  lefthook.yml                       new
+  .github/workflows/stack-intel.yml  new
+Write these files? [Y/n] y
+
+Wrote 11 files.
+git hooks are on in this clone (lefthook install)
+
+Docs check: no problems (3 docs, 2 agent files)
+
+Worth a look
+  Markdown also under notes/: add what is documentation to scope
+
+Next
+  1. Review and commit what init wrote:
+       git status
+  2. GitHub Copilot CLI runs the hooks in .claude/settings.json (release 1.0.115 or later) and
+     starts the stack-intel MCP server in .mcp.json
+     once you trust this folder: trust it when Copilot CLI asks at the start of a session.
+  3. Claude Code: approve the stack-intel MCP server when it asks (until then `claude mcp list`
+     shows it pending).
+"""
+
+
+def test_on_a_terminal_a_left_out_table_is_a_question_and_the_choice_is_shown(
+    with_toolchain: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_lefthook(with_toolchain, monkeypatch)
+    repo = shop(with_toolchain / "shop")
+    for argv in (["git", "add", "-A"], ["git", "commit", "-q", "-m", "first"]):
+        subprocess.run(argv, cwd=repo, check=True, capture_output=True)
+    answers = iter(["x", "2", "y"])
+
+    def answer(prompt: str) -> str:
+        given = next(answers)
+        print(f"{prompt}{given}")
+        return given
+
+    monkeypatch.setattr(repo_init, "_interactive", lambda: True)
+    monkeypatch.setattr(builtins, "input", answer)
+    code, out, err = run(repo, capsys)
+    assert code == 0 and err == ""
+    assert out == INTERACTIVE
+    assert 'root = "services/shop"' in (repo / CONFIG_REL).read_text(encoding="utf-8").split("\n#")[0]
+
+
+VERBOSE = """\
+stack-intel <version> · <repo> · dry run (writes nothing in the repository)
+
+Detected
+  docs      README.md, docs/**/*.md
+            2 Markdown files in scope
+  backend   left out: 2 apps or import roots fit; pick one
+              1. main:app in services/billing/
+                   [backend]
+                   root = "services/billing"
+                   app = "main:app"
+              2. main:app in services/shop/
+                   [backend]
+                   root = "services/shop"
+                   app = "main:app"
+  frontend  web/
+            web/ · web/tsconfig.json · runtime: node <version>
+  clients   left out: [backend] is left out, and a client is written only beside a proven one
+            candidate: fetch (web/src/api.ts:1)
+
+Would write 11 files
+  .stack-intel/config.toml               new
+  .stack-intel/init.toml                 new
+  AGENTS.md                              new, with routing block
+  .stack-intel/agent-card.md             new, with agent card
+  .stack-intel/agent-card-subagent.json  new, with agent card
+  .stack-intel/generated.toml            new, with record of the generated text
+  .mcp.json                              new, with stack-intel server
+  .claude/settings.json                  new, with 4 hooks
+  .stack-intel/lefthook.yml              new
+  lefthook.yml                           new
+  .github/workflows/stack-intel.yml      new
+
+Docs check, against the config init would write: no problems (2 docs, 0 agent files; 2 references, 2 checked)
+  ⓘ 1 analysis limitation(s) — informational, results stay usable but may look more confident than they are:
+    • [not_configured] <proposed>/config.toml: no [backend] table: route references are not checked against backend routes
+
+Worth a look
+  Markdown also under notes/: add what is documentation to scope
+
+Next
+  Choose the backend once init has written .stack-intel/config.toml: uncomment one of its 2
+  candidates there, then run init again.
+  Until then, the docs check does not check route mentions and no frontend client is proven.
+"""
+
+
+def test_a_dry_run_with_verbose_adds_the_details_and_each_candidate_as_toml(
+    with_toolchain: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_lefthook(with_toolchain, monkeypatch)
+    repo = shop(with_toolchain / "shop")
+    code, out, err = run(repo, capsys, "--dry-run", "--verbose")
+    assert code == 0
+    masked = re.sub(r"node \d[\d.]*", "node <version>", out)
+    assert re.sub(r"\S*/stack-intel-init-\w+/config\.toml", "<proposed>/config.toml", masked) == VERBOSE

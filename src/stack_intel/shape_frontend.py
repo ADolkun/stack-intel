@@ -46,6 +46,7 @@ from stack_intel.backend_model import BackendModel
 from stack_intel.config import CONFIG_REL, BackendConfig, ClientSpec, Config, FrontendConfig, PagesConfig
 from stack_intel.doc_rules import next_app_dir
 from stack_intel.file_reads import read_regular_file
+from stack_intel.init_text import Item
 from stack_intel.package_manifest import Workspaces, package_manager_field, workspaces_from_bytes
 from stack_intel.repo_files import RepoFilesError
 from stack_intel.result_types import MatchRow
@@ -414,44 +415,45 @@ def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConf
     files = survey.files.files
     manifests = {_dir(rel) for rel in files if posixpath.basename(rel) == "package.json"}
     projects = sorted(d for d in manifests if _join(d, "tsconfig.json") in files)
-    notes: list[str] = []
+    notes: list[Item] = []
+    lines: list[str] = []
     kept: list[str] = []
     for directory in projects:
         if (where := _auxiliary(survey, directory)) is not None:
-            notes.append(
+            lines.append(
                 f"TypeScript project {_shown(directory)} is {where}, which init does not take for the frontend"
             )
         else:
             kept.append(directory)
     owners = _owners(survey, kept)
     if not owners:
-        return Row(LABEL, Absent(), _place_frontend, notes=tuple(notes)), None
+        return Row(LABEL, Absent(), _place_frontend, notes=tuple(notes), lines=tuple(lines)), None
     configured = survey.existing is not None and survey.existing.frontend is not None
 
     def left_out(reason: str, choices: tuple[FrontendConfig, ...]) -> tuple[Row[FrontendConfig], None]:
         # A kept [frontend] names the project, so a reading left out is moot.
         finding = Absent() if configured else LeftOut(reason, choices)
-        return Row(LABEL, finding, _place_frontend, notes=tuple(notes)), None
+        return Row(LABEL, finding, _place_frontend, notes=tuple(notes), lines=tuple(lines)), None
 
     readings = [_reading(survey, directory) for directory in sorted(owners)]
     if len(readings) > 1:
         shown = ", ".join(_shown(r.directory) for r in readings)
         choices = tuple(c for r in readings for c in ((r.config,) if r.config is not None else r.choices))
         if not configured:
-            notes.extend(f"{_shown(r.directory)}: {r.why_not}" for r in readings if r.config is None)
+            lines.extend(f"{_shown(r.directory)}: {r.why_not}" for r in readings if r.config is None)
         else:
-            notes.extend(r.kept_tsconfig_problem for r in readings if r.kept_tsconfig_problem)
+            notes.extend(Item(r.kept_tsconfig_problem) for r in readings if r.kept_tsconfig_problem)
         return left_out(f"{len(readings)} TypeScript projects ({shown}); pick one", choices)
     reading = readings[0]
-    notes.extend(reading.notes)
+    notes.extend(Item(note) for note in reading.notes)
     if reading.kept_tsconfig_problem:
-        notes.append(reading.kept_tsconfig_problem)
+        notes.append(Item(reading.kept_tsconfig_problem))
     if reading.config is None:
         return left_out(reading.why_not, reading.choices)
     why_not = _not_the_frontend(survey, reading.directory, manifests)
     if why_not is not None:
         return left_out(why_not, (reading.config,))
-    return Row(LABEL, Proven(reading.config), _place_frontend, notes=tuple(notes)), reading.config
+    return Row(LABEL, Proven(reading.config), _place_frontend, notes=tuple(notes), lines=tuple(lines)), reading.config
 
 
 # ── [[frontend.clients]] ─────────────────────────────────────────────────
@@ -844,6 +846,24 @@ def _wrapper_client(wrapper: route_map.Wrapper) -> _Client:
     return _Client(wrapper.export, f"{wrapper.module}:{wrapper.line}", spec)
 
 
+def describe(config: Config) -> str | None:
+    frontend = config.frontend
+    if frontend is None:
+        return None
+    text = "the repository root" if frontend.root == "." else f"{frontend.root}/"
+    if frontend.pages.kind == "react-router":
+        return f"{text} · React Router pages"
+    if frontend.pages.kind == "next-app":
+        return f"{text} · Next.js app pages"
+    return text
+
+
+def describe_clients(config: Config) -> str | None:
+    if config.frontend is None:
+        return None
+    return ", ".join(_label(spec) for spec in config.frontend.clients) or None
+
+
 def _place(spec: ClientSpec, wrapper: route_map.Wrapper | None) -> str:
     """Where a client is defined, for the summary: its module, base path and the clients a wrapper goes through."""
     if spec.module is None:
@@ -863,10 +883,10 @@ def _clients_row(
     named = tuple(f"candidate: {client.text()}" for client in found)
 
     def left_out(reason: str, *more: str) -> Row[tuple[ClientSpec, ...]]:
-        return Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, notes=(*named, *more))
+        return Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, lines=(*named, *more))
 
     if not found:
-        return Row(CLIENTS_LABEL, Absent(), _place_clients, notes=("no fetch, axios or other HTTP client call found",))
+        return Row(CLIENTS_LABEL, Absent(), _place_clients, lines=("no fetch, axios or other HTTP client call found",))
     if any(client.spec is None for client in found):
         return left_out(
             "an HTTP client no config expresses is used, and a partial client list would show the routes it "
@@ -936,7 +956,7 @@ def _clients_row(
             return left_out(rescan)
         stripped = _tallies(survey, frontend, model, rescan)
     kept: list[ClientSpec] = []
-    notes: list[str] = []
+    dropped: list[str] = []
     # A wrapper with no call of its own is kept only beside the client it passes the URL to, so that client's
     # call inside it reads as the wrapper's own request rather than a URL the analysis cannot read.
     links: list[tuple[_Client, ClientSpec, route_map.Wrapper]] = []
@@ -952,17 +972,17 @@ def _clients_row(
                 f"against {tally.exact} with it; a proxy that strips the base is not something a client expresses"
             )
         if not tally.calls:
-            notes.append(f"{client.what} dropped: the route analysis finds no call of it in tracked files")
+            dropped.append(f"{client.what} dropped: the route analysis finds no call of it in tracked files")
         elif not tally.exact and (spec.module is not None or spec.base_path):
             own = "a wrapper" if wrapper is not None else "an instance"
             return left_out(
                 f"{client.what}: none of its {_calls(tally.calls)} matches a route, and {own} with calls is "
                 "the repository's own API client; dropping it would show the routes it reaches as unreached",
-                *notes,
+                *dropped,
             )
         elif not tally.exact:
             under = f" under base_path {spec.base_path}" if spec.base_path else ""
-            notes.append(
+            dropped.append(
                 f"{client.what} dropped: none of its {_calls(tally.calls)} matches a route{under}; {_PROXY_NOTE}"
             )
         elif tally.wrong:
@@ -970,26 +990,26 @@ def _clients_row(
                 f"{client.what}: {tally.wrong} of its {_calls(tally.calls)} would be reported as calls to nothing "
                 "or matched only through a catch-all or path parameters; dropping it would show the routes its "
                 "other calls reach as unreached",
-                *notes,
+                *dropped,
             )
         elif tally.exact < _EXACT_SHARE * (api := tally.calls - tally.assets):
             return left_out(
                 f"{client.what}: only {tally.exact} of its {api} API call{'' if api == 1 else 's'} match a route "
                 f"exactly, under the {_EXACT_SHARE:.0%} init requires",
-                *notes,
+                *dropped,
             )
         else:
             kept.append(spec)
     kept_labels = {_label(spec) for spec in kept}
     linked = [spec for _client, spec, wrapper in links if wrapper.via[-1] in kept_labels]
-    notes.extend(
+    dropped.extend(
         f"{client.what} dropped: the route analysis finds no call of it in tracked files"
         for client, spec, wrapper in links
         if spec not in linked and wrapper.endpoint_calls
     )
     kept = [spec for spec in specs if spec in kept or spec in linked]
     if not kept:
-        return left_out("no client's calls match a backend route", *notes)
+        return left_out("no client's calls match a backend route", *dropped)
     shown = []
     for spec in kept:
         label = _label(spec)
@@ -1009,7 +1029,7 @@ def _clients_row(
         ]
         tail = "".join(f", {part}" for part in rest)
         shown.append(f"{label}{place}: {_calls(tally.calls)}, {tally.exact} match a route{tail}")
-    return Row(CLIENTS_LABEL, Proven(tuple(kept)), _place_clients, "; ".join(shown), tuple(notes))
+    return Row(CLIENTS_LABEL, Proven(tuple(kept)), _place_clients, "; ".join(shown), lines=tuple(dropped))
 
 
 def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
@@ -1024,7 +1044,7 @@ def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
     notes = row.notes
     if not toolchain.available:
         problem = ts_bridge.incomplete_toolchain_problem(toolchain)
-        notes = (*notes, f"no JavaScript runtime and TypeScript yet: {problem.message}")
+        notes = (*notes, Item(f"no JavaScript runtime and TypeScript yet: {problem.message}"))
     yield replace(row, detail=_detail(detected, toolchain), notes=notes)
 
 
@@ -1057,8 +1077,8 @@ def detect_clients(survey: Survey) -> Iterable[Row[Any]]:
     found = _found_clients(survey, frontend)
     if found:
         reason = "[backend] is left out, and a client is written only beside a proven one"
-        notes = tuple(f"candidate: {client.text()}" for client in found)
-        yield Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, notes=notes)
+        lines = tuple(f"candidate: {client.text()}" for client in found)
+        yield Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, lines=lines)
 
 
-__all__ = ["CLIENTS_LABEL", "LABEL", "detect_clients", "detect_frontend"]
+__all__ = ["CLIENTS_LABEL", "LABEL", "describe", "describe_clients", "detect_clients", "detect_frontend"]

@@ -11,10 +11,15 @@ from __future__ import annotations
 import textwrap
 import traceback
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any
 
+from stack_intel import config_text, repo_shape
+from stack_intel.config import CONFIG_REL, INIT_COMMAND, Config, DocsConfig
 from stack_intel.init_text import Item
+from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
+from stack_intel.shape_backend import PREFIXES_LABEL
+from stack_intel.shape_frontend import CLIENTS_LABEL
 from stack_intel.terminal import printable
 
 if TYPE_CHECKING:
@@ -22,6 +27,9 @@ if TYPE_CHECKING:
 
 WIDTH = 100
 LABEL_CAP = 24
+# The longest path init writes: .stack-intel/agent-card-subagent.json
+FILE_LABEL_CAP = 37
+TABLE_LABEL_MIN = 10
 FINDINGS_SHOWN = 10
 TOOL_DIR = ".stack-intel/"
 
@@ -78,19 +86,183 @@ def item_lines(item: Item, indent: int, first: str) -> list[str]:
     return lines
 
 
-def labelled(entries: Sequence[tuple[str, Item]], indent: int = 2) -> list[str]:
+def labelled(entries: Sequence[tuple[str, Item]], indent: int = 2, cap: int = LABEL_CAP) -> list[str]:
     """Each ``(label, item)``: the item beside its label, in a column as wide as the longest label of at most
-    ``LABEL_CAP`` columns. A longer label stands alone and its item starts on the next line, 2 columns deeper."""
+    ``cap`` columns. A longer label stands alone and its item starts on the next line, 2 columns deeper."""
     shown = [(printable(label), item) for label, item in entries]
-    width = max((len(label) for label, _ in shown if len(label) <= LABEL_CAP), default=0) + 2
+    width = max((len(label) for label, _ in shown if len(label) <= cap), default=0) + 2
     lines: list[str] = []
     for label, item in shown:
-        if len(label) > LABEL_CAP:
+        if len(label) > cap:
             lines.append(f"{'':<{indent}}{label}")
             lines += item_lines(item, indent + 2, " " * (indent + 2))
         else:
             lines += item_lines(item, indent + width, f"{'':<{indent}}{label:<{width}}")
     return lines
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """One reading a person may pick: ``summary`` on the line of its number, ``toml`` under it. Without a
+    summary the TOML starts on the line of the number."""
+
+    summary: str = ""
+    toml: str = ""
+
+
+@dataclass(frozen=True)
+class Candidates:
+    items: tuple[Candidate, ...]
+
+
+@dataclass(frozen=True)
+class Table:
+    """One row of the tables block: ``parts`` in order, the first beside the label, the rest under it."""
+
+    label: str
+    parts: tuple[Item | Candidates, ...]
+
+
+CLIENTS_UNSET = "none configured, so the frontend's calls are not matched to routes"
+_DESCRIBE = dict(repo_shape.TABLES)
+
+
+def _candidate_lines(candidates: Candidates, column: int) -> list[str]:
+    lines: list[str] = []
+    for number, candidate in enumerate(candidates.items, 1):
+        first = f"{'':<{column + 2}}{number}. "
+        indent = len(first)
+        toml = [printable(line) for line in candidate.toml.splitlines()]
+        if candidate.summary:
+            lines += wrap(candidate.summary, first, indent)
+            lines += [f"{'':<{indent + 2}}{line}".rstrip() for line in toml]
+        elif toml:
+            lines.append(f"{first}{toml[0]}".rstrip())
+            lines += [f"{'':<{indent}}{line}".rstrip() for line in toml[1:]]
+        else:
+            lines.append(first.rstrip())
+    return lines
+
+
+def tables_block(heading: str, tables: Sequence[Table]) -> list[str]:
+    """``heading`` and each table beside its label, in a column as wide as the longest label plus 2 (at least
+    ``TABLE_LABEL_MIN``). Nothing when there is no table."""
+    if not tables:
+        return []
+    width = max(TABLE_LABEL_MIN, max(len(printable(table.label)) for table in tables) + 2)
+    column = 2 + width
+    lines: list[str] = []
+    for table in tables:
+        lead = f"  {printable(table.label):<{width}}"
+        for part in table.parts:
+            if isinstance(part, Candidates):
+                lines += _candidate_lines(part, column)
+            else:
+                lines += item_lines(part, column, lead)
+            lead = " " * column
+    return section(heading, lines)
+
+
+def _toml(row: Row[Any], value: object, base: Config) -> str:
+    return config_text.render(row.place(base, value))
+
+
+def _described(label: str, config: Config) -> str:
+    text = _DESCRIBE[label](config)
+    assert text is not None, f"{label} is not in the config it was placed into"
+    return text
+
+
+def detected_tables(rows: Sequence[Row[Any]], base: Config, *, verbose: bool = False) -> list[Table]:
+    """What detection found, in detector order, each proven value placed into the proposal so far."""
+    tables: list[Table] = []
+    config = base
+    for row in rows:
+        finding = row.finding
+        evidence = tuple(Item(line) for line in row.lines)
+        detail = (Item(row.detail),) if verbose and row.detail else ()
+        match finding:
+            case Proven(value):
+                config = row.place(config, value)
+                tables.append(Table(row.label, (Item(_described(row.label, config)), *detail, *evidence)))
+            case LeftOut(reason, candidates):
+                parts: list[Item | Candidates] = [Item(f"left out: {reason}")]
+                if candidates:
+                    texts = [_described(row.label, row.place(config, candidate)) for candidate in candidates]
+                    alike = len(set(texts)) < len(texts)
+                    shown = tuple(
+                        Candidate("" if alike else text, _toml(row, candidate, base) if alike or verbose else "")
+                        for text, candidate in zip(texts, candidates, strict=True)
+                    )
+                    parts.append(Candidates(shown))
+                tables.append(Table(row.label, (*parts, *detail, *evidence)))
+            case Absent() if evidence:
+                tables.append(Table(row.label, evidence))
+    return tables
+
+
+def _prefixes_block(prefixes: tuple[str, ...], base: Config) -> tuple[str, ...]:
+    docs = DocsConfig(scope=(), route_prefixes=prefixes, reachability=None, rules=(), ignore=())
+    return tuple(config_text.render(replace(base, docs=docs)).splitlines()[1:])
+
+
+def kept_tables(
+    rows: Sequence[Row[Any]], existing: Config, base: Config, *, verbose: bool = False
+) -> tuple[list[Table], bool]:
+    """What the kept config checks, table by table, and for each table it lacks what detection found: what
+    init proves with its TOML, or the readings a person may pick. Whether any proven value is suggested."""
+    by_label = {row.label: row for row in rows}
+    tables: list[Table] = []
+    suggested = False
+    config = existing
+    for label, describe in repo_shape.TABLES:
+        row = by_label.get(label)
+        evidence = tuple(Item(line) for line in row.lines) if row is not None else ()
+        if (text := describe(existing)) is not None:
+            tables.append(Table(label, (Item(text), *evidence)))
+            continue
+        if row is None or (label == PREFIXES_LABEL and existing.docs is None):
+            continue
+        unset = Item(CLIENTS_UNSET if label == CLIENTS_LABEL else "not set")
+        detail = (Item(row.detail),) if verbose and row.detail else ()
+        match row.finding:
+            case Proven(value) if label == PREFIXES_LABEL:
+                suggested = True
+                found = Item(
+                    f"init found that every route is under {', '.join(value)}. To use it, add under [docs]:",
+                    block=_prefixes_block(value, base),
+                )
+                tables.append(Table(label, (unset, *detail, found, *evidence)))
+            case Proven(value):
+                suggested = True
+                config = row.place(config, value)
+                toml = config_text.render_clients(value) if label == CLIENTS_LABEL else _toml(row, value, base)
+                clause = ", whose calls match the backend's routes" if label == CLIENTS_LABEL else ""
+                found = Item(
+                    f"init found {_described(label, config)}{clause}. To use it, add:",
+                    block=tuple(toml.splitlines()),
+                )
+                tables.append(Table(label, (unset, *detail, found, *evidence)))
+            case LeftOut(reason, candidates):
+                parts: list[Item | Candidates] = [unset, Item(reason), *evidence]
+                if candidates:
+                    parts.append(Candidates(tuple(Candidate("", _toml(row, c, base)) for c in candidates)))
+                tables.append(Table(label, tuple(parts)))
+            case Absent() if evidence:
+                tables.append(Table(label, (unset, *evidence)))
+    return tables, suggested
+
+
+def use_what_init_found() -> Item:
+    return Item(
+        f"To use what init found, add it to {CONFIG_REL}, then run:",
+        block=(INIT_COMMAND,),
+        after="Running init again brings the generated text up to date with the config.",
+    )
+
+
+def row_notes(rows: Sequence[Row[Any]]) -> list[Item]:
+    return [note for row in rows for note in row.notes]
 
 
 def not_set_up(left: Sequence[tuple[str, Item]]) -> list[str]:
@@ -121,7 +293,7 @@ def files_block(heading: str, files: Sequence[FileLine], *, verbose: bool = Fals
                 entries.append((TOOL_DIR, Item(", ".join(names))))
         else:
             entries.append((file.rel, Item(how(file))))
-    return section(f"{heading} {plural(len(files), 'file')}", labelled(entries))
+    return section(f"{heading} {plural(len(files), 'file')}", labelled(entries, cap=FILE_LABEL_CAP))
 
 
 def nothing_to_write(set_up: Sequence[str]) -> list[str]:

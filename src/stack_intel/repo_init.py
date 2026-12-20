@@ -137,14 +137,6 @@ def _say(line: str = "") -> None:
     print(printable(line))
 
 
-def _say_indented(first: str, text: str, indent: int) -> None:
-    """``text`` after ``first``, each further line of it indented to line up under the first."""
-    lines = text.splitlines() or [""]
-    _say(f"{first}{lines[0]}")
-    for line in lines[1:]:
-        _say(f"{'':<{indent}}{line}")
-
-
 def _pieces(value: str, known: Sequence[str]) -> set[str]:
     names = {name.strip() for name in value.split(",") if name.strip()}
     if unknown := sorted(names - set(known)):
@@ -168,6 +160,7 @@ class _Run:
     planned: list[repo_wiring.Piece] = field(default_factory=list)
     unsettled: set[str] = field(default_factory=set)
     left_out: list[Item] = field(default_factory=list)
+    suggested: bool = False
 
     @property
     def rows(self) -> tuple[Row[Any], ...]:
@@ -228,65 +221,16 @@ def _resolve(repo_root: Path | None) -> tuple[Path, Config | None]:
     return root, existing
 
 
-def _print_rows(state: _Run, rows: Sequence[Row[Any]], after: str = "") -> None:
-    """Detected, left out (with each candidate as TOML to paste), not found, and notes on a table the kept config
-    sets; ``after`` ends each heading."""
-    kept = set(state.existing.tables) if state.existing is not None else set()
-    noted = [row for row in rows if not isinstance(row.finding, Proven | LeftOut) and row.notes]
-    sections: list[tuple[str, list[Row[Any]]]] = [
-        (f"Detected{after}", [row for row in rows if isinstance(row.finding, Proven)]),
-        (f"Left out (not proven){after}", [row for row in rows if isinstance(row.finding, LeftOut)]),
-        (f"Not found{after}", [row for row in noted if row.label not in kept]),
-        (f"Notes on the kept config{after}", [row for row in noted if row.label in kept]),
-    ]
-    width = max((len(row.label) for _, rows in sections for row in rows), default=0) + 3
-    for heading, rows in sections:
-        if not rows:
-            continue
-        _say()
-        _say(heading)
-        for row in rows:
-            finding = row.finding
-            first = (
-                row.detail if isinstance(finding, Proven) else finding.reason if isinstance(finding, LeftOut) else ""
-            )
-            lines = [line for text in (first, *row.notes) if text for line in text.splitlines()]
-            for number, line in enumerate(lines):
-                _say(f"  {row.label if number == 0 else '':<{width}}{line}")
-            if isinstance(finding, LeftOut):
-                for number, candidate in enumerate(finding.candidates, 1):
-                    _say(f"  {'':<{width}}candidate {number}:")
-                    for line in state.table(row, candidate).splitlines():
-                        _say(f"  {'':<{width}}  {line}")
+def _detected(state: _Run, verbose: bool) -> list[init_output.Table]:
+    return init_output.detected_tables(state.rows, state.base, verbose=verbose)
 
 
-def _parts(config: Config) -> set[str]:
-    clients = config.frontend is not None and bool(config.frontend.clients)
-    return {*config.tables, *(("frontend.clients",) if clients else ())}
-
-
-def _new_tables(state: _Run, existing: Config) -> None:
-    """Notes for what detection proves that the existing config lacks, each row placed after the ones before
-    it, so a client goes under the existing or detected ``[frontend]``; the config is not changed."""
-    _say()
-    _say(f"Kept {existing.display}")
-    config = existing
-    for row in state.rows:
-        if not isinstance(row.finding, Proven):
-            continue
-        placed = row.place(config, row.finding.value)
-        added = sorted(_parts(placed) - _parts(config))
-        if not added:
-            continue
-        config = placed
-        if added == ["frontend.clients"] and placed.frontend is not None:
-            _say("  it has no [[frontend.clients]]; init does not change an existing config, so paste this:")
-            text = config_text.render_clients(placed.frontend.clients)
-        else:
-            _say(f"  it has no {', '.join(f'[{t}]' for t in added)}; this was detected:")
-            text = state.table(row, row.finding.value)
-        for line in text.splitlines():
-            _say(f"    {line}")
+def _tables_block(state: _Run, verbose: bool) -> list[str]:
+    """``Detected`` for a fresh run, ``Using`` the kept config, with what detection found that it lacks."""
+    if state.existing is None:
+        return init_output.tables_block("Detected", _detected(state, verbose))
+    tables, state.suggested = init_output.kept_tables(state.rows, state.existing, state.base, verbose=verbose)
+    return init_output.tables_block(f"Using {state.existing.display}", tables)
 
 
 def _input(prompt: str) -> str:
@@ -298,38 +242,36 @@ def _input(prompt: str) -> str:
         raise _Interrupted from exc
 
 
-def _ask(question: str, options: Sequence[str]) -> int | None:
-    """The index of the option picked; None for "none"."""
+def _pick(label: str, count: int) -> int | None:
+    """The index of the candidate picked at the question for ``label``; None for 0."""
     _say()
-    _say_indented("", question, 2)
-    for number, option in enumerate(options, 1):
-        for index, line in enumerate(option.splitlines()):
-            _say(f"  {f'{number}.' if index == 0 else '':<4}{line}")
-    _say("  0.  none")
+    choose = f"1-{count}" if count > 1 else "1"
+    prompt = f"Which [{label}] should the config use? Choose {choose}, or 0 to leave it out: "
     while True:
-        answer = _input(f"Choose 0-{len(options)}: ")
-        if answer.isdecimal() and int(answer) <= len(options):
+        answer = _input(prompt)
+        if answer.isdecimal() and int(answer) <= count:
             return int(answer) - 1 if int(answer) else None
-        _say(f"Answer a number from 0 to {len(options)}.")
+        _say(f"Answer a number from 0 to {count}.")
 
 
 def _confirm() -> bool:
     return _input("Write these files? [Y/n] ").lower() in ("", "y", "yes")
 
 
-def _questions(state: _Run) -> None:
+def _questions(state: _Run, verbose: bool) -> None:
     """A question for each left-out row with candidates, detector by detector. A pick is proven from then on, and
     the detectors after its own run again against it, so what they prove only beside it (a frontend client
-    beside the backend) is in the same run; what they find is printed, and their questions follow."""
+    beside the backend) is in the same run. Each pick is followed by the row it made and the later rows it
+    changed."""
     stage = 0
     while stage < len(state.stages):
         rows = list(state.stages[stage])
+        before = _detected(state, verbose)
         picked = False
         for index, row in enumerate(rows):
             finding = row.finding
             if isinstance(finding, LeftOut) and finding.candidates:
-                options = [state.table(row, candidate) for candidate in finding.candidates]
-                choice = _ask(f"{row.label}: {finding.reason}. Which one?", options)
+                choice = _pick(row.label, len(finding.candidates))
                 if choice is not None:
                     rows[index] = replace(row, finding=Proven(finding.candidates[choice]))
                     picked = True
@@ -337,9 +279,11 @@ def _questions(state: _Run) -> None:
             done = (*state.stages[:stage], tuple(rows))
             with timings.span("detect"):
                 state.stages = repo_shape.detect_stages(state.root, state.files, state.existing, done)
-            _print_rows(state, [row for later in state.stages[stage + 1 :] for row in later], " with your choice")
         elif picked:
             state.stages = (*state.stages[:stage], tuple(rows))
+        if picked:
+            changed = [table for table in _detected(state, verbose) if table not in before]
+            _emit(init_output.tables_block("With your choice", changed))
         stage += 1
 
 
@@ -560,7 +504,8 @@ def _steps(state: _Run, setup: repo_wiring.Setup, check: _Check, wrote: bool) ->
     """The left-out tables, fixing the problems and committing, when they apply, then the steps the pieces added."""
     from stack_intel import doc_check
 
-    steps = list(state.left_out)
+    steps = [init_output.use_what_init_found()] if state.suggested else []
+    steps += state.left_out
     if isinstance(check.checked, doc_check.Checked) and check.checked.result.findings:
         after = (
             "When a doc is right and the check cannot know it, add a [[docs.ignore]] entry with the reason; "
@@ -591,7 +536,7 @@ def _report(state: _Run, setup: repo_wiring.Setup, check: _Check, *, wrote: bool
         lines += init_output.check_lines(check.checked, proposed=check.proposed, verbose=verbose)
         if isinstance(check.checked, doc_check.Checked):
             notes = [Item(note) for note in check.checked.result.notes]
-    lines += init_output.worth_a_look([*setup.notes, *notes, *check.missing])
+    lines += init_output.worth_a_look([*setup.notes, *init_output.row_notes(state.rows), *notes, *check.missing])
     lines += init_output.next_steps(_steps(state, setup, check, wrote))
     _emit(lines)
 
@@ -649,18 +594,14 @@ def _init(args: argparse.Namespace, written: _Written) -> int:
     sys.stdout.flush()
     asking = not args.yes and not args.dry_run and _interactive()
     if asking:
-        _print_rows(state, state.rows)
-        if existing is not None:
-            _new_tables(state, existing)
-        else:
-            _questions(state)
+        _emit(_tables_block(state, args.verbose))
+        if existing is None:
+            _questions(state, args.verbose)
     with timings.span("plan"):
         setup = _plan(state, skip, add, writing=(args.yes and not args.dry_run) or asking)
         plans = _writes(setup)
     if not asking:
-        _print_rows(state, state.rows)
-        if existing is not None:
-            _new_tables(state, existing)
+        _emit(_tables_block(state, args.verbose))
     _emit(init_output.not_set_up(state.not_set_up))
     if args.dry_run:
         _emit(_files(state, setup, plans, "Would write", args.verbose))

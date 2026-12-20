@@ -96,11 +96,15 @@ def clients(repo: Path, backend: Row | None = None) -> Row:
     return detect(repo, backend if backend is not None else proven_backend())[shape_frontend.CLIENTS_LABEL]
 
 
+def note_texts(row: Row) -> tuple[str, ...]:
+    return tuple(note.text for note in row.notes)
+
+
 def left_out_clients(repo: Path) -> tuple[str, tuple[str, ...]]:
     row = clients(repo)
     assert isinstance(row.finding, LeftOut), row.finding
     assert row.finding.candidates == ()
-    return row.finding.reason, row.notes
+    return row.finding.reason, row.lines
 
 
 # ── [frontend] ───────────────────────────────────────────────────────────
@@ -196,7 +200,7 @@ def test_an_example_project_is_not_taken_for_the_frontend(isolated: Path) -> Non
     row = detect(repo)[shape_frontend.LABEL]
     assert isinstance(row.finding, Proven)
     assert row.finding.value.root == "web"
-    assert row.notes[0] == (
+    assert row.lines[0] == (
         "TypeScript project examples/demo/ is under examples/, which init does not take for the frontend"
     )
 
@@ -229,7 +233,7 @@ def test_next_app_pages_under_src_app(isolated: Path) -> None:
     row = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL]
     assert isinstance(row.finding, Proven)
     assert row.finding.value.pages == PagesConfig("next-app")
-    assert not any("src/app" in note for note in row.notes)
+    assert not any("src/app" in note for note in note_texts(row))
 
 
 def test_an_app_directory_without_pages_hides_src_app_as_it_does_in_next(isolated: Path) -> None:
@@ -242,7 +246,7 @@ def test_an_app_directory_without_pages_hides_src_app_as_it_does_in_next(isolate
     row = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL]
     assert isinstance(row.finding, Proven)
     assert row.finding.value.pages == PagesConfig()
-    assert "Next.js pages under src/app/ are not read: app/ exists, so Next.js reads it alone" in row.notes
+    assert "Next.js pages under src/app/ are not read: app/ exists, so Next.js reads it alone" in note_texts(row)
 
 
 def test_an_untracked_file_under_app_hides_tracked_src_app_pages_with_a_note(isolated: Path) -> None:
@@ -253,7 +257,9 @@ def test_an_untracked_file_under_app_hides_tracked_src_app_pages_with_a_note(iso
     row = detect(repo)[shape_frontend.LABEL]
     assert isinstance(row.finding, Proven)
     assert row.finding.value.pages == PagesConfig()
-    assert "Next.js pages under web/src/app/ are not read: web/app/ exists, so Next.js reads it alone" in row.notes
+    assert "Next.js pages under web/src/app/ are not read: web/app/ exists, so Next.js reads it alone" in note_texts(
+        row
+    )
 
 
 @pytest.mark.parametrize("initialized", [True, False])
@@ -268,7 +274,7 @@ def test_an_app_submodule_leaves_next_pages_unread_with_a_note(isolated: Path, i
     row = detect(repo)[shape_frontend.LABEL]
     assert isinstance(row.finding, Proven)
     assert row.finding.value.pages == PagesConfig()
-    assert "Next.js pages under web/app/ are not read: it is a symlink or a submodule" in row.notes
+    assert "Next.js pages under web/app/ are not read: it is a symlink or a submodule" in note_texts(row)
 
 
 def test_public_files_without_next_and_the_react_router_note(isolated: Path) -> None:
@@ -283,7 +289,7 @@ def test_public_files_without_next_and_the_react_router_note(isolated: Path) -> 
     row = detect(repo)[shape_frontend.LABEL]
     assert isinstance(row.finding, Proven)
     assert row.finding.value.pages == PagesConfig("none", (), "web/public")
-    assert any(note.startswith("React Router pages are not detected") for note in row.notes)
+    assert any(note.startswith("React Router pages are not detected") for note in note_texts(row))
 
 
 @pytest.mark.parametrize(
@@ -305,7 +311,7 @@ def test_a_lockfile_above_the_frontend_outside_a_workspace_is_left_out(isolated:
     row = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL]
     assert isinstance(row.finding, Proven)
     assert row.finding.value.lockfile is None
-    assert "lockfile left out: yarn.lock is above apps/web/, which no workspace there holds" in row.notes
+    assert "lockfile left out: yarn.lock is above apps/web/, which no workspace there holds" in note_texts(row)
 
 
 def test_a_lone_lockfile_of_another_manager_than_package_manager_is_left_out(isolated: Path) -> None:
@@ -314,7 +320,9 @@ def test_a_lone_lockfile_of_another_manager_than_package_manager_is_left_out(iso
     row = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL]
     assert isinstance(row.finding, Proven)
     assert row.finding.value.lockfile is None
-    assert "lockfile left out: web/package-lock.json, and packageManager pnpm names none of them alone" in row.notes
+    assert "lockfile left out: web/package-lock.json, and packageManager pnpm names none of them alone" in note_texts(
+        row
+    )
 
 
 def test_two_lockfiles_with_package_manager_take_the_one_it_names(isolated: Path) -> None:
@@ -332,7 +340,8 @@ def test_two_lockfiles_without_package_manager_leave_the_lockfile_out(isolated: 
     assert isinstance(row.finding, Proven)
     assert row.finding.value.lockfile is None
     assert (
-        "lockfile left out: web/package-lock.json, web/yarn.lock, and no packageManager says which is used" in row.notes
+        "lockfile left out: web/package-lock.json, web/yarn.lock, and no packageManager says which is used"
+        in note_texts(row)
     )
 
 
@@ -377,7 +386,9 @@ def test_public_without_a_framework_that_serves_it_is_left_out(isolated: Path) -
     row = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL]
     assert isinstance(row.finding, Proven)
     assert row.finding.value.pages == PagesConfig()
-    assert "web/public/ left out of pages: no framework that serves it at the site root is a dependency" in row.notes
+    assert "web/public/ left out of pages: no framework that serves it at the site root is a dependency" in note_texts(
+        row
+    )
 
 
 # ── [[frontend.clients]] ─────────────────────────────────────────────────
@@ -402,7 +413,7 @@ def test_an_instance_with_matching_calls_is_kept_and_a_stray_fetch_dropped(with_
     )
     row = clients(repo)
     assert row.finding == Proven((ClientSpec(kind="instance", module="web/src/api.ts", export="api", base_path="/v1"),))
-    assert row.notes == (
+    assert row.lines == (
         "fetch dropped: none of its 1 call matches a route; a dev proxy or gateway may rewrite the path",
     )
 
@@ -846,7 +857,7 @@ def test_a_script_that_moves_the_build_leaves_the_outside_files_candidates(
     hand = FrontendConfig("web/chat", "web/chat/tsconfig.json", None, (), PagesConfig())
     row = detect(repo, proven_backend(), existing_config(frontend=hand))[shape_frontend.CLIENTS_LABEL]
     assert isinstance(row.finding, LeftOut)
-    assert any(note.startswith(CHAT_CANDIDATE) for note in row.notes)
+    assert any(note.startswith(CHAT_CANDIDATE) for note in row.lines)
 
 
 @pytest.mark.parametrize(
@@ -1036,7 +1047,7 @@ def test_a_fetch_wrapper_is_written_as_a_call_client_and_fetch_dropped(with_tool
     row = clients(repo)
     assert row.finding == Proven((APIFETCH_CLIENT,))
     assert row.detail == "apiFetch (web/src/api.ts, via fetch): 2 calls, 2 match a route"
-    assert row.notes == ("fetch dropped: the route analysis finds no call of it in tracked files",)
+    assert row.lines == ("fetch dropped: the route analysis finds no call of it in tracked files",)
 
 
 def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolchain: Path) -> None:
@@ -1063,7 +1074,7 @@ def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolch
         (ClientSpec(kind="call", module="web/src/api.ts", export="apiJson", url_arg=0, init_arg=1),)
     )
     assert row.detail == "apiJson (web/src/api.ts, via apiRequest → fetch): 2 calls, 2 match a route"
-    assert row.notes == ("fetch dropped: the route analysis finds no call of it in tracked files",)
+    assert row.lines == ("fetch dropped: the route analysis finds no call of it in tracked files",)
 
 
 def test_a_fetch_held_in_a_let_leaves_every_client_out(with_toolchain: Path) -> None:
@@ -1170,7 +1181,7 @@ def test_beside_a_left_out_backend_no_client_is_written(isolated: Path) -> None:
     repo = scratch_repo(isolated / "repo", frontend_files(**{"src/api.ts": FETCH}))
     row = detect(repo, Row("backend", LeftOut("2 apps", (BACKEND,)), lambda c, _v: c))[shape_frontend.CLIENTS_LABEL]
     assert row.finding == LeftOut("[backend] is left out, and a client is written only beside a proven one")
-    assert row.notes == ("candidate: fetch (web/src/api.ts:2)",)
+    assert row.lines == ("candidate: fetch (web/src/api.ts:2)",)
 
 
 def test_without_a_javascript_runtime_no_client_is_written(isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1178,7 +1189,9 @@ def test_without_a_javascript_runtime_no_client_is_written(isolated: Path, monke
     repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH})})
     rows = detect(repo, proven_backend())
     assert isinstance(rows[shape_frontend.LABEL].finding, Proven)
-    assert any(note.startswith("no JavaScript runtime and TypeScript yet") for note in rows[shape_frontend.LABEL].notes)
+    assert any(
+        note.startswith("no JavaScript runtime and TypeScript yet") for note in note_texts(rows[shape_frontend.LABEL])
+    )
     finding = rows[shape_frontend.CLIENTS_LABEL].finding
     assert isinstance(finding, LeftOut)
     assert finding.reason.startswith("no JavaScript runtime and TypeScript to confirm the calls")
@@ -1252,7 +1265,7 @@ def test_a_backend_picked_at_the_question_gets_the_client_proven_against_it_in_t
     monkeypatch.setattr("sys.stdin", io.StringIO("1\n\n"))
     assert repo_init.main(["--repo-root", str(repo), *SKIP_PIECES]) == 0
     out = capsys.readouterr().out
-    assert "\nDetected with your choice\n" in out
+    assert "\nWith your choice\n" in out
     written = load_config(repo)
     assert written.backend is not None and written.backend.app == "app.main:app"
     assert written.frontend is not None and written.frontend.clients == (FETCH_CLIENT,)
@@ -1268,7 +1281,7 @@ def test_a_frontend_picked_at_the_question_gets_the_client_proven_against_it_in_
     monkeypatch.setattr("sys.stdin", io.StringIO("1\n2\n\n"))
     assert repo_init.main(["--repo-root", str(repo), *SKIP_PIECES]) == 0
     out = capsys.readouterr().out
-    assert "\nDetected with your choice\n" in out
+    assert "\nWith your choice\n" in out
     written = load_config(repo)
     assert written.frontend is not None and written.frontend.root == "web"
     assert written.frontend.clients == (FETCH_CLIENT,)
@@ -1281,8 +1294,10 @@ HAND_FRONTEND = '\n[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n'
 # A second app leaves the [backend] detection out, so only the hand-written table names the app.
 SECOND_APP = {"other/__init__.py": "", "other/main.py": "from fastapi import FastAPI\n\napp = FastAPI()\n"}
 PASTE = (
-    "  it has no [[frontend.clients]]; init does not change an existing config, so paste this:\n"
-    '    [[frontend.clients]]\n    kind = "global"\n    name = "fetch"\n    same_origin_only = true\n'
+    "  clients   none configured, so the frontend's calls are not matched to routes\n"
+    "            init found fetch, whose calls match the backend's routes. To use it, add:\n"
+    '              [[frontend.clients]]\n              kind = "global"\n              name = "fetch"\n'
+    "              same_origin_only = true\n"
 )
 
 
@@ -1301,9 +1316,9 @@ def test_a_hand_written_backend_and_frontend_get_the_client_to_paste(
     assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
     assert snapshot(repo)[CONFIG_REL] == before
     out = capsys.readouterr().out
-    assert "Kept .stack-intel/config.toml\n" in out
+    assert "\nUsing .stack-intel/config.toml\n" in out
     assert PASTE in out
-    assert "it has no [frontend]" not in out
+    assert "  frontend  web/\n" in out and "init found web/" not in out
 
 
 def test_a_hand_written_backend_alone_gets_the_frontend_and_the_client_to_paste(
@@ -1315,8 +1330,11 @@ def test_a_hand_written_backend_alone_gets_the_frontend_and_the_client_to_paste(
     assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
     assert snapshot(repo)[CONFIG_REL] == before
     out = capsys.readouterr().out
-    frontend = '  it has no [frontend]; this was detected:\n    [frontend]\n    root = "web"\n    tsconfig = "web/tsconfig.json"\n'
-    assert frontend + PASTE in out
+    frontend = (
+        "  frontend  not set\n            init found web/. To use it, add:\n"
+        '              [frontend]\n              root = "web"\n              tsconfig = "web/tsconfig.json"\n'
+    )
+    assert frontend in out and PASTE in out
 
 
 def test_a_kept_frontend_with_committed_build_output_gets_the_client_to_paste(
@@ -1385,7 +1403,7 @@ def test_an_existing_backend_that_does_not_build_leaves_the_clients_out(
     before = snapshot(repo)[CONFIG_REL]
     assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
     assert snapshot(repo)[CONFIG_REL] == before
-    assert reason in capsys.readouterr().out
+    assert reason in flat(capsys.readouterr().out)
 
 
 def test_an_existing_backend_whose_app_is_not_found_leaves_the_clients_out(with_toolchain: Path) -> None:
@@ -1411,7 +1429,7 @@ def test_a_capture_backend_with_no_table_leaves_the_clients_out_with_the_reason(
         "the captured route table cannot prove the clients: there is no route capture "
         f"({CAPTURE_FILE} does not exist): run stack-intel capture and commit {CAPTURE_FILE}"
     )
-    assert row.notes == ("candidate: fetch (web/src/api.ts:2)",)
+    assert row.lines == ("candidate: fetch (web/src/api.ts:2)",)
 
 
 def test_a_capture_backend_whose_files_cannot_be_listed_gives_the_reason(
@@ -1434,7 +1452,7 @@ def test_an_existing_backend_that_matches_no_call_drops_the_client(with_toolchai
         shape_frontend.CLIENTS_LABEL
     ]
     assert row.finding == LeftOut("no client's calls match a backend route")
-    assert row.notes == (
+    assert row.lines == (
         "candidate: fetch (web/src/api.ts:2)",
         "fetch dropped: none of its 1 call matches a route; a dev proxy or gateway may rewrite the path",
     )

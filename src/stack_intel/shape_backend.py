@@ -54,6 +54,7 @@ from stack_intel.backend_model import (
 )
 from stack_intel.config import BackendConfig, Config, ConfigFile
 from stack_intel.file_reads import read_regular_file
+from stack_intel.init_text import Item
 from stack_intel.installed_project import importable_elsewhere
 from stack_intel.problems import declared_python_version
 from stack_intel.py_sources import NAMESPACE_REASON, resolve_relative
@@ -778,6 +779,20 @@ def _place_prefixes(config: Config, prefixes: tuple[str, ...]) -> Config:
     return replace(config, docs=replace(config.docs, route_prefixes=prefixes))
 
 
+def describe(config: Config) -> str | None:
+    backend = config.backend
+    if backend is None:
+        return None
+    text = backend.app if backend.root == "." else f"{backend.app} in {backend.root}/"
+    return f"{text} · routes from the captured route table" if backend.source == "capture" else text
+
+
+def describe_prefixes(config: Config) -> str | None:
+    if config.docs is None:
+        return None
+    return ", ".join(config.docs.route_prefixes) or None
+
+
 def _sites_text(sites: Iterable[tuple[str, int]]) -> str:
     return ", ".join(f"{rel}:{line}" for rel, line in sorted(sites))
 
@@ -1070,14 +1085,16 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     if not sites and not unreadable:
         return Row(LABEL, Absent(), _place_backend), None
     candidates = list(dict.fromkeys([*found.candidates, *_factory_callers(files, found.factories)]))
-    readings, notes, newer = _readings(files, candidates)
+    readings, why_none, newer = _readings(files, candidates)
+    notes = tuple(Item(why) for why in why_none)
     if newer is not None:
-        return Row(LABEL, LeftOut(newer), _place_backend, notes=tuple(notes)), None
+        return Row(LABEL, LeftOut(newer), _place_backend, notes=notes), None
+    lines: list[str] = []
     for rel in unreadable:
-        notes.append(f"{rel} calls FastAPI( but cannot be read as Python")
+        lines.append(f"{rel} calls FastAPI( but cannot be read as Python")
     for reading in readings:
         if reading.why_not is not None:
-            notes.append(f"{reading.config.app} under {reading.config.root}: {reading.why_not}")
+            lines.append(f"{reading.config.app} under {reading.config.root}: {reading.why_not}")
     top = _outermost([r for r in readings if r.accepted])
     blocked = [r for r in readings if r.namespace_dirs and r.why_not is None]
     shown = [*top, *blocked]
@@ -1085,12 +1102,12 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     others = set(sites) - covered
     outside = "at" if not shown else f"outside {'these apps' if len(shown) > 1 else 'this app'}:"
     if others:
-        notes.append(f"FastAPI( {outside} {_sites_text(others)}")
+        lines.append(f"FastAPI( {outside} {_sites_text(others)}")
     single = top[0] if len(top) == 1 and not others and not unreadable and not blocked else None
     stray = _stray(files, found.registrations, single.model) if single is not None and single.model is not None else []
     if stray:
         shown_stray = _sites_text(stray[:10]) + (f" and {len(stray) - 10} more" if len(stray) > 10 else "")
-        notes.append(f"routes registered outside this app: {shown_stray}")
+        lines.append(f"routes registered outside this app: {shown_stray}")
     attribute = single.config.app.partition(":")[2] if single is not None else ""
     refs: list[RunRef] = []
     if blocked:
@@ -1114,7 +1131,8 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
         )
         reason = _unproven(survey, files, top[0], attribute, refs, bool(stray))
     if reason is not None:
-        return Row(LABEL, LeftOut(reason, tuple(r.config for r in shown)), _place_backend, notes=tuple(notes)), None
+        left_out = LeftOut(reason, tuple(r.config for r in shown))
+        return Row(LABEL, left_out, _place_backend, notes=notes, lines=tuple(lines)), None
     proven = top[0]
     config = proven.config
     routes = len(proven.model.routes) if proven.model is not None else 0
@@ -1124,7 +1142,7 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
         f"{config.app} in {config.root} ({proven.file}, {layout}) · {routes} route{'' if routes == 1 else 's'}"
         f" · run by {evidence}"
     )
-    proven_notes = (proven.lock_note,) if proven.lock_note is not None else ()
+    proven_notes = (Item(proven.lock_note),) if proven.lock_note is not None else ()
     return Row(LABEL, Proven(config), _place_backend, detail, proven_notes), proven
 
 
@@ -1148,10 +1166,14 @@ def detect_backend(survey: Survey) -> Iterable[Row[Any]]:
         # The kept [backend] names the app, so a left-out reading and its notes are moot. A lock note stays
         # unless the kept table sets a lock that holds; one that does not is the note, worded for a set lock.
         if isinstance(row.finding, LeftOut):
-            row = replace(row, finding=Absent(), notes=())
+            row = replace(row, finding=Absent(), notes=(), lines=())
         elif kept.lock is not None:
             held = _lock_holds(survey, kept.lock)
-            notes = () if held else (f"{kept.lock} does not lock one fastapi version, so the include model is unknown",)
+            notes = (
+                ()
+                if held
+                else (Item(f"{kept.lock} does not lock one fastapi version, so the include model is unknown"),)
+            )
             row = replace(row, notes=notes)
     yield row
     docs = next((r for r in survey.rows if r.label == "docs" and isinstance(r.finding, Proven)), None)
@@ -1170,4 +1192,4 @@ def detect_backend(survey: Survey) -> Iterable[Row[Any]]:
     yield Row(PREFIXES_LABEL, Proven((prefix,)), _place_prefixes, f"{prefix} (every route is included under it)")
 
 
-__all__ = ["LABEL", "PREFIXES_LABEL", "detect_backend"]
+__all__ = ["LABEL", "PREFIXES_LABEL", "describe", "describe_prefixes", "detect_backend"]
