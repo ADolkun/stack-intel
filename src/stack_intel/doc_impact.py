@@ -48,6 +48,7 @@ from stack_intel import git_history
 from stack_intel.agent_globs import path_glob
 from stack_intel.code_paths import PY_SUFFIXES, TS_SUFFIXES, is_under
 from stack_intel.definition_files import is_definition_file
+from stack_intel.doc_rules import under_home_key
 from stack_intel.git_history import FileChange, Scope
 from stack_intel.problems import ROUTES_CAPTURE_STALE, UNTRACKED_CODE_FILE
 from stack_intel.terminal import printable
@@ -920,6 +921,9 @@ class _Classifier:
             if moved is None:
                 return _Cause(f"{target} was deleted", None, proof)
             written = posixpath.relpath(moved, posixpath.dirname(ref.doc) or ".") if ref.kind == "link" else moved
+            home = self.result.report.config.home_key(ref.text) if ref.text.startswith("~/") else None
+            if home is not None:
+                written = under_home_key(home, moved)
             return _Cause(
                 f"{target} was renamed to {moved}", f"renamed to {written}; point the mention at {written}", proof
             )

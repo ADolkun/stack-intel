@@ -47,6 +47,7 @@ from stack_intel.doc_rules import (
     omitted_prefix_variants,
     route_tail,
     split_path_token,
+    under_home_key,
 )
 from stack_intel.git_history import IDENTICAL, Change, Rename
 from stack_intel.make_targets import strip_dot_slash
@@ -388,12 +389,7 @@ class FixBuilder:
     def _under_alias(draft: Draft, path: str) -> str:
         """``path`` under the ``~/`` key a home path was read through, when it lies under that key's
         directory; else as it is."""
-        if draft.home is None:
-            return path
-        key, value = draft.home
-        if value == ".":
-            return f"{key}/{path}"
-        return f"{key}/{path.removeprefix(value + '/')}" if path.startswith(value + "/") else path
+        return path if draft.home is None else under_home_key(draft.home, path)
 
     @classmethod
     def _written_path(cls, draft: Draft, path: str) -> str:

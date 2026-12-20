@@ -102,7 +102,7 @@ def test_control_a_cd_does_not_move_a_mapped_path(tmp_path: Path, monkeypatch: p
 
 def test_control_a_cd_does_not_make_a_mapped_path_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     markdown = "```sh\ncd web && python ~/code/sample/scripts/x.py\n```\n"
-    found = verdicts(tmp_path, monkeypatch, markdown, {"web/scripts/x.py": ""})
+    found = verdicts(tmp_path, monkeypatch, markdown, {"web/scripts/x.py": "", "scripts/other.py": ""})
     assert found == [("~/code/sample/scripts/x.py", "missing")]
 
 
@@ -172,7 +172,7 @@ def test_a_bare_key_is_no_reference(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 
 UNMAPPED = "a home-directory path that no [docs] home_paths entry maps to this repository"
-OTHER_USER = "another user's home directory, outside the repository"
+OTHER_USER = "a ~ path outside the repository"
 
 
 def details(
@@ -266,12 +266,89 @@ def test_a_brace_pattern_after_a_key_needs_every_alternative(tmp_path: Path, mon
     assert found == [("~/code/sample/scripts/{a,b}.py", "ok"), ("~/code/sample/scripts/{a,gone}.py", "not_checked")]
 
 
-@pytest.mark.parametrize("rest", ["scripts/<name>.py", "scripts/a.py|b.py"])
+@pytest.mark.parametrize(("rest", "status"), [("scripts/<name>.py", "skipped"), ("scripts/a.py|b.py", "not_checked")])
 def test_a_placeholder_or_alternatives_after_a_key_never_fail(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rest: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rest: str, status: str
 ) -> None:
     found = verdicts(tmp_path, monkeypatch, f"`~/code/sample/{rest}`\n", {"tools/z.py": ""})
-    assert [status for _, status in found] in (["skipped"], ["not_checked"])
+    assert found == [(f"~/code/sample/{rest}", status)]
+
+
+WRITES = {
+    "mkdir span": ("`mkdir -p ~/code/sample/notes/2024`", "notes", "~/code/sample/notes/2024"),
+    "mkdir fence": ("```sh\nmkdir -p ~/code/sample/notes/2024\n```", "notes", "~/code/sample/notes/2024"),
+    "touch fence": ("```sh\ntouch ~/code/sample/data/seed.json\n```", "data", "~/code/sample/data/seed.json"),
+    "cp destination": (
+        "```sh\ncp scripts/x.py ~/code/sample/backup/x.py\n```",
+        "backup",
+        "~/code/sample/backup/x.py",
+    ),
+    "text fence": (
+        "```text\nwrote ~/code/sample/report/summary.json\n```",
+        "report",
+        "~/code/sample/report/summary.json",
+    ),
+    "console output": (
+        "```console\n$ run\nsaved ~/code/sample/out/log.txt\n```",
+        "out",
+        "~/code/sample/out/log.txt",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", WRITES)
+def test_a_path_a_fence_or_command_writes_in_a_directory_the_repository_lacks_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    markdown, _, text = WRITES[case]
+    found = verdicts(tmp_path, monkeypatch, markdown, {"scripts/x.py": ""})
+    assert (text, "skipped") in found and (text, "missing") not in found
+
+
+@pytest.mark.parametrize("case", WRITES)
+def test_control_the_same_path_in_a_directory_the_repository_has_is_still_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    markdown, directory, text = WRITES[case]
+    found = verdicts(tmp_path, monkeypatch, markdown, {"scripts/x.py": "", f"{directory}/keep.txt": ""})
+    assert (text, "missing") in found
+
+
+def test_a_whole_span_with_a_directory_the_repository_lacks_is_still_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = verdicts(tmp_path, monkeypatch, "See `~/code/sample/notes/2024/a.md`.\n", {"scripts/x.py": ""})
+    assert found == [("~/code/sample/notes/2024/a.md", "missing")]
+
+
+def test_a_directory_key_gates_a_fence_path_on_the_directory_under_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = doc_config({"home_paths": {"~/.config/sample/rules": "rules"}})
+    markdown = "```sh\ntouch ~/.config/sample/rules/new/a.md\ntouch ~/.config/sample/rules/old/a.md\n```\n"
+    found = verdicts(tmp_path, monkeypatch, markdown, {"rules/old/keep.md": "", "new/keep.md": ""}, config=config)
+    assert found == [
+        ("~/.config/sample/rules/new/a.md", "skipped"),
+        ("~/.config/sample/rules/old/a.md", "missing"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("mention", "file"),
+    [("~/code/sample/scripts/run", "scripts/run.py"), ("~/code/sample/web/app", "web/app.ts")],
+)
+def test_control_a_path_is_not_ok_through_a_file_with_an_extension_added(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mention: str, file: str
+) -> None:
+    assert verdicts(tmp_path, monkeypatch, f"Run `{mention}`.\n", {file: ""}) == [(mention, "missing")]
+
+
+def test_an_extensionless_file_and_a_directory_that_exist_are_ok(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = "`~/code/sample/scripts/run` and `~/code/sample/web/`.\n"
+    found = verdicts(tmp_path, monkeypatch, markdown, {"scripts/run": "", "web/app.ts": ""})
+    assert found == [("~/code/sample/scripts/run", "ok"), ("~/code/sample/web/", "ok")]
 
 
 def test_a_markdown_link_to_a_home_path_is_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -357,3 +434,12 @@ def test_deleting_the_file_a_home_path_names_breaks_the_mention(repo: Path, run:
 def test_deleting_a_file_the_home_path_never_resolved_to_breaks_nothing(repo: Path, run: Run) -> None:
     (repo / "tools/scripts/x.py").unlink()
     assert run("--fail-on-broken") == (0, "", "")
+
+
+def test_the_rename_fix_of_a_home_mention_is_written_under_the_key(repo: Path, run: Run) -> None:
+    (repo / "scripts/x.py").rename(repo / "scripts/y.py")
+    _, out, _ = run()
+    assert _lines(out) == [
+        "docs/api.md:3: broken: `~/code/sample/scripts/x.py` (scripts/x.py was renamed to scripts/y.py). "
+        "Fix: renamed to ~/code/sample/scripts/y.py; point the mention at ~/code/sample/scripts/y.py"
+    ]

@@ -1129,12 +1129,12 @@ class PathResolver:
             return draft
         return mark_missing(self.ctx, draft, [path], f"{path} does not exist")
 
-    def _home_path(self, doc: str, token: str, line: int, context: str) -> Draft | None:
+    def _home_path(self, doc: str, token: str, form: PathForm, line: int, context: str) -> Draft | None:
         """A ``~/`` path a ``[docs.home_paths]`` key maps: the repository path under the key's directory,
         read from the root alone (the shell's directory, the doc's and a skill's play no part, and no
         tail matches). One no key maps, or ``~name/``, is ``not_checked``: nothing reads ``HOME``. None when
         what follows is not path-shaped, or the token is a bare key."""
-        entry = next(((key, value) for key, value in self.ctx.config.home_paths if token.startswith(key + "/")), None)
+        entry = self.ctx.config.home_key(token)
         if entry is None:
             return self._unmapped_home_path(doc, token, line, context)
         key, value = entry
@@ -1147,6 +1147,10 @@ class PathResolver:
         draft = Draft(doc, line, "path", token, context, target=path, home=entry)
         if is_placeholder_path(rest):
             return draft.set("skipped", "placeholder", checked=False)
+        base = "" if value == "." else value + "/"
+        if form != "span" and base + rest.split("/", 1)[0] not in self.ctx.repo.dirs:
+            # A fence or a command also names files it writes, in directories the repository need not have.
+            return draft.set("skipped", "its first directory is not in the repository", checked=False)
         if ".." in rest.split("/"):
             return draft.set(
                 "not_checked",
@@ -1160,12 +1164,12 @@ class PathResolver:
             return draft.set("skipped", "a brace pattern with too many alternatives", checked=False)
         if len(expansions) > 1 or _is_pattern(path):
             return self._home_pattern(draft, expansions)
-        if (found := self._existing(path)) is not None:
+        if (found := self._exact(path)) is not None:
             draft.target = found
             return draft
         if (why := self._built_output(path)) is not None and not self._belongs_here(draft, token):
             return draft.set("not_checked", why, checked=False)
-        return mark_missing(self.ctx, draft, [path], f"{path} does not exist", example_of=path)
+        return mark_missing(self.ctx, draft, [path], f"{path} does not exist", example_of=rest)
 
     def _unmapped_home_path(self, doc: str, token: str, line: int, context: str) -> Draft | None:
         if token.startswith("~/"):
@@ -1190,7 +1194,7 @@ class PathResolver:
             if any(len(e) > MAX_GLOB_LENGTH for e in group):
                 break
             found = next(
-                (hit for e in group if (hit := self._first_match(e) if _is_pattern(e) else self._existing(e))), None
+                (hit for e in group if (hit := self._first_match(e) if _is_pattern(e) else self._exact(e))), None
             )
             if found is None:
                 break
@@ -1406,7 +1410,7 @@ class PathResolver:
         command_word: bool,
     ) -> Draft | None:
         if token.startswith("~"):
-            return self._home_path(doc, token, line, context)
+            return self._home_path(doc, token, form, line, context)
         # In a command, `./x` is relative to the shell's directory, not the doc.
         relative = form == "span" and token.lstrip("\"'`([").startswith("./")
         script = command_word and token.startswith("./")
@@ -1708,6 +1712,15 @@ class PathResolver:
             if _is_pattern(full) and (hit := self._first_match(full)) is not None:
                 return hit, tries
         return None, tries
+
+    def _exact(self, path: str) -> str | None:
+        """``path`` when git sees it as written (a trailing ``/``: a directory), read through a tracked
+        symlink it looks into; no ``path_variants``, so ``scripts/run`` is not ``scripts/run.py``."""
+        repo = self.ctx.repo
+        if (path.rstrip("/") in repo.dirs) if path.endswith("/") else repo.exists(path):
+            return path.rstrip("/")
+        reached = repo.through_symlink(path)
+        return self._exact(reached) if isinstance(reached, str) else None
 
     def _existing(self, path: str) -> str | None:
         """The git-visible path ``path`` names (a trailing ``/``: a directory), the first of its

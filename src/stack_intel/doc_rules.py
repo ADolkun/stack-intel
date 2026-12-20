@@ -229,6 +229,10 @@ class DocRefsConfig:
             home_paths=tuple(sorted(docs.home_paths, key=lambda entry: -len(entry[0]))) if docs is not None else (),
         )
 
+    def home_key(self, text: str) -> tuple[str, str] | None:
+        """The ``home_paths`` entry (key, directory) a ``~/`` mention reads through, the longest key first."""
+        return next((entry for entry in self.home_paths if text.startswith(entry[0] + "/")), None)
+
     def in_scope(self, rel: str) -> bool:
         return rel in self.agent_files or matches_any(rel, self.scope)
 
@@ -1093,7 +1097,16 @@ def split_path_token(
 
 
 HOME_UNMAPPED = "a home-directory path that no [docs] home_paths entry maps to this repository"
-HOME_OTHER_USER = "another user's home directory, outside the repository"
+HOME_OTHER_USER = "a ~ path outside the repository"
+
+
+def under_home_key(home: tuple[str, str], path: str) -> str:
+    """``path`` as a ``~/`` mention through the entry ``home`` writes it, when it lies under the entry's
+    directory; else as it is."""
+    key, value = home
+    if value == ".":
+        return f"{key}/{path}"
+    return f"{key}/{path.removeprefix(value + '/')}" if path.startswith(value + "/") else path
 
 
 def is_placeholder_path(path: str) -> bool:
