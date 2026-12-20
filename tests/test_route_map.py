@@ -3938,6 +3938,60 @@ def test_a_chain_through_a_forwarder_used_as_a_value_is_not_followed(scan_tree) 
     assert changed.calls == [] and line in not_static(changed)
 
 
+JSON_TS = """\
+export class ReadClient {
+  private readonly readUrl = "/projects/p/read";
+  async load() {
+    return this.json(this.readUrl);
+  }
+  private async json(path: string) {
+    const response = await this.send(path);
+    return response.json();
+  }
+  private async send(path: string): Promise<Response> {
+    return this.request(path);
+  }
+  async request(url: string, init?: RequestInit) {
+    return fetch(url, init);
+  }
+}
+"""
+JSON_SPEC = ClientSpec(
+    kind="method", module="frontend/lib/items.ts", export="ReadClient", member="request", url_arg=0, init_arg=1
+)
+JSON_FRONTEND = replace(FRONTEND, clients=(JSON_SPEC,))
+JSON_LOAD = "    return this.json(this.readUrl);"
+JSON_INNER = "    return this.request(path);"
+
+
+def test_a_member_of_another_type_with_the_forwarders_name_does_not_block_following(scan_tree) -> None:
+    scan = scan_tree(items_tree(JSON_TS), JSON_FRONTEND)
+    [row] = scan.calls
+    assert (row["callee"], row["function"], row["method"]) == ("json", "load", "GET")
+    assert scan.paths("lib/items.ts", JSON_TS.splitlines().index(JSON_LOAD) + 1) == ["/projects/p/read"]
+    assert not_static(scan) == []
+    annotated = edit(JSON_TS, ("const response = await", "const response: Response = await"))
+    assert len(scan_tree(items_tree(annotated), JSON_FRONTEND).calls) == 1
+    through_field = edit(
+        JSON_TS,
+        (
+            "    return response.json();",
+            "    const raw = await this.fetchImpl.call(globalThis, path);\n    return [response.json(), raw.json()];",
+        ),
+        ("  async request(", "  private readonly fetchImpl: typeof fetch = fetch;\n  async request("),
+    )
+    assert len(scan_tree(items_tree(through_field), JSON_FRONTEND).calls) == 1
+
+
+def test_an_untyped_reference_to_the_forwarders_name_still_blocks_following(scan_tree) -> None:
+    control = scan_tree(items_tree(JSON_TS), JSON_FRONTEND)
+    changed_source = edit(JSON_TS, (JSON_LOAD, JSON_LOAD + "\n    (this as any).json;"))
+    changed = scan_tree(items_tree(changed_source), JSON_FRONTEND)
+    line = changed_source.splitlines().index(JSON_INNER) + 1
+    assert len(control.calls) == 1 and not_static(control) == []
+    assert changed.calls == [] and line in not_static(changed)
+
+
 GLOBAL_TS = """\
 export class Loader {
   async load(id: string) {

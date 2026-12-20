@@ -1477,14 +1477,52 @@ class RoutesAnalyzer {
     });
     const sites = [];
     for (const { node, key } of refs) {
+      if (node === null) return null;
       const decls = await this.declsOf(key);
-      if (decls.length === 0 || node === null) return null;
+      if (decls.length === 0) {
+        if (await this.isPlatformValue(node.expression, 0)) continue;
+        return null;
+      }
       if (!decls.includes(fn)) continue;
       const c = parentThroughTransparent(ts, node);
       if (!c || !ts.isCallExpression(c.parent) || c.parent.expression !== c.node) return null;
       sites.push(c.parent);
     }
     return sites;
+  }
+
+  // Whether a value of unknown type comes from the platform: it is declared as a platform type (`Response`,
+  // `Promise<Response>`, `typeof fetch`) or is made by a platform global (`new URL()`, `fetch()`). The program
+  // has no lib, so these resolve to nothing and their members have no declarations, but they are not a class
+  // of the program and so not the class that owns a private method.
+  async isPlatformValue(e, depth) {
+    const ts = this.ts;
+    if (depth > this.req.limits.max_eval_depth) return false;
+    if (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAwaitExpression(e) || ts.isNewExpression(e)) {
+      return this.isPlatformValue(e.expression, depth + 1);
+    }
+    if (ts.isAsExpression(e) || ts.isTypeAssertionExpression(e)) return this.isPlatformType(e.type);
+    if (ts.isCallExpression(e)) {
+      let callee = unwrap(ts, e.expression);
+      if (ts.isPropertyAccessExpression(callee) && ["call", "apply", "bind"].includes(callee.name.text)) callee = callee.expression;
+      return this.isPlatformValue(callee, depth + 1);
+    }
+    const name = ts.isIdentifier(e) ? e : ts.isPropertyAccessExpression(e) ? e.name : null;
+    if (!name) return false;
+    const decls = await this.declsOf(name);
+    if (decls.length === 0) return ts.isIdentifier(e);
+    for (const d of decls) {
+      if (d.type ? !(await this.isPlatformType(d.type)) : !(ts.isVariableDeclaration(d) && d.initializer && (await this.isPlatformValue(d.initializer, depth + 1)))) return false;
+    }
+    return true;
+  }
+
+  async isPlatformType(type) {
+    const ts = this.ts;
+    const name = ts.isTypeReferenceNode(type) ? type.typeName : ts.isTypeQueryNode(type) ? type.exprName : null;
+    if (!name || !ts.isIdentifier(name) || (await this.declsOf(name)).length) return false;
+    const arg = ts.isTypeReferenceNode(type) && type.typeArguments && type.typeArguments[0];
+    return name.text === "Promise" && arg ? this.isPlatformType(arg) : true;
   }
 
   // The method of a class that a node is written in, through nested functions; null for anything else.
