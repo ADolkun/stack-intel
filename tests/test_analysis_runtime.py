@@ -1103,7 +1103,7 @@ def test_scaling_check_keeps_two_warm_samples_beside_a_calibration_sample(
     assert len(seen) == calls, "from 3 repeats the calibration is one of them; below, all of them are fresh calls"
 
 
-def test_scaling_check_calibrates_past_a_descheduled_first_call() -> None:
+def test_scaling_check_calibrates_past_a_descheduled_first_call(clock: _FakeClock) -> None:
     """A first call that loses the CPU for longer than a sample lasts, here by sleeping, still leaves
     samples long enough on the CPU to measure, and is not counted as one."""
     import scaling_check
@@ -1112,8 +1112,7 @@ def test_scaling_check_calibrates_past_a_descheduled_first_call() -> None:
 
     def run(_: None) -> None:
         calls.append(None)
-        if len(calls) == 1:
-            time.sleep(0.025)
+        clock.work(0.001, wall=0.025 if len(calls) == 1 else None)
 
     side = scaling_check._Side(run, None)
     assert not side.calibration_is_a_sample
