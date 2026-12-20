@@ -3469,7 +3469,7 @@ def test_a_subclass_through_a_const_refuses_the_client(scan_tree, sub: str) -> N
     scan = scan_tree(items_tree(**{"app/sub.ts": sub}), ITEMS_FRONTEND)
     assert len(control.calls) == 2 and unparsed(control, "client_subclassed") == []
     assert scan.calls == []
-    assert [p.file for p in unparsed(scan, "client_subclassed")] == ["frontend/app/sub.ts"]
+    assert {p.file for p in unparsed(scan, "client_subclassed")} == {"frontend/app/sub.ts"}
 
 
 def test_a_type_argument_of_a_base_class_is_not_a_subclass(scan_tree) -> None:
@@ -3478,6 +3478,80 @@ def test_a_type_argument_of_a_base_class_is_not_a_subclass(scan_tree) -> None:
         "export class ItemStore extends Store<ItemsClient> {}\n"
     )
     scan = scan_tree(items_tree(**{"app/store.ts": store}), ITEMS_FRONTEND)
+    assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
+
+
+OVERRIDE = '    async request(url: string, init?: RequestInit) {\n      return fetch("/other" + url, init);\n    }\n'
+OPAQUE_SUBCLASSES = {
+    "mixin": (
+        "export function withLog(Base: typeof ItemsClient) {\n  return class extends Base {\n" + OVERRIDE + "  };\n}\n"
+        "const Logged = withLog(ItemsClient);\nexport const logged = new Logged();\n"
+    ),
+    "function_base": "function base() {\n  return ItemsClient;\n}\nexport class Sub extends base() {}\n",
+    "let": "class Other {}\nlet Base: typeof Other = Other;\nBase = ItemsClient;\nexport class Sub extends Base {}\n",
+}
+IMPORT_ITEMS = 'import { ItemsClient } from "{items}";\n'
+REGISTRY = "export const registry: unknown[] = [];\nregistry.push(ItemsClient);\n"
+OPAQUE_ELSEWHERE = "export function wrap(Base: any) {\n  return class extends Base {};\n}\n"
+PACKAGE_BASES = (
+    'import React from "react";\nexport class View extends React.Component {}\nexport class Failure extends Error {}\n'
+)
+
+
+def sub_file(body: str, items: str) -> str:
+    return IMPORT_ITEMS.replace("{items}", items) + body
+
+
+@pytest.mark.parametrize("body", OPAQUE_SUBCLASSES.values(), ids=OPAQUE_SUBCLASSES)
+def test_a_subclass_through_an_opaque_base_refuses_the_client(scan_tree, body: str) -> None:
+    control = scan_tree(items_tree(), ITEMS_FRONTEND)
+    scan = scan_tree(items_tree(**{"app/sub.ts": sub_file(body, "../lib/items")}), ITEMS_FRONTEND)
+    assert len(control.calls) == 2 and unparsed(control, "client_subclassed") == []
+    assert scan.calls == []
+    assert {p.file for p in unparsed(scan, "client_subclassed")} == {"frontend/app/sub.ts"}
+
+
+@pytest.mark.parametrize("body", OPAQUE_SUBCLASSES.values(), ids=OPAQUE_SUBCLASSES)
+def test_a_subclass_through_an_opaque_base_refuses_the_field_client(scan_tree, body: str) -> None:
+    control = scan_tree(items_tree(FIELDS_TS), ITEMS_FRONTEND)
+    changed = scan_tree(items_tree(FIELDS_TS, **{"lib/sub.ts": sub_file(body, "./items")}), ITEMS_FRONTEND)
+    assert field_rows(control) and unparsed(control, "client_subclassed") == []
+    assert changed.calls == [] and {p.file for p in unparsed(changed, "client_subclassed")} == {"frontend/lib/sub.ts"}
+
+
+def test_a_value_use_of_a_client_without_an_opaque_base_keeps_the_rows(scan_tree) -> None:
+    registry = sub_file(REGISTRY, "../lib/items")
+    scan = scan_tree(items_tree(**{"app/registry.ts": registry, "app/views.ts": PACKAGE_BASES}), ITEMS_FRONTEND)
+    assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
+
+
+def test_a_value_use_of_a_client_beside_an_opaque_base_refuses_it(scan_tree) -> None:
+    registry = sub_file(REGISTRY, "../lib/items")
+    files = {"app/registry.ts": registry, "app/wrap.ts": OPAQUE_ELSEWHERE}
+    scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
+    assert scan.calls == []
+    [problem] = unparsed(scan, "client_subclassed")
+    assert (problem.file, problem.line) == ("frontend/app/registry.ts", 3)
+    fields = scan_tree(
+        items_tree(FIELDS_TS, **{"lib/registry.ts": sub_file(REGISTRY, "./items"), "lib/wrap.ts": OPAQUE_ELSEWHERE}),
+        ITEMS_FRONTEND,
+    )
+    assert fields.calls == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "export const used = new ItemsClient();\n",
+        "export type Ctor = typeof ItemsClient;\n",
+        "declare const x: unknown;\nexport const is = x instanceof ItemsClient;\n",
+        "export { ItemsClient };\n",
+        "export default ItemsClient;\n",
+    ],
+)
+def test_the_allowed_value_uses_of_a_client_stay_clear_beside_an_opaque_base(scan_tree, body: str) -> None:
+    files = {"app/use2.ts": sub_file(body, "../lib/items"), "app/wrap.ts": OPAQUE_ELSEWHERE}
+    scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
     assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
 
 
@@ -3683,7 +3757,7 @@ def test_a_subclass_through_a_const_refuses_the_field_client(scan_tree, sub: str
     control = scan_tree(items_tree(FIELDS_TS), ITEMS_FRONTEND)
     changed = scan_tree(items_tree(FIELDS_TS, **{"lib/sub.ts": sub.replace("../lib/items", "./items")}), ITEMS_FRONTEND)
     assert field_rows(control) and unparsed(control, "client_subclassed") == []
-    assert changed.calls == [] and [p.file for p in unparsed(changed, "client_subclassed")] == ["frontend/lib/sub.ts"]
+    assert changed.calls == [] and {p.file for p in unparsed(changed, "client_subclassed")} == {"frontend/lib/sub.ts"}
 
 
 def test_a_subclass_in_a_test_file_keeps_the_row(scan_tree) -> None:

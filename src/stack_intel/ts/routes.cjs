@@ -236,6 +236,7 @@ class RoutesAnalyzer {
     this.openClientNames = new Set(); // clientNames that no private method client alone accounts for
     this.forwarders = new Map(); // private method -> its call sites, or null
     this.fieldProofs = new Map(); // field declaration -> provenField result
+    this.valueUseCache = new Map(); // class declaration -> valueUses
     this.thisUses = new Map(); // class -> thisUse result
     this.classIndexValue = null;
     this.methodClasses = []; // [{spec, classes}] for each resolved method client
@@ -446,6 +447,11 @@ class RoutesAnalyzer {
           const clause = sub.heritageClauses.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword);
           const subSrc = this.sourceOf(sub);
           if (subSrc) this.addUnresolved(subSrc, clause.types[0].expression, spec.label, "client_subclassed");
+        }
+        for (const use of await this.opaqueSubclassUses(cls)) {
+          this.subclassedSpecs.add(spec);
+          const useSrc = this.sourceOf(use);
+          if (useSrc) this.addUnresolved(useSrc, use, spec.label, "client_subclassed");
         }
         if (!src) continue;
         walkNodes(ts, cls, (n) => {
@@ -2706,21 +2712,7 @@ class RoutesAnalyzer {
     }
     const statics = new Set(cls.members.filter((m) => m.name && hasModifier(m, kinds.StaticKeyword)).map((m) => memberNameText(ts, m.name)));
     statics.delete("prototype");
-    const names = await this.aliasNames(new Set([label]));
-    const ids = [];
-    for (const src of this.sources) {
-      if (src.isTest) continue;
-      walkNodes(ts, src.sf, (n) => {
-        if (ts.isIdentifier(n) && names.has(n.text)) ids.push(n);
-        return true;
-      });
-    }
-    await this.checker.prefetchSymbols(ids);
-    const uses = [];
-    for (const id of ids) {
-      if (!this.isValueReference(id) || !(await this.declsOf(id)).includes(cls)) continue;
-      uses.push(ts.isPropertyAccessExpression(id.parent) && id.parent.name === id ? id.parent : id);
-    }
+    const uses = await this.valueUses(cls);
     // `new this(...)` and `this.create(...)` in a static member build or reach the class too.
     walkNodes(ts, cls, (n) => {
       if (n.kind !== kinds.ThisKeyword) return true;
@@ -2748,6 +2740,48 @@ class RoutesAnalyzer {
       return at(`uses \`${label}\` as a value, so the fetch its instances are given is not known`);
     }
     return null;
+  }
+
+  // The non-test nodes that use the class `cls` as a value, found by its name and the names it is aliased to.
+  async valueUses(cls) {
+    let uses = this.valueUseCache.get(cls);
+    if (uses) return uses;
+    const ts = this.ts;
+    const names = await this.aliasNames(new Set([cls.name.text]));
+    const ids = [];
+    for (const src of this.sources) {
+      if (src.isTest) continue;
+      walkNodes(ts, src.sf, (n) => {
+        if (ts.isIdentifier(n) && names.has(n.text)) ids.push(n);
+        return true;
+      });
+    }
+    await this.checker.prefetchSymbols(ids);
+    uses = [];
+    for (const id of ids) {
+      if (!this.isValueReference(id) || !(await this.declsOf(id)).includes(cls)) continue;
+      uses.push(ts.isPropertyAccessExpression(id.parent) && id.parent.name === id ? id.parent : id);
+    }
+    this.valueUseCache.set(cls, uses);
+    return uses;
+  }
+
+  // The uses of `cls` as a value that could hand it to a class that extends a base the analysis cannot name: all
+  // but `new K`, `export default K` and `x instanceof K`, and the `extends K` clauses, which are subclasses found directly.
+  // Empty when no non-test class extends such a base.
+  async opaqueSubclassUses(cls) {
+    const ts = this.ts;
+    if (!(await this.classIndex()).opaque) return [];
+    const risky = [];
+    for (const node of await this.valueUses(cls)) {
+      const c = parentThroughTransparent(ts, node);
+      const parent = c && c.parent;
+      if (parent && ts.isNewExpression(parent) && parent.expression === c.node) continue;
+      if (parent && (ts.isExportAssignment(parent) || ts.isExpressionWithTypeArguments(parent))) continue;
+      if (parent && ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && parent.right === c.node) continue;
+      risky.push(node);
+    }
+    return risky;
   }
 
   // An object literal (the default of a parameter path) without the path's
@@ -3325,10 +3359,11 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const subclasses = new Map();
     const prototypes = new Map();
+    const index = { subclasses, prototypes, opaque: false };
     for (const src of this.sources) {
       if (src.isTest) continue;
       await walkNodesAsync(ts, src.sf, (node) => {
-        if (node.heritageClauses && ts.isClassLike(node)) return this.indexSubclasses(node, subclasses);
+        if (node.heritageClauses && ts.isClassLike(node)) return this.indexSubclasses(node, subclasses, index);
         if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
           const key = this.memberNameNode(node);
           if (key && key.text === "prototype") return this.indexPrototype(node, prototypes);
@@ -3336,19 +3371,57 @@ class RoutesAnalyzer {
         return true;
       });
     }
-    this.classIndexValue = { subclasses, prototypes };
-    return this.classIndexValue;
+    this.classIndexValue = index;
+    return index;
   }
 
-  async indexSubclasses(cls, subclasses) {
+  async indexSubclasses(cls, subclasses, index) {
     const ts = this.ts;
     const bases = new Set();
     for (const clause of cls.heritageClauses || []) {
       if (clause.token !== ts.SyntaxKind.ExtendsKeyword) continue;
-      for (const type of clause.types) await this.baseDecls(type.expression, bases, new Set());
+      for (const type of clause.types) {
+        await this.baseDecls(type.expression, bases, new Set());
+        index.opaque ||= await this.isOpaqueBase(type.expression, new Set());
+      }
     }
     for (const d of bases) subclasses.set(d, [...(subclasses.get(d) || []), cls]);
     return true;
+  }
+
+  // Whether an `extends` expression may be a class of the program that is not found through class declarations and
+  // const aliases: a parameter, a `let`, a call, an element access. A name from a package or a global is not.
+  async isOpaqueBase(expr, seen) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    if (ts.isClassExpression(e)) return false;
+    let root = e;
+    while (ts.isPropertyAccessExpression(root)) root = unwrap(ts, root.expression);
+    if (!ts.isIdentifier(root)) return true;
+    const decls = await this.declsOf(ts.isPropertyAccessExpression(e) ? e.name : e);
+    if (decls.length === 0) return !(await this.isOutsideProgram(root));
+    for (const d of decls) {
+      if (ts.isClassDeclaration(d)) continue;
+      if (!ts.isVariableDeclaration(d) || !this.isConstDeclaration(d) || !d.initializer) return true;
+      if (seen.has(d)) continue;
+      seen.add(d);
+      if (await this.isOpaqueBase(d.initializer, seen)) return true;
+    }
+    return false;
+  }
+
+  // A name no file of the program declares: undeclared, or imported from a package.
+  async isOutsideProgram(id) {
+    const ts = this.ts;
+    const sym = await this.checker.getSymbolAtLocation(id);
+    if (!sym) return true;
+    if (!(sym.flags & ts.SymbolFlags.Alias)) return false;
+    for (const d of await sym.declarationNodes()) {
+      for (let p = d; p; p = p.parent) {
+        if (ts.isImportDeclaration(p) && ts.isStringLiteral(p.moduleSpecifier)) return !/^[./]/.test(p.moduleSpecifier.text);
+      }
+    }
+    return false;
   }
 
   // The declarations an `extends` expression may name: those of every identifier in it, and, for a variable, of
@@ -3406,6 +3479,7 @@ class RoutesAnalyzer {
     if ((cls.heritageClauses || []).some((c) => c.token === kinds.ExtendsKeyword)) return { why: "belongs to a class that extends another" };
     const sub = index.subclasses.get(cls);
     if (sub) return { why: `belongs to a class extended by ${sub[0].name ? sub[0].name.text : "a class"}` };
+    if ((await this.opaqueSubclassUses(cls)).length) return { why: "belongs to a class that may be extended through a base the analysis cannot name" };
     if (index.prototypes.has(cls)) return { why: "belongs to a class whose prototype is used" };
     const use = this.thisUse(cls);
     if (use.escape) return { why: "belongs to a class that uses `this` other than as `this.name`" };
