@@ -151,6 +151,13 @@ def test_the_check_line_says_no_problems_or_how_many() -> None:
     ]
 
 
+def test_the_check_line_names_the_planned_files_it_has_not_read() -> None:
+    lines = init_output.check_lines(
+        checked(), proposed=True, verbose=False, unread=("AGENTS.md (new)", "CLAUDE.md (changed)")
+    )
+    assert lines[2] == "  Not read yet, as init has not written them: AGENTS.md (new), CLAUDE.md (changed)."
+
+
 def test_only_the_first_ten_findings_are_shown() -> None:
     lines = init_output.check_lines(checked(14), proposed=False, verbose=False)
     assert lines[1] == "Docs check: 14 problems (3 docs, 2 agent files)"
@@ -447,6 +454,8 @@ Would write 11 files
 Would run lefthook install, which turns on the git hooks in this clone.
 
 Docs check, against the config init would write: no problems (2 docs, 0 agent files)
+  Not read yet, as init has not written them: AGENTS.md (new), .mcp.json (new),
+    .claude/settings.json (new).
 
 Worth a look
   Markdown outside the docs scope: notes/
@@ -1124,6 +1133,8 @@ Would write 11 files
 Would run lefthook install, which turns on the git hooks in this clone.
 
 Docs check, against the config init would write: no problems (2 docs, 0 agent files; 2 references, 2 checked)
+  Not read yet, as init has not written them: AGENTS.md (new), .mcp.json (new),
+    .claude/settings.json (new).
   ⓘ 1 analysis limitation(s) — informational, results stay usable but may look more confident than
     they are:
     • [not_configured] .stack-intel/config.toml: no [backend] table: route references are not

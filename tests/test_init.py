@@ -252,6 +252,20 @@ def test_a_dry_run_writes_nothing_and_shows_the_first_findings(
     assert "  docs/broken.md:3: broken link: gone.md" in out
 
 
+def test_a_dry_run_names_the_agent_files_it_has_not_written_and_the_written_run_counts_them(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = readme_only(isolated / "repo")
+    assert init(repo, "--dry-run") == 0
+    out = flat(capsys.readouterr().out)
+    assert "Docs check, against the config init would write: no problems (1 doc, 0 agent files)" in out
+    assert "Not read yet, as init has not written them: AGENTS.md (new)" in out
+    assert init(repo, "--yes") == 0
+    written = flat(capsys.readouterr().out)
+    assert "Not read yet" not in written
+    assert re.search(r"Docs check: no problems \(\d+ docs?, [1-9]\d* agent files?", written), written
+
+
 def test_without_a_terminal_or_yes_the_plan_is_printed_and_nothing_written(
     isolated: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

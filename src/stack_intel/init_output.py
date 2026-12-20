@@ -332,10 +332,16 @@ def _notes_lines(notes: Sequence[str], scratch: str) -> list[str]:
 
 
 def check_lines(
-    checked: doc_check.Checked | doc_check.CannotRun, *, proposed: bool, verbose: bool, scratch: str = ""
+    checked: doc_check.Checked | doc_check.CannotRun,
+    *,
+    proposed: bool,
+    verbose: bool,
+    scratch: str = "",
+    unread: Sequence[str] = (),
 ) -> list[str]:
     """The ``Docs check`` line, its first findings and, when the check is incomplete, why. ``proposed``: the
-    check read the config the run would write, not the one in the repository, from the file ``scratch``."""
+    check read the config the run would write, not the one in the repository, from the file ``scratch``.
+    ``unread``: planned files the check could not read because they are not written yet."""
     from stack_intel import doc_check, doc_presenters
 
     label = "Docs check, against the config init would write" if proposed else "Docs check"
@@ -364,6 +370,8 @@ def check_lines(
             f"incomplete, {plural(problems, 'problem')} so far" if not result.complete else plural(problems, "problem")
         )
     lines = [f"{label}: {verdict} ({inside})"]
+    if unread:
+        lines += wrap(f"Not read yet, as init has not written them: {', '.join(unread)}.", "  ", 4)
     findings, notes = doc_presenters.doc_check_lines(result)
     lines += [f"  {line}" for line in findings[:FINDINGS_SHOWN]]
     if problems > FINDINGS_SHOWN:
