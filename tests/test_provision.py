@@ -95,7 +95,7 @@ def test_a_failed_attempt_names_the_cause_and_is_not_retried(
     assert len(npm.calls) == 2
 
 
-def test_an_install_that_leaves_no_toolchain_does_not_say_installed(
+def test_an_install_that_leaves_no_toolchain_prints_only_the_progress_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     monkeypatch.setattr(setup, "install", lambda *args, **kwargs: None)
@@ -103,7 +103,7 @@ def test_an_install_that_leaves_no_toolchain_does_not_say_installed(
     assert capsys.readouterr().err == f"{PROGRESS}\n"
 
 
-def test_an_install_that_raises_says_it_failed_and_raises(
+def test_an_install_that_raises_prints_only_the_progress_line_and_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     def broken(*args, **kwargs):
