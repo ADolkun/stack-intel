@@ -4272,6 +4272,26 @@ def test_a_type_only_jsdoc_in_a_javascript_declaration_gives_proves_no_receiver_
     assert scan.paths("app/use.ts", 10) == ["/f"]
 
 
+def test_a_function_returning_new_proves_a_receiver_only_for_a_class_it_names(scan_tree) -> None:
+    made = (
+        'import { ItemsClient } from "./items";\n'
+        "class Other {\n  request(url) {}\n}\n"
+        "export function reassigned() {\n  let K = ItemsClient;\n  K = Other;\n  return new K();\n}\n"
+        "/** @type {typeof ItemsClient} */\nconst Typed = Other;\n"
+        "export function typed() {\n  return new Typed();\n}\n"
+        "export function chosen(c) {\n  return new (c ? ItemsClient : Other)();\n}\n"
+        "export const arrow = () => new ItemsClient();\n"
+        "export async function later() {\n  return new ItemsClient();\n}\n"
+    )
+    names = ("reassigned", "typed", "chosen", "arrow", "later")
+    use = f'import {{ {", ".join(names)} }} from "../lib/made";\n' + "".join(
+        f'export const use_{n} = () => {n}().request("/{n}");\n' for n in names
+    )
+    scan = scan_tree(js_items_tree(**{"lib/made.js": made, "app/use.ts": use}), JS_ITEMS_FRONTEND)
+    assert scan.paths("app/use.ts", 5) == ["/arrow"]
+    assert [n for f, n in not_resolved(scan) if f == "frontend/app/use.ts"] == [2, 3, 4, 6]
+
+
 def test_a_prototype_assignment_in_javascript_is_a_reference_to_the_client(scan_tree) -> None:
     use = 'import { ItemsClient } from "../lib/items";\nItemsClient.prototype.request = function (url) {};\n'
     scan = scan_tree(js_items_tree(**{"app/patch.js": use}), JS_ITEMS_FRONTEND)

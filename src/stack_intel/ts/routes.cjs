@@ -1175,7 +1175,7 @@ class RoutesAnalyzer {
       const calleeName = ts.isIdentifier(callee) ? callee : ts.isPropertyAccessExpression(callee) ? callee.name : null;
       for (const d of calleeName ? await this.declsOf(calleeName) : []) {
         const fn = ts.isVariableDeclaration(d) && d.initializer ? unwrap(ts, d.initializer) : d;
-        if (isJavaScriptFile(d) && (ts.isFunctionLike(fn) || ts.isFunctionExpression(fn) || ts.isArrowFunction(fn)) && !returnsOnlyNew(ts, fn)) return true;
+        if (isJavaScriptFile(d) && (ts.isFunctionLike(fn) || ts.isFunctionExpression(fn) || ts.isArrowFunction(fn)) && !(await this.returnsNewClass(fn))) return true;
       }
       return this.isTypedByJsDoc(e.expression, depth + 1);
     }
@@ -1187,6 +1187,32 @@ class RoutesAnalyzer {
       if (ts.isVariableDeclaration(d) && !d.type && d.initializer && (await this.isTypedByJsDoc(d.initializer, depth + 1))) return true;
     }
     return false;
+  }
+
+  // Whether a function returns, and returns only, `new K()` for an identifier `K` whose one declaration is a
+  // class: then what it returns is that class's instance whatever a comment says. `K` may be a variable that is
+  // reassigned, a conditional, or typed in JSDoc, none of which proves a class.
+  async returnsNewClass(fn) {
+    const ts = this.ts;
+    const body = fn.body;
+    if (!body || (fn.modifiers || []).some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) || fn.asteriskToken) return false;
+    const returned = [];
+    if (!ts.isBlock(body)) returned.push(body);
+    else {
+      walkNodes(ts, body, (node) => {
+        if (node !== body && ts.isFunctionLike(node)) return false;
+        if (ts.isReturnStatement(node)) returned.push(node.expression || null);
+        return true;
+      });
+    }
+    if (returned.length === 0) return false;
+    for (const expr of returned) {
+      const made = expr && unwrap(ts, expr);
+      if (!made || !ts.isNewExpression(made) || !ts.isIdentifier(unwrap(ts, made.expression))) return false;
+      const decls = await this.declsOf(unwrap(ts, made.expression));
+      if (decls.length !== 1 || !ts.isClassDeclaration(decls[0])) return false;
+    }
+    return true;
   }
 
   // A JavaScript file's types are comments nothing checks, so a method client's member counts there only through
@@ -4373,25 +4399,6 @@ function isJavaScriptFile(node) {
 function isUncallableType(ts, type) {
   const K = ts.SyntaxKind;
   return Boolean(type) && [K.NumberKeyword, K.StringKeyword, K.BooleanKeyword, K.BigIntKeyword, K.SymbolKeyword, K.NullKeyword, K.UndefinedKeyword, K.VoidKeyword, K.LiteralType, K.TemplateLiteralType].includes(type.kind);
-}
-
-// Whether every value a function returns is a `new` expression, and it returns one.
-function returnsOnlyNew(ts, fn) {
-  const body = fn.body;
-  if (!body) return false;
-  const isNew = (e) => ts.isNewExpression(unwrap(ts, e));
-  if (!ts.isBlock(body)) return isNew(body);
-  let returns = 0;
-  let onlyNew = true;
-  walkNodes(ts, body, (node) => {
-    if (node !== body && ts.isFunctionLike(node)) return false;
-    if (ts.isReturnStatement(node)) {
-      returns++;
-      if (!node.expression || !isNew(node.expression)) onlyNew = false;
-    }
-    return true;
-  });
-  return returns > 0 && onlyNew;
 }
 
 function isModuleExports(ts, node) {
