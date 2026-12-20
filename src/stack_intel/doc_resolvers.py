@@ -3353,23 +3353,20 @@ class CommandResolver:
 
     def _bun_built_in(self, draft: Draft, mention: CommandMention) -> Draft:
         """``bun lint`` and ``bun compile``: the script when there is one, else the built-in Bun 1.5 added,
-        which only a declared Bun of 1.5 or later runs. A declared older Bun leaves the script reading as it
-        is; ``--no-script`` asks for the built-in, which that Bun does not have."""
-        forced = mention.bun_built_in == "forced"
-        if not forced:
-            draft = self._package_command(draft, mention)
-            if draft.status == "ok":
-                return draft
+        which only a declared Bun of 1.5 or later runs. Before 1.5 ``--no-script`` is an ignored flag, so
+        the forced form reads as the bare one there."""
+        draft = self._package_command(draft, mention)
+        if draft.status in ("ok", "skipped"):
+            return draft
         name = mention.name
         era, source = self._declared_bun(draft.doc, mention)
+        forced = mention.bun_built_in == "forced"
         if era == "new":
             return draft.set("ok", f"{source}, which has the built-in `bun {name}`", checked=True)
-        if era == "old":
-            if not forced:
-                return draft
-            return draft.set("missing", f"{source}; `bun --no-script {name}` needs the built-in Bun 1.5 added")
-        if forced:
+        if forced and era == "unknown":
             return draft.set("ok", f"`bun --no-script {name}` runs the built-in of Bun 1.5 and later", checked=True)
+        if era == "old":
+            return draft
         return draft.set(
             "not_checked",
             f"`bun {name}` runs the script of that name and, from Bun 1.5 on, the built-in; {source}",
@@ -3385,8 +3382,13 @@ class CommandResolver:
                 directories[directory] = None
         found: list[tuple[str, str]] = []
         for directory in directories:
-            for file in BUN_VERSION_FILES:
-                rel = posixpath.join(directory, file)
+            names = dict.fromkeys(
+                (
+                    *(posixpath.join(directory, file) for file in BUN_VERSION_FILES),
+                    *self.ctx.mise_configs.get(directory, ()),
+                )
+            )
+            for rel in names:
                 if rel not in self.ctx.repo.tracked:
                     continue
                 declared = self.bun(rel)

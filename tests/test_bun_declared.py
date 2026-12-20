@@ -90,3 +90,9 @@ def test_a_mise_config_declares_bun_under_tools(name: str) -> None:
     ]:
         assert _read(name, text) == tuple(BunDeclaration(f"{name} tools.bun", spec) for spec in specs)
     assert isinstance(_read(name, "[tools"), Unreadable)
+
+
+@pytest.mark.parametrize("name", [".prototools", ".proto/.prototools"])
+def test_a_prototools_file_declares_bun_at_the_top_level(name: str) -> None:
+    assert _read(name, 'node = "24"\nbun = "1.5.0"\n') == (BunDeclaration(f"{name} bun", "1.5.0"),)
+    assert _read(name, 'node = "24"\n') == ()

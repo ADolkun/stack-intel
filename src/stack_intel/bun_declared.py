@@ -3,7 +3,9 @@
 1.5.0 on, its own built-in command when there is none.
 
 Read: ``packageManager`` and ``engines.bun`` of a package.json, ``.bun-version``,
-``bun`` under ``[tools]`` of a mise config, and ``bun`` in ``.tool-versions``."""
+``bun`` under ``[tools]`` of a mise config, ``bun`` in ``.tool-versions`` and in a
+``.prototools``: every file a version manager reads (``ts_bridge.VERSION_MANAGER_FILES``)
+that can name a Bun, and mise's ``conf.d`` and ``mise.<env>.toml`` files."""
 
 from __future__ import annotations
 
@@ -14,8 +16,9 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from stack_intel.definition_files import Unreadable, toml_from_bytes, unreadable
+from stack_intel.ts_bridge import VERSION_MANAGER_FILES
 
-BUN_VERSION_FILES = ("package.json", ".bun-version", "mise.toml", ".mise.toml", ".config/mise.toml", ".tool-versions")
+BUN_VERSION_FILES = tuple(f for f in VERSION_MANAGER_FILES if f not in ("mise.lock", ".node-version", ".nvmrc"))
 BUILT_IN_SINCE = (1, 5, 0)
 
 Era = Literal["new", "old", "span"]
@@ -47,7 +50,9 @@ def bun_declarations_from_bytes(rel: str, data: bytes) -> tuple[BunDeclaration, 
     if name == ".tool-versions":
         return _from_tool_versions(rel, text)
     parsed = toml_from_bytes(rel, data)
-    return parsed if isinstance(parsed, Unreadable) else _from_mise(rel, parsed)
+    if isinstance(parsed, Unreadable):
+        return parsed
+    return _from_proto(rel, parsed) if name == ".prototools" else _from_mise(rel, parsed)
 
 
 def _from_manifest(rel: str, manifest: Any) -> tuple[BunDeclaration, ...]:
@@ -70,6 +75,11 @@ def _from_tool_versions(rel: str, text: str) -> tuple[BunDeclaration, ...]:
         if words[:1] == ["bun"]:
             out.extend(BunDeclaration(rel, word) for word in words[1:])
     return tuple(out)
+
+
+def _from_proto(rel: str, parsed: dict[str, Any]) -> tuple[BunDeclaration, ...]:
+    spec = parsed.get("bun")
+    return (BunDeclaration(f"{rel} bun", spec),) if isinstance(spec, str) else ()
 
 
 def _from_mise(rel: str, parsed: dict[str, Any]) -> tuple[BunDeclaration, ...]:

@@ -84,7 +84,7 @@ class CommandMention:
     word may be a recipe or task.
     ``bun_built_in``: ``bun lint`` and ``bun compile``, which run a package.json script first and, from Bun 1.5,
     a built-in command when there is none (``optional``); ``bun --no-script`` of either runs the built-in
-    only (``forced``).
+    from Bun 1.5 on and is the bare command before (``forced``).
     """
 
     runner: Runner
@@ -1373,6 +1373,7 @@ _BUN_COMMANDS = frozenset(
 )
 # Built-in commands Bun 1.5 added that a package.json script of the same name still wins over.
 _BUN_LATE_BUILT_INS = frozenset({"lint", "compile"})
+_BUN_FORCED_REASON = "Bun before 1.5 ignores --no-script and runs a script, file or package binary of that name"
 _BUN_REASON = (
     "bun runs a script, then a source file (also X.ts or X/index.ts), then a package binary, "
     "then (for bun run) a system command"
@@ -1585,7 +1586,8 @@ def _bun(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMentio
         ):
             args.unknown = args.unknown or "--no-script"
         else:
-            return [replace(_named("bun", command, args.directory, text), bun_built_in="forced")]
+            mention = _named("bun", command, args.directory, text, "unproven", _BUN_FORCED_REASON)
+            return [replace(mention, bun_built_in="forced")]
     if args.parallel:
         names = [word for word in takewhile(lambda word: word != "--", words[index:]) if not word.startswith("-")]
     else:

@@ -934,15 +934,16 @@ def test_the_working_directories_are_the_named_one_or_the_root_the_doc_and_the_f
     assert resolver._working_directories("docs/a.md", missing) == ()
 
 
+FORCED_REASON = "Bun before 1.5 ignores --no-script and runs a script, file or package binary of that name"
+
+
 def _declares(rel: str, spec: str) -> tuple[BunDeclaration, ...]:
     return (BunDeclaration(f"{rel} packageManager", spec),)
 
 
 def _built_in(resolver: CommandResolver, name: str, kind: Literal["optional", "forced"]) -> Draft:
     text = f"bun --no-script {name}" if kind == "forced" else f"bun {name}"
-    mention = CommandMention(
-        "bun", name, None, text, "check" if kind == "forced" else "unproven", None if kind == "forced" else "why"
-    )
+    mention = CommandMention("bun", name, None, text, "unproven", FORCED_REASON if kind == "forced" else "why")
     return _command(resolver, dataclasses.replace(mention, bun_built_in=kind))
 
 
@@ -952,8 +953,8 @@ def _built_in(resolver: CommandResolver, name: str, kind: Literal["optional", "f
     [
         ("bun@1.5.0", "ok", "ok"),
         ("bun@1.6.2+sha512.abc", "ok", "ok"),
-        ("bun@1.4.5", "not_checked", "missing"),
-        ("bun@1.4", "not_checked", "missing"),
+        ("bun@1.4.5", "not_checked", "not_checked"),
+        ("bun@1.4", "not_checked", "not_checked"),
         ("bun@1", "not_checked", "ok"),
         (None, "not_checked", "ok"),
     ],
@@ -976,9 +977,7 @@ def test_the_reasons_name_the_declaration_and_the_two_readings(tmp_path: Path) -
     assert _built_in(new, "lint", "optional").detail == (
         "package.json packageManager says Bun 1.5.0, which has the built-in `bun lint`"
     )
-    assert _built_in(old, "lint", "forced").detail == (
-        "package.json packageManager says Bun 1.4.5; `bun --no-script lint` needs the built-in Bun 1.5 added"
-    )
+    assert _built_in(old, "lint", "forced").detail == FORCED_REASON
     assert _built_in(old, "lint", "optional").detail == "why"
     assert _built_in(none, "lint", "optional").detail == (
         "`bun lint` runs the script of that name and, from Bun 1.5 on, the built-in; "
@@ -1040,13 +1039,71 @@ def test_the_declared_bun_is_read_from_the_places_the_command_runs_and_above(tmp
     }
     resolver = _resolver(ctx, bun=bun)
     web = dataclasses.replace(
-        CommandMention("bun", "lint", "web", "cd web && bun --no-script lint"), bun_built_in="forced"
+        CommandMention("bun", "lint", "web", "cd web && bun --no-script lint", "unproven", FORCED_REASON),
+        bun_built_in="forced",
     )
     api = dataclasses.replace(
-        CommandMention("bun", "lint", "api", "cd api && bun --no-script lint"), bun_built_in="forced"
+        CommandMention("bun", "lint", "api", "cd api && bun --no-script lint", "unproven", FORCED_REASON),
+        bun_built_in="forced",
     )
-    assert (_command(resolver, web).status, _command(resolver, api).status) == ("ok", "missing")
+    assert (_command(resolver, web).status, _command(resolver, api).status) == ("ok", "not_checked")
     web_bare = dataclasses.replace(
         CommandMention("bun", "lint", "web", "cd web && bun lint", "unproven", "why"), bun_built_in="optional"
     )
     assert _command(resolver, web_bare).status == "not_checked"
+
+
+@pytest.mark.parametrize("kind", ["optional", "forced"])
+def test_a_declared_older_bun_runs_the_script_and_never_proves_the_command_missing(
+    tmp_path: Path, kind: Literal["optional", "forced"]
+) -> None:
+    ctx = _context(tmp_path, ["package.json"])
+    old = _declares("package.json", "1.4.5")
+    defined = _built_in(_resolver(ctx, scripts={"": frozenset({"lint"})}, bun={"package.json": old}), "lint", kind)
+    undefined = _built_in(_resolver(ctx, bun={"package.json": old}), "lint", kind)
+    assert (defined.status, defined.target) == ("ok", "package.json")
+    assert (undefined.status, undefined.checked) == ("not_checked", False)
+
+
+def test_a_mise_config_and_tool_versions_that_disagree_leave_bun_lint_not_checked(tmp_path: Path) -> None:
+    ctx = _context(tmp_path, [".config/mise/config.toml", ".tool-versions", "mise.dev.toml", "mise/conf.d/bun.toml"])
+    bun = {
+        ".config/mise/config.toml": (BunDeclaration(".config/mise/config.toml tools.bun", "1.5.0"),),
+        ".tool-versions": (BunDeclaration(".tool-versions", "1.4.5"),),
+    }
+    disagree = _resolver(ctx, bun=bun)
+    draft = _built_in(disagree, "lint", "optional")
+    assert (draft.status, draft.detail) == (
+        "not_checked",
+        "`bun lint` runs the script of that name and, from Bun 1.5 on, the built-in; "
+        ".config/mise/config.toml tools.bun says Bun 1.5.0; .tool-versions says Bun 1.4.5, "
+        "which does not settle whether it is 1.5 or later",
+    )
+    only_mise = _resolver(ctx, bun={".config/mise/config.toml": bun[".config/mise/config.toml"]})
+    assert _built_in(only_mise, "lint", "optional").status == "ok"
+    env_file = _resolver(
+        ctx,
+        bun={
+            **bun,
+            ".tool-versions": (),
+            "mise.dev.toml": (BunDeclaration("mise.dev.toml tools.bun", "1.4.5"),),
+        },
+    )
+    assert _built_in(env_file, "lint", "optional").status == "not_checked"
+    conf_d = _resolver(
+        ctx,
+        bun={
+            ".config/mise/config.toml": bun[".config/mise/config.toml"],
+            "mise/conf.d/bun.toml": (BunDeclaration("mise/conf.d/bun.toml tools.bun", "1.4.5"),),
+        },
+    )
+    assert _built_in(conf_d, "lint", "optional").status == "not_checked"
+
+
+@pytest.mark.parametrize("kind", ["optional", "forced"])
+def test_a_directory_the_repository_lacks_skips_bun_lint(tmp_path: Path, kind: Literal["optional", "forced"]) -> None:
+    ctx = _context(tmp_path, ["package.json"])
+    resolver = _resolver(ctx, bun={"package.json": _declares("package.json", "1.5.0")})
+    mention = CommandMention("bun", "lint", "nope", "bun --cwd nope lint", "unproven", "why")
+    draft = _command(resolver, dataclasses.replace(mention, bun_built_in=kind))
+    assert (draft.status, draft.detail) == ("skipped", "no package.json in nope")

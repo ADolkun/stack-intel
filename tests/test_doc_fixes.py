@@ -392,13 +392,6 @@ def test_an_unknown_command_names_the_file_to_define_it_in(tmp_path: Path) -> No
     }
 
 
-def test_the_built_in_of_bun_1_5_asked_of_an_older_bun_says_what_to_do(tmp_path: Path) -> None:
-    docs = {"package.json": '{"packageManager": "bun@1.4.5", "scripts": {"build": "x"}}\n'}
-    assert fixes(tmp_path, "`bun --no-script lint`\n", docs=docs) == {
-        "bun --no-script lint": "use Bun 1.5 or later, or define lint in package.json and run it as `bun run lint`"
-    }
-
-
 def test_node_and_file_runs_name_what_to_run_or_create(tmp_path: Path) -> None:
     docs = {"package.json": '{"scripts": {"lint": "x", "build": "y"}}\n', "tools/notes.txt": ""}
     text = "`node --run biuld` `node --run deploy` `cd tools && node server.js` `cd tools && uv run tool.py`\n"
