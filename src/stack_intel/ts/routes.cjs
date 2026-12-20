@@ -829,23 +829,23 @@ class RoutesAnalyzer {
     const out = new Set();
     if (depth > this.req.limits.max_eval_depth) return out;
     const e = unwrap(ts, expr);
-    const add = async (x) => {
+    const addClassesOf = async (x) => {
       for (const c of await this.instanceClasses(x, depth + 1)) out.add(c);
     };
     if (ts.isNewExpression(e)) {
       const target = unwrap(ts, e.expression);
       if (ts.isIdentifier(target)) for (const d of await this.declsOf(target)) out.add(d);
-      else await add(target);
+      else await addClassesOf(target);
     } else if (ts.isConditionalExpression(e)) {
-      await add(e.whenTrue);
-      await add(e.whenFalse);
+      await addClassesOf(e.whenTrue);
+      await addClassesOf(e.whenFalse);
     } else if (ts.isBinaryExpression(e) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(e.operatorToken.kind)) {
-      await add(e.left);
-      await add(e.right);
+      await addClassesOf(e.left);
+      await addClassesOf(e.right);
     } else if (ts.isIdentifier(e)) {
       for (const d of await this.declsOf(e)) {
         if (ts.isClassDeclaration(d)) out.add(d);
-        else if (ts.isVariableDeclaration(d) && d.initializer && this.isConstDeclaration(d)) await add(d.initializer);
+        else if (ts.isVariableDeclaration(d) && d.initializer && this.isConstDeclaration(d)) await addClassesOf(d.initializer);
       }
     }
     return out;
@@ -1787,7 +1787,8 @@ class RoutesAnalyzer {
       const inner = unwrap(ts, e.expression);
       if (ts.isNewExpression(inner) && ts.isIdentifier(inner.expression) && inner.expression.text === "Promise") {
         const arg = inner.typeArguments && inner.typeArguments[0];
-        return Boolean(arg) && this.isPlatformType(arg);
+        if (!arg) return false;
+        return this.isPlatformType(arg);
       }
     }
     if (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAwaitExpression(e) || ts.isNewExpression(e)) {
