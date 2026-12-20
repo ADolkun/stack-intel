@@ -111,7 +111,7 @@ An illustration that is not a real file gets a placeholder (`<path>`) or an exam
 ```
 $ stack-intel doc-check
 docs/items.md:7: route not found: POST /items/import (only /api/items/{item_id} fits, by a word in a parameter). Fix: only /api/items/{item_id} fits, by filling {item_id} with a word; write a value or the template
-doc-check: 1 finding in 2 docs (7 references, 6 checked; not checked: 1 skipped); 0 agent files (0 references, 0 findings)
+doc-check: 1 finding in 2 docs (7 references, 6 checked); 0 agent files (0 references, 0 findings)
 ```
 
 ## Docs sites

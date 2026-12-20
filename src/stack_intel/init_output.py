@@ -361,7 +361,7 @@ def check_lines(
         counts.insert(0, plural(result.doc_count, "doc"))
     inside = ", ".join(counts)
     if verbose:
-        inside += f"; {doc_check.references_text(result)}"
+        inside += f"; {doc_check.references_text(result, breakdown=True)}"
     if not result.docs_configured:
         inside += "; the config has no [docs]"
     problems = len(result.findings)

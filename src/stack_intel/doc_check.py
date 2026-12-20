@@ -96,18 +96,32 @@ class CannotRun:
     exc: BaseException | None = None
 
 
-_UNCHECKED_ORDER = ("not_checked", "unresolved", "skipped", "historical", "ignored")
+# The references that are not checked, by status: one plain label each, in the order the breakdown lists them.
+# An unchecked ``ok`` is a symbol the check found but whose verdict it does not rest on.
+_UNCHECKED_LABELS = {
+    "not_checked": "could not be checked (reason in --json)",
+    "unresolved": "mentions found nowhere (not proven missing)",
+    "skipped": "skipped by design (external links, examples)",
+    "historical": "mentioned in history sections (changelogs, removals)",
+    "ignored": "ignored by config",
+    "ok": "names found in the code",
+}
 
 
-def references_text(result: doc_queries.DocCheck) -> str:
-    """``8 references, 6 checked``, then what the ones not checked are: ``; not checked: 1 not_checked, 1 skipped``.
-    An unchecked ``ok`` is a Tier B symbol, which passes without deciding the verdict."""
+def references_text(result: doc_queries.DocCheck, *, breakdown: bool = False) -> str:
+    """``8 references, 6 checked, 1 could not be checked``: the last clause counts the ``not_checked`` ones and is
+    left out when there are none. ``breakdown``: every status of the references not checked, in plain words."""
     text = f"{result.reference_count} references, {result.checked_count} checked"
-    unchecked = {("Tier B" if status == "ok" else status): n for status, n in result.unchecked.items() if n}
-    rest = sorted(name for name in unchecked if name not in _UNCHECKED_ORDER and name != "Tier B")
-    order = [*_UNCHECKED_ORDER, "Tier B", *rest]
-    parts = [f"{unchecked[name]} {name}" for name in order if name in unchecked]
-    return f"{text}; not checked: {', '.join(parts)}" if parts else text
+    if not breakdown:
+        could_not = result.unchecked.get("not_checked", 0)
+        return f"{text}, {could_not} could not be checked" if could_not else text
+    rest = sorted(status for status in result.unchecked if status not in _UNCHECKED_LABELS)
+    parts = [
+        f"{result.unchecked[status]} {_UNCHECKED_LABELS.get(status, status.replace('_', ' '))}"
+        for status in (*_UNCHECKED_LABELS, *rest)
+        if result.unchecked.get(status)
+    ]
+    return f"{text}; the others: {', '.join(parts)}" if parts else text
 
 
 def summary(result: doc_queries.DocCheck) -> str:

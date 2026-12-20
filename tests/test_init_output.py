@@ -6,6 +6,7 @@ from __future__ import annotations
 import builtins
 import re
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -188,9 +189,22 @@ def test_verbose_adds_the_reference_counts() -> None:
 def test_verbose_says_what_the_references_not_checked_are() -> None:
     lines = init_output.check_lines(checked(unchecked=10), proposed=False, verbose=True)
     assert lines[1] == (
-        "Docs check: no problems (3 docs, 2 agent files; 40 references, 30 checked; "
-        "not checked: 1 not_checked, 9 skipped)"
+        "Docs check: no problems (3 docs, 2 agent files; 40 references, 30 checked; the others: "
+        "1 could not be checked (reason in --json), 9 skipped by design (external links, examples))"
     )
+
+
+def test_the_breakdown_has_one_plain_label_for_each_status() -> None:
+    every = {"ok": 7, "unresolved": 6, "not_checked": 5, "skipped": 4, "historical": 3, "ignored": 2}
+    result = replace(checked().result, reference_count=40, checked_count=13, unchecked=every)
+    text = doc_check.references_text(result, breakdown=True)
+    assert text == (
+        "40 references, 13 checked; the others: 5 could not be checked (reason in --json), "
+        "6 mentions found nowhere (not proven missing), 4 skipped by design (external links, examples), "
+        "3 mentioned in history sections (changelogs, removals), 2 ignored by config, 7 names found in the code"
+    )
+    assert doc_check.references_text(result) == "40 references, 13 checked, 5 could not be checked"
+    assert doc_check.references_text(replace(result, unchecked={"skipped": 3})) == "40 references, 13 checked"
 
 
 def test_a_check_that_did_not_run_says_why() -> None:

@@ -226,7 +226,8 @@ def test_the_summary_says_what_the_references_not_checked_are(repo: Path) -> Non
     assert code == 0, out + err
     counts = json.loads(out)["reference_counts"]["link"]
     assert counts["not_checked"] == 1 and counts["skipped"] == 1
-    assert "checked; not checked: 1 not_checked, 1 skipped); " in err.splitlines()[-1]
+    assert "checked, 1 could not be checked); " in err.splitlines()[-1]
+    assert "skipped" not in err.splitlines()[-1] and "Tier B" not in err
 
 
 def test_a_summary_with_every_reference_checked_has_no_not_checked_clause(repo: Path) -> None:
@@ -916,8 +917,7 @@ def test_an_agents_only_config_checks_the_agent_files(tmp_path: Path) -> None:
     code, out, err = check(root, FakeAnalyzers())
     assert (code, out) == (0, ""), err
     assert err.splitlines()[-1] == (
-        "doc-check: 0 findings in 2 agent files (2 references, 1 checked; not checked: 1 unresolved); "
-        "docs not configured"
+        "doc-check: 0 findings in 2 agent files (2 references, 1 checked); docs not configured"
     )
     write(root / ".claude" / "rules" / "api.md", API_RULE.replace("backend/**", "backend/gone/**"))
     code, out, _ = check(root, FakeAnalyzers())
