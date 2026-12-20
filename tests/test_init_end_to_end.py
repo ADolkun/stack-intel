@@ -108,7 +108,7 @@ def machine(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(cache))
     monkeypatch.setattr(repo_init, "_interactive", lambda: False)
     monkeypatch.setattr(launcher, "running_version", lambda: "1.0.0")
-    monkeypatch.setattr(launcher, "prove", lambda value: None)
+    monkeypatch.setattr(launcher, "prove", lambda value: launcher.Proof())
     lefthook = tmp_path / "bin" / "lefthook"
     write(lefthook, f'#!/bin/sh\necho "$*" >> {tmp_path / "lefthook.log"}\n')
     lefthook.chmod(0o755)

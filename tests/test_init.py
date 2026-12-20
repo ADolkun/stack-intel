@@ -114,7 +114,7 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "cache"))
     monkeypatch.setattr(repo_init, "_interactive", lambda: False)
     monkeypatch.setattr(launcher, "running_version", lambda: "1.0.0")
-    monkeypatch.setattr(launcher, "prove", lambda value: None)
+    monkeypatch.setattr(launcher, "prove", lambda value: launcher.Proof())
     # The core's behaviour, with the one piece that is not launched; the others have tests of their own.
     monkeypatch.setattr(repo_wiring, "PIECES", (repo_wiring.AgentsPiece(),))
     return tmp_path
@@ -329,8 +329,7 @@ def test_progress_and_timings_go_to_standard_error_and_leave_standard_output_as_
     assert "stack-intel init: checking that the latest release starts" not in first.out
     assert "timings:" not in first.out + first.err
     progress = [line for line in first.err.splitlines() if line.startswith("stack-intel init: ")]
-    assert progress[0].startswith("stack-intel init: checking that the latest release starts (the first run")
-    assert re.fullmatch(r"stack-intel init: stack-intel 1\.0\.1 started in \d+\.\d s", progress[1])
+    assert progress == ["stack-intel init: checking that the latest release starts (a first run downloads it)…"]
     phases = _timed_phases(second.err)
     assert phases[: len(INIT_PHASES)] == INIT_PHASES, "each phase once, in order"
     assert "agent report" in phases[len(INIT_PHASES) : -1], "the first check's own phases, after it"

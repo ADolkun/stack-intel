@@ -49,7 +49,12 @@ class Release:
         self.proved: list[str] = []
         monkeypatch.setattr(launcher, "running_version", lambda: self.version)
         monkeypatch.setattr(launcher, "python_for", lambda root, config: self.python)
-        monkeypatch.setattr(launcher, "prove", lambda value: self.proved.append(value.text))
+
+        def prove(value: Launcher) -> launcher.Proof:
+            self.proved.append(value.text)
+            return launcher.Proof()
+
+        monkeypatch.setattr(launcher, "prove", prove)
 
 
 @pytest.fixture
@@ -349,7 +354,7 @@ def test_a_repository_without_docs_gets_an_agents_only_config(
 def test_without_a_launcher_the_table_has_none_and_says_so(
     release: Release, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(launcher, "prove", lambda value: "uvx is not on PATH")
+    monkeypatch.setattr(launcher, "prove", lambda value: launcher.Proof("uvx is not on PATH"))
     repo = repo_with(tmp_path)
     out = set_up_twice(repo, capsys)
     assert agents_table(repo) == ("stack-intel", "cli")

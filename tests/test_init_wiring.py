@@ -48,7 +48,7 @@ class Release:
         self.python = launcher.BASE
         monkeypatch.setattr(launcher, "running_version", lambda: self.version)
         monkeypatch.setattr(launcher, "python_for", lambda root, config: self.python)
-        monkeypatch.setattr(launcher, "prove", lambda value: None)
+        monkeypatch.setattr(launcher, "prove", lambda value: launcher.Proof())
 
 
 @pytest.fixture

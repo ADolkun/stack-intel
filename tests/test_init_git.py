@@ -48,7 +48,7 @@ class Machine:
         self.monkeypatch = monkeypatch
         monkeypatch.setattr(launcher, "running_version", lambda: self.version)
         monkeypatch.setattr(launcher, "python_for", lambda root, config: self.python)
-        monkeypatch.setattr(launcher, "prove", lambda value: None)
+        monkeypatch.setattr(launcher, "prove", lambda value: launcher.Proof())
         fake(self.bin / "uvx", f'echo "$*" >> {self.uvx_log}\nexit 1\n')
         fake(self.bin / "lefthook", f'[ "$1" != install ] || echo "$PWD $*" >> {self.lefthook_log}\n')
         self.use_path(f"{self.bin}:/usr/bin:/bin")

@@ -19,14 +19,13 @@ import dataclasses
 import os
 import shutil
 import subprocess
-import sys
 import threading
-import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from stack_intel import setup, ts_bridge
+from stack_intel.terminal import progress
 from stack_intel.ts_bridge import Toolchain, ToolchainProblem
 
 NO_AUTO_ENV = "STACK_INTEL_NO_AUTO_SETUP"
@@ -109,18 +108,9 @@ def find_toolchain(
             daemon=True,
         ).start()
     elif owner:
-        print(f"stack-intel: installing TypeScript into {target} (first use, one time)", file=sys.stderr)
-        started = time.perf_counter()
-        installed = False
-        try:
+        with progress("stack-intel: installing TypeScript (first use, one time)"):
             _install(attempt, env, which, run, repo_root, frontend_root)
-            found = probe() if attempt.failure is None else _failed(toolchain, problem, attempt.failure)
-            installed = found.available
-            return found
-        finally:
-            took = f"{time.perf_counter() - started:.1f} s"
-            done = f"installed in {took}" if installed else f"install failed after {took}"
-            print(f"stack-intel: TypeScript {done}", file=sys.stderr)
+            return probe() if attempt.failure is None else _failed(toolchain, problem, attempt.failure)
     elif not background:
         attempt.done.wait()
     if not attempt.done.is_set():

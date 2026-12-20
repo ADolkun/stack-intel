@@ -6,7 +6,6 @@ from __future__ import annotations
 import importlib.metadata
 import json
 import os
-import re
 import subprocess
 import tomllib
 from collections.abc import Sequence
@@ -777,17 +776,13 @@ NOT_STARTED = (
     "the newest release does not start with uvx -p 3.14: No solution found when resolving tool "
     "dependencies: Because attrs==21.1.0 was yanked"
 )
-DID_NOT_START = r"stack-intel init: the latest release did not start after \d+\.\d s; the reason is below"
-CHECKING = (
-    "stack-intel init: checking that the latest release starts (the first run downloads it and its locked "
-    "dependencies)…"
-)
+CHECKING = "stack-intel init: checking that the latest release starts (a first run downloads it)…"
 
 
 def proof_lines(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], value: Launcher
-) -> tuple[str | None, str, list[str]]:
-    """``prove``'s answer, what it had printed on standard error when ``FETCH`` started, and every line it
+) -> tuple[launcher.Proof, str, list[str]]:
+    """``prove``'s proof, what it had printed on standard error when ``FETCH`` started, and every line it
     printed there. Standard output stays empty."""
     run = subprocess.run
     before: list[str] = []
@@ -797,28 +792,21 @@ def proof_lines(
         return run(*args, **kwargs)
 
     monkeypatch.setattr(launcher.subprocess, "run", fetch)
-    error = launcher.prove(value)
+    proof = launcher.prove(value)
     captured = capsys.readouterr()
     assert captured.out == ""
     [printed] = before
-    return error, printed, (printed + captured.err).splitlines()
-
-
-def took(line: str, pattern: str) -> float:
-    match = re.fullmatch(pattern.replace("(?P<s>)", r"(?P<s>\d+\.\d) s"), line)
-    assert match is not None, line
-    return float(match["s"])
+    return proof, printed, (printed + captured.err).splitlines()
 
 
 def test_the_proof_fetches_the_newest_release_once(
     fake_uvx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    proof_env(monkeypatch, fake_uvx, tmp_path, SLEEP="0.2")
-    error, printed, lines = proof_lines(monkeypatch, capsys, P)
-    assert error is None
+    proof_env(monkeypatch, fake_uvx, tmp_path)
+    proof, printed, lines = proof_lines(monkeypatch, capsys, P)
+    assert (proof.error, proof.unlocked) == (None, False)
     assert printed == f"{CHECKING}\n", "said before the download starts"
-    assert lines[0] == CHECKING and len(lines) == 2
-    assert took(lines[1], r"stack-intel init: stack-intel 1\.0\.1 started in (?P<s>)") >= 0.4
+    assert lines == [CHECKING]
     assert fake_uvx_script.calls(tmp_path / "uvx.log") == [
         fake_uvx_script.learn_call("3.15"),
         "-p 3.15 stack-intel[locked]==1.0.1 --version",
@@ -829,51 +817,65 @@ def test_the_proof_fetches_the_newest_release_once(
 def test_a_proof_whose_locked_set_cannot_install_records_the_version(
     fake_uvx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    proof_env(monkeypatch, fake_uvx, tmp_path, LOCKED_FAILS="1", SLEEP="0.1")
-    error, printed, lines = proof_lines(monkeypatch, capsys, L)
-    assert error is None
+    proof_env(monkeypatch, fake_uvx, tmp_path, LOCKED_FAILS="1")
+    proof, printed, lines = proof_lines(monkeypatch, capsys, L)
+    assert (proof.error, proof.unlocked) == (None, True)
     assert printed == f"{CHECKING}\n"
-    assert took(lines[-1], r"stack-intel init: stack-intel 1\.0\.1 started in (?P<s>) \(unlocked\)") >= 0.3
+    assert lines == [CHECKING]
     assert (tmp_path / "cache" / "latest-3.14").read_text() == "1.0.1 unlocked\n"
+
+
+def test_choose_notes_an_unlocked_proof(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    repo = committed_repo(tmp_path / "repo", {"README.md": "# Shop\n"})
+    monkeypatch.setattr(launcher, "prove", lambda value: launcher.Proof(unlocked=True))
+    choice = launcher.choose(repo, list_repo_files(repo), None)
+    assert choice.launcher == L
+    assert choice.reason == ""
+    assert choice.notes == (launcher.UNLOCKED_NOTE,)
 
 
 def test_the_proof_says_uv_offline_stops_it(fake_uvx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     proof_env(monkeypatch, fake_uvx, tmp_path, UV_OFFLINE="true")
-    assert launcher.prove(L) == "UV_OFFLINE is set, so the newest release cannot be learned; unset it for init"
+    assert launcher.prove(L) == launcher.Proof(
+        error="UV_OFFLINE is set, so the newest release cannot be learned; unset it for init"
+    )
 
 
 def test_a_failed_proof_gives_uvs_error(
     fake_uvx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    proof_env(monkeypatch, fake_uvx, tmp_path, FAILS="1", FAIL_MESSAGE=YANKED, SLEEP="0.1")
-    error, printed, lines = proof_lines(monkeypatch, capsys, L)
-    assert error == (
+    proof_env(monkeypatch, fake_uvx, tmp_path, FAILS="1", FAIL_MESSAGE=YANKED)
+    proof, printed, lines = proof_lines(monkeypatch, capsys, L)
+    assert proof.error == (
         "No solution found when resolving tool dependencies: Because attrs==21.1.0 was yanked (reason: broken)"
         " and stack-intel[locked]==1.0.0 depends on it, we can conclude that stack-intel[locked]==1.0.0 cannot"
         " be used."
     )
+    assert proof.unlocked is False
     assert printed == f"{CHECKING}\n"
-    assert lines[1:] == [lines[-1]]
-    assert took(lines[-1], DID_NOT_START.replace(r"\d+\.\d s", "(?P<s>)")) >= 0.1
+    assert lines == [CHECKING]
 
 
 def test_a_proof_that_cannot_start_prints_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("PATH", str(tmp_path))
-    assert launcher.prove(L) is not None
+    assert launcher.prove(L).error is not None
     assert capsys.readouterr() == ("", "")
 
 
 def test_the_proof_skips_uvs_warnings(fake_uvx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     message = "warning: `VIRTUAL_ENV=x` does not match\nerror: Failed to fetch: `https://pypi.org/simple/x/`"
     proof_env(monkeypatch, fake_uvx, tmp_path, FAILS="1", FAIL_MESSAGE=message)
-    assert launcher.prove(L) == "error: Failed to fetch: `https://pypi.org/simple/x/`"
+    assert launcher.prove(L) == launcher.Proof(error="error: Failed to fetch: `https://pypi.org/simple/x/`")
 
 
 def test_without_uvx_the_proof_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PATH", str(tmp_path))
-    assert launcher.prove(L) == "uv or uvx is not on PATH (install uv: https://docs.astral.sh/uv/)"
+    assert launcher.prove(L) == launcher.Proof(
+        error="uv or uvx is not on PATH (install uv: https://docs.astral.sh/uv/)"
+    )
 
 
 def test_requires_python_admits_base() -> None:
@@ -1247,14 +1249,19 @@ def test_a_launcher_that_does_not_start_skips_only_the_launched_pieces(
     capsys: pytest.CaptureFixture[str],
     args: tuple[str, ...],
 ) -> None:
-    """uv's error is said once, on standard output, below the line on standard error that points to it."""
+    """uv's error is said once, on standard output."""
     monkeypatch.setenv("FAILS", "1")
     monkeypatch.setenv("FAIL_MESSAGE", YANKED)
     repo = repo_with_readme(tmp_path)
     init(repo, *args)
     out, err = capsys.readouterr()
     assert f"Skipped\n  mcp: {NOT_STARTED}" in out
-    assert re.fullmatch(DID_NOT_START, err.splitlines()[1])
+    lines = err.splitlines()
+    assert lines[0] == CHECKING
+    if args == ():
+        assert lines[1:] == ["stack-intel init: not a terminal; pass --yes to write this, or --dry-run to preview"]
+    else:
+        assert lines == [CHECKING]
     assert (out + err).count("attrs==21.1.0 was yanked") == 1
     assert not (repo / ".mcp.json").exists()
     if args == ("--yes",):
@@ -1273,7 +1280,7 @@ def test_a_launcher_that_does_not_start_is_noted_when_no_piece_is_skipped_for_it
     assert "  mcp: --skip" in out
     notes = out[out.index("\nNotes\n") :]
     assert f"  {NOT_STARTED[0].upper()}{NOT_STARTED[1:]}" in notes
-    assert re.fullmatch(DID_NOT_START, err.splitlines()[1])
+    assert err.splitlines() == [CHECKING]
     assert (out + err).count("attrs==21.1.0 was yanked") == 1
 
 

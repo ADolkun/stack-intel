@@ -26,8 +26,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
-import time
 import tomllib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -43,7 +41,7 @@ from stack_intel.config import DEFAULT_LAUNCHER, INIT_COMMAND, Config
 from stack_intel.file_reads import read_regular_file
 from stack_intel.newest_release import RECORD_PREFIX
 from stack_intel.repo_files import RepoFiles
-from stack_intel.terminal import printable
+from stack_intel.terminal import progress
 from stack_intel.toolchain_pins import normalized_name
 
 PACKAGE = "stack-intel"
@@ -634,50 +632,45 @@ def python_for(root: Path, config: Config | None) -> str:
     return f"{declared[0]}.{declared[1]}"
 
 
-def prove(launcher: Launcher) -> str | None:
-    """Run ``FETCH`` once, which also fills uv's cache, so the hooks work from the first edit; None when it
-    learns the newest version, else uv's first error line. A cold run downloads the release and its locked
-    set, which can take a minute, so it says on standard error what it is doing and how long it took; the
-    error itself is ``init``'s to print, once, on standard output."""
+@dataclass(frozen=True)
+class Proof:
+    error: str | None = None
+    unlocked: bool = False
+
+
+def prove(launcher: Launcher) -> Proof:
+    """Run ``FETCH`` once, which also fills uv's cache, so the hooks work from the first edit; the proof says
+    whether it starts unlocked, else uv's first error line. A cold run downloads the release and its locked set,
+    which can take a minute, so it shows one progress line on standard error while it runs; the error itself is
+    ``init``'s to print, once, on standard output."""
     if shutil.which("uvx") is None or shutil.which("uv") is None:
-        return "uv or uvx is not on PATH (install uv: https://docs.astral.sh/uv/)"
+        return Proof(error="uv or uvx is not on PATH (install uv: https://docs.astral.sh/uv/)")
     if os.environ.get("UV_OFFLINE", "").lower() in _TRUE_VALUES:
-        return "UV_OFFLINE is set, so the newest release cannot be learned; unset it for init"
-    print(
-        f"{_PROG}: checking that the latest release starts (the first run downloads it and its locked dependencies)…",
-        file=sys.stderr,
-    )
-    started = time.perf_counter()
-    try:
-        out = subprocess.run(
-            [
-                "sh",
-                "-c",
-                f'{launcher.record}; _si_how=; {launcher.fetch} && printf \'%s %s\\n\' "$_si_v" "$_si_how" || '
-                '{ [ -z "$_si_how" ] || echo "could not write $_si_m" >&2; false; }',
-            ],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError as exc:
-        error = f"sh could not start ({type(exc).__name__}: {exc})"
-    else:
-        if out.returncode == 0:
-            version, _, how = out.stdout.strip().partition(" ")
-            unlocked = " (unlocked)" if how == "unlocked" else ""
-            print(printable(f"{_PROG}: {PACKAGE} {version} started in {_seconds(started)}{unlocked}"), file=sys.stderr)
-            return None
-        error = _first_error(out.stderr or out.stdout) or (
-            f"learning the newest release ({_LEARN}) exited {out.returncode}"
-        )
-    print(f"{_PROG}: the latest release did not start after {_seconds(started)}; the reason is below", file=sys.stderr)
-    return error
-
-
-def _seconds(started: float) -> str:
-    return f"{time.perf_counter() - started:.1f} s"
+        return Proof(error="UV_OFFLINE is set, so the newest release cannot be learned; unset it for init")
+    with progress(f"{_PROG}: checking that the latest release starts (a first run downloads it)"):
+        try:
+            out = subprocess.run(
+                [
+                    "sh",
+                    "-c",
+                    f'{launcher.record}; _si_how=; {launcher.fetch} && printf \'%s %s\\n\' "$_si_v" "$_si_how" || '
+                    '{ [ -z "$_si_how" ] || echo "could not write $_si_m" >&2; false; }',
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except OSError as exc:
+            error = f"sh could not start ({type(exc).__name__}: {exc})"
+        else:
+            if out.returncode == 0:
+                _, _, how = out.stdout.strip().partition(" ")
+                return Proof(unlocked=how == "unlocked")
+            error = _first_error(out.stderr or out.stdout) or (
+                f"learning the newest release ({_LEARN}) exited {out.returncode}"
+            )
+    return Proof(error=error)
 
 
 def _first_error(output: str) -> str:
@@ -799,6 +792,12 @@ def evidence(root: Path, files: RepoFiles, config: Config | None) -> list[Eviden
     return [Evidence(rel, what) for rel, what in found.items()]
 
 
+UNLOCKED_NOTE = (
+    "The latest release's locked dependencies could not be installed, so stack-intel runs with current ones. "
+    "See https://github.com/ADolkun/stack-intel/blob/main/docs/install.md#when-the-locked-set-cannot-be-installed"
+)
+
+
 @dataclass(frozen=True)
 class Choice:
     """The launcher this run writes, or why it writes none (``reason``), and the notes that explain it."""
@@ -821,7 +820,9 @@ def choose(root: Path, files: RepoFiles, config: Config | None) -> Choice:
         return Choice(None, "the repository runs stack-intel its own way (see Notes)", tuple(notes))
     launcher = Launcher(python_for(root, config))
     with timings.span("launcher proof"):
-        error = prove(launcher)
-    if error is not None:
-        return Choice(None, f"the newest release does not start with uvx -p {launcher.python or BASE}: {error}")
+        proof = prove(launcher)
+    if proof.error is not None:
+        return Choice(None, f"the newest release does not start with uvx -p {launcher.python or BASE}: {proof.error}")
+    if proof.unlocked:
+        return Choice(launcher, notes=(UNLOCKED_NOTE,))
     return Choice(launcher)
