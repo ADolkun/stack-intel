@@ -774,6 +774,33 @@ def test_a_vitest_config_that_commits_its_build_beside_the_backend_gets_fetch_al
             f'export default defineConfig(({{ path }}) => ({{ build: {{ outDir: "{OUT}", emptyOutDir: true }} }}));\n',
             id="path is a parameter of the config function",
         ),
+        pytest.param(
+            default_with(
+                f'outDir: "{OUT}", emptyOutDir: true', 'plugins: [{ name: "x", ["config"]() { return {}; } }], '
+            ),
+            id="plugin computed key",
+        ),
+        pytest.param(
+            default_with(f'outDir: "{OUT}", emptyOutDir: true', 'plugins: [{ name: "x", [`config`]: () => ({}) }], '),
+            id="plugin computed template key",
+        ),
+        pytest.param(
+            "let __dirname = dirname(fileURLToPath(import.meta.url));\n" + out_dir(f'resolve(__dirname, "{OUT}")'),
+            id="let __dirname",
+        ),
+        pytest.param(
+            'import { dirname } from "node:path";\n'
+            "let __dirname = dirname(fileURLToPath(import.meta.url));\n" + out_dir(f'resolve(__dirname, "{OUT}")'),
+            id="let __dirname with dirname",
+        ),
+        pytest.param(
+            f'export default defineConfig(function resolve() {{ return {{ build: {{ outDir: resolve(__dirname, "{OUT}"), emptyOutDir: true }} }}; }});\n',
+            id="the config function is named resolve",
+        ),
+        pytest.param(
+            f'export default defineConfig(function path() {{ return {{ build: {{ outDir: path.resolve(__dirname, "{OUT}"), emptyOutDir: true }} }}; }});\n',
+            id="the config function is named path",
+        ),
         pytest.param("export default defineConfig({ build: {\n", id="syntax error"),
         pytest.param(
             f'module.exports = {{ build: {{ outDir: "{OUT}", emptyOutDir: true }} }};\n', id="no export default"
@@ -804,6 +831,9 @@ def test_a_build_output_that_is_not_proven_leaves_the_outside_files_candidates(
         "npm run build -- --outDir elsewhere",
         "pnpm build --outDir elsewhere",
         "turbo run build -- --outDir elsewhere",
+        "vite build --no-emptyOutDir",
+        "vite build --emptyOutDir=false",
+        "npm run build -- --emptyOutDir false",
     ],
 )
 @pytest.mark.parametrize("directory", ["web/chat", "web", ""])
@@ -835,6 +865,15 @@ def test_a_script_that_leaves_the_build_alone_keeps_the_build_output_out_of_the_
     package = json.dumps({**json.loads(PACKAGE), "scripts": {"build": script}}) + "\n"
     files = chat_files(out_dir(f'"{OUT}"'), **{"web/chat/package.json": package})
     assert clients(committed_repo(with_toolchain / "repo", files)).finding == Proven((FETCH_CLIENT,))
+
+
+def test_a_helper_answer_with_another_schema_leaves_the_outside_files_candidates(
+    with_toolchain: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer = {"vite_schema": 2, "out_dir": "../../app/static/chat", "reason": ""}
+    monkeypatch.setattr(shape_frontend.ts_bridge, "run_helper", lambda *_a, **_k: answer)
+    _, notes = left_out_clients(committed_repo(with_toolchain / "repo", chat_files(out_dir(f'"{OUT}"'))))
+    assert any(note.startswith(CHAT_CANDIDATE) for note in notes)
 
 
 def test_two_vite_configs_leave_the_outside_files_candidates(with_toolchain: Path) -> None:

@@ -120,6 +120,7 @@ function pathMember(ts, imports, callee, member) {
 // `const __dirname = dirname(fileURLToPath(import.meta.url))`, or `path.dirname(...)`: the config file's directory.
 function isDirnameIdiom(ts, stmt, imports) {
   if (!ts.isVariableStatement(stmt) || stmt.declarationList.declarations.length !== 1) return false;
+  if (!(stmt.declarationList.flags & ts.NodeFlags.Const)) return false;
   const decl = stmt.declarationList.declarations[0];
   const init = decl.initializer && unwrapAll(ts, decl.initializer);
   if (!ts.isIdentifier(decl.name) || decl.name.text !== "__dirname" || !init || !ts.isCallExpression(init)) return false;
@@ -166,8 +167,9 @@ function exportedConfig(ts, sf, imports) {
   if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
     const names = [];
     for (const param of expr.parameters) boundNames(ts, param.name, names);
+    if (ts.isFunctionExpression(expr) && expr.name) names.push(expr.name.text);
     const hit = names.find((name) => WATCHED.has(name));
-    if (hit) refuse(`${hit} is a parameter of the config function`);
+    if (hit) refuse(`${hit} is a parameter or the name of the config function`);
     let body = expr.body;
     if (ts.isBlock(body)) {
       const only = body.statements.length === 1 ? body.statements[0] : undefined;
@@ -270,6 +272,7 @@ function checkPlugins(ts, plugins) {
     if (!ts.isObjectLiteralExpression(node)) return;
     for (const prop of node.properties) {
       const name = prop.name;
+      if (name && ts.isComputedPropertyName(name)) refuse("an inline plugin has a computed key");
       const text = name && (ts.isIdentifier(name) || ts.isStringLiteral(name)) ? name.text : undefined;
       if (text !== undefined && PLUGIN_HOOKS.has(text)) refuse(`an inline plugin has a ${text} hook`);
     }

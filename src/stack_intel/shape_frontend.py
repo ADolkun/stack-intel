@@ -567,10 +567,12 @@ def _clean_word(word: str) -> str:
 
 
 def _script_moves_the_build(command: str) -> bool:
-    """Whether a script names ``--outDir`` or a config file in any position (so ``npm run build -- --outDir x``
-    counts), or runs ``vite build`` with a root."""
+    """Whether a script names ``--outDir``, ``emptyOutDir`` or a config file in any position (so
+    ``npm run build -- --outDir x`` counts), or runs ``vite build`` with a root."""
     words = [_clean_word(word) for word in command.split()]
     for word in words:
+        if "emptyoutdir" in word.lower().replace("-", ""):
+            return True
         option = word.lower().lstrip("-").replace("-", "")
         if (
             word == "-c"
@@ -630,12 +632,8 @@ def _build_output(survey: Survey, frontend: FrontendConfig) -> str | None:
         )
     except OSError, ts_bridge.HelperError, ts_bridge.ToolchainUnavailable:
         return None
-    if answer.get("vite_schema") != _VITE_SCHEMA:
-        raise ts_bridge.HelperError(
-            "vite", "protocol", f"response has vite_schema {answer.get('vite_schema')!r}, expected {_VITE_SCHEMA}"
-        )
     relative = answer.get("out_dir")
-    if not isinstance(relative, str):
+    if answer.get("vite_schema") != _VITE_SCHEMA or not isinstance(relative, str):
         return None
     out = posixpath.normpath(posixpath.join(root, relative))
     if (
