@@ -3119,6 +3119,51 @@ def test_a_class_with_a_static_and_an_instance_member_of_the_name_is_ambiguous(s
     assert "declares both a static and an instance member" in problem.message
 
 
+SUBCLASS_TS = """\
+import { ItemsClient as Base } from "../lib/items";
+export class Sub extends Base {
+  async request(url: string, init?: RequestInit) {
+    return fetch("/other" + url, init);
+  }
+}
+"""
+
+
+def test_a_subclass_of_a_method_client_refuses_its_calls(scan_tree) -> None:
+    control = scan_tree(items_tree(), ITEMS_FRONTEND)
+    scan = scan_tree(items_tree(**{"app/sub.ts": SUBCLASS_TS}), ITEMS_FRONTEND)
+    assert len(control.calls) == 2 and unparsed(control, "client_subclassed") == []
+    assert scan.calls == []
+    [problem] = unparsed(scan, "client_subclassed")
+    assert (problem.file, problem.line, problem.step) == ("frontend/app/sub.ts", 2, "resolve client")
+    assert "ItemsClient.request" in problem.message and "a subclass may change the requests it makes" in problem.message
+
+
+def test_a_subclass_in_a_test_file_keeps_the_rows(scan_tree) -> None:
+    scan = scan_tree(items_tree(**{"__tests__/items.test.ts": SUBCLASS_TS}), ITEMS_FRONTEND)
+    assert sorted(c["line"] for c in scan.calls) == [3, 6]
+    assert unparsed(scan, "client_subclassed") == []
+
+
+DYNAMIC_TS = ITEMS_TS.replace(
+    "  async request(", '  async other(name: string) {\n    return this[name]("/x");\n  }\n  async request('
+)
+
+
+def test_a_computed_this_key_in_the_client_class_is_a_diagnostic_and_other_calls_are_read(scan_tree) -> None:
+    scan = scan_tree(items_tree(DYNAMIC_TS), ITEMS_FRONTEND)
+    [problem] = unparsed(scan, "dynamic_member")
+    assert (problem.file, problem.line, problem.step) == ("frontend/lib/items.ts", 9, "read call")
+    assert "reads `this` with a computed key" in problem.message
+    assert sorted(c["line"] for c in scan.calls) == [3, 6]
+
+
+def test_a_literal_this_key_is_not_a_dynamic_member(scan_tree) -> None:
+    items = DYNAMIC_TS.replace("this[name]", 'this["request"]')
+    scan = scan_tree(items_tree(items), ITEMS_FRONTEND)
+    assert unparsed(scan, "dynamic_member") == []
+
+
 # ── Method clients: fields ───────────────────────────────────────────────
 
 FIELDS_TS = """\
@@ -3266,9 +3311,12 @@ def test_a_class_with_an_extends_clause_is_not_read(scan_tree) -> None:
     assert_field_refused(scan_tree, ("export class ItemsClient {", "export class ItemsClient extends Base {"))
 
 
-def test_a_subclass_in_a_non_test_file_refuses_the_field_even_through_an_alias(scan_tree) -> None:
+def test_a_subclass_in_a_non_test_file_refuses_the_client_even_through_an_alias(scan_tree) -> None:
     sub = 'import { ItemsClient as Parent } from "./items";\nexport class Sub extends Parent {}\n'
-    assert_field_refused(scan_tree, **{"lib/sub.ts": sub})
+    control = scan_tree(items_tree(FIELDS_TS), ITEMS_FRONTEND)
+    changed = scan_tree(items_tree(FIELDS_TS, **{"lib/sub.ts": sub}), ITEMS_FRONTEND)
+    assert field_rows(control) and unparsed(control, "client_subclassed") == []
+    assert changed.calls == [] and [p.file for p in unparsed(changed, "client_subclassed")] == ["frontend/lib/sub.ts"]
 
 
 def test_a_subclass_in_a_test_file_keeps_the_row(scan_tree) -> None:

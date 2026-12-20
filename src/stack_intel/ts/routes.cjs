@@ -235,6 +235,8 @@ class RoutesAnalyzer {
     this.fieldProofs = new Map(); // field declaration -> provenField result
     this.thisUses = new Map(); // class -> thisUse result
     this.classIndexValue = null;
+    this.methodClasses = []; // [{spec, classes}] for each resolved method client
+    this.subclassedSpecs = new Set(); // method specs whose calls are not read
     this.privateHosts = new Map(); // private member name -> the classes of the method clients declaring it
     this.globalClients = new Map(); // global function name -> client spec
     this.packageClients = []; // instance clients imported from an npm package
@@ -254,6 +256,7 @@ class RoutesAnalyzer {
   async analyze() {
     await this.collectSources();
     await this.resolveClients();
+    await this.refuseMethodClasses();
     await this.resolveBuilders();
     this.clientNames = await this.aliasNames(this.clientNames);
     this.openClientNames = await this.aliasNames(this.openClientNames);
@@ -416,6 +419,7 @@ class RoutesAnalyzer {
       if (src) this.addUnresolved(src, classes[0].name, spec.label, "client_ambiguous");
       return;
     }
+    this.methodClasses.push({ spec, classes });
     this.clientNames.add(spec.member);
     const isPrivate = (m) => ts.isPrivateIdentifier(m.name) || (m.modifiers || []).some((k) => k.kind === ts.SyntaxKind.PrivateKeyword);
     if (members.every(isPrivate)) {
@@ -423,6 +427,33 @@ class RoutesAnalyzer {
       this.privateHosts.set(spec.member, [...hosts, ...classes]);
     } else this.openClientNames.add(spec.member);
     for (const m of members) this.clientByDecl.set(m, spec);
+  }
+
+  // A subclass may override the member, so a subclassed client's calls are
+  // not read; a `this[key]` the analyzer cannot name may call the client.
+  async refuseMethodClasses() {
+    const ts = this.ts;
+    const subclasses = (await this.classIndex()).subclasses;
+    for (const { spec, classes } of this.methodClasses) {
+      for (const cls of classes) {
+        const src = this.sourceOf(cls);
+        for (const sub of subclasses.get(cls) || []) {
+          this.subclassedSpecs.add(spec);
+          const clause = sub.heritageClauses.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword);
+          const subSrc = this.sourceOf(sub);
+          if (subSrc) this.addUnresolved(subSrc, clause.types[0].expression, spec.label, "client_subclassed");
+        }
+        if (!src) continue;
+        walkNodes(ts, cls, (n) => {
+          if (n.kind !== ts.SyntaxKind.ThisKeyword) return true;
+          const access = n.parent;
+          if (!ts.isElementAccessExpression(access) || access.expression !== n || this.memberNameNode(access)) return true;
+          const container = this.thisContainer(n);
+          if (container && container.parent === cls) this.addUnresolved(src, access, spec.label, "dynamic_member");
+          return true;
+        });
+      }
+    }
   }
 
   // The module's export of that name, else its top-level declaration of that
@@ -970,6 +1001,7 @@ class RoutesAnalyzer {
       }
       return;
     }
+    if (this.subclassedSpecs.has(spec)) return;
     if (await this.ownRequestOfClient(node, spec, verb)) return;
     if (await this.readAtForwardedSites(node, spec, verb, src)) return;
     if (spec.kind === "instance") await this.instanceCall(node, spec, verb, src);

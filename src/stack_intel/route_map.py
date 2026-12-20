@@ -90,6 +90,11 @@ _UNRESOLVED_TEXT = {
         "no declaration was found for it, so whether it is an API client is unknown",
     ),
     "client_ambiguous": ("resolve client", "the class declares both a static and an instance member with that name"),
+    "client_subclassed": (
+        "resolve client",
+        "the client's class is extended, and a subclass may change the requests it makes",
+    ),
+    "dynamic_member": ("read call", "the client's class reads `this` with a computed key, which may call the client"),
 }
 
 
