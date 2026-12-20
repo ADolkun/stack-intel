@@ -35,10 +35,10 @@ from __future__ import annotations
 
 import argparse
 import importlib.metadata
-import io
 import os
 import sys
 import tempfile
+import traceback
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -493,27 +493,30 @@ def _finish(state: _Run, setup: repo_wiring.Setup) -> None:
 def _first_check(root: Path, file: ConfigFile, launcher: str | None) -> int:
     """Run the docs check, print its summary and first findings, and return the number of findings.
     ``launcher``: how to run the whole check, None when it cannot be run yet (a dry run)."""
-    from stack_intel import doc_check
+    from stack_intel import doc_check, doc_presenters
     from stack_intel.analysis_runtime import AnalysisRuntime
 
-    out, err = io.StringIO(), io.StringIO()
     with timings.span("first check"):
-        code = doc_check.check(AnalysisRuntime(root, file, []), out, err)
-    findings = out.getvalue().splitlines()
-    notes = err.getvalue().splitlines()
-    summary = next((line for line in reversed(notes) if line.startswith(f"{doc_check.PROG}: ")), "")
+        checked = doc_check.evaluate(AnalysisRuntime(root, file, []))
     _say()
-    _say(f"First check: {summary.removeprefix(f'{doc_check.PROG}: ') or 'it did not run'}")
+    if isinstance(checked, doc_check.CannotRun):
+        _say(f"First check: {printable(checked.message)}")
+        if checked.exc is not None:
+            for line in "".join(traceback.format_exception(checked.exc)).splitlines():
+                _say(f"  {line}")
+        return 0
+    result = checked.result
+    _say(f"First check: {doc_check.summary(result).removeprefix(f'{doc_check.PROG}: ')}")
+    findings, notes = doc_presenters.doc_check_lines(result)
     for line in findings[:FIRST_FINDINGS]:
         _say(f"  {line}")
     if len(findings) > FIRST_FINDINGS:
         rest = f"; all: {launcher} doc-check" if launcher is not None else ""
         _say(f"  (first {FIRST_FINDINGS} shown{rest})")
-    if code == doc_check.EXIT_CANNOT_RUN:
-        for line in notes:
-            if line != summary:
-                _say(f"  {line}")
-    return len(findings)
+    if not result.complete:
+        for line in "\n".join([*(printable(note) for note in result.notes), *notes]).splitlines():
+            _say(f"  {line}")
+    return len(result.findings)
 
 
 def _preview_check(setup: repo_wiring.Setup) -> int:

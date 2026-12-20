@@ -173,6 +173,27 @@ def test_docs_that_name_a_route_the_app_does_not_serve_leave_it_out(
     assert finding.candidates == (config(".", "main:app"),)
 
 
+def test_docs_that_cannot_be_decoded_leave_the_backend_out(isolated: Path) -> None:
+    repo = lone_main(isolated / "repo")
+    scratch_repo(repo, {"README.md": "# Shop\n"})
+    (repo / "README.md").write_bytes(b"# Shop\n\xff\n")
+    commit(repo)
+    finding, _ = left_out(repo)
+    assert finding.reason == "the docs check is incomplete with it"
+    assert finding.candidates == (config(".", "main:app"),)
+
+
+def test_a_docs_check_that_cannot_run_leaves_the_backend_out(isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from stack_intel import doc_check as checks
+
+    repo = lone_main(isolated / "repo")
+    scratch_repo(repo, {"README.md": "# Shop\n"})
+    commit(repo)
+    survey = repo_shape.Survey(repo, list_repo_files(repo), tuple(rows(repo).values()))
+    monkeypatch.setattr(checks, "evaluate", lambda *args, **kwargs: checks.CannotRun("boom"))
+    assert shape_backend._doc_disagreement(survey, config(".", "main:app"), ()) == "the docs check did not run with it"
+
+
 def test_a_left_out_backend_comes_back_with_another_run_and_no_stale_generated_text(
     isolated: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
