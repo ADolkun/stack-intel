@@ -4064,6 +4064,54 @@ def test_a_call_client_exported_with_module_exports_is_one_row_or_one_diagnostic
     assert [c["method"] for c in at_call] == ["GET"] and scan.paths("app/use.js", 2) == ["/api/items"]
 
 
+APIJSON_CLIENTS = (
+    FETCH_SPEC,
+    ClientSpec(kind="call", module="frontend/lib/api.js", export="apiJson", url_arg=0, init_arg=1),
+)
+APIJSON_USE = 'const { apiJson } = require("../lib/api");\nexport const load = () => apiJson("/api/items");\n'
+
+
+def _apijson_scan(scan_tree, exports: str):
+    api = f"async function apiJson(url, init) {{\n  return fetch(url, init);\n}}\n{exports}"
+    tree = js_tree(**{"lib/api.js": api, "app/use.js": APIJSON_USE})
+    return scan_tree(tree, replace(JS_FRONTEND, clients=APIJSON_CLIENTS))
+
+
+def test_a_longhand_module_exports_property_is_one_row(scan_tree) -> None:
+    scan = _apijson_scan(scan_tree, "module.exports = { apiJson: apiJson };\n")
+    diagnostics = [p for p in scan.problems if (p.file, p.line) == ("frontend/app/use.js", 2)]
+    assert len(scan.at("app/use.js", 2)) + len(diagnostics) == 1
+    assert scan.paths("app/use.js", 2) == ["/api/items"]
+
+
+def test_a_module_exports_assigned_again_proves_no_property(scan_tree) -> None:
+    exports = "module.exports = { apiJson };\nmodule.exports = { apiJson: (url) => fetch('/other') };\n"
+    scan = _apijson_scan(scan_tree, exports)
+    assert scan.at("app/use.js", 2) == []
+    assert not_resolved(scan) == [("frontend/app/use.js", 2)]
+
+
+def test_a_module_exports_shorthand_is_not_an_uncalled_reference(scan_tree) -> None:
+    for exports in ("module.exports = { apiJson };\n", "module.exports = { apiJson: apiJson };\n"):
+        scan = _apijson_scan(scan_tree, exports)
+        assert [p for p in scan.problems if p.file == "frontend/lib/api.js"] == []
+
+
+def test_a_shorthand_property_of_a_reassigned_object_proves_no_client(scan_tree) -> None:
+    clients = (FETCH_SPEC, ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0))
+    api = "export function apiFetch(url: string) {\n  return fetch(url);\n}\n"
+    use = (
+        'import { apiFetch } from "../lib/api";\n'
+        "let p = { apiFetch };\n"
+        'p = { apiFetch: (u: string) => fetch("/other") };\n'
+        'export const load = () => p.apiFetch("/p");\n'
+    )
+    scan = scan_tree(
+        {"tsconfig.json": TSCONFIG, "lib/api.ts": api, "app/use.ts": use}, replace(FRONTEND, clients=clients)
+    )
+    assert [c for c in scan.at("app/use.ts", 4) if c["client"] == "apiFetch"] == []
+
+
 JS_ITEMS_SPEC = replace(ITEMS_SPEC, module="frontend/lib/items.js")
 JS_ITEMS_FRONTEND = replace(JS_FRONTEND, clients=(JS_ITEMS_SPEC,))
 JS_ITEMS = """\

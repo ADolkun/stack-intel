@@ -1599,6 +1599,31 @@ def test_init_writes_a_javascript_frontend_and_the_route_analysis_matches_its_fe
     ]
 
 
+def test_init_keeps_a_wrapper_a_javascript_file_exports_with_module_exports(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = package_backend(
+        with_toolchain / "repo",
+        **{
+            "frontend/package.json": REACT_PACKAGE,
+            "frontend/src/api.js": "async function apiJson(url, init) {\n  return fetch(url, init);\n}\nmodule.exports = { apiJson };\n",
+            "frontend/src/App.jsx": (
+                'const { apiJson } = require("./api");\n'
+                "export default function App() {\n  apiJson('/api/items');\n  apiJson('/api/users');\n  return <main />;\n}\n"
+            ),
+        },
+    )
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
+    assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
+    text = (repo / CONFIG_REL).read_text(encoding="utf-8")
+    assert 'kind = "call"' in text and 'export = "apiJson"' in text
+    capsys.readouterr()
+    cli.main(["dump", "routes", "--json", "--repo-root", str(repo)])
+    routes = json.loads(capsys.readouterr().out)
+    assert routes["summary"]["matched_calls"] == 2
+
+
 def test_without_a_backend_row_no_client_is_proposed(isolated: Path) -> None:
     repo = scratch_repo(isolated / "repo", frontend_files(**{"src/api.ts": FETCH}))
     assert shape_frontend.CLIENTS_LABEL not in detect(repo)

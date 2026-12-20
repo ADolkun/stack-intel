@@ -276,6 +276,7 @@ class RoutesAnalyzer {
     this.packageClients = []; // instance clients imported from an npm package
     this.builderNames = new Set();
     this.consumed = new Set(); // expression nodes read while evaluating a client or builder URL
+    this.moduleExportsAssignments = new Map(); // source file -> its `module.exports =` count
     this.handledRefs = new Set(); // client identifiers that are the callee of a read call
     this.callSites = new Map(); // function node -> call and JSX sites, built on demand
     this.sources = []; // [{sf, path, isTest}]
@@ -893,16 +894,43 @@ class RoutesAnalyzer {
   }
 
   // clientOfDecls, and a CommonJS `module.exports = { apiJson }` too, which exports the function through a property
-  // that names it.
+  // that names it. The property counts only as the one export of a JS file with a single `module.exports =` and
+  // no other declaration: any other object holding the name may be reassigned, so it proves nothing (UNRESOLVED).
   async clientOfExported(decls) {
     const direct = this.clientOfDecls(decls);
     if (direct) return direct;
+    const ts = this.ts;
     for (const d of decls) {
-      const named = this.ts.isShorthandPropertyAssignment(d) ? await this.checker.getShorthandAssignmentValueSymbol(d) : null;
-      const through = named && (await this.clientOfSymbol(named));
-      if (through) return through;
+      const shorthand = ts.isShorthandPropertyAssignment(d);
+      const named = shorthand || (ts.isPropertyAssignment(d) && ts.isIdentifier(unwrap(ts, d.initializer)));
+      if (!named) continue;
+      const value = shorthand
+        ? await this.checker.getShorthandAssignmentValueSymbol(d)
+        : await this.checker.getSymbolAtLocation(unwrap(ts, d.initializer));
+      const through = await this.clientOfSymbol(value);
+      if (!through) continue;
+      return decls.length === 1 && this.isOnlyModuleExports(d.parent) ? through : UNRESOLVED;
     }
     return null;
+  }
+
+  isOnlyModuleExports(object) {
+    const ts = this.ts;
+    const parent = object.parent;
+    if (!parent || !ts.isBinaryExpression(parent) || parent.right !== object || parent.operatorToken.kind !== ts.SyntaxKind.EqualsToken) {
+      return false;
+    }
+    const sf = object.getSourceFile();
+    if (!isJavaScriptFile(object)) return false;
+    let counts = this.moduleExportsAssignments.get(sf);
+    if (counts === undefined) {
+      counts = 0;
+      walkNodes(ts, sf, (node) => {
+        if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && isModuleExports(ts, node.left)) counts++;
+      });
+      this.moduleExportsAssignments.set(sf, counts);
+    }
+    return isModuleExports(ts, parent.left) && counts === 1;
   }
 
   clientOfDecls(decls) {
@@ -1885,7 +1913,7 @@ class RoutesAnalyzer {
     // `a.#f` names its member through the access; a callee name resolves on its own.
     const target = this.ts.isPrivateIdentifier(node) ? node.parent : node;
     const spec = await this.clientOf(target);
-    if (!spec || this.insideDeclarations(node, this.clientByDecl)) return;
+    if (!spec || this.insideDeclarations(node, this.clientByDecl) || this.isModuleExportsBinding(node)) return;
     // `const f = api.get` names a request member, not the instance, so `f`
     // is not followed: the reference itself is what is reported.
     const use = spec !== UNRESOLVED && spec.kind === "instance" ? this.instanceMemberUse(target) : null;
@@ -1895,6 +1923,14 @@ class RoutesAnalyzer {
     } else if (!this.subclassedSpecs.has(spec) && !(await this.provenMethodClient(name, spec))) {
       this.addUnresolved(src, target, name.text, "client_not_resolved");
     } else this.addUnresolved(src, target, spec.label, "client_reference_not_called");
+  }
+
+  // `module.exports = { apiJson }` exports the client as `export { apiJson }` does: the importers' references are checked.
+  isModuleExportsBinding(node) {
+    const ts = this.ts;
+    const parent = node.parent;
+    const property = parent && (ts.isShorthandPropertyAssignment(parent) ? parent : ts.isPropertyAssignment(parent) && parent.initializer === node ? parent : null);
+    return Boolean(property) && ts.isObjectLiteralExpression(property.parent) && this.isOnlyModuleExports(property.parent);
   }
 
   // The name node when `node` is an identifier or the string key of `a["f"]`.
@@ -4286,6 +4322,10 @@ function nameText(ts, n) {
 // A JavaScript file's JSDoc is reparsed into modifier nodes (`@private`, `@readonly`) that nothing checks or erases.
 function isJavaScriptFile(node) {
   return /\.[cm]?jsx?$/i.test(node.getSourceFile().fileName);
+}
+
+function isModuleExports(ts, node) {
+  return ts.isPropertyAccessExpression(node) && node.name.text === "exports" && ts.isIdentifier(node.expression) && node.expression.text === "module";
 }
 
 function hasModifier(ts, node, kind) {
