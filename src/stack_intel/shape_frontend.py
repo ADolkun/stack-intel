@@ -118,7 +118,9 @@ _PLAIN_JS = (".js", ".jsx", ".mjs", ".cjs")
 _VITE_CONFIGS = tuple(f"vite.config.{suffix}" for suffix in ("ts", "mts", "cts", "js", "mjs", "cjs"))
 _VITE_TIMEOUT_S = 30.0
 _SHELL_BREAKS = re.compile(r"&&|\|\||[;|&\n]")
-_VITE_MODE_FLAGS = frozenset({"--mode", "-m"})
+_VITE_BIN = re.compile(r"vite(?:\.m?js)?")
+_VITE_VALUE_OPTIONS = frozenset({"--mode", "-m", "--base", "--logLevel", "-l", "--target", "--assetsDir"})
+_VITE_SCHEMA = 1
 _TEMPLATES = (".html", ".htm", ".jinja", ".jinja2", ".j2", ".hbs", ".ejs", ".njk")
 _COMPONENT_SUFFIXES = (".svelte", ".vue", ".astro")
 _GENERATED_DIRS = frozenset({"generated", "openapi"})
@@ -560,27 +562,49 @@ def _axios_clients(rel: str, text: str, accounted: set[tuple[str, int]]) -> Iter
             yield _Client(f"bare {name}", f"{rel}:{_line(text, bare.start())}", spec)
 
 
-def _vite_flags_override(survey: Survey, directory: str) -> bool:
-    """Whether a script in the ``package.json`` of ``directory`` runs ``vite`` with an argument other than a
-    subcommand and ``--mode``: ``--outDir``, ``--config``, a root, or anything this does not read."""
-    rel = _join(directory, "package.json")
-    if rel not in survey.files.files:
-        return False
-    data, _ = _read_json(survey, rel)
-    scripts = data.get("scripts") if isinstance(data, dict) else None
-    for command in scripts.values() if isinstance(scripts, dict) else ():
-        for part in _SHELL_BREAKS.split(command if isinstance(command, str) else ""):
-            words = part.split()
-            for at, word in enumerate(words):
-                if word.strip("\"'").rsplit("/", 1)[-1] != "vite":
-                    continue
-                args = iter(words[at + 1 :])
-                for arg in args:
-                    if arg in _VITE_MODE_FLAGS:
-                        next(args, None)
-                    elif arg not in ("build", "dev", "preview", "serve") and not arg.startswith(("--mode=", "-m=")):
-                        return True
+def _clean_word(word: str) -> str:
+    return word.strip("()\"'`")
+
+
+def _script_moves_the_build(command: str) -> bool:
+    """Whether a script names ``--outDir`` or a config file in any position (so ``npm run build -- --outDir x``
+    counts), or runs ``vite build`` with a root."""
+    words = [_clean_word(word) for word in command.split()]
+    for word in words:
+        option = word.lower().lstrip("-").replace("-", "")
+        if (
+            word == "-c"
+            or word.startswith("-c=")
+            or (word.startswith("--") and option.partition("=")[0] in ("outdir", "config"))
+        ):
+            return True
+    for part in _SHELL_BREAKS.split(command):
+        args = [_clean_word(word) for word in part.split()]
+        for at, word in enumerate(args):
+            if not _VITE_BIN.fullmatch(posixpath.basename(word)) or args[at + 1 : at + 2] != ["build"]:
+                continue
+            rest = iter(args[at + 2 :])
+            for arg in rest:
+                if arg in _VITE_VALUE_OPTIONS:
+                    next(rest, None)
+                elif not arg.startswith("-"):
+                    return True
     return False
+
+
+def _vite_flags_override(survey: Survey, root: str) -> bool:
+    """Whether a script in a ``package.json`` from the frontend root up to the repository root moves the build."""
+    directory = root
+    while True:
+        rel = _join(directory, "package.json")
+        if rel in survey.files.files:
+            data, _ = _read_json(survey, rel)
+            scripts = data.get("scripts") if isinstance(data, dict) else None
+            if any(isinstance(c, str) and _script_moves_the_build(c) for c in (scripts or {}).values()):
+                return True
+        if not directory:
+            return False
+        directory = _dir(directory)
 
 
 def _build_output(survey: Survey, frontend: FrontendConfig) -> str | None:
@@ -591,7 +615,7 @@ def _build_output(survey: Survey, frontend: FrontendConfig) -> str | None:
     configs = [rel for rel in (_join(root, name) for name in _VITE_CONFIGS) if rel in survey.files.files]
     if len(configs) != 1:
         return None
-    if any(_vite_flags_override(survey, directory) for directory in {root, ""}):
+    if _vite_flags_override(survey, root):
         return None
     toolchain = provision.find_toolchain(survey.root, frontend_root=frontend.root)
     if not toolchain.available:
@@ -606,6 +630,10 @@ def _build_output(survey: Survey, frontend: FrontendConfig) -> str | None:
         )
     except OSError, ts_bridge.HelperError, ts_bridge.ToolchainUnavailable:
         return None
+    if answer.get("vite_schema") != _VITE_SCHEMA:
+        raise ts_bridge.HelperError(
+            "vite", "protocol", f"response has vite_schema {answer.get('vite_schema')!r}, expected {_VITE_SCHEMA}"
+        )
     relative = answer.get("out_dir")
     if not isinstance(relative, str):
         return None
@@ -643,7 +671,13 @@ def _outside_script(survey: Survey, rel: str) -> _Client | None:
 def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
     """Every client the frontend's non-test source names, the first site of each."""
     root = "" if frontend.root == "." else frontend.root
-    built = _build_output(survey, frontend)
+    built: list[str | None] = []
+
+    def in_build_output(rel: str) -> bool:
+        if not built:
+            built.append(_build_output(survey, frontend))
+        return built[0] is not None and _under(rel, built[0])
+
     found: dict[ClientSpec | str, _Client] = {}
     accounted: set[tuple[str, int]] = set()
     base_urls: list[tuple[str, int, int]] = []
@@ -656,9 +690,7 @@ def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
         if code_paths.is_test_path(rel):
             continue
         if not _under(rel, root):
-            if built is not None and _under(rel, built):
-                continue
-            if (outside := _outside_script(survey, rel)) is not None:
+            if (outside := _outside_script(survey, rel)) is not None and not in_build_output(rel):
                 add(outside)
             continue
         if component:

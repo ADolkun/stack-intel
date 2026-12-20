@@ -555,7 +555,7 @@ BUILT = {
 }
 IMPORTS = (
     'import path from "node:path";\nimport { resolve, join } from "node:path";\n'
-    'import { fileURLToPath } from "node:url";\nimport { defineConfig } from "vite";\n'
+    'import { fileURLToPath, URL } from "node:url";\nimport { defineConfig } from "vite";\n'
 )
 OUT = "../../app/static/chat"
 CHAT_CANDIDATE = "candidate: JavaScript outside the frontend root (app/static/chat/assets/"
@@ -600,11 +600,58 @@ def default_with(build_body: str, top: str = "") -> str:
         f'export default defineConfig(({{ mode }}) => ({{ build: {{ outDir: "{OUT}", emptyOutDir: true }} }}));\n',
         f'export default {{ build: {{ outDir: "{OUT}", emptyOutDir: true }} }};\n',
         f'export default defineConfig(() => {{ return {{ build: {{ outDir: "{OUT}", emptyOutDir: true }} }}; }});\n',
+        'import { dirname } from "node:path";\nconst __dirname = dirname(fileURLToPath(import.meta.url));\n'
+        + out_dir(f'resolve(__dirname, "{OUT}")'),
+        "const __dirname = path.dirname(fileURLToPath(import.meta.url));\n" + out_dir(f'join(__dirname, "{OUT}")'),
+        "type Mode = string;\ninterface Extra { x: number }\n" + out_dir(f'"{OUT}"'),
+        default_with(
+            f'outDir: "{OUT}", emptyOutDir: true, write: true',
+            'plugins: [{ name: "x", transform(code: string, path: string) { return code; } }], '
+            'server: { proxy: { "/api": { target: "x", rewrite: (path: string) => path } } }, ',
+        ),
     ],
 )
 def test_the_frontends_own_build_output_is_not_a_client(with_toolchain: Path, config: str) -> None:
     row = clients(committed_repo(with_toolchain / "repo", chat_files(config)))
     assert row.finding == Proven((FETCH_CLIENT,))
+
+
+MOTIVATING = """\
+import { fileURLToPath, URL } from "node:url";
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vitest/config";
+
+export default defineConfig({
+  base: "/chat/",
+  publicDir: false,
+  plugins: [react()],
+  build: {
+    target: "es2022",
+    outDir: fileURLToPath(new URL("../../ytscript/interaction/static/chat", import.meta.url)),
+    emptyOutDir: true,
+    sourcemap: false,
+    assetsDir: "assets",
+  },
+  test: {
+    environment: "jsdom",
+    setupFiles: "./src/test/setup.ts",
+    include: ["src/**/*.test.{ts,tsx}"],
+    css: true,
+    restoreMocks: true,
+    clearMocks: true,
+  },
+});
+"""
+
+
+def test_a_vitest_config_that_commits_its_build_beside_the_backend_gets_fetch_alone(with_toolchain: Path) -> None:
+    built = {
+        "ytscript/interaction/static/chat/index.html": BUILT["app/static/chat/index.html"],
+        "ytscript/interaction/static/chat/assets/index-TgUMMElm.js": "fetch('/items');\n",
+    }
+    files = {**BACKEND_FILES, **frontend_files(root="web/chat", **{"src/api.ts": FETCH}), **built}
+    files["web/chat/vite.config.ts"] = MOTIVATING
+    assert clients(committed_repo(with_toolchain / "repo", files)).finding == Proven((FETCH_CLIENT,))
 
 
 @pytest.mark.parametrize(
@@ -677,6 +724,56 @@ def test_the_frontends_own_build_output_is_not_a_client(with_toolchain: Path, co
         pytest.param(
             'import path from "./mine";\n' + out_dir(f'path.resolve(__dirname, "{OUT}")'), id="path from elsewhere"
         ),
+        pytest.param(
+            'import { __dirname } from "./paths";\n' + out_dir(f'path.resolve(__dirname, "{OUT}")'),
+            id="imported __dirname",
+        ),
+        pytest.param(
+            'import { URL } from "./myurl";\n' + out_dir(f'new URL("{OUT}", import.meta.url).pathname'),
+            id="imported URL",
+        ),
+        pytest.param(
+            'import URL from "./myurl";\n' + out_dir(f'new URL("{OUT}", import.meta.url).pathname'), id="default URL"
+        ),
+        pytest.param(
+            'import { resolve } from "./mine";\n' + out_dir(f'resolve(__dirname, "{OUT}")'), id="resolve from elsewhere"
+        ),
+        pytest.param(
+            'import { join } from "./mine";\n' + out_dir(f'join(__dirname, "{OUT}")'), id="join from elsewhere"
+        ),
+        pytest.param(
+            'import { defineConfig } from "./mine";\n' + out_dir(f'"{OUT}"'), id="defineConfig from elsewhere"
+        ),
+        pytest.param(
+            'import { dirname } from "./mine";\nconst __dirname = dirname(fileURLToPath(import.meta.url));\n'
+            + out_dir(f'resolve(__dirname, "{OUT}")'),
+            id="dirname from elsewhere",
+        ),
+        pytest.param(
+            'const __dirname = dirname("/elsewhere");\n' + out_dir(f'resolve(__dirname, "{OUT}")'), id="other __dirname"
+        ),
+        pytest.param('process.chdir("elsewhere");\n' + out_dir(f'"{OUT}"'), id="top-level call"),
+        pytest.param(
+            "globalThis.URL = Other;\n" + out_dir(f'new URL("{OUT}", import.meta.url).pathname'), id="URL assigned"
+        ),
+        pytest.param(
+            "path.resolve = other;\n" + out_dir(f'path.resolve(__dirname, "{OUT}")'), id="path.resolve assigned"
+        ),
+        pytest.param("const base = { x: 1 };\n" + out_dir(f'"{OUT}"'), id="other top-level declaration"),
+        pytest.param(
+            default_with(f'outDir: "{OUT}", emptyOutDir: true', 'plugins: [{ name: "x", config() { return {}; } }], '),
+            id="plugin config hook",
+        ),
+        pytest.param(
+            default_with(f'outDir: "{OUT}", emptyOutDir: true', 'plugins: [{ name: "x", configResolved: (c) => c }], '),
+            id="plugin configResolved hook",
+        ),
+        pytest.param(build(f'outDir: "{OUT}", emptyOutDir: true, write: false'), id="write false"),
+        pytest.param(build(f'outDir: "{OUT}", emptyOutDir: true, write: dry'), id="write computed"),
+        pytest.param(
+            f'export default defineConfig(({{ path }}) => ({{ build: {{ outDir: "{OUT}", emptyOutDir: true }} }}));\n',
+            id="path is a parameter of the config function",
+        ),
         pytest.param("export default defineConfig({ build: {\n", id="syntax error"),
         pytest.param(
             f'module.exports = {{ build: {{ outDir: "{OUT}", emptyOutDir: true }} }};\n', id="no export default"
@@ -697,14 +794,20 @@ def test_a_build_output_that_is_not_proven_leaves_the_outside_files_candidates(
     [
         "vite build --outDir elsewhere",
         "vite build --outDir=elsewhere",
+        "vite build --out-dir elsewhere",
         "tsc -b && vite build --config other.config.ts",
+        "vite build --config=other.config.ts",
         "vite build -c other.config.ts",
         "npx vite build ../elsewhere",
-        "vite build --base /x",
+        "(vite build ../elsewhere)",
+        "node node_modules/vite/bin/vite.js build ../elsewhere",
+        "npm run build -- --outDir elsewhere",
+        "pnpm build --outDir elsewhere",
+        "turbo run build -- --outDir elsewhere",
     ],
 )
-@pytest.mark.parametrize("directory", ["web/chat", ""])
-def test_a_vite_script_with_its_own_arguments_leaves_the_outside_files_candidates(
+@pytest.mark.parametrize("directory", ["web/chat", "web", ""])
+def test_a_script_that_moves_the_build_leaves_the_outside_files_candidates(
     with_toolchain: Path, script: str, directory: str
 ) -> None:
     package = json.dumps({**json.loads(PACKAGE), "scripts": {"build": script}}) + "\n"
@@ -716,8 +819,20 @@ def test_a_vite_script_with_its_own_arguments_leaves_the_outside_files_candidate
     assert any(note.startswith(CHAT_CANDIDATE) for note in row.notes)
 
 
-def test_a_plain_vite_script_keeps_the_build_output_out_of_the_candidates(with_toolchain: Path) -> None:
-    package = json.dumps({**json.loads(PACKAGE), "scripts": {"build": "tsc -b && vite build --mode production"}}) + "\n"
+@pytest.mark.parametrize(
+    "script",
+    [
+        "tsc -b && vite build --mode production",
+        "vite build --base /chat/ --mode staging",
+        "vite --port 3000",
+        "vite preview --host",
+        "vite dev ../elsewhere",
+    ],
+)
+def test_a_script_that_leaves_the_build_alone_keeps_the_build_output_out_of_the_candidates(
+    with_toolchain: Path, script: str
+) -> None:
+    package = json.dumps({**json.loads(PACKAGE), "scripts": {"build": script}}) + "\n"
     files = chat_files(out_dir(f'"{OUT}"'), **{"web/chat/package.json": package})
     assert clients(committed_repo(with_toolchain / "repo", files)).finding == Proven((FETCH_CLIENT,))
 
