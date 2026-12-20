@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+### Added
+
+- `[docs.home_paths]`, a table that maps a `~/` prefix to a repository directory (`"~/code/sample" = "."`, `"~/.config/sample/rules" = "rules"`), so a doc's `~/` path that means this repository is checked. A code span or shell fence path under a key is read as the repository path under the key's directory, the longest key first, from the repository root alone: not through a `cd`, the doc's or a skill's directory, a path that only ends like it, or the softening of a path a code file spells. It is `ok` when it exists and `missing` when it does not, with the fix written under the key; a `..` after the key or a pattern that matches nothing is `not_checked`. **A check that can fail where it passed before**, with the key only: a mapped `~/` path was no reference at all and is now `missing` when the file is not there. A repository without the table is checked as before. Nothing reads `HOME`, and no new file is read. `config-check` reports a value that is not a directory of the checkout, and a `[docs]` table that holds only `home_paths` needs no `scope`.
+
 ## 0.3.0rc8 - 2026-12-20
 
 0.3.0rc8 follows 0.3.0rc7 and reaches every repository `init` set up by itself: what `init` writes is unchanged, so running it again is not needed to upgrade (a rerun only records the new release in `.stack-intel/init.toml`). Run it once where it can now propose `[[frontend.clients]]` it left out before (with a kept config it prints them to paste): a frontend whose calls go through a method of a class that wraps `fetch` (the new `method` kind), a backend whose routes come from a committed capture table, or a repository that commits the frontend's Vite build output. Run it once, too, in a clone where a backup hook (`*.old`, `*.bak`) held back `lefthook install`: it now installs the hooks there. `requires-python` stays `>=3.14`, the capture schema (`app_routes.SCHEMA`) is unchanged, no file moved, and the templates `init` writes are 0.3.0rc7's.

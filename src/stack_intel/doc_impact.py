@@ -1094,6 +1094,8 @@ class _Classifier:
         from stack_intel.doc_rules import ALL_EXTENSIONS, ALL_FILE_NAMES, split_path_token
 
         doc = self._doc_at_base(ref.doc)
+        if ref.text.startswith("~/"):
+            return doc is not None and target == ref.target
         parsed = split_path_token(ref.text, ALL_EXTENSIONS, ALL_FILE_NAMES)
         if doc is None or parsed is None:
             return False

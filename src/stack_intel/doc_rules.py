@@ -143,7 +143,8 @@ class DocRefsConfig:
     without ``[docs]`` or whose ``[docs]`` has no scope, which checks the agent files only.
     ``generated``: what stack-intel generates for this config (``agent_card``), which
     the regions and the card files are compared with. ``frontend_pages``: the
-    ``[frontend.pages] kind``, None without ``[frontend]``.
+    ``[frontend.pages] kind``, None without ``[frontend]``. ``home_paths``: the ``[docs.home_paths]``
+    entries, the longest key first.
     """
 
     scope: tuple[str, ...]
@@ -161,6 +162,7 @@ class DocRefsConfig:
     docs_configured: bool = True
     generated: Generated = Generated()
     frontend_pages: PageKind | None = None
+    home_paths: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def from_config(
@@ -224,6 +226,7 @@ class DocRefsConfig:
             docs_configured=docs is not None and bool(docs.scope),
             generated=agent_card.generated(config, python=has_python(repo_root)),
             frontend_pages=None if frontend is None else frontend.pages.kind,
+            home_paths=tuple(sorted(docs.home_paths, key=lambda entry: -len(entry[0]))) if docs is not None else (),
         )
 
     def in_scope(self, rel: str) -> bool:
