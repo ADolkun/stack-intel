@@ -130,13 +130,29 @@ class Wrapper:
 
 
 @dataclass(frozen=True)
+class MethodEntry:
+    """The keys of a ``method`` client entry that name a refused method, short of the ``base_path`` that the
+    ``field`` it builds its URLs from holds."""
+
+    export: str
+    member: str
+    url_arg: int
+    init_arg: int
+    default_method: str
+    field: str
+
+
+@dataclass(frozen=True)
 class RefusedWrapper:
-    """A function that passes a parameter on to a known client in a way no client config expresses."""
+    """A function that passes a parameter on to a known client, but not in a way init proves. ``hand``: a
+    hand-written client entry can still name it. ``entry``: that entry but for its ``base_path``."""
 
     file: str
     line: int
     name: str
     why: str
+    hand: bool = False
+    entry: MethodEntry | None = None
 
 
 @dataclass(frozen=True)
@@ -366,7 +382,14 @@ def _scan_from_response(
         for w in response.get("wrappers", [])
     )
     refused = tuple(
-        RefusedWrapper(_rel(r["file"], repo_root), r["line"], r["name"], r["why"])
+        RefusedWrapper(
+            _rel(r["file"], repo_root),
+            r["line"],
+            r["name"],
+            r["why"],
+            r.get("hand", False),
+            MethodEntry(**r["template"]) if "template" in r else None,
+        )
         for r in response.get("refused_wrappers", [])
     )
     return FrontendScan(
