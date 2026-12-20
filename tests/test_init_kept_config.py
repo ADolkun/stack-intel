@@ -144,6 +144,16 @@ def test_verbose_still_lists_the_markdown_a_kept_scope_leaves_out(
     assert "Markdown outside the docs scope: guide/" in out and "Add any that is documentation" not in out
 
 
+def test_verbose_lists_only_what_the_kept_scope_leaves_out(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    covering = committed_repo(
+        isolated / "covering", {**GUIDE, CONFIG_REL: '[docs]\nscope = ["README.md", "guide/**/*.md"]\n'}
+    )
+    assert "Markdown outside the docs scope" not in flat(run(covering, capsys, "--verbose"))
+    narrow = committed_repo(isolated / "narrow", {**GUIDE, CONFIG_REL: '[docs]\nscope = ["guide/**/*.md"]\n'})
+    out = flat(run(narrow, capsys, "--verbose"))
+    assert "Markdown outside the docs scope: README.md " in f"{out} "
+
+
 @pytest.mark.parametrize(
     ("scope", "noted"),
     [('["README.md"]', True), ('["README.md", "other/**/*.md"]', False)],

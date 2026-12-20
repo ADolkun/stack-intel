@@ -165,7 +165,7 @@ def detect_docs(survey: Survey) -> Iterable[Row[DocsConfig]]:
     scope.extend(f"{root}/**/*.md" for root in site_roots)
     kept = survey.existing.docs if survey.existing is not None else None
     notes = [note for root, note in site_notes if kept is None or not _covers(paths, kept.scope, root)]
-    other = _other_markdown(survey, scope)
+    other = _other_markdown(survey, scope if kept is None else kept.scope)
     if kept is None and other:
         notes.append(
             Item(
