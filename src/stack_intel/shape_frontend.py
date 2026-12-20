@@ -90,6 +90,11 @@ _ASSET = re.compile(
     r"\.(?:json|png|jpe?g|gif|svg|webp|avif|ico|txt|xml|webmanifest|css|js|woff2?|ttf|mp3|mp4|pdf|csv)$"
 )
 _TOOL_FILE = re.compile(r"\.config\.[mc]?[jt]sx?$|\.d\.[mc]?ts$")
+# Committed build output and vendored code: JavaScript, but not the frontend's own source.
+_BUILT_DIRS = frozenset(
+    {"dist", "build", "out", ".next", ".output", "vendor", "vendors", "third_party", "node_modules"}
+)
+_MINIFIED = re.compile(r"\.min\.[mc]?js$")
 
 _FETCH = re.compile(r"(?<![\w$.])fetch\s*\(")
 # The global fetch as the fallback of an injected one (`deps?.fetch ?? fetch`) or a value given to a name
@@ -423,6 +428,8 @@ def _unread_frontends(survey: Survey, manifests: Iterable[str]) -> list[str]:
     found: dict[str, Counter[str]] = {}
     for rel in survey.files.files:
         if not rel.endswith(_JS_SOURCES) or _TOOL_FILE.search(rel) or code_paths.is_test_path(rel):
+            continue
+        if _MINIFIED.search(rel) or _BUILT_DIRS.intersection(rel.split("/")[:-1]):
             continue
         if (owner := next((d for d in deepest if _under(rel, d)), None)) is not None:
             found.setdefault(owner, Counter())[posixpath.splitext(rel)[1]] += 1

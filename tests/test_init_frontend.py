@@ -237,6 +237,17 @@ def test_a_vue_package_is_named_as_unread(isolated: Path) -> None:
     assert unread_lines(scratch_repo(isolated / "repo", files)) == (UNREAD.format(count="1 .vue file"),)
 
 
+def test_build_output_and_vendored_scripts_are_not_counted_as_unread_sources(isolated: Path) -> None:
+    files = {
+        "web/package.json": PACKAGE,
+        "web/src/main.jsx": JSX,
+        "web/dist/assets/app.js": "1;\n",
+        "web/public/vendor/lib.js": "1;\n",
+        "web/public/site.min.js": "1;\n",
+    }
+    assert unread_lines(scratch_repo(isolated / "repo", files)) == (UNREAD.format(count="1 .jsx file"),)
+
+
 def test_a_package_without_a_ui_framework_is_not_named_as_unread(isolated: Path) -> None:
     files = {"web/package.json": '{"dependencies": {"left-pad": "1"}}\n', "web/src/main.js": "1;\n"}
     assert unread_lines(scratch_repo(isolated / "repo", files)) == ()
