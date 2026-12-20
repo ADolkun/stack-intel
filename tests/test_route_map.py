@@ -2465,6 +2465,18 @@ def test_a_fetch_wrapper_called_by_per_endpoint_functions_is_proposed(propose_tr
     assert scan.wrappers == (route_map.Wrapper("frontend/lib/api.ts", "apiFetch", 0, 1, "GET", "", ("fetch",), 1, 3),)
 
 
+def test_an_array_pattern_hole_does_not_lose_the_file_the_wrapper_search_reads(propose_tree) -> None:
+    holes = (
+        "function render(label: string) {\n  return label;\n}\n"
+        "const PAIRS: [string, string][] = [];\n"
+        "export const labels = PAIRS.map(([, label]) => render(label));\n"
+    )
+    fallback = "export const pick = (impl?: typeof fetch) => impl ?? fetch;\n"
+    scan = propose_tree({"lib/api.ts": EXAMPLE_ONE + fallback, "lib/holes.ts": holes})
+    assert [p.message for p in scan.problems if p.kind == "analysis_failed"] == []
+    assert [w.export for w in scan.wrappers] == ["apiFetch"]
+
+
 def test_a_chain_proposes_the_outermost_wrapper_that_still_takes_a_url(propose_tree) -> None:
     wrappers = _wrappers(
         propose_tree({"lib/chain.ts": CHAIN.replace("async function apiRequest", "export async function apiRequest")})
