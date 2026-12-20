@@ -27,6 +27,7 @@ from stack_intel.config import (
     PagesConfig,
     load_config,
 )
+from stack_intel.init_text import docs_url
 from stack_intel.repo_files import RepoFilesError, list_repo_files, one_listing
 from stack_intel.repo_shape import Absent, LeftOut, Proven, Row, Survey
 
@@ -188,7 +189,10 @@ def test_two_workspace_packages_are_left_out_for_a_choice(isolated: Path) -> Non
     )
     finding = detect(repo)[shape_frontend.LABEL].finding
     assert isinstance(finding, LeftOut)
-    assert finding.reason == "2 TypeScript projects (packages/admin/, packages/shop/); pick one"
+    assert (
+        finding.reason
+        == "2 TypeScript projects fit (packages/admin/, packages/shop/), and nothing shows which is the frontend"
+    )
     assert [(c.root, c.lockfile) for c in finding.candidates] == [
         ("packages/admin", "package-lock.json"),
         ("packages/shop", "package-lock.json"),
@@ -246,7 +250,9 @@ def test_an_app_directory_without_pages_hides_src_app_as_it_does_in_next(isolate
     row = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL]
     assert isinstance(row.finding, Proven)
     assert row.finding.value.pages == PagesConfig()
-    assert "Next.js pages under src/app/ are not read: app/ exists, so Next.js reads it alone" in note_texts(row)
+    assert "Next.js pages under src/app/ are not read, because Next.js reads only app/ when both exist." in note_texts(
+        row
+    )
 
 
 def test_an_untracked_file_under_app_hides_tracked_src_app_pages_with_a_note(isolated: Path) -> None:
@@ -257,8 +263,9 @@ def test_an_untracked_file_under_app_hides_tracked_src_app_pages_with_a_note(iso
     row = detect(repo)[shape_frontend.LABEL]
     assert isinstance(row.finding, Proven)
     assert row.finding.value.pages == PagesConfig()
-    assert "Next.js pages under web/src/app/ are not read: web/app/ exists, so Next.js reads it alone" in note_texts(
-        row
+    assert (
+        "Next.js pages under web/src/app/ are not read, because Next.js reads only web/app/ when both exist."
+        in note_texts(row)
     )
 
 
@@ -274,7 +281,7 @@ def test_an_app_submodule_leaves_next_pages_unread_with_a_note(isolated: Path, i
     row = detect(repo)[shape_frontend.LABEL]
     assert isinstance(row.finding, Proven)
     assert row.finding.value.pages == PagesConfig()
-    assert "Next.js pages under web/app/ are not read: it is a symlink or a submodule" in note_texts(row)
+    assert "Next.js pages under web/app/ are not read, because it is a symlink or a submodule." in note_texts(row)
 
 
 def test_public_files_without_next_and_the_react_router_note(isolated: Path) -> None:
@@ -289,7 +296,7 @@ def test_public_files_without_next_and_the_react_router_note(isolated: Path) -> 
     row = detect(repo)[shape_frontend.LABEL]
     assert isinstance(row.finding, Proven)
     assert row.finding.value.pages == PagesConfig("none", (), "web/public")
-    assert any(note.startswith("React Router pages are not detected") for note in note_texts(row))
+    assert any(note.startswith("init does not detect React Router pages.") for note in note_texts(row))
 
 
 @pytest.mark.parametrize(
@@ -311,7 +318,10 @@ def test_a_lockfile_above_the_frontend_outside_a_workspace_is_left_out(isolated:
     row = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL]
     assert isinstance(row.finding, Proven)
     assert row.finding.value.lockfile is None
-    assert "lockfile left out: yarn.lock is above apps/web/, which no workspace there holds" in note_texts(row)
+    assert (
+        "yarn.lock is above apps/web/ and no workspace there holds it, so the config names no lockfile."
+        in note_texts(row)
+    )
 
 
 def test_a_lone_lockfile_of_another_manager_than_package_manager_is_left_out(isolated: Path) -> None:
@@ -320,8 +330,9 @@ def test_a_lone_lockfile_of_another_manager_than_package_manager_is_left_out(iso
     row = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL]
     assert isinstance(row.finding, Proven)
     assert row.finding.value.lockfile is None
-    assert "lockfile left out: web/package-lock.json, and packageManager pnpm names none of them alone" in note_texts(
-        row
+    assert (
+        "packageManager pnpm matches none of web/package-lock.json alone, so the config names no lockfile."
+        in note_texts(row)
     )
 
 
@@ -340,7 +351,7 @@ def test_two_lockfiles_without_package_manager_leave_the_lockfile_out(isolated: 
     assert isinstance(row.finding, Proven)
     assert row.finding.value.lockfile is None
     assert (
-        "lockfile left out: web/package-lock.json, web/yarn.lock, and no packageManager says which is used"
+        "No packageManager says which of web/package-lock.json, web/yarn.lock is used, so the config names no lockfile."
         in note_texts(row)
     )
 
@@ -386,9 +397,7 @@ def test_public_without_a_framework_that_serves_it_is_left_out(isolated: Path) -
     row = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL]
     assert isinstance(row.finding, Proven)
     assert row.finding.value.pages == PagesConfig()
-    assert "web/public/ left out of pages: no framework that serves it at the site root is a dependency" in note_texts(
-        row
-    )
+    assert "web/public/ is not read as pages, because no dependency serves it at the site root." in note_texts(row)
 
 
 # ── [[frontend.clients]] ─────────────────────────────────────────────────
@@ -546,18 +555,24 @@ def test_an_instance_whose_calls_all_fail_leaves_every_client_out(with_toolchain
 @pytest.mark.parametrize(
     ("files", "what"),
     [
-        ({"app/static/js/app.js": "fetch('/items');\n"}, "JavaScript outside the frontend root (app/static/js/app.js"),
+        (
+            {"app/static/js/app.js": "fetch('/items');\n"},
+            "JavaScript outside the frontend root in app/static/js/app.js",
+        ),
         (
             {"app/templates/base.html": "<html>\n<script>fetch('/items')</script>\n"},
-            "<script> in a template outside the frontend root (app/templates/base.html:2",
+            "<script> in a template outside the frontend root in app/templates/base.html:2",
         ),
     ],
 )
 def test_script_outside_the_frontend_root_writes_none(isolated: Path, files: dict[str, str], what: str) -> None:
     repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH}), **files})
     reason, notes = left_out_clients(repo)
-    assert reason.startswith("an HTTP client no config expresses is used")
-    assert any(note.startswith(f"candidate: {what}") for note in notes), notes
+    assert (
+        reason
+        == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
+    )
+    assert any(note.startswith(f"Found {what}") for note in notes), notes
 
 
 BUILT = {
@@ -569,7 +584,7 @@ IMPORTS = (
     'import { fileURLToPath, URL } from "node:url";\nimport { defineConfig } from "vite";\n'
 )
 OUT = "../../app/static/chat"
-CHAT_CANDIDATE = "candidate: JavaScript outside the frontend root (app/static/chat/assets/"
+CHAT_CANDIDATE = "Found JavaScript outside the frontend root in app/static/chat/assets/"
 
 
 def chat_files(config: str, **more: str) -> dict[str, str]:
@@ -822,9 +837,12 @@ def test_a_build_output_that_is_not_proven_leaves_the_outside_files_candidates(
     with_toolchain: Path, config: str
 ) -> None:
     reason, notes = left_out_clients(committed_repo(with_toolchain / "repo", chat_files(config)))
-    assert reason.startswith("an HTTP client no config expresses is used")
+    assert (
+        reason
+        == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
+    )
     assert any(note.startswith(CHAT_CANDIDATE) for note in notes)
-    assert any(note.startswith("candidate: <script> in a template outside the frontend root") for note in notes)
+    assert any(note.startswith("Found <script> in a template outside the frontend root") for note in notes)
 
 
 @pytest.mark.parametrize(
@@ -896,10 +914,13 @@ def test_two_vite_configs_leave_the_outside_files_candidates(with_toolchain: Pat
 def test_output_outside_the_build_directory_is_still_a_candidate(with_toolchain: Path) -> None:
     files = chat_files(out_dir(f'"{OUT}"'), **{"app/static/other/app.js": "fetch('/x');\n"})
     reason, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
-    assert reason.startswith("an HTTP client no config expresses is used")
+    assert (
+        reason
+        == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
+    )
     assert [note for note in notes if "outside the frontend root" in note] == [
-        "candidate: JavaScript outside the frontend root (app/static/other/app.js, outside the frontend root, "
-        "so the route analysis does not read its requests)"
+        "Found JavaScript outside the frontend root in app/static/other/app.js, "
+        "whose requests the route analysis does not read"
     ]
 
 
@@ -932,8 +953,11 @@ def test_a_base_url_that_only_starts_with_a_literal_writes_none(isolated: Path, 
     api = f'import axios from "axios";\n\nexport const api = axios.create({{ baseURL: {expression} }});\n'
     repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api})})
     reason, notes = left_out_clients(repo)
-    assert reason.startswith("an HTTP client no config expresses is used")
-    assert notes == ("candidate: api = axios.create(…) (web/src/api.ts:3, baseURL is not a literal)",)
+    assert (
+        reason
+        == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
+    )
+    assert notes[0] == "Found api = axios.create(…) in web/src/api.ts:3, baseURL is not a literal"
 
 
 @pytest.mark.parametrize(
@@ -961,8 +985,11 @@ def test_a_base_url_that_only_starts_with_a_literal_writes_none(isolated: Path, 
 def test_requests_no_config_expresses_write_none(isolated: Path, source: str, what: str) -> None:
     files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH, "src/other.ts": source})}
     reason, notes = left_out_clients(scratch_repo(isolated / "repo", files))
-    assert reason.startswith("an HTTP client no config expresses is used")
-    assert any(note.startswith(f"candidate: {what} (web/src/other.ts:1") for note in notes), notes
+    assert (
+        reason
+        == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
+    )
+    assert any(note.startswith(f"Found {what} in web/src/other.ts:1") for note in notes), notes
 
 
 def test_a_static_fetch_beside_an_instance_with_an_environment_base_writes_none(isolated: Path) -> None:
@@ -975,11 +1002,15 @@ def test_a_static_fetch_beside_an_instance_with_an_environment_base_writes_none(
         isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api, "src/config.ts": config})}
     )
     reason, notes = left_out_clients(repo)
-    assert reason.startswith("an HTTP client no config expresses is used")
+    assert (
+        reason
+        == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
+    )
     assert notes == (
-        "candidate: api = axios.create(…) (web/src/api.ts:3, baseURL is not a path literal (an environment value "
-        "or a full URL))",
-        "candidate: fetch (web/src/config.ts:1)",
+        "Found api = axios.create(…) in web/src/api.ts:3, baseURL is not a path literal (an environment value "
+        "or a full URL)",
+        "Found fetch in web/src/config.ts:1",
+        "Add every client by hand. See " + docs_url("configuration.md#frontendclients"),
     )
 
 
@@ -990,26 +1021,35 @@ def test_bare_axios_with_a_default_base_url_writes_none(isolated: Path) -> None:
     )
     repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
     reason, notes = left_out_clients(repo)
-    assert reason.startswith("an HTTP client no config expresses is used")
-    assert "candidate: bare axios (web/src/api.ts:5)" in notes
-    assert "candidate: baseURL set outside axios.create (web/src/api.ts:3, the base a call gets is not known)" in notes
+    assert (
+        reason
+        == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
+    )
+    assert "Found bare axios in web/src/api.ts:5" in notes
+    assert "Found baseURL set outside axios.create in web/src/api.ts:3, the base a call gets is not known" in notes
 
 
 def test_an_import_of_ky_writes_none(isolated: Path) -> None:
     source = 'import ky from "ky";\n\nexport const items = () => ky.get("items");\n' + FETCH
     repo = scratch_repo(isolated / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
     reason, notes = left_out_clients(repo)
-    assert reason.startswith("an HTTP client no config expresses is used")
-    assert "candidate: ky (web/src/api.ts:1, a client init does not write)" in notes
+    assert (
+        reason
+        == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
+    )
+    assert "Found ky in web/src/api.ts:1, a client init does not write" in notes
 
 
 def test_vue_components_write_none(isolated: Path) -> None:
     files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH, "src/App.vue": "<template />\n"})}
     repo = scratch_repo(isolated / "repo", files)
     reason, notes = left_out_clients(repo)
-    assert reason.startswith("an HTTP client no config expresses is used")
     assert (
-        "candidate: .vue components (web/src/App.vue, the route analysis reads no such file, so calls in them are not seen)"
+        reason
+        == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
+    )
+    assert (
+        "Found .vue components in web/src/App.vue, the route analysis reads no such file, so calls in them are not seen"
         in notes
     )
 
@@ -1084,9 +1124,7 @@ def test_a_fetch_held_in_a_let_leaves_every_client_out(with_toolchain: Path) -> 
     )
     repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
     _reason, notes = left_out_clients(repo)
-    assert (
-        "candidate: apiFetch (web/src/api.ts:3, calls `impl`, which may be fetch, in a way init cannot prove)" in notes
-    )
+    assert "Found apiFetch in web/src/api.ts:3, calls `impl`, which may be fetch, in a way init cannot prove" in notes
 
 
 def test_an_unrelated_object_with_a_fetch_property_changes_nothing(with_toolchain: Path) -> None:
@@ -1140,9 +1178,10 @@ def test_a_refused_wrapper_leaves_every_client_out_with_its_reason(with_toolchai
     reason, notes = left_out_clients(repo)
     assert reason.startswith("a function passes its parameter on to a client in a way no client config expresses")
     assert notes == (
-        "candidate: fetch (web/src/api.ts:2)",
-        "candidate: apiPost (web/src/api.ts:4, sets the method (POST) and takes more than its URL, so a client "
-        "config would read its next argument as the init object)",
+        "Found fetch in web/src/api.ts:2",
+        "Found apiPost in web/src/api.ts:4, sets the method (POST) and takes more than its URL, so a client "
+        "config would read its next argument as the init object",
+        "See " + docs_url("configuration.md#frontendclients"),
     )
 
 
@@ -1180,8 +1219,8 @@ def test_without_a_backend_row_no_client_is_proposed(isolated: Path) -> None:
 def test_beside_a_left_out_backend_no_client_is_written(isolated: Path) -> None:
     repo = scratch_repo(isolated / "repo", frontend_files(**{"src/api.ts": FETCH}))
     row = detect(repo, Row("backend", LeftOut("2 apps", (BACKEND,)), lambda c, _v: c))[shape_frontend.CLIENTS_LABEL]
-    assert row.finding == LeftOut("[backend] is left out, and a client is written only beside a proven one")
-    assert row.lines == ("candidate: fetch (web/src/api.ts:2)",)
+    assert row.finding == LeftOut("init proposes clients only beside a proven [backend]")
+    assert row.lines == ("Found fetch in web/src/api.ts:2",)
 
 
 def test_without_a_javascript_runtime_no_client_is_written(isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1190,7 +1229,7 @@ def test_without_a_javascript_runtime_no_client_is_written(isolated: Path, monke
     rows = detect(repo, proven_backend())
     assert isinstance(rows[shape_frontend.LABEL].finding, Proven)
     assert any(
-        note.startswith("no JavaScript runtime and TypeScript yet") for note in note_texts(rows[shape_frontend.LABEL])
+        note.startswith("No JavaScript runtime and TypeScript yet") for note in note_texts(rows[shape_frontend.LABEL])
     )
     finding = rows[shape_frontend.CLIENTS_LABEL].finding
     assert isinstance(finding, LeftOut)
@@ -1394,12 +1433,10 @@ def test_an_existing_backend_that_does_not_build_leaves_the_clients_out(
     files = {**BACKEND_FILES, **SECOND_APP, **frontend_files(**{"src/api.ts": FETCH})}
     repo = committed_repo(with_toolchain / "repo", {**files, CONFIG_REL: HAND_BACKEND + HAND_FRONTEND})
     monkeypatch.setattr(shape_frontend.route_map, "build_backend_model", _unbuildable)
-    reason = (
-        '[backend] app = "app.main:app" in .stack-intel/config.toml did not build (OSError: disk gone); '
-        "run stack-intel dump routes for the full error"
-    )
+    reason = '[backend] app = "app.main:app" in .stack-intel/config.toml did not build (OSError: disk gone)'
     row = detect(repo, existing=load_config(repo))[shape_frontend.CLIENTS_LABEL]
     assert row.finding == LeftOut(reason)
+    assert row.lines[-1] == "stack-intel dump routes prints the full error."
     before = snapshot(repo)[CONFIG_REL]
     assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
     assert snapshot(repo)[CONFIG_REL] == before
@@ -1429,7 +1466,7 @@ def test_a_capture_backend_with_no_table_leaves_the_clients_out_with_the_reason(
         "the captured route table cannot prove the clients: there is no route capture "
         f"({CAPTURE_FILE} does not exist): run stack-intel capture and commit {CAPTURE_FILE}"
     )
-    assert row.lines == ("candidate: fetch (web/src/api.ts:2)",)
+    assert row.lines == ("Found fetch in web/src/api.ts:2",)
 
 
 def test_a_capture_backend_whose_files_cannot_be_listed_gives_the_reason(
@@ -1453,6 +1490,6 @@ def test_an_existing_backend_that_matches_no_call_drops_the_client(with_toolchai
     ]
     assert row.finding == LeftOut("no client's calls match a backend route")
     assert row.lines == (
-        "candidate: fetch (web/src/api.ts:2)",
+        "Found fetch in web/src/api.ts:2",
         "fetch dropped: none of its 1 call matches a route; a dev proxy or gateway may rewrite the path",
     )

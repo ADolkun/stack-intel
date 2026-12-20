@@ -29,9 +29,9 @@ FILES = {
     "notes/todo.md": "# Todo\n",
 }
 NOTES = {
-    "backend": "apps or import roots fit; pick one",
-    "pages": "React Router pages are not detected",
-    "docs": "Markdown also under notes/",
+    "backend": "FastAPI apps or import roots fit",
+    "pages": "init does not detect React Router pages",
+    "docs": "Markdown outside the docs scope: notes/",
 }
 TABLES = {"backend": BACKEND, "pages": FRONTEND + PAGES, "docs": DOCS}
 
@@ -137,7 +137,7 @@ def test_markdown_outside_a_kept_scope_is_noted_until_it_covers_it(
     isolated: Path, capsys: pytest.CaptureFixture[str], scope: str, noted: bool
 ) -> None:
     out = kept_run(isolated, capsys, GUIDE, f"[docs]\nscope = {scope}\n")
-    assert ("Markdown also under guide/" in out) is noted
+    assert ("Markdown outside the docs scope: guide/" in out) is noted
 
 
 @pytest.mark.parametrize(
@@ -150,7 +150,7 @@ def test_a_docs_site_note_stays_until_the_kept_scope_matches_its_files(
 ) -> None:
     files = {"README.md": "# Shop\n", **VITEPRESS_COMPUTED}
     out = kept_run(isolated, capsys, files, f"[docs]\nscope = {scope}\n")
-    assert ("site whose source directory is not a literal path" in out) is noted
+    assert ("site's source directory is not a literal path" in out) is noted
 
 
 def test_a_kept_scope_gets_no_not_found_docs_note(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -170,21 +170,21 @@ def test_a_kept_frontend_root_gets_no_pick_one(isolated: Path, capsys: pytest.Ca
 
 def test_a_kept_lockfile_gets_no_lockfile_note(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
     files = {**FILES, **TWO_LOCKS}
-    note = "lockfile left out"
-    assert note in kept_run(isolated, capsys, files, FRONTEND.lstrip())
-    assert note not in kept_run(isolated / "again", capsys, files, FRONTEND + 'lockfile = "web/yarn.lock"\n')
+    note = "so the config names no lockfile"
+    assert note in flat(kept_run(isolated, capsys, files, FRONTEND.lstrip()))
+    assert note not in flat(kept_run(isolated / "again", capsys, files, FRONTEND + 'lockfile = "web/yarn.lock"\n'))
 
 
 def test_the_backend_lock_note_stays_until_the_kept_lock_locks_fastapi(
     isolated: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    note = "no uv.lock at or above"
+    note = "No uv.lock at or above"
     assert note in kept_run(isolated, capsys, ONE_APP, BACKEND)
     other = {**ONE_APP, "uv.lock": OTHER_LOCK}
     lock = BACKEND + 'lock = "uv.lock"\n'
     out = kept_run(isolated / "b", capsys, other, lock)
-    assert "uv.lock does not lock one fastapi version, so the include model is unknown" in out
-    assert "lock left out" not in out
+    assert "uv.lock does not lock one fastapi version." in out
+    assert "the config sets no lock" not in out
     out = kept_run(isolated / "c", capsys, {**ONE_APP, "uv.lock": FASTAPI_LOCK}, lock)
     assert "lock one fastapi" not in out and note not in out
 
@@ -206,7 +206,7 @@ def test_a_root_site_note_stays_until_the_kept_scope_covers_every_page(
     isolated: Path, capsys: pytest.CaptureFixture[str], scope: str, noted: bool
 ) -> None:
     out = kept_run(isolated, capsys, ROOT_SITE, f"[docs]\nscope = {scope}\n")
-    assert ("VitePress site at the repository root" in out) is noted
+    assert ("VitePress site is at the repository root" in out) is noted
 
 
 def test_the_kept_tsconfig_that_is_not_json_is_noted(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:

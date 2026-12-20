@@ -54,7 +54,7 @@ from stack_intel.backend_model import (
 )
 from stack_intel.config import BackendConfig, Config, ConfigFile
 from stack_intel.file_reads import read_regular_file
-from stack_intel.init_text import Item
+from stack_intel.init_text import Item, docs_url
 from stack_intel.installed_project import importable_elsewhere
 from stack_intel.problems import declared_python_version
 from stack_intel.py_sources import NAMESPACE_REASON, resolve_relative
@@ -71,10 +71,7 @@ _REGISTERS = re.compile(
     rb"@\s*[\w.]+\.(?:get|post|put|patch|delete|head|options|trace|api_route|websocket|route)\s*\("
     rb"|\.(?:add_api_route|add_api_websocket_route|include_router|mount|add_route|add_websocket_route)\s*\("
 )
-_CAPTURE_HINT = (
-    'a factory or an app a library builds needs the captured route table: source = "capture" with a '
-    "[backend.capture] table (docs/configuration.md), which init does not write"
-)
+_LOCK_AFTER = "Without one, the analysis does not know which FastAPI version decides how routers are included."
 _NAMESPACE_INCLUDE = re.compile(r"([\w.]+): " + re.escape(NAMESPACE_REASON))
 _CALL = re.compile(rb"\bFastAPI\s*\(")
 _ABOVE_PACKAGE = "relative import above the package"
@@ -107,7 +104,7 @@ class _Reading:
     file: str
     why_not: str | None = None  # why the build does not prove it
     namespace_dirs: tuple[str, ...] = ()  # S2: directories without __init__.py whose routers it includes
-    lock_note: str | None = None  # why ``lock`` is left out
+    lock_note: Item | None = None  # why ``lock`` is left out
 
     @property
     def accepted(self) -> bool:
@@ -680,15 +677,23 @@ def _nearest(files: _Files, root: str, name: str) -> Iterator[str]:
             yield rel
 
 
-def _lock(files: _Files, root: str) -> tuple[str | None, str | None]:
+def _capture_note() -> Item:
+    return Item(
+        "The analysis cannot read an app a factory or a library builds. To check its routes, "
+        'set source = "capture" with a [backend.capture] table by hand.',
+        after=f"See {docs_url('configuration.md#backendcapture')}",
+    )
+
+
+def _lock(files: _Files, root: str) -> tuple[str | None, Item | None]:
     """The nearest ``uv.lock`` at or above ``root`` when it locks one ``fastapi``; else None, and why."""
     rel = next(_nearest(files, root, "uv.lock"), None)
     if rel is None:
-        return None, f"no uv.lock at or above {root or '.'}; the include model is unknown without lock"
+        return None, Item(f"No uv.lock at or above {root or '.'}/, so the config sets no lock.", after=_LOCK_AFTER)
     try:
         locked_versions(files.root / rel, ("fastapi",), files.root)
     except PinError:
-        return None, f"{rel} does not lock one fastapi version; lock left out, so the include model is unknown"
+        return None, Item(f"{rel} does not lock one fastapi version, so the config sets no lock.", after=_LOCK_AFTER)
     return rel, None
 
 
@@ -797,9 +802,11 @@ def _sites_text(sites: Iterable[tuple[str, int]]) -> str:
     return ", ".join(f"{rel}:{line}" for rel, line in sorted(sites))
 
 
-def _readings(files: _Files, candidates: Sequence[_Candidate]) -> tuple[list[_Reading], list[str], str | None]:
-    """Each candidate's readings, built; notes on candidates with none; the ``uvx -p`` advice when a
-    backend's ``.python-version`` names a Python newer than this one."""
+def _readings(
+    files: _Files, candidates: Sequence[_Candidate]
+) -> tuple[list[_Reading], list[str], tuple[str, Item] | None]:
+    """Each candidate's readings, built; notes on candidates with none; the reason, and the ``uvx -p`` note,
+    when a backend's ``.python-version`` names a Python newer than the one init runs on."""
     readings: dict[BackendConfig, _Reading] = {}
     notes: list[str] = []
     for candidate in candidates:
@@ -811,8 +818,12 @@ def _readings(files: _Files, candidates: Sequence[_Candidate]) -> tuple[list[_Re
             if version is not None and version[1] > sys.version_info[:2]:
                 wanted = ".".join(map(str, version[1]))
                 running = ".".join(map(str, sys.version_info[:2]))
-                advice = f"{version[0]} names Python {wanted}, newer than this one ({running}); "
-                return [], notes, f"{advice}run: uvx -p {wanted} stack-intel@latest init"
+                reason = f"{version[0]} names Python {wanted}, newer than the Python init runs on ({running})"
+                advice = Item(
+                    f"To detect the backend, run init with Python {wanted}:",
+                    block=(f"uvx -p {wanted} stack-intel@latest init",),
+                )
+                return [], notes, (reason, advice)
             lock, lock_note = _lock(files, root)
             config = BackendConfig(
                 root=root or ".",
@@ -1025,38 +1036,44 @@ def _catch_all(model: BackendModel, prefix: str) -> str | None:
 
 def _unproven(
     survey: Survey, files: _Files, reading: _Reading, attribute: str, refs: Sequence[RunRef], stray: bool
-) -> str | None:
-    """Why the one accepted reading is still not proven; None when every check holds."""
-    if (mounted := _mounted_into(files, attribute)) is not None:
-        return f"{mounted} mounts it into another application: {_CAPTURE_HINT}"
+) -> tuple[str, tuple[str, ...]] | None:
+    """Why the one accepted reading is still not proven, and the row lines that explain it; None when every
+    check holds."""
     if (where := _not_the_backend(survey, reading.file)) is not None:
-        return f"{reading.file} is {where}, which init does not take for the repository's backend"
+        return f"{reading.file} is {where}, which init does not take for the repository's backend", ()
     if stray:
-        return "a route, include or mount registered on something this app does not serve"
+        return "a route, include or mount registered on something this app does not serve", ()
     module = reading.config.app.partition(":")[0]
     if not any(_runs(ref, reading, refs) for ref in refs):
+        root = reading.config.root
         through = next(
             (
-                f"; {ref.where} runs it, but not from {reading.config.root}: {ref.not_installed}"
+                f"{ref.where} runs it, but not from {root}/: {ref.not_installed}"
                 if ref.not_installed
-                else f"; {ref.where} runs it, but init cannot tell it runs from {reading.config.root}: {ref.unplaced}"
+                else f"{ref.where} runs it, but init cannot tell it runs from {root}/: {ref.unplaced}"
                 for ref in refs
                 if ref.evidence and (ref.not_installed or ref.unplaced) and _names(ref, reading)
             ),
-            "",
+            None,
         )
-        return (
-            f"nothing runs {reading.config.app} from {reading.config.root} by name (a uvicorn, gunicorn or "
-            "fastapi run command in a Dockerfile, Procfile, compose file, Makefile, justfile or package.json, "
-            "uvicorn.run in its code, or a pyproject.toml entry or poe, pdm or hatch task, from the root or "
-            f"through the installed project whose src/ it is){through}"
+        looks_for = (
+            "init looks for a uvicorn, gunicorn or fastapi run command (Dockerfile, Procfile, compose file, "
+            "Makefile, justfile, package.json), uvicorn.run in the code, or a pyproject.toml entry or poe, "
+            "pdm or hatch task, from the root or through the installed project."
+        )
+        return f"nothing in the repository runs {reading.config.app} from {root}/", (
+            looks_for,
+            *((through,) if through else ()),
         )
     # A server command or uvicorn.run that does not demonstrably run this app may run another one, seen or
     # not (a subclass of FastAPI, a library-built app, a Starlette app wrapping this one).
     for ref in refs:
         if _contradicts(ref, reading, refs, files):
             if ref.kind == "unreadable":
-                return f"{ref.where} names a server but cannot be parsed, so what it runs is not shown to be this app"
+                return (
+                    f"{ref.where} names a server but cannot be parsed, so what it runs is not shown to be this app",
+                    (),
+                )
             runs = ref.spec or "an app"
             if ref.kind == "object":
                 runs = f"{ref.attribute} of {ref.file}"
@@ -1068,11 +1085,12 @@ def _unproven(
                 place += f" ({ref.unplaced})"
             if ref.not_installed and ref.spec == module:
                 place += f" (not through an installed project: {ref.not_installed})"
-            return f"{ref.where} runs {runs}{place}, which is not shown to be this app"
+            return f"{ref.where} runs {runs}{place}, which is not shown to be this app", ()
     model = reading.model
     prefix = _applied_prefix(model) if model is not None else None
     usable = prefix is not None and model is not None and _catch_all(model, prefix) is None
-    return _doc_disagreement(survey, reading.config, (prefix,) if usable and prefix else ())
+    disagreement = _doc_disagreement(survey, reading.config, (prefix,) if usable and prefix else ())
+    return (disagreement, ()) if disagreement is not None else None
 
 
 def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | None]:
@@ -1088,10 +1106,11 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     readings, why_none, newer = _readings(files, candidates)
     notes = tuple(Item(why) for why in why_none)
     if newer is not None:
-        return Row(LABEL, LeftOut(newer), _place_backend, notes=notes), None
+        reason, advice = newer
+        return Row(LABEL, LeftOut(reason), _place_backend, notes=(*notes, advice)), None
     lines: list[str] = []
     for rel in unreadable:
-        lines.append(f"{rel} calls FastAPI( but cannot be read as Python")
+        lines.append(f"{rel} creates a FastAPI app but cannot be read as Python")
     for reading in readings:
         if reading.why_not is not None:
             lines.append(f"{reading.config.app} under {reading.config.root}: {reading.why_not}")
@@ -1100,27 +1119,34 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     shown = [*top, *blocked]
     covered = set().union(*(_covered(r.model) for r in shown if r.model is not None))
     others = set(sites) - covered
-    outside = "at" if not shown else f"outside {'these apps' if len(shown) > 1 else 'this app'}:"
     if others:
-        lines.append(f"FastAPI( {outside} {_sites_text(others)}")
+        if not shown:
+            lead = "FastAPI apps are created" if len(others) > 1 else "A FastAPI app is created"
+        else:
+            lead = "Other FastAPI apps are created" if len(others) > 1 else "Another FastAPI app is created"
+        lines.append(f"{lead} at {_sites_text(others)}")
     single = top[0] if len(top) == 1 and not others and not unreadable and not blocked else None
     stray = _stray(files, found.registrations, single.model) if single is not None and single.model is not None else []
     if stray:
         shown_stray = _sites_text(stray[:10]) + (f" and {len(stray) - 10} more" if len(stray) > 10 else "")
-        lines.append(f"routes registered outside this app: {shown_stray}")
+        lines.append(f"Routes are registered outside this app at {shown_stray}")
     attribute = single.config.app.partition(":")[2] if single is not None else ""
     refs: list[RunRef] = []
     if blocked:
         dirs = sorted({d for r in blocked for d in r.namespace_dirs})
         reason = "; ".join(f"add __init__.py to {d}, then run init again" for d in dirs)
     elif not top:
-        reason = f"no app the analysis resolves: {_CAPTURE_HINT}"
+        reason = "no FastAPI app the analysis can read"
+        notes = (*notes, _capture_note())
     elif len(top) > 1:
-        reason = f"{len(top)} apps or import roots fit; pick one"
+        reason = f"{len(top)} FastAPI apps or import roots fit, and nothing shows which is the backend"
     elif others:
-        reason = "a FastAPI( call that is not this app or an app it mounts"
+        reason = "another FastAPI app is created outside this app and the apps it mounts"
     elif unreadable:
-        reason = "a file that calls FastAPI( cannot be read as Python"
+        reason = "a file that creates a FastAPI app cannot be read as Python"
+    elif (mounted := _mounted_into(files, attribute)) is not None:
+        reason = f"{mounted} mounts it into another application, which the analysis cannot read"
+        notes = (*notes, _capture_note())
     else:
         refs = run_refs(
             survey.root,
@@ -1129,7 +1155,10 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
             survey.files.uninitialized_submodules,
             frozenset(survey.files.symlinks),
         )
-        reason = _unproven(survey, files, top[0], attribute, refs, bool(stray))
+        unproven = _unproven(survey, files, top[0], attribute, refs, bool(stray))
+        reason = unproven[0] if unproven is not None else None
+        if unproven is not None:
+            lines.extend(unproven[1])
     if reason is not None:
         left_out = LeftOut(reason, tuple(r.config for r in shown))
         return Row(LABEL, left_out, _place_backend, notes=notes, lines=tuple(lines)), None
@@ -1138,11 +1167,8 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     routes = len(proven.model.routes) if proven.model is not None else 0
     layout = f"package {config.package}" if config.package else "no package"
     evidence = ", ".join(sorted({ref.where for ref in refs if _runs(ref, proven, refs)}))
-    detail = (
-        f"{config.app} in {config.root} ({proven.file}, {layout}) · {routes} route{'' if routes == 1 else 's'}"
-        f" · run by {evidence}"
-    )
-    proven_notes = (Item(proven.lock_note),) if proven.lock_note is not None else ()
+    detail = f"{proven.file}, {layout} · {routes} route{'' if routes == 1 else 's'} · run by {evidence}"
+    proven_notes = (proven.lock_note,) if proven.lock_note is not None else ()
     return Row(LABEL, Proven(config), _place_backend, detail, proven_notes), proven
 
 
@@ -1169,11 +1195,7 @@ def detect_backend(survey: Survey) -> Iterable[Row[Any]]:
             row = replace(row, finding=Absent(), notes=(), lines=())
         elif kept.lock is not None:
             held = _lock_holds(survey, kept.lock)
-            notes = (
-                ()
-                if held
-                else (Item(f"{kept.lock} does not lock one fastapi version, so the include model is unknown"),)
-            )
+            notes = () if held else (Item(f"{kept.lock} does not lock one fastapi version.", after=_LOCK_AFTER),)
             row = replace(row, notes=notes)
     yield row
     docs = next((r for r in survey.rows if r.label == "docs" and isinstance(r.finding, Proven)), None)
@@ -1183,13 +1205,11 @@ def detect_backend(survey: Survey) -> Iterable[Row[Any]]:
     if prefix is None:
         return
     if (route := _catch_all(proven.model, prefix)) is not None:
-        reason = (
-            f'route_prefixes = ["{prefix}"] would let {route} match any path a doc names; '
-            "add it to [docs] by hand if that is right"
-        )
-        yield Row(PREFIXES_LABEL, LeftOut(reason), _place_prefixes)
+        reason = f"{route} would match any path a doc names under {prefix}"
+        lines = (f'Add route_prefixes = ["{prefix}"] to [docs] by hand if that is right.',)
+        yield Row(PREFIXES_LABEL, LeftOut(reason), _place_prefixes, lines=lines)
         return
-    yield Row(PREFIXES_LABEL, Proven((prefix,)), _place_prefixes, f"{prefix} (every route is included under it)")
+    yield Row(PREFIXES_LABEL, Proven((prefix,)), _place_prefixes, "every route is included under it")
 
 
 __all__ = ["LABEL", "PREFIXES_LABEL", "describe", "describe_prefixes", "detect_backend"]

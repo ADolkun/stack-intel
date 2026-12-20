@@ -46,7 +46,7 @@ from stack_intel.backend_model import BackendModel
 from stack_intel.config import CONFIG_REL, BackendConfig, ClientSpec, Config, FrontendConfig, PagesConfig
 from stack_intel.doc_rules import next_app_dir
 from stack_intel.file_reads import read_regular_file
-from stack_intel.init_text import Item
+from stack_intel.init_text import Item, docs_url
 from stack_intel.package_manifest import Workspaces, package_manager_field, workspaces_from_bytes
 from stack_intel.repo_files import RepoFilesError
 from stack_intel.result_types import MatchRow
@@ -141,7 +141,7 @@ class _Reading:
     config: FrontendConfig | None
     why_not: str = ""
     choices: tuple[FrontendConfig, ...] = ()
-    notes: tuple[str, ...] = ()
+    notes: tuple[Item, ...] = ()
     kept_tsconfig_problem: str = ""
 
 
@@ -287,7 +287,7 @@ def _in_workspace(survey: Survey, top: str, directory: str) -> bool:
     return any(matches(glob) for glob in globs) and not any(matches(glob) for glob in negated)
 
 
-def _lockfile(survey: Survey, directory: str) -> tuple[str | None, str | None]:
+def _lockfile(survey: Survey, directory: str) -> tuple[str | None, Item | None]:
     """The lockfile of the nearest directory at or above ``directory`` that has any, when it is the
     frontend's: above it only for a workspace that holds it, and the one ``packageManager`` names when it
     names one. Otherwise None, with a note why."""
@@ -297,15 +297,20 @@ def _lockfile(survey: Survey, directory: str) -> tuple[str | None, str | None]:
         if found:
             names = ", ".join(found)
             if current != directory and not _in_workspace(survey, current, directory):
-                return None, f"lockfile left out: {names} is above {_shown(directory)}, which no workspace there holds"
+                return None, Item(
+                    f"{names} is above {_shown(directory)} and no workspace there holds it, "
+                    "so the config names no lockfile."
+                )
             manifests = (_join(directory, "package.json"), _join(current, "package.json"))
             declared = _package_manager(survey, manifests)
             named = [rel for rel in found if declared is None or _LOCKFILES[posixpath.basename(rel)] == declared]
             if len(named) == 1:
                 return named[0], None
             if declared is None:
-                return None, f"lockfile left out: {names}, and no packageManager says which is used"
-            return None, f"lockfile left out: {names}, and packageManager {declared} names none of them alone"
+                return None, Item(f"No packageManager says which of {names} is used, so the config names no lockfile.")
+            return None, Item(
+                f"packageManager {declared} matches none of {names} alone, so the config names no lockfile."
+            )
         current = None if not current else _dir(current)
     return None, None
 
@@ -322,9 +327,9 @@ def _dependencies(
     return names
 
 
-def _pages(survey: Survey, directory: str) -> tuple[PagesConfig, list[str]]:
+def _pages(survey: Survey, directory: str) -> tuple[PagesConfig, list[Item]]:
     deps = _dependencies(survey, directory)
-    notes: list[str] = []
+    notes: list[Item] = []
     next_app = False
     if "next" in _dependencies(survey, directory, ("dependencies",)):
         files, submodules = survey.files.files, survey.files.submodules
@@ -333,15 +338,20 @@ def _pages(survey: Survey, directory: str) -> tuple[PagesConfig, list[str]]:
         next_app = app is not None and not unread and any(_under(rel, app) and _PAGE_FILE.search(rel) for rel in files)
         src_app = _join(directory, "src/app")
         if unread:
-            notes.append(f"Next.js pages under {app}/ are not read: it is a symlink or a submodule")
+            notes.append(Item(f"Next.js pages under {app}/ are not read, because it is a symlink or a submodule."))
         elif (
             app is not None and app != src_app and any(_under(rel, src_app) and _PAGE_FILE.search(rel) for rel in files)
         ):
-            notes.append(f"Next.js pages under {src_app}/ are not read: {app}/ exists, so Next.js reads it alone")
+            notes.append(
+                Item(f"Next.js pages under {src_app}/ are not read, because Next.js reads only {app}/ when both exist.")
+            )
     if deps & {"react-router", "react-router-dom"}:
         notes.append(
-            'React Router pages are not detected: add [frontend.pages] kind = "react-router" with its modules '
-            "by hand (docs/configuration.md#frontendpages)"
+            Item(
+                'init does not detect React Router pages. Add [frontend.pages] with kind = "react-router" '
+                "and its modules by hand.",
+                after=f"See {docs_url('configuration.md#frontendpages')}",
+            )
         )
     public = _join(directory, "public")
     public_dir = None
@@ -349,7 +359,7 @@ def _pages(survey: Survey, directory: str) -> tuple[PagesConfig, list[str]]:
         if deps & _PUBLIC_SERVERS:
             public_dir = public
         else:
-            notes.append(f"{public}/ left out of pages: no framework that serves it at the site root is a dependency")
+            notes.append(Item(f"{public}/ is not read as pages, because no dependency serves it at the site root."))
     return PagesConfig(kind="next-app" if next_app else "none", public_dir=public_dir), notes
 
 
@@ -375,17 +385,13 @@ def _place_frontend(config: Config, frontend: FrontendConfig) -> Config:
 
 
 def _detail(frontend: FrontendConfig, toolchain: ts_bridge.Toolchain) -> str:
-    parts = [f"{frontend.root}/" if frontend.root != "." else "./", frontend.tsconfig]
+    parts = [frontend.tsconfig]
     if frontend.lockfile is not None:
         parts.append(frontend.lockfile)
-    pages = frontend.pages
-    shown: list[str] = [pages.kind] if pages.kind != "none" else []
-    if pages.public_dir is not None:
-        shown.append(f"public {pages.public_dir}/")
-    if shown:
-        parts.append(f"pages: {', '.join(shown)}")
+    if frontend.pages.public_dir is not None:
+        parts.append(f"public files {frontend.pages.public_dir}/")
     if toolchain.available:
-        parts.append(f"runtime: {toolchain.runtime_kind} {toolchain.runtime_version}")
+        parts.append(f"{toolchain.runtime_kind} {toolchain.runtime_version}")
     return " · ".join(parts)
 
 
@@ -443,9 +449,11 @@ def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConf
             lines.extend(f"{_shown(r.directory)}: {r.why_not}" for r in readings if r.config is None)
         else:
             notes.extend(Item(r.kept_tsconfig_problem) for r in readings if r.kept_tsconfig_problem)
-        return left_out(f"{len(readings)} TypeScript projects ({shown}); pick one", choices)
+        return left_out(
+            f"{len(readings)} TypeScript projects fit ({shown}), and nothing shows which is the frontend", choices
+        )
     reading = readings[0]
-    notes.extend(Item(note) for note in reading.notes)
+    notes.extend(reading.notes)
     if reading.kept_tsconfig_problem:
         notes.append(Item(reading.kept_tsconfig_problem))
     if reading.config is None:
@@ -469,7 +477,7 @@ class _Client:
     why: str = ""
 
     def text(self) -> str:
-        return f"{self.what} ({self.where}{', ' + self.why if self.why else ''})"
+        return f"Found {self.what} in {self.where}{', ' + self.why if self.why else ''}"
 
 
 def _calls(count: int) -> str:
@@ -656,7 +664,7 @@ def _outside_script(survey: Survey, rel: str) -> _Client | None:
     template with a ``<script>`` element."""
     if _auxiliary(survey, _dir(rel)) is not None or _TOOL_FILE.search(rel):
         return None
-    why = "outside the frontend root, so the route analysis does not read its requests"
+    why = "whose requests the route analysis does not read"
     if rel.endswith(_PLAIN_JS):
         return _Client("JavaScript outside the frontend root", rel, None, why)
     if rel.endswith(_TEMPLATES):
@@ -880,7 +888,7 @@ def _clients_row(
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
     found = _found_clients(survey, frontend)
-    named = tuple(f"candidate: {client.text()}" for client in found)
+    named = tuple(client.text() for client in found)
 
     def left_out(reason: str, *more: str) -> Row[tuple[ClientSpec, ...]]:
         return Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, lines=(*named, *more))
@@ -889,8 +897,8 @@ def _clients_row(
         return Row(CLIENTS_LABEL, Absent(), _place_clients, lines=("no fetch, axios or other HTTP client call found",))
     if any(client.spec is None for client in found):
         return left_out(
-            "an HTTP client no config expresses is used, and a partial client list would show the routes it "
-            "reaches as unreached; add every client by hand (docs/configuration.md#frontendclients)"
+            "the frontend uses a client no config can express, so a partial list would show its routes as unreached",
+            f"Add every client by hand. See {docs_url('configuration.md#frontendclients')}",
         )
     specs = [client.spec for client in found if client.spec is not None]
     labels = [_label(spec) for spec in specs]
@@ -906,8 +914,8 @@ def _clients_row(
         if backend.source == "capture":
             return left_out(f"the captured route table could not be loaded ({type(exc).__name__}: {exc})")
         return left_out(
-            f'[backend] app = "{backend.app}" in {display} did not build ({type(exc).__name__}: {exc}); '
-            "run stack-intel dump routes for the full error"
+            f'[backend] app = "{backend.app}" in {display} did not build ({type(exc).__name__}: {exc})',
+            "stack-intel dump routes prints the full error.",
         )
     if isinstance(model, BackendModel):
         # shape_backend proves a backend it detects this way; a hand-written [backend] has had no such proof.
@@ -926,9 +934,9 @@ def _clients_row(
     if scan.refused_wrappers:
         return left_out(
             "a function passes its parameter on to a client in a way no client config expresses, and a partial "
-            "client list would show the routes its callers reach as unreached; add every client by hand "
-            "(docs/configuration.md#frontendclients)",
-            *(f"candidate: {r.name} ({r.file}:{r.line}, {r.why})" for r in scan.refused_wrappers),
+            "client list would show the routes its callers reach as unreached; add every client by hand",
+            *(f"Found {r.name} in {r.file}:{r.line}, {r.why}" for r in scan.refused_wrappers),
+            f"See {docs_url('configuration.md#frontendclients')}",
         )
     wrappers = {wrapper.export: wrapper for wrapper in scan.wrappers}
     if wrappers:
@@ -1044,7 +1052,7 @@ def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
     notes = row.notes
     if not toolchain.available:
         problem = ts_bridge.incomplete_toolchain_problem(toolchain)
-        notes = (*notes, Item(f"no JavaScript runtime and TypeScript yet: {problem.message}"))
+        notes = (*notes, Item(f"No JavaScript runtime and TypeScript yet: {problem.message}"))
     yield replace(row, detail=_detail(detected, toolchain), notes=notes)
 
 
@@ -1076,8 +1084,8 @@ def detect_clients(survey: Survey) -> Iterable[Row[Any]]:
         return
     found = _found_clients(survey, frontend)
     if found:
-        reason = "[backend] is left out, and a client is written only beside a proven one"
-        lines = tuple(f"candidate: {client.text()}" for client in found)
+        reason = "init proposes clients only beside a proven [backend]"
+        lines = tuple(client.text() for client in found)
         yield Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, lines=lines)
 
 

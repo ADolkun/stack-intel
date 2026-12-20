@@ -156,8 +156,8 @@ def test_markdown_outside_the_scope_and_a_computed_site_are_noted(
     assert init(vitepress_outside_docs(isolated / "repo"), "--yes") == 0
     out = capsys.readouterr().out
     assert "\nDetected\n  docs      Readme.md, website/**/*.md\n" in out
-    assert "other/.vitepress/config.ts: VitePress site whose source directory is not a literal path" in flat(out)
-    assert "Markdown also under other/: add what is documentation to scope" in out
+    assert "other/.vitepress/config.ts: the VitePress site's source directory is not a literal path." in flat(out)
+    assert "Markdown outside the docs scope: other/\n    Add any that is documentation to [docs] scope.\n" in out
     assert "Wrote 6 files\n  .stack-intel/  config.toml, init.toml," in out
 
 
@@ -169,7 +169,7 @@ def test_a_repository_without_markdown_gets_only_the_agents_piece(
     assert config_of(repo) == AGENTS_TABLE.lstrip("\n")
     assert (repo / "AGENTS.md").is_file() and not (repo / "CLAUDE.md").exists()
     out = capsys.readouterr().out
-    assert "\nDetected\n  docs      no README.md, docs/ or docs site; the agent files are checked regardless\n" in out
+    assert "\nDetected\n  docs      no README.md, docs/ or docs site, so only the agent files are checked\n" in out
 
 
 def test_without_markdown_or_pieces_nothing_is_written(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:

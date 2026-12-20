@@ -307,12 +307,12 @@ stack-intel <version> · <repo>
 
 Detected
   docs      README.md, docs/**/*.md
-  backend   left out: 2 apps or import roots fit; pick one
+  backend   left out: 2 FastAPI apps or import roots fit, and nothing shows which is the backend
               1. main:app in services/billing/
               2. main:app in services/shop/
   frontend  web/
-  clients   left out: [backend] is left out, and a client is written only beside a proven one
-            candidate: fetch (web/src/api.ts:1)
+  clients   left out: init proposes clients only beside a proven [backend]
+            Found fetch in web/src/api.ts:1
 
 Wrote 11 files
   .stack-intel/                      config.toml, init.toml, agent-card.md (agent card),
@@ -328,7 +328,8 @@ git hooks are on in this clone (lefthook install)
 Docs check: no problems (3 docs, 2 agent files)
 
 Worth a look
-  Markdown also under notes/: add what is documentation to scope
+  Markdown outside the docs scope: notes/
+  Add any that is documentation to [docs] scope.
 
 Next
   1. Choose the backend: uncomment one of its 2 candidates in .stack-intel/config.toml, then run:
@@ -395,12 +396,12 @@ stack-intel <version> · <repo> · dry run (writes nothing in the repository)
 
 Detected
   docs      README.md, docs/**/*.md
-  backend   left out: 2 apps or import roots fit; pick one
+  backend   left out: 2 FastAPI apps or import roots fit, and nothing shows which is the backend
               1. main:app in services/billing/
               2. main:app in services/shop/
   frontend  web/
-  clients   left out: [backend] is left out, and a client is written only beside a proven one
-            candidate: fetch (web/src/api.ts:1)
+  clients   left out: init proposes clients only beside a proven [backend]
+            Found fetch in web/src/api.ts:1
 
 Would write 11 files
   .stack-intel/                      config.toml, init.toml, agent-card.md (agent card),
@@ -415,7 +416,8 @@ Would write 11 files
 Docs check, against the config init would write: no problems (2 docs, 0 agent files)
 
 Worth a look
-  Markdown also under notes/: add what is documentation to scope
+  Markdown outside the docs scope: notes/
+  Add any that is documentation to [docs] scope.
 
 Next
   Choose the backend once init has written .stack-intel/config.toml: uncomment one of its 2
@@ -438,12 +440,12 @@ stack-intel <version> · <repo>
 
 Detected
   docs      README.md, docs/**/*.md
-  backend   left out: 2 apps or import roots fit; pick one
+  backend   left out: 2 FastAPI apps or import roots fit, and nothing shows which is the backend
               1. main:app in services/billing/
               2. main:app in services/shop/
   frontend  web/
-  clients   left out: [backend] is left out, and a client is written only beside a proven one
-            candidate: fetch (web/src/api.ts:1)
+  clients   left out: init proposes clients only beside a proven [backend]
+            Found fetch in web/src/api.ts:1
 
 Would write 11 files
   .stack-intel/                      config.toml, init.toml, agent-card.md (agent card),
@@ -456,7 +458,8 @@ Would write 11 files
   .github/workflows/stack-intel.yml  new
 
 Worth a look
-  Markdown also under notes/: add what is documentation to scope
+  Markdown outside the docs scope: notes/
+  Add any that is documentation to [docs] scope.
 
 Next
   Choose the backend once init has written .stack-intel/config.toml: uncomment one of its 2
@@ -875,12 +878,12 @@ stack-intel <version> · <repo>
 
 Detected
   docs      README.md, docs/**/*.md
-  backend   left out: 2 apps or import roots fit; pick one
+  backend   left out: 2 FastAPI apps or import roots fit, and nothing shows which is the backend
               1. main:app in services/billing/
               2. main:app in services/shop/
   frontend  web/
-  clients   left out: [backend] is left out, and a client is written only beside a proven one
-            candidate: fetch (web/src/api.ts:1)
+  clients   left out: init proposes clients only beside a proven [backend]
+            Found fetch in web/src/api.ts:1
 
 Which [backend] should the config use? Choose 1-2, or 0 to leave it out: x
 Answer a number from 0 to 2.
@@ -907,7 +910,8 @@ git hooks are on in this clone (lefthook install)
 Docs check: no problems (3 docs, 2 agent files)
 
 Worth a look
-  Markdown also under notes/: add what is documentation to scope
+  Markdown outside the docs scope: notes/
+  Add any that is documentation to [docs] scope.
 
 Next
   1. Review and commit what init wrote:
@@ -948,7 +952,7 @@ stack-intel <version> · <repo> · dry run (writes nothing in the repository)
 Detected
   docs      README.md, docs/**/*.md
             2 Markdown files in scope
-  backend   left out: 2 apps or import roots fit; pick one
+  backend   left out: 2 FastAPI apps or import roots fit, and nothing shows which is the backend
               1. main:app in services/billing/
                    [backend]
                    root = "services/billing"
@@ -958,9 +962,9 @@ Detected
                    root = "services/shop"
                    app = "main:app"
   frontend  web/
-            web/ · web/tsconfig.json · runtime: node <version>
-  clients   left out: [backend] is left out, and a client is written only beside a proven one
-            candidate: fetch (web/src/api.ts:1)
+            web/tsconfig.json · node <version>
+  clients   left out: init proposes clients only beside a proven [backend]
+            Found fetch in web/src/api.ts:1
 
 Would write 11 files
   .stack-intel/config.toml               new
@@ -980,7 +984,8 @@ Docs check, against the config init would write: no problems (2 docs, 0 agent fi
     • [not_configured] <proposed>/config.toml: no [backend] table: route references are not checked against backend routes
 
 Worth a look
-  Markdown also under notes/: add what is documentation to scope
+  Markdown outside the docs scope: notes/
+  Add any that is documentation to [docs] scope.
 
 Next
   Choose the backend once init has written .stack-intel/config.toml: uncomment one of its 2
