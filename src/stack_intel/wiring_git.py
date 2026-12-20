@@ -33,7 +33,7 @@ from packaging.version import InvalidVersion, Version
 from stack_intel import agent_json, git_history, launcher, template_snapshots
 from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
-from stack_intel.wiring_plan import Change, Setup, appended
+from stack_intel.wiring_plan import CURRENT_TEMPLATE, Change, Setup, appended
 
 LEFTHOOK_REL = ".stack-intel/lefthook.yml"
 LEFTHOOK_MAIN = "lefthook.yml"
@@ -511,12 +511,12 @@ def _install_step(setup: Setup, data: dict[object, object], changed: bool) -> No
         else "Each push then also runs the other pre-commit hooks whose stages include pre-push or are unset."
     )
     if installed:
-        step = "The git hooks are on in this clone. Each teammate turns them on once in their clone:"
+        text = "The git hooks are on in this clone. Each teammate turns them on once in their clone:"
     elif changed:
-        step = "Turn on the git hooks in this clone and in each teammate's:"
+        text = "Turn on the git hooks in this clone and in each teammate's:"
     else:
-        step = "Turn on the git hooks in this clone:"
-    setup.next_steps.append(Item(step, block=("pre-commit install" if defaults else INSTALL_HOOKS,), after=also))
+        text = "Turn on the git hooks in this clone:"
+    setup.next_steps.append(Item(text, block=("pre-commit install" if defaults else INSTALL_HOOKS,), after=also))
 
 
 def _by_hand(setup: Setup, why: str, data: dict[object, object] | None) -> list[Change]:
@@ -579,7 +579,7 @@ def _pre_commit_update(setup: Setup, text: str, at: Launcher) -> list[Change]:
     index = _inits_entry(data)
     state = pre_commit_state(_repos(data)[index], at) if index is not None else None
     if state == "earlier" and (new := _spliced(moved, data, at, index)) is not None:
-        changes = [Change(PRE_COMMIT_REL, new, "current template")]
+        changes = [Change(PRE_COMMIT_REL, new, CURRENT_TEMPLATE)]
     elif moved == text:
         changes = []
     else:
@@ -925,7 +925,7 @@ class CiPiece:
         branch = _file_branch(text)
         moved = launcher.move(text, setup.launcher)
         if moved == workflow_text(setup.launcher, branch) or _earlier(moved, setup.launcher):
-            return [Change(WORKFLOW_REL, workflow_text(setup.launcher, branch), "current template")]
+            return [Change(WORKFLOW_REL, workflow_text(setup.launcher, branch), CURRENT_TEMPLATE)]
         if (upgraded := _stale_runs(moved, setup.launcher)) != moved:
             setup.notes.append(
                 Item(
@@ -933,7 +933,7 @@ class CiPiece:
                     "earlier release wrote in it."
                 )
             )
-            return [Change(WORKFLOW_REL, upgraded, "run scripts updated")]
+            return [Change(WORKFLOW_REL, upgraded, "the run scripts updated")]
         if moved == text:
             return []
         setup.notes.append(

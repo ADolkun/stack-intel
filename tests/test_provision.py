@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import io
 import json
 import os
 import stat
@@ -14,7 +15,7 @@ import pytest
 from fake_npm import BUN, NODE, NPM, FakeInstaller, bun_probe, which, which_bun
 from fixture_repo import FULL_CONFIG, git_init, hermetic_git, make_repo, write
 
-from stack_intel import analysis_runtime, cli, provision, setup, tool_answers, toolchain_pins, ts_bridge
+from stack_intel import analysis_runtime, cli, provision, setup, timings, tool_answers, toolchain_pins, ts_bridge
 from stack_intel import server as mcp_server
 from stack_intel.config import ConfigFile
 
@@ -46,6 +47,15 @@ def test_a_missing_toolchain_is_provisioned_once_with_one_progress_line(tmp_path
     assert _find(tmp_path, npm).available
     assert len(npm.calls) == 1
     assert capsys.readouterr().err == ""
+
+
+def test_the_install_is_a_timed_phase(tmp_path: Path) -> None:
+    timings.enable()
+    _find(tmp_path, FakeInstaller())
+    _find(tmp_path, FakeInstaller())
+    err = io.StringIO()
+    timings.report(err)
+    assert [line for line in err.getvalue().splitlines() if "typescript install" in line]
 
 
 def test_two_provisions_in_one_process_install_once(tmp_path: Path) -> None:

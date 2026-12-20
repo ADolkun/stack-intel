@@ -20,14 +20,14 @@ uvx stack-intel@latest init             # set it up
 
 - **Detected**, or `Using .stack-intel/config.toml` when a config is already there. The tables it proved: the FastAPI app (`[backend]`), the TypeScript frontend (`[frontend]`) and how it calls the API (`[[frontend.clients]]`), the docs (`[docs]`). The analyzers themselves are the proof: a backend is written only when its routes resolve and nothing seen contradicts it, such as a second app or a doc naming a route it does not serve. With a config in place, the section shows what that config checks, and `init` suggests only the tables it lacks.
 - **Left-out rows.** A table it could not prove stays in this section as `left out`, with the reason and its numbered candidates. On a terminal `init` asks a numbered question for each choice, "none" included; a backend or frontend picked there gets the frontend clients proven against it in the same run. With `--yes` it leaves each one out, writes the candidates into the config as comments, and Next says which to uncomment.
-- **Not set up.** Each piece of wiring that does not apply here, with the reason and the command to add it yourself.
-- **The files.** `Would write` with `--dry-run`, `Wrote` otherwise, grouped by directory.
+- **Not set up.** Each piece of wiring that is not in the repository and that this run leaves out, with the reason, and the command to add it yourself where there is one. A piece that is in the repository and that this run leaves as it is (left out with `--skip`, or its launcher did not start) is under **Left as it is**, with the same reason.
+- **The files.** `Would write` with `--dry-run` and when there is no terminal, `Will write` when it asks you first, `Wrote` after writing. Only `.stack-intel/` is grouped on one line; `--verbose` lists its files too. When there is nothing to write, one line says `Already set up: …` and names the pieces that need nothing.
 - **Docs check**, **Worth a look** and **Next**: the first `doc-check` (see [2](#2-fix-the-first-findings)), facts about the repository worth checking, and one action for each item with its command.
 
 For a repository with two FastAPI services and a React `web/`, `uvx stack-intel@latest init --yes` prints:
 
 ```
-stack-intel 0.3.0rc7 · ~/shop
+stack-intel <version> · ~/shop
 
 Detected
   docs      README.md, docs/**/*.md
@@ -42,7 +42,7 @@ Wrote 11 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
                                      agent-card-subagent.json, generated.toml, lefthook.yml
   AGENTS.md                          new, with the routing block
-  .mcp.json                          new, with stack-intel MCP server
+  .mcp.json                          new, with the stack-intel MCP server
   .claude/settings.json              new, with 4 agent hooks
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new

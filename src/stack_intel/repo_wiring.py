@@ -195,7 +195,7 @@ def _agents_marked(setup: Setup) -> list[Change]:
                 f"{rel}: the routing block added at its end would not read as a generated block; the file may end "
                 "inside an open code fence or HTML block. Close it, then run init again."
             )
-        changes.append(Change(rel, new, "the routing block"))
+        changes.append(Change(rel, new, "the routing block" if text is None else "the routing block added"))
     _claude_notes(setup, targets)
     copilot = ".github/copilot-instructions.md"
     if any(
@@ -279,7 +279,7 @@ def _agents_config(setup: Setup) -> list[Change]:
             return [Change(CONFIG_REL, table)]
         if not os.path.lexists(setup.root / CONFIG_REL):
             return [Change(CONFIG_REL, _before_comments(text, table))]
-        return [Change(CONFIG_REL, appended(text, table.splitlines()), "[agents]")]
+        return [Change(CONFIG_REL, appended(text, table.splitlines()), "[agents] added")]
     if setup.launcher is None:
         return []
     if launcher.parse(agents.launcher) is None:
@@ -311,7 +311,7 @@ def _agents_config(setup: Setup) -> list[Change]:
             )
         )
         return []
-    return [Change(CONFIG_REL, new, f"[agents] {', '.join(changed)}")]
+    return [Change(CONFIG_REL, new, f"[agents] {', '.join(changed)} updated")]
 
 
 def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[Change]) -> list[Change]:
@@ -362,10 +362,12 @@ def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[
         targets.add(target)
         new, kinds = doc_sync.generated_regions(rel, current, generated, bodies, unavailable)
         if new != before:
-            what = ", ".join(
-                "the routing block" if kind == agent_card.ROUTING_KIND else f"{kind} region" for kind in kinds
-            )
-            filled.append(Change(rel, new, what or "the routing block"))
+            what = [f"{kind} region updated" for kind in kinds if kind != agent_card.ROUTING_KIND]
+            if target in planned:
+                what.insert(0, planned[target].what)
+            elif agent_card.ROUTING_KIND in kinds or not what:
+                what.insert(0, "the routing block updated")
+            filled.append(Change(rel, new, ", ".join(what)))
     setup.notes.extend(
         Item(f"{gap.rel}:{gap.line}: {gap.kind} region not generated: {gap.reason}") for gap in unavailable
     )

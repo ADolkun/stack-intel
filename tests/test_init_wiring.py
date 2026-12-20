@@ -115,7 +115,7 @@ def test_without_the_files_both_are_created_and_the_server_is_to_be_approved(
     assert not (repo / ".github").exists() and not (repo / ".vscode").exists()
     agents = parse_config(read(repo, CONFIG_REL)).agents
     assert agents is not None and agents.tools == "mcp"
-    assert ".mcp.json new, with stack-intel MCP server" in flat(out)
+    assert ".mcp.json new, with the stack-intel MCP server" in flat(out)
     assert ".claude/settings.json new, with 4 agent hooks" in flat(out)
     assert (
         "In Claude Code, approve the stack-intel MCP server when it asks. Until then, claude mcp list shows it as pending."
@@ -229,7 +229,7 @@ def test_mcp_files_linked_either_way_are_one_file_written_once(
     assert data(repo, target) == {"mcpServers": {"db": {"command": "db-mcp"}, "stack-intel": wiring_json.mcp_entry(L)}}
     assert read(repo, target).count('"stack-intel"') == 1
     assert "Copilot CLI ignores" not in flat(out) and "add-json" not in flat(out)
-    assert ".mcp.json stack-intel MCP server" in flat(out) and ".github/mcp.json (" not in flat(out)
+    assert ".mcp.json the stack-intel MCP server" in flat(out) and ".github/mcp.json (" not in flat(out)
 
 
 def test_a_dangling_mcp_json_link_leaves_copilot_reading_the_copilot_file(
@@ -398,7 +398,7 @@ def test_the_entry_an_earlier_init_put_beside_servers_stays_and_the_rename_follo
     write(repo / ".github" / "mcp.json", text.replace('"servers"', '"mcpServers"', 1))
     assert init(repo, *args) == 0
     out = capsys.readouterr().out
-    assert ".github/mcp.json removed the misplaced stack-intel entry, stack-intel MCP server" in flat(out)
+    assert ".github/mcp.json the misplaced stack-intel entry removed, the stack-intel MCP server added" in flat(out)
     assert data(repo, ".github/mcp.json") == {
         "mcpServers": {"db": {"command": "db-mcp"}, "stack-intel": wiring_json.mcp_entry(L)}
     }
@@ -530,7 +530,7 @@ def test_the_entry_left_in_a_bare_map_mcp_json_moves_under_mcp_servers_with_the_
     write(repo / ".mcp.json", '{\n  "mcpServers": {"db": {"command": "db-mcp"}},\n  "stack-intel": ' + entry + "\n}\n")
     assert init(repo, *args, "--skip", "hooks") == 0
     out = capsys.readouterr().out
-    assert ".mcp.json removed the misplaced stack-intel entry, stack-intel MCP server" in flat(out)
+    assert ".mcp.json the misplaced stack-intel entry removed, the stack-intel MCP server added" in flat(out)
     assert data(repo, ".mcp.json") == {"mcpServers": {**db, "stack-intel": wiring_json.mcp_entry(L)}}
     assert read(repo, ".mcp.json").count('"stack-intel"') == 1
     assert wiring_json.APPROVE.text in flat(out)
@@ -571,7 +571,11 @@ def test_an_entry_beside_servers_that_is_not_inits_is_left_and_the_piece_skipped
     out = capsys.readouterr().out
     assert read(repo, ".github/mcp.json") == text
     assert (
-        "MCP server, agent hooks, git hooks this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
+        "Not set up agent hooks, git hooks this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
+        in flat(out)
+    )
+    assert (
+        "Left as it is MCP server this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
         in flat(out)
     )
     assert ".github/mcp.json: the MCP server 'stack-intel' runs stack-intel without init's launcher" in flat(out)
@@ -645,7 +649,7 @@ def test_a_dry_run_plans_the_launched_pieces_and_writes_nothing(
     assert init(repo, "--dry-run") == 0
     out = capsys.readouterr().out
     assert snapshot(repo) == before
-    assert ".mcp.json new, with stack-intel MCP server" in flat(out)
+    assert ".mcp.json new, with the stack-intel MCP server" in flat(out)
     assert ".claude/settings.json new, with 4 agent hooks" in flat(out)
     assert wiring_json.APPROVE.text not in flat(out)
 
@@ -671,7 +675,11 @@ def test_the_documented_git_alias_entry_and_its_pin_keep_every_launched_piece_of
     assert read(repo, ".mcp.json") == mcp
     assert not (repo / SETTINGS).exists()
     assert (
-        "MCP server, agent hooks, git hooks this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
+        "Not set up agent hooks, git hooks this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
+        in flat(out)
+    )
+    assert (
+        "Left as it is MCP server this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
         in flat(out)
     )
 
@@ -712,7 +720,11 @@ def test_a_server_git_sees_that_runs_stack_intel_its_own_way_keeps_every_launche
     assert agents is not None and L.text not in agents.launcher
     assert ".mcp.json: the MCP server 'docs' runs stack-intel without init's launcher" in flat(out)
     assert (
-        "MCP server, agent hooks, git hooks this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
+        "Not set up agent hooks, git hooks this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
+        in flat(out)
+    )
+    assert (
+        "Left as it is MCP server this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
         in flat(out)
     )
 

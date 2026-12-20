@@ -535,7 +535,7 @@ def test_an_entry_an_earlier_release_wrote_becomes_todays(
     repo = repo_with(tmp_path, {PRE_COMMIT: head + old.replace("-p 3.14", "-p 3.15") + tail})
     assert init(repo) == 0
     assert read(repo, PRE_COMMIT) == head + wiring_git.pre_commit_text(L, indent="  ") + tail
-    assert ".pre-commit-config.yaml current template" in flat(capsys.readouterr().out)
+    assert ".pre-commit-config.yaml updated to the current template" in flat(capsys.readouterr().out)
 
 
 def real_pre_commit() -> str:
@@ -1055,7 +1055,7 @@ def test_an_upgrade_replaces_a_pristine_workflow_keeping_its_branch(
     assert read(repo, WORKFLOW) == wiring_git.workflow_text(NEW, "main")
     assert read(repo, OURS) == wiring_git.hooks_text(NEW)
     out = capsys.readouterr().out
-    assert ".github/workflows/stack-intel.yml current template" in flat(out)
+    assert ".github/workflows/stack-intel.yml updated to the current template" in flat(out)
     assert "was edited" not in out
 
 

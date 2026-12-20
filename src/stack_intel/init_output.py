@@ -163,7 +163,8 @@ def tables_block(heading: str, tables: Sequence[Table]) -> list[str]:
     return section(heading, lines)
 
 
-def _toml(row: Row[Any], value: object, base: Config) -> str:
+def table_toml(row: Row[Any], value: object, base: Config) -> str:
+    """``value`` as the TOML table it would be."""
     return config_text.render(row.place(base, value))
 
 
@@ -195,7 +196,7 @@ def detected_tables(rows: Sequence[Row[Any]], base: Config, *, verbose: bool = F
                     texts = [_described(row.label, row.place(config, candidate)) for candidate in candidates]
                     alike = len(set(texts)) < len(texts)
                     shown = tuple(
-                        Candidate("" if alike else text, _toml(row, candidate, base) if alike or verbose else "")
+                        Candidate("" if alike else text, table_toml(row, candidate, base) if alike or verbose else "")
                         for text, candidate in zip(texts, candidates, strict=True)
                     )
                     parts.append(Candidates(shown))
@@ -240,7 +241,7 @@ def kept_tables(
             case Proven(value):
                 suggested = True
                 config = row.place(config, value)
-                toml = config_text.render_clients(value) if label == CLIENTS_LABEL else _toml(row, value, base)
+                toml = config_text.render_clients(value) if label == CLIENTS_LABEL else table_toml(row, value, base)
                 clause = ", whose calls match the backend's routes" if label == CLIENTS_LABEL else ""
                 found = Item(
                     f"init found {_described(label, config)}{clause}. To use it, add:",
@@ -250,7 +251,7 @@ def kept_tables(
             case LeftOut(reason, candidates):
                 parts: list[Item | Candidates] = [unset, Item(reason), *evidence]
                 if candidates:
-                    parts.append(Candidates(tuple(Candidate("", _toml(row, c, base)) for c in candidates)))
+                    parts.append(Candidates(tuple(Candidate("", table_toml(row, c, base)) for c in candidates)))
                 tables.append(Table(label, tuple(parts)))
             case Absent() if evidence:
                 tables.append(Table(label, (unset, *evidence)))
@@ -269,14 +270,24 @@ def row_notes(rows: Sequence[Row[Any]]) -> list[Item]:
     return [note for row in rows for note in row.notes]
 
 
-def not_set_up(left: Sequence[tuple[str, Item]]) -> list[str]:
-    """The pieces this run leaves out, those with an equal reason under one label."""
+def _by_reason(heading: str, left: Sequence[tuple[str, Item]]) -> list[str]:
     reasons: dict[Item, list[str]] = {}
     for piece, reason in left:
         reasons.setdefault(reason, []).append(display_name(piece))
     if not reasons:
         return []
-    return section("Not set up", labelled([(", ".join(names), reason) for reason, names in reasons.items()]))
+    return section(heading, labelled([(", ".join(names), reason) for reason, names in reasons.items()]))
+
+
+def not_set_up(left: Sequence[tuple[str, Item]]) -> list[str]:
+    """The pieces this run leaves out that the repository does not have, those with an equal reason under one
+    label."""
+    return _by_reason("Not set up", left)
+
+
+def left_as_is(left: Sequence[tuple[str, Item]]) -> list[str]:
+    """The pieces this run leaves out that the repository has: it neither updates nor removes them."""
+    return _by_reason("Left as it is", left)
 
 
 def files_block(heading: str, files: Sequence[FileLine], *, verbose: bool = False) -> list[str]:

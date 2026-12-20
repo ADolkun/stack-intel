@@ -24,7 +24,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from stack_intel import setup, ts_bridge
+from stack_intel import setup, timings, ts_bridge
 from stack_intel.terminal import progress
 from stack_intel.ts_bridge import Toolchain, ToolchainProblem
 
@@ -108,7 +108,7 @@ def find_toolchain(
             daemon=True,
         ).start()
     elif owner:
-        with progress("stack-intel: installing TypeScript (first use, one time)"):
+        with progress("stack-intel: installing TypeScript (first use, one time)"), timings.span("typescript install"):
             _install(attempt, env, which, run, repo_root, frontend_root)
             return probe() if attempt.failure is None else _failed(toolchain, problem, attempt.failure)
     elif not background:

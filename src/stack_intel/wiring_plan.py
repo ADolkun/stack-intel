@@ -14,6 +14,8 @@ from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
 from stack_intel.repo_files import RepoFiles
 
+CURRENT_TEMPLATE = "updated to the current template"
+
 
 class Stop(Exception):
     """A piece refuses this run: ``init`` prints the message, writes nothing more and exits 2. Raised from
@@ -22,7 +24,7 @@ class Stop(Exception):
 
 @dataclass(frozen=True)
 class Change:
-    """The whole new text of ``rel``; ``what`` names the change in the summary (``routing block``)."""
+    """The whole new text of ``rel``; ``what`` names the change in the summary (``the routing block updated``)."""
 
     rel: str
     text: str

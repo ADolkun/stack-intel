@@ -333,7 +333,7 @@ def test_an_upgrade_moves_the_launcher_and_syncs_the_block_and_cards(
     new = Launcher("3.15").text
     out = set_up_twice(repo, capsys)
     assert agents_table(repo) == (new, "cli")
-    assert "config.toml ([agents] launcher)" in flat(out)
+    assert "config.toml ([agents] launcher updated)" in flat(out)
     for rel in ("AGENTS.md", *agent_card.CARD_FILES):
         text = read(repo, rel)
         assert new in text and L.text not in text
@@ -391,7 +391,7 @@ def test_an_existing_tools_value_is_never_turned_to_cli(
     repo = repo_with(tmp_path, {CONFIG_REL: config, ".mcp.json": "{}\n"})
     out = set_up_twice(repo, capsys)
     assert read(repo, CONFIG_REL) == config.replace(old, L.text)
-    assert "config.toml ([agents] launcher)" in flat(out)
+    assert "config.toml ([agents] launcher updated)" in flat(out)
 
 
 def test_an_import_in_either_claude_file_links_agents_md(

@@ -26,13 +26,13 @@ import os
 import re
 import shlex
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from stack_intel import agent_json, json_splice, launcher, template_snapshots
 from stack_intel.agent_card import CARD_SUBAGENT
 from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
-from stack_intel.wiring_plan import Change, Setup
+from stack_intel.wiring_plan import CURRENT_TEMPLATE, Change, Setup
 
 SERVER = "stack-intel"
 # The first Copilot CLI release that runs the hooks of `.claude/settings.json` with Claude Code's field names.
@@ -47,7 +47,7 @@ CARD_COMMAND = f'cat "$CLAUDE_PROJECT_DIR/{CARD_SUBAGENT}" 2>/dev/null; exit 0'
 # Every launcher in an entry is moved to this one before entries are compared, so its ``-p``, and the release
 # an earlier one named, do not make it differ from a template.
 _REFERENCE = Launcher()
-_ADDED = "stack-intel MCP server"
+_ADDED = "the stack-intel MCP server"
 _COMMAND_UPDATED = "stack-intel command updated"
 # The command named in a server's command line; not a path such as ``.stack-intel/requirements.txt``.
 _HOOK_RUN = re.compile(r"(?<![\w-])hook[ \t]+(?:session-start|post-edit|stop|route-context)(?![\w-])")
@@ -178,15 +178,24 @@ def _stale_commands(kind: str, value: object, at: Launcher) -> list[tuple[json_s
 
 @dataclass
 class _Edit:
-    """One file's text as the piece changes it, and what the summary says about it."""
+    """One file's text as the piece changes it, and what the summary says about it: ``what``, each a change to
+    what the file holds, and ``added``, the noun phrases of what the run puts in (for a new file, ``new, with``
+    names them; for one that exists, ``added`` follows them)."""
 
     rel: str
     before: str | None
     text: str
     what: list[str]
+    added: list[str] = field(default_factory=list)
 
     def change(self) -> list[Change]:
-        return [] if self.text == self.before else [Change(self.rel, self.text, ", ".join(dict.fromkeys(self.what)))]
+        if self.text == self.before:
+            return []
+        added = ", ".join(dict.fromkeys(self.added))
+        if self.before is None:
+            return [Change(self.rel, self.text, added)]
+        labels = [*self.what, *([f"{added} added"] if added else [])]
+        return [Change(self.rel, self.text, ", ".join(dict.fromkeys(labels)))]
 
 
 def _moved(rel: str, before: str | None, at: Launcher) -> _Edit:
@@ -206,7 +215,7 @@ def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kin
     if state == "earlier":
         try:
             edit.text = json_splice.replace(edit.text, path, TEMPLATES[kind](at))
-            edit.what.append(_COMMAND_UPDATED)
+            edit.what.append(CURRENT_TEMPLATE)
         except json_splice.Refused as exc:
             setup.notes.append(Item(f"{edit.rel}: {label} not updated: {exc}"))
     elif state is None:
@@ -522,7 +531,7 @@ def _misplaced(setup: Setup, edit: _Edit) -> None:
         return
     try:
         edit.text = json_splice.remove(edit.text, (), SERVER)
-        edit.what.append("removed the misplaced stack-intel entry")
+        edit.what.append("the misplaced stack-intel entry removed")
     except json_splice.Refused as exc:
         setup.notes.append(
             Item(f"{edit.rel}: init's {SERVER!r} at its top level is not read beside `mcpServers`; {exc}")
@@ -540,8 +549,8 @@ def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, adding: bool) -> list[
     if file is _COPILOT and before is not None and _dangling(setup):
         setup.notes.append(
             Item(
-                f"{agent_json.CLAUDE_MCP} is a symlink that leads nowhere, so Copilot CLI reads {file.rel}, which "
-                "init wrote, and Claude Code reads no MCP file."
+                f"{agent_json.CLAUDE_MCP} is a symlink that leads nowhere, so Copilot CLI reads {file.rel} "
+                "and Claude Code reads no MCP file."
             )
         )
     if file.rel != agent_json.VSCODE_MCP and _servers_unloaded(data):
@@ -568,7 +577,7 @@ def _plan_mcp(setup: Setup, at: Launcher, file: _McpFile, adding: bool) -> list[
         entry = TEMPLATES[file.kind](at)
         try:
             edit.text = json_splice.add(edit.text, path, SERVER, entry)
-            edit.what.append(_ADDED)
+            edit.added.append(_ADDED)
             setup.added_servers.add(file.rel)
         except json_splice.Refused as exc:
             setup.notes.append(Item(f"{file.rel} was not changed: {exc}"))
@@ -705,9 +714,7 @@ class HooksPiece:
                     setup.notes.append(Item(f"{SETTINGS}: the {hook.event} hook was not added: {exc}"))
         if added:
             setup.added_hooks = tuple(added)
-            edit.what.append(
-                f"{len(HOOKS)} agent hooks" if len(added) == len(HOOKS) else f"agent hooks added: {', '.join(added)}"
-            )
+            edit.added.append(f"{len(added)} agent hook{'' if len(added) == 1 else 's'}")
         return edit.change()
 
     def finish(self, setup: Setup) -> Sequence[str]:

@@ -290,7 +290,7 @@ def test_a_dry_run_with_every_real_piece_plans_them_and_writes_nothing(
     assert init(repo, "--dry-run", "--yes") == 0
     out = capsys.readouterr().out
     assert snapshot(repo) == before
-    assert "  .mcp.json              new, with stack-intel MCP server\n" in out
+    assert "  .mcp.json              new, with the stack-intel MCP server\n" in out
     assert "  .claude/settings.json  new, with 4 agent hooks\n" in out
     assert "generated.toml, lefthook.yml\n" in out and "  lefthook.yml           new\n" in out
     assert "  CI workflow  not a GitHub repository" in out
@@ -730,7 +730,7 @@ def test_the_dry_run_lists_each_file_the_run_writes_once(
     wrote = _file_list(out, "Wrote")
     assert wrote == planned
     assert out.count("\n  AGENTS.md ") == 1
-    assert wrote["AGENTS.md"] == ("the routing block" if moved else "new, with the routing block")
+    assert wrote["AGENTS.md"] == ("the routing block updated" if moved else "new, with the routing block")
 
 
 def test_a_later_run_brings_every_generated_region_up_to_date_and_lists_each_file_once(
@@ -759,8 +759,8 @@ def test_a_later_run_brings_every_generated_region_up_to_date_and_lists_each_fil
     out = capsys.readouterr().out
     wrote = _file_list(out, "Wrote")
     assert wrote == planned
-    assert wrote["AGENTS.md"] == "the routing block"
-    assert wrote["docs/guide.md"] == "commands region"
+    assert wrote["AGENTS.md"] == "the routing block updated"
+    assert wrote["docs/guide.md"] == "commands region updated"
     assert out.count("\n  AGENTS.md ") == 1 and out.count("\n  docs/guide.md ") == 1
     assert "Docs check: no problems" in out
     assert "make test" in (repo / "docs" / "guide.md").read_text(encoding="utf-8")

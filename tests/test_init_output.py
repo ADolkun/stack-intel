@@ -305,7 +305,7 @@ Wrote 9 files
   .stack-intel/            config.toml, init.toml, agent-card.md, agent-card-subagent.json,
                            generated.toml
   AGENTS.md                new, with the routing block
-  .mcp.json                new, with stack-intel MCP server
+  .mcp.json                new, with the stack-intel MCP server
   .claude/settings.json    new, with 4 agent hooks
   .pre-commit-config.yaml  stack-intel's git hooks added
 
@@ -348,7 +348,7 @@ Wrote 11 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
                                      agent-card-subagent.json, generated.toml, lefthook.yml
   AGENTS.md                          new, with the routing block
-  .mcp.json                          new, with stack-intel MCP server
+  .mcp.json                          new, with the stack-intel MCP server
   .claude/settings.json              new, with 4 agent hooks
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
@@ -381,6 +381,13 @@ def test_a_repository_with_left_out_tables_and_a_hook_manager(
     code, out, err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == SHOP
+
+
+def test_the_getting_started_sample_is_the_shop_output() -> None:
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "getting-started.md").read_text(encoding="utf-8")
+    after = doc[doc.index("init --yes` prints:") :]
+    sample = after.split("```\n")[1]
+    assert normalised(sample.replace("~/shop", "<repo>"), Path("<repo>")) == SHOP
 
 
 KEPT = """\
@@ -432,7 +439,7 @@ Would write 11 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
                                      agent-card-subagent.json, generated.toml, lefthook.yml
   AGENTS.md                          new, with the routing block
-  .mcp.json                          new, with stack-intel MCP server
+  .mcp.json                          new, with the stack-intel MCP server
   .claude/settings.json              new, with 4 agent hooks
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
@@ -475,7 +482,7 @@ Would write 11 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
                                      agent-card-subagent.json, generated.toml, lefthook.yml
   AGENTS.md                          new, with the routing block
-  .mcp.json                          new, with stack-intel MCP server
+  .mcp.json                          new, with the stack-intel MCP server
   .claude/settings.json              new, with 4 agent hooks
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
@@ -524,7 +531,7 @@ Wrote 9 files
   .stack-intel/            config.toml, init.toml, agent-card.md, agent-card-subagent.json,
                            generated.toml
   AGENTS.md                new, with the routing block
-  .mcp.json                new, with stack-intel MCP server
+  .mcp.json                new, with the stack-intel MCP server
   .claude/settings.json    new, with 4 agent hooks
   .pre-commit-config.yaml  stack-intel's git hooks added
 
@@ -679,6 +686,54 @@ Next
 """
 
 
+OFFLINE_RERUN = """\
+stack-intel <version> · <repo>
+
+Using .stack-intel/config.toml
+  docs      README.md, docs/**/*.md
+  backend   api.main:app
+  frontend  web/ · Next.js app pages
+  clients   fetch
+
+Not set up
+  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
+               CI, run:
+                 stack-intel doc-check
+
+Left as it is
+  MCP server, agent hooks, git hooks
+    the latest release does not start with uvx -p 3.14, so init sets up nothing that starts it:
+      uv is offline (UV_OFFLINE is set) and has no copy of the latest release
+    Fix that, then run init again.
+
+Already set up: routing block. Nothing to write.
+
+Docs check: no problems (3 docs, 2 agent files)
+"""
+
+SKIPPED_CI = """\
+stack-intel <version> · <repo>
+
+Using .stack-intel/config.toml
+  docs      README.md, docs/**/*.md
+  backend   api.main:app
+  frontend  web/ · Next.js app pages
+  clients   fetch
+
+Left as it is
+  CI workflow  left out with --skip
+
+Already set up: routing block, MCP server, agent hooks. Nothing to write.
+
+Docs check: no problems (3 docs, 2 agent files)
+
+Next
+  Turn on the git hooks in this clone:
+    pre-commit install --hook-type pre-commit --hook-type pre-push
+  Each push then also runs the other pre-commit hooks whose stages include pre-push or are unset.
+"""
+
+
 def test_a_launcher_that_does_not_start(
     with_toolchain: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -688,6 +743,30 @@ def test_a_launcher_that_does_not_start(
     code, out, err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == LAUNCHER_DOES_NOT_START
+
+
+def test_an_offline_rerun_after_a_full_setup_leaves_what_is_there_as_it_is(
+    with_toolchain: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = notes_app(with_toolchain / "notes-app")
+    assert run(repo, capsys, "--yes")[0] == 0
+    error = "uv is offline (UV_OFFLINE is set) and has no copy of the latest release"
+    monkeypatch.setattr(launcher, "prove", lambda value: launcher.Proof(error=error))
+    code, out, err = run(repo, capsys, "--yes")
+    assert code == 0
+    assert out == OFFLINE_RERUN
+
+
+def test_skipping_ci_leaves_the_workflow_that_is_there_as_it_is(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = notes_app(with_toolchain / "notes-app")
+    subprocess.run(["git", "remote", "add", "origin", "https://github.com/acme/notes.git"], cwd=repo, check=True)
+    assert run(repo, capsys, "--yes")[0] == 0
+    assert (repo / ".github/workflows/stack-intel.yml").exists()
+    code, out, err = run(repo, capsys, "--yes", "--skip", "ci")
+    assert code == 0
+    assert out == SKIPPED_CI
 
 
 def test_a_refusal_before_anything_is_written(with_toolchain: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -956,7 +1035,7 @@ Will write 11 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
                                      agent-card-subagent.json, generated.toml, lefthook.yml
   AGENTS.md                          new, with the routing block
-  .mcp.json                          new, with stack-intel MCP server
+  .mcp.json                          new, with the stack-intel MCP server
   .claude/settings.json              new, with 4 agent hooks
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
@@ -1030,7 +1109,7 @@ Would write 11 files
   .stack-intel/agent-card.md             new
   .stack-intel/agent-card-subagent.json  new
   .stack-intel/generated.toml            new
-  .mcp.json                              new, with stack-intel MCP server
+  .mcp.json                              new, with the stack-intel MCP server
   .claude/settings.json                  new, with 4 agent hooks
   .stack-intel/lefthook.yml              new
   lefthook.yml                           new
@@ -1078,9 +1157,9 @@ Not set up
                  uvx -p 3.14 'stack-intel[locked]@latest' doc-check
 
 Wrote 9 files
-  .stack-intel/            init.toml (from 1.0.0 to 1.1.0), config.toml ([agents] launcher),
+  .stack-intel/            init.toml (from 1.0.0 to 1.1.0), config.toml ([agents] launcher updated),
                            agent-card.md, agent-card-subagent.json, generated.toml
-  AGENTS.md                the routing block
+  AGENTS.md                the routing block updated
   .mcp.json                stack-intel command updated
   .claude/settings.json    stack-intel command updated
   .pre-commit-config.yaml  stack-intel command updated

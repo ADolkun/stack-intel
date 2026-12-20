@@ -6,8 +6,9 @@ A table or piece that is not proven is left out and said so; nothing unproven
 is written. An existing config is kept as it is.
 
 Standard output, in order (``init_output`` builds the lines): the header, what
-detection found, ``Not set up`` (the pieces left out, with the reason and the
-command that adds them), the files (``Wrote N files``, ``Would write N files``,
+detection found, ``Not set up`` (the pieces left out that the repository does
+not have, with the reason and, for an absent one, the command that adds it),
+``Left as it is`` (the pieces left out that it does have), the files (``Wrote N files``, ``Would write N files``,
 or ``Already set up: ... Nothing to write.``), what the pieces did, the
 ``Docs check`` line, ``Worth a look`` and ``Next``. The files are printed as
 soon as they are written, so a stop after that still leaves the list on screen.
@@ -138,6 +139,12 @@ def _say(line: str = "") -> None:
     print(printable(line))
 
 
+def _stderr(line: str) -> None:
+    """A line on standard error after the standard output printed so far, so ``2>&1`` keeps the order."""
+    sys.stdout.flush()
+    print(line, file=sys.stderr, flush=True)
+
+
 def _pieces(value: str, known: Sequence[str]) -> set[str]:
     names = {name.strip() for name in value.split(",") if name.strip()}
     if unknown := sorted(names - set(known)):
@@ -158,6 +165,7 @@ class _Run:
     version: str
     recorded: str | None
     not_set_up: list[tuple[str, Item]] = field(default_factory=list)
+    left_as_is: list[tuple[str, Item]] = field(default_factory=list)
     planned: list[repo_wiring.Piece] = field(default_factory=list)
     unsettled: set[str] = field(default_factory=set)
     left_out: list[Item] = field(default_factory=list)
@@ -171,10 +179,6 @@ class _Run:
     @property
     def base(self) -> Config:
         return repo_shape.empty_config((self.root / CONFIG_REL).resolve())
-
-    def table(self, row: Row[Any], value: object) -> str:
-        """``value`` as the TOML table it would be."""
-        return config_text.render(row.place(self.base, value))
 
     def new_config_text(self) -> str:
         """The config file to create: the proposal, then each left-out reading as a comment.
@@ -191,7 +195,7 @@ class _Run:
             if isinstance(row.finding, LeftOut):
                 comments.extend(_commented(f"{row.label}: {row.finding.reason}"))
                 for candidate in row.finding.candidates:
-                    comments.extend(_commented(self.table(row, candidate)))
+                    comments.extend(_commented(init_output.table_toml(row, candidate, self.base)))
         if comments:
             text += "\n# Left out, not proven. Uncomment a table when it is right.\n" + "\n".join(comments) + "\n"
         try:
@@ -342,27 +346,32 @@ def _plan(state: _Run, skip: set[str], add: set[str], writing: bool) -> repo_wir
         choice = launcher.choose(state.root, state.files, setup.config)
         setup.launcher, setup.no_launcher = choice.launcher, choice.reason
         setup.notes.extend(choice.notes)
-    left: list[tuple[str, Item | None]] = []
+    left: list[tuple[repo_wiring.Piece, Item | None]] = []
     for piece in repo_wiring.PIECES:
         if (reason := piece.applies(setup)) is not None:
-            left.append((piece.name, reason))
+            left.append((piece, reason))
         elif piece.name in skip:
-            left.append((piece.name, Item("left out with --skip")))
+            left.append((piece, Item("left out with --skip")))
         elif not _kept(piece, setup, add):
-            left.append((piece.name, None))
+            left.append((piece, None))
         elif piece.launched and setup.launcher is None:
             assert setup.no_launcher is not None
-            left.append((piece.name, setup.no_launcher))
+            left.append((piece, setup.no_launcher))
         else:
             state.planned.append(piece)
-    absent = [name for name, reason in left if reason is None]
+    absent = [piece.name for piece, reason in left if reason is None]
     adding = Item(
         f"not in this repository. To add {'it' if len(absent) == 1 else 'them'}, run:",
         block=(f"{INIT_COMMAND} --add {','.join(absent)}",),
     )
-    state.not_set_up = [(name, adding if reason is None else reason) for name, reason in left]
+    for piece, reason in left:
+        if reason is not None and piece.present(setup):
+            state.left_as_is.append((piece.name, reason))
+        else:
+            state.not_set_up.append((piece.name, adding if reason is None else reason))
     # A launcher that did not start: why is said under each piece left out for it, else in the notes.
-    if setup.no_launcher is not None and setup.no_launcher not in (reason for _, reason in state.not_set_up):
+    shown = [reason for _, reason in (*state.not_set_up, *state.left_as_is)]
+    if setup.no_launcher is not None and setup.no_launcher not in shown:
         text = setup.no_launcher.text
         setup.notes.append(replace(setup.no_launcher, text=f"{text[0].upper()}{text[1:]}"))
     setup.pieces = frozenset(piece.name for piece in state.planned)
@@ -593,13 +602,13 @@ def _init(args: argparse.Namespace, written: _Written) -> int:
     root, existing = _resolve(args.repo_root)
     version, recorded = _running_version(), repo_wiring.recorded_version(root)
     _only_upward(recorded, version)
+    _say(_header(root, args.dry_run))
+    sys.stdout.flush()
     with timings.span("list files"):
         files = list_repo_files(root)
     with timings.span("detect"):
         stages = repo_shape.detect_stages(root, files, existing)
     state = _Run(root, files, stages, existing, version, recorded)
-    _say(_header(root, args.dry_run))
-    sys.stdout.flush()
     asking = not args.yes and not args.dry_run and _interactive()
     if asking:
         _emit(_tables_block(state, args.verbose))
@@ -611,6 +620,7 @@ def _init(args: argparse.Namespace, written: _Written) -> int:
     if not asking:
         _emit(_tables_block(state, args.verbose))
     _emit(init_output.not_set_up(state.not_set_up))
+    _emit(init_output.left_as_is(state.left_as_is))
     if args.dry_run:
         _emit(_files(state, setup, plans, "Would write", args.verbose))
         _report(state, setup, _preview_check(setup), wrote=False, verbose=args.verbose)
@@ -625,7 +635,7 @@ def _init(args: argparse.Namespace, written: _Written) -> int:
         _emit(_files(state, setup, plans, "Will write" if asking else "Would write", args.verbose))
         if not asking:
             _report(state, setup, _Check(), wrote=False, verbose=args.verbose)
-            print(NOT_A_TERMINAL, file=sys.stderr)
+            _stderr(NOT_A_TERMINAL)
             return EXIT_CANNOT
         if not _confirm():
             _say("Nothing was written.")
@@ -656,9 +666,9 @@ def _run(args: argparse.Namespace) -> int:
     try:
         return _init(args, written)
     except (Stop, RepoFilesError) as exc:
-        print(printable(f"{PROG}: {exc}"), file=sys.stderr)
-        print(f"{PROG}: {written.report()}", file=sys.stderr)
+        _stderr(printable(f"{PROG}: {exc}"))
+        _stderr(f"{PROG}: {written.report()}")
         return EXIT_CANNOT
     except _Interrupted:
-        print(f"\n{PROG}: interrupted; nothing was written", file=sys.stderr)
+        _stderr(f"\n{PROG}: interrupted; nothing was written")
         return EXIT_INTERRUPTED
