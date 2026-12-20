@@ -1074,7 +1074,7 @@ def test_a_changelog_is_links_only_and_the_summary_counts_it(repo: Path) -> None
     _add_changelog(repo)
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (0, "")
-    assert err.splitlines()[-1].endswith("; 0 agent files (0 references, 0 findings); 1 docs under default rules")
+    assert err.splitlines()[-1].endswith("; 0 agent files (0 references, 0 findings); 1 doc under default rules")
 
 
 def test_the_json_names_the_rule_and_its_reason_per_doc(repo: Path) -> None:

@@ -207,6 +207,32 @@ def test_the_breakdown_has_one_plain_label_for_each_status() -> None:
     assert doc_check.references_text(replace(result, unchecked={"skipped": 3})) == "40 references, 13 checked"
 
 
+@pytest.mark.parametrize(
+    ("count", "mention", "name", "reference"),
+    [(1, "mention", "name", "reference"), (2, "mentions", "names", "references")],
+)
+def test_every_count_agrees_with_its_noun(count: int, mention: str, name: str, reference: str) -> None:
+    result = replace(
+        checked().result,
+        reference_count=count + 5,
+        checked_count=5,
+        unchecked={"unresolved": count, "ok": count},
+        doc_count=count,
+        findings=[],
+        agent_files=doc_queries.AgentFiles(files=count, references=count, findings=count),
+    )
+    text = doc_check.references_text(result, breakdown=True)
+    assert text.startswith(f"{count + 5} {'references' if count + 5 > 1 else 'reference'}, 5 checked")
+    assert f"{count} {mention} found nowhere" in text and f"{count} {name} found in the code" in text
+    line = doc_check.summary(result)
+    assert f"{count} {'doc' if count == 1 else 'docs'} (" in line
+    assert f"{count} {'agent file' if count == 1 else 'agent files'} ({count} {reference}, {count} " in line
+    assert f"({count + 5} {'references' if count + 5 > 1 else 'reference'}, 5 checked)" in line
+    assert f"({count} {reference}, {count} {'finding' if count == 1 else 'findings'})" in line
+    one = replace(result, rule_docs=[{"default": True}] * count)
+    assert f"; {count} {'doc' if count == 1 else 'docs'} under default rules" in doc_check.summary(one)
+
+
 def test_a_check_that_did_not_run_says_why() -> None:
     lines = init_output.check_lines(doc_check.CannotRun("nothing to check"), proposed=False, verbose=False)
     assert lines == ["", "Docs check: did not run.", "  nothing to check"]

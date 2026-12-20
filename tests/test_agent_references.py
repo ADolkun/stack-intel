@@ -727,9 +727,7 @@ def test_the_summary_line_counts_the_agent_references_and_findings(tmp_path: Pat
 def test_without_docs_the_summary_counts_agent_files_not_docs(tmp_path: Path) -> None:
     files = {"src/app.py": "x = 1\n", "AGENTS.md": STALE, "CLAUDE.md": "See @AGENTS.md\n"}
     err = run(repo(tmp_path, NO_DOCS, files))[2]
-    assert (
-        err.splitlines()[-1] == "doc-check: 1 finding in 2 agent files (1 references, 1 checked); docs not configured"
-    )
+    assert err.splitlines()[-1] == "doc-check: 1 finding in 2 agent files (1 reference, 1 checked); docs not configured"
 
 
 def test_a_docs_table_without_scope_counts_agent_files_not_docs(tmp_path: Path) -> None:
