@@ -2962,6 +2962,15 @@ def test_init_leaves_the_clients_out_when_the_table_is_stale(init_repo: Path) ->
     assert finding.reason.endswith(": run stack-intel capture"), finding.reason
 
 
+def test_a_stale_table_row_says_what_became_of_each_found_client(init_repo: Path) -> None:
+    capture_and_commit(init_repo)
+    write(init_repo, "backend/pkg/api.py", API + "\n\n@router.get('/more')\ndef more():\n    return []\n")
+    test_verify.git(init_repo, "add", "-A")
+    lines = init_clients(init_repo).lines
+    assert lines
+    assert all(line.endswith(", not proposed: its calls were not matched to routes") for line in lines), lines
+
+
 def test_init_leaves_the_clients_out_when_git_does_not_track_the_table(init_repo: Path) -> None:
     capture_and_commit(init_repo)
     test_verify.git(init_repo, "rm", "-q", "--cached", CAPTURE_FILE)

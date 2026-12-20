@@ -18,8 +18,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from stack_intel import doc_sites, shape_backend, shape_frontend
-from stack_intel.config import CONFIG_REL, Config, DocsConfig, SymbolsConfig
+from stack_intel import agent_files, doc_sites, shape_backend, shape_frontend
+from stack_intel.config import CONFIG_REL, AgentsConfig, Config, DocsConfig, SymbolsConfig
 from stack_intel.doc_rules import is_markdown, matches_any
 from stack_intel.file_reads import read_regular_file
 from stack_intel.init_text import Item
@@ -128,13 +128,17 @@ def _readmes(paths: Iterable[str]) -> list[str]:
     return sorted(rel for rel in paths if "/" not in rel and rel.lower() == "readme.md")
 
 
-def _other_markdown_dirs(paths: Iterable[str], scope: Sequence[str]) -> list[str]:
-    """The top-level directories, not hidden, that hold Markdown the scope leaves out."""
+def _other_markdown(survey: Survey, scope: Sequence[str]) -> list[str]:
+    """The top-level directories and root files, not hidden, with Markdown that neither the scope nor the
+    agents' own loading takes in."""
+    agents = survey.existing.agents if survey.existing is not None and survey.existing.agents else AgentsConfig()
+    loaded = set(agent_files.instruction_scope(survey.root, survey.files, agents))
     found = set()
-    for rel in paths:
+    for rel in survey.files.files:
         top, sep, _ = rel.partition("/")
-        if sep and not top.startswith(".") and is_markdown(rel) and not matches_any(rel, scope):
-            found.add(top)
+        if top.startswith(".") or not is_markdown(rel) or rel in loaded or matches_any(rel, scope):
+            continue
+        found.add(f"{top}/" if sep else top)
     return sorted(found)
 
 
@@ -161,10 +165,11 @@ def detect_docs(survey: Survey) -> Iterable[Row[DocsConfig]]:
     scope.extend(f"{root}/**/*.md" for root in site_roots)
     kept = survey.existing.docs if survey.existing is not None else None
     notes = [note for root, note in site_notes if kept is None or not _covers(paths, kept.scope, root)]
-    if other := _other_markdown_dirs(paths, scope if kept is None else kept.scope):
+    other = _other_markdown(survey, scope if kept is None else kept.scope)
+    if kept is None and other:
         notes.append(
             Item(
-                f"Markdown outside the docs scope: {', '.join(f'{d}/' for d in other)}",
+                f"Markdown outside the docs scope: {', '.join(other)}",
                 after="Add any that is documentation to [docs] scope.",
             )
         )
@@ -175,6 +180,8 @@ def detect_docs(survey: Survey) -> Iterable[Row[DocsConfig]]:
     count = sum(1 for rel in paths if is_markdown(rel) and matches_any(rel, scope))
     docs = DocsConfig(scope=tuple(scope), route_prefixes=(), reachability=None, rules=(), ignore=())
     detail = (f"{count} Markdown file{'' if count == 1 else 's'} in scope",)
+    if kept is not None:
+        detail = (f"Markdown outside the docs scope: {', '.join(other)}",) if other else ()
     yield Row("docs", Proven(docs), _place_docs, detail, tuple(notes))
 
 

@@ -218,6 +218,23 @@ def test_a_doc_symlinked_to_a_device_or_outside_the_repository_is_not_read(repo:
     assert body["reference_counts"]["link"] == {"ok": 4, "not_checked": 1}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="devices and symlinks are POSIX here")
+def test_the_summary_says_what_the_references_not_checked_are(repo: Path) -> None:
+    (repo / "docs" / "zero.md").symlink_to("/dev/zero")
+    append(repo / "docs" / "README.md", "- [Zero](zero.md#top)\n- [Site](https://example.com/a)\n")
+    code, out, err = check(repo, fixture_fakes(), as_json=True)
+    assert code == 0, out + err
+    counts = json.loads(out)["reference_counts"]["link"]
+    assert counts["not_checked"] == 1 and counts["skipped"] == 1
+    assert "checked, 1 could not be checked); " in err.splitlines()[-1]
+    assert "skipped" not in err.splitlines()[-1] and "Tier B" not in err
+
+
+def test_a_summary_with_every_reference_checked_has_no_not_checked_clause(repo: Path) -> None:
+    _, _, err = check(repo, fixture_fakes())
+    assert "not checked" not in err
+
+
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
 def test_a_doc_symlinked_inside_the_repository_is_checked_under_its_own_name(repo: Path) -> None:
     write(repo / "notes" / "shared.md", "# Shared\n\nOld code was in `backend/gone.py`.\n")
@@ -1057,7 +1074,7 @@ def test_a_changelog_is_links_only_and_the_summary_counts_it(repo: Path) -> None
     _add_changelog(repo)
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (0, "")
-    assert err.splitlines()[-1].endswith("; 0 agent files (0 references, 0 findings); 1 docs under default rules")
+    assert err.splitlines()[-1].endswith("; 0 agent files (0 references, 0 findings); 1 doc under default rules")
 
 
 def test_the_json_names_the_rule_and_its_reason_per_doc(repo: Path) -> None:

@@ -88,7 +88,7 @@ def _shown(value: Launcher | None) -> str:
 def hooks_text(value: Launcher) -> str:
     """``.stack-intel/lefthook.yml``. Each command stays on one line, so a later ``init`` moves its launcher."""
     return (
-        f"{launcher.HEADER}, which rewrites it: run {launcher.UPGRADE} to update it.\n"
+        f"{launcher.HEADER}, which rewrites it on every run, so edits here are lost: run {launcher.UPGRADE} to update it.\n"
         "pre-commit:\n"
         "  commands:\n"
         "    stack-intel-doc-impact:\n"
@@ -171,9 +171,13 @@ def _hook_managers(root: Path) -> str | None:
     return None
 
 
-def _configured_hooks(binary: str, root: Path) -> frozenset[str]:
+def _configured_hooks(binary: str, root: Path, planned: frozenset[str] | None = None) -> frozenset[str]:
     """The git hooks ``lefthook install`` may write. Every name, unless ``lefthook dump`` reads the whole config:
-    it exits 0, prints one JSON object and names no ``remotes``, which ``install`` fetches and ``dump`` does not."""
+    it exits 0, prints one JSON object and names no ``remotes``, which ``install`` fetches and ``dump`` does not.
+    ``planned``: hooks the run's own files add, which ``dump`` cannot see before they are written; it reads the
+    config on disk, if any, and these are added to what it names."""
+    if planned is not None and not any(os.path.lexists(root / rel) for rel in _LEFTHOOK_CONFIGS):
+        return planned
     env = {key: value for key, value in os.environ.items() if key != "LEFTHOOK_VERBOSE"}
     try:
         out = subprocess.run(
@@ -190,7 +194,7 @@ def _configured_hooks(binary: str, root: Path) -> frozenset[str]:
         return _GIT_HOOKS
     if out.returncode != 0 or not isinstance(data, dict) or "remotes" in data:
         return _GIT_HOOKS
-    return _GIT_HOOKS.intersection(data)
+    return _GIT_HOOKS.intersection(data) | (planned or frozenset())
 
 
 def _hooks_dir(root: Path) -> str:
@@ -206,13 +210,13 @@ def _turn_on(hooks: Sequence[str], facts: Sequence[str]) -> Item:
     )
 
 
-def _hook_conflicts(root: Path, binary: str) -> Item | None:
+def _hook_conflicts(root: Path, binary: str, planned: frozenset[str] | None = None) -> Item | None:
     """The hooks ``lefthook install`` would replace and what it does to each. It leaves a backup
     (``pre-commit.bak``) alone, and a hook the config does not name."""
     shown = _hooks_dir(root)
     hooks = root / shown
     moves, facts = [], []
-    for name in sorted(_configured_hooks(binary, root)):
+    for name in sorted(_configured_hooks(binary, root, planned)):
         path = hooks / name
         if not path.is_file():
             continue
@@ -237,7 +241,7 @@ def _hook_conflicts(root: Path, binary: str) -> Item | None:
     return _turn_on(moves, facts) if moves else None
 
 
-def _install_blocker(root: Path, binary: str) -> Item | None:
+def _install_blocker(root: Path, binary: str, planned: frozenset[str] | None = None) -> Item | None:
     """Why ``lefthook install`` must not run in this clone, and what to do first; None when it may."""
     if (found := _git(root, "config", "--show-scope", "--get", "core.hooksPath")) is not None:
         scope, _, hooks_path = found.partition("\t")
@@ -246,7 +250,7 @@ def _install_blocker(root: Path, binary: str) -> Item | None:
             block=(f"git config --unset-all --{scope} core.hooksPath", "lefthook install"),
             after=f"core.hooksPath is {hooks_path} in the {scope} git config, and lefthook does not install while it is set.",
         )
-    if (conflict := _hook_conflicts(root, binary)) is not None:
+    if (conflict := _hook_conflicts(root, binary, planned)) is not None:
         return conflict
     listing = _git(root, "worktree", "list", "--porcelain") or ""
     if (trees := sum(line.startswith("worktree ") for line in listing.splitlines())) > 1:
@@ -595,6 +599,29 @@ def _pre_commit_update(setup: Setup, text: str, at: Launcher) -> list[Change]:
     return changes
 
 
+_OURS_HOOKS = frozenset({"pre-commit", "pre-push"})
+_INSTALL_LINE = "lefthook install, which turns on the git hooks in this clone"
+_REFRESH_LINE = "lefthook install again, which refreshes the git hooks in this clone"
+
+
+def _lefthook_install(setup: Setup) -> str | Item | None:
+    """What this run does about ``lefthook install``, as the config stands once written: the lefthook binary
+    to run it with, the step that stands in for it (lefthook is missing, or something blocks the install), or
+    None when the main config does not extend ours."""
+    main = _main_config(setup)
+    text = setup.text(main) if main is not None else None
+    if main is None or text is None or not _extends_ours(main, text):
+        return None
+    binary = shutil.which("lefthook")
+    if binary is None:
+        return Item(
+            "Install lefthook and turn on the git hooks in this clone:",
+            block=("uv tool install lefthook && lefthook install",),
+        )
+    planned = _OURS_HOOKS if main in setup.pending or LEFTHOOK_REL in setup.pending else None
+    return _install_blocker(setup.root, binary, planned) or binary
+
+
 @dataclass
 class GitHooksPiece:
     """Two git hooks, through lefthook or pre-commit: ``doc-impact --staged`` before a commit, ``doc-check``
@@ -625,6 +652,17 @@ class GitHooksPiece:
         return text is not None and (_extends_ours(main or "", text) or _runs(text, "doc-impact"))
 
     def plan(self, setup: Setup) -> Sequence[Change]:
+        changes = self._changes(setup)
+        # The caller records the changes the same way once this returns; the decision reads them as written.
+        setup.pending.update({change.rel: change for change in changes})
+        decision = _lefthook_install(setup)
+        if isinstance(decision, str):
+            setup.runs.append(_REFRESH_LINE if hooks_installed(setup) else _INSTALL_LINE)
+        elif decision is not None and not setup.writing:
+            setup.next_steps.append(decision)
+        return changes
+
+    def _changes(self, setup: Setup) -> Sequence[Change]:
         assert setup.launcher is not None
         if _uses_pre_commit(setup):
             return _pre_commit_plan(setup)
@@ -655,21 +693,12 @@ class GitHooksPiece:
         """``lefthook install``, when lefthook is on ``PATH``, the config extends ours and the clone's hooks are
         lefthook's to write. Never through ``uvx``: the hook it leaves names a path in uv's cache, and once
         that is cleaned lefthook's fallbacks (``uv run lefthook``) write files into the work tree."""
-        main = _main_config(setup)
-        text = setup.text(main) if main is not None else None
-        if main is None or text is None or not _extends_ours(main, text):
+        binary = _lefthook_install(setup)
+        if isinstance(binary, Item):
+            if binary not in setup.next_steps:
+                setup.next_steps.append(binary)
             return []
-        binary = shutil.which("lefthook")
         if binary is None:
-            setup.next_steps.append(
-                Item(
-                    "Install lefthook and turn on the git hooks in this clone:",
-                    block=("uv tool install lefthook && lefthook install",),
-                )
-            )
-            return []
-        if (blocker := _install_blocker(setup.root, binary)) is not None:
-            setup.next_steps.append(blocker)
             return []
         try:
             out = subprocess.run(
@@ -710,7 +739,8 @@ def workflow_text(value: Launcher, branch: str | None) -> str:
     """The workflow: ``doc-check`` gates every pull request (and each push to ``branch``), and the change's
     impacts go to the job summary. No ``${{ }}`` in a ``run:`` line: the base branch comes in through ``env``."""
     return (
-        f"{launcher.HEADER}: run {launcher.UPGRADE} to update it.\n"
+        f"{launcher.HEADER}: run {launcher.UPGRADE} to update it. "
+        "Once edited, init keeps your edits and updates only its stack-intel commands.\n"
         "name: stack-intel\n"
         "\n"
         "on:\n"
@@ -719,6 +749,10 @@ def workflow_text(value: Launcher, branch: str | None) -> str:
         "\n"
         "permissions:\n"
         "  contents: read\n"
+        "\n"
+        "concurrency:\n"
+        "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}\n"
+        "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"
         "\n"
         "jobs:\n"
         "  docs:\n"

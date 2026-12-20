@@ -38,8 +38,8 @@ class Setup:
     ``writing``: whether this run writes its files (``--yes`` or an interactive run), False for a dry run and the
     plan printed when there is no terminal: a piece adds no step that only holds once the files exist.
     ``pending``: the texts planned so far, by path. ``notes`` and ``next_steps``: items a piece adds while
-    planning, printed in the summary. ``launcher``: the proved launcher the lines this
-    run writes use, None when it writes none, with ``no_launcher`` the reason. ``init`` sets both before
+    planning, printed in the summary. ``runs``: the commands the run would run after the writes, each as a phrase.
+    ``launcher``: the proved launcher the lines this run writes use, None when it writes none, with ``no_launcher`` the reason. ``init`` sets both before
     any piece is planned, and only when one may be, so ``present`` must not read them. ``pieces``: the names
     of the pieces this run sets up or brings up to date, set before any is planned. ``added``: the pieces
     ``--add`` names, which a piece adds wherever it is missing even when it is present elsewhere."""
@@ -52,6 +52,7 @@ class Setup:
     pending: dict[str, Change] = field(default_factory=dict)
     notes: list[Item] = field(default_factory=list)
     next_steps: list[Item] = field(default_factory=list)
+    runs: list[str] = field(default_factory=list)
     launcher: Launcher | None = None
     no_launcher: Item | None = None
     pieces: frozenset[str] = frozenset()

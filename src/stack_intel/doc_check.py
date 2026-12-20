@@ -96,21 +96,56 @@ class CannotRun:
     exc: BaseException | None = None
 
 
+# The references that are not checked, by status: one plain label each, in the order the breakdown lists them.
+# An unchecked ``ok`` is a symbol the check found but whose verdict it does not rest on.
+_UNCHECKED_LABELS = {
+    "not_checked": ("could not be checked (reason in --json)",) * 2,
+    "unresolved": (
+        "mention not found in this repository (not proven missing)",
+        "mentions not found in this repository (not proven missing)",
+    ),
+    "skipped": (
+        "skipped by design (external links, placeholders, examples, commands for another directory or project)",
+    )
+    * 2,
+    "historical": ("in history or proposal text (changelogs, superseded ADRs, options an ADR considered)",) * 2,
+    "ignored": ("ignored by config",) * 2,
+    "ok": ("name found in the code", "names found in the code"),
+}
+
+
+def references_text(result: doc_queries.DocCheck, *, breakdown: bool = False) -> str:
+    """``8 references, 6 checked, 1 could not be checked``: the last clause counts the ``not_checked`` ones and is
+    left out when there are none. ``breakdown``: every status of the references not checked, in plain words."""
+    text = f"{_count(result.reference_count, 'reference')}, {result.checked_count} checked"
+    if not breakdown:
+        could_not = result.unchecked.get("not_checked", 0)
+        return f"{text}, {could_not} could not be checked" if could_not else text
+    rest = sorted(status for status in result.unchecked if status not in _UNCHECKED_LABELS)
+    parts = []
+    for status in (*_UNCHECKED_LABELS, *rest):
+        if number := result.unchecked.get(status):
+            one, many = _UNCHECKED_LABELS.get(status, ((name := status.replace("_", " ")), name))
+            parts.append(f"{number} {one if number == 1 else many}")
+    return f"{text}; the others: {', '.join(parts)}" if parts else text
+
+
 def summary(result: doc_queries.DocCheck) -> str:
-    noun = "finding" if len(result.findings) == 1 else "findings"
-    references = f"{result.reference_count} references, {result.checked_count} checked"
+    findings = _count(len(result.findings), "finding")
+    references = references_text(result)
     covered = result.agent_files
     state = "" if result.complete else "; INCOMPLETE"
-    defaults = f"; {result.default_rule_docs} docs under default rules" if result.default_rule_docs else ""
+    defaults = f"; {_count(result.default_rule_docs, 'doc')} under default rules" if result.default_rule_docs else ""
     defaults += f"; {_count(len(result.notes), 'note')}" if result.notes else ""
     if not result.docs_configured:
         files = _count(covered.files, "agent file")
-        return f"{PROG}: {len(result.findings)} {noun} in {files} ({references}){defaults}{state}; docs not configured"
+        return f"{PROG}: {findings} in {files} ({references}){defaults}{state}; docs not configured"
     agents = (
         f"{_count(covered.files, 'agent file')} "
         f"({_count(covered.references, 'reference')}, {_count(covered.findings, 'finding')})"
     )
-    return f"{PROG}: {len(result.findings)} {noun} in {result.doc_count} docs ({references}); {agents}{defaults}{state}"
+    docs = _count(result.doc_count, "doc")
+    return f"{PROG}: {findings} in {docs} ({references}); {agents}{defaults}{state}"
 
 
 def repo_relative(paths: Sequence[str], repo_root: Path, cwd: Path) -> list[str]:
