@@ -523,7 +523,8 @@ def test_a_dry_run_lists_lefthooks_git_hooks_only_where_this_clone_has_them(
     assert init(repo, "--dry-run") == 0
     out = capsys.readouterr().out
     assert ("git hooks. Nothing to write." in out) is installed
-    assert "Would run lefthook install, which turns on the git hooks in this clone.\n" in out
+    said = "lefthook install again, which refreshes" if installed else "lefthook install, which turns on"
+    assert f"Would run {said} the git hooks in this clone.\n" in out
     assert machine.installs() == [f"{repo.resolve()} install"]
 
 

@@ -601,6 +601,7 @@ def _pre_commit_update(setup: Setup, text: str, at: Launcher) -> list[Change]:
 
 _OURS_HOOKS = frozenset({"pre-commit", "pre-push"})
 _INSTALL_LINE = "lefthook install, which turns on the git hooks in this clone"
+_REFRESH_LINE = "lefthook install again, which refreshes the git hooks in this clone"
 
 
 def _lefthook_install(setup: Setup) -> str | Item | None:
@@ -656,7 +657,7 @@ class GitHooksPiece:
         setup.pending.update({change.rel: change for change in changes})
         decision = _lefthook_install(setup)
         if isinstance(decision, str):
-            setup.runs.append(_INSTALL_LINE)
+            setup.runs.append(_REFRESH_LINE if hooks_installed(setup) else _INSTALL_LINE)
         elif decision is not None and not setup.writing:
             setup.next_steps.append(decision)
         return changes
