@@ -193,8 +193,8 @@ def _configured_hooks(binary: str, root: Path) -> frozenset[str]:
 
 
 def _hook_conflicts(root: Path, binary: str) -> str | None:
-    """The hooks ``lefthook install`` would replace and what it does to each. Lefthook leaves a backup
-    (``pre-commit.bak``) and a hook it does not write alone, and git runs only a hook by its exact name."""
+    """The hooks ``lefthook install`` would replace and what it does to each. It leaves a backup
+    (``pre-commit.bak``) alone, and a hook the config does not name."""
     rel = _git(root, "rev-parse", "--git-path", "hooks")
     hooks = root / rel if rel is not None else root / ".git" / "hooks"
     notes = []
@@ -211,15 +211,16 @@ def _hook_conflicts(root: Path, binary: str) -> str | None:
             continue
         live = os.access(path, os.X_OK)
         if b"LEFTHOOK" in data:
-            if live:
-                notes.append(f"{name} mentions LEFTHOOK, so lefthook install takes it for its own and overwrites it")
+            notes.append(f"{name} mentions LEFTHOOK, so lefthook install takes it for its own and overwrites it")
         elif (hooks / f"{name}.old").exists():
             notes.append(f"{name} and {name}.old both exist, and lefthook install would fail renaming {name}")
         elif live:
             notes.append(f"lefthook install would rename {name} to {name}.old, switching it off")
     if not notes:
         return None
-    return ". ".join(notes) + ". Move the hooks into lefthook first"
+    if len(notes) == 1:
+        return f"{notes[0]}. Move it into lefthook first"
+    return f"several hooks are in the way: {'; '.join(notes)}. Move them into lefthook first"
 
 
 def _install_blocker(root: Path, binary: str) -> str | None:
