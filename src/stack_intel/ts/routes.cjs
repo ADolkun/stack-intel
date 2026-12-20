@@ -1168,7 +1168,17 @@ class RoutesAnalyzer {
     if (depth > this.req.limits.max_eval_depth) return false;
     const e = unwrap(ts, expr);
     if (ts.isAwaitExpression(e)) return this.isTypedByJsDoc(e.expression, depth + 1);
-    if (ts.isCallExpression(e)) return this.isTypedByJsDoc(e.expression, depth + 1);
+    if (ts.isCallExpression(e)) {
+      // A function written in JavaScript has no return type but JSDoc, or a cast comment in its body, unless it
+      // returns `new K()` itself.
+      const callee = unwrap(ts, e.expression);
+      const calleeName = ts.isIdentifier(callee) ? callee : ts.isPropertyAccessExpression(callee) ? callee.name : null;
+      for (const d of calleeName ? await this.declsOf(calleeName) : []) {
+        const fn = ts.isVariableDeclaration(d) && d.initializer ? unwrap(ts, d.initializer) : d;
+        if (isJavaScriptFile(d) && (ts.isFunctionLike(fn) || ts.isFunctionExpression(fn) || ts.isArrowFunction(fn)) && !returnsOnlyNew(ts, fn)) return true;
+      }
+      return this.isTypedByJsDoc(e.expression, depth + 1);
+    }
     const name = ts.isIdentifier(e) ? e : ts.isPropertyAccessExpression(e) ? e.name : null;
     if (!name) return false;
     if (ts.isPropertyAccessExpression(e) && (await this.isTypedByJsDoc(e.expression, depth + 1))) return true;
@@ -4363,6 +4373,25 @@ function isJavaScriptFile(node) {
 function isUncallableType(ts, type) {
   const K = ts.SyntaxKind;
   return Boolean(type) && [K.NumberKeyword, K.StringKeyword, K.BooleanKeyword, K.BigIntKeyword, K.SymbolKeyword, K.NullKeyword, K.UndefinedKeyword, K.VoidKeyword, K.LiteralType, K.TemplateLiteralType].includes(type.kind);
+}
+
+// Whether every value a function returns is a `new` expression, and it returns one.
+function returnsOnlyNew(ts, fn) {
+  const body = fn.body;
+  if (!body) return false;
+  const isNew = (e) => ts.isNewExpression(unwrap(ts, e));
+  if (!ts.isBlock(body)) return isNew(body);
+  let returns = 0;
+  let onlyNew = true;
+  walkNodes(ts, body, (node) => {
+    if (node !== body && ts.isFunctionLike(node)) return false;
+    if (ts.isReturnStatement(node)) {
+      returns++;
+      if (!node.expression || !isNew(node.expression)) onlyNew = false;
+    }
+    return true;
+  });
+  return returns > 0 && onlyNew;
 }
 
 function isModuleExports(ts, node) {
