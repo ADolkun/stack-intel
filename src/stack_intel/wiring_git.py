@@ -31,6 +31,7 @@ import yaml
 from packaging.version import InvalidVersion, Version
 
 from stack_intel import agent_json, git_history, launcher, template_snapshots
+from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
 from stack_intel.wiring_plan import Change, Setup, appended
 
@@ -482,7 +483,7 @@ def _install_step(setup: Setup, data: dict[object, object]) -> None:
     also = (
         ""
         if limited
-        else "\nThe pre-push hook also runs, before each push, every other hook whose stages include pre-push or are "
+        else "The pre-push hook also runs, before each push, every other hook whose stages include pre-push or are "
         f"not set (in {PRE_COMMIT_REL}, in the hook's own .pre-commit-hooks.yaml, or by default_stages)."
     )
     step = (
@@ -492,18 +493,23 @@ def _install_step(setup: Setup, data: dict[object, object]) -> None:
         else "Turn on the git hooks that run stack-intel (doc-impact before a commit, doc-check before a push), in "
         "this clone and each teammate's, once per clone:"
     )
-    setup.next_steps.append(f"{step}\n  {'pre-commit install' if defaults else INSTALL_HOOKS}{also}")
+    setup.next_steps.append(Item(step, block=("pre-commit install" if defaults else INSTALL_HOOKS,), after=also))
 
 
 def _by_hand(setup: Setup, why: str, data: dict[object, object] | None) -> list[Change]:
     assert setup.launcher is not None
-    entry = pre_commit_text(setup.launcher, _language(data or {}), "  ").rstrip("\n")
-    setup.next_steps.append(f"Add this entry under repos in {PRE_COMMIT_REL}; init does not edit it ({why}):\n{entry}")
+    entry = pre_commit_text(setup.launcher, _language(data or {})).rstrip("\n")
+    setup.next_steps.append(
+        Item(
+            f"Add this entry under repos in {PRE_COMMIT_REL}; init does not edit it ({why}):",
+            block=tuple(entry.splitlines()),
+        )
+    )
     _install_step(setup, data or {})
     return []
 
 
-def _pre_commit_refusal(setup: Setup) -> str | None:
+def _pre_commit_refusal(setup: Setup) -> Item | None:
     """Why ``init`` adds no entry: the file declares a pre-commit older than the stage names the entry uses."""
     data = _pre_commit_data(setup.text(PRE_COMMIT_REL))
     minimum = _declared_minimum(data) if data is not None else None
@@ -514,8 +520,10 @@ def _pre_commit_refusal(setup: Setup) -> str | None:
         f"stages pre-commit and pre-push were named; once it declares {_STAGE_NAMES} or later"
     )
     if setup.launcher is None:
-        return f"{why}, run init again."
-    return f"{why}, add this entry under repos:\n{pre_commit_text(setup.launcher, indent='  ').rstrip()}"
+        return Item(f"{why}, run init again.")
+    return Item(
+        f"{why}, add this entry under repos:", block=tuple(pre_commit_text(setup.launcher).rstrip().splitlines())
+    )
 
 
 def _pre_commit_plan(setup: Setup) -> list[Change]:
@@ -529,7 +537,7 @@ def _pre_commit_plan(setup: Setup) -> list[Change]:
         return _pre_commit_update(setup, text, at)
     if _runs_impact(data):
         setup.notes.append(
-            f"{PRE_COMMIT_REL} already runs stack-intel doc-impact, so init left the git hooks as they are."
+            Item(f"{PRE_COMMIT_REL} already runs stack-intel doc-impact, so init left the git hooks as they are.")
         )
         return []
     new = _spliced(text, data, at, None)
@@ -553,8 +561,10 @@ def _pre_commit_update(setup: Setup, text: str, at: Launcher) -> list[Change]:
         return []
     if state is None:
         setup.notes.append(
-            f"stack-intel's entry in {PRE_COMMIT_REL} was edited, so init keeps it as it is and moves only the "
-            "stack-intel launchers in the file."
+            Item(
+                f"stack-intel's entry in {PRE_COMMIT_REL} was edited, so init keeps it as it is and moves only the "
+                "stack-intel launchers in the file."
+            )
         )
     return [Change(PRE_COMMIT_REL, moved, "launcher moved")]
 
@@ -567,16 +577,15 @@ class GitHooksPiece:
     name: str = "git-hooks"
     launched: bool = True
 
-    def applies(self, setup: Setup) -> str | None:
+    def applies(self, setup: Setup) -> Item | None:
         if _uses_pre_commit(setup):
             return _pre_commit_refusal(setup)
         if _main_config(setup) is not None or (manager := _hook_managers(setup.root)) is None:
             return None
         shown = _shown(setup.launcher)
-        return (
-            f"{manager} runs this repository's git hooks; add these two commands there:\n"
-            f"before a commit: {shown} {IMPACT_ARGS}\n"
-            f"before a push:   {shown} {CHECK_ARGS}"
+        return Item(
+            f"{manager} runs this repository's git hooks; add these two commands there:",
+            block=(f"before a commit: {shown} {IMPACT_ARGS}", f"before a push:   {shown} {CHECK_ARGS}"),
         )
 
     def present(self, setup: Setup) -> bool:
@@ -601,14 +610,18 @@ class GitHooksPiece:
         if text is not None and _extends_ours(main, text):
             return [ours]
         if text is not None and _runs(text, "doc-impact") and not _exists(setup, LEFTHOOK_REL):
-            setup.notes.append(f"{main} already runs stack-intel doc-impact, so init left the git hooks as they are.")
+            setup.notes.append(
+                Item(f"{main} already runs stack-intel doc-impact, so init left the git hooks as they are.")
+            )
             return []
         if main.endswith((".yml", ".yaml")) and text is not None and (new := _with_extends(text)) is not None:
             return [ours, Change(main, new, f"extends {LEFTHOOK_REL}")]
         setup.next_steps.append(
-            f"Add {LEFTHOOK_REL} to the extends of {main}; init does not edit it:\n"
-            f"  {_extends_entry(main)}\n"
-            "then turn the git hooks on: lefthook install"
+            Item(
+                f"Add {LEFTHOOK_REL} to the extends of {main}; init does not edit it:",
+                block=(_extends_entry(main),),
+                after="then turn the git hooks on: lefthook install",
+            )
         )
         return [ours]
 
@@ -623,12 +636,14 @@ class GitHooksPiece:
         binary = shutil.which("lefthook")
         if binary is None:
             setup.next_steps.append(
-                "Turn the git hooks on in this clone (lefthook is not on PATH):\n"
-                "  uv tool install lefthook && lefthook install"
+                Item(
+                    "Turn the git hooks on in this clone (lefthook is not on PATH):",
+                    block=("uv tool install lefthook && lefthook install",),
+                )
             )
             return []
         if (blocker := _install_blocker(setup.root, binary)) is not None:
-            setup.next_steps.append(f"The git hooks are not on in this clone: {blocker}. Then: lefthook install")
+            setup.next_steps.append(Item(f"The git hooks are not on in this clone: {blocker}. Then: lefthook install"))
             return []
         try:
             out = subprocess.run(
@@ -640,11 +655,11 @@ class GitHooksPiece:
                 check=False,
             )
         except OSError as exc:
-            setup.next_steps.append(f"lefthook install could not start ({exc}); run it: lefthook install")
+            setup.next_steps.append(Item(f"lefthook install could not start ({exc}); run it: lefthook install"))
             return []
         if out.returncode != 0:
             why = _first_line(out.stderr) or _first_line(out.stdout) or f"exit {out.returncode}"
-            setup.next_steps.append(f"lefthook install failed ({why}); fix that, then: lefthook install")
+            setup.next_steps.append(Item(f"lefthook install failed ({why}); fix that, then: lefthook install"))
             return []
         return ["git hooks are on in this clone (lefthook install)"]
 
@@ -813,8 +828,11 @@ def _push_branch(setup: Setup) -> str | None:
     branch = default_branch(setup.root)
     if branch is not None and _FILTER_CHARS.intersection(branch):
         setup.notes.append(
-            f"The default branch {branch!r} has characters GitHub's branch filters read as a pattern, so "
-            f"{WORKFLOW_REL} runs on pull requests only; add on.push.branches with them escaped (\\) to check pushes."
+            Item(
+                f"The default branch {branch!r} has characters GitHub's branch filters read as a pattern, so "
+                f"{WORKFLOW_REL} runs on pull requests only; add on.push.branches with them escaped (\\) to check "
+                "pushes."
+            )
         )
         return None
     return branch
@@ -852,14 +870,14 @@ class CiPiece:
     name: str = "ci"
     launched: bool = True
 
-    def applies(self, setup: Setup) -> str | None:
+    def applies(self, setup: Setup) -> Item | None:
         if (setup.root / WORKFLOWS_DIR).is_dir() or _exists(setup, WORKFLOW_REL):
             return None
         if any(slug.split("/", 1)[0] == "github.com" for slug in git_history.remote_slugs(setup.root)):
             return None
-        return (
-            f"not a GitHub repository (no {WORKFLOWS_DIR}/ and no github.com remote); in another CI, run:\n"
-            f"{_shown(setup.launcher)} {CHECK_ARGS}"
+        return Item(
+            f"not a GitHub repository (no {WORKFLOWS_DIR}/ and no github.com remote); in another CI, run:",
+            block=(f"{_shown(setup.launcher)} {CHECK_ARGS}",),
         )
 
     def present(self, setup: Setup) -> bool:
@@ -870,7 +888,7 @@ class CiPiece:
         text = setup.text(WORKFLOW_REL)
         if text is None:
             if (other := _other_workflow(setup)) is not None:
-                setup.notes.append(f"{other} already runs stack-intel doc-check, so init adds no workflow.")
+                setup.notes.append(Item(f"{other} already runs stack-intel doc-check, so init adds no workflow."))
                 return []
             return [Change(WORKFLOW_REL, workflow_text(setup.launcher, _push_branch(setup)))]
         # Compared with the branch the file holds: origin/HEAD may name another on this machine.
@@ -880,14 +898,18 @@ class CiPiece:
             return [Change(WORKFLOW_REL, workflow_text(setup.launcher, branch), "the current template")]
         if (upgraded := _stale_runs(moved, setup.launcher)) != moved:
             setup.notes.append(
-                f"{WORKFLOW_REL} was edited, so init keeps it as it is and replaces only the run scripts an earlier "
-                "release wrote in it."
+                Item(
+                    f"{WORKFLOW_REL} was edited, so init keeps it as it is and replaces only the run scripts an "
+                    "earlier release wrote in it."
+                )
             )
             return [Change(WORKFLOW_REL, upgraded, "run scripts updated")]
         if moved == text:
             return []
         setup.notes.append(
-            f"{WORKFLOW_REL} was edited, so init keeps it as it is and moves only the stack-intel launchers in it."
+            Item(
+                f"{WORKFLOW_REL} was edited, so init keeps it as it is and moves only the stack-intel launchers in it."
+            )
         )
         return [Change(WORKFLOW_REL, moved, "launcher moved")]
 

@@ -39,6 +39,7 @@ from stack_intel import agent_json, problems, timings
 from stack_intel.code_paths import is_test_path
 from stack_intel.config import DEFAULT_LAUNCHER, INIT_COMMAND, Config
 from stack_intel.file_reads import read_regular_file
+from stack_intel.init_text import Item
 from stack_intel.newest_release import RECORD_PREFIX
 from stack_intel.repo_files import RepoFiles
 from stack_intel.terminal import progress
@@ -803,8 +804,8 @@ class Choice:
     """The launcher this run writes, or why it writes none (``reason``), and the notes that explain it."""
 
     launcher: Launcher | None
-    reason: str = ""
-    notes: tuple[str, ...] = ()
+    reason: Item | None = None
+    notes: tuple[Item, ...] = ()
 
 
 def choose(root: Path, files: RepoFiles, config: Config | None) -> Choice:
@@ -812,17 +813,19 @@ def choose(root: Path, files: RepoFiles, config: Config | None) -> Choice:
     runs stack-intel its own way or the launcher does not start. Any build of stack-intel may ask: the lines
     run PyPI's latest release, not the build that ran ``init``."""
     if found := evidence(root, files, config):
-        notes = [
+        reason = Item(
             "This repository already says how stack-intel runs, so init wires nothing that starts it:",
-            *(f"  {item.rel}: {item.what}" for item in found),
-            "Remove that and run init again to switch to init's launcher.",
-        ]
-        return Choice(None, "the repository runs stack-intel its own way (see Notes)", tuple(notes))
+            block=tuple(f"{item.rel}: {item.what}" for item in found),
+            after="Remove that and run init again to switch to init's launcher.",
+        )
+        return Choice(None, reason)
     launcher = Launcher(python_for(root, config))
     with timings.span("launcher proof"):
         proof = prove(launcher)
     if proof.error is not None:
-        return Choice(None, f"the newest release does not start with uvx -p {launcher.python or BASE}: {proof.error}")
+        return Choice(
+            None, Item(f"the newest release does not start with uvx -p {launcher.python or BASE}: {proof.error}")
+        )
     if proof.unlocked:
-        return Choice(launcher, notes=(UNLOCKED_NOTE,))
+        return Choice(launcher, notes=(Item(UNLOCKED_NOTE),))
     return Choice(launcher)

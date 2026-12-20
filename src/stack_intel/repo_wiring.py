@@ -44,6 +44,7 @@ from stack_intel.config import (
     parse_config,
 )
 from stack_intel.doc_regions import MARKER_PREFIX, Region, Unavailable
+from stack_intel.init_text import Item
 from stack_intel.wiring_plan import Change, Piece, Setup, Stop, appended
 
 AGENTS_REL = "AGENTS.md"
@@ -147,11 +148,11 @@ def _loaded_always(rule: str) -> bool:
     return read.error is None and read.meta is not None and "paths" not in read.meta.keys
 
 
-def _not_seen(setup: Setup, rel: str) -> str:
+def _not_seen(setup: Setup, rel: str) -> Item:
     path = setup.root / rel
     if path.is_dir() and not path.is_symlink():
-        return f"{rel} is a directory, not an instruction file, so init left it alone."
-    return (
+        return Item(f"{rel} is a directory, not an instruction file, so init left it alone.")
+    return Item(
         f"{rel} is ignored by git, so init does not write it. While it exists, Claude Code does not read "
         f"{AGENTS_REL} on this machine unless {rel} imports it (@{AGENTS_REL})."
     )
@@ -169,8 +170,10 @@ def _claude_notes(setup: Setup, targets: Sequence[str]) -> None:
         and not _loads_agents(setup, CLAUDE_LOCAL)
     ):
         setup.notes.append(
-            f"{CLAUDE_LOCAL} stops Claude Code reading {AGENTS_REL} for whoever has it; add @{AGENTS_REL} to it, "
-            "and teammates with one of their own do the same."
+            Item(
+                f"{CLAUDE_LOCAL} stops Claude Code reading {AGENTS_REL} for whoever has it; add @{AGENTS_REL} to "
+                "it, and teammates with one of their own do the same."
+            )
         )
 
 
@@ -199,8 +202,10 @@ def _agents_marked(setup: Setup) -> list[Change]:
         change.rel == AGENTS_REL and setup.text(AGENTS_REL) is None for change in changes
     ) and copilot in _region_files(setup):
         setup.notes.append(
-            f"{copilot} holds the routing block too, and GitHub Copilot reads both it and {AGENTS_REL}; delete "
-            f"the block's markers and lines from {copilot} to have it once."
+            Item(
+                f"{copilot} holds the routing block too, and GitHub Copilot reads both it and {AGENTS_REL}; delete "
+                f"the block's markers and lines from {copilot} to have it once."
+            )
         )
     return changes
 
@@ -264,8 +269,10 @@ def _agents_config(setup: Setup) -> list[Change]:
         )
         if setup.launcher is None:
             setup.notes.append(
-                f"[agents] in {CONFIG_REL} has no launcher, so the routing block and the cards run `stack-intel` "
-                "from PATH; set launcher to the command this repository runs stack-intel with."
+                Item(
+                    f"[agents] in {CONFIG_REL} has no launcher, so the routing block and the cards run "
+                    "`stack-intel` from PATH; set launcher to the command this repository runs stack-intel with."
+                )
             )
         if text is None:
             return [Change(CONFIG_REL, table)]
@@ -276,8 +283,10 @@ def _agents_config(setup: Setup) -> list[Change]:
         return []
     if launcher.parse(agents.launcher) is None:
         setup.notes.append(
-            f"[agents] in {CONFIG_REL} has no launcher, so the routing block and the cards run `stack-intel` "
-            f'from PATH. To run the release init proved, add: launcher = "{proved}"'
+            Item(
+                f"[agents] in {CONFIG_REL} has no launcher, so the routing block and the cards run `stack-intel` "
+                f'from PATH. To run the release init proved, add: launcher = "{proved}"'
+            )
         )
         return []
     tools = "mcp" if agents.tools == "mcp" or "mcp" in setup.pieces else "cli"
@@ -294,7 +303,9 @@ def _agents_config(setup: Setup) -> list[Change]:
         same = False
     if new is None or not same:
         setup.notes.append(
-            f'Set launcher = "{proved}" and tools = "{tools}" in [agents] of {CONFIG_REL}; init could not edit it.'
+            Item(
+                f'Set launcher = "{proved}" and tools = "{tools}" in [agents] of {CONFIG_REL}; init could not edit it.'
+            )
         )
         return []
     return [Change(CONFIG_REL, new, f"[agents] {', '.join(changed)}")]
@@ -309,7 +320,7 @@ def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[
     try:
         config = parse_config(text.removeprefix("\ufeff")) if text is not None else setup.config
     except ConfigError as exc:
-        setup.notes.append(f"Routing block and cards not written: {exc}")
+        setup.notes.append(Item(f"Routing block and cards not written: {exc}"))
         return list(marked)
     python = setup.files.has_python
     generated = agent_card.generated(config, python=python)
@@ -330,7 +341,7 @@ def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[
                 continue
             regions = doc_sync.regions_of(rel, current)
         except doc_sync.Refused as exc:
-            setup.notes.append(f"{exc}; init left it as it is")
+            setup.notes.append(Item(f"{exc}; init left it as it is"))
             continue
         if regions:
             texts[rel] = (before, current, regions)
@@ -350,13 +361,15 @@ def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[
         if new != before:
             what = ", ".join("routing block" if kind == agent_card.ROUTING_KIND else f"{kind} region" for kind in kinds)
             filled.append(Change(rel, new, what or "routing block"))
-    setup.notes.extend(f"{gap.rel}:{gap.line}: {gap.kind} region not generated: {gap.reason}" for gap in unavailable)
+    setup.notes.extend(
+        Item(f"{gap.rel}:{gap.line}: {gap.kind} region not generated: {gap.reason}") for gap in unavailable
+    )
     entries.update({rel: generated_record.digest(generated.inputs, card) for rel, card in generated.files})
     record = generated_record.RECORD_REL
     if record not in setup.files.files and setup.files.ignored([record]):
-        setup.notes.append(generated_record.ignored_note(generated.record_fix))
+        setup.notes.append(Item(generated_record.ignored_note(generated.record_fix)))
     if config is not None:
-        setup.notes.extend(doc_sync.budget_warnings(config, python))
+        setup.notes.extend(Item(warning) for warning in doc_sync.budget_warnings(config, python))
     return [
         *filled,
         *(Change(rel, card, "agent card") for rel, card in generated.files),
@@ -391,7 +404,7 @@ class AgentsPiece:
     name: str = "agents"
     launched: bool = False
 
-    def applies(self, setup: Setup) -> str | None:
+    def applies(self, setup: Setup) -> Item | None:
         return None
 
     def present(self, setup: Setup) -> bool:

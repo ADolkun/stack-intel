@@ -17,9 +17,11 @@ from fixture_repo import hermetic_git, write
 from init_repos import committed_repo, earlier_release, scratch_repo, snapshot
 from markdown_it import MarkdownIt
 
-from stack_intel import agent_json, launcher, repo_init, template_snapshots, ts_bridge, wiring_json
+from stack_intel import agent_json, launcher, repo_init, repo_wiring, template_snapshots, ts_bridge, wiring_json
 from stack_intel.config import CONFIG_REL, parse_config
+from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
+from stack_intel.repo_files import list_repo_files
 
 L = Launcher()
 NEW = Launcher("3.15")
@@ -85,7 +87,9 @@ def set_up_twice(repo: Path, capsys: pytest.CaptureFixture[str], *args: str) -> 
     second = capsys.readouterr().out
     assert "Nothing to write." in second
     asked = any("mcp" in arg.split(",") for arg in args)
-    assert (wiring_json.APPROVE in second) == (asked and wiring_json.APPROVE in out), "asked again only on --add mcp"
+    assert (wiring_json.APPROVE.text in second) == (asked and wiring_json.APPROVE.text in out), (
+        "asked again only on --add mcp"
+    )
     assert "GitHub Copilot CLI" not in second, "nothing added, nothing for Copilot CLI to pick up"
     return out
 
@@ -312,7 +316,7 @@ def test_a_copilot_file_alone_gets_the_server_and_no_mcp_json_hides_it(
         }
     )
     assert data(repo, ".github/mcp.json") == expected
-    assert wiring_json.APPROVE not in out
+    assert wiring_json.APPROVE.text not in out
     assert "so the stack-intel server is in .github/mcp.json and init created no .mcp.json" in out
     uses = f"runs the hooks in {SETTINGS} (release 1.0.115 or later) and starts the stack-intel MCP server in "
     assert COPILOT_STEP.format(uses=f"{uses}.github/mcp.json") in out
@@ -502,7 +506,7 @@ def test_a_bare_map_mcp_json_gets_the_server_in_the_map_and_claude_code_its_ways
     out = set_up_twice(repo, capsys, "--skip", "hooks")
     assert data(repo, ".mcp.json") == {**db, "stack-intel": wiring_json.mcp_entry(L)}
     assert ".mcp.json: Claude Code loads none of its servers until they are under `mcpServers`" in out
-    assert wiring_json.APPROVE not in out
+    assert wiring_json.APPROVE.text not in out
     assert """json.load(open(".mcp.json"))["stack-intel"]""" in out
     assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
     args = _rerun(out, "Or put the servers of .mcp.json in an `mcpServers` object")
@@ -512,7 +516,7 @@ def test_a_bare_map_mcp_json_gets_the_server_in_the_map_and_claude_code_its_ways
     out = capsys.readouterr().out
     assert data(repo, ".mcp.json") == {"mcpServers": {**db, "stack-intel": wiring_json.mcp_entry(L)}}
     assert "bare map" not in out
-    assert wiring_json.APPROVE in out, "Claude Code asks for the server it had not loaded"
+    assert wiring_json.APPROVE.text in out, "Claude Code asks for the server it had not loaded"
 
 
 def test_the_entry_left_in_a_bare_map_mcp_json_moves_under_mcp_servers_with_the_teams_servers(
@@ -530,7 +534,7 @@ def test_the_entry_left_in_a_bare_map_mcp_json_moves_under_mcp_servers_with_the_
     assert "  updated       .mcp.json (removed the misplaced stack-intel entry, stack-intel server)\n" in out
     assert data(repo, ".mcp.json") == {"mcpServers": {**db, "stack-intel": wiring_json.mcp_entry(L)}}
     assert read(repo, ".mcp.json").count('"stack-intel"') == 1
-    assert wiring_json.APPROVE in out
+    assert wiring_json.APPROVE.text in out
 
 
 def test_a_bare_map_mcp_json_with_comments_gets_the_entry_to_paste_at_its_top_level(
@@ -567,7 +571,10 @@ def test_an_entry_beside_servers_that_is_not_inits_is_left_and_the_piece_skipped
     assert init(repo) == 0
     out = capsys.readouterr().out
     assert read(repo, ".github/mcp.json") == text
-    assert "  mcp: the repository runs stack-intel its own way (see Notes)\n" in out
+    assert (
+        "  mcp, hooks, git-hooks: This repository already says how stack-intel runs, so init wires nothing that starts it:\n"
+        in out
+    )
     assert ".github/mcp.json: the MCP server 'stack-intel' runs stack-intel without init's launcher" in out
 
 
@@ -612,7 +619,7 @@ def test_an_mcp_json_with_comments_is_left_alone_and_the_entry_given(
     out = set_up_twice(repo, capsys)
     assert read(repo, ".mcp.json") == mcp
     assert ".mcp.json was not changed: it is not plain JSON (" in out and "to mcpServers by hand" in out
-    assert wiring_json.APPROVE not in out
+    assert wiring_json.APPROVE.text not in out
 
 
 @pytest.mark.parametrize("target", ["outside", "nowhere"])
@@ -641,7 +648,7 @@ def test_a_dry_run_plans_the_launched_pieces_and_writes_nothing(
     assert snapshot(repo) == before
     assert "  would create  .mcp.json (stack-intel server)\n" in out
     assert "  would create  .claude/settings.json (4 hooks)\n" in out
-    assert wiring_json.APPROVE not in out
+    assert wiring_json.APPROVE.text not in out
 
 
 def test_an_unknown_piece_names_every_piece(
@@ -664,8 +671,10 @@ def test_the_documented_git_alias_entry_and_its_pin_keep_every_launched_piece_of
     out = set_up_twice(repo, capsys)
     assert read(repo, ".mcp.json") == mcp
     assert not (repo / SETTINGS).exists()
-    assert "  mcp: the repository runs stack-intel its own way (see Notes)" in out
-    assert "  hooks: the repository runs stack-intel its own way (see Notes)" in out
+    assert (
+        "  mcp, hooks, git-hooks: This repository already says how stack-intel runs, so init wires nothing that starts it:\n"
+        in out
+    )
 
 
 def test_an_ignored_foreign_server_is_one_persons_and_kept_beside_inits_lines(
@@ -680,7 +689,7 @@ def test_an_ignored_foreign_server_is_one_persons_and_kept_beside_inits_lines(
     assert read(repo, ".mcp.json") == mcp
     assert "  .mcp.json: the 'stack-intel' server runs stack-intel its own way, so init kept it as it is." in out
     assert data(repo, SETTINGS) == wiring_json.settings(L)
-    assert wiring_json.APPROVE not in out
+    assert wiring_json.APPROVE.text not in out
 
 
 @pytest.mark.parametrize(
@@ -703,7 +712,10 @@ def test_a_server_git_sees_that_runs_stack_intel_its_own_way_keeps_every_launche
     agents = parse_config(read(repo, CONFIG_REL)).agents
     assert agents is not None and L.text not in agents.launcher
     assert "  .mcp.json: the MCP server 'docs' runs stack-intel without init's launcher" in out
-    assert "  hooks: the repository runs stack-intel its own way (see Notes)" in out
+    assert (
+        "  mcp, hooks, git-hooks: This repository already says how stack-intel runs, so init wires nothing that starts it:\n"
+        in out
+    )
 
 
 def test_tracked_venv_hooks_keep_every_launched_piece_off(
@@ -792,7 +804,7 @@ def test_a_later_run_moves_inits_entries_and_adds_nothing_deleted(
     assert data(repo, SETTINGS) == expected
     assert "  updated       .mcp.json (launcher moved)\n" in out
     assert "  updated       .claude/settings.json (launcher moved)\n" in out
-    assert wiring_json.APPROVE not in out
+    assert wiring_json.APPROVE.text not in out
 
 
 def test_a_new_release_moves_nothing_but_the_record(
@@ -820,7 +832,7 @@ def test_a_later_run_without_the_pieces_lists_them_and_adds_them_only_when_asked
     assert not (repo / ".mcp.json").exists() and not (repo / SETTINGS).exists()
     out = set_up_twice(repo, capsys, "--add", "mcp,hooks")
     assert data(repo, ".mcp.json") == servers(L) and data(repo, SETTINGS) == wiring_json.settings(L)
-    assert wiring_json.APPROVE in out
+    assert wiring_json.APPROVE.text in out
 
 
 def test_a_hand_edited_entry_has_its_launcher_moved_and_keeps_its_shape(
@@ -1426,3 +1438,38 @@ def test_add_mcp_gives_a_vscode_file_without_the_server_the_server(
     assert data(repo, ".vscode/mcp.json") == {"servers": {}}
     assert init(repo, "--add", "mcp") == 0
     assert data(repo, ".vscode/mcp.json") == {"servers": {"stack-intel": wiring_json.vscode_entry(L)}}
+
+
+def _setup(tmp_path: Path) -> repo_wiring.Setup:
+    repo = repo_with(tmp_path)
+    return repo_wiring.Setup(repo, list_repo_files(repo), None, True, launcher=L)
+
+
+def test_the_copilot_step_reads_the_hooks_the_run_adds_not_the_display_text(tmp_path: Path) -> None:
+    setup = _setup(tmp_path)
+    assert wiring_json.copilot_step(setup) is None
+    setup.added_hooks = ("SessionStart",)
+    step = wiring_json.copilot_step(setup)
+    assert isinstance(step, Item) and step.text == (
+        f"GitHub Copilot CLI runs the hooks in {wiring_json.SETTINGS} (release {wiring_json.COPILOT_HOOKS} or later)"
+    )
+    assert setup.pending == {}
+
+
+def test_the_copilot_step_reads_the_server_files_the_run_adds(tmp_path: Path) -> None:
+    setup = _setup(tmp_path)
+    setup.added_servers = {agent_json.COPILOT_MCP}
+    step = wiring_json.copilot_step(setup)
+    assert step is not None and step.text.endswith(f"starts the stack-intel MCP server in {agent_json.COPILOT_MCP}")
+
+
+def test_the_mcp_piece_asks_for_the_approval_when_this_run_adds_the_server(tmp_path: Path) -> None:
+    setup = _setup(tmp_path)
+    entry = json.dumps({"mcpServers": {"stack-intel": wiring_json.mcp_entry(L)}})
+    setup.pending[agent_json.CLAUDE_MCP] = repo_wiring.Change(agent_json.CLAUDE_MCP, entry + "\n")
+    piece = wiring_json.McpPiece()
+    piece.finish(setup)
+    assert setup.next_steps == []
+    setup.added_servers.add(agent_json.CLAUDE_MCP)
+    piece.finish(setup)
+    assert setup.next_steps == [wiring_json.APPROVE]

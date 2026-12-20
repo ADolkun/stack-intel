@@ -10,6 +10,7 @@ from typing import Protocol
 
 from stack_intel.config import Config
 from stack_intel.file_reads import read_regular_file
+from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
 from stack_intel.repo_files import RepoFiles
 
@@ -32,8 +33,8 @@ class Change:
 class Setup:
     """The repository as this run leaves it. ``config``: the config the run ends with (the existing one, or the
     proposal; None when there is neither). ``first_run``: ``init`` had not recorded setting the repository up.
-    ``pending``: the texts planned so far, by path. ``notes`` and ``next_steps``: lines a piece adds while
-    planning, printed in the summary (a step may span lines). ``launcher``: the proved launcher the lines this
+    ``pending``: the texts planned so far, by path. ``notes`` and ``next_steps``: items a piece adds while
+    planning, printed in the summary. ``launcher``: the proved launcher the lines this
     run writes use, None when it writes none, with ``no_launcher`` the reason. ``init`` sets both before
     any piece is planned, and only when one may be, so ``present`` must not read them. ``pieces``: the names
     of the pieces this run sets up or brings up to date, set before any is planned. ``added``: the pieces
@@ -44,12 +45,14 @@ class Setup:
     config: Config | None
     first_run: bool
     pending: dict[str, Change] = field(default_factory=dict)
-    notes: list[str] = field(default_factory=list)
-    next_steps: list[str] = field(default_factory=list)
+    notes: list[Item] = field(default_factory=list)
+    next_steps: list[Item] = field(default_factory=list)
     launcher: Launcher | None = None
-    no_launcher: str = ""
+    no_launcher: Item | None = None
     pieces: frozenset[str] = frozenset()
     added: frozenset[str] = frozenset()
+    added_servers: set[str] = field(default_factory=set)
+    added_hooks: tuple[str, ...] = ()
 
     def text(self, rel: str) -> str | None:
         """What ``rel`` holds once the planned changes are written: the planned text, else the file's own
@@ -68,7 +71,7 @@ class Piece(Protocol):
     # piece is planned only with a ``Setup.launcher``, and skipped with ``Setup.no_launcher`` otherwise.
     launched: bool
 
-    def applies(self, setup: Setup) -> str | None:
+    def applies(self, setup: Setup) -> Item | None:
         """None when the piece applies to this repository; otherwise the reason it does not, printed."""
         ...
 

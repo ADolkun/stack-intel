@@ -232,8 +232,8 @@ def test_another_hook_manager_skips_the_piece_with_the_commands(
     out = capsys.readouterr().out
     assert (
         f"  git-hooks: {manager} runs this repository's git hooks; add these two commands there:\n"
-        f"             before a commit: {L.text} doc-impact --staged --fail-on-broken\n"
-        f"             before a push:   {L.text} doc-check\n"
+        f"               before a commit: {L.text} doc-impact --staged --fail-on-broken\n"
+        f"               before a push:   {L.text} doc-check\n"
     ) in out
 
 
@@ -916,7 +916,7 @@ def test_without_github_the_piece_is_skipped_with_the_command(
     assert not (repo / ".github").exists()
     assert (
         "  ci: not a GitHub repository (no .github/workflows/ and no github.com remote); in another CI, run:\n"
-        f"      {L.text} doc-check\n"
+        f"        {L.text} doc-check\n"
     ) in capsys.readouterr().out
 
 

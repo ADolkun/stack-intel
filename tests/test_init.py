@@ -51,6 +51,7 @@ from stack_intel import (
     wiring_json,
 )
 from stack_intel.config import CONFIG_REL, DocsConfig, parse_config
+from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
 
 CONFIG_SHAPES = {
@@ -505,7 +506,7 @@ class FakePiece:
     refuse: str | None = None
     finished: list[str] = field(default_factory=list)
 
-    def applies(self, setup: repo_wiring.Setup) -> str | None:
+    def applies(self, setup: repo_wiring.Setup) -> Item | None:
         if self.refuse is not None:
             raise repo_wiring.Stop(self.refuse)
         return None
@@ -514,8 +515,8 @@ class FakePiece:
         return True
 
     def plan(self, setup: repo_wiring.Setup) -> Sequence[repo_wiring.Change]:
-        setup.notes.append("a note\nover two lines")
-        setup.next_steps.append("Approve the server")
+        setup.notes.append(Item("a note\nover two lines"))
+        setup.next_steps.append(Item("Approve the server"))
         text = setup.text(CONFIG_REL) or ""
         if "[docs]" in text:
             return ()

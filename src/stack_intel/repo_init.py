@@ -67,6 +67,7 @@ from stack_intel.config import (
     parse_config,
 )
 from stack_intel.config_paths import missing_paths
+from stack_intel.init_text import Item
 from stack_intel.repo_files import RepoFiles, RepoFilesError, list_repo_files
 from stack_intel.repo_shape import LeftOut, Proven, Row
 from stack_intel.repo_wiring import Stop
@@ -134,6 +135,15 @@ def _say_indented(first: str, text: str, indent: int) -> None:
         _say(f"{'':<{indent}}{line}")
 
 
+def _say_item(first: str, item: Item, indent: int) -> None:
+    """``item`` after ``first``: its text and its ``after`` line up at ``indent``, its block 2 deeper."""
+    _say_indented(first, item.text, indent)
+    for line in item.block:
+        _say(f"{'':<{indent + 2}}{line}")
+    if item.after:
+        _say_indented(f"{'':<{indent}}", item.after, indent)
+
+
 def _pieces(value: str, known: Sequence[str]) -> set[str]:
     names = {name.strip() for name in value.split(",") if name.strip()}
     if unknown := sorted(names - set(known)):
@@ -153,7 +163,7 @@ class _Run:
     existing: Config | None
     version: str
     recorded: str | None
-    skipped: list[tuple[str, str]] = field(default_factory=list)
+    skipped: list[tuple[str, Item]] = field(default_factory=list)
     not_set_up: list[str] = field(default_factory=list)
     planned: list[repo_wiring.Piece] = field(default_factory=list)
 
@@ -370,26 +380,26 @@ def _plan(state: _Run, skip: set[str], add: set[str]) -> repo_wiring.Setup:
     if text := state.new_config_text():
         setup.pending[CONFIG_REL] = repo_wiring.Change(CONFIG_REL, text)
     _record(state, setup)
-    unshown = ""
     if any(piece.name not in skip and _kept(piece, setup, add) for piece in repo_wiring.PIECES):
         choice = launcher.choose(state.root, state.files, setup.config)
         setup.launcher, setup.no_launcher = choice.launcher, choice.reason
         setup.notes.extend(choice.notes)
-        # A launcher that did not start: why is said under each piece skipped for it, else in Notes.
-        unshown = "" if choice.notes else choice.reason
     for piece in repo_wiring.PIECES:
         if (reason := piece.applies(setup)) is not None:
             state.skipped.append((piece.name, reason))
         elif piece.name in skip:
-            state.skipped.append((piece.name, "--skip"))
+            state.skipped.append((piece.name, Item("--skip")))
         elif not _kept(piece, setup, add):
             state.not_set_up.append(piece.name)
         elif piece.launched and setup.launcher is None:
+            assert setup.no_launcher is not None
             state.skipped.append((piece.name, setup.no_launcher))
         else:
             state.planned.append(piece)
-    if unshown and unshown not in (reason for _, reason in state.skipped):
-        setup.notes.append(f"{unshown[0].upper()}{unshown[1:]}")
+    # A launcher that did not start: why is said under each piece skipped for it, else in the notes.
+    if setup.no_launcher is not None and setup.no_launcher not in (reason for _, reason in state.skipped):
+        text = setup.no_launcher.text
+        setup.notes.append(replace(setup.no_launcher, text=f"{text[0].upper()}{text[1:]}"))
     setup.pieces = frozenset(piece.name for piece in state.planned)
     setup.added = frozenset(add)
     for piece in state.planned:
@@ -403,8 +413,10 @@ def _plan(state: _Run, skip: set[str], add: set[str]) -> repo_wiring.Setup:
     if state.not_set_up:
         names = ",".join(state.not_set_up)
         setup.next_steps.append(
-            f"Add what this repository does not have; a later run adds a piece only when --add names it:\n"
-            f"  {INIT_COMMAND} --add {names}"
+            Item(
+                "Add what this repository does not have; a later run adds a piece only when --add names it:",
+                block=(f"{INIT_COMMAND} --add {names}",),
+            )
         )
     if (step := wiring_json.copilot_step(setup)) is not None:
         setup.next_steps.append(step)
@@ -415,7 +427,7 @@ def _has_candidates(row: Row[Any]) -> bool:
     return isinstance(row.finding, LeftOut) and bool(row.finding.candidates)
 
 
-def _left_out_step(state: _Run, row: Row[Any]) -> str:
+def _left_out_step(state: _Run, row: Row[Any]) -> Item:
     """What a table left out of the config costs and how it comes back: the config holds its candidates as
     comments, and a later run proves what depends on it against the config's table."""
     assert isinstance(row.finding, LeftOut)
@@ -440,7 +452,10 @@ def _left_out_step(state: _Run, row: Row[Any]) -> str:
         again += ", proves the frontend clients against it and prints them to paste"
     elif row.label == shape_frontend.LABEL:
         again += ", proves the frontend clients, if any, and prints them to paste"
-    return f"[{row.label}] is left out: {row.finding.reason}.{costs}\n{CONFIG_REL} holds {which}, then {again}."
+    return Item(
+        f"[{row.label}] is left out: {row.finding.reason}.{costs}",
+        after=f"{CONFIG_REL} holds {which}, then {again}.",
+    )
 
 
 def _writes(setup: repo_wiring.Setup) -> list[doc_sync.Plan]:
@@ -470,8 +485,12 @@ def _print_pieces(state: _Run, setup: repo_wiring.Setup) -> None:
     if state.skipped:
         _say()
         _say("Skipped")
+        reasons: dict[Item, list[str]] = {}
         for name, reason in state.skipped:
-            _say_indented(f"  {name}: ", reason, len(name) + 4)
+            reasons.setdefault(reason, []).append(name)
+        for reason, names in reasons.items():
+            joined = ", ".join(names)
+            _say_item(f"  {joined}: ", reason, len(joined) + 4)
     if state.not_set_up:
         _say()
         _say("Not set up (see Next)")
@@ -481,7 +500,7 @@ def _print_pieces(state: _Run, setup: repo_wiring.Setup) -> None:
         _say()
         _say("Notes")
         for note in setup.notes:
-            _say_indented("  ", note, 2)
+            _say_item("  ", note, 2)
 
 
 def _finish(state: _Run, setup: repo_wiring.Setup) -> None:
@@ -552,20 +571,22 @@ def _check_written(root: Path) -> int:
 
 def _next_steps(setup: repo_wiring.Setup, findings: int, wrote: bool) -> None:
     """Fixing the findings and committing, when they apply, then the steps the pieces added."""
-    steps: list[str] = []
+    steps: list[Item] = []
     if findings:
         steps.append(
-            "Fix each finding in the doc. When the doc is right and the check cannot know it,\n"
-            "add a [[docs.ignore]] entry with its reason. Never silence a finding that is true."
+            Item(
+                "Fix each finding in the doc. When the doc is right and the check cannot know it,",
+                after="add a [[docs.ignore]] entry with its reason. Never silence a finding that is true.",
+            )
         )
     if wrote:
-        steps.append("Review and commit: git status")
+        steps.append(Item("Review and commit: git status"))
     steps.extend(setup.next_steps)
     if steps:
         _say()
         _say("Next")
         for number, step in enumerate(steps, 1):
-            _say_indented(f"  {number}. ", step, 5)
+            _say_item(f"  {number}. ", step, 5)
 
 
 def _write(plans: Sequence[doc_sync.Plan]) -> None:

@@ -15,6 +15,7 @@ from init_repos import scratch_repo, snapshot
 
 from stack_intel import agent_card, cli, launcher, repo_init, repo_wiring, ts_bridge
 from stack_intel.config import CONFIG_REL, parse_config
+from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
 
 BEGIN, END = "<!-- stack-intel:begin agents -->", "<!-- stack-intel:end agents -->"
@@ -29,7 +30,7 @@ class McpPiece:
     name: str = "mcp"
     launched: bool = True
 
-    def applies(self, setup: repo_wiring.Setup) -> str | None:
+    def applies(self, setup: repo_wiring.Setup) -> Item | None:
         return None
 
     def present(self, setup: repo_wiring.Setup) -> bool:

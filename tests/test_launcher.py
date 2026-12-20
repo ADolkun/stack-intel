@@ -21,6 +21,7 @@ from packaging.specifiers import SpecifierSet
 
 from stack_intel import launcher, repo_init, repo_wiring, ts_bridge
 from stack_intel.config import CONFIG_REL, parse_config
+from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
 from stack_intel.repo_files import list_repo_files
 
@@ -831,8 +832,20 @@ def test_choose_notes_an_unlocked_proof(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(launcher, "prove", lambda value: launcher.Proof(unlocked=True))
     choice = launcher.choose(repo, list_repo_files(repo), None)
     assert choice.launcher == L
-    assert choice.reason == ""
-    assert choice.notes == (launcher.UNLOCKED_NOTE,)
+    assert choice.reason is None
+    assert choice.notes == (Item(launcher.UNLOCKED_NOTE),)
+
+
+def test_choose_gives_one_reason_whose_block_is_the_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    repo = committed_repo(tmp_path / "repo", {"README.md": "# Shop\n", "requirements.txt": "stack-intel>=0.2\n"})
+    choice = launcher.choose(repo, list_repo_files(repo), None)
+    assert choice.launcher is None and choice.notes == ()
+    assert choice.reason == Item(
+        "This repository already says how stack-intel runs, so init wires nothing that starts it:",
+        block=("requirements.txt: a requirement on stack-intel",),
+        after="Remove that and run init again to switch to init's launcher.",
+    )
 
 
 def test_the_proof_says_uv_offline_stops_it(fake_uvx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1082,7 +1095,7 @@ class LaunchedPiece:
     rel: str = ".mcp.json"
     launched: bool = True
 
-    def applies(self, setup: repo_wiring.Setup) -> str | None:
+    def applies(self, setup: repo_wiring.Setup) -> Item | None:
         return None
 
     def present(self, setup: repo_wiring.Setup) -> bool:
@@ -1106,7 +1119,7 @@ class PlainPiece:
     rel: str = "AGENTS.md"
     launched: bool = False
 
-    def applies(self, setup: repo_wiring.Setup) -> str | None:
+    def applies(self, setup: repo_wiring.Setup) -> Item | None:
         return None
 
     def present(self, setup: repo_wiring.Setup) -> bool:
@@ -1215,7 +1228,7 @@ def test_a_repository_with_its_own_launcher_still_records_setup(
     repo = repo_with_readme(tmp_path, {".stack-intel/requirements.txt": "stack-intel==0.2.0\n"})
     assert init(repo, "--yes") == 0
     out = capsys.readouterr().out
-    assert "  mcp: the repository runs stack-intel its own way (see Notes)\n" in out
+    assert "  mcp: This repository already says how stack-intel runs, so init wires nothing that starts it:\n" in out
     assert "  .stack-intel/requirements.txt: a requirements file that pins stack-intel\n" in out
     assert not (repo / ".mcp.json").exists() and not (tmp_path / "uvx.log").exists(), "nothing proved"
     assert recorded(repo) == "1.0.0" and (repo / "AGENTS.md").exists()
