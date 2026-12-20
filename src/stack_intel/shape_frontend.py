@@ -753,6 +753,8 @@ def _label(spec: ClientSpec) -> str:
     """The name the route helper reports a call's client by."""
     if spec.kind == "global":
         return spec.name or ""
+    if spec.kind == "method":
+        return f"{spec.export}.{spec.member}"
     if spec.package is not None and spec.export == "default":
         return spec.package
     return spec.export or ""
@@ -843,15 +845,16 @@ def _scan(
 
 def _wrapper_client(wrapper: route_map.Wrapper) -> _Client:
     spec = ClientSpec(
-        kind="call",
+        kind="method" if wrapper.member else "call",
         module=wrapper.module,
         export=wrapper.export,
+        member=wrapper.member,
         url_arg=wrapper.url_arg,
         init_arg=wrapper.init_arg,
         default_method=wrapper.default_method,
         base_path=wrapper.base_path,
     )
-    return _Client(wrapper.export, f"{wrapper.module}:{wrapper.line}", spec)
+    return _Client(_label(spec), f"{wrapper.module}:{wrapper.line}", spec)
 
 
 def describe(config: Config) -> str | None:
@@ -938,9 +941,10 @@ def _clients_row(
             *(f"Found {r.name} in {r.file}:{r.line}, {r.why}" for r in scan.refused_wrappers),
             f"See {docs_url('configuration.md#frontendclients')}",
         )
-    wrappers = {wrapper.export: wrapper for wrapper in scan.wrappers}
+    proposed = [_wrapper_client(wrapper) for wrapper in scan.wrappers]
+    wrappers = {client.what: wrapper for client, wrapper in zip(proposed, scan.wrappers, strict=True)}
     if wrappers:
-        found = [*found, *(_wrapper_client(wrapper) for wrapper in scan.wrappers)]
+        found = [*found, *proposed]
         specs = [client.spec for client in found if client.spec is not None]
         labels = [_label(spec) for spec in specs]
         if len(set(labels)) < len(labels):
@@ -970,7 +974,7 @@ def _clients_row(
     links: list[tuple[_Client, ClientSpec, route_map.Wrapper]] = []
     for client, spec, label in zip(found, specs, labels, strict=True):
         tally = tallies.get(label, _Tally())
-        wrapper = wrappers.get(label) if spec.kind == "call" else None
+        wrapper = wrappers.get(label) if spec.kind in ("call", "method") else None
         if wrapper is not None and not tally.calls:
             links.append((client, spec, wrapper))
             continue
@@ -1021,7 +1025,7 @@ def _clients_row(
     shown = []
     for spec in kept:
         label = _label(spec)
-        place = _place(spec, wrappers.get(label) if spec.kind == "call" else None)
+        place = _place(spec, wrappers.get(label) if spec.kind in ("call", "method") else None)
         if spec in linked:
             shown.append(f"{label}{place}: no calls of its own; the clients that wrap it make them")
             continue

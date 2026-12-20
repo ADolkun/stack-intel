@@ -1211,6 +1211,93 @@ def test_init_writes_a_wrapper_with_its_path_prefix_as_base_path(
     assert not [d for d in routes["diagnostics"] if d.get("stage") == "frontend"]
 
 
+ITEMS_CLIENT = """\
+export class ItemsClient {
+  private readonly fetchImpl: typeof fetch;
+  private readonly itemsUrl: string;
+  constructor(private readonly options: { projectId: string; fetchImpl?: typeof fetch }) {
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.itemsUrl = `/projects/${encodeURIComponent(options.projectId)}/items`;
+  }
+  async addItem() {
+    return this.request(this.itemsUrl, { method: "POST" });
+  }
+  async getItem(id: string) {
+    return this.request(`${this.itemsUrl}/${encodeURIComponent(id)}`);
+  }
+  private async request(url: string, init?: RequestInit) {
+    return this.fetchImpl.call(globalThis, url, { ...init, credentials: "same-origin" });
+  }
+}
+"""
+ITEMS_CLIENT_SPEC = ClientSpec(
+    kind="method", module="web/src/items.ts", export="ItemsClient", member="request", url_arg=0, init_arg=1
+)
+PROJECT_BACKEND = {
+    "app/__init__.py": "",
+    "app/main.py": (
+        "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n"
+        '@app.get("/projects/{project_id}/items/{item_id}")\ndef item(project_id: str, item_id: str):\n    return {}\n\n\n'
+        '@app.post("/projects/{project_id}/items")\ndef add(project_id: str):\n    return {}\n'
+    ),
+}
+
+
+def test_a_method_wrapper_is_proposed_as_a_method_client_and_fetch_dropped(with_toolchain: Path) -> None:
+    files = {**PROJECT_BACKEND, **frontend_files(**{"src/items.ts": ITEMS_CLIENT})}
+    row = clients(committed_repo(with_toolchain / "repo", files))
+    assert row.finding == Proven((ITEMS_CLIENT_SPEC,))
+    assert row.lines == ("fetch dropped: the route analysis finds no call of it in tracked files",)
+
+
+def test_a_method_wrapper_given_a_fetch_in_non_test_code_is_refused_with_its_reason(with_toolchain: Path) -> None:
+    make = (
+        'import { ItemsClient } from "./items";\ndeclare const custom: typeof fetch;\n'
+        'export const make = () => new ItemsClient({ projectId: "p", fetchImpl: custom });\n'
+    )
+    files = {**PROJECT_BACKEND, **frontend_files(**{"src/items.ts": ITEMS_CLIENT, "src/make.ts": make})}
+    reason, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
+    assert reason.startswith("a function passes its parameter on to a client in a way no client config expresses")
+    assert any("Found ItemsClient.request in web/src/make.ts:3" in note and "fetchImpl" in note for note in notes), (
+        notes
+    )
+
+
+def test_init_writes_a_method_client_and_the_route_analysis_reads_its_calls(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = package_backend(
+        with_toolchain / "repo",
+        **{
+            "backend/app/main.py": "from fastapi import FastAPI\nfrom app.api.items import router\n\n"
+            "app = FastAPI()\napp.include_router(router)\n",
+            "backend/app/api/items.py": PROJECT_BACKEND["app/main.py"]
+            .replace(
+                "from fastapi import FastAPI\n\napp = FastAPI()",
+                "from fastapi import APIRouter\n\nrouter = APIRouter()",
+            )
+            .replace("@app.", "@router."),
+        },
+        **frontend_files("frontend", **{"src/items.ts": ITEMS_CLIENT}),
+    )
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
+    assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
+    text = (repo / CONFIG_REL).read_text(encoding="utf-8")
+    assert (
+        '[[frontend.clients]]\nkind = "method"\nmodule = "frontend/src/items.ts"\n'
+        'export = "ItemsClient"\nmember = "request"\n'
+    ) in text
+    assert 'name = "fetch"' not in text
+    capsys.readouterr()
+    assert cli.main(["config-check", "--repo-root", str(repo)]) == 0
+    capsys.readouterr()
+    cli.main(["dump", "routes", "--json", "--repo-root", str(repo)])
+    routes = json.loads(capsys.readouterr().out)
+    assert routes["summary"]["matched_calls"] == 2
+    assert not [d for d in routes["diagnostics"] if d.get("stage") == "frontend"]
+
+
 def test_without_a_backend_row_no_client_is_proposed(isolated: Path) -> None:
     repo = scratch_repo(isolated / "repo", frontend_files(**{"src/api.ts": FETCH}))
     assert shape_frontend.CLIENTS_LABEL not in detect(repo)
