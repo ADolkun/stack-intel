@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "stack-intel": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "exec uv run --project \"$(git rev-parse --show-toplevel)\" --quiet stack-intel mcp"
+      ]
+    }
+  }
+}
