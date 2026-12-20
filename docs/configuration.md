@@ -38,6 +38,12 @@ url_arg = 0
 init_arg = 1
 same_origin_only = true                # an absolute URL is another service: no call, no diagnostic
 
+[[frontend.clients]]
+kind = "method"                        # a method of a class: this.request(url, init) inside ItemsClient
+module = "frontend/src/api/items.ts"
+export = "ItemsClient"                 # the class
+member = "request"                     # the method; "#request" for an ECMAScript private one
+
 [frontend.pages]
 kind = "react-router"                  # next-app | react-router | none
 modules = ["frontend/src/App.tsx"]     # <Route path> literals, nested paths joined
@@ -236,10 +242,56 @@ A call is a frontend API call when its callee resolves, through the TypeScript c
 | `options` | `module`, `export`, `options_arg` (0), `url_property` (`url`), `default_method` | A function taking one options object that carries the URL: `export({ url: … })`. |
 | `instance` | `module` + `export`, **or** `package` (+ optional `export`, default `"default"`); `base_path` | A client instance: `<export>.get/post/put/patch/delete/head/options(url, …)` with the method taken from the member name, and `<export>.request({ url, method })` and `<export>({ url, method })`. `base_path` (starting with `/`) is prepended to every URL. `module` and `package` are exclusive: `module` names a file in the repository that exports the instance, `package` an npm package whose export is the instance (a bare `import axios from "axios"`). |
 | `global` | `name`, `url_arg` (0), `init_arg` (1), `same_origin_only` (false), `default_method` | A global function such as `fetch(url, init)`. With `same_origin_only`, an absolute URL is another service: it yields no call and no diagnostic. A local function or import that shadows the name is not the global. |
+| `method` | `module`, `export`, `member`, `url_arg` (0), `init_arg` (1), `default_method` (`GET`), `base_path` | A method of a class: `export` is the class, exported or declared at the top level of `module`, and `member` is the method, `request` or `#request` for an ECMAScript private one. A call of the member is a call wherever the checker resolves its callee to it: `this.request(url, init)` inside the class, and `client.request(…)` where the checker types the instance. The URL, the method and `base_path` are read as for `call`, with `url_arg` and `init_arg` the positions in the member's parameters. See [Method clients](#method-clients). |
 
 `default_method` is one of `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`. Aliases are followed: renamed, default and namespace imports and re-exports for every kind, and for function clients also `await import()`, `require()`, destructuring and `const f = client`. A missing client module, or a module that no longer declares the export, is a `frontend_client_module_missing` diagnostic (naming the repository-relative path when `module` names a file under `frontend.root`); the other clients are still analyzed. A reference to a client that is not a readable call is an `unparsed_frontend_callsite` diagnostic.
 
-A client call inside a configured client's own declaration whose URL is that client's URL parameter alone, or, for a `call` client, that parameter after its `base_path` (the `fetch(url, init)` inside a configured `apiFetch(url, init)`), and that passes no init or the client's own init unchanged, is the enclosing client's own request: it is not a call, since its URLs are read where the enclosing client is called. The URL parameter is `url_arg` of a `call` client, the `url_property` of an `options` client's object, and the first parameter of each request member (`get`, `post`, …) of an `instance` written as an object. A URL parameter the client reassigns, or a destructured URL with a default, is not the client's URL. Every other client call inside it, such as a token refresh, a fallback to another path or a `HEAD` preflight to the same URL, is a call like any other.
+A client call inside a configured client's own declaration whose URL is that client's URL parameter alone, or, for a `call` client, that parameter after its `base_path` (the `fetch(url, init)` inside a configured `apiFetch(url, init)`), and that passes no init or the client's own init unchanged, is the enclosing client's own request: it is not a call, since its URLs are read where the enclosing client is called. The URL parameter is `url_arg` of a `call` or `method` client, the `url_property` of an `options` client's object, and the first parameter of each request member (`get`, `post`, …) of an `instance` written as an object. A URL parameter the client reassigns, or a destructured URL with a default, is not the client's URL. Every other client call inside it, such as a token refresh, a fallback to another path or a `HEAD` preflight to the same URL, is a call like any other.
+
+### Method clients
+
+A `method` client names one method of a class, for a class whose methods build a path and hand it to one request method:
+
+```toml
+[[frontend.clients]]
+kind = "method"
+module = "frontend/src/api/items.ts"
+export = "ItemsClient"
+member = "request"
+```
+
+```ts
+export class ItemsClient {
+  private readonly itemsUrl: string;
+  constructor(options: { projectId: string }) {
+    this.itemsUrl = `/projects/${options.projectId}/items`;
+  }
+  getItem(id: string) {
+    return this.request(`${this.itemsUrl}/${id}`);
+  }
+  private request(url: string, init?: RequestInit) {
+    return fetch(url, init);
+  }
+}
+```
+
+The route analysis reads the calls of `request` inside the class, so `getItem` is one call, `GET /projects/{param}/items/{param}`, read where `getItem` builds the URL, not where its callers pass `id`. A caller of `getItem` is still found as a consumer of that call. What it reads:
+
+- **Fields.** `this.itemsUrl` in a URL is the value its one write gives, here the constructor's template, with `options.projectId` a hole. A field is read when it is `readonly` or `#private`; it is written once, by its initializer or by one top-level statement `this.f = …;` of the constructor; nothing can read it before that write (no `return` before it, and `this` is only assigned to a field, never read, in what runs before it); and its class has no `extends` clause, no non-test subclass (one that extends it through a `const` alias counts, and so does any other use of the class as a value when a non-test class extends a base the analysis cannot name, such as a mixin's parameter: see `client_subclassed` below), and no use of `this` other than `this.name` (`this.constructor`, `this[key]`, `f(this)` and `K.prototype` are others). A `#private` field is also refused when the class writes it through another instance (`other.#itemsUrl = …`). A parameter property (`constructor(private readonly base: string)`) is a hole. A field that fails any rule is a hole, so a URL that starts with it is `url_not_static`.
+- **Private forwarders.** A client call inside a private method (`private` or `#name`) whose URL or init comes from that method's parameters is read at each call of the method inside the class, with the location and callee of that call, and the URL and method as they are there. A private method that is never called makes no request. The method is not followed, and its inner call is `url_not_static`, when it is also used as a value (`.then(this.send)`), reassigns the parameter, or sits in a class that lets `this` escape. This holds for every client kind: see [How the frontend analysis works](analysis.md#how-the-frontend-analysis-works).
+- **Public forwarders.** A public method that passes its URL on (`get(url) { return this.request(url) }`) is not followed, since its callers are outside the class. Configure it as a `method` client too: its inner call is then its own request, and each call of `get` is read.
+- **Private members.** TypeScript refuses a call of a `private` member and `#name` cannot be written outside its class, so a call of that name outside the class that the checker cannot resolve is taken to be some other object's, not a `client_not_resolved` diagnostic. A public member keeps that diagnostic.
+
+It refuses, with an `unparsed_frontend_callsite` diagnostic, when a class or a call cannot be read:
+
+| Reason | When |
+| --- | --- |
+| `client_subclassed` | A non-test class extends the client's class, at its `extends` expression: a subclass may override the member. No call of the client is read. When a non-test class extends a base the analysis cannot name (a parameter, a `let`, a call, an element access: a mixin `class extends Base`, `extends base()`), any use of the client's class as a value other than `new K`, `export default K`, `x instanceof K` and `export { K }` is reported instead, at that use, since the class may reach that base. An `extends` of a class imported from a package (`React.Component`) or of a standard global (`Error` and its subtypes, the `HTML*Element` classes, `Element`, `Node`, `EventTarget`, `Event`, `CustomEvent`, `Array`, `Map`, `Set`, `WeakMap`, `WeakSet`, `Promise`, `Object`) is not such a base; any other name that nothing declares is, since a file may assign it to `globalThis`, and so is an import that no file satisfies but a `paths` pattern or a relative path names. A subclass in a test file is a test double and is ignored. |
+| `dynamic_member` | The class reads `this` with a computed key (`this[name](url)`), at each such access: it may call the client. The other calls are still read, and a field is not proven in that class. |
+| `client_ambiguous` | The class declares both a static and an instance member named `member`, at the class name. Nothing is resolved. |
+| `url_not_static` | A call's URL starts with a value the analyzer cannot read: a field that fails a rule above, a parameter of a public method that is itself the URL, or a forwarder that is not followed. |
+
+A `member` the class does not declare, or a class that `module` does not export or declare, is `frontend_client_module_missing`.
 
 URL builders are found in the modules of the configured clients: exported functions whose every return is a path. A builder call outside a client call is a consumer of its path; inside a client URL it contributes to the URL.
 

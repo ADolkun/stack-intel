@@ -254,7 +254,7 @@ class DiResult(TypedDict):
 
 # ── Routes JSON v3 ───────────────────────────────────────────────────────
 
-FrontendCallKind = Literal["call", "options", "instance", "global", "websocket", "builder"]
+FrontendCallKind = Literal["call", "options", "instance", "global", "method", "websocket", "builder"]
 FrontendMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "WS", "UNKNOWN"]
 Confidence = Literal["exact", "possible"]
 UrlOrigin = Literal["literal", "const", "builder", "conditional", "prop_flow"]

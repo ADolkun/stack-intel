@@ -2965,3 +2965,1257 @@ def test_a_fetch_given_as_a_default_property_value_reaches_the_evaluator(propose
     assert [(r.name, r.line, r.why) for r in scan.refused_wrappers] == [
         ("apiFetch", 3, "calls `f`, which may be fetch, in a way init cannot prove")
     ]
+
+
+# ── Method wrappers (init) ───────────────────────────────────────────────
+
+CLIENT_TS = """\
+export class ItemsClient {
+  private readonly fetchImpl: typeof fetch;
+  private readonly itemsUrl: string;
+  constructor(private readonly options: { projectId: string; fetchImpl?: typeof fetch }) {
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.itemsUrl = `/projects/${encodeURIComponent(options.projectId)}/items`;
+  }
+  async addItem() {
+    return this.postForm(this.itemsUrl, {});
+  }
+  async getItem(id: string) {
+    return this.request(`${this.itemsUrl}/${encodeURIComponent(id)}`);
+  }
+  async archiveItem(id: string) {
+    return this.request(`${this.itemsUrl}/${encodeURIComponent(id)}/archive`, { method: "POST" });
+  }
+  private async postForm(url: string, fields: object, signal?: AbortSignal) {
+    return this.request(url, { method: "POST", body: JSON.stringify(fields), ...(signal === undefined ? {} : { signal }) });
+  }
+  private async request(url: string, init?: RequestInit) {
+    return this.fetchImpl.call(globalThis, url, { ...init, credentials: "same-origin" });
+  }
+}
+"""
+CLIENT_MAKE = """\
+import { ItemsClient } from "./items";
+declare const custom: typeof fetch;
+const options = { retries: 2 };
+export const makeClient = (projectId: string) => new ItemsClient({ projectId, ...options });
+"""
+CLIENT_DOUBLE = """\
+import { ItemsClient } from "../lib/items";
+class Double extends ItemsClient {}
+export const double = new Double({ projectId: "p" });
+export const stubbed = new ItemsClient({ projectId: "p", fetchImpl: async () => new Response() });
+"""
+CLIENT_FILES = {"lib/items.ts": CLIENT_TS, "lib/make.ts": CLIENT_MAKE, "__tests__/items.test.ts": CLIENT_DOUBLE}
+CLIENT_CALL = '    return this.fetchImpl.call(globalThis, url, { ...init, credentials: "same-origin" });'
+CLIENT_WRITE = "    this.fetchImpl = options.fetchImpl ?? fetch;"
+CLIENT_FIELD = "  private readonly fetchImpl: typeof fetch;"
+CLIENT_CTOR = "  constructor(private readonly options: { projectId: string; fetchImpl?: typeof fetch }) {"
+CLIENT_GET = "    return this.request(`${this.itemsUrl}/${encodeURIComponent(id)}`);"
+CLIENT_NEW = "export const makeClient = (projectId: string) => new ItemsClient({ projectId, ...options });"
+CLIENT_OPTIONS = "const options = { retries: 2 };"
+GENERIC_REFUSAL = "calls `this.fetchImpl`, which may be fetch, in a way init cannot prove"
+R2 = "which init reads only as `f(url, init)` or `f.call(globalThis, url, init)`"
+R3 = "uses `ItemsClient` as a value, so the fetch its instances are given is not known"
+HANDS_ON = "may hand it another client"
+
+
+def method_wrappers(scan: route_map.FrontendScan) -> dict[str, route_map.Wrapper]:
+    return {f"{w.export}.{w.member}": w for w in scan.wrappers}
+
+
+def client_scan(propose_tree, items: str = CLIENT_TS, **files: str) -> route_map.FrontendScan:
+    return propose_tree({**CLIENT_FILES, "lib/items.ts": items, **files})
+
+
+def assert_client_refused(
+    propose_tree,
+    why: str,
+    *changes: tuple[str, str],
+    name: str = "ItemsClient.request",
+    **files: str,
+) -> route_map.RefusedWrapper:
+    control = client_scan(propose_tree)
+    changed = client_scan(propose_tree, edit(CLIENT_TS, *changes), **files)
+    assert control.refused_wrappers == () and "ItemsClient.request" in method_wrappers(control)
+    assert changed.wrappers == ()
+    [refusal] = changed.refused_wrappers
+    assert refusal.name == name and why in refusal.why, refusal
+    return refusal
+
+
+def test_a_method_forwarding_to_an_injected_field_fetch_is_a_method_wrapper(propose_tree) -> None:
+    scan = client_scan(propose_tree)
+    assert scan.refused_wrappers == ()
+    line = CLIENT_TS.splitlines().index(CLIENT_CALL)
+    assert scan.wrappers == (
+        route_map.Wrapper(
+            "frontend/lib/items.ts", "ItemsClient", 0, 1, "GET", "", ("fetch",), line, 3, member="request"
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'this.fetchImpl.call(undefined, url, { ...init, credentials: "same-origin" })',
+        "this.fetchImpl.call(null, url, init)",
+        'this.fetchImpl(url, { ...init, credentials: "same-origin" })',
+    ],
+)
+def test_a_direct_call_and_other_this_arguments_are_proposed_too(propose_tree, call: str) -> None:
+    scan = client_scan(propose_tree, edit(CLIENT_TS, (CLIENT_CALL, f"    return {call};")))
+    assert scan.refused_wrappers == ()
+    assert set(method_wrappers(scan)) == {"ItemsClient.request"}
+
+
+def test_a_public_forwarder_is_the_outermost_method_wrapper(propose_tree) -> None:
+    forwarder = "  async get(url: string) {\n    return this.request(url);\n  }\n"
+    scan = client_scan(
+        propose_tree, edit(CLIENT_TS, ("  private async request", forwarder + "  private async request"))
+    )
+    assert scan.refused_wrappers == ()
+    wrappers = method_wrappers(scan)
+    assert set(wrappers) == {"ItemsClient.request", "ItemsClient.get"}
+    assert (wrappers["ItemsClient.get"].url_arg, wrappers["ItemsClient.get"].via) == (
+        0,
+        ("ItemsClient.request", "fetch"),
+    )
+
+
+FIELD_RULE = "calls `this.fetchImpl`, which may be fetch, but `fetchImpl` "
+
+
+@pytest.mark.parametrize(
+    ("why", "changes", "files"),
+    [
+        ("is set more than once", [(CLIENT_WRITE, CLIENT_WRITE + "\n    this.fetchImpl = fetch;")], {}),
+        ("is neither readonly nor #private", [(CLIENT_FIELD, "  private fetchImpl: typeof fetch;")], {}),
+        (
+            "belongs to a class extended by Sub",
+            [],
+            {"lib/sub.ts": 'import { ItemsClient } from "./items";\nexport class Sub extends ItemsClient {}\n'},
+        ),
+        (
+            "belongs to a class that extends another",
+            [("export class ItemsClient {", "export class ItemsClient extends Base {")],
+            {},
+        ),
+        (
+            "belongs to a class that uses `this` other than as `this.name`",
+            [(CLIENT_GET, '    const k = "request";\n    void this[k];\n' + CLIENT_GET)],
+            {},
+        ),
+        (
+            "belongs to a class that uses `this` other than as `this.name`",
+            [(CLIENT_GET, "    void this.constructor;\n" + CLIENT_GET)],
+            {},
+        ),
+        (
+            "belongs to a class whose prototype is used",
+            [],
+            {"lib/proto.ts": 'import { ItemsClient } from "./items";\nexport const proto = ItemsClient.prototype;\n'},
+        ),
+        (
+            "is used other than as a called function",
+            [
+                ("export class ItemsClient {", "declare function keep(f: unknown): void;\nexport class ItemsClient {"),
+                (CLIENT_GET, "    keep(this.fetchImpl);\n" + CLIENT_GET),
+            ],
+            {},
+        ),
+        ("may be read before it is set", [(CLIENT_WRITE, "    this.load();\n" + CLIENT_WRITE)], {}),
+    ],
+    ids=[
+        "second-write",
+        "not-readonly",
+        "subclass",
+        "extends",
+        "computed-this-key",
+        "this-constructor",
+        "prototype",
+        "value-use",
+        "read-before-set",
+    ],
+)
+def test_a_field_the_class_may_not_keep_refuses_with_the_rule_it_breaks(propose_tree, why, changes, files) -> None:
+    assert_client_refused(propose_tree, FIELD_RULE + why, *changes, **files)
+
+
+def test_a_mutable_function_field_never_set_from_fetch_refuses_nothing(propose_tree) -> None:
+    field = "  onChange: (url: string) => void = () => {};\n"
+    call = "    this.onChange(id);\n"
+    scan = client_scan(
+        propose_tree, edit(CLIENT_TS, (CLIENT_FIELD, CLIENT_FIELD + "\n" + field), (CLIENT_GET, call + CLIENT_GET))
+    )
+    assert scan.refused_wrappers == ()
+    assert set(method_wrappers(scan)) == {"ItemsClient.request"}
+
+
+def test_a_mutable_function_field_set_from_fetch_that_is_called_refuses(propose_tree) -> None:
+    field = "  onChange: (url: string) => unknown = fetch;\n"
+    call = "    this.onChange(id);\n"
+    assert_client_refused(
+        propose_tree,
+        "calls `this.onChange`, which may be fetch, but `onChange` is neither readonly nor #private",
+        (CLIENT_FIELD, CLIENT_FIELD + "\n" + field),
+        (CLIENT_GET, call + CLIENT_GET),
+        name="ItemsClient.getItem",
+    )
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "this.fetchImpl.call(url, globalThis, init)",
+        "this.fetchImpl.call(globalThis, url, init, extra)",
+        "this.fetchImpl.call(globalThis, ...[url, init])",
+        "this.fetchImpl.apply(globalThis, [url, init])",
+        "this.fetchImpl.bind(globalThis)(url, init)",
+    ],
+    ids=["url-as-this", "extra-argument", "spread", "apply", "bind"],
+)
+def test_a_call_of_the_injected_fetch_in_a_shape_init_does_not_read_refuses(propose_tree, call: str) -> None:
+    callee = call.split("(", 1)[0]
+    refusal = assert_client_refused(propose_tree, R2, (CLIENT_CALL, f"    return {call};"))
+    assert f"calls `{callee}`" in refusal.why
+
+
+def test_a_non_test_new_that_gives_a_fetch_refuses(propose_tree) -> None:
+    given = edit(CLIENT_MAKE, (CLIENT_NEW, CLIENT_NEW.replace("...options", "fetchImpl: custom")))
+    assert_client_refused(propose_tree, HANDS_ON, **{"lib/make.ts": given})
+    shorthand = edit(CLIENT_MAKE, (CLIENT_NEW, CLIENT_NEW.replace("...options", "fetchImpl")))
+    assert_client_refused(propose_tree, HANDS_ON, **{"lib/make.ts": shorthand})
+
+
+def test_a_non_test_new_that_hands_over_a_variable_refuses_but_a_const_object_without_fetch_does_not(
+    propose_tree,
+) -> None:
+    variable = edit(CLIENT_MAKE, (CLIENT_NEW, CLIENT_NEW.replace("{ projectId, ...options }", "options")))
+    assert_client_refused(propose_tree, HANDS_ON, **{"lib/make.ts": variable})
+    spread = edit(CLIENT_MAKE, (CLIENT_OPTIONS, "const options = { fetchImpl: custom };"))
+    assert_client_refused(propose_tree, HANDS_ON, **{"lib/make.ts": spread})
+    spread_args = edit(CLIENT_MAKE, (CLIENT_NEW, CLIENT_NEW.replace("{ projectId, ...options }", "...[{ projectId }]")))
+    assert_client_refused(propose_tree, HANDS_ON, **{"lib/make.ts": spread_args})
+
+
+def test_a_constructor_that_hands_its_options_on_before_the_write_refuses(propose_tree) -> None:
+    refusal = assert_client_refused(
+        propose_tree, "passes `options` to `normalize`", (CLIENT_WRITE, "    normalize(options);\n" + CLIENT_WRITE)
+    )
+    assert refusal.why.endswith("which may hand it another client") and refusal.line == 6
+    assert_client_refused(
+        propose_tree,
+        "assigns to a member of `options`",
+        (CLIENT_WRITE, "    options.fetchImpl = custom;\n" + CLIENT_WRITE),
+    )
+    assert_client_refused(
+        propose_tree, "uses `options`", (CLIENT_WRITE, "    const { fetchImpl } = options;\n" + CLIENT_WRITE)
+    )
+
+
+def test_a_constructor_parameter_default_that_sets_a_fetch_refuses(propose_tree) -> None:
+    default = ' = { projectId: "p", fetchImpl: custom }'
+    assert_client_refused(
+        propose_tree,
+        GENERIC_REFUSAL,
+        (CLIENT_CTOR, CLIENT_CTOR.replace(" }) {", " }" + default + ") {")),
+        (CLIENT_FIELD, "declare const custom: typeof fetch;\n" + CLIENT_FIELD),
+    )
+
+
+def test_a_parameter_property_default_of_fetch_refuses_with_the_generic_text(propose_tree) -> None:
+    assert_client_refused(
+        propose_tree,
+        GENERIC_REFUSAL,
+        (CLIENT_FIELD, ""),
+        (CLIENT_WRITE, ""),
+        (CLIENT_CTOR, CLIENT_CTOR.replace(") {", ", private readonly fetchImpl = fetch) {")),
+    )
+
+
+def test_a_use_of_the_class_as_a_value_refuses_at_the_use(propose_tree) -> None:
+    for use in (
+        "export const registry = [ItemsClient];",
+        "export const bound = ItemsClient.bind(null, {});",
+        "export const C = ItemsClient;",
+    ):
+        refusal = assert_client_refused(
+            propose_tree, R3, **{"lib/registry.ts": f'import {{ ItemsClient }} from "./items";\n{use}\n'}
+        )
+        assert (refusal.file, refusal.line) == ("frontend/lib/registry.ts", 2)
+
+
+def test_a_type_position_an_instanceof_a_static_member_and_a_reexport_use_the_class_without_refusing(
+    propose_tree,
+) -> None:
+    uses = """\
+import { ItemsClient } from "./items";
+export { ItemsClient as Items } from "./items";
+export type Handle = ItemsClient | null;
+export const is = (x: unknown) => x instanceof ItemsClient;
+export const make = (projectId: string) => ItemsClient.create(projectId);
+export const typed = (c: ItemsClient) => c;
+"""
+    create = "  static create(projectId: string) {\n    return new ItemsClient({ projectId });\n  }\n"
+    scan = client_scan(propose_tree, edit(CLIENT_TS, (CLIENT_FIELD, create + CLIENT_FIELD)), **{"lib/uses.ts": uses})
+    assert scan.refused_wrappers == ()
+    assert set(method_wrappers(scan)) == {"ItemsClient.request"}
+
+
+def test_a_static_member_that_builds_the_class_from_a_parameter_refuses(propose_tree) -> None:
+    create = "  static create(o: { projectId: string }) {\n    return new this(o);\n  }\n"
+    assert_client_refused(propose_tree, HANDS_ON, (CLIENT_FIELD, create + CLIENT_FIELD))
+    assert_client_refused(propose_tree, R3, (CLIENT_FIELD, "  static self = this;\n" + CLIENT_FIELD))
+    literal = "  static create(projectId: string) {\n    return new this({ projectId });\n  }\n"
+    scan = client_scan(propose_tree, edit(CLIENT_TS, (CLIENT_FIELD, literal + CLIENT_FIELD)))
+    assert scan.refused_wrappers == () and set(method_wrappers(scan)) == {"ItemsClient.request"}
+
+
+def test_an_injected_fetch_whose_url_starts_with_a_this_field_refuses_naming_the_method_client(propose_tree) -> None:
+    assert_client_refused(
+        propose_tree,
+        "builds its URL from `this.base`, which init cannot read; a `method` client with `base_path` can name it",
+        (CLIENT_FIELD, CLIENT_FIELD + '\n  private base = "/api";'),
+        (CLIENT_CALL, "    return this.fetchImpl.call(globalThis, `${this.base}${url}`, init);"),
+    )
+
+
+# ── Method clients ───────────────────────────────────────────────────────
+
+ITEMS_SPEC = ClientSpec(
+    kind="method", module="frontend/lib/items.ts", export="ItemsClient", member="request", url_arg=0, init_arg=1
+)
+ITEMS_FRONTEND = replace(FRONTEND, clients=(ITEMS_SPEC,))
+ITEMS_TS = """\
+export class ItemsClient {
+  async createItem() {
+    return this.request("/projects/p/items", { method: "POST" });
+  }
+  async listItems() {
+    return this.request("/projects/p/items");
+  }
+  async request(url: string, init?: RequestInit) {
+    return fetch(url, init);
+  }
+}
+"""
+UNTYPED_USE_TS = 'export const probe = (x: unknown) => (x as any).request("/x");\n'
+PRIVATE_REQUEST = ("  async request(", "  private async request(")
+
+
+def items_tree(items: str = ITEMS_TS, **files: str) -> dict[str, str]:
+    return {"tsconfig.json": TSCONFIG, "lib/items.ts": items, "app/use.ts": UNTYPED_USE_TS, **files}
+
+
+def unparsed(scan: Scan, reason: str) -> list[Problem]:
+    return [p for p in scan.kinds("unparsed_frontend_callsite") if f"({reason})" in p.message]
+
+
+def test_calls_of_a_method_inside_its_class_are_rows(scan_tree) -> None:
+    scan = scan_tree(items_tree(), ITEMS_FRONTEND)
+    rows = sorted((c["line"], c["kind"], c["client"], c["method"], c["function"]) for c in scan.calls)
+    assert rows == [
+        (3, "method", "ItemsClient.request", "POST", "createItem"),
+        (6, "method", "ItemsClient.request", "GET", "listItems"),
+    ]
+    assert scan.paths("lib/items.ts", 3) == ["/projects/p/items"]
+
+
+def test_a_public_method_called_on_a_typed_instance_is_read_there(scan_tree) -> None:
+    use = (
+        'import { ItemsClient } from "../lib/items";\n'
+        'export const load = (c: ItemsClient) => c.request("/projects/p/items", { method: "PUT" });\n'
+    )
+    scan = scan_tree(items_tree(**{"app/typed.ts": use}), ITEMS_FRONTEND)
+    row = scan.one("app/typed.ts", 2)
+    assert (row["kind"], row["client"], row["method"], row["function"]) == (
+        "method",
+        "ItemsClient.request",
+        "PUT",
+        "load",
+    )
+
+
+def test_an_untyped_call_of_a_member_is_a_diagnostic_only_when_the_member_is_public(scan_tree) -> None:
+    public = scan_tree(items_tree(), ITEMS_FRONTEND)
+    private = scan_tree(items_tree(ITEMS_TS.replace(*PRIVATE_REQUEST)), ITEMS_FRONTEND)
+    assert [p.file for p in unparsed(public, "client_not_resolved")] == ["frontend/app/use.ts"]
+    assert private.kinds("unparsed_frontend_callsite") == []
+    assert len(public.calls) == len(private.calls) == 2
+
+
+def test_an_uncalled_untyped_reference_follows_the_same_rule(scan_tree) -> None:
+    use = "export const probe = (x: unknown) => [1].map((x as any).request);\n"
+    public = scan_tree(items_tree(**{"app/use.ts": use}), ITEMS_FRONTEND)
+    private = scan_tree(items_tree(ITEMS_TS.replace(*PRIVATE_REQUEST), **{"app/use.ts": use}), ITEMS_FRONTEND)
+    assert [p.file for p in unparsed(public, "client_not_resolved")] == ["frontend/app/use.ts"]
+    assert private.kinds("unparsed_frontend_callsite") == []
+
+
+HASH_SPEC = replace(ITEMS_SPEC, member="#request")
+HASH_TS = ITEMS_TS.replace("this.request(", "this.#request(").replace("  async request(", "  async #request(")
+
+
+def test_a_hash_private_method_is_a_client(scan_tree) -> None:
+    scan = scan_tree(items_tree(HASH_TS), replace(FRONTEND, clients=(HASH_SPEC,)))
+    assert sorted((c["line"], c["client"], c["method"]) for c in scan.calls) == [
+        (3, "ItemsClient.#request", "POST"),
+        (6, "ItemsClient.#request", "GET"),
+    ]
+    assert scan.kinds("unparsed_frontend_callsite") == []
+
+
+def test_an_uncalled_hash_private_method_is_a_reference_diagnostic(scan_tree) -> None:
+    called = scan_tree(items_tree(HASH_TS), replace(FRONTEND, clients=(HASH_SPEC,)))
+    items = HASH_TS.replace('return this.#request("/projects/p/items");', "return [1].map(this.#request);")
+    uncalled = scan_tree(items_tree(items), replace(FRONTEND, clients=(HASH_SPEC,)))
+    assert unparsed(called, "client_reference_not_called") == []
+    assert [p.line for p in unparsed(uncalled, "client_reference_not_called")] == [6]
+
+
+def test_a_configured_class_or_member_that_is_not_declared_is_a_diagnostic(scan_tree) -> None:
+    control = scan_tree(items_tree(), ITEMS_FRONTEND)
+    member = scan_tree(items_tree(), replace(FRONTEND, clients=(replace(ITEMS_SPEC, member="nope"),)))
+    klass = scan_tree(items_tree(), replace(FRONTEND, clients=(replace(ITEMS_SPEC, export="Missing"),)))
+    assert control.kinds("frontend_client_module_missing") == []
+    assert [p.message for p in member.kinds("frontend_client_module_missing")] == [
+        "frontend/lib/items.ts: client ItemsClient.nope is not declared in the module, so its calls were not found"
+    ]
+    assert [p.message for p in klass.kinds("frontend_client_module_missing")] == [
+        "frontend/lib/items.ts: client Missing is not declared in the module, so its calls were not found"
+    ]
+    assert len(control.calls) == 2 and member.calls == [] and klass.calls == []
+
+
+def test_a_function_is_not_a_class_for_a_method_client(scan_tree) -> None:
+    control = scan_tree(items_tree(), ITEMS_FRONTEND)
+    scan = scan_tree(items_tree("export function ItemsClient() {}\n"), ITEMS_FRONTEND)
+    assert control.kinds("frontend_client_module_missing") == []
+    assert [p.message for p in scan.kinds("frontend_client_module_missing")] == [
+        "frontend/lib/items.ts: client ItemsClient is not declared in the module, so its calls were not found"
+    ]
+
+
+GET_AND_REQUEST_TS = """\
+export class ItemsClient {
+  async listItems() {
+    return this.get("/projects/p/items");
+  }
+  async get(url: string, init?: RequestInit) {
+    return this.request(url, init);
+  }
+  async request(url: string, init?: RequestInit) {
+    return fetch(url, init);
+  }
+}
+"""
+
+
+def test_a_configured_method_forwarding_to_another_makes_the_inner_call_its_own_request(scan_tree) -> None:
+    both = replace(FRONTEND, clients=(replace(ITEMS_SPEC, member="get"), ITEMS_SPEC))
+    scan = scan_tree(items_tree(GET_AND_REQUEST_TS), both)
+    assert [(c["line"], c["client"]) for c in scan.calls] == [(3, "ItemsClient.get")]
+    only_request = scan_tree(items_tree(GET_AND_REQUEST_TS), ITEMS_FRONTEND)
+    assert [c["line"] for c in only_request.calls] == []
+    unread = [p for p in only_request.kinds("unresolved_frontend_path") if "(url_not_static)" in p.message]
+    assert [p.line for p in unread] == [6]
+
+
+def test_a_class_with_a_static_and_an_instance_member_of_the_name_is_ambiguous(scan_tree) -> None:
+    control = scan_tree(items_tree(), ITEMS_FRONTEND)
+    static_too = ITEMS_TS.replace("  async request(", "  static async request(url: string) {}\n  async request(")
+    scan = scan_tree(items_tree(static_too), ITEMS_FRONTEND)
+    assert len(control.calls) == 2 and unparsed(control, "client_ambiguous") == []
+    assert scan.calls == []
+    [problem] = unparsed(scan, "client_ambiguous")
+    assert (problem.file, problem.step) == ("frontend/lib/items.ts", "resolve client")
+    assert "declares both a static and an instance member" in problem.message
+
+
+SUBCLASS_TS = """\
+import { ItemsClient as Base } from "../lib/items";
+export class Sub extends Base {
+  async request(url: string, init?: RequestInit) {
+    return fetch("/other" + url, init);
+  }
+}
+"""
+
+
+def test_a_subclass_of_a_method_client_refuses_its_calls(scan_tree) -> None:
+    control = scan_tree(items_tree(), ITEMS_FRONTEND)
+    scan = scan_tree(items_tree(**{"app/sub.ts": SUBCLASS_TS}), ITEMS_FRONTEND)
+    assert len(control.calls) == 2 and unparsed(control, "client_subclassed") == []
+    assert scan.calls == []
+    [problem] = unparsed(scan, "client_subclassed")
+    assert (problem.file, problem.line, problem.step) == ("frontend/app/sub.ts", 2, "resolve client")
+    assert "ItemsClient.request" in problem.message and "a subclass may change the requests it makes" in problem.message
+
+
+INDIRECT_SUBCLASSES = {
+    "alias": (
+        'import { ItemsClient } from "../lib/items";\nconst Base = ItemsClient;\nexport class Sub extends Base {}\n',
+        [3],
+    ),
+    "chain": (
+        'import { ItemsClient } from "../lib/items";\nconst One = ItemsClient;\nconst Two = One;\nexport class Sub extends Two {}\n',
+        [4],
+    ),
+    "mixin": (
+        'import { ItemsClient } from "../lib/items";\ndeclare function mixin<T>(base: T): T;\n'
+        "const Mixed = mixin(ItemsClient);\nexport class Sub extends Mixed {}\n",
+        [3, 4],
+    ),
+}
+
+
+def reported(scan: Scan) -> list[tuple[str, int | None]]:
+    return sorted((p.file or "", p.line) for p in unparsed(scan, "client_subclassed"))
+
+
+@pytest.mark.parametrize(("sub", "lines"), INDIRECT_SUBCLASSES.values(), ids=INDIRECT_SUBCLASSES)
+def test_a_subclass_through_a_const_refuses_the_client(scan_tree, sub: str, lines: list[int]) -> None:
+    control = scan_tree(items_tree(), ITEMS_FRONTEND)
+    scan = scan_tree(items_tree(**{"app/sub.ts": sub}), ITEMS_FRONTEND)
+    assert len(control.calls) == 2 and unparsed(control, "client_subclassed") == []
+    assert scan.calls == []
+    assert reported(scan) == [("frontend/app/sub.ts", n) for n in lines]
+
+
+def test_a_type_argument_of_a_base_class_is_not_a_subclass(scan_tree) -> None:
+    store = (
+        'import { ItemsClient } from "../lib/items";\ndeclare class Store<T> {}\n'
+        "export class ItemStore extends Store<ItemsClient> {}\n"
+    )
+    scan = scan_tree(items_tree(**{"app/store.ts": store}), ITEMS_FRONTEND)
+    assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
+
+
+OVERRIDE = '    async request(url: string, init?: RequestInit) {\n      return fetch("/other" + url, init);\n    }\n'
+OPAQUE_SUBCLASSES = {
+    "mixin": (
+        "export function withLog(Base: typeof ItemsClient) {\n  return class extends Base {\n" + OVERRIDE + "  };\n}\n"
+        "const Logged = withLog(ItemsClient);\nexport const logged = new Logged();\n"
+    ),
+    "function_base": "function base() {\n  return ItemsClient;\n}\nexport class Sub extends base() {}\n",
+    "let": "class Other {}\nlet Base: typeof Other = Other;\nBase = ItemsClient;\nexport class Sub extends Base {}\n",
+}
+IMPORT_ITEMS = 'import { ItemsClient } from "{items}";\n'
+REGISTRY = "export const registry: unknown[] = [];\nregistry.push(ItemsClient);\n"
+OPAQUE_ELSEWHERE = "export function wrap(Base: any) {\n  return class extends Base {};\n}\n"
+PACKAGE_BASES = (
+    'import React from "react";\nexport class View extends React.Component {}\nexport class Failure extends Error {}\n'
+)
+
+
+def sub_file(body: str, items: str) -> str:
+    return IMPORT_ITEMS.replace("{items}", items) + body
+
+
+@pytest.mark.parametrize("body", OPAQUE_SUBCLASSES.values(), ids=OPAQUE_SUBCLASSES)
+def test_a_subclass_through_an_opaque_base_refuses_the_client(scan_tree, body: str) -> None:
+    control = scan_tree(items_tree(), ITEMS_FRONTEND)
+    scan = scan_tree(items_tree(**{"app/sub.ts": sub_file(body, "../lib/items")}), ITEMS_FRONTEND)
+    assert len(control.calls) == 2 and unparsed(control, "client_subclassed") == []
+    assert scan.calls == []
+    assert {p.file for p in unparsed(scan, "client_subclassed")} == {"frontend/app/sub.ts"}
+
+
+@pytest.mark.parametrize("body", OPAQUE_SUBCLASSES.values(), ids=OPAQUE_SUBCLASSES)
+def test_a_subclass_through_an_opaque_base_refuses_the_field_client(scan_tree, body: str) -> None:
+    control = scan_tree(items_tree(FIELDS_TS), ITEMS_FRONTEND)
+    changed = scan_tree(items_tree(FIELDS_TS, **{"lib/sub.ts": sub_file(body, "./items")}), ITEMS_FRONTEND)
+    assert field_rows(control) and unparsed(control, "client_subclassed") == []
+    assert changed.calls == [] and {p.file for p in unparsed(changed, "client_subclassed")} == {"frontend/lib/sub.ts"}
+
+
+def test_a_value_use_of_a_client_without_an_opaque_base_keeps_the_rows(scan_tree) -> None:
+    registry = sub_file(REGISTRY, "../lib/items")
+    scan = scan_tree(items_tree(**{"app/registry.ts": registry, "app/views.ts": PACKAGE_BASES}), ITEMS_FRONTEND)
+    assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
+
+
+GLOBAL_ASSIGN = "(globalThis as any).ClientBase = ItemsClient;\n"
+GLOBAL_SUB = "export class Sub extends ClientBase {\n" + OVERRIDE.replace("    ", "  ", 1) + "}\n"
+
+
+@pytest.mark.parametrize(
+    "base", ["Error", "TypeError", "HTMLElement", "HTMLInputElement", "Array<string>", "Map<string, string>"]
+)
+def test_a_standard_global_base_beside_a_value_use_of_a_client_keeps_the_rows(scan_tree, base: str) -> None:
+    files = {
+        "app/registry.ts": sub_file(REGISTRY, "../lib/items"),
+        "app/failure.ts": f"export class Failure extends {base} {{}}\n",
+    }
+    scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
+    assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
+
+
+def test_a_base_declared_nowhere_is_opaque(scan_tree) -> None:
+    files = {"app/assign.ts": sub_file(GLOBAL_ASSIGN, "../lib/items"), "app/sub.ts": GLOBAL_SUB}
+    scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
+    assert scan.calls == []
+    assert reported(scan) == [("frontend/app/assign.ts", 2)]
+
+
+@pytest.mark.parametrize(
+    ("specifier", "opaque"), [("@/lib/missing-base", True), ("missing-package", False), ("./missing-base", True)]
+)
+def test_an_unresolved_import_is_a_package_unless_a_paths_pattern_or_a_relative_path_names_it(
+    scan_tree, specifier: str, opaque: bool
+) -> None:
+    base = f'import {{ Base }} from "{specifier}";\nexport class Sub extends Base {{}}\n'
+    files = {"app/registry.ts": sub_file(REGISTRY, "../lib/items"), "app/sub.ts": base}
+    scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
+    assert (scan.calls == []) is opaque
+    assert (reported(scan) == [("frontend/app/registry.ts", 3)]) is opaque
+
+
+def test_a_value_use_of_a_client_beside_an_opaque_base_refuses_it(scan_tree) -> None:
+    registry = sub_file(REGISTRY, "../lib/items")
+    files = {"app/registry.ts": registry, "app/wrap.ts": OPAQUE_ELSEWHERE}
+    scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
+    assert scan.calls == []
+    [problem] = unparsed(scan, "client_subclassed")
+    assert (problem.file, problem.line) == ("frontend/app/registry.ts", 3)
+    fields = scan_tree(
+        items_tree(FIELDS_TS, **{"lib/registry.ts": sub_file(REGISTRY, "./items"), "lib/wrap.ts": OPAQUE_ELSEWHERE}),
+        ITEMS_FRONTEND,
+    )
+    assert fields.calls == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "export const used = new ItemsClient();\n",
+        "export type Ctor = typeof ItemsClient;\n",
+        "declare const x: unknown;\nexport const is = x instanceof ItemsClient;\n",
+        "export { ItemsClient };\n",
+        "export default ItemsClient;\n",
+    ],
+)
+def test_the_allowed_value_uses_of_a_client_stay_clear_beside_an_opaque_base(scan_tree, body: str) -> None:
+    files = {"app/use2.ts": sub_file(body, "../lib/items"), "app/wrap.ts": OPAQUE_ELSEWHERE}
+    scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
+    assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
+
+
+def test_a_subclass_in_a_test_file_keeps_the_rows(scan_tree) -> None:
+    scan = scan_tree(items_tree(**{"__tests__/items.test.ts": SUBCLASS_TS}), ITEMS_FRONTEND)
+    assert sorted(c["line"] for c in scan.calls) == [3, 6]
+    assert unparsed(scan, "client_subclassed") == []
+
+
+DYNAMIC_TS = ITEMS_TS.replace(
+    "  async request(", '  async other(name: string) {\n    return this[name]("/x");\n  }\n  async request('
+)
+
+
+def test_a_computed_this_key_in_the_client_class_is_a_diagnostic_and_other_calls_are_read(scan_tree) -> None:
+    scan = scan_tree(items_tree(DYNAMIC_TS), ITEMS_FRONTEND)
+    [problem] = unparsed(scan, "dynamic_member")
+    assert (problem.file, problem.line, problem.step) == ("frontend/lib/items.ts", 9, "read call")
+    assert "reads `this` with a computed key" in problem.message
+    assert sorted(c["line"] for c in scan.calls) == [3, 6]
+
+
+def test_a_literal_this_key_is_not_a_dynamic_member(scan_tree) -> None:
+    items = DYNAMIC_TS.replace("this[name]", 'this["request"]')
+    scan = scan_tree(items_tree(items), ITEMS_FRONTEND)
+    assert unparsed(scan, "dynamic_member") == []
+
+
+# ── Method clients: fields ───────────────────────────────────────────────
+
+FIELDS_TS = """\
+class Base {}
+declare function register(x: unknown): void;
+export class ItemsClient {
+  private readonly itemsUrl: string;
+  private readonly root = "/api";
+  private readonly listUrl = "/projects/all";
+  private alias = "";
+  constructor(options: { projectId: string }) {
+    this.itemsUrl = `/projects/${encodeURIComponent(options.projectId)}/items`;
+  }
+  get ready() {
+    return this.request(`${this.itemsUrl}/ready`);
+  }
+  async load(): Promise<unknown> {
+    return 1;
+  }
+  async getItem(id: string) {
+    return this.request(`${this.itemsUrl}/${encodeURIComponent(id)}`);
+  }
+  async listAll() {
+    return this.request(this.listUrl);
+  }
+  private async request(url: string, init?: RequestInit) {
+    return fetch(url, init);
+  }
+}
+"""
+FIELDS_CTOR = "  constructor(options: { projectId: string }) {"
+FIELDS_WRITE = "    this.itemsUrl = `/projects/${encodeURIComponent(options.projectId)}/items`;"
+FIELDS_LOAD = "  async load(): Promise<unknown> {"
+FIELDS_GET_ITEM = "    return this.request(`${this.itemsUrl}/${encodeURIComponent(id)}`);"
+FIELDS_LIST_ALL = "    return this.request(this.listUrl);"
+FIELDS_URL = "/projects/{param:encodeURIComponent(options.projectId)}/items/{param:encodeURIComponent(id)}"
+
+
+def field_rows(scan: Scan) -> dict[str, list[str]]:
+    return {c["function"]: [render(u) for u in c["urls"]] for c in scan.calls}
+
+
+def not_static(scan: Scan) -> list[int | None]:
+    return [p.line for p in scan.kinds("unresolved_frontend_path") if "(url_not_static)" in p.message]
+
+
+def edit(source: str, *changes: tuple[str, str]) -> str:
+    for old, new in changes:
+        assert source.count(old) >= 1, old
+        source = source.replace(old, new)
+    return source
+
+
+def assert_field_refused(scan_tree, *changes: tuple[str, str], function: str = "getItem", **files: str) -> None:
+    control = scan_tree(items_tree(FIELDS_TS), ITEMS_FRONTEND)
+    source = edit(FIELDS_TS, *changes)
+    changed = scan_tree(items_tree(source, **files), ITEMS_FRONTEND)
+    call = FIELDS_GET_ITEM if function == "getItem" else FIELDS_LIST_ALL
+    line = source.splitlines().index(call) + 1
+    assert function in field_rows(control) and line not in not_static(control)
+    assert function not in field_rows(changed) and line in not_static(changed)
+
+
+def assert_field_kept(scan_tree, *changes: tuple[str, str], function: str = "getItem", **files: str) -> Scan:
+    scan = scan_tree(items_tree(edit(FIELDS_TS, *changes), **files), ITEMS_FRONTEND)
+    assert function in field_rows(scan) and not_static(scan) == []
+    return scan
+
+
+def test_a_field_set_once_in_the_constructor_gives_the_path_of_a_method_that_reads_it(scan_tree) -> None:
+    scan = scan_tree(items_tree(FIELDS_TS), ITEMS_FRONTEND)
+    assert field_rows(scan) == {
+        "ready": ["/projects/{param:encodeURIComponent(options.projectId)}/items/ready"],
+        "getItem": [FIELDS_URL],
+        "listAll": ["/projects/all"],
+    }
+    assert not_static(scan) == []
+
+
+def test_a_hash_private_field_and_a_readonly_initializer_field_are_read_too(scan_tree) -> None:
+    hashed = edit(
+        FIELDS_TS, ("private readonly itemsUrl: string;", "#itemsUrl: string;"), ("this.itemsUrl", "this.#itemsUrl")
+    )
+    scan = scan_tree(items_tree(hashed), ITEMS_FRONTEND)
+    assert field_rows(scan)["getItem"] == [FIELDS_URL]
+    plain = edit(
+        FIELDS_TS, ("readonly itemsUrl: string;", 'readonly itemsUrl = "/projects/p/items";'), (FIELDS_WRITE, "")
+    )
+    assert field_rows(scan_tree(items_tree(plain), ITEMS_FRONTEND))["getItem"] == [
+        "/projects/p/items/{param:encodeURIComponent(id)}"
+    ]
+
+
+@pytest.mark.parametrize(
+    "write", ['other.#itemsUrl = "/legacy/items";', '[other.#itemsUrl] = ["/legacy/items"];', "other.#itemsUrl++;"]
+)
+def test_a_hash_private_field_written_through_another_instance_is_not_read(scan_tree, write: str) -> None:
+    hashed = (
+        ("private readonly itemsUrl: string;", "#itemsUrl: string;"),
+        ("this.itemsUrl", "this.#itemsUrl"),
+    )
+    retarget = (FIELDS_LOAD, f"  retarget(other: ItemsClient) {{ {write} }}\n" + FIELDS_LOAD)
+    control = scan_tree(items_tree(edit(FIELDS_TS, *hashed)), ITEMS_FRONTEND)
+    source = edit(FIELDS_TS, *hashed, retarget)
+    changed = scan_tree(items_tree(source), ITEMS_FRONTEND)
+    line = source.splitlines().index(FIELDS_GET_ITEM.replace("this.itemsUrl", "this.#itemsUrl")) + 1
+    assert "getItem" in field_rows(control) and not_static(control) == []
+    assert "getItem" not in field_rows(changed) and line in not_static(changed)
+
+
+def test_a_field_that_is_neither_readonly_nor_hash_private_is_not_read(scan_tree) -> None:
+    assert_field_refused(scan_tree, ("private readonly itemsUrl: string;", "private itemsUrl: string;"))
+
+
+def test_a_second_constructor_write_refuses_the_field(scan_tree) -> None:
+    assert_field_refused(scan_tree, (FIELDS_WRITE, FIELDS_WRITE + ' this.itemsUrl = "/other";'))
+
+
+def test_a_readonly_field_assigned_in_a_method_is_not_read(scan_tree) -> None:
+    assert_field_refused(scan_tree, (FIELDS_LOAD, '  async load(): Promise<unknown> { this.itemsUrl = "/x";'))
+
+
+def test_a_field_written_in_a_method_and_not_the_constructor_is_not_read(scan_tree) -> None:
+    assert_field_refused(
+        scan_tree, (FIELDS_WRITE, ""), (FIELDS_LOAD, '  async load(): Promise<unknown> { this.itemsUrl = "/x";')
+    )
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        'this.itemsUrl += "/x";',
+        "[this.itemsUrl] = [`/x`];",
+        '({ a: this.itemsUrl } = { a: "/x" });',
+        "delete this.itemsUrl;",
+        "this.itemsUrl++;",
+    ],
+)
+def test_every_form_of_write_counts(scan_tree, write: str) -> None:
+    assert_field_refused(scan_tree, (FIELDS_LOAD, f"  async load(): Promise<unknown> {{ {write}"))
+
+
+def test_a_parameter_property_is_not_read(scan_tree) -> None:
+    assert_field_refused(
+        scan_tree,
+        ("  private readonly itemsUrl: string;\n", ""),
+        (
+            FIELDS_CTOR,
+            '  constructor(options: { projectId: string }, private readonly itemsUrl = "/projects/p/items") {',
+        ),
+        (FIELDS_WRITE, ""),
+    )
+
+
+def test_a_declare_field_is_not_read(scan_tree) -> None:
+    assert_field_refused(
+        scan_tree, ("private readonly itemsUrl: string;", "private declare readonly itemsUrl: string;")
+    )
+
+
+def test_a_class_with_an_extends_clause_is_not_read(scan_tree) -> None:
+    assert_field_refused(scan_tree, ("export class ItemsClient {", "export class ItemsClient extends Base {"))
+
+
+def test_a_subclass_in_a_non_test_file_refuses_the_client_even_through_an_alias(scan_tree) -> None:
+    sub = 'import { ItemsClient as Parent } from "./items";\nexport class Sub extends Parent {}\n'
+    control = scan_tree(items_tree(FIELDS_TS), ITEMS_FRONTEND)
+    changed = scan_tree(items_tree(FIELDS_TS, **{"lib/sub.ts": sub}), ITEMS_FRONTEND)
+    assert field_rows(control) and unparsed(control, "client_subclassed") == []
+    assert changed.calls == [] and [p.file for p in unparsed(changed, "client_subclassed")] == ["frontend/lib/sub.ts"]
+
+
+@pytest.mark.parametrize(("sub", "lines"), INDIRECT_SUBCLASSES.values(), ids=INDIRECT_SUBCLASSES)
+def test_a_subclass_through_a_const_refuses_the_field_client(scan_tree, sub: str, lines: list[int]) -> None:
+    control = scan_tree(items_tree(FIELDS_TS), ITEMS_FRONTEND)
+    changed = scan_tree(items_tree(FIELDS_TS, **{"lib/sub.ts": sub.replace("../lib/items", "./items")}), ITEMS_FRONTEND)
+    assert field_rows(control) and unparsed(control, "client_subclassed") == []
+    assert changed.calls == [] and reported(changed) == [("frontend/lib/sub.ts", n) for n in lines]
+
+
+def test_a_subclass_in_a_test_file_keeps_the_row(scan_tree) -> None:
+    sub = 'import { ItemsClient } from "./items";\nexport class Double extends ItemsClient {}\n'
+    scan = assert_field_kept(scan_tree, **{"lib/items.test.ts": sub})
+    assert field_rows(scan)["getItem"] == [FIELDS_URL]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '  async load(k = "root"): Promise<unknown> { return (this as any)[k];',
+        '  async load(): Promise<unknown> { return new (this.constructor as any)({ projectId: "p" });',
+        '  async load(): Promise<unknown> { return Object.assign(this, { itemsUrl: "/x" });',
+        "  async load(): Promise<unknown> { register(this);",
+        "  async load(): Promise<unknown> { const self = this;",
+        "  async load(): Promise<unknown> { return [1].map(() => this)[0];",
+    ],
+)
+def test_a_class_that_lets_this_escape_is_not_read(scan_tree, line: str) -> None:
+    assert_field_refused(scan_tree, (FIELDS_LOAD, line))
+
+
+def test_a_class_prototype_in_the_program_is_not_read(scan_tree) -> None:
+    use = 'import { ItemsClient } from "./items";\nexport const proto = ItemsClient.prototype;\n'
+    assert_field_refused(scan_tree, **{"lib/proto.ts": use})
+
+
+@pytest.mark.parametrize(
+    "ctor",
+    [
+        FIELDS_CTOR + " this.load();",
+        FIELDS_CTOR + " this.ready;",
+        FIELDS_CTOR + " if (!options.projectId) return;",
+        "  constructor(options: { projectId: string }, early = this.ready) {",
+        FIELDS_CTOR + " this.alias = this.root;",
+        FIELDS_CTOR + " this.alias = String(this.load());",
+        FIELDS_CTOR + " const before = this.alias;",
+    ],
+)
+def test_a_constructor_that_could_read_the_field_before_it_is_set_refuses_it(scan_tree, ctor: str) -> None:
+    assert_field_refused(scan_tree, (FIELDS_CTOR, ctor))
+
+
+def test_an_initializer_that_runs_code_before_a_constructor_write_refuses_the_field(scan_tree) -> None:
+    assert_field_refused(scan_tree, ('private readonly root = "/api";', "private readonly root = this.ready;"))
+
+
+def test_an_initializer_that_runs_code_before_an_initializer_write_refuses_the_field(scan_tree) -> None:
+    assert_field_refused(
+        scan_tree,
+        ('private readonly root = "/api";', "private readonly root = this.load();"),
+        function="listAll",
+    )
+
+
+def test_a_field_initializer_reading_another_field_leaves_that_part_a_hole(scan_tree) -> None:
+    assert_field_refused(
+        scan_tree,
+        ('private readonly listUrl = "/projects/all";', "private readonly listUrl = `${this.root}/all`;"),
+        function="listAll",
+    )
+
+
+def test_a_field_set_from_a_value_that_calls_a_method_is_not_read(scan_tree) -> None:
+    assert_field_refused(scan_tree, (FIELDS_WRITE, "    this.itemsUrl = String(this.load());"))
+
+
+def test_writes_to_other_fields_and_calls_after_the_write_keep_the_row(scan_tree) -> None:
+    assert_field_kept(scan_tree, (FIELDS_CTOR, FIELDS_CTOR + ' this.alias = "x";'))
+    assert_field_kept(scan_tree, (FIELDS_WRITE, FIELDS_WRITE + " this.load(); this.alias = this.root;"))
+    assert_field_kept(scan_tree, (FIELDS_CTOR, FIELDS_CTOR + " if (!options.projectId) throw new Error('x');"))
+
+
+# ── Private forwarders ───────────────────────────────────────────────────
+
+FORWARD_TS = """\
+export class ItemsClient {
+  private readonly itemsUrl = "/projects/p/items";
+  async addItem() {
+    return this.postForm(this.itemsUrl, {});
+  }
+  async renameItem(id: string) {
+    return this.postForm(`${this.itemsUrl}/${id}/name`, {}, undefined);
+  }
+  private async postForm(url: string, fields: object, signal?: AbortSignal) {
+    return this.request(url, { method: "POST", body: JSON.stringify(fields), ...(signal === undefined ? {} : { signal }) });
+  }
+  async request(url: string, init?: RequestInit) {
+    return fetch(url, init);
+  }
+}
+"""
+FORWARD_ADD = "    return this.postForm(this.itemsUrl, {});"
+FORWARD_INNER = '    return this.request(url, { method: "POST", body: JSON.stringify(fields), ...(signal === undefined ? {} : { signal }) });'
+FORWARD_DECL = "  private async postForm(url: string, fields: object, signal?: AbortSignal) {"
+FORWARD_CLASS_END = "  async request(url: string, init?: RequestInit) {"
+
+
+def forwarded(scan: Scan, callee: str) -> dict[str, tuple[str, list[str]]]:
+    return {c["function"]: (c["method"], [render(u) for u in c["urls"]]) for c in scan.calls if c["callee"] == callee}
+
+
+def assert_forward_refused(scan_tree, *changes: tuple[str, str], callee: str = "postForm") -> None:
+    control = scan_tree(items_tree(FORWARD_TS), ITEMS_FRONTEND)
+    source = edit(FORWARD_TS, *changes)
+    changed = scan_tree(items_tree(source), ITEMS_FRONTEND)
+    line = source.splitlines().index(FORWARD_INNER) + 1
+    assert callee in {c["callee"] for c in control.calls} and not_static(control) == []
+    assert callee not in {c["callee"] for c in changed.calls} and line in not_static(changed)
+
+
+def test_a_private_forwarder_is_read_at_each_call_of_it(scan_tree) -> None:
+    scan = scan_tree(items_tree(FORWARD_TS), ITEMS_FRONTEND)
+    assert forwarded(scan, "postForm") == {
+        "addItem": ("POST", ["/projects/p/items"]),
+        "renameItem": ("POST", ["/projects/p/items/{param:id}/name"]),
+    }
+    assert not_static(scan) == []
+    add = scan.one("lib/items.ts", FORWARD_TS.splitlines().index(FORWARD_ADD) + 1)
+    assert (add["kind"], add["client"], add["raw"]) == ("method", "ItemsClient.request", "this.itemsUrl")
+    assert scan.kinds("unresolved_http_method") == []
+
+
+def test_sites_with_different_urls_each_give_a_row(scan_tree) -> None:
+    scan = scan_tree(items_tree(FORWARD_TS), ITEMS_FRONTEND)
+    lines = {c["line"] for c in scan.calls if c["callee"] == "postForm"}
+    assert len(lines) == 2
+
+
+def test_a_private_forwarder_that_is_never_called_gives_no_row(scan_tree) -> None:
+    source = edit(
+        FORWARD_TS,
+        (FORWARD_ADD, "    return {};"),
+        ("    return this.postForm(`${this.itemsUrl}/${id}/name`, {}, undefined);", "    return {};"),
+    )
+    scan = scan_tree(items_tree(source), ITEMS_FRONTEND)
+    assert scan.calls == [] and not_static(scan) == []
+
+
+def test_a_hash_private_forwarder_is_followed_and_refused_as_a_value(scan_tree) -> None:
+    hashed = edit(FORWARD_TS, ("this.postForm", "this.#postForm"), ("private async postForm", "async #postForm"))
+    scan = scan_tree(items_tree(hashed), ITEMS_FRONTEND)
+    assert set(forwarded(scan, "#postForm")) == {"addItem", "renameItem"}
+    as_value = edit(hashed, ("    return this.#postForm(this.itemsUrl, {});", "    return [1].map(this.#postForm);"))
+    changed = scan_tree(items_tree(as_value), ITEMS_FRONTEND)
+    assert set(forwarded(changed, "#postForm")) == set()
+    assert as_value.splitlines().index(FORWARD_INNER) + 1 in not_static(changed)
+
+
+def test_a_forwarder_also_passed_as_a_value_is_not_followed(scan_tree) -> None:
+    assert_forward_refused(scan_tree, (FORWARD_ADD, "    return [1].map(this.postForm);"))
+
+
+def test_a_forwarder_called_through_an_untyped_object_is_not_followed(scan_tree) -> None:
+    assert_forward_refused(
+        scan_tree,
+        (FORWARD_ADD, "    return other.postForm(this.itemsUrl, {});"),
+        ("export class", "declare const other: any;\nexport class"),
+        (
+            "    return this.postForm(`${this.itemsUrl}/${id}/name`, {}, undefined);",
+            "    return other.postForm(id, {});",
+        ),
+    )
+
+
+def test_a_forwarder_named_by_a_destructuring_is_not_followed(scan_tree) -> None:
+    assert_forward_refused(
+        scan_tree,
+        (FORWARD_ADD, "    const { postForm } = other; return postForm(this.itemsUrl, {});"),
+        ("export class", "declare const other: any;\nexport class"),
+    )
+
+
+def test_a_forwarder_that_reassigns_its_url_parameter_is_not_followed(scan_tree) -> None:
+    assert_forward_refused(scan_tree, (FORWARD_DECL, FORWARD_DECL + ' url = url + "/x";'))
+
+
+def test_a_recursive_forwarder_is_not_followed(scan_tree) -> None:
+    assert_forward_refused(scan_tree, (FORWARD_DECL, FORWARD_DECL + " if (!fields) return this.postForm(url, {});"))
+
+
+def test_a_class_that_lets_this_escape_does_not_have_its_forwarders_followed(scan_tree) -> None:
+    assert_forward_refused(
+        scan_tree,
+        (FORWARD_ADD, "    register(this);\n" + FORWARD_ADD),
+        (FORWARD_CLASS_END, "  declare register: (x: unknown) => void;\n" + FORWARD_CLASS_END),
+    )
+
+
+def test_a_forwarder_that_is_an_arrow_property_is_not_followed(scan_tree) -> None:
+    arrow = (
+        "  private postForm = async (url: string, fields: object, signal?: AbortSignal) => {\n"
+        '    return this.request(url, { method: "POST", body: JSON.stringify(fields), ...(signal === undefined ? {} : { signal }) });\n'
+        "  };\n"
+    )
+    control = scan_tree(items_tree(FORWARD_TS), ITEMS_FRONTEND)
+    changed_source = edit(
+        FORWARD_TS,
+        (FORWARD_DECL + "\n" + FORWARD_INNER + "\n  }\n", arrow),
+    )
+    changed = scan_tree(items_tree(changed_source), ITEMS_FRONTEND)
+    assert "postForm" in {c["callee"] for c in control.calls}
+    assert "postForm" not in {c["callee"] for c in changed.calls}
+    assert not_static(changed)
+
+
+def test_a_public_forwarder_is_not_followed(scan_tree) -> None:
+    assert_forward_refused(scan_tree, ("  private async postForm", "  async postForm"))
+
+
+PAGES_TS = """\
+export class PagesClient {
+  private readonly listUrl = "/projects/p/pages";
+  async list(next: string | null, signal?: AbortSignal) {
+    return this.getJson(this.listUrl, next, signal === undefined ? {} : { signal });
+  }
+  private async getJson(path: string, next: string | null, init: RequestInit = {}) {
+    return this.send(path, next, init);
+  }
+  private async send(path: string, next: string | null, init: RequestInit) {
+    const page = next === null ? path : `${path}?after=${next}`;
+    return this.request(page, init);
+  }
+  async request(url: string, init?: RequestInit) {
+    return fetch(url, init);
+  }
+}
+"""
+PAGES_SPEC = ClientSpec(
+    kind="method", module="frontend/lib/items.ts", export="PagesClient", member="request", url_arg=0, init_arg=1
+)
+PAGES_FRONTEND = replace(FRONTEND, clients=(PAGES_SPEC,))
+PAGES_SITE = "    return this.getJson(this.listUrl, next, signal === undefined ? {} : { signal });"
+PAGES_INNER = "    return this.request(page, init);"
+
+
+def pages(scan_tree, *changes: tuple[str, str]) -> Scan:
+    return scan_tree(items_tree(edit(PAGES_TS, *changes)), PAGES_FRONTEND)
+
+
+def test_two_private_levels_are_read_at_the_outermost_call(scan_tree) -> None:
+    scan = pages(scan_tree)
+    [row] = scan.calls
+    assert (row["callee"], row["function"], row["method"], row["raw"]) == ("getJson", "list", "GET", "this.listUrl")
+    assert row["line"] == PAGES_TS.splitlines().index(PAGES_SITE) + 1
+    assert [render(u) for u in row["urls"]] == ["/projects/p/pages", "/projects/p/pages?after={query:next}"]
+    assert scan.kinds("unresolved_http_method") == [] and not_static(scan) == []
+
+
+def test_a_conditional_init_whose_branches_agree_gives_that_method(scan_tree) -> None:
+    both = '{ method: "POST" }'
+    [row] = pages(
+        scan_tree,
+        (
+            PAGES_SITE,
+            f"    return this.getJson(this.listUrl, next, signal === undefined ? {both} : {{ method: 'post', signal }});",
+        ),
+    ).calls
+    assert row["method"] == "POST"
+
+
+def test_a_conditional_init_with_different_methods_is_unknown(scan_tree) -> None:
+    control = pages(scan_tree)
+    changed = pages(
+        scan_tree,
+        (
+            PAGES_SITE,
+            '    return this.getJson(this.listUrl, next, signal === undefined ? { method: "POST" } : { method: "PUT" });',
+        ),
+    )
+    assert [c["method"] for c in control.calls] == ["GET"] and control.kinds("unresolved_http_method") == []
+    assert [c["method"] for c in changed.calls] == ["UNKNOWN"]
+    [limit] = changed.kinds("unresolved_http_method")
+    assert "has several values" in limit.message
+
+
+def test_a_conditional_init_with_an_unreadable_branch_is_unknown(scan_tree) -> None:
+    changed = pages(
+        scan_tree, (PAGES_SITE, "    return this.getJson(this.listUrl, next, signal === undefined ? {} : signal);")
+    )
+    assert [c["method"] for c in changed.calls] == ["UNKNOWN"]
+    assert len(changed.kinds("unresolved_http_method")) == 1
+
+
+def test_a_chain_that_calls_back_into_itself_is_not_followed(scan_tree) -> None:
+    control = pages(scan_tree)
+    changed = pages(
+        scan_tree,
+        (
+            "  private async send(path: string, next: string | null, init: RequestInit) {",
+            "  private async send(path: string, next: string | null, init: RequestInit) { if (!next) return this.getJson(path, next, init);",
+        ),
+    )
+    line = PAGES_TS.splitlines().index(PAGES_INNER) + 1
+    assert len(control.calls) == 1 and not_static(control) == []
+    assert changed.calls == [] and line in not_static(changed)
+
+
+def test_a_chain_through_a_forwarder_used_as_a_value_is_not_followed(scan_tree) -> None:
+    control = pages(scan_tree)
+    changed = pages(scan_tree, (PAGES_SITE + "\n", PAGES_SITE + "\n    [1].map(this.send);\n"))
+    line = PAGES_TS.splitlines().index(PAGES_INNER) + 2
+    assert len(control.calls) == 1 and not_static(control) == []
+    assert changed.calls == [] and line in not_static(changed)
+
+
+JSON_TS = """\
+export class ReadClient {
+  private readonly readUrl = "/projects/p/read";
+  async load() {
+    return this.json(this.readUrl);
+  }
+  private async json(path: string) {
+    const response = await this.send(path);
+    return response.json();
+  }
+  private async send(path: string): Promise<Response> {
+    return this.request(path);
+  }
+  async request(url: string, init?: RequestInit) {
+    return fetch(url, init);
+  }
+}
+"""
+JSON_SPEC = ClientSpec(
+    kind="method", module="frontend/lib/items.ts", export="ReadClient", member="request", url_arg=0, init_arg=1
+)
+JSON_FRONTEND = replace(FRONTEND, clients=(JSON_SPEC,))
+JSON_LOAD = "    return this.json(this.readUrl);"
+JSON_INNER = "    return this.request(path);"
+
+
+def test_a_member_of_another_type_with_the_forwarders_name_does_not_block_following(scan_tree) -> None:
+    scan = scan_tree(items_tree(JSON_TS), JSON_FRONTEND)
+    [row] = scan.calls
+    assert (row["callee"], row["function"], row["method"]) == ("json", "load", "GET")
+    assert scan.paths("lib/items.ts", JSON_TS.splitlines().index(JSON_LOAD) + 1) == ["/projects/p/read"]
+    assert not_static(scan) == []
+    annotated = edit(JSON_TS, ("const response = await", "const response: Response = await"))
+    assert len(scan_tree(items_tree(annotated), JSON_FRONTEND).calls) == 1
+    through_field = edit(
+        JSON_TS,
+        (
+            "    return response.json();",
+            "    const raw = await this.fetchImpl.call(globalThis, path);\n    return [response.json(), raw.json()];",
+        ),
+        ("  async request(", "  private readonly fetchImpl: typeof fetch = fetch;\n  async request("),
+    )
+    assert len(scan_tree(items_tree(through_field), JSON_FRONTEND).calls) == 1
+
+
+def test_an_untyped_reference_to_the_forwarders_name_still_blocks_following(scan_tree) -> None:
+    control = scan_tree(items_tree(JSON_TS), JSON_FRONTEND)
+    changed_source = edit(JSON_TS, (JSON_LOAD, JSON_LOAD + "\n    (this as any).json;"))
+    changed = scan_tree(items_tree(changed_source), JSON_FRONTEND)
+    line = changed_source.splitlines().index(JSON_INNER) + 1
+    assert len(control.calls) == 1 and not_static(control) == []
+    assert changed.calls == [] and line in not_static(changed)
+
+
+PEER = '  async peer(other: {type}) {\n    return {receiver}.json("/projects/p/other");\n  }\n  async request('
+
+
+def peer_source(type_: str, receiver: str = "other") -> str:
+    return edit(JSON_TS, ("  async request(", PEER.replace("{type}", type_).replace("{receiver}", receiver)))
+
+
+@pytest.mark.parametrize(
+    ("type_", "receiver", "header"),
+    [
+        ("NonNullable<ReadClient>", "other", ""),
+        ("InstanceType<typeof ReadClient>", "other", ""),
+        ("Peer", "other", 'import type { Peer } from "./missing-peer";\n'),
+        ("Response", "sharedClient", ""),
+    ],
+)
+def test_a_receiver_that_is_not_a_platform_value_blocks_following(scan_tree, type_, receiver, header) -> None:
+    control_source = peer_source("Response")
+    changed_source = header + peer_source(type_, receiver)
+    if receiver != "other":
+        changed_source = changed_source.replace("other: Response", "")
+    control = scan_tree(items_tree(control_source), JSON_FRONTEND)
+    changed = scan_tree(items_tree(changed_source), JSON_FRONTEND)
+    line = changed_source.splitlines().index("    const response = await this.send(path);") + 1
+    assert len(control.calls) == 1 and not_static(control) == []
+    assert changed.calls == [] and line in not_static(changed)
+
+
+GLOBAL_TS = """\
+export class Loader {
+  async load(id: string) {
+    return this.get(`/api/items/${id}`);
+  }
+  private get(url: string) {
+    return fetch(url);
+  }
+}
+"""
+FETCH_FRONTEND = replace(FRONTEND, clients=(FETCH_SPEC,))
+
+
+def test_a_global_client_inside_a_private_method_is_read_at_its_calls(scan_tree) -> None:
+    scan = scan_tree({"tsconfig.json": TSCONFIG, "lib/loader.ts": GLOBAL_TS}, FETCH_FRONTEND)
+    [row] = scan.calls
+    assert (row["kind"], row["callee"], row["function"], row["line"]) == ("global", "get", "load", 3)
+    assert scan.paths("lib/loader.ts", 3) == ["/api/items/{param:id}"]
+    assert not_static(scan) == []
+    public = edit(GLOBAL_TS, ("private get", "get"))
+    changed = scan_tree({"tsconfig.json": TSCONFIG, "lib/loader.ts": public}, FETCH_FRONTEND)
+    assert changed.calls == [] and not_static(changed) == [6]
+    static = edit(GLOBAL_TS, ("private get", "private static get"), ("this.get(", "Loader.get("))
+    changed = scan_tree({"tsconfig.json": TSCONFIG, "lib/loader.ts": static}, FETCH_FRONTEND)
+    assert changed.calls == [] and not_static(changed) == [6]
