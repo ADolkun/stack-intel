@@ -90,7 +90,7 @@ def _commands(directory: Path) -> None:
         command.chmod(0o755)
 
 
-# Each thing Bun 1.4.5 reads from the directory it is started in (the two
+# Each thing Bun 1.4.5 and 1.5.0 read from the directory it is started in (the two
 # `paths` files also from every directory above it, and above the script).
 BUN_TRAPS: dict[str, Callable[[Path], None]] = {
     "bunfig.toml preload": _preload,

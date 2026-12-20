@@ -27,6 +27,7 @@ from urllib.parse import unquote, urlsplit
 
 from stack_intel.agent_globs import MAX_GLOB_LENGTH, GlobMatcher, literal_directory, path_glob
 from stack_intel.agent_names import NO_NAMES, AgentNames
+from stack_intel.bun_declared import BUN_VERSION_FILES, BunDeclaration, era_of
 from stack_intel.cargo_manifest import CargoProject, CargoReader
 from stack_intel.code_paths import TS_SUFFIXES, directories_of, is_under
 from stack_intel.code_words import (
@@ -194,6 +195,8 @@ MiseReader = Callable[[str], "MiseFile | Unreadable"]
 # Whether a directory's tracked .npmrc sets if-present.
 NpmrcReader = Callable[[str], "bool | Unreadable"]
 WorkspacesReader = Callable[[str], "Workspaces | Unreadable"]
+# The Bun versions a tracked file declares (`bun_declared`).
+BunReader = Callable[[str], "tuple[BunDeclaration, ...] | Unreadable"]
 # The `[project.scripts]` and `[project.gui-scripts]` names of a pyproject.toml.
 PyprojectReader = Callable[[str], "frozenset[str] | Unreadable"]
 # The text of a tracked file, None when it cannot be read as text.
@@ -3039,7 +3042,7 @@ _DIRECTORY_ENTRIES: Mapping[str, tuple[str, tuple[str, ...]]] = {
     "uv": ("a __main__.py", ("__main__.py",)),
 }
 _WORKSPACE_SEGMENT = r"[\w@.-]*[\w@-][\w@.-]*"
-# The workspace globs bun 1.4.5 was checked on: a path, `dir/*` or `*`.
+# The workspace globs bun 1.4.5 and 1.5.0 were checked on: a path, `dir/*` or `*`.
 _WORKSPACE_GLOB_RE = re.compile(rf"\*|{_WORKSPACE_SEGMENT}(?:/{_WORKSPACE_SEGMENT})*(?:/\*)?")
 
 
@@ -3145,6 +3148,7 @@ class CommandResolver:
         make: MakeReader,
         mise: MiseReader,
         npmrc: NpmrcReader,
+        bun: BunReader,
         workspaces: WorkspacesReader,
         pyproject: PyprojectReader,
         cargo: CargoReader,
@@ -3166,6 +3170,7 @@ class CommandResolver:
         self.make = make
         self.mise = mise
         self.npmrc = npmrc
+        self.bun = bun
         self.workspaces = workspaces
         self.pyproject = pyproject
         self._roots: dict[str, _Root | _Selection | None] = {}
@@ -3204,12 +3209,10 @@ class CommandResolver:
             return self._file(draft, mention)
         if mention.runner == "uv":
             return self._uv_script(draft, mention)
+        if mention.bun_built_in is not None:
+            return self._bun_built_in(draft, mention)
         if mention.runner in PACKAGE_RUNNERS or mention.runner == "node":
-            if not self.ctx.manifest_dirs:
-                return draft.set("not_checked", "the repository has no package.json", checked=False)
-            if mention.selection or mention.workspaces:
-                return self._selected_script(draft, mention)
-            return self._script(draft, mention)
+            return self._package_command(draft, mention)
         if mention.runner == "make":
             if not self.ctx.makefiles:
                 return draft.set("not_checked", "the repository has no makefile", checked=False)
@@ -3340,6 +3343,65 @@ class CommandResolver:
             return draft.set("not_checked", default, checked=False)
         files = [posixpath.join(d, PACKAGE_MANIFEST) for d in searched]
         return self._unproven(draft, mention, name, f"{_join_or(files)} defines no script {name!r}")
+
+    def _package_command(self, draft: Draft, mention: CommandMention) -> Draft:
+        if not self.ctx.manifest_dirs:
+            return draft.set("not_checked", "the repository has no package.json", checked=False)
+        if mention.selection or mention.workspaces:
+            return self._selected_script(draft, mention)
+        return self._script(draft, mention)
+
+    def _bun_built_in(self, draft: Draft, mention: CommandMention) -> Draft:
+        """``bun lint`` and ``bun compile``: the script when there is one, else the built-in Bun 1.5 added,
+        which only a declared Bun of 1.5 or later runs. Before 1.5 ``--no-script`` is an ignored flag, so
+        the forced form reads as the bare one there."""
+        draft = self._package_command(draft, mention)
+        if draft.status in ("ok", "skipped"):
+            return draft
+        name = mention.name
+        era, source = self._declared_bun(draft.doc, mention)
+        forced = mention.bun_built_in == "forced"
+        if era == "new":
+            return draft.set("ok", f"{source}, which has the built-in `bun {name}`", checked=True)
+        if forced and era == "unknown":
+            return draft.set("ok", f"`bun --no-script {name}` runs the built-in of Bun 1.5 and later", checked=True)
+        if era == "old":
+            return draft
+        return draft.set(
+            "not_checked",
+            f"`bun {name}` runs the script of that name and, from Bun 1.5 on, the built-in; {source}",
+            checked=False,
+        )
+
+    def _declared_bun(self, doc: str, mention: CommandMention) -> tuple[str, str]:
+        """``new``, ``old`` or ``unknown`` for the Bun the repository declares where the command runs, and the
+        sentence that says why: a file's declaration, or what leaves the Bun open."""
+        directories: dict[str, None] = {}
+        for start in self._working_directories(doc, mention):
+            for directory in (start, *_parents(start), ""):
+                directories[directory] = None
+        found: list[tuple[str, str]] = []
+        for directory in directories:
+            names = dict.fromkeys(
+                (
+                    *(posixpath.join(directory, file) for file in BUN_VERSION_FILES),
+                    *(rel for rel in self.ctx.mise_configs.get(directory, ()) if _applies_without_environment(rel)),
+                )
+            )
+            for rel in names:
+                if rel not in self.ctx.repo.tracked:
+                    continue
+                declared = self.bun(rel)
+                if isinstance(declared, Unreadable):
+                    return "unknown", declared.reason
+                found.extend((era_of(item.spec), f"{item.where} says Bun {item.spec}") for item in declared)
+        eras = {era for era, _ in found}
+        if not found:
+            return "unknown", "no tracked file declares which Bun runs it"
+        if len(eras) > 1 or eras == {"span"}:
+            why = "; ".join(text for _, text in found)
+            return "unknown", f"{why}, which does not settle whether it is 1.5 or later"
+        return ("new" if eras == {"new"} else "old"), found[0][1]
 
     def _manifests(self, directories: Sequence[str], runner: str) -> list[str]:
         """The package.json directories a command run in ``directories`` reads:
@@ -4344,6 +4406,12 @@ def _go_parts(name: str) -> tuple[str, list[str]]:
 def _repo_dir(path: str) -> str:
     normalized = posixpath.normpath(path) if path else "."
     return "" if normalized == "." else normalized
+
+
+def _applies_without_environment(rel: str) -> bool:
+    """A ``mise.<env>.toml`` applies only under that ``MISE_ENV``, which a reader may not set."""
+    found = config_file(rel)
+    return found is None or found.env is None
 
 
 def _parents(path: str) -> list[str]:
