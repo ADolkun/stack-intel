@@ -137,6 +137,25 @@ def test_a_method_client_survives_render_and_parse() -> None:
     assert 'member = "#request"' in rendered
 
 
+OPTIONS_CLIENT = '\n[[frontend.clients]]\nkind = "options"\nmodule = "frontend/lib/download.ts"\nexport = "download"\n'
+
+
+def test_an_options_client_may_name_where_its_method_comes_from() -> None:
+    [plain] = parse(MINIMAL_CONFIG + OPTIONS_CLIENT).require_frontend().clients
+    assert plain.method_property is None and "method_property" not in plain.as_request()
+    text = MINIMAL_CONFIG + OPTIONS_CLIENT + 'method_property = "verb"\n'
+    [client] = parse(text).require_frontend().clients
+    assert client.method_property == "verb" and client.as_request()["method_property"] == "verb"
+    rendered = config_text.render(parse(text))
+    assert parse(rendered) == parse(text) and 'method_property = "verb"' in rendered
+    assert "method_property" not in config_text.render(parse(MINIMAL_CONFIG + OPTIONS_CLIENT))
+
+
+def test_method_property_belongs_to_options_clients_only() -> None:
+    text = MINIMAL_CONFIG + '\n[[frontend.clients]]\nkind = "global"\nname = "fetch"\nmethod_property = "verb"\n'
+    assert error_of(text).startswith("cfg.toml: unknown key 'method_property' in [[frontend.clients]] #1")
+
+
 def test_unknown_keys_name_the_key_and_the_file() -> None:
     assert error_of(with_section("backend", "colour = 1")) == "cfg.toml: unknown key 'colour' in [backend]"
     assert error_of(MINIMAL_CONFIG + "\n[wat]\nx = 1\n") == "cfg.toml: unknown key 'wat' in the config"

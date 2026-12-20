@@ -6,6 +6,10 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
+### Fixed
+
+- **Replies that change, not CI:** an `options` client call (`downloadExport({ url, method: "POST" })`) whose options object sets a `method`, or spreads one that may, no longer reads as `default_method`: its method is `UNKNOWN`, with an `unresolved_http_method` limitation, because such a client has no way to say where its method comes from. The same holds where a function forwards its parameters into the call, which `init` no longer proposes as a client with the wrong method. The new `method_property` key of an `options` client names the property it reads its method from (`method_property = "method"`), and the method is read from it as for a `call` client. An options object that sets no method keeps `default_method`.
+
 ### Changed
 
 - **Replies that change, not CI:** the route tools treat an undeclared class base as a standard global only when it is one of the 71 HTML element classes `lib.dom.d.ts` declares, where any `HTML…Element` name counted. A client used as a value beside `class Failure extends HTMLMadeUpElement {}` is now refused (`client_subclassed`), as for any base nothing declares; `HTMLElement` and `HTMLInputElement` keep the rows.

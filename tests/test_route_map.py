@@ -2734,6 +2734,110 @@ def test_a_preflight_or_a_default_url_inside_a_configured_client_is_reported(sca
     assert unread == [("frontend/lib/api.ts", 2), ("frontend/lib/download.ts", 3), ("frontend/lib/download.ts", 8)]
 
 
+DOWNLOAD_SPEC = ClientSpec(
+    kind="options",
+    module="frontend/lib/utils/download-export.ts",
+    export="downloadExport",
+    options_arg=0,
+    url_property="url",
+)
+OPTIONS_METHOD_USES = """\
+import { downloadExport } from "@/lib/utils/download-export";
+export const post = () => downloadExport({ url: "/squads/export", method: "POST" });
+export const spread = (extra: object) => downloadExport({ ...extra, url: "/squads/export" });
+export const plain = () => downloadExport({ url: "/squads/export" });
+export const viaParam = (verb: string) => downloadExport({ url: "/squads/export", method: verb });
+export class Exports {
+  private go(url: string, verb: string) {
+    return downloadExport({ url, method: verb });
+  }
+  private plainGo(url: string) {
+    return downloadExport({ url });
+  }
+  run() {
+    this.go("/squads/export", "POST");
+    this.plainGo("/squads/export");
+  }
+}
+"""
+OPTIONS_METHOD_LINES = {
+    "post": "export const post",
+    "spread": "export const spread",
+    "plain": "export const plain",
+    "viaParam": "export const viaParam",
+    "go": 'this.go("/squads/export", "POST")',
+    "plainGo": 'this.plainGo("/squads/export")',
+}
+
+
+def _options_method(scan: Scan, name: str) -> tuple[str, str]:
+    line = next(i + 1 for i, text in enumerate(OPTIONS_METHOD_USES.split("\n")) if OPTIONS_METHOD_LINES[name] in text)
+    rows = [c for c in scan.calls if c["file"] == "frontend/app/uses.ts" and c["line"] in {line, line - 6, line - 7}]
+    [call] = [c for c in rows if c["client"] == "downloadExport"]
+    return call["method"], call["method_source"]
+
+
+def _options_scan(scan_tree, method_property: str | None = None):
+    clients = (FETCH_SPEC, replace(DOWNLOAD_SPEC, method_property=method_property))
+    return scan_tree(base_tree(**{"app/uses.ts": OPTIONS_METHOD_USES}), replace(FRONTEND, clients=clients))
+
+
+def test_an_options_client_reads_no_method_it_cannot_know(scan_tree) -> None:
+    scan = _options_scan(scan_tree)
+    assert _options_method(scan, "post") == ("UNKNOWN", "unresolved")
+    assert _options_method(scan, "spread") == ("UNKNOWN", "unresolved")
+    assert _options_method(scan, "plain") == ("GET", "default")
+    assert _options_method(scan, "go") == ("UNKNOWN", "unresolved")
+    assert _options_method(scan, "plainGo") == ("GET", "default")
+    limits = scan.kinds("unresolved_http_method")
+    assert [lim.line for lim in limits if lim.file == "frontend/app/uses.ts"] == [2, 3, 5, 14]
+    assert all("method_property" in lim.message for lim in limits if lim.file == "frontend/app/uses.ts")
+
+
+def test_an_options_client_with_a_method_property_reads_the_method_from_it(scan_tree) -> None:
+    scan = _options_scan(scan_tree, method_property="method")
+    assert _options_method(scan, "post") == ("POST", "init")
+    assert _options_method(scan, "plain") == ("GET", "default")
+    assert _options_method(scan, "viaParam") == ("UNKNOWN", "unresolved")
+    assert _options_method(scan, "go") == ("POST", "init")
+
+
+OPTIONS_OWNER = """\
+import { downloadExport } from "./utils/download-export";
+export async function download(options: { url: string }): Promise<void> {
+  await downloadExport({ url: options.url, method: "POST" });
+}
+export async function plainDownload(options: { url: string }): Promise<void> {
+  await downloadExport({ url: options.url });
+}
+export async function spreadDownload(options: { url: string }, extra: object): Promise<void> {
+  await downloadExport({ ...extra, url: options.url });
+}
+"""
+
+
+def _owner_scan(scan_tree):
+    owners = tuple(
+        ClientSpec(
+            kind="options",
+            module="frontend/lib/download.ts",
+            export=export,
+            options_arg=0,
+            url_property="url",
+            default_method="GET",
+        )
+        for export in ("download", "plainDownload", "spreadDownload")
+    )
+    clients = (FETCH_SPEC, *owners, DOWNLOAD_SPEC)
+    return scan_tree(base_tree(**{"lib/download.ts": OPTIONS_OWNER}), replace(FRONTEND, clients=clients))
+
+
+def test_an_options_call_that_sets_a_method_is_not_the_request_of_the_client_around_it(scan_tree) -> None:
+    scan = _owner_scan(scan_tree)
+    unread = sorted(p.line for p in scan.problems if p.file == "frontend/lib/download.ts" and p.category is not None)
+    assert unread == [3, 9]
+
+
 def test_prefixed_calls_inside_an_instance_written_as_an_object_stay_calls(scan_tree) -> None:
     api = (
         "export const api = {\n"

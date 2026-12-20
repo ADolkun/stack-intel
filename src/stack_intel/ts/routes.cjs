@@ -112,6 +112,9 @@ function validateClients(raw) {
     if (typeof basePath !== "string" || (basePath !== "" && !basePath.startsWith("/"))) {
       throw new ProtocolError(`${where}.base_path must be a string starting with "/", got ${JSON.stringify(spec.base_path)}`);
     }
+    if (spec.method_property !== undefined && (typeof spec.method_property !== "string" || spec.method_property === "")) {
+      throw new ProtocolError(`${where}.method_property must be a non-empty string`);
+    }
     if (spec.same_origin_only !== undefined && typeof spec.same_origin_only !== "boolean") {
       throw new ProtocolError(`${where}.same_origin_only must be a boolean, got ${JSON.stringify(spec.same_origin_only)}`);
     }
@@ -134,6 +137,7 @@ function validateClients(raw) {
       initArg: optionalIndex(spec, "init_arg", where),
       optionsArg: optionalIndex(spec, "options_arg", where),
       urlProperty: typeof spec.url_property === "string" ? spec.url_property : null,
+      methodProperty: typeof spec.method_property === "string" ? spec.method_property : null,
       basePath: basePath.replace(/\/+$/, ""),
       sameOriginOnly: spec.same_origin_only === true,
     };
@@ -1308,6 +1312,20 @@ class RoutesAnalyzer {
       }
       urlExpr = prop.value;
       urlEnv = options.env;
+      if (spec.methodProperty !== null) {
+        method = await this.methodOf(args[spec.optionsArg], spec, src, where, env, spec.methodProperty);
+      } else {
+        const set = await this.propertyValue(options.object, "method", options.env);
+        if (set.value !== null || set.ambiguous) {
+          this.addLimitation(
+            "unresolved_http_method",
+            src,
+            where,
+            `${spec.label} call: HTTP method could not be evaluated (the options object sets method, which an options client reads only with method_property); reported as UNKNOWN`,
+          );
+          method = { method: "UNKNOWN", source: "unresolved" };
+        }
+      }
     }
     await this.emitClientCall(call, spec, urlExpr, urlEnv, method, src, at);
   }
@@ -1574,8 +1592,8 @@ class RoutesAnalyzer {
     return null;
   }
 
-  async methodOf(initExpr, spec, src, call, env = new Map()) {
-    const found = await this.readMethod(initExpr, spec, env, 0);
+  async methodOf(initExpr, spec, src, call, env = new Map(), property = "method") {
+    const found = await this.readMethod(initExpr, spec, env, 0, property);
     if (!found.why) return found;
     this.addLimitation(
       "unresolved_http_method",
@@ -1588,7 +1606,7 @@ class RoutesAnalyzer {
 
   // { method, source } of an init, or { why } when it cannot be read. An init that is a conditional, `??` or `||`
   // is read branch by branch, and counts only when the branches agree.
-  async readMethod(initExpr, spec, env, depth) {
+  async readMethod(initExpr, spec, env, depth, property = "method") {
     const ts = this.ts;
     const fallback = { method: spec.defaultMethod, source: "default" };
     if (!initExpr) return fallback;
@@ -1600,7 +1618,7 @@ class RoutesAnalyzer {
     if (branches) {
       const found = [];
       for (const branch of branches) {
-        const one = await this.readMethod(branch, spec, env, depth + 1);
+        const one = await this.readMethod(branch, spec, env, depth + 1, property);
         if (one.why) return one;
         found.push(one);
       }
@@ -1613,15 +1631,15 @@ class RoutesAnalyzer {
       const decl = (await this.declsOf(bare))[0];
       if (decl && ts.isParameter(decl) && env.has(decl)) {
         const bound = env.get(decl);
-        return bound.expr ? await this.readMethod(bound.expr, spec, bound.env, depth + 1) : why(`init \`${bare.text}\` is not an object literal`);
+        return bound.expr ? await this.readMethod(bound.expr, spec, bound.env, depth + 1, property) : why(`init \`${bare.text}\` is not an object literal`);
       }
       if (decl && this.isConstDeclaration(decl) && decl.initializer && this.initBranches(unwrap(ts, decl.initializer))) {
-        return await this.readMethod(decl.initializer, spec, env, depth + 1);
+        return await this.readMethod(decl.initializer, spec, env, depth + 1, property);
       }
     }
     const found = await this.objectLiteralOf(initExpr, env, 0);
     if (!found) return why(`init argument \`${truncate(initExpr.getText(), 60)}\` is not an object literal`);
-    const prop = await this.propertyValue(found.object, "method", found.env);
+    const prop = await this.propertyValue(found.object, property, found.env);
     if (prop.ambiguous) return why(`a ${prop.cause} in the init object may set the method`);
     if (prop.value === null) return fallback;
     const ctx = this.newContext({ propFlow: false, record: false });
@@ -2368,6 +2386,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const { spec, verb } = inner;
     if (spec.kind === "instance") return { fixed: verb.toUpperCase() };
+    if (spec.kind === "options") return await this.forwardOptionsMethod(call, spec, fn, p);
     if ((spec.wrapper && spec.wrapper.fixed) || spec.initArg === null) return { fixed: spec.defaultMethod };
     const args = call.arguments;
     if (args.slice(0, spec.initArg + 1).some((a) => ts.isSpreadElement(a))) {
@@ -2389,7 +2408,21 @@ class RoutesAnalyzer {
     return { refuse: `passes ${codeSpan(truncate(init.getText(), 60))} as the init of ${spec.label}, so the method of its calls is not known` };
   }
 
-  async methodOfForwardInit({ object, env }, spec, fn, p) {
+  async forwardOptionsMethod(call, spec, fn, p) {
+    const ts = this.ts;
+    const arg = call.arguments[spec.optionsArg];
+    if (call.arguments.slice(0, spec.optionsArg + 1).some((a) => ts.isSpreadElement(a))) {
+      return { refuse: `spreads its arguments into ${spec.label}, so the method of its calls is not known` };
+    }
+    const found = arg && (await this.objectLiteralOf(arg, new Map(), 0));
+    if (!found) return { refuse: `passes ${codeSpan(truncate(arg ? arg.getText() : "nothing", 60))} as the options of ${spec.label}, so the method of its calls is not known` };
+    if (spec.methodProperty !== null) return this.methodOfForwardInit(found, spec, fn, p, spec.methodProperty);
+    const set = await this.propertyValue(found.object, "method", found.env);
+    if (set.value === null && !set.ambiguous) return { fixed: spec.defaultMethod };
+    return { refuse: `passes method in the options of ${spec.label}, which an options client reads only with method_property, so the method of its calls is not known` };
+  }
+
+  async methodOfForwardInit({ object, env }, spec, fn, p, property = "method") {
     const ts = this.ts;
     const unknown = (why) => ({ refuse: `${why}, so the method of its calls is not known` });
     const spreads = [];
@@ -2398,6 +2431,7 @@ class RoutesAnalyzer {
     }
     if (spreads.length > 1) return unknown(`spreads two of its parameters into the init of ${spec.label}`);
     if (spreads.length === 1) {
+      if (property !== "method") return unknown(`spreads one of its parameters into the options of ${spec.label}, which reads its method from ${codeSpan(property)}`);
       for (const prop of object.properties) {
         if (prop === spreads[0]) continue;
         if (ts.isSpreadAssignment(prop)) {
@@ -2409,7 +2443,7 @@ class RoutesAnalyzer {
       }
       return { initParam: await this.initParam(spreads[0].expression, fn, p), method: spec.defaultMethod };
     }
-    const prop = await this.propertyValue(object, "method", env);
+    const prop = await this.propertyValue(object, property, env);
     if (prop.ambiguous) return unknown(`a ${prop.cause} in the init of ${spec.label} may set the method`);
     if (prop.value === null) return { fixed: spec.defaultMethod };
     const ctx = this.newContext({ propFlow: false, record: false });
