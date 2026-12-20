@@ -241,7 +241,7 @@ VITE_ALIAS = (
 )
 ALIAS_REASON = (
     "web/vite.config.js may set resolve.alias, and the route analysis follows an aliased import only through a "
-    "jsconfig.json whose compilerOptions.paths maps it: add one, then set [frontend] tsconfig to it"
+    "jsconfig.json that has compilerOptions.paths: add one, then set [frontend] tsconfig to it"
 )
 
 
@@ -271,6 +271,15 @@ def test_a_typescript_and_a_javascript_frontend_together_are_left_out(isolated: 
     assert isinstance(finding, LeftOut)
     assert finding.reason == "2 frontend projects fit (admin/, web/), and nothing shows which is the frontend"
     assert [(c.root, c.tsconfig) for c in finding.candidates] == [("admin", None), ("web", "web/tsconfig.json")]
+
+
+def test_the_frontend_detail_counts_the_components_the_route_analysis_cannot_parse(isolated: Path) -> None:
+    sources = {"src/main.ts": SOURCE, "src/A.vue": "<template></template>\n", "src/B.vue": "<template></template>\n"}
+    sources["src/C.svelte"] = "<div />\n"
+    row = detect(scratch_repo(isolated / "repo", frontend_files(**sources)))[shape_frontend.LABEL]
+    assert "3 .vue and .svelte files the route analysis cannot parse" in row.detail[0]
+    plain = detect(scratch_repo(isolated / "plain", frontend_files()))[shape_frontend.LABEL]
+    assert "cannot parse" not in plain.detail[0]
 
 
 def test_a_vue_package_is_named_as_unread(isolated: Path) -> None:

@@ -7,7 +7,7 @@ dependencies, and has no other package outside it with JavaScript, Vue, Svelte o
 is ``tsconfig.json`` with compiler options and no ``references`` but to tool config projects, or
 ``tsconfig.app.json`` of a Vite solution file (any other ``references`` leaves it out); for a JavaScript project
 it is ``jsconfig.json`` when git sees it, else none. A JavaScript project whose Vite config may set
-``resolve.alias`` is left out unless a ``jsconfig.json`` maps the alias through ``compilerOptions.paths``. The
+``resolve.alias`` is left out unless a ``jsconfig.json`` has ``compilerOptions.paths``. The
 lockfile is the one in the nearest directory at or above it that has any (above it only for a workspace that
 holds it), and the one ``packageManager`` names when it names one. Next.js ``app/`` pages (``next`` in
 ``dependencies``) and a ``public/`` directory a framework serves go into ``[frontend.pages]``.
@@ -403,7 +403,7 @@ def _pages(survey: Survey, directory: str) -> tuple[PagesConfig, list[Item]]:
 
 def _alias_problem(survey: Survey, directory: str, jsconfig: str | None) -> str:
     """Why a JavaScript project's imports may not be read: its Vite config may set ``resolve.alias`` and no
-    jsconfig ``compilerOptions.paths`` maps it; empty when they may be."""
+    jsconfig has no ``compilerOptions.paths``; empty when they may be."""
     for rel in (_join(directory, name) for name in _VITE_CONFIGS):
         if rel not in survey.files.files:
             continue
@@ -419,7 +419,7 @@ def _alias_problem(survey: Survey, directory: str, jsconfig: str | None) -> str:
             return ""
         return (
             f"{rel} may set resolve.alias, and the route analysis follows an aliased import only through a "
-            "jsconfig.json whose compilerOptions.paths maps it: add one, then set [frontend] tsconfig to it"
+            "jsconfig.json that has compilerOptions.paths: add one, then set [frontend] tsconfig to it"
         )
     return ""
 
@@ -453,12 +453,16 @@ def _place_frontend(config: Config, frontend: FrontendConfig) -> Config:
     return replace(config, frontend=frontend)
 
 
-def _detail(frontend: FrontendConfig, toolchain: ts_bridge.Toolchain) -> tuple[str, ...]:
+def _detail(
+    frontend: FrontendConfig, toolchain: ts_bridge.Toolchain, components: Counter[str] | None = None
+) -> tuple[str, ...]:
     parts = ["no tsconfig (TypeScript's defaults, JavaScript read)" if frontend.tsconfig is None else frontend.tsconfig]
     if frontend.lockfile is not None:
         parts.append(frontend.lockfile)
     if frontend.pages.public_dir is not None:
         parts.append(f"public files {frontend.pages.public_dir}/")
+    if components:
+        parts.append(f"{_files_named(components)} the route analysis cannot parse")
     if toolchain.available:
         parts.append(f"{toolchain.runtime_kind} {toolchain.runtime_version}")
     return (" · ".join(parts),)
@@ -483,9 +487,9 @@ def _not_the_frontend(survey: Survey, directory: str, manifests: Iterable[str]) 
     return None
 
 
-def _unread_frontends(survey: Survey, manifests: Iterable[str]) -> list[str]:
-    """One line for each package that names a UI framework and holds Vue, Svelte or Astro sources, when no
-    project holds frontend sources: the route analysis cannot parse those components."""
+def _component_counts(survey: Survey, manifests: Iterable[str]) -> dict[str, Counter[str]]:
+    """The Vue, Svelte and Astro files outside tests and build output, counted by suffix for the deepest package
+    directory that holds each."""
     deepest = sorted(manifests, key=lambda d: d.count("/") + bool(d), reverse=True)
     found: dict[str, Counter[str]] = {}
     for rel in survey.files.files:
@@ -495,19 +499,26 @@ def _unread_frontends(survey: Survey, manifests: Iterable[str]) -> list[str]:
             continue
         if (owner := next((d for d in deepest if _under(rel, d)), None)) is not None:
             found.setdefault(owner, Counter())[posixpath.splitext(rel)[1]] += 1
-    lines = []
-    for directory in sorted(found):
-        if _auxiliary(survey, directory) is not None or not _names_ui(survey, directory):
-            continue
-        counts = found[directory]
-        suffixes = [suffix for suffix, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
-        named = f"{', '.join(suffixes[:-1])} and {suffixes[-1]}" if len(suffixes) > 1 else suffixes[0]
-        total = counts.total()
-        lines.append(
-            f"{_shown(directory)} holds a frontend init does not read ({total} {named} file{'' if total == 1 else 's'}), "
-            "which the route analysis cannot parse"
-        )
-    return lines
+    return found
+
+
+def _files_named(counts: Counter[str]) -> str:
+    suffixes = [suffix for suffix, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
+    named = f"{', '.join(suffixes[:-1])} and {suffixes[-1]}" if len(suffixes) > 1 else suffixes[0]
+    total = counts.total()
+    return f"{total} {named} file{'' if total == 1 else 's'}"
+
+
+def _unread_frontends(survey: Survey, manifests: Iterable[str]) -> list[str]:
+    """One line for each package that names a UI framework and holds Vue, Svelte or Astro sources, when no
+    project holds frontend sources: the route analysis cannot parse those components."""
+    found = _component_counts(survey, manifests)
+    return [
+        f"{_shown(directory)} holds a frontend init does not read ({_files_named(found[directory])}), "
+        "which the route analysis cannot parse"
+        for directory in sorted(found)
+        if _auxiliary(survey, directory) is None and _names_ui(survey, directory)
+    ]
 
 
 def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConfig | None]:
@@ -1239,7 +1250,10 @@ def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
     if not toolchain.available:
         problem = ts_bridge.incomplete_toolchain_problem(toolchain)
         notes = (*notes, Item(f"No JavaScript runtime and TypeScript yet: {problem.message}"))
-    yield replace(row, detail=_detail(detected, toolchain), notes=notes)
+    components = Counter[str]()
+    for counts in _component_counts(survey, [frontend.root if frontend.root != "." else ""]).values():
+        components.update(counts)
+    yield replace(row, detail=_detail(detected, toolchain, components), notes=notes)
 
 
 def detect_clients(survey: Survey) -> Iterable[Row[Any]]:
