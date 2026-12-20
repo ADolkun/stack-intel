@@ -1257,9 +1257,93 @@ def test_a_method_wrapper_given_a_fetch_in_non_test_code_is_refused_with_its_rea
     )
     files = {**PROJECT_BACKEND, **frontend_files(**{"src/items.ts": ITEMS_CLIENT, "src/make.ts": make})}
     reason, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
-    assert reason.startswith("a function passes its parameter on to a client in a way no client config expresses")
+    assert reason.startswith("init cannot prove a client a function passes its parameter on to")
+    assert "a hand-written client entry can name it" in reason
     assert any("Found ItemsClient.request in web/src/make.ts:3" in note and "fetchImpl" in note for note in notes), (
         notes
+    )
+
+
+BASE_CLIENT = """\
+export class BaseClient {
+  private readonly fetchImpl: typeof fetch;
+  constructor(private readonly base: string, options: { fetchImpl?: typeof fetch } = {}) {
+    this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+  async response(path: string) {
+    return this.fetchImpl.call(globalThis, `${this.base}${path}`);
+  }
+}
+export const fetchList = (client: BaseClient) => client.response("/projects/p/items");
+"""
+SPREAD_USE = (
+    'import { ItemsClient } from "./items";\n'
+    "export function useItems(options: { auth: string }) {\n"
+    '  return new ItemsClient({ projectId: "p", ...options });\n}\n'
+)
+
+
+def test_a_proven_method_wrapper_is_shown_as_toml_beside_a_refusal_of_another_client(with_toolchain: Path) -> None:
+    sources = {"src/items.ts": ITEMS_CLIENT}
+    control = clients(committed_repo(with_toolchain / "control", {**PROJECT_BACKEND, **frontend_files(**sources)}))
+    assert control.finding == Proven((ITEMS_CLIENT_SPEC,))
+    assert control.blocks == ()
+
+    changed = {**PROJECT_BACKEND, **frontend_files(**sources, **{"src/base.ts": BASE_CLIENT})}
+    row = clients(committed_repo(with_toolchain / "changed", changed))
+    assert isinstance(row.finding, LeftOut)
+    assert row.finding.reason.startswith("init cannot prove a client a function passes its parameter on to")
+    assert any(
+        "Found BaseClient.response in web/src/base.ts:7, builds its URL from `this.base`" in line for line in row.lines
+    )
+    [proved] = row.blocks
+    assert proved.text == "init proved ItemsClient.request, which belongs in the list:"
+    assert proved.block == (
+        "[[frontend.clients]]",
+        'kind = "method"',
+        'module = "web/src/items.ts"',
+        'export = "ItemsClient"',
+        'member = "request"',
+    )
+    assert proved.after == "Add BaseClient.response by hand beside it."
+
+
+def test_a_refusal_no_config_expresses_keeps_its_reason_and_marks_the_ones_a_hand_entry_names(
+    with_toolchain: Path,
+) -> None:
+    sources = {"src/items.ts": ITEMS_CLIENT, "src/base.ts": BASE_CLIENT}
+    control = clients(committed_repo(with_toolchain / "control", {**PROJECT_BACKEND, **frontend_files(**sources)}))
+    assert isinstance(control.finding, LeftOut) and "though a hand-written client entry" in control.finding.reason
+    assert not any("a hand-written entry can name it" in line for line in control.lines)
+
+    post = (
+        "export function apiPost(url: string, body: unknown) {\n"
+        '  return fetch(url, { method: "POST", body: JSON.stringify(body) });\n}\n'
+        'export const add = () => apiPost("/items", {});\n'
+    )
+    changed = clients(
+        committed_repo(
+            with_toolchain / "changed", {**PROJECT_BACKEND, **frontend_files(**sources, **{"src/post.ts": post})}
+        )
+    )
+    assert isinstance(changed.finding, LeftOut)
+    assert changed.finding.reason.startswith("a function passes its parameter on to a client in a way no client")
+    [marked] = [line for line in changed.lines if line.startswith("Found BaseClient.response")]
+    assert marked.endswith("; a hand-written entry can name it")
+    [unmarked] = [line for line in changed.lines if line.startswith("Found apiPost")]
+    assert "hand-written" not in unmarked
+
+
+def test_a_spread_into_the_options_of_a_method_wrapper_is_named_as_what_may_pass_the_fetch(
+    with_toolchain: Path,
+) -> None:
+    files = {**PROJECT_BACKEND, **frontend_files(**{"src/items.ts": ITEMS_CLIENT, "src/use.ts": SPREAD_USE})}
+    row = clients(committed_repo(with_toolchain / "changed", files))
+    assert isinstance(row.finding, LeftOut)
+    assert any(
+        "Found ItemsClient.request in web/src/use.ts:3" in line
+        and "whose spread `...options` (line 3) may pass `fetchImpl`" in line
+        for line in row.lines
     )
 
 

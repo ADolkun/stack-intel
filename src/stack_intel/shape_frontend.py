@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from stack_intel import app_routes, code_paths, provision, queries, route_map, ts_bridge
+from stack_intel import app_routes, code_paths, config_text, provision, queries, route_map, ts_bridge
 from stack_intel.agent_json import strip_jsonc
 from stack_intel.app_runs import NOT_RUN_DIRS
 from stack_intel.backend_model import BackendModel
@@ -843,8 +843,8 @@ def _scan(
     return scan
 
 
-def _wrapper_client(wrapper: route_map.Wrapper) -> _Client:
-    spec = ClientSpec(
+def _wrapper_spec(wrapper: route_map.Wrapper) -> ClientSpec:
+    return ClientSpec(
         kind="method" if wrapper.member else "call",
         module=wrapper.module,
         export=wrapper.export,
@@ -854,6 +854,10 @@ def _wrapper_client(wrapper: route_map.Wrapper) -> _Client:
         default_method=wrapper.default_method,
         base_path=wrapper.base_path,
     )
+
+
+def _wrapper_client(wrapper: route_map.Wrapper) -> _Client:
+    spec = _wrapper_spec(wrapper)
     return _Client(_label(spec), f"{wrapper.module}:{wrapper.line}", spec)
 
 
@@ -883,6 +887,37 @@ def _place(spec: ClientSpec, wrapper: route_map.Wrapper | None) -> str:
     if wrapper is not None:
         parts.append(f"via {' → '.join(wrapper.via)}")
     return f" ({', '.join(parts)})"
+
+
+def _refused(
+    refused: Sequence[route_map.RefusedWrapper], wrappers: Sequence[route_map.Wrapper]
+) -> tuple[str, tuple[str, ...], tuple[Item, ...]]:
+    """Why refused wrappers leave every client out, each refusal, and the clients init did prove as TOML to start
+    the list a person writes by hand."""
+    nameable = all(r.hand for r in refused)
+    if nameable:
+        reason = (
+            "init cannot prove a client a function passes its parameter on to, though a hand-written client entry "
+            "can name it, and a partial client list would show the routes its callers reach as unreached; add every "
+            "client by hand"
+        )
+    else:
+        reason = (
+            "a function passes its parameter on to a client in a way no client config expresses, and a partial "
+            "client list would show the routes its callers reach as unreached; add every client by hand"
+        )
+    mixed = "; a hand-written entry can name it" if not nameable else ""
+    lines = tuple(f"Found {r.name} in {r.file}:{r.line}, {r.why}{mixed if r.hand else ''}" for r in refused)
+    if not wrappers:
+        return reason, lines, ()
+    proved = [_wrapper_spec(wrapper) for wrapper in wrappers]
+    by_hand = list(dict.fromkeys(r.name for r in refused if r.hand))
+    item = Item(
+        f"init proved {', '.join(_label(spec) for spec in proved)}, which belongs in the list:",
+        block=tuple(config_text.render_clients(proved).splitlines()),
+        after=f"Add {', '.join(by_hand)} by hand beside it." if by_hand else "",
+    )
+    return reason, lines, (item,)
 
 
 def _clients_row(
@@ -935,12 +970,8 @@ def _clients_row(
     if isinstance(scan, str):
         return left_out(scan)
     if scan.refused_wrappers:
-        return left_out(
-            "a function passes its parameter on to a client in a way no client config expresses, and a partial "
-            "client list would show the routes its callers reach as unreached; add every client by hand",
-            *(f"Found {r.name} in {r.file}:{r.line}, {r.why}" for r in scan.refused_wrappers),
-            f"See {docs_url('configuration.md#frontendclients')}",
-        )
+        reason, lines, blocks = _refused(scan.refused_wrappers, scan.wrappers)
+        return replace(left_out(reason, *lines, f"See {docs_url('configuration.md#frontendclients')}"), blocks=blocks)
     proposed = [_wrapper_client(wrapper) for wrapper in scan.wrappers]
     wrappers = {client.what: wrapper for client, wrapper in zip(proposed, scan.wrappers, strict=True)}
     if wrappers:

@@ -2807,6 +2807,7 @@ def test_a_call_that_injects_a_fetch_refuses_the_wrapper_but_a_test_file_does_no
             "apiJson",
             "passes `{ fetch: myFetch }` to apiJson, which may hand it another client than the one it falls back "
             "to when `fetch` is not given",
+            hand=True,
         ),
     )
 
@@ -3033,12 +3034,13 @@ def assert_client_refused(
     why: str,
     *changes: tuple[str, str],
     name: str = "ItemsClient.request",
+    proven: tuple[str, ...] = (),
     **files: str,
 ) -> route_map.RefusedWrapper:
     control = client_scan(propose_tree)
     changed = client_scan(propose_tree, edit(CLIENT_TS, *changes), **files)
     assert control.refused_wrappers == () and "ItemsClient.request" in method_wrappers(control)
-    assert changed.wrappers == ()
+    assert set(method_wrappers(changed)) == set(proven) and len(changed.wrappers) == len(proven)
     [refusal] = changed.refused_wrappers
     assert refusal.name == name and why in refusal.why, refusal
     return refusal
@@ -3161,6 +3163,7 @@ def test_a_mutable_function_field_set_from_fetch_that_is_called_refuses(propose_
         (CLIENT_FIELD, CLIENT_FIELD + "\n" + field),
         (CLIENT_GET, call + CLIENT_GET),
         name="ItemsClient.getItem",
+        proven=("ItemsClient.request",),
     )
 
 
@@ -3279,6 +3282,56 @@ def test_an_injected_fetch_whose_url_starts_with_a_this_field_refuses_naming_the
         (CLIENT_FIELD, CLIENT_FIELD + '\n  private base = "/api";'),
         (CLIENT_CALL, "    return this.fetchImpl.call(globalThis, `${this.base}${url}`, init);"),
     )
+
+
+CLIENT_BASE = """\
+export class BaseClient {
+  private readonly fetchImpl: typeof fetch;
+  constructor(private readonly base: string) {
+    this.fetchImpl = fetch;
+  }
+  async response(path: string) {
+    return this.fetchImpl.call(globalThis, `${this.base}${path}`);
+  }
+}
+"""
+
+
+def test_a_proven_method_wrapper_is_kept_beside_the_refusal_of_another_function(propose_tree) -> None:
+    control = client_scan(propose_tree)
+    changed = client_scan(propose_tree, **{"lib/base.ts": CLIENT_BASE})
+    assert control.refused_wrappers == () and set(method_wrappers(control)) == {"ItemsClient.request"}
+    assert set(method_wrappers(changed)) == {"ItemsClient.request"}
+    [refusal] = changed.refused_wrappers
+    assert (refusal.name, refusal.hand) == ("BaseClient.response", True)
+
+
+def test_a_wrapper_that_goes_through_a_refused_wrapper_is_not_proven_but_an_unrelated_one_is(propose_tree) -> None:
+    forwarder = "  async get(url: string) {\n    return this.request(url);\n  }\n"
+    items = edit(CLIENT_TS, ("  private async request", forwarder + "  private async request"))
+    control = client_scan(propose_tree, items, **{"lib/api.ts": EXAMPLE_ONE})
+    assert sorted((w.export, w.member or "") for w in control.wrappers) == [
+        ("ItemsClient", "get"),
+        ("ItemsClient", "request"),
+        ("apiFetch", ""),
+    ]
+    given = edit(CLIENT_MAKE, (CLIENT_NEW, CLIENT_NEW.replace("...options", "fetchImpl: custom")))
+    changed = client_scan(propose_tree, items, **{"lib/api.ts": EXAMPLE_ONE, "lib/make.ts": given})
+    assert [w.export for w in changed.wrappers] == ["apiFetch"]
+    assert {r.name for r in changed.refused_wrappers} == {"ItemsClient.request"}
+
+
+def test_a_spread_into_the_constructor_options_is_named_as_what_may_pass_the_fetch(propose_tree) -> None:
+    typed = edit(
+        CLIENT_MAKE,
+        (CLIENT_OPTIONS, "declare const options: { retries: number };"),
+    )
+    refusal = assert_client_refused(
+        propose_tree,
+        "whose spread `...options` (line 4) may pass `fetchImpl`, which may hand it another client",
+        **{"lib/make.ts": typed},
+    )
+    assert refusal.hand
 
 
 # ── Method clients ───────────────────────────────────────────────────────

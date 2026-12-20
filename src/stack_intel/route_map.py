@@ -131,12 +131,14 @@ class Wrapper:
 
 @dataclass(frozen=True)
 class RefusedWrapper:
-    """A function that passes a parameter on to a known client in a way no client config expresses."""
+    """A function that passes a parameter on to a known client, but not in a way init proves. ``hand``: a
+    hand-written client entry can still name it."""
 
     file: str
     line: int
     name: str
     why: str
+    hand: bool = False
 
 
 @dataclass(frozen=True)
@@ -366,7 +368,7 @@ def _scan_from_response(
         for w in response.get("wrappers", [])
     )
     refused = tuple(
-        RefusedWrapper(_rel(r["file"], repo_root), r["line"], r["name"], r["why"])
+        RefusedWrapper(_rel(r["file"], repo_root), r["line"], r["name"], r["why"], r.get("hand", False))
         for r in response.get("refused_wrappers", [])
     )
     return FrontendScan(
