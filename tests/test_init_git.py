@@ -50,7 +50,7 @@ class Machine:
         monkeypatch.setattr(launcher, "python_for", lambda root, config: self.python)
         monkeypatch.setattr(launcher, "prove", lambda value: None)
         fake(self.bin / "uvx", f'echo "$*" >> {self.uvx_log}\nexit 1\n')
-        fake(self.bin / "lefthook", f'echo "$PWD $*" >> {self.lefthook_log}\n')
+        fake(self.bin / "lefthook", f'[ "$1" != install ] || echo "$PWD $*" >> {self.lefthook_log}\n')
         self.use_path(f"{self.bin}:/usr/bin:/bin")
 
     def use_path(self, value: str) -> None:
@@ -58,6 +58,10 @@ class Machine:
 
     def without_lefthook(self) -> None:
         (self.bin / "lefthook").unlink()
+
+    def with_real_lefthook(self) -> None:
+        self.without_lefthook()
+        (self.bin / "lefthook").symlink_to(real_lefthook())
 
     def installs(self) -> list[str]:
         return self.lefthook_log.read_text().splitlines() if self.lefthook_log.exists() else []
@@ -521,16 +525,74 @@ def test_a_global_hooks_path_writes_the_piece_but_does_not_install(
     assert "Then: lefthook install" in out
 
 
+def hooks_dir(repo: Path) -> Path:
+    return repo / ".git" / "hooks"
+
+
+def hook_names(repo: Path) -> list[str]:
+    return sorted(path.name for path in hooks_dir(repo).iterdir() if not path.name.endswith(".sample"))
+
+
 def test_a_hook_of_someone_elses_is_never_renamed(
     machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    machine.with_real_lefthook()
     repo = repo_with(tmp_path)
-    hook = fake(repo / ".git" / "hooks" / "pre-commit", "make lint\n")
+    hook = fake(hooks_dir(repo) / "pre-commit", "make lint\n")
     assert init(repo) == 0
     assert (repo / OURS).is_file()
-    assert machine.installs() == []
+    assert hook_names(repo) == ["pre-commit"]
     assert hook.read_text() == "#!/bin/sh\nmake lint\n"
-    assert "holds hooks lefthook did not write (pre-commit)" in capsys.readouterr().out
+    assert (
+        "The git hooks are not on in this clone: the git hooks directory holds pre-commit, which lefthook did not "
+        "write, and lefthook install would rename it to <name>.old, switching it off; move it into lefthook first. "
+        "Then: lefthook install"
+    ) in capsys.readouterr().out
+
+
+def test_a_foreign_hook_beside_its_old_file_is_named_as_the_failure_it_is(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.with_real_lefthook()
+    repo = repo_with(tmp_path)
+    hook = fake(hooks_dir(repo) / "pre-commit", "make lint\n")
+    old = fake(hooks_dir(repo) / "pre-commit.old", "make older\n")
+    assert init(repo) == 0
+    assert hook_names(repo) == ["pre-commit", "pre-commit.old"]
+    assert hook.read_text() == "#!/bin/sh\nmake lint\n" and old.read_text() == "#!/bin/sh\nmake older\n"
+    assert (
+        "pre-commit and the matching <name>.old both exist in the git hooks directory, and lefthook install would "
+        "fail renaming the first to the second; move the hook into lefthook and the .old file away first"
+    ) in capsys.readouterr().out
+    run = subprocess.run([real_lefthook(), "install"], cwd=repo, capture_output=True, text=True, check=False)
+    assert run.returncode != 0
+    assert "can't rename pre-commit to pre-commit.old - file already exists" in run.stdout + run.stderr
+
+
+def test_a_hook_the_config_does_not_name_is_left_alone_by_lefthook_and_by_init(
+    machine: Machine, tmp_path: Path
+) -> None:
+    machine.with_real_lefthook()
+    repo = repo_with(tmp_path)
+    fake(hooks_dir(repo) / "post-merge", "make sync\n")
+    assert init(repo) == 0
+    assert hook_names(repo) == ["post-merge", "pre-commit", "pre-push"]
+    assert "make sync" in (hooks_dir(repo) / "post-merge").read_text()
+
+
+@pytest.mark.parametrize(
+    "name", ["post-merge.old", "post-merge.legacy.handmade-20261105", "pre-commit.bak", "pre-commit.old"]
+)
+def test_a_backup_in_the_hooks_directory_blocks_nothing(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    machine.with_real_lefthook()
+    repo = repo_with(tmp_path)
+    backup = fake(hooks_dir(repo) / name, "make lint\n")
+    assert init(repo) == 0
+    assert backup.read_text() == "#!/bin/sh\nmake lint\n"
+    assert {"pre-commit", "pre-push"} <= set(hook_names(repo))
+    assert "  git hooks are on in this clone (lefthook install)\n" in capsys.readouterr().out
 
 
 def test_hooks_lefthook_wrote_do_not_block_the_install(machine: Machine, tmp_path: Path) -> None:

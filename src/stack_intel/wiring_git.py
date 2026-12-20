@@ -57,6 +57,13 @@ _EXTENDS_LINES = ("extends:", f"  - {LEFTHOOK_REL}")
 _MAIN_TEXT = "\n".join(_EXTENDS_LINES) + "\noutput: [failure, execution_out]\n"
 _RUNS = re.compile(r"(?<![\w./-])stack-intel\S*\s+(doc-impact|doc-check)\b")
 _PLAIN_BRANCH = re.compile(r"[\w./-]+")
+_GIT_HOOKS = frozenset(
+    """applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg commit-msg
+    post-commit pre-rebase post-checkout post-merge pre-push pre-receive update proc-receive post-receive
+    post-update reference-transaction push-to-checkout pre-auto-gc post-rewrite sendemail-validate
+    fsmonitor-watchman p4-changelist p4-prepare-changelist p4-post-changelist p4-pre-submit post-index-change
+    """.split()
+)
 # Characters GitHub's branch filters read as a pattern (`*`, `?`, `+`, `[ ]`, a leading `!`).
 _FILTER_CHARS = frozenset("*?+[]!")
 # The `push.branches` block releases have written: one branch, bare or as a JSON string. A release that writes
@@ -163,28 +170,58 @@ def _hook_managers(root: Path) -> str | None:
     return None
 
 
-def _foreign_hooks(root: Path) -> list[str]:
-    """The hooks lefthook would rename to ``<name>.old``: any but git's samples and lefthook's own."""
+def _configured_hooks(binary: str, root: Path) -> frozenset[str]:
+    """The git hooks the merged lefthook config names, which are the files ``lefthook install`` writes."""
+    try:
+        out = subprocess.run(
+            [binary, "dump", "--format", "json"],
+            cwd=root,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return _GIT_HOOKS.intersection(json.loads(out.stdout))
+    except OSError, ValueError:
+        return frozenset()
+
+
+def _hook_conflicts(root: Path, binary: str) -> str | None:
+    """What ``lefthook install`` does to a hook of the configured names that it did not write: it renames the
+    file to ``<name>.old``, and fails when that exists. A file git runs only by its exact name, so a backup
+    (``pre-commit.bak``) and a hook the config does not name are never touched."""
     rel = _git(root, "rev-parse", "--git-path", "hooks")
     hooks = root / rel if rel is not None else root / ".git" / "hooks"
-    try:
-        entries = sorted(hooks.iterdir())
-    except OSError:
-        return []
-    foreign = []
-    for path in entries:
-        if path.name.endswith(".sample"):
-            continue
+    renamed, clashing = [], []
+    for name in sorted(_configured_hooks(binary, root)):
+        path = hooks / name
         try:
-            own = b"call_lefthook" in path.read_bytes()
+            if not path.is_file() or b"call_lefthook" in path.read_bytes():
+                continue
         except OSError:
-            own = False
-        if not own:
-            foreign.append(path.name)
-    return foreign
+            continue
+        if (hooks / f"{name}.old").exists():
+            clashing.append(name)
+        elif os.access(path, os.X_OK):
+            renamed.append(name)
+    notes = []
+    if renamed:
+        one = len(renamed) == 1
+        notes.append(
+            f"the git hooks directory holds {', '.join(renamed)}, which lefthook did not write, and lefthook "
+            f"install would rename {'it' if one else 'each'} to <name>.old, switching {'it' if one else 'them'} "
+            f"off; move {'it' if one else 'them'} into lefthook first"
+        )
+    if clashing:
+        notes.append(
+            f"{', '.join(clashing)} and the matching <name>.old both exist in the git hooks directory, and "
+            "lefthook install would fail renaming the first to the second; move the hook into lefthook and the "
+            ".old file away first"
+        )
+    return "; and ".join(notes) or None
 
 
-def _install_blocker(root: Path) -> str | None:
+def _install_blocker(root: Path, binary: str) -> str | None:
     """Why ``lefthook install`` must not run in this clone; None when it may."""
     if (found := _git(root, "config", "--show-scope", "--get", "core.hooksPath")) is not None:
         scope, _, hooks_path = found.partition("\t")
@@ -192,11 +229,8 @@ def _install_blocker(root: Path) -> str | None:
             f"core.hooksPath is set ({hooks_path}, in the {scope} git config), and lefthook refuses to install "
             f"while it is; unset it first (git config --unset-all --{scope} core.hooksPath)"
         )
-    if foreign := _foreign_hooks(root):
-        return (
-            f"the git hooks directory holds hooks lefthook did not write ({', '.join(foreign)}), and lefthook "
-            "install would rename them to <name>.old, switching them off; move them into lefthook first"
-        )
+    if (conflict := _hook_conflicts(root, binary)) is not None:
+        return conflict
     listing = _git(root, "worktree", "list", "--porcelain") or ""
     if (trees := sum(line.startswith("worktree ") for line in listing.splitlines())) > 1:
         return (
@@ -591,7 +625,7 @@ class GitHooksPiece:
                 "  uv tool install lefthook && lefthook install"
             )
             return []
-        if (blocker := _install_blocker(setup.root)) is not None:
+        if (blocker := _install_blocker(setup.root, binary)) is not None:
             setup.next_steps.append(f"The git hooks are not on in this clone: {blocker}. Then: lefthook install")
             return []
         try:
