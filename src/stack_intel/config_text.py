@@ -29,7 +29,7 @@ _SHORT_ESCAPES = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\t": "\\t", "\n": "\\n
 # The keys of each client kind in the order they are written, and the parser's value for each absent one.
 _CLIENT_KEYS: dict[str, tuple[str, ...]] = {
     "call": ("module", "export", "url_arg", "init_arg", "default_method", "base_path"),
-    "options": ("module", "export", "options_arg", "url_property", "default_method"),
+    "options": ("module", "export", "options_arg", "url_property", "method_property", "default_method"),
     "instance": ("module", "package", "export", "base_path"),
     "global": ("name", "url_arg", "init_arg", "same_origin_only", "default_method"),
     "method": ("module", "export", "member", "url_arg", "init_arg", "default_method", "base_path"),
@@ -121,7 +121,8 @@ def _pages(pages: PagesConfig) -> Iterator[str]:
 def _frontend(frontend: FrontendConfig) -> Iterator[str]:
     yield "[frontend]"
     yield _line("root", frontend.root)
-    yield _line("tsconfig", frontend.tsconfig)
+    if frontend.tsconfig is not None:
+        yield _line("tsconfig", frontend.tsconfig)
     if frontend.lockfile is not None:
         yield _line("lockfile", frontend.lockfile)
     for client in frontend.clients:

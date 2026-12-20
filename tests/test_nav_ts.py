@@ -474,6 +474,15 @@ LIST_PROVEN = [
 LIST_WORDS = 28
 
 
+def test_a_frontend_without_a_tsconfig_opens_no_project(tmp_path: Path) -> None:
+    visible = ["web/tsconfig.json", "web/tsconfig.app.json"]
+    assert nav_ts.config_files(tmp_path, "web", "web/tsconfig.app.json", visible) == [
+        "web/tsconfig.app.json",
+        "web/tsconfig.json",
+    ]
+    assert nav_ts.config_files(tmp_path, "web", None, visible) == []
+
+
 def test_a_member_through_aliases_re_exports_and_every_kind_of_file(ask: Callable[..., nav.NavAnswer]) -> None:
     answer = ask("accounts.list")
     assert answer.status == "proven" and answer.engine.startswith("typescript 7.")

@@ -103,7 +103,9 @@ class ClientSpec:
       and the init object argument ``init_arg``, and ``base_path`` is prepended to
       every URL (a wrapper that puts a path in front of the URL it is given).
     - ``options``: a function exported by ``module`` taking an options object at
-      ``options_arg`` whose ``url_property`` holds the URL.
+      ``options_arg`` whose ``url_property`` holds the URL. The method is
+      ``default_method`` unless the object names one: only ``method_property``, the
+      property the client reads its method from, makes that name a method.
     - ``instance``: an object exported by ``module`` (an axios-style instance), or
       the ``export`` (``default`` or a name) of the npm ``package``, imported
       wherever it is used; ``export.get/post/put/patch/delete/head/options(url, ...)``
@@ -128,6 +130,7 @@ class ClientSpec:
     init_arg: int | None = None
     options_arg: int | None = None
     url_property: str | None = None
+    method_property: str | None = None
     base_path: str = ""
     same_origin_only: bool = False
     member: str | None = None
@@ -144,6 +147,7 @@ class ClientSpec:
             "init_arg",
             "options_arg",
             "url_property",
+            "method_property",
             "member",
         ):
             value = getattr(self, key)
@@ -160,7 +164,7 @@ class ClientSpec:
 @dataclass(frozen=True)
 class FrontendConfig:
     root: str
-    tsconfig: str  # options only; the file set is the walk
+    tsconfig: str | None  # options only; the file set is the walk. None: TypeScript's defaults, JavaScript read
     lockfile: str | None
     clients: tuple[ClientSpec, ...]
     pages: PagesConfig
@@ -538,7 +542,7 @@ def _parse_backend(table: _Table) -> BackendConfig:
 
 _CLIENT_KEYS: Mapping[str, tuple[str, ...]] = {
     "call": ("module", "export", "url_arg", "init_arg", "default_method", "base_path"),
-    "options": ("module", "export", "options_arg", "url_property", "default_method"),
+    "options": ("module", "export", "options_arg", "url_property", "method_property", "default_method"),
     "instance": ("module", "package", "export", "base_path"),
     "global": ("name", "url_arg", "init_arg", "same_origin_only", "default_method"),
     "method": ("module", "export", "member", "url_arg", "init_arg", "default_method", "base_path"),
@@ -572,6 +576,7 @@ def _parse_client(table: _Table) -> ClientSpec:
                 export=table.text("export"),
                 options_arg=table.integer("options_arg", 0),
                 url_property=table.opt_text("url_property", "url"),
+                method_property=table.opt_text("method_property"),
                 default_method=method,
             )
         case "instance":
@@ -624,7 +629,7 @@ def _parse_pages(table: _Table | None) -> PagesConfig:
 def _parse_frontend(table: _Table) -> FrontendConfig:
     config = FrontendConfig(
         root=table.relpath("root"),
-        tsconfig=table.relpath("tsconfig"),
+        tsconfig=table.opt_relpath("tsconfig"),
         lockfile=table.opt_relpath("lockfile"),
         clients=tuple(_parse_client(client) for client in table.tables("clients")),
         pages=_parse_pages(table.table("pages")),

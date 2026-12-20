@@ -58,6 +58,7 @@ const HTML_ELEMENTS = new Set([
 ]);
 const PLATFORM_NAMES = new Set([
   "Response", "Request", "Headers", "URL", "URLSearchParams", "FormData", "Blob", "ReadableStream", "AbortController", "AbortSignal", "fetch",
+  ...GLOBAL_BASES,
 ]);
 // A URL another service serves: it has a scheme, or starts with `//`.
 const ABSOLUTE_URL_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
@@ -112,6 +113,9 @@ function validateClients(raw) {
     if (typeof basePath !== "string" || (basePath !== "" && !basePath.startsWith("/"))) {
       throw new ProtocolError(`${where}.base_path must be a string starting with "/", got ${JSON.stringify(spec.base_path)}`);
     }
+    if (spec.method_property !== undefined && (typeof spec.method_property !== "string" || spec.method_property === "")) {
+      throw new ProtocolError(`${where}.method_property must be a non-empty string`);
+    }
     if (spec.same_origin_only !== undefined && typeof spec.same_origin_only !== "boolean") {
       throw new ProtocolError(`${where}.same_origin_only must be a boolean, got ${JSON.stringify(spec.same_origin_only)}`);
     }
@@ -134,6 +138,7 @@ function validateClients(raw) {
       initArg: optionalIndex(spec, "init_arg", where),
       optionsArg: optionalIndex(spec, "options_arg", where),
       urlProperty: typeof spec.url_property === "string" ? spec.url_property : null,
+      methodProperty: typeof spec.method_property === "string" ? spec.method_property : null,
       basePath: basePath.replace(/\/+$/, ""),
       sameOriginOnly: spec.same_origin_only === true,
     };
@@ -174,6 +179,10 @@ function validate(request) {
   if (!Array.isArray(builderModules) || !builderModules.every((m) => typeof m === "string" && m !== "")) {
     throw new ProtocolError("builder_modules must be an array of non-empty strings");
   }
+  const packages = request.packages === undefined ? [] : request.packages;
+  if (!Array.isArray(packages) || !packages.every((n) => typeof n === "string" && n !== "")) {
+    throw new ProtocolError("packages must be an array of non-empty strings");
+  }
   const marker = request.websocket_marker;
   if (marker !== null && marker !== undefined && (typeof marker !== "string" || marker === "")) {
     throw new ProtocolError("websocket_marker must be a non-empty string or null");
@@ -187,6 +196,7 @@ function validate(request) {
     files,
     clients: validateClients(request.clients),
     builderModules,
+    packages: new Set(packages),
     marker: marker || null,
     limits: validateLimits(request.limits),
     proposeWrappers: propose,
@@ -266,6 +276,7 @@ class RoutesAnalyzer {
     this.packageClients = []; // instance clients imported from an npm package
     this.builderNames = new Set();
     this.consumed = new Set(); // expression nodes read while evaluating a client or builder URL
+    this.moduleExportsUses = new Map(); // source file -> how many times it names `module.exports` or `exports`
     this.handledRefs = new Set(); // client identifiers that are the callee of a read call
     this.callSites = new Map(); // function node -> call and JSX sites, built on demand
     this.sources = []; // [{sf, path, isTest}]
@@ -433,7 +444,7 @@ class RoutesAnalyzer {
       return;
     }
     const members = classes.flatMap((cls) => cls.members.filter((m) => ts.isMethodDeclaration(m) && memberNameText(ts, m.name) === spec.member));
-    const isStatic = (m) => (m.modifiers || []).some((k) => k.kind === ts.SyntaxKind.StaticKeyword);
+    const isStatic = (m) => hasModifier(ts, m, ts.SyntaxKind.StaticKeyword);
     const defined = members.filter((m) => m.body);
     if (defined.length === 0) {
       this.missingClientModules.push(`${spec.module}#${spec.export}.${spec.member}`);
@@ -446,7 +457,7 @@ class RoutesAnalyzer {
     }
     this.methodClasses.push({ spec, classes });
     this.clientNames.add(spec.member);
-    const isPrivate = (m) => ts.isPrivateIdentifier(m.name) || (m.modifiers || []).some((k) => k.kind === ts.SyntaxKind.PrivateKeyword);
+    const isPrivate = (m) => ts.isPrivateIdentifier(m.name) || hasModifier(ts, m, ts.SyntaxKind.PrivateKeyword);
     if (members.every(isPrivate)) {
       const hosts = this.privateHosts.get(spec.member) || [];
       this.privateHosts.set(spec.member, [...hosts, ...classes]);
@@ -716,7 +727,7 @@ class RoutesAnalyzer {
     let owner = decl || null;
     while (owner && !ts.isImportDeclaration(owner) && !ts.isImportEqualsDeclaration(owner)) owner = owner.parent;
     if (!owner || ts.isImportEqualsDeclaration(owner)) return false;
-    return (await this.importedModuleFile(owner)) === null;
+    return (await this.importedModuleFile(owner)) === null && ts.isStringLiteral(owner.moduleSpecifier) && this.isPackageImport(owner.moduleSpecifier.text);
   }
 
   // The object at the root of the member chain `node` is part of: `api` for the
@@ -788,8 +799,13 @@ class RoutesAnalyzer {
     const nameNode = this.calleeName(expr);
     if (!nameNode || depth > 8 || !this.clientNames.has(nameNode.text)) return null;
     const decls = await this.declsOf(nameNode);
-    const direct = this.clientOfDecls(decls);
-    if (direct) return direct;
+    const direct = await this.clientOfExported(decls);
+    // A member that declarations of more than one class answer to (a receiver typed `A | B`) may be any of them.
+    if (direct) {
+      const access = unwrap(ts, expr);
+      const held = ts.isPropertyAccessExpression(access) || ts.isElementAccessExpression(access) ? access.expression : null;
+      return this.spansClasses(decls) || (held && (await this.instanceClasses(held, 0)).size > 1) ? UNRESOLVED : direct;
+    }
     const e = unwrap(ts, expr);
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
       const moduleSym = await this.moduleOf(e.expression, depth + 1);
@@ -797,11 +813,51 @@ class RoutesAnalyzer {
     }
     const d = decls[0];
     if (!d) return (await this.importsFromOutside(nameNode)) ? null : UNRESOLVED;
+    // A name that an index signature answers to may be any member.
+    if (ts.isIndexSignatureDeclaration(d)) return isUncallableType(ts, d.type) ? null : UNRESOLVED;
     if (ts.isBindingElement(d)) return this.clientOfBinding(d, depth + 1);
     if (this.isConstDeclaration(d) && d.initializer && ts.isIdentifier(d.name)) {
       return this.clientOf(d.initializer, depth + 1);
     }
     return null;
+  }
+
+  // The classes a receiver expression may be an instance of, as written: `new K()`, a conditional or `||`/`??` of
+  // them, or a const holding one. The checker's own union can hide a branch when two classes have the same shape.
+  async instanceClasses(expr, depth) {
+    const ts = this.ts;
+    const out = new Set();
+    if (depth > this.req.limits.max_eval_depth) return out;
+    const e = unwrap(ts, expr);
+    const addClassesOf = async (x) => {
+      for (const c of await this.instanceClasses(x, depth + 1)) out.add(c);
+    };
+    if (ts.isNewExpression(e)) {
+      const target = unwrap(ts, e.expression);
+      if (ts.isIdentifier(target)) for (const d of await this.declsOf(target)) out.add(d);
+      else await addClassesOf(target);
+    } else if (ts.isConditionalExpression(e)) {
+      await addClassesOf(e.whenTrue);
+      await addClassesOf(e.whenFalse);
+    } else if (ts.isBinaryExpression(e) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(e.operatorToken.kind)) {
+      await addClassesOf(e.left);
+      await addClassesOf(e.right);
+    } else if (ts.isIdentifier(e)) {
+      for (const d of await this.declsOf(e)) {
+        if (ts.isClassDeclaration(d)) out.add(d);
+        else if (ts.isVariableDeclaration(d) && d.initializer && this.isConstDeclaration(d)) await addClassesOf(d.initializer);
+      }
+    }
+    return out;
+  }
+
+  spansClasses(decls) {
+    const ts = this.ts;
+    const owners = new Set();
+    for (const d of decls) {
+      if (d.parent && (ts.isClassDeclaration(d.parent) || ts.isClassExpression(d.parent))) owners.add(d.parent);
+    }
+    return owners.size > 1;
   }
 
   // The module symbol an expression evaluates to: a namespace import, an
@@ -877,7 +933,49 @@ class RoutesAnalyzer {
   // The client a symbol (through aliases) declares; null when none.
   async clientOfSymbol(sym) {
     const target = sym && (await this.resolveAlias(sym));
-    return this.clientOfDecls(target ? await target.declarationNodes() : []);
+    return this.clientOfExported(target ? await target.declarationNodes() : []);
+  }
+
+  // clientOfDecls, and a CommonJS `module.exports = { apiJson }` too, which exports the function through a property
+  // that names it. The property counts only as the one export of a JS file that names `module.exports` once, as the
+  // left side of that assignment, and never `exports`, and has no other declaration: any other object holding the name may be reassigned, so it proves nothing (UNRESOLVED).
+  async clientOfExported(decls) {
+    const direct = this.clientOfDecls(decls);
+    if (direct) return direct;
+    const ts = this.ts;
+    for (const d of decls) {
+      const shorthand = ts.isShorthandPropertyAssignment(d);
+      const named = shorthand || (ts.isPropertyAssignment(d) && ts.isIdentifier(unwrap(ts, d.initializer)));
+      if (!named) continue;
+      const value = shorthand
+        ? await this.checker.getShorthandAssignmentValueSymbol(d)
+        : await this.checker.getSymbolAtLocation(unwrap(ts, d.initializer));
+      const through = await this.clientOfSymbol(value);
+      if (!through) continue;
+      return decls.length === 1 && this.isOnlyModuleExports(d.parent) ? through : UNRESOLVED;
+    }
+    return null;
+  }
+
+  isOnlyModuleExports(object) {
+    const ts = this.ts;
+    const parent = object.parent;
+    if (!parent || !ts.isBinaryExpression(parent) || parent.right !== object || parent.operatorToken.kind !== ts.SyntaxKind.EqualsToken) {
+      return false;
+    }
+    const sf = object.getSourceFile();
+    if (!isJavaScriptFile(object)) return false;
+    let uses = this.moduleExportsUses.get(sf);
+    if (uses === undefined) {
+      uses = 0;
+      walkNodes(ts, sf, (node) => {
+        const bare = ts.isIdentifier(node) && node.text === "exports" && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node);
+        if (bare || isModuleExports(ts, node)) uses++;
+        return true;
+      });
+      this.moduleExportsUses.set(sf, uses);
+    }
+    return isModuleExports(ts, parent.left) && uses === 1;
   }
 
   clientOfDecls(decls) {
@@ -912,6 +1010,7 @@ class RoutesAnalyzer {
   // type may hold the client.
   async clientOfProperty(value, name) {
     const ts = this.ts;
+    if (isJavaScriptFile(value)) return UNRESOLVED;
     const type = await this.checker.getTypeAtLocation(value);
     const prop = type && (await type.getProperty(name));
     if (prop) return this.clientOfSymbol(prop);
@@ -1026,12 +1125,16 @@ class RoutesAnalyzer {
     const { spec, verb, nameNode } = known;
     if (nameNode) this.handledRefs.add(nameNode);
     if (spec === UNRESOLVED) {
-      if (!this.insideDeclarations(node, this.clientByDecl) && !this.isPrivateElsewhere(nameNode)) {
+      if (!this.insideDeclarations(node, this.clientByDecl) && !(await this.isPrivateElsewhere(nameNode))) {
         this.addUnresolved(src, node, nameNode.text, "client_not_resolved");
       }
       return;
     }
     if (this.subclassedSpecs.has(spec)) return;
+    if (!(await this.provenMethodClient(nameNode, spec))) {
+      if (!this.insideDeclarations(node, this.clientByDecl)) this.addUnresolved(src, node, nameNode.text, "client_not_resolved");
+      return;
+    }
     if (await this.ownRequestOfClient(node, spec, verb)) return;
     if (await this.readAtForwardedSites(node, spec, verb, src)) return;
     if (spec.kind === "instance") await this.instanceCall(node, spec, verb, src);
@@ -1053,13 +1156,149 @@ class RoutesAnalyzer {
     return { spec, verb, nameNode: this.calleeName(node.expression) };
   }
 
-  // TypeScript refuses a call of a `private` member, and `#name` cannot be
-  // written, outside the class: a name that only such members of method clients
-  // carry, outside those classes, is some other object's member.
-  isPrivateElsewhere(nameNode) {
+  // TypeScript refuses a call of a `private` member, and `#name` cannot be written, outside the class: a name that
+  // only such members of method clients carry, outside those classes, is some other object's member when the
+  // receiver is a platform value or its type is known to have no such member. Through `any`, `unknown` or a string
+  // index signature TypeScript refuses nothing, so such a call may be the client's.
+  async isPrivateElsewhere(nameNode) {
+    if (isJavaScriptFile(nameNode)) return false;
     const hosts = this.privateHosts.get(nameNode.text);
     if (!hosts || this.openClientNames.has(nameNode.text)) return false;
-    return !hosts.some((cls) => nameNode.pos >= cls.pos && nameNode.end <= cls.end && nameNode.getSourceFile() === cls.getSourceFile());
+    if (hosts.some((cls) => nameNode.pos >= cls.pos && nameNode.end <= cls.end && nameNode.getSourceFile() === cls.getSourceFile())) return false;
+    const receiver = await this.receiverOf(nameNode);
+    if (!receiver) return true;
+    return (await this.isPlatformChain(receiver)) || !(await this.acceptsAnyMember(await this.checker.checker.getTypeAtLocation(receiver), 0));
+  }
+
+  // The expression a member name is read from: the object of `a.f` and `a["f"]`, or what `const { f } = a` takes it from.
+  async receiverOf(nameNode) {
+    const ts = this.ts;
+    const access = nameNode.parent;
+    if (ts.isPropertyAccessExpression(access) && access.name === nameNode) return access.expression;
+    if (ts.isElementAccessExpression(access) && access.argumentExpression === nameNode) return access.expression;
+    const decl = (await this.declsOf(nameNode))[0];
+    const holder = decl && ts.isBindingElement(decl) && decl.parent.parent;
+    return holder ? holder.initializer || holder.name : null;
+  }
+
+  // A platform value, or a chain of properties no program file declares (`res.headers`) rooted in one.
+  async isPlatformChain(receiver) {
+    const ts = this.ts;
+    let e = receiver;
+    while (ts.isPropertyAccessExpression(e)) {
+      if ((await this.declsOf(e.name)).length > 0) return false;
+      e = e.expression;
+    }
+    return this.isPlatformValue(e, 0);
+  }
+
+  // Whether a type may have any member: it is `any` or `unknown`, or it or a member of its union or intersection
+  // has a string index signature.
+  async acceptsAnyMember(type, depth) {
+    const ts = this.ts;
+    if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return true;
+    const uncallable = ts.TypeFlags.NumberLike | ts.TypeFlags.StringLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void;
+    if ((await type.getIndexInfos()).some((info) => info.keyType.flags & ts.TypeFlags.String && !(info.valueType.flags & uncallable))) return true;
+    if (depth > this.req.limits.max_eval_depth || !(type.isUnionType() || type.isIntersectionType())) return false;
+    for (const member of await type.getTypes()) if (await this.acceptsAnyMember(member, depth + 1)) return true;
+    return false;
+  }
+
+  // Whether a receiver's type may come from JSDoc in a JavaScript declaration: a declaration in a JS file with a
+  // type no code wrote (a `@type`, `@param` or `@returns`) on the name, the function called or the value a const holds.
+  async isTypedByJsDoc(expr, depth) {
+    const ts = this.ts;
+    if (depth > this.req.limits.max_eval_depth) return false;
+    const e = unwrap(ts, expr);
+    if (ts.isAwaitExpression(e)) return this.isTypedByJsDoc(e.expression, depth + 1);
+    if (ts.isCallExpression(e)) {
+      // A function written in JavaScript has no return type but JSDoc, or a cast comment in its body, unless it
+      // returns `new K()` itself.
+      const callee = unwrap(ts, e.expression);
+      const calleeName = ts.isIdentifier(callee) ? callee : ts.isPropertyAccessExpression(callee) ? callee.name : null;
+      for (const d of calleeName ? await this.declsOf(calleeName) : []) {
+        const fn = ts.isVariableDeclaration(d) && d.initializer ? unwrap(ts, d.initializer) : d;
+        if (isJavaScriptFile(d) && (ts.isFunctionLike(fn) || ts.isFunctionExpression(fn) || ts.isArrowFunction(fn)) && !(await this.returnsNewClass(fn))) return true;
+      }
+      return this.isTypedByJsDoc(e.expression, depth + 1);
+    }
+    const name = ts.isIdentifier(e) ? e : ts.isPropertyAccessExpression(e) ? e.name : null;
+    if (!name) return false;
+    if (ts.isPropertyAccessExpression(e) && (await this.isTypedByJsDoc(e.expression, depth + 1))) return true;
+    for (const d of await this.declsOf(name)) {
+      if (isJavaScriptFile(d) && d.type && (d.type.flags & ts.NodeFlags.Reparsed) !== 0) return true;
+      if (ts.isVariableDeclaration(d) && !d.type && d.initializer && (await this.isTypedByJsDoc(d.initializer, depth + 1))) return true;
+    }
+    return false;
+  }
+
+  // Whether a function returns, and returns only, `new K()` for an identifier `K` whose one declaration is a
+  // class: then what it returns is that class's instance whatever a comment says. `K` may be a variable that is
+  // reassigned, a conditional, or typed in JSDoc, none of which proves a class.
+  async returnsNewClass(fn) {
+    const ts = this.ts;
+    const body = fn.body;
+    if (!body || (fn.modifiers || []).some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) || fn.asteriskToken) return false;
+    const returned = [];
+    if (!ts.isBlock(body)) returned.push(body);
+    else {
+      walkNodes(ts, body, (node) => {
+        if (node !== body && ts.isFunctionLike(node)) return false;
+        if (ts.isReturnStatement(node)) returned.push(node.expression || null);
+        return true;
+      });
+    }
+    if (returned.length === 0) return false;
+    for (const expr of returned) {
+      const made = expr && unwrap(ts, expr);
+      if (!made || !ts.isNewExpression(made) || !ts.isIdentifier(unwrap(ts, made.expression))) return false;
+      const decls = await this.declsOf(unwrap(ts, made.expression));
+      if (decls.length !== 1 || !ts.isClassDeclaration(decls[0])) return false;
+    }
+    return true;
+  }
+
+  // A JavaScript file's types are comments nothing checks, so a method client's member counts there only through
+  // a receiver no type is needed for: the `this` of one of its classes, the class itself or its `prototype`, a const
+  // made by `new` of the class, or a default export that is one.
+  async provenMethodClient(nameNode, spec) {
+    const ts = this.ts;
+    if (spec.kind !== "method") return true;
+    const access = nameNode.parent;
+    if (!isJavaScriptFile(nameNode)) {
+      const held = access && (ts.isPropertyAccessExpression(access) || ts.isElementAccessExpression(access)) ? access.expression : null;
+      return !held || !(await this.isTypedByJsDoc(held, 0));
+    }
+    const isAccess = access && (ts.isPropertyAccessExpression(access) || ts.isElementAccessExpression(access));
+    const receiver = isAccess ? unwrap(ts, access.expression) : null;
+    if (!receiver) return false;
+    const { classes } = this.methodClasses.find((m) => m.spec === spec);
+    if (receiver.kind === ts.SyntaxKind.ThisKeyword) return classes.includes(this.classOfThis(receiver));
+    const isClass = async (expr) => {
+      const e = unwrap(ts, expr);
+      return ts.isIdentifier(e) && (await this.declsOf(e)).some((d) => classes.includes(d));
+    };
+    if (await isClass(receiver)) return true;
+    if (ts.isPropertyAccessExpression(receiver) && receiver.name.text === "prototype") return isClass(receiver.expression);
+    if (!ts.isIdentifier(receiver)) return false;
+    const decls = await this.declsOf(receiver);
+    if (decls.length !== 1) return false;
+    const [decl] = decls;
+    let init = null;
+    if (this.isConstDeclaration(decl) && ts.isIdentifier(decl.name)) init = decl.initializer;
+    else if (ts.isExportAssignment(decl) && !decl.isExportEquals) init = decl.expression;
+    const made = init && unwrap(ts, init);
+    return Boolean(made) && ts.isNewExpression(made) && (await isClass(made.expression));
+  }
+
+  // The class whose instance `this` is at `node`: the member of a class around it, through arrow functions.
+  classOfThis(node) {
+    const ts = this.ts;
+    for (let p = node.parent; p; p = p.parent) {
+      if (ts.isFunctionDeclaration(p) || ts.isFunctionExpression(p)) return null;
+      if (p.parent && ts.isClassLike(p.parent)) return p.parent;
+    }
+    return null;
   }
 
   // A client call inside a configured client's declaration is that client's
@@ -1129,7 +1368,7 @@ class RoutesAnalyzer {
     const m = await this.forwardMethod(call, { spec, verb }, fn, param);
     if (m.refuse) return false;
     if (m.initParam) return m.initParam === ownInit;
-    if (spec.kind === "instance") return !ownInit && m.fixed === owner.defaultMethod;
+    if (spec.kind === "instance" || spec.kind === "options") return !ownInit && m.fixed === owner.defaultMethod;
     if (!passesInit) return true;
     return !ownInit && m.fixed === owner.defaultMethod;
   }
@@ -1308,6 +1547,20 @@ class RoutesAnalyzer {
       }
       urlExpr = prop.value;
       urlEnv = options.env;
+      if (spec.methodProperty !== null) {
+        method = await this.methodOf(args[spec.optionsArg], spec, src, where, env, spec.methodProperty);
+      } else {
+        const set = await this.propertyValue(options.object, "method", options.env);
+        if (set.value !== null || set.ambiguous) {
+          this.addLimitation(
+            "unresolved_http_method",
+            src,
+            where,
+            `${spec.label} call: HTTP method could not be evaluated (the options object sets method, which an options client reads only with method_property); reported as UNKNOWN`,
+          );
+          method = { method: "UNKNOWN", source: "unresolved" };
+        }
+      }
     }
     await this.emitClientCall(call, spec, urlExpr, urlEnv, method, src, at);
   }
@@ -1472,8 +1725,8 @@ class RoutesAnalyzer {
   async forwarderSites(fn, mentioned) {
     const ts = this.ts;
     const cls = fn.parent;
-    if (!ts.isMethodDeclaration(fn) || !ts.bodyOf(fn) || !cls || !ts.isClassLike(cls) || hasModifier(fn, ts.SyntaxKind.StaticKeyword)) return null;
-    if (!hasModifier(fn, ts.SyntaxKind.PrivateKeyword) && !ts.isPrivateIdentifier(fn.name)) return null;
+    if (!ts.isMethodDeclaration(fn) || !ts.bodyOf(fn) || !cls || !ts.isClassLike(cls) || hasModifier(ts, fn, ts.SyntaxKind.StaticKeyword)) return null;
+    if (!hasModifier(ts, fn, ts.SyntaxKind.PrivateKeyword) && !ts.isPrivateIdentifier(fn.name)) return null;
     const names = new Set();
     for (const param of mentioned) walkNodes(ts, param.name, (n) => {
       if (ts.isIdentifier(n)) names.add(n.text);
@@ -1529,12 +1782,23 @@ class RoutesAnalyzer {
   async isPlatformValue(e, depth) {
     const ts = this.ts;
     if (depth > this.req.limits.max_eval_depth) return false;
+    if (ts.isAwaitExpression(e)) {
+      // `await new Promise<T>(...)` is a `T`; an untyped promise resolves to anything.
+      const inner = unwrap(ts, e.expression);
+      if (ts.isNewExpression(inner) && ts.isIdentifier(inner.expression) && inner.expression.text === "Promise") {
+        const arg = inner.typeArguments && inner.typeArguments[0];
+        if (!arg) return false;
+        return this.isPlatformType(arg);
+      }
+    }
     if (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAwaitExpression(e) || ts.isNewExpression(e)) {
       return this.isPlatformValue(e.expression, depth + 1);
     }
     if (ts.isAsExpression(e) || ts.isTypeAssertionExpression(e)) return this.isPlatformType(e.type);
     if (ts.isCallExpression(e)) {
       let callee = unwrap(ts, e.expression);
+      // `Object(x)` is `x`, whatever it is.
+      if (ts.isIdentifier(callee) && callee.text === "Object") return false;
       if (ts.isPropertyAccessExpression(callee) && ["call", "apply", "bind"].includes(callee.name.text)) callee = callee.expression;
       return this.isPlatformValue(callee, depth + 1);
     }
@@ -1574,8 +1838,8 @@ class RoutesAnalyzer {
     return null;
   }
 
-  async methodOf(initExpr, spec, src, call, env = new Map()) {
-    const found = await this.readMethod(initExpr, spec, env, 0);
+  async methodOf(initExpr, spec, src, call, env = new Map(), property = "method") {
+    const found = await this.readMethod(initExpr, spec, env, 0, property);
     if (!found.why) return found;
     this.addLimitation(
       "unresolved_http_method",
@@ -1588,7 +1852,7 @@ class RoutesAnalyzer {
 
   // { method, source } of an init, or { why } when it cannot be read. An init that is a conditional, `??` or `||`
   // is read branch by branch, and counts only when the branches agree.
-  async readMethod(initExpr, spec, env, depth) {
+  async readMethod(initExpr, spec, env, depth, property = "method") {
     const ts = this.ts;
     const fallback = { method: spec.defaultMethod, source: "default" };
     if (!initExpr) return fallback;
@@ -1600,7 +1864,7 @@ class RoutesAnalyzer {
     if (branches) {
       const found = [];
       for (const branch of branches) {
-        const one = await this.readMethod(branch, spec, env, depth + 1);
+        const one = await this.readMethod(branch, spec, env, depth + 1, property);
         if (one.why) return one;
         found.push(one);
       }
@@ -1613,15 +1877,15 @@ class RoutesAnalyzer {
       const decl = (await this.declsOf(bare))[0];
       if (decl && ts.isParameter(decl) && env.has(decl)) {
         const bound = env.get(decl);
-        return bound.expr ? await this.readMethod(bound.expr, spec, bound.env, depth + 1) : why(`init \`${bare.text}\` is not an object literal`);
+        return bound.expr ? await this.readMethod(bound.expr, spec, bound.env, depth + 1, property) : why(`init \`${bare.text}\` is not an object literal`);
       }
       if (decl && this.isConstDeclaration(decl) && decl.initializer && this.initBranches(unwrap(ts, decl.initializer))) {
-        return await this.readMethod(decl.initializer, spec, env, depth + 1);
+        return await this.readMethod(decl.initializer, spec, env, depth + 1, property);
       }
     }
     const found = await this.objectLiteralOf(initExpr, env, 0);
     if (!found) return why(`init argument \`${truncate(initExpr.getText(), 60)}\` is not an object literal`);
-    const prop = await this.propertyValue(found.object, "method", found.env);
+    const prop = await this.propertyValue(found.object, property, found.env);
     if (prop.ambiguous) return why(`a ${prop.cause} in the init object may set the method`);
     if (prop.value === null) return fallback;
     const ctx = this.newContext({ propFlow: false, record: false });
@@ -1764,14 +2028,24 @@ class RoutesAnalyzer {
     // `a.#f` names its member through the access; a callee name resolves on its own.
     const target = this.ts.isPrivateIdentifier(node) ? node.parent : node;
     const spec = await this.clientOf(target);
-    if (!spec || this.insideDeclarations(node, this.clientByDecl)) return;
+    if (!spec || this.insideDeclarations(node, this.clientByDecl) || this.isModuleExportsBinding(node)) return;
     // `const f = api.get` names a request member, not the instance, so `f`
     // is not followed: the reference itself is what is reported.
     const use = spec !== UNRESOLVED && spec.kind === "instance" ? this.instanceMemberUse(target) : null;
     if (use === "setup" || (use === null && this.isAliasInitializer(node))) return;
     if (spec === UNRESOLVED) {
-      if (!this.isPrivateElsewhere(name)) this.addUnresolved(src, target, name.text, "client_not_resolved");
+      if (!(await this.isPrivateElsewhere(name))) this.addUnresolved(src, target, name.text, "client_not_resolved");
+    } else if (!this.subclassedSpecs.has(spec) && !(await this.provenMethodClient(name, spec))) {
+      this.addUnresolved(src, target, name.text, "client_not_resolved");
     } else this.addUnresolved(src, target, spec.label, "client_reference_not_called");
+  }
+
+  // `module.exports = { apiJson }` exports the client as `export { apiJson }` does: the importers' references are checked.
+  isModuleExportsBinding(node) {
+    const ts = this.ts;
+    const parent = node.parent;
+    const property = parent && (ts.isShorthandPropertyAssignment(parent) ? parent : ts.isPropertyAssignment(parent) && parent.initializer === node ? parent : null);
+    return Boolean(property) && ts.isObjectLiteralExpression(property.parent) && this.isOnlyModuleExports(property.parent);
   }
 
   // The name node when `node` is an identifier or the string key of `a["f"]`.
@@ -2368,6 +2642,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const { spec, verb } = inner;
     if (spec.kind === "instance") return { fixed: verb.toUpperCase() };
+    if (spec.kind === "options") return await this.forwardOptionsMethod(call, spec, fn, p);
     if ((spec.wrapper && spec.wrapper.fixed) || spec.initArg === null) return { fixed: spec.defaultMethod };
     const args = call.arguments;
     if (args.slice(0, spec.initArg + 1).some((a) => ts.isSpreadElement(a))) {
@@ -2389,7 +2664,21 @@ class RoutesAnalyzer {
     return { refuse: `passes ${codeSpan(truncate(init.getText(), 60))} as the init of ${spec.label}, so the method of its calls is not known` };
   }
 
-  async methodOfForwardInit({ object, env }, spec, fn, p) {
+  async forwardOptionsMethod(call, spec, fn, p) {
+    const ts = this.ts;
+    const arg = call.arguments[spec.optionsArg];
+    if (call.arguments.slice(0, spec.optionsArg + 1).some((a) => ts.isSpreadElement(a))) {
+      return { refuse: `spreads its arguments into ${spec.label}, so the method of its calls is not known` };
+    }
+    const found = arg && (await this.objectLiteralOf(arg, new Map(), 0));
+    if (!found) return { refuse: `passes ${codeSpan(truncate(arg ? arg.getText() : "nothing", 60))} as the options of ${spec.label}, so the method of its calls is not known` };
+    if (spec.methodProperty !== null) return this.methodOfForwardInit(found, spec, fn, p, spec.methodProperty);
+    const set = await this.propertyValue(found.object, "method", found.env);
+    if (set.value === null && !set.ambiguous) return { fixed: spec.defaultMethod };
+    return { refuse: `passes method in the options of ${spec.label}, which an options client reads only with method_property, so the method of its calls is not known` };
+  }
+
+  async methodOfForwardInit({ object, env }, spec, fn, p, property = "method") {
     const ts = this.ts;
     const unknown = (why) => ({ refuse: `${why}, so the method of its calls is not known` });
     const spreads = [];
@@ -2398,6 +2687,7 @@ class RoutesAnalyzer {
     }
     if (spreads.length > 1) return unknown(`spreads two of its parameters into the init of ${spec.label}`);
     if (spreads.length === 1) {
+      if (property !== "method") return unknown(`spreads one of its parameters into the options of ${spec.label}, which reads its method from ${codeSpan(property)}`);
       for (const prop of object.properties) {
         if (prop === spreads[0]) continue;
         if (ts.isSpreadAssignment(prop)) {
@@ -2409,7 +2699,7 @@ class RoutesAnalyzer {
       }
       return { initParam: await this.initParam(spreads[0].expression, fn, p), method: spec.defaultMethod };
     }
-    const prop = await this.propertyValue(object, "method", env);
+    const prop = await this.propertyValue(object, property, env);
     if (prop.ambiguous) return unknown(`a ${prop.cause} in the init of ${spec.label} may set the method`);
     if (prop.value === null) return { fixed: spec.defaultMethod };
     const ctx = this.newContext({ propFlow: false, record: false });
@@ -2809,14 +3099,14 @@ class RoutesAnalyzer {
         return { file: src.path, line: this.location(write, src).line, why: `${escape}, which may hand it another client`, hand: true };
       }
     }
-    const statics = new Set(cls.members.filter((m) => m.name && hasModifier(m, kinds.StaticKeyword)).map((m) => memberNameText(ts, m.name)));
+    const statics = new Set(cls.members.filter((m) => m.name && hasModifier(ts, m, kinds.StaticKeyword)).map((m) => memberNameText(ts, m.name)));
     statics.delete("prototype");
     const uses = await this.valueUses(cls);
     // `new this(...)` and `this.create(...)` in a static member build or reach the class too.
     walkNodes(ts, cls, (n) => {
       if (n.kind !== kinds.ThisKeyword) return true;
       const container = this.thisContainer(n);
-      if (container && container.parent === cls && (ts.isClassStaticBlockDeclaration(container) || hasModifier(container, kinds.StaticKeyword))) uses.push(n);
+      if (container && container.parent === cls && (ts.isClassStaticBlockDeclaration(container) || hasModifier(ts, container, kinds.StaticKeyword))) uses.push(n);
       return true;
     });
     for (const node of uses) {
@@ -3406,7 +3696,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     if (e.expression.kind !== ts.SyntaxKind.ThisKeyword) return false;
     const container = this.thisContainer(e);
-    return !!container && container.parent === cls && !hasModifier(container, ts.SyntaxKind.StaticKeyword) &&
+    return !!container && container.parent === cls && !hasModifier(ts, container, ts.SyntaxKind.StaticKeyword) &&
       (ts.isMethodDeclaration(container) || ts.isGetAccessor(container) || ts.isSetAccessor(container));
   }
 
@@ -3422,7 +3712,7 @@ class RoutesAnalyzer {
 
   isInstanceThisOf(node, cls) {
     const container = this.thisContainer(node);
-    return !!container && container.parent === cls && !hasModifier(container, this.ts.SyntaxKind.StaticKeyword);
+    return !!container && container.parent === cls && !hasModifier(this.ts, container, this.ts.SyntaxKind.StaticKeyword);
   }
 
   // The name in `this.name` or `this["name"]`, for the `this` node; null for any other use.
@@ -3520,19 +3810,21 @@ class RoutesAnalyzer {
     for (const d of await sym.declarationNodes()) {
       for (let p = d; p; p = p.parent) {
         if (!ts.isImportDeclaration(p) || !ts.isStringLiteral(p.moduleSpecifier)) continue;
-        return this.isPackageSpecifier(p.moduleSpecifier.text, this.sourceOf(root).sf.fileName);
+        return this.isPackageImport(p.moduleSpecifier.text);
       }
     }
     return false;
   }
 
-  // An import that no program file satisfies: a bare name that resolves to a file under node_modules or to nothing,
-  // and that no `paths` pattern of the tsconfig could map into the program.
-  async isPackageSpecifier(specifier, fromFile) {
+  // Whether an import that resolves to no program file is a package: a `node:` specifier, or a bare name that a
+  // package.json declares as a registry dependency and no `paths` pattern of the tsconfig could map into the program.
+  // What is installed never counts, so a result is the same with and without `node_modules`.
+  isPackageImport(specifier) {
     if (/^[./]/.test(specifier)) return false;
-    const resolved = await this.compiler.resolveFileName(specifier, fromFile);
-    if (resolved) return /[\\/]node_modules[\\/]/.test(resolved);
-    return !Object.keys(this.compiler.options.paths || {}).some((pattern) => {
+    if (specifier.startsWith("node:")) return true;
+    const parts = specifier.split("/");
+    if (!this.req.packages.has(specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0])) return false;
+    return !Object.keys(this.compiler.options.ownPaths || {}).some((pattern) => {
       const star = pattern.indexOf("*");
       return star < 0 ? pattern === specifier : specifier.startsWith(pattern.slice(0, star)) && specifier.endsWith(pattern.slice(star + 1));
     });
@@ -3585,10 +3877,10 @@ class RoutesAnalyzer {
     const param = ts.isParameter(decl);
     const name = param ? decl.name.text : memberNameText(ts, decl.name);
     if (!name) return { why: "has a computed name" };
-    if (!param && [kinds.StaticKeyword, kinds.DeclareKeyword, kinds.AccessorKeyword].some((k) => hasModifier(decl, k))) {
+    if (!param && [kinds.StaticKeyword, kinds.DeclareKeyword, kinds.AccessorKeyword].some((k) => hasModifier(ts, decl, k))) {
       return { why: "is not a plain instance field" };
     }
-    if (!hasModifier(decl, kinds.ReadonlyKeyword) && !ts.isPrivateIdentifier(decl.name)) return { why: "is neither readonly nor #private" };
+    if (!hasModifier(ts, decl, kinds.ReadonlyKeyword) && !ts.isPrivateIdentifier(decl.name)) return { why: "is neither readonly nor #private" };
     const index = await this.classIndex();
     if ((cls.heritageClauses || []).some((c) => c.token === kinds.ExtendsKeyword)) return { why: "belongs to a class that extends another" };
     const sub = index.subclasses.get(cls);
@@ -3606,7 +3898,7 @@ class RoutesAnalyzer {
     if (decl.initializer) {
       if (writes.length > 0) return { why: "is set more than once" };
       for (const m of cls.members.slice(0, cls.members.indexOf(decl))) {
-        if (ts.isPropertyDeclaration(m) && !hasModifier(m, kinds.StaticKeyword) && m.initializer && this.thisBeforeWrite(m, cls)) {
+        if (ts.isPropertyDeclaration(m) && !hasModifier(ts, m, kinds.StaticKeyword) && m.initializer && this.thisBeforeWrite(m, cls)) {
           return { why: "may be read before it is set" };
         }
       }
@@ -3622,7 +3914,7 @@ class RoutesAnalyzer {
     const before = ctor.body.statements.slice(0, ctor.body.statements.indexOf(statement));
     const early =
       ctor.parameters.some((p) => this.thisBeforeWrite(p, cls)) ||
-      cls.members.some((m) => ts.isPropertyDeclaration(m) && !hasModifier(m, kinds.StaticKeyword) && m.initializer && this.thisBeforeWrite(m, cls)) ||
+      cls.members.some((m) => ts.isPropertyDeclaration(m) && !hasModifier(ts, m, kinds.StaticKeyword) && m.initializer && this.thisBeforeWrite(m, cls)) ||
       before.some((s) => this.thisBeforeWrite(s, cls) || this.returnsEarly(s));
     if (early) return { why: "may be read before it is set" };
     return this.fieldValue(assignment.right, cls, ctor);
@@ -3662,11 +3954,11 @@ class RoutesAnalyzer {
     for (const m of cls.members) {
       if (ts.isConstructorDeclaration(m)) {
         for (const p of m.parameters) if (isParameterProperty(ts, p) && ts.isIdentifier(p.name) && p.name.text === name) found.push(p);
-      } else if (!hasModifier(m, ts.SyntaxKind.StaticKeyword) && m.name && memberNameText(ts, m.name) === name) found.push(m);
+      } else if (!hasModifier(ts, m, ts.SyntaxKind.StaticKeyword) && m.name && memberNameText(ts, m.name) === name) found.push(m);
     }
     if (found.length !== 1) return null;
     const [f] = found;
-    return ts.isParameter(f) || (ts.isPropertyDeclaration(f) && !hasModifier(f, ts.SyntaxKind.AccessorKeyword)) ? f : null;
+    return ts.isParameter(f) || (ts.isPropertyDeclaration(f) && !hasModifier(ts, f, ts.SyntaxKind.AccessorKeyword)) ? f : null;
   }
 
   // Whether the access `this.F` is assigned to, in any form: `=`, `+=`, `++`, `delete`, or a destructuring target.
@@ -4142,13 +4434,28 @@ function nameText(ts, n) {
   return n && (ts.isIdentifier(n) || ts.isStringLiteral(n)) ? n.text : null;
 }
 
-function hasModifier(node, kind) {
-  return (node.modifiers || []).some((m) => m.kind === kind);
+// A JavaScript file's JSDoc is reparsed into modifier nodes (`@private`, `@readonly`) that nothing checks or erases.
+function isJavaScriptFile(node) {
+  return /\.[cm]?jsx?$/i.test(node.getSourceFile().fileName);
+}
+
+// A primitive keyword or literal type: values of it are never called.
+function isUncallableType(ts, type) {
+  const K = ts.SyntaxKind;
+  return Boolean(type) && [K.NumberKeyword, K.StringKeyword, K.BooleanKeyword, K.BigIntKeyword, K.SymbolKeyword, K.NullKeyword, K.UndefinedKeyword, K.VoidKeyword, K.LiteralType, K.TemplateLiteralType].includes(type.kind);
+}
+
+function isModuleExports(ts, node) {
+  return ts.isPropertyAccessExpression(node) && node.name.text === "exports" && ts.isIdentifier(node.expression) && node.expression.text === "module";
+}
+
+function hasModifier(ts, node, kind) {
+  return (node.modifiers || []).some((m) => m.kind === kind && (m.flags & ts.NodeFlags.Reparsed) === 0);
 }
 
 function isParameterProperty(ts, param) {
   const kinds = ts.SyntaxKind;
-  return [kinds.ReadonlyKeyword, kinds.PublicKeyword, kinds.PrivateKeyword, kinds.ProtectedKeyword].some((k) => hasModifier(param, k));
+  return [kinds.ReadonlyKeyword, kinds.PublicKeyword, kinds.PrivateKeyword, kinds.ProtectedKeyword].some((k) => hasModifier(ts, param, k));
 }
 
 function containsThis(ts, root) {

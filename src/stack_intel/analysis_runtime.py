@@ -1550,6 +1550,8 @@ class AnalysisRuntime:
             return self._fingerprint(backend_walk(self.repo_root, backend, visible))
 
     def _frontend_fingerprint(self, analyzer: str, config: Config, visible: AbstractSet[str]) -> _Fingerprint:
+        from stack_intel import route_map
+
         frontend = config.require_frontend()
         root = self.repo_root / frontend.root
         with self._step(analyzer, STEP_WALK_FRONTEND):
@@ -1559,9 +1561,10 @@ class AnalysisRuntime:
                 self.repo_root,
                 root,
                 code_paths.TS_SUFFIXES,
-                # package.json `imports` and `type` change module resolution.
+                # package.json `imports` and `type` change module resolution, and the dependencies and names of
+                # every package.json decide which import is a package.
                 [rel for rel in (frontend.tsconfig, frontend.lockfile) if rel]
-                + [posixpath.join(frontend.root, "package.json")],
+                + [posixpath.join(frontend.root, "package.json"), *route_map.package_manifests(visible)],
                 "fingerprint frontend sources",
                 visible,
                 # The same walk the routes scan does, so build output is never scanned.
@@ -1660,7 +1663,12 @@ class AnalysisRuntime:
             return self._backend_model("route_map", config, backend, visible), self._scan, False
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(
-                self.analyzers.scan_frontend, self.repo_root, config.require_frontend(), toolchain, list(frontend.files)
+                contextvars.copy_context().run,
+                self.analyzers.scan_frontend,
+                self.repo_root,
+                config.require_frontend(),
+                toolchain,
+                list(frontend.files),
             )
             model = self._backend_model("route_map", config, backend, visible)
             with self._step("route_map", STEP_ROUTES_HELPER):
@@ -1675,7 +1683,7 @@ class AnalysisRuntime:
         thread builds (or reuses) the backend model, so a cold call costs about
         the slower of the two plus matching. After a backend-only edit the
         cached frontend scan is reused, so only the model and matching rerun."""
-        with self._lock:
+        with self._lock, one_listing():
             started = time.perf_counter()
             try:
                 config = self.config("route_map")
@@ -2496,6 +2504,8 @@ class AnalysisRuntime:
         )
 
     def _report_inputs(self, config: Config, files: RepoFiles) -> _ReportInputs:
+        from stack_intel import route_map
+
         extras: list[str] = []
         if config.backend is not None:
             extras += _backend_extras(config.backend)
@@ -2503,6 +2513,7 @@ class AnalysisRuntime:
             frontend = config.frontend
             extras += [rel for rel in (frontend.tsconfig, frontend.lockfile) if rel]
             extras.append(posixpath.join(frontend.root, "package.json"))
+            extras += route_map.package_manifests(files.files)
         now = self._clock()
         racy = False
         digest = hashlib.sha256(usedforsecurity=False)

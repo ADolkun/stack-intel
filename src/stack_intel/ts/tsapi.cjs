@@ -446,6 +446,7 @@ class Compiler {
 // `failures`.
 async function programOptions(ts, api, tsconfig, failures) {
   let options = {};
+  const ownPaths = {};
   if (tsconfig) {
     const read = await api.readConfigFile(tsconfig);
     if (read.error) {
@@ -460,9 +461,15 @@ async function programOptions(ts, api, tsconfig, failures) {
         failures.push({ file: tsconfig, step: "read tsconfig", message: `${tsconfig}: ${err.text}` });
       }
       options = parsed.options;
+      // TypeScript 7 resolves no import through `baseUrl` alone; TypeScript 5 tried `<baseUrl>/<specifier>` for any
+      // non-relative one before looking for a package.
+      Object.assign(ownPaths, options.paths);
+      if (options.baseUrl && !options.paths) {
+        options = { ...options, paths: { "*": [`${String(options.baseUrl).replace(/\/+$/, "")}/*`] } };
+      }
     }
   }
-  return {
+  const result = {
     ...options,
     noLib: true,
     lib: undefined,
@@ -478,6 +485,10 @@ async function programOptions(ts, api, tsconfig, failures) {
     declaration: false,
     plugins: undefined,
   };
+  // The tsconfig's own `paths`, which the synthesized baseUrl mapping is not: only these name an alias, so only
+  // these make a matching bare import not a package. Not enumerable, so it never reaches the compiler.
+  Object.defineProperty(result, "ownPaths", { value: ownPaths });
+  return result;
 }
 
 const FS_CALLBACKS = [

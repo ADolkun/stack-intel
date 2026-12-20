@@ -176,10 +176,10 @@ def test_a_kept_scope_gets_no_not_found_docs_note(isolated: Path, capsys: pytest
 
 
 def test_a_kept_frontend_root_gets_no_pick_one(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert "TypeScript projects" in run(committed_repo(isolated / "fresh", TWO_PROJECTS), capsys)
+    assert "frontend projects" in run(committed_repo(isolated / "fresh", TWO_PROJECTS), capsys)
     out = kept_run(isolated, capsys, TWO_PROJECTS, FRONTEND.lstrip())
     assert "\nUsing .stack-intel/config.toml\n" in out and "  frontend  web/\n" in out
-    assert "TypeScript projects" not in out
+    assert "frontend projects" not in out
 
 
 def test_a_kept_lockfile_gets_no_lockfile_note(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -227,4 +227,4 @@ def test_the_kept_tsconfig_that_is_not_json_is_noted(isolated: Path, capsys: pyt
     files = {**FILES, "web/tsconfig.json": "{ broken\n"}
     out = kept_run(isolated, capsys, files, FRONTEND.lstrip())
     assert "\nWorth a look\n" in out and "web/tsconfig.json" in out
-    assert "TypeScript projects" not in out
+    assert "frontend projects" not in out

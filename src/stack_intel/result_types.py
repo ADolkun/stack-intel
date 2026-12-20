@@ -495,10 +495,11 @@ class RoutesRequest(TypedDict):
     mode: Literal["routes"]
     typescript_dir: str
     frontend_root: str
-    tsconfig: str
+    tsconfig: str | None
     files: list[RoutesRequestFile]
     clients: list[dict]  # config.ClientSpec.as_request()
     builder_modules: list[str]
+    packages: list[str]
     websocket_marker: str
     limits: RoutesLimits
 

@@ -19,7 +19,7 @@ import argparse
 import json
 import posixpath
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +31,7 @@ from stack_intel.backend_model import BackendModel, LiveRoute
 from stack_intel.cli import Context
 from stack_intel.code_paths import TS_SUFFIXES, SourceFile, is_test_path, iter_source_files, rel_posix
 from stack_intel.config import CLIENTS_FIX, BackendConfig, Config, FrontendConfig, NotConfigured
+from stack_intel.file_reads import read_regular_file
 from stack_intel.problems import (
     Problem,
     diagnostic,
@@ -222,8 +223,53 @@ class FrontendUnavailable:
         return cls(problem.message, problem.missing, problem.fix, problems, problem.code)
 
 
+_DEPENDENCY_KEYS = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
+_LOCAL_SPECS = ("workspace:", "file:", "link:", "portal:")
+
+
+def package_manifests(visible: Collection[str]) -> list[str]:
+    """Every git-visible ``package.json``: the ones the package names are read from (see ``declared_packages``)."""
+    return sorted(rel for rel in visible if posixpath.basename(rel) == "package.json")
+
+
+def declared_packages(repo_root: Path, frontend_root: str, visible: Collection[str]) -> list[str]:
+    """The registry packages an import may name, whatever is installed: the dependencies that a ``package.json``
+    between the frontend root and the repository root declares, less the workspace and local ones (``workspace:``,
+    ``file:``, ``link:``, ``portal:``) and the name of any ``package.json`` of the repository, which CI would have
+    no install to link."""
+    manifests: dict[str, dict] = {}
+    for rel in package_manifests(visible):
+        try:
+            data = json.loads(read_regular_file(repo_root / rel, repo_root))
+        except OSError, ValueError, RecursionError:
+            continue
+        if isinstance(data, dict):
+            manifests[rel] = data
+    local = {name for data in manifests.values() if isinstance(name := data.get("name"), str)}
+    names: set[str] = set()
+    directory = posixpath.normpath(frontend_root)
+    while True:
+        data = manifests.get(posixpath.join(directory, "package.json") if directory != "." else "package.json", {})
+        for key in _DEPENDENCY_KEYS:
+            if isinstance(table := data.get(key), dict):
+                names.update(
+                    name
+                    for name, spec in table.items()
+                    if not (isinstance(spec, str) and spec.startswith(_LOCAL_SPECS))
+                )
+        if directory == ".":
+            break
+        directory = posixpath.dirname(directory) or "."
+    return sorted(names - local)
+
+
 def routes_request(
-    repo_root: Path, frontend: FrontendConfig, files: Sequence[SourceFile], *, propose_wrappers: bool = False
+    repo_root: Path,
+    frontend: FrontendConfig,
+    files: Sequence[SourceFile],
+    *,
+    packages: Sequence[str] = (),
+    propose_wrappers: bool = False,
 ) -> dict:
     """The ``routes`` helper request for these files (``protocol`` and the TS dir are added by ``run_helper``).
 
@@ -238,10 +284,11 @@ def routes_request(
         **extra,
         "repo_root": str(repo_root),
         "frontend_root": str(repo_root / frontend.root),
-        "tsconfig": str(repo_root / frontend.tsconfig),
+        "tsconfig": None if frontend.tsconfig is None else str(repo_root / frontend.tsconfig),
         "files": [{"path": str(f.path), "is_test": is_test_path(f.rel)} for f in files],
         "clients": [spec.as_request() for spec in frontend.clients],
         "builder_modules": list(builder_modules),
+        "packages": list(packages),
         "websocket_marker": WEBSOCKET_MARKER,
         "limits": {"max_url_variants": MAX_URL_VARIANTS, "max_eval_depth": MAX_EVAL_DEPTH},
     }
@@ -272,6 +319,7 @@ def scan_frontend(
     if missing_root is not None:
         return FrontendUnavailable.from_problem(missing_root, [])
     walk_problems: list[Problem] = []
+    visible = list_repo_files(repo_root).files
     if files is None:
         files = iter_source_files(
             frontend_root,
@@ -280,7 +328,7 @@ def scan_frontend(
             walk_problems,
             stage=STAGE,
             generated_parent=frontend_root,
-            visible=list_repo_files(repo_root).files,
+            visible=visible,
         )
     if not toolchain.available:
         return FrontendUnavailable.from_problem(ts_bridge.incomplete_toolchain_problem(toolchain), walk_problems)
@@ -288,7 +336,13 @@ def scan_frontend(
         response = run_helper(
             toolchain,
             "routes",
-            routes_request(repo_root, frontend, files, propose_wrappers=propose_wrappers),
+            routes_request(
+                repo_root,
+                frontend,
+                files,
+                packages=declared_packages(repo_root, frontend.root, visible),
+                propose_wrappers=propose_wrappers,
+            ),
             timeout_s=ts_bridge.ROUTES_TIMEOUT_S,
         )
     except ts_bridge.ToolchainUnavailable as exc:

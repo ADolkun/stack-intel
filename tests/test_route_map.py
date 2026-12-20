@@ -927,9 +927,12 @@ RESOLUTION_FILES = {
 }
 
 
+PACKAGE_JSON = json.dumps({"dependencies": {"some-package": "^1.0.0"}})
+
+
 @pytest.fixture(scope="module")
 def resolution(scan_tree) -> Scan:
-    return scan_tree(base_tree(EXPORTED_CLIENTS, **RESOLUTION_FILES))
+    return scan_tree(base_tree(EXPORTED_CLIENTS, **RESOLUTION_FILES, **{"package.json": PACKAGE_JSON}))
 
 
 def _line(rel: str, snippet: str) -> int:
@@ -2734,6 +2737,127 @@ def test_a_preflight_or_a_default_url_inside_a_configured_client_is_reported(sca
     assert unread == [("frontend/lib/api.ts", 2), ("frontend/lib/download.ts", 3), ("frontend/lib/download.ts", 8)]
 
 
+DOWNLOAD_SPEC = ClientSpec(
+    kind="options",
+    module="frontend/lib/utils/download-export.ts",
+    export="downloadExport",
+    options_arg=0,
+    url_property="url",
+)
+OPTIONS_METHOD_USES = """\
+import { downloadExport } from "@/lib/utils/download-export";
+export const post = () => downloadExport({ url: "/squads/export", method: "POST" });
+export const spread = (extra: object) => downloadExport({ ...extra, url: "/squads/export" });
+export const plain = () => downloadExport({ url: "/squads/export" });
+export const viaParam = (verb: string) => downloadExport({ url: "/squads/export", method: verb });
+export class Exports {
+  private go(url: string, verb: string) {
+    return downloadExport({ url, method: verb });
+  }
+  private plainGo(url: string) {
+    return downloadExport({ url });
+  }
+  run() {
+    this.go("/squads/export", "POST");
+    this.plainGo("/squads/export");
+  }
+}
+"""
+OPTIONS_METHOD_LINES = {
+    "post": "export const post",
+    "spread": "export const spread",
+    "plain": "export const plain",
+    "viaParam": "export const viaParam",
+    "go": 'this.go("/squads/export", "POST")',
+    "plainGo": 'this.plainGo("/squads/export")',
+}
+
+
+def _options_method(scan: Scan, name: str) -> tuple[str, str]:
+    line = next(i + 1 for i, text in enumerate(OPTIONS_METHOD_USES.split("\n")) if OPTIONS_METHOD_LINES[name] in text)
+    rows = [c for c in scan.calls if c["file"] == "frontend/app/uses.ts" and c["line"] in {line, line - 6, line - 7}]
+    [call] = [c for c in rows if c["client"] == "downloadExport"]
+    return call["method"], call["method_source"]
+
+
+def _options_scan(scan_tree, method_property: str | None = None):
+    clients = (FETCH_SPEC, replace(DOWNLOAD_SPEC, method_property=method_property))
+    return scan_tree(base_tree(**{"app/uses.ts": OPTIONS_METHOD_USES}), replace(FRONTEND, clients=clients))
+
+
+def test_an_options_client_reads_no_method_it_cannot_know(scan_tree) -> None:
+    scan = _options_scan(scan_tree)
+    assert _options_method(scan, "post") == ("UNKNOWN", "unresolved")
+    assert _options_method(scan, "spread") == ("UNKNOWN", "unresolved")
+    assert _options_method(scan, "plain") == ("GET", "default")
+    assert _options_method(scan, "go") == ("UNKNOWN", "unresolved")
+    assert _options_method(scan, "plainGo") == ("GET", "default")
+    limits = scan.kinds("unresolved_http_method")
+    assert [lim.line for lim in limits if lim.file == "frontend/app/uses.ts"] == [2, 3, 5, 14]
+    assert all("method_property" in lim.message for lim in limits if lim.file == "frontend/app/uses.ts")
+
+
+def test_an_options_client_with_a_method_property_reads_the_method_from_it(scan_tree) -> None:
+    scan = _options_scan(scan_tree, method_property="method")
+    assert _options_method(scan, "post") == ("POST", "init")
+    assert _options_method(scan, "plain") == ("GET", "default")
+    assert _options_method(scan, "viaParam") == ("UNKNOWN", "unresolved")
+    assert _options_method(scan, "go") == ("POST", "init")
+
+
+OPTIONS_OWNER = """\
+import { downloadExport } from "./utils/download-export";
+export async function download(options: { url: string }): Promise<void> {
+  await downloadExport({ url: options.url, method: "POST" });
+}
+export async function plainDownload(options: { url: string }): Promise<void> {
+  await downloadExport({ url: options.url });
+}
+export async function spreadDownload(options: { url: string }, extra: object): Promise<void> {
+  await downloadExport({ ...extra, url: options.url });
+}
+"""
+
+
+def _owner_scan(scan_tree, inner: ClientSpec = DOWNLOAD_SPEC):
+    owners = tuple(
+        ClientSpec(
+            kind="options",
+            module="frontend/lib/download.ts",
+            export=export,
+            options_arg=0,
+            url_property="url",
+            default_method="GET",
+        )
+        for export in ("download", "plainDownload", "spreadDownload")
+    )
+    clients = (FETCH_SPEC, *owners, inner)
+    return scan_tree(base_tree(**{"lib/download.ts": OPTIONS_OWNER}), replace(FRONTEND, clients=clients))
+
+
+def test_an_options_call_that_sets_a_method_is_not_the_request_of_the_client_around_it(scan_tree) -> None:
+    scan = _owner_scan(scan_tree)
+    unread = sorted(p.line for p in scan.problems if p.file == "frontend/lib/download.ts" and p.category is not None)
+    assert unread == [3, 9]
+
+
+def test_a_base_url_without_paths_resolves_a_bare_import_as_typescript_5_did(scan_tree) -> None:
+    tsconfig = json.dumps({"compilerOptions": {"module": "esnext", "moduleResolution": "bundler", "baseUrl": "."}})
+    use = 'import { apiFetch } from "lib/api";\nexport const load = () => apiFetch("/api/items");\n'
+    scan = scan_tree({**base_tree(**{"app/use.ts": use}), "tsconfig.json": tsconfig}, FRONTEND)
+    assert scan.paths("app/use.ts", 2) == ["/api/items"]
+    assert not_resolved(scan) == []
+
+
+def test_an_options_call_that_reads_a_different_method_is_not_the_request_of_the_client_around_it(scan_tree) -> None:
+    scan = _owner_scan(scan_tree, replace(DOWNLOAD_SPEC, method_property="method"))
+    unread = sorted(p.line for p in scan.problems if p.file == "frontend/lib/download.ts" and p.category is not None)
+    assert unread == [3, 9]
+    scan = _owner_scan(scan_tree, replace(DOWNLOAD_SPEC, default_method="POST"))
+    unread = sorted(p.line for p in scan.problems if p.file == "frontend/lib/download.ts" and p.category is not None)
+    assert unread == [3, 6, 9]
+
+
 def test_prefixed_calls_inside_an_instance_written_as_an_object_stay_calls(scan_tree) -> None:
     api = (
         "export const api = {\n"
@@ -3452,11 +3576,11 @@ def test_a_public_method_called_on_a_typed_instance_is_read_there(scan_tree) -> 
     )
 
 
-def test_an_untyped_call_of_a_member_is_a_diagnostic_only_when_the_member_is_public(scan_tree) -> None:
+def test_an_untyped_call_of_a_member_is_a_diagnostic_also_when_the_member_is_private(scan_tree) -> None:
     public = scan_tree(items_tree(), ITEMS_FRONTEND)
     private = scan_tree(items_tree(ITEMS_TS.replace(*PRIVATE_REQUEST)), ITEMS_FRONTEND)
     assert [p.file for p in unparsed(public, "client_not_resolved")] == ["frontend/app/use.ts"]
-    assert private.kinds("unparsed_frontend_callsite") == []
+    assert [p.file for p in unparsed(private, "client_not_resolved")] == ["frontend/app/use.ts"]
     assert len(public.calls) == len(private.calls) == 2
 
 
@@ -3465,7 +3589,93 @@ def test_an_uncalled_untyped_reference_follows_the_same_rule(scan_tree) -> None:
     public = scan_tree(items_tree(**{"app/use.ts": use}), ITEMS_FRONTEND)
     private = scan_tree(items_tree(ITEMS_TS.replace(*PRIVATE_REQUEST), **{"app/use.ts": use}), ITEMS_FRONTEND)
     assert [p.file for p in unparsed(public, "client_not_resolved")] == ["frontend/app/use.ts"]
-    assert private.kinds("unparsed_frontend_callsite") == []
+    assert [p.file for p in unparsed(private, "client_not_resolved")] == ["frontend/app/use.ts"]
+
+
+def test_an_index_signature_whose_values_are_not_callable_is_no_client_call(scan_tree) -> None:
+    header = "interface Counts { [k: string]: number }\ninterface Loose { [k: string]: any }\n"
+    uses = {"counts": '(m: Counts) => m.request("/x")', "loose": '(m: Loose) => m.request("/x")'}
+    for source_ts in (ITEMS_TS, ITEMS_TS.replace(*PRIVATE_REQUEST)):
+        results = {}
+        for name, use in uses.items():
+            source = f"{header}export const probe = {use};\n"
+            scan = scan_tree(items_tree(source_ts, **{"app/use.ts": source}), ITEMS_FRONTEND)
+            results[name] = [p.file for p in unparsed(scan, "client_not_resolved")]
+        assert results == {"counts": [], "loose": ["frontend/app/use.ts"]}
+
+
+def test_a_private_member_called_through_any_or_a_type_with_an_index_signature_is_a_diagnostic(scan_tree) -> None:
+    uses = {
+        "any": '(x: any) => x.request("/x")',
+        "registry": '(reg: Registry) => reg.request("/x")',
+        "union": '(reg: Other | Registry) => reg.request("/x")',
+        "intersection": '(reg: Other & Registry) => reg["request"]("/x")',
+    }
+    header = "interface Registry { [k: string]: any }\nclass Other { other() {} }\n"
+    for name, use in uses.items():
+        source = f"{header}export const probe = {use};\n"
+        scan = scan_tree(items_tree(ITEMS_TS.replace(*PRIVATE_REQUEST), **{"app/use.ts": source}), ITEMS_FRONTEND)
+        assert [p.file for p in unparsed(scan, "client_not_resolved")] == ["frontend/app/use.ts"], name
+
+
+def test_a_private_member_called_on_a_known_type_without_it_is_another_objects(scan_tree) -> None:
+    use = 'class Other { other() {} }\nexport const probe = (o: Other) => o.request("/x");\n'
+    scan = scan_tree(items_tree(ITEMS_TS.replace(*PRIVATE_REQUEST), **{"app/use.ts": use}), ITEMS_FRONTEND)
+    assert scan.kinds("unparsed_frontend_callsite") == []
+
+
+def test_an_untyped_call_of_another_name_is_not_the_hash_private_clients(scan_tree) -> None:
+    scan = scan_tree(items_tree(HASH_TS), replace(FRONTEND, clients=(HASH_SPEC,)))
+    assert scan.kinds("unparsed_frontend_callsite") == []
+
+
+PRIVATE_GET_TS = """\
+export class ItemsClient {
+  async listItems() {
+    return this.get("/projects/p/items");
+  }
+  private async get(url: string, init?: RequestInit) {
+    return fetch(url, init);
+  }
+}
+"""
+PLATFORM_USES_TS = """\
+export const fromQuery = (q: string) => new URLSearchParams(q).get("x");
+export async function fromHeaders() {
+  const res = await fetch("/a");
+  return res.headers.get("x");
+}
+export const fromMap = (k: string) => new Map<string, string>().get(k);
+export const cast = (x: unknown) => (x as any).get("/x");
+"""
+
+
+def test_a_platform_value_calls_a_private_member_name_without_a_diagnostic(scan_tree) -> None:
+    spec = replace(ITEMS_SPEC, member="get")
+    scan = scan_tree(items_tree(PRIVATE_GET_TS, **{"app/use.ts": PLATFORM_USES_TS}), replace(FRONTEND, clients=(spec,)))
+    assert [(p.file, p.line) for p in unparsed(scan, "client_not_resolved")] == [("frontend/app/use.ts", 7)]
+
+
+UNKNOWN_PLATFORM_USES_TS = """\
+export const boxed = (x: unknown) => Object(x).get("/c");
+export async function awaited() {
+  return (await new Promise<any>((resolve) => resolve(1))).get("/d");
+}
+export async function awaitedResponse() {
+  const res = await new Promise<Response>((resolve) => resolve(new Response()));
+  return res.headers.get("x");
+}
+"""
+
+
+def test_a_value_made_by_object_or_an_awaited_promise_of_any_is_not_a_platform_value(scan_tree) -> None:
+    spec = replace(ITEMS_SPEC, member="get")
+    tree = items_tree(PRIVATE_GET_TS, **{"app/use.ts": UNKNOWN_PLATFORM_USES_TS})
+    scan = scan_tree(tree, replace(FRONTEND, clients=(spec,)))
+    assert [(p.file, p.line) for p in unparsed(scan, "client_not_resolved")] == [
+        ("frontend/app/use.ts", 1),
+        ("frontend/app/use.ts", 3),
+    ]
 
 
 HASH_SPEC = replace(ITEMS_SPEC, member="#request")
@@ -3647,8 +3857,29 @@ def test_a_subclass_through_an_opaque_base_refuses_the_field_client(scan_tree, b
 
 def test_a_value_use_of_a_client_without_an_opaque_base_keeps_the_rows(scan_tree) -> None:
     registry = sub_file(REGISTRY, "../lib/items")
-    scan = scan_tree(items_tree(**{"app/registry.ts": registry, "app/views.ts": PACKAGE_BASES}), ITEMS_FRONTEND)
+    files = {
+        "app/registry.ts": registry,
+        "app/views.ts": PACKAGE_BASES,
+        "package.json": json.dumps({"dependencies": {"react": "^19.0.0"}}),
+    }
+    scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
     assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
+
+
+BASE_URL_TSCONFIG = json.dumps({"compilerOptions": {"module": "esnext", "moduleResolution": "bundler", "baseUrl": "."}})
+
+
+def test_a_declared_package_stays_a_package_when_a_base_url_is_the_only_mapping(scan_tree) -> None:
+    manifest = json.dumps({"dependencies": {"react": "^19.0.0", "lodash": "^4.0.0"}})
+    files = {
+        "tsconfig.json": BASE_URL_TSCONFIG,
+        "package.json": manifest,
+        "app/views.ts": PACKAGE_BASES,
+        "app/get.ts": 'import { request } from "lodash";\nexport const probe = () => request("/x");\n',
+    }
+    scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
+    assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
+    assert [f for f, _ in not_resolved(scan) if f != "frontend/app/use.ts"] == []
 
 
 GLOBAL_ASSIGN = "(globalThis as any).ClientBase = ItemsClient;\n"
@@ -3695,16 +3926,91 @@ def test_a_base_declared_nowhere_is_opaque(scan_tree) -> None:
 
 
 @pytest.mark.parametrize(
-    ("specifier", "opaque"), [("@/lib/missing-base", True), ("missing-package", False), ("./missing-base", True)]
+    ("specifier", "declared", "opaque"),
+    [
+        ("@/lib/missing-base", True, True),
+        ("missing-package", True, False),
+        ("missing-package", False, True),
+        ("./missing-base", True, True),
+    ],
 )
-def test_an_unresolved_import_is_a_package_unless_a_paths_pattern_or_a_relative_path_names_it(
-    scan_tree, specifier: str, opaque: bool
+def test_an_unresolved_import_is_a_package_only_when_declared_and_no_paths_pattern_or_relative_path_names_it(
+    scan_tree, specifier: str, declared: bool, opaque: bool
 ) -> None:
     base = f'import {{ Base }} from "{specifier}";\nexport class Sub extends Base {{}}\n'
     files = {"app/registry.ts": sub_file(REGISTRY, "../lib/items"), "app/sub.ts": base}
+    if declared:
+        files["package.json"] = json.dumps({"dependencies": {"missing-package": "^1.0.0"}})
     scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
     assert (scan.calls == []) is opaque
     assert (reported(scan) == [("frontend/app/registry.ts", 3)]) is opaque
+
+
+def _import_use(scan_tree, specifier: str, **manifests: str) -> Scan:
+    use = f'import {{ apiJson }} from "{specifier}";\nexport const e = () => apiJson("/external");\n'
+    return scan_tree(base_tree(**{"app/use.ts": use, **manifests}))
+
+
+def _use_problems(scan: Scan) -> list[str]:
+    return [p.kind for p in scan.problems if p.file == "frontend/app/use.ts"]
+
+
+def _manifest(**dependencies: str) -> str:
+    return json.dumps({"dependencies": dependencies})
+
+
+def test_a_client_name_imported_from_an_undeclared_specifier_is_not_resolved(scan_tree) -> None:
+    scan = _import_use(scan_tree, "ui-kit")
+    assert scan.at("app/use.ts", 2) == []
+    assert _use_problems(scan) == ["unparsed_frontend_callsite"]
+    [problem] = [p for p in scan.problems if p.file == "frontend/app/use.ts"]
+    assert "(client_not_resolved)" in problem.message
+
+
+@pytest.mark.parametrize(
+    "manifests",
+    [
+        {"package.json": _manifest(**{"ui-kit": "^1.0.0"})},
+        {"../package.json": _manifest(**{"ui-kit": "^1.0.0"})},
+        {"package.json": json.dumps({"devDependencies": {"ui-kit": "^1.0.0"}})},
+    ],
+)
+def test_a_client_name_imported_from_a_declared_package_is_never_a_client(scan_tree, manifests: dict) -> None:
+    scan = _import_use(scan_tree, "ui-kit", **manifests)
+    assert scan.at("app/use.ts", 2) == [] and _use_problems(scan) == []
+
+
+@pytest.mark.parametrize(
+    "manifests",
+    [
+        {"package.json": _manifest(**{"ui-kit": "workspace:*"})},
+        {"package.json": _manifest(**{"ui-kit": "file:../ui-kit"})},
+        {
+            "package.json": _manifest(**{"ui-kit": "^1.0.0"}),
+            "../packages/ui-kit/package.json": json.dumps({"name": "ui-kit"}),
+        },
+    ],
+)
+def test_a_workspace_or_local_dependency_is_not_a_package(scan_tree, manifests: dict) -> None:
+    scan = _import_use(scan_tree, "ui-kit", **manifests)
+    assert scan.at("app/use.ts", 2) == [] and _use_problems(scan) == ["unparsed_frontend_callsite"]
+
+
+def test_only_a_node_specifier_is_a_built_in(scan_tree) -> None:
+    assert _use_problems(_import_use(scan_tree, "node:fs")) == []
+    assert _use_problems(_import_use(scan_tree, "events")) == ["unparsed_frontend_callsite"]
+    declared = _import_use(scan_tree, "events", **{"package.json": _manifest(events="^3.0.0")})
+    assert _use_problems(declared) == []
+
+
+def test_a_jsx_component_imported_from_an_undeclared_specifier_is_an_untied_site(scan_tree) -> None:
+    button = _DL + "export function Btn({ path }: { path: string }) {\n" + _CLICK + "}\n"
+    site = 'import { Btn } from "ui-kit";\nexport const S = () => <Btn path="/x" />;\n'
+    tree = {"components/Btn.tsx": button, "app/site.tsx": site}
+    undeclared = scan_tree(base_tree(**tree))
+    declared = scan_tree(base_tree(**tree, **{"package.json": _manifest(**{"ui-kit": "^1.0.0"})}))
+    assert [p.line for p in undeclared.kinds("unresolved_prop_value")] == [2]
+    assert declared.kinds("unresolved_prop_value") == []
 
 
 def test_a_value_use_of_a_client_beside_an_opaque_base_refuses_it(scan_tree) -> None:
@@ -3760,6 +4066,303 @@ def test_a_literal_this_key_is_not_a_dynamic_member(scan_tree) -> None:
     items = DYNAMIC_TS.replace("this[name]", 'this["request"]')
     scan = scan_tree(items_tree(items), ITEMS_FRONTEND)
     assert unparsed(scan, "dynamic_member") == []
+
+
+# ── JavaScript without a tsconfig ────────────────────────────────────────
+
+JS_FRONTEND = replace(FRONTEND, tsconfig=None, clients=(FETCH_SPEC,))
+
+
+def js_tree(**files: str) -> dict[str, str]:
+    return dict(files)
+
+
+def not_resolved(scan: Scan) -> list[tuple[str | None, int | None]]:
+    return sorted((p.file, p.line) for p in unparsed(scan, "client_not_resolved"))
+
+
+def test_javascript_files_are_read_without_a_tsconfig(scan_tree) -> None:
+    app = (
+        'const BASE = "/api";\n'
+        "export function App() {\n"
+        '  fetch("/api/items");\n'
+        "  fetch(`${BASE}/users`);\n"
+        "  return <div />;\n}\n"
+    )
+    users = 'export function Users() {\n  fetch("/api/users");\n  return <ul />;\n}\n'
+    legacy = (
+        'var LEGACY = "/api/legacy";\n'
+        "export function load() { return fetch(LEGACY); }\n"
+        'const { PATH } = require("./config");\n'
+        "export function required() { return fetch(PATH); }\n"
+    )
+    config = 'module.exports = { PATH: "/api/required" };\n'
+    scan = scan_tree(
+        js_tree(**{"app/App.jsx": app, "app/Users.js": users, "app/legacy.cjs": legacy, "app/config.cjs": config}),
+        JS_FRONTEND,
+    )
+    assert scan.paths("app/App.jsx", 3) == ["/api/items"]
+    assert scan.paths("app/App.jsx", 4) == ["/api/users"]
+    assert scan.paths("app/Users.js", 2) == ["/api/users"]
+    static = [p for p in scan.kinds("unresolved_frontend_path") if "(url_not_static)" in p.message]
+    assert sorted((p.file, p.line) for p in static) == [("frontend/app/legacy.cjs", 2), ("frontend/app/legacy.cjs", 4)]
+
+
+def test_a_call_client_exported_with_module_exports_is_one_row_or_one_diagnostic(scan_tree) -> None:
+    clients = (
+        FETCH_SPEC,
+        ClientSpec(kind="call", module="frontend/lib/api.js", export="apiJson", url_arg=0, init_arg=1),
+    )
+    api = "async function apiJson(url, init) {\n  return fetch(url, init);\n}\nmodule.exports = { apiJson };\n"
+    use = 'const { apiJson } = require("../lib/api");\nexport const load = () => apiJson("/api/items");\n'
+    scan = scan_tree(js_tree(**{"lib/api.js": api, "app/use.js": use}), replace(JS_FRONTEND, clients=clients))
+    at_call = scan.at("app/use.js", 2)
+    diagnostics = [p for p in scan.problems if (p.file, p.line) == ("frontend/app/use.js", 2)]
+    assert len(at_call) + len(diagnostics) == 1
+    assert [c["method"] for c in at_call] == ["GET"] and scan.paths("app/use.js", 2) == ["/api/items"]
+
+
+APIJSON_CLIENTS = (
+    FETCH_SPEC,
+    ClientSpec(kind="call", module="frontend/lib/api.js", export="apiJson", url_arg=0, init_arg=1),
+)
+APIJSON_USE = 'const { apiJson } = require("../lib/api");\nexport const load = () => apiJson("/api/items");\n'
+
+
+def _apijson_scan(scan_tree, exports: str):
+    api = f"async function apiJson(url, init) {{\n  return fetch(url, init);\n}}\n{exports}"
+    tree = js_tree(**{"lib/api.js": api, "app/use.js": APIJSON_USE})
+    return scan_tree(tree, replace(JS_FRONTEND, clients=APIJSON_CLIENTS))
+
+
+def test_a_longhand_module_exports_property_is_one_row(scan_tree) -> None:
+    scan = _apijson_scan(scan_tree, "module.exports = { apiJson: apiJson };\n")
+    diagnostics = [p for p in scan.problems if (p.file, p.line) == ("frontend/app/use.js", 2)]
+    assert len(scan.at("app/use.js", 2)) + len(diagnostics) == 1
+    assert scan.paths("app/use.js", 2) == ["/api/items"]
+
+
+def test_a_module_exports_assigned_again_proves_no_property(scan_tree) -> None:
+    exports = "module.exports = { apiJson };\nmodule.exports = { apiJson: (url) => fetch('/other') };\n"
+    scan = _apijson_scan(scan_tree, exports)
+    assert scan.at("app/use.js", 2) == []
+    assert not_resolved(scan) == [("frontend/app/use.js", 2)]
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        "Object.assign(module.exports, { apiJson: (url) => fetch('/other') });",
+        "Object.defineProperty(module.exports, 'apiJson', { value: (url) => fetch('/other') });",
+        "module.exports.apiJson = (url) => fetch('/other');",
+        "module.exports['apiJson'] = (url) => fetch('/other');",
+        "exports.apiJson = (url) => fetch('/other');",
+    ],
+)
+def test_any_other_use_of_module_exports_proves_no_property(scan_tree, later: str) -> None:
+    scan = _apijson_scan(scan_tree, f"module.exports = {{ apiJson }};\n{later}\n")
+    assert scan.at("app/use.js", 2) == []
+    assert [(f, n) for f, n in not_resolved(scan) if f == "frontend/app/use.js"] == [("frontend/app/use.js", 2)]
+
+
+def test_a_module_exports_shorthand_is_not_an_uncalled_reference(scan_tree) -> None:
+    for exports in ("module.exports = { apiJson };\n", "module.exports = { apiJson: apiJson };\n"):
+        scan = _apijson_scan(scan_tree, exports)
+        assert [p for p in scan.problems if p.file == "frontend/lib/api.js"] == []
+
+
+def test_a_shorthand_property_of_a_reassigned_object_proves_no_client(scan_tree) -> None:
+    clients = (FETCH_SPEC, ClientSpec(kind="call", module="frontend/lib/api.ts", export="apiFetch", url_arg=0))
+    api = "export function apiFetch(url: string) {\n  return fetch(url);\n}\n"
+    use = (
+        'import { apiFetch } from "../lib/api";\n'
+        "let p = { apiFetch };\n"
+        'p = { apiFetch: (u: string) => fetch("/other") };\n'
+        'export const load = () => p.apiFetch("/p");\n'
+    )
+    scan = scan_tree(
+        {"tsconfig.json": TSCONFIG, "lib/api.ts": api, "app/use.ts": use}, replace(FRONTEND, clients=clients)
+    )
+    assert [c for c in scan.at("app/use.ts", 4) if c["client"] == "apiFetch"] == []
+
+
+JS_ITEMS_SPEC = replace(ITEMS_SPEC, module="frontend/lib/items.js")
+JS_ITEMS_FRONTEND = replace(JS_FRONTEND, clients=(JS_ITEMS_SPEC,))
+JS_ITEMS = """\
+export class ItemsClient {
+  async listItems() {
+    return this.request("/projects/p/items");
+  }
+  async request(url, init) {
+    return fetch(url, init);
+  }
+}
+export const shared = new ItemsClient();
+"""
+JS_DEFAULT = 'import { ItemsClient } from "./items";\nexport default new ItemsClient();\n'
+
+
+def js_items_tree(items: str = JS_ITEMS, **files: str) -> dict[str, str]:
+    return {"lib/items.js": items, **files}
+
+
+def test_a_method_client_in_javascript_counts_through_this_or_a_const_made_by_new(scan_tree) -> None:
+    use = (
+        'import { ItemsClient, shared } from "../lib/items";\n'
+        'import api from "../lib/default";\n'
+        "export function own() {\n"
+        "  const c = new ItemsClient();\n"
+        '  return c.request("/own");\n}\n'
+        'export const viaShared = () => shared.request("/shared");\n'
+        'export const viaDefault = () => api.request("/default");\n'
+    )
+    scan = scan_tree(js_items_tree(**{"lib/default.js": JS_DEFAULT, "app/use.js": use}), JS_ITEMS_FRONTEND)
+    assert scan.paths("lib/items.js", 3) == ["/projects/p/items"]
+    assert scan.paths("app/use.js", 5) == ["/own"]
+    assert scan.paths("app/use.js", 7) == ["/shared"]
+    assert scan.paths("app/use.js", 8) == ["/default"]
+    assert not_resolved(scan) == []
+
+
+def test_javascript_types_prove_no_receiver_of_a_method_client(scan_tree) -> None:
+    use = (
+        'import { ItemsClient } from "../lib/items";\n'
+        'export const bare = (x) => x.request("/bare");\n'
+        "/** @param {ItemsClient} c */\n"
+        'export const typed = (c) => c.request("/typed");\n'
+        "export class Holder {\n"
+        "  constructor(api) {\n"
+        "    /** @type {ItemsClient} */\n"
+        "    this.api = api;\n  }\n"
+        "  load() {\n"
+        '    return this.api.request("/held");\n  }\n}\n'
+        "/** @typedef {{ api: ItemsClient }} Deps */\n"
+        "/** @param {Deps} deps */\n"
+        'export const viaDeps = (deps) => deps.api.request("/deps");\n'
+    )
+    scan = scan_tree(js_items_tree(**{"app/use.js": use}), JS_ITEMS_FRONTEND)
+    assert not_resolved(scan) == [("frontend/app/use.js", n) for n in (2, 4, 11, 16)]
+    assert [c["file"] for c in scan.calls] == ["frontend/lib/items.js"]
+
+
+def test_a_type_only_jsdoc_in_a_javascript_declaration_gives_proves_no_receiver_to_typescript(scan_tree) -> None:
+    made = (
+        'import { ItemsClient } from "./items";\n'
+        "/** @returns {ItemsClient} */\n"
+        "export function make() {\n  return { request: (url) => fetch(url) };\n}\n"
+        "/** @type {ItemsClient} */\n"
+        "export const typed = { request: (url) => fetch(url) };\n"
+        "export const plain = new ItemsClient();\n"
+        "export function cast(o) {\n  return /** @type {ItemsClient} */ (o);\n}\n"
+        "export function build() {\n  return new ItemsClient();\n}\n"
+    )
+    use = (
+        'import { make, typed, plain, cast, build } from "../lib/made";\n'
+        'export const a = () => make().request("/a");\n'
+        'export const b = () => typed.request("/b");\n'
+        "export const c = () => {\n  const held = make();\n"
+        '  return held.request("/c");\n};\n'
+        'export const d = () => plain.request("/d");\n'
+        'export const e = () => cast(plain).request("/e");\n'
+        'export const f = () => build().request("/f");\n'
+    )
+    scan = scan_tree(js_items_tree(**{"lib/made.js": made, "app/use.ts": use}), JS_ITEMS_FRONTEND)
+    assert not_resolved(scan) == [("frontend/app/use.ts", n) for n in (2, 3, 6, 9)]
+    assert scan.paths("app/use.ts", 8) == ["/d"]
+    assert scan.paths("app/use.ts", 10) == ["/f"]
+
+
+def test_a_function_returning_new_proves_a_receiver_only_for_a_class_it_names(scan_tree) -> None:
+    made = (
+        'import { ItemsClient } from "./items";\n'
+        "class Other {\n  request(url) {}\n}\n"
+        "export function reassigned() {\n  let K = ItemsClient;\n  K = Other;\n  return new K();\n}\n"
+        "/** @type {typeof ItemsClient} */\nconst Typed = Other;\n"
+        "export function typed() {\n  return new Typed();\n}\n"
+        "export function chosen(c) {\n  return new (c ? ItemsClient : Other)();\n}\n"
+        "export const arrow = () => new ItemsClient();\n"
+        "export async function later() {\n  return new ItemsClient();\n}\n"
+    )
+    names = ("reassigned", "typed", "chosen", "arrow", "later")
+    use = f'import {{ {", ".join(names)} }} from "../lib/made";\n' + "".join(
+        f'export const use_{n} = () => {n}().request("/{n}");\n' for n in names
+    )
+    scan = scan_tree(js_items_tree(**{"lib/made.js": made, "app/use.ts": use}), JS_ITEMS_FRONTEND)
+    assert scan.paths("app/use.ts", 5) == ["/arrow"]
+    assert [n for f, n in not_resolved(scan) if f == "frontend/app/use.ts"] == [2, 3, 4, 6]
+
+
+OTHER_TS = ITEMS_TS.replace("ItemsClient", "Other")
+
+
+def test_a_receiver_that_may_be_another_class_is_no_client_call(scan_tree) -> None:
+    use = (
+        'import { ItemsClient } from "../lib/items";\nimport { Other } from "../lib/other";\n'
+        'export const union = (c: boolean) => new (c ? ItemsClient : Other)().request("/union");\n'
+        'export const typed = (r: ItemsClient | Other) => r.request("/typed");\n'
+        'export const maybe = (r?: ItemsClient | null) => r?.request("/maybe");\n'
+        'export const only = (r: ItemsClient) => r.request("/only");\n'
+    )
+    scan = scan_tree(items_tree(**{"lib/other.ts": OTHER_TS, "app/uses.ts": use}), ITEMS_FRONTEND)
+    assert [n for f, n in not_resolved(scan) if f == "frontend/app/uses.ts"] == [3, 4]
+    assert scan.paths("app/uses.ts", 5) == ["/maybe"]
+    assert scan.paths("app/uses.ts", 6) == ["/only"]
+
+
+def test_a_javascript_receiver_that_may_be_another_class_is_no_client_call(scan_tree) -> None:
+    other = "export class Other {\n  request(url) {\n    return fetch(url);\n  }\n}\n"
+    use = (
+        'import { ItemsClient } from "../lib/items";\nimport { Other } from "../lib/other";\n'
+        "export function pick(cond) {\n  const mixed = cond ? new ItemsClient() : new Other();\n"
+        '  return mixed.request("/mixed");\n}\n'
+        'export function own() {\n  const c = new ItemsClient();\n  return c.request("/own");\n}\n'
+    )
+    scan = scan_tree(js_items_tree(**{"lib/other.js": other, "app/use.js": use}), JS_ITEMS_FRONTEND)
+    assert [n for f, n in not_resolved(scan) if f == "frontend/app/use.js"] == [5]
+    assert scan.paths("app/use.js", 9) == ["/own"]
+
+
+def test_a_prototype_assignment_in_javascript_is_a_reference_to_the_client(scan_tree) -> None:
+    use = 'import { ItemsClient } from "../lib/items";\nItemsClient.prototype.request = function (url) {};\n'
+    scan = scan_tree(js_items_tree(**{"app/patch.js": use}), JS_ITEMS_FRONTEND)
+    assert [p.file for p in unparsed(scan, "client_reference_not_called")] == ["frontend/app/patch.js"]
+
+
+def test_a_jsdoc_private_member_is_public(scan_tree) -> None:
+    private = JS_ITEMS.replace("  async request(", "  /** @private */\n  async request(")
+    use = 'export const probe = (x) => x.request("/x");\n'
+    scan = scan_tree(js_items_tree(private, **{"app/use.js": use}), JS_ITEMS_FRONTEND)
+    assert not_resolved(scan) == [("frontend/app/use.js", 1)]
+
+
+def test_a_jsdoc_readonly_field_is_no_proof(scan_tree) -> None:
+    fields = """\
+export class ItemsClient {
+  /** @readonly */
+  itemsUrl;
+  constructor(projectId) {
+    this.itemsUrl = `/projects/${projectId}/items`;
+  }
+  async getItem(id) {
+    return this.request(`${this.itemsUrl}/${id}`);
+  }
+  async request(url, init) {
+    return fetch(url, init);
+  }
+}
+"""
+    hashed = fields.replace("/** @readonly */\n  itemsUrl;", "#itemsUrl;").replace("this.itemsUrl", "this.#itemsUrl")
+    control = scan_tree(js_items_tree(hashed), JS_ITEMS_FRONTEND)
+    assert [c["function"] for c in control.calls] == ["getItem"] and not_static(control) == []
+    scan = scan_tree(js_items_tree(fields), JS_ITEMS_FRONTEND)
+    assert scan.calls == [] and not_static(scan) == [8]
+
+
+def test_a_private_typescript_member_called_from_javascript_is_not_resolved(scan_tree) -> None:
+    items = ITEMS_TS.replace(*PRIVATE_REQUEST)
+    use = 'export const probe = (x) => x.request("/x");\n'
+    scan = scan_tree({"lib/items.ts": items, "app/use.js": use}, replace(JS_FRONTEND, clients=(ITEMS_SPEC,)))
+    assert not_resolved(scan) == [("frontend/app/use.js", 1)]
 
 
 # ── Method clients: fields ───────────────────────────────────────────────
