@@ -389,7 +389,7 @@ def test_link_into_uninitialized_submodule_is_not_checked(tmp_path: Path) -> Non
         ("`app.py`", []),
         ("`application/json`", []),
         ("`https://example.com/a.py`", []),
-        ("`~/.config/tool/settings.json`", []),
+        ("`~/.config/tool/settings.json`", [("~/.config/tool/settings.json", "not_checked", None)]),
         ("`/var/lib/postgresql/x.py`", []),
     ],
 )

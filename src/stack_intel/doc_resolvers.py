@@ -78,6 +78,8 @@ from stack_intel.doc_rules import (
     FRAMEWORK_PATHS,
     GO_EXTENSIONS,
     GO_FILE_NAMES,
+    HOME_OTHER_USER,
+    HOME_UNMAPPED,
     KNOWN_EXTENSIONS,
     KNOWN_FILE_NAMES,
     NO_BINDINGS,
@@ -167,6 +169,7 @@ PYPROJECT = "pyproject.toml"
 _INDEX_NAMES: tuple[str, ...] = ("readme.md", "index.md")
 # A bracket may be a glob class, as `fnmatch` reads it (`_class_reading`); the literal reading comes first.
 # A bracket holds no `[`, so a run of `[` is scanned once, not once per bracket.
+_OTHER_USER_HOME_RE = re.compile(r"~[A-Za-z_][A-Za-z0-9_.-]*/")
 _GLOB_CHARS = re.compile(r"\[[^\]/\[]+\]|[*?]")
 _CLASS_RE = re.compile(r"\[[^\]/\[]+\]")
 _SAID_REMOVED = "the sentence says it was removed, and git history shows it"
@@ -372,6 +375,8 @@ class Draft:
     prose_span: str | None = None
     # The untracked files a `not_checked` verdict says may satisfy the reference (`untracked_files_text`).
     untracked: tuple[str, ...] = ()
+    # The `[docs.home_paths]` entry (key, directory) a `~/` path was read through.
+    home: tuple[str, str] | None = None
 
     def set_untracked(self, files: Iterable[str], verb: str) -> Draft:
         self.untracked = tuple(sorted(set(files)))
@@ -1124,6 +1129,92 @@ class PathResolver:
             return draft
         return mark_missing(self.ctx, draft, [path], f"{path} does not exist")
 
+    def _home_path(self, doc: str, token: str, form: PathForm, line: int, context: str) -> Draft | None:
+        """A ``~/`` path a ``[docs.home_paths]`` key maps: the repository path under the key's directory,
+        read from the root alone (the shell's directory, the doc's and a skill's play no part, and no
+        tail matches). One no key maps, or ``~name/``, is ``not_checked``: nothing reads ``HOME``. None when
+        what follows is not path-shaped, or the token is a bare key."""
+        entry = self.ctx.config.home_key(token)
+        if entry is None:
+            return self._unmapped_home_path(doc, token, line, context)
+        key, value = entry
+        parsed = split_path_token(token[len(key) + 1 :], self.ctx.extensions, self.ctx.file_names)
+        if parsed is None:
+            return None
+        rest = parsed.path
+        joined = rest if value == "." else f"{value}/{rest}"
+        path = posixpath.normpath(joined) + ("/" if joined.endswith("/") else "")
+        draft = Draft(doc, line, "path", token, context, target=path, home=entry)
+        if form != "span" and (unread := self._home_unread(form, rest, value)) is not None:
+            if unread == "none":
+                return None
+            return draft.set("skipped", "its first directory is not in the repository", checked=False)
+        if is_placeholder_path(rest):
+            return draft.set("skipped", "placeholder", checked=False)
+        if ".." in rest.split("/"):
+            return draft.set(
+                "not_checked",
+                "the shell reads .. after a home path from the real home directory, not from this repository",
+                checked=False,
+            )
+        if "|" in rest:
+            return draft.set("not_checked", "a | may join alternatives, which the check does not read", checked=False)
+        expansions = expand_braces(path)
+        if expansions is None:
+            return draft.set("skipped", "a brace pattern with too many alternatives", checked=False)
+        if len(expansions) > 1 or _is_pattern(path):
+            return self._home_pattern(draft, expansions)
+        if (found := self._exact(path)) is not None:
+            draft.target = found
+            return draft
+        if (why := self._built_output(path)) is not None and not self._belongs_here(draft, token):
+            return draft.set("not_checked", why, checked=False)
+        return mark_missing(self.ctx, draft, [path], f"{path} does not exist", example_of=rest)
+
+    def _home_unread(self, form: PathForm, rest: str, value: str) -> Literal["none", "skip"] | None:
+        """What ``classify`` does with the same path written from the root, in a fence or a command, whose
+        lines also name files they write: nothing unless the path lies under a directory the repository
+        has (``"none"``: no reference; ``"skip"``: skipped). None: the path is checked."""
+        first = rest.partition("/")[0]
+        if "/" not in rest or (form == "fence" and first == ".."):
+            return "none"
+        if first == ".." or ("" if value == "." else value + "/") + first in self.ctx.repo.dirs:
+            return None
+        return "skip" if form == "command" and has_known_extension(rest, self.ctx.extensions) else "none"
+
+    def _unmapped_home_path(self, doc: str, token: str, line: int, context: str) -> Draft | None:
+        if token.startswith("~/"):
+            rest, why = token[2:], HOME_UNMAPPED
+            if any(token.rstrip("/") == key for key, _ in self.ctx.config.home_paths):
+                return None
+        elif (other := _OTHER_USER_HOME_RE.match(token)) is not None:
+            rest, why = token[other.end() :], HOME_OTHER_USER
+        else:
+            return None
+        if split_path_token(rest, self.ctx.extensions, self.ctx.file_names) is None:
+            return None
+        return Draft(doc, line, "path", token, context).set("not_checked", why, checked=False)
+
+    def _home_pattern(self, draft: Draft, expansions: Sequence[str]) -> Draft:
+        """``ok`` when every brace alternative exists and a glob matches a file; else ``not_checked``, as a
+        pattern the check cannot enumerate is never proof that a file is missing."""
+        literal = [e for e in expansions if not _is_pattern(e)]
+        patterns = [e for e in expansions if _is_pattern(e)]
+        groups = [[e] for e in literal] + ([patterns] if patterns else [])
+        for group in groups:
+            if any(len(e) > MAX_GLOB_LENGTH for e in group):
+                break
+            found = next(
+                (hit for e in group if (hit := self._first_match(e) if _is_pattern(e) else self._exact(e))), None
+            )
+            if found is None:
+                break
+            if len(groups) == 1:
+                draft.target = found
+        else:
+            return draft
+        return draft.set("not_checked", "a pattern after a home path is not resolved", checked=False)
+
     def _written(self, draft: Draft, token: str) -> set[str]:
         parsed = split_path_token(token, self.ctx.extensions, self.ctx.file_names)
         written = posixpath.normpath(parsed.path) if parsed is not None else None
@@ -1169,7 +1260,7 @@ class PathResolver:
         suffix, when it is not and never was a file or directory of this repository, history read in
         any letter case (``_belongs_here``)."""
         parsed = split_path_token(draft.text, self.ctx.extensions, self.ctx.file_names)
-        if parsed is None or self._belongs_here(draft, draft.text, any_case=True):
+        if draft.home is not None or parsed is None or self._belongs_here(draft, draft.text, any_case=True):
             return None
         return parsed.path.rstrip("/") or None
 
@@ -1329,6 +1420,8 @@ class PathResolver:
         *,
         command_word: bool,
     ) -> Draft | None:
+        if token.startswith("~"):
+            return self._home_path(doc, token, form, line, context)
         # In a command, `./x` is relative to the shell's directory, not the doc.
         relative = form == "span" and token.lstrip("\"'`([").startswith("./")
         script = command_word and token.startswith("./")
@@ -1630,6 +1723,15 @@ class PathResolver:
             if _is_pattern(full) and (hit := self._first_match(full)) is not None:
                 return hit, tries
         return None, tries
+
+    def _exact(self, path: str) -> str | None:
+        """``path`` when git sees it as written (a trailing ``/``: a directory), read through a tracked
+        symlink it looks into; no ``path_variants``, so ``scripts/run`` is not ``scripts/run.py``."""
+        repo = self.ctx.repo
+        if (path.rstrip("/") in repo.dirs) if path.endswith("/") else repo.exists(path):
+            return path.rstrip("/")
+        reached = repo.through_symlink(path)
+        return self._exact(reached) if isinstance(reached, str) else None
 
     def _existing(self, path: str) -> str | None:
         """The git-visible path ``path`` names (a trailing ``/``: a directory), the first of its

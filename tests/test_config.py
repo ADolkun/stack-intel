@@ -95,6 +95,77 @@ def test_docs_without_reachability_has_no_orphan_check() -> None:
     assert cfg.docs.reachability is None and cfg.docs.route_prefixes == () and cfg.docs.rules == ()
 
 
+HOME_PATHS = '\n[docs]\n[docs.home_paths]\n"~/code/sample" = "."\n"~/.config/sample/rules" = "./rules/"\n'
+
+
+def test_home_paths_are_read_in_file_order_and_need_no_scope() -> None:
+    cfg = parse(MINIMAL_CONFIG + HOME_PATHS)
+    assert cfg.docs is not None
+    assert cfg.docs.home_paths == (("~/code/sample", "."), ("~/.config/sample/rules", "rules"))
+    assert cfg.docs.scope == ()
+
+
+def test_docs_without_home_paths_have_none() -> None:
+    cfg = parse(MINIMAL_CONFIG + '\n[docs]\nscope = ["a.md"]\n')
+    assert cfg.docs is not None and cfg.docs.home_paths == ()
+
+
+def test_home_paths_survive_render_and_parse() -> None:
+    parsed = parse(MINIMAL_CONFIG + '\n[docs]\nscope = ["a.md"]\n' + HOME_PATHS.replace("[docs]\n", "", 1))
+    rendered = config_text.render(parsed)
+    assert parse(rendered) == parsed
+    assert '[docs.home_paths]\n"~/code/sample" = "."\n"~/.config/sample/rules" = "rules"' in rendered
+
+
+@pytest.mark.parametrize(
+    ("entry", "reason"),
+    [
+        ('"code/sample" = "."', "'code/sample' in 'home_paths' of [docs] must start with '~/'"),
+        ('"~/" = "."', "'~/' in 'home_paths' of [docs] must start with '~/'"),
+        ('"~" = "."', "'~' in 'home_paths' of [docs] must start with '~/'"),
+        ('"~/code/sample/" = "."', "'~/code/sample/' in 'home_paths'"),
+        ('"~//sample" = "."', "'~//sample' in 'home_paths'"),
+        ('"~/./sample" = "."', "'~/./sample' in 'home_paths'"),
+        ('"~/code/../sample" = "."', "'~/code/../sample' in 'home_paths'"),
+        ('"~/code/*" = "."', "'~/code/*' in 'home_paths'"),
+        ('"~/code/{a,b}" = "."', "'~/code/{a,b}' in 'home_paths'"),
+        ('"~/code/$X" = "."', "'~/code/$X' in 'home_paths'"),
+        ('"~/code/s?" = "."', "'~/code/s?' in 'home_paths'"),
+        ('"~/code/[a]" = "."', "'~/code/[a]' in 'home_paths'"),
+        ('"~/code\\\\sample" = "."', "in 'home_paths' of [docs] must start with '~/'"),
+        ('"~/code/sample" = 1', "'~/code/sample' in 'home_paths' of [docs] must be a repository directory"),
+        ('"~/code/sample" = ""', "'~/code/sample' in 'home_paths' of [docs] must be a repository directory"),
+        ('"~/code/sample" = "/abs"', "'~/code/sample' in 'home_paths' of [docs] must be a repository-relative"),
+        ('"~/code/sample" = "../up"', "'~/code/sample' in 'home_paths' of [docs] must be a repository-relative"),
+        ('"~/code/sample" = "a\\\\b"', "'~/code/sample' in 'home_paths' of [docs] must be a repository-relative"),
+    ],
+)
+def test_home_paths_reject_a_malformed_entry_naming_the_key(entry: str, reason: str) -> None:
+    assert reason in error_of(MINIMAL_CONFIG + f"\n[docs.home_paths]\n{entry}\n")
+
+
+def test_home_paths_must_be_a_table() -> None:
+    assert error_of(MINIMAL_CONFIG + '\n[docs]\nhome_paths = ["~/code"]\n') == (
+        "cfg.toml: 'home_paths' in [docs] must be a table of strings"
+    )
+
+
+def test_config_check_names_a_home_path_that_is_not_a_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = git_init(tmp_path / "repo")
+    write(
+        repo / ".stack-intel" / "config.toml",
+        '[docs.home_paths]\n"~/a" = "rules"\n"~/b" = "tool.md"\n"~/c" = "."\n"~/d" = "gone"\n',
+    )
+    write(repo / "rules" / "x.md", "x\n")
+    write(repo / "tool.md", "x\n")
+    assert config_check_errors(repo, capsys) == [
+        'docs.home_paths = "tool.md" is a file, not a directory; fix the path in the config',
+        'docs.home_paths = "gone" does not exist in this checkout; fix the path in the config or add it',
+    ]
+
+
 def test_client_defaults_by_kind() -> None:
     text = MINIMAL_CONFIG + (
         '\n[[frontend.clients]]\nkind = "global"\nname = "fetch"\n'

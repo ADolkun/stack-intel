@@ -16,7 +16,9 @@ from pathlib import Path
 from stack_intel.config import LOCK_FIX, Config
 from stack_intel.repo_files import list_repo_files
 
-DIRECTORY_KEYS = frozenset({"backend.root", "frontend.root", "frontend.pages.public_dir", "agents.skill_dirs"})
+DIRECTORY_KEYS = frozenset(
+    {"backend.root", "frontend.root", "frontend.pages.public_dir", "agents.skill_dirs", "docs.home_paths"}
+)
 
 
 def configured_paths(config: Config) -> Iterator[tuple[str, str]]:
@@ -39,6 +41,9 @@ def configured_paths(config: Config) -> Iterator[tuple[str, str]]:
             yield "frontend.pages.public_dir", frontend.pages.public_dir
     if config.docs is not None and config.docs.reachability is not None:
         yield "docs.reachability.root", config.docs.reachability.root
+    if config.docs is not None:
+        for _, directory in config.docs.home_paths:
+            yield "docs.home_paths", directory
     if (agents := config.agents) is not None:
         for skill_dir in agents.skill_dirs:
             yield "agents.skill_dirs", skill_dir

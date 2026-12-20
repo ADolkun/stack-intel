@@ -47,6 +47,7 @@ from stack_intel.doc_rules import (
     omitted_prefix_variants,
     route_tail,
     split_path_token,
+    under_home_key,
 )
 from stack_intel.git_history import IDENTICAL, Change, Rename
 from stack_intel.make_targets import strip_dot_slash
@@ -308,7 +309,7 @@ class FixBuilder:
         if not path:
             return _REMOVE_OR_IGNORE
         if has_glob(path):
-            return f"remove the mention, or add a file that matches {path}"
+            return f"remove the mention, or add a file that matches {self._under_alias(draft, path)}"
         if draft.kind == "link" and (linked := self._linked(draft, path)) is not None:
             return linked
         for candidate in self._candidates(draft, path):
@@ -326,8 +327,8 @@ class FixBuilder:
             )
         if elsewhere := [tried for tried in dict.fromkeys(draft.tried) if tried != path]:
             also = ", ".join(elsewhere)
-            return f"remove the mention, or restore {path} (the check also tried {also})"
-        return f"remove the mention, or restore {path}"
+            return f"remove the mention, or restore {self._under_alias(draft, path)} (the check also tried {also})"
+        return f"remove the mention, or restore {self._under_alias(draft, path)}"
 
     def _linked(self, draft: Draft, path: str) -> str | None:
         """The link to the file a tracked directory symlink leads to, its query and fragment kept:
@@ -385,12 +386,18 @@ class FixBuilder:
         return f"possibly renamed to {new} in {rename.sha} ({rename.similarity}% similar); check, then point the mention there"
 
     @staticmethod
-    def _written_path(draft: Draft, path: str) -> str:
+    def _under_alias(draft: Draft, path: str) -> str:
+        """``path`` under the ``~/`` key a home path was read through, when it lies under that key's
+        directory; else as it is."""
+        return path if draft.home is None else under_home_key(draft.home, path)
+
+    @classmethod
+    def _written_path(cls, draft: Draft, path: str) -> str:
         """``path`` as the mention would write it: a link is relative to its doc
         (or to the repository root when it started with ``/``) and encoded as the
         link was."""
         if draft.kind != "link":
-            return path
+            return cls._under_alias(draft, path)
         written = draft.raw_text or draft.text
         if written.startswith("/"):
             relative = "/" + path

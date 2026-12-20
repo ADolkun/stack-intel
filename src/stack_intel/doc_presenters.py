@@ -60,6 +60,7 @@ def doc_check(result: doc_queries.DocCheck) -> Body:
         "notes": result.notes,
         "doc_count": result.doc_count,
         "reference_counts": result.reference_counts,
+        "home_outside": result.home_outside,
         "rule_docs": result.rule_docs,
         "agent_files": {
             "files": result.agent_files.files,

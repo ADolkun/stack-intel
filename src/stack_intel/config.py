@@ -51,6 +51,12 @@ class ConfigError(ValueError):
 
 CAPTURE_FILE = ".stack-intel/library-capture.json"
 _ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_HOME_KEY_FORBIDDEN = frozenset("$*?[{\\")
+
+
+def _is_relative(value: str) -> bool:
+    path = PurePosixPath(value)
+    return not path.is_absolute() and ".." not in path.parts and "\\" not in value
 
 
 @dataclass(frozen=True)
@@ -200,6 +206,7 @@ class DocsConfig:
     reachability: Reachability | None  # without it there is no orphan check
     rules: tuple[DocRule, ...]
     ignore: tuple[DocIgnore, ...]
+    home_paths: tuple[tuple[str, str], ...] = ()  # (~/ prefix, repository directory: "." for the root)
 
 
 @dataclass(frozen=True)
@@ -390,7 +397,7 @@ class _Table:
         return None if value is None else self._relative(key, value)
 
     def _relative(self, key: str, value: str) -> str:
-        if PurePosixPath(value).is_absolute() or ".." in PurePosixPath(value).parts or "\\" in value:
+        if not _is_relative(value):
             raise self._bad(key, "a repository-relative path with forward slashes and no '..'")
         return value
 
@@ -447,6 +454,33 @@ class _Table:
             if not isinstance(item, str):
                 raise self.fail(f"{name!r} in {key!r} of {self.where} must be a string")
         return tuple(sorted(value.items()))
+
+    def home_paths(self, key: str) -> tuple[tuple[str, str], ...]:
+        """A table of ``~/`` prefixes, each to a repository directory."""
+        value = self._data.pop(key, {})
+        if not isinstance(value, dict):
+            raise self._bad(key, "a table of strings")
+        entries: list[tuple[str, str]] = []
+        for name, item in value.items():
+            segments = name.removeprefix("~/").split("/")
+            if (
+                not name.startswith("~/")
+                or any(segment in ("", ".", "..") for segment in segments)
+                or any(char in name for char in _HOME_KEY_FORBIDDEN)
+            ):
+                raise self.fail(
+                    f"{name!r} in {key!r} of {self.where} must start with '~/', name at least one directory "
+                    "or file and have no empty, '.' or '..' segment, trailing '/' or pattern character"
+                )
+            if not isinstance(item, str) or not item.strip():
+                raise self.fail(f"{name!r} in {key!r} of {self.where} must be a repository directory")
+            if not _is_relative(item):
+                raise self.fail(
+                    f"{name!r} in {key!r} of {self.where} must be a repository-relative directory "
+                    "with forward slashes and no '..'"
+                )
+            entries.append((name, PurePosixPath(item).as_posix()))
+        return tuple(entries)
 
     def table(self, key: str) -> _Table | None:
         return _Table(self._data.pop(key), self._child(key), self.path) if key in self._data else None
@@ -655,6 +689,7 @@ def _parse_docs(table: _Table) -> DocsConfig:
         reachability=_parse_reachability(reachability_table) if reachability_table is not None else None,
         rules=tuple(_parse_rule(rule) for rule in table.tables("rules")),
         ignore=tuple(_parse_ignore(entry) for entry in table.tables("ignore")),
+        home_paths=table.home_paths("home_paths"),
     )
     table.done()
     return docs

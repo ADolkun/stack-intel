@@ -46,7 +46,7 @@ def _table(header: str, fields: Mapping[str, object]) -> str:
 
 
 def docs_toml(docs: Mapping[str, Any]) -> str:
-    """The ``[docs]`` tables for ``docs`` (``scope``, ``route_prefixes``, ``reachability``, ``rules``, ``ignore``)."""
+    """The ``[docs]`` tables for ``docs`` (``scope``, ``route_prefixes``, ``reachability``, ``rules``, ``ignore``, ``home_paths``)."""
     top = {key: docs[key] for key in ("scope", "route_prefixes") if key in docs}
     out = [_table("[docs]", top)]
     if docs.get("reachability") is not None:
@@ -55,6 +55,8 @@ def docs_toml(docs: Mapping[str, Any]) -> str:
         out.append(_table("[[docs.rules]]", rule))
     for entry in docs.get("ignore", ()):
         out.append(_table("[[docs.ignore]]", entry))
+    if docs.get("home_paths"):
+        out.append(_table("[docs.home_paths]", {_value(key): value for key, value in docs["home_paths"].items()}))
     return "".join(out)
 
 
