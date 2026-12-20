@@ -64,6 +64,7 @@ from stack_intel import (
     shape_backend,
     shape_frontend,
     timings,
+    wiring_git,
     wiring_json,
 )
 from stack_intel.cli import Context, UsageError, resolve_repo_root, version_text
@@ -435,8 +436,13 @@ def _files(
 
 
 def _present(piece: repo_wiring.Piece, setup: repo_wiring.Setup) -> bool:
-    """``piece.present``, except that hooks only in ``.claude/settings.local.json`` are one person's."""
-    return wiring_json.shared_hooks(setup) if piece.name == "hooks" else piece.present(setup)
+    """``piece.present``, except that hooks only in ``.claude/settings.local.json`` are one person's, and git
+    hooks count only once this clone has them installed."""
+    if piece.name == "hooks":
+        return wiring_json.shared_hooks(setup)
+    if piece.name == "git-hooks":
+        return piece.present(setup) and wiring_git.hooks_installed(setup)
+    return piece.present(setup)
 
 
 def _finish(state: _Run, setup: repo_wiring.Setup) -> list[str]:
@@ -451,12 +457,13 @@ def _finish(state: _Run, setup: repo_wiring.Setup) -> list[str]:
 @dataclass(frozen=True)
 class _Check:
     """The docs check of a run: None when none ran. ``launcher``: how to run the whole check, None when it cannot
-    be run yet (a dry run). ``proposed``: it read the config the run would write. ``missing``: configured paths
-    the checkout does not have."""
+    be run yet (a dry run). ``proposed``: it read the config the run would write, from the file ``scratch`` names.
+    ``missing``: configured paths the checkout does not have."""
 
     checked: doc_check.Checked | doc_check.CannotRun | None = None
     launcher: str | None = None
     proposed: bool = False
+    scratch: str = ""
     missing: tuple[Item, ...] = ()
 
 
@@ -478,7 +485,8 @@ def _preview_check(setup: repo_wiring.Setup) -> _Check:
     with tempfile.TemporaryDirectory(prefix="stack-intel-init-") as scratch:
         proposed = Path(scratch) / "config.toml"
         proposed.write_text(setup.pending[CONFIG_REL].text, encoding="utf-8")
-        return _Check(_first_check(setup.root, ConfigFile.locate(setup.root, proposed)), proposed=True)
+        checked = _first_check(setup.root, ConfigFile.locate(setup.root, proposed))
+        return _Check(checked, proposed=True, scratch=str(proposed.resolve()))
 
 
 def _launcher(config: Config) -> str:
@@ -533,7 +541,7 @@ def _report(state: _Run, setup: repo_wiring.Setup, check: _Check, *, wrote: bool
     lines: list[str] = []
     notes: list[Item] = []
     if check.checked is not None:
-        lines += init_output.check_lines(check.checked, proposed=check.proposed, verbose=verbose)
+        lines += init_output.check_lines(check.checked, proposed=check.proposed, verbose=verbose, scratch=check.scratch)
         if isinstance(check.checked, doc_check.Checked):
             notes = [Item(note) for note in check.checked.result.notes]
     lines += init_output.worth_a_look([*setup.notes, *init_output.row_notes(state.rows), *notes, *check.missing])

@@ -13,8 +13,9 @@ from fixture_repo import hermetic_git, write
 from init_repos import notes_app, snapshot, two_services
 
 from stack_intel import doc_check, doc_queries, doc_report, doc_sync, init_output, launcher, repo_init, ts_bridge
-from stack_intel.config import CONFIG_REL
+from stack_intel.config import CONFIG_REL, parse_config
 from stack_intel.init_text import Item
+from stack_intel.repo_shape import LeftOut, Row
 
 # ── The renderer ─────────────────────────────────────────────────────────
 
@@ -79,6 +80,40 @@ def test_notes_are_bulleted_only_with_two_or_more() -> None:
         "  - One.",
         "  - Two.",
         "      x",
+    ]
+
+
+def test_an_items_after_line_sits_at_its_texts_indent_alone_or_bulleted() -> None:
+    item = Item("One.", block=("x",), after="Why.")
+    assert init_output.worth_a_look([item]) == ["", "Worth a look", "  One.", "    x", "  Why."]
+    assert init_output.worth_a_look([item, item]) == [
+        "",
+        "Worth a look",
+        "  - One.",
+        "      x",
+        "    Why.",
+        "  - One.",
+        "      x",
+        "    Why.",
+    ]
+
+
+def test_a_rows_verbose_detail_is_one_line_per_part() -> None:
+    def texts(tables: list[init_output.Table]) -> list[str]:
+        return [part.text for part in tables[0].parts[1:] if isinstance(part, Item)]
+
+    row = Row(
+        "clients",
+        LeftOut("none matches"),
+        lambda config, value: config,
+        "fetch: 2 calls, 2 match a route; apiJson (web/src/api.ts): 1 call, 1 match a route",
+    )
+    base = parse_config('[agents]\nlauncher = "stack-intel"\n')
+    assert texts(init_output.detected_tables([row], base)) == []
+    shown = init_output.detected_tables([row], base, verbose=True)
+    assert texts(shown) == [
+        "fetch: 2 calls, 2 match a route",
+        "apiJson (web/src/api.ts): 1 call, 1 match a route",
     ]
 
 
@@ -262,7 +297,7 @@ Detected
   clients   fetch
 
 Not set up
-  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote); in another
+  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
                CI, run:
                  uvx -p 3.14 'stack-intel[locked]@latest' doc-check
 
@@ -273,19 +308,16 @@ Wrote 9 files
   AGENTS.md                new, with routing block
   .mcp.json                new, with stack-intel server
   .claude/settings.json    new, with 4 hooks
-  .pre-commit-config.yaml  stack-intel's git hooks
+  .pre-commit-config.yaml  stack-intel's git hooks added
 
 Docs check: no problems (3 docs, 2 agent files)
 
 Next
   1. Review and commit what init wrote:
        git status
-  2. Turn on the git hooks that run stack-intel (doc-impact before a commit, doc-check before a
-     push), in this clone and each teammate's, once per clone:
+  2. Turn on the git hooks in this clone and in each teammate's:
        pre-commit install --hook-type pre-commit --hook-type pre-push
-     The pre-push hook also runs, before each push, every other hook whose stages include pre-push
-     or are not set (in .pre-commit-config.yaml, in the hook's own .pre-commit-hooks.yaml, or by
-     default_stages).
+     Each push then also runs the other pre-commit hooks whose stages include pre-push or are unset.
   3. GitHub Copilot CLI runs the hooks in .claude/settings.json (release 1.0.115 or later) and
      starts the stack-intel MCP server in .mcp.json
      once you trust this folder: trust it when Copilot CLI asks at the start of a session.
@@ -323,7 +355,7 @@ Wrote 11 files
   .claude/settings.json              new, with 4 hooks
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
-git hooks are on in this clone (lefthook install)
+The git hooks are on in this clone (init ran lefthook install).
 
 Docs check: no problems (3 docs, 2 agent files)
 
@@ -365,7 +397,7 @@ Using .stack-intel/config.toml
   clients   fetch
 
 Not set up
-  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote); in another
+  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
                CI, run:
                  uvx -p 3.14 'stack-intel[locked]@latest' doc-check
 
@@ -374,12 +406,9 @@ Already set up: routing block, MCP server, agent hooks. Nothing to write.
 Docs check: no problems (3 docs, 2 agent files)
 
 Next
-  Turn on the git hooks that run stack-intel (doc-impact before a commit, doc-check before a push),
-  in this clone and each teammate's, once per clone:
+  Turn on the git hooks in this clone:
     pre-commit install --hook-type pre-commit --hook-type pre-push
-  The pre-push hook also runs, before each push, every other hook whose stages include pre-push or
-  are not set (in .pre-commit-config.yaml, in the hook's own .pre-commit-hooks.yaml, or by
-  default_stages).
+  Each push then also runs the other pre-commit hooks whose stages include pre-push or are unset.
 """
 
 
@@ -493,7 +522,7 @@ Detected
   clients   fetch
 
 Not set up
-  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote); in another
+  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
                CI, run:
                  uvx -p 3.14 'stack-intel[locked]@latest' doc-check
 
@@ -504,7 +533,7 @@ Wrote 9 files
   AGENTS.md                new, with routing block
   .mcp.json                new, with stack-intel server
   .claude/settings.json    new, with 4 hooks
-  .pre-commit-config.yaml  stack-intel's git hooks
+  .pre-commit-config.yaml  stack-intel's git hooks added
 
 Docs check: 12 problems (3 docs, 2 agent files)
   docs/guide.md:3: broken link: ./m1.md (docs/m1.md does not exist). Fix: remove the mention, or restore docs/m1.md
@@ -526,12 +555,9 @@ Next
      never silence a true one.
   2. Review and commit what init wrote:
        git status
-  3. Turn on the git hooks that run stack-intel (doc-impact before a commit, doc-check before a
-     push), in this clone and each teammate's, once per clone:
+  3. Turn on the git hooks in this clone and in each teammate's:
        pre-commit install --hook-type pre-commit --hook-type pre-push
-     The pre-push hook also runs, before each push, every other hook whose stages include pre-push
-     or are not set (in .pre-commit-config.yaml, in the hook's own .pre-commit-hooks.yaml, or by
-     default_stages).
+     Each push then also runs the other pre-commit hooks whose stages include pre-push or are unset.
   4. GitHub Copilot CLI runs the hooks in .claude/settings.json (release 1.0.115 or later) and
      starts the stack-intel MCP server in .mcp.json
      once you trust this folder: trust it when Copilot CLI asks at the start of a session.
@@ -560,8 +586,8 @@ Using .stack-intel/config.toml
 Not set up
   MCP server, agent hooks  not in this repository. To add them, run:
                              uvx stack-intel@latest init --add mcp,hooks
-  CI workflow              not a GitHub repository (no .github/workflows/ and no github.com remote);
-                           in another CI, run:
+  CI workflow              not a GitHub repository (no .github/workflows/ and no github.com remote).
+                           In another CI, run:
                              uvx -p 3.14 'stack-intel[locked]@latest' doc-check
 
 Already set up: routing block. Nothing to write.
@@ -569,12 +595,9 @@ Already set up: routing block. Nothing to write.
 Docs check: no problems (3 docs, 1 agent file)
 
 Next
-  Turn on the git hooks that run stack-intel (doc-impact before a commit, doc-check before a push),
-  in this clone and each teammate's, once per clone:
+  Turn on the git hooks in this clone:
     pre-commit install --hook-type pre-commit --hook-type pre-push
-  The pre-push hook also runs, before each push, every other hook whose stages include pre-push or
-  are not set (in .pre-commit-config.yaml, in the hook's own .pre-commit-hooks.yaml, or by
-  default_stages).
+  Each push then also runs the other pre-commit hooks whose stages include pre-push or are unset.
 """
 
 
@@ -584,6 +607,49 @@ def test_pieces_that_are_not_in_the_repository(with_toolchain: Path, capsys: pyt
     code, out, err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == NOT_IN_THE_REPOSITORY
+
+
+PRE_COMMIT_SCRIPT = "#!/usr/bin/env bash\n# File generated by pre-commit: https://pre-commit.com\n# ID: 138fd403232d2ddd5efb44317e38bf03\n"
+
+
+def install_pre_commit_hooks(repo: Path, *hooks: str) -> None:
+    """Hooks as ``pre-commit install`` leaves them in this clone."""
+    for hook in hooks:
+        path = write(repo / ".git" / "hooks" / hook, PRE_COMMIT_SCRIPT)
+        path.chmod(0o755)
+
+
+NOT_IN_THE_REPOSITORY_WITH_THE_HOOKS = """\
+stack-intel <version> · <repo>
+
+Using .stack-intel/config.toml
+  docs      README.md, docs/**/*.md
+  backend   api.main:app
+  frontend  web/ · Next.js app pages
+  clients   fetch
+
+Not set up
+  MCP server, agent hooks  not in this repository. To add them, run:
+                             uvx stack-intel@latest init --add mcp,hooks
+  CI workflow              not a GitHub repository (no .github/workflows/ and no github.com remote).
+                           In another CI, run:
+                             uvx -p 3.14 'stack-intel[locked]@latest' doc-check
+
+Already set up: routing block, git hooks. Nothing to write.
+
+Docs check: no problems (3 docs, 1 agent file)
+"""
+
+
+def test_git_hooks_are_set_up_once_this_clone_has_them(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = notes_app(with_toolchain / "notes-app")
+    assert run(repo, capsys, "--yes", "--skip", "mcp,hooks")[0] == 0
+    install_pre_commit_hooks(repo, "pre-commit", "pre-push")
+    code, out, err = run(repo, capsys, "--yes")
+    assert code == 0
+    assert out == NOT_IN_THE_REPOSITORY_WITH_THE_HOOKS
 
 
 LAUNCHER_DOES_NOT_START = """\
@@ -599,7 +665,7 @@ Not set up
   MCP server, agent hooks, git hooks
     the newest release does not start with uvx -p 3.14: uv or uvx is not on PATH (install uv:
     https://docs.astral.sh/uv/)
-  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote); in another
+  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
                CI, run:
                  stack-intel doc-check
 
@@ -654,7 +720,7 @@ Detected
   clients   fetch
 
 Not set up
-  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote); in another
+  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
                CI, run:
                  uvx -p 3.14 'stack-intel[locked]@latest' doc-check
 """
@@ -725,7 +791,7 @@ Using .stack-intel/config.toml
 Not set up
   routing block, MCP server, agent hooks, git hooks
     left out with --skip
-  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote); in another
+  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
                CI, run:
                  stack-intel doc-check
 
@@ -787,7 +853,7 @@ Using .stack-intel/config.toml
 Not set up
   routing block, MCP server, agent hooks, git hooks
     left out with --skip
-  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote); in another
+  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
                CI, run:
                  stack-intel doc-check
 
@@ -840,7 +906,7 @@ Detected
 Not set up
   routing block, MCP server, agent hooks, git hooks
     left out with --skip
-  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote); in another
+  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
                CI, run:
                  stack-intel doc-check
 
@@ -905,7 +971,7 @@ Will write 11 files
 Write these files? [Y/n] y
 
 Wrote 11 files.
-git hooks are on in this clone (lefthook install)
+The git hooks are on in this clone (init ran lefthook install).
 
 Docs check: no problems (3 docs, 2 agent files)
 
@@ -980,8 +1046,10 @@ Would write 11 files
   .github/workflows/stack-intel.yml      new
 
 Docs check, against the config init would write: no problems (2 docs, 0 agent files; 2 references, 2 checked)
-  ⓘ 1 analysis limitation(s) — informational, results stay usable but may look more confident than they are:
-    • [not_configured] <proposed>/config.toml: no [backend] table: route references are not checked against backend routes
+  ⓘ 1 analysis limitation(s) — informational, results stay usable but may look more confident than
+    they are:
+    • [not_configured] .stack-intel/config.toml: no [backend] table: route references are not
+      checked against backend routes
 
 Worth a look
   Markdown outside the docs scope: notes/
@@ -1001,5 +1069,4 @@ def test_a_dry_run_with_verbose_adds_the_details_and_each_candidate_as_toml(
     repo = shop(with_toolchain / "shop")
     code, out, err = run(repo, capsys, "--dry-run", "--verbose")
     assert code == 0
-    masked = re.sub(r"node \d[\d.]*", "node <version>", out)
-    assert re.sub(r"\S*/stack-intel-init-\w+/config\.toml", "<proposed>/config.toml", masked) == VERBOSE
+    assert re.sub(r"node \d[\d.]*", "node <version>", out) == VERBOSE

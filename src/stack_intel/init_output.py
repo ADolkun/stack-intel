@@ -173,6 +173,11 @@ def _described(label: str, config: Config) -> str:
     return text
 
 
+def _details(row: Row[Any]) -> tuple[Item, ...]:
+    """A row's detail, one line per part; a detector joins its parts with ``; ``."""
+    return tuple(Item(part) for part in row.detail.split("; ")) if row.detail else ()
+
+
 def detected_tables(rows: Sequence[Row[Any]], base: Config, *, verbose: bool = False) -> list[Table]:
     """What detection found, in detector order, each proven value placed into the proposal so far."""
     tables: list[Table] = []
@@ -180,7 +185,7 @@ def detected_tables(rows: Sequence[Row[Any]], base: Config, *, verbose: bool = F
     for row in rows:
         finding = row.finding
         evidence = tuple(Item(line) for line in row.lines)
-        detail = (Item(row.detail),) if verbose and row.detail else ()
+        detail = _details(row) if verbose else ()
         match finding:
             case Proven(value):
                 config = row.place(config, value)
@@ -224,7 +229,7 @@ def kept_tables(
         if row is None or (label == PREFIXES_LABEL and existing.docs is None):
             continue
         unset = Item(CLIENTS_UNSET if label == CLIENTS_LABEL else "not set")
-        detail = (Item(row.detail),) if verbose and row.detail else ()
+        detail = _details(row) if verbose else ()
         match row.finding:
             case Proven(value) if label == PREFIXES_LABEL:
                 suggested = True
@@ -301,9 +306,22 @@ def nothing_to_write(set_up: Sequence[str]) -> list[str]:
     return ["", f"Already set up: {names}. Nothing to write." if names else "Nothing to write."]
 
 
-def check_lines(checked: doc_check.Checked | doc_check.CannotRun, *, proposed: bool, verbose: bool) -> list[str]:
+def _notes_lines(notes: Sequence[str], scratch: str) -> list[str]:
+    """The banner lines, indented 2 and wrapped under the text that follows their bullet. ``scratch``: the
+    file the proposed config was checked from, which the banner names as the config it stands for."""
+    lines: list[str] = []
+    text = "\n".join(notes)
+    for line in (text.replace(scratch, CONFIG_REL) if scratch else text).splitlines():
+        lead = len(line) - len(line.lstrip())
+        lines += wrap(line.strip(), " " * (lead + 2), lead + 4)
+    return lines
+
+
+def check_lines(
+    checked: doc_check.Checked | doc_check.CannotRun, *, proposed: bool, verbose: bool, scratch: str = ""
+) -> list[str]:
     """The ``Docs check`` line, its first findings and, when the check is incomplete, why. ``proposed``: the
-    check read the config the run would write, not the one in the repository."""
+    check read the config the run would write, not the one in the repository, from the file ``scratch``."""
     from stack_intel import doc_check, doc_presenters
 
     label = "Docs check, against the config init would write" if proposed else "Docs check"
@@ -338,9 +356,9 @@ def check_lines(checked: doc_check.Checked | doc_check.CannotRun, *, proposed: b
         lines.append(f"  … and {problems - FINDINGS_SHOWN} more.")
     incomplete = notes[: 1 + len(result.diagnostics)] if not result.complete else []
     limitations = notes[len(incomplete) :]
-    lines += [f"  {line}" for line in "\n".join(incomplete).splitlines()]
+    lines += _notes_lines(incomplete, scratch)
     if verbose:
-        lines += [f"  {line}" for line in "\n".join(limitations).splitlines()]
+        lines += _notes_lines(limitations, scratch)
         if result.default_rule_docs:
             lines.append(f"  {plural(result.default_rule_docs, 'doc')} under default rules")
     return ["", *lines]
