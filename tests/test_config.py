@@ -24,7 +24,7 @@ from fixture_repo import (
     write,
 )
 
-from stack_intel import cli, config, config_paths
+from stack_intel import cli, config, config_paths, config_text
 from stack_intel.config import ClientSpec
 
 
@@ -107,6 +107,36 @@ def test_client_defaults_by_kind() -> None:
     assert (call.url_arg, call.init_arg, call.base_path) == (0, 1, "/api")
 
 
+METHOD_CLIENT = '\n[[frontend.clients]]\nkind = "method"\nmodule = "frontend/lib/items.ts"\nexport = "ItemsClient"\n'
+
+
+def test_method_client_defaults_and_required_member() -> None:
+    [client] = parse(MINIMAL_CONFIG + METHOD_CLIENT + 'member = "request"\n').require_frontend().clients
+    assert (client.export, client.member) == ("ItemsClient", "request")
+    assert (client.url_arg, client.init_arg, client.default_method, client.base_path) == (0, 1, "GET", "")
+    assert (
+        error_of(MINIMAL_CONFIG + METHOD_CLIENT) == "cfg.toml: missing required key 'member' in [[frontend.clients]] #1"
+    )
+
+
+def test_a_method_client_rejects_keys_of_other_kinds() -> None:
+    message = error_of(MINIMAL_CONFIG + METHOD_CLIENT + 'member = "request"\npackage = "p"\n')
+    assert message.startswith("cfg.toml: unknown key 'package' in [[frontend.clients]] #1")
+    assert "kind 'method' takes module, export, member" in message
+
+
+def test_a_method_client_survives_render_and_parse() -> None:
+    text = (
+        MINIMAL_CONFIG
+        + METHOD_CLIENT
+        + 'member = "#request"\nurl_arg = 2\ndefault_method = "POST"\nbase_path = "/api"\n'
+    )
+    parsed = parse(text)
+    rendered = config_text.render(parsed)
+    assert parse(rendered) == parsed
+    assert 'member = "#request"' in rendered
+
+
 def test_unknown_keys_name_the_key_and_the_file() -> None:
     assert error_of(with_section("backend", "colour = 1")) == "cfg.toml: unknown key 'colour' in [backend]"
     assert error_of(MINIMAL_CONFIG + "\n[wat]\nx = 1\n") == "cfg.toml: unknown key 'wat' in the config"
@@ -132,7 +162,7 @@ def test_an_unknown_client_kind_is_an_error() -> None:
     message = error_of(MINIMAL_CONFIG + '\n[[frontend.clients]]\nkind = "xhr"\nname = "x"\n')
     assert message == (
         "cfg.toml: invalid value for 'kind' in [[frontend.clients]] #1: 'xhr' is not one of "
-        "call, options, instance, global"
+        "call, options, instance, global, method"
     )
 
 

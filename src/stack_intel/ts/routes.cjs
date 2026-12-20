@@ -31,7 +31,7 @@ const DEFAULT_LIMITS = { max_url_variants: 16, max_eval_depth: 32 };
 const RAW_MAX = 300;
 const HOOK_NAME_RE = /^use[A-Z0-9]/;
 const HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"]);
-const CLIENT_KINDS = ["call", "options", "instance", "global"];
+const CLIENT_KINDS = ["call", "options", "instance", "global", "method"];
 // The members of an `instance` client that make a request: the method is the
 // member name, except `request`, which reads it from its config object.
 const INSTANCE_VERBS = new Set(["get", "post", "put", "patch", "delete", "head", "options"]);
@@ -76,7 +76,10 @@ function validateClients(raw) {
     if (!CLIENT_KINDS.includes(spec.kind)) {
       throw new ProtocolError(`${where}.kind must be one of ${CLIENT_KINDS.join(", ")}, got ${JSON.stringify(spec.kind)}`);
     }
-    const named = spec.kind === "global" ? ["name"] : [spec.package === undefined ? "module" : "package", "export"];
+    const named =
+      spec.kind === "global"
+        ? ["name"]
+        : [spec.package === undefined ? "module" : "package", "export", ...(spec.kind === "method" ? ["member"] : [])];
     for (const key of [...named, "default_method"]) {
       if (typeof spec[key] !== "string" || spec[key] === "") {
         throw new ProtocolError(`${where}.${key} must be a non-empty string`);
@@ -94,7 +97,15 @@ function validateClients(raw) {
       module: spec.kind === "global" || spec.package !== undefined ? null : spec.module,
       package: spec.package === undefined ? null : spec.package,
       export: spec.kind === "global" ? null : spec.export,
-      label: spec.kind === "global" ? spec.name : spec.package !== undefined && spec.export === "default" ? spec.package : spec.export,
+      member: spec.kind === "method" ? spec.member : null,
+      label:
+        spec.kind === "global"
+          ? spec.name
+          : spec.kind === "method"
+            ? `${spec.export}.${spec.member}`
+            : spec.package !== undefined && spec.export === "default"
+              ? spec.package
+              : spec.export,
       defaultMethod: spec.default_method.toUpperCase(),
       urlArg: optionalIndex(spec, "url_arg", where),
       initArg: optionalIndex(spec, "init_arg", where),
@@ -103,7 +114,7 @@ function validateClients(raw) {
       basePath: basePath.replace(/\/+$/, ""),
       sameOriginOnly: spec.same_origin_only === true,
     };
-    if ((out.kind === "call" || out.kind === "global") && out.urlArg === null) {
+    if ((out.kind === "call" || out.kind === "global" || out.kind === "method") && out.urlArg === null) {
       throw new ProtocolError(`${where}: a ${out.kind} client needs url_arg`);
     }
     if (out.kind === "options" && (out.optionsArg === null || out.urlProperty === null)) {
@@ -219,6 +230,8 @@ class RoutesAnalyzer {
     this.clientByDecl = new Map(); // declaration node -> client spec
     this.builderByDecl = new Map(); // declaration node -> exported builder name
     this.clientNames = new Set();
+    this.openClientNames = new Set(); // clientNames that no private method client alone accounts for
+    this.privateHosts = new Map(); // private member name -> the classes of the method clients declaring it
     this.globalClients = new Map(); // global function name -> client spec
     this.packageClients = []; // instance clients imported from an npm package
     this.builderNames = new Set();
@@ -239,6 +252,7 @@ class RoutesAnalyzer {
     await this.resolveClients();
     await this.resolveBuilders();
     this.clientNames = await this.aliasNames(this.clientNames);
+    this.openClientNames = await this.aliasNames(this.openClientNames);
     this.builderNames = await this.aliasNames(this.builderNames);
     await this.perFile((src) => this.walkClientCalls(src));
     await this.perFile((src) => this.walkClientReferences(src));
@@ -357,15 +371,54 @@ class RoutesAnalyzer {
       return;
     }
     const target = await this.clientSymbol(sf, symbol, spec.export);
+    if (spec.kind === "method") {
+      await this.resolveMethodClient(spec, target);
+      return;
+    }
     if (!target) {
       this.missingClientModules.push(`${spec.module}#${spec.export}`);
       return;
     }
     this.clientNames.add(spec.export);
+    this.openClientNames.add(spec.export);
     for (const decl of await target.declarationNodes()) {
       this.clientByDecl.set(decl, spec);
-      if (decl.name && this.ts.isIdentifier(decl.name)) this.clientNames.add(decl.name.text);
+      if (decl.name && this.ts.isIdentifier(decl.name)) {
+        this.clientNames.add(decl.name.text);
+        this.openClientNames.add(decl.name.text);
+      }
     }
+  }
+
+  // A `method` client is the member of a class, not the class: only the
+  // member's name denotes it. A class with both a static and an instance
+  // member of that name resolves nothing, since a call cannot be told apart.
+  async resolveMethodClient(spec, target) {
+    const ts = this.ts;
+    const classes = target ? (await target.declarationNodes()).filter((d) => ts.isClassDeclaration(d)) : [];
+    if (classes.length === 0) {
+      this.missingClientModules.push(`${spec.module}#${spec.export}`);
+      return;
+    }
+    const members = classes.flatMap((cls) => cls.members.filter((m) => ts.isMethodDeclaration(m) && memberNameText(ts, m.name) === spec.member));
+    const isStatic = (m) => (m.modifiers || []).some((k) => k.kind === ts.SyntaxKind.StaticKeyword);
+    const defined = members.filter((m) => m.body);
+    if (defined.length === 0) {
+      this.missingClientModules.push(`${spec.module}#${spec.export}.${spec.member}`);
+      return;
+    }
+    if (defined.some(isStatic) && defined.some((m) => !isStatic(m))) {
+      const src = this.sourceOf(classes[0]);
+      if (src) this.addUnresolved(src, classes[0].name, spec.label, "client_ambiguous");
+      return;
+    }
+    this.clientNames.add(spec.member);
+    const isPrivate = (m) => ts.isPrivateIdentifier(m.name) || (m.modifiers || []).some((k) => k.kind === ts.SyntaxKind.PrivateKeyword);
+    if (members.every(isPrivate)) {
+      const hosts = this.privateHosts.get(spec.member) || [];
+      this.privateHosts.set(spec.member, [...hosts, ...classes]);
+    } else this.openClientNames.add(spec.member);
+    for (const m of members) this.clientByDecl.set(m, spec);
   }
 
   // The module's export of that name, else its top-level declaration of that
@@ -908,7 +961,9 @@ class RoutesAnalyzer {
     const { spec, verb, nameNode } = known;
     if (nameNode) this.handledRefs.add(nameNode);
     if (spec === UNRESOLVED) {
-      if (!this.insideDeclarations(node, this.clientByDecl)) this.addUnresolved(src, node, nameNode.text, "client_not_resolved");
+      if (!this.insideDeclarations(node, this.clientByDecl) && !this.isPrivateElsewhere(nameNode)) {
+        this.addUnresolved(src, node, nameNode.text, "client_not_resolved");
+      }
       return;
     }
     if (await this.ownRequestOfClient(node, spec, verb)) return;
@@ -929,6 +984,15 @@ class RoutesAnalyzer {
     if (!spec) return null;
     const verb = spec !== UNRESOLVED && spec.kind === "instance" ? INSTANCE_REQUEST : null;
     return { spec, verb, nameNode: this.calleeName(node.expression) };
+  }
+
+  // TypeScript refuses a call of a `private` member, and `#name` cannot be
+  // written, outside the class: a name that only such members of method clients
+  // carry, outside those classes, is some other object's member.
+  isPrivateElsewhere(nameNode) {
+    const hosts = this.privateHosts.get(nameNode.text);
+    if (!hosts || this.openClientNames.has(nameNode.text)) return false;
+    return !hosts.some((cls) => nameNode.pos >= cls.pos && nameNode.end <= cls.end && nameNode.getSourceFile() === cls.getSourceFile());
   }
 
   // A client call inside a configured client's declaration is that client's
@@ -975,7 +1039,7 @@ class RoutesAnalyzer {
       if ((spec.basePath || "") + prefix !== owner.basePath) continue;
       // Before call clients took a base_path, a prefixed call inside an instance was always a call of its own;
       // it stays one, so no request a config could describe before is lost.
-      if (prefix !== "" && owner.kind !== "call") continue;
+      if (prefix !== "" && owner.kind !== "call" && owner.kind !== "method") continue;
       if (await this.sameRequestInit(call, spec, verb, owner, decl, param)) return true;
     }
     return false;
@@ -990,7 +1054,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const fn = param.parent;
     const ownFn = this.functionOfDecl(decl);
-    const ownInit = owner.kind === "call" && ownFn === fn && owner.initArg !== null ? fn.parameters[owner.initArg] || null : null;
+    const ownInit = (owner.kind === "call" || owner.kind === "method") && ownFn === fn && owner.initArg !== null ? fn.parameters[owner.initArg] || null : null;
     const initAt = spec.kind === "instance" ? null : spec.initArg;
     const init = initAt === null ? undefined : call.arguments[initAt];
     const bare = init && unwrap(ts, init);
@@ -1010,7 +1074,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const fn = this.functionOfDecl(decl);
     const index = spec.kind === "options" ? spec.optionsArg : spec.urlArg;
-    if (fn && index !== null && (spec.kind === "call" || spec.kind === "options")) {
+    if (fn && index !== null && (spec.kind === "call" || spec.kind === "options" || spec.kind === "method")) {
       return fn.parameters[index] ? [fn.parameters[index]] : [];
     }
     if (spec.kind !== "instance") return [];
@@ -1411,16 +1475,17 @@ class RoutesAnalyzer {
 
   async clientReferenceAt(node, src) {
     const name = this.referenceName(node);
-    // A member reference is resolved through its object, like a callee.
-    const target = node === name ? node : node.parent;
+    // `a.#f` names its member through the access; a callee name resolves on its own.
+    const target = this.ts.isPrivateIdentifier(node) ? node.parent : node;
     const spec = await this.clientOf(target);
     if (!spec || this.insideDeclarations(node, this.clientByDecl)) return;
     // `const f = api.get` names a request member, not the instance, so `f`
     // is not followed: the reference itself is what is reported.
     const use = spec !== UNRESOLVED && spec.kind === "instance" ? this.instanceMemberUse(target) : null;
     if (use === "setup" || (use === null && this.isAliasInitializer(node))) return;
-    if (spec === UNRESOLVED) this.addUnresolved(src, target, name.text, "client_not_resolved");
-    else this.addUnresolved(src, target, spec.label, "client_reference_not_called");
+    if (spec === UNRESOLVED) {
+      if (!this.isPrivateElsewhere(name)) this.addUnresolved(src, target, name.text, "client_not_resolved");
+    } else this.addUnresolved(src, target, spec.label, "client_reference_not_called");
   }
 
   // The name node when `node` is an identifier or the string key of `a["f"]`.
@@ -1428,6 +1493,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     if (ts.isIdentifier(node)) return node;
     const parent = node.parent;
+    if (ts.isPrivateIdentifier(node) && parent && ts.isPropertyAccessExpression(parent) && parent.name === node) return node;
     if (ts.isStringLiteral(node) && parent && ts.isElementAccessExpression(parent) && parent.argumentExpression === node) {
       return node;
     }
@@ -3099,6 +3165,11 @@ function codeSpan(text) {
 // An identifier's or string literal's text; null for anything else.
 function nameText(ts, n) {
   return n && (ts.isIdentifier(n) || ts.isStringLiteral(n)) ? n.text : null;
+}
+
+// A class member's name as a config writes it: `request`, or `#request` for an ECMAScript private one.
+function memberNameText(ts, n) {
+  return n && ts.isPrivateIdentifier(n) ? n.text : nameText(ts, n);
 }
 
 // ── Variants ─────────────────────────────────────────────────────────────

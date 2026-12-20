@@ -246,7 +246,7 @@ def unindexed_definitions(
 # A WebSocket row points at the start of its URL expression: a string or
 # template literal, a name or call (`getWsBaseUrl() + "/ws/…"`), or a parenthesis.
 _EXPRESSION_START = re.compile(r"[`'\"(A-Za-z_$]")
-_CLIENT_KINDS = frozenset({"call", "options", "instance", "global"})
+_CLIENT_KINDS = frozenset({"call", "options", "instance", "global", "method"})
 
 
 def call_site_problem(call: Mapping[str, Any], read_line: Callable[[str, int], str]) -> str | None:

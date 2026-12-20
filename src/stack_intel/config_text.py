@@ -32,6 +32,7 @@ _CLIENT_KEYS: dict[str, tuple[str, ...]] = {
     "options": ("module", "export", "options_arg", "url_property", "default_method"),
     "instance": ("module", "package", "export", "base_path"),
     "global": ("name", "url_arg", "init_arg", "same_origin_only", "default_method"),
+    "method": ("module", "export", "member", "url_arg", "init_arg", "default_method", "base_path"),
 }
 _CLIENT_DEFAULTS: dict[str, object] = {
     "url_arg": 0,

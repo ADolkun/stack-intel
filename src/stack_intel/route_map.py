@@ -89,6 +89,7 @@ _UNRESOLVED_TEXT = {
         "resolve client",
         "no declaration was found for it, so whether it is an API client is unknown",
     ),
+    "client_ambiguous": ("resolve client", "the class declares both a static and an instance member with that name"),
 }
 
 

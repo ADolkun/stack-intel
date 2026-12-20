@@ -2965,3 +2965,155 @@ def test_a_fetch_given_as_a_default_property_value_reaches_the_evaluator(propose
     assert [(r.name, r.line, r.why) for r in scan.refused_wrappers] == [
         ("apiFetch", 3, "calls `f`, which may be fetch, in a way init cannot prove")
     ]
+
+
+# ── Method clients ───────────────────────────────────────────────────────
+
+ITEMS_SPEC = ClientSpec(
+    kind="method", module="frontend/lib/items.ts", export="ItemsClient", member="request", url_arg=0, init_arg=1
+)
+ITEMS_FRONTEND = replace(FRONTEND, clients=(ITEMS_SPEC,))
+ITEMS_TS = """\
+export class ItemsClient {
+  async createItem() {
+    return this.request("/projects/p/items", { method: "POST" });
+  }
+  async listItems() {
+    return this.request("/projects/p/items");
+  }
+  async request(url: string, init?: RequestInit) {
+    return fetch(url, init);
+  }
+}
+"""
+UNTYPED_USE_TS = 'export const probe = (x: unknown) => (x as any).request("/x");\n'
+PRIVATE_REQUEST = ("  async request(", "  private async request(")
+
+
+def items_tree(items: str = ITEMS_TS, **files: str) -> dict[str, str]:
+    return {"tsconfig.json": TSCONFIG, "lib/items.ts": items, "app/use.ts": UNTYPED_USE_TS, **files}
+
+
+def unparsed(scan: Scan, reason: str) -> list[Problem]:
+    return [p for p in scan.kinds("unparsed_frontend_callsite") if f"({reason})" in p.message]
+
+
+def test_calls_of_a_method_inside_its_class_are_rows(scan_tree) -> None:
+    scan = scan_tree(items_tree(), ITEMS_FRONTEND)
+    rows = sorted((c["line"], c["kind"], c["client"], c["method"], c["function"]) for c in scan.calls)
+    assert rows == [
+        (3, "method", "ItemsClient.request", "POST", "createItem"),
+        (6, "method", "ItemsClient.request", "GET", "listItems"),
+    ]
+    assert scan.paths("lib/items.ts", 3) == ["/projects/p/items"]
+
+
+def test_a_public_method_called_on_a_typed_instance_is_read_there(scan_tree) -> None:
+    use = (
+        'import { ItemsClient } from "../lib/items";\n'
+        'export const load = (c: ItemsClient) => c.request("/projects/p/items", { method: "PUT" });\n'
+    )
+    scan = scan_tree(items_tree(**{"app/typed.ts": use}), ITEMS_FRONTEND)
+    row = scan.one("app/typed.ts", 2)
+    assert (row["kind"], row["client"], row["method"], row["function"]) == (
+        "method",
+        "ItemsClient.request",
+        "PUT",
+        "load",
+    )
+
+
+def test_an_untyped_call_of_a_member_is_a_diagnostic_only_when_the_member_is_public(scan_tree) -> None:
+    public = scan_tree(items_tree(), ITEMS_FRONTEND)
+    private = scan_tree(items_tree(ITEMS_TS.replace(*PRIVATE_REQUEST)), ITEMS_FRONTEND)
+    assert [p.file for p in unparsed(public, "client_not_resolved")] == ["frontend/app/use.ts"]
+    assert private.kinds("unparsed_frontend_callsite") == []
+    assert len(public.calls) == len(private.calls) == 2
+
+
+def test_an_uncalled_untyped_reference_follows_the_same_rule(scan_tree) -> None:
+    use = "export const probe = (x: unknown) => [1].map((x as any).request);\n"
+    public = scan_tree(items_tree(**{"app/use.ts": use}), ITEMS_FRONTEND)
+    private = scan_tree(items_tree(ITEMS_TS.replace(*PRIVATE_REQUEST), **{"app/use.ts": use}), ITEMS_FRONTEND)
+    assert [p.file for p in unparsed(public, "client_not_resolved")] == ["frontend/app/use.ts"]
+    assert private.kinds("unparsed_frontend_callsite") == []
+
+
+HASH_SPEC = replace(ITEMS_SPEC, member="#request")
+HASH_TS = ITEMS_TS.replace("this.request(", "this.#request(").replace("  async request(", "  async #request(")
+
+
+def test_a_hash_private_method_is_a_client(scan_tree) -> None:
+    scan = scan_tree(items_tree(HASH_TS), replace(FRONTEND, clients=(HASH_SPEC,)))
+    assert sorted((c["line"], c["client"], c["method"]) for c in scan.calls) == [
+        (3, "ItemsClient.#request", "POST"),
+        (6, "ItemsClient.#request", "GET"),
+    ]
+    assert scan.kinds("unparsed_frontend_callsite") == []
+
+
+def test_an_uncalled_hash_private_method_is_a_reference_diagnostic(scan_tree) -> None:
+    called = scan_tree(items_tree(HASH_TS), replace(FRONTEND, clients=(HASH_SPEC,)))
+    items = HASH_TS.replace('return this.#request("/projects/p/items");', "return [1].map(this.#request);")
+    uncalled = scan_tree(items_tree(items), replace(FRONTEND, clients=(HASH_SPEC,)))
+    assert unparsed(called, "client_reference_not_called") == []
+    assert [p.line for p in unparsed(uncalled, "client_reference_not_called")] == [6]
+
+
+def test_a_configured_class_or_member_that_is_not_declared_is_a_diagnostic(scan_tree) -> None:
+    control = scan_tree(items_tree(), ITEMS_FRONTEND)
+    member = scan_tree(items_tree(), replace(FRONTEND, clients=(replace(ITEMS_SPEC, member="nope"),)))
+    klass = scan_tree(items_tree(), replace(FRONTEND, clients=(replace(ITEMS_SPEC, export="Missing"),)))
+    assert control.kinds("frontend_client_module_missing") == []
+    assert [p.message for p in member.kinds("frontend_client_module_missing")] == [
+        "frontend/lib/items.ts: client ItemsClient.nope is not declared in the module, so its calls were not found"
+    ]
+    assert [p.message for p in klass.kinds("frontend_client_module_missing")] == [
+        "frontend/lib/items.ts: client Missing is not declared in the module, so its calls were not found"
+    ]
+    assert len(control.calls) == 2 and member.calls == [] and klass.calls == []
+
+
+def test_a_function_is_not_a_class_for_a_method_client(scan_tree) -> None:
+    control = scan_tree(items_tree(), ITEMS_FRONTEND)
+    scan = scan_tree(items_tree("export function ItemsClient() {}\n"), ITEMS_FRONTEND)
+    assert control.kinds("frontend_client_module_missing") == []
+    assert [p.message for p in scan.kinds("frontend_client_module_missing")] == [
+        "frontend/lib/items.ts: client ItemsClient is not declared in the module, so its calls were not found"
+    ]
+
+
+GET_AND_REQUEST_TS = """\
+export class ItemsClient {
+  async listItems() {
+    return this.get("/projects/p/items");
+  }
+  async get(url: string, init?: RequestInit) {
+    return this.request(url, init);
+  }
+  async request(url: string, init?: RequestInit) {
+    return fetch(url, init);
+  }
+}
+"""
+
+
+def test_a_configured_method_forwarding_to_another_makes_the_inner_call_its_own_request(scan_tree) -> None:
+    both = replace(FRONTEND, clients=(replace(ITEMS_SPEC, member="get"), ITEMS_SPEC))
+    scan = scan_tree(items_tree(GET_AND_REQUEST_TS), both)
+    assert [(c["line"], c["client"]) for c in scan.calls] == [(3, "ItemsClient.get")]
+    only_request = scan_tree(items_tree(GET_AND_REQUEST_TS), ITEMS_FRONTEND)
+    assert [c["line"] for c in only_request.calls] == []
+    unread = [p for p in only_request.kinds("unresolved_frontend_path") if "(url_not_static)" in p.message]
+    assert [p.line for p in unread] == [6]
+
+
+def test_a_class_with_a_static_and_an_instance_member_of_the_name_is_ambiguous(scan_tree) -> None:
+    control = scan_tree(items_tree(), ITEMS_FRONTEND)
+    static_too = ITEMS_TS.replace("  async request(", "  static async request(url: string) {}\n  async request(")
+    scan = scan_tree(items_tree(static_too), ITEMS_FRONTEND)
+    assert len(control.calls) == 2 and unparsed(control, "client_ambiguous") == []
+    assert scan.calls == []
+    [problem] = unparsed(scan, "client_ambiguous")
+    assert (problem.file, problem.step) == ("frontend/lib/items.ts", "resolve client")
+    assert "declares both a static and an instance member" in problem.message

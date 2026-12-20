@@ -86,7 +86,7 @@ class PagesConfig:
     public_dir: str | None = None
 
 
-ClientKind = Literal["call", "options", "instance", "global"]
+ClientKind = Literal["call", "options", "instance", "global", "method"]
 
 
 @dataclass(frozen=True)
@@ -105,6 +105,9 @@ class ClientSpec:
       prepended to every URL.
     - ``global``: a global function ``name`` (``fetch``); with ``same_origin_only``
       an absolute URL is another service and yields neither a call nor a diagnostic.
+    - ``method``: the method ``member`` (``#name`` for an ECMAScript private one) of
+      the class ``export`` in ``module``; ``url_arg``, ``init_arg`` and ``base_path``
+      are read as for ``call``.
 
     ``module`` is repository-relative.
     """
@@ -121,11 +124,22 @@ class ClientSpec:
     url_property: str | None = None
     base_path: str = ""
     same_origin_only: bool = False
+    member: str | None = None
 
     def as_request(self) -> dict:
         """The ``clients`` entry of a ``routes`` helper request (unset fields omitted)."""
         out: dict = {"kind": self.kind}
-        for key in ("module", "package", "export", "name", "url_arg", "init_arg", "options_arg", "url_property"):
+        for key in (
+            "module",
+            "package",
+            "export",
+            "name",
+            "url_arg",
+            "init_arg",
+            "options_arg",
+            "url_property",
+            "member",
+        ):
             value = getattr(self, key)
             if value is not None:
                 out[key] = value
@@ -493,6 +507,7 @@ _CLIENT_KEYS: Mapping[str, tuple[str, ...]] = {
     "options": ("module", "export", "options_arg", "url_property", "default_method"),
     "instance": ("module", "package", "export", "base_path"),
     "global": ("name", "url_arg", "init_arg", "same_origin_only", "default_method"),
+    "method": ("module", "export", "member", "url_arg", "init_arg", "default_method", "base_path"),
 }
 
 
@@ -534,6 +549,17 @@ def _parse_client(table: _Table) -> ClientSpec:
                     raise table.fail(f"'module' and 'package' in {table.where} are mutually exclusive")
                 module, export = None, table.opt_text("export", "default")
             spec = ClientSpec(kind="instance", module=module, package=package, export=export, base_path=base_path)
+        case "method":
+            spec = ClientSpec(
+                kind="method",
+                module=table.relpath("module"),
+                export=table.text("export"),
+                member=table.text("member"),
+                url_arg=table.integer("url_arg", 0),
+                init_arg=table.integer("init_arg", 1),
+                default_method=method,
+                base_path=base_path,
+            )
         case _:
             spec = ClientSpec(
                 kind="global",
