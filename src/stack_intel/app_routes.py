@@ -1107,7 +1107,7 @@ def load(repo_root: Path, backend: BackendConfig, tree: Snapshot) -> CapturedApp
             backend,
             f"the capture interpreter {capture.python} does not exist here (no pyvenv.cfg beside it), so the "
             "table cannot be shown fresh",
-            "run `uv sync` in this job before the docs check",
+            "run `uv sync` (in CI, before the docs check)",
         )
     try:
         current = inputs_digest(backend, capture, repo_root / capture.python, tree, Recorded.of(table))

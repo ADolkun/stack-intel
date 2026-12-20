@@ -27,7 +27,7 @@ from stack_intel.config import (
     PagesConfig,
     load_config,
 )
-from stack_intel.repo_files import list_repo_files, one_listing
+from stack_intel.repo_files import RepoFilesError, list_repo_files, one_listing
 from stack_intel.repo_shape import Absent, LeftOut, Proven, Row, Survey
 
 PACKAGE = '{"name": "web", "dependencies": {"react": "19"}, "devDependencies": {"vite": "7"}}\n'
@@ -1399,16 +1399,34 @@ def test_an_existing_backend_whose_app_is_not_found_leaves_the_clients_out(with_
     assert "no client's calls match" not in finding.reason, finding.reason
 
 
-@pytest.mark.parametrize("unbuildable", [False, True], ids=["builds", "build-raises"])
-def test_an_existing_capture_backend_gives_the_reason(
-    with_toolchain: Path, monkeypatch: pytest.MonkeyPatch, unbuildable: bool
+CAPTURE_FILE = ".stack-intel/library-capture.json"
+CAPTURE = BackendConfig(".", "app", "app.main:app", None, None, CaptureConfig("python3"), "capture")
+
+
+def capture_repo(root: Path) -> Path:
+    return committed_repo(root, {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH})})
+
+
+def test_a_capture_backend_with_no_table_leaves_the_clients_out_with_the_reason(with_toolchain: Path) -> None:
+    row = detect(capture_repo(with_toolchain / "repo"), existing=existing_config(CAPTURE))[shape_frontend.CLIENTS_LABEL]
+    assert row.finding == LeftOut(
+        "the captured route table cannot prove the clients: there is no route capture "
+        f"({CAPTURE_FILE} does not exist): run stack-intel capture and commit {CAPTURE_FILE}"
+    )
+    assert row.notes == ("candidate: fetch (web/src/api.ts:2)",)
+
+
+def test_a_capture_backend_whose_files_cannot_be_listed_gives_the_reason(
+    with_toolchain: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if unbuildable:
-        monkeypatch.setattr(shape_frontend.route_map, "build_backend_model", _unbuildable)
-    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH})})
-    capture = BackendConfig(".", "app", "app.main:app", None, None, CaptureConfig("python3"), "capture")
-    row = detect(repo, existing=existing_config(capture))[shape_frontend.CLIENTS_LABEL]
-    assert row.finding == LeftOut("the backend's routes come from a capture, which init does not run")
+    def unlistable(_root: Path, _backend: BackendConfig) -> object:
+        raise RepoFilesError(("git", "ls-files"), "boom", 128)
+
+    monkeypatch.setattr(shape_frontend.route_map, "build_backend_model", unlistable)
+    row = detect(capture_repo(with_toolchain / "repo"), existing=existing_config(CAPTURE))[shape_frontend.CLIENTS_LABEL]
+    assert isinstance(row.finding, LeftOut)
+    assert row.finding.reason.startswith("the captured route table could not be loaded (RepoFilesError: ")
+    assert "did not build" not in row.finding.reason
 
 
 def test_an_existing_backend_that_matches_no_call_drops_the_client(with_toolchain: Path) -> None:
