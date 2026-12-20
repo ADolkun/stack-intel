@@ -113,7 +113,8 @@ def _unresolved_message(rel: str, item: dict, why: str, reason: str) -> str:
 @dataclass(frozen=True)
 class Wrapper:
     """A top-level function the helper proves passes its URL parameter on to a known client unchanged, as the
-    ``call`` client it would be; ``via`` names the clients it goes through, innermost last, and
+    ``call`` client it would be, or a method of a top-level class (``export`` is the class, ``member`` the method),
+    as the ``method`` client it would be; ``via`` names the clients it goes through, innermost last, and
     ``endpoint_calls`` counts its non-test calls that are not a forward inside another wrapper."""
 
     module: str
@@ -125,6 +126,7 @@ class Wrapper:
     via: tuple[str, ...]
     line: int
     endpoint_calls: int
+    member: str | None = None
 
 
 @dataclass(frozen=True)
@@ -359,6 +361,7 @@ def _scan_from_response(
             via=tuple(w["via"]),
             line=w["line"],
             endpoint_calls=w["endpoint_calls"],
+            member=w.get("member"),
         )
         for w in response.get("wrappers", [])
     )

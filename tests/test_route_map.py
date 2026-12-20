@@ -2967,6 +2967,320 @@ def test_a_fetch_given_as_a_default_property_value_reaches_the_evaluator(propose
     ]
 
 
+# ── Method wrappers (init) ───────────────────────────────────────────────
+
+CLIENT_TS = """\
+export class ItemsClient {
+  private readonly fetchImpl: typeof fetch;
+  private readonly itemsUrl: string;
+  constructor(private readonly options: { projectId: string; fetchImpl?: typeof fetch }) {
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.itemsUrl = `/projects/${encodeURIComponent(options.projectId)}/items`;
+  }
+  async addItem() {
+    return this.postForm(this.itemsUrl, {});
+  }
+  async getItem(id: string) {
+    return this.request(`${this.itemsUrl}/${encodeURIComponent(id)}`);
+  }
+  async archiveItem(id: string) {
+    return this.request(`${this.itemsUrl}/${encodeURIComponent(id)}/archive`, { method: "POST" });
+  }
+  private async postForm(url: string, fields: object, signal?: AbortSignal) {
+    return this.request(url, { method: "POST", body: JSON.stringify(fields), ...(signal === undefined ? {} : { signal }) });
+  }
+  private async request(url: string, init?: RequestInit) {
+    return this.fetchImpl.call(globalThis, url, { ...init, credentials: "same-origin" });
+  }
+}
+"""
+CLIENT_MAKE = """\
+import { ItemsClient } from "./items";
+declare const custom: typeof fetch;
+const options = { retries: 2 };
+export const makeClient = (projectId: string) => new ItemsClient({ projectId, ...options });
+"""
+CLIENT_DOUBLE = """\
+import { ItemsClient } from "../lib/items";
+class Double extends ItemsClient {}
+export const double = new Double({ projectId: "p" });
+export const stubbed = new ItemsClient({ projectId: "p", fetchImpl: async () => new Response() });
+"""
+CLIENT_FILES = {"lib/items.ts": CLIENT_TS, "lib/make.ts": CLIENT_MAKE, "__tests__/items.test.ts": CLIENT_DOUBLE}
+CLIENT_CALL = '    return this.fetchImpl.call(globalThis, url, { ...init, credentials: "same-origin" });'
+CLIENT_WRITE = "    this.fetchImpl = options.fetchImpl ?? fetch;"
+CLIENT_FIELD = "  private readonly fetchImpl: typeof fetch;"
+CLIENT_CTOR = "  constructor(private readonly options: { projectId: string; fetchImpl?: typeof fetch }) {"
+CLIENT_GET = "    return this.request(`${this.itemsUrl}/${encodeURIComponent(id)}`);"
+CLIENT_NEW = "export const makeClient = (projectId: string) => new ItemsClient({ projectId, ...options });"
+CLIENT_OPTIONS = "const options = { retries: 2 };"
+GENERIC_REFUSAL = "calls `this.fetchImpl`, which may be fetch, in a way init cannot prove"
+R2 = "which init reads only as `f(url, init)` or `f.call(globalThis, url, init)`"
+R3 = "uses `ItemsClient` as a value, so the fetch its instances are given is not known"
+HANDS_ON = "may hand it another client"
+
+
+def method_wrappers(scan: route_map.FrontendScan) -> dict[str, route_map.Wrapper]:
+    return {f"{w.export}.{w.member}": w for w in scan.wrappers}
+
+
+def client_scan(propose_tree, items: str = CLIENT_TS, **files: str) -> route_map.FrontendScan:
+    return propose_tree({**CLIENT_FILES, "lib/items.ts": items, **files})
+
+
+def assert_client_refused(
+    propose_tree,
+    why: str,
+    *changes: tuple[str, str],
+    name: str = "ItemsClient.request",
+    **files: str,
+) -> route_map.RefusedWrapper:
+    control = client_scan(propose_tree)
+    changed = client_scan(propose_tree, edit(CLIENT_TS, *changes), **files)
+    assert control.refused_wrappers == () and "ItemsClient.request" in method_wrappers(control)
+    assert changed.wrappers == ()
+    [refusal] = changed.refused_wrappers
+    assert refusal.name == name and why in refusal.why, refusal
+    return refusal
+
+
+def test_a_method_forwarding_to_an_injected_field_fetch_is_a_method_wrapper(propose_tree) -> None:
+    scan = client_scan(propose_tree)
+    assert scan.refused_wrappers == ()
+    line = CLIENT_TS.splitlines().index(CLIENT_CALL)
+    assert scan.wrappers == (
+        route_map.Wrapper(
+            "frontend/lib/items.ts", "ItemsClient", 0, 1, "GET", "", ("fetch",), line, 3, member="request"
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'this.fetchImpl.call(undefined, url, { ...init, credentials: "same-origin" })',
+        "this.fetchImpl.call(null, url, init)",
+        'this.fetchImpl(url, { ...init, credentials: "same-origin" })',
+    ],
+)
+def test_a_direct_call_and_other_this_arguments_are_proposed_too(propose_tree, call: str) -> None:
+    scan = client_scan(propose_tree, edit(CLIENT_TS, (CLIENT_CALL, f"    return {call};")))
+    assert scan.refused_wrappers == ()
+    assert set(method_wrappers(scan)) == {"ItemsClient.request"}
+
+
+def test_a_public_forwarder_is_the_outermost_method_wrapper(propose_tree) -> None:
+    forwarder = "  async get(url: string) {\n    return this.request(url);\n  }\n"
+    scan = client_scan(
+        propose_tree, edit(CLIENT_TS, ("  private async request", forwarder + "  private async request"))
+    )
+    assert scan.refused_wrappers == ()
+    wrappers = method_wrappers(scan)
+    assert set(wrappers) == {"ItemsClient.request", "ItemsClient.get"}
+    assert (wrappers["ItemsClient.get"].url_arg, wrappers["ItemsClient.get"].via) == (
+        0,
+        ("ItemsClient.request", "fetch"),
+    )
+
+
+FIELD_RULE = "calls `this.fetchImpl`, which may be fetch, but `fetchImpl` "
+
+
+@pytest.mark.parametrize(
+    ("why", "changes", "files"),
+    [
+        ("is set more than once", [(CLIENT_WRITE, CLIENT_WRITE + "\n    this.fetchImpl = fetch;")], {}),
+        ("is neither readonly nor #private", [(CLIENT_FIELD, "  private fetchImpl: typeof fetch;")], {}),
+        (
+            "belongs to a class extended by Sub",
+            [],
+            {"lib/sub.ts": 'import { ItemsClient } from "./items";\nexport class Sub extends ItemsClient {}\n'},
+        ),
+        (
+            "belongs to a class that extends another",
+            [("export class ItemsClient {", "export class ItemsClient extends Base {")],
+            {},
+        ),
+        (
+            "belongs to a class that uses `this` other than as `this.name`",
+            [(CLIENT_GET, '    const k = "request";\n    void this[k];\n' + CLIENT_GET)],
+            {},
+        ),
+        (
+            "belongs to a class that uses `this` other than as `this.name`",
+            [(CLIENT_GET, "    void this.constructor;\n" + CLIENT_GET)],
+            {},
+        ),
+        (
+            "belongs to a class whose prototype is used",
+            [],
+            {"lib/proto.ts": 'import { ItemsClient } from "./items";\nexport const proto = ItemsClient.prototype;\n'},
+        ),
+        (
+            "is used other than as a called function",
+            [
+                ("export class ItemsClient {", "declare function keep(f: unknown): void;\nexport class ItemsClient {"),
+                (CLIENT_GET, "    keep(this.fetchImpl);\n" + CLIENT_GET),
+            ],
+            {},
+        ),
+        ("may be read before it is set", [(CLIENT_WRITE, "    this.load();\n" + CLIENT_WRITE)], {}),
+    ],
+    ids=[
+        "second-write",
+        "not-readonly",
+        "subclass",
+        "extends",
+        "computed-this-key",
+        "this-constructor",
+        "prototype",
+        "value-use",
+        "read-before-set",
+    ],
+)
+def test_a_field_the_class_may_not_keep_refuses_with_the_rule_it_breaks(propose_tree, why, changes, files) -> None:
+    assert_client_refused(propose_tree, FIELD_RULE + why, *changes, **files)
+
+
+def test_a_mutable_function_field_never_set_from_fetch_refuses_nothing(propose_tree) -> None:
+    field = "  onChange: (url: string) => void = () => {};\n"
+    call = "    this.onChange(id);\n"
+    scan = client_scan(
+        propose_tree, edit(CLIENT_TS, (CLIENT_FIELD, CLIENT_FIELD + "\n" + field), (CLIENT_GET, call + CLIENT_GET))
+    )
+    assert scan.refused_wrappers == ()
+    assert set(method_wrappers(scan)) == {"ItemsClient.request"}
+
+
+def test_a_mutable_function_field_set_from_fetch_that_is_called_refuses(propose_tree) -> None:
+    field = "  onChange: (url: string) => unknown = fetch;\n"
+    call = "    this.onChange(id);\n"
+    assert_client_refused(
+        propose_tree,
+        "calls `this.onChange`, which may be fetch, but `onChange` is neither readonly nor #private",
+        (CLIENT_FIELD, CLIENT_FIELD + "\n" + field),
+        (CLIENT_GET, call + CLIENT_GET),
+        name="ItemsClient.getItem",
+    )
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "this.fetchImpl.call(url, globalThis, init)",
+        "this.fetchImpl.call(globalThis, url, init, extra)",
+        "this.fetchImpl.call(globalThis, ...[url, init])",
+        "this.fetchImpl.apply(globalThis, [url, init])",
+        "this.fetchImpl.bind(globalThis)(url, init)",
+    ],
+    ids=["url-as-this", "extra-argument", "spread", "apply", "bind"],
+)
+def test_a_call_of_the_injected_fetch_in_a_shape_init_does_not_read_refuses(propose_tree, call: str) -> None:
+    callee = call.split("(", 1)[0]
+    refusal = assert_client_refused(propose_tree, R2, (CLIENT_CALL, f"    return {call};"))
+    assert f"calls `{callee}`" in refusal.why
+
+
+def test_a_non_test_new_that_gives_a_fetch_refuses(propose_tree) -> None:
+    given = edit(CLIENT_MAKE, (CLIENT_NEW, CLIENT_NEW.replace("...options", "fetchImpl: custom")))
+    assert_client_refused(propose_tree, HANDS_ON, **{"lib/make.ts": given})
+    shorthand = edit(CLIENT_MAKE, (CLIENT_NEW, CLIENT_NEW.replace("...options", "fetchImpl")))
+    assert_client_refused(propose_tree, HANDS_ON, **{"lib/make.ts": shorthand})
+
+
+def test_a_non_test_new_that_hands_over_a_variable_refuses_but_a_const_object_without_fetch_does_not(
+    propose_tree,
+) -> None:
+    variable = edit(CLIENT_MAKE, (CLIENT_NEW, CLIENT_NEW.replace("{ projectId, ...options }", "options")))
+    assert_client_refused(propose_tree, HANDS_ON, **{"lib/make.ts": variable})
+    spread = edit(CLIENT_MAKE, (CLIENT_OPTIONS, "const options = { fetchImpl: custom };"))
+    assert_client_refused(propose_tree, HANDS_ON, **{"lib/make.ts": spread})
+    spread_args = edit(CLIENT_MAKE, (CLIENT_NEW, CLIENT_NEW.replace("{ projectId, ...options }", "...[{ projectId }]")))
+    assert_client_refused(propose_tree, HANDS_ON, **{"lib/make.ts": spread_args})
+
+
+def test_a_constructor_that_hands_its_options_on_before_the_write_refuses(propose_tree) -> None:
+    refusal = assert_client_refused(
+        propose_tree, "passes `options` to `normalize`", (CLIENT_WRITE, "    normalize(options);\n" + CLIENT_WRITE)
+    )
+    assert refusal.why.endswith("which may hand it another client") and refusal.line == 6
+    assert_client_refused(
+        propose_tree,
+        "assigns to a member of `options`",
+        (CLIENT_WRITE, "    options.fetchImpl = custom;\n" + CLIENT_WRITE),
+    )
+    assert_client_refused(
+        propose_tree, "uses `options`", (CLIENT_WRITE, "    const { fetchImpl } = options;\n" + CLIENT_WRITE)
+    )
+
+
+def test_a_constructor_parameter_default_that_sets_a_fetch_refuses(propose_tree) -> None:
+    default = ' = { projectId: "p", fetchImpl: custom }'
+    assert_client_refused(
+        propose_tree,
+        GENERIC_REFUSAL,
+        (CLIENT_CTOR, CLIENT_CTOR.replace(" }) {", " }" + default + ") {")),
+        (CLIENT_FIELD, "declare const custom: typeof fetch;\n" + CLIENT_FIELD),
+    )
+
+
+def test_a_parameter_property_default_of_fetch_refuses_with_the_generic_text(propose_tree) -> None:
+    assert_client_refused(
+        propose_tree,
+        GENERIC_REFUSAL,
+        (CLIENT_FIELD, ""),
+        (CLIENT_WRITE, ""),
+        (CLIENT_CTOR, CLIENT_CTOR.replace(") {", ", private readonly fetchImpl = fetch) {")),
+    )
+
+
+def test_a_use_of_the_class_as_a_value_refuses_at_the_use(propose_tree) -> None:
+    for use in (
+        "export const registry = [ItemsClient];",
+        "export const bound = ItemsClient.bind(null, {});",
+        "export const C = ItemsClient;",
+    ):
+        refusal = assert_client_refused(
+            propose_tree, R3, **{"lib/registry.ts": f'import {{ ItemsClient }} from "./items";\n{use}\n'}
+        )
+        assert (refusal.file, refusal.line) == ("frontend/lib/registry.ts", 2)
+
+
+def test_a_type_position_an_instanceof_a_static_member_and_a_reexport_use_the_class_without_refusing(
+    propose_tree,
+) -> None:
+    uses = """\
+import { ItemsClient } from "./items";
+export { ItemsClient as Items } from "./items";
+export type Handle = ItemsClient | null;
+export const is = (x: unknown) => x instanceof ItemsClient;
+export const make = (projectId: string) => ItemsClient.create(projectId);
+export const typed = (c: ItemsClient) => c;
+"""
+    create = "  static create(projectId: string) {\n    return new ItemsClient({ projectId });\n  }\n"
+    scan = client_scan(propose_tree, edit(CLIENT_TS, (CLIENT_FIELD, create + CLIENT_FIELD)), **{"lib/uses.ts": uses})
+    assert scan.refused_wrappers == ()
+    assert set(method_wrappers(scan)) == {"ItemsClient.request"}
+
+
+def test_a_static_member_that_builds_the_class_from_a_parameter_refuses(propose_tree) -> None:
+    create = "  static create(o: { projectId: string }) {\n    return new this(o);\n  }\n"
+    assert_client_refused(propose_tree, HANDS_ON, (CLIENT_FIELD, create + CLIENT_FIELD))
+    assert_client_refused(propose_tree, R3, (CLIENT_FIELD, "  static self = this;\n" + CLIENT_FIELD))
+    literal = "  static create(projectId: string) {\n    return new this({ projectId });\n  }\n"
+    scan = client_scan(propose_tree, edit(CLIENT_TS, (CLIENT_FIELD, literal + CLIENT_FIELD)))
+    assert scan.refused_wrappers == () and set(method_wrappers(scan)) == {"ItemsClient.request"}
+
+
+def test_an_injected_fetch_whose_url_starts_with_a_this_field_refuses_naming_the_method_client(propose_tree) -> None:
+    assert_client_refused(
+        propose_tree,
+        "builds its URL from `this.base`, which init cannot read; a `method` client with `base_path` can name it",
+        (CLIENT_FIELD, CLIENT_FIELD + '\n  private base = "/api";'),
+        (CLIENT_CALL, "    return this.fetchImpl.call(globalThis, `${this.base}${url}`, init);"),
+    )
+
+
 # ── Method clients ───────────────────────────────────────────────────────
 
 ITEMS_SPEC = ClientSpec(
