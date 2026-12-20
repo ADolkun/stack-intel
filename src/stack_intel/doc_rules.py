@@ -143,7 +143,8 @@ class DocRefsConfig:
     without ``[docs]`` or whose ``[docs]`` has no scope, which checks the agent files only.
     ``generated``: what stack-intel generates for this config (``agent_card``), which
     the regions and the card files are compared with. ``frontend_pages``: the
-    ``[frontend.pages] kind``, None without ``[frontend]``.
+    ``[frontend.pages] kind``, None without ``[frontend]``. ``home_paths``: the ``[docs.home_paths]``
+    entries, the longest key first.
     """
 
     scope: tuple[str, ...]
@@ -161,6 +162,7 @@ class DocRefsConfig:
     docs_configured: bool = True
     generated: Generated = Generated()
     frontend_pages: PageKind | None = None
+    home_paths: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def from_config(
@@ -224,7 +226,12 @@ class DocRefsConfig:
             docs_configured=docs is not None and bool(docs.scope),
             generated=agent_card.generated(config, python=has_python(repo_root)),
             frontend_pages=None if frontend is None else frontend.pages.kind,
+            home_paths=tuple(sorted(docs.home_paths, key=lambda entry: -len(entry[0]))) if docs is not None else (),
         )
+
+    def home_key(self, text: str) -> tuple[str, str] | None:
+        """The ``home_paths`` entry (key, directory) a ``~/`` mention reads through, the longest key first."""
+        return next((entry for entry in self.home_paths if text.startswith(entry[0] + "/")), None)
 
     def in_scope(self, rel: str) -> bool:
         return rel in self.agent_files or matches_any(rel, self.scope)
@@ -1087,6 +1094,19 @@ def split_path_token(
     if not path or ("/" not in path and not has_known_extension(path, extensions) and path not in file_names):
         return None
     return PathToken(token, path)
+
+
+HOME_UNMAPPED = "a home-directory path that no [docs] home_paths entry maps to this repository"
+HOME_OTHER_USER = "a ~ path outside the repository"
+
+
+def under_home_key(home: tuple[str, str], path: str) -> str:
+    """``path`` as a ``~/`` mention through the entry ``home`` writes it, when it lies under the entry's
+    directory; else as it is."""
+    key, value = home
+    if value == ".":
+        return f"{key}/{path}"
+    return f"{key}/{path.removeprefix(value + '/')}" if path.startswith(value + "/") else path
 
 
 def is_placeholder_path(path: str) -> bool:

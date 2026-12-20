@@ -114,6 +114,9 @@ _UNCHECKED_LABELS = {
 }
 
 
+_HOME_HINT = " (map one with [docs.home_paths])"
+
+
 def references_text(result: doc_queries.DocCheck, *, breakdown: bool = False) -> str:
     """``8 references, 6 checked, 1 could not be checked``: the last clause counts the ``not_checked`` ones and is
     left out when there are none. ``breakdown``: every status of the references not checked, in plain words."""
@@ -123,10 +126,13 @@ def references_text(result: doc_queries.DocCheck, *, breakdown: bool = False) ->
         return f"{text}, {could_not} could not be checked" if could_not else text
     rest = sorted(status for status in result.unchecked if status not in _UNCHECKED_LABELS)
     parts = []
+    outside = result.home_outside
     for status in (*_UNCHECKED_LABELS, *rest):
         if number := result.unchecked.get(status):
             one, many = _UNCHECKED_LABELS.get(status, ((name := status.replace("_", " ")), name))
             parts.append(f"{number} {one if number == 1 else many}")
+    if outside:
+        parts.append(f"{outside} ~/ {'path' if outside == 1 else 'paths'} outside the repository{_HOME_HINT}")
     return f"{text}; the others: {', '.join(parts)}" if parts else text
 
 

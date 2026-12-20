@@ -911,6 +911,39 @@ def test_a_full_config_fails_on_the_same_route(repo: Path) -> None:
     )
 
 
+HOME_DOC = A_MD + "\nIt writes `~/.cache/tool/x/y` and reads `~other/x/y.py`.\n"
+
+
+def test_paths_outside_the_repository_stay_out_of_the_summary_and_the_counts(repo: Path) -> None:
+    write(repo / "docs" / "a.md", HOME_DOC)
+    code, out, err = check(repo, fixture_fakes())
+    assert (code, out) == (0, ""), err
+    assert err.splitlines()[-1] == (
+        "doc-check: 0 findings in 3 docs (5 references, 5 checked); 0 agent files (0 references, 0 findings)"
+    )
+
+
+def test_the_json_counts_the_paths_outside_the_repository_beside_the_reference_counts(repo: Path) -> None:
+    write(repo / "docs" / "a.md", HOME_DOC)
+    _, out, _ = check(repo, fixture_fakes(), as_json=True)
+    body = json.loads(out)
+    assert body["home_outside"] == 2
+    assert "path" not in body["reference_counts"] or "not_checked" not in body["reference_counts"]["path"]
+
+
+def test_the_breakdown_names_the_paths_outside_the_repository_only_when_there_are_some(repo: Path) -> None:
+    write(repo / "docs" / "a.md", HOME_DOC)
+    checked = doc_check.evaluate(make_runtime(repo, fixture_fakes()))
+    assert isinstance(checked, doc_check.Checked)
+    assert doc_check.references_text(checked.result, breakdown=True).endswith(
+        "; the others: 2 ~/ paths outside the repository (map one with [docs.home_paths])"
+    )
+    write(repo / "docs" / "a.md", A_MD)
+    clean = doc_check.evaluate(make_runtime(repo, fixture_fakes()))
+    assert isinstance(clean, doc_check.Checked)
+    assert "~/" not in doc_check.references_text(clean.result, breakdown=True)
+
+
 def test_an_agents_only_config_checks_the_agent_files(tmp_path: Path) -> None:
     root = agent_repo(tmp_path / "repo")
     write(root / CONFIG_FILE, AGENTS_TABLE)

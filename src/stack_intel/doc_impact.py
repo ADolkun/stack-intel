@@ -920,6 +920,11 @@ class _Classifier:
             if moved is None:
                 return _Cause(f"{target} was deleted", None, proof)
             written = posixpath.relpath(moved, posixpath.dirname(ref.doc) or ".") if ref.kind == "link" else moved
+            home = self.result.report.config.home_key(ref.text) if ref.text.startswith("~/") else None
+            if home is not None:
+                from stack_intel.doc_rules import under_home_key
+
+                written = under_home_key(home, moved)
             return _Cause(
                 f"{target} was renamed to {moved}", f"renamed to {written}; point the mention at {written}", proof
             )
@@ -1094,6 +1099,8 @@ class _Classifier:
         from stack_intel.doc_rules import ALL_EXTENSIONS, ALL_FILE_NAMES, split_path_token
 
         doc = self._doc_at_base(ref.doc)
+        if ref.text.startswith("~/"):
+            return doc is not None and target == ref.target
         parsed = split_path_token(ref.text, ALL_EXTENSIONS, ALL_FILE_NAMES)
         if doc is None or parsed is None:
             return False
