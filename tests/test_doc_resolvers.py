@@ -1081,15 +1081,6 @@ def test_a_mise_config_and_tool_versions_that_disagree_leave_bun_lint_not_checke
     )
     only_mise = _resolver(ctx, bun={".config/mise/config.toml": bun[".config/mise/config.toml"]})
     assert _built_in(only_mise, "lint", "optional").status == "ok"
-    env_file = _resolver(
-        ctx,
-        bun={
-            **bun,
-            ".tool-versions": (),
-            "mise.dev.toml": (BunDeclaration("mise.dev.toml tools.bun", "1.4.5"),),
-        },
-    )
-    assert _built_in(env_file, "lint", "optional").status == "not_checked"
     conf_d = _resolver(
         ctx,
         bun={
@@ -1107,3 +1098,28 @@ def test_a_directory_the_repository_lacks_skips_bun_lint(tmp_path: Path, kind: L
     mention = CommandMention("bun", "lint", "nope", "bun --cwd nope lint", "unproven", "why")
     draft = _command(resolver, dataclasses.replace(mention, bun_built_in=kind))
     assert (draft.status, draft.detail) == ("skipped", "no package.json in nope")
+
+
+def test_a_mise_environment_file_declares_no_bun(tmp_path: Path) -> None:
+    ctx = _context(tmp_path, ["package.json", "mise.ci.toml", "mise.ci.local.toml"])
+    env_only = _resolver(
+        ctx,
+        bun={
+            "mise.ci.toml": (BunDeclaration("mise.ci.toml tools.bun", "1.5.0"),),
+            "mise.ci.local.toml": (BunDeclaration("mise.ci.local.toml tools.bun", "1.5.0"),),
+        },
+    )
+    draft = _built_in(env_only, "lint", "optional")
+    assert (draft.status, draft.detail) == (
+        "not_checked",
+        "`bun lint` runs the script of that name and, from Bun 1.5 on, the built-in; "
+        "no tracked file declares which Bun runs it",
+    )
+    with_base = _resolver(
+        _context(tmp_path, ["mise.toml", "mise.ci.toml"]),
+        bun={
+            "mise.toml": (BunDeclaration("mise.toml tools.bun", "1.5.0"),),
+            "mise.ci.toml": (BunDeclaration("mise.ci.toml tools.bun", "1.4.5"),),
+        },
+    )
+    assert _built_in(with_base, "lint", "optional").status == "ok"

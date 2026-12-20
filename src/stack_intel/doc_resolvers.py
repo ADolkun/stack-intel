@@ -3385,7 +3385,7 @@ class CommandResolver:
             names = dict.fromkeys(
                 (
                     *(posixpath.join(directory, file) for file in BUN_VERSION_FILES),
-                    *self.ctx.mise_configs.get(directory, ()),
+                    *(rel for rel in self.ctx.mise_configs.get(directory, ()) if _applies_without_environment(rel)),
                 )
             )
             for rel in names:
@@ -4406,6 +4406,12 @@ def _go_parts(name: str) -> tuple[str, list[str]]:
 def _repo_dir(path: str) -> str:
     normalized = posixpath.normpath(path) if path else "."
     return "" if normalized == "." else normalized
+
+
+def _applies_without_environment(rel: str) -> bool:
+    """A ``mise.<env>.toml`` applies only under that ``MISE_ENV``, which a reader may not set."""
+    found = config_file(rel)
+    return found is None or found.env is None
 
 
 def _parents(path: str) -> list[str]:

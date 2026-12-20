@@ -5,7 +5,7 @@
 Read: ``packageManager`` and ``engines.bun`` of a package.json, ``.bun-version``,
 ``bun`` under ``[tools]`` of a mise config, ``bun`` in ``.tool-versions`` and in a
 ``.prototools``: every file a version manager reads (``ts_bridge.VERSION_MANAGER_FILES``)
-that can name a Bun, and mise's ``conf.d`` and ``mise.<env>.toml`` files."""
+that can name a Bun, and mise's ``conf.d`` files; a ``mise.<env>.toml`` is left out by the caller."""
 
 from __future__ import annotations
 
