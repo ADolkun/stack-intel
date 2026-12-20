@@ -1020,27 +1020,51 @@ def test_scaling_check_times_with_the_collector_paused() -> None:
         gc.enable()
 
 
-def test_scaling_check_times_both_sides_of_a_ratio_in_alternation() -> None:
+class _FakeClock:
+    """Time that moves only when the measured work says so, so a loaded machine cannot change a measurement."""
+
+    def __init__(self) -> None:
+        self.wall = 0.0
+        self.cpu = 0.0
+
+    def work(self, cpu: float, wall: float | None = None) -> None:
+        self.cpu += cpu
+        self.wall += cpu if wall is None else wall
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> _FakeClock:
+    import types
+
+    import scaling_check
+
+    fake = _FakeClock()
+    monkeypatch.setattr(
+        scaling_check, "time", types.SimpleNamespace(perf_counter=lambda: fake.wall, thread_time=lambda: fake.cpu)
+    )
+    return fake
+
+
+def test_scaling_check_times_both_sides_of_a_ratio_in_alternation(clock: _FakeClock) -> None:
     import gc
     from itertools import groupby
 
     import scaling_check
 
     seen: list[tuple[str, bool]] = []
-    ratio = scaling_check.best_ratio(lambda side: seen.append((side, gc.isenabled())), "num", "den", repeats=3)
+
+    def run(side: str) -> None:
+        seen.append((side, gc.isenabled()))
+        clock.work(0.001)
+
+    ratio = scaling_check.best_ratio(run, "num", "den", repeats=3)
     assert ratio > 0
     assert not any(enabled for _, enabled in seen), "no measurement may run with the collector on"
     runs = [side for side, _ in groupby(side for side, _ in seen)]
     assert runs == ["num", "den"] + ["num", "den"] * 3, "each side is calibrated, then timed in alternating rounds"
 
 
-def _spin(seconds: float) -> None:
-    end = time.thread_time() + seconds
-    while time.thread_time() < end:
-        pass
-
-
-def test_scaling_check_counts_a_calibration_as_long_as_a_sample_as_the_first_round() -> None:
+def test_scaling_check_counts_a_calibration_as_long_as_a_sample_as_the_first_round(clock: _FakeClock) -> None:
     from itertools import groupby
 
     import scaling_check
@@ -1049,14 +1073,14 @@ def test_scaling_check_counts_a_calibration_as_long_as_a_sample_as_the_first_rou
 
     def slow(side: str) -> None:
         seen.append(side)
-        _spin(scaling_check._MIN_MEASUREMENT_SECONDS)
+        clock.work(scaling_check._MIN_MEASUREMENT_SECONDS * 2)
 
     scaling_check.best_ratio(slow, "num", "den", repeats=3)
     assert [side for side, _ in groupby(seen)] == ["num", "den"] * 3, "the calibrations are one of the 3 rounds"
 
     def quick(side: str) -> None:
         seen.append(side)
-        _spin(0.001)
+        clock.work(0.001)
 
     seen.clear()
     scaling_check.best_ratio(lambda side: (quick if side == "num" else slow)(side), "num", "den", repeats=2)
@@ -1064,20 +1088,22 @@ def test_scaling_check_counts_a_calibration_as_long_as_a_sample_as_the_first_rou
 
 
 @pytest.mark.parametrize(("repeats", "calls"), [(2, 3), (3, 3), (4, 4)])
-def test_scaling_check_keeps_two_warm_samples_beside_a_calibration_sample(repeats: int, calls: int) -> None:
+def test_scaling_check_keeps_two_warm_samples_beside_a_calibration_sample(
+    clock: _FakeClock, repeats: int, calls: int
+) -> None:
     import scaling_check
 
     seen: list[None] = []
 
     def slow(_: None) -> None:
         seen.append(None)
-        _spin(scaling_check._MIN_MEASUREMENT_SECONDS)
+        clock.work(scaling_check._MIN_MEASUREMENT_SECONDS * 2)
 
     scaling_check.best_time(slow, None, repeats=repeats)
     assert len(seen) == calls, "from 3 repeats the calibration is one of them; below, all of them are fresh calls"
 
 
-def test_scaling_check_calibrates_past_a_descheduled_first_call() -> None:
+def test_scaling_check_calibrates_past_a_descheduled_first_call(clock: _FakeClock) -> None:
     """A first call that loses the CPU for longer than a sample lasts, here by sleeping, still leaves
     samples long enough on the CPU to measure, and is not counted as one."""
     import scaling_check
@@ -1086,8 +1112,7 @@ def test_scaling_check_calibrates_past_a_descheduled_first_call() -> None:
 
     def run(_: None) -> None:
         calls.append(None)
-        if len(calls) == 1:
-            time.sleep(0.025)
+        clock.work(0.001, wall=0.025 if len(calls) == 1 else None)
 
     side = scaling_check._Side(run, None)
     assert not side.calibration_is_a_sample
@@ -1098,10 +1123,10 @@ def test_scaling_check_calibrates_past_a_descheduled_first_call() -> None:
     side.check_ran_on_this_thread()
 
 
-def test_scaling_check_judges_the_cpu_share_on_samples_long_enough_to_measure() -> None:
+def test_scaling_check_judges_the_cpu_share_on_samples_long_enough_to_measure(clock: _FakeClock) -> None:
     import scaling_check
 
-    side = scaling_check._Side(lambda _: _spin(scaling_check._MIN_MEASUREMENT_SECONDS), None)
+    side = scaling_check._Side(lambda _: clock.work(scaling_check._MIN_MEASUREMENT_SECONDS * 2), None)
     side._record(0.0005, 0.0, 1)
     side.check_ran_on_this_thread()
     side._record(scaling_check._MIN_MEASUREMENT_SECONDS * 2, 0.0, 1)
@@ -1109,15 +1134,14 @@ def test_scaling_check_judges_the_cpu_share_on_samples_long_enough_to_measure() 
         side.check_ran_on_this_thread()
 
 
-def test_scaling_check_times_cpu_not_wall_clock() -> None:
+def test_scaling_check_times_cpu_not_wall_clock(clock: _FakeClock) -> None:
     import scaling_check
 
     def run(_: None) -> None:
-        _spin(0.005)
-        time.sleep(0.005)
+        clock.work(0.005, wall=0.010)
 
     per_call = scaling_check.best_time(run, None, repeats=2)
-    assert 0.004 < per_call < 0.0095, "the sleep is not part of a sample"
+    assert per_call == pytest.approx(0.005), "the sleep is not part of a sample"
 
 
 def test_scaling_check_rejects_work_that_leaves_the_calling_thread() -> None:
