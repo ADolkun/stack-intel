@@ -4292,6 +4292,36 @@ def test_a_function_returning_new_proves_a_receiver_only_for_a_class_it_names(sc
     assert [n for f, n in not_resolved(scan) if f == "frontend/app/use.ts"] == [2, 3, 4, 6]
 
 
+OTHER_TS = ITEMS_TS.replace("ItemsClient", "Other")
+
+
+def test_a_receiver_that_may_be_another_class_is_no_client_call(scan_tree) -> None:
+    use = (
+        'import { ItemsClient } from "../lib/items";\nimport { Other } from "../lib/other";\n'
+        'export const union = (c: boolean) => new (c ? ItemsClient : Other)().request("/union");\n'
+        'export const typed = (r: ItemsClient | Other) => r.request("/typed");\n'
+        'export const maybe = (r?: ItemsClient | null) => r?.request("/maybe");\n'
+        'export const only = (r: ItemsClient) => r.request("/only");\n'
+    )
+    scan = scan_tree(items_tree(**{"lib/other.ts": OTHER_TS, "app/uses.ts": use}), ITEMS_FRONTEND)
+    assert [n for f, n in not_resolved(scan) if f == "frontend/app/uses.ts"] == [3, 4]
+    assert scan.paths("app/uses.ts", 5) == ["/maybe"]
+    assert scan.paths("app/uses.ts", 6) == ["/only"]
+
+
+def test_a_javascript_receiver_that_may_be_another_class_is_no_client_call(scan_tree) -> None:
+    other = "export class Other {\n  request(url) {\n    return fetch(url);\n  }\n}\n"
+    use = (
+        'import { ItemsClient } from "../lib/items";\nimport { Other } from "../lib/other";\n'
+        "export function pick(cond) {\n  const mixed = cond ? new ItemsClient() : new Other();\n"
+        '  return mixed.request("/mixed");\n}\n'
+        'export function own() {\n  const c = new ItemsClient();\n  return c.request("/own");\n}\n'
+    )
+    scan = scan_tree(js_items_tree(**{"lib/other.js": other, "app/use.js": use}), JS_ITEMS_FRONTEND)
+    assert [n for f, n in not_resolved(scan) if f == "frontend/app/use.js"] == [5]
+    assert scan.paths("app/use.js", 9) == ["/own"]
+
+
 def test_a_prototype_assignment_in_javascript_is_a_reference_to_the_client(scan_tree) -> None:
     use = 'import { ItemsClient } from "../lib/items";\nItemsClient.prototype.request = function (url) {};\n'
     scan = scan_tree(js_items_tree(**{"app/patch.js": use}), JS_ITEMS_FRONTEND)

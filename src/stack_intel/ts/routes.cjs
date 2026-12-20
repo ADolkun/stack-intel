@@ -800,7 +800,12 @@ class RoutesAnalyzer {
     if (!nameNode || depth > 8 || !this.clientNames.has(nameNode.text)) return null;
     const decls = await this.declsOf(nameNode);
     const direct = await this.clientOfExported(decls);
-    if (direct) return direct;
+    // A member that declarations of more than one class answer to (a receiver typed `A | B`) may be any of them.
+    if (direct) {
+      const access = unwrap(ts, expr);
+      const held = ts.isPropertyAccessExpression(access) || ts.isElementAccessExpression(access) ? access.expression : null;
+      return this.spansClasses(decls) || (held && (await this.instanceClasses(held, 0)).size > 1) ? UNRESOLVED : direct;
+    }
     const e = unwrap(ts, expr);
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
       const moduleSym = await this.moduleOf(e.expression, depth + 1);
@@ -815,6 +820,44 @@ class RoutesAnalyzer {
       return this.clientOf(d.initializer, depth + 1);
     }
     return null;
+  }
+
+  // The classes a receiver expression may be an instance of, as written: `new K()`, a conditional or `||`/`??` of
+  // them, or a const holding one. The checker's own union can hide a branch when two classes have the same shape.
+  async instanceClasses(expr, depth) {
+    const ts = this.ts;
+    const out = new Set();
+    if (depth > this.req.limits.max_eval_depth) return out;
+    const e = unwrap(ts, expr);
+    const add = async (x) => {
+      for (const c of await this.instanceClasses(x, depth + 1)) out.add(c);
+    };
+    if (ts.isNewExpression(e)) {
+      const target = unwrap(ts, e.expression);
+      if (ts.isIdentifier(target)) for (const d of await this.declsOf(target)) out.add(d);
+      else await add(target);
+    } else if (ts.isConditionalExpression(e)) {
+      await add(e.whenTrue);
+      await add(e.whenFalse);
+    } else if (ts.isBinaryExpression(e) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(e.operatorToken.kind)) {
+      await add(e.left);
+      await add(e.right);
+    } else if (ts.isIdentifier(e)) {
+      for (const d of await this.declsOf(e)) {
+        if (ts.isClassDeclaration(d)) out.add(d);
+        else if (ts.isVariableDeclaration(d) && d.initializer && this.isConstDeclaration(d)) await add(d.initializer);
+      }
+    }
+    return out;
+  }
+
+  spansClasses(decls) {
+    const ts = this.ts;
+    const owners = new Set();
+    for (const d of decls) {
+      if (d.parent && (ts.isClassDeclaration(d.parent) || ts.isClassExpression(d.parent))) owners.add(d.parent);
+    }
+    return owners.size > 1;
   }
 
   // The module symbol an expression evaluates to: a namespace import, an
