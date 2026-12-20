@@ -1098,7 +1098,7 @@ Detected
                    root = "services/shop"
                    app = "main:app"
   frontend  web/
-            web/tsconfig.json · node <version>
+            web/tsconfig.json · <runtime>
   clients   left out: init proposes clients only beside a proven [backend]
             Found fetch in web/src/api.ts:1
 
@@ -1139,7 +1139,7 @@ def test_a_dry_run_with_verbose_adds_the_details_and_each_candidate_as_toml(
     repo = shop(with_toolchain / "shop")
     code, out, err = run(repo, capsys, "--dry-run", "--verbose")
     assert code == 0
-    assert re.sub(r"node \d[\d.]*", "node <version>", out) == VERBOSE
+    assert re.sub(r"\b(?:node|bun) \d[\d.]*", "<runtime>", out) == VERBOSE
 
 
 UPGRADE = """\
