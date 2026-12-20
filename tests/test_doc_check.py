@@ -944,6 +944,38 @@ def test_nothing_to_check_exits_2(repo: Path) -> None:
     assert err == "doc-check: .stack-intel/config.toml has no [docs] table and there are no agent files to check\n"
 
 
+def test_evaluate_returns_the_result_of_a_passing_check(repo: Path) -> None:
+    outcome = doc_check.evaluate(make_runtime(repo, fixture_fakes()))
+    assert isinstance(outcome, doc_check.Checked)
+    assert outcome.skipped == ()
+    assert (outcome.result.complete, outcome.result.findings) == (True, [])
+    assert doc_check.summary(outcome.result) == (
+        "doc-check: 0 findings in 3 docs (5 references, 5 checked); 0 agent files (0 references, 0 findings)"
+    )
+
+
+def test_evaluate_returns_a_finding(repo: Path) -> None:
+    write(repo / "docs" / "orphan.md", "# Orphan\n")
+    outcome = doc_check.evaluate(make_runtime(repo, fixture_fakes()))
+    assert isinstance(outcome, doc_check.Checked)
+    assert [(f.file, f.line, f.kind) for f in outcome.result.findings] == [("docs/orphan.md", 1, "orphan")]
+
+
+def test_evaluate_returns_cannot_run_when_there_is_nothing_to_check(repo: Path) -> None:
+    write(repo / CONFIG_FILE, NO_DOCS_CONFIG)
+    outcome = doc_check.evaluate(make_runtime(repo, fixture_fakes()))
+    assert outcome == doc_check.CannotRun(
+        ".stack-intel/config.toml has no [docs] table and there are no agent files to check"
+    )
+
+
+def test_evaluate_reports_a_file_that_is_not_a_doc_as_skipped(repo: Path) -> None:
+    outcome = doc_check.evaluate(make_runtime(repo, fixture_fakes()), files=["docs/a.md", "notes.md"])
+    assert isinstance(outcome, doc_check.Checked)
+    assert outcome.skipped == ("notes.md",)
+    assert outcome.result.complete
+
+
 @pytest.mark.usefixtures("_hermetic_git")
 def test_end_to_end_a_docs_only_checkout_needs_no_toolchain(tmp_path: Path) -> None:
     root = tmp_path / "repo"

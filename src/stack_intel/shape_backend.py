@@ -32,8 +32,6 @@ from __future__ import annotations
 
 import ast
 import functools
-import io
-import json
 import posixpath
 import re
 import sys
@@ -944,22 +942,20 @@ def _doc_disagreement(survey: Survey, config: BackendConfig, prefixes: tuple[str
     docs = next((r.finding.value for r in survey.rows if r.label == "docs" and isinstance(r.finding, Proven)), None)
     if docs is None:
         return None
-    out, err = io.StringIO(), io.StringIO()
     with tempfile.TemporaryDirectory(prefix="stack-intel-init-") as scratch:
         path = Path(scratch) / "config.toml"
         docs = replace(docs, route_prefixes=prefixes)
         path.write_text(config_text.render(replace(empty_config(path), backend=config, docs=docs)), encoding="utf-8")
-        doc_check.check(AnalysisRuntime(survey.root, ConfigFile.locate(survey.root, path), []), out, err, as_json=True)
-    try:
-        report = json.loads(out.getvalue())
-    except ValueError:
+        checked = doc_check.evaluate(AnalysisRuntime(survey.root, ConfigFile.locate(survey.root, path), []))
+    if isinstance(checked, doc_check.CannotRun):
         return "the docs check did not run with it"
-    if not report.get("complete"):
+    result = checked.result
+    if not result.complete:
         return "the docs check is incomplete with it"
     places: dict[str, list[str]] = {}
-    for found in report.get("findings", ()):
-        if found.get("kind") == "route":
-            places.setdefault(found["text"], []).append(f"{found.get('file')}:{found.get('line')}")
+    for found in result.findings:
+        if found.kind == "route":
+            places.setdefault(found.text, []).append(f"{found.file}:{found.line}")
     if not places:
         return None
     missing = [f"{text} ({', '.join(places[text])})" for text in sorted(places)]
