@@ -627,7 +627,7 @@ export default defineConfig({
   plugins: [react()],
   build: {
     target: "es2022",
-    outDir: fileURLToPath(new URL("../../ytscript/interaction/static/chat", import.meta.url)),
+    outDir: fileURLToPath(new URL("../../server/interaction/static/chat", import.meta.url)),
     emptyOutDir: true,
     sourcemap: false,
     assetsDir: "assets",
@@ -646,8 +646,8 @@ export default defineConfig({
 
 def test_a_vitest_config_that_commits_its_build_beside_the_backend_gets_fetch_alone(with_toolchain: Path) -> None:
     built = {
-        "ytscript/interaction/static/chat/index.html": BUILT["app/static/chat/index.html"],
-        "ytscript/interaction/static/chat/assets/index-TgUMMElm.js": "fetch('/items');\n",
+        "server/interaction/static/chat/index.html": BUILT["app/static/chat/index.html"],
+        "server/interaction/static/chat/assets/index-TgUMMElm.js": "fetch('/items');\n",
     }
     files = {**BACKEND_FILES, **frontend_files(root="web/chat", **{"src/api.ts": FETCH}), **built}
     files["web/chat/vite.config.ts"] = MOTIVATING
