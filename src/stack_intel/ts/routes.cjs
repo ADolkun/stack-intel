@@ -231,6 +231,9 @@ class RoutesAnalyzer {
     this.builderByDecl = new Map(); // declaration node -> exported builder name
     this.clientNames = new Set();
     this.openClientNames = new Set(); // clientNames that no private method client alone accounts for
+    this.fieldProofs = new Map(); // field declaration -> provenField result
+    this.thisUses = new Map(); // class -> thisUse result
+    this.classIndexValue = null;
     this.privateHosts = new Map(); // private member name -> the classes of the method clients declaring it
     this.globalClients = new Map(); // global function name -> client spec
     this.packageClients = []; // instance clients imported from an npm package
@@ -2756,7 +2759,264 @@ class RoutesAnalyzer {
     }
     if (this.isConstDeclaration(decl) && decl.initializer) return await this.evalDeclValue(decl, decl.initializer, env, ctx, depth, "const", e);
     if (ts.isEnumMember(decl) && decl.initializer) return await this.evalDeclValue(decl, decl.initializer, new Map(), ctx, depth, "const", e);
+    const cls = this.fieldClass(decl);
+    if (cls && this.isThisReadInMethod(e, cls)) {
+      const proof = await this.provenField(decl);
+      if (proof.expr) {
+        const params = new Map((proof.ctor ? proof.ctor.parameters : []).map((p) => [p, { expr: null, env: new Map() }]));
+        return await this.evalDeclValue(decl, proof.expr, params, ctx, depth, "const", e);
+      }
+    }
     return null;
+  }
+
+  // ── Class fields ──
+
+  // The class of an instance field declaration: a property, or a constructor parameter property.
+  fieldClass(decl) {
+    const ts = this.ts;
+    if (ts.isPropertyDeclaration(decl)) return ts.isClassDeclaration(decl.parent) ? decl.parent : null;
+    if (!ts.isParameter(decl) || !ts.isIdentifier(decl.name) || !ts.isConstructorDeclaration(decl.parent)) return null;
+    if (!ts.isClassDeclaration(decl.parent.parent) || !isParameterProperty(ts, decl)) return null;
+    return decl.parent.parent;
+  }
+
+  // `this.F` written directly in a method or accessor of `cls`, not its constructor or an initializer.
+  isThisReadInMethod(e, cls) {
+    const ts = this.ts;
+    if (e.expression.kind !== ts.SyntaxKind.ThisKeyword) return false;
+    const container = this.thisContainer(e);
+    return !!container && container.parent === cls && !hasModifier(container, ts.SyntaxKind.StaticKeyword) &&
+      (ts.isMethodDeclaration(container) || ts.isGetAccessor(container) || ts.isSetAccessor(container));
+  }
+
+  // The function, or class property, whose `this` a node uses: arrow functions have none of their own.
+  thisContainer(node) {
+    const ts = this.ts;
+    for (let p = node.parent; p; p = p.parent) {
+      if (ts.isArrowFunction(p)) continue;
+      if (ts.isFunctionLike(p) || ts.isClassStaticBlockDeclaration(p) || ts.isPropertyDeclaration(p)) return p;
+    }
+    return null;
+  }
+
+  isInstanceThisOf(node, cls) {
+    const container = this.thisContainer(node);
+    return !!container && container.parent === cls && !hasModifier(container, this.ts.SyntaxKind.StaticKeyword);
+  }
+
+  // The name in `this.name` or `this["name"]`, for the `this` node; null for any other use.
+  thisMemberName(node) {
+    const ts = this.ts;
+    const access = node.parent;
+    const member = ts.isPropertyAccessExpression(access) || ts.isElementAccessExpression(access);
+    return member && access.expression === node ? this.memberNameNode(access) : null;
+  }
+
+  // How the instance `this` of a class is used: the accesses `this.name`, and the first other use, which could
+  // reach a field past every check below (`f(this)`, `this[k]`, `this.constructor`).
+  thisUse(cls) {
+    let use = this.thisUses.get(cls);
+    if (use) return use;
+    const ts = this.ts;
+    use = { escape: null, accesses: [] };
+    walkNodes(ts, cls, (n) => {
+      if (n.kind !== ts.SyntaxKind.ThisKeyword || !this.isInstanceThisOf(n, cls)) return true;
+      const access = n.parent;
+      const name = this.thisMemberName(n);
+      if (name && name.text !== "constructor") use.accesses.push({ node: access, name: name.text });
+      else use.escape ||= n;
+      return true;
+    });
+    this.thisUses.set(cls, use);
+    return use;
+  }
+
+  // Over the non-test sources: the classes extending each declaration, and each `K.prototype`.
+  async classIndex() {
+    if (this.classIndexValue) return this.classIndexValue;
+    const ts = this.ts;
+    const subclasses = new Map();
+    const prototypes = new Map();
+    for (const src of this.sources) {
+      if (src.isTest) continue;
+      await walkNodesAsync(ts, src.sf, (node) => {
+        if (node.heritageClauses && ts.isClassLike(node)) return this.indexSubclasses(node, subclasses);
+        if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+          const key = this.memberNameNode(node);
+          if (key && key.text === "prototype") return this.indexPrototype(node, prototypes);
+        }
+        return true;
+      });
+    }
+    this.classIndexValue = { subclasses, prototypes };
+    return this.classIndexValue;
+  }
+
+  async indexSubclasses(cls, subclasses) {
+    const ts = this.ts;
+    for (const clause of cls.heritageClauses || []) {
+      if (clause.token !== ts.SyntaxKind.ExtendsKeyword) continue;
+      const ids = [];
+      walkNodes(ts, clause, (n) => {
+        if (ts.isIdentifier(n)) ids.push(n);
+        return true;
+      });
+      for (const id of ids) for (const d of await this.declsOf(id)) subclasses.set(d, [...(subclasses.get(d) || []), cls]);
+    }
+    return true;
+  }
+
+  async indexPrototype(access, prototypes) {
+    const ts = this.ts;
+    const object = unwrap(ts, access.expression);
+    const named = ts.isPropertyAccessExpression(object) ? object.name : ts.isIdentifier(object) ? object : null;
+    if (named) for (const d of await this.declsOf(named)) prototypes.set(d, [...(prototypes.get(d) || []), access]);
+    return true;
+  }
+
+  // `this.F` in a method of the class holds the value a constructor parameter or constant gives it, when nothing
+  // can set it twice or read it before it is set. { expr, ctor } for a proven field (`expr` is null for a
+  // parameter property, whose value is not known); { why } for a field that fails a rule.
+  async provenField(decl) {
+    let proof = this.fieldProofs.get(decl);
+    if (!proof) {
+      proof = await this.proveField(decl);
+      this.fieldProofs.set(decl, proof);
+    }
+    return proof;
+  }
+
+  async proveField(decl) {
+    const ts = this.ts;
+    const kinds = ts.SyntaxKind;
+    const cls = this.fieldClass(decl);
+    const param = ts.isParameter(decl);
+    const name = param ? decl.name.text : memberNameText(ts, decl.name);
+    if (!name) return { why: "has a computed name" };
+    if (!param && [kinds.StaticKeyword, kinds.DeclareKeyword, kinds.AccessorKeyword].some((k) => hasModifier(decl, k))) {
+      return { why: "is not a plain instance field" };
+    }
+    if (!hasModifier(decl, kinds.ReadonlyKeyword) && !ts.isPrivateIdentifier(decl.name)) return { why: "is neither readonly nor #private" };
+    const index = await this.classIndex();
+    if ((cls.heritageClauses || []).some((c) => c.token === kinds.ExtendsKeyword)) return { why: "belongs to a class that extends another" };
+    const sub = index.subclasses.get(cls);
+    if (sub) return { why: `belongs to a class extended by ${sub[0].name ? sub[0].name.text : "a class"}` };
+    if (index.prototypes.has(cls)) return { why: "belongs to a class whose prototype is used" };
+    const use = this.thisUse(cls);
+    if (use.escape) return { why: "belongs to a class that uses `this` other than as `this.name`" };
+
+    const ctor = cls.members.find((m) => ts.isConstructorDeclaration(m) && m.body) || null;
+    const writes = use.accesses.filter((a) => a.name === name && this.isWriteTarget(a.node));
+    if (param) return writes.length === 0 ? { expr: null, ctor } : { why: "is set more than once" };
+    if (decl.initializer) {
+      if (writes.length > 0) return { why: "is set more than once" };
+      for (const m of cls.members.slice(0, cls.members.indexOf(decl))) {
+        if (ts.isPropertyDeclaration(m) && !hasModifier(m, kinds.StaticKeyword) && m.initializer && this.thisBeforeWrite(m, cls)) {
+          return { why: "may be read before it is set" };
+        }
+      }
+      return this.fieldValue(decl.initializer, cls, ctor);
+    }
+    if (writes.length !== 1) return { why: writes.length === 0 ? "is never set" : "is set more than once" };
+    const assignment = writes[0].node.parent;
+    const statement = assignment.parent;
+    const top = ts.isBinaryExpression(assignment) && assignment.left === writes[0].node && assignment.operatorToken.kind === kinds.EqualsToken &&
+      ts.isExpressionStatement(statement) && ctor && statement.parent === ctor.body;
+    if (!top) return { why: "is set outside the constructor's top-level statements" };
+
+    const before = ctor.body.statements.slice(0, ctor.body.statements.indexOf(statement));
+    const early =
+      ctor.parameters.some((p) => this.thisBeforeWrite(p, cls)) ||
+      cls.members.some((m) => ts.isPropertyDeclaration(m) && !hasModifier(m, kinds.StaticKeyword) && m.initializer && this.thisBeforeWrite(m, cls)) ||
+      before.some((s) => this.thisBeforeWrite(s, cls) || this.returnsEarly(s));
+    if (early) return { why: "may be read before it is set" };
+    return this.fieldValue(assignment.right, cls, ctor);
+  }
+
+  fieldValue(expr, cls, ctor) {
+    const ts = this.ts;
+    let bad = false;
+    walkNodes(ts, expr, (n) => {
+      if (n.kind !== ts.SyntaxKind.ThisKeyword) return !bad;
+      const access = n.parent;
+      const callee = access.parent;
+      const name = this.thisMemberName(n);
+      const called = (ts.isCallExpression(callee) || ts.isNewExpression(callee)) && callee.expression === access;
+      if (!name || called || !this.fieldNamed(cls, name.text) || this.isWriteTarget(access) || (ts.isTaggedTemplateExpression(callee) && callee.tag === access)) bad = true;
+      return !bad;
+    });
+    return bad ? { why: "is set from a value that uses `this` other than to read a field" } : { expr, ctor };
+  }
+
+  // The instance field named `name`, a property or a parameter property, when no method or accessor shares the name.
+  fieldNamed(cls, name) {
+    const ts = this.ts;
+    const found = [];
+    for (const m of cls.members) {
+      if (ts.isConstructorDeclaration(m)) {
+        for (const p of m.parameters) if (isParameterProperty(ts, p) && ts.isIdentifier(p.name) && p.name.text === name) found.push(p);
+      } else if (!hasModifier(m, ts.SyntaxKind.StaticKeyword) && m.name && memberNameText(ts, m.name) === name) found.push(m);
+    }
+    if (found.length !== 1) return null;
+    const [f] = found;
+    return ts.isParameter(f) || (ts.isPropertyDeclaration(f) && !hasModifier(f, ts.SyntaxKind.AccessorKeyword)) ? f : null;
+  }
+
+  // Whether the access `this.F` is assigned to, in any form: `=`, `+=`, `++`, `delete`, or a destructuring target.
+  isWriteTarget(access) {
+    const ts = this.ts;
+    const kinds = ts.SyntaxKind;
+    let cur = access;
+    for (;;) {
+      const p = cur.parent;
+      if (!p) return false;
+      if (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isNonNullExpression(p) || ts.isSatisfiesExpression(p) || ts.isTypeAssertionExpression(p)) {
+        cur = p;
+      } else if (ts.isBinaryExpression(p)) {
+        return p.left === cur && p.operatorToken.kind >= kinds.FirstAssignment && p.operatorToken.kind <= kinds.LastAssignment;
+      } else if (ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) {
+        return p.operator === kinds.PlusPlusToken || p.operator === kinds.MinusMinusToken;
+      } else if (ts.isDeleteExpression(p)) {
+        return true;
+      } else if (ts.isForInStatement(p) || ts.isForOfStatement(p)) {
+        return p.initializer === cur;
+      } else if (ts.isArrayLiteralExpression(p) || ts.isObjectLiteralExpression(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p) || (ts.isPropertyAssignment(p) && p.initializer === cur)) {
+        cur = p;
+      } else {
+        return false;
+      }
+    }
+  }
+
+  // Whether `root` uses the instance `this` of the class in a way that runs code or reads a field: anything but
+  // `this.G = e` with G a field and no `this` in e.
+  thisBeforeWrite(root, cls) {
+    const ts = this.ts;
+    let hit = false;
+    walkNodes(ts, root, (n) => {
+      if (hit) return false;
+      if (n.kind === ts.SyntaxKind.ThisKeyword && this.isInstanceThisOf(n, cls)) {
+        const access = n.parent;
+        const name = this.thisMemberName(n);
+        const assignment = access.parent;
+        const plain = name && ts.isBinaryExpression(assignment) && assignment.left === access && assignment.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+        if (!plain || !this.fieldNamed(cls, name.text) || containsThis(ts, assignment.right)) hit = true;
+      }
+      return !hit;
+    });
+    return hit;
+  }
+
+  // A `return` in a statement, outside nested functions.
+  returnsEarly(statement) {
+    const ts = this.ts;
+    let hit = false;
+    walkNodes(ts, statement, (n) => {
+      if (ts.isReturnStatement(n)) hit = true;
+      return !hit && !ts.isFunctionLike(n);
+    });
+    return hit;
   }
 
   // `config.exportPath` where `config` is a parameter.
@@ -3165,6 +3425,24 @@ function codeSpan(text) {
 // An identifier's or string literal's text; null for anything else.
 function nameText(ts, n) {
   return n && (ts.isIdentifier(n) || ts.isStringLiteral(n)) ? n.text : null;
+}
+
+function hasModifier(node, kind) {
+  return (node.modifiers || []).some((m) => m.kind === kind);
+}
+
+function isParameterProperty(ts, param) {
+  const kinds = ts.SyntaxKind;
+  return [kinds.ReadonlyKeyword, kinds.PublicKeyword, kinds.PrivateKeyword, kinds.ProtectedKeyword].some((k) => hasModifier(param, k));
+}
+
+function containsThis(ts, root) {
+  let hit = false;
+  walkNodes(ts, root, (n) => {
+    if (n.kind === ts.SyntaxKind.ThisKeyword) hit = true;
+    return !hit;
+  });
+  return hit;
 }
 
 // A class member's name as a config writes it: `request`, or `#request` for an ECMAScript private one.

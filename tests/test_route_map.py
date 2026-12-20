@@ -3117,3 +3117,227 @@ def test_a_class_with_a_static_and_an_instance_member_of_the_name_is_ambiguous(s
     [problem] = unparsed(scan, "client_ambiguous")
     assert (problem.file, problem.step) == ("frontend/lib/items.ts", "resolve client")
     assert "declares both a static and an instance member" in problem.message
+
+
+# ── Method clients: fields ───────────────────────────────────────────────
+
+FIELDS_TS = """\
+class Base {}
+declare function register(x: unknown): void;
+export class ItemsClient {
+  private readonly itemsUrl: string;
+  private readonly root = "/api";
+  private readonly listUrl = "/projects/all";
+  private alias = "";
+  constructor(options: { projectId: string }) {
+    this.itemsUrl = `/projects/${encodeURIComponent(options.projectId)}/items`;
+  }
+  get ready() {
+    return this.request(`${this.itemsUrl}/ready`);
+  }
+  async load(): Promise<unknown> {
+    return 1;
+  }
+  async getItem(id: string) {
+    return this.request(`${this.itemsUrl}/${encodeURIComponent(id)}`);
+  }
+  async listAll() {
+    return this.request(this.listUrl);
+  }
+  private async request(url: string, init?: RequestInit) {
+    return fetch(url, init);
+  }
+}
+"""
+FIELDS_CTOR = "  constructor(options: { projectId: string }) {"
+FIELDS_WRITE = "    this.itemsUrl = `/projects/${encodeURIComponent(options.projectId)}/items`;"
+FIELDS_LOAD = "  async load(): Promise<unknown> {"
+FIELDS_GET_ITEM = "    return this.request(`${this.itemsUrl}/${encodeURIComponent(id)}`);"
+FIELDS_LIST_ALL = "    return this.request(this.listUrl);"
+FIELDS_URL = "/projects/{param:encodeURIComponent(options.projectId)}/items/{param:encodeURIComponent(id)}"
+
+
+def field_rows(scan: Scan) -> dict[str, list[str]]:
+    return {c["function"]: [render(u) for u in c["urls"]] for c in scan.calls}
+
+
+def not_static(scan: Scan) -> list[int | None]:
+    return [p.line for p in scan.kinds("unresolved_frontend_path") if "(url_not_static)" in p.message]
+
+
+def edit(source: str, *changes: tuple[str, str]) -> str:
+    for old, new in changes:
+        assert source.count(old) >= 1, old
+        source = source.replace(old, new)
+    return source
+
+
+def assert_field_refused(scan_tree, *changes: tuple[str, str], function: str = "getItem", **files: str) -> None:
+    control = scan_tree(items_tree(FIELDS_TS), ITEMS_FRONTEND)
+    source = edit(FIELDS_TS, *changes)
+    changed = scan_tree(items_tree(source, **files), ITEMS_FRONTEND)
+    call = FIELDS_GET_ITEM if function == "getItem" else FIELDS_LIST_ALL
+    line = source.splitlines().index(call) + 1
+    assert function in field_rows(control) and line not in not_static(control)
+    assert function not in field_rows(changed) and line in not_static(changed)
+
+
+def assert_field_kept(scan_tree, *changes: tuple[str, str], function: str = "getItem", **files: str) -> Scan:
+    scan = scan_tree(items_tree(edit(FIELDS_TS, *changes), **files), ITEMS_FRONTEND)
+    assert function in field_rows(scan) and not_static(scan) == []
+    return scan
+
+
+def test_a_field_set_once_in_the_constructor_gives_the_path_of_a_method_that_reads_it(scan_tree) -> None:
+    scan = scan_tree(items_tree(FIELDS_TS), ITEMS_FRONTEND)
+    assert field_rows(scan) == {
+        "ready": ["/projects/{param:encodeURIComponent(options.projectId)}/items/ready"],
+        "getItem": [FIELDS_URL],
+        "listAll": ["/projects/all"],
+    }
+    assert not_static(scan) == []
+
+
+def test_a_hash_private_field_and_a_readonly_initializer_field_are_read_too(scan_tree) -> None:
+    hashed = edit(
+        FIELDS_TS, ("private readonly itemsUrl: string;", "#itemsUrl: string;"), ("this.itemsUrl", "this.#itemsUrl")
+    )
+    scan = scan_tree(items_tree(hashed), ITEMS_FRONTEND)
+    assert field_rows(scan)["getItem"] == [FIELDS_URL]
+    plain = edit(
+        FIELDS_TS, ("readonly itemsUrl: string;", 'readonly itemsUrl = "/projects/p/items";'), (FIELDS_WRITE, "")
+    )
+    assert field_rows(scan_tree(items_tree(plain), ITEMS_FRONTEND))["getItem"] == [
+        "/projects/p/items/{param:encodeURIComponent(id)}"
+    ]
+
+
+def test_a_field_that_is_neither_readonly_nor_hash_private_is_not_read(scan_tree) -> None:
+    assert_field_refused(scan_tree, ("private readonly itemsUrl: string;", "private itemsUrl: string;"))
+
+
+def test_a_second_constructor_write_refuses_the_field(scan_tree) -> None:
+    assert_field_refused(scan_tree, (FIELDS_WRITE, FIELDS_WRITE + ' this.itemsUrl = "/other";'))
+
+
+def test_a_readonly_field_assigned_in_a_method_is_not_read(scan_tree) -> None:
+    assert_field_refused(scan_tree, (FIELDS_LOAD, '  async load(): Promise<unknown> { this.itemsUrl = "/x";'))
+
+
+def test_a_field_written_in_a_method_and_not_the_constructor_is_not_read(scan_tree) -> None:
+    assert_field_refused(
+        scan_tree, (FIELDS_WRITE, ""), (FIELDS_LOAD, '  async load(): Promise<unknown> { this.itemsUrl = "/x";')
+    )
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        'this.itemsUrl += "/x";',
+        "[this.itemsUrl] = [`/x`];",
+        '({ a: this.itemsUrl } = { a: "/x" });',
+        "delete this.itemsUrl;",
+        "this.itemsUrl++;",
+    ],
+)
+def test_every_form_of_write_counts(scan_tree, write: str) -> None:
+    assert_field_refused(scan_tree, (FIELDS_LOAD, f"  async load(): Promise<unknown> {{ {write}"))
+
+
+def test_a_parameter_property_is_not_read(scan_tree) -> None:
+    assert_field_refused(
+        scan_tree,
+        ("  private readonly itemsUrl: string;\n", ""),
+        (
+            FIELDS_CTOR,
+            '  constructor(options: { projectId: string }, private readonly itemsUrl = "/projects/p/items") {',
+        ),
+        (FIELDS_WRITE, ""),
+    )
+
+
+def test_a_declare_field_is_not_read(scan_tree) -> None:
+    assert_field_refused(
+        scan_tree, ("private readonly itemsUrl: string;", "private declare readonly itemsUrl: string;")
+    )
+
+
+def test_a_class_with_an_extends_clause_is_not_read(scan_tree) -> None:
+    assert_field_refused(scan_tree, ("export class ItemsClient {", "export class ItemsClient extends Base {"))
+
+
+def test_a_subclass_in_a_non_test_file_refuses_the_field_even_through_an_alias(scan_tree) -> None:
+    sub = 'import { ItemsClient as Parent } from "./items";\nexport class Sub extends Parent {}\n'
+    assert_field_refused(scan_tree, **{"lib/sub.ts": sub})
+
+
+def test_a_subclass_in_a_test_file_keeps_the_row(scan_tree) -> None:
+    sub = 'import { ItemsClient } from "./items";\nexport class Double extends ItemsClient {}\n'
+    scan = assert_field_kept(scan_tree, **{"lib/items.test.ts": sub})
+    assert field_rows(scan)["getItem"] == [FIELDS_URL]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '  async load(k = "root"): Promise<unknown> { return (this as any)[k];',
+        '  async load(): Promise<unknown> { return new (this.constructor as any)({ projectId: "p" });',
+        '  async load(): Promise<unknown> { return Object.assign(this, { itemsUrl: "/x" });',
+        "  async load(): Promise<unknown> { register(this);",
+        "  async load(): Promise<unknown> { const self = this;",
+        "  async load(): Promise<unknown> { return [1].map(() => this)[0];",
+    ],
+)
+def test_a_class_that_lets_this_escape_is_not_read(scan_tree, line: str) -> None:
+    assert_field_refused(scan_tree, (FIELDS_LOAD, line))
+
+
+def test_a_class_prototype_in_the_program_is_not_read(scan_tree) -> None:
+    use = 'import { ItemsClient } from "./items";\nexport const proto = ItemsClient.prototype;\n'
+    assert_field_refused(scan_tree, **{"lib/proto.ts": use})
+
+
+@pytest.mark.parametrize(
+    "ctor",
+    [
+        FIELDS_CTOR + " this.load();",
+        FIELDS_CTOR + " this.ready;",
+        FIELDS_CTOR + " if (!options.projectId) return;",
+        "  constructor(options: { projectId: string }, early = this.ready) {",
+        FIELDS_CTOR + " this.alias = this.root;",
+        FIELDS_CTOR + " this.alias = String(this.load());",
+        FIELDS_CTOR + " const before = this.alias;",
+    ],
+)
+def test_a_constructor_that_could_read_the_field_before_it_is_set_refuses_it(scan_tree, ctor: str) -> None:
+    assert_field_refused(scan_tree, (FIELDS_CTOR, ctor))
+
+
+def test_an_initializer_that_runs_code_before_a_constructor_write_refuses_the_field(scan_tree) -> None:
+    assert_field_refused(scan_tree, ('private readonly root = "/api";', "private readonly root = this.ready;"))
+
+
+def test_an_initializer_that_runs_code_before_an_initializer_write_refuses_the_field(scan_tree) -> None:
+    assert_field_refused(
+        scan_tree,
+        ('private readonly root = "/api";', "private readonly root = this.load();"),
+        function="listAll",
+    )
+
+
+def test_a_field_initializer_reading_another_field_leaves_that_part_a_hole(scan_tree) -> None:
+    assert_field_refused(
+        scan_tree,
+        ('private readonly listUrl = "/projects/all";', "private readonly listUrl = `${this.root}/all`;"),
+        function="listAll",
+    )
+
+
+def test_a_field_set_from_a_value_that_calls_a_method_is_not_read(scan_tree) -> None:
+    assert_field_refused(scan_tree, (FIELDS_WRITE, "    this.itemsUrl = String(this.load());"))
+
+
+def test_writes_to_other_fields_and_calls_after_the_write_keep_the_row(scan_tree) -> None:
+    assert_field_kept(scan_tree, (FIELDS_CTOR, FIELDS_CTOR + ' this.alias = "x";'))
+    assert_field_kept(scan_tree, (FIELDS_WRITE, FIELDS_WRITE + " this.load(); this.alias = this.root;"))
+    assert_field_kept(scan_tree, (FIELDS_CTOR, FIELDS_CTOR + " if (!options.projectId) throw new Error('x');"))
