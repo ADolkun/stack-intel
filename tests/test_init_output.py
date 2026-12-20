@@ -342,7 +342,7 @@ Detected
               2. main:app in services/shop/
   frontend  web/
   clients   left out: init proposes clients only beside a proven [backend]
-            Found fetch in web/src/api.ts:1
+            Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
 Wrote 11 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
@@ -433,7 +433,7 @@ Detected
               2. main:app in services/shop/
   frontend  web/
   clients   left out: init proposes clients only beside a proven [backend]
-            Found fetch in web/src/api.ts:1
+            Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
 Would write 11 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
@@ -476,7 +476,7 @@ Detected
               2. main:app in services/shop/
   frontend  web/
   clients   left out: init proposes clients only beside a proven [backend]
-            Found fetch in web/src/api.ts:1
+            Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
 Would write 11 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
@@ -1021,7 +1021,7 @@ Detected
               2. main:app in services/shop/
   frontend  web/
   clients   left out: init proposes clients only beside a proven [backend]
-            Found fetch in web/src/api.ts:1
+            Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
 Which [backend] should the config use? Choose 1-2, or 0 to leave it out: x
 Answer a number from 0 to 2.
@@ -1100,7 +1100,7 @@ Detected
   frontend  web/
             web/tsconfig.json · <runtime>
   clients   left out: init proposes clients only beside a proven [backend]
-            Found fetch in web/src/api.ts:1
+            Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
 Would write 11 files
   .stack-intel/config.toml               new

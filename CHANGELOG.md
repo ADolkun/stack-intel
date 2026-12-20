@@ -9,6 +9,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 ### Changed
 
 - **Replies that change, not CI:** the route tools treat an undeclared class base as a standard global only when it is one of the 71 HTML element classes `lib.dom.d.ts` declares, where any `HTML…Element` name counted. A client used as a value beside `class Failure extends HTMLMadeUpElement {}` is now refused (`client_subclassed`), as for any base nothing declares; `HTMLElement` and `HTMLInputElement` keep the rows.
+- When `init` leaves the clients row out before it matched any call (no TypeScript toolchain, a backend that did not build or load, a stale capture table, two clients sharing a name, a scan failure, unread diagnostics, or a backend that is not proven), each found client with a config entry now reads `Found fetch in web/src/api.ts:2, not proposed: its calls were not matched to routes` instead of a bare `Found` line.
 
 ## 0.3.0rc8 - 2026-12-20
 

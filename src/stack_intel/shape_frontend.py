@@ -479,6 +479,12 @@ class _Client:
     def text(self) -> str:
         return f"Found {self.what} in {self.where}{', ' + self.why if self.why else ''}"
 
+    def unmatched(self) -> str:
+        """The line for a client left out before its calls were matched to routes."""
+        if self.spec is None or self.why:
+            return self.text()
+        return f"{self.text()}, not proposed: its calls were not matched to routes"
+
 
 def _calls(count: int) -> str:
     return f"{count} call{'' if count == 1 else 's'}"
@@ -972,7 +978,7 @@ def _clients_row(
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
     found = _found_clients(survey, frontend)
-    named = tuple(client.text() for client in found)
+    named = tuple(client.unmatched() for client in found)
 
     def left_out(reason: str, *more: str) -> Row[tuple[ClientSpec, ...]]:
         return Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, lines=(*named, *more))
@@ -1036,6 +1042,7 @@ def _clients_row(
             "would show as unreached"
         )
     tallies = _tallies(survey, frontend, model, scan)
+    named = tuple(client.text() for client in found)
     bases = [spec for spec in specs if spec.base_path]
     stripped: dict[str, _Tally] = {}
     if bases:
@@ -1165,7 +1172,7 @@ def detect_clients(survey: Survey) -> Iterable[Row[Any]]:
     found = _found_clients(survey, frontend)
     if found:
         reason = "init proposes clients only beside a proven [backend]"
-        lines = tuple(client.text() for client in found)
+        lines = tuple(client.unmatched() for client in found)
         yield Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, lines=lines)
 
 
