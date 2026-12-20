@@ -171,54 +171,55 @@ def _hook_managers(root: Path) -> str | None:
 
 
 def _configured_hooks(binary: str, root: Path) -> frozenset[str]:
-    """The git hooks the merged lefthook config names, which are the files ``lefthook install`` writes."""
+    """The git hooks ``lefthook install`` may write. Every name, unless ``lefthook dump`` reads the whole config:
+    it exits 0, prints one JSON object and names no ``remotes``, which ``install`` fetches and ``dump`` does not."""
+    env = {key: value for key, value in os.environ.items() if key != "LEFTHOOK_VERBOSE"}
     try:
         out = subprocess.run(
             [binary, "dump", "--format", "json"],
             cwd=root,
+            env=env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             check=False,
         )
-        return _GIT_HOOKS.intersection(json.loads(out.stdout))
-    except OSError, ValueError:
-        return frozenset()
+        data = json.loads(out.stdout)
+    except OSError, ValueError, TypeError:
+        return _GIT_HOOKS
+    if out.returncode != 0 or not isinstance(data, dict) or "remotes" in data:
+        return _GIT_HOOKS
+    return _GIT_HOOKS.intersection(data)
 
 
 def _hook_conflicts(root: Path, binary: str) -> str | None:
-    """What ``lefthook install`` does to a hook of the configured names that it did not write: it renames the
-    file to ``<name>.old``, and fails when that exists. A file git runs only by its exact name, so a backup
-    (``pre-commit.bak``) and a hook the config does not name are never touched."""
+    """The hooks ``lefthook install`` would replace and what it does to each. Lefthook leaves a backup
+    (``pre-commit.bak``) and a hook it does not write alone, and git runs only a hook by its exact name."""
     rel = _git(root, "rev-parse", "--git-path", "hooks")
     hooks = root / rel if rel is not None else root / ".git" / "hooks"
-    renamed, clashing = [], []
+    notes = []
     for name in sorted(_configured_hooks(binary, root)):
         path = hooks / name
-        try:
-            if not path.is_file() or b"call_lefthook" in path.read_bytes():
-                continue
-        except OSError:
+        if not path.is_file():
             continue
-        if (hooks / f"{name}.old").exists():
-            clashing.append(name)
-        elif os.access(path, os.X_OK):
-            renamed.append(name)
-    notes = []
-    if renamed:
-        one = len(renamed) == 1
-        notes.append(
-            f"the git hooks directory holds {', '.join(renamed)}, which lefthook did not write, and lefthook "
-            f"install would rename {'it' if one else 'each'} to <name>.old, switching {'it' if one else 'them'} "
-            f"off; move {'it' if one else 'them'} into lefthook first"
-        )
-    if clashing:
-        notes.append(
-            f"{', '.join(clashing)} and the matching <name>.old both exist in the git hooks directory, and "
-            "lefthook install would fail renaming the first to the second; move the hook into lefthook and the "
-            ".old file away first"
-        )
-    return "; and ".join(notes) or None
+        try:
+            data = path.read_bytes()
+        except OSError:
+            notes.append(f"{name} cannot be read, so lefthook install may replace it")
+            continue
+        if b"call_lefthook" in data:
+            continue
+        live = os.access(path, os.X_OK)
+        if b"LEFTHOOK" in data:
+            if live:
+                notes.append(f"{name} mentions LEFTHOOK, so lefthook install takes it for its own and overwrites it")
+        elif (hooks / f"{name}.old").exists():
+            notes.append(f"{name} and {name}.old both exist, and lefthook install would fail renaming {name}")
+        elif live:
+            notes.append(f"lefthook install would rename {name} to {name}.old, switching it off")
+    if not notes:
+        return None
+    return ". ".join(notes) + ". Move the hooks into lefthook first"
 
 
 def _install_blocker(root: Path, binary: str) -> str | None:
