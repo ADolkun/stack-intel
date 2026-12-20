@@ -1145,12 +1145,12 @@ class PathResolver:
         joined = rest if value == "." else f"{value}/{rest}"
         path = posixpath.normpath(joined) + ("/" if joined.endswith("/") else "")
         draft = Draft(doc, line, "path", token, context, target=path, home=entry)
+        if form != "span" and (unread := self._home_unread(form, rest, value)) is not None:
+            if unread == "none":
+                return None
+            return draft.set("skipped", "its first directory is not in the repository", checked=False)
         if is_placeholder_path(rest):
             return draft.set("skipped", "placeholder", checked=False)
-        base = "" if value == "." else value + "/"
-        if form != "span" and base + rest.split("/", 1)[0] not in self.ctx.repo.dirs:
-            # A fence or a command also names files it writes, in directories the repository need not have.
-            return draft.set("skipped", "its first directory is not in the repository", checked=False)
         if ".." in rest.split("/"):
             return draft.set(
                 "not_checked",
@@ -1170,6 +1170,17 @@ class PathResolver:
         if (why := self._built_output(path)) is not None and not self._belongs_here(draft, token):
             return draft.set("not_checked", why, checked=False)
         return mark_missing(self.ctx, draft, [path], f"{path} does not exist", example_of=rest)
+
+    def _home_unread(self, form: PathForm, rest: str, value: str) -> Literal["none", "skip"] | None:
+        """What ``classify`` does with the same path written from the root, in a fence or a command, whose
+        lines also name files they write: nothing unless the path lies under a directory the repository
+        has (``"none"``: no reference; ``"skip"``: skipped). None: the path is checked."""
+        first = rest.partition("/")[0]
+        if "/" not in rest or (form == "fence" and first == ".."):
+            return "none"
+        if first == ".." or ("" if value == "." else value + "/") + first in self.ctx.repo.dirs:
+            return None
+        return "skip" if form == "command" and has_known_extension(rest, self.ctx.extensions) else "none"
 
     def _unmapped_home_path(self, doc: str, token: str, line: int, context: str) -> Draft | None:
         if token.startswith("~/"):

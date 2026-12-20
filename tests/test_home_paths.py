@@ -297,12 +297,62 @@ WRITES = {
 
 
 @pytest.mark.parametrize("case", WRITES)
-def test_a_path_a_fence_or_command_writes_in_a_directory_the_repository_lacks_is_skipped(
+def test_a_path_a_fence_or_command_writes_in_a_directory_the_repository_lacks_is_not_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     markdown, _, text = WRITES[case]
     found = verdicts(tmp_path, monkeypatch, markdown, {"scripts/x.py": ""})
-    assert (text, "skipped") in found and (text, "missing") not in found
+    assert (text, "missing") not in found and not [f for f in found if f[0] == text]
+
+
+def test_a_command_span_path_with_an_extension_in_a_directory_the_repository_lacks_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = verdicts(tmp_path, monkeypatch, "`touch ~/code/sample/data/seed.json`", {"scripts/x.py": ""})
+    assert found == [("~/code/sample/data/seed.json", "skipped")]
+
+
+def status_of(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str, files: Mapping[str, str], config: DocRefsConfig
+) -> list[str]:
+    return [status for _, status in verdicts(tmp_path, monkeypatch, markdown, files, config=config)]
+
+
+FORMS = {
+    "fence": "```sh\n{} {}\n```",
+    "text fence": "```text\nwrote {}\n```",
+    "command span": "`{} {}`",
+}
+
+
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize(
+    ("rest", "files"),
+    [
+        ("nvm.sh", {"scripts/x.py": ""}),
+        ("nvm.sh", {"nvm.sh": ""}),
+        ("out/x.json", {"scripts/x.py": ""}),
+        ("out/x.json", {"out/keep.txt": ""}),
+        ("out/x.json", {"out/x.json": ""}),
+        ("scripts/", {"scripts/x.py": ""}),
+        ("scripts/gone/", {"scripts/x.py": ""}),
+        ("../x.json", {"scripts/x.py": ""}),
+    ],
+)
+def test_a_mapped_path_counts_as_the_same_path_written_from_the_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, form: str, rest: str, files: Mapping[str, str]
+) -> None:
+    template = FORMS[form]
+    texts = [
+        template.format("touch", text) if "{} {}" in template else template.format(text)
+        for text in (
+            f"~/code/sample/{rest}",
+            rest,
+        )
+    ]
+    mapped = status_of(tmp_path / "a", monkeypatch, texts[0], files, CONFIG)
+    plain = status_of(tmp_path / "b", monkeypatch, texts[1], files, CONFIG)
+    assert mapped == plain
 
 
 @pytest.mark.parametrize("case", WRITES)
@@ -327,10 +377,7 @@ def test_a_directory_key_gates_a_fence_path_on_the_directory_under_the_key(
     config = doc_config({"home_paths": {"~/.config/sample/rules": "rules"}})
     markdown = "```sh\ntouch ~/.config/sample/rules/new/a.md\ntouch ~/.config/sample/rules/old/a.md\n```\n"
     found = verdicts(tmp_path, monkeypatch, markdown, {"rules/old/keep.md": "", "new/keep.md": ""}, config=config)
-    assert found == [
-        ("~/.config/sample/rules/new/a.md", "skipped"),
-        ("~/.config/sample/rules/old/a.md", "missing"),
-    ]
+    assert found == [("~/.config/sample/rules/old/a.md", "missing")]
 
 
 @pytest.mark.parametrize(
