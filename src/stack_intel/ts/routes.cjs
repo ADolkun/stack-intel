@@ -2012,7 +2012,8 @@ class RoutesAnalyzer {
       const ts = this.ts;
       const names = new Set();
       walkNodes(ts, src.sf, (n) => {
-        if (ts.isBindingElement(n) && ts.isIdentifier(n.name) && ts.isObjectBindingPattern(n.parent)) names.add(n.name.text);
+        // An array pattern's hole (`[, b]`) is a binding element without a name.
+        if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) && ts.isIdentifier(n.name)) names.add(n.name.text);
         else if (ts.isImportSpecifier(n)) names.add(n.name.text);
         else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) {
           const init = unwrap(ts, n.initializer);
