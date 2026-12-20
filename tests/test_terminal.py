@@ -2,12 +2,34 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import shutil
+import sys
 from collections.abc import Callable
 from typing import TextIO, cast
 
 import pytest
 
-from stack_intel.terminal import EscapingStream, printable, printable_lines
+from stack_intel.terminal import EscapingStream, printable, printable_lines, progress
+
+
+class RecordingStream:
+    def __init__(self, events: list[str], name: str, *, tty: bool = False) -> None:
+        self.events = events
+        self.name = name
+        self.tty = tty
+        self.text = ""
+
+    def write(self, text: str) -> int:
+        self.text += text
+        self.events.append(f"{self.name}.write")
+        return len(text)
+
+    def flush(self) -> None:
+        self.events.append(f"{self.name}.flush")
+
+    def isatty(self) -> bool:
+        return self.tty
 
 
 @pytest.mark.parametrize(
@@ -138,3 +160,87 @@ def test_flush_writes_a_held_tail() -> None:
     assert target.getvalue() == "issue "
     stream.flush()
     assert target.getvalue() == "issue ##"
+
+
+def test_the_stream_exposes_the_wrapped_stream() -> None:
+    target = io.StringIO()
+    assert EscapingStream(target).raw is target
+
+
+def test_progress_on_a_terminal_writes_a_line_then_erases_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    out = RecordingStream(events, "out")
+    err = RecordingStream(events, "err", tty=True)
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    with progress("working"):
+        assert err.text == "working…"
+    assert err.text == "working…\r        \r"
+    assert events == ["out.flush", "err.write", "err.flush", "err.write", "err.flush"]
+
+
+def test_progress_not_on_a_terminal_prints_its_line_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    out = RecordingStream(events, "out")
+    err = RecordingStream(events, "err")
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    with progress("working"):
+        assert err.text == "working…\n"
+        seen = list(events)
+    assert err.text == "working…\n"
+    assert events == seen
+    assert events[0] == "out.flush"
+
+
+def test_progress_erases_its_line_when_the_block_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[str] = []
+    out = RecordingStream(events, "out")
+    err = RecordingStream(events, "err", tty=True)
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    with pytest.raises(RuntimeError, match="boom"):
+        with progress("working"):
+            raise RuntimeError("boom")
+    assert err.text == "working…\r        \r"
+
+
+def test_progress_writes_the_erase_to_an_escaping_streams_wrapped_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    out = RecordingStream(events, "out")
+    raw = RecordingStream(events, "err", tty=True)
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", EscapingStream(cast("TextIO", raw)))
+    with progress("working"):
+        assert raw.text == "working…"
+    assert raw.text == "working…\r        \r"
+
+
+def test_progress_escapes_the_text_on_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[str] = []
+    out = RecordingStream(events, "out")
+    err = RecordingStream(events, "err", tty=True)
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    with progress("a\nb"):
+        assert err.text == "a\\nb…"
+
+
+def test_progress_on_a_terminal_cuts_the_line_to_the_terminal_width(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    out = RecordingStream(events, "out")
+    err = RecordingStream(events, "err", tty=True)
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    monkeypatch.setattr(shutil, "get_terminal_size", lambda fallback: os.terminal_size((6, 24)))
+    with progress("abcdefghij"):
+        assert err.text == "abcde"
+    assert err.text == "abcde\r     \r"

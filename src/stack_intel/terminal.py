@@ -23,7 +23,10 @@ from __future__ import annotations
 
 import io
 import re
-from collections.abc import Iterable
+import shutil
+import sys
+from collections.abc import Generator, Iterable
+from contextlib import contextmanager
 from typing import TextIO
 
 _LINE_CONTROLS = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
@@ -52,6 +55,26 @@ def printable_lines(lines: Iterable[str]) -> str:
     return "\n".join(printable(line) for line in lines)
 
 
+@contextmanager
+def progress(text: str) -> Generator[None]:
+    """Show one progress line on standard error while the block runs: erased when it ends on a terminal, else
+    printed once at the start."""
+    sys.stdout.flush()
+    if sys.stderr.isatty():
+        stream = sys.stderr.raw if isinstance(sys.stderr, EscapingStream) else sys.stderr
+        line = (printable(text) + "…")[: shutil.get_terminal_size((80, 24)).columns - 1]
+        stream.write(line)
+        stream.flush()
+        try:
+            yield
+        finally:
+            stream.write("\r" + " " * len(line) + "\r")
+            stream.flush()
+    else:
+        print(text + "…", file=sys.stderr, flush=True)
+        yield
+
+
 class EscapingStream(io.TextIOBase):
     def __init__(self, stream: TextIO) -> None:
         self._stream = stream
@@ -68,6 +91,10 @@ class EscapingStream(io.TextIOBase):
         self._held = data[cut:]
         self._emit(data[:cut])
         return len(text)
+
+    @property
+    def raw(self) -> TextIO:
+        return self._stream
 
     def flush(self) -> None:
         held, self._held = self._held, ""

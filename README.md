@@ -29,7 +29,7 @@
 You need [uv](https://docs.astral.sh/uv/) and git, and Node.js 18+ or Bun for a TypeScript frontend ([requirements](#requirements)). From the root of a git repository:
 
 ```sh
-uvx stack-intel@latest init --dry-run   # preview what it writes, and the first findings
+uvx stack-intel@latest init --dry-run   # preview what it writes, and the first problems
 uvx stack-intel@latest init             # set it up
 ```
 
@@ -39,9 +39,9 @@ uvx stack-intel@latest init             # set it up
 - **Your agents.** A routing block in the instruction files you already have (`AGENTS.md`, `CLAUDE.md`), or in a new `AGENTS.md` when there is none; cards for subagents; the MCP server; and the Claude Code hooks. [More below](#built-for-your-agents).
 - **Your team.** Git hooks through lefthook, or through pre-commit when the repository uses it, and a GitHub Actions job.
 
-Then it runs the first `doc-check` and prints the first 10 findings, each with its fix, and, when there are more, the command that lists them all. Fix them and commit. Each teammate runs `lefthook install` once per clone (with pre-commit, `pre-commit install --hook-type pre-commit --hook-type pre-push`), and Claude Code asks each of you to approve the MCP server the first time.
+Then it runs the first `doc-check` and prints `Docs check:` with the first 10 problems, each with its fix, and Next gives the command that lists them all. Fix them and commit. Each teammate runs `lefthook install` once per clone (with pre-commit, `pre-commit install --hook-type pre-commit --hook-type pre-push`), and Claude Code asks each of you to approve the MCP server the first time.
 
-- **Agents and scripts:** `uvx stack-intel@latest init --yes` asks nothing. What it could not decide alone, it leaves out and prints as a table to paste.
+- **Agents and scripts:** `uvx stack-intel@latest init --yes` asks nothing. What it could not decide alone, it leaves out; the config it writes holds the candidates as comments.
 - **Leave pieces out:** `--skip agents,mcp,hooks,git-hooks,ci`, any of them.
 - **New releases:** nothing to do (after one `init`, if 0.3.0rc6 set you up: its lines name `@0.3.0rc6`). CI runs the latest release on every run. The hooks, the git hooks and the MCP server run the release the last fetch recorded on your machine (the git hooks and the MCP server fetch it first when none is recorded) and fetch a newer one in the background, which the next run uses: the edit hooks move up within the session after the release, the MCP server and the git hooks from the second start or commit after it. A new release can report something an earlier one missed. A routing block or agent card unchanged since `doc-sync` wrote it, which a newer release words differently, is a note until you run `doc-sync`, never a failure; the other generated regions are not recorded, so a release that renders one differently makes it `stale`. Run `init` again when the [changelog](https://github.com/ADolkun/stack-intel/blob/main/CHANGELOG.md) says what it writes has changed.
 - **Edit by hand:** every key of `.stack-intel/config.toml` is in [Configuration](https://github.com/ADolkun/stack-intel/blob/main/docs/configuration.md).

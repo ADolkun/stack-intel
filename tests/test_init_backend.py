@@ -24,6 +24,7 @@ from init_repos import (
     apps_in_tests,
     controller_backend,
     factory_backend,
+    flat,
     flat_backend,
     lone_main,
     mounted_subapp,
@@ -44,6 +45,7 @@ from init_repos import (
 
 from stack_intel import cli, config_text, repo_init, repo_shape, repo_wiring, shape_backend, ts_bridge
 from stack_intel.config import CONFIG_REL, BackendConfig, DocsConfig
+from stack_intel.init_text import Item
 from stack_intel.repo_files import list_repo_files
 from stack_intel.repo_shape import Absent, LeftOut, Proven, Row, empty_config
 
@@ -58,6 +60,7 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+LOCK_AFTER = "Without one, the analysis does not know which FastAPI version decides how routers are included."
 IMAGE = "FROM python\nWORKDIR /app\nCOPY . .\n"
 
 
@@ -78,7 +81,7 @@ def proven(repo: Path) -> BackendConfig:
 def left_out(repo: Path) -> tuple[LeftOut, tuple[str, ...]]:
     row = backend(repo)
     assert isinstance(row.finding, LeftOut), row.finding
-    return row.finding, row.notes
+    return row.finding, (*row.lines, *(note.text for note in row.notes))
 
 
 def config(root: str, app: str, package: str | None = None, lock: str | None = None, pvf: str | None = None):
@@ -173,6 +176,27 @@ def test_docs_that_name_a_route_the_app_does_not_serve_leave_it_out(
     assert finding.candidates == (config(".", "main:app"),)
 
 
+def test_docs_that_cannot_be_decoded_leave_the_backend_out(isolated: Path) -> None:
+    repo = lone_main(isolated / "repo")
+    scratch_repo(repo, {"README.md": "# Shop\n"})
+    (repo / "README.md").write_bytes(b"# Shop\n\xff\n")
+    commit(repo)
+    finding, _ = left_out(repo)
+    assert finding.reason == "the docs check is incomplete with it"
+    assert finding.candidates == (config(".", "main:app"),)
+
+
+def test_a_docs_check_that_cannot_run_leaves_the_backend_out(isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from stack_intel import doc_check as checks
+
+    repo = lone_main(isolated / "repo")
+    scratch_repo(repo, {"README.md": "# Shop\n"})
+    commit(repo)
+    survey = repo_shape.Survey(repo, list_repo_files(repo), tuple(rows(repo).values()))
+    monkeypatch.setattr(checks, "evaluate", lambda *args, **kwargs: checks.CannotRun("boom"))
+    assert shape_backend._doc_disagreement(survey, config(".", "main:app"), ()) == "the docs check did not run with it"
+
+
 def test_a_left_out_backend_comes_back_with_another_run_and_no_stale_generated_text(
     isolated: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -181,9 +205,9 @@ def test_a_left_out_backend_comes_back_with_another_run_and_no_stale_generated_t
     scratch_repo(repo, {"README.md": "# Shop\n\n`GET /` and `GET /orders`.\n"})
     commit(repo)
     assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
-    assert "then run uvx stack-intel@latest init again, which brings the generated text up to date" in (
-        capsys.readouterr().out
-    )
+    assert (
+        "Choose the backend: uncomment its candidate in .stack-intel/config.toml, then run: uvx stack-intel@latest init"
+    ) in flat(capsys.readouterr().out)
     config = (repo / CONFIG_REL).read_text(encoding="utf-8")
     block = config[config.index("# [backend]\n") :].split("\n\n", 1)[0]
     (repo / CONFIG_REL).write_text(config.replace(block, block.replace("# ", "")), encoding="utf-8")
@@ -216,7 +240,7 @@ def test_a_flat_backend_including_from_a_directory_without_init_is_left_out(
     before = snapshot(repo)
     assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
     assert snapshot(repo) == before
-    assert "candidate 1:\n" in capsys.readouterr().out
+    assert "\n              1. main:app\n" in capsys.readouterr().out
 
 
 def test_a_relative_import_at_the_root_is_left_out(isolated: Path) -> None:
@@ -237,16 +261,17 @@ def test_a_factory_nothing_binds_is_left_out_with_the_capture_hint(isolated: Pat
     repo = factory_backend(isolated / "repo", bound=False)
     finding, notes = left_out(repo)
     assert finding.candidates == ()
-    assert 'source = "capture"' in finding.reason
-    assert "FastAPI( at app/factory.py:5" in notes
+    assert finding.reason == "no FastAPI app the analysis can read"
+    assert any('source = "capture"' in note for note in notes)
+    assert "A FastAPI app is created at app/factory.py:5" in notes
 
 
 def test_a_mock_server_beside_a_factory_is_not_proven(isolated: Path) -> None:
     repo = factory_backend(isolated / "repo", bound=False, **{"scripts/mock_server.py": SERVED_APP})
     finding, notes = left_out(repo)
-    assert finding.reason == "a FastAPI( call that is not this app or an app it mounts"
+    assert finding.reason == "another FastAPI app is created outside this app and the apps it mounts"
     assert finding.candidates == (config("scripts", "mock_server:app"),)
-    assert "FastAPI( outside this app: app/factory.py:5" in notes
+    assert "Another FastAPI app is created at app/factory.py:5" in notes
 
 
 def test_a_mock_server_under_tests_beside_a_factory_leaves_it_proven(isolated: Path) -> None:
@@ -264,7 +289,7 @@ def test_an_examples_directory_with_its_own_app_is_left_out(isolated: Path) -> N
     repo = package_backend(isolated / "repo", **{"examples/hello.py": SERVED_APP})
     finding, notes = left_out(repo)
     assert len(finding.candidates) == 2
-    assert "2 apps or import roots fit" in finding.reason
+    assert "2 FastAPI apps or import roots fit" in finding.reason
 
 
 def test_two_services_are_left_out_and_a_terminal_user_picks_one(
@@ -281,7 +306,9 @@ def test_two_services_are_left_out_and_a_terminal_user_picks_one(
         .read_text(encoding="utf-8")
         .startswith('[backend]\nroot = "services/shop"\napp = "main:app"\n')
     )
-    assert "backend: 2 apps or import roots fit; pick one. Which one?" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "\nWhich [backend] should the config use? Choose 1-2, or 0 to leave it out: " in out
+    assert "\nWith your choice\n  backend   main:app in services/shop/\n" in out
 
 
 def test_with_yes_two_services_are_printed_as_candidates(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -290,21 +317,23 @@ def test_with_yes_two_services_are_printed_as_candidates(isolated: Path, capsys:
     assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
     assert snapshot(repo) == before
     out = capsys.readouterr().out
-    assert "candidate 2:\n" in out and 'root = "services/shop"' in out
+    assert "\n              1. main:app in services/billing/\n              2. main:app in services/shop/\n" in out
 
 
 @pytest.mark.parametrize("build", [readme_only, router_named_app, apps_in_tests], ids=["none", "router", "tests"])
 def test_no_app_outside_tests_is_absent(isolated: Path, build) -> None:
     row = backend(build(isolated / "repo"))
-    assert isinstance(row.finding, Absent) and not row.notes
+    assert isinstance(row.finding, Absent) and not row.notes and not row.lines
 
 
 def test_a_backend_on_a_newer_python_is_left_out(isolated: Path) -> None:
     repo = lone_main(isolated / "repo")
     scratch_repo(repo, {".python-version": "3.99\n"})
     finding, _ = left_out(repo)
-    assert finding.reason.endswith("run: uvx -p 3.99 stack-intel@latest init")
-    assert finding.reason.startswith(".python-version names Python 3.99, newer than this one")
+    assert finding.reason.startswith(".python-version names Python 3.99, newer than the Python init runs on (")
+    assert backend(repo).notes == (
+        Item("To detect the backend, run init with Python 3.99:", block=("uvx -p 3.99 stack-intel@latest init",)),
+    )
 
 
 @pytest.mark.parametrize(
@@ -353,7 +382,7 @@ def test_a_second_factory_nothing_calls_leaves_the_backend_out(isolated: Path) -
     repo = factory_backend(isolated / "repo", **{"app/other.py": FACTORY.replace("create_app", "make")})
     finding, notes = left_out(repo)
     assert finding.candidates == (config(".", "app.main:app", "app"),)
-    assert "FastAPI( outside this app: app/other.py:5" in notes
+    assert "Another FastAPI app is created at app/other.py:5" in notes
 
 
 def test_a_mounted_app_without_routes_is_part_of_the_app(isolated: Path) -> None:
@@ -391,8 +420,8 @@ def test_a_file_that_calls_fastapi_but_does_not_parse_leaves_the_backend_out(iso
     repo = lone_main(isolated / "repo")
     scratch_repo(repo, {"templates/app.py": "{% if x %}\napp = FastAPI()\n", "templates/mention.py": "{{ FastAPI }}\n"})
     finding, notes = left_out(repo)
-    assert finding.reason == "a file that calls FastAPI( cannot be read as Python"
-    assert notes == ("templates/app.py calls FastAPI( but cannot be read as Python",)
+    assert finding.reason == "a file that creates a FastAPI app cannot be read as Python"
+    assert notes == ("templates/app.py creates a FastAPI app but cannot be read as Python",)
 
 
 def test_route_prefixes_never_come_from_route_strings(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -422,7 +451,8 @@ def test_a_prefix_that_makes_a_route_a_catch_all_is_left_out(
     scratch_repo(repo, {"main.py": files, "README.md": "# Shop\n"})
     row = rows(repo)[shape_backend.PREFIXES_LABEL]
     assert isinstance(row.finding, LeftOut)
-    assert row.finding.reason.startswith('route_prefixes = ["/files"] would let /files/{path:path} match any path')
+    assert row.finding.reason == "/files/{path:path} would match any path a doc names under /files"
+    assert row.lines == ('Add route_prefixes = ["/files"] to [docs] by hand if that is right.',)
     assert_doc_check_agrees(repo, capsys, config(".", "main:app"))
 
 
@@ -431,9 +461,9 @@ def test_a_fastapi_app_mounted_into_a_starlette_app_is_left_out(
 ) -> None:
     repo = starlette_root(isolated / "repo")
     scratch_repo(repo, {"README.md": "# Shop\n"})
-    finding, _ = left_out(repo)
-    assert finding.reason.startswith("main.py:13 mounts it into another application: ")
-    assert 'source = "capture"' in finding.reason
+    finding, notes = left_out(repo)
+    assert finding.reason == "main.py:13 mounts it into another application, which the analysis cannot read"
+    assert any('source = "capture"' in note for note in notes)
     assert_doc_check_agrees(repo, capsys, None)
 
 
@@ -475,7 +505,7 @@ def test_a_mock_server_beside_an_app_built_under_main_is_left_out(isolated: Path
 def test_an_app_nothing_runs_by_name_is_left_out(isolated: Path, files: dict[str, str]) -> None:
     repo = scratch_repo(isolated / "repo", {"main.py": SERVED_APP, **files})
     finding, _ = left_out(repo)
-    assert finding.reason.startswith("nothing runs main:app from . by name")
+    assert finding.reason == "nothing in the repository runs main:app from ./"
     assert finding.candidates == (config(".", "main:app"),)
 
 
@@ -525,14 +555,14 @@ def test_a_command_for_another_module_of_the_same_name_is_no_evidence(isolated: 
         {"main.py": SERVED_APP, "tools/main.py": "X = 1\n", "tools/Procfile": "web: uvicorn main:app\n"},
     )
     finding, _ = left_out(repo)
-    assert finding.reason.startswith("nothing runs main:app from . by name")
+    assert finding.reason == "nothing in the repository runs main:app from ./"
 
 
 def test_the_nearest_lock_is_the_only_one_read(isolated: Path) -> None:
     repo = package_backend(isolated / "repo", **{"backend/uv.lock": OTHER_LOCK, "uv.lock": FASTAPI_LOCK})
     assert proven(repo).lock is None
     assert backend(repo).notes == (
-        "backend/uv.lock does not lock one fastapi version; lock left out, so the include model is unknown",
+        Item("backend/uv.lock does not lock one fastapi version, so the config sets no lock.", after=LOCK_AFTER),
     )
 
 
@@ -587,7 +617,7 @@ def test_an_app_without_a_sound_run_reference_is_left_out(isolated: Path, files:
     finding, _ = left_out(repo)
     assert finding.candidates, finding
     assert (
-        finding.reason.startswith("nothing runs ")
+        finding.reason.startswith("nothing in the repository runs ")
         or finding.reason.endswith(NOT_THIS_APP)
         or (" is under " in finding.reason)
     ), finding.reason
@@ -669,7 +699,7 @@ def test_a_router_with_routes_the_app_does_not_serve_leaves_it_out(isolated: Pat
     repo = scratch_repo(isolated / "repo", {**FAKE_UPSTREAM, "src/svc/routes.py": ITEMS})
     finding, notes = left_out(repo)
     assert finding.reason == STRAY
-    assert "routes registered outside this app: src/svc/routes.py:6, src/svc/routes.py:11" in notes
+    assert "Routes are registered outside this app at src/svc/routes.py:6, src/svc/routes.py:11" in notes
 
 
 def test_uvicorn_run_of_its_own_module_by_file_name_is_not_another_app(isolated: Path) -> None:
@@ -681,7 +711,7 @@ def test_uvicorn_run_of_its_own_module_by_file_name_is_not_another_app(isolated:
 def test_a_shell_script_without_cd_is_no_evidence(isolated: Path) -> None:
     repo = scratch_repo(isolated / "repo", {"main.py": SERVED_APP, "run.sh": "uvicorn main:app\n"})
     finding, _ = left_out(repo)
-    assert finding.reason.startswith("nothing runs main:app from . by name")
+    assert finding.reason == "nothing in the repository runs main:app from ./"
 
 
 def test_a_run_reference_to_another_app_leaves_the_backend_out(isolated: Path) -> None:
@@ -712,7 +742,7 @@ def test_a_compose_service_without_a_build_is_no_evidence(isolated: Path) -> Non
         },
     )
     finding, _ = left_out(repo)
-    assert finding.reason.startswith("nothing runs main:app from api by name")
+    assert finding.reason == "nothing in the repository runs main:app from api/"
 
 
 def test_docs_naming_the_end_of_a_route_resolve_under_it(isolated: Path) -> None:
@@ -740,7 +770,7 @@ def test_a_route_on_an_app_the_analysis_cannot_see_leaves_the_other_app_out(isol
     repo = scratch_repo(isolated / "repo", {**FAKE_UPSTREAM, **LIBRARY_APP_WITH_ROUTES})
     finding, notes = left_out(repo)
     assert finding.reason == STRAY
-    assert "routes registered outside this app: src/svc/main.py:6" in notes
+    assert "Routes are registered outside this app at src/svc/main.py:6" in notes
 
 
 def test_a_router_an_unresolved_include_reaches_by_a_class_attribute_passes(isolated: Path) -> None:
@@ -752,7 +782,7 @@ def test_a_router_no_unresolved_include_can_be_shown_to_reach_leaves_it_out(isol
     repo = plugin_events_backend(isolated / "repo", bound=False)
     finding, notes = left_out(repo)
     assert finding.reason == STRAY
-    assert "routes registered outside this app: shop/slack.py:6, shop/slack.py:11" in notes
+    assert "Routes are registered outside this app at shop/slack.py:6, shop/slack.py:11" in notes
 
 
 def test_registrations_through_a_class_based_view_and_a_mount_function_are_served(isolated: Path) -> None:
@@ -777,7 +807,7 @@ def test_a_function_of_the_same_name_in_another_file_is_not_the_one_handed_the_r
     )
     finding, notes = left_out(repo)
     assert finding.reason == STRAY
-    assert "routes registered outside this app: src/svc/plugins.py:6" in notes
+    assert "Routes are registered outside this app at src/svc/plugins.py:6" in notes
 
 
 def test_a_command_from_an_unknown_directory_naming_two_modules_is_not_this_app(isolated: Path) -> None:
@@ -1039,7 +1069,7 @@ def test_a_registration_on_an_import_of_another_module_of_the_same_name_is_not_s
     )
     finding, notes = left_out(repo)
     assert finding.reason == STRAY
-    assert "routes registered outside this app: backend/routes.py:4" in notes
+    assert "Routes are registered outside this app at backend/routes.py:4" in notes
 
 
 LONE_PACKAGES = {
@@ -1151,11 +1181,12 @@ def test_a_poe_task_proves_the_backend_it_runs_end_to_end(isolated: Path, capsys
     commit(repo)
     before = snapshot(repo)
     capsys.readouterr()
-    assert repo_init.main(["--repo-root", str(repo), "--dry-run"]) == 0
+    assert repo_init.main(["--repo-root", str(repo), "--dry-run", "--verbose"]) == 0
     out = capsys.readouterr().out
-    assert "svc_api.main:app in backend (backend/svc_api/main.py, package svc_api)" in out
-    assert "run by backend/pyproject.toml [tool.poe.tasks] dev" in out
-    assert "Left out" not in out
+    assert "  backend   svc_api.main:app in backend/\n" in out
+    assert "backend/svc_api/main.py, package svc_api" in flat(out)
+    assert "run by backend/pyproject.toml [tool.poe.tasks] dev" in flat(out)
+    assert "left out" not in out
     assert proven(repo) == config("backend", "svc_api.main:app", "svc_api")
     assert snapshot(repo) == before
 
@@ -1166,12 +1197,12 @@ HATCHLING = '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchlin
 def test_a_task_above_a_src_layout_it_does_not_install_does_not_prove_it(isolated: Path) -> None:
     # Without a build backend the project is not installed, so the command cannot import svc_api from backend/.
     repo = task_runner_repo(isolated / "repo", "backend/src")
-    finding, _ = left_out(repo)
-    assert finding.reason.startswith("nothing runs svc_api.main:app from backend/src by name"), finding.reason
-    assert finding.reason.endswith(
-        "; backend/pyproject.toml [tool.poe.tasks] dev runs it, but not from backend/src: "
+    finding, notes = left_out(repo)
+    assert finding.reason == "nothing in the repository runs svc_api.main:app from backend/src/", finding.reason
+    assert (
+        "backend/pyproject.toml [tool.poe.tasks] dev runs it, but not from backend/src/: "
         "backend/pyproject.toml names no build backend known to ship src/ by default"
-    ), finding.reason
+    ) in notes
     assert finding.candidates == (config("backend/src", "svc_api.main:app", "svc_api"),)
 
 
@@ -1212,7 +1243,7 @@ def test_a_task_or_runner_from_the_project_directory_proves_a_src_layout(isolate
     else:
         repo = src_layout_backend(isolated / "repo", SRC_TASKS[runner])
     assert proven(repo) == config("backend/src", "svc_api.main:app", "svc_api")
-    assert backend(repo).detail.endswith(f"run by {SRC_TASK_WHERE[runner]}")
+    assert backend(repo).detail[0].endswith(f"run by {SRC_TASK_WHERE[runner]}")
 
 
 SRC_LEFT_OUT = {
@@ -1294,8 +1325,8 @@ def test_a_src_layout_the_environment_may_not_give_the_command_is_left_out(
 ) -> None:
     repo = src_layout_backend(isolated / "repo", SRC_TASKS["poe"])
     scratch_repo(repo, files)
-    finding, _ = left_out(repo)
-    assert reason in finding.reason, finding.reason
+    finding, notes = left_out(repo)
+    assert reason in " ".join((finding.reason, *notes)), finding.reason
     assert [candidate.app for candidate in finding.candidates] == ["svc_api.main:app"]
 
 
@@ -1311,10 +1342,11 @@ def test_a_fastapi_entrypoint_proves_a_clean_src_layout(isolated: Path) -> None:
 def test_a_fastapi_entrypoint_with_two_packages_under_src_is_left_out(isolated: Path) -> None:
     files = {"src/pkg/__init__.py": "", "src/pkg/main.py": SERVED_APP, "pyproject.toml": ENTRYPOINT}
     repo = scratch_repo(isolated / "repo", {**files, "src/other/__init__.py": ""})
-    finding, _ = left_out(repo)
-    assert finding.reason.endswith(
-        "; pyproject.toml [tool.fastapi] entrypoint runs it, but not from src: src/ holds 2 top-level packages, not one"
-    ), finding.reason
+    finding, notes = left_out(repo)
+    assert finding.reason == "nothing in the repository runs pkg.main:app from src/"
+    assert (
+        "pyproject.toml [tool.fastapi] entrypoint runs it, but not from src/: src/ holds 2 top-level packages, not one"
+    ) in notes
     assert finding.candidates == (config("src", "pkg.main:app", "pkg"),)
 
 
@@ -1388,7 +1420,7 @@ def test_an_image_running_the_venv_it_built_proves_the_src_layout(
     repo = venv_image(isolated / "repo", dockerfile, **extra)
     assert proven(repo) == config("src", "pkg.main:app", "pkg", "uv.lock")
     where = "compose.yaml (services.api.command)" if "compose.yaml" in extra else "Dockerfile:"
-    assert f"run by {where}" in backend(repo).detail
+    assert f"run by {where}" in backend(repo).detail[0]
 
 
 VENV_LEFT_OUT = {
@@ -1442,8 +1474,8 @@ def test_an_image_whose_venv_may_not_give_the_command_its_package_is_left_out(
             "services:\n  api:\n    build: .\n    volumes: ['./:/app']\n    command: uvicorn pkg.main:app\n"
         )
     repo = venv_image(isolated / "repo", dockerfile, **extra)
-    finding, _ = left_out(repo)
-    assert reason in finding.reason, finding.reason
+    finding, notes = left_out(repo)
+    assert reason in " ".join((finding.reason, *notes)), finding.reason
     assert finding.candidates == (config("src", "pkg.main:app", "pkg", "uv.lock"),)
 
 
@@ -1497,16 +1529,18 @@ def test_a_setup_cfg_leaves_it_out_only_when_it_says_what_the_build_ships(
     if proves:
         assert proven(repo) == config("src", "pkg.main:app", "pkg")
     else:
-        finding, _ = left_out(repo)
-        assert "setup.cfg sets what the build ships" in finding.reason, finding.reason
+        finding, notes = left_out(repo)
+        assert "setup.cfg sets what the build ships" in " ".join((finding.reason, *notes)), finding.reason
 
 
 def test_hatch_run_in_an_environment_that_sets_env_vars_is_left_out(isolated: Path) -> None:
     pyproject = SRC_PROJECT + '\n[tool.hatch.envs.default.env-vars]\nPYTHONPATH = "legacy"\n'
     makefile = "api:\n\tcd backend && hatch run uvicorn svc_api.main:app\n"
     repo = src_layout_backend(isolated / "repo", pyproject, Makefile=makefile)
-    finding, _ = left_out(repo)
-    assert "the hatch environment default or one inheriting it sets env-vars or overrides" in finding.reason
+    finding, notes = left_out(repo)
+    assert "the hatch environment default or one inheriting it sets env-vars or overrides" in " ".join(
+        (finding.reason, *notes)
+    )
 
 
 NO_CMD = RUNTIME.replace('CMD ["uvicorn", "pkg.main:app", "--host", "0.0.0.0", "--port", "8000"]\n', "")
@@ -1621,8 +1655,8 @@ def test_an_image_that_may_import_other_code_than_the_project_is_left_out(
     # Other code of the same name, which the analysis does not take for an app.
     legacy = {"legacy/pkg/__init__.py": "", "legacy/pkg/main.py": "app = object()\n"}
     repo = venv_image(isolated / "repo", dockerfile, **legacy, **extra)
-    finding, _ = left_out(repo)
-    assert reason in finding.reason, finding.reason
+    finding, notes = left_out(repo)
+    assert reason in " ".join((finding.reason, *notes)), finding.reason
 
 
 def uninitialized_submodule(repo: Path, path: str) -> None:
@@ -1645,8 +1679,8 @@ def test_a_submodule_that_is_not_checked_out_beside_the_venv(isolated: Path, cop
     if reason is None:
         assert proven(repo) == config("src", "pkg.main:app", "pkg", "uv.lock")
     else:
-        finding, _ = left_out(repo)
-        assert reason in finding.reason, finding.reason
+        finding, notes = left_out(repo)
+        assert reason in " ".join((finding.reason, *notes)), finding.reason
 
 
 GLOB_IMAGE = (
@@ -1703,8 +1737,8 @@ def test_an_image_that_may_not_hold_what_its_copies_name_is_left_out(
     files = {"app/__init__.py": "", "app/main.py": SERVED_APP, "pyproject.toml": '[project]\nname = "app"\n'}
     repo = scratch_repo(isolated / "repo", {**files, "deploy/gunicorn.conf": "", "Dockerfile": GLOB_IMAGE, **extra})
     (repo / "conf").symlink_to("deploy")
-    finding, _ = left_out(repo)
-    assert finding.reason.endswith(f" runs it, but init cannot tell it runs from .: {why}"), finding.reason
+    _, notes = left_out(repo)
+    assert any(note.endswith(f" runs it, but init cannot tell it runs from ./: {why}") for note in notes), notes
 
 
 def test_a_dockerignore_of_tests_leaves_the_image_proven(isolated: Path) -> None:
@@ -1720,8 +1754,8 @@ def test_an_add_of_a_file_that_may_be_an_archive_is_left_out(isolated: Path) -> 
     # A gzip stream: BuildKit unpacks it only if it holds a tar, which init does not decompress to tell.
     repo = venv_image(isolated / "repo", BUILDER + RUNTIME.replace("ENV PATH", "ADD vendor.bin ./\nENV PATH"))
     (repo / "vendor.bin").write_bytes(gzip.compress(b"payload"))
-    finding, _ = left_out(repo)
-    assert "an ADD may unpack an archive in its WORKDIR" in finding.reason, finding.reason
+    finding, notes = left_out(repo)
+    assert "an ADD may unpack an archive in its WORKDIR" in " ".join((finding.reason, *notes)), finding.reason
 
 
 COMMAND_FORMS = {
@@ -1760,14 +1794,14 @@ IGNORED_FOR_A_FORM = {
 def test_every_command_form_names_the_file_an_ignore_file_may_drop(
     isolated: Path, form: str, ignore: str, dropped: str
 ) -> None:
-    finding, _ = left_out(form_image(isolated / "repo", COMMAND_FORMS[form], ignore))
+    finding, notes = left_out(form_image(isolated / "repo", COMMAND_FORMS[form], ignore))
     cause = f"a .dockerignore may leave {dropped} out of the image"
     if form == "default":
         # The [tool.fastapi] entry runs the app, so the image's command is one that may run another.
         expected = f"Dockerfile:4 runs an app from a directory init cannot tell ({cause}), which is not shown"
     else:
-        expected = f"Dockerfile:4 runs it, but init cannot tell it runs from .: {cause}"
-    assert expected in finding.reason, finding.reason
+        expected = f"Dockerfile:4 runs it, but init cannot tell it runs from ./: {cause}"
+    assert any(expected in text for text in (finding.reason, *notes)), finding.reason
 
 
 SYMBOLIC_LINKS = {
@@ -1790,15 +1824,19 @@ def test_a_symbolic_link_source_matters_only_when_it_may_place_a_directory_in_th
     if holds:
         assert proven(repo) == config(".", "app.main:app", package="app")
     else:
-        finding, _ = left_out(repo)
-        assert "is a symbolic link to a directory or to a path init cannot resolve" in finding.reason, finding.reason
+        finding, notes = left_out(repo)
+        assert "is a symbolic link to a directory or to a path init cannot resolve" in " ".join(
+            (finding.reason, *notes)
+        ), finding.reason
 
 
 def test_an_add_that_may_unpack_into_the_workdir_leaves_it_unknown(isolated: Path) -> None:
     dockerfile = 'FROM python\nWORKDIR /app\nCOPY app ./app\nADD vendor.tar.gz ./\nCMD ["uvicorn", "app.main:app"]\n'
     files = {"app/__init__.py": "", "app/main.py": SERVED_APP, "vendor.tar.gz": "x", "Dockerfile": dockerfile}
-    finding, _ = left_out(scratch_repo(isolated / "repo", files))
-    assert finding.reason.endswith("init cannot tell it runs from .: an ADD may unpack an archive in its WORKDIR")
+    _, notes = left_out(scratch_repo(isolated / "repo", files))
+    assert any(
+        note.endswith("init cannot tell it runs from ./: an ADD may unpack an archive in its WORKDIR") for note in notes
+    )
 
 
 def test_fastapi_run_with_an_entrypoint_runs_it_ahead_of_the_pyproject_one(isolated: Path) -> None:
@@ -1814,8 +1852,8 @@ def test_fastapi_run_serving_another_entrypoint_is_not_said_to_run_the_app(isola
     project = '[project]\nname = "app"\n\n[tool.fastapi]\nentrypoint = "tools.web:app"\n'
     files = {"app/__init__.py": "", "app/main.py": SERVED_APP, "tools/__init__.py": "", "tools/web.py": "app = 1\n"}
     image = {"pyproject.toml": project, ".dockerignore": "pyproject.toml\n", "Dockerfile": dockerfile}
-    finding, _ = left_out(scratch_repo(isolated / "repo", {**files, **image}))
-    assert "Dockerfile:4 runs it" not in finding.reason, finding.reason
+    finding, notes = left_out(scratch_repo(isolated / "repo", {**files, **image}))
+    assert "Dockerfile:4 runs it" not in " ".join((finding.reason, *notes)), finding.reason
 
 
 def test_fastapi_run_discovering_the_app_says_why_it_is_unproven(isolated: Path) -> None:
@@ -1826,6 +1864,6 @@ def test_fastapi_run_discovering_the_app_says_why_it_is_unproven(isolated: Path)
         ".dockerignore": "app/main.py\n",
         "Dockerfile": dockerfile,
     }
-    finding, _ = left_out(scratch_repo(isolated / "repo", files))
-    cause = "Dockerfile:4 runs it, but init cannot tell it runs from .: a .dockerignore may leave app/main.py out"
-    assert cause in finding.reason, finding.reason
+    _, notes = left_out(scratch_repo(isolated / "repo", files))
+    cause = "Dockerfile:4 runs it, but init cannot tell it runs from ./: a .dockerignore may leave app/main.py out"
+    assert any(cause in note for note in notes), notes

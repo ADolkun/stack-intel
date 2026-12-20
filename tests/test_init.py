@@ -26,6 +26,7 @@ from fixture_repo import (
 )
 from init_repos import (
     committed_repo,
+    flat,
     no_markdown,
     readme_only,
     scratch_repo,
@@ -51,6 +52,7 @@ from stack_intel import (
     wiring_json,
 )
 from stack_intel.config import CONFIG_REL, DocsConfig, parse_config
+from stack_intel.init_text import Item
 from stack_intel.launcher import Launcher
 
 CONFIG_SHAPES = {
@@ -114,7 +116,7 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "cache"))
     monkeypatch.setattr(repo_init, "_interactive", lambda: False)
     monkeypatch.setattr(launcher, "running_version", lambda: "1.0.0")
-    monkeypatch.setattr(launcher, "prove", lambda value: None)
+    monkeypatch.setattr(launcher, "prove", lambda value: launcher.Proof())
     # The core's behaviour, with the one piece that is not launched; the others have tests of their own.
     monkeypatch.setattr(repo_wiring, "PIECES", (repo_wiring.AgentsPiece(),))
     return tmp_path
@@ -153,10 +155,10 @@ def test_markdown_outside_the_scope_and_a_computed_site_are_noted(
 ) -> None:
     assert init(vitepress_outside_docs(isolated / "repo"), "--yes") == 0
     out = capsys.readouterr().out
-    assert "docs   Readme.md, website/**/*.md · 3 files" in out
-    assert "other/.vitepress/config.ts: VitePress site whose source directory is not a literal path" in out
-    assert "Markdown also under other/: add what is documentation to scope" in out
-    assert "  created       .stack-intel/config.toml" in out
+    assert "\nDetected\n  docs      Readme.md, website/**/*.md\n" in out
+    assert "other/.vitepress/config.ts: the VitePress site's source directory is not a literal path." in flat(out)
+    assert "Markdown outside the docs scope: other/\n    Add any that is documentation to [docs] scope.\n" in out
+    assert "Wrote 6 files\n  .stack-intel/  config.toml, init.toml," in out
 
 
 def test_a_repository_without_markdown_gets_only_the_agents_piece(
@@ -167,7 +169,7 @@ def test_a_repository_without_markdown_gets_only_the_agents_piece(
     assert config_of(repo) == AGENTS_TABLE.lstrip("\n")
     assert (repo / "AGENTS.md").is_file() and not (repo / "CLAUDE.md").exists()
     out = capsys.readouterr().out
-    assert "Not found\n  docs   no README.md, docs/ or docs site; the agent files are checked regardless" in out
+    assert "\nDetected\n  docs      no README.md, docs/ or docs site, so only the agent files are checked\n" in out
 
 
 def test_without_markdown_or_pieces_nothing_is_written(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -186,8 +188,9 @@ def test_a_second_run_writes_nothing(isolated: Path, capsys: pytest.CaptureFixtu
     assert init(repo, "--yes") == 0
     assert snapshot(repo) == after_first
     out = capsys.readouterr().out
-    assert "Kept .stack-intel/config.toml" in out and "Nothing to write." in out
-    assert "First check: 0 findings in 3 docs" in out
+    assert "\nUsing .stack-intel/config.toml\n  docs      README.md, docs/**/*.md\n" in out
+    assert "Already set up: routing block. Nothing to write." in out
+    assert "Docs check: no problems (3 docs, 1 agent file)" in out
 
 
 def test_an_existing_config_is_kept_and_what_it_lacks_is_noted(
@@ -198,7 +201,11 @@ def test_an_existing_config_is_kept_and_what_it_lacks_is_noted(
     assert init(repo, "--yes", "--skip", "agents") == 0
     assert snapshot(repo) == {**before, launcher.RECORD_REL: launcher.record_text("1.0.0").encode()}
     out = capsys.readouterr().out
-    assert 'it has no [docs]; this was detected:\n    [docs]\n    scope = ["README.md"]\n' in out
+    assert (
+        "\nUsing .stack-intel/config.toml\n  docs      not set\n            init found README.md. To use it, add:\n"
+        '              [docs]\n              scope = ["README.md"]\n'
+    ) in out
+    assert "Next\n  1. To use what init found, add it to .stack-intel/config.toml, then run:\n" in out
 
 
 @pytest.mark.parametrize(
@@ -239,9 +246,9 @@ def test_a_dry_run_writes_nothing_and_shows_the_first_findings(
     assert init(repo, "--dry-run") == 0
     assert snapshot(repo) == before
     out = capsys.readouterr().out
-    assert out.splitlines()[0].endswith(" · dry run: nothing is written in the repository")
-    assert "Would write\n  would create  .stack-intel/config.toml\n" in out
-    assert "First check: 1 finding in 3 docs" in out
+    assert out.splitlines()[0].endswith(" · dry run (writes nothing in the repository)")
+    assert "Would write 6 files\n  .stack-intel/  config.toml, init.toml," in out
+    assert "Docs check, against the config init would write: 1 problem (3 docs, 0 agent files)" in out
     assert "  docs/broken.md:3: broken link: gone.md" in out
 
 
@@ -253,7 +260,7 @@ def test_without_a_terminal_or_yes_the_plan_is_printed_and_nothing_written(
     assert init(repo) == 2
     assert snapshot(repo) == before
     captured = capsys.readouterr()
-    assert "Plan\n  create        .stack-intel/config.toml\n" in captured.out
+    assert "Would write 6 files\n  .stack-intel/  config.toml, init.toml," in captured.out
     assert captured.err == repo_init.NOT_A_TERMINAL + "\n"
 
 
@@ -268,7 +275,9 @@ def test_outside_a_git_work_tree_init_stops(isolated: Path, capsys: pytest.Captu
 def test_an_unknown_piece_is_refused(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = readme_only(isolated / "repo")
     assert init(repo, "--yes", "--skip", "ci") == 2
-    assert capsys.readouterr().err == "stack-intel init: unknown piece 'ci' (pieces: agents)\n"
+    assert capsys.readouterr().err == (
+        "stack-intel init: unknown piece 'ci' (pieces: agents)\nstack-intel init: nothing was written\n"
+    )
 
 
 def test_a_dry_run_with_every_real_piece_plans_them_and_writes_nothing(
@@ -281,10 +290,11 @@ def test_a_dry_run_with_every_real_piece_plans_them_and_writes_nothing(
     assert init(repo, "--dry-run", "--yes") == 0
     out = capsys.readouterr().out
     assert snapshot(repo) == before
-    assert "  would create  .mcp.json (stack-intel server)\n" in out
-    assert "  would create  .claude/settings.json (4 hooks)\n" in out
-    assert "  would create  .stack-intel/lefthook.yml\n  would create  lefthook.yml\n" in out
-    assert "  ci: not a GitHub repository" in out
+    assert "  .mcp.json              new, with the stack-intel MCP server\n" in out
+    assert "  .claude/settings.json  new, with 4 agent hooks\n" in out
+    assert "generated.toml, lefthook.yml\n" in out and "  lefthook.yml           new\n" in out
+    assert "  CI workflow  not a GitHub repository" in out
+    assert "Copilot" not in out
     assert init(repo, "--yes", "--skip", "bogus") == 2
     assert "(pieces: agents, mcp, hooks, git-hooks, ci)" in capsys.readouterr().err
 
@@ -329,8 +339,7 @@ def test_progress_and_timings_go_to_standard_error_and_leave_standard_output_as_
     assert "stack-intel init: checking that the latest release starts" not in first.out
     assert "timings:" not in first.out + first.err
     progress = [line for line in first.err.splitlines() if line.startswith("stack-intel init: ")]
-    assert progress[0].startswith("stack-intel init: checking that the latest release starts (the first run")
-    assert re.fullmatch(r"stack-intel init: stack-intel 1\.0\.1 started in \d+\.\d s", progress[1])
+    assert progress == ["stack-intel init: checking that the latest release starts (a first run downloads it)…"]
     phases = _timed_phases(second.err)
     assert phases[: len(INIT_PHASES)] == INIT_PHASES, "each phase once, in order"
     assert "agent report" in phases[len(INIT_PHASES) : -1], "the first check's own phases, after it"
@@ -388,8 +397,10 @@ def test_on_a_terminal_each_ambiguity_is_a_numbered_question(
     assert init(ambiguous) == 0
     assert config_of(ambiguous) == '[docs]\nscope = ["notes/**/*.md"]\n' + AGENTS_TABLE
     out = capsys.readouterr().out
-    assert 'docs: two readings. Which one?\n  1.  [docs]\n      scope = ["README.md"]\n' in out
-    assert "  0.  none\n" in out and "Answer a number from 0 to 2." in out
+    assert "\n  docs      left out: two readings\n              1. README.md\n              2. notes/**/*.md\n" in out
+    assert "\nWhich [docs] should the config use? Choose 1-2, or 0 to leave it out: " in out
+    assert "Answer a number from 0 to 2." in out
+    assert "\nWith your choice\n  docs      notes/**/*.md\n" in out
 
 
 def test_on_a_terminal_declining_writes_nothing(ambiguous: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -404,15 +415,10 @@ def test_with_yes_each_candidate_is_printed_to_paste(ambiguous: Path, capsys: py
     assert init(ambiguous, "--yes") == 0
     out = capsys.readouterr().out
     assert (
-        "[docs] is left out: two readings.\n"
-        "     .stack-intel/config.toml holds the 2 candidates as comments: uncomment the right one, then run "
-        "uvx stack-intel@latest init again, which brings the generated text up to date with it.\n"
+        "Choose the docs: uncomment one of its 2 candidates in .stack-intel/config.toml, then run:\n"
+        "       uvx stack-intel@latest init\n"
     ) in out
-    assert (
-        "Left out (not proven)\n  docs   two readings\n"
-        '         candidate 1:\n           [docs]\n           scope = ["README.md"]\n'
-        '         candidate 2:\n           [docs]\n           scope = ["notes/**/*.md"]\n'
-    ) in out
+    assert "\n  docs      left out: two readings\n              1. README.md\n              2. notes/**/*.md\n" in out
 
 
 def test_candidates_are_printed_when_nothing_is_proven(
@@ -424,7 +430,7 @@ def test_candidates_are_printed_when_nothing_is_proven(
     assert init(repo, "--yes", "--skip", "agents") == 0
     assert snapshot(repo) == before
     out = capsys.readouterr().out
-    assert 'candidate 2:\n           [docs]\n           scope = ["notes/**/*.md"]\n' in out
+    assert "\n  docs      left out: two readings\n              1. README.md\n              2. notes/**/*.md\n" in out
     assert "Nothing to write." in out
 
 
@@ -448,7 +454,7 @@ def test_a_config_that_would_not_read_back_is_not_written(
     before = snapshot(repo)
     assert init(repo, "--yes") == 2
     assert snapshot(repo) == before
-    assert "does not read back as the one detected" in capsys.readouterr().err
+    assert "does not read back as the one it detected" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("error", "code"), [(EOFError, 2), (KeyboardInterrupt, 130)], ids=["eof", "ctrl-c"])
@@ -493,7 +499,10 @@ def test_a_dry_run_over_an_existing_config_checks_it(isolated: Path, capsys: pyt
     assert init(repo, "--dry-run") == 0
     assert snapshot(repo) == before
     out = capsys.readouterr().out
-    assert "Kept .stack-intel/config.toml" in out and "  README.md:3: broken link: gone.md" in out
+    assert (
+        "\nUsing .stack-intel/config.toml\n  docs      README.md\n" in out
+        and "  README.md:3: broken link: gone.md" in out
+    )
 
 
 # ── Pieces: a stand-in that edits the config, adds notes and steps, and can refuse ──
@@ -506,7 +515,7 @@ class FakePiece:
     refuse: str | None = None
     finished: list[str] = field(default_factory=list)
 
-    def applies(self, setup: repo_wiring.Setup) -> str | None:
+    def applies(self, setup: repo_wiring.Setup) -> Item | None:
         if self.refuse is not None:
             raise repo_wiring.Stop(self.refuse)
         return None
@@ -515,8 +524,8 @@ class FakePiece:
         return True
 
     def plan(self, setup: repo_wiring.Setup) -> Sequence[repo_wiring.Change]:
-        setup.notes.append("a note\nover two lines")
-        setup.next_steps.append("Approve the server")
+        setup.notes.append(Item("a note", block=("with a line of its own",)))
+        setup.next_steps.append(Item("Approve the server"))
         text = setup.text(CONFIG_REL) or ""
         if "[docs]" in text:
             return ()
@@ -546,10 +555,12 @@ def test_a_dry_run_checks_the_config_as_the_pieces_leave_it(
     assert init(repo, "--dry-run") == 0
     assert snapshot(repo) == before and piece.finished == []
     out = capsys.readouterr().out
-    assert "  would update  .stack-intel/config.toml (docs)\n" in out
+    assert "Would write 2 files\n  .stack-intel/  init.toml, config.toml (docs)\n" in out
+    assert "Docs check, against the config init would write: 1 problem (1 doc, 0 agent files)\n" in out
     assert "  README.md:3: broken link: gone.md" in out
-    assert "Notes\n  a note\n  over two lines\n" in out
-    assert "Next\n  1. Fix each finding" in out and "  2. Approve the server\n" in out
+    assert "Worth a look\n  a note\n    with a line of its own\n" in out
+    assert "Next\n  1. To use what init found, add it to .stack-intel/config.toml, then run:\n" in out
+    assert "  2. Fix each problem in its doc.\n" in out and "  3. Approve the server\n" in out
 
 
 def test_pieces_finish_after_writing_and_when_nothing_is_written(
@@ -559,10 +570,10 @@ def test_pieces_finish_after_writing_and_when_nothing_is_written(
     assert init(repo, "--yes") == 0
     assert config_of(repo) == '[agents]\n\n[docs]\nscope = ["README.md"]\n'
     out = capsys.readouterr().out
-    assert "  updated       .stack-intel/config.toml (docs)\n  fake finished\n" in out
-    assert "  2. Review and commit: git status\n  3. Approve the server\n" in out
+    assert "Wrote 2 files\n  .stack-intel/  init.toml, config.toml (docs)\nfake finished\n" in out
+    assert "  3. Review and commit what init wrote:\n       git status\n  4. Approve the server\n" in out
     assert init(repo, "--yes") == 0
-    assert "Nothing to write.\n  fake finished\n" in capsys.readouterr().out
+    assert "\nNothing to write.\nfake finished\n" in capsys.readouterr().out
     assert len(piece.finished) == 2
 
 
@@ -572,13 +583,13 @@ def test_a_piece_can_stop_the_run(isolated: Path, piece: FakePiece, capsys: pyte
     before = snapshot(repo)
     assert init(repo, "--yes") == 2
     assert snapshot(repo) == before
-    assert capsys.readouterr().err == f"stack-intel init: {piece.refuse}\n"
+    assert capsys.readouterr().err == f"stack-intel init: {piece.refuse}\nstack-intel init: nothing was written\n"
 
 
 def test_setup_text_keeps_a_byte_order_mark(isolated: Path) -> None:
     repo = scratch_repo(isolated / "repo", {})
     (repo / "AGENTS.md").write_bytes(b"\xef\xbb\xbf# Agents\n")
-    setup = repo_wiring.Setup(repo, repo_init.list_repo_files(repo), None, True)
+    setup = repo_wiring.Setup(repo, repo_init.list_repo_files(repo), None, True, True)
     text = setup.text("AGENTS.md")
     assert text == "\ufeff# Agents\n"
     plan = doc_sync.plan_card(repo, "AGENTS.md", text + "more\n")
@@ -691,10 +702,18 @@ def test_a_repository_rc6_set_up_moves_in_one_run(
     assert "Nothing to write." in capsys.readouterr().out
 
 
-def _file_list(out: str, heading: str) -> list[str]:
-    """The files under ``heading``, each as ``path (what)`` without its verb."""
-    lines = out.split(f"\n{heading}\n", 1)[1].split("\n\n", 1)[0].splitlines()
-    return [line[16:] for line in lines if line.startswith("  ")]
+def _file_list(out: str, heading: str) -> dict[str, str]:
+    """The files under ``heading`` (run with ``--verbose``, so one to a line), each with what the run does to it."""
+    block = out.split(f"\n{heading} ", 1)[1].split("\n\n", 1)[0].splitlines()[1:]
+    files: dict[str, str] = {}
+    last = ""
+    for line in block:
+        if line.startswith("    "):
+            files[last] = f"{files[last]} {line.strip()}".strip()
+        else:
+            last, _, how = line.strip().partition("  ")
+            files[last] = how.strip()
+    return files
 
 
 @pytest.mark.parametrize("moved", [False, True], ids=["first-run", "from-rc6"])
@@ -704,13 +723,14 @@ def test_the_dry_run_lists_each_file_the_run_writes_once(
     repo = rc6_repository(isolated, monkeypatch, capsys) if moved else readme_only(isolated / "repo")
     monkeypatch.setattr(repo_wiring, "PIECES", REAL_PIECES)
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
-    assert init(repo, "--dry-run") == 0
+    assert init(repo, "--dry-run", "--verbose") == 0
     planned = _file_list(capsys.readouterr().out, "Would write")
-    assert init(repo, "--yes") == 0
-    wrote = _file_list(capsys.readouterr().out, "Wrote")
+    assert init(repo, "--yes", "--verbose") == 0
+    out = capsys.readouterr().out
+    wrote = _file_list(out, "Wrote")
     assert wrote == planned
-    assert len({line.partition(" (")[0] for line in wrote}) == len(wrote)
-    assert "AGENTS.md (routing block)" in wrote
+    assert out.count("\n  AGENTS.md ") == 1
+    assert wrote["AGENTS.md"] == ("the routing block updated" if moved else "new, with the routing block")
 
 
 def test_a_later_run_brings_every_generated_region_up_to_date_and_lists_each_file_once(
@@ -733,15 +753,15 @@ def test_a_later_run_brings_every_generated_region_up_to_date_and_lists_each_fil
     write(repo / "docs" / "guide.md", guide)
     for argv in (["git", "add", "-A"], ["git", "commit", "-q", "-m", "stale"]):
         subprocess.run(argv, cwd=repo, check=True, capture_output=True)
-    assert init(repo, "--dry-run") == 0
+    assert init(repo, "--dry-run", "--verbose") == 0
     planned = _file_list(capsys.readouterr().out, "Would write")
-    assert init(repo, "--yes") == 0
+    assert init(repo, "--yes", "--verbose") == 0
     out = capsys.readouterr().out
     wrote = _file_list(out, "Wrote")
     assert wrote == planned
-    assert "AGENTS.md (routing block)" in wrote
-    assert "docs/guide.md (commands region)" in wrote
-    assert len({line.partition(" (")[0] for line in wrote}) == len(wrote)
-    assert "First check: 0 findings" in out
+    assert wrote["AGENTS.md"] == "the routing block updated"
+    assert wrote["docs/guide.md"] == "commands region updated"
+    assert out.count("\n  AGENTS.md ") == 1 and out.count("\n  docs/guide.md ") == 1
+    assert "Docs check: no problems" in out
     assert "make test" in (repo / "docs" / "guide.md").read_text(encoding="utf-8")
     assert cli.main(["doc-sync", "--check", "--repo-root", str(repo)]) == 0
