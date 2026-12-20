@@ -36,6 +36,11 @@ const CLIENT_KINDS = ["call", "options", "instance", "global", "method"];
 // member name, except `request`, which reads it from its config object.
 const INSTANCE_VERBS = new Set(["get", "post", "put", "patch", "delete", "head", "options"]);
 const INSTANCE_REQUEST = "request";
+const GLOBAL_BASES = new Set([
+  "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError", "AggregateError",
+  "Element", "Node", "EventTarget", "Event", "CustomEvent", "Array", "Map", "Set", "WeakMap", "WeakSet", "Promise", "Object",
+]);
+const HTML_ELEMENT_RE = /^HTML\w*Element$/;
 const PLATFORM_NAMES = new Set([
   "Response", "Request", "Headers", "URL", "URLSearchParams", "FormData", "Blob", "ReadableStream", "AbortController", "AbortSignal", "fetch",
 ]);
@@ -3399,7 +3404,7 @@ class RoutesAnalyzer {
     while (ts.isPropertyAccessExpression(root)) root = unwrap(ts, root.expression);
     if (!ts.isIdentifier(root)) return true;
     const decls = await this.declsOf(ts.isPropertyAccessExpression(e) ? e.name : e);
-    if (decls.length === 0) return !(await this.isOutsideProgram(root));
+    if (decls.length === 0) return !(await this.isOutsideProgram(e, root));
     for (const d of decls) {
       if (ts.isClassDeclaration(d)) continue;
       if (!ts.isVariableDeclaration(d) || !this.isConstDeclaration(d) || !d.initializer) return true;
@@ -3410,18 +3415,33 @@ class RoutesAnalyzer {
     return false;
   }
 
-  // A name no file of the program declares: undeclared, or imported from a package.
-  async isOutsideProgram(id) {
+  // Whether an `extends` base, named by `e` and rooted at the identifier `root`, cannot be a class of the program:
+  // a standard global (GLOBAL_BASES), or an import of a package. Under noLib every global has no symbol, so any
+  // other undeclared name may be one a program file assigns to `globalThis`.
+  async isOutsideProgram(e, root) {
     const ts = this.ts;
-    const sym = await this.checker.getSymbolAtLocation(id);
-    if (!sym) return true;
+    if (await this.isUndeclared(root)) return ts.isIdentifier(e) && (GLOBAL_BASES.has(e.text) || HTML_ELEMENT_RE.test(e.text));
+    const sym = await this.checker.getSymbolAtLocation(root);
     if (!(sym.flags & ts.SymbolFlags.Alias)) return false;
     for (const d of await sym.declarationNodes()) {
       for (let p = d; p; p = p.parent) {
-        if (ts.isImportDeclaration(p) && ts.isStringLiteral(p.moduleSpecifier)) return !/^[./]/.test(p.moduleSpecifier.text);
+        if (!ts.isImportDeclaration(p) || !ts.isStringLiteral(p.moduleSpecifier)) continue;
+        return this.isPackageSpecifier(p.moduleSpecifier.text, this.sourceOf(root).sf.fileName);
       }
     }
     return false;
+  }
+
+  // An import that no program file satisfies: a bare name that resolves to a file under node_modules or to nothing,
+  // and that no `paths` pattern of the tsconfig could map into the program.
+  async isPackageSpecifier(specifier, fromFile) {
+    if (/^[./]/.test(specifier)) return false;
+    const resolved = await this.compiler.resolveFileName(specifier, fromFile);
+    if (resolved) return /[\\/]node_modules[\\/]/.test(resolved);
+    return !Object.keys(this.compiler.options.paths || {}).some((pattern) => {
+      const star = pattern.indexOf("*");
+      return star < 0 ? pattern === specifier : specifier.startsWith(pattern.slice(0, star)) && specifier.endsWith(pattern.slice(star + 1));
+    });
   }
 
   // The declarations an `extends` expression may name: those of every identifier in it, and, for a variable, of

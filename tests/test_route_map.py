@@ -3454,22 +3454,33 @@ def test_a_subclass_of_a_method_client_refuses_its_calls(scan_tree) -> None:
 
 
 INDIRECT_SUBCLASSES = {
-    "alias": 'import { ItemsClient } from "../lib/items";\nconst Base = ItemsClient;\nexport class Sub extends Base {}\n',
-    "chain": 'import { ItemsClient } from "../lib/items";\nconst One = ItemsClient;\nconst Two = One;\nexport class Sub extends Two {}\n',
+    "alias": (
+        'import { ItemsClient } from "../lib/items";\nconst Base = ItemsClient;\nexport class Sub extends Base {}\n',
+        [3],
+    ),
+    "chain": (
+        'import { ItemsClient } from "../lib/items";\nconst One = ItemsClient;\nconst Two = One;\nexport class Sub extends Two {}\n',
+        [4],
+    ),
     "mixin": (
         'import { ItemsClient } from "../lib/items";\ndeclare function mixin<T>(base: T): T;\n'
-        "const Mixed = mixin(ItemsClient);\nexport class Sub extends Mixed {}\n"
+        "const Mixed = mixin(ItemsClient);\nexport class Sub extends Mixed {}\n",
+        [3, 4],
     ),
 }
 
 
-@pytest.mark.parametrize("sub", INDIRECT_SUBCLASSES.values(), ids=INDIRECT_SUBCLASSES)
-def test_a_subclass_through_a_const_refuses_the_client(scan_tree, sub: str) -> None:
+def reported(scan: Scan) -> list[tuple[str, int | None]]:
+    return sorted((p.file or "", p.line) for p in unparsed(scan, "client_subclassed"))
+
+
+@pytest.mark.parametrize(("sub", "lines"), INDIRECT_SUBCLASSES.values(), ids=INDIRECT_SUBCLASSES)
+def test_a_subclass_through_a_const_refuses_the_client(scan_tree, sub: str, lines: list[int]) -> None:
     control = scan_tree(items_tree(), ITEMS_FRONTEND)
     scan = scan_tree(items_tree(**{"app/sub.ts": sub}), ITEMS_FRONTEND)
     assert len(control.calls) == 2 and unparsed(control, "client_subclassed") == []
     assert scan.calls == []
-    assert {p.file for p in unparsed(scan, "client_subclassed")} == {"frontend/app/sub.ts"}
+    assert reported(scan) == [("frontend/app/sub.ts", n) for n in lines]
 
 
 def test_a_type_argument_of_a_base_class_is_not_a_subclass(scan_tree) -> None:
@@ -3523,6 +3534,42 @@ def test_a_value_use_of_a_client_without_an_opaque_base_keeps_the_rows(scan_tree
     registry = sub_file(REGISTRY, "../lib/items")
     scan = scan_tree(items_tree(**{"app/registry.ts": registry, "app/views.ts": PACKAGE_BASES}), ITEMS_FRONTEND)
     assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
+
+
+GLOBAL_ASSIGN = "(globalThis as any).ClientBase = ItemsClient;\n"
+GLOBAL_SUB = "export class Sub extends ClientBase {\n" + OVERRIDE.replace("    ", "  ", 1) + "}\n"
+
+
+@pytest.mark.parametrize(
+    "base", ["Error", "TypeError", "HTMLElement", "HTMLInputElement", "Array<string>", "Map<string, string>"]
+)
+def test_a_standard_global_base_beside_a_value_use_of_a_client_keeps_the_rows(scan_tree, base: str) -> None:
+    files = {
+        "app/registry.ts": sub_file(REGISTRY, "../lib/items"),
+        "app/failure.ts": f"export class Failure extends {base} {{}}\n",
+    }
+    scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
+    assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
+
+
+def test_a_base_declared_nowhere_is_opaque(scan_tree) -> None:
+    files = {"app/assign.ts": sub_file(GLOBAL_ASSIGN, "../lib/items"), "app/sub.ts": GLOBAL_SUB}
+    scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
+    assert scan.calls == []
+    assert reported(scan) == [("frontend/app/assign.ts", 2)]
+
+
+@pytest.mark.parametrize(
+    ("specifier", "opaque"), [("@/lib/missing-base", True), ("missing-package", False), ("./missing-base", True)]
+)
+def test_an_unresolved_import_is_a_package_unless_a_paths_pattern_or_a_relative_path_names_it(
+    scan_tree, specifier: str, opaque: bool
+) -> None:
+    base = f'import {{ Base }} from "{specifier}";\nexport class Sub extends Base {{}}\n'
+    files = {"app/registry.ts": sub_file(REGISTRY, "../lib/items"), "app/sub.ts": base}
+    scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
+    assert (scan.calls == []) is opaque
+    assert (reported(scan) == [("frontend/app/registry.ts", 3)]) is opaque
 
 
 def test_a_value_use_of_a_client_beside_an_opaque_base_refuses_it(scan_tree) -> None:
@@ -3752,12 +3799,12 @@ def test_a_subclass_in_a_non_test_file_refuses_the_client_even_through_an_alias(
     assert changed.calls == [] and [p.file for p in unparsed(changed, "client_subclassed")] == ["frontend/lib/sub.ts"]
 
 
-@pytest.mark.parametrize("sub", INDIRECT_SUBCLASSES.values(), ids=INDIRECT_SUBCLASSES)
-def test_a_subclass_through_a_const_refuses_the_field_client(scan_tree, sub: str) -> None:
+@pytest.mark.parametrize(("sub", "lines"), INDIRECT_SUBCLASSES.values(), ids=INDIRECT_SUBCLASSES)
+def test_a_subclass_through_a_const_refuses_the_field_client(scan_tree, sub: str, lines: list[int]) -> None:
     control = scan_tree(items_tree(FIELDS_TS), ITEMS_FRONTEND)
     changed = scan_tree(items_tree(FIELDS_TS, **{"lib/sub.ts": sub.replace("../lib/items", "./items")}), ITEMS_FRONTEND)
     assert field_rows(control) and unparsed(control, "client_subclassed") == []
-    assert changed.calls == [] and {p.file for p in unparsed(changed, "client_subclassed")} == {"frontend/lib/sub.ts"}
+    assert changed.calls == [] and reported(changed) == [("frontend/lib/sub.ts", n) for n in lines]
 
 
 def test_a_subclass_in_a_test_file_keeps_the_row(scan_tree) -> None:
