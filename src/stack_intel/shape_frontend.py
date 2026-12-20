@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from stack_intel import code_paths, provision, queries, route_map, ts_bridge
+from stack_intel import app_routes, code_paths, provision, queries, route_map, ts_bridge
 from stack_intel.agent_json import strip_jsonc
 from stack_intel.app_runs import NOT_RUN_DIRS
 from stack_intel.backend_model import BackendModel
@@ -52,6 +52,7 @@ from stack_intel.result_types import MatchRow
 from stack_intel.shape_backend import app_problem
 
 if TYPE_CHECKING:
+    from stack_intel.app_routes import CapturedApp
     from stack_intel.repo_shape import Row, Survey
 
 LABEL = "frontend"
@@ -777,7 +778,7 @@ def _proves(match: MatchRow) -> bool:
 
 
 def _tallies(
-    survey: Survey, frontend: FrontendConfig, model: BackendModel, scan: route_map.FrontendScan
+    survey: Survey, frontend: FrontendConfig, model: BackendModel | CapturedApp, scan: route_map.FrontendScan
 ) -> dict[str, _Tally]:
     result = route_map.build_routes(model, scan)
     gaps = queries.orphan_gaps(result)
@@ -878,20 +879,27 @@ def _clients_row(
     if not toolchain.available:
         problem = ts_bridge.incomplete_toolchain_problem(toolchain)
         return left_out(f"no JavaScript runtime and TypeScript to confirm the calls: {problem.message}")
-    if backend.source == "capture":
-        return left_out("the backend's routes come from a capture, which init does not run")
     display = survey.existing.display if survey.existing is not None else CONFIG_REL
     try:
         model = route_map.build_backend_model(survey.root, backend)
     except (RepoFilesError, OSError) as exc:
+        if backend.source == "capture":
+            return left_out(f"the captured route table could not be loaded ({type(exc).__name__}: {exc})")
         return left_out(
             f'[backend] app = "{backend.app}" in {display} did not build ({type(exc).__name__}: {exc}); '
             "run stack-intel dump routes for the full error"
         )
-    assert isinstance(model, BackendModel)
-    # shape_backend proves a backend it detects this way; a hand-written [backend] has had no such proof.
-    if (problem := app_problem(model, backend.app)) is not None:
-        return left_out(f'[backend] app = "{backend.app}" in {display}: {problem.message}')
+    if isinstance(model, BackendModel):
+        # shape_backend proves a backend it detects this way; a hand-written [backend] has had no such proof.
+        if (problem := app_problem(model, backend.app)) is not None:
+            return left_out(f'[backend] app = "{backend.app}" in {display}: {problem.message}')
+    else:
+        capture_file = backend.capture.file if backend.capture is not None else ""
+        # The docs check treats a capture file git does not track as no table (CI's checkout has none).
+        if capture_file and capture_file not in survey.files.tracked and (survey.root / capture_file).is_file():
+            model = app_routes.stale(backend, *app_routes.untracked_reason(capture_file, survey.files.files))
+        if model.stale is not None:
+            return left_out(f"the captured route table cannot prove the clients: {model.stale}")
     scan = _scan(survey, frontend, specs, toolchain, propose_wrappers=True)
     if isinstance(scan, str):
         return left_out(scan)
