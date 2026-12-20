@@ -3290,11 +3290,12 @@ def test_a_static_member_that_builds_the_class_from_a_parameter_refuses(propose_
 
 
 def test_an_injected_fetch_whose_url_starts_with_a_this_field_refuses_naming_the_method_client(propose_tree) -> None:
-    why = "builds its URL from `this.base`, which init cannot read; a `method` client with `base_path` can name it"
+    why = "builds its URL from `this.base`, which init cannot read"
+    nameable = why + "; a `method` client with `base_path` can name it"
     base = (CLIENT_FIELD, CLIENT_FIELD + '\n  private base = "/api";')
     refusal = assert_client_refused(
         propose_tree,
-        why,
+        nameable,
         base,
         (CLIENT_CALL, "    return this.fetchImpl.call(globalThis, `${this.base}${url}`, init);"),
     )
@@ -3307,7 +3308,9 @@ def test_an_injected_fetch_whose_url_starts_with_a_this_field_refuses_naming_the
         ("private async request(url: string, init?: RequestInit)", "private async request(url: string, body: unknown)"),
         (CLIENT_CALL, '    return this.fetchImpl.call(globalThis, `${this.base}${url}`, { method: "POST", body });'),
     )
-    assert posting.hand and posting.entry is None, "a hand entry would read body as the init, and the calls as GET"
+    assert not posting.hand and posting.entry is None and posting.why == why, (
+        "a hand entry would read body as the init, and the calls as GET"
+    )
     defaulted = assert_client_refused(
         propose_tree,
         why,
@@ -3315,14 +3318,16 @@ def test_an_injected_fetch_whose_url_starts_with_a_this_field_refuses_naming_the
         ("init?: RequestInit)", 'init: RequestInit = { method: "POST" })'),
         (CLIENT_CALL, "    return this.fetchImpl.call(globalThis, `${this.base}${url}`, init);"),
     )
-    assert defaulted.hand and defaulted.entry is None, "the default of the init may set the method"
+    assert not defaulted.hand and defaulted.entry is None and defaulted.why == why, (
+        "the default of the init may set the method"
+    )
     literal = assert_client_refused(
         propose_tree,
         why,
         base,
         (CLIENT_CALL, "    return this.fetchImpl.call(globalThis, `${this.base}/items`, init);"),
     )
-    assert not literal.hand and literal.entry is None, "no parameter of request(url) is the URL"
+    assert not literal.hand and literal.entry is None and literal.why == why, "no parameter of request(url) is the URL"
 
 
 CLIENT_BASE = """\

@@ -2020,12 +2020,12 @@ class RoutesAnalyzer {
       const fn = this.enclosingFunction(call);
       const name = codeSpan(truncate(call.expression.getText(), 40));
       const field = this.leadingThisField(url.expr);
-      const why = field
-        ? `builds its URL from ${codeSpan(field)}, which init cannot read; a \`method\` client with \`base_path\` can name it`
-        : `makes a request through ${name}, a ${spec.label} it may be given, which no client config reads`;
       const lead = field && fn ? this.leadingFieldParam(fn, variants.length === 1 ? variants[0] : null) : null;
       const entry = lead ? await this.leadingFieldEntry(fn, lead, field, call, known) : null;
-      this.refuseWrapper(round, fn || src.sf, src, call, why, Boolean(lead), entry);
+      const why = field
+        ? `builds its URL from ${codeSpan(field)}, which init cannot read${entry ? "; a `method` client with `base_path` can name it" : ""}`
+        : `makes a request through ${name}, a ${spec.label} it may be given, which no client config reads`;
+      this.refuseWrapper(round, fn || src.sf, src, call, why, Boolean(entry), entry);
       return;
     }
     if (shape !== null) {
