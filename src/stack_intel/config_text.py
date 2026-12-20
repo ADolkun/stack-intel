@@ -164,6 +164,11 @@ def _docs(docs: DocsConfig) -> Iterator[str]:
         yield _line("kind", entry.kind)
         yield _line("text", entry.text)
         yield _line("reason", entry.reason)
+    if docs.home_paths:
+        yield ""
+        yield "[docs.home_paths]"
+        for key, value in docs.home_paths:
+            yield f"{_value(key)} = {_value(value)}"
 
 
 def _agents(agents: AgentsConfig) -> Iterator[str]:
