@@ -50,7 +50,7 @@ class Machine:
         monkeypatch.setattr(launcher, "python_for", lambda root, config: self.python)
         monkeypatch.setattr(launcher, "prove", lambda value: None)
         fake(self.bin / "uvx", f'echo "$*" >> {self.uvx_log}\nexit 1\n')
-        fake(self.bin / "lefthook", f'echo "$PWD $*" >> {self.lefthook_log}\n')
+        fake(self.bin / "lefthook", f'[ "$1" != install ] || echo "$PWD $*" >> {self.lefthook_log}\n')
         self.use_path(f"{self.bin}:/usr/bin:/bin")
 
     def use_path(self, value: str) -> None:
@@ -58,6 +58,10 @@ class Machine:
 
     def without_lefthook(self) -> None:
         (self.bin / "lefthook").unlink()
+
+    def with_real_lefthook(self) -> None:
+        self.without_lefthook()
+        (self.bin / "lefthook").symlink_to(real_lefthook())
 
     def installs(self) -> list[str]:
         return self.lefthook_log.read_text().splitlines() if self.lefthook_log.exists() else []
@@ -521,23 +525,198 @@ def test_a_global_hooks_path_writes_the_piece_but_does_not_install(
     assert "Then: lefthook install" in out
 
 
+def hooks_dir(repo: Path) -> Path:
+    return repo / ".git" / "hooks"
+
+
+def hook_names(repo: Path) -> list[str]:
+    return sorted(path.name for path in hooks_dir(repo).iterdir() if not path.name.endswith(".sample"))
+
+
 def test_a_hook_of_someone_elses_is_never_renamed(
     machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    machine.with_real_lefthook()
     repo = repo_with(tmp_path)
-    hook = fake(repo / ".git" / "hooks" / "pre-commit", "make lint\n")
+    hook = fake(hooks_dir(repo) / "pre-commit", "make lint\n")
     assert init(repo) == 0
     assert (repo / OURS).is_file()
-    assert machine.installs() == []
+    assert hook_names(repo) == ["pre-commit"]
     assert hook.read_text() == "#!/bin/sh\nmake lint\n"
-    assert "holds hooks lefthook did not write (pre-commit)" in capsys.readouterr().out
+    assert (
+        "The git hooks are not on in this clone: lefthook install would rename pre-commit to pre-commit.old, "
+        "switching it off. Move it into lefthook first. Then: lefthook install"
+    ) in capsys.readouterr().out
 
 
-def test_hooks_lefthook_wrote_do_not_block_the_install(machine: Machine, tmp_path: Path) -> None:
+def test_a_foreign_hook_beside_its_old_file_is_named_as_the_failure_it_is(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.with_real_lefthook()
     repo = repo_with(tmp_path)
-    fake(repo / ".git" / "hooks" / "pre-commit", 'call_lefthook()\n{\n  lefthook "$@"\n}\n')
+    hook = fake(hooks_dir(repo) / "pre-commit", "make lint\n")
+    old = fake(hooks_dir(repo) / "pre-commit.old", "make older\n")
     assert init(repo) == 0
-    assert machine.installs() == [f"{repo.resolve()} install"]
+    assert hook_names(repo) == ["pre-commit", "pre-commit.old"]
+    assert hook.read_text() == "#!/bin/sh\nmake lint\n" and old.read_text() == "#!/bin/sh\nmake older\n"
+    assert (
+        "pre-commit and pre-commit.old both exist, and lefthook install would fail renaming pre-commit"
+    ) in capsys.readouterr().out
+    run = subprocess.run([real_lefthook(), "install"], cwd=repo, capture_output=True, text=True, check=False)
+    assert run.returncode != 0
+    assert "can't rename pre-commit to pre-commit.old - file already exists" in run.stdout + run.stderr
+
+
+def test_a_foreign_hook_that_mentions_lefthook_is_overwritten_so_the_note_says_so(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.with_real_lefthook()
+    repo = repo_with(tmp_path)
+    hook = fake(hooks_dir(repo) / "pre-commit", "LEFTHOOK=0 make lint\n")
+    assert init(repo) == 0
+    assert hook_names(repo) == ["pre-commit"] and "make lint" in hook.read_text()
+    assert "pre-commit mentions LEFTHOOK, so lefthook install takes it for its own and overwrites it" in (
+        capsys.readouterr().out
+    )
+    run = subprocess.run([real_lefthook(), "install"], cwd=repo, capture_output=True, text=True, check=False)
+    assert (
+        run.returncode == 0 and "make lint" not in hook.read_text() and hook_names(repo) == ["pre-commit", "pre-push"]
+    )
+
+
+def test_a_foreign_hook_git_would_not_run_blocks_only_beside_its_old_file(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.with_real_lefthook()
+    repo = repo_with(tmp_path)
+    hook = fake(hooks_dir(repo) / "pre-commit", "make lint\n")
+    hook.chmod(0o644)
+    assert init(repo) == 0
+    assert "git hooks are on in this clone" in capsys.readouterr().out
+    hook.write_text("make lint\n")
+    hook.chmod(0o644)
+    fake(hooks_dir(repo) / "pre-push.old", "make older\n")
+    fake(hooks_dir(repo) / "pre-push", "make push\n").chmod(0o644)
+    assert init(repo) == 0
+    assert "pre-push and pre-push.old both exist" in capsys.readouterr().out
+
+
+def test_a_hook_git_would_not_run_that_mentions_lefthook_still_blocks(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.with_real_lefthook()
+    repo = repo_with(tmp_path)
+    hook = fake(hooks_dir(repo) / "pre-commit", "LEFTHOOK=0 keepme\n")
+    hook.chmod(0o644)
+    assert init(repo) == 0
+    assert "keepme" in hook.read_text() and hook_names(repo) == ["pre-commit"]
+    assert "pre-commit mentions LEFTHOOK" in capsys.readouterr().out
+
+
+def test_several_hooks_in_the_way_are_listed_after_one_lead_in(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.with_real_lefthook()
+    repo = repo_with(tmp_path)
+    fake(hooks_dir(repo) / "pre-commit", "make lint\n")
+    fake(hooks_dir(repo) / "pre-push", "make push\n")
+    assert init(repo) == 0
+    assert (
+        "several hooks are in the way: lefthook install would rename pre-commit to pre-commit.old, switching it "
+        "off; lefthook install would rename pre-push to pre-push.old, switching it off. Move them into lefthook first"
+    ) in capsys.readouterr().out
+
+
+def test_a_hook_the_config_does_not_name_is_left_alone_by_lefthook_and_by_init(
+    machine: Machine, tmp_path: Path
+) -> None:
+    machine.with_real_lefthook()
+    repo = repo_with(tmp_path)
+    fake(hooks_dir(repo) / "post-merge", "make sync\n")
+    assert init(repo) == 0
+    assert hook_names(repo) == ["post-merge", "pre-commit", "pre-push"]
+    assert "make sync" in (hooks_dir(repo) / "post-merge").read_text()
+
+
+def test_a_hook_named_only_in_the_local_config_blocks(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.with_real_lefthook()
+    repo = repo_with(tmp_path, {"lefthook-local.yml": "post-merge:\n  commands:\n    sync:\n      run: make sync\n"})
+    fake(hooks_dir(repo) / "post-merge", "make sync\n")
+    assert init(repo) == 0
+    assert hook_names(repo) == ["post-merge"]
+    assert "lefthook install would rename post-merge to post-merge.old" in capsys.readouterr().out
+
+
+def test_every_hook_counts_when_the_config_has_remotes_dump_does_not_fetch(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.with_real_lefthook()
+    remote = committed_repo(
+        tmp_path / "remote", {"lefthook.yml": "post-merge:\n  commands:\n    sync:\n      run: make sync\n"}
+    )
+    config = f"remotes:\n  - git_url: {remote}\n    configs:\n      - lefthook.yml\n"
+    repo = repo_with(tmp_path, {"lefthook.yml": config})
+    hook = fake(hooks_dir(repo) / "post-merge", "make sync\n")
+    assert init(repo) == 0
+    assert hook_names(repo) == ["post-merge"] and "make sync" in hook.read_text()
+    assert "lefthook install would rename post-merge to post-merge.old" in capsys.readouterr().out
+
+
+def test_a_dump_that_fails_leaves_every_hook_name_in_play(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake(
+        machine.bin / "lefthook",
+        '[ "$1" != dump ] || { echo debug; exit 1; }\necho "$PWD $*" >> ' + str(machine.lefthook_log),
+    )
+    repo = repo_with(tmp_path)
+    fake(hooks_dir(repo) / "post-merge", "make sync\n")
+    assert init(repo) == 0
+    assert machine.installs() == []
+    assert "lefthook install would rename post-merge to post-merge.old" in capsys.readouterr().out
+
+
+def test_a_verbose_lefthook_still_dumps_the_config(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.with_real_lefthook()
+    monkeypatch.setenv("LEFTHOOK_VERBOSE", "1")
+    repo = repo_with(tmp_path)
+    hook = fake(hooks_dir(repo) / "pre-commit", "make lint\n")
+    assert init(repo) == 0
+    assert hook_names(repo) == ["pre-commit"] and "make lint" in hook.read_text()
+    assert "lefthook install would rename pre-commit to pre-commit.old" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "name", ["post-merge.old", "post-merge.legacy.handmade-20261105", "pre-commit.bak", "pre-commit.old"]
+)
+def test_a_backup_in_the_hooks_directory_blocks_nothing(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    machine.with_real_lefthook()
+    repo = repo_with(tmp_path)
+    backup = fake(hooks_dir(repo) / name, "make lint\n")
+    assert init(repo) == 0
+    assert backup.read_text() == "#!/bin/sh\nmake lint\n"
+    assert {"pre-commit", "pre-push"} <= set(hook_names(repo))
+    assert "  git hooks are on in this clone (lefthook install)\n" in capsys.readouterr().out
+
+
+def test_hooks_lefthook_wrote_do_not_block_the_install(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.with_real_lefthook()
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    first = (hooks_dir(repo) / "pre-commit").read_text()
+    capsys.readouterr()
+    assert init(repo) == 0
+    assert "  git hooks are on in this clone (lefthook install)\n" in capsys.readouterr().out
+    assert (hooks_dir(repo) / "pre-commit").read_text() == first
+    assert hook_names(repo) == ["pre-commit", "pre-push"]
 
 
 def test_a_second_work_tree_does_not_install(

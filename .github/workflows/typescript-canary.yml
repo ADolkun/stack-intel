@@ -62,6 +62,10 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/ts-$TS_TAG" --ignore-scripts "typescript@$TS_VERSION"
           echo "STACK_INTEL_TYPESCRIPT_DIR=$RUNNER_TEMP/ts-$TS_TAG/node_modules/typescript" >> "$GITHUB_ENV"
 
+      # The init tests of the git hooks run the real lefthook, from PATH as init does.
+      - if: steps.resolve.outputs.version
+        run: uv tool install lefthook
+
       - name: Test against it
         if: steps.resolve.outputs.version
         env:
@@ -93,6 +97,8 @@ jobs:
         id: bun
         with:
           bun-version: latest
+
+      - run: uv tool install lefthook
 
       - run: uv sync --locked
 

@@ -38,6 +38,7 @@ from typing import Any, NamedTuple
 
 from stack_intel import agent_json, doc_generate, doc_regions, doc_universe, generated_record, git_history, timings
 from stack_intel.agent_names import NO_NAMES, AgentNames, read_names
+from stack_intel.bun_declared import BunDeclaration, bun_declarations_from_bytes
 from stack_intel.cargo_manifest import CargoFile, cargo_file_from_bytes
 from stack_intel.code_paths import (
     FileStamp,
@@ -292,6 +293,10 @@ def _load_npmrc(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], b
     return _load_definition(path, rel, npmrc_sets_if_present)
 
 
+def _load_bun_declarations(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
+    return _load_definition(path, rel, bun_declarations_from_bytes)
+
+
 def _load_make_targets(path: Path, rel: str) -> tuple[Any, str | None, list[Problem], bool]:
     return _load_definition(path, rel, lambda _rel, data: make_targets_from_bytes(data))
 
@@ -365,6 +370,7 @@ class DocIndex:
         self._make_targets: dict[str, _Entry] = {}
         self._mise_files: dict[str, _Entry] = {}
         self._npmrc: dict[str, _Entry] = {}
+        self._bun_files: dict[str, _Entry] = {}
         self._workspaces: dict[str, _Entry] = {}
         self._pyprojects: dict[str, _Entry] = {}
         self._cargo_files: dict[str, _Entry] = {}
@@ -391,6 +397,7 @@ class DocIndex:
             self._make_targets.clear()
             self._mise_files.clear()
             self._npmrc.clear()
+            self._bun_files.clear()
             self._workspaces.clear()
             self._pyprojects.clear()
             self._cargo_files.clear()
@@ -450,6 +457,10 @@ class DocIndex:
     def npmrc_if_present(self, rel: str) -> bool | Unreadable:
         with self._lock:
             return self._definition(self._npmrc, rel, _load_npmrc)
+
+    def bun_declarations(self, rel: str) -> tuple[BunDeclaration, ...] | Unreadable:
+        with self._lock:
+            return self._definition(self._bun_files, rel, _load_bun_declarations)
 
     def package_workspaces(self, rel: str) -> Workspaces | Unreadable:
         with self._lock:
@@ -512,6 +523,7 @@ class DocIndex:
                 self._make_targets,
                 self._mise_files,
                 self._npmrc,
+                self._bun_files,
                 self._workspaces,
                 self._pyprojects,
                 self._cargo_files,
@@ -1193,6 +1205,7 @@ class _Run:
             self.make_targets,
             self.mise_file,
             self.npmrc_if_present,
+            self.bun_declarations,
             self.package_workspaces,
             self.pyproject_scripts,
             self.cargo_file,
@@ -1295,6 +1308,9 @@ class _Run:
 
     def npmrc_if_present(self, directory: str) -> bool | Unreadable:
         return self._definition(posixpath.join(directory, ".npmrc"), self.index.npmrc_if_present)
+
+    def bun_declarations(self, rel: str) -> tuple[BunDeclaration, ...] | Unreadable:
+        return self._definition(rel, self.index.bun_declarations)
 
     def package_workspaces(self, rel: str) -> Workspaces | Unreadable:
         return self._definition(rel, self.index.package_workspaces)
