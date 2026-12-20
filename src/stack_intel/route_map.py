@@ -238,7 +238,7 @@ def routes_request(
         **extra,
         "repo_root": str(repo_root),
         "frontend_root": str(repo_root / frontend.root),
-        "tsconfig": str(repo_root / frontend.tsconfig),
+        "tsconfig": None if frontend.tsconfig is None else str(repo_root / frontend.tsconfig),
         "files": [{"path": str(f.path), "is_test": is_test_path(f.rel)} for f in files],
         "clients": [spec.as_request() for spec in frontend.clients],
         "builder_modules": list(builder_modules),

@@ -158,7 +158,7 @@ class ClientSpec:
 @dataclass(frozen=True)
 class FrontendConfig:
     root: str
-    tsconfig: str  # options only; the file set is the walk
+    tsconfig: str | None  # options only; the file set is the walk. None: TypeScript's defaults, JavaScript read
     lockfile: str | None
     clients: tuple[ClientSpec, ...]
     pages: PagesConfig
@@ -595,7 +595,7 @@ def _parse_pages(table: _Table | None) -> PagesConfig:
 def _parse_frontend(table: _Table) -> FrontendConfig:
     config = FrontendConfig(
         root=table.relpath("root"),
-        tsconfig=table.relpath("tsconfig"),
+        tsconfig=table.opt_relpath("tsconfig"),
         lockfile=table.opt_relpath("lockfile"),
         clients=tuple(_parse_client(client) for client in table.tables("clients")),
         pages=_parse_pages(table.table("pages")),

@@ -391,7 +391,7 @@ def _place_frontend(config: Config, frontend: FrontendConfig) -> Config:
 
 
 def _detail(frontend: FrontendConfig, toolchain: ts_bridge.Toolchain) -> tuple[str, ...]:
-    parts = [frontend.tsconfig]
+    parts = ["no tsconfig (TypeScript's defaults, JavaScript read)" if frontend.tsconfig is None else frontend.tsconfig]
     if frontend.lockfile is not None:
         parts.append(frontend.lockfile)
     if frontend.pages.public_dir is not None:

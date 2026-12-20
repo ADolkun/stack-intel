@@ -433,6 +433,26 @@ def test_config_check_accepts_a_valid_config(tmp_path: Path, capsys: pytest.Capt
     )
 
 
+NO_TSCONFIG = '[frontend]\nroot = "frontend"\n'
+
+
+def test_a_frontend_without_a_tsconfig_parses_renders_and_passes_the_paths_check(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    parsed = parse(NO_TSCONFIG)
+    assert parsed.require_frontend().tsconfig is None
+    rendered = config_text.render(parsed)
+    assert "tsconfig" not in rendered and parse(rendered) == parsed
+    assert [key for key, _ in config_paths.configured_paths(parsed)] == ["frontend.root"]
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    create_configured_paths(repo, NO_TSCONFIG)
+    explicit = tmp_path / "explicit.toml"
+    explicit.write_text(NO_TSCONFIG, encoding="utf-8")
+    assert cli.main(["config-check", "--repo-root", str(repo), "--config", str(explicit)]) == 0
+    assert capsys.readouterr().out == f"ok: {explicit.resolve()}\ntables: frontend\n"
+
+
 def test_config_check_takes_an_explicit_config(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()

@@ -310,10 +310,13 @@ def scan(root: Path, files: Collection[str], leaf: str, expired: Callable[[], bo
 # ── The helper ───────────────────────────────────────────────────────────
 
 
-def config_files(root: Path, frontend_root: str, tsconfig: str, visible: Collection[str]) -> list[str]:
-    """The configured tsconfig and the ``tsconfig*.json`` files git lists beside it, repository-relative.
+def config_files(root: Path, frontend_root: str, tsconfig: str | None, visible: Collection[str]) -> list[str]:
+    """The configured tsconfig and the ``tsconfig*.json`` files git lists beside it, repository-relative;
+    none without a tsconfig.
     The helper adds what they reference. The siblings are opened because a build config rarely
     references the one its tests are checked with."""
+    if tsconfig is None:
+        return []
     beside = PurePosixPath(tsconfig).parent
     siblings = sorted(
         rel for rel in visible if PurePosixPath(rel).parent == beside and CONFIG_NAME.fullmatch(PurePosixPath(rel).name)
@@ -590,7 +593,7 @@ def navigate(
     *,
     toolchain: ts_bridge.Toolchain,
     frontend_root: str,
-    tsconfig: str,
+    tsconfig: str | None,
     view: nav.View = "references",
     at: str | None = None,
     file_hint: str | None = None,
@@ -770,7 +773,7 @@ def navigate_many(
     *,
     toolchain: ts_bridge.Toolchain,
     frontend_root: str,
-    tsconfig: str,
+    tsconfig: str | None,
     view: nav.View = "callers",
     deadline_s: float | None = None,
 ) -> list[nav.NavAnswer]:

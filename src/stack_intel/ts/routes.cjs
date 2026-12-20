@@ -437,7 +437,7 @@ class RoutesAnalyzer {
       return;
     }
     const members = classes.flatMap((cls) => cls.members.filter((m) => ts.isMethodDeclaration(m) && memberNameText(ts, m.name) === spec.member));
-    const isStatic = (m) => (m.modifiers || []).some((k) => k.kind === ts.SyntaxKind.StaticKeyword);
+    const isStatic = (m) => hasModifier(ts, m, ts.SyntaxKind.StaticKeyword);
     const defined = members.filter((m) => m.body);
     if (defined.length === 0) {
       this.missingClientModules.push(`${spec.module}#${spec.export}.${spec.member}`);
@@ -450,7 +450,7 @@ class RoutesAnalyzer {
     }
     this.methodClasses.push({ spec, classes });
     this.clientNames.add(spec.member);
-    const isPrivate = (m) => ts.isPrivateIdentifier(m.name) || (m.modifiers || []).some((k) => k.kind === ts.SyntaxKind.PrivateKeyword);
+    const isPrivate = (m) => ts.isPrivateIdentifier(m.name) || hasModifier(ts, m, ts.SyntaxKind.PrivateKeyword);
     if (members.every(isPrivate)) {
       const hosts = this.privateHosts.get(spec.member) || [];
       this.privateHosts.set(spec.member, [...hosts, ...classes]);
@@ -792,7 +792,7 @@ class RoutesAnalyzer {
     const nameNode = this.calleeName(expr);
     if (!nameNode || depth > 8 || !this.clientNames.has(nameNode.text)) return null;
     const decls = await this.declsOf(nameNode);
-    const direct = this.clientOfDecls(decls);
+    const direct = await this.clientOfExported(decls);
     if (direct) return direct;
     const e = unwrap(ts, expr);
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
@@ -881,7 +881,20 @@ class RoutesAnalyzer {
   // The client a symbol (through aliases) declares; null when none.
   async clientOfSymbol(sym) {
     const target = sym && (await this.resolveAlias(sym));
-    return this.clientOfDecls(target ? await target.declarationNodes() : []);
+    return this.clientOfExported(target ? await target.declarationNodes() : []);
+  }
+
+  // clientOfDecls, and a CommonJS `module.exports = { apiJson }` too, which exports the function through a property
+  // that names it.
+  async clientOfExported(decls) {
+    const direct = this.clientOfDecls(decls);
+    if (direct) return direct;
+    for (const d of decls) {
+      const named = this.ts.isShorthandPropertyAssignment(d) ? await this.checker.getShorthandAssignmentValueSymbol(d) : null;
+      const through = named && (await this.clientOfSymbol(named));
+      if (through) return through;
+    }
+    return null;
   }
 
   clientOfDecls(decls) {
@@ -916,6 +929,7 @@ class RoutesAnalyzer {
   // type may hold the client.
   async clientOfProperty(value, name) {
     const ts = this.ts;
+    if (isJavaScriptFile(value)) return UNRESOLVED;
     const type = await this.checker.getTypeAtLocation(value);
     const prop = type && (await type.getProperty(name));
     if (prop) return this.clientOfSymbol(prop);
@@ -1036,6 +1050,10 @@ class RoutesAnalyzer {
       return;
     }
     if (this.subclassedSpecs.has(spec)) return;
+    if (!(await this.provenMethodClient(nameNode, spec))) {
+      if (!this.insideDeclarations(node, this.clientByDecl)) this.addUnresolved(src, node, nameNode.text, "client_not_resolved");
+      return;
+    }
     if (await this.ownRequestOfClient(node, spec, verb)) return;
     if (await this.readAtForwardedSites(node, spec, verb, src)) return;
     if (spec.kind === "instance") await this.instanceCall(node, spec, verb, src);
@@ -1061,9 +1079,49 @@ class RoutesAnalyzer {
   // written, outside the class: a name that only such members of method clients
   // carry, outside those classes, is some other object's member.
   isPrivateElsewhere(nameNode) {
+    if (isJavaScriptFile(nameNode)) return false;
     const hosts = this.privateHosts.get(nameNode.text);
     if (!hosts || this.openClientNames.has(nameNode.text)) return false;
     return !hosts.some((cls) => nameNode.pos >= cls.pos && nameNode.end <= cls.end && nameNode.getSourceFile() === cls.getSourceFile());
+  }
+
+  // A JavaScript file's types are comments nothing checks, so a method client's member counts there only through
+  // a receiver no type is needed for: the `this` of one of its classes, the class itself or its `prototype`, a const
+  // made by `new` of the class, or a default export that is one.
+  async provenMethodClient(nameNode, spec) {
+    const ts = this.ts;
+    if (spec.kind !== "method" || !isJavaScriptFile(nameNode)) return true;
+    const access = nameNode.parent;
+    const isAccess = access && (ts.isPropertyAccessExpression(access) || ts.isElementAccessExpression(access));
+    const receiver = isAccess ? unwrap(ts, access.expression) : null;
+    if (!receiver) return false;
+    const { classes } = this.methodClasses.find((m) => m.spec === spec);
+    if (receiver.kind === ts.SyntaxKind.ThisKeyword) return classes.includes(this.classOfThis(receiver));
+    const isClass = async (expr) => {
+      const e = unwrap(ts, expr);
+      return ts.isIdentifier(e) && (await this.declsOf(e)).some((d) => classes.includes(d));
+    };
+    if (await isClass(receiver)) return true;
+    if (ts.isPropertyAccessExpression(receiver) && receiver.name.text === "prototype") return isClass(receiver.expression);
+    if (!ts.isIdentifier(receiver)) return false;
+    const decls = await this.declsOf(receiver);
+    if (decls.length !== 1) return false;
+    const [decl] = decls;
+    let init = null;
+    if (this.isConstDeclaration(decl) && ts.isIdentifier(decl.name)) init = decl.initializer;
+    else if (ts.isExportAssignment(decl) && !decl.isExportEquals) init = decl.expression;
+    const made = init && unwrap(ts, init);
+    return Boolean(made) && ts.isNewExpression(made) && (await isClass(made.expression));
+  }
+
+  // The class whose instance `this` is at `node`: the member of a class around it, through arrow functions.
+  classOfThis(node) {
+    const ts = this.ts;
+    for (let p = node.parent; p; p = p.parent) {
+      if (ts.isFunctionDeclaration(p) || ts.isFunctionExpression(p)) return null;
+      if (p.parent && ts.isClassLike(p.parent)) return p.parent;
+    }
+    return null;
   }
 
   // A client call inside a configured client's declaration is that client's
@@ -1490,8 +1548,8 @@ class RoutesAnalyzer {
   async forwarderSites(fn, mentioned) {
     const ts = this.ts;
     const cls = fn.parent;
-    if (!ts.isMethodDeclaration(fn) || !ts.bodyOf(fn) || !cls || !ts.isClassLike(cls) || hasModifier(fn, ts.SyntaxKind.StaticKeyword)) return null;
-    if (!hasModifier(fn, ts.SyntaxKind.PrivateKeyword) && !ts.isPrivateIdentifier(fn.name)) return null;
+    if (!ts.isMethodDeclaration(fn) || !ts.bodyOf(fn) || !cls || !ts.isClassLike(cls) || hasModifier(ts, fn, ts.SyntaxKind.StaticKeyword)) return null;
+    if (!hasModifier(ts, fn, ts.SyntaxKind.PrivateKeyword) && !ts.isPrivateIdentifier(fn.name)) return null;
     const names = new Set();
     for (const param of mentioned) walkNodes(ts, param.name, (n) => {
       if (ts.isIdentifier(n)) names.add(n.text);
@@ -1789,6 +1847,8 @@ class RoutesAnalyzer {
     if (use === "setup" || (use === null && this.isAliasInitializer(node))) return;
     if (spec === UNRESOLVED) {
       if (!this.isPrivateElsewhere(name)) this.addUnresolved(src, target, name.text, "client_not_resolved");
+    } else if (!this.subclassedSpecs.has(spec) && !(await this.provenMethodClient(name, spec))) {
+      this.addUnresolved(src, target, name.text, "client_not_resolved");
     } else this.addUnresolved(src, target, spec.label, "client_reference_not_called");
   }
 
@@ -2843,14 +2903,14 @@ class RoutesAnalyzer {
         return { file: src.path, line: this.location(write, src).line, why: `${escape}, which may hand it another client`, hand: true };
       }
     }
-    const statics = new Set(cls.members.filter((m) => m.name && hasModifier(m, kinds.StaticKeyword)).map((m) => memberNameText(ts, m.name)));
+    const statics = new Set(cls.members.filter((m) => m.name && hasModifier(ts, m, kinds.StaticKeyword)).map((m) => memberNameText(ts, m.name)));
     statics.delete("prototype");
     const uses = await this.valueUses(cls);
     // `new this(...)` and `this.create(...)` in a static member build or reach the class too.
     walkNodes(ts, cls, (n) => {
       if (n.kind !== kinds.ThisKeyword) return true;
       const container = this.thisContainer(n);
-      if (container && container.parent === cls && (ts.isClassStaticBlockDeclaration(container) || hasModifier(container, kinds.StaticKeyword))) uses.push(n);
+      if (container && container.parent === cls && (ts.isClassStaticBlockDeclaration(container) || hasModifier(ts, container, kinds.StaticKeyword))) uses.push(n);
       return true;
     });
     for (const node of uses) {
@@ -3440,7 +3500,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     if (e.expression.kind !== ts.SyntaxKind.ThisKeyword) return false;
     const container = this.thisContainer(e);
-    return !!container && container.parent === cls && !hasModifier(container, ts.SyntaxKind.StaticKeyword) &&
+    return !!container && container.parent === cls && !hasModifier(ts, container, ts.SyntaxKind.StaticKeyword) &&
       (ts.isMethodDeclaration(container) || ts.isGetAccessor(container) || ts.isSetAccessor(container));
   }
 
@@ -3456,7 +3516,7 @@ class RoutesAnalyzer {
 
   isInstanceThisOf(node, cls) {
     const container = this.thisContainer(node);
-    return !!container && container.parent === cls && !hasModifier(container, this.ts.SyntaxKind.StaticKeyword);
+    return !!container && container.parent === cls && !hasModifier(this.ts, container, this.ts.SyntaxKind.StaticKeyword);
   }
 
   // The name in `this.name` or `this["name"]`, for the `this` node; null for any other use.
@@ -3619,10 +3679,10 @@ class RoutesAnalyzer {
     const param = ts.isParameter(decl);
     const name = param ? decl.name.text : memberNameText(ts, decl.name);
     if (!name) return { why: "has a computed name" };
-    if (!param && [kinds.StaticKeyword, kinds.DeclareKeyword, kinds.AccessorKeyword].some((k) => hasModifier(decl, k))) {
+    if (!param && [kinds.StaticKeyword, kinds.DeclareKeyword, kinds.AccessorKeyword].some((k) => hasModifier(ts, decl, k))) {
       return { why: "is not a plain instance field" };
     }
-    if (!hasModifier(decl, kinds.ReadonlyKeyword) && !ts.isPrivateIdentifier(decl.name)) return { why: "is neither readonly nor #private" };
+    if (!hasModifier(ts, decl, kinds.ReadonlyKeyword) && !ts.isPrivateIdentifier(decl.name)) return { why: "is neither readonly nor #private" };
     const index = await this.classIndex();
     if ((cls.heritageClauses || []).some((c) => c.token === kinds.ExtendsKeyword)) return { why: "belongs to a class that extends another" };
     const sub = index.subclasses.get(cls);
@@ -3640,7 +3700,7 @@ class RoutesAnalyzer {
     if (decl.initializer) {
       if (writes.length > 0) return { why: "is set more than once" };
       for (const m of cls.members.slice(0, cls.members.indexOf(decl))) {
-        if (ts.isPropertyDeclaration(m) && !hasModifier(m, kinds.StaticKeyword) && m.initializer && this.thisBeforeWrite(m, cls)) {
+        if (ts.isPropertyDeclaration(m) && !hasModifier(ts, m, kinds.StaticKeyword) && m.initializer && this.thisBeforeWrite(m, cls)) {
           return { why: "may be read before it is set" };
         }
       }
@@ -3656,7 +3716,7 @@ class RoutesAnalyzer {
     const before = ctor.body.statements.slice(0, ctor.body.statements.indexOf(statement));
     const early =
       ctor.parameters.some((p) => this.thisBeforeWrite(p, cls)) ||
-      cls.members.some((m) => ts.isPropertyDeclaration(m) && !hasModifier(m, kinds.StaticKeyword) && m.initializer && this.thisBeforeWrite(m, cls)) ||
+      cls.members.some((m) => ts.isPropertyDeclaration(m) && !hasModifier(ts, m, kinds.StaticKeyword) && m.initializer && this.thisBeforeWrite(m, cls)) ||
       before.some((s) => this.thisBeforeWrite(s, cls) || this.returnsEarly(s));
     if (early) return { why: "may be read before it is set" };
     return this.fieldValue(assignment.right, cls, ctor);
@@ -3696,11 +3756,11 @@ class RoutesAnalyzer {
     for (const m of cls.members) {
       if (ts.isConstructorDeclaration(m)) {
         for (const p of m.parameters) if (isParameterProperty(ts, p) && ts.isIdentifier(p.name) && p.name.text === name) found.push(p);
-      } else if (!hasModifier(m, ts.SyntaxKind.StaticKeyword) && m.name && memberNameText(ts, m.name) === name) found.push(m);
+      } else if (!hasModifier(ts, m, ts.SyntaxKind.StaticKeyword) && m.name && memberNameText(ts, m.name) === name) found.push(m);
     }
     if (found.length !== 1) return null;
     const [f] = found;
-    return ts.isParameter(f) || (ts.isPropertyDeclaration(f) && !hasModifier(f, ts.SyntaxKind.AccessorKeyword)) ? f : null;
+    return ts.isParameter(f) || (ts.isPropertyDeclaration(f) && !hasModifier(ts, f, ts.SyntaxKind.AccessorKeyword)) ? f : null;
   }
 
   // Whether the access `this.F` is assigned to, in any form: `=`, `+=`, `++`, `delete`, or a destructuring target.
@@ -4176,13 +4236,18 @@ function nameText(ts, n) {
   return n && (ts.isIdentifier(n) || ts.isStringLiteral(n)) ? n.text : null;
 }
 
-function hasModifier(node, kind) {
-  return (node.modifiers || []).some((m) => m.kind === kind);
+// A JavaScript file's JSDoc is reparsed into modifier nodes (`@private`, `@readonly`) that nothing checks or erases.
+function isJavaScriptFile(node) {
+  return /\.[cm]?jsx?$/i.test(node.getSourceFile().fileName);
+}
+
+function hasModifier(ts, node, kind) {
+  return (node.modifiers || []).some((m) => m.kind === kind && (m.flags & ts.NodeFlags.Reparsed) === 0);
 }
 
 function isParameterProperty(ts, param) {
   const kinds = ts.SyntaxKind;
-  return [kinds.ReadonlyKeyword, kinds.PublicKeyword, kinds.PrivateKeyword, kinds.ProtectedKeyword].some((k) => hasModifier(param, k));
+  return [kinds.ReadonlyKeyword, kinds.PublicKeyword, kinds.PrivateKeyword, kinds.ProtectedKeyword].some((k) => hasModifier(ts, param, k));
 }
 
 function containsThis(ts, root) {

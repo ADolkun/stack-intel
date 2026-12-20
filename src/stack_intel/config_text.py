@@ -121,7 +121,8 @@ def _pages(pages: PagesConfig) -> Iterator[str]:
 def _frontend(frontend: FrontendConfig) -> Iterator[str]:
     yield "[frontend]"
     yield _line("root", frontend.root)
-    yield _line("tsconfig", frontend.tsconfig)
+    if frontend.tsconfig is not None:
+        yield _line("tsconfig", frontend.tsconfig)
     if frontend.lockfile is not None:
         yield _line("lockfile", frontend.lockfile)
     for client in frontend.clients:

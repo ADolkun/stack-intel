@@ -29,7 +29,8 @@ def configured_paths(config: Config) -> Iterator[tuple[str, str]]:
             yield "backend.python_version_file", backend.python_version_file
     if (frontend := config.frontend) is not None:
         yield "frontend.root", frontend.root
-        yield "frontend.tsconfig", frontend.tsconfig
+        if frontend.tsconfig is not None:
+            yield "frontend.tsconfig", frontend.tsconfig
         if frontend.lockfile is not None:
             yield "frontend.lockfile", frontend.lockfile
         for module in frontend.pages.modules:
