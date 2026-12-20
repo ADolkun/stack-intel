@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+### Changed
+
+- **Replies that change, not CI:** the route tools treat an undeclared class base as a standard global only when it is one of the 71 HTML element classes `lib.dom.d.ts` declares, where any `HTML…Element` name counted. A client used as a value beside `class Failure extends HTMLMadeUpElement {}` is now refused (`client_subclassed`), as for any base nothing declares; `HTMLElement` and `HTMLInputElement` keep the rows.
+
 ## 0.3.0rc8 - 2026-12-20
 
 0.3.0rc8 follows 0.3.0rc7 and reaches every repository `init` set up by itself: what `init` writes is unchanged, so running it again is not needed to upgrade (a rerun only records the new release in `.stack-intel/init.toml`). Run it once where it can now propose `[[frontend.clients]]` it left out before (with a kept config it prints them to paste): a frontend whose calls go through a method of a class that wraps `fetch` (the new `method` kind), a backend whose routes come from a committed capture table, or a repository that commits the frontend's Vite build output. Run it once, too, in a clone where a backup hook (`*.old`, `*.bak`) held back `lefthook install`: it now installs the hooks there. `requires-python` stays `>=3.14`, the capture schema (`app_routes.SCHEMA`) is unchanged, no file moved, and the templates `init` writes are 0.3.0rc7's.

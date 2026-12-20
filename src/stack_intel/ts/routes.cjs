@@ -40,7 +40,22 @@ const GLOBAL_BASES = new Set([
   "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError", "AggregateError",
   "Element", "Node", "EventTarget", "Event", "CustomEvent", "Array", "Map", "Set", "WeakMap", "WeakSet", "Promise", "Object",
 ]);
-const HTML_ELEMENT_RE = /^HTML\w*Element$/;
+const HTML_ELEMENTS = new Set([
+  "HTMLAnchorElement", "HTMLAreaElement", "HTMLAudioElement", "HTMLBaseElement", "HTMLBodyElement", "HTMLBRElement",
+  "HTMLButtonElement", "HTMLCanvasElement", "HTMLDataElement", "HTMLDataListElement", "HTMLDetailsElement",
+  "HTMLDialogElement", "HTMLDirectoryElement", "HTMLDivElement", "HTMLDListElement", "HTMLElement",
+  "HTMLEmbedElement", "HTMLFieldSetElement", "HTMLFontElement", "HTMLFormElement", "HTMLFrameElement",
+  "HTMLFrameSetElement", "HTMLHeadElement", "HTMLHeadingElement", "HTMLHRElement", "HTMLHtmlElement",
+  "HTMLIFrameElement", "HTMLImageElement", "HTMLInputElement", "HTMLLabelElement", "HTMLLegendElement",
+  "HTMLLIElement", "HTMLLinkElement", "HTMLMapElement", "HTMLMarqueeElement", "HTMLMediaElement", "HTMLMenuElement",
+  "HTMLMetaElement", "HTMLMeterElement", "HTMLModElement", "HTMLObjectElement", "HTMLOListElement",
+  "HTMLOptGroupElement", "HTMLOptionElement", "HTMLOutputElement", "HTMLParagraphElement", "HTMLParamElement",
+  "HTMLPictureElement", "HTMLPreElement", "HTMLProgressElement", "HTMLQuoteElement", "HTMLScriptElement",
+  "HTMLSelectElement", "HTMLSlotElement", "HTMLSourceElement", "HTMLSpanElement", "HTMLStyleElement",
+  "HTMLTableCaptionElement", "HTMLTableCellElement", "HTMLTableColElement", "HTMLTableElement",
+  "HTMLTableRowElement", "HTMLTableSectionElement", "HTMLTemplateElement", "HTMLTextAreaElement", "HTMLTimeElement",
+  "HTMLTitleElement", "HTMLTrackElement", "HTMLUListElement", "HTMLUnknownElement", "HTMLVideoElement",
+]);
 const PLATFORM_NAMES = new Set([
   "Response", "Request", "Headers", "URL", "URLSearchParams", "FormData", "Blob", "ReadableStream", "AbortController", "AbortSignal", "fetch",
 ]);
@@ -3499,7 +3514,7 @@ class RoutesAnalyzer {
   // other undeclared name may be one a program file assigns to `globalThis`.
   async isOutsideProgram(e, root) {
     const ts = this.ts;
-    if (await this.isUndeclared(root)) return ts.isIdentifier(e) && (GLOBAL_BASES.has(e.text) || HTML_ELEMENT_RE.test(e.text));
+    if (await this.isUndeclared(root)) return ts.isIdentifier(e) && (GLOBAL_BASES.has(e.text) || HTML_ELEMENTS.has(e.text));
     const sym = await this.checker.getSymbolAtLocation(root);
     if (!(sym.flags & ts.SymbolFlags.Alias)) return false;
     for (const d of await sym.declarationNodes()) {

@@ -12,6 +12,7 @@ import ast
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
@@ -3664,6 +3665,26 @@ def test_a_standard_global_base_beside_a_value_use_of_a_client_keeps_the_rows(sc
     }
     scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
     assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
+
+
+def test_an_html_looking_base_that_lib_dom_does_not_declare_is_opaque(scan_tree) -> None:
+    files = {
+        "app/registry.ts": sub_file(REGISTRY, "../lib/items"),
+        "app/failure.ts": "export class Failure extends HTMLMadeUpElement {}\n",
+    }
+    scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
+    assert scan.calls == []
+    assert reported(scan) == [("frontend/app/registry.ts", 3)]
+
+
+def test_the_html_element_list_is_the_one_lib_dom_declares(typescript_toolchain) -> None:
+    libs = list(typescript_toolchain.typescript_dir.parent.glob("@typescript/*/lib/lib.dom.d.ts"))
+    assert libs, f"no lib.dom.d.ts under {typescript_toolchain.typescript_dir.parent}"
+    declared = set(re.findall(r"^declare var (HTML\w*Element):", libs[0].read_text(), re.MULTILINE))
+    source = (Path(__file__).resolve().parent.parent / "src/stack_intel/ts/routes.cjs").read_text()
+    literal = re.search(r"const HTML_ELEMENTS = new Set\(\[(.*?)\]\)", source, re.DOTALL)
+    assert literal, "routes.cjs has no HTML_ELEMENTS set"
+    assert set(re.findall(r'"(HTML\w*Element)"', literal.group(1))) == declared
 
 
 def test_a_base_declared_nowhere_is_opaque(scan_tree) -> None:
