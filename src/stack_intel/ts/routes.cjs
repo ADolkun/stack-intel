@@ -58,6 +58,7 @@ const HTML_ELEMENTS = new Set([
 ]);
 const PLATFORM_NAMES = new Set([
   "Response", "Request", "Headers", "URL", "URLSearchParams", "FormData", "Blob", "ReadableStream", "AbortController", "AbortSignal", "fetch",
+  ...GLOBAL_BASES,
 ]);
 // A URL another service serves: it has a scheme, or starts with `//`.
 const ABSOLUTE_URL_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
@@ -801,6 +802,8 @@ class RoutesAnalyzer {
     }
     const d = decls[0];
     if (!d) return (await this.importsFromOutside(nameNode)) ? null : UNRESOLVED;
+    // A name that an index signature answers to may be any member.
+    if (ts.isIndexSignatureDeclaration(d)) return UNRESOLVED;
     if (ts.isBindingElement(d)) return this.clientOfBinding(d, depth + 1);
     if (this.isConstDeclaration(d) && d.initializer && ts.isIdentifier(d.name)) {
       return this.clientOf(d.initializer, depth + 1);
@@ -1044,7 +1047,7 @@ class RoutesAnalyzer {
     const { spec, verb, nameNode } = known;
     if (nameNode) this.handledRefs.add(nameNode);
     if (spec === UNRESOLVED) {
-      if (!this.insideDeclarations(node, this.clientByDecl) && !this.isPrivateElsewhere(nameNode)) {
+      if (!this.insideDeclarations(node, this.clientByDecl) && !(await this.isPrivateElsewhere(nameNode))) {
         this.addUnresolved(src, node, nameNode.text, "client_not_resolved");
       }
       return;
@@ -1075,14 +1078,51 @@ class RoutesAnalyzer {
     return { spec, verb, nameNode: this.calleeName(node.expression) };
   }
 
-  // TypeScript refuses a call of a `private` member, and `#name` cannot be
-  // written, outside the class: a name that only such members of method clients
-  // carry, outside those classes, is some other object's member.
-  isPrivateElsewhere(nameNode) {
+  // TypeScript refuses a call of a `private` member, and `#name` cannot be written, outside the class: a name that
+  // only such members of method clients carry, outside those classes, is some other object's member when the
+  // receiver is a platform value or its type is known to have no such member. Through `any`, `unknown` or a string
+  // index signature TypeScript refuses nothing, so such a call may be the client's.
+  async isPrivateElsewhere(nameNode) {
     if (isJavaScriptFile(nameNode)) return false;
     const hosts = this.privateHosts.get(nameNode.text);
     if (!hosts || this.openClientNames.has(nameNode.text)) return false;
-    return !hosts.some((cls) => nameNode.pos >= cls.pos && nameNode.end <= cls.end && nameNode.getSourceFile() === cls.getSourceFile());
+    if (hosts.some((cls) => nameNode.pos >= cls.pos && nameNode.end <= cls.end && nameNode.getSourceFile() === cls.getSourceFile())) return false;
+    const receiver = await this.receiverOf(nameNode);
+    if (!receiver) return true;
+    return (await this.isPlatformChain(receiver)) || !(await this.acceptsAnyMember(await this.checker.checker.getTypeAtLocation(receiver), 0));
+  }
+
+  // The expression a member name is read from: the object of `a.f` and `a["f"]`, or what `const { f } = a` takes it from.
+  async receiverOf(nameNode) {
+    const ts = this.ts;
+    const access = nameNode.parent;
+    if (ts.isPropertyAccessExpression(access) && access.name === nameNode) return access.expression;
+    if (ts.isElementAccessExpression(access) && access.argumentExpression === nameNode) return access.expression;
+    const decl = (await this.declsOf(nameNode))[0];
+    const holder = decl && ts.isBindingElement(decl) && decl.parent.parent;
+    return holder ? holder.initializer || holder.name : null;
+  }
+
+  // A platform value, or a chain of properties no program file declares (`res.headers`) rooted in one.
+  async isPlatformChain(receiver) {
+    const ts = this.ts;
+    let e = receiver;
+    while (ts.isPropertyAccessExpression(e)) {
+      if ((await this.declsOf(e.name)).length > 0) return false;
+      e = e.expression;
+    }
+    return this.isPlatformValue(e, 0);
+  }
+
+  // Whether a type may have any member: it is `any` or `unknown`, or it or a member of its union or intersection
+  // has a string index signature.
+  async acceptsAnyMember(type, depth) {
+    const ts = this.ts;
+    if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return true;
+    if ((await type.getIndexInfos()).some((info) => info.keyType.flags & ts.TypeFlags.String)) return true;
+    if (depth > this.req.limits.max_eval_depth || !(type.isUnionType() || type.isIntersectionType())) return false;
+    for (const member of await type.getTypes()) if (await this.acceptsAnyMember(member, depth + 1)) return true;
+    return false;
   }
 
   // A JavaScript file's types are comments nothing checks, so a method client's member counts there only through
@@ -1846,7 +1886,7 @@ class RoutesAnalyzer {
     const use = spec !== UNRESOLVED && spec.kind === "instance" ? this.instanceMemberUse(target) : null;
     if (use === "setup" || (use === null && this.isAliasInitializer(node))) return;
     if (spec === UNRESOLVED) {
-      if (!this.isPrivateElsewhere(name)) this.addUnresolved(src, target, name.text, "client_not_resolved");
+      if (!(await this.isPrivateElsewhere(name))) this.addUnresolved(src, target, name.text, "client_not_resolved");
     } else if (!this.subclassedSpecs.has(spec) && !(await this.provenMethodClient(name, spec))) {
       this.addUnresolved(src, target, name.text, "client_not_resolved");
     } else this.addUnresolved(src, target, spec.label, "client_reference_not_called");

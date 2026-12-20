@@ -3556,11 +3556,11 @@ def test_a_public_method_called_on_a_typed_instance_is_read_there(scan_tree) -> 
     )
 
 
-def test_an_untyped_call_of_a_member_is_a_diagnostic_only_when_the_member_is_public(scan_tree) -> None:
+def test_an_untyped_call_of_a_member_is_a_diagnostic_also_when_the_member_is_private(scan_tree) -> None:
     public = scan_tree(items_tree(), ITEMS_FRONTEND)
     private = scan_tree(items_tree(ITEMS_TS.replace(*PRIVATE_REQUEST)), ITEMS_FRONTEND)
     assert [p.file for p in unparsed(public, "client_not_resolved")] == ["frontend/app/use.ts"]
-    assert private.kinds("unparsed_frontend_callsite") == []
+    assert [p.file for p in unparsed(private, "client_not_resolved")] == ["frontend/app/use.ts"]
     assert len(public.calls) == len(private.calls) == 2
 
 
@@ -3569,7 +3569,59 @@ def test_an_uncalled_untyped_reference_follows_the_same_rule(scan_tree) -> None:
     public = scan_tree(items_tree(**{"app/use.ts": use}), ITEMS_FRONTEND)
     private = scan_tree(items_tree(ITEMS_TS.replace(*PRIVATE_REQUEST), **{"app/use.ts": use}), ITEMS_FRONTEND)
     assert [p.file for p in unparsed(public, "client_not_resolved")] == ["frontend/app/use.ts"]
-    assert private.kinds("unparsed_frontend_callsite") == []
+    assert [p.file for p in unparsed(private, "client_not_resolved")] == ["frontend/app/use.ts"]
+
+
+def test_a_private_member_called_through_any_or_a_type_with_an_index_signature_is_a_diagnostic(scan_tree) -> None:
+    uses = {
+        "any": '(x: any) => x.request("/x")',
+        "registry": '(reg: Registry) => reg.request("/x")',
+        "union": '(reg: Other | Registry) => reg.request("/x")',
+        "intersection": '(reg: Other & Registry) => reg["request"]("/x")',
+    }
+    header = "interface Registry { [k: string]: any }\nclass Other { other() {} }\n"
+    for name, use in uses.items():
+        source = f"{header}export const probe = {use};\n"
+        scan = scan_tree(items_tree(ITEMS_TS.replace(*PRIVATE_REQUEST), **{"app/use.ts": source}), ITEMS_FRONTEND)
+        assert [p.file for p in unparsed(scan, "client_not_resolved")] == ["frontend/app/use.ts"], name
+
+
+def test_a_private_member_called_on_a_known_type_without_it_is_another_objects(scan_tree) -> None:
+    use = 'class Other { other() {} }\nexport const probe = (o: Other) => o.request("/x");\n'
+    scan = scan_tree(items_tree(ITEMS_TS.replace(*PRIVATE_REQUEST), **{"app/use.ts": use}), ITEMS_FRONTEND)
+    assert scan.kinds("unparsed_frontend_callsite") == []
+
+
+def test_an_untyped_call_of_another_name_is_not_the_hash_private_clients(scan_tree) -> None:
+    scan = scan_tree(items_tree(HASH_TS), replace(FRONTEND, clients=(HASH_SPEC,)))
+    assert scan.kinds("unparsed_frontend_callsite") == []
+
+
+PRIVATE_GET_TS = """\
+export class ItemsClient {
+  async listItems() {
+    return this.get("/projects/p/items");
+  }
+  private async get(url: string, init?: RequestInit) {
+    return fetch(url, init);
+  }
+}
+"""
+PLATFORM_USES_TS = """\
+export const fromQuery = (q: string) => new URLSearchParams(q).get("x");
+export async function fromHeaders() {
+  const res = await fetch("/a");
+  return res.headers.get("x");
+}
+export const fromMap = (k: string) => new Map<string, string>().get(k);
+export const cast = (x: unknown) => (x as any).get("/x");
+"""
+
+
+def test_a_platform_value_calls_a_private_member_name_without_a_diagnostic(scan_tree) -> None:
+    spec = replace(ITEMS_SPEC, member="get")
+    scan = scan_tree(items_tree(PRIVATE_GET_TS, **{"app/use.ts": PLATFORM_USES_TS}), replace(FRONTEND, clients=(spec,)))
+    assert [(p.file, p.line) for p in unparsed(scan, "client_not_resolved")] == [("frontend/app/use.ts", 7)]
 
 
 HASH_SPEC = replace(ITEMS_SPEC, member="#request")
