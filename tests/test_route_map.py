@@ -3866,6 +3866,22 @@ def test_a_value_use_of_a_client_without_an_opaque_base_keeps_the_rows(scan_tree
     assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
 
 
+BASE_URL_TSCONFIG = json.dumps({"compilerOptions": {"module": "esnext", "moduleResolution": "bundler", "baseUrl": "."}})
+
+
+def test_a_declared_package_stays_a_package_when_a_base_url_is_the_only_mapping(scan_tree) -> None:
+    manifest = json.dumps({"dependencies": {"react": "^19.0.0", "lodash": "^4.0.0"}})
+    files = {
+        "tsconfig.json": BASE_URL_TSCONFIG,
+        "package.json": manifest,
+        "app/views.ts": PACKAGE_BASES,
+        "app/get.ts": 'import { request } from "lodash";\nexport const probe = () => request("/x");\n',
+    }
+    scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
+    assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
+    assert [f for f, _ in not_resolved(scan) if f != "frontend/app/use.ts"] == []
+
+
 GLOBAL_ASSIGN = "(globalThis as any).ClientBase = ItemsClient;\n"
 GLOBAL_SUB = "export class Sub extends ClientBase {\n" + OVERRIDE.replace("    ", "  ", 1) + "}\n"
 
@@ -4131,6 +4147,22 @@ def test_a_module_exports_assigned_again_proves_no_property(scan_tree) -> None:
     scan = _apijson_scan(scan_tree, exports)
     assert scan.at("app/use.js", 2) == []
     assert not_resolved(scan) == [("frontend/app/use.js", 2)]
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        "Object.assign(module.exports, { apiJson: (url) => fetch('/other') });",
+        "Object.defineProperty(module.exports, 'apiJson', { value: (url) => fetch('/other') });",
+        "module.exports.apiJson = (url) => fetch('/other');",
+        "module.exports['apiJson'] = (url) => fetch('/other');",
+        "exports.apiJson = (url) => fetch('/other');",
+    ],
+)
+def test_any_other_use_of_module_exports_proves_no_property(scan_tree, later: str) -> None:
+    scan = _apijson_scan(scan_tree, f"module.exports = {{ apiJson }};\n{later}\n")
+    assert scan.at("app/use.js", 2) == []
+    assert [(f, n) for f, n in not_resolved(scan) if f == "frontend/app/use.js"] == [("frontend/app/use.js", 2)]
 
 
 def test_a_module_exports_shorthand_is_not_an_uncalled_reference(scan_tree) -> None:

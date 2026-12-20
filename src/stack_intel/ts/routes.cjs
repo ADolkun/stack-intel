@@ -276,7 +276,7 @@ class RoutesAnalyzer {
     this.packageClients = []; // instance clients imported from an npm package
     this.builderNames = new Set();
     this.consumed = new Set(); // expression nodes read while evaluating a client or builder URL
-    this.moduleExportsAssignments = new Map(); // source file -> its `module.exports =` count
+    this.moduleExportsUses = new Map(); // source file -> how many times it names `module.exports` or `exports`
     this.handledRefs = new Set(); // client identifiers that are the callee of a read call
     this.callSites = new Map(); // function node -> call and JSX sites, built on demand
     this.sources = []; // [{sf, path, isTest}]
@@ -894,8 +894,8 @@ class RoutesAnalyzer {
   }
 
   // clientOfDecls, and a CommonJS `module.exports = { apiJson }` too, which exports the function through a property
-  // that names it. The property counts only as the one export of a JS file with a single `module.exports =` and
-  // no other declaration: any other object holding the name may be reassigned, so it proves nothing (UNRESOLVED).
+  // that names it. The property counts only as the one export of a JS file that names `module.exports` once, as the
+  // left side of that assignment, and never `exports`, and has no other declaration: any other object holding the name may be reassigned, so it proves nothing (UNRESOLVED).
   async clientOfExported(decls) {
     const direct = this.clientOfDecls(decls);
     if (direct) return direct;
@@ -922,15 +922,17 @@ class RoutesAnalyzer {
     }
     const sf = object.getSourceFile();
     if (!isJavaScriptFile(object)) return false;
-    let counts = this.moduleExportsAssignments.get(sf);
-    if (counts === undefined) {
-      counts = 0;
+    let uses = this.moduleExportsUses.get(sf);
+    if (uses === undefined) {
+      uses = 0;
       walkNodes(ts, sf, (node) => {
-        if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && isModuleExports(ts, node.left)) counts++;
+        const bare = ts.isIdentifier(node) && node.text === "exports" && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node);
+        if (bare || isModuleExports(ts, node)) uses++;
+        return true;
       });
-      this.moduleExportsAssignments.set(sf, counts);
+      this.moduleExportsUses.set(sf, uses);
     }
-    return isModuleExports(ts, parent.left) && counts === 1;
+    return isModuleExports(ts, parent.left) && uses === 1;
   }
 
   clientOfDecls(decls) {
@@ -3742,7 +3744,7 @@ class RoutesAnalyzer {
     if (specifier.startsWith("node:")) return true;
     const parts = specifier.split("/");
     if (!this.req.packages.has(specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0])) return false;
-    return !Object.keys(this.compiler.options.paths || {}).some((pattern) => {
+    return !Object.keys(this.compiler.options.ownPaths || {}).some((pattern) => {
       const star = pattern.indexOf("*");
       return star < 0 ? pattern === specifier : specifier.startsWith(pattern.slice(0, star)) && specifier.endsWith(pattern.slice(star + 1));
     });
