@@ -883,6 +883,8 @@ def _clients_row(
     try:
         model = route_map.build_backend_model(survey.root, backend)
     except (RepoFilesError, OSError) as exc:
+        if backend.source == "capture":
+            return left_out(f"the work tree's files could not be listed: {type(exc).__name__}: {exc}")
         return left_out(
             f'[backend] app = "{backend.app}" in {display} did not build ({type(exc).__name__}: {exc}); '
             "run stack-intel dump routes for the full error"

@@ -31,10 +31,23 @@ import pytest
 import test_verify
 from fixture_repo import hermetic_git
 
-from stack_intel import app_routes, cli, library_capture, runner, tool_answers, toolchain_pins
+from stack_intel import (
+    app_routes,
+    cli,
+    library_capture,
+    repo_init,
+    repo_shape,
+    runner,
+    shape_frontend,
+    tool_answers,
+    toolchain_pins,
+    ts_bridge,
+)
 from stack_intel import server as mcp_server
 from stack_intel.analysis_runtime import AnalysisRuntime
-from stack_intel.config import ConfigFile, load_config
+from stack_intel.config import ClientSpec, ConfigFile, load_config
+from stack_intel.repo_files import list_repo_files, one_listing
+from stack_intel.repo_shape import LeftOut, Proven, Survey
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
 
@@ -1899,7 +1912,7 @@ def test_a_job_without_the_capture_interpreter_says_why_the_table_is_not_fresh(r
     details = {detail for _, detail in route_verdicts(repo).values()}
     assert details == {
         "the capture interpreter backend/.venv/bin/python does not exist here (no pyvenv.cfg beside it), so the "
-        "table cannot be shown fresh: run `uv sync` in this job before the docs check"
+        "table cannot be shown fresh: run `uv sync` (in CI, before the docs check)"
     }
 
 
@@ -2864,3 +2877,108 @@ def test_doc_impact_says_a_stale_table_was_not_checked_after_a_change_to_doc_lin
     write(repo, "docs/guide.md", GUIDE + "\nA line that names nothing the app serves.\n")
     notes = doc_impact_notes(repo)
     assert notes["routes_captured"].startswith("route mentions were not checked: the route capture is stale")
+
+
+FRONTEND = """
+[frontend]
+root = "web"
+tsconfig = "web/tsconfig.json"
+"""
+FRONTEND_FILES = {
+    "web/package.json": '{"name": "web", "dependencies": {"react": "19"}, "devDependencies": {"vite": "7"}}\n',
+    "web/tsconfig.json": '{"compilerOptions": {"strict": true, "jsx": "react-jsx"}, "include": ["src"]}\n',
+    "web/src/api.ts": 'export const items = () => fetch("/api/items");\n',
+}
+FETCH_CLIENT = ClientSpec(kind="global", name="fetch", url_arg=0, init_arg=1, same_origin_only=True)
+CLIENTS_PASTE = (
+    "  it has no [[frontend.clients]]; init does not change an existing config, so paste this:\n"
+    '    [[frontend.clients]]\n    kind = "global"\n    name = "fetch"\n    same_origin_only = true\n'
+)
+
+
+@pytest.fixture
+def ts_cache(typescript_toolchain: ts_bridge.Toolchain, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The TypeScript install, pinned before ``repo``'s hermetic git moves the cache with ``HOME``."""
+    monkeypatch.setenv(ts_bridge.CACHE_ENV, str(ts_bridge.cache_dir()))
+
+
+@pytest.fixture
+def init_repo(ts_cache: None, repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """``repo`` with a frontend whose one ``fetch`` call reaches a route of the captured app."""
+    monkeypatch.setattr(repo_init, "_interactive", lambda: False)
+    write(repo, ".stack-intel/config.toml", CONFIG + FRONTEND)
+    for rel, text in FRONTEND_FILES.items():
+        write(repo, rel, text)
+    return repo
+
+
+def init_clients(repo: Path) -> repo_shape.Row[Any]:
+    files = list_repo_files(repo)
+    with one_listing():
+        existing = load_config(repo)
+        return next(iter(shape_frontend.detect_clients(Survey(repo, files, (), existing))))
+
+
+def test_init_proves_the_clients_against_a_current_table(init_repo: Path) -> None:
+    capture_and_commit(init_repo)
+    row = init_clients(init_repo)
+    assert row.finding == Proven((FETCH_CLIENT,))
+    assert row.detail == "fetch: 1 call, 1 match a route"
+
+
+def test_init_proves_the_clients_of_a_backend_it_detected(init_repo: Path) -> None:
+    capture_and_commit(init_repo)
+    backend = load_config(init_repo).backend
+    assert backend is not None
+    files = list_repo_files(init_repo)
+    detected = (repo_shape.Row("backend", Proven(backend), lambda config, _view: config),)
+    with one_listing():
+        found = tuple(shape_frontend.detect_frontend(Survey(init_repo, files, detected, None)))
+        row = next(iter(shape_frontend.detect_clients(Survey(init_repo, files, (*detected, *found), None))))
+    assert row.finding == Proven((FETCH_CLIENT,))
+
+
+def test_init_prints_the_clients_of_a_kept_capture_backend_to_paste(
+    init_repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capture_and_commit(init_repo)
+    before = (init_repo / ".stack-intel" / "config.toml").read_text(encoding="utf-8")
+    assert repo_init.main(["--repo-root", str(init_repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    assert (init_repo / ".stack-intel" / "config.toml").read_text(encoding="utf-8") == before
+    assert CLIENTS_PASTE in capsys.readouterr().out
+
+
+def test_init_leaves_the_clients_out_when_the_table_is_stale(init_repo: Path) -> None:
+    capture_and_commit(init_repo)
+    write(init_repo, "backend/pkg/api.py", API + "\n\n@router.get('/more')\ndef more():\n    return []\n")
+    test_verify.git(init_repo, "add", "-A")
+    finding = init_clients(init_repo).finding
+    assert isinstance(finding, LeftOut)
+    assert finding.reason.startswith(
+        "the captured route table cannot prove the clients: the route capture is stale (since "
+        f"{CAPTURE_FILE} was written: "
+    )
+    assert finding.reason.endswith(": run stack-intel capture"), finding.reason
+
+
+def test_init_leaves_the_clients_out_when_git_does_not_track_the_table(init_repo: Path) -> None:
+    capture_and_commit(init_repo)
+    test_verify.git(init_repo, "rm", "-q", "--cached", CAPTURE_FILE)
+    finding = init_clients(init_repo).finding
+    assert finding == LeftOut(
+        "the captured route table cannot prove the clients: "
+        f"the route capture {CAPTURE_FILE} is not tracked by git: run git add {CAPTURE_FILE}"
+    )
+
+
+def test_init_leaves_the_clients_out_when_git_ignores_the_table(init_repo: Path) -> None:
+    capture_and_commit(init_repo)
+    test_verify.git(init_repo, "rm", "-q", "--cached", CAPTURE_FILE)
+    write(init_repo, ".gitignore", ".venv/\n.stack-intel/library-capture.json\n")
+    test_verify.git(init_repo, "add", "-A")
+    finding = init_clients(init_repo).finding
+    assert finding == LeftOut(
+        "the captured route table cannot prove the clients: "
+        f"the route capture {CAPTURE_FILE} is ignored by git, so it is not tracked: "
+        f"remove the ignore rule for {CAPTURE_FILE}, or run git add -f {CAPTURE_FILE}"
+    )
