@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from stack_intel import app_routes, code_paths, provision, queries, route_map, ts_bridge
+from stack_intel import app_routes, code_paths, config_text, provision, queries, route_map, ts_bridge
 from stack_intel.agent_json import strip_jsonc
 from stack_intel.app_runs import NOT_RUN_DIRS
 from stack_intel.backend_model import BackendModel
@@ -843,8 +843,8 @@ def _scan(
     return scan
 
 
-def _wrapper_client(wrapper: route_map.Wrapper) -> _Client:
-    spec = ClientSpec(
+def _wrapper_spec(wrapper: route_map.Wrapper) -> ClientSpec:
+    return ClientSpec(
         kind="method" if wrapper.member else "call",
         module=wrapper.module,
         export=wrapper.export,
@@ -854,6 +854,10 @@ def _wrapper_client(wrapper: route_map.Wrapper) -> _Client:
         default_method=wrapper.default_method,
         base_path=wrapper.base_path,
     )
+
+
+def _wrapper_client(wrapper: route_map.Wrapper) -> _Client:
+    spec = _wrapper_spec(wrapper)
     return _Client(_label(spec), f"{wrapper.module}:{wrapper.line}", spec)
 
 
@@ -883,6 +887,83 @@ def _place(spec: ClientSpec, wrapper: route_map.Wrapper | None) -> str:
     if wrapper is not None:
         parts.append(f"via {' → '.join(wrapper.via)}")
     return f" ({', '.join(parts)})"
+
+
+def _names(names: Iterable[str]) -> str:
+    listed = list(names)
+    return f"{', '.join(listed[:-1])} and {listed[-1]}" if len(listed) > 1 else listed[0]
+
+
+def _refusal_row(
+    found: Sequence[_Client], scan: route_map.FrontendScan, tallies: dict[str, _Tally]
+) -> Row[tuple[ClientSpec, ...]]:
+    """The row for a frontend where a function passes its parameter on to a client init does not prove: why every
+    client is left out, each client and refusal it found, and the TOML to start the list a person writes by hand,
+    the clients init proved and an entry for each refused method that only lacks its ``base_path``."""
+    from stack_intel.repo_shape import LeftOut, Row
+
+    refused = scan.refused_wrappers
+    proved = [_wrapper_spec(wrapper) for wrapper in scan.wrappers]
+    entries = [r for r in refused if r.entry is not None]
+    ending = "complete the list below" if proved or entries else "write the list by hand"
+    if all(r.hand for r in refused):
+        reason = (
+            f"init cannot prove every client, and a partial list would leave their callers' routes unreached; {ending}"
+        )
+    else:
+        reason = (
+            "a function passes its parameter to a client in a way no client config expresses, so any list leaves "
+            "its callers' routes unreached"
+        )
+    lines = []
+    for client in found:
+        calls = tallies.get(_label(client.spec) if client.spec is not None else "", _Tally()).calls
+        note = f"{_calls(calls)} of its own; add it too" if calls else "no calls of its own"
+        lines.append(f"{client.text()}{'; ' if client.why else ', '}{note}")
+    lines += (
+        f"Found {r.name} in {r.file}:{r.line}, {r.why}"
+        f"{', which a hand-written entry can name' if r.hand and r.entry is None else ''}"
+        for r in refused
+    )
+    see = f"See {docs_url('configuration.md#frontendclients')}"
+    if not proved and not entries:
+        return Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, lines=(*lines, see))
+    toml = config_text.render_clients(proved).splitlines() if proved else []
+    for r in entries:
+        assert r.entry is not None
+        spec = ClientSpec(
+            kind="method",
+            module=r.file,
+            export=r.entry.export,
+            member=r.entry.member,
+            url_arg=r.entry.url_arg,
+            init_arg=r.entry.init_arg,
+            default_method=r.entry.default_method,
+        )
+        toml += (
+            ["", *config_text.render_clients([spec]).splitlines()]
+            if toml
+            else config_text.render_clients([spec]).splitlines()
+        )
+        toml.append(f"base_path = <the prefix {r.entry.field} holds>")
+    proved_names = _names(_label(spec) for spec in proved) if proved else ""
+    entry_names = _names(r.name for r in entries) if entries else ""
+    if proved and entries:
+        text = f"Add these clients; init proved {proved_names}, and {entry_names} needs its base_path:"
+    elif proved:
+        text = f"Add {proved_names}, which init proved:"
+    else:
+        text = f"Add {entry_names} once its base_path is filled in:"
+    by_hand = ", ".join(dict.fromkeys(r.name for r in refused if r.hand and r.entry is None))
+    beside = "beside them" if len(proved) + len(entries) > 1 else "beside it"
+    after = f"{f'Add {by_hand} by hand {beside}. ' if by_hand else ''}{see}"
+    return Row(
+        CLIENTS_LABEL,
+        LeftOut(reason),
+        _place_clients,
+        lines=tuple(lines),
+        blocks=(Item(text, block=tuple(toml), after=after),),
+    )
 
 
 def _clients_row(
@@ -935,12 +1016,7 @@ def _clients_row(
     if isinstance(scan, str):
         return left_out(scan)
     if scan.refused_wrappers:
-        return left_out(
-            "a function passes its parameter on to a client in a way no client config expresses, and a partial "
-            "client list would show the routes its callers reach as unreached; add every client by hand",
-            *(f"Found {r.name} in {r.file}:{r.line}, {r.why}" for r in scan.refused_wrappers),
-            f"See {docs_url('configuration.md#frontendclients')}",
-        )
+        return _refusal_row(found, scan, _tallies(survey, frontend, model, scan))
     proposed = [_wrapper_client(wrapper) for wrapper in scan.wrappers]
     wrappers = {client.what: wrapper for client, wrapper in zip(proposed, scan.wrappers, strict=True)}
     if wrappers:

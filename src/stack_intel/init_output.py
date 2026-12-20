@@ -174,6 +174,10 @@ def _described(label: str, config: Config) -> str:
     return text
 
 
+def _evidence(row: Row[Any]) -> tuple[Item, ...]:
+    return (*(Item(line) for line in row.lines), *row.blocks)
+
+
 def _details(row: Row[Any]) -> tuple[Item, ...]:
     return tuple(Item(line) for line in row.detail)
 
@@ -184,7 +188,7 @@ def detected_tables(rows: Sequence[Row[Any]], base: Config, *, verbose: bool = F
     config = base
     for row in rows:
         finding = row.finding
-        evidence = tuple(Item(line) for line in row.lines)
+        evidence = _evidence(row)
         detail = _details(row) if verbose else ()
         match finding:
             case Proven(value):
@@ -222,7 +226,7 @@ def kept_tables(
     config = existing
     for label, describe in repo_shape.TABLES:
         row = by_label.get(label)
-        evidence = tuple(Item(line) for line in row.lines) if row is not None else ()
+        evidence = _evidence(row) if row is not None else ()
         if (text := describe(existing)) is not None:
             tables.append(Table(label, (Item(text), *evidence)))
             continue
