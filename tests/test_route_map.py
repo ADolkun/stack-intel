@@ -4205,6 +4205,28 @@ def test_javascript_types_prove_no_receiver_of_a_method_client(scan_tree) -> Non
     assert [c["file"] for c in scan.calls] == ["frontend/lib/items.js"]
 
 
+def test_a_type_only_jsdoc_in_a_javascript_declaration_gives_proves_no_receiver_to_typescript(scan_tree) -> None:
+    made = (
+        'import { ItemsClient } from "./items";\n'
+        "/** @returns {ItemsClient} */\n"
+        "export function make() {\n  return { request: (url) => fetch(url) };\n}\n"
+        "/** @type {ItemsClient} */\n"
+        "export const typed = { request: (url) => fetch(url) };\n"
+        "export const plain = new ItemsClient();\n"
+    )
+    use = (
+        'import { make, typed, plain } from "../lib/made";\n'
+        'export const a = () => make().request("/a");\n'
+        'export const b = () => typed.request("/b");\n'
+        "export const c = () => {\n  const held = make();\n"
+        '  return held.request("/c");\n};\n'
+        'export const d = () => plain.request("/d");\n'
+    )
+    scan = scan_tree(js_items_tree(**{"lib/made.js": made, "app/use.ts": use}), JS_ITEMS_FRONTEND)
+    assert not_resolved(scan) == [("frontend/app/use.ts", n) for n in (2, 3, 6)]
+    assert scan.paths("app/use.ts", 8) == ["/d"]
+
+
 def test_a_prototype_assignment_in_javascript_is_a_reference_to_the_client(scan_tree) -> None:
     use = 'import { ItemsClient } from "../lib/items";\nItemsClient.prototype.request = function (url) {};\n'
     scan = scan_tree(js_items_tree(**{"app/patch.js": use}), JS_ITEMS_FRONTEND)

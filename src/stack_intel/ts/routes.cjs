@@ -1159,13 +1159,35 @@ class RoutesAnalyzer {
     return false;
   }
 
+  // Whether a receiver's type may come from JSDoc in a JavaScript declaration: a declaration in a JS file with a
+  // type no code wrote (a `@type`, `@param` or `@returns`) on the name, the function called or the value a const holds.
+  async isTypedByJsDoc(expr, depth) {
+    const ts = this.ts;
+    if (depth > this.req.limits.max_eval_depth) return false;
+    const e = unwrap(ts, expr);
+    if (ts.isAwaitExpression(e)) return this.isTypedByJsDoc(e.expression, depth + 1);
+    if (ts.isCallExpression(e)) return this.isTypedByJsDoc(e.expression, depth + 1);
+    const name = ts.isIdentifier(e) ? e : ts.isPropertyAccessExpression(e) ? e.name : null;
+    if (!name) return false;
+    if (ts.isPropertyAccessExpression(e) && (await this.isTypedByJsDoc(e.expression, depth + 1))) return true;
+    for (const d of await this.declsOf(name)) {
+      if (isJavaScriptFile(d) && d.type && (d.type.flags & ts.NodeFlags.Reparsed) !== 0) return true;
+      if (ts.isVariableDeclaration(d) && !d.type && d.initializer && (await this.isTypedByJsDoc(d.initializer, depth + 1))) return true;
+    }
+    return false;
+  }
+
   // A JavaScript file's types are comments nothing checks, so a method client's member counts there only through
   // a receiver no type is needed for: the `this` of one of its classes, the class itself or its `prototype`, a const
   // made by `new` of the class, or a default export that is one.
   async provenMethodClient(nameNode, spec) {
     const ts = this.ts;
-    if (spec.kind !== "method" || !isJavaScriptFile(nameNode)) return true;
+    if (spec.kind !== "method") return true;
     const access = nameNode.parent;
+    if (!isJavaScriptFile(nameNode)) {
+      const held = access && (ts.isPropertyAccessExpression(access) || ts.isElementAccessExpression(access)) ? access.expression : null;
+      return !held || !(await this.isTypedByJsDoc(held, 0));
+    }
     const isAccess = access && (ts.isPropertyAccessExpression(access) || ts.isElementAccessExpression(access));
     const receiver = isAccess ? unwrap(ts, access.expression) : null;
     if (!receiver) return false;
