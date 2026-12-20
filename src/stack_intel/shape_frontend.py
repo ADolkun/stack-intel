@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import posixpath
 import re
+from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
@@ -415,6 +416,34 @@ def _not_the_frontend(survey: Survey, directory: str, manifests: Iterable[str]) 
     return None
 
 
+def _unread_frontends(survey: Survey, manifests: Iterable[str]) -> list[str]:
+    """One line for each package that names a UI framework and holds JavaScript, Vue, Svelte or Astro sources,
+    when no TypeScript project holds frontend sources: init reads only a TypeScript project."""
+    deepest = sorted(manifests, key=lambda d: d.count("/") + bool(d), reverse=True)
+    found: dict[str, Counter[str]] = {}
+    for rel in survey.files.files:
+        if not rel.endswith(_JS_SOURCES) or _TOOL_FILE.search(rel) or code_paths.is_test_path(rel):
+            continue
+        if (owner := next((d for d in deepest if _under(rel, d)), None)) is not None:
+            found.setdefault(owner, Counter())[posixpath.splitext(rel)[1]] += 1
+    lines = []
+    for directory in sorted(found):
+        deps = _dependencies(survey, directory)
+        if _auxiliary(survey, directory) is not None or not (
+            deps & _UI_PACKAGES or any(dep.startswith(_UI_PREFIXES) for dep in deps)
+        ):
+            continue
+        counts = found[directory]
+        suffixes = [suffix for suffix, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
+        named = f"{', '.join(suffixes[:-1])} and {suffixes[-1]}" if len(suffixes) > 1 else suffixes[0]
+        total = counts.total()
+        lines.append(
+            f"{_shown(directory)} holds a frontend init does not read ({total} {named} file{'' if total == 1 else 's'}): "
+            "the route analysis reads only a TypeScript project, a package.json beside a tsconfig.json"
+        )
+    return lines
+
+
 def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConfig | None]:
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
@@ -433,6 +462,7 @@ def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConf
             kept.append(directory)
     owners = _owners(survey, kept)
     if not owners:
+        lines.extend(_unread_frontends(survey, manifests))
         return Row(LABEL, Absent(), _place_frontend, notes=tuple(notes), lines=tuple(lines)), None
     configured = survey.existing is not None and survey.existing.frontend is not None
 

@@ -214,6 +214,44 @@ def test_no_typescript_project_is_absent(isolated: Path) -> None:
     assert isinstance(detect(repo)[shape_frontend.LABEL].finding, Absent)
 
 
+UNREAD = (
+    "web/ holds a frontend init does not read ({count}): "
+    "the route analysis reads only a TypeScript project, a package.json beside a tsconfig.json"
+)
+JSX = "export const App = () => null;\n"
+
+
+def unread_lines(repo: Path) -> tuple[str, ...]:
+    row = detect(repo)[shape_frontend.LABEL]
+    assert isinstance(row.finding, Absent)
+    return row.lines
+
+
+def test_a_jsx_package_without_a_tsconfig_is_named_as_unread(isolated: Path) -> None:
+    files = {"web/package.json": PACKAGE, "web/src/main.jsx": JSX, "web/src/App.jsx": JSX, "web/src/util.js": "1;\n"}
+    assert unread_lines(scratch_repo(isolated / "repo", files)) == (UNREAD.format(count="3 .jsx and .js files"),)
+
+
+def test_a_vue_package_is_named_as_unread(isolated: Path) -> None:
+    files = {"web/package.json": '{"dependencies": {"vue": "3"}}\n', "web/src/App.vue": "<template></template>\n"}
+    assert unread_lines(scratch_repo(isolated / "repo", files)) == (UNREAD.format(count="1 .vue file"),)
+
+
+def test_a_package_without_a_ui_framework_is_not_named_as_unread(isolated: Path) -> None:
+    files = {"web/package.json": '{"dependencies": {"left-pad": "1"}}\n', "web/src/main.js": "1;\n"}
+    assert unread_lines(scratch_repo(isolated / "repo", files)) == ()
+
+
+def test_a_jsx_package_under_examples_is_not_named_as_unread(isolated: Path) -> None:
+    files = {"examples/web/package.json": PACKAGE, "examples/web/src/main.jsx": JSX}
+    assert unread_lines(scratch_repo(isolated / "repo", files)) == ()
+
+
+def test_tool_config_and_test_files_do_not_make_a_package_unread(isolated: Path) -> None:
+    files = {"web/package.json": PACKAGE, "web/vite.config.js": "export default {};\n", "web/src/a.test.jsx": JSX}
+    assert unread_lines(scratch_repo(isolated / "repo", files)) == ()
+
+
 def test_next_app_pages_and_public_files(isolated: Path) -> None:
     repo = scratch_repo(
         isolated / "repo",
