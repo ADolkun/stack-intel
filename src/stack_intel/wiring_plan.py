@@ -33,6 +33,8 @@ class Change:
 class Setup:
     """The repository as this run leaves it. ``config``: the config the run ends with (the existing one, or the
     proposal; None when there is neither). ``first_run``: ``init`` had not recorded setting the repository up.
+    ``writing``: whether this run writes its files (``--yes`` or an interactive run), False for a dry run and the
+    plan printed when there is no terminal: a piece adds no step that only holds once the files exist.
     ``pending``: the texts planned so far, by path. ``notes`` and ``next_steps``: items a piece adds while
     planning, printed in the summary. ``launcher``: the proved launcher the lines this
     run writes use, None when it writes none, with ``no_launcher`` the reason. ``init`` sets both before
@@ -44,6 +46,7 @@ class Setup:
     files: RepoFiles
     config: Config | None
     first_run: bool
+    writing: bool
     pending: dict[str, Change] = field(default_factory=dict)
     notes: list[Item] = field(default_factory=list)
     next_steps: list[Item] = field(default_factory=list)

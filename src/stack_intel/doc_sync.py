@@ -97,7 +97,7 @@ class Refused(Exception):
 
 class ChangedUnderUs(Refused):
     def __init__(self, rel: str, fix: str) -> None:
-        super().__init__(rel, "it changed while doc-sync was writing it, so it was left as it is", fix)
+        super().__init__(rel, "it changed while it was being written, so it was left as it is", fix)
 
 
 type Bodies = Mapping[tuple[str, str, tuple[str, ...], int], str | Unavailable]

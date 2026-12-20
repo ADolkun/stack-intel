@@ -24,6 +24,7 @@ from init_repos import (
     apps_in_tests,
     controller_backend,
     factory_backend,
+    flat,
     flat_backend,
     lone_main,
     mounted_subapp,
@@ -202,9 +203,9 @@ def test_a_left_out_backend_comes_back_with_another_run_and_no_stale_generated_t
     scratch_repo(repo, {"README.md": "# Shop\n\n`GET /` and `GET /orders`.\n"})
     commit(repo)
     assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
-    assert "then run uvx stack-intel@latest init again, which brings the generated text up to date" in (
-        capsys.readouterr().out
-    )
+    assert (
+        "Choose the backend: uncomment its candidate in .stack-intel/config.toml, then run: uvx stack-intel@latest init"
+    ) in flat(capsys.readouterr().out)
     config = (repo / CONFIG_REL).read_text(encoding="utf-8")
     block = config[config.index("# [backend]\n") :].split("\n\n", 1)[0]
     (repo / CONFIG_REL).write_text(config.replace(block, block.replace("# ", "")), encoding="utf-8")

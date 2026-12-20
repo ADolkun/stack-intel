@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -140,7 +141,7 @@ def test_init_sets_each_shape_up_once_and_the_check_passes(
 
     assert init(repo) == 0
     first = capsys.readouterr().out
-    assert "\nWrote\n" in first
+    assert re.search(r"^Wrote \d+ files\n", first, re.M)
     assert "git hooks are on in this clone (lefthook install)" in first
     after = snapshot(repo)
     assert init(repo) == 0

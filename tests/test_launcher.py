@@ -16,7 +16,7 @@ from typing import Any
 import fake_uvx as fake_uvx_script
 import pytest
 from fixture_repo import hermetic_git, write
-from init_repos import committed_repo, scratch_repo, snapshot
+from init_repos import committed_repo, flat, scratch_repo, snapshot
 from packaging.specifiers import SpecifierSet
 
 from stack_intel import launcher, repo_init, repo_wiring, ts_bridge
@@ -1186,21 +1186,21 @@ def test_the_record_moves_up_alone_and_never_down(
 ) -> None:
     repo = repo_with_readme(tmp_path)
     assert init(repo, "--yes") == 0
+    capsys.readouterr()
     mcp = (repo / ".mcp.json").read_bytes()
     release.version = "1.1.0"
     assert init(repo, "--yes") == 0
     assert recorded(repo) == "1.1.0"
     assert (repo / ".mcp.json").read_bytes() == mcp, "no line names the release"
     out = capsys.readouterr().out
-    assert "  updated       .stack-intel/init.toml (from 1.0.0 to 1.1.0)\n" in out
-    assert "  updated       .mcp.json" not in out
+    assert "Wrote 1 file\n  .stack-intel/  init.toml (from 1.0.0 to 1.1.0)\n" in out
     release.version = "1.0.0"
     before = snapshot(repo)
     assert init(repo, "--yes") == 2
     assert snapshot(repo) == before
     assert capsys.readouterr().err == (
-        "stack-intel init: this repository was set up with stack-intel 1.1.0, newer than 1.0.0; run "
-        "uvx stack-intel@latest init\n"
+        "stack-intel init: this repository was set up with stack-intel 1.1.0, newer than this one (1.0.0). "
+        "Run uvx stack-intel@latest init instead.\nstack-intel init: nothing was written\n"
     )
 
 
@@ -1219,7 +1219,10 @@ def test_skip_agents_still_records_setup(release: Release, tmp_path: Path, capsy
     assert init(repo, "--yes", "--skip", "agents") == 0
     assert recorded(repo) == "1.0.0" and not (repo / "AGENTS.md").exists()
     out = later_run_after_deleting(repo, capsys, ".mcp.json")
-    assert "Not set up (see Next)\n  agents\n  mcp\n" in out
+    assert (
+        "Not set up routing block, MCP server not in this repository. To add them, run: "
+        "uvx stack-intel@latest init --add agents,mcp"
+    ) in flat(out)
 
 
 def test_a_repository_with_its_own_launcher_still_records_setup(
@@ -1228,11 +1231,16 @@ def test_a_repository_with_its_own_launcher_still_records_setup(
     repo = repo_with_readme(tmp_path, {".stack-intel/requirements.txt": "stack-intel==0.2.0\n"})
     assert init(repo, "--yes") == 0
     out = capsys.readouterr().out
-    assert "  mcp: This repository already says how stack-intel runs, so init wires nothing that starts it:\n" in out
-    assert "  .stack-intel/requirements.txt: a requirements file that pins stack-intel\n" in out
+    assert (
+        "MCP server This repository already says how stack-intel runs, so init wires nothing that starts it:"
+    ) in flat(out)
+    assert ".stack-intel/requirements.txt: a requirements file that pins stack-intel" in flat(out)
     assert not (repo / ".mcp.json").exists() and not (tmp_path / "uvx.log").exists(), "nothing proved"
     assert recorded(repo) == "1.0.0" and (repo / "AGENTS.md").exists()
-    assert "Not set up (see Next)\n  agents\n" in later_run_after_deleting(repo, capsys, "AGENTS.md")
+    assert (
+        "Not set up routing block, MCP server not in this repository. To add them, run: "
+        "uvx stack-intel@latest init --add agents,mcp"
+    ) in flat(later_run_after_deleting(repo, capsys, "AGENTS.md"))
 
 
 def test_a_build_from_a_checkout_writes_the_launched_pieces(
@@ -1268,11 +1276,13 @@ def test_a_launcher_that_does_not_start_skips_only_the_launched_pieces(
     repo = repo_with_readme(tmp_path)
     init(repo, *args)
     out, err = capsys.readouterr()
-    assert f"Skipped\n  mcp: {NOT_STARTED}" in out
+    assert f"Not set up MCP server {NOT_STARTED}" in flat(out)
     lines = err.splitlines()
     assert lines[0] == CHECKING
     if args == ():
-        assert lines[1:] == ["stack-intel init: not a terminal; pass --yes to write this, or --dry-run to preview"]
+        assert lines[1:] == [
+            "stack-intel init: not a terminal, so nothing was written. To write these files, run it again with --yes."
+        ]
     else:
         assert lines == [CHECKING]
     assert (out + err).count("attrs==21.1.0 was yanked") == 1
@@ -1290,9 +1300,9 @@ def test_a_launcher_that_does_not_start_is_noted_when_no_piece_is_skipped_for_it
     repo = repo_with_readme(tmp_path)
     assert init(repo, "--yes", "--skip", "mcp") == 0
     out, err = capsys.readouterr()
-    assert "  mcp: --skip" in out
-    notes = out[out.index("\nNotes\n") :]
-    assert f"  {NOT_STARTED[0].upper()}{NOT_STARTED[1:]}" in notes
+    assert "Not set up MCP server left out with --skip" in flat(out)
+    notes = flat(out[out.index("\nWorth a look\n") :])
+    assert f"{NOT_STARTED[0].upper()}{NOT_STARTED[1:]}" in notes
     assert err.splitlines() == [CHECKING]
     assert (out + err).count("attrs==21.1.0 was yanked") == 1
 

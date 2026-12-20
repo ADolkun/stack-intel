@@ -14,7 +14,7 @@ import bun_shape
 import pytest
 from bun_shape import write_bun_shape
 from fixture_repo import hermetic_git
-from init_repos import committed_repo, package_backend, scratch_repo, snapshot
+from init_repos import committed_repo, flat, package_backend, scratch_repo, snapshot
 
 from stack_intel import cli, repo_init, repo_shape, shape_frontend, ts_bridge
 from stack_intel.config import (
@@ -1233,14 +1233,12 @@ def test_with_yes_next_names_the_left_out_backend_its_mention_and_how_it_comes_b
     repo = stale_route_repo(with_toolchain / "repo")
     assert repo_init.main(["--repo-root", str(repo), "--yes", *SKIP_PIECES]) == 0
     out = capsys.readouterr().out
-    next_steps = out.split("\nNext\n", 1)[1]
+    assert "the docs name routes it does not serve: GET /api/orders (README.md:3)" in flat(out)
     assert (
-        "[backend] is left out: the docs name routes it does not serve: GET /api/orders (README.md:3). Without "
-        "[backend], the docs check does not check route mentions, and no frontend client is proven.\n"
-        "     .stack-intel/config.toml holds the candidate as a comment: uncomment it when it is right, then run "
-        "uvx stack-intel@latest init again, which brings the generated text up to date with it, proves the frontend "
-        "clients against it and prints them to paste.\n"
-    ) in next_steps
+        "1. Choose the backend: uncomment its candidate in .stack-intel/config.toml, then run: "
+        "uvx stack-intel@latest init Until then, the docs check does not check route mentions "
+        "and no frontend client is proven."
+    ) in flat(out.split("\nNext\n", 1)[1])
     written = load_config(repo)
     assert written.backend is None and written.frontend is not None and written.frontend.clients == ()
     assert '# [backend]\n# root = "backend"\n' in (repo / CONFIG_REL).read_text(encoding="utf-8")

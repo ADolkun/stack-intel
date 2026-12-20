@@ -661,6 +661,13 @@ def _own(group: object, hook: Hook) -> bool:
     return _holds_launcher(group)
 
 
+def shared_hooks(setup: Setup) -> bool:
+    """Whether ``SETTINGS``, which teammates get, holds one of the hooks: ``HooksPiece.present`` also counts
+    ``LOCAL_SETTINGS``, which is one person's."""
+    text = setup.text(SETTINGS)
+    return any(_runs(text, hook) for hook in HOOKS)
+
+
 @dataclass
 class HooksPiece:
     """Claude Code's SessionStart, SubagentStart, PostToolUse and Stop hooks in ``.claude/settings.json``."""

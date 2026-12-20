@@ -19,6 +19,11 @@ README = "# Shop\n\nSee [the guide](docs/guide.md).\n"
 GUIDE = "# Guide\n\nBack to the [README](../README.md).\n"
 
 
+def flat(text: str) -> str:
+    """``text`` with each run of whitespace one space: what wrapped lines and columns say, read on one line."""
+    return " ".join(text.split())
+
+
 def scratch_repo(root: Path, files: Mapping[str, str]) -> Path:
     git_init(root)
     for rel, text in files.items():
@@ -333,5 +338,35 @@ def controller_backend(root: Path) -> Path:
                 "app = FastAPI()\napp.include_router(router)\nmount_spa(app)\n"
             ),
             "Procfile": "web: uvicorn shop.main:app\n",
+        },
+    )
+
+
+NOTES_APP_ROUTES = (
+    'from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get("/api/notes")\ndef notes():\n    return []\n'
+)
+PRE_COMMIT_BLOCK_LIST = "repos:\n  - repo: local\n    hooks: []\n"
+
+
+def notes_app(root: Path, **extra: str) -> Path:
+    """Committed: a FastAPI app with one route under ``/api``, a Next.js ``web/`` that fetches it, a Procfile and a
+    ``.pre-commit-config.yaml`` holding a block list ``init`` splices into (``repos: []`` is a flow list and
+    takes the by-hand path)."""
+    return committed_repo(
+        root,
+        {
+            "README.md": "# Notes\n\nSee [the guide](docs/guide.md).\n",
+            "docs/guide.md": "# Guide\n\nBack to the [README](../README.md).\n",
+            "api/__init__.py": "",
+            "api/main.py": NOTES_APP_ROUTES,
+            "uv.lock": FASTAPI_LOCK,
+            "Procfile": "web: uvicorn api.main:app\n",
+            ".pre-commit-config.yaml": PRE_COMMIT_BLOCK_LIST,
+            "web/package.json": '{"name": "web", "dependencies": {"next": "16", "react": "19"}}\n',
+            "web/tsconfig.json": '{"compilerOptions": {"strict": true, "jsx": "preserve"}, "include": ["src"]}\n',
+            "web/src/app/page.tsx": "export default function Page() {\n  return null;\n}\n",
+            "web/src/lib/api.ts": 'export const notes = () => fetch("/api/notes");\n',
+            "web/public/logo.svg": "<svg></svg>\n",
+            **extra,
         },
     )
