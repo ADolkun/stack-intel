@@ -44,8 +44,8 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def run(repo: Path, capsys: pytest.CaptureFixture[str]) -> str:
-    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+def run(repo: Path, capsys: pytest.CaptureFixture[str], *args: str) -> str:
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci", *args]) == 0
     return capsys.readouterr().out
 
 
@@ -128,16 +128,20 @@ def test_a_kept_backend_with_a_capture_source_has_no_left_out_backend(
     assert "  backend   left out" not in out
 
 
-@pytest.mark.parametrize(
-    ("scope", "noted"),
-    [('["README.md"]', True), ('["README.md", "guide/**/*.md"]', False)],
-    ids=["missing", "covering"],
-)
-def test_markdown_outside_a_kept_scope_is_noted_until_it_covers_it(
-    isolated: Path, capsys: pytest.CaptureFixture[str], scope: str, noted: bool
+@pytest.mark.parametrize("scope", ['["README.md"]', '["README.md", "guide/**/*.md"]'], ids=["missing", "covering"])
+def test_markdown_outside_a_kept_scope_is_not_noted(
+    isolated: Path, capsys: pytest.CaptureFixture[str], scope: str
 ) -> None:
     out = kept_run(isolated, capsys, GUIDE, f"[docs]\nscope = {scope}\n")
-    assert ("Markdown outside the docs scope: guide/" in out) is noted
+    assert "Markdown outside the docs scope" not in out
+
+
+def test_verbose_still_lists_the_markdown_a_kept_scope_leaves_out(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = committed_repo(isolated / "repo", {**GUIDE, CONFIG_REL: '[docs]\nscope = ["README.md"]\n'})
+    out = flat(run(repo, capsys, "--verbose"))
+    assert "Markdown outside the docs scope: guide/" in out and "Add any that is documentation" not in out
 
 
 @pytest.mark.parametrize(

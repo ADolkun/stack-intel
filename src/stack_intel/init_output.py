@@ -228,7 +228,9 @@ def kept_tables(
         row = by_label.get(label)
         evidence = _evidence(row) if row is not None else ()
         if (text := describe(existing)) is not None:
-            tables.append(Table(label, (Item(text), *evidence)))
+            # Only the docs row's detail is about the kept table: the others describe what detection proposed.
+            kept_detail = _details(row) if verbose and row is not None and label == "docs" else ()
+            tables.append(Table(label, (Item(text), *kept_detail, *evidence)))
             continue
         if row is None or (label == PREFIXES_LABEL and existing.docs is None):
             continue

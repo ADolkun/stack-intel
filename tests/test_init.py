@@ -161,6 +161,30 @@ def test_markdown_outside_the_scope_and_a_computed_site_are_noted(
     assert "Wrote 6 files\n  .stack-intel/  config.toml, init.toml," in out
 
 
+def test_root_markdown_outside_the_scope_is_named_beside_the_directories(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = scratch_repo(
+        isolated / "repo", {"README.md": "# Shop\n", "CONTRIBUTING.md": "# Contributing\n", "notes/a.md": "# A\n"}
+    )
+    assert init(repo, "--yes") == 0
+    out = capsys.readouterr().out
+    assert "Markdown outside the docs scope: CONTRIBUTING.md, notes/\n" in out
+
+
+def test_markdown_that_agents_load_is_not_noted_as_outside_the_scope(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {
+        "README.md": "# Shop\n",
+        "skills/x/SKILL.md": "---\nname: x\ndescription: Does x.\n---\n# X\n",
+        "pkg/AGENTS.md": "# Package\n",
+        CONFIG_REL: '[agents]\nskill_dirs = ["skills"]\n',
+    }
+    assert init(scratch_repo(isolated / "repo", files), "--yes") == 0
+    assert "Markdown outside the docs scope" not in capsys.readouterr().out
+
+
 def test_a_repository_without_markdown_gets_only_the_agents_piece(
     isolated: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
