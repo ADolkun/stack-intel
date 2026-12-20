@@ -179,6 +179,10 @@ function validate(request) {
   if (!Array.isArray(builderModules) || !builderModules.every((m) => typeof m === "string" && m !== "")) {
     throw new ProtocolError("builder_modules must be an array of non-empty strings");
   }
+  const packages = request.packages === undefined ? [] : request.packages;
+  if (!Array.isArray(packages) || !packages.every((n) => typeof n === "string" && n !== "")) {
+    throw new ProtocolError("packages must be an array of non-empty strings");
+  }
   const marker = request.websocket_marker;
   if (marker !== null && marker !== undefined && (typeof marker !== "string" || marker === "")) {
     throw new ProtocolError("websocket_marker must be a non-empty string or null");
@@ -192,6 +196,7 @@ function validate(request) {
     files,
     clients: validateClients(request.clients),
     builderModules,
+    packages: new Set(packages),
     marker: marker || null,
     limits: validateLimits(request.limits),
     proposeWrappers: propose,
@@ -721,7 +726,7 @@ class RoutesAnalyzer {
     let owner = decl || null;
     while (owner && !ts.isImportDeclaration(owner) && !ts.isImportEqualsDeclaration(owner)) owner = owner.parent;
     if (!owner || ts.isImportEqualsDeclaration(owner)) return false;
-    return (await this.importedModuleFile(owner)) === null;
+    return (await this.importedModuleFile(owner)) === null && ts.isStringLiteral(owner.moduleSpecifier) && this.isPackageImport(owner.moduleSpecifier.text);
   }
 
   // The object at the root of the member chain `node` is part of: `api` for the
@@ -3654,18 +3659,20 @@ class RoutesAnalyzer {
     for (const d of await sym.declarationNodes()) {
       for (let p = d; p; p = p.parent) {
         if (!ts.isImportDeclaration(p) || !ts.isStringLiteral(p.moduleSpecifier)) continue;
-        return this.isPackageSpecifier(p.moduleSpecifier.text, this.sourceOf(root).sf.fileName);
+        return this.isPackageImport(p.moduleSpecifier.text);
       }
     }
     return false;
   }
 
-  // An import that no program file satisfies: a bare name that resolves to a file under node_modules or to nothing,
-  // and that no `paths` pattern of the tsconfig could map into the program.
-  async isPackageSpecifier(specifier, fromFile) {
+  // Whether an import that resolves to no program file is a package: a `node:` specifier, or a bare name that a
+  // package.json declares as a registry dependency and no `paths` pattern of the tsconfig could map into the program.
+  // What is installed never counts, so a result is the same with and without `node_modules`.
+  isPackageImport(specifier) {
     if (/^[./]/.test(specifier)) return false;
-    const resolved = await this.compiler.resolveFileName(specifier, fromFile);
-    if (resolved) return /[\\/]node_modules[\\/]/.test(resolved);
+    if (specifier.startsWith("node:")) return true;
+    const parts = specifier.split("/");
+    if (!this.req.packages.has(specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0])) return false;
     return !Object.keys(this.compiler.options.paths || {}).some((pattern) => {
       const star = pattern.indexOf("*");
       return star < 0 ? pattern === specifier : specifier.startsWith(pattern.slice(0, star)) && specifier.endsWith(pattern.slice(star + 1));

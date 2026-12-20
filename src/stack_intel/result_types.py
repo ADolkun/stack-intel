@@ -499,6 +499,7 @@ class RoutesRequest(TypedDict):
     files: list[RoutesRequestFile]
     clients: list[dict]  # config.ClientSpec.as_request()
     builder_modules: list[str]
+    packages: list[str]
     websocket_marker: str
     limits: RoutesLimits
 

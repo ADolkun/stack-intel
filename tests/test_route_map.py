@@ -927,9 +927,12 @@ RESOLUTION_FILES = {
 }
 
 
+PACKAGE_JSON = json.dumps({"dependencies": {"some-package": "^1.0.0"}})
+
+
 @pytest.fixture(scope="module")
 def resolution(scan_tree) -> Scan:
-    return scan_tree(base_tree(EXPORTED_CLIENTS, **RESOLUTION_FILES))
+    return scan_tree(base_tree(EXPORTED_CLIENTS, **RESOLUTION_FILES, **{"package.json": PACKAGE_JSON}))
 
 
 def _line(rel: str, snippet: str) -> int:
@@ -3803,7 +3806,12 @@ def test_a_subclass_through_an_opaque_base_refuses_the_field_client(scan_tree, b
 
 def test_a_value_use_of_a_client_without_an_opaque_base_keeps_the_rows(scan_tree) -> None:
     registry = sub_file(REGISTRY, "../lib/items")
-    scan = scan_tree(items_tree(**{"app/registry.ts": registry, "app/views.ts": PACKAGE_BASES}), ITEMS_FRONTEND)
+    files = {
+        "app/registry.ts": registry,
+        "app/views.ts": PACKAGE_BASES,
+        "package.json": json.dumps({"dependencies": {"react": "^19.0.0"}}),
+    }
+    scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
     assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
 
 
@@ -3851,16 +3859,91 @@ def test_a_base_declared_nowhere_is_opaque(scan_tree) -> None:
 
 
 @pytest.mark.parametrize(
-    ("specifier", "opaque"), [("@/lib/missing-base", True), ("missing-package", False), ("./missing-base", True)]
+    ("specifier", "declared", "opaque"),
+    [
+        ("@/lib/missing-base", True, True),
+        ("missing-package", True, False),
+        ("missing-package", False, True),
+        ("./missing-base", True, True),
+    ],
 )
-def test_an_unresolved_import_is_a_package_unless_a_paths_pattern_or_a_relative_path_names_it(
-    scan_tree, specifier: str, opaque: bool
+def test_an_unresolved_import_is_a_package_only_when_declared_and_no_paths_pattern_or_relative_path_names_it(
+    scan_tree, specifier: str, declared: bool, opaque: bool
 ) -> None:
     base = f'import {{ Base }} from "{specifier}";\nexport class Sub extends Base {{}}\n'
     files = {"app/registry.ts": sub_file(REGISTRY, "../lib/items"), "app/sub.ts": base}
+    if declared:
+        files["package.json"] = json.dumps({"dependencies": {"missing-package": "^1.0.0"}})
     scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
     assert (scan.calls == []) is opaque
     assert (reported(scan) == [("frontend/app/registry.ts", 3)]) is opaque
+
+
+def _import_use(scan_tree, specifier: str, **manifests: str) -> Scan:
+    use = f'import {{ apiJson }} from "{specifier}";\nexport const e = () => apiJson("/external");\n'
+    return scan_tree(base_tree(**{"app/use.ts": use, **manifests}))
+
+
+def _use_problems(scan: Scan) -> list[str]:
+    return [p.kind for p in scan.problems if p.file == "frontend/app/use.ts"]
+
+
+def _manifest(**dependencies: str) -> str:
+    return json.dumps({"dependencies": dependencies})
+
+
+def test_a_client_name_imported_from_an_undeclared_specifier_is_not_resolved(scan_tree) -> None:
+    scan = _import_use(scan_tree, "ui-kit")
+    assert scan.at("app/use.ts", 2) == []
+    assert _use_problems(scan) == ["unparsed_frontend_callsite"]
+    [problem] = [p for p in scan.problems if p.file == "frontend/app/use.ts"]
+    assert "(client_not_resolved)" in problem.message
+
+
+@pytest.mark.parametrize(
+    "manifests",
+    [
+        {"package.json": _manifest(**{"ui-kit": "^1.0.0"})},
+        {"../package.json": _manifest(**{"ui-kit": "^1.0.0"})},
+        {"package.json": json.dumps({"devDependencies": {"ui-kit": "^1.0.0"}})},
+    ],
+)
+def test_a_client_name_imported_from_a_declared_package_is_never_a_client(scan_tree, manifests: dict) -> None:
+    scan = _import_use(scan_tree, "ui-kit", **manifests)
+    assert scan.at("app/use.ts", 2) == [] and _use_problems(scan) == []
+
+
+@pytest.mark.parametrize(
+    "manifests",
+    [
+        {"package.json": _manifest(**{"ui-kit": "workspace:*"})},
+        {"package.json": _manifest(**{"ui-kit": "file:../ui-kit"})},
+        {
+            "package.json": _manifest(**{"ui-kit": "^1.0.0"}),
+            "../packages/ui-kit/package.json": json.dumps({"name": "ui-kit"}),
+        },
+    ],
+)
+def test_a_workspace_or_local_dependency_is_not_a_package(scan_tree, manifests: dict) -> None:
+    scan = _import_use(scan_tree, "ui-kit", **manifests)
+    assert scan.at("app/use.ts", 2) == [] and _use_problems(scan) == ["unparsed_frontend_callsite"]
+
+
+def test_only_a_node_specifier_is_a_built_in(scan_tree) -> None:
+    assert _use_problems(_import_use(scan_tree, "node:fs")) == []
+    assert _use_problems(_import_use(scan_tree, "events")) == ["unparsed_frontend_callsite"]
+    declared = _import_use(scan_tree, "events", **{"package.json": _manifest(events="^3.0.0")})
+    assert _use_problems(declared) == []
+
+
+def test_a_jsx_component_imported_from_an_undeclared_specifier_is_an_untied_site(scan_tree) -> None:
+    button = _DL + "export function Btn({ path }: { path: string }) {\n" + _CLICK + "}\n"
+    site = 'import { Btn } from "ui-kit";\nexport const S = () => <Btn path="/x" />;\n'
+    tree = {"components/Btn.tsx": button, "app/site.tsx": site}
+    undeclared = scan_tree(base_tree(**tree))
+    declared = scan_tree(base_tree(**tree, **{"package.json": _manifest(**{"ui-kit": "^1.0.0"})}))
+    assert [p.line for p in undeclared.kinds("unresolved_prop_value")] == [2]
+    assert declared.kinds("unresolved_prop_value") == []
 
 
 def test_a_value_use_of_a_client_beside_an_opaque_base_refuses_it(scan_tree) -> None:
