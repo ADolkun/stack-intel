@@ -3341,3 +3341,263 @@ def test_writes_to_other_fields_and_calls_after_the_write_keep_the_row(scan_tree
     assert_field_kept(scan_tree, (FIELDS_CTOR, FIELDS_CTOR + ' this.alias = "x";'))
     assert_field_kept(scan_tree, (FIELDS_WRITE, FIELDS_WRITE + " this.load(); this.alias = this.root;"))
     assert_field_kept(scan_tree, (FIELDS_CTOR, FIELDS_CTOR + " if (!options.projectId) throw new Error('x');"))
+
+
+# ── Private forwarders ───────────────────────────────────────────────────
+
+FORWARD_TS = """\
+export class ItemsClient {
+  private readonly itemsUrl = "/projects/p/items";
+  async addItem() {
+    return this.postForm(this.itemsUrl, {});
+  }
+  async renameItem(id: string) {
+    return this.postForm(`${this.itemsUrl}/${id}/name`, {}, undefined);
+  }
+  private async postForm(url: string, fields: object, signal?: AbortSignal) {
+    return this.request(url, { method: "POST", body: JSON.stringify(fields), ...(signal === undefined ? {} : { signal }) });
+  }
+  async request(url: string, init?: RequestInit) {
+    return fetch(url, init);
+  }
+}
+"""
+FORWARD_ADD = "    return this.postForm(this.itemsUrl, {});"
+FORWARD_INNER = '    return this.request(url, { method: "POST", body: JSON.stringify(fields), ...(signal === undefined ? {} : { signal }) });'
+FORWARD_DECL = "  private async postForm(url: string, fields: object, signal?: AbortSignal) {"
+FORWARD_CLASS_END = "  async request(url: string, init?: RequestInit) {"
+
+
+def forwarded(scan: Scan, callee: str) -> dict[str, tuple[str, list[str]]]:
+    return {c["function"]: (c["method"], [render(u) for u in c["urls"]]) for c in scan.calls if c["callee"] == callee}
+
+
+def assert_forward_refused(scan_tree, *changes: tuple[str, str], callee: str = "postForm") -> None:
+    control = scan_tree(items_tree(FORWARD_TS), ITEMS_FRONTEND)
+    source = edit(FORWARD_TS, *changes)
+    changed = scan_tree(items_tree(source), ITEMS_FRONTEND)
+    line = source.splitlines().index(FORWARD_INNER) + 1
+    assert callee in {c["callee"] for c in control.calls} and not_static(control) == []
+    assert callee not in {c["callee"] for c in changed.calls} and line in not_static(changed)
+
+
+def test_a_private_forwarder_is_read_at_each_call_of_it(scan_tree) -> None:
+    scan = scan_tree(items_tree(FORWARD_TS), ITEMS_FRONTEND)
+    assert forwarded(scan, "postForm") == {
+        "addItem": ("POST", ["/projects/p/items"]),
+        "renameItem": ("POST", ["/projects/p/items/{param:id}/name"]),
+    }
+    assert not_static(scan) == []
+    add = scan.one("lib/items.ts", FORWARD_TS.splitlines().index(FORWARD_ADD) + 1)
+    assert (add["kind"], add["client"], add["raw"]) == ("method", "ItemsClient.request", "this.itemsUrl")
+    assert scan.kinds("unresolved_http_method") == []
+
+
+def test_sites_with_different_urls_each_give_a_row(scan_tree) -> None:
+    scan = scan_tree(items_tree(FORWARD_TS), ITEMS_FRONTEND)
+    lines = {c["line"] for c in scan.calls if c["callee"] == "postForm"}
+    assert len(lines) == 2
+
+
+def test_a_private_forwarder_that_is_never_called_gives_no_row(scan_tree) -> None:
+    source = edit(
+        FORWARD_TS,
+        (FORWARD_ADD, "    return {};"),
+        ("    return this.postForm(`${this.itemsUrl}/${id}/name`, {}, undefined);", "    return {};"),
+    )
+    scan = scan_tree(items_tree(source), ITEMS_FRONTEND)
+    assert scan.calls == [] and not_static(scan) == []
+
+
+def test_a_hash_private_forwarder_is_followed_and_refused_as_a_value(scan_tree) -> None:
+    hashed = edit(FORWARD_TS, ("this.postForm", "this.#postForm"), ("private async postForm", "async #postForm"))
+    scan = scan_tree(items_tree(hashed), ITEMS_FRONTEND)
+    assert set(forwarded(scan, "#postForm")) == {"addItem", "renameItem"}
+    as_value = edit(hashed, ("    return this.#postForm(this.itemsUrl, {});", "    return [1].map(this.#postForm);"))
+    changed = scan_tree(items_tree(as_value), ITEMS_FRONTEND)
+    assert set(forwarded(changed, "#postForm")) == set()
+    assert as_value.splitlines().index(FORWARD_INNER) + 1 in not_static(changed)
+
+
+def test_a_forwarder_also_passed_as_a_value_is_not_followed(scan_tree) -> None:
+    assert_forward_refused(scan_tree, (FORWARD_ADD, "    return [1].map(this.postForm);"))
+
+
+def test_a_forwarder_called_through_an_untyped_object_is_not_followed(scan_tree) -> None:
+    assert_forward_refused(
+        scan_tree,
+        (FORWARD_ADD, "    return other.postForm(this.itemsUrl, {});"),
+        ("export class", "declare const other: any;\nexport class"),
+        (
+            "    return this.postForm(`${this.itemsUrl}/${id}/name`, {}, undefined);",
+            "    return other.postForm(id, {});",
+        ),
+    )
+
+
+def test_a_forwarder_named_by_a_destructuring_is_not_followed(scan_tree) -> None:
+    assert_forward_refused(
+        scan_tree,
+        (FORWARD_ADD, "    const { postForm } = other; return postForm(this.itemsUrl, {});"),
+        ("export class", "declare const other: any;\nexport class"),
+    )
+
+
+def test_a_forwarder_that_reassigns_its_url_parameter_is_not_followed(scan_tree) -> None:
+    assert_forward_refused(scan_tree, (FORWARD_DECL, FORWARD_DECL + ' url = url + "/x";'))
+
+
+def test_a_recursive_forwarder_is_not_followed(scan_tree) -> None:
+    assert_forward_refused(scan_tree, (FORWARD_DECL, FORWARD_DECL + " if (!fields) return this.postForm(url, {});"))
+
+
+def test_a_class_that_lets_this_escape_does_not_have_its_forwarders_followed(scan_tree) -> None:
+    assert_forward_refused(
+        scan_tree,
+        (FORWARD_ADD, "    register(this);\n" + FORWARD_ADD),
+        (FORWARD_CLASS_END, "  declare register: (x: unknown) => void;\n" + FORWARD_CLASS_END),
+    )
+
+
+def test_a_forwarder_that_is_an_arrow_property_is_not_followed(scan_tree) -> None:
+    arrow = (
+        "  private postForm = async (url: string, fields: object, signal?: AbortSignal) => {\n"
+        '    return this.request(url, { method: "POST", body: JSON.stringify(fields), ...(signal === undefined ? {} : { signal }) });\n'
+        "  };\n"
+    )
+    control = scan_tree(items_tree(FORWARD_TS), ITEMS_FRONTEND)
+    changed_source = edit(
+        FORWARD_TS,
+        (FORWARD_DECL + "\n" + FORWARD_INNER + "\n  }\n", arrow),
+    )
+    changed = scan_tree(items_tree(changed_source), ITEMS_FRONTEND)
+    assert "postForm" in {c["callee"] for c in control.calls}
+    assert "postForm" not in {c["callee"] for c in changed.calls}
+    assert not_static(changed)
+
+
+def test_a_public_forwarder_is_not_followed(scan_tree) -> None:
+    assert_forward_refused(scan_tree, ("  private async postForm", "  async postForm"))
+
+
+PAGES_TS = """\
+export class PagesClient {
+  private readonly listUrl = "/projects/p/pages";
+  async list(next: string | null, signal?: AbortSignal) {
+    return this.getJson(this.listUrl, next, signal === undefined ? {} : { signal });
+  }
+  private async getJson(path: string, next: string | null, init: RequestInit = {}) {
+    return this.send(path, next, init);
+  }
+  private async send(path: string, next: string | null, init: RequestInit) {
+    const page = next === null ? path : `${path}?after=${next}`;
+    return this.request(page, init);
+  }
+  async request(url: string, init?: RequestInit) {
+    return fetch(url, init);
+  }
+}
+"""
+PAGES_SPEC = ClientSpec(
+    kind="method", module="frontend/lib/items.ts", export="PagesClient", member="request", url_arg=0, init_arg=1
+)
+PAGES_FRONTEND = replace(FRONTEND, clients=(PAGES_SPEC,))
+PAGES_SITE = "    return this.getJson(this.listUrl, next, signal === undefined ? {} : { signal });"
+PAGES_INNER = "    return this.request(page, init);"
+
+
+def pages(scan_tree, *changes: tuple[str, str]) -> Scan:
+    return scan_tree(items_tree(edit(PAGES_TS, *changes)), PAGES_FRONTEND)
+
+
+def test_two_private_levels_are_read_at_the_outermost_call(scan_tree) -> None:
+    scan = pages(scan_tree)
+    [row] = scan.calls
+    assert (row["callee"], row["function"], row["method"], row["raw"]) == ("getJson", "list", "GET", "this.listUrl")
+    assert row["line"] == PAGES_TS.splitlines().index(PAGES_SITE) + 1
+    assert [render(u) for u in row["urls"]] == ["/projects/p/pages", "/projects/p/pages?after={query:next}"]
+    assert scan.kinds("unresolved_http_method") == [] and not_static(scan) == []
+
+
+def test_a_conditional_init_whose_branches_agree_gives_that_method(scan_tree) -> None:
+    both = '{ method: "POST" }'
+    [row] = pages(
+        scan_tree,
+        (
+            PAGES_SITE,
+            f"    return this.getJson(this.listUrl, next, signal === undefined ? {both} : {{ method: 'post', signal }});",
+        ),
+    ).calls
+    assert row["method"] == "POST"
+
+
+def test_a_conditional_init_with_different_methods_is_unknown(scan_tree) -> None:
+    control = pages(scan_tree)
+    changed = pages(
+        scan_tree,
+        (
+            PAGES_SITE,
+            '    return this.getJson(this.listUrl, next, signal === undefined ? { method: "POST" } : { method: "PUT" });',
+        ),
+    )
+    assert [c["method"] for c in control.calls] == ["GET"] and control.kinds("unresolved_http_method") == []
+    assert [c["method"] for c in changed.calls] == ["UNKNOWN"]
+    [limit] = changed.kinds("unresolved_http_method")
+    assert "has several values" in limit.message
+
+
+def test_a_conditional_init_with_an_unreadable_branch_is_unknown(scan_tree) -> None:
+    changed = pages(
+        scan_tree, (PAGES_SITE, "    return this.getJson(this.listUrl, next, signal === undefined ? {} : signal);")
+    )
+    assert [c["method"] for c in changed.calls] == ["UNKNOWN"]
+    assert len(changed.kinds("unresolved_http_method")) == 1
+
+
+def test_a_chain_that_calls_back_into_itself_is_not_followed(scan_tree) -> None:
+    control = pages(scan_tree)
+    changed = pages(
+        scan_tree,
+        (
+            "  private async send(path: string, next: string | null, init: RequestInit) {",
+            "  private async send(path: string, next: string | null, init: RequestInit) { if (!next) return this.getJson(path, next, init);",
+        ),
+    )
+    line = PAGES_TS.splitlines().index(PAGES_INNER) + 1
+    assert len(control.calls) == 1 and not_static(control) == []
+    assert changed.calls == [] and line in not_static(changed)
+
+
+def test_a_chain_through_a_forwarder_used_as_a_value_is_not_followed(scan_tree) -> None:
+    control = pages(scan_tree)
+    changed = pages(scan_tree, (PAGES_SITE + "\n", PAGES_SITE + "\n    [1].map(this.send);\n"))
+    line = PAGES_TS.splitlines().index(PAGES_INNER) + 2
+    assert len(control.calls) == 1 and not_static(control) == []
+    assert changed.calls == [] and line in not_static(changed)
+
+
+GLOBAL_TS = """\
+export class Loader {
+  async load(id: string) {
+    return this.get(`/api/items/${id}`);
+  }
+  private get(url: string) {
+    return fetch(url);
+  }
+}
+"""
+FETCH_FRONTEND = replace(FRONTEND, clients=(FETCH_SPEC,))
+
+
+def test_a_global_client_inside_a_private_method_is_read_at_its_calls(scan_tree) -> None:
+    scan = scan_tree({"tsconfig.json": TSCONFIG, "lib/loader.ts": GLOBAL_TS}, FETCH_FRONTEND)
+    [row] = scan.calls
+    assert (row["kind"], row["callee"], row["function"], row["line"]) == ("global", "get", "load", 3)
+    assert scan.paths("lib/loader.ts", 3) == ["/api/items/{param:id}"]
+    assert not_static(scan) == []
+    public = edit(GLOBAL_TS, ("private get", "get"))
+    changed = scan_tree({"tsconfig.json": TSCONFIG, "lib/loader.ts": public}, FETCH_FRONTEND)
+    assert changed.calls == [] and not_static(changed) == [6]
+    static = edit(GLOBAL_TS, ("private get", "private static get"), ("this.get(", "Loader.get("))
+    changed = scan_tree({"tsconfig.json": TSCONFIG, "lib/loader.ts": static}, FETCH_FRONTEND)
+    assert changed.calls == [] and not_static(changed) == [6]

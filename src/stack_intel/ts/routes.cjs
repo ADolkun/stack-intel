@@ -231,6 +231,7 @@ class RoutesAnalyzer {
     this.builderByDecl = new Map(); // declaration node -> exported builder name
     this.clientNames = new Set();
     this.openClientNames = new Set(); // clientNames that no private method client alone accounts for
+    this.forwarders = new Map(); // private method -> its call sites, or null
     this.fieldProofs = new Map(); // field declaration -> provenField result
     this.thisUses = new Map(); // class -> thisUse result
     this.classIndexValue = null;
@@ -970,6 +971,7 @@ class RoutesAnalyzer {
       return;
     }
     if (await this.ownRequestOfClient(node, spec, verb)) return;
+    if (await this.readAtForwardedSites(node, spec, verb, src)) return;
     if (spec.kind === "instance") await this.instanceCall(node, spec, verb, src);
     else await this.clientCall(node, spec, src);
   }
@@ -1214,8 +1216,10 @@ class RoutesAnalyzer {
 
   // `call` and `global` clients take the URL at `urlArg` and the method from
   // the init object at `initArg`; `options` clients take both from one object.
-  async clientCall(call, spec, src) {
+  async clientCall(call, spec, src, at = null) {
     const ts = this.ts;
+    const env = at ? at.env : new Map();
+    const where = at ? at.site : call;
     const args = call.arguments;
     const needed = spec.kind === "options" ? spec.optionsArg : spec.urlArg;
     const spreadAt = args.findIndex((a) => ts.isSpreadElement(a));
@@ -1224,71 +1228,76 @@ class RoutesAnalyzer {
       return;
     }
     let urlExpr;
-    let urlEnv = new Map();
+    let urlEnv = env;
     let method = { method: spec.defaultMethod, source: "default" };
     if (spec.kind !== "options") {
       urlExpr = args[spec.urlArg];
       if (!urlExpr) {
-        this.addUnresolved(src, call, spec.label, "url_not_static");
+        this.addUnresolved(src, where, spec.label, "url_not_static");
         return;
       }
-      if (spec.initArg !== null) method = await this.methodOf(args[spec.initArg], spec, src, call);
+      if (spec.initArg !== null) method = await this.methodOf(args[spec.initArg], spec, src, where, env);
     } else {
-      const options = args[spec.optionsArg] && await this.objectLiteralOf(args[spec.optionsArg], new Map(), 0);
+      const options = args[spec.optionsArg] && await this.objectLiteralOf(args[spec.optionsArg], env, 0);
       const prop = options && await this.propertyValue(options.object, spec.urlProperty, options.env);
       if (!options || prop.value === null || prop.ambiguous) {
-        this.addUnresolved(src, call, spec.label, "options_not_object");
+        this.addUnresolved(src, where, spec.label, "options_not_object");
         return;
       }
       urlExpr = prop.value;
       urlEnv = options.env;
     }
-    await this.emitClientCall(call, spec, urlExpr, urlEnv, method, src);
+    await this.emitClientCall(call, spec, urlExpr, urlEnv, method, src, at);
   }
 
   // A call on an `instance` client: `member` is a verb (its URL is the first
   // argument, its method the verb) or `request`, which reads `url` and `method`
   // from its config object. Calling the instance itself reads the same object.
-  async instanceCall(call, spec, member, src) {
+  async instanceCall(call, spec, member, src, at = null) {
     const ts = this.ts;
     const args = call.arguments;
+    const env = at ? at.env : new Map();
+    const where = at ? at.site : call;
     if (args.length > 0 && ts.isSpreadElement(args[0])) {
       this.addUnresolved(src, call, spec.label, "spread_arguments");
       return;
     }
     let urlExpr;
-    let urlEnv = new Map();
+    let urlEnv = env;
     let method = { method: member.toUpperCase(), source: "member" };
     if (member === INSTANCE_REQUEST) {
-      const options = args[0] && await this.objectLiteralOf(args[0], new Map(), 0);
+      const options = args[0] && await this.objectLiteralOf(args[0], env, 0);
       const prop = options && await this.propertyValue(options.object, "url", options.env);
       if (!options || prop.value === null || prop.ambiguous) {
-        this.addUnresolved(src, call, spec.label, "options_not_object");
+        this.addUnresolved(src, where, spec.label, "options_not_object");
         return;
       }
       urlExpr = prop.value;
       urlEnv = options.env;
-      method = await this.methodOf(args[0], spec, src, call);
+      method = await this.methodOf(args[0], spec, src, where, env);
     } else {
       urlExpr = args[0];
       if (!urlExpr) {
-        this.addUnresolved(src, call, spec.label, "url_not_static");
+        this.addUnresolved(src, where, spec.label, "url_not_static");
         return;
       }
     }
-    await this.emitClientCall(call, spec, urlExpr, urlEnv, method, src);
+    await this.emitClientCall(call, spec, urlExpr, urlEnv, method, src, at);
   }
 
-  async emitClientCall(call, spec, urlExpr, urlEnv, method, src) {
+  // `at` is the call of a private method that a client call inside it is read at: its site, the environment its
+  // parameters are bound in, and the argument that carries the URL.
+  async emitClientCall(call, spec, urlExpr, urlEnv, method, src, at = null) {
+    const site = at ? at.site : call;
     const ctx = this.newContext({ propFlow: true, record: true, src });
-    const variants = await this.finishVariants(await this.evalExpr(urlExpr, urlEnv, ctx, 0), ctx, src, call);
-    this.emitCall(src, call, urlExpr, variants, {
+    const variants = await this.finishVariants(await this.evalExpr(urlExpr, urlEnv, ctx, 0), ctx, src, site);
+    this.emitCall(src, site, (at && at.raw) || urlExpr, variants, {
       kind: spec.kind,
       client: spec.label,
       builder: null,
       method,
       unresolvedClient: spec.label,
-      callee: this.calleeName(call.expression),
+      callee: this.calleeName(site.expression),
       basePath: spec.basePath,
       sameOriginOnly: spec.sameOriginOnly,
     });
@@ -1332,36 +1341,193 @@ class RoutesAnalyzer {
     });
   }
 
-  async methodOf(initExpr, spec, src, call) {
+  // A client call inside a private method whose URL, options or init mention the method's parameters is read at
+  // each call of the method, where those parameters are bound to the call's arguments. False when the call is read
+  // where it stands.
+  async readAtForwardedSites(call, spec, verb, src) {
+    const ts = this.ts;
+    const f = this.enclosingMethod(call);
+    if (!f || call.arguments.some((a) => ts.isSpreadElement(a))) return false;
+    const args = spec.kind === "instance" ? [call.arguments[0]] : spec.kind === "options" ? [call.arguments[spec.optionsArg]] : [call.arguments[spec.urlArg], spec.initArg === null ? undefined : call.arguments[spec.initArg]];
+    const mentioned = new Set();
+    for (const arg of args) if (arg) await this.mentionedParams(arg, new Set(f.parameters), mentioned);
+    const url = await this.requestUrl(call, spec, verb);
+    const reads = mentioned.size > 0 ? await this.forwardedReads(f, mentioned, url && url.expr, []) : null;
+    if (reads === null) return false;
+    for (const read of reads) {
+      if (read.spread) this.addUnresolved(src, read.site, spec.label, "spread_arguments");
+      else if (spec.kind === "instance") await this.instanceCall(call, spec, verb, src, read);
+      else await this.clientCall(call, spec, src, read);
+    }
+    return true;
+  }
+
+  // The reads of a call in private method `fn` that mentions the parameters `mentioned`: { site, env, raw }, one
+  // per call of `fn` that no followed private method makes with arguments of its own parameters, `env` binding
+  // the parameters of every method on the way and `raw` the outermost argument that carries `track`, the URL.
+  // { site, spread } for a call whose spread arguments hide a mentioned parameter. Null when the method cannot be
+  // followed.
+  async forwardedReads(fn, mentioned, track, stack) {
+    const ts = this.ts;
+    const sites = await this.forwarderSites(fn, mentioned);
+    if (sites === null || stack.length > this.req.limits.max_eval_depth) return null;
+    const indexes = fn.parameters.flatMap((p, i) => (mentioned.has(p) ? [i] : []));
+    const urlParams = track ? await this.mentionedParams(track, new Set(fn.parameters)) : new Set();
+    const urlIndex = fn.parameters.findIndex((p) => urlParams.has(p));
+    const out = [];
+    for (const site of sites) {
+      const g = this.enclosingMethod(site);
+      if (g === fn || stack.includes(g)) return null;
+      if (site.arguments.findIndex((a) => ts.isSpreadElement(a)) !== -1 && site.arguments.findIndex((a) => ts.isSpreadElement(a)) <= Math.max(...indexes)) {
+        out.push({ site, spread: true });
+        continue;
+      }
+      const raw = (urlIndex === -1 ? null : site.arguments[urlIndex]) || track;
+      const carried = new Set();
+      if (g) for (const i of indexes) if (site.arguments[i]) await this.mentionedParams(site.arguments[i], new Set(g.parameters), carried);
+      const followed = carried.size > 0 && (await this.forwarderSites(g, carried)) !== null;
+      const above = followed ? await this.forwardedReads(g, carried, raw, [...stack, fn]) : undefined;
+      if (above === null) return null;
+      if (above === undefined) out.push({ site, env: this.bindParams(fn, site.arguments, new Map()), raw });
+      else {
+        for (const read of above) {
+          out.push(read.spread ? read : { site: read.site, env: this.bindParams(fn, site.arguments, read.env), raw: read.raw });
+        }
+      }
+    }
+    return out;
+  }
+
+  // The calls of a private method `fn`, when it can be followed: it is a non-static method declared `private` or
+  // named `#f` of a class that never lets `this` escape, nothing refers to it but as the callee of a call, and it
+  // assigns to none of the parameters `mentioned`. References are matched by name within the class, not by symbol.
+  async forwarderSites(fn, mentioned) {
+    const ts = this.ts;
+    const cls = fn.parent;
+    if (!ts.isMethodDeclaration(fn) || !ts.bodyOf(fn) || !cls || !ts.isClassLike(cls) || hasModifier(fn, ts.SyntaxKind.StaticKeyword)) return null;
+    if (!hasModifier(fn, ts.SyntaxKind.PrivateKeyword) && !ts.isPrivateIdentifier(fn.name)) return null;
+    const names = new Set();
+    for (const param of mentioned) walkNodes(ts, param.name, (n) => {
+      if (ts.isIdentifier(n)) names.add(n.text);
+      return true;
+    });
+    if (this.assignmentTo(fn, names) !== null) return null;
+    let sites = this.forwarders.get(fn);
+    if (sites === undefined) {
+      sites = await this.callsOfPrivateMethod(fn, cls);
+      this.forwarders.set(fn, sites);
+    }
+    return sites;
+  }
+
+  async callsOfPrivateMethod(fn, cls) {
+    const ts = this.ts;
+    if (this.thisUse(cls).escape || (await this.classIndex()).prototypes.has(cls)) return null;
+    const name = memberNameText(ts, fn.name);
+    if (!name) return null;
+    const refs = [];
+    walkNodes(ts, cls, (n) => {
+      if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {
+        const key = this.memberNameNode(n);
+        if (key && key.text === name) refs.push({ node: n, key });
+      } else if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)) {
+        const key = n.propertyName || n.name;
+        if (nameText(ts, key) === name) refs.push({ node: null, key });
+      }
+      return true;
+    });
+    const sites = [];
+    for (const { node, key } of refs) {
+      const decls = await this.declsOf(key);
+      if (decls.length === 0 || node === null) return null;
+      if (!decls.includes(fn)) continue;
+      const c = parentThroughTransparent(ts, node);
+      if (!c || !ts.isCallExpression(c.parent) || c.parent.expression !== c.node) return null;
+      sites.push(c.parent);
+    }
+    return sites;
+  }
+
+  // The method of a class that a node is written in, through nested functions; null for anything else.
+  enclosingMethod(node) {
+    const ts = this.ts;
+    for (let p = node.parent; p; p = p.parent) {
+      if (ts.isMethodDeclaration(p)) return ts.isClassLike(p.parent) ? p : null;
+      if (ts.isClassLike(p) || ts.isConstructorDeclaration(p) || ts.isGetAccessor(p) || ts.isSetAccessor(p) || ts.isPropertyDeclaration(p) || ts.isClassStaticBlockDeclaration(p)) return null;
+    }
+    return null;
+  }
+
+  async methodOf(initExpr, spec, src, call, env = new Map()) {
+    const found = await this.readMethod(initExpr, spec, env, 0);
+    if (!found.why) return found;
+    this.addLimitation(
+      "unresolved_http_method",
+      src,
+      call,
+      `${spec.label} call: HTTP method could not be evaluated (${found.why}); reported as UNKNOWN`,
+    );
+    return { method: "UNKNOWN", source: "unresolved" };
+  }
+
+  // { method, source } of an init, or { why } when it cannot be read. An init that is a conditional, `??` or `||`
+  // is read branch by branch, and counts only when the branches agree.
+  async readMethod(initExpr, spec, env, depth) {
+    const ts = this.ts;
     const fallback = { method: spec.defaultMethod, source: "default" };
     if (!initExpr) return fallback;
-    const bare = unwrap(this.ts, initExpr);
-    if (this.ts.isIdentifier(bare) && bare.text === "undefined") return fallback;
-    const unknown = (why) => {
-      this.addLimitation(
-        "unresolved_http_method",
-        src,
-        call,
-        `${spec.label} call: HTTP method could not be evaluated (${why}); reported as UNKNOWN`,
-      );
-      return { method: "UNKNOWN", source: "unresolved" };
-    };
-    const found = await this.objectLiteralOf(initExpr, new Map(), 0);
-    if (!found) return unknown(`init argument \`${truncate(initExpr.getText(), 60)}\` is not an object literal`);
+    const bare = unwrap(ts, initExpr);
+    if (ts.isIdentifier(bare) && bare.text === "undefined") return fallback;
+    const why = (reason) => ({ why: reason });
+    if (depth > this.req.limits.max_eval_depth) return why("the init is nested too deeply");
+    const branches = this.initBranches(bare);
+    if (branches) {
+      const found = [];
+      for (const branch of branches) {
+        const one = await this.readMethod(branch, spec, env, depth + 1);
+        if (one.why) return one;
+        found.push(one);
+      }
+      if (found.some((f) => f.method !== found[0].method)) {
+        return why(`method of init \`${truncate(bare.getText(), 60)}\` has several values`);
+      }
+      return found.every((f) => f.source === found[0].source) ? found[0] : { method: found[0].method, source: "init" };
+    }
+    if (ts.isIdentifier(bare)) {
+      const decl = (await this.declsOf(bare))[0];
+      if (decl && ts.isParameter(decl) && env.has(decl)) {
+        const bound = env.get(decl);
+        return bound.expr ? await this.readMethod(bound.expr, spec, bound.env, depth + 1) : why(`init \`${bare.text}\` is not an object literal`);
+      }
+      if (decl && this.isConstDeclaration(decl) && decl.initializer && this.initBranches(unwrap(ts, decl.initializer))) {
+        return await this.readMethod(decl.initializer, spec, env, depth + 1);
+      }
+    }
+    const found = await this.objectLiteralOf(initExpr, env, 0);
+    if (!found) return why(`init argument \`${truncate(initExpr.getText(), 60)}\` is not an object literal`);
     const prop = await this.propertyValue(found.object, "method", found.env);
-    if (prop.ambiguous) return unknown(`a ${prop.cause} in the init object may set the method`);
+    if (prop.ambiguous) return why(`a ${prop.cause} in the init object may set the method`);
     if (prop.value === null) return fallback;
     const ctx = this.newContext({ propFlow: false, record: false });
     const variants = (await this.evalExpr(prop.value, found.env, ctx, 0)).map((v) => compress(v.parts));
     const texts = new Set();
     for (const parts of variants) {
-      if (parts.length !== 1 || parts[0].text === undefined) return unknown(`method \`${truncate(prop.value.getText(), 60)}\` is not a string constant`);
+      if (parts.length !== 1 || parts[0].text === undefined) return why(`method \`${truncate(prop.value.getText(), 60)}\` is not a string constant`);
       texts.add(parts[0].text.toUpperCase());
     }
-    if (texts.size !== 1) return unknown(`method \`${truncate(prop.value.getText(), 60)}\` has several values`);
+    if (texts.size !== 1) return why(`method \`${truncate(prop.value.getText(), 60)}\` has several values`);
     const value = [...texts][0];
-    if (!HTTP_METHODS.has(value)) return unknown(`method ${JSON.stringify(value)} is not an HTTP method`);
+    if (!HTTP_METHODS.has(value)) return why(`method ${JSON.stringify(value)} is not an HTTP method`);
     return { method: value, source: "init" };
+  }
+
+  // The expressions an init of the form `a ? b : c`, `a ?? b` or `a || b` can be; null for any other init.
+  initBranches(e) {
+    const ts = this.ts;
+    if (ts.isConditionalExpression(e)) return [e.whenTrue, e.whenFalse];
+    if (!ts.isBinaryExpression(e)) return null;
+    const op = e.operatorToken.kind;
+    return op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken ? [e.left, e.right] : null;
   }
 
   // An expression that evaluates to an object literal: the literal itself or a
@@ -2170,14 +2336,7 @@ class RoutesAnalyzer {
     const fn = this.functionOfDecl(decl);
     if (!fn || fn.getSourceFile().isDeclarationFile || init.arguments.some((a) => ts.isSpreadElement(a))) return null;
     ctx.touched.push(fn);
-    const inner = new Map(env);
-    fn.parameters.forEach((param, i) => {
-      const arg = init.arguments[i];
-      if (param.dotDotDotToken) inner.set(param, { expr: null, env });
-      else if (arg) inner.set(param, { expr: arg, env });
-      else if (param.initializer) inner.set(param, { expr: param.initializer, env: inner });
-      else inner.set(param, { expr: null, env });
-    });
+    const inner = this.bindParams(fn, init.arguments, env);
     const returns = this.returnsOf(fn);
     if (returns.length === 0) return null;
     let out = null;
@@ -3078,10 +3237,29 @@ class RoutesAnalyzer {
     return this.union(lists, ctx, returns.length > 1 ? "conditional" : null);
   }
 
+  // The environment of a function's body for a call with these arguments: a
+  // parameter is bound to its argument (read in `env`), else to its default
+  // (read in the body's own environment), else to nothing; a spread or rest
+  // binds it and the rest to nothing.
+  bindParams(fn, args, env) {
+    const ts = this.ts;
+    const inner = new Map(env);
+    let spread = false;
+    fn.parameters.forEach((param, i) => {
+      const arg = args[i];
+      if (spread || param.dotDotDotToken || (arg && ts.isSpreadElement(arg))) {
+        spread = true;
+        inner.set(param, { expr: null, env });
+      } else if (arg) inner.set(param, { expr: arg, env });
+      else if (param.initializer) inner.set(param, { expr: param.initializer, env: inner });
+      else inner.set(param, { expr: null, env });
+    });
+    return inner;
+  }
+
   // A call to a function declared in the program: arguments are bound to its
   // parameters and its return expressions are evaluated (builders).
   async evalCall(call, env, ctx, depth) {
-    const ts = this.ts;
     const nameNode = this.calleeName(call.expression);
     if (!nameNode) return this.hole(call);
     const decl = (await this.declsOf(nameNode)).find((d) => {
@@ -3092,17 +3270,7 @@ class RoutesAnalyzer {
     if (!fn || !this.ts.bodyOf(fn) || fn.getSourceFile().isDeclarationFile || ctx.stack.has(fn)) return this.hole(call);
     const builderName = this.builderByDecl.get(decl);
     if (ctx.record && builderName !== undefined) this.consumed.add(call);
-    const inner = new Map(env);
-    let spread = false;
-    fn.parameters.forEach((param, i) => {
-      const arg = call.arguments[i];
-      if (spread || param.dotDotDotToken || (arg && ts.isSpreadElement(arg))) {
-        spread = true;
-        inner.set(param, { expr: null, env });
-      } else if (arg) inner.set(param, { expr: arg, env });
-      else if (param.initializer) inner.set(param, { expr: param.initializer, env: inner });
-      else inner.set(param, { expr: null, env });
-    });
+    const inner = this.bindParams(fn, call.arguments, env);
     ctx.stack.add(fn);
     let out;
     try {
