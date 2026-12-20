@@ -3157,7 +3157,7 @@ def test_a_mutable_function_field_never_set_from_fetch_refuses_nothing(propose_t
 def test_a_mutable_function_field_set_from_fetch_that_is_called_refuses(propose_tree) -> None:
     field = "  onChange: (url: string) => unknown = fetch;\n"
     call = "    this.onChange(id);\n"
-    assert_client_refused(
+    refusal = assert_client_refused(
         propose_tree,
         "calls `this.onChange`, which may be fetch, but `onChange` is neither readonly nor #private",
         (CLIENT_FIELD, CLIENT_FIELD + "\n" + field),
@@ -3165,23 +3165,36 @@ def test_a_mutable_function_field_set_from_fetch_that_is_called_refuses(propose_
         name="ItemsClient.getItem",
         proven=("ItemsClient.request",),
     )
+    assert refusal.hand
+    literal = assert_client_refused(
+        propose_tree,
+        "calls `this.onChange`, which may be fetch",
+        (CLIENT_FIELD, CLIENT_FIELD + "\n" + field),
+        (CLIENT_GET, '    this.onChange("/items");\n' + CLIENT_GET),
+        name="ItemsClient.getItem",
+        proven=("ItemsClient.request",),
+    )
+    assert not literal.hand, "a hand entry for getItem(id) would read its argument as the URL, which it is not"
 
 
 @pytest.mark.parametrize(
-    "call",
+    ("call", "hand"),
     [
-        "this.fetchImpl.call(url, globalThis, init)",
-        "this.fetchImpl.call(globalThis, url, init, extra)",
-        "this.fetchImpl.call(globalThis, ...[url, init])",
-        "this.fetchImpl.apply(globalThis, [url, init])",
-        "this.fetchImpl.bind(globalThis)(url, init)",
+        ("this.fetchImpl.call(url, globalThis, init)", False),
+        ("this.fetchImpl.call(globalThis, url, init, extra)", True),
+        ("this.fetchImpl.call(globalThis, ...[url, init])", False),
+        ("this.fetchImpl.apply(globalThis, [url, init])", False),
+        ("this.fetchImpl.bind(globalThis)(url, init)", False),
     ],
     ids=["url-as-this", "extra-argument", "spread", "apply", "bind"],
 )
-def test_a_call_of_the_injected_fetch_in_a_shape_init_does_not_read_refuses(propose_tree, call: str) -> None:
+def test_a_call_of_the_injected_fetch_in_a_shape_init_does_not_read_refuses(
+    propose_tree, call: str, hand: bool
+) -> None:
     callee = call.split("(", 1)[0]
     refusal = assert_client_refused(propose_tree, R2, (CLIENT_CALL, f"    return {call};"))
     assert f"calls `{callee}`" in refusal.why
+    assert refusal.hand is hand, "a hand entry names the method only where its URL argument is a parameter it takes"
 
 
 def test_a_non_test_new_that_gives_a_fetch_refuses(propose_tree) -> None:
@@ -3276,12 +3289,22 @@ def test_a_static_member_that_builds_the_class_from_a_parameter_refuses(propose_
 
 
 def test_an_injected_fetch_whose_url_starts_with_a_this_field_refuses_naming_the_method_client(propose_tree) -> None:
-    assert_client_refused(
+    why = "builds its URL from `this.base`, which init cannot read; a `method` client with `base_path` can name it"
+    base = (CLIENT_FIELD, CLIENT_FIELD + '\n  private base = "/api";')
+    refusal = assert_client_refused(
         propose_tree,
-        "builds its URL from `this.base`, which init cannot read; a `method` client with `base_path` can name it",
-        (CLIENT_FIELD, CLIENT_FIELD + '\n  private base = "/api";'),
+        why,
+        base,
         (CLIENT_CALL, "    return this.fetchImpl.call(globalThis, `${this.base}${url}`, init);"),
     )
+    assert refusal.hand and refusal.entry == route_map.MethodEntry("ItemsClient", "request", 0, "this.base")
+    literal = assert_client_refused(
+        propose_tree,
+        why,
+        base,
+        (CLIENT_CALL, "    return this.fetchImpl.call(globalThis, `${this.base}/items`, init);"),
+    )
+    assert not literal.hand and literal.entry is None, "no parameter of request(url) is the URL"
 
 
 CLIENT_BASE = """\
@@ -3321,6 +3344,18 @@ def test_a_wrapper_that_goes_through_a_refused_wrapper_is_not_proven_but_an_unre
     assert {r.name for r in changed.refused_wrappers} == {"ItemsClient.request"}
 
 
+def test_the_inner_wrapper_of_a_refused_outer_wrapper_is_not_proven(propose_tree) -> None:
+    # apiRequest is proven by the `deps` its caller apiJson passes on; a call that hands apiJson a fetch refuses
+    # apiJson, which leaves nothing that proves apiRequest.
+    files = {"lib/deps.ts": DEPS_TS, "lib/api.ts": INJECTED_API}
+    injecting = 'import { apiJson } from "./api";\nexport const x = () => apiJson("/x", {}, { fetch: fetch });\n'
+    control = propose_tree(files)
+    changed = propose_tree({**files, "lib/x.ts": injecting})
+    assert sorted(w.export for w in control.wrappers) == ["apiJson", "apiRequest"]
+    assert changed.wrappers == ()
+    assert [r.name for r in changed.refused_wrappers] == ["apiJson"]
+
+
 def test_a_spread_into_the_constructor_options_is_named_as_what_may_pass_the_fetch(propose_tree) -> None:
     typed = edit(
         CLIENT_MAKE,
@@ -3332,6 +3367,9 @@ def test_a_spread_into_the_constructor_options_is_named_as_what_may_pass_the_fet
         **{"lib/make.ts": typed},
     )
     assert refusal.hand
+    explicit = edit(typed, (CLIENT_NEW, CLIENT_NEW.replace("...options", "...options, fetchImpl: custom")))
+    later = assert_client_refused(propose_tree, HANDS_ON, **{"lib/make.ts": explicit})
+    assert "whose spread" not in later.why, "the property after the spread is what passes the fetch"
 
 
 # ── Method clients ───────────────────────────────────────────────────────

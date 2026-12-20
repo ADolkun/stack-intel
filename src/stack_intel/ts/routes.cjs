@@ -1674,7 +1674,7 @@ class RoutesAnalyzer {
   // and whether a later spread or unreadable computed key may set it too
   // (`ambiguous`, with `cause` naming which).
   async propertyValue(object, name, env = new Map(), depth = 0) {
-    const found = { value: null, ambiguous: false, cause: null };
+    const found = { value: null, ambiguous: false, cause: null, spread: null };
     for (const prop of object.properties) await this.foldProperty(found, prop, name, env, depth);
     return found;
   }
@@ -1688,6 +1688,7 @@ class RoutesAnalyzer {
       if (!found.ambiguous && await this.spreadMayDefine(prop.expression, name, env, depth + 1)) {
         found.ambiguous = true;
         found.cause = "spread";
+        found.spread = prop;
       }
       return;
     }
@@ -2022,7 +2023,8 @@ class RoutesAnalyzer {
       const why = field
         ? `builds its URL from ${codeSpan(field)}, which init cannot read; a \`method\` client with \`base_path\` can name it`
         : `makes a request through ${name}, a ${spec.label} it may be given, which no client config reads`;
-      this.refuseWrapper(round, fn || src.sf, src, call, why, Boolean(field));
+      const entry = field && fn ? this.leadingFieldEntry(fn, variants.length === 1 ? variants[0] : null, field) : null;
+      this.refuseWrapper(round, fn || src.sf, src, call, why, Boolean(entry), entry);
       return;
     }
     if (shape !== null) {
@@ -2120,6 +2122,28 @@ class RoutesAnalyzer {
     return ts.isIdentifier(fn.name) || ts.isPrivateIdentifier(fn.name) ? { decl: fn, nameNode: fn.name, cls } : null;
   }
 
+  // The parameter `arg` is, when a hand-written entry for the function `fn` around it could name the function:
+  // a method of a top-level class or a top-level function whose own parameter the argument is.
+  async handParam(fn, arg) {
+    const ts = this.ts;
+    const e = arg && unwrap(ts, arg);
+    if (!fn || !e || !ts.isIdentifier(e) || !(this.classMethodOf(fn) || this.topLevelFunction(fn))) return null;
+    const d = (await this.declsOf(e))[0];
+    return d && ts.isParameter(d) && d.parent === fn && ts.isIdentifier(d.name) && !d.dotDotDotToken ? d : null;
+  }
+
+  // { export, member, url_arg, field } of a method whose URL is a `this` field and then one of its parameters
+  // (`${this.base}${path}`), which a hand-written `method` client names with the field's `base_path`; else null.
+  leadingFieldEntry(fn, parts, field) {
+    const ts = this.ts;
+    const method = this.classMethodOf(fn);
+    const [lead, last] = parts || [];
+    if (!method || !parts || parts.length !== 2 || lead.hole === undefined || lead.param || last.hole === undefined) return null;
+    const param = last.param;
+    if (!param || param.parent !== fn || last.propPath.length > 0 || !ts.isIdentifier(param.name) || param.dotDotDotToken) return null;
+    return { export: method.cls.name.text, member: memberNameText(ts, method.nameNode), url_arg: fn.parameters.indexOf(param), field };
+  }
+
   // `this.base` when a URL starts with a field of `this`: alone, as the first piece of a template or of a `+` chain.
   leadingThisField(expr) {
     const ts = this.ts;
@@ -2143,7 +2167,8 @@ class RoutesAnalyzer {
   }
 
   // `hand`: the refusal is a client init cannot prove, which a hand-written config entry can still name.
-  refuseWrapper(round, fn, src, call, why, hand = false) {
+  // `template`: the keys of that entry, when only its `base_path` is left for a person to fill in.
+  refuseWrapper(round, fn, src, call, why, hand = false, template = null) {
     if (round.refused.has(fn)) return;
     const method = !this.ts.isSourceFile(fn) && this.classMethodOf(fn);
     round.refused.set(fn, {
@@ -2152,6 +2177,7 @@ class RoutesAnalyzer {
       name: wellFormed(method ? `${method.cls.name.text}.${memberNameText(this.ts, method.nameNode)}` : (!this.ts.isSourceFile(fn) && callerName(this.ts, fn)) || (this.ts.isSourceFile(fn) ? "module code" : "an unnamed function")),
       why: wellFormed(why),
       hand,
+      ...(template ? { template } : {}),
     });
   }
 
@@ -2393,10 +2419,12 @@ class RoutesAnalyzer {
     const found = await this.calleeClient(target, new Map(), ctx, 0);
     const fn = this.enclosingFunction(call);
     const name = codeSpan(truncate(target.getText(), 40));
+    const urlArg = via ? (via.method === "call" ? call.arguments[1] : null) : call.arguments[0];
+    const hand = Boolean(await this.handParam(fn, urlArg));
     if (found && found.spec.kind === "global") {
       if (via && !(via.method === "call" && this.callsWithGlobalThis(call))) {
         const text = codeSpan(truncate(callee.getText(), 40));
-        this.refuseWrapper(round, fn || src.sf, src, call, `calls ${text}, which init reads only as \`f(url, init)\` or \`f.call(globalThis, url, init)\``, true);
+        this.refuseWrapper(round, fn || src.sf, src, call, `calls ${text}, which init reads only as \`f(url, init)\` or \`f.call(globalThis, url, init)\``, hand);
         return null;
       }
       const spec = via ? this.shiftedSpec(found.spec) : found.spec;
@@ -2410,7 +2438,7 @@ class RoutesAnalyzer {
     const global = [...this.fallbackGlobals].find((name) => ctx.touched.some((node) => this.namesValue(node, name) || injectedAs(node, name)));
     if (global) {
       const why = ctx.field ? `but ${codeSpan(ctx.field.name)} ${ctx.field.why}` : "in a way init cannot prove";
-      this.refuseWrapper(round, fn || src.sf, src, call, `calls ${name}, which may be ${global}, ${why}`, true);
+      this.refuseWrapper(round, fn || src.sf, src, call, `calls ${name}, which may be ${global}, ${why}`, hand);
     }
     return null;
   }
@@ -2721,10 +2749,9 @@ class RoutesAnalyzer {
       const prop = await this.propertyValue(e, path[0]);
       if (prop.value === null && !prop.ambiguous) return {};
       // A spread's type does not close it: an object with more properties than its type names may be given.
-      for (const p of e.properties) {
-        if (!ts.isSpreadAssignment(p) || !(await this.spreadMayDefine(p.expression, path[0], new Map(), 0))) continue;
-        spread = `, whose spread ${shown(p)} (line ${this.location(p, this.sourceOf(p)).line}) may pass \`${path[0]}\``;
-        break;
+      if (prop.value === null && prop.cause === "spread") {
+        const at = prop.spread;
+        spread = `, whose spread ${shown(at)} (line ${this.location(at, this.sourceOf(at)).line}) may pass \`${path[0]}\``;
       }
     }
     return { refuse: `passes ${shown(arg)} to ${label}${spread}, which may hand it another client than ${this.injectedLabel(path)}`, hand: true };
