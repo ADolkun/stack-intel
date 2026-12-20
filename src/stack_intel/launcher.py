@@ -39,7 +39,7 @@ from stack_intel import agent_json, problems, timings
 from stack_intel.code_paths import is_test_path
 from stack_intel.config import DEFAULT_LAUNCHER, INIT_COMMAND, Config
 from stack_intel.file_reads import read_regular_file
-from stack_intel.init_text import Item
+from stack_intel.init_text import Item, docs_url
 from stack_intel.newest_release import RECORD_PREFIX
 from stack_intel.repo_files import RepoFiles
 from stack_intel.terminal import progress
@@ -793,10 +793,11 @@ def evidence(root: Path, files: RepoFiles, config: Config | None) -> list[Eviden
     return [Evidence(rel, what) for rel, what in found.items()]
 
 
-UNLOCKED_NOTE = (
-    "The latest release's locked dependencies could not be installed, so stack-intel runs with current ones. "
-    "See https://github.com/ADolkun/stack-intel/blob/main/docs/install.md#when-the-locked-set-cannot-be-installed"
-)
+def unlocked_note() -> Item:
+    return Item(
+        "The latest release's locked dependencies could not be installed, so stack-intel runs with current ones.",
+        after=f"See {docs_url('install.md#when-the-locked-set-cannot-be-installed')}",
+    )
 
 
 @dataclass(frozen=True)
@@ -814,9 +815,9 @@ def choose(root: Path, files: RepoFiles, config: Config | None) -> Choice:
     run PyPI's latest release, not the build that ran ``init``."""
     if found := evidence(root, files, config):
         reason = Item(
-            "This repository already says how stack-intel runs, so init wires nothing that starts it:",
+            "this repository already runs stack-intel its own way, so init sets up nothing that starts it:",
             block=tuple(f"{item.rel}: {item.what}" for item in found),
-            after="Remove that and run init again to switch to init's launcher.",
+            after="To use init's stack-intel command instead, remove those and run init again.",
         )
         return Choice(None, reason)
     launcher = Launcher(python_for(root, config))
@@ -824,8 +825,14 @@ def choose(root: Path, files: RepoFiles, config: Config | None) -> Choice:
         proof = prove(launcher)
     if proof.error is not None:
         return Choice(
-            None, Item(f"the newest release does not start with uvx -p {launcher.python or BASE}: {proof.error}")
+            None,
+            Item(
+                f"the latest release does not start with uvx -p {launcher.python or BASE}, so init sets up nothing "
+                "that starts it:",
+                block=(proof.error,),
+                after="Fix that, then run init again.",
+            ),
         )
     if proof.unlocked:
-        return Choice(launcher, notes=(Item(UNLOCKED_NOTE),))
+        return Choice(launcher, notes=(unlocked_note(),))
     return Choice(launcher)

@@ -1167,7 +1167,7 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     routes = len(proven.model.routes) if proven.model is not None else 0
     layout = f"package {config.package}" if config.package else "no package"
     evidence = ", ".join(sorted({ref.where for ref in refs if _runs(ref, proven, refs)}))
-    detail = f"{proven.file}, {layout} · {routes} route{'' if routes == 1 else 's'} · run by {evidence}"
+    detail = (f"{proven.file}, {layout} · {routes} route{'' if routes == 1 else 's'} · run by {evidence}",)
     proven_notes = (proven.lock_note,) if proven.lock_note is not None else ()
     return Row(LABEL, Proven(config), _place_backend, detail, proven_notes), proven
 
@@ -1209,7 +1209,7 @@ def detect_backend(survey: Survey) -> Iterable[Row[Any]]:
         lines = (f'Add route_prefixes = ["{prefix}"] to [docs] by hand if that is right.',)
         yield Row(PREFIXES_LABEL, LeftOut(reason), _place_prefixes, lines=lines)
         return
-    yield Row(PREFIXES_LABEL, Proven((prefix,)), _place_prefixes, "every route is included under it")
+    yield Row(PREFIXES_LABEL, Proven((prefix,)), _place_prefixes, ("every route is included under it",))
 
 
 __all__ = ["LABEL", "PREFIXES_LABEL", "describe", "describe_prefixes", "detect_backend"]

@@ -174,8 +174,7 @@ def _described(label: str, config: Config) -> str:
 
 
 def _details(row: Row[Any]) -> tuple[Item, ...]:
-    """A row's detail, one line per part; a detector joins its parts with ``; ``."""
-    return tuple(Item(part) for part in row.detail.split("; ")) if row.detail else ()
+    return tuple(Item(line) for line in row.detail)
 
 
 def detected_tables(rows: Sequence[Row[Any]], base: Config, *, verbose: bool = False) -> list[Table]:

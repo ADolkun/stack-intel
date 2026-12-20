@@ -106,14 +106,14 @@ def test_a_rows_verbose_detail_is_one_line_per_part() -> None:
         "clients",
         LeftOut("none matches"),
         lambda config, value: config,
-        "fetch: 2 calls, 2 match a route; apiJson (web/src/api.ts): 1 call, 1 match a route",
+        ("fetch: 2 calls, 2 match a route", "apiJson (web/src/api.ts): 1 call; 1 match a route"),
     )
     base = parse_config('[agents]\nlauncher = "stack-intel"\n')
     assert texts(init_output.detected_tables([row], base)) == []
     shown = init_output.detected_tables([row], base, verbose=True)
     assert texts(shown) == [
         "fetch: 2 calls, 2 match a route",
-        "apiJson (web/src/api.ts): 1 call, 1 match a route",
+        "apiJson (web/src/api.ts): 1 call; 1 match a route",
     ]
 
 
@@ -302,12 +302,11 @@ Not set up
                  uvx -p 3.14 'stack-intel[locked]@latest' doc-check
 
 Wrote 9 files
-  .stack-intel/            config.toml, init.toml, agent-card.md (agent card),
-                           agent-card-subagent.json (agent card), generated.toml (record of the
-                           generated text)
-  AGENTS.md                new, with routing block
-  .mcp.json                new, with stack-intel server
-  .claude/settings.json    new, with 4 hooks
+  .stack-intel/            config.toml, init.toml, agent-card.md, agent-card-subagent.json,
+                           generated.toml
+  AGENTS.md                new, with the routing block
+  .mcp.json                new, with stack-intel MCP server
+  .claude/settings.json    new, with 4 agent hooks
   .pre-commit-config.yaml  stack-intel's git hooks added
 
 Docs check: no problems (3 docs, 2 agent files)
@@ -318,11 +317,10 @@ Next
   2. Turn on the git hooks in this clone and in each teammate's:
        pre-commit install --hook-type pre-commit --hook-type pre-push
      Each push then also runs the other pre-commit hooks whose stages include pre-push or are unset.
-  3. GitHub Copilot CLI runs the hooks in .claude/settings.json (release 1.0.115 or later) and
-     starts the stack-intel MCP server in .mcp.json
-     once you trust this folder: trust it when Copilot CLI asks at the start of a session.
-  4. Claude Code: approve the stack-intel MCP server when it asks (until then `claude mcp list`
-     shows it pending).
+  3. In GitHub Copilot CLI, trust this folder when it asks at the start of a session.
+     It then runs the agent hooks (release 1.0.115 or later) and starts the stack-intel MCP server.
+  4. In Claude Code, approve the stack-intel MCP server when it asks.
+     Until then, claude mcp list shows it as pending.
 """
 
 
@@ -347,12 +345,11 @@ Detected
             Found fetch in web/src/api.ts:1
 
 Wrote 11 files
-  .stack-intel/                      config.toml, init.toml, agent-card.md (agent card),
-                                     agent-card-subagent.json (agent card), generated.toml (record
-                                     of the generated text), lefthook.yml
-  AGENTS.md                          new, with routing block
-  .mcp.json                          new, with stack-intel server
-  .claude/settings.json              new, with 4 hooks
+  .stack-intel/                      config.toml, init.toml, agent-card.md,
+                                     agent-card-subagent.json, generated.toml, lefthook.yml
+  AGENTS.md                          new, with the routing block
+  .mcp.json                          new, with stack-intel MCP server
+  .claude/settings.json              new, with 4 agent hooks
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
 The git hooks are on in this clone (init ran lefthook install).
@@ -369,11 +366,10 @@ Next
      Until then, the docs check does not check route mentions and no frontend client is proven.
   2. Review and commit what init wrote:
        git status
-  3. GitHub Copilot CLI runs the hooks in .claude/settings.json (release 1.0.115 or later) and
-     starts the stack-intel MCP server in .mcp.json
-     once you trust this folder: trust it when Copilot CLI asks at the start of a session.
-  4. Claude Code: approve the stack-intel MCP server when it asks (until then `claude mcp list`
-     shows it pending).
+  3. In GitHub Copilot CLI, trust this folder when it asks at the start of a session.
+     It then runs the agent hooks (release 1.0.115 or later) and starts the stack-intel MCP server.
+  4. In Claude Code, approve the stack-intel MCP server when it asks.
+     Until then, claude mcp list shows it as pending.
 """
 
 
@@ -433,12 +429,11 @@ Detected
             Found fetch in web/src/api.ts:1
 
 Would write 11 files
-  .stack-intel/                      config.toml, init.toml, agent-card.md (agent card),
-                                     agent-card-subagent.json (agent card), generated.toml (record
-                                     of the generated text), lefthook.yml
-  AGENTS.md                          new, with routing block
-  .mcp.json                          new, with stack-intel server
-  .claude/settings.json              new, with 4 hooks
+  .stack-intel/                      config.toml, init.toml, agent-card.md,
+                                     agent-card-subagent.json, generated.toml, lefthook.yml
+  AGENTS.md                          new, with the routing block
+  .mcp.json                          new, with stack-intel MCP server
+  .claude/settings.json              new, with 4 agent hooks
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
 
@@ -477,12 +472,11 @@ Detected
             Found fetch in web/src/api.ts:1
 
 Would write 11 files
-  .stack-intel/                      config.toml, init.toml, agent-card.md (agent card),
-                                     agent-card-subagent.json (agent card), generated.toml (record
-                                     of the generated text), lefthook.yml
-  AGENTS.md                          new, with routing block
-  .mcp.json                          new, with stack-intel server
-  .claude/settings.json              new, with 4 hooks
+  .stack-intel/                      config.toml, init.toml, agent-card.md,
+                                     agent-card-subagent.json, generated.toml, lefthook.yml
+  AGENTS.md                          new, with the routing block
+  .mcp.json                          new, with stack-intel MCP server
+  .claude/settings.json              new, with 4 agent hooks
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
 
@@ -527,12 +521,11 @@ Not set up
                  uvx -p 3.14 'stack-intel[locked]@latest' doc-check
 
 Wrote 9 files
-  .stack-intel/            config.toml, init.toml, agent-card.md (agent card),
-                           agent-card-subagent.json (agent card), generated.toml (record of the
-                           generated text)
-  AGENTS.md                new, with routing block
-  .mcp.json                new, with stack-intel server
-  .claude/settings.json    new, with 4 hooks
+  .stack-intel/            config.toml, init.toml, agent-card.md, agent-card-subagent.json,
+                           generated.toml
+  AGENTS.md                new, with the routing block
+  .mcp.json                new, with stack-intel MCP server
+  .claude/settings.json    new, with 4 agent hooks
   .pre-commit-config.yaml  stack-intel's git hooks added
 
 Docs check: 12 problems (3 docs, 2 agent files)
@@ -558,11 +551,10 @@ Next
   3. Turn on the git hooks in this clone and in each teammate's:
        pre-commit install --hook-type pre-commit --hook-type pre-push
      Each push then also runs the other pre-commit hooks whose stages include pre-push or are unset.
-  4. GitHub Copilot CLI runs the hooks in .claude/settings.json (release 1.0.115 or later) and
-     starts the stack-intel MCP server in .mcp.json
-     once you trust this folder: trust it when Copilot CLI asks at the start of a session.
-  5. Claude Code: approve the stack-intel MCP server when it asks (until then `claude mcp list`
-     shows it pending).
+  4. In GitHub Copilot CLI, trust this folder when it asks at the start of a session.
+     It then runs the agent hooks (release 1.0.115 or later) and starts the stack-intel MCP server.
+  5. In Claude Code, approve the stack-intel MCP server when it asks.
+     Until then, claude mcp list shows it as pending.
 """
 
 
@@ -663,22 +655,23 @@ Detected
 
 Not set up
   MCP server, agent hooks, git hooks
-    the newest release does not start with uvx -p 3.14: uv or uvx is not on PATH (install uv:
-    https://docs.astral.sh/uv/)
+    the latest release does not start with uvx -p 3.14, so init sets up nothing that starts it:
+      uv or uvx is not on PATH (install uv: https://docs.astral.sh/uv/)
+    Fix that, then run init again.
   CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
                CI, run:
                  stack-intel doc-check
 
 Wrote 6 files
-  .stack-intel/  config.toml, init.toml, agent-card.md (agent card), agent-card-subagent.json (agent
-                 card), generated.toml (record of the generated text)
-  AGENTS.md      new, with routing block
+  .stack-intel/  config.toml, init.toml, agent-card.md, agent-card-subagent.json, generated.toml
+  AGENTS.md      new, with the routing block
 
 Docs check: no problems (3 docs, 1 agent file)
 
 Worth a look
   [agents] in .stack-intel/config.toml has no launcher, so the routing block and the cards run
-  `stack-intel` from PATH; set launcher to the command this repository runs stack-intel with.
+  stack-intel from PATH.
+  Set launcher to the command this repository runs stack-intel with.
 
 Next
   Review and commit what init wrote:
@@ -704,8 +697,8 @@ def test_a_refusal_before_anything_is_written(with_toolchain: Path, capsys: pyte
     assert code == 2 and snapshot(repo) == before
     assert out == "stack-intel <version> · <repo>\n"
     assert err == (
-        "stack-intel init: AGENTS.md: the routing block's markers added at its end would not be a region "
-        "(does it end inside a code fence or an HTML block?); close it, then run init again\n"
+        "stack-intel init: AGENTS.md: the routing block added at its end would not read as a generated block; "
+        "the file may end inside an open code fence or HTML block. Close it, then run init again.\n"
         "stack-intel init: nothing was written\n"
     )
 
@@ -960,12 +953,11 @@ With your choice
   clients   fetch
 
 Will write 11 files
-  .stack-intel/                      config.toml, init.toml, agent-card.md (agent card),
-                                     agent-card-subagent.json (agent card), generated.toml (record
-                                     of the generated text), lefthook.yml
-  AGENTS.md                          new, with routing block
-  .mcp.json                          new, with stack-intel server
-  .claude/settings.json              new, with 4 hooks
+  .stack-intel/                      config.toml, init.toml, agent-card.md,
+                                     agent-card-subagent.json, generated.toml, lefthook.yml
+  AGENTS.md                          new, with the routing block
+  .mcp.json                          new, with stack-intel MCP server
+  .claude/settings.json              new, with 4 agent hooks
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
 Write these files? [Y/n] y
@@ -982,11 +974,10 @@ Worth a look
 Next
   1. Review and commit what init wrote:
        git status
-  2. GitHub Copilot CLI runs the hooks in .claude/settings.json (release 1.0.115 or later) and
-     starts the stack-intel MCP server in .mcp.json
-     once you trust this folder: trust it when Copilot CLI asks at the start of a session.
-  3. Claude Code: approve the stack-intel MCP server when it asks (until then `claude mcp list`
-     shows it pending).
+  2. In GitHub Copilot CLI, trust this folder when it asks at the start of a session.
+     It then runs the agent hooks (release 1.0.115 or later) and starts the stack-intel MCP server.
+  3. In Claude Code, approve the stack-intel MCP server when it asks.
+     Until then, claude mcp list shows it as pending.
 """
 
 
@@ -1035,12 +1026,12 @@ Detected
 Would write 11 files
   .stack-intel/config.toml               new
   .stack-intel/init.toml                 new
-  AGENTS.md                              new, with routing block
-  .stack-intel/agent-card.md             new, with agent card
-  .stack-intel/agent-card-subagent.json  new, with agent card
-  .stack-intel/generated.toml            new, with record of the generated text
-  .mcp.json                              new, with stack-intel server
-  .claude/settings.json                  new, with 4 hooks
+  AGENTS.md                              new, with the routing block
+  .stack-intel/agent-card.md             new
+  .stack-intel/agent-card-subagent.json  new
+  .stack-intel/generated.toml            new
+  .mcp.json                              new, with stack-intel MCP server
+  .claude/settings.json                  new, with 4 agent hooks
   .stack-intel/lefthook.yml              new
   lefthook.yml                           new
   .github/workflows/stack-intel.yml      new
@@ -1070,3 +1061,51 @@ def test_a_dry_run_with_verbose_adds_the_details_and_each_candidate_as_toml(
     code, out, err = run(repo, capsys, "--dry-run", "--verbose")
     assert code == 0
     assert re.sub(r"node \d[\d.]*", "node <version>", out) == VERBOSE
+
+
+UPGRADE = """\
+stack-intel <version> · <repo>
+
+Using .stack-intel/config.toml
+  docs      README.md, docs/**/*.md
+  backend   api.main:app
+  frontend  web/ · Next.js app pages
+  clients   fetch
+
+Not set up
+  CI workflow  not a GitHub repository (no .github/workflows/ and no github.com remote). In another
+               CI, run:
+                 uvx -p 3.14 'stack-intel[locked]@latest' doc-check
+
+Wrote 9 files
+  .stack-intel/            init.toml (from 1.0.0 to 1.1.0), config.toml ([agents] launcher),
+                           agent-card.md, agent-card-subagent.json, generated.toml
+  AGENTS.md                the routing block
+  .mcp.json                stack-intel command updated
+  .claude/settings.json    stack-intel command updated
+  .pre-commit-config.yaml  stack-intel command updated
+
+Docs check: no problems (3 docs, 2 agent files)
+
+Next
+  1. Review and commit what init wrote:
+       git status
+  2. Turn on the git hooks in this clone and in each teammate's:
+       pre-commit install --hook-type pre-commit --hook-type pre-push
+     Each push then also runs the other pre-commit hooks whose stages include pre-push or are unset.
+"""
+
+
+def test_an_upgrade_that_rewrites_the_launchers(
+    with_toolchain: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A repository set up by a release whose launchers asked for Python 3.13, then ``init`` of the next release."""
+    python_for = launcher.python_for
+    monkeypatch.setattr(launcher, "python_for", lambda root, config: "3.13")
+    repo = notes_app(with_toolchain / "notes-app")
+    assert run(repo, capsys, "--yes")[0] == 0
+    monkeypatch.setattr(launcher, "python_for", python_for)
+    monkeypatch.setattr(launcher, "running_version", lambda: "1.1.0")
+    code, out, err = run(repo, capsys, "--yes")
+    assert code == 0
+    assert out == UPGRADE

@@ -49,14 +49,14 @@ type Finding[T] = Proven[T] | LeftOut[T] | Absent
 
 @dataclass(frozen=True)
 class Row[T]:
-    """One table, or one part of one. ``detail``: what was found, shown with ``--verbose``. ``lines``: the
-    evidence shown under the row. ``notes``: facts shown under Worth a look. ``place(config, value)``:
+    """One table, or one part of one. ``detail``: what was found, a line per part, shown with ``--verbose``.
+    ``lines``: the evidence shown under the row. ``notes``: facts shown under Worth a look. ``place(config, value)``:
     ``config`` with ``value`` in it."""
 
     label: str
     finding: Finding[T]
     place: Callable[[Config, T], Config]
-    detail: str = ""
+    detail: tuple[str, ...] = ()
     notes: tuple[Item, ...] = ()
     lines: tuple[str, ...] = ()
 
@@ -173,7 +173,7 @@ def detect_docs(survey: Survey) -> Iterable[Row[DocsConfig]]:
         return
     count = sum(1 for rel in paths if is_markdown(rel) and matches_any(rel, scope))
     docs = DocsConfig(scope=tuple(scope), route_prefixes=(), reachability=None, rules=(), ignore=())
-    detail = f"{count} Markdown file{'' if count == 1 else 's'} in scope"
+    detail = (f"{count} Markdown file{'' if count == 1 else 's'} in scope",)
     yield Row("docs", Proven(docs), _place_docs, detail, tuple(notes))
 
 

@@ -153,8 +153,8 @@ def _not_seen(setup: Setup, rel: str) -> Item:
     if path.is_dir() and not path.is_symlink():
         return Item(f"{rel} is a directory, not an instruction file, so init left it alone.")
     return Item(
-        f"{rel} is ignored by git, so init does not write it. While it exists, Claude Code does not read "
-        f"{AGENTS_REL} on this machine unless {rel} imports it (@{AGENTS_REL})."
+        f"{rel} is ignored by git, so init does not write it.",
+        after=f"While it exists, Claude Code on this machine reads {AGENTS_REL} only if {rel} imports it with @{AGENTS_REL}.",
     )
 
 
@@ -171,8 +171,8 @@ def _claude_notes(setup: Setup, targets: Sequence[str]) -> None:
     ):
         setup.notes.append(
             Item(
-                f"{CLAUDE_LOCAL} stops Claude Code reading {AGENTS_REL} for whoever has it; add @{AGENTS_REL} to "
-                "it, and teammates with one of their own do the same."
+                f"{CLAUDE_LOCAL} stops Claude Code from reading {AGENTS_REL} for whoever has it.",
+                after=f"Add @{AGENTS_REL} to it; teammates with their own {CLAUDE_LOCAL} do the same.",
             )
         )
 
@@ -192,10 +192,10 @@ def _agents_marked(setup: Setup) -> list[Change]:
         _check_regions(rel, new)
         if not _has_region(rel, new):
             raise Stop(
-                f"{rel}: the routing block's markers added at its end would not be a region (does it end "
-                "inside a code fence or an HTML block?); close it, then run init again"
+                f"{rel}: the routing block added at its end would not read as a generated block; the file may end "
+                "inside an open code fence or HTML block. Close it, then run init again."
             )
-        changes.append(Change(rel, new, "routing block"))
+        changes.append(Change(rel, new, "the routing block"))
     _claude_notes(setup, targets)
     copilot = ".github/copilot-instructions.md"
     if any(
@@ -270,8 +270,9 @@ def _agents_config(setup: Setup) -> list[Change]:
         if setup.launcher is None:
             setup.notes.append(
                 Item(
-                    f"[agents] in {CONFIG_REL} has no launcher, so the routing block and the cards run "
-                    "`stack-intel` from PATH; set launcher to the command this repository runs stack-intel with."
+                    f"[agents] in {CONFIG_REL} has no launcher, so the routing block and the cards run stack-intel "
+                    "from PATH.",
+                    after="Set launcher to the command this repository runs stack-intel with.",
                 )
             )
         if text is None:
@@ -284,8 +285,9 @@ def _agents_config(setup: Setup) -> list[Change]:
     if launcher.parse(agents.launcher) is None:
         setup.notes.append(
             Item(
-                f"[agents] in {CONFIG_REL} has no launcher, so the routing block and the cards run `stack-intel` "
-                f'from PATH. To run the release init proved, add: launcher = "{proved}"'
+                f"[agents] in {CONFIG_REL} has no launcher, so the routing block and the cards run stack-intel "
+                "from PATH. To run the release init proved, add:",
+                block=(f'launcher = "{proved}"',),
             )
         )
         return []
@@ -304,7 +306,8 @@ def _agents_config(setup: Setup) -> list[Change]:
     if new is None or not same:
         setup.notes.append(
             Item(
-                f'Set launcher = "{proved}" and tools = "{tools}" in [agents] of {CONFIG_REL}; init could not edit it.'
+                f"init could not edit [agents] in {CONFIG_REL}. Set these there:",
+                block=(f'launcher = "{proved}"', f'tools = "{tools}"'),
             )
         )
         return []
@@ -320,7 +323,7 @@ def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[
     try:
         config = parse_config(text.removeprefix("\ufeff")) if text is not None else setup.config
     except ConfigError as exc:
-        setup.notes.append(Item(f"Routing block and cards not written: {exc}"))
+        setup.notes.append(Item(f"The routing block and the cards are not written: {exc}"))
         return list(marked)
     python = setup.files.has_python
     generated = agent_card.generated(config, python=python)
@@ -359,8 +362,10 @@ def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[
         targets.add(target)
         new, kinds = doc_sync.generated_regions(rel, current, generated, bodies, unavailable)
         if new != before:
-            what = ", ".join("routing block" if kind == agent_card.ROUTING_KIND else f"{kind} region" for kind in kinds)
-            filled.append(Change(rel, new, what or "routing block"))
+            what = ", ".join(
+                "the routing block" if kind == agent_card.ROUTING_KIND else f"{kind} region" for kind in kinds
+            )
+            filled.append(Change(rel, new, what or "the routing block"))
     setup.notes.extend(
         Item(f"{gap.rel}:{gap.line}: {gap.kind} region not generated: {gap.reason}") for gap in unavailable
     )
@@ -372,8 +377,8 @@ def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[
         setup.notes.extend(Item(warning) for warning in doc_sync.budget_warnings(config, python))
     return [
         *filled,
-        *(Change(rel, card, "agent card") for rel, card in generated.files),
-        Change(generated_record.RECORD_REL, generated_record.render(entries), "record of the generated text"),
+        *(Change(rel, card) for rel, card in generated.files),
+        Change(generated_record.RECORD_REL, generated_record.render(entries)),
     ]
 
 

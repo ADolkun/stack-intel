@@ -67,3 +67,13 @@ def test_every_page_and_anchor_the_sources_link_to_exists() -> None:
         if anchor:
             anchors = markdown_facts.parse_markdown(doc.read_text("utf-8")).anchors
             assert markdown_facts.match_anchor(anchor, anchors), f"{link}: docs/{page} has no anchor {anchor}"
+
+
+def test_no_source_file_but_init_text_holds_a_docs_url() -> None:
+    holders = [
+        path.name
+        for path in sorted((ROOT / "src" / "stack_intel").glob("*.py"))
+        if path.name != "init_text.py"
+        and re.search(r"github\.com/[^/\s\"']+/[^/\s\"']+/blob/", path.read_text("utf-8"))
+    ]
+    assert holders == []

@@ -384,7 +384,7 @@ def _place_frontend(config: Config, frontend: FrontendConfig) -> Config:
     return replace(config, frontend=frontend)
 
 
-def _detail(frontend: FrontendConfig, toolchain: ts_bridge.Toolchain) -> str:
+def _detail(frontend: FrontendConfig, toolchain: ts_bridge.Toolchain) -> tuple[str, ...]:
     parts = [frontend.tsconfig]
     if frontend.lockfile is not None:
         parts.append(frontend.lockfile)
@@ -392,7 +392,7 @@ def _detail(frontend: FrontendConfig, toolchain: ts_bridge.Toolchain) -> str:
         parts.append(f"public files {frontend.pages.public_dir}/")
     if toolchain.available:
         parts.append(f"{toolchain.runtime_kind} {toolchain.runtime_version}")
-    return " · ".join(parts)
+    return (" · ".join(parts),)
 
 
 def _not_the_frontend(survey: Survey, directory: str, manifests: Iterable[str]) -> str | None:
@@ -1037,7 +1037,7 @@ def _clients_row(
         ]
         tail = "".join(f", {part}" for part in rest)
         shown.append(f"{label}{place}: {_calls(tally.calls)}, {tally.exact} match a route{tail}")
-    return Row(CLIENTS_LABEL, Proven(tuple(kept)), _place_clients, "; ".join(shown), lines=tuple(dropped))
+    return Row(CLIENTS_LABEL, Proven(tuple(kept)), _place_clients, tuple(shown), lines=tuple(dropped))
 
 
 def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:

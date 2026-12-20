@@ -1136,7 +1136,7 @@ def test_a_reformatted_workflow_still_upgrades_with_every_piece(
     capsys.readouterr()
     assert init(repo) == 0
     out = capsys.readouterr().out
-    assert "already says how stack-intel runs" not in out
+    assert "already runs stack-intel its own way" not in out
     assert "git-hooks:" not in out and "  ci:" not in out
     assert read(repo, WORKFLOW) == reformatted.replace("-p 3.14", "-p 3.15").replace(
         "--python-version 3.14", "--python-version 3.15"
@@ -1236,7 +1236,7 @@ def test_a_file_an_older_template_wrote_without_p_is_inits_and_gains_it(
     capsys.readouterr()
     assert init(repo) == 0
     out = capsys.readouterr().out
-    assert "already says how stack-intel runs" not in out and "was edited" not in out
+    assert "already runs stack-intel its own way" not in out and "was edited" not in out
     assert read(repo, WORKFLOW) == wiring_git.workflow_text(L, "main")
     assert read(repo, OURS) == wiring_git.hooks_text(L)
     assert f"-p {launcher.BASE} " in read(repo, rel)

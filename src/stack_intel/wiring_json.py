@@ -40,14 +40,14 @@ COPILOT_HOOKS = "1.0.115"
 SETTINGS = agent_json.SETTINGS
 LOCAL_SETTINGS = ".claude/settings.local.json"
 APPROVE = Item(
-    "Claude Code: approve the stack-intel MCP server when it asks (until then `claude mcp list` shows it pending)."
+    "In Claude Code, approve the stack-intel MCP server when it asks.",
+    after="Until then, claude mcp list shows it as pending.",
 )
 CARD_COMMAND = f'cat "$CLAUDE_PROJECT_DIR/{CARD_SUBAGENT}" 2>/dev/null; exit 0'
 # Every launcher in an entry is moved to this one before entries are compared, so its ``-p``, and the release
 # an earlier one named, do not make it differ from a template.
 _REFERENCE = Launcher()
-_ADDED = "stack-intel server"
-_HOOKS_ADDED = "hooks"
+_ADDED = "stack-intel MCP server"
 # The command named in a server's command line; not a path such as ``.stack-intel/requirements.txt``.
 _HOOK_RUN = re.compile(r"(?<![\w-])hook[ \t]+(?:session-start|post-edit|stop|route-context)(?![\w-])")
 _COMMAND = re.compile(r"(?<![\w./-])stack-intel(?![\w/-])")
@@ -193,7 +193,7 @@ def _moved(rel: str, before: str | None, at: Launcher) -> _Edit:
     file is an empty object."""
     text = before if before is not None and before.strip() else "{}\n"
     new = launcher.move(text, at)
-    return _Edit(rel, before, new, ["launcher moved"] if new != text else [])
+    return _Edit(rel, before, new, ["stack-intel command updated"] if new != text else [])
 
 
 def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kind: str, label: str) -> None:
@@ -380,54 +380,46 @@ def _claude_step(setup: Setup, at: Launcher, copilot: str | None, in_copilot: bo
     again = f"{launcher.UPGRADE} --add mcp"
     claude = setup.text(agent_json.CLAUDE_MCP)
     if claude is not None:
-        head = (
-            f"init could not add the stack-intel server to {agent_json.CLAUDE_MCP} (see Notes), the only file "
-            "Claude Code reads MCP servers from."
-        )
-        each = "each person adds it once per clone, from the repository root:"
+        after = f"Or fix {agent_json.CLAUDE_MCP} and run {again}."
         if _servers_unloaded(_parsed(claude)):
-            return Item(f"{head} Until its key is renamed (the step above), {each}", block=(command,))
-        return Item(f"{head} Fix it, then run:", block=(again,), after=f"Or {each}\n  {command}")
+            after = "Or rename its servers key to mcpServers as the step above says."
+        return Item(
+            f"Claude Code reads MCP servers only from {agent_json.CLAUDE_MCP}, and init could not add stack-intel "
+            "to it. Each person adds it once per clone, from the repository root:",
+            block=(command,),
+            after=after,
+        )
     if unread:
         why = (
-            f"Copilot CLI loads no server from {agent_json.COPILOT_MCP} while it has VS Code's `servers` key, so "
-            "init added the stack-intel server to neither file"
+            f"Copilot CLI loads no server from {agent_json.COPILOT_MCP} while it has VS Code's servers key, so "
+            "init added stack-intel to neither file"
         )
-        move = f"into a {agent_json.CLAUDE_MCP}, under `mcpServers`, which both read"
+        move = f"into a {agent_json.CLAUDE_MCP}, under mcpServers, which both read"
     else:
         where = (
-            f"so the stack-intel server is in {agent_json.COPILOT_MCP} and init created no {agent_json.CLAUDE_MCP}"
+            f"so stack-intel is in {agent_json.COPILOT_MCP} and init created no {agent_json.CLAUDE_MCP}"
             if in_copilot
-            else f"and init could not add the stack-intel server to {agent_json.COPILOT_MCP} (see Notes)"
+            else f"and init could not add stack-intel to {agent_json.COPILOT_MCP}"
         )
         why = f"Copilot CLI ignores {agent_json.COPILOT_MCP} where a {agent_json.CLAUDE_MCP} sits beside it, {where}"
         move = f"into a {agent_json.CLAUDE_MCP}, which both read"
     return Item(
-        f"Claude Code reads MCP servers only from {agent_json.CLAUDE_MCP}, and {why}. For Claude Code, each person "
-        "adds it once per clone, from the repository root:",
+        f"Claude Code reads MCP servers only from {agent_json.CLAUDE_MCP}, and {why}. Each person adds stack-intel "
+        "once per clone, from the repository root:",
         block=(command,),
-        after=f"Or move the servers of {agent_json.COPILOT_MCP} {move}, delete {agent_json.COPILOT_MCP}, and run:\n"
-        f"  {again}",
+        after=f"Or move the servers of {agent_json.COPILOT_MCP} {move}, delete it, and run {again}.",
     )
 
 
 def _bare_claude(setup: Setup, at: Launcher, text: str | None) -> None:
-    """The note and the way for Claude Code when ``.mcp.json`` is a bare map of servers, which Copilot CLI
-    loads and Claude Code does not; ``init`` keeps the team's servers where Copilot CLI finds them."""
-    rel = agent_json.CLAUDE_MCP
-    setup.notes.append(
-        Item(
-            f"{rel}: Claude Code loads none of its servers until they are under `mcpServers`: it reads no bare map "
-            "of servers, which Copilot CLI does."
-        )
-    )
+    """The way for Claude Code when ``.mcp.json`` is a bare map of servers, which Copilot CLI loads and Claude
+    Code does not; ``init`` keeps the team's servers where Copilot CLI finds them."""
     setup.next_steps.append(
         Item(
-            f"Claude Code loads no server from {rel} while its servers are at the top level (see Notes). Until they "
-            "are under `mcpServers`, each person adds stack-intel once per clone, from the repository root:",
+            f"Claude Code loads no server from {agent_json.CLAUDE_MCP} while its servers are at the top level, "
+            "which only Copilot CLI reads. Each person adds stack-intel once per clone, from the repository root:",
             block=(_add_line(at, MCP_FILES[0], text),),
-            after=f"Or put the servers of {rel} in an `mcpServers` object, which both read, and run:\n"
-            f"  {launcher.UPGRADE} --add mcp",
+            after=f"Or put the servers in an mcpServers object, which both read, and run {launcher.UPGRADE} --add mcp.",
         )
     )
 
@@ -438,20 +430,21 @@ def _parsed(text: str | None) -> object:
 
 
 def _ignored(setup: Setup, text: str) -> None:
-    """The note for a ``.github/mcp.json`` Copilot CLI ignores beside ``.mcp.json``, whatever it holds, and the
-    way to keep the servers it holds that are not ``init``'s."""
+    """The way to keep the servers a ``.github/mcp.json`` that Copilot CLI ignores beside ``.mcp.json`` holds that
+    are not ``init``'s. Without any, the note says it is ignored."""
     rel = _COPILOT.rel
-    setup.notes.append(
-        Item(
-            f"Copilot CLI ignores {rel}, since the repository root has a {agent_json.CLAUDE_MCP}, which Claude Code "
-            "and Copilot CLI both read; init left it as it is."
-        )
-    )
     if _team_servers(text):
         setup.next_steps.append(
             Item(
-                f"Copilot CLI ignores {rel} (see Notes): move its servers into {agent_json.CLAUDE_MCP} and delete "
-                f"{rel}."
+                f"Copilot CLI ignores {rel} because {agent_json.CLAUDE_MCP} is beside it. Move its servers into "
+                f"{agent_json.CLAUDE_MCP} and delete it."
+            )
+        )
+    else:
+        setup.notes.append(
+            Item(
+                f"Copilot CLI ignores {rel}, since the repository root has a {agent_json.CLAUDE_MCP}, which Claude "
+                "Code and Copilot CLI both read; init left it as it is."
             )
         )
 
@@ -473,17 +466,11 @@ def _readers(rel: str) -> str:
 
 
 def _servers_keyed(setup: Setup, rel: str) -> None:
-    """The note and the way back for a file keyed by ``servers``, which ``init`` leaves as it is."""
-    setup.notes.append(
-        Item(
-            f"{rel}: {_readers(rel)} no server from it: it has VS Code's `servers` key where they read `mcpServers`. "
-            "init did not add stack-intel to it."
-        )
-    )
+    """The way back for a file keyed by ``servers``, which ``init`` leaves as it is."""
     setup.next_steps.append(
         Item(
-            f"{_readers(rel)} no server from {rel}: put its servers in an `mcpServers` object in place of VS Code's "
-            "`servers` key, then run this, which adds stack-intel there:",
+            f"{_readers(rel)} no server from {rel}, because it has VS Code's servers key. Rename the key to "
+            "mcpServers, then run:",
             block=(f"{launcher.UPGRADE} --add mcp",),
         )
     )
@@ -506,17 +493,16 @@ def _beside_servers(setup: Setup, rel: str, plain: bool) -> None:
     earlier ``init`` left it: Copilot CLI loads the servers at its top level, stack-intel among them, and skips
     those under ``servers``. Once the key is renamed it loads only ``mcpServers``. ``plain``: the file is plain
     JSON, which ``init`` edits."""
-    head = f"Copilot CLI loads the servers at the top level of {rel} but none under its `servers` key (VS Code's). "
+    head = f"Copilot CLI loads the servers at the top level of {rel} but none under its servers key."
     if plain:
         step = Item(
-            head + "Rename that key to `mcpServers` and move any other server at the top level into it, then run "
-            "this, which moves stack-intel under it:",
+            f"{head} Rename that key to mcpServers and move the other top-level servers into it, then run:",
             block=(f"{launcher.UPGRADE} --add mcp",),
         )
     else:
         step = Item(
-            head + "Rename that key to `mcpServers` and move the servers at the top level, stack-intel's too, into "
-            "it by hand: init edits no file with comments or trailing commas."
+            f"{head} Rename that key to mcpServers and move every top-level server into it, stack-intel's too.",
+            after="init does not edit a file with comments or trailing commas.",
         )
     setup.next_steps.append(step)
 
@@ -704,8 +690,8 @@ class HooksPiece:
             elif _runs(local, hook):
                 setup.notes.append(
                     Item(
-                        f"{hook.event}: the hook is in {LOCAL_SETTINGS}, which is yours only, so init did not add "
-                        f"it to {SETTINGS}; teammates do not get it."
+                        f"The {hook.event} hook is in {LOCAL_SETTINGS}, which is yours only, so init did not add "
+                        f"it to {SETTINGS} and teammates do not get it."
                     )
                 )
             elif adding:
@@ -717,7 +703,7 @@ class HooksPiece:
         if added:
             setup.added_hooks = tuple(added)
             edit.what.append(
-                f"{len(HOOKS)} {_HOOKS_ADDED}" if len(added) == len(HOOKS) else f"{_HOOKS_ADDED}: {', '.join(added)}"
+                f"{len(HOOKS)} agent hooks" if len(added) == len(HOOKS) else f"agent hooks added: {', '.join(added)}"
             )
         return edit.change()
 
@@ -726,18 +712,19 @@ class HooksPiece:
 
 
 def copilot_step(setup: Setup) -> Item | None:
-    """What GitHub Copilot CLI needs to use what this run adds for it: the hooks in ``.claude/settings.json``,
-    which need a release, and the server in ``.mcp.json``, or in ``.github/mcp.json`` where no ``.mcp.json``
-    hides it. None when the run adds neither."""
+    """What GitHub Copilot CLI needs to use what this run adds for it: the agent hooks in
+    ``.claude/settings.json``, which need a release, and the stack-intel MCP server in ``.mcp.json``, or in
+    ``.github/mcp.json`` where no ``.mcp.json`` hides it. None when the run adds neither."""
     claude = agent_json.CLAUDE_MCP in setup.pending or setup.text(agent_json.CLAUDE_MCP) is not None
     read = agent_json.CLAUDE_MCP if claude else agent_json.COPILOT_MCP
+    from_file = f" from {read}" if read == agent_json.COPILOT_MCP else ""
     uses = [
-        *([f"runs the hooks in {SETTINGS} (release {COPILOT_HOOKS} or later)"] if setup.added_hooks else []),
-        *([f"starts the stack-intel MCP server in {read}"] if read in setup.added_servers else []),
+        *([f"runs the agent hooks (release {COPILOT_HOOKS} or later)"] if setup.added_hooks else []),
+        *([f"starts the stack-intel MCP server{from_file}"] if read in setup.added_servers else []),
     ]
     if not uses:
         return None
     return Item(
-        f"GitHub Copilot CLI {' and '.join(uses)}",
-        after="once you trust this folder: trust it when Copilot CLI asks at the start of a session.",
+        "In GitHub Copilot CLI, trust this folder when it asks at the start of a session.",
+        after=f"It then {' and '.join(uses)}.",
     )

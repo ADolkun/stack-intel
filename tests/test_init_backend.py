@@ -1243,7 +1243,7 @@ def test_a_task_or_runner_from_the_project_directory_proves_a_src_layout(isolate
     else:
         repo = src_layout_backend(isolated / "repo", SRC_TASKS[runner])
     assert proven(repo) == config("backend/src", "svc_api.main:app", "svc_api")
-    assert backend(repo).detail.endswith(f"run by {SRC_TASK_WHERE[runner]}")
+    assert backend(repo).detail[0].endswith(f"run by {SRC_TASK_WHERE[runner]}")
 
 
 SRC_LEFT_OUT = {
@@ -1420,7 +1420,7 @@ def test_an_image_running_the_venv_it_built_proves_the_src_layout(
     repo = venv_image(isolated / "repo", dockerfile, **extra)
     assert proven(repo) == config("src", "pkg.main:app", "pkg", "uv.lock")
     where = "compose.yaml (services.api.command)" if "compose.yaml" in extra else "Dockerfile:"
-    assert f"run by {where}" in backend(repo).detail
+    assert f"run by {where}" in backend(repo).detail[0]
 
 
 VENV_LEFT_OUT = {

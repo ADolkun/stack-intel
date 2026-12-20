@@ -407,7 +407,7 @@ def test_fetch_whose_calls_match_routes_is_kept(with_toolchain: Path) -> None:
     repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": FETCH})})
     row = clients(repo)
     assert row.finding == Proven((FETCH_CLIENT,))
-    assert row.detail == "fetch: 1 call, 1 match a route"
+    assert row.detail == ("fetch: 1 call, 1 match a route",)
 
 
 def test_an_instance_with_matching_calls_is_kept_and_a_stray_fetch_dropped(with_toolchain: Path) -> None:
@@ -525,7 +525,7 @@ def test_unconfirmed_calls_beside_a_library_router_need_most_calls_exact(
     row = clients(committed_repo(with_toolchain / "repo", files))
     if kept:
         assert row.finding == Proven((FETCH_CLIENT,))
-        assert row.detail == "fetch: 20 calls, 19 match a route, 1 have no route the analysis can confirm"
+        assert row.detail == ("fetch: 20 calls, 19 match a route, 1 have no route the analysis can confirm",)
     else:
         assert row.finding == LeftOut(
             "fetch: only 4 of its 5 API calls match a route exactly, under the 90% init requires"
@@ -537,7 +537,7 @@ def test_a_call_that_fetches_a_public_file_keeps_the_client(with_toolchain: Path
     files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source}), "web/public/config.json": "{}\n"}
     row = clients(committed_repo(with_toolchain / "repo", files))
     assert row.finding == Proven((FETCH_CLIENT,))
-    assert row.detail == "fetch: 2 calls, 1 match a route, 1 fetch a public file"
+    assert row.detail == ("fetch: 2 calls, 1 match a route, 1 fetch a public file",)
 
 
 def test_an_instance_whose_calls_all_fail_leaves_every_client_out(with_toolchain: Path) -> None:
@@ -1086,7 +1086,7 @@ def test_a_fetch_wrapper_is_written_as_a_call_client_and_fetch_dropped(with_tool
     repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
     row = clients(repo)
     assert row.finding == Proven((APIFETCH_CLIENT,))
-    assert row.detail == "apiFetch (web/src/api.ts, via fetch): 2 calls, 2 match a route"
+    assert row.detail == ("apiFetch (web/src/api.ts, via fetch): 2 calls, 2 match a route",)
     assert row.lines == ("fetch dropped: the route analysis finds no call of it in tracked files",)
 
 
@@ -1113,7 +1113,7 @@ def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolch
     assert row.finding == Proven(
         (ClientSpec(kind="call", module="web/src/api.ts", export="apiJson", url_arg=0, init_arg=1),)
     )
-    assert row.detail == "apiJson (web/src/api.ts, via apiRequest → fetch): 2 calls, 2 match a route"
+    assert row.detail == ("apiJson (web/src/api.ts, via apiRequest → fetch): 2 calls, 2 match a route",)
     assert row.lines == ("fetch dropped: the route analysis finds no call of it in tracked files",)
 
 
@@ -1139,7 +1139,7 @@ def test_a_chain_writes_its_outermost_wrapper(with_toolchain: Path) -> None:
     assert row.finding == Proven(
         (ClientSpec(kind="call", module="web/src/api.ts", export="apiJson", url_arg=0, init_arg=1),)
     )
-    assert row.detail == "apiJson (web/src/api.ts, via apiRequest → fetch): 2 calls, 2 match a route"
+    assert row.detail == ("apiJson (web/src/api.ts, via apiRequest → fetch): 2 calls, 2 match a route",)
 
 
 def test_a_chain_beside_direct_fetch_calls_keeps_the_inner_wrapper_for_its_own_fetch(with_toolchain: Path) -> None:
@@ -1149,8 +1149,9 @@ def test_a_chain_beside_direct_fetch_calls_keeps_the_inner_wrapper_for_its_own_f
     outer = replace(inner, export="apiJson")
     assert row.finding == Proven((FETCH_CLIENT, inner, outer))
     assert row.detail == (
-        "fetch: 1 call, 1 match a route; apiRequest (web/src/api.ts, via fetch): no calls of its own; the clients "
-        "that wrap it make them; apiJson (web/src/api.ts, via apiRequest → fetch): 2 calls, 2 match a route"
+        "fetch: 1 call, 1 match a route",
+        "apiRequest (web/src/api.ts, via fetch): no calls of its own; the clients that wrap it make them",
+        "apiJson (web/src/api.ts, via apiRequest → fetch): 2 calls, 2 match a route",
     )
 
 

@@ -21,7 +21,7 @@ from packaging.specifiers import SpecifierSet
 
 from stack_intel import launcher, repo_init, repo_wiring, ts_bridge
 from stack_intel.config import CONFIG_REL, parse_config
-from stack_intel.init_text import Item
+from stack_intel.init_text import Item, docs_url
 from stack_intel.launcher import Launcher
 from stack_intel.repo_files import list_repo_files
 
@@ -774,8 +774,8 @@ def proof_env(monkeypatch: pytest.MonkeyPatch, fake_uvx: Path, tmp_path: Path, *
 
 
 NOT_STARTED = (
-    "the newest release does not start with uvx -p 3.14: No solution found when resolving tool "
-    "dependencies: Because attrs==21.1.0 was yanked"
+    "the latest release does not start with uvx -p 3.14, so init sets up nothing that starts it: "
+    "No solution found when resolving tool dependencies: Because attrs==21.1.0 was yanked"
 )
 CHECKING = "stack-intel init: checking that the latest release starts (a first run downloads it)…"
 
@@ -833,7 +833,12 @@ def test_choose_notes_an_unlocked_proof(tmp_path: Path, monkeypatch: pytest.Monk
     choice = launcher.choose(repo, list_repo_files(repo), None)
     assert choice.launcher == L
     assert choice.reason is None
-    assert choice.notes == (Item(launcher.UNLOCKED_NOTE),)
+    assert choice.notes == (
+        Item(
+            "The latest release's locked dependencies could not be installed, so stack-intel runs with current ones.",
+            after=f"See {docs_url('install.md#when-the-locked-set-cannot-be-installed')}",
+        ),
+    )
 
 
 def test_choose_gives_one_reason_whose_block_is_the_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -842,9 +847,9 @@ def test_choose_gives_one_reason_whose_block_is_the_evidence(tmp_path: Path, mon
     choice = launcher.choose(repo, list_repo_files(repo), None)
     assert choice.launcher is None and choice.notes == ()
     assert choice.reason == Item(
-        "This repository already says how stack-intel runs, so init wires nothing that starts it:",
+        "this repository already runs stack-intel its own way, so init sets up nothing that starts it:",
         block=("requirements.txt: a requirement on stack-intel",),
-        after="Remove that and run init again to switch to init's launcher.",
+        after="To use init's stack-intel command instead, remove those and run init again.",
     )
 
 
@@ -1232,7 +1237,7 @@ def test_a_repository_with_its_own_launcher_still_records_setup(
     assert init(repo, "--yes") == 0
     out = capsys.readouterr().out
     assert (
-        "MCP server This repository already says how stack-intel runs, so init wires nothing that starts it:"
+        "MCP server this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
     ) in flat(out)
     assert ".stack-intel/requirements.txt: a requirements file that pins stack-intel" in flat(out)
     assert not (repo / ".mcp.json").exists() and not (tmp_path / "uvx.log").exists(), "nothing proved"

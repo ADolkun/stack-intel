@@ -124,11 +124,8 @@ def test_without_instruction_files_only_agents_md_is_created_and_the_check_is_cl
     assert agents_table(repo) == (L.text, "cli")
     for rel in agent_card.CARD_FILES:
         assert L.text in read(repo, rel)
-    assert "AGENTS.md new, with routing block" in flat(out)
-    assert (
-        "agent-card.md (agent card), agent-card-subagent.json (agent card), "
-        "generated.toml (record of the generated text)"
-    ) in flat(out)
+    assert "AGENTS.md new, with the routing block" in flat(out)
+    assert ("agent-card.md, agent-card-subagent.json, generated.toml") in flat(out)
     assert out.count("routing block") == 1
     assert out.count("generated.toml") == 1
     assert "Docs check: no problems" in out and "stale" not in out
@@ -143,13 +140,13 @@ def test_the_plan_names_the_cards_and_a_dry_run_writes_neither(
     assert init(repo, "--dry-run", "--verbose") == 0
     out = flat(capsys.readouterr().out)
     for rel in agent_card.CARD_FILES:
-        assert f"{rel} new, with agent card" in out
-    assert ".stack-intel/generated.toml new, with record of the generated text" in out
+        assert f"{rel} new" in out
+    assert ".stack-intel/generated.toml new" in out
     assert snapshot(repo) == before
     assert repo_init.main(["--repo-root", str(repo), "--verbose"]) == 2
     plan = flat(capsys.readouterr().out)
     for rel in agent_card.CARD_FILES:
-        assert f"{rel} new, with agent card" in plan
+        assert f"{rel} new" in plan
 
 
 def test_markers_are_appended_to_an_agents_md_keeping_its_bytes(
@@ -186,7 +183,7 @@ def test_a_claude_file_alone_gets_the_block_and_no_agents_md(
     out = set_up_twice(repo, capsys)
     assert read(repo, rel).startswith(f"# Claude\n\nRun the tests.\n\n{BEGIN}\n") and block_in(repo, rel)
     assert not (repo / "AGENTS.md").exists() and no_import(repo)
-    assert f"{rel} routing block" in flat(out)
+    assert f"{rel} the routing block" in flat(out)
 
 
 @pytest.mark.parametrize(
@@ -231,7 +228,7 @@ def test_a_claude_local_md_is_never_written_and_its_effect_is_noted(
     out = set_up_twice(repo, capsys)
     assert read(repo, "CLAUDE.local.md") == "# Mine\n"
     assert block_in(repo, "AGENTS.md") and not (repo / "CLAUDE.md").exists()
-    assert "CLAUDE.local.md stops Claude Code reading AGENTS.md for whoever has it" in out
+    assert "CLAUDE.local.md stops Claude Code from reading AGENTS.md for whoever has it" in out
 
 
 @pytest.mark.parametrize("hidden", ["ignored", "directory"])
@@ -269,7 +266,9 @@ def test_an_unclosed_code_fence_refuses_the_run(
     before = snapshot(repo)
     assert init(repo) == 2
     assert snapshot(repo) == before
-    assert "AGENTS.md: the routing block's markers added at its end would not be a region" in capsys.readouterr().err
+    assert (
+        "AGENTS.md: the routing block added at its end would not read as a generated block" in capsys.readouterr().err
+    )
 
 
 def test_skip_agents_writes_no_agent_file(release: Release, tmp_path: Path) -> None:
@@ -322,7 +321,7 @@ def test_a_foreign_launcher_is_kept(release: Release, tmp_path: Path, capsys: py
     assert read(repo, CONFIG_REL) == config
     assert release.proved == []
     assert own in read(repo, "AGENTS.md") and own in read(repo, agent_card.CARD_SESSION)
-    assert "This repository already says how stack-intel runs" in flat(out)
+    assert "This repository already runs stack-intel its own way" in flat(out)
 
 
 def test_an_upgrade_moves_the_launcher_and_syncs_the_block_and_cards(
@@ -366,7 +365,7 @@ def test_a_dry_run_writes_no_agent_file(release: Release, tmp_path: Path, capsys
     before = snapshot(repo)
     assert repo_init.main(["--repo-root", str(repo), "--dry-run"]) == 0
     assert snapshot(repo) == before
-    assert "AGENTS.md new, with routing block" in flat(capsys.readouterr().out)
+    assert "AGENTS.md new, with the routing block" in flat(capsys.readouterr().out)
 
 
 @pytest.mark.parametrize(
