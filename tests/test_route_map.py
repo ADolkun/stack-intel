@@ -3584,6 +3584,18 @@ def test_an_uncalled_untyped_reference_follows_the_same_rule(scan_tree) -> None:
     assert [p.file for p in unparsed(private, "client_not_resolved")] == ["frontend/app/use.ts"]
 
 
+def test_an_index_signature_whose_values_are_not_callable_is_no_client_call(scan_tree) -> None:
+    header = "interface Counts { [k: string]: number }\ninterface Loose { [k: string]: any }\n"
+    uses = {"counts": '(m: Counts) => m.request("/x")', "loose": '(m: Loose) => m.request("/x")'}
+    for source_ts in (ITEMS_TS, ITEMS_TS.replace(*PRIVATE_REQUEST)):
+        results = {}
+        for name, use in uses.items():
+            source = f"{header}export const probe = {use};\n"
+            scan = scan_tree(items_tree(source_ts, **{"app/use.ts": source}), ITEMS_FRONTEND)
+            results[name] = [p.file for p in unparsed(scan, "client_not_resolved")]
+        assert results == {"counts": [], "loose": ["frontend/app/use.ts"]}
+
+
 def test_a_private_member_called_through_any_or_a_type_with_an_index_signature_is_a_diagnostic(scan_tree) -> None:
     uses = {
         "any": '(x: any) => x.request("/x")',
@@ -3634,6 +3646,28 @@ def test_a_platform_value_calls_a_private_member_name_without_a_diagnostic(scan_
     spec = replace(ITEMS_SPEC, member="get")
     scan = scan_tree(items_tree(PRIVATE_GET_TS, **{"app/use.ts": PLATFORM_USES_TS}), replace(FRONTEND, clients=(spec,)))
     assert [(p.file, p.line) for p in unparsed(scan, "client_not_resolved")] == [("frontend/app/use.ts", 7)]
+
+
+UNKNOWN_PLATFORM_USES_TS = """\
+export const boxed = (x: unknown) => Object(x).get("/c");
+export async function awaited() {
+  return (await new Promise<any>((resolve) => resolve(1))).get("/d");
+}
+export async function awaitedResponse() {
+  const res = await new Promise<Response>((resolve) => resolve(new Response()));
+  return res.headers.get("x");
+}
+"""
+
+
+def test_a_value_made_by_object_or_an_awaited_promise_of_any_is_not_a_platform_value(scan_tree) -> None:
+    spec = replace(ITEMS_SPEC, member="get")
+    tree = items_tree(PRIVATE_GET_TS, **{"app/use.ts": UNKNOWN_PLATFORM_USES_TS})
+    scan = scan_tree(tree, replace(FRONTEND, clients=(spec,)))
+    assert [(p.file, p.line) for p in unparsed(scan, "client_not_resolved")] == [
+        ("frontend/app/use.ts", 1),
+        ("frontend/app/use.ts", 3),
+    ]
 
 
 HASH_SPEC = replace(ITEMS_SPEC, member="#request")

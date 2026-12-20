@@ -809,7 +809,7 @@ class RoutesAnalyzer {
     const d = decls[0];
     if (!d) return (await this.importsFromOutside(nameNode)) ? null : UNRESOLVED;
     // A name that an index signature answers to may be any member.
-    if (ts.isIndexSignatureDeclaration(d)) return UNRESOLVED;
+    if (ts.isIndexSignatureDeclaration(d)) return isUncallableType(ts, d.type) ? null : UNRESOLVED;
     if (ts.isBindingElement(d)) return this.clientOfBinding(d, depth + 1);
     if (this.isConstDeclaration(d) && d.initializer && ts.isIdentifier(d.name)) {
       return this.clientOf(d.initializer, depth + 1);
@@ -1152,7 +1152,8 @@ class RoutesAnalyzer {
   async acceptsAnyMember(type, depth) {
     const ts = this.ts;
     if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return true;
-    if ((await type.getIndexInfos()).some((info) => info.keyType.flags & ts.TypeFlags.String)) return true;
+    const uncallable = ts.TypeFlags.NumberLike | ts.TypeFlags.StringLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void;
+    if ((await type.getIndexInfos()).some((info) => info.keyType.flags & ts.TypeFlags.String && !(info.valueType.flags & uncallable))) return true;
     if (depth > this.req.limits.max_eval_depth || !(type.isUnionType() || type.isIntersectionType())) return false;
     for (const member of await type.getTypes()) if (await this.acceptsAnyMember(member, depth + 1)) return true;
     return false;
@@ -1678,12 +1679,22 @@ class RoutesAnalyzer {
   async isPlatformValue(e, depth) {
     const ts = this.ts;
     if (depth > this.req.limits.max_eval_depth) return false;
+    if (ts.isAwaitExpression(e)) {
+      // `await new Promise<T>(...)` is a `T`; an untyped promise resolves to anything.
+      const inner = unwrap(ts, e.expression);
+      if (ts.isNewExpression(inner) && ts.isIdentifier(inner.expression) && inner.expression.text === "Promise") {
+        const arg = inner.typeArguments && inner.typeArguments[0];
+        return Boolean(arg) && this.isPlatformType(arg);
+      }
+    }
     if (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAwaitExpression(e) || ts.isNewExpression(e)) {
       return this.isPlatformValue(e.expression, depth + 1);
     }
     if (ts.isAsExpression(e) || ts.isTypeAssertionExpression(e)) return this.isPlatformType(e.type);
     if (ts.isCallExpression(e)) {
       let callee = unwrap(ts, e.expression);
+      // `Object(x)` is `x`, whatever it is.
+      if (ts.isIdentifier(callee) && callee.text === "Object") return false;
       if (ts.isPropertyAccessExpression(callee) && ["call", "apply", "bind"].includes(callee.name.text)) callee = callee.expression;
       return this.isPlatformValue(callee, depth + 1);
     }
@@ -4322,6 +4333,12 @@ function nameText(ts, n) {
 // A JavaScript file's JSDoc is reparsed into modifier nodes (`@private`, `@readonly`) that nothing checks or erases.
 function isJavaScriptFile(node) {
   return /\.[cm]?jsx?$/i.test(node.getSourceFile().fileName);
+}
+
+// A primitive keyword or literal type: values of it are never called.
+function isUncallableType(ts, type) {
+  const K = ts.SyntaxKind;
+  return Boolean(type) && [K.NumberKeyword, K.StringKeyword, K.BooleanKeyword, K.BigIntKeyword, K.SymbolKeyword, K.NullKeyword, K.UndefinedKeyword, K.VoidKeyword, K.LiteralType, K.TemplateLiteralType].includes(type.kind);
 }
 
 function isModuleExports(ts, node) {
