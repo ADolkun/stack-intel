@@ -2819,7 +2819,7 @@ export async function spreadDownload(options: { url: string }, extra: object): P
 """
 
 
-def _owner_scan(scan_tree):
+def _owner_scan(scan_tree, inner: ClientSpec = DOWNLOAD_SPEC):
     owners = tuple(
         ClientSpec(
             kind="options",
@@ -2831,7 +2831,7 @@ def _owner_scan(scan_tree):
         )
         for export in ("download", "plainDownload", "spreadDownload")
     )
-    clients = (FETCH_SPEC, *owners, DOWNLOAD_SPEC)
+    clients = (FETCH_SPEC, *owners, inner)
     return scan_tree(base_tree(**{"lib/download.ts": OPTIONS_OWNER}), replace(FRONTEND, clients=clients))
 
 
@@ -2839,6 +2839,15 @@ def test_an_options_call_that_sets_a_method_is_not_the_request_of_the_client_aro
     scan = _owner_scan(scan_tree)
     unread = sorted(p.line for p in scan.problems if p.file == "frontend/lib/download.ts" and p.category is not None)
     assert unread == [3, 9]
+
+
+def test_an_options_call_that_reads_a_different_method_is_not_the_request_of_the_client_around_it(scan_tree) -> None:
+    scan = _owner_scan(scan_tree, replace(DOWNLOAD_SPEC, method_property="method"))
+    unread = sorted(p.line for p in scan.problems if p.file == "frontend/lib/download.ts" and p.category is not None)
+    assert unread == [3, 9]
+    scan = _owner_scan(scan_tree, replace(DOWNLOAD_SPEC, default_method="POST"))
+    unread = sorted(p.line for p in scan.problems if p.file == "frontend/lib/download.ts" and p.category is not None)
+    assert unread == [3, 6, 9]
 
 
 def test_prefixed_calls_inside_an_instance_written_as_an_object_stay_calls(scan_tree) -> None:

@@ -1236,7 +1236,7 @@ class RoutesAnalyzer {
     const m = await this.forwardMethod(call, { spec, verb }, fn, param);
     if (m.refuse) return false;
     if (m.initParam) return m.initParam === ownInit;
-    if (spec.kind === "instance") return !ownInit && m.fixed === owner.defaultMethod;
+    if (spec.kind === "instance" || spec.kind === "options") return !ownInit && m.fixed === owner.defaultMethod;
     if (!passesInit) return true;
     return !ownInit && m.fixed === owner.defaultMethod;
   }
