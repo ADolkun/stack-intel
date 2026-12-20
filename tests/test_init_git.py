@@ -1176,6 +1176,51 @@ def test_an_edited_workflow_keeps_its_shape_and_its_launchers_move(
     assert ".github/workflows/stack-intel.yml stack-intel command updated" in flat(out)
 
 
+def test_a_workflow_an_earlier_release_wrote_unchanged_is_replaced_and_gains_the_concurrency_group(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = (template_snapshots.DIRECTORY / "0.3.0rc7" / template_snapshots.WORKFLOW).read_text(encoding="utf-8")
+    assert "concurrency:" not in old
+    repo = repo_with(tmp_path, {WORKFLOW: old})
+    assert init(repo) == 0
+    now = read(repo, WORKFLOW)
+    assert now == wiring_git.workflow_text(L, "main")
+    assert "\nconcurrency:\n  group: ${{ github.workflow }}-" in now
+    assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in now
+    assert ".github/workflows/stack-intel.yml updated to the current template" in flat(capsys.readouterr().out)
+
+
+def test_an_edited_earlier_workflow_keeps_its_text_and_gets_no_concurrency_group(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = (template_snapshots.DIRECTORY / "0.3.0rc7" / template_snapshots.WORKFLOW).read_text(encoding="utf-8")
+    edited = old.replace("runs-on: ubuntu-latest", "runs-on: self-hosted")
+    repo = repo_with(tmp_path, {WORKFLOW: edited})
+    assert init(repo) == 0
+    assert read(repo, WORKFLOW) == edited
+    assert "concurrency:" not in read(repo, WORKFLOW)
+    assert "updated to the current template" not in flat(capsys.readouterr().out)
+
+
+def test_the_headers_say_what_init_does_with_an_edited_file() -> None:
+    assert wiring_git.hooks_text(L).splitlines()[0] == (
+        "# Written by stack-intel init, which rewrites it on every run, so edits here are lost: "
+        "run uvx stack-intel@latest init to update it."
+    )
+    assert wiring_git.workflow_text(L, "main").splitlines()[0] == (
+        "# Written by stack-intel init: run uvx stack-intel@latest init to update it. "
+        "Once edited, init keeps your edits and updates only its stack-intel commands."
+    )
+
+
+def test_init_rewrites_an_edited_lefthook_file_on_every_run(machine: Machine, tmp_path: Path) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    write(repo / OURS, read(repo, OURS) + "# mine\n")
+    assert init(repo) == 0
+    assert read(repo, OURS) == wiring_git.hooks_text(L)
+
+
 @pytest.mark.parametrize("branch", ["c++", "!x"])
 def test_a_default_branch_github_reads_as_a_pattern_runs_on_pull_requests_only(
     machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str], branch: str

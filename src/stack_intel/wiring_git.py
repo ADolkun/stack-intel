@@ -88,7 +88,7 @@ def _shown(value: Launcher | None) -> str:
 def hooks_text(value: Launcher) -> str:
     """``.stack-intel/lefthook.yml``. Each command stays on one line, so a later ``init`` moves its launcher."""
     return (
-        f"{launcher.HEADER}, which rewrites it: run {launcher.UPGRADE} to update it.\n"
+        f"{launcher.HEADER}, which rewrites it on every run, so edits here are lost: run {launcher.UPGRADE} to update it.\n"
         "pre-commit:\n"
         "  commands:\n"
         "    stack-intel-doc-impact:\n"
@@ -738,7 +738,8 @@ def workflow_text(value: Launcher, branch: str | None) -> str:
     """The workflow: ``doc-check`` gates every pull request (and each push to ``branch``), and the change's
     impacts go to the job summary. No ``${{ }}`` in a ``run:`` line: the base branch comes in through ``env``."""
     return (
-        f"{launcher.HEADER}: run {launcher.UPGRADE} to update it.\n"
+        f"{launcher.HEADER}: run {launcher.UPGRADE} to update it. "
+        "Once edited, init keeps your edits and updates only its stack-intel commands.\n"
         "name: stack-intel\n"
         "\n"
         "on:\n"
@@ -747,6 +748,10 @@ def workflow_text(value: Launcher, branch: str | None) -> str:
         "\n"
         "permissions:\n"
         "  contents: read\n"
+        "\n"
+        "concurrency:\n"
+        "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}\n"
+        "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"
         "\n"
         "jobs:\n"
         "  docs:\n"
