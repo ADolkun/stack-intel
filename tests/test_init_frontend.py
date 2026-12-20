@@ -549,6 +549,74 @@ def test_script_outside_the_frontend_root_writes_none(isolated: Path, files: dic
     assert any(note.startswith(f"candidate: {what}") for note in notes), notes
 
 
+BUILT = {
+    "app/static/chat/index.html": '<html>\n<script type="module" src="/assets/index.js"></script>\n',
+    "app/static/chat/assets/index.js": "fetch('/items');\n",
+}
+
+
+def chat_files(config: str, **more: str) -> dict[str, str]:
+    sources = {"src/api.ts": FETCH}
+    return {
+        **BACKEND_FILES,
+        **frontend_files(root="web/chat", **sources),
+        "web/chat/vite.config.ts": f"export default {{ build: {{ {config} }} }};\n",
+        **BUILT,
+        **more,
+    }
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        'outDir: "../../app/static/chat", emptyOutDir: true',
+        "outDir: '../../app/static/chat/'",
+        'outDir: fileURLToPath(new URL("../../app/static/chat", import.meta.url)), emptyOutDir: true',
+        'outDir: new URL("../../app/static/chat", import.meta.url).pathname',
+        'outDir: path.resolve(__dirname, "../../app/static/chat"),',
+        'outDir: resolve(__dirname, "../../app/static/chat")',
+        'outDir: path.join(__dirname, "..", "..", "app", "static", "chat")',
+        'outDir: resolve(import.meta.dirname, "../../app/static/chat")',
+    ],
+)
+def test_the_frontends_own_build_output_is_not_a_client(with_toolchain: Path, config: str) -> None:
+    row = clients(committed_repo(with_toolchain / "repo", chat_files(config)))
+    assert row.finding == Proven((FETCH_CLIENT,))
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        "outDir: process.env.OUT",
+        'outDir: mode === "a" ? "../../app/static/chat" : "dist"',
+        'outDir: base + "/chat"',
+        'outDir: path.resolve(root, "../../app/static/chat")',
+        'outDir: "/app/static/chat"',
+        'outDir: "../../app/static/chat", ssr: { outDir: "x" }',
+        'root: "src", outDir: "../../app/static/chat"',
+        "emptyOutDir: true",
+    ],
+)
+def test_an_unreadable_build_output_leaves_the_outside_files_candidates(isolated: Path, config: str) -> None:
+    reason, notes = left_out_clients(scratch_repo(isolated / "repo", chat_files(config)))
+    assert reason.startswith("an HTTP client no config expresses is used")
+    assert any(
+        note.startswith("candidate: JavaScript outside the frontend root (app/static/chat/assets/") for note in notes
+    )
+    assert any(note.startswith("candidate: <script> in a template outside the frontend root") for note in notes)
+
+
+def test_output_outside_the_build_directory_is_still_a_candidate(isolated: Path) -> None:
+    files = chat_files('outDir: "../../app/static/chat"', **{"app/static/other/app.js": "fetch('/x');\n"})
+    reason, notes = left_out_clients(scratch_repo(isolated / "repo", files))
+    assert reason.startswith("an HTTP client no config expresses is used")
+    assert [note.split(" (")[0] for note in notes if "outside the frontend root" in note] == [
+        "candidate: JavaScript outside the frontend root"
+    ]
+    assert any("app/static/other/app.js" in note for note in notes)
+    assert not any("app/static/chat" in note for note in notes)
+
+
 def test_a_client_whose_calls_only_fetch_public_files_is_not_written(with_toolchain: Path) -> None:
     source = 'export const config = () => fetch("/config.json");\n'
     files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source}), "web/public/config.json": "{}\n"}
@@ -968,6 +1036,18 @@ def test_a_hand_written_backend_alone_gets_the_frontend_and_the_client_to_paste(
     out = capsys.readouterr().out
     frontend = '  it has no [frontend]; this was detected:\n    [frontend]\n    root = "web"\n    tsconfig = "web/tsconfig.json"\n'
     assert frontend + PASTE in out
+
+
+def test_a_kept_frontend_with_committed_build_output_gets_the_client_to_paste(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {**SECOND_APP, **chat_files('outDir: "../../app/static/chat"')}
+    hand = '\n[frontend]\nroot = "web/chat"\ntsconfig = "web/chat/tsconfig.json"\n'
+    repo = committed_repo(with_toolchain / "repo", {**files, CONFIG_REL: HAND_BACKEND + hand})
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    out = capsys.readouterr().out
+    assert PASTE in out
+    assert "outside the frontend root" not in out
 
 
 def test_an_existing_backend_proves_the_client_where_detection_leaves_it_out(with_toolchain: Path) -> None:

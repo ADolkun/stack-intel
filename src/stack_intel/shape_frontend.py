@@ -115,6 +115,22 @@ _OTHER_CALLS = re.compile(
     r"|\b(queryFn)\s*:\s*(?:async\s*)?\(?\s*\{\s*queryKey\b"
 )
 _PLAIN_JS = (".js", ".jsx", ".mjs", ".cjs")
+_VITE_CONFIGS = tuple(f"vite.config.{suffix}" for suffix in ("ts", "mts", "cts", "js", "mjs", "cjs"))
+_OUT_DIR_KEY = re.compile(r"(?<![\w$.])outDir(?![\w$])")
+_ROOT_KEY = re.compile(r"(?<![\w$.])root\s*:")
+_STRING = r"""(?:"([^"\\\n]*)"|'([^'\\\n]*)'|`([^`$\\\n]*)`)"""
+_ANCHOR = r"__dirname|import\.meta\.dirname"
+_OUT_DIR_FORMS = tuple(
+    re.compile(rf"outDir\s*:\s*{form}\s*(?:[,}}\n]|$)")
+    for form in (
+        _STRING,
+        rf"fileURLToPath\(\s*new\s+URL\(\s*{_STRING}\s*,\s*import\.meta\.url\s*\)\s*\)",
+        rf"new\s+URL\(\s*{_STRING}\s*,\s*import\.meta\.url\s*\)\s*\.\s*pathname",
+    )
+)
+_OUT_DIR_JOINED = re.compile(
+    rf"outDir\s*:\s*(?:path\s*\.\s*)?(?:resolve|join)\(\s*(?:{_ANCHOR})\s*((?:,\s*{_STRING}\s*)+)\)\s*(?:[,}}\n]|$)"
+)
 _TEMPLATES = (".html", ".htm", ".jinja", ".jinja2", ".j2", ".hbs", ".ejs", ".njk")
 _COMPONENT_SUFFIXES = (".svelte", ".vue", ".astro")
 _GENERATED_DIRS = frozenset({"generated", "openapi"})
@@ -556,6 +572,33 @@ def _axios_clients(rel: str, text: str, accounted: set[tuple[str, int]]) -> Iter
             yield _Client(f"bare {name}", f"{rel}:{_line(text, bare.start())}", spec)
 
 
+def _build_output(survey: Survey, root: str) -> str | None:
+    """The directory (repository-relative) the Vite config at the frontend root writes its build to, when the
+    config names it with one literal in a form read here; None when it does not, or when anything else makes
+    the directory a guess."""
+    configs = [rel for rel in (_join(root, name) for name in _VITE_CONFIGS) if rel in survey.files.files]
+    if len(configs) != 1:
+        return None
+    try:
+        text = read_regular_file(survey.root / configs[0], survey.root).decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    if len(_OUT_DIR_KEY.findall(text)) != 1 or _ROOT_KEY.search(text):
+        return None
+    parts: list[str] | None = None
+    for form in _OUT_DIR_FORMS:
+        if match := form.search(text):
+            parts = [next(group for group in match.groups() if group is not None)]
+            break
+    else:
+        if match := _OUT_DIR_JOINED.search(text):
+            parts = [next(g for g in found if g is not None) for found in re.findall(_STRING, match.group(1))]
+    if not parts or any(not part or part.startswith("/") for part in parts):
+        return None
+    out = posixpath.normpath(posixpath.join(root, *parts))
+    return None if out in ("", ".") or out == ".." or out.startswith("../") else out
+
+
 def _outside_script(survey: Survey, rel: str) -> _Client | None:
     """Script outside the frontend root, whose requests the route analysis never reads: a JavaScript file, or a
     template with a ``<script>`` element."""
@@ -577,6 +620,7 @@ def _outside_script(survey: Survey, rel: str) -> _Client | None:
 def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
     """Every client the frontend's non-test source names, the first site of each."""
     root = "" if frontend.root == "." else frontend.root
+    built = _build_output(survey, root)
     found: dict[ClientSpec | str, _Client] = {}
     accounted: set[tuple[str, int]] = set()
     base_urls: list[tuple[str, int, int]] = []
@@ -589,6 +633,8 @@ def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
         if code_paths.is_test_path(rel):
             continue
         if not _under(rel, root):
+            if built is not None and _under(rel, built):
+                continue
             if (outside := _outside_script(survey, rel)) is not None:
                 add(outside)
             continue
