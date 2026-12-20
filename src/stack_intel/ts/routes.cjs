@@ -36,6 +36,9 @@ const CLIENT_KINDS = ["call", "options", "instance", "global", "method"];
 // member name, except `request`, which reads it from its config object.
 const INSTANCE_VERBS = new Set(["get", "post", "put", "patch", "delete", "head", "options"]);
 const INSTANCE_REQUEST = "request";
+const PLATFORM_NAMES = new Set([
+  "Response", "Request", "Headers", "URL", "URLSearchParams", "FormData", "Blob", "ReadableStream", "AbortController", "AbortSignal", "fetch",
+]);
 // A URL another service serves: it has a scheme, or starts with `//`.
 const ABSOLUTE_URL_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 // Highest first: a variant's origin is the strongest source that shaped it.
@@ -1491,10 +1494,12 @@ class RoutesAnalyzer {
     return sites;
   }
 
-  // Whether a value of unknown type comes from the platform: it is declared as a platform type (`Response`,
-  // `Promise<Response>`, `typeof fetch`) or is made by a platform global (`new URL()`, `fetch()`). The program
-  // has no lib, so these resolve to nothing and their members have no declarations, but they are not a class
-  // of the program and so not the class that owns a private method.
+  // Whether a value comes from the platform: it is declared as a platform type (`Response`, `Promise<Response>`,
+  // `typeof fetch`) or is made by a platform global (`new URL()`, `fetch()`). The program has no lib, so these
+  // names have no symbol and their members have no declarations, but they are not a class of the program and so
+  // not the class that owns a private method. Only the names in PLATFORM_NAMES count: any other name with no
+  // symbol, a utility type or an undeclared global, may be anything, and one with a symbol that resolves to nothing
+  // (a broken import) may be the class.
   async isPlatformValue(e, depth) {
     const ts = this.ts;
     if (depth > this.req.limits.max_eval_depth) return false;
@@ -1510,7 +1515,7 @@ class RoutesAnalyzer {
     const name = ts.isIdentifier(e) ? e : ts.isPropertyAccessExpression(e) ? e.name : null;
     if (!name) return false;
     const decls = await this.declsOf(name);
-    if (decls.length === 0) return ts.isIdentifier(e);
+    if (decls.length === 0) return ts.isIdentifier(e) && PLATFORM_NAMES.has(e.text) && (await this.isUndeclared(e));
     for (const d of decls) {
       if (d.type ? !(await this.isPlatformType(d.type)) : !(ts.isVariableDeclaration(d) && d.initializer && (await this.isPlatformValue(d.initializer, depth + 1)))) return false;
     }
@@ -1520,9 +1525,17 @@ class RoutesAnalyzer {
   async isPlatformType(type) {
     const ts = this.ts;
     const name = ts.isTypeReferenceNode(type) ? type.typeName : ts.isTypeQueryNode(type) ? type.exprName : null;
-    if (!name || !ts.isIdentifier(name) || (await this.declsOf(name)).length) return false;
+    if (!name || !ts.isIdentifier(name)) return false;
     const arg = ts.isTypeReferenceNode(type) && type.typeArguments && type.typeArguments[0];
-    return name.text === "Promise" && arg ? this.isPlatformType(arg) : true;
+    if (name.text === "Promise" && arg) return (await this.isUndeclared(name)) && (await this.isPlatformType(arg));
+    return PLATFORM_NAMES.has(name.text) && (await this.isUndeclared(name));
+  }
+
+  // A name nothing declares. The checker may stand in a symbol without declarations for a global it needs, such
+  // as `Promise`; an alias that resolves to nothing (a broken import) is declared, so it is not undeclared.
+  async isUndeclared(id) {
+    const sym = await this.checker.getSymbolAtLocation(id);
+    return !sym || (!(sym.flags & this.ts.SymbolFlags.Alias) && (await sym.declarationNodes()).length === 0);
   }
 
   // The method of a class that a node is written in, through nested functions; null for anything else.
@@ -2498,7 +2511,7 @@ class RoutesAnalyzer {
       const field = cls.members.find((m) => ts.isPropertyDeclaration(m) && memberNameText(ts, m.name) === name);
       return field ? unproven("is a static field") : null;
     }
-    const proof = this.isThisReadInMethod(e, cls) ? await this.provenField(decl) : { why: "is called where it may not be set yet" };
+    const proof = this.isThisReadInMethod(e, cls) ? await this.provenField(decl) : { why: "is read other than in an instance method or accessor of its class" };
     if (proof.why) return unproven(proof.why);
     if (!proof.expr) {
       if (decl.initializer) ctx.touched.push(decl.initializer);
@@ -3329,16 +3342,33 @@ class RoutesAnalyzer {
 
   async indexSubclasses(cls, subclasses) {
     const ts = this.ts;
+    const bases = new Set();
     for (const clause of cls.heritageClauses || []) {
       if (clause.token !== ts.SyntaxKind.ExtendsKeyword) continue;
-      const ids = [];
-      walkNodes(ts, clause, (n) => {
-        if (ts.isIdentifier(n)) ids.push(n);
-        return true;
-      });
-      for (const id of ids) for (const d of await this.declsOf(id)) subclasses.set(d, [...(subclasses.get(d) || []), cls]);
+      for (const type of clause.types) await this.baseDecls(type.expression, bases, new Set());
     }
+    for (const d of bases) subclasses.set(d, [...(subclasses.get(d) || []), cls]);
     return true;
+  }
+
+  // The declarations an `extends` expression may name: those of every identifier in it, and, for a variable, of
+  // those in its initializer (`const Base = K`, `const Mixed = mixin(K)`), so an alias of a class is a base of it.
+  async baseDecls(expr, out, seen) {
+    const ts = this.ts;
+    const ids = [];
+    walkNodes(ts, expr, (n) => {
+      if (ts.isIdentifier(n)) ids.push(n);
+      return true;
+    });
+    for (const id of ids) {
+      for (const d of await this.declsOf(id)) {
+        out.add(d);
+        if (ts.isVariableDeclaration(d) && d.initializer && !seen.has(d)) {
+          seen.add(d);
+          await this.baseDecls(d.initializer, out, seen);
+        }
+      }
+    }
   }
 
   async indexPrototype(access, prototypes) {
@@ -3380,6 +3410,8 @@ class RoutesAnalyzer {
     const use = this.thisUse(cls);
     if (use.escape) return { why: "belongs to a class that uses `this` other than as `this.name`" };
 
+    if (ts.isPrivateIdentifier(decl.name) && this.writtenThroughOther(cls, name, use)) return { why: "is set through another instance" };
+
     const ctor = cls.members.find((m) => ts.isConstructorDeclaration(m) && m.body) || null;
     const writes = use.accesses.filter((a) => a.name === name && this.isWriteTarget(a.node));
     if (param) return writes.length === 0 ? { expr: null, ctor } : { why: "is set more than once" };
@@ -3406,6 +3438,18 @@ class RoutesAnalyzer {
       before.some((s) => this.thisBeforeWrite(s, cls) || this.returnsEarly(s));
     if (early) return { why: "may be read before it is set" };
     return this.fieldValue(assignment.right, cls, ctor);
+  }
+
+  // Whether the class writes `x.#name` for an `x` other than its own `this`, which `use` does not count.
+  writtenThroughOther(cls, name, use) {
+    const ts = this.ts;
+    const own = new Set(use.accesses.map((a) => a.node));
+    let found = false;
+    walkNodes(ts, cls, (n) => {
+      if (ts.isPropertyAccessExpression(n) && ts.isPrivateIdentifier(n.name) && n.name.text === name && !own.has(n) && this.isWriteTarget(n)) found = true;
+      return !found;
+    });
+    return found;
   }
 
   fieldValue(expr, cls, ctor) {

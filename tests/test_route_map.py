@@ -3453,6 +3453,34 @@ def test_a_subclass_of_a_method_client_refuses_its_calls(scan_tree) -> None:
     assert "ItemsClient.request" in problem.message and "a subclass may change the requests it makes" in problem.message
 
 
+INDIRECT_SUBCLASSES = {
+    "alias": 'import { ItemsClient } from "../lib/items";\nconst Base = ItemsClient;\nexport class Sub extends Base {}\n',
+    "chain": 'import { ItemsClient } from "../lib/items";\nconst One = ItemsClient;\nconst Two = One;\nexport class Sub extends Two {}\n',
+    "mixin": (
+        'import { ItemsClient } from "../lib/items";\ndeclare function mixin<T>(base: T): T;\n'
+        "const Mixed = mixin(ItemsClient);\nexport class Sub extends Mixed {}\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("sub", INDIRECT_SUBCLASSES.values(), ids=INDIRECT_SUBCLASSES)
+def test_a_subclass_through_a_const_refuses_the_client(scan_tree, sub: str) -> None:
+    control = scan_tree(items_tree(), ITEMS_FRONTEND)
+    scan = scan_tree(items_tree(**{"app/sub.ts": sub}), ITEMS_FRONTEND)
+    assert len(control.calls) == 2 and unparsed(control, "client_subclassed") == []
+    assert scan.calls == []
+    assert [p.file for p in unparsed(scan, "client_subclassed")] == ["frontend/app/sub.ts"]
+
+
+def test_a_type_argument_of_a_base_class_is_not_a_subclass(scan_tree) -> None:
+    store = (
+        'import { ItemsClient } from "../lib/items";\ndeclare class Store<T> {}\n'
+        "export class ItemStore extends Store<ItemsClient> {}\n"
+    )
+    scan = scan_tree(items_tree(**{"app/store.ts": store}), ITEMS_FRONTEND)
+    assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
+
+
 def test_a_subclass_in_a_test_file_keeps_the_rows(scan_tree) -> None:
     scan = scan_tree(items_tree(**{"__tests__/items.test.ts": SUBCLASS_TS}), ITEMS_FRONTEND)
     assert sorted(c["line"] for c in scan.calls) == [3, 6]
@@ -3571,6 +3599,23 @@ def test_a_hash_private_field_and_a_readonly_initializer_field_are_read_too(scan
     ]
 
 
+@pytest.mark.parametrize(
+    "write", ['other.#itemsUrl = "/legacy/items";', '[other.#itemsUrl] = ["/legacy/items"];', "other.#itemsUrl++;"]
+)
+def test_a_hash_private_field_written_through_another_instance_is_not_read(scan_tree, write: str) -> None:
+    hashed = (
+        ("private readonly itemsUrl: string;", "#itemsUrl: string;"),
+        ("this.itemsUrl", "this.#itemsUrl"),
+    )
+    retarget = (FIELDS_LOAD, f"  retarget(other: ItemsClient) {{ {write} }}\n" + FIELDS_LOAD)
+    control = scan_tree(items_tree(edit(FIELDS_TS, *hashed)), ITEMS_FRONTEND)
+    source = edit(FIELDS_TS, *hashed, retarget)
+    changed = scan_tree(items_tree(source), ITEMS_FRONTEND)
+    line = source.splitlines().index(FIELDS_GET_ITEM.replace("this.itemsUrl", "this.#itemsUrl")) + 1
+    assert "getItem" in field_rows(control) and not_static(control) == []
+    assert "getItem" not in field_rows(changed) and line in not_static(changed)
+
+
 def test_a_field_that_is_neither_readonly_nor_hash_private_is_not_read(scan_tree) -> None:
     assert_field_refused(scan_tree, ("private readonly itemsUrl: string;", "private itemsUrl: string;"))
 
@@ -3629,6 +3674,14 @@ def test_a_subclass_in_a_non_test_file_refuses_the_client_even_through_an_alias(
     sub = 'import { ItemsClient as Parent } from "./items";\nexport class Sub extends Parent {}\n'
     control = scan_tree(items_tree(FIELDS_TS), ITEMS_FRONTEND)
     changed = scan_tree(items_tree(FIELDS_TS, **{"lib/sub.ts": sub}), ITEMS_FRONTEND)
+    assert field_rows(control) and unparsed(control, "client_subclassed") == []
+    assert changed.calls == [] and [p.file for p in unparsed(changed, "client_subclassed")] == ["frontend/lib/sub.ts"]
+
+
+@pytest.mark.parametrize("sub", INDIRECT_SUBCLASSES.values(), ids=INDIRECT_SUBCLASSES)
+def test_a_subclass_through_a_const_refuses_the_field_client(scan_tree, sub: str) -> None:
+    control = scan_tree(items_tree(FIELDS_TS), ITEMS_FRONTEND)
+    changed = scan_tree(items_tree(FIELDS_TS, **{"lib/sub.ts": sub.replace("../lib/items", "./items")}), ITEMS_FRONTEND)
     assert field_rows(control) and unparsed(control, "client_subclassed") == []
     assert changed.calls == [] and [p.file for p in unparsed(changed, "client_subclassed")] == ["frontend/lib/sub.ts"]
 
@@ -3988,6 +4041,34 @@ def test_an_untyped_reference_to_the_forwarders_name_still_blocks_following(scan
     changed_source = edit(JSON_TS, (JSON_LOAD, JSON_LOAD + "\n    (this as any).json;"))
     changed = scan_tree(items_tree(changed_source), JSON_FRONTEND)
     line = changed_source.splitlines().index(JSON_INNER) + 1
+    assert len(control.calls) == 1 and not_static(control) == []
+    assert changed.calls == [] and line in not_static(changed)
+
+
+PEER = '  async peer(other: {type}) {\n    return {receiver}.json("/projects/p/other");\n  }\n  async request('
+
+
+def peer_source(type_: str, receiver: str = "other") -> str:
+    return edit(JSON_TS, ("  async request(", PEER.replace("{type}", type_).replace("{receiver}", receiver)))
+
+
+@pytest.mark.parametrize(
+    ("type_", "receiver", "header"),
+    [
+        ("NonNullable<ReadClient>", "other", ""),
+        ("InstanceType<typeof ReadClient>", "other", ""),
+        ("Peer", "other", 'import type { Peer } from "./missing-peer";\n'),
+        ("Response", "sharedClient", ""),
+    ],
+)
+def test_a_receiver_that_is_not_a_platform_value_blocks_following(scan_tree, type_, receiver, header) -> None:
+    control_source = peer_source("Response")
+    changed_source = header + peer_source(type_, receiver)
+    if receiver != "other":
+        changed_source = changed_source.replace("other: Response", "")
+    control = scan_tree(items_tree(control_source), JSON_FRONTEND)
+    changed = scan_tree(items_tree(changed_source), JSON_FRONTEND)
+    line = changed_source.splitlines().index("    const response = await this.send(path);") + 1
     assert len(control.calls) == 1 and not_static(control) == []
     assert changed.calls == [] and line in not_static(changed)
 

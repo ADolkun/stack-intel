@@ -1295,6 +1295,10 @@ def test_init_writes_a_method_client_and_the_route_analysis_reads_its_calls(
     cli.main(["dump", "routes", "--json", "--repo-root", str(repo)])
     routes = json.loads(capsys.readouterr().out)
     assert routes["summary"]["matched_calls"] == 2
+    assert sorted((m["frontend"]["method"], m["frontend"]["path"], m["confidence"]) for m in routes["matches"]) == [
+        ("GET", "/projects/{encodeURIComponent_options_projectId}/items/{encodeURIComponent_id}", "exact"),
+        ("POST", "/projects/{encodeURIComponent_options_projectId}/items", "exact"),
+    ]
     assert not [d for d in routes["diagnostics"] if d.get("stage") == "frontend"]
 
 
