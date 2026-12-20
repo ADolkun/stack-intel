@@ -100,9 +100,15 @@ class CannotRun:
 # An unchecked ``ok`` is a symbol the check found but whose verdict it does not rest on.
 _UNCHECKED_LABELS = {
     "not_checked": ("could not be checked (reason in --json)",) * 2,
-    "unresolved": ("mention found nowhere (not proven missing)", "mentions found nowhere (not proven missing)"),
-    "skipped": ("skipped by design (external links, examples)",) * 2,
-    "historical": ("mentioned in history sections (changelogs, removals)",) * 2,
+    "unresolved": (
+        "mention not found in this repository (not proven missing)",
+        "mentions not found in this repository (not proven missing)",
+    ),
+    "skipped": (
+        "skipped by design (external links, placeholders, examples, commands for another directory or project)",
+    )
+    * 2,
+    "historical": ("in history or proposal text (changelogs, superseded ADRs, options an ADR considered)",) * 2,
     "ignored": ("ignored by config",) * 2,
     "ok": ("name found in the code", "names found in the code"),
 }

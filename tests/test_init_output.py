@@ -190,7 +190,7 @@ def test_verbose_says_what_the_references_not_checked_are() -> None:
     lines = init_output.check_lines(checked(unchecked=10), proposed=False, verbose=True)
     assert lines[1] == (
         "Docs check: no problems (3 docs, 2 agent files; 40 references, 30 checked; the others: "
-        "1 could not be checked (reason in --json), 9 skipped by design (external links, examples))"
+        "1 could not be checked (reason in --json), 9 skipped by design (external links, placeholders, examples, commands for another directory or project))"
     )
 
 
@@ -200,8 +200,8 @@ def test_the_breakdown_has_one_plain_label_for_each_status() -> None:
     text = doc_check.references_text(result, breakdown=True)
     assert text == (
         "40 references, 13 checked; the others: 5 could not be checked (reason in --json), "
-        "6 mentions found nowhere (not proven missing), 4 skipped by design (external links, examples), "
-        "3 mentioned in history sections (changelogs, removals), 2 ignored by config, 7 names found in the code"
+        "6 mentions not found in this repository (not proven missing), 4 skipped by design (external links, placeholders, examples, commands for another directory or project), "
+        "3 in history or proposal text (changelogs, superseded ADRs, options an ADR considered), 2 ignored by config, 7 names found in the code"
     )
     assert doc_check.references_text(result) == "40 references, 13 checked, 5 could not be checked"
     assert doc_check.references_text(replace(result, unchecked={"skipped": 3})) == "40 references, 13 checked"
@@ -223,7 +223,7 @@ def test_every_count_agrees_with_its_noun(count: int, mention: str, name: str, r
     )
     text = doc_check.references_text(result, breakdown=True)
     assert text.startswith(f"{count + 5} {'references' if count + 5 > 1 else 'reference'}, 5 checked")
-    assert f"{count} {mention} found nowhere" in text and f"{count} {name} found in the code" in text
+    assert f"{count} {mention} not found in this repository" in text and f"{count} {name} found in the code" in text
     line = doc_check.summary(result)
     assert f"{count} {'doc' if count == 1 else 'docs'} (" in line
     assert f"{count} {'agent file' if count == 1 else 'agent files'} ({count} {reference}, {count} " in line
