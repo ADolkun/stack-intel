@@ -1425,7 +1425,7 @@ def test_a_capture_backend_whose_files_cannot_be_listed_gives_the_reason(
     monkeypatch.setattr(shape_frontend.route_map, "build_backend_model", unlistable)
     row = detect(capture_repo(with_toolchain / "repo"), existing=existing_config(CAPTURE))[shape_frontend.CLIENTS_LABEL]
     assert isinstance(row.finding, LeftOut)
-    assert row.finding.reason.startswith("the work tree's files could not be listed: RepoFilesError: ")
+    assert row.finding.reason.startswith("the captured route table could not be loaded (RepoFilesError: ")
     assert "did not build" not in row.finding.reason
 
 
