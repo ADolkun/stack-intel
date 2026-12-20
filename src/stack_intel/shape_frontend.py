@@ -889,46 +889,42 @@ def _place(spec: ClientSpec, wrapper: route_map.Wrapper | None) -> str:
     return f" ({', '.join(parts)})"
 
 
+def _names(names: Iterable[str]) -> str:
+    listed = list(names)
+    return f"{', '.join(listed[:-1])} and {listed[-1]}" if len(listed) > 1 else listed[0]
+
+
 def _refusal_row(
-    found: Sequence[_Client],
-    scan: route_map.FrontendScan,
-    tallies: dict[str, _Tally],
+    found: Sequence[_Client], scan: route_map.FrontendScan, tallies: dict[str, _Tally]
 ) -> Row[tuple[ClientSpec, ...]]:
     """The row for a frontend where a function passes its parameter on to a client init does not prove: why every
     client is left out, each client and refusal it found, and the TOML to start the list a person writes by hand,
-    the clients init proved and a template for each refused method that only lacks its ``base_path``."""
+    the clients init proved and an entry for each refused method that only lacks its ``base_path``."""
     from stack_intel.repo_shape import LeftOut, Row
 
     refused = scan.refused_wrappers
+    proved = [_wrapper_spec(wrapper) for wrapper in scan.wrappers]
+    entries = [r for r in refused if r.entry is not None]
+    ending = "complete the list below" if proved or entries else "write the list by hand"
     if all(r.hand for r in refused):
         reason = (
-            "init cannot prove every client, and a partial list would leave their callers' routes unreached; "
-            "write the list by hand"
+            f"init cannot prove every client, and a partial list would leave their callers' routes unreached; {ending}"
         )
     else:
         reason = (
             "a function passes its parameter to a client in a way no client config expresses, so any list leaves "
             "its callers' routes unreached"
         )
-    proved = [_wrapper_spec(wrapper) for wrapper in scan.wrappers]
-    inside = {wrapper.via[-1]: _label(spec) for wrapper, spec in zip(scan.wrappers, proved, strict=True)}
     lines = []
     for client in found:
-        label = _label(client.spec) if client.spec is not None else ""
-        calls = tallies.get(label, _Tally()).calls
-        if calls:
-            note = f"{_calls(calls)} of its own; it belongs in the list too"
-        elif label in inside:
-            note = f"only inside {inside[label]}, whose entry covers it"
-        else:
-            note = "no calls of its own"
+        calls = tallies.get(_label(client.spec) if client.spec is not None else "", _Tally()).calls
+        note = f"{_calls(calls)} of its own; add it too" if calls else "no calls of its own"
         lines.append(f"{client.text()}{'; ' if client.why else ', '}{note}")
     lines += (
-        f"Found {r.name} in {r.file}:{r.line}, {r.why}{', which a hand-written entry can name' if r.hand and r.entry is None else ''}"
+        f"Found {r.name} in {r.file}:{r.line}, {r.why}"
+        f"{', which a hand-written entry can name' if r.hand and r.entry is None else ''}"
         for r in refused
     )
-    entries = [r for r in refused if r.entry is not None]
-    by_hand = ", ".join(dict.fromkeys(r.name for r in refused if r.hand and r.entry is None))
     see = f"See {docs_url('configuration.md#frontendclients')}"
     if not proved and not entries:
         return Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, lines=(*lines, see))
@@ -941,7 +937,8 @@ def _refusal_row(
             export=r.entry.export,
             member=r.entry.member,
             url_arg=r.entry.url_arg,
-            init_arg=1 if r.entry.url_arg == 0 else r.entry.url_arg + 1,
+            init_arg=r.entry.init_arg,
+            default_method=r.entry.default_method,
         )
         toml += (
             ["", *config_text.render_clients([spec]).splitlines()]
@@ -949,16 +946,24 @@ def _refusal_row(
             else config_text.render_clients([spec]).splitlines()
         )
         toml.append(f"base_path = <the prefix {r.entry.field} holds>")
-    names = ", ".join(_label(spec) for spec in proved)
+    proved_names = _names(_label(spec) for spec in proved) if proved else ""
+    entry_names = _names(r.name for r in entries) if entries else ""
     if proved and entries:
-        text = f"init proved {names}. To use them, add (fill in base_path):"
+        text = f"Add these clients; init proved {proved_names}, and {entry_names} needs its base_path:"
     elif proved:
-        text = f"init proved {names}:"
+        text = f"Add {proved_names}, which init proved:"
     else:
-        text = "To use it, add (fill in base_path):"
-    after = f"{f'Add {by_hand} by hand beside it. ' if by_hand else ''}{see}"
-    block = Item(text, block=tuple(toml), after=after)
-    return Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, lines=tuple(lines), blocks=(block,))
+        text = f"Add {entry_names} once its base_path is filled in:"
+    by_hand = ", ".join(dict.fromkeys(r.name for r in refused if r.hand and r.entry is None))
+    beside = "beside them" if len(proved) + len(entries) > 1 else "beside it"
+    after = f"{f'Add {by_hand} by hand {beside}. ' if by_hand else ''}{see}"
+    return Row(
+        CLIENTS_LABEL,
+        LeftOut(reason),
+        _place_clients,
+        lines=tuple(lines),
+        blocks=(Item(text, block=tuple(toml), after=after),),
+    )
 
 
 def _clients_row(

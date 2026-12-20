@@ -2023,8 +2023,9 @@ class RoutesAnalyzer {
       const why = field
         ? `builds its URL from ${codeSpan(field)}, which init cannot read; a \`method\` client with \`base_path\` can name it`
         : `makes a request through ${name}, a ${spec.label} it may be given, which no client config reads`;
-      const entry = field && fn ? this.leadingFieldEntry(fn, variants.length === 1 ? variants[0] : null, field) : null;
-      this.refuseWrapper(round, fn || src.sf, src, call, why, Boolean(entry), entry);
+      const lead = field && fn ? this.leadingFieldParam(fn, variants.length === 1 ? variants[0] : null) : null;
+      const entry = lead ? await this.leadingFieldEntry(fn, lead, field, call, known) : null;
+      this.refuseWrapper(round, fn || src.sf, src, call, why, Boolean(lead), entry);
       return;
     }
     if (shape !== null) {
@@ -2132,16 +2133,35 @@ class RoutesAnalyzer {
     return d && ts.isParameter(d) && d.parent === fn && ts.isIdentifier(d.name) && !d.dotDotDotToken ? d : null;
   }
 
-  // { export, member, url_arg, field } of a method whose URL is a `this` field and then one of its parameters
+  // The URL parameter of a method whose URL is a `this` field and then one of its parameters
   // (`${this.base}${path}`), which a hand-written `method` client names with the field's `base_path`; else null.
-  leadingFieldEntry(fn, parts, field) {
+  leadingFieldParam(fn, parts) {
     const ts = this.ts;
-    const method = this.classMethodOf(fn);
-    const [lead, last] = parts || [];
-    if (!method || !parts || parts.length !== 2 || lead.hole === undefined || lead.param || last.hole === undefined) return null;
+    if (!this.classMethodOf(fn) || !parts || parts.length !== 2) return null;
+    const [lead, last] = parts;
+    if (lead.hole === undefined || lead.param || last.hole === undefined) return null;
     const param = last.param;
-    if (!param || param.parent !== fn || last.propPath.length > 0 || !ts.isIdentifier(param.name) || param.dotDotDotToken) return null;
-    return { export: method.cls.name.text, member: memberNameText(ts, method.nameNode), url_arg: fn.parameters.indexOf(param), field };
+    const plain = param && param.parent === fn && last.propPath.length === 0 && ts.isIdentifier(param.name) && !param.dotDotDotToken;
+    return plain ? param : null;
+  }
+
+  // { export, member, url_arg, init_arg, default_method, field }: the keys of that entry short of its `base_path`,
+  // when the method's init is read as a `call` client reads it (see forwardMethod); else null.
+  async leadingFieldEntry(fn, param, field, call, inner) {
+    const method = this.classMethodOf(fn);
+    const urlArg = fn.parameters.indexOf(param);
+    const m = await this.forwardMethod(call, inner, fn, param);
+    if (m.refuse || (m.fixed && fn.parameters.length > urlArg + 1)) return null;
+    const k = m.initParam;
+    if (k && ((k.initializer && !(await this.methodlessLiteral(k.initializer))) || (await this.initEscape(fn, k, new Set([call.arguments[inner.spec.initArg]]), param.name.text)))) return null;
+    return {
+      export: method.cls.name.text,
+      member: memberNameText(this.ts, method.nameNode),
+      url_arg: urlArg,
+      init_arg: m.fixed ? urlArg + 1 : fn.parameters.indexOf(m.initParam),
+      default_method: m.fixed || m.method,
+      field,
+    };
   }
 
   // `this.base` when a URL starts with a field of `this`: alone, as the first piece of a template or of a `+` chain.
@@ -2420,7 +2440,9 @@ class RoutesAnalyzer {
     const fn = this.enclosingFunction(call);
     const name = codeSpan(truncate(target.getText(), 40));
     const urlArg = via ? (via.method === "call" ? call.arguments[1] : null) : call.arguments[0];
-    const hand = Boolean(await this.handParam(fn, urlArg));
+    // A field init cannot prove is the fetch a hand entry would have to take on trust, and its entry would hide
+    // the requests its class makes itself.
+    const hand = !ctx.field && Boolean(await this.handParam(fn, urlArg));
     if (found && found.spec.kind === "global") {
       if (via && !(via.method === "call" && this.callsWithGlobalThis(call))) {
         const text = codeSpan(truncate(callee.getText(), 40));
@@ -2437,7 +2459,8 @@ class RoutesAnalyzer {
     };
     const global = [...this.fallbackGlobals].find((name) => ctx.touched.some((node) => this.namesValue(node, name) || injectedAs(node, name)));
     if (global) {
-      const why = ctx.field ? `but ${codeSpan(ctx.field.name)} ${ctx.field.why}` : "in a way init cannot prove";
+      const fix = ctx.field && ctx.field.why === "is neither readonly nor #private" ? `; make ${codeSpan(ctx.field.name)} readonly or #private, then run init again` : "";
+      const why = ctx.field ? `but ${codeSpan(ctx.field.name)} ${ctx.field.why}${fix}` : "in a way init cannot prove";
       this.refuseWrapper(round, fn || src.sf, src, call, `calls ${name}, which may be ${global}, ${why}`, hand);
     }
     return null;

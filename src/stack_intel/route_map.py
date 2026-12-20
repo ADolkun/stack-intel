@@ -137,6 +137,8 @@ class MethodEntry:
     export: str
     member: str
     url_arg: int
+    init_arg: int
+    default_method: str
     field: str
 
 

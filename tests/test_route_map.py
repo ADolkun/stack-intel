@@ -3165,7 +3165,8 @@ def test_a_mutable_function_field_set_from_fetch_that_is_called_refuses(propose_
         name="ItemsClient.getItem",
         proven=("ItemsClient.request",),
     )
-    assert refusal.hand
+    assert not refusal.hand, "a hand entry would also hide the request this.request makes in getItem"
+    assert "make `onChange` readonly or #private, then run init again" in refusal.why
     literal = assert_client_refused(
         propose_tree,
         "calls `this.onChange`, which may be fetch",
@@ -3297,7 +3298,24 @@ def test_an_injected_fetch_whose_url_starts_with_a_this_field_refuses_naming_the
         base,
         (CLIENT_CALL, "    return this.fetchImpl.call(globalThis, `${this.base}${url}`, init);"),
     )
-    assert refusal.hand and refusal.entry == route_map.MethodEntry("ItemsClient", "request", 0, "this.base")
+    assert refusal.hand
+    assert refusal.entry == route_map.MethodEntry("ItemsClient", "request", 0, 1, "GET", "this.base")
+    posting = assert_client_refused(
+        propose_tree,
+        why,
+        base,
+        ("private async request(url: string, init?: RequestInit)", "private async request(url: string, body: unknown)"),
+        (CLIENT_CALL, '    return this.fetchImpl.call(globalThis, `${this.base}${url}`, { method: "POST", body });'),
+    )
+    assert posting.hand and posting.entry is None, "a hand entry would read body as the init, and the calls as GET"
+    defaulted = assert_client_refused(
+        propose_tree,
+        why,
+        base,
+        ("init?: RequestInit)", 'init: RequestInit = { method: "POST" })'),
+        (CLIENT_CALL, "    return this.fetchImpl.call(globalThis, `${this.base}${url}`, init);"),
+    )
+    assert defaulted.hand and defaulted.entry is None, "the default of the init may set the method"
     literal = assert_client_refused(
         propose_tree,
         why,

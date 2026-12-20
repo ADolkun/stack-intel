@@ -1182,7 +1182,7 @@ def test_a_refused_wrapper_leaves_every_client_out_with_its_reason(with_toolchai
     reason, notes = left_out_clients(repo)
     assert reason.startswith("a function passes its parameter to a client in a way no client config expresses")
     assert notes == (
-        "Found fetch in web/src/api.ts:2, 1 call of its own; it belongs in the list too",
+        "Found fetch in web/src/api.ts:2, 1 call of its own; add it too",
         "Found apiPost in web/src/api.ts:4, sets the method (POST) and takes more than its URL, so a client "
         "config would read its next argument as the init object",
         "See " + docs_url("configuration.md#frontendclients"),
@@ -1260,7 +1260,7 @@ def test_a_method_wrapper_given_a_fetch_in_non_test_code_is_refused_with_its_rea
     )
     files = {**PROJECT_BACKEND, **frontend_files(**{"src/items.ts": ITEMS_CLIENT, "src/make.ts": make})}
     reason, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
-    assert reason.startswith("init cannot prove every client")
+    assert reason.startswith("init cannot prove every client") and reason.endswith("write the list by hand")
     assert any("Found ItemsClient.request in web/src/make.ts:3" in note and "fetchImpl" in note for note in notes), (
         notes
     )
@@ -1310,13 +1310,15 @@ def test_a_proven_method_wrapper_is_shown_as_toml_beside_a_refusal_of_another_cl
     assert isinstance(row.finding, LeftOut)
     assert row.finding.reason == (
         "init cannot prove every client, and a partial list would leave their callers' routes unreached; "
-        "write the list by hand"
+        "complete the list below"
     )
-    assert row.lines[0] == "Found fetch in web/src/base.ts:4, only inside ItemsClient.request, whose entry covers it"
+    assert row.lines[0] == "Found fetch in web/src/base.ts:4, no calls of its own"
     assert row.lines[1].startswith("Found BaseClient.response in web/src/base.ts:7, builds its URL from `this.base`")
     assert not row.lines[1].endswith("hand-written entry can name it")
     [proved] = row.blocks
-    assert proved.text == "init proved ItemsClient.request. To use them, add (fill in base_path):"
+    assert proved.text == (
+        "Add these clients; init proved ItemsClient.request, and BaseClient.response needs its base_path:"
+    )
     assert proved.block == (
         "[[frontend.clients]]",
         'kind = "method"',
@@ -1334,13 +1336,23 @@ def test_a_proven_method_wrapper_is_shown_as_toml_beside_a_refusal_of_another_cl
     assert proved.after == SEE
 
 
+def test_a_refused_method_alone_gets_an_entry_to_complete(with_toolchain: Path) -> None:
+    row = refused_clients(
+        committed_repo(with_toolchain / "repo", {**PROJECT_BACKEND, **frontend_files(**{"src/base.ts": BASE_CLIENT})})
+    )
+    [entry] = row.blocks
+    assert entry.text == "Add BaseClient.response once its base_path is filled in:"
+    assert entry.block[-1] == "base_path = <the prefix this.base holds>"
+    assert entry.block[0] == "[[frontend.clients]]" and 'member = "response"' in entry.block
+
+
 def test_a_found_client_with_calls_of_its_own_belongs_in_the_list_too(with_toolchain: Path) -> None:
     sources = {"src/items.ts": ITEMS_CLIENT, "src/base.ts": BASE_CLIENT}
     control = refused_clients(
         committed_repo(with_toolchain / "control", {**PROJECT_BACKEND, **frontend_files(**sources)})
     )
     assert [line for line in control.lines if line.startswith("Found fetch")] == [
-        "Found fetch in web/src/base.ts:4, only inside ItemsClient.request, whose entry covers it"
+        "Found fetch in web/src/base.ts:4, no calls of its own"
     ]
     direct = 'export const direct = () => fetch("/projects/p/items");\n'
     changed = refused_clients(
@@ -1349,7 +1361,7 @@ def test_a_found_client_with_calls_of_its_own_belongs_in_the_list_too(with_toolc
         )
     )
     assert [line for line in changed.lines if line.startswith("Found fetch")] == [
-        "Found fetch in web/src/base.ts:4, 1 call of its own; it belongs in the list too"
+        "Found fetch in web/src/base.ts:4, 1 call of its own; add it too"
     ]
 
 
@@ -1361,7 +1373,7 @@ def test_a_refusal_no_config_expresses_keeps_its_reason_beside_a_proven_client(w
             {**PROJECT_BACKEND, **frontend_files(**sources, **{"src/base.ts": BASE_CLIENT})},
         )
     )
-    assert isinstance(control.finding, LeftOut) and control.finding.reason.startswith("init cannot prove every client")
+    assert isinstance(control.finding, LeftOut) and control.finding.reason.endswith("complete the list below")
 
     changed = refused_clients(
         committed_repo(
@@ -1377,7 +1389,7 @@ def test_a_refusal_no_config_expresses_keeps_its_reason_beside_a_proven_client(w
     [apiPost] = [line for line in changed.lines if line.startswith("Found apiPost")]
     assert "hand-written" not in apiPost
     [proved] = changed.blocks
-    assert proved.text == "init proved ItemsClient.request:" and proved.after == SEE
+    assert proved.text == "Add ItemsClient.request, which init proved:" and proved.after == SEE
 
 
 def test_a_spread_into_the_options_of_a_method_wrapper_is_named_as_what_may_pass_the_fetch(
