@@ -2841,6 +2841,14 @@ def test_an_options_call_that_sets_a_method_is_not_the_request_of_the_client_aro
     assert unread == [3, 9]
 
 
+def test_a_base_url_without_paths_resolves_a_bare_import_as_typescript_5_did(scan_tree) -> None:
+    tsconfig = json.dumps({"compilerOptions": {"module": "esnext", "moduleResolution": "bundler", "baseUrl": "."}})
+    use = 'import { apiFetch } from "lib/api";\nexport const load = () => apiFetch("/api/items");\n'
+    scan = scan_tree({**base_tree(**{"app/use.ts": use}), "tsconfig.json": tsconfig}, FRONTEND)
+    assert scan.paths("app/use.ts", 2) == ["/api/items"]
+    assert not_resolved(scan) == []
+
+
 def test_an_options_call_that_reads_a_different_method_is_not_the_request_of_the_client_around_it(scan_tree) -> None:
     scan = _owner_scan(scan_tree, replace(DOWNLOAD_SPEC, method_property="method"))
     unread = sorted(p.line for p in scan.problems if p.file == "frontend/lib/download.ts" and p.category is not None)

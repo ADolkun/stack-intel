@@ -460,6 +460,11 @@ async function programOptions(ts, api, tsconfig, failures) {
         failures.push({ file: tsconfig, step: "read tsconfig", message: `${tsconfig}: ${err.text}` });
       }
       options = parsed.options;
+      // TypeScript 7 resolves no import through `baseUrl` alone; TypeScript 5 tried `<baseUrl>/<specifier>` for any
+      // non-relative one before looking for a package.
+      if (options.baseUrl && !options.paths) {
+        options = { ...options, paths: { "*": [`${String(options.baseUrl).replace(/\/+$/, "")}/*`] } };
+      }
     }
   }
   return {

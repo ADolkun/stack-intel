@@ -1663,7 +1663,12 @@ class AnalysisRuntime:
             return self._backend_model("route_map", config, backend, visible), self._scan, False
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(
-                self.analyzers.scan_frontend, self.repo_root, config.require_frontend(), toolchain, list(frontend.files)
+                contextvars.copy_context().run,
+                self.analyzers.scan_frontend,
+                self.repo_root,
+                config.require_frontend(),
+                toolchain,
+                list(frontend.files),
             )
             model = self._backend_model("route_map", config, backend, visible)
             with self._step("route_map", STEP_ROUTES_HELPER):
@@ -1678,7 +1683,7 @@ class AnalysisRuntime:
         thread builds (or reuses) the backend model, so a cold call costs about
         the slower of the two plus matching. After a backend-only edit the
         cached frontend scan is reused, so only the model and matching rerun."""
-        with self._lock:
+        with self._lock, one_listing():
             started = time.perf_counter()
             try:
                 config = self.config("route_map")

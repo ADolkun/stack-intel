@@ -47,6 +47,7 @@ from mcp_fixtures import (
 from stack_intel import analysis_runtime, problems, ts_bridge
 from stack_intel.analysis_runtime import AnalysisFailed, InvalidRoot
 from stack_intel.config import BackendConfig, ConfigFile, NotConfigured, load_config
+from stack_intel.repo_files import list_repo_files
 from stack_intel.result_types import LimitationDict
 
 # The runtime's timeline is fixture mtimes and an injected Clock; the kernel's
@@ -295,6 +296,23 @@ def test_the_routes_helper_runs_beside_the_backend_build(repo: Path, fakes: Fake
     assert threads["scan"] != threads["build"]
 
 
+def test_the_routes_helper_thread_shares_the_calls_git_listing(repo: Path, fakes: FakeAnalyzers) -> None:
+    """The scan lists the repository for its package.json files and its walk: in the worker thread, that is the
+    listing the call already made, not another set of git processes."""
+    git_init(repo)
+    listings: list[object] = []
+    rt = make_runtime(repo, fakes)
+    scan = fakes.scan_frontend
+
+    def scan_in(*args):
+        listings.extend(list_repo_files(repo) for _ in range(2))
+        return scan(*args)
+
+    rt.analyzers = dataclasses.replace(rt.analyzers, scan_frontend=scan_in)
+    rt.get_routes()
+    assert listings[0] is listings[1]
+
+
 def _record_matched_models(rt: analysis_runtime.AnalysisRuntime, fakes: FakeAnalyzers) -> list[int]:
     """Serials of the backend models `build_routes` matched against, in order."""
     serials: list[int] = []
@@ -330,6 +348,24 @@ def test_a_frontend_edit_reruns_the_frontend_scan(repo: Path, fakes: FakeAnalyze
     rt.get_routes()
     assert fakes.calls["scan_frontend"] == 2
     assert fakes.calls["build_backend_model"] == 1
+
+
+def test_a_package_json_outside_the_frontend_reruns_the_frontend_scan(repo: Path, fakes: FakeAnalyzers) -> None:
+    """The scan reads which imports are packages from every package.json between the frontend and the root, and
+    from the names any package.json carries."""
+    rt = make_runtime(repo, fakes)
+    rt.get_routes()
+    write(repo / "package.json", '{"dependencies": {"left-pad": "1"}}\n', 4000)
+    rt.get_routes()
+    assert fakes.calls["scan_frontend"] == 2
+    write(repo / "package.json", '{"dependencies": {"left-pad": "1", "right-pad": "1"}}\n', 5000)
+    rt.get_routes()
+    assert fakes.calls["scan_frontend"] == 3
+    write(repo / "packages" / "ui" / "package.json", '{"name": "ui"}\n', 6000)
+    rt.get_routes()
+    assert fakes.calls["scan_frontend"] == 4
+    rt.get_routes()
+    assert fakes.calls["scan_frontend"] == 4
 
 
 def test_a_toolchain_stamp_change_reruns_the_frontend_scan(
