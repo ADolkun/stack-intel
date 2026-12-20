@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import functools
+import io
 import json
 import os
-import re
 import stat
 import threading
 from collections.abc import Mapping
@@ -15,7 +15,7 @@ import pytest
 from fake_npm import BUN, NODE, NPM, FakeInstaller, bun_probe, which, which_bun
 from fixture_repo import FULL_CONFIG, git_init, hermetic_git, make_repo, write
 
-from stack_intel import analysis_runtime, cli, provision, setup, tool_answers, toolchain_pins, ts_bridge
+from stack_intel import analysis_runtime, cli, provision, setup, timings, tool_answers, toolchain_pins, ts_bridge
 from stack_intel import server as mcp_server
 from stack_intel.config import ConfigFile
 
@@ -32,25 +32,30 @@ def _find(
     )
 
 
-def test_a_missing_toolchain_is_provisioned_once_with_a_line_at_its_start_and_end(tmp_path: Path, capsys) -> None:
+PROGRESS = "stack-intel: installing TypeScript (first use, one time)…"
+
+
+def test_a_missing_toolchain_is_provisioned_once_with_one_progress_line(tmp_path: Path, capsys) -> None:
     npm = FakeInstaller()
-    npm.before_exit = lambda cwd: threading.Event().wait(0.2)
     toolchain = _find(tmp_path, npm)
     assert toolchain.available
     assert toolchain.typescript_dir == ts_bridge.install_dir(_env(tmp_path)) / "node_modules" / "typescript"
     [call] = npm.calls
     assert call["cmd"][1:] == ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]
-    start, end = capsys.readouterr().err.splitlines()
-    assert (
-        start
-        == f"stack-intel: installing TypeScript into {ts_bridge.install_dir(_env(tmp_path))} (first use, one time)"
-    )
-    took = re.fullmatch(r"stack-intel: TypeScript installed in (\d+\.\d) s", end)
-    assert took is not None and float(took[1]) >= 0.2
+    assert capsys.readouterr().err == f"{PROGRESS}\n"
 
     assert _find(tmp_path, npm).available
     assert len(npm.calls) == 1
     assert capsys.readouterr().err == ""
+
+
+def test_the_install_is_a_timed_phase(tmp_path: Path) -> None:
+    timings.enable()
+    _find(tmp_path, FakeInstaller())
+    _find(tmp_path, FakeInstaller())
+    err = io.StringIO()
+    timings.report(err)
+    assert [line for line in err.getvalue().splitlines() if "typescript install" in line]
 
 
 def test_two_provisions_in_one_process_install_once(tmp_path: Path) -> None:
@@ -86,9 +91,7 @@ def test_a_failed_attempt_names_the_cause_and_is_not_retried(
 ) -> None:
     npm = FakeInstaller(exit_code=1)
     problem = _find(tmp_path, npm).problem
-    assert re.fullmatch(
-        r"stack-intel: TypeScript install failed after \d+\.\d s", capsys.readouterr().err.splitlines()[-1]
-    )
+    assert capsys.readouterr().err == f"{PROGRESS}\n"
     assert problem is not None and problem.code == "typescript_not_found"
     assert "npm ci exited with code 1 (npm error 404)" in problem.fix
     assert 'run "stack-intel setup" to retry' in problem.fix
@@ -102,16 +105,15 @@ def test_a_failed_attempt_names_the_cause_and_is_not_retried(
     assert len(npm.calls) == 2
 
 
-def test_an_install_that_leaves_no_toolchain_does_not_say_installed(
+def test_an_install_that_leaves_no_toolchain_prints_only_the_progress_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     monkeypatch.setattr(setup, "install", lambda *args, **kwargs: None)
     assert not _find(tmp_path, FakeInstaller()).available
-    end = capsys.readouterr().err.splitlines()[-1]
-    assert re.fullmatch(r"stack-intel: TypeScript install failed after \d+\.\d s", end)
+    assert capsys.readouterr().err == f"{PROGRESS}\n"
 
 
-def test_an_install_that_raises_says_it_failed_and_raises(
+def test_an_install_that_raises_prints_only_the_progress_line_and_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     def broken(*args, **kwargs):
@@ -120,8 +122,7 @@ def test_an_install_that_raises_says_it_failed_and_raises(
     monkeypatch.setattr(setup, "install", broken)
     with pytest.raises(RuntimeError, match="boom"):
         _find(tmp_path, FakeInstaller())
-    end = capsys.readouterr().err.splitlines()[-1]
-    assert re.fullmatch(r"stack-intel: TypeScript install failed after \d+\.\d s", end)
+    assert capsys.readouterr().err == f"{PROGRESS}\n"
 
 
 def test_a_missing_installer_is_the_cause(tmp_path: Path) -> None:
@@ -322,7 +323,7 @@ def test_the_cli_provisions_on_first_use_and_succeeds(
     result = json.loads(captured.out)
     assert result["complete"] is True
     assert [row["file"] for row in result["usages"]] == ["frontend/components/App.tsx"]
-    assert captured.err.count("installing TypeScript into") == 1
+    assert captured.err == f"{PROGRESS}\n"
     assert ts_bridge.install_dir({ts_bridge.CACHE_ENV: str(cache)}).is_dir()
 
 

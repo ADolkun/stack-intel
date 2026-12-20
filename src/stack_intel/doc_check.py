@@ -48,6 +48,7 @@ import os
 import sys
 import traceback
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 
@@ -83,7 +84,19 @@ def _count(number: int, noun: str) -> str:
     return f"{number} {noun}" + ("" if number == 1 else "s")
 
 
-def _summary(result: doc_queries.DocCheck) -> str:
+@dataclass(frozen=True)
+class Checked:
+    result: doc_queries.DocCheck
+    skipped: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CannotRun:
+    message: str
+    exc: BaseException | None = None
+
+
+def summary(result: doc_queries.DocCheck) -> str:
     noun = "finding" if len(result.findings) == 1 else "findings"
     references = f"{result.reference_count} references, {result.checked_count} checked"
     covered = result.agent_files
@@ -146,25 +159,15 @@ def _absent_route_table_fails(runtime: AnalysisRuntime, result: doc_queries.DocC
     )
 
 
-def check(
-    runtime: AnalysisRuntime,
-    out: TextIO,
-    err: TextIO,
-    *,
-    as_json: bool = False,
-    files: Sequence[str] | None = None,
-) -> int:
-    """Run the check on ``runtime``'s checkout and print it; returns the exit
-    code. ``files``: the repo-relative docs and agent files to check, None for all."""
+def evaluate(runtime: AnalysisRuntime, files: Sequence[str] | None = None) -> Checked | CannotRun:
+    """Run the check and return its result as data, or why it could not run."""
     try:
         if not runtime.runtime_compatible():
             running, required = runtime.runtime_versions()
-            print(
-                f"{PROG}: Python {running} is older than the backend's {required}; the backend's sources do not "
-                f"parse on it, so routes and symbols would be missed. Run with Python >={required}.",
-                file=err,
+            return CannotRun(
+                f"Python {running} is older than the backend's {required}; the backend's sources do not "
+                f"parse on it, so routes and symbols would be missed. Run with Python >={required}."
             )
-            return EXIT_CANNOT_RUN
         config_path: str | None = None
         with repo_files.one_listing():
             try:
@@ -177,6 +180,7 @@ def check(
                 report, config_path = None, exc.config
             with timings.span("agent report"):
                 agents = runtime.get_agent_report()
+        skipped: tuple[str, ...] = ()
         if files is not None:
             named = set(files)
             agents = dataclasses.replace(
@@ -184,26 +188,45 @@ def check(
                 findings=[finding for finding in agents.findings if finding.file in named],
                 files=tuple(file for file in agents.files if file in named),
             )
+            skipped_names: list[str] = []
             for name in files:
                 generated = () if report is None else [reference.doc for reference in report.file_references]
                 if name not in agents.files and (report is None or name not in report.docs) and name not in generated:
-                    print(printable(f"{PROG}: {name} is not a checked doc or agent file; skipped"), file=err)
+                    skipped_names.append(name)
+            skipped = tuple(skipped_names)
         elif report is None and not agents.files:
-            print(f"{PROG}: {config_path} has no [docs] table and there are no agent files to check", file=err)
-            return EXIT_CANNOT_RUN
+            return CannotRun(f"{config_path} has no [docs] table and there are no agent files to check")
+        result = doc_queries.doc_check(report, agents.findings, config_path=config_path, agent_files=agents.files)
+        if files is None:
+            result = _absent_route_table_fails(runtime, result)
+        return Checked(result, skipped)
     except analysis_runtime.AnalysisFailed as exc:
-        print(printable(f"{PROG}: {exc.message}"), file=err)
-        return EXIT_CANNOT_RUN
+        return CannotRun(exc.message)
     except Exception as exc:
         # Anything else is a bug in the check, not drift in the docs: name the
         # crash frame so it can be fixed, and fail rather than pass.
-        print(printable(f"{PROG}: internal error: {type(exc).__name__}: {exc}"), file=err)
-        traceback.print_exception(exc, file=err)
-        return EXIT_CANNOT_RUN
+        return CannotRun(f"internal error: {type(exc).__name__}: {exc}", exc)
 
-    result = doc_queries.doc_check(report, agents.findings, config_path=config_path, agent_files=agents.files)
-    if files is None:
-        result = _absent_route_table_fails(runtime, result)
+
+def check(
+    runtime: AnalysisRuntime,
+    out: TextIO,
+    err: TextIO,
+    *,
+    as_json: bool = False,
+    files: Sequence[str] | None = None,
+) -> int:
+    """Run the check on ``runtime``'s checkout and print it; returns the exit
+    code. ``files``: the repo-relative docs and agent files to check, None for all."""
+    checked = evaluate(runtime, files)
+    if isinstance(checked, CannotRun):
+        print(printable(f"{PROG}: {checked.message}"), file=err)
+        if checked.exc is not None:
+            traceback.print_exception(checked.exc, file=err)
+        return EXIT_CANNOT_RUN
+    for name in checked.skipped:
+        print(printable(f"{PROG}: {name} is not a checked doc or agent file; skipped"), file=err)
+    result = checked.result
     if as_json:
         body = doc_presenters.doc_check(result)
         print(presenters.envelope(body, "json", stale=False, analysis=result.analysis), file=out)
@@ -213,7 +236,7 @@ def check(
             print(line, file=out)
         for line in [*(printable(note) for note in result.notes), *notes]:
             print(line, file=err)
-    print(_summary(result), file=err)
+    print(summary(result), file=err)
     if not result.complete:
         return EXIT_CANNOT_RUN
     return EXIT_FINDINGS if result.findings else EXIT_OK

@@ -1,59 +1,71 @@
 """``stack-intel init``: set a repository up from what it proves about itself.
 
 It detects the config (``repo_shape``), plans the config file and the pieces
-(``repo_wiring``), prints the plan, writes it, and ends with the first check.
+(``repo_wiring``), prints the plan, writes it, and ends with the docs check.
 A table or piece that is not proven is left out and said so; nothing unproven
 is written. An existing config is kept as it is.
 
+Standard output, in order (``init_output`` builds the lines): the header, what
+detection found, ``Not set up`` (the pieces left out that the repository does
+not have, with the reason and, for an absent one, the command that adds it),
+``Left as it is`` (the pieces left out that it does have), the files (``Wrote N files``, ``Would write N files``,
+or ``Already set up: ... Nothing to write.``), what the pieces did, the
+``Docs check`` line, ``Worth a look`` and ``Next``. The files are printed as
+soon as they are written, so a stop after that still leaves the list on screen.
+
 - On a terminal, without ``--yes``: a numbered question for each ambiguity
-  ("none" is always a choice), then ``Proceed? [Y/n]``.
+  ("none" is always a choice), the files, then ``Write these files? [Y/n]``.
 - ``--yes``: no question; every ambiguity is left out and printed.
 - Not a terminal and no ``--yes``: the plan is printed, nothing is written, exit 2.
-- ``--dry-run``: nothing is written in the repository; the first check runs
+- ``--dry-run``: nothing is written in the repository; the docs check runs
   against the proposed config from a temporary file outside it.
+- ``--verbose``: also every file on its own line and the check's reference counts.
 - ``--timings``: the wall time of each phase on standard error at the end
   (`timings`), the first check's own phases among them.
 
 Proving the launcher and installing TypeScript can each take a minute on a
-cold machine, so each says on standard error when it starts and how long it
-took; standard output holds only the plan and the summary.
+cold machine, so each shows one progress line on standard error while it runs
+(erased when done on a terminal, printed once otherwise); standard output
+holds only the plan and the summary.
 
 Every run that writes records the running release in ``.stack-intel/init.toml``,
 whatever pieces it sets up: that record is what makes a later run one that
 updates what is there and adds nothing. A recorded release newer than the
 running one stops the run: ``init`` only moves a repository up.
 
-Exit codes: 0 set up, or nothing to do (findings are printed, not counted);
+Exit codes: 0 set up, or nothing to do (problems are printed, not counted);
 2 could not: not a git work tree, an invalid existing config, a pre-rename
 ``.code-intel/config.toml``, a recorded release newer than the running one, a
 target refused or changed before it was written, a piece that refused the run,
 no terminal without ``--yes``, or no answer at a prompt; 130 interrupted at a
-prompt.
+prompt. A stop says on standard error which files, if any, were written first.
 """
 
 from __future__ import annotations
 
 import argparse
 import importlib.metadata
-import io
 import os
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from stack_intel import (
     cli,
     config_text,
     doc_sync,
+    init_output,
     launcher,
     repo_shape,
     repo_wiring,
     shape_backend,
     shape_frontend,
     timings,
+    wiring_git,
     wiring_json,
 )
 from stack_intel.cli import Context, UsageError, resolve_repo_root, version_text
@@ -67,26 +79,22 @@ from stack_intel.config import (
     parse_config,
 )
 from stack_intel.config_paths import missing_paths
+from stack_intel.init_text import Item
 from stack_intel.repo_files import RepoFiles, RepoFilesError, list_repo_files
 from stack_intel.repo_shape import LeftOut, Proven, Row
 from stack_intel.repo_wiring import Stop
 from stack_intel.terminal import printable
+
+if TYPE_CHECKING:
+    from stack_intel import doc_check
 
 NEEDS_CONFIG = False
 PROG = "stack-intel init"
 EXIT_OK = 0
 EXIT_CANNOT = 2
 EXIT_INTERRUPTED = 130
-FIRST_FINDINGS = 10
-NOT_A_TERMINAL = f"{PROG}: not a terminal; pass --yes to write this, or --dry-run to preview"
+NOT_A_TERMINAL = f"{PROG}: not a terminal, so nothing was written. To write these files, run it again with --yes."
 _FIX = f"run {INIT_COMMAND} again"
-
-type Stage = Literal["plan", "dry-run", "wrote"]
-_FILE_HEADINGS: dict[Stage, tuple[str, str, str]] = {
-    "plan": ("Plan", "create", "update"),
-    "dry-run": ("Would write", "would create", "would update"),
-    "wrote": ("Wrote", "created", "updated"),
-}
 
 
 class _Interrupted(Exception):
@@ -110,6 +118,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--skip", default="", metavar="PIECE[,...]", help=f"pieces to leave out ({pieces})")
     parser.add_argument("--add", default="", metavar="PIECE[,...]", help="pieces to add on a later run")
     parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="also print what detection read, each candidate as TOML, every file and the check's reference counts",
+    )
+    parser.add_argument(
         "--timings", action="store_true", help="print the wall time of each phase to standard error at the end"
     )
 
@@ -126,12 +139,10 @@ def _say(line: str = "") -> None:
     print(printable(line))
 
 
-def _say_indented(first: str, text: str, indent: int) -> None:
-    """``text`` after ``first``, each further line of it indented to line up under the first."""
-    lines = text.splitlines() or [""]
-    _say(f"{first}{lines[0]}")
-    for line in lines[1:]:
-        _say(f"{'':<{indent}}{line}")
+def _stderr(line: str) -> None:
+    """A line on standard error after the standard output printed so far, so ``2>&1`` keeps the order."""
+    sys.stdout.flush()
+    print(line, file=sys.stderr, flush=True)
 
 
 def _pieces(value: str, known: Sequence[str]) -> set[str]:
@@ -153,9 +164,12 @@ class _Run:
     existing: Config | None
     version: str
     recorded: str | None
-    skipped: list[tuple[str, str]] = field(default_factory=list)
-    not_set_up: list[str] = field(default_factory=list)
+    not_set_up: list[tuple[str, Item]] = field(default_factory=list)
+    left_as_is: list[tuple[str, Item]] = field(default_factory=list)
     planned: list[repo_wiring.Piece] = field(default_factory=list)
+    unsettled: set[str] = field(default_factory=set)
+    left_out: list[Item] = field(default_factory=list)
+    suggested: bool = False
 
     @property
     def rows(self) -> tuple[Row[Any], ...]:
@@ -165,10 +179,6 @@ class _Run:
     @property
     def base(self) -> Config:
         return repo_shape.empty_config((self.root / CONFIG_REL).resolve())
-
-    def table(self, row: Row[Any], value: object) -> str:
-        """``value`` as the TOML table it would be."""
-        return config_text.render(row.place(self.base, value))
 
     def new_config_text(self) -> str:
         """The config file to create: the proposal, then each left-out reading as a comment.
@@ -185,7 +195,7 @@ class _Run:
             if isinstance(row.finding, LeftOut):
                 comments.extend(_commented(f"{row.label}: {row.finding.reason}"))
                 for candidate in row.finding.candidates:
-                    comments.extend(_commented(self.table(row, candidate)))
+                    comments.extend(_commented(init_output.table_toml(row, candidate, self.base)))
         if comments:
             text += "\n# Left out, not proven. Uncomment a table when it is right.\n" + "\n".join(comments) + "\n"
         try:
@@ -193,7 +203,7 @@ class _Run:
         except ConfigError:
             same = False
         if not same:
-            raise Stop("the config to write does not read back as the one detected, so nothing was written")
+            raise Stop("the config init would write does not read back as the one it detected")
         return text
 
 
@@ -209,115 +219,64 @@ def _resolve(repo_root: Path | None) -> tuple[Path, Config | None]:
     try:
         existing = file.parse(file.read_bytes())
     except ConfigError as exc:
-        raise Stop(f"{exc}; init keeps an existing config, so fix it first") from exc
+        raise Stop(f"{exc}. Fix it, then run init again.") from exc
     if missing := missing_paths(existing, root):
         key, path, problem = missing[0]
-        raise Stop(f'{existing.display}: {key} = "{path}" {problem}; fix the path in the config')
+        raise Stop(f'{existing.display}: {key} = "{path}" {problem}. Fix the path, then run init again.')
     return root, existing
 
 
-def _print_rows(state: _Run, rows: Sequence[Row[Any]], after: str = "") -> None:
-    """Detected, left out (with each candidate as TOML to paste), not found, and notes on a table the kept config
-    sets; ``after`` ends each heading."""
-    kept = set(state.existing.tables) if state.existing is not None else set()
-    noted = [row for row in rows if not isinstance(row.finding, Proven | LeftOut) and row.notes]
-    sections: list[tuple[str, list[Row[Any]]]] = [
-        (f"Detected{after}", [row for row in rows if isinstance(row.finding, Proven)]),
-        (f"Left out (not proven){after}", [row for row in rows if isinstance(row.finding, LeftOut)]),
-        (f"Not found{after}", [row for row in noted if row.label not in kept]),
-        (f"Notes on the kept config{after}", [row for row in noted if row.label in kept]),
-    ]
-    width = max((len(row.label) for _, rows in sections for row in rows), default=0) + 3
-    for heading, rows in sections:
-        if not rows:
-            continue
-        _say()
-        _say(heading)
-        for row in rows:
-            finding = row.finding
-            first = (
-                row.detail if isinstance(finding, Proven) else finding.reason if isinstance(finding, LeftOut) else ""
-            )
-            lines = [line for text in (first, *row.notes) if text for line in text.splitlines()]
-            for number, line in enumerate(lines):
-                _say(f"  {row.label if number == 0 else '':<{width}}{line}")
-            if isinstance(finding, LeftOut):
-                for number, candidate in enumerate(finding.candidates, 1):
-                    _say(f"  {'':<{width}}candidate {number}:")
-                    for line in state.table(row, candidate).splitlines():
-                        _say(f"  {'':<{width}}  {line}")
+def _detected(state: _Run, verbose: bool) -> list[init_output.Table]:
+    return init_output.detected_tables(state.rows, state.base, verbose=verbose)
 
 
-def _parts(config: Config) -> set[str]:
-    clients = config.frontend is not None and bool(config.frontend.clients)
-    return {*config.tables, *(("frontend.clients",) if clients else ())}
-
-
-def _new_tables(state: _Run, existing: Config) -> None:
-    """Notes for what detection proves that the existing config lacks, each row placed after the ones before
-    it, so a client goes under the existing or detected ``[frontend]``; the config is not changed."""
-    _say()
-    _say(f"Kept {existing.display}")
-    config = existing
-    for row in state.rows:
-        if not isinstance(row.finding, Proven):
-            continue
-        placed = row.place(config, row.finding.value)
-        added = sorted(_parts(placed) - _parts(config))
-        if not added:
-            continue
-        config = placed
-        if added == ["frontend.clients"] and placed.frontend is not None:
-            _say("  it has no [[frontend.clients]]; init does not change an existing config, so paste this:")
-            text = config_text.render_clients(placed.frontend.clients)
-        else:
-            _say(f"  it has no {', '.join(f'[{t}]' for t in added)}; this was detected:")
-            text = state.table(row, row.finding.value)
-        for line in text.splitlines():
-            _say(f"    {line}")
+def _tables_block(state: _Run, verbose: bool) -> list[str]:
+    """``Detected`` for a fresh run, ``Using`` the kept config, with what detection found that it lacks."""
+    if state.existing is None:
+        return init_output.tables_block("Detected", _detected(state, verbose))
+    tables, state.suggested = init_output.kept_tables(state.rows, state.existing, state.base, verbose=verbose)
+    return init_output.tables_block(f"Using {state.existing.display}", tables)
 
 
 def _input(prompt: str) -> str:
     try:
         return input(prompt).strip()
     except EOFError as exc:
-        raise Stop("no answer at the prompt (end of input); nothing was written") from exc
+        raise Stop("no answer at the prompt (end of input)") from exc
     except KeyboardInterrupt as exc:
         raise _Interrupted from exc
 
 
-def _ask(question: str, options: Sequence[str]) -> int | None:
-    """The index of the option picked; None for "none"."""
+def _pick(label: str, count: int) -> int | None:
+    """The index of the candidate picked at the question for ``label``; None for 0."""
     _say()
-    _say_indented("", question, 2)
-    for number, option in enumerate(options, 1):
-        for index, line in enumerate(option.splitlines()):
-            _say(f"  {f'{number}.' if index == 0 else '':<4}{line}")
-    _say("  0.  none")
+    choose = f"1-{count}" if count > 1 else "1"
+    prompt = f"Which [{label}] should the config use? Choose {choose}, or 0 to leave it out: "
     while True:
-        answer = _input(f"Choose 0-{len(options)}: ")
-        if answer.isdecimal() and int(answer) <= len(options):
+        answer = _input(prompt)
+        if answer.isdecimal() and int(answer) <= count:
             return int(answer) - 1 if int(answer) else None
-        _say(f"Answer a number from 0 to {len(options)}.")
+        _say(f"Answer a number from 0 to {count}.")
 
 
 def _confirm() -> bool:
-    return _input("Proceed? [Y/n] ").lower() in ("", "y", "yes")
+    return _input("Write these files? [Y/n] ").lower() in ("", "y", "yes")
 
 
-def _questions(state: _Run) -> None:
+def _questions(state: _Run, verbose: bool) -> None:
     """A question for each left-out row with candidates, detector by detector. A pick is proven from then on, and
     the detectors after its own run again against it, so what they prove only beside it (a frontend client
-    beside the backend) is in the same run; what they find is printed, and their questions follow."""
+    beside the backend) is in the same run. Each pick is followed by the row it made and the later rows it
+    changed."""
     stage = 0
     while stage < len(state.stages):
         rows = list(state.stages[stage])
+        before = _detected(state, verbose)
         picked = False
         for index, row in enumerate(rows):
             finding = row.finding
             if isinstance(finding, LeftOut) and finding.candidates:
-                options = [state.table(row, candidate) for candidate in finding.candidates]
-                choice = _ask(f"{row.label}: {finding.reason}. Which one?", options)
+                choice = _pick(row.label, len(finding.candidates))
                 if choice is not None:
                     rows[index] = replace(row, finding=Proven(finding.candidates[choice]))
                     picked = True
@@ -325,9 +284,11 @@ def _questions(state: _Run) -> None:
             done = (*state.stages[:stage], tuple(rows))
             with timings.span("detect"):
                 state.stages = repo_shape.detect_stages(state.root, state.files, state.existing, done)
-            _print_rows(state, [row for later in state.stages[stage + 1 :] for row in later], " with your choice")
         elif picked:
             state.stages = (*state.stages[:stage], tuple(rows))
+        if picked:
+            changed = [table for table in _detected(state, verbose) if table not in before]
+            _emit(init_output.tables_block("With your choice", changed))
         stage += 1
 
 
@@ -341,7 +302,8 @@ def _running_version() -> str:
 def _only_upward(recorded: str | None, version: str) -> None:
     if recorded is not None and launcher.newer(recorded, version):
         raise Stop(
-            f"this repository was set up with stack-intel {recorded}, newer than {version}; run {launcher.UPGRADE}"
+            f"this repository was set up with stack-intel {recorded}, newer than this one ({version}). "
+            f"Run {launcher.UPGRADE} instead."
         )
 
 
@@ -361,52 +323,69 @@ def _kept(piece: repo_wiring.Piece, setup: repo_wiring.Setup, add: set[str]) -> 
     return setup.first_run or piece.name in add or piece.present(setup)
 
 
-def _plan(state: _Run, skip: set[str], add: set[str]) -> repo_wiring.Setup:
+@contextmanager
+def _watch(state: _Run, setup: repo_wiring.Setup, piece: repo_wiring.Piece) -> Generator[None]:
+    """Remember ``piece`` when the block adds a step or a note: it is not set up while it still has something
+    to say."""
+    before = len(setup.next_steps), len(setup.notes)
+    yield
+    if (len(setup.next_steps), len(setup.notes)) != before:
+        state.unsettled.add(piece.name)
+
+
+def _plan(state: _Run, skip: set[str], add: set[str], writing: bool) -> repo_wiring.Setup:
     """The version record and the config file, then every piece this run sets up or brings up to date."""
     existing = state.existing
     config = existing or repo_shape.proposal(state.rows, state.base)
     first_run = state.recorded is None
-    setup = repo_wiring.Setup(state.root, state.files, config if config.tables else None, first_run)
+    setup = repo_wiring.Setup(state.root, state.files, config if config.tables else None, first_run, writing)
     if text := state.new_config_text():
         setup.pending[CONFIG_REL] = repo_wiring.Change(CONFIG_REL, text)
     _record(state, setup)
-    unshown = ""
     if any(piece.name not in skip and _kept(piece, setup, add) for piece in repo_wiring.PIECES):
         choice = launcher.choose(state.root, state.files, setup.config)
         setup.launcher, setup.no_launcher = choice.launcher, choice.reason
         setup.notes.extend(choice.notes)
-        # A launcher that did not start: why is said under each piece skipped for it, else in Notes.
-        unshown = "" if choice.notes else choice.reason
+    left: list[tuple[repo_wiring.Piece, Item | None]] = []
     for piece in repo_wiring.PIECES:
         if (reason := piece.applies(setup)) is not None:
-            state.skipped.append((piece.name, reason))
+            left.append((piece, reason))
         elif piece.name in skip:
-            state.skipped.append((piece.name, "--skip"))
+            left.append((piece, Item("left out with --skip")))
         elif not _kept(piece, setup, add):
-            state.not_set_up.append(piece.name)
+            left.append((piece, None))
         elif piece.launched and setup.launcher is None:
-            state.skipped.append((piece.name, setup.no_launcher))
+            assert setup.no_launcher is not None
+            left.append((piece, setup.no_launcher))
         else:
             state.planned.append(piece)
-    if unshown and unshown not in (reason for _, reason in state.skipped):
-        setup.notes.append(f"{unshown[0].upper()}{unshown[1:]}")
+    absent = [piece.name for piece, reason in left if reason is None]
+    adding = Item(
+        f"not in this repository. To add {'it' if len(absent) == 1 else 'them'}, run:",
+        block=(f"{INIT_COMMAND} --add {','.join(absent)}",),
+    )
+    for piece, reason in left:
+        if reason is not None and piece.present(setup):
+            state.left_as_is.append((piece.name, reason))
+        else:
+            state.not_set_up.append((piece.name, adding if reason is None else reason))
+    # A launcher that did not start: why is said under each piece left out for it, else in the notes.
+    shown = [reason for _, reason in (*state.not_set_up, *state.left_as_is)]
+    if setup.no_launcher is not None and setup.no_launcher not in shown:
+        text = setup.no_launcher.text
+        setup.notes.append(replace(setup.no_launcher, text=f"{text[0].upper()}{text[1:]}"))
     setup.pieces = frozenset(piece.name for piece in state.planned)
     setup.added = frozenset(add)
     for piece in state.planned:
-        for change in piece.plan(setup):
-            setup.pending[change.rel] = change
+        with _watch(state, setup, piece):
+            for change in piece.plan(setup):
+                setup.pending[change.rel] = change
     if existing is None and list(setup.pending) == [launcher.RECORD_REL]:
         # Nothing was detected and no piece wrote: a record alone would set nothing up.
         setup.pending.clear()
     if CONFIG_REL in setup.pending and existing is None:
-        setup.next_steps.extend(_left_out_step(state, row) for row in state.rows if _has_candidates(row))
-    if state.not_set_up:
-        names = ",".join(state.not_set_up)
-        setup.next_steps.append(
-            f"Add what this repository does not have; a later run adds a piece only when --add names it:\n"
-            f"  {INIT_COMMAND} --add {names}"
-        )
-    if (step := wiring_json.copilot_step(setup)) is not None:
+        state.left_out = [_left_out_step(state, row, writing) for row in state.rows if _has_candidates(row)]
+    if writing and (step := wiring_json.copilot_step(setup)) is not None:
         setup.next_steps.append(step)
     return setup
 
@@ -415,32 +394,30 @@ def _has_candidates(row: Row[Any]) -> bool:
     return isinstance(row.finding, LeftOut) and bool(row.finding.candidates)
 
 
-def _left_out_step(state: _Run, row: Row[Any]) -> str:
+def _left_out_step(state: _Run, row: Row[Any], written: bool) -> Item:
     """What a table left out of the config costs and how it comes back: the config holds its candidates as
     comments, and a later run proves what depends on it against the config's table."""
     assert isinstance(row.finding, LeftOut)
     count = len(row.finding.candidates)
-    which = (
-        "the candidate as a comment: uncomment it when it is right"
-        if count == 1
-        else f"the {count} candidates as comments: uncomment the right one"
-    )
     clients = any(
         other.label == shape_frontend.CLIENTS_LABEL and isinstance(other.finding, LeftOut) for other in state.rows
     )
-    costs = ""
+    after = ""
     if row.label == shape_backend.LABEL:
-        costs = " Without [backend], the docs check does not check route mentions" + (
-            ", and no frontend client is proven." if clients else "."
+        after = "Until then, the docs check does not check route mentions" + (
+            " and no frontend client is proven." if clients else "."
         )
-    # Every table can move the generated texts (the routing block, the cards, a routes region), so a commit of
-    # the config alone would fail the docs check as stale: the way back is always another run.
-    again = f"run {INIT_COMMAND} again, which brings the generated text up to date with it"
-    if row.label == shape_backend.LABEL and clients:
-        again += ", proves the frontend clients against it and prints them to paste"
-    elif row.label == shape_frontend.LABEL:
-        again += ", proves the frontend clients, if any, and prints them to paste"
-    return f"[{row.label}] is left out: {row.finding.reason}.{costs}\n{CONFIG_REL} holds {which}, then {again}."
+    elif row.label == shape_frontend.LABEL and clients:
+        after = "Until then, the frontend clients are not proven."
+    which = f"one of its {count} candidates" if count > 1 else "its candidate"
+    if written:
+        return Item(
+            f"Choose the {row.label}: uncomment {which} in {CONFIG_REL}, then run:", block=(INIT_COMMAND,), after=after
+        )
+    return Item(
+        f"Choose the {row.label} once init has written {CONFIG_REL}: uncomment {which} there, then run init again.",
+        after=after,
+    )
 
 
 def _writes(setup: repo_wiring.Setup) -> list[doc_sync.Plan]:
@@ -456,170 +433,221 @@ def _writes(setup: repo_wiring.Setup) -> list[doc_sync.Plan]:
     return plans
 
 
-def _print_files(setup: repo_wiring.Setup, plans: Sequence[doc_sync.Plan], stage: Stage) -> None:
-    heading, create, update = _FILE_HEADINGS[stage]
-    if plans:
-        _say()
-        _say(heading)
-        for plan in plans:
-            what = setup.pending[plan.rel].what
-            _say(f"  {create if plan.before is None else update:<14}{plan.rel}{f' ({what})' if what else ''}")
+def _files(
+    state: _Run, setup: repo_wiring.Setup, plans: Sequence[doc_sync.Plan], heading: str, verbose: bool
+) -> list[str]:
+    """The files the run writes, or what it says when there are none."""
+    if not plans:
+        set_up = [piece.name for piece in state.planned if piece.name not in state.unsettled and _present(piece, setup)]
+        return init_output.nothing_to_write(set_up)
+    files = [init_output.FileLine(plan.rel, plan.before is None, setup.pending[plan.rel].what) for plan in plans]
+    return init_output.files_block(heading, files, verbose=verbose)
 
 
-def _print_pieces(state: _Run, setup: repo_wiring.Setup) -> None:
-    if state.skipped:
-        _say()
-        _say("Skipped")
-        for name, reason in state.skipped:
-            _say_indented(f"  {name}: ", reason, len(name) + 4)
-    if state.not_set_up:
-        _say()
-        _say("Not set up (see Next)")
-        for name in state.not_set_up:
-            _say(f"  {name}")
-    if setup.notes:
-        _say()
-        _say("Notes")
-        for note in setup.notes:
-            _say_indented("  ", note, 2)
+def _present(piece: repo_wiring.Piece, setup: repo_wiring.Setup) -> bool:
+    """``piece.present``, except that hooks only in ``.claude/settings.local.json`` are one person's, and git
+    hooks count only once this clone has them installed."""
+    if piece.name == "hooks":
+        return wiring_json.shared_hooks(setup)
+    if piece.name == "git-hooks":
+        return piece.present(setup) and wiring_git.hooks_installed(setup)
+    return piece.present(setup)
 
 
-def _finish(state: _Run, setup: repo_wiring.Setup) -> None:
+def _finish(state: _Run, setup: repo_wiring.Setup) -> list[str]:
+    """What the pieces do after the writes, one line each."""
+    done: list[str] = []
     for piece in state.planned:
-        for line in piece.finish(setup):
-            _say_indented("  ", line, 2)
+        with _watch(state, setup, piece):
+            done.extend(piece.finish(setup))
+    return done
 
 
-def _first_check(root: Path, file: ConfigFile, launcher: str | None) -> int:
-    """Run the docs check, print its summary and first findings, and return the number of findings.
-    ``launcher``: how to run the whole check, None when it cannot be run yet (a dry run)."""
+@dataclass(frozen=True)
+class _Check:
+    """The docs check of a run: None when none ran. ``launcher``: how to run the whole check, None when it cannot
+    be run yet (a dry run). ``proposed``: it read the config the run would write, from the file ``scratch`` names.
+    ``missing``: configured paths the checkout does not have."""
+
+    checked: doc_check.Checked | doc_check.CannotRun | None = None
+    launcher: str | None = None
+    proposed: bool = False
+    scratch: str = ""
+    missing: tuple[Item, ...] = ()
+
+
+def _first_check(root: Path, file: ConfigFile) -> doc_check.Checked | doc_check.CannotRun:
     from stack_intel import doc_check
     from stack_intel.analysis_runtime import AnalysisRuntime
 
-    out, err = io.StringIO(), io.StringIO()
     with timings.span("first check"):
-        code = doc_check.check(AnalysisRuntime(root, file, []), out, err)
-    findings = out.getvalue().splitlines()
-    notes = err.getvalue().splitlines()
-    summary = next((line for line in reversed(notes) if line.startswith(f"{doc_check.PROG}: ")), "")
-    _say()
-    _say(f"First check: {summary.removeprefix(f'{doc_check.PROG}: ') or 'it did not run'}")
-    for line in findings[:FIRST_FINDINGS]:
-        _say(f"  {line}")
-    if len(findings) > FIRST_FINDINGS:
-        rest = f"; all: {launcher} doc-check" if launcher is not None else ""
-        _say(f"  (first {FIRST_FINDINGS} shown{rest})")
-    if code == doc_check.EXIT_CANNOT_RUN:
-        for line in notes:
-            if line != summary:
-                _say(f"  {line}")
-    return len(findings)
+        return doc_check.evaluate(AnalysisRuntime(root, file, []))
 
 
-def _preview_check(setup: repo_wiring.Setup) -> int:
-    """The first check of a dry run, against the config the plan leaves: the file itself when the plan does
-    not change it, else the planned text written outside the repository."""
+def _preview_check(setup: repo_wiring.Setup) -> _Check:
+    """The check of a dry run, against the config the plan leaves: the file itself when the plan does not change
+    it, else the planned text written outside the repository."""
     if CONFIG_REL not in setup.pending:
         if setup.text(CONFIG_REL) is None:
-            return 0
-        return _first_check(setup.root, ConfigFile.locate(setup.root), None)
+            return _Check()
+        return _Check(_first_check(setup.root, ConfigFile.locate(setup.root)))
     with tempfile.TemporaryDirectory(prefix="stack-intel-init-") as scratch:
         proposed = Path(scratch) / "config.toml"
         proposed.write_text(setup.pending[CONFIG_REL].text, encoding="utf-8")
-        return _first_check(setup.root, ConfigFile.locate(setup.root, proposed), None)
+        checked = _first_check(setup.root, ConfigFile.locate(setup.root, proposed))
+        return _Check(checked, proposed=True, scratch=str(proposed.resolve()))
 
 
 def _launcher(config: Config) -> str:
     return config.agents.launcher if config.agents is not None else DEFAULT_LAUNCHER
 
 
-def _check_written(root: Path) -> int:
-    """The path check of ``config-check`` and the first check, on the config the run leaves (if any)."""
+def _check_written(root: Path) -> _Check:
+    """The path check of ``config-check`` and the docs check, on the config the run leaves (if any)."""
     file = ConfigFile.locate(root)
     if not os.path.lexists(file.path):
-        return 0
+        return _Check()
     try:
         config = file.parse(file.read_bytes())
     except ConfigError as exc:
         raise Stop(f"the config written does not read back: {exc}") from exc
-    for key, path, problem in missing_paths(config, root):
-        print(printable(f'{PROG}: {config.display}: {key} = "{path}" {problem}'), file=sys.stderr)
-    return _first_check(root, file, _launcher(config))
+    missing = tuple(
+        Item(f'{config.display}: {key} = "{path}" {problem}.') for key, path, problem in missing_paths(config, root)
+    )
+    return _Check(_first_check(root, file), _launcher(config), missing=missing)
 
 
-def _next_steps(setup: repo_wiring.Setup, findings: int, wrote: bool) -> None:
-    """Fixing the findings and committing, when they apply, then the steps the pieces added."""
-    steps: list[str] = []
-    if findings:
-        steps.append(
-            "Fix each finding in the doc. When the doc is right and the check cannot know it,\n"
-            "add a [[docs.ignore]] entry with its reason. Never silence a finding that is true."
+def _steps(state: _Run, setup: repo_wiring.Setup, check: _Check, wrote: bool) -> list[Item]:
+    """The left-out tables, fixing the problems and committing, when they apply, then the steps the pieces added."""
+    from stack_intel import doc_check
+
+    steps = [init_output.use_what_init_found()] if state.suggested else []
+    steps += state.left_out
+    if isinstance(check.checked, doc_check.Checked) and check.checked.result.findings:
+        after = (
+            "When a doc is right and the check cannot know it, add a [[docs.ignore]] entry with the reason; "
+            "never silence a true one."
         )
+        if check.launcher is None:
+            steps.append(Item("Fix each problem in its doc.", after=after))
+        else:
+            steps.append(
+                Item(
+                    "Fix each problem in its doc. To list them all, run:",
+                    block=(f"{check.launcher} doc-check",),
+                    after=after,
+                )
+            )
     if wrote:
-        steps.append("Review and commit: git status")
-    steps.extend(setup.next_steps)
-    if steps:
-        _say()
-        _say("Next")
-        for number, step in enumerate(steps, 1):
-            _say_indented(f"  {number}. ", step, 5)
+        steps.append(Item("Review and commit what init wrote:", block=("git status",)))
+    return [*steps, *setup.next_steps]
 
 
-def _write(plans: Sequence[doc_sync.Plan]) -> None:
+def _report(state: _Run, setup: repo_wiring.Setup, check: _Check, *, wrote: bool, verbose: bool) -> None:
+    """The docs check, Worth a look and Next."""
+    from stack_intel import doc_check
+
+    lines: list[str] = []
+    notes: list[Item] = []
+    if check.checked is not None:
+        lines += init_output.check_lines(check.checked, proposed=check.proposed, verbose=verbose, scratch=check.scratch)
+        if isinstance(check.checked, doc_check.Checked):
+            notes = [Item(note) for note in check.checked.result.notes]
+    lines += init_output.worth_a_look([*setup.notes, *init_output.row_notes(state.rows), *notes, *check.missing])
+    lines += init_output.next_steps(_steps(state, setup, check, wrote))
+    _emit(lines)
+
+
+def _emit(lines: Sequence[str]) -> None:
+    """One section at a time, so what is printed stays whole when a later step stops the run."""
+    if lines:
+        print("\n".join(lines))
+
+
+@dataclass
+class _Written:
+    """The files a run has written, for the line a stop adds."""
+
+    total: int = 0
+    rels: list[str] = field(default_factory=list)
+
+    def report(self) -> str:
+        if not self.rels:
+            return "nothing was written"
+        return f"it wrote {len(self.rels)} of {init_output.plural(self.total, 'file')} before stopping: {', '.join(self.rels)}"
+
+
+def _write(plans: Sequence[doc_sync.Plan], written: _Written) -> None:
+    written.total = len(plans)
     for plan in plans:
         try:
             doc_sync.write(plan)
         except doc_sync.Refused as exc:
             raise Stop(str(exc)) from exc
+        written.rels.append(plan.rel)
 
 
-def _init(args: argparse.Namespace) -> int:
+def _header(root: Path, dry_run: bool) -> str:
+    home = Path.home().resolve()
+    shown = (
+        "~" if root == home else f"~/{root.relative_to(home).as_posix()}" if root.is_relative_to(home) else str(root)
+    )
+    suffix = " · dry run (writes nothing in the repository)" if dry_run else ""
+    return f"{version_text()} · {shown}{suffix}"
+
+
+def _init(args: argparse.Namespace, written: _Written) -> int:
     known = [piece.name for piece in repo_wiring.PIECES]
     skip, add = _pieces(args.skip, known), _pieces(args.add, known)
     root, existing = _resolve(args.repo_root)
     version, recorded = _running_version(), repo_wiring.recorded_version(root)
     _only_upward(recorded, version)
+    _say(_header(root, args.dry_run))
+    sys.stdout.flush()
     with timings.span("list files"):
         files = list_repo_files(root)
     with timings.span("detect"):
         stages = repo_shape.detect_stages(root, files, existing)
     state = _Run(root, files, stages, existing, version, recorded)
-    _say(f"{version_text()} · {root}{' · dry run: nothing is written in the repository' if args.dry_run else ''}")
-    _print_rows(state, state.rows)
-    if existing is not None:
-        _new_tables(state, existing)
     asking = not args.yes and not args.dry_run and _interactive()
-    if asking and existing is None:
-        _questions(state)
+    if asking:
+        _emit(_tables_block(state, args.verbose))
+        if existing is None:
+            _questions(state, args.verbose)
     with timings.span("plan"):
-        setup = _plan(state, skip, add)
-    _print_pieces(state, setup)
-    with timings.span("plan"):
+        setup = _plan(state, skip, add, writing=(args.yes and not args.dry_run) or asking)
         plans = _writes(setup)
+    if not asking:
+        _emit(_tables_block(state, args.verbose))
+    _emit(init_output.not_set_up(state.not_set_up))
+    _emit(init_output.left_as_is(state.left_as_is))
     if args.dry_run:
-        _print_files(setup, plans, "dry-run")
-        _next_steps(setup, _preview_check(setup), wrote=False)
+        _emit(_files(state, setup, plans, "Would write", args.verbose))
+        _report(state, setup, _preview_check(setup), wrote=False, verbose=args.verbose)
         return EXIT_OK
     if not plans:
-        _say()
-        _say("Nothing to write.")
-        _finish(state, setup)
-        _next_steps(setup, _check_written(root), wrote=False)
+        done = _finish(state, setup)
+        _emit(_files(state, setup, plans, "", args.verbose))
+        _emit(done)
+        _report(state, setup, _check_written(root), wrote=False, verbose=args.verbose)
         return EXIT_OK
     if not args.yes:
-        _print_files(setup, plans, "plan")
+        _emit(_files(state, setup, plans, "Will write" if asking else "Would write", args.verbose))
         if not asking:
-            _next_steps(setup, 0, wrote=False)
-            print(NOT_A_TERMINAL, file=sys.stderr)
+            _report(state, setup, _Check(), wrote=False, verbose=args.verbose)
+            _stderr(NOT_A_TERMINAL)
             return EXIT_CANNOT
         if not _confirm():
-            _say("Nothing written.")
+            _say("Nothing was written.")
             return EXIT_OK
     with timings.span("write"):
-        _write(plans)
-    _print_files(setup, plans, "wrote")
-    _finish(state, setup)
-    _next_steps(setup, _check_written(root), wrote=True)
+        _write(plans, written)
+    if args.yes:
+        _emit(_files(state, setup, plans, "Wrote", args.verbose))
+    else:
+        _emit(["", f"Wrote {init_output.plural(len(plans), 'file')}."])
+    _emit(_finish(state, setup))
+    _report(state, setup, _check_written(root), wrote=True, verbose=args.verbose)
     return EXIT_OK
 
 
@@ -634,11 +662,13 @@ def run(args: argparse.Namespace, context: Context | None) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
+    written = _Written()
     try:
-        return _init(args)
+        return _init(args, written)
     except (Stop, RepoFilesError) as exc:
-        print(printable(f"{PROG}: {exc}"), file=sys.stderr)
+        _stderr(printable(f"{PROG}: {exc}"))
+        _stderr(f"{PROG}: {written.report()}")
         return EXIT_CANNOT
     except _Interrupted:
-        print(f"\n{PROG}: interrupted; nothing was written", file=sys.stderr)
+        _stderr(f"\n{PROG}: interrupted; nothing was written")
         return EXIT_INTERRUPTED

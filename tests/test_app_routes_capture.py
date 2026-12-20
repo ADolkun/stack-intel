@@ -2891,8 +2891,9 @@ FRONTEND_FILES = {
 }
 FETCH_CLIENT = ClientSpec(kind="global", name="fetch", url_arg=0, init_arg=1, same_origin_only=True)
 CLIENTS_PASTE = (
-    "  it has no [[frontend.clients]]; init does not change an existing config, so paste this:\n"
-    '    [[frontend.clients]]\n    kind = "global"\n    name = "fetch"\n    same_origin_only = true\n'
+    "            init found fetch, whose calls match the backend's routes. To use it, add:\n"
+    '              [[frontend.clients]]\n              kind = "global"\n              name = "fetch"\n'
+    "              same_origin_only = true\n"
 )
 
 
@@ -2923,7 +2924,7 @@ def test_init_proves_the_clients_against_a_current_table(init_repo: Path) -> Non
     capture_and_commit(init_repo)
     row = init_clients(init_repo)
     assert row.finding == Proven((FETCH_CLIENT,))
-    assert row.detail == "fetch: 1 call, 1 match a route"
+    assert row.detail == ("fetch: 1 call, 1 match a route",)
 
 
 def test_init_proves_the_clients_of_a_backend_it_detected(init_repo: Path) -> None:
