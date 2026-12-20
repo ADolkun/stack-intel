@@ -6,8 +6,9 @@ and the readings a person may pick from) or ``Absent`` (nothing of the kind).
 Only a ``Proven`` value, or a candidate a person picked, goes into the config:
 a table that is not proven is never written.
 
-``init`` knows no table by name: a row carries its label, a line for the
-summary, its notes and ``place``, which puts a value into a config.
+``init`` knows no table by name: a row carries its label, what it found, the
+evidence it shows, its notes and ``place``, which puts a value into a config;
+``TABLES`` says what a config checks, table by table.
 """
 
 from __future__ import annotations
@@ -17,10 +18,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from stack_intel import doc_sites
+from stack_intel import doc_sites, shape_backend, shape_frontend
 from stack_intel.config import CONFIG_REL, Config, DocsConfig, SymbolsConfig
 from stack_intel.doc_rules import is_markdown, matches_any
 from stack_intel.file_reads import read_regular_file
+from stack_intel.init_text import Item
 from stack_intel.repo_files import RepoFiles, one_listing
 from stack_intel.shape_backend import detect_backend
 from stack_intel.shape_frontend import detect_clients, detect_frontend
@@ -47,14 +49,16 @@ type Finding[T] = Proven[T] | LeftOut[T] | Absent
 
 @dataclass(frozen=True)
 class Row[T]:
-    """One table, or one part of one. ``detail``: what was found, for the summary line of a proven row.
-    ``place(config, value)``: ``config`` with ``value`` in it."""
+    """One table, or one part of one. ``detail``: what was found, a line per part, shown with ``--verbose``.
+    ``lines``: the evidence shown under the row. ``notes``: facts shown under Worth a look. ``place(config, value)``:
+    ``config`` with ``value`` in it."""
 
     label: str
     finding: Finding[T]
     place: Callable[[Config, T], Config]
-    detail: str = ""
-    notes: tuple[str, ...] = ()
+    detail: tuple[str, ...] = ()
+    notes: tuple[Item, ...] = ()
+    lines: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -79,18 +83,22 @@ def empty_config(path: Path, display: str = CONFIG_REL) -> Config:
 # ── [docs] ───────────────────────────────────────────────────────────────
 
 _DOCS_DIR = "docs"
+_ADD_BY_HAND = "Add its pages to [docs] scope by hand."
 
 
-def _site_roots(survey: Survey, paths: Sequence[str]) -> tuple[list[str], list[tuple[str, str]]]:
+def _site_roots(survey: Survey, paths: Sequence[str]) -> tuple[list[str], list[tuple[str, Item]]]:
     """The source roots of the docs sites outside ``docs/`` that hold Markdown, and a note for each site
     whose source root cannot be read, with the directory of the site's files it is about."""
     roots: list[str] = []
-    notes: list[tuple[str, str]] = []
+    notes: list[tuple[str, Item]] = []
     for rel in doc_sites.site_config_files(paths):
         try:
             data = read_regular_file(survey.root / rel, survey.root)
         except OSError as exc:
-            note = f"{rel}: the site's config cannot be read ({type(exc).__name__}); its pages are not in scope"
+            note = Item(
+                f"{rel}: the docs site's config cannot be read ({type(exc).__name__}), "
+                "so its pages are not in the docs scope."
+            )
             notes.append((doc_sites.project_dir(rel, None), note))
             continue
         site_config = doc_sites.parse_site_config(rel, data)
@@ -101,11 +109,11 @@ def _site_roots(survey: Survey, paths: Sequence[str]) -> tuple[list[str], list[t
         if site is None:
             continue
         if not site.readable:
-            note = f"{rel}: {site.name} site whose source directory is not a literal path; add it to scope"
+            note = Item(f"{rel}: the {site.name} site's source directory is not a literal path.", after=_ADD_BY_HAND)
             notes.append((site.root, note))
             continue
         if not site.root:
-            note = f"{rel}: {site.name} site at the repository root; add its pages to scope by hand"
+            note = Item(f"{rel}: the {site.name} site is at the repository root.", after=_ADD_BY_HAND)
             notes.append(("", note))
             continue
         if site.root == _DOCS_DIR or site.root.startswith(f"{_DOCS_DIR}/"):
@@ -153,19 +161,37 @@ def detect_docs(survey: Survey) -> Iterable[Row[DocsConfig]]:
     kept = survey.existing.docs if survey.existing is not None else None
     notes = [note for root, note in site_notes if kept is None or not _covers(paths, kept.scope, root)]
     if other := _other_markdown_dirs(paths, scope if kept is None else kept.scope):
-        notes.append(f"Markdown also under {', '.join(f'{d}/' for d in other)}: add what is documentation to scope")
+        notes.append(
+            Item(
+                f"Markdown outside the docs scope: {', '.join(f'{d}/' for d in other)}",
+                after="Add any that is documentation to [docs] scope.",
+            )
+        )
     if not scope:
-        if kept is None:
-            notes.append("no README.md, docs/ or docs site; the agent files are checked regardless")
-        yield Row("docs", Absent(), _place_docs, notes=tuple(notes))
+        lines = ("no README.md, docs/ or docs site, so only the agent files are checked",) if kept is None else ()
+        yield Row("docs", Absent(), _place_docs, notes=tuple(notes), lines=lines)
         return
     count = sum(1 for rel in paths if is_markdown(rel) and matches_any(rel, scope))
     docs = DocsConfig(scope=tuple(scope), route_prefixes=(), reachability=None, rules=(), ignore=())
-    detail = f"{', '.join(scope)} · {count} file{'' if count == 1 else 's'}"
+    detail = (f"{count} Markdown file{'' if count == 1 else 's'} in scope",)
     yield Row("docs", Proven(docs), _place_docs, detail, tuple(notes))
 
 
+def describe_docs(config: Config) -> str | None:
+    if config.docs is None:
+        return None
+    return ", ".join(config.docs.scope) or "no scope, so only the agent files are checked"
+
+
 DETECTORS: tuple[Detector, ...] = (detect_docs, detect_backend, detect_frontend, detect_clients)
+
+TABLES: tuple[tuple[str, Callable[[Config], str | None]], ...] = (
+    ("docs", describe_docs),
+    (shape_backend.LABEL, shape_backend.describe),
+    (shape_backend.PREFIXES_LABEL, shape_backend.describe_prefixes),
+    (shape_frontend.LABEL, shape_frontend.describe),
+    (shape_frontend.CLIENTS_LABEL, shape_frontend.describe_clients),
+)
 
 
 def detect(root: Path, files: RepoFiles, existing: Config | None = None) -> tuple[Row[Any], ...]:

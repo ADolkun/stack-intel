@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -108,7 +109,7 @@ def machine(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(cache))
     monkeypatch.setattr(repo_init, "_interactive", lambda: False)
     monkeypatch.setattr(launcher, "running_version", lambda: "1.0.0")
-    monkeypatch.setattr(launcher, "prove", lambda value: None)
+    monkeypatch.setattr(launcher, "prove", lambda value: launcher.Proof())
     lefthook = tmp_path / "bin" / "lefthook"
     write(lefthook, f'#!/bin/sh\necho "$*" >> {tmp_path / "lefthook.log"}\n')
     lefthook.chmod(0o755)
@@ -140,8 +141,8 @@ def test_init_sets_each_shape_up_once_and_the_check_passes(
 
     assert init(repo) == 0
     first = capsys.readouterr().out
-    assert "\nWrote\n" in first
-    assert "git hooks are on in this clone (lefthook install)" in first
+    assert re.search(r"^Wrote \d+ files\n", first, re.M)
+    assert "\nThe git hooks are on in this clone (init ran lefthook install).\n" in first
     after = snapshot(repo)
     assert init(repo) == 0
     second = capsys.readouterr().out

@@ -393,7 +393,7 @@ def test_a_target_that_changes_while_it_is_written_is_left_as_it_is(
     monkeypatch.setattr(doc_sync.os, "fsync", edit_then_sync)
     code, _, err = run(root, "AGENTS.md")
     assert code == 2
-    assert err == f"AGENTS.md:1: it changed while doc-sync was writing it, so it was left as it is. Fix: {FIX}\n"
+    assert err == f"AGENTS.md:1: it changed while it was being written, so it was left as it is. Fix: {FIX}\n"
     assert (root / "AGENTS.md").read_text() == f"{STALE}\nsomeone else's edit\n"
     assert sorted(path.name for path in root.iterdir() if path.name.startswith(".AGENTS")) == []
 
