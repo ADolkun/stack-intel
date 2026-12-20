@@ -12,17 +12,63 @@ Setting stack-intel up in a repository is one command, `init`. This page says wh
 ## 1. Run `init`
 
 ```sh
-uvx stack-intel@latest init --dry-run   # what it would write, and the first findings
+uvx stack-intel@latest init --dry-run   # what it would write, and the first problems
 uvx stack-intel@latest init             # set it up
 ```
 
-`init` reads the repository and prints what it found:
+`init` reads the repository and prints what it found, one section after another:
 
-- **Detected.** The tables it proved: the FastAPI app (`[backend]`), the TypeScript frontend (`[frontend]`) and how it calls the API (`[[frontend.clients]]`), the docs (`[docs]`). The analyzers themselves are the proof: a backend is written only when its routes resolve and nothing seen contradicts it, such as a second app or a doc naming a route it does not serve.
-- **Left out (not proven).** Each table it could not prove, with the reason and each candidate as TOML to paste. On a terminal it asks a numbered question for each choice, "none" included; a backend or frontend picked there gets the frontend clients proven against it in the same run. With `--yes`, Next names each table left out, why (for a backend whose docs name routes it does not serve, each such mention with its file and line), what is not checked without it, and how it comes back.
-- **Skipped.** Each piece of wiring that does not apply here, with the reason and the commands to add yourself.
+- **Detected**, or `Using .stack-intel/config.toml` when a config is already there. The tables it proved: the FastAPI app (`[backend]`), the TypeScript frontend (`[frontend]`) and how it calls the API (`[[frontend.clients]]`), the docs (`[docs]`). The analyzers themselves are the proof: a backend is written only when its routes resolve and nothing seen contradicts it, such as a second app or a doc naming a route it does not serve. With a config in place, the section shows what that config checks, and `init` suggests only the tables it lacks.
+- **Left-out rows.** A table it could not prove stays in this section as `left out`, with the reason and its numbered candidates. On a terminal `init` asks a numbered question for each choice, "none" included; a backend or frontend picked there gets the frontend clients proven against it in the same run. With `--yes` it leaves each one out, writes the candidates into the config as comments, and Next says which to uncomment.
+- **Not set up.** Each piece of wiring that does not apply here, with the reason and the command to add it yourself.
+- **The files.** `Would write` with `--dry-run`, `Wrote` otherwise, grouped by directory.
+- **Docs check**, **Worth a look** and **Next**: the first `doc-check` (see [2](#2-fix-the-first-findings)), facts about the repository worth checking, and one action for each item with its command.
 
-Then it lists every file it will create or update and asks `Proceed? [Y/n]`. With `--yes` it asks nothing and leaves every choice out; an agent or a script runs that. Without a terminal and without `--yes` it writes nothing and exits 2. The options and exit codes are in [Commands](commands.md).
+For a repository with two FastAPI services and a React `web/`, `uvx stack-intel@latest init --yes` prints:
+
+```
+stack-intel 0.3.0rc7 · ~/shop
+
+Detected
+  docs      README.md, docs/**/*.md
+  backend   left out: 2 FastAPI apps or import roots fit, and nothing shows which is the backend
+              1. main:app in services/billing/
+              2. main:app in services/shop/
+  frontend  web/
+  clients   left out: init proposes clients only beside a proven [backend]
+            Found fetch in web/src/api.ts:1
+
+Wrote 11 files
+  .stack-intel/                      config.toml, init.toml, agent-card.md,
+                                     agent-card-subagent.json, generated.toml, lefthook.yml
+  AGENTS.md                          new, with the routing block
+  .mcp.json                          new, with stack-intel MCP server
+  .claude/settings.json              new, with 4 agent hooks
+  lefthook.yml                       new
+  .github/workflows/stack-intel.yml  new
+The git hooks are on in this clone (init ran lefthook install).
+
+Docs check: no problems (3 docs, 2 agent files)
+
+Worth a look
+  Markdown outside the docs scope: notes/
+  Add any that is documentation to [docs] scope.
+
+Next
+  1. Choose the backend: uncomment one of its 2 candidates in .stack-intel/config.toml, then run:
+       uvx stack-intel@latest init
+     Until then, the docs check does not check route mentions and no frontend client is proven.
+  2. Review and commit what init wrote:
+       git status
+  3. In GitHub Copilot CLI, trust this folder when it asks at the start of a session.
+     It then runs the agent hooks (release 1.0.115 or later) and starts the stack-intel MCP server.
+  4. In Claude Code, approve the stack-intel MCP server when it asks.
+     Until then, claude mcp list shows it as pending.
+```
+
+`--verbose` adds what detection read, each candidate as TOML, every file and the reference counts of the check.
+
+Then, without `--yes`, it lists the files it will write and asks `Write these files? [Y/n]`. With `--yes` it asks nothing and leaves every choice out; an agent or a script runs that. Without a terminal and without `--yes` it writes nothing and exits 2. The options and exit codes are in [Commands](commands.md).
 
 What it writes, each a piece `--skip` leaves out (`--skip mcp,ci`):
 
@@ -32,7 +78,7 @@ What it writes, each a piece `--skip` leaves out (`--skip mcp,ci`):
 | `agents` | `AGENTS.md`, `CLAUDE.md`, `.stack-intel/agent-card.md`, `.stack-intel/agent-card-subagent.json` | The [routing block](agents.md#the-routing-block), in the instruction files the repository has (`AGENTS.md`, and `CLAUDE.md` or `.claude/CLAUDE.md` unless it imports `AGENTS.md`), and the [agent cards](agents.md#the-agent-cards). It creates `AGENTS.md` only when there is none of them, and never creates `CLAUDE.md` or adds an `@AGENTS.md` import: Claude Code reads `AGENTS.md` itself when there is no `CLAUDE.md`. |
 | `mcp` | `.mcp.json`, and `.github/mcp.json` and `.vscode/mcp.json` when they exist | The [MCP server](install.md#mcp-client-entry). Beside a `.github/mcp.json` it creates no `.mcp.json`, which would hide that file from Copilot CLI; Next then says how each person adds the server to Claude Code. |
 | `hooks` | `.claude/settings.json` | The four [Claude Code hooks](agents.md#claude-code-and-copilot-cli-hooks). |
-| `git-hooks` | `.stack-intel/lefthook.yml`, `lefthook.yml`, or `.pre-commit-config.yaml` | The [git hooks](agents.md#git-hooks-lefthook): `doc-impact` before a commit, `doc-check` before a push. It then runs `lefthook install` when `lefthook` is on `PATH` and no other hook would be switched off. With a `.pre-commit-config.yaml` and no lefthook config, it adds [an entry there](agents.md#git-hooks-pre-commit) instead. Skipped beside husky or a `core.hooksPath`. |
+| `git-hooks` | `.stack-intel/lefthook.yml`, `lefthook.yml`, or `.pre-commit-config.yaml` | The [git hooks](agents.md#git-hooks-lefthook): `doc-impact` before a commit, `doc-check` before a push. It then runs `lefthook install` when `lefthook` is on `PATH` and no other hook would be switched off. With a `.pre-commit-config.yaml` and no lefthook config, it adds [an entry there](agents.md#git-hooks-pre-commit) instead. Not set up beside husky or a `core.hooksPath`. |
 | `ci` | `.github/workflows/stack-intel.yml` | The [CI job](agents.md#ci), for a repository with `.github/workflows/` or a github.com remote. |
 
 A file it adds to keeps the rest of its bytes. A JSON file with comments or trailing commas, or a lefthook config it cannot extend, is left as it is, and the entry to add is printed. No line it writes names a version: each runs the latest release, with the dependencies that release was tested with, as `uvx -p 3.14 'stack-intel[locked]@latest'` in an agent's shell and from uv's cache in the hooks ([how `init` runs it](install.md#how-init-runs-it)); before writing one, `init` fetches the latest release once, which also downloads it. A repository that already runs stack-intel its own way keeps it: `init` writes the config and the block with that launcher, adds no MCP entry, hook or workflow beside it, and names what it found ([Running it another way](install.md#running-it-another-way)).
@@ -41,13 +87,13 @@ Review the changes with `git status` and commit them.
 
 ## 2. Fix the first findings
 
-`init` ends with the first `doc-check` and prints its findings, each a `path:line: message. Fix: …` line, for example:
+`init` ends with the first `doc-check` and prints its problems, each a `path:line: message. Fix: …` line, for example:
 
 ```
 docs/api.md:6: route not found: GET /api/orders (not in the analyzed backend routes). Fix: remove the mention, or add the route
 ```
 
-Fix each finding in the doc, or, when the doc is right and the check cannot know it (a route another service serves, an example path), add a [`[[docs.ignore]]`](configuration.md#docs) entry with its `reason`. Never silence a finding that is true. A doc whose content should only have working links (a changelog, imported material) gets a [`[[docs.rules]]`](configuration.md#docs) entry. Run the check again with the launcher `init` wrote into `[agents] launcher` until it exits 0:
+Fix each problem in the doc, or, when the doc is right and the check cannot know it (a route another service serves, an example path), add a [`[[docs.ignore]]`](configuration.md#docs) entry with its `reason`. Never silence a problem that is true. A doc whose content should only have working links (a changelog, imported material) gets a [`[[docs.rules]]`](configuration.md#docs) entry. Run the check again with the launcher `init` wrote into `[agents] launcher` until it exits 0:
 
 ```sh
 uvx -p 3.14 'stack-intel[locked]@latest' doc-check
@@ -102,7 +148,7 @@ Run `init` again when the changelog says what it writes has changed, such as a h
 uvx stack-intel@latest init
 ```
 
-It replaces an entry or workflow that an earlier release wrote and nobody edited with the current one, and keeps an edited one, moving only its launchers. It brings the routing block, every other generated region and the cards up to date, as `doc-sync` does, and runs `doc-check`. It adds no piece that is absent, so one you deleted stays deleted; it lists each under Not set up, and Next gives the command that adds them, `uvx stack-intel@latest init --add <piece>`. A repository an earlier release set up with a launcher that names a version (0.3.0rc6 wrote those) moves to the current lines in this one run; commit it in one commit.
+It replaces an entry or workflow that an earlier release wrote and nobody edited with the current one, and keeps an edited one, moving only its launchers. It brings the routing block, every other generated region and the cards up to date, as `doc-sync` does, and runs `doc-check`. It adds no piece that is absent, so one you deleted stays deleted; it lists each under Not set up with the command that adds them, `uvx stack-intel@latest init --add <piece>`. A repository an earlier release set up with a launcher that names a version (0.3.0rc6 wrote those) moves to the current lines in this one run; commit it in one commit.
 
 A repository only moves up: when `.stack-intel/init.toml` records a newer release than the one running, `init` writes nothing and says to run `uvx stack-intel@latest init`.
 

@@ -889,8 +889,9 @@ def test_a_hand_edited_entry_has_its_launcher_moved_and_keeps_its_shape(
     release.python = "3.15"
     out = set_up_twice(repo, capsys)
     assert read(repo, ".mcp.json") == text.replace(L.offline, NEW.offline)
-    assert ".mcp.json: server 'stack-intel' was edited, so init moved its launcher and kept the rest as it is." in flat(
-        out
+    assert (
+        ".mcp.json: server 'stack-intel' was edited, so init updated its stack-intel command and kept the rest as it is."
+        in flat(out)
     )
 
 
@@ -933,7 +934,9 @@ def test_an_entry_equal_to_an_earlier_template_but_reformatted_is_replaced(
     out = set_up_twice(repo, capsys)
     assert data(repo, ".mcp.json") == servers(L)
     assert data(repo, SETTINGS) == wiring_json.settings(L)
-    assert "server 'stack-intel' updated" in flat(out) and "the Stop hook updated" in flat(out)
+    assert ".mcp.json stack-intel command updated" in flat(out)
+    assert f"{SETTINGS} stack-intel command updated" in flat(out)
+    assert "server 'stack-intel' updated" not in flat(out) and "the Stop hook updated" not in flat(out)
     assert "was edited" not in flat(out)
 
 

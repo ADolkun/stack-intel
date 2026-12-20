@@ -48,6 +48,7 @@ CARD_COMMAND = f'cat "$CLAUDE_PROJECT_DIR/{CARD_SUBAGENT}" 2>/dev/null; exit 0'
 # an earlier one named, do not make it differ from a template.
 _REFERENCE = Launcher()
 _ADDED = "stack-intel MCP server"
+_COMMAND_UPDATED = "stack-intel command updated"
 # The command named in a server's command line; not a path such as ``.stack-intel/requirements.txt``.
 _HOOK_RUN = re.compile(r"(?<![\w-])hook[ \t]+(?:session-start|post-edit|stop|route-context)(?![\w-])")
 _COMMAND = re.compile(r"(?<![\w./-])stack-intel(?![\w/-])")
@@ -193,7 +194,7 @@ def _moved(rel: str, before: str | None, at: Launcher) -> _Edit:
     file is an empty object."""
     text = before if before is not None and before.strip() else "{}\n"
     new = launcher.move(text, at)
-    return _Edit(rel, before, new, ["stack-intel command updated"] if new != text else [])
+    return _Edit(rel, before, new, [_COMMAND_UPDATED] if new != text else [])
 
 
 def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kind: str, label: str) -> None:
@@ -205,7 +206,7 @@ def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kin
     if state == "earlier":
         try:
             edit.text = json_splice.replace(edit.text, path, TEMPLATES[kind](at))
-            edit.what.append(f"{label} updated")
+            edit.what.append(_COMMAND_UPDATED)
         except json_splice.Refused as exc:
             setup.notes.append(Item(f"{edit.rel}: {label} not updated: {exc}"))
     elif state is None:
@@ -213,7 +214,7 @@ def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kin
         try:
             for inner, command in _stale_commands(kind, value, at):
                 edit.text = json_splice.replace(edit.text, (*path, *inner), command)
-                edit.what.append(f"{label} command updated")
+                edit.what.append(_COMMAND_UPDATED)
                 replaced = True
         except json_splice.Refused as exc:
             setup.notes.append(Item(f"{edit.rel}: {label} command not updated: {exc}"))
@@ -225,7 +226,9 @@ def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kin
             )
         elif edit.before is not None and json_splice.at(edit.before, path) != value:
             setup.notes.append(
-                Item(f"{edit.rel}: {label} was edited, so init moved its launcher and kept the rest as it is.")
+                Item(
+                    f"{edit.rel}: {label} was edited, so init updated its stack-intel command and kept the rest as it is."
+                )
             )
 
 
