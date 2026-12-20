@@ -523,6 +523,89 @@ def test_a_dry_run_lists_lefthooks_git_hooks_only_where_this_clone_has_them(
     assert init(repo, "--dry-run") == 0
     out = capsys.readouterr().out
     assert ("git hooks. Nothing to write." in out) is installed
+    assert "Would run lefthook install, which turns on the git hooks in this clone.\n" in out
+    assert machine.installs() == [f"{repo.resolve()} install"]
+
+
+WOULD_INSTALL = "Would run lefthook install, which turns on the git hooks in this clone."
+
+
+def test_a_dry_run_names_the_lefthook_install_it_would_run_and_runs_nothing(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo, "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert re.search(r"^Would write \d+ files?\n(?:.*\n)+\n" + re.escape(WOULD_INSTALL) + r"\n", out, re.M), out
+    assert machine.installs() == []
+    assert not (repo / OURS).exists()
+
+
+def test_the_listing_without_a_terminal_names_the_lefthook_install_it_would_run(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    assert repo_init.main(["--repo-root", str(repo), "--skip", "agents"]) == 2
+    assert WOULD_INSTALL in capsys.readouterr().out
+    assert machine.installs() == []
+
+
+def test_the_listing_before_the_prompt_says_will_run(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(repo_init, "_interactive", lambda: True)
+    monkeypatch.setattr(repo_init, "_confirm", lambda: False)
+    repo = repo_with(tmp_path)
+    assert repo_init.main(["--repo-root", str(repo), "--skip", "agents"]) == 0
+    out = capsys.readouterr().out
+    assert WOULD_INSTALL.replace("Would", "Will") in out and "Would run" not in out
+    assert machine.installs() == []
+
+
+def test_a_run_that_writes_prints_no_install_preview(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    out = capsys.readouterr().out
+    assert "Would run" not in out and "Will run" not in out
+    assert machine.installs() == [f"{repo.resolve()} install"]
+
+
+def test_a_dry_run_names_no_install_without_lefthook_on_path(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.without_lefthook()
+    repo = repo_with(tmp_path)
+    assert init(repo, "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert "Would run" not in out
+    assert "Install lefthook and turn on the git hooks in this clone: uv tool install lefthook" in flat(out)
+
+
+def test_a_dry_run_names_no_install_where_core_hooks_path_is_set(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write(tmp_path / "gitconfig", "[core]\n\thooksPath = /shared/hooks\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    repo = repo_with(tmp_path)
+    assert init(repo, "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert "Would run" not in out
+    assert "Turn on the git hooks in this clone once core.hooksPath is unset:" in flat(out)
+    assert out.count("once core.hooksPath is unset") == 1
+
+
+def test_a_dry_run_names_a_foreign_hook_lefthook_would_rename_instead_of_the_install(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.with_real_lefthook()
+    repo = repo_with(tmp_path)
+    fake(hooks_dir(repo) / "pre-commit", "make lint\n")
+    assert init(repo, "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert "Would run" not in out
+    assert "move .git/hooks/pre-commit into lefthook, then run: lefthook install" in flat(out)
 
 
 def test_an_entry_an_earlier_release_wrote_becomes_todays(

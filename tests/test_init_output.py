@@ -444,6 +444,8 @@ Would write 11 files
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
 
+Would run lefthook install, which turns on the git hooks in this clone.
+
 Docs check, against the config init would write: no problems (2 docs, 0 agent files)
 
 Worth a look
@@ -486,6 +488,8 @@ Would write 11 files
   .claude/settings.json              new, with 4 agent hooks
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
+
+Would run lefthook install, which turns on the git hooks in this clone.
 
 Worth a look
   Markdown outside the docs scope: notes/
@@ -1039,6 +1043,8 @@ Will write 11 files
   .claude/settings.json              new, with 4 agent hooks
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
+
+Will run lefthook install, which turns on the git hooks in this clone.
 Write these files? [Y/n] y
 
 Wrote 11 files.
@@ -1114,6 +1120,8 @@ Would write 11 files
   .stack-intel/lefthook.yml              new
   lefthook.yml                           new
   .github/workflows/stack-intel.yml      new
+
+Would run lefthook install, which turns on the git hooks in this clone.
 
 Docs check, against the config init would write: no problems (2 docs, 0 agent files; 2 references, 2 checked)
   ⓘ 1 analysis limitation(s) — informational, results stay usable but may look more confident than

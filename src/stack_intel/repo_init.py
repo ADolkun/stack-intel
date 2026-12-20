@@ -444,6 +444,11 @@ def _files(
     return init_output.files_block(heading, files, verbose=verbose)
 
 
+def _runs(setup: repo_wiring.Setup, verb: str) -> list[str]:
+    """What the run would run after the writes: ``verb`` is ``Would`` or ``Will``."""
+    return ["", *(f"{verb} run {run}." for run in setup.runs)] if setup.runs else []
+
+
 def _present(piece: repo_wiring.Piece, setup: repo_wiring.Setup) -> bool:
     """``piece.present``, except that hooks only in ``.claude/settings.local.json`` are one person's, and git
     hooks count only once this clone has them installed."""
@@ -623,6 +628,7 @@ def _init(args: argparse.Namespace, written: _Written) -> int:
     _emit(init_output.left_as_is(state.left_as_is))
     if args.dry_run:
         _emit(_files(state, setup, plans, "Would write", args.verbose))
+        _emit(_runs(setup, "Would"))
         _report(state, setup, _preview_check(setup), wrote=False, verbose=args.verbose)
         return EXIT_OK
     if not plans:
@@ -633,6 +639,7 @@ def _init(args: argparse.Namespace, written: _Written) -> int:
         return EXIT_OK
     if not args.yes:
         _emit(_files(state, setup, plans, "Will write" if asking else "Would write", args.verbose))
+        _emit(_runs(setup, "Will" if asking else "Would"))
         if not asking:
             _report(state, setup, _Check(), wrote=False, verbose=args.verbose)
             _stderr(NOT_A_TERMINAL)
