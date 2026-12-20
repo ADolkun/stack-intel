@@ -191,7 +191,7 @@ def test_two_workspace_packages_are_left_out_for_a_choice(isolated: Path) -> Non
     assert isinstance(finding, LeftOut)
     assert (
         finding.reason
-        == "2 TypeScript projects fit (packages/admin/, packages/shop/), and nothing shows which is the frontend"
+        == "2 frontend projects fit (packages/admin/, packages/shop/), and nothing shows which is the frontend"
     )
     assert [(c.root, c.lockfile) for c in finding.candidates] == [
         ("packages/admin", "package-lock.json"),
@@ -209,16 +209,16 @@ def test_an_example_project_is_not_taken_for_the_frontend(isolated: Path) -> Non
     )
 
 
-def test_no_typescript_project_is_absent(isolated: Path) -> None:
-    repo = scratch_repo(isolated / "repo", {"package.json": PACKAGE, "index.js": "1;\n"})
+def test_a_package_with_javascript_and_no_ui_framework_is_absent(isolated: Path) -> None:
+    repo = scratch_repo(
+        isolated / "repo", {"package.json": '{"dependencies": {"left-pad": "1"}}\n', "index.js": "1;\n"}
+    )
     assert isinstance(detect(repo)[shape_frontend.LABEL].finding, Absent)
 
 
-UNREAD = (
-    "web/ holds a frontend init does not read ({count}): "
-    "the route analysis reads only a TypeScript project, a package.json beside a tsconfig.json"
-)
+UNREAD = "web/ holds a frontend init does not read ({count}), which the route analysis cannot parse"
 JSX = "export const App = () => null;\n"
+JS_APP = {"web/package.json": PACKAGE, "web/src/main.jsx": JSX, "web/src/App.jsx": JSX, "web/src/util.js": "1;\n"}
 
 
 def unread_lines(repo: Path) -> tuple[str, ...]:
@@ -227,9 +227,50 @@ def unread_lines(repo: Path) -> tuple[str, ...]:
     return row.lines
 
 
-def test_a_jsx_package_without_a_tsconfig_is_named_as_unread(isolated: Path) -> None:
-    files = {"web/package.json": PACKAGE, "web/src/main.jsx": JSX, "web/src/App.jsx": JSX, "web/src/util.js": "1;\n"}
-    assert unread_lines(scratch_repo(isolated / "repo", files)) == (UNREAD.format(count="3 .jsx and .js files"),)
+def test_a_jsx_package_without_a_tsconfig_is_a_frontend_with_no_tsconfig(isolated: Path) -> None:
+    assert frontend(scratch_repo(isolated / "repo", JS_APP)) == FrontendConfig("web", None, None, (), PagesConfig())
+
+
+def test_a_jsconfig_is_the_tsconfig_of_a_javascript_frontend(isolated: Path) -> None:
+    files = {**JS_APP, "web/jsconfig.json": '{"compilerOptions": {"jsx": "react-jsx"}}\n'}
+    assert frontend(scratch_repo(isolated / "repo", files)).tsconfig == "web/jsconfig.json"
+
+
+VITE_ALIAS = (
+    'import { defineConfig } from "vite";\nexport default defineConfig({ resolve: { alias: { "@": "/src" } } });\n'
+)
+ALIAS_REASON = (
+    "web/vite.config.js may set resolve.alias, and the route analysis follows an aliased import only through a "
+    "jsconfig.json whose compilerOptions.paths maps it: add one, then set [frontend] tsconfig to it"
+)
+
+
+def test_a_vite_alias_with_no_jsconfig_paths_leaves_a_javascript_frontend_out(isolated: Path) -> None:
+    files = {**JS_APP, "web/vite.config.js": VITE_ALIAS}
+    finding = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL].finding
+    assert finding == LeftOut(ALIAS_REASON, (FrontendConfig("web", None, None, (), PagesConfig()),))
+    bare = {**files, "web/jsconfig.json": '{"compilerOptions": {"jsx": "react-jsx"}}\n'}
+    finding = detect(scratch_repo(isolated / "bare", bare))[shape_frontend.LABEL].finding
+    assert finding == LeftOut(ALIAS_REASON, (FrontendConfig("web", "web/jsconfig.json", None, (), PagesConfig()),))
+
+
+def test_a_jsconfig_whose_paths_map_the_alias_keeps_the_frontend(isolated: Path) -> None:
+    jsconfig = '{"compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["./src/*"]}}}\n'
+    files = {**JS_APP, "web/vite.config.js": VITE_ALIAS, "web/jsconfig.json": jsconfig}
+    assert frontend(scratch_repo(isolated / "repo", files)).tsconfig == "web/jsconfig.json"
+
+
+def test_a_vite_config_without_an_alias_keeps_a_javascript_frontend(isolated: Path) -> None:
+    files = {**JS_APP, "web/vite.config.js": "export default {};\n"}
+    assert frontend(scratch_repo(isolated / "repo", files)).tsconfig is None
+
+
+def test_a_typescript_and_a_javascript_frontend_together_are_left_out(isolated: Path) -> None:
+    files = {**frontend_files(), "admin/package.json": PACKAGE, "admin/src/main.jsx": JSX}
+    finding = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL].finding
+    assert isinstance(finding, LeftOut)
+    assert finding.reason == "2 frontend projects fit (admin/, web/), and nothing shows which is the frontend"
+    assert [(c.root, c.tsconfig) for c in finding.candidates] == [("admin", None), ("web", "web/tsconfig.json")]
 
 
 def test_a_vue_package_is_named_as_unread(isolated: Path) -> None:
@@ -237,28 +278,31 @@ def test_a_vue_package_is_named_as_unread(isolated: Path) -> None:
     assert unread_lines(scratch_repo(isolated / "repo", files)) == (UNREAD.format(count="1 .vue file"),)
 
 
-def test_build_output_and_vendored_scripts_are_not_counted_as_unread_sources(isolated: Path) -> None:
+def test_build_output_and_vendored_scripts_are_not_counted_as_javascript_sources(isolated: Path) -> None:
     files = {
         "web/package.json": PACKAGE,
-        "web/src/main.jsx": JSX,
         "web/dist/assets/app.js": "1;\n",
         "web/public/vendor/lib.js": "1;\n",
         "web/public/site.min.js": "1;\n",
     }
-    assert unread_lines(scratch_repo(isolated / "repo", files)) == (UNREAD.format(count="1 .jsx file"),)
+    assert isinstance(detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL].finding, Absent)
+    files["web/src/main.jsx"] = JSX
+    assert frontend(scratch_repo(isolated / "with-source", files)).root == "web"
 
 
-def test_a_package_without_a_ui_framework_is_not_named_as_unread(isolated: Path) -> None:
+def test_a_package_without_a_ui_framework_is_not_a_javascript_frontend(isolated: Path) -> None:
     files = {"web/package.json": '{"dependencies": {"left-pad": "1"}}\n', "web/src/main.js": "1;\n"}
     assert unread_lines(scratch_repo(isolated / "repo", files)) == ()
 
 
-def test_a_jsx_package_under_examples_is_not_named_as_unread(isolated: Path) -> None:
+def test_a_jsx_package_under_examples_is_not_a_frontend(isolated: Path) -> None:
     files = {"examples/web/package.json": PACKAGE, "examples/web/src/main.jsx": JSX}
-    assert unread_lines(scratch_repo(isolated / "repo", files)) == ()
+    assert unread_lines(scratch_repo(isolated / "repo", files)) == (
+        "JavaScript project examples/web/ is under examples/, which init does not take for the frontend",
+    )
 
 
-def test_tool_config_and_test_files_do_not_make_a_package_unread(isolated: Path) -> None:
+def test_tool_config_and_test_files_do_not_make_a_javascript_frontend(isolated: Path) -> None:
     files = {"web/package.json": PACKAGE, "web/vite.config.js": "export default {};\n", "web/src/a.test.jsx": JSX}
     assert unread_lines(scratch_repo(isolated / "repo", files)) == ()
 
@@ -422,12 +466,20 @@ def test_a_bun_project_with_react(isolated: Path) -> None:
     assert frontend(repo) == FrontendConfig("web", "web/tsconfig.json", "web/bun.lock", (), PagesConfig())
 
 
-def test_another_package_with_javascript_outside_the_frontend_leaves_it_out(isolated: Path) -> None:
+def test_another_ui_package_with_javascript_outside_the_frontend_leaves_it_out(isolated: Path) -> None:
     files = {**frontend_files(), "admin/package.json": PACKAGE, "admin/src/main.jsx": "export default 1;\n"}
     finding = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL].finding
     assert isinstance(finding, LeftOut)
+    assert finding.reason == "2 frontend projects fit (admin/, web/), and nothing shows which is the frontend"
+
+
+def test_another_package_with_javascript_outside_the_frontend_leaves_it_out(isolated: Path) -> None:
+    files = {**frontend_files(), "admin/package.json": '{"dependencies": {"left-pad": "1"}}\n'}
+    files["admin/src/main.js"] = "export default 1;\n"
+    finding = detect(scratch_repo(isolated / "repo", files))[shape_frontend.LABEL].finding
+    assert isinstance(finding, LeftOut)
     assert finding.reason == (
-        "admin/ is another package with JavaScript sources (admin/src/main.jsx), so which is the frontend is not shown"
+        "admin/ is another package with JavaScript sources (admin/src/main.js), so which is the frontend is not shown"
     )
 
 
@@ -1491,6 +1543,60 @@ def test_init_writes_a_method_client_and_the_route_analysis_reads_its_calls(
         ("POST", "/projects/{encodeURIComponent_options_projectId}/items", "exact"),
     ]
     assert not [d for d in routes["diagnostics"] if d.get("stage") == "frontend"]
+
+
+REACT_PACKAGE = json.dumps(
+    {"name": "web", "dependencies": {"react": "19", "react-dom": "19"}, "devDependencies": {"vite": "7"}}
+)
+REACT_MAIN = (
+    'import { createRoot } from "react-dom/client";\nimport App from "./App";\n'
+    'createRoot(document.getElementById("root")).render(<App />);\n'
+)
+REACT_APP = (
+    'import { useEffect, useState } from "react";\nimport Users from "./Users";\n'
+    "export default function App() {\n  const [items, setItems] = useState([]);\n"
+    "  useEffect(() => {\n"
+    "    fetch('/api/items').then((res) => res.json()).then(setItems);\n"
+    "  }, []);\n"
+    "  return <main>{items.length}<Users /></main>;\n}\n"
+)
+REACT_USERS = (
+    'import { useEffect } from "react";\n'
+    "export default function Users() {\n"
+    "  useEffect(() => {\n    fetch('/api/users');\n  }, []);\n"
+    "  return <ul />;\n}\n"
+)
+
+
+def test_init_writes_a_javascript_frontend_and_the_route_analysis_matches_its_fetch_calls(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = package_backend(
+        with_toolchain / "repo",
+        **{
+            "frontend/package.json": REACT_PACKAGE,
+            "frontend/index.html": '<div id="root"></div>\n<script type="module" src="/src/main.jsx"></script>\n',
+            "frontend/src/main.jsx": REACT_MAIN,
+            "frontend/src/App.jsx": REACT_APP,
+            "frontend/src/Users.js": REACT_USERS,
+        },
+    )
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
+    assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
+    text = (repo / CONFIG_REL).read_text(encoding="utf-8")
+    assert '[frontend]\nroot = "frontend"\n' in text and "tsconfig =" not in text
+    assert 'kind = "global"\nname = "fetch"' in text
+    capsys.readouterr()
+    assert cli.main(["config-check", "--repo-root", str(repo)]) == 0
+    capsys.readouterr()
+    cli.main(["dump", "routes", "--json", "--repo-root", str(repo)])
+    routes = json.loads(capsys.readouterr().out)
+    assert routes["summary"]["matched_calls"] == 2
+    assert sorted((m["frontend"]["method"], m["frontend"]["path"], m["confidence"]) for m in routes["matches"]) == [
+        ("GET", "/api/items", "exact"),
+        ("GET", "/api/users", "exact"),
+    ]
 
 
 def test_without_a_backend_row_no_client_is_proposed(isolated: Path) -> None:

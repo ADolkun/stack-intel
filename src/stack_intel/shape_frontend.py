@@ -1,10 +1,13 @@
 """``[frontend]`` detection, and the ``[[frontend.clients]]`` ``init`` can prove against the backend.
 
-The frontend is the one directory with a ``package.json`` and a ``tsconfig.json`` that owns TypeScript source
-(files under a deeper such directory are that one's; ``*.d.ts`` and ``*.config.ts`` are tooling, not source),
-names a UI framework among its dependencies, and has no other package outside it with JavaScript, Vue, Svelte
-or Astro sources. Its ``tsconfig`` is ``tsconfig.json`` with compiler options and no ``references`` but to tool
-config projects, or ``tsconfig.app.json`` of a Vite solution file; any other ``references`` leaves it out. The
+The frontend is the one directory with a ``package.json`` that owns TypeScript source beside a ``tsconfig.json``
+(files under a deeper such directory are that one's; ``*.d.ts`` and ``*.config.ts`` are tooling, not source), or
+JavaScript source (``.js``, ``.jsx``, ``.mjs``, ``.cjs``) with no ``tsconfig.json`` and a UI framework among its
+dependencies, and has no other package outside it with JavaScript, Vue, Svelte or Astro sources. Its ``tsconfig``
+is ``tsconfig.json`` with compiler options and no ``references`` but to tool config projects, or
+``tsconfig.app.json`` of a Vite solution file (any other ``references`` leaves it out); for a JavaScript project
+it is ``jsconfig.json`` when git sees it, else none. A JavaScript project whose Vite config may set
+``resolve.alias`` is left out unless a ``jsconfig.json`` maps the alias through ``compilerOptions.paths``. The
 lockfile is the one in the nearest directory at or above it that has any (above it only for a workspace that
 holds it), and the one ``packageManager`` names when it names one. Next.js ``app/`` pages (``next`` in
 ``dependencies``) and a ``public/`` directory a framework serves go into ``[frontend.pages]``.
@@ -123,6 +126,7 @@ _OTHER_CALLS = re.compile(
     r"|\b(queryFn)\s*:\s*(?:async\s*)?\(?\s*\{\s*queryKey\b"
 )
 _PLAIN_JS = (".js", ".jsx", ".mjs", ".cjs")
+_ALIAS = re.compile(r"\balias\b")
 _VITE_CONFIGS = tuple(f"vite.config.{suffix}" for suffix in ("ts", "mts", "cts", "js", "mjs", "cjs"))
 _VITE_TIMEOUT_S = 30.0
 _SHELL_BREAKS = re.compile(r"&&|\|\||[;|&\n]")
@@ -176,6 +180,11 @@ def _read_json(survey: Survey, rel: str, *, jsonc: bool = False) -> tuple[object
         return None, f"{rel} cannot be read as JSON ({type(exc).__name__})"
 
 
+def _names_ui(survey: Survey, directory: str) -> bool:
+    deps = _dependencies(survey, directory)
+    return bool(deps & _UI_PACKAGES or any(dep.startswith(_UI_PREFIXES) for dep in deps))
+
+
 def _owners(survey: Survey, projects: Sequence[str]) -> dict[str, int]:
     """Each project directory that owns TypeScript source, with the number of files it owns."""
     deepest = sorted(projects, key=lambda d: d.count("/") + bool(d), reverse=True)
@@ -186,6 +195,29 @@ def _owners(survey: Survey, projects: Sequence[str]) -> dict[str, int]:
         owner = next((d for d in deepest if _under(rel, d)), None)
         if owner is not None:
             owned[owner] = owned.get(owner, 0) + 1
+    return owned
+
+
+def _javascript_sources(survey: Survey, projects: Sequence[str]) -> dict[str, int]:
+    """Each JavaScript project that owns source, with the number of files it owns: not tool config, tests,
+    vendored or minified code, files in an auxiliary directory or under the project's build output."""
+    deepest = sorted(projects, key=lambda d: d.count("/") + bool(d), reverse=True)
+    built: dict[str, str | None] = {}
+    owned: dict[str, int] = {}
+    for rel in sorted(survey.files.files):
+        if not rel.endswith(_PLAIN_JS) or _TOOL_FILE.search(rel) or code_paths.is_test_path(rel):
+            continue
+        if _MINIFIED.search(rel) or _BUILT_DIRS.intersection(rel.split("/")[:-1]):
+            continue
+        owner = next((d for d in deepest if _under(rel, d)), None)
+        if owner is None or _auxiliary(survey, _dir(rel)) is not None:
+            continue
+        if owner not in built:
+            built[owner] = _build_output(survey, FrontendConfig(owner or ".", None, None, (), PagesConfig()))
+        out = built[owner]
+        if out is not None and _under(rel, out):
+            continue
+        owned[owner] = owned.get(owner, 0) + 1
     return owned
 
 
@@ -369,8 +401,32 @@ def _pages(survey: Survey, directory: str) -> tuple[PagesConfig, list[Item]]:
     return PagesConfig(kind="next-app" if next_app else "none", public_dir=public_dir), notes
 
 
+def _alias_problem(survey: Survey, directory: str, jsconfig: str | None) -> str:
+    """Why a JavaScript project's imports may not be read: its Vite config may set ``resolve.alias`` and no
+    jsconfig ``compilerOptions.paths`` maps it; empty when they may be."""
+    for rel in (_join(directory, name) for name in _VITE_CONFIGS):
+        if rel not in survey.files.files:
+            continue
+        try:
+            text = read_regular_file(survey.root / rel, survey.root).decode("utf-8", errors="replace")
+        except OSError:
+            continue
+        if not _ALIAS.search(text):
+            continue
+        data, _ = _read_json(survey, jsconfig, jsonc=True) if jsconfig is not None else (None, None)
+        options = data.get("compilerOptions") if isinstance(data, dict) else None
+        if isinstance(options, dict) and options.get("paths"):
+            return ""
+        return (
+            f"{rel} may set resolve.alias, and the route analysis follows an aliased import only through a "
+            "jsconfig.json whose compilerOptions.paths maps it: add one, then set [frontend] tsconfig to it"
+        )
+    return ""
+
+
 def _reading(survey: Survey, directory: str) -> _Reading:
-    tsconfigs, why_not, file_level = _tsconfigs(survey, directory)
+    javascript = _join(directory, "tsconfig.json") not in survey.files.files
+    tsconfigs, why_not, file_level = ([], None, False) if javascript else _tsconfigs(survey, directory)
     lockfile, lock_note = _lockfile(survey, directory)
     pages, notes = _pages(survey, directory)
     kept = survey.existing.frontend if survey.existing is not None else None
@@ -379,6 +435,13 @@ def _reading(survey: Survey, directory: str) -> _Reading:
     if lock_note is not None and (kept is None or kept.lockfile is None):
         notes.append(lock_note)
     root = directory or "."
+    if javascript:
+        jsconfig = _join(directory, "jsconfig.json")
+        found = jsconfig if jsconfig in survey.files.files else None
+        config = FrontendConfig(root, found, lockfile, (), pages)
+        if why := _alias_problem(survey, directory, found):
+            return _Reading(directory, None, why, (config,), tuple(notes))
+        return _Reading(directory, config, notes=tuple(notes))
     configs = tuple(FrontendConfig(root, tsconfig, lockfile, (), pages) for tsconfig in tsconfigs)
     if why_not is None:
         return _Reading(directory, configs[0], notes=tuple(notes))
@@ -404,8 +467,7 @@ def _detail(frontend: FrontendConfig, toolchain: ts_bridge.Toolchain) -> tuple[s
 def _not_the_frontend(survey: Survey, directory: str, manifests: Iterable[str]) -> str | None:
     """Why the one TypeScript project is not shown to be the frontend: no UI framework among its dependencies,
     or another package outside it with JavaScript, Vue, Svelte or Astro sources."""
-    deps = _dependencies(survey, directory)
-    if not (deps & _UI_PACKAGES or any(dep.startswith(_UI_PREFIXES) for dep in deps)):
+    if not _names_ui(survey, directory):
         return f"{_join(directory, 'package.json')} names no UI framework, so it is not shown to be a frontend"
     deepest = sorted(
         (d for d in manifests if _auxiliary(survey, d) is None), key=lambda d: d.count("/") + bool(d), reverse=True
@@ -422,12 +484,12 @@ def _not_the_frontend(survey: Survey, directory: str, manifests: Iterable[str]) 
 
 
 def _unread_frontends(survey: Survey, manifests: Iterable[str]) -> list[str]:
-    """One line for each package that names a UI framework and holds JavaScript, Vue, Svelte or Astro sources,
-    when no TypeScript project holds frontend sources: init reads only a TypeScript project."""
+    """One line for each package that names a UI framework and holds Vue, Svelte or Astro sources, when no
+    project holds frontend sources: the route analysis cannot parse those components."""
     deepest = sorted(manifests, key=lambda d: d.count("/") + bool(d), reverse=True)
     found: dict[str, Counter[str]] = {}
     for rel in survey.files.files:
-        if not rel.endswith(_JS_SOURCES) or _TOOL_FILE.search(rel) or code_paths.is_test_path(rel):
+        if not rel.endswith(_COMPONENT_SUFFIXES) or code_paths.is_test_path(rel):
             continue
         if _MINIFIED.search(rel) or _BUILT_DIRS.intersection(rel.split("/")[:-1]):
             continue
@@ -435,18 +497,15 @@ def _unread_frontends(survey: Survey, manifests: Iterable[str]) -> list[str]:
             found.setdefault(owner, Counter())[posixpath.splitext(rel)[1]] += 1
     lines = []
     for directory in sorted(found):
-        deps = _dependencies(survey, directory)
-        if _auxiliary(survey, directory) is not None or not (
-            deps & _UI_PACKAGES or any(dep.startswith(_UI_PREFIXES) for dep in deps)
-        ):
+        if _auxiliary(survey, directory) is not None or not _names_ui(survey, directory):
             continue
         counts = found[directory]
         suffixes = [suffix for suffix, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
         named = f"{', '.join(suffixes[:-1])} and {suffixes[-1]}" if len(suffixes) > 1 else suffixes[0]
         total = counts.total()
         lines.append(
-            f"{_shown(directory)} holds a frontend init does not read ({total} {named} file{'' if total == 1 else 's'}): "
-            "the route analysis reads only a TypeScript project, a package.json beside a tsconfig.json"
+            f"{_shown(directory)} holds a frontend init does not read ({total} {named} file{'' if total == 1 else 's'}), "
+            "which the route analysis cannot parse"
         )
     return lines
 
@@ -456,18 +515,21 @@ def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConf
 
     files = survey.files.files
     manifests = {_dir(rel) for rel in files if posixpath.basename(rel) == "package.json"}
-    projects = sorted(d for d in manifests if _join(d, "tsconfig.json") in files)
+    typescript = sorted(d for d in manifests if _join(d, "tsconfig.json") in files)
+    javascript = sorted(d for d in manifests if _join(d, "tsconfig.json") not in files and _names_ui(survey, d))
     notes: list[Item] = []
     lines: list[str] = []
-    kept: list[str] = []
-    for directory in projects:
-        if (where := _auxiliary(survey, directory)) is not None:
-            lines.append(
-                f"TypeScript project {_shown(directory)} is {where}, which init does not take for the frontend"
-            )
-        else:
-            kept.append(directory)
-    owners = _owners(survey, kept)
+    kept: dict[bool, list[str]] = {True: [], False: []}
+    for is_typescript, directories in ((True, typescript), (False, javascript)):
+        for directory in directories:
+            if (where := _auxiliary(survey, directory)) is not None:
+                kind = "TypeScript" if is_typescript else "JavaScript"
+                lines.append(
+                    f"{kind} project {_shown(directory)} is {where}, which init does not take for the frontend"
+                )
+            else:
+                kept[is_typescript].append(directory)
+    owners = {**_owners(survey, kept[True]), **_javascript_sources(survey, kept[False])}
     if not owners:
         lines.extend(_unread_frontends(survey, manifests))
         return Row(LABEL, Absent(), _place_frontend, notes=tuple(notes), lines=tuple(lines)), None
@@ -487,7 +549,7 @@ def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConf
         else:
             notes.extend(Item(r.kept_tsconfig_problem) for r in readings if r.kept_tsconfig_problem)
         return left_out(
-            f"{len(readings)} TypeScript projects fit ({shown}), and nothing shows which is the frontend", choices
+            f"{len(readings)} frontend projects fit ({shown}), and nothing shows which is the frontend", choices
         )
     reading = readings[0]
     notes.extend(reading.notes)
