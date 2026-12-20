@@ -78,6 +78,8 @@ from stack_intel.doc_rules import (
     FRAMEWORK_PATHS,
     GO_EXTENSIONS,
     GO_FILE_NAMES,
+    HOME_OTHER_USER,
+    HOME_UNMAPPED,
     KNOWN_EXTENSIONS,
     KNOWN_FILE_NAMES,
     NO_BINDINGS,
@@ -167,6 +169,7 @@ PYPROJECT = "pyproject.toml"
 _INDEX_NAMES: tuple[str, ...] = ("readme.md", "index.md")
 # A bracket may be a glob class, as `fnmatch` reads it (`_class_reading`); the literal reading comes first.
 # A bracket holds no `[`, so a run of `[` is scanned once, not once per bracket.
+_OTHER_USER_HOME_RE = re.compile(r"~[A-Za-z_][A-Za-z0-9_.-]*/")
 _GLOB_CHARS = re.compile(r"\[[^\]/\[]+\]|[*?]")
 _CLASS_RE = re.compile(r"\[[^\]/\[]+\]")
 _SAID_REMOVED = "the sentence says it was removed, and git history shows it"
@@ -1129,10 +1132,11 @@ class PathResolver:
     def _home_path(self, doc: str, token: str, line: int, context: str) -> Draft | None:
         """A ``~/`` path a ``[docs.home_paths]`` key maps: the repository path under the key's directory,
         read from the root alone (the shell's directory, the doc's and a skill's play no part, and no
-        tail matches). None when no key maps it or what follows the key is not path-shaped."""
+        tail matches). One no key maps, or ``~name/``, is ``not_checked``: nothing reads ``HOME``. None when
+        what follows is not path-shaped, or the token is a bare key."""
         entry = next(((key, value) for key, value in self.ctx.config.home_paths if token.startswith(key + "/")), None)
         if entry is None:
-            return None
+            return self._unmapped_home_path(doc, token, line, context)
         key, value = entry
         parsed = split_path_token(token[len(key) + 1 :], self.ctx.extensions, self.ctx.file_names)
         if parsed is None:
@@ -1162,6 +1166,19 @@ class PathResolver:
         if (why := self._built_output(path)) is not None and not self._belongs_here(draft, token):
             return draft.set("not_checked", why, checked=False)
         return mark_missing(self.ctx, draft, [path], f"{path} does not exist", example_of=path)
+
+    def _unmapped_home_path(self, doc: str, token: str, line: int, context: str) -> Draft | None:
+        if token.startswith("~/"):
+            rest, why = token[2:], HOME_UNMAPPED
+            if any(token.rstrip("/") == key for key, _ in self.ctx.config.home_paths):
+                return None
+        elif (other := _OTHER_USER_HOME_RE.match(token)) is not None:
+            rest, why = token[other.end() :], HOME_OTHER_USER
+        else:
+            return None
+        if split_path_token(rest, self.ctx.extensions, self.ctx.file_names) is None:
+            return None
+        return Draft(doc, line, "path", token, context).set("not_checked", why, checked=False)
 
     def _home_pattern(self, draft: Draft, expansions: Sequence[str]) -> Draft:
         """``ok`` when every brace alternative exists and a glob matches a file; else ``not_checked``, as a
@@ -1388,7 +1405,7 @@ class PathResolver:
         *,
         command_word: bool,
     ) -> Draft | None:
-        if token.startswith("~/"):
+        if token.startswith("~"):
             return self._home_path(doc, token, line, context)
         # In a command, `./x` is relative to the shell's directory, not the doc.
         relative = form == "span" and token.lstrip("\"'`([").startswith("./")

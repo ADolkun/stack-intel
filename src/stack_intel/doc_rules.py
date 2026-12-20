@@ -1092,6 +1092,10 @@ def split_path_token(
     return PathToken(token, path)
 
 
+HOME_UNMAPPED = "a home-directory path that no [docs] home_paths entry maps to this repository"
+HOME_OTHER_USER = "another user's home directory, outside the repository"
+
+
 def is_placeholder_path(path: str) -> bool:
     return _PLACEHOLDER_RE.search(path) is not None
 

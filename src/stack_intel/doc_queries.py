@@ -54,6 +54,8 @@ class DocCheck:
     ``[docs]`` table or it has no scope: only the agent files were checked.
     ``rule_docs`` lists each doc a rule narrowed (``doc``, ``checks``,
     ``reason``, ``default``: a built-in rule, not the config's).
+    ``home_unmapped``: the references that are ``not_checked`` because they name a ``~/`` path no
+    ``[docs.home_paths]`` key maps, or ``~name/``.
     ``agent_files``: the part of the above that lies in agent files."""
 
     findings: list[Any]
@@ -68,6 +70,7 @@ class DocCheck:
     rule_docs: list[dict[str, Any]] = field(default_factory=list)
     agent_files: AgentFiles = AgentFiles()
     notes: list[str] = field(default_factory=list)
+    home_unmapped: int = 0
 
     @property
     def default_rule_docs(self) -> int:
@@ -168,6 +171,9 @@ def doc_check(
             if entry.rule_reason is not None
         ],
         notes=list(report.notes),
+        home_unmapped=sum(
+            1 for ref in references if ref.detail in (doc_rules.HOME_UNMAPPED, doc_rules.HOME_OTHER_USER)
+        ),
     )
 
 

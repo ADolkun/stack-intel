@@ -894,6 +894,16 @@ def test_a_full_config_fails_on_the_same_route(repo: Path) -> None:
     )
 
 
+def test_the_summary_counts_the_home_paths_it_cannot_map_to_the_repository(repo: Path) -> None:
+    write(repo / "docs" / "a.md", A_MD + "\nIt writes `~/.cache/tool/x/y` and reads `~other/x/y.py`.\n")
+    code, out, err = check(repo, fixture_fakes())
+    assert (code, out) == (0, ""), err
+    assert err.splitlines()[-1] == (
+        "doc-check: 0 findings in 3 docs (7 references, 5 checked, 2 not_checked (2 under ~/ or ~name/)); "
+        "0 agent files (0 references, 0 findings)"
+    )
+
+
 def test_an_agents_only_config_checks_the_agent_files(tmp_path: Path) -> None:
     root = agent_repo(tmp_path / "repo")
     write(root / CONFIG_FILE, AGENTS_TABLE)

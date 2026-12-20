@@ -99,6 +99,9 @@ class CannotRun:
 def summary(result: doc_queries.DocCheck) -> str:
     noun = "finding" if len(result.findings) == 1 else "findings"
     references = f"{result.reference_count} references, {result.checked_count} checked"
+    if result.home_unmapped:
+        not_checked = sum(by_status.get("not_checked", 0) for by_status in result.reference_counts.values())
+        references += f", {not_checked} not_checked ({result.home_unmapped} under ~/ or ~name/)"
     covered = result.agent_files
     state = "" if result.complete else "; INCOMPLETE"
     defaults = f"; {result.default_rule_docs} docs under default rules" if result.default_rule_docs else ""

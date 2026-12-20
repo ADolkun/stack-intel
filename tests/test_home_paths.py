@@ -162,11 +162,82 @@ def test_the_longest_key_wins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
 def test_a_key_matches_whole_segments_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     markdown = "`~/code/sampleX/scripts/a.py`\n"
-    assert verdicts(tmp_path, monkeypatch, markdown, {"scripts/a.py": ""}) == []
+    assert verdicts(tmp_path, monkeypatch, markdown, {"scripts/a.py": ""}) == [
+        ("~/code/sampleX/scripts/a.py", "not_checked")
+    ]
 
 
 def test_a_bare_key_is_no_reference(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert verdicts(tmp_path, monkeypatch, "In `~/code/sample` and `~/code/sample/`.\n", {"a.py": ""}) == []
+
+
+UNMAPPED = "a home-directory path that no [docs] home_paths entry maps to this repository"
+OTHER_USER = "another user's home directory, outside the repository"
+
+
+def details(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str, files: Mapping[str, str] | None = None
+) -> list[tuple[str, str, str | None]]:
+    root = checkout(tmp_path, monkeypatch, {**(files or {}), "docs/a.md": markdown})
+    refs = report_of(root).docs["docs/a.md"].references
+    return sorted((r.text, r.status, r.detail) for r in refs if r.kind == "path")
+
+
+def test_an_unmapped_home_path_and_another_users_path_are_not_checked_with_their_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = "Caches go to `~/.cache/tool/x/y` and the other user's `~other/x/y.py`.\n"
+    assert details(tmp_path, monkeypatch, markdown) == [
+        ("~/.cache/tool/x/y", "not_checked", UNMAPPED),
+        ("~other/x/y.py", "not_checked", OTHER_USER),
+    ]
+
+
+def test_an_unmapped_home_path_in_a_shell_fence_is_not_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    markdown = "```sh\ncp ~/.config/tool/rc.toml ~/.config/tool/rc.bak\n```\n"
+    assert verdicts(tmp_path, monkeypatch, markdown) == [
+        ("~/.config/tool/rc.bak", "not_checked"),
+        ("~/.config/tool/rc.toml", "not_checked"),
+    ]
+
+
+@pytest.mark.parametrize("text", ["~/Downloads", "~/.zshrc", "~1.2.3", "~=1.2", "~/code/sample", "~/code/sample/"])
+def test_a_home_mention_that_is_not_path_shaped_is_no_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    assert verdicts(tmp_path, monkeypatch, f"See `{text}` and `python {text}`.\n", {"a.py": ""}) == []
+
+
+def test_a_different_home_directory_does_not_change_an_unmapped_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "elsewhere"
+    (home / ".cache" / "tool" / "x").mkdir(parents=True)
+    (home / ".cache" / "tool" / "x" / "y").write_text("", encoding="utf-8")
+    markdown = "`~/.cache/tool/x/y`\n"
+    before = verdicts(tmp_path / "a", monkeypatch, markdown)
+    monkeypatch.setenv("HOME", str(home))
+    after = verdicts(tmp_path / "b", monkeypatch, markdown)
+    assert before == after == [("~/.cache/tool/x/y", "not_checked")]
+
+
+def test_a_mapped_mention_keeps_its_verdict_beside_unmapped_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = "`~/code/sample/scripts/x.py`, `~/code/sample/scripts/gone.py` and `~/.cache/tool/x/y`.\n"
+    assert verdicts(tmp_path, monkeypatch, markdown, {"scripts/x.py": ""}) == [
+        ("~/.cache/tool/x/y", "not_checked"),
+        ("~/code/sample/scripts/gone.py", "missing"),
+        ("~/code/sample/scripts/x.py", "ok"),
+    ]
+
+
+def test_an_unmapped_home_path_never_fails_without_a_home_paths_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = doc_config()
+    found = verdicts(tmp_path, monkeypatch, "`~/code/sample/scripts/x.py` and `~root/a/b.py`.\n", config=config)
+    assert found == [("~/code/sample/scripts/x.py", "not_checked"), ("~root/a/b.py", "not_checked")]
 
 
 def test_a_rest_that_is_not_path_shaped_is_no_reference(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
