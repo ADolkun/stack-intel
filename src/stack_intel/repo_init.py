@@ -55,6 +55,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from stack_intel import (
+    agent_files,
+    agent_json,
     cli,
     config_text,
     doc_sync,
@@ -73,12 +75,14 @@ from stack_intel.config import (
     CONFIG_REL,
     DEFAULT_LAUNCHER,
     INIT_COMMAND,
+    AgentsConfig,
     Config,
     ConfigError,
     ConfigFile,
     parse_config,
 )
 from stack_intel.config_paths import missing_paths
+from stack_intel.doc_rules import is_markdown, matches_any
 from stack_intel.init_text import Item
 from stack_intel.repo_files import RepoFiles, RepoFilesError, list_repo_files
 from stack_intel.repo_shape import LeftOut, Proven, Row
@@ -444,6 +448,11 @@ def _files(
     return init_output.files_block(heading, files, verbose=verbose)
 
 
+def _runs(setup: repo_wiring.Setup, verb: str) -> list[str]:
+    """What the run would run after the writes: ``verb`` is ``Would`` or ``Will``."""
+    return ["", *(f"{verb} run {run}." for run in setup.runs)] if setup.runs else []
+
+
 def _present(piece: repo_wiring.Piece, setup: repo_wiring.Setup) -> bool:
     """``piece.present``, except that hooks only in ``.claude/settings.local.json`` are one person's, and git
     hooks count only once this clone has them installed."""
@@ -467,13 +476,15 @@ def _finish(state: _Run, setup: repo_wiring.Setup) -> list[str]:
 class _Check:
     """The docs check of a run: None when none ran. ``launcher``: how to run the whole check, None when it cannot
     be run yet (a dry run). ``proposed``: it read the config the run would write, from the file ``scratch`` names.
-    ``missing``: configured paths the checkout does not have."""
+    ``missing``: configured paths the checkout does not have. ``unread``: the files a dry run plans that the
+    check reads once written, each with ``(new)`` or ``(changed)``."""
 
     checked: doc_check.Checked | doc_check.CannotRun | None = None
     launcher: str | None = None
     proposed: bool = False
     scratch: str = ""
     missing: tuple[Item, ...] = ()
+    unread: tuple[str, ...] = ()
 
 
 def _first_check(root: Path, file: ConfigFile) -> doc_check.Checked | doc_check.CannotRun:
@@ -484,18 +495,38 @@ def _first_check(root: Path, file: ConfigFile) -> doc_check.Checked | doc_check.
         return doc_check.evaluate(AnalysisRuntime(root, file, []))
 
 
-def _preview_check(setup: repo_wiring.Setup) -> _Check:
+def _unread(setup: repo_wiring.Setup, plans: Sequence[doc_sync.Plan]) -> tuple[str, ...]:
+    """The planned files the check reads once they are written: a dry run checks the repository as it is, so
+    their counts differ from the written run's."""
+    config = setup.config
+    if config is None:
+        return ()
+    scope = config.docs.scope if config.docs is not None else ()
+    visible = {*setup.files.files, *setup.pending}
+    read = {
+        *agent_files.instruction_files(visible, config.agents or AgentsConfig()),
+        *agent_json.reference_files(visible),
+    }
+    return tuple(
+        f"{plan.rel} ({'new' if plan.before is None else 'changed'})"
+        for plan in plans
+        if plan.rel in read or (is_markdown(plan.rel) and matches_any(plan.rel, scope))
+    )
+
+
+def _preview_check(setup: repo_wiring.Setup, plans: Sequence[doc_sync.Plan]) -> _Check:
     """The check of a dry run, against the config the plan leaves: the file itself when the plan does not change
     it, else the planned text written outside the repository."""
+    unread = _unread(setup, plans)
     if CONFIG_REL not in setup.pending:
         if setup.text(CONFIG_REL) is None:
             return _Check()
-        return _Check(_first_check(setup.root, ConfigFile.locate(setup.root)))
+        return _Check(_first_check(setup.root, ConfigFile.locate(setup.root)), unread=unread)
     with tempfile.TemporaryDirectory(prefix="stack-intel-init-") as scratch:
         proposed = Path(scratch) / "config.toml"
         proposed.write_text(setup.pending[CONFIG_REL].text, encoding="utf-8")
         checked = _first_check(setup.root, ConfigFile.locate(setup.root, proposed))
-        return _Check(checked, proposed=True, scratch=str(proposed.resolve()))
+        return _Check(checked, proposed=True, scratch=str(proposed.resolve()), unread=unread)
 
 
 def _launcher(config: Config) -> str:
@@ -550,7 +581,9 @@ def _report(state: _Run, setup: repo_wiring.Setup, check: _Check, *, wrote: bool
     lines: list[str] = []
     notes: list[Item] = []
     if check.checked is not None:
-        lines += init_output.check_lines(check.checked, proposed=check.proposed, verbose=verbose, scratch=check.scratch)
+        lines += init_output.check_lines(
+            check.checked, proposed=check.proposed, verbose=verbose, scratch=check.scratch, unread=check.unread
+        )
         if isinstance(check.checked, doc_check.Checked):
             notes = [Item(note) for note in check.checked.result.notes]
     lines += init_output.worth_a_look([*setup.notes, *init_output.row_notes(state.rows), *notes, *check.missing])
@@ -623,7 +656,8 @@ def _init(args: argparse.Namespace, written: _Written) -> int:
     _emit(init_output.left_as_is(state.left_as_is))
     if args.dry_run:
         _emit(_files(state, setup, plans, "Would write", args.verbose))
-        _report(state, setup, _preview_check(setup), wrote=False, verbose=args.verbose)
+        _emit(_runs(setup, "Would"))
+        _report(state, setup, _preview_check(setup, plans), wrote=False, verbose=args.verbose)
         return EXIT_OK
     if not plans:
         done = _finish(state, setup)
@@ -633,6 +667,7 @@ def _init(args: argparse.Namespace, written: _Written) -> int:
         return EXIT_OK
     if not args.yes:
         _emit(_files(state, setup, plans, "Will write" if asking else "Would write", args.verbose))
+        _emit(_runs(setup, "Will" if asking else "Would"))
         if not asking:
             _report(state, setup, _Check(), wrote=False, verbose=args.verbose)
             _stderr(NOT_A_TERMINAL)

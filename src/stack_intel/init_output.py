@@ -228,7 +228,9 @@ def kept_tables(
         row = by_label.get(label)
         evidence = _evidence(row) if row is not None else ()
         if (text := describe(existing)) is not None:
-            tables.append(Table(label, (Item(text), *evidence)))
+            # Only the docs row's detail is about the kept table: the others describe what detection proposed.
+            kept_detail = _details(row) if verbose and row is not None and label == "docs" else ()
+            tables.append(Table(label, (Item(text), *kept_detail, *evidence)))
             continue
         if row is None or (label == PREFIXES_LABEL and existing.docs is None):
             continue
@@ -332,10 +334,16 @@ def _notes_lines(notes: Sequence[str], scratch: str) -> list[str]:
 
 
 def check_lines(
-    checked: doc_check.Checked | doc_check.CannotRun, *, proposed: bool, verbose: bool, scratch: str = ""
+    checked: doc_check.Checked | doc_check.CannotRun,
+    *,
+    proposed: bool,
+    verbose: bool,
+    scratch: str = "",
+    unread: Sequence[str] = (),
 ) -> list[str]:
     """The ``Docs check`` line, its first findings and, when the check is incomplete, why. ``proposed``: the
-    check read the config the run would write, not the one in the repository, from the file ``scratch``."""
+    check read the config the run would write, not the one in the repository, from the file ``scratch``.
+    ``unread``: planned files the check could not read because they are not written yet."""
     from stack_intel import doc_check, doc_presenters
 
     label = "Docs check, against the config init would write" if proposed else "Docs check"
@@ -353,7 +361,7 @@ def check_lines(
         counts.insert(0, plural(result.doc_count, "doc"))
     inside = ", ".join(counts)
     if verbose:
-        inside += f"; {result.reference_count} references, {result.checked_count} checked"
+        inside += f"; {doc_check.references_text(result, breakdown=True)}"
     if not result.docs_configured:
         inside += "; the config has no [docs]"
     problems = len(result.findings)
@@ -364,6 +372,8 @@ def check_lines(
             f"incomplete, {plural(problems, 'problem')} so far" if not result.complete else plural(problems, "problem")
         )
     lines = [f"{label}: {verdict} ({inside})"]
+    if unread:
+        lines += wrap(f"Not read yet, as init has not written them: {', '.join(unread)}.", "  ", 4)
     findings, notes = doc_presenters.doc_check_lines(result)
     lines += [f"  {line}" for line in findings[:FINDINGS_SHOWN]]
     if problems > FINDINGS_SHOWN:

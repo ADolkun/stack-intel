@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import posixpath
 import re
+from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
@@ -89,6 +90,11 @@ _ASSET = re.compile(
     r"\.(?:json|png|jpe?g|gif|svg|webp|avif|ico|txt|xml|webmanifest|css|js|woff2?|ttf|mp3|mp4|pdf|csv)$"
 )
 _TOOL_FILE = re.compile(r"\.config\.[mc]?[jt]sx?$|\.d\.[mc]?ts$")
+# Committed build output and vendored code: JavaScript, but not the frontend's own source.
+_BUILT_DIRS = frozenset(
+    {"dist", "build", "out", ".next", ".output", "vendor", "vendors", "third_party", "node_modules"}
+)
+_MINIFIED = re.compile(r"\.min\.[mc]?js$")
 
 _FETCH = re.compile(r"(?<![\w$.])fetch\s*\(")
 # The global fetch as the fallback of an injected one (`deps?.fetch ?? fetch`) or a value given to a name
@@ -415,6 +421,36 @@ def _not_the_frontend(survey: Survey, directory: str, manifests: Iterable[str]) 
     return None
 
 
+def _unread_frontends(survey: Survey, manifests: Iterable[str]) -> list[str]:
+    """One line for each package that names a UI framework and holds JavaScript, Vue, Svelte or Astro sources,
+    when no TypeScript project holds frontend sources: init reads only a TypeScript project."""
+    deepest = sorted(manifests, key=lambda d: d.count("/") + bool(d), reverse=True)
+    found: dict[str, Counter[str]] = {}
+    for rel in survey.files.files:
+        if not rel.endswith(_JS_SOURCES) or _TOOL_FILE.search(rel) or code_paths.is_test_path(rel):
+            continue
+        if _MINIFIED.search(rel) or _BUILT_DIRS.intersection(rel.split("/")[:-1]):
+            continue
+        if (owner := next((d for d in deepest if _under(rel, d)), None)) is not None:
+            found.setdefault(owner, Counter())[posixpath.splitext(rel)[1]] += 1
+    lines = []
+    for directory in sorted(found):
+        deps = _dependencies(survey, directory)
+        if _auxiliary(survey, directory) is not None or not (
+            deps & _UI_PACKAGES or any(dep.startswith(_UI_PREFIXES) for dep in deps)
+        ):
+            continue
+        counts = found[directory]
+        suffixes = [suffix for suffix, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
+        named = f"{', '.join(suffixes[:-1])} and {suffixes[-1]}" if len(suffixes) > 1 else suffixes[0]
+        total = counts.total()
+        lines.append(
+            f"{_shown(directory)} holds a frontend init does not read ({total} {named} file{'' if total == 1 else 's'}): "
+            "the route analysis reads only a TypeScript project, a package.json beside a tsconfig.json"
+        )
+    return lines
+
+
 def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConfig | None]:
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
@@ -433,6 +469,7 @@ def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConf
             kept.append(directory)
     owners = _owners(survey, kept)
     if not owners:
+        lines.extend(_unread_frontends(survey, manifests))
         return Row(LABEL, Absent(), _place_frontend, notes=tuple(notes), lines=tuple(lines)), None
     configured = survey.existing is not None and survey.existing.frontend is not None
 
@@ -478,6 +515,12 @@ class _Client:
 
     def text(self) -> str:
         return f"Found {self.what} in {self.where}{', ' + self.why if self.why else ''}"
+
+    def unmatched(self) -> str:
+        """The line for a client left out before its calls were matched to routes."""
+        if self.spec is None or self.why:
+            return self.text()
+        return f"{self.text()}, not proposed: its calls were not matched to routes"
 
 
 def _calls(count: int) -> str:
@@ -972,7 +1015,7 @@ def _clients_row(
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
     found = _found_clients(survey, frontend)
-    named = tuple(client.text() for client in found)
+    named = tuple(client.unmatched() for client in found)
 
     def left_out(reason: str, *more: str) -> Row[tuple[ClientSpec, ...]]:
         return Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, lines=(*named, *more))
@@ -1036,6 +1079,7 @@ def _clients_row(
             "would show as unreached"
         )
     tallies = _tallies(survey, frontend, model, scan)
+    named = tuple(client.text() for client in found)
     bases = [spec for spec in specs if spec.base_path]
     stripped: dict[str, _Tally] = {}
     if bases:
@@ -1165,7 +1209,7 @@ def detect_clients(survey: Survey) -> Iterable[Row[Any]]:
     found = _found_clients(survey, frontend)
     if found:
         reason = "init proposes clients only beside a proven [backend]"
-        lines = tuple(client.text() for client in found)
+        lines = tuple(client.unmatched() for client in found)
         yield Row(CLIENTS_LABEL, LeftOut(reason), _place_clients, lines=lines)
 
 

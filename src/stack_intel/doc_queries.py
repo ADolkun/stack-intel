@@ -15,6 +15,7 @@ the rest of the server.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -54,8 +55,9 @@ class DocCheck:
     ``[docs]`` table or it has no scope: only the agent files were checked.
     ``rule_docs`` lists each doc a rule narrowed (``doc``, ``checks``,
     ``reason``, ``default``: a built-in rule, not the config's).
-    ``home_unmapped``: the references that are ``not_checked`` because they name a ``~/`` path no
-    ``[docs.home_paths]`` key maps, or ``~name/``.
+    ``unchecked``: the status of each reference that is not checked, counted.
+    ``home_outside``: the ``~/`` paths no ``[docs.home_paths]`` key maps and the ``~name/`` paths, which lie
+    outside the repository and are left out of every count above.
     ``agent_files``: the part of the above that lies in agent files."""
 
     findings: list[Any]
@@ -70,7 +72,8 @@ class DocCheck:
     rule_docs: list[dict[str, Any]] = field(default_factory=list)
     agent_files: AgentFiles = AgentFiles()
     notes: list[str] = field(default_factory=list)
-    home_unmapped: int = 0
+    unchecked: dict[str, int] = field(default_factory=dict)
+    home_outside: int = 0
 
     @property
     def default_rule_docs(self) -> int:
@@ -114,6 +117,19 @@ def _docs_not_configured(config_path: str | None) -> dict:
     return problem_dicts([note])[0]
 
 
+def _outside_home(ref: Any) -> bool:
+    return ref.detail in (doc_rules.HOME_UNMAPPED, doc_rules.HOME_OTHER_USER)
+
+
+def _counts(references: Iterable[Any]) -> dict[str, dict[str, int]]:
+    """``{kind: {status: count}}``."""
+    counts: dict[str, dict[str, int]] = {}
+    for ref in references:
+        by_status = counts.setdefault(ref.kind, {})
+        by_status[ref.status] = by_status.get(ref.status, 0) + 1
+    return counts
+
+
 def doc_check(
     report: Any,
     extra_findings: Iterable[Any] = (),
@@ -145,15 +161,17 @@ def doc_check(
     docs_configured = report.config.docs_configured
     if not docs_configured:
         limitations = [*limitations, _docs_not_configured(report.config.path)]
-    references = list(report.references())
+    everything = list(report.references())
+    references = [ref for ref in everything if not _outside_home(ref)]
     extra = [f for f in extra_findings if not report.config.checks_off(f.file)]
     findings = sorted([*report.findings(), *extra], key=lambda f: (f.file, f.line, f.kind, f.text))
     agent_docs = {entry.doc for entry in report.docs.values() if entry.agent}
     agent_paths = agent_docs | set(agent_files)
+    unchecked = Counter(ref.status for ref in references if not ref.checked)
     return DocCheck(
         findings=findings,
         doc_count=len(report.docs),
-        reference_counts=report.reference_counts(),
+        reference_counts=_counts(references),
         reference_count=len(references),
         checked_count=sum(1 for ref in references if ref.checked),
         complete=not diagnostics,
@@ -162,7 +180,9 @@ def doc_check(
         docs_configured=docs_configured,
         agent_files=AgentFiles(
             len(agent_paths),
-            sum(len(entry.references) for entry in report.docs.values() if entry.agent),
+            sum(
+                1 for entry in report.docs.values() if entry.agent for ref in entry.references if not _outside_home(ref)
+            ),
             sum(1 for f in findings if f.file in agent_paths),
         ),
         rule_docs=[
@@ -171,9 +191,8 @@ def doc_check(
             if entry.rule_reason is not None
         ],
         notes=list(report.notes),
-        home_unmapped=sum(
-            1 for ref in references if ref.detail in (doc_rules.HOME_UNMAPPED, doc_rules.HOME_OTHER_USER)
-        ),
+        unchecked=dict(unchecked),
+        home_outside=len(everything) - len(references),
     )
 
 

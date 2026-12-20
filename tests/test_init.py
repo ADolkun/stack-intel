@@ -161,6 +161,30 @@ def test_markdown_outside_the_scope_and_a_computed_site_are_noted(
     assert "Wrote 6 files\n  .stack-intel/  config.toml, init.toml," in out
 
 
+def test_root_markdown_outside_the_scope_is_named_beside_the_directories(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = scratch_repo(
+        isolated / "repo", {"README.md": "# Shop\n", "CONTRIBUTING.md": "# Contributing\n", "notes/a.md": "# A\n"}
+    )
+    assert init(repo, "--yes") == 0
+    out = capsys.readouterr().out
+    assert "Markdown outside the docs scope: CONTRIBUTING.md, notes/\n" in out
+
+
+def test_markdown_that_agents_load_is_not_noted_as_outside_the_scope(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {
+        "README.md": "# Shop\n",
+        "skills/x/SKILL.md": "---\nname: x\ndescription: Does x.\n---\n# X\n",
+        "pkg/AGENTS.md": "# Package\n",
+        CONFIG_REL: '[agents]\nskill_dirs = ["skills"]\n',
+    }
+    assert init(scratch_repo(isolated / "repo", files), "--yes") == 0
+    assert "Markdown outside the docs scope" not in capsys.readouterr().out
+
+
 def test_a_repository_without_markdown_gets_only_the_agents_piece(
     isolated: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -250,6 +274,20 @@ def test_a_dry_run_writes_nothing_and_shows_the_first_findings(
     assert "Would write 6 files\n  .stack-intel/  config.toml, init.toml," in out
     assert "Docs check, against the config init would write: 1 problem (3 docs, 0 agent files)" in out
     assert "  docs/broken.md:3: broken link: gone.md" in out
+
+
+def test_a_dry_run_names_the_agent_files_it_has_not_written_and_the_written_run_counts_them(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = readme_only(isolated / "repo")
+    assert init(repo, "--dry-run") == 0
+    out = flat(capsys.readouterr().out)
+    assert "Docs check, against the config init would write: no problems (1 doc, 0 agent files)" in out
+    assert "Not read yet, as init has not written them: AGENTS.md (new)" in out
+    assert init(repo, "--yes") == 0
+    written = flat(capsys.readouterr().out)
+    assert "Not read yet" not in written
+    assert re.search(r"Docs check: no problems \(\d+ docs?, [1-9]\d* agent files?", written), written
 
 
 def test_without_a_terminal_or_yes_the_plan_is_printed_and_nothing_written(

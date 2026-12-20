@@ -290,7 +290,7 @@ Copilot CLI 1.0.115 or later runs the same hooks from `.claude/settings.json` (o
 A hook stops the break before it is committed, which an agent's reminder cannot. [lefthook](https://lefthook.dev) runs two commands, which `stack-intel init` writes into `.stack-intel/lefthook.yml`:
 
 ```yaml
-# Written by stack-intel init, which rewrites it: run uvx stack-intel@latest init to update it.
+# Written by stack-intel init, which rewrites it on every run, so edits here are lost: run uvx stack-intel@latest init to update it.
 pre-commit:
   commands:
     stack-intel-doc-impact:
@@ -387,7 +387,7 @@ repos:
 CI is the layer nobody can skip. In a GitHub repository (one with `.github/workflows/` or a github.com remote), `stack-intel init` writes `.github/workflows/stack-intel.yml`: it checks out the full history, gates on `doc-check` and writes the change's impacts to the job summary.
 
 ```yaml
-# Written by stack-intel init: run uvx stack-intel@latest init to update it.
+# Written by stack-intel init: run uvx stack-intel@latest init to update it. Once edited, init keeps your edits and updates only its stack-intel commands.
 name: stack-intel
 
 on:
@@ -397,6 +397,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   docs:
@@ -441,6 +445,7 @@ jobs:
 
 - **`push`** runs on the branch `origin/HEAD` named when `init` wrote the file (`main` here). Without `origin/HEAD` the workflow runs on pull requests only.
 - **The latest release, unlocked only when it must be.** Each step asks the index for the newest version and runs exactly that version with its locked set, so a new release reaches CI without a commit and can report what an earlier one missed. When uv finds no solution for the locked set (a pinned package was yanked, or has no wheel), the step prints uv's error, writes a `::warning::` annotation naming the version and runs the same version with current dependencies; the job then fails only on findings. It runs no other release: a failure to learn the version, or any other failure to download it, fails the job.
+- **One run per pull request or ref.** The `concurrency` group is the workflow plus the pull request number (the ref for a push), and `cancel-in-progress` cancels a superseded run only on a pull request. A run already in progress for a push is never cancelled; a push run still waiting is replaced by a newer push to the same branch.
 - **`fetch-depth: 0`** gives the history that a removed-name proof, a rename fix and the base of `doc-impact` read. A shallow clone still works: every verdict that needs history keeps the status it has without it, and `doc-impact` reports `history_unavailable` and lists nothing. So does a partial clone (`--filter=blob:none`) for a base that is not `HEAD`: stack-intel runs git with `GIT_NO_LAZY_FETCH=1` (git 2.45 or newer), so it never downloads a missing file from the remote, and a base from which a file has changed since, whose old version is not local, is reported as `history_unavailable`.
 - **`doc-check` is the gate.** It fails the job on a finding, and each finding names its fix.
 - **The impact table is advisory.** Without `--fail-on-broken` the step exits 0, `continue-on-error` keeps a failure of the step itself from blocking the pull request, and `timeout-minutes` stops a hang from failing the job through its own timeout. `!cancelled()` makes the step run after a failed check too, which is when a pull request most needs the list of what it broke; a bare `if:` carries an implicit `success() &&` and would skip it. It prints nothing when the change touches no doc, so most summaries stay empty. A pull request that renames a documented function shows the docs and agent-file lines that name it, `broken` first.

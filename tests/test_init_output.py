@@ -6,6 +6,7 @@ from __future__ import annotations
 import builtins
 import re
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -117,7 +118,9 @@ def test_a_rows_verbose_detail_is_one_line_per_part() -> None:
     ]
 
 
-def checked(findings: int = 0, *, complete: bool = True, configured: bool = True, notes: int = 0) -> doc_check.Checked:
+def checked(
+    findings: int = 0, *, complete: bool = True, configured: bool = True, notes: int = 0, unchecked: int = 0
+) -> doc_check.Checked:
     rows = [
         doc_report.Finding("docs/a.md", n, "link", "broken", "x", f"broken link {n}") for n in range(1, findings + 1)
     ]
@@ -134,6 +137,7 @@ def checked(findings: int = 0, *, complete: bool = True, configured: bool = True
         docs_configured=configured,
         agent_files=doc_queries.AgentFiles(files=2),
         notes=["a note"] * notes,
+        unchecked={"skipped": unchecked - 1, "not_checked": 1} if unchecked else {},
     )
     return doc_check.Checked(result)
 
@@ -149,6 +153,13 @@ def test_the_check_line_says_no_problems_or_how_many() -> None:
         "Docs check, against the config init would write: 1 problem (3 docs, 2 agent files)",
         "  docs/a.md:1: broken link 1",
     ]
+
+
+def test_the_check_line_names_the_planned_files_it_has_not_read() -> None:
+    lines = init_output.check_lines(
+        checked(), proposed=True, verbose=False, unread=("AGENTS.md (new)", "CLAUDE.md (changed)")
+    )
+    assert lines[2] == "  Not read yet, as init has not written them: AGENTS.md (new), CLAUDE.md (changed)."
 
 
 def test_only_the_first_ten_findings_are_shown() -> None:
@@ -173,6 +184,53 @@ def test_without_docs_only_the_agent_files_are_counted() -> None:
 def test_verbose_adds_the_reference_counts() -> None:
     lines = init_output.check_lines(checked(), proposed=False, verbose=True)
     assert lines[1] == "Docs check: no problems (3 docs, 2 agent files; 40 references, 30 checked)"
+
+
+def test_verbose_says_what_the_references_not_checked_are() -> None:
+    lines = init_output.check_lines(checked(unchecked=10), proposed=False, verbose=True)
+    assert lines[1] == (
+        "Docs check: no problems (3 docs, 2 agent files; 40 references, 30 checked; the others: "
+        "1 could not be checked (reason in --json), 9 skipped by design (external links, placeholders, examples, commands for another directory or project))"
+    )
+
+
+def test_the_breakdown_has_one_plain_label_for_each_status() -> None:
+    every = {"ok": 7, "unresolved": 6, "not_checked": 5, "skipped": 4, "historical": 3, "ignored": 2}
+    result = replace(checked().result, reference_count=40, checked_count=13, unchecked=every)
+    text = doc_check.references_text(result, breakdown=True)
+    assert text == (
+        "40 references, 13 checked; the others: 5 could not be checked (reason in --json), "
+        "6 mentions not found in this repository (not proven missing), 4 skipped by design (external links, placeholders, examples, commands for another directory or project), "
+        "3 in history or proposal text (changelogs, superseded ADRs, options an ADR considered), 2 ignored by config, 7 names found in the code"
+    )
+    assert doc_check.references_text(result) == "40 references, 13 checked, 5 could not be checked"
+    assert doc_check.references_text(replace(result, unchecked={"skipped": 3})) == "40 references, 13 checked"
+
+
+@pytest.mark.parametrize(
+    ("count", "mention", "name", "reference"),
+    [(1, "mention", "name", "reference"), (2, "mentions", "names", "references")],
+)
+def test_every_count_agrees_with_its_noun(count: int, mention: str, name: str, reference: str) -> None:
+    result = replace(
+        checked().result,
+        reference_count=count + 5,
+        checked_count=5,
+        unchecked={"unresolved": count, "ok": count},
+        doc_count=count,
+        findings=[],
+        agent_files=doc_queries.AgentFiles(files=count, references=count, findings=count),
+    )
+    text = doc_check.references_text(result, breakdown=True)
+    assert text.startswith(f"{count + 5} {'references' if count + 5 > 1 else 'reference'}, 5 checked")
+    assert f"{count} {mention} not found in this repository" in text and f"{count} {name} found in the code" in text
+    line = doc_check.summary(result)
+    assert f"{count} {'doc' if count == 1 else 'docs'} (" in line
+    assert f"{count} {'agent file' if count == 1 else 'agent files'} ({count} {reference}, {count} " in line
+    assert f"({count + 5} {'references' if count + 5 > 1 else 'reference'}, 5 checked)" in line
+    assert f"({count} {reference}, {count} {'finding' if count == 1 else 'findings'})" in line
+    one = replace(result, rule_docs=[{"default": True}] * count)
+    assert f"; {count} {'doc' if count == 1 else 'docs'} under default rules" in doc_check.summary(one)
 
 
 def test_a_check_that_did_not_run_says_why() -> None:
@@ -342,7 +400,7 @@ Detected
               2. main:app in services/shop/
   frontend  web/
   clients   left out: init proposes clients only beside a proven [backend]
-            Found fetch in web/src/api.ts:1
+            Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
 Wrote 11 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
@@ -433,7 +491,7 @@ Detected
               2. main:app in services/shop/
   frontend  web/
   clients   left out: init proposes clients only beside a proven [backend]
-            Found fetch in web/src/api.ts:1
+            Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
 Would write 11 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
@@ -444,7 +502,11 @@ Would write 11 files
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
 
+Would run lefthook install, which turns on the git hooks in this clone.
+
 Docs check, against the config init would write: no problems (2 docs, 0 agent files)
+  Not read yet, as init has not written them: AGENTS.md (new), .mcp.json (new),
+    .claude/settings.json (new).
 
 Worth a look
   Markdown outside the docs scope: notes/
@@ -476,7 +538,7 @@ Detected
               2. main:app in services/shop/
   frontend  web/
   clients   left out: init proposes clients only beside a proven [backend]
-            Found fetch in web/src/api.ts:1
+            Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
 Would write 11 files
   .stack-intel/                      config.toml, init.toml, agent-card.md,
@@ -486,6 +548,8 @@ Would write 11 files
   .claude/settings.json              new, with 4 agent hooks
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
+
+Would run lefthook install, which turns on the git hooks in this clone.
 
 Worth a look
   Markdown outside the docs scope: notes/
@@ -1021,7 +1085,7 @@ Detected
               2. main:app in services/shop/
   frontend  web/
   clients   left out: init proposes clients only beside a proven [backend]
-            Found fetch in web/src/api.ts:1
+            Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
 Which [backend] should the config use? Choose 1-2, or 0 to leave it out: x
 Answer a number from 0 to 2.
@@ -1039,6 +1103,8 @@ Will write 11 files
   .claude/settings.json              new, with 4 agent hooks
   lefthook.yml                       new
   .github/workflows/stack-intel.yml  new
+
+Will run lefthook install, which turns on the git hooks in this clone.
 Write these files? [Y/n] y
 
 Wrote 11 files.
@@ -1100,7 +1166,7 @@ Detected
   frontend  web/
             web/tsconfig.json · <runtime>
   clients   left out: init proposes clients only beside a proven [backend]
-            Found fetch in web/src/api.ts:1
+            Found fetch in web/src/api.ts:1, not proposed: its calls were not matched to routes
 
 Would write 11 files
   .stack-intel/config.toml               new
@@ -1115,7 +1181,11 @@ Would write 11 files
   lefthook.yml                           new
   .github/workflows/stack-intel.yml      new
 
+Would run lefthook install, which turns on the git hooks in this clone.
+
 Docs check, against the config init would write: no problems (2 docs, 0 agent files; 2 references, 2 checked)
+  Not read yet, as init has not written them: AGENTS.md (new), .mcp.json (new),
+    .claude/settings.json (new).
   ⓘ 1 analysis limitation(s) — informational, results stay usable but may look more confident than
     they are:
     • [not_configured] .stack-intel/config.toml: no [backend] table: route references are not

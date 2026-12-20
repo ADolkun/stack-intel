@@ -218,6 +218,23 @@ def test_a_doc_symlinked_to_a_device_or_outside_the_repository_is_not_read(repo:
     assert body["reference_counts"]["link"] == {"ok": 4, "not_checked": 1}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="devices and symlinks are POSIX here")
+def test_the_summary_says_what_the_references_not_checked_are(repo: Path) -> None:
+    (repo / "docs" / "zero.md").symlink_to("/dev/zero")
+    append(repo / "docs" / "README.md", "- [Zero](zero.md#top)\n- [Site](https://example.com/a)\n")
+    code, out, err = check(repo, fixture_fakes(), as_json=True)
+    assert code == 0, out + err
+    counts = json.loads(out)["reference_counts"]["link"]
+    assert counts["not_checked"] == 1 and counts["skipped"] == 1
+    assert "checked, 1 could not be checked); " in err.splitlines()[-1]
+    assert "skipped" not in err.splitlines()[-1] and "Tier B" not in err
+
+
+def test_a_summary_with_every_reference_checked_has_no_not_checked_clause(repo: Path) -> None:
+    _, _, err = check(repo, fixture_fakes())
+    assert "not checked" not in err
+
+
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
 def test_a_doc_symlinked_inside_the_repository_is_checked_under_its_own_name(repo: Path) -> None:
     write(repo / "notes" / "shared.md", "# Shared\n\nOld code was in `backend/gone.py`.\n")
@@ -894,14 +911,37 @@ def test_a_full_config_fails_on_the_same_route(repo: Path) -> None:
     )
 
 
-def test_the_summary_counts_the_home_paths_it_cannot_map_to_the_repository(repo: Path) -> None:
-    write(repo / "docs" / "a.md", A_MD + "\nIt writes `~/.cache/tool/x/y` and reads `~other/x/y.py`.\n")
+HOME_DOC = A_MD + "\nIt writes `~/.cache/tool/x/y` and reads `~other/x/y.py`.\n"
+
+
+def test_paths_outside_the_repository_stay_out_of_the_summary_and_the_counts(repo: Path) -> None:
+    write(repo / "docs" / "a.md", HOME_DOC)
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (0, ""), err
     assert err.splitlines()[-1] == (
-        "doc-check: 0 findings in 3 docs (7 references, 5 checked, 2 not_checked (2 under ~/ or ~name/)); "
-        "0 agent files (0 references, 0 findings)"
+        "doc-check: 0 findings in 3 docs (5 references, 5 checked); 0 agent files (0 references, 0 findings)"
     )
+
+
+def test_the_json_counts_the_paths_outside_the_repository_beside_the_reference_counts(repo: Path) -> None:
+    write(repo / "docs" / "a.md", HOME_DOC)
+    _, out, _ = check(repo, fixture_fakes(), as_json=True)
+    body = json.loads(out)
+    assert body["home_outside"] == 2
+    assert "path" not in body["reference_counts"] or "not_checked" not in body["reference_counts"]["path"]
+
+
+def test_the_breakdown_names_the_paths_outside_the_repository_only_when_there_are_some(repo: Path) -> None:
+    write(repo / "docs" / "a.md", HOME_DOC)
+    checked = doc_check.evaluate(make_runtime(repo, fixture_fakes()))
+    assert isinstance(checked, doc_check.Checked)
+    assert doc_check.references_text(checked.result, breakdown=True).endswith(
+        "; the others: 2 ~/ paths outside the repository (map one with [docs.home_paths])"
+    )
+    write(repo / "docs" / "a.md", A_MD)
+    clean = doc_check.evaluate(make_runtime(repo, fixture_fakes()))
+    assert isinstance(clean, doc_check.Checked)
+    assert "~/" not in doc_check.references_text(clean.result, breakdown=True)
 
 
 def test_an_agents_only_config_checks_the_agent_files(tmp_path: Path) -> None:
@@ -1067,7 +1107,7 @@ def test_a_changelog_is_links_only_and_the_summary_counts_it(repo: Path) -> None
     _add_changelog(repo)
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (0, "")
-    assert err.splitlines()[-1].endswith("; 0 agent files (0 references, 0 findings); 1 docs under default rules")
+    assert err.splitlines()[-1].endswith("; 0 agent files (0 references, 0 findings); 1 doc under default rules")
 
 
 def test_the_json_names_the_rule_and_its_reason_per_doc(repo: Path) -> None:

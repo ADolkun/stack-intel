@@ -523,6 +523,90 @@ def test_a_dry_run_lists_lefthooks_git_hooks_only_where_this_clone_has_them(
     assert init(repo, "--dry-run") == 0
     out = capsys.readouterr().out
     assert ("git hooks. Nothing to write." in out) is installed
+    said = "lefthook install again, which refreshes" if installed else "lefthook install, which turns on"
+    assert f"Would run {said} the git hooks in this clone.\n" in out
+    assert machine.installs() == [f"{repo.resolve()} install"]
+
+
+WOULD_INSTALL = "Would run lefthook install, which turns on the git hooks in this clone."
+
+
+def test_a_dry_run_names_the_lefthook_install_it_would_run_and_runs_nothing(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo, "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert re.search(r"^Would write \d+ files?\n(?:.*\n)+\n" + re.escape(WOULD_INSTALL) + r"\n", out, re.M), out
+    assert machine.installs() == []
+    assert not (repo / OURS).exists()
+
+
+def test_the_listing_without_a_terminal_names_the_lefthook_install_it_would_run(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    assert repo_init.main(["--repo-root", str(repo), "--skip", "agents"]) == 2
+    assert WOULD_INSTALL in capsys.readouterr().out
+    assert machine.installs() == []
+
+
+def test_the_listing_before_the_prompt_says_will_run(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(repo_init, "_interactive", lambda: True)
+    monkeypatch.setattr(repo_init, "_confirm", lambda: False)
+    repo = repo_with(tmp_path)
+    assert repo_init.main(["--repo-root", str(repo), "--skip", "agents"]) == 0
+    out = capsys.readouterr().out
+    assert WOULD_INSTALL.replace("Would", "Will") in out and "Would run" not in out
+    assert machine.installs() == []
+
+
+def test_a_run_that_writes_prints_no_install_preview(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    out = capsys.readouterr().out
+    assert "Would run" not in out and "Will run" not in out
+    assert machine.installs() == [f"{repo.resolve()} install"]
+
+
+def test_a_dry_run_names_no_install_without_lefthook_on_path(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.without_lefthook()
+    repo = repo_with(tmp_path)
+    assert init(repo, "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert "Would run" not in out
+    assert "Install lefthook and turn on the git hooks in this clone: uv tool install lefthook" in flat(out)
+
+
+def test_a_dry_run_names_no_install_where_core_hooks_path_is_set(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write(tmp_path / "gitconfig", "[core]\n\thooksPath = /shared/hooks\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    repo = repo_with(tmp_path)
+    assert init(repo, "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert "Would run" not in out
+    assert "Turn on the git hooks in this clone once core.hooksPath is unset:" in flat(out)
+    assert out.count("once core.hooksPath is unset") == 1
+
+
+def test_a_dry_run_names_a_foreign_hook_lefthook_would_rename_instead_of_the_install(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.with_real_lefthook()
+    repo = repo_with(tmp_path)
+    fake(hooks_dir(repo) / "pre-commit", "make lint\n")
+    assert init(repo, "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert "Would run" not in out
+    assert "move .git/hooks/pre-commit into lefthook, then run: lefthook install" in flat(out)
 
 
 def test_an_entry_an_earlier_release_wrote_becomes_todays(
@@ -1091,6 +1175,51 @@ def test_an_edited_workflow_keeps_its_shape_and_its_launchers_move(
     out = capsys.readouterr().out
     assert f"{WORKFLOW} was edited, so init keeps it as it is" in flat(out)
     assert ".github/workflows/stack-intel.yml stack-intel command updated" in flat(out)
+
+
+def test_a_workflow_an_earlier_release_wrote_unchanged_is_replaced_and_gains_the_concurrency_group(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = (template_snapshots.DIRECTORY / "0.3.0rc7" / template_snapshots.WORKFLOW).read_text(encoding="utf-8")
+    assert "concurrency:" not in old
+    repo = repo_with(tmp_path, {WORKFLOW: old})
+    assert init(repo) == 0
+    now = read(repo, WORKFLOW)
+    assert now == wiring_git.workflow_text(L, "main")
+    assert "\nconcurrency:\n  group: ${{ github.workflow }}-" in now
+    assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in now
+    assert ".github/workflows/stack-intel.yml updated to the current template" in flat(capsys.readouterr().out)
+
+
+def test_an_edited_earlier_workflow_keeps_its_text_and_gets_no_concurrency_group(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = (template_snapshots.DIRECTORY / "0.3.0rc7" / template_snapshots.WORKFLOW).read_text(encoding="utf-8")
+    edited = old.replace("runs-on: ubuntu-latest", "runs-on: self-hosted")
+    repo = repo_with(tmp_path, {WORKFLOW: edited})
+    assert init(repo) == 0
+    assert read(repo, WORKFLOW) == edited
+    assert "concurrency:" not in read(repo, WORKFLOW)
+    assert "updated to the current template" not in flat(capsys.readouterr().out)
+
+
+def test_the_headers_say_what_init_does_with_an_edited_file() -> None:
+    assert wiring_git.hooks_text(L).splitlines()[0] == (
+        "# Written by stack-intel init, which rewrites it on every run, so edits here are lost: "
+        "run uvx stack-intel@latest init to update it."
+    )
+    assert wiring_git.workflow_text(L, "main").splitlines()[0] == (
+        "# Written by stack-intel init: run uvx stack-intel@latest init to update it. "
+        "Once edited, init keeps your edits and updates only its stack-intel commands."
+    )
+
+
+def test_init_rewrites_an_edited_lefthook_file_on_every_run(machine: Machine, tmp_path: Path) -> None:
+    repo = repo_with(tmp_path)
+    assert init(repo) == 0
+    write(repo / OURS, read(repo, OURS) + "# mine\n")
+    assert init(repo) == 0
+    assert read(repo, OURS) == wiring_git.hooks_text(L)
 
 
 @pytest.mark.parametrize("branch", ["c++", "!x"])

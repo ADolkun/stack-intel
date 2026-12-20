@@ -214,6 +214,55 @@ def test_no_typescript_project_is_absent(isolated: Path) -> None:
     assert isinstance(detect(repo)[shape_frontend.LABEL].finding, Absent)
 
 
+UNREAD = (
+    "web/ holds a frontend init does not read ({count}): "
+    "the route analysis reads only a TypeScript project, a package.json beside a tsconfig.json"
+)
+JSX = "export const App = () => null;\n"
+
+
+def unread_lines(repo: Path) -> tuple[str, ...]:
+    row = detect(repo)[shape_frontend.LABEL]
+    assert isinstance(row.finding, Absent)
+    return row.lines
+
+
+def test_a_jsx_package_without_a_tsconfig_is_named_as_unread(isolated: Path) -> None:
+    files = {"web/package.json": PACKAGE, "web/src/main.jsx": JSX, "web/src/App.jsx": JSX, "web/src/util.js": "1;\n"}
+    assert unread_lines(scratch_repo(isolated / "repo", files)) == (UNREAD.format(count="3 .jsx and .js files"),)
+
+
+def test_a_vue_package_is_named_as_unread(isolated: Path) -> None:
+    files = {"web/package.json": '{"dependencies": {"vue": "3"}}\n', "web/src/App.vue": "<template></template>\n"}
+    assert unread_lines(scratch_repo(isolated / "repo", files)) == (UNREAD.format(count="1 .vue file"),)
+
+
+def test_build_output_and_vendored_scripts_are_not_counted_as_unread_sources(isolated: Path) -> None:
+    files = {
+        "web/package.json": PACKAGE,
+        "web/src/main.jsx": JSX,
+        "web/dist/assets/app.js": "1;\n",
+        "web/public/vendor/lib.js": "1;\n",
+        "web/public/site.min.js": "1;\n",
+    }
+    assert unread_lines(scratch_repo(isolated / "repo", files)) == (UNREAD.format(count="1 .jsx file"),)
+
+
+def test_a_package_without_a_ui_framework_is_not_named_as_unread(isolated: Path) -> None:
+    files = {"web/package.json": '{"dependencies": {"left-pad": "1"}}\n', "web/src/main.js": "1;\n"}
+    assert unread_lines(scratch_repo(isolated / "repo", files)) == ()
+
+
+def test_a_jsx_package_under_examples_is_not_named_as_unread(isolated: Path) -> None:
+    files = {"examples/web/package.json": PACKAGE, "examples/web/src/main.jsx": JSX}
+    assert unread_lines(scratch_repo(isolated / "repo", files)) == ()
+
+
+def test_tool_config_and_test_files_do_not_make_a_package_unread(isolated: Path) -> None:
+    files = {"web/package.json": PACKAGE, "web/vite.config.js": "export default {};\n", "web/src/a.test.jsx": JSX}
+    assert unread_lines(scratch_repo(isolated / "repo", files)) == ()
+
+
 def test_next_app_pages_and_public_files(isolated: Path) -> None:
     repo = scratch_repo(
         isolated / "repo",
@@ -1009,7 +1058,7 @@ def test_a_static_fetch_beside_an_instance_with_an_environment_base_writes_none(
     assert notes == (
         "Found api = axios.create(…) in web/src/api.ts:3, baseURL is not a path literal (an environment value "
         "or a full URL)",
-        "Found fetch in web/src/config.ts:1",
+        "Found fetch in web/src/config.ts:1, not proposed: its calls were not matched to routes",
         "Add every client by hand. See " + docs_url("configuration.md#frontendclients"),
     )
 
@@ -1025,7 +1074,7 @@ def test_bare_axios_with_a_default_base_url_writes_none(isolated: Path) -> None:
         reason
         == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
     )
-    assert "Found bare axios in web/src/api.ts:5" in notes
+    assert "Found bare axios in web/src/api.ts:5, not proposed: its calls were not matched to routes" in notes
     assert "Found baseURL set outside axios.create in web/src/api.ts:3, the base a call gets is not known" in notes
 
 
@@ -1454,7 +1503,7 @@ def test_beside_a_left_out_backend_no_client_is_written(isolated: Path) -> None:
     repo = scratch_repo(isolated / "repo", frontend_files(**{"src/api.ts": FETCH}))
     row = detect(repo, Row("backend", LeftOut("2 apps", (BACKEND,)), lambda c, _v: c))[shape_frontend.CLIENTS_LABEL]
     assert row.finding == LeftOut("init proposes clients only beside a proven [backend]")
-    assert row.lines == ("Found fetch in web/src/api.ts:2",)
+    assert row.lines == ("Found fetch in web/src/api.ts:2, not proposed: its calls were not matched to routes",)
 
 
 def test_without_a_javascript_runtime_no_client_is_written(isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1700,7 +1749,7 @@ def test_a_capture_backend_with_no_table_leaves_the_clients_out_with_the_reason(
         "the captured route table cannot prove the clients: there is no route capture "
         f"({CAPTURE_FILE} does not exist): run stack-intel capture and commit {CAPTURE_FILE}"
     )
-    assert row.lines == ("Found fetch in web/src/api.ts:2",)
+    assert row.lines == ("Found fetch in web/src/api.ts:2, not proposed: its calls were not matched to routes",)
 
 
 def test_a_capture_backend_whose_files_cannot_be_listed_gives_the_reason(
