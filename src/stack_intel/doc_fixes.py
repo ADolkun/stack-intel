@@ -541,6 +541,10 @@ class FixBuilder:
             return f"create {mention.name}, or remove the mention"
         if mention.kind == "subcommand":
             return f"fix the alias {mention.name} or the arguments after it, or remove the mention"
+        if mention.bun_built_in == "forced":
+            return (
+                f"use Bun 1.5 or later, or define {mention.name} in package.json and run it as `bun run {mention.name}`"
+            )
         name = strip_dot_slash(mention.name) if mention.runner == "make" else mention.name
         names, place = self.commands.definitions(draft.doc, mention)
         close = _close(name, names, count=1, cutoff=_CLOSE_NAME)

@@ -82,6 +82,9 @@ class CommandMention:
     ``prose_span``: the code span, when it is ``just`` or ``task`` and plain lower-case words only
     (`just works`, `just in time`), which English reads too: it is a command only while its first
     word may be a recipe or task.
+    ``bun_built_in``: ``bun lint`` and ``bun compile``, which run a package.json script first and, from Bun 1.5,
+    a built-in command when there is none (``optional``); ``bun --no-script`` of either runs the built-in
+    only (``forced``).
     """
 
     runner: Runner
@@ -99,6 +102,7 @@ class CommandMention:
     followed: bool = False
     carried: tuple[str, ...] = ()
     prose_span: str | None = None
+    bun_built_in: Literal["optional", "forced"] | None = None
 
     def carried_directories(self) -> tuple[str, ...]:
         """The directories it may run in instead: ``directory`` from each of ``carried``."""
@@ -1367,6 +1371,8 @@ _BUN_COMMANDS = frozenset(
     """test check fmt x exec repl install i add a remove rm update outdated audit dedupe prune link unlink publish
     patch pm info why build init create c upgrade help completions ci getcompletes discord whoami login logout""".split()
 )
+# Built-in commands Bun 1.5 added that a package.json script of the same name still wins over.
+_BUN_LATE_BUILT_INS = frozenset({"lint", "compile"})
 _BUN_REASON = (
     "bun runs a script, then a source file (also X.ts or X/index.ts), then a package binary, "
     "then (for bun run) a system command"
@@ -1417,7 +1423,8 @@ def _yarn(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMenti
     return [_named("yarn", name, directory, text, "unproven", _YARN_REASON)]
 
 
-# Options of `bun run --help` (1.4.5). A valued one reads the next word as its
+# Options of `bun run --help` (1.4.5 and 1.5.0; 1.5.0 adds `--aot`, `--aot-allow-code-from-disk` and
+# `--runExternalCode`, which stay unknown). A valued one reads the next word as its
 # value; `--name=value` never does.
 _BUN_VALUED = frozenset(
     """--elide-lines --shell --watch-kill-signal --preload -r --require --import --install --port --conditions
@@ -1450,7 +1457,7 @@ _FILTER_DIR_RE = re.compile(r"[\w-][\w.-]*(?:/[\w-][\w.-]*)*")
 
 
 def _filter_supported(pattern: str) -> bool:
-    """The ``--filter`` forms checked against bun 1.4.5: an exact name, ``*``,
+    """The ``--filter`` forms checked against bun 1.4.5 and 1.5.0: an exact name, ``*``,
     ``@scope/*``, ``./dir`` and ``./dir/*``. Everything else (``{dir}``,
     ``...`` and ``^`` relations, ``!``, a partial glob, a path without ``./``)
     selects in ways the checker does not model."""
@@ -1478,6 +1485,7 @@ class _BunArgs:
         self.if_present = False
         self.spaced = False
         self.no_script = False
+        self.forced_built_in = False
         self.unknown: str | None = None
         self.builtin_value: str | None = None
 
@@ -1514,7 +1522,9 @@ class _BunArgs:
         if flag in _BUN_EVAL or flag in _BUN_NO_SCRIPT:
             self.no_script = True
             return index + 1 if flag in _BUN_NO_SCRIPT else _option_value(words, index, flag)[1]
-        if flag == "--workspaces":
+        if flag == "--no-script" and not written:
+            self.forced_built_in = True
+        elif flag == "--workspaces":
             self.workspaces = True
         elif flag in ("--parallel", "--sequential"):
             self.parallel = True
@@ -1565,6 +1575,17 @@ def _bun(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMentio
         args.builtin_value = builtin_before_run
         if index >= len(words) or words[index] == "--" or args.no_script:
             return []
+    if args.forced_built_in:
+        if (
+            command == "run"
+            or command not in _BUN_LATE_BUILT_INS
+            or args.selected
+            or args.unknown
+            or args.builtin_value
+        ):
+            args.unknown = args.unknown or "--no-script"
+        else:
+            return [replace(_named("bun", command, args.directory, text), bun_built_in="forced")]
     if args.parallel:
         names = [word for word in takewhile(lambda word: word != "--", words[index:]) if not word.startswith("-")]
     else:
@@ -1573,6 +1594,8 @@ def _bun(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMentio
     for name in names:
         mention = _bun_mention(args, name, text, command == "run" and selected_before, spaced_before_run)
         if mention is not None:
+            if name == command and name in _BUN_LATE_BUILT_INS and not args.parallel and mention.verdict == "unproven":
+                mention = replace(mention, bun_built_in="optional")
             out.append(mention)
     return out
 

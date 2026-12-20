@@ -163,6 +163,16 @@ BUN: list[tuple[str, list[Row]]] = [
     ("bun run --filter web --parallel a b", [("bun", "a", None, "unchecked"), ("bun", "b", None, "unchecked")]),
     ("bun run --workspaces build", [("bun", "build", None, "check")]),
     ("bun --workspaces lint", [("bun", "lint", None, "check")]),
+    ("bun lint", [("bun", "lint", None, "unproven")]),
+    ("bun compile", [("bun", "compile", None, "unproven")]),
+    ("bun --no-script lint", [("bun", "lint", None, "check")]),
+    ("bun --no-script compile ./cli.ts", [("bun", "compile", None, "check")]),
+    ("bun --cwd web --no-script lint", [("bun", "lint", "web", "check")]),
+    ("bun --no-script dev", [("bun", "dev", None, "unchecked")]),
+    ("bun run --no-script lint", [("bun", "lint", None, "unchecked")]),
+    ("bun --no-script --filter web lint", [("bun", "lint", None, "unchecked")]),
+    ("bun --no-script --aot lint", [("bun", "lint", None, "unchecked")]),
+    ("bun --aot dev", [("bun", "dev", None, "unchecked")]),
     ("bun --workspaces build", []),
     ("bun --filter web build", []),
     ("bun run --workspaces --if-present build", [("bun", "build", None, "unchecked")]),
@@ -212,7 +222,8 @@ BUN: list[tuple[str, list[Row]]] = [
     ("bunx", []),
     ("bunx <tool>", [("bunx", "<tool>", None, "unchecked")]),
 ]
-# The commands bun 1.4.5 runs itself, so that a script of the same name is not run by `bun <name>`.
+# The commands bun 1.4.5 runs itself, so that a script of the same name is not run by `bun <name>`. Bun 1.5.0 adds
+# `lint` and `compile`, which a script of that name wins over (`bun_built_in`).
 BUN_BUILT_INS = """run test check fmt x exec repl install i add a remove rm update outdated audit dedupe prune link
 unlink publish patch pm info why build init create c upgrade help completions ci getcompletes discord whoami login
 logout""".split()
@@ -458,6 +469,25 @@ def test_the_text_runs_from_the_runner_to_the_end_of_its_command() -> None:
         "npm run build -- --watch"
     ]
     assert [m.text for m in command_mentions("make lint test && echo ok")] == ["make lint test", "make lint test"]
+
+
+@pytest.mark.parametrize(
+    ("text", "built_in"),
+    [
+        ("bun lint", "optional"),
+        ("bun compile", "optional"),
+        ("bun --no-script lint", "forced"),
+        ("bun --no-script compile", "forced"),
+        ("bun run lint", None),
+        ("bun run compile", None),
+        ("bun dev", None),
+        ("bun --workspaces lint", None),
+        ("bun --parallel lint test", None),
+        ("bun --foo lint", None),
+    ],
+)
+def test_bun_lint_and_compile_may_be_the_built_in_of_bun_1_5(text: str, built_in: str | None) -> None:
+    assert {m.bun_built_in for m in command_mentions(text)} == {built_in}
 
 
 def test_a_make_command_line_records_the_variables_it_sets() -> None:
