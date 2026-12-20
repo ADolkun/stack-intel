@@ -549,6 +549,357 @@ def test_script_outside_the_frontend_root_writes_none(isolated: Path, files: dic
     assert any(note.startswith(f"candidate: {what}") for note in notes), notes
 
 
+BUILT = {
+    "app/static/chat/index.html": '<html>\n<script type="module" src="/assets/index.js"></script>\n',
+    "app/static/chat/assets/index.js": "fetch('/items');\n",
+}
+IMPORTS = (
+    'import path from "node:path";\nimport { resolve, join } from "node:path";\n'
+    'import { fileURLToPath, URL } from "node:url";\nimport { defineConfig } from "vite";\n'
+)
+OUT = "../../app/static/chat"
+CHAT_CANDIDATE = "candidate: JavaScript outside the frontend root (app/static/chat/assets/"
+
+
+def chat_files(config: str, **more: str) -> dict[str, str]:
+    return {
+        **BACKEND_FILES,
+        **frontend_files(root="web/chat", **{"src/api.ts": FETCH}),
+        "web/chat/vite.config.ts": IMPORTS + config,
+        **BUILT,
+        **more,
+    }
+
+
+def build(body: str) -> str:
+    return f"export default defineConfig({{ plugins: [], build: {{ {body} }} }});\n"
+
+
+def out_dir(form: str) -> str:
+    return build(f"outDir: {form}, emptyOutDir: true")
+
+
+def default_with(build_body: str, top: str = "") -> str:
+    return f"export default defineConfig({{ {top}build: {{ {build_body} }} }});\n"
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        out_dir(f'"{OUT}"'),
+        out_dir(f"'{OUT}/'"),
+        out_dir(f"`{OUT}`"),
+        out_dir(f'fileURLToPath(new URL("{OUT}", import.meta.url))'),
+        out_dir(f'new URL("{OUT}", import.meta.url).pathname'),
+        out_dir(f'path.resolve(__dirname, "{OUT}")'),
+        out_dir(f'resolve(__dirname, "{OUT}")'),
+        out_dir('path.join(__dirname, "..", "..", "app", "static", "chat")'),
+        out_dir('join(__dirname, "../..", "app/static/chat")'),
+        out_dir(f'"{OUT}" as string'),
+        build(f'emptyOutDir: true, outDir: "{OUT}", assetsDir: "assets"'),
+        f'export default defineConfig(({{ mode }}) => ({{ build: {{ outDir: "{OUT}", emptyOutDir: true }} }}));\n',
+        f'export default {{ build: {{ outDir: "{OUT}", emptyOutDir: true }} }};\n',
+        f'export default defineConfig(() => {{ return {{ build: {{ outDir: "{OUT}", emptyOutDir: true }} }}; }});\n',
+        'import { dirname } from "node:path";\nconst __dirname = dirname(fileURLToPath(import.meta.url));\n'
+        + out_dir(f'resolve(__dirname, "{OUT}")'),
+        "const __dirname = path.dirname(fileURLToPath(import.meta.url));\n" + out_dir(f'join(__dirname, "{OUT}")'),
+        "type Mode = string;\ninterface Extra { x: number }\n" + out_dir(f'"{OUT}"'),
+        default_with(
+            f'outDir: "{OUT}", emptyOutDir: true, write: true',
+            'plugins: [{ name: "x", transform(code: string, path: string) { return code; } }], '
+            'server: { proxy: { "/api": { target: "x", rewrite: (path: string) => path } } }, ',
+        ),
+    ],
+)
+def test_the_frontends_own_build_output_is_not_a_client(with_toolchain: Path, config: str) -> None:
+    row = clients(committed_repo(with_toolchain / "repo", chat_files(config)))
+    assert row.finding == Proven((FETCH_CLIENT,))
+
+
+MOTIVATING = """\
+import { fileURLToPath, URL } from "node:url";
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vitest/config";
+
+export default defineConfig({
+  base: "/chat/",
+  publicDir: false,
+  plugins: [react()],
+  build: {
+    target: "es2022",
+    outDir: fileURLToPath(new URL("../../server/interaction/static/chat", import.meta.url)),
+    emptyOutDir: true,
+    sourcemap: false,
+    assetsDir: "assets",
+  },
+  test: {
+    environment: "jsdom",
+    setupFiles: "./src/test/setup.ts",
+    include: ["src/**/*.test.{ts,tsx}"],
+    css: true,
+    restoreMocks: true,
+    clearMocks: true,
+  },
+});
+"""
+
+
+def test_a_vitest_config_that_commits_its_build_beside_the_backend_gets_fetch_alone(with_toolchain: Path) -> None:
+    built = {
+        "server/interaction/static/chat/index.html": BUILT["app/static/chat/index.html"],
+        "server/interaction/static/chat/assets/index-TgUMMElm.js": "fetch('/items');\n",
+    }
+    files = {**BACKEND_FILES, **frontend_files(root="web/chat", **{"src/api.ts": FETCH}), **built}
+    files["web/chat/vite.config.ts"] = MOTIVATING
+    assert clients(committed_repo(with_toolchain / "repo", files)).finding == Proven((FETCH_CLIENT,))
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        pytest.param(build(f'// outDir: "{OUT}"\n emptyOutDir: true'), id="commented out"),
+        pytest.param(
+            f'export default defineConfig({{ build: {{}}, test: {{ outDir: "{OUT}", emptyOutDir: true }} }});\n',
+            id="under test",
+        ),
+        pytest.param(
+            f'export default defineConfig({{ build: {{}}, plugins: [dts({{ outDir: "{OUT}", emptyOutDir: true }})] }});\n',
+            id="plugin options",
+        ),
+        pytest.param(
+            f'const unused = {{ build: {{ outDir: "{OUT}", emptyOutDir: true }} }};\n'
+            "export default defineConfig({ build: {} });\n",
+            id="unexported object",
+        ),
+        pytest.param(
+            f'const other = defineConfig({{ build: {{ outDir: "{OUT}", emptyOutDir: true }} }});\n'
+            "export default defineConfig({});\n",
+            id="second defineConfig",
+        ),
+        pytest.param(
+            'const root = "x";\n' + default_with(f'outDir: "{OUT}", emptyOutDir: true', "root, "), id="shorthand root"
+        ),
+        pytest.param(default_with(f'outDir: "{OUT}", emptyOutDir: true', '"root": "src", '), id="quoted root"),
+        pytest.param(default_with(f'outDir: "{OUT}", emptyOutDir: true', 'root: "src", '), id="root"),
+        pytest.param(
+            f'export default mergeConfig(base, defineConfig({{ build: {{ outDir: "{OUT}", emptyOutDir: true }} }}));\n',
+            id="mergeConfig",
+        ),
+        pytest.param(default_with(f'outDir: "{OUT}", emptyOutDir: true', "...base, "), id="spread in the config"),
+        pytest.param(default_with(f'...base, outDir: "{OUT}", emptyOutDir: true'), id="spread in build"),
+        pytest.param(default_with(f'"outDir": "{OUT}", emptyOutDir: true'), id="quoted key"),
+        pytest.param(default_with(f'outDir: "{OUT}", emptyOutDir: true', "environments: {}, "), id="environments"),
+        pytest.param(out_dir(f'"{OUT}" + "/x"'), id="concatenation"),
+        pytest.param(out_dir("process.env.OUT"), id="computed"),
+        pytest.param(out_dir(f'mode === "a" ? "{OUT}" : "dist"'), id="conditional"),
+        pytest.param(out_dir('path.resolve(root, "x")'), id="unknown anchor"),
+        pytest.param(out_dir('"/app/static/chat"'), id="absolute"),
+        pytest.param(out_dir('".."'), id="contains the frontend root"),
+        pytest.param(out_dir('"../.."'), id="contains the root and the repository"),
+        pytest.param(out_dir('"../../../outside"'), id="escapes the repository"),
+        pytest.param(build(f'outDir: "{OUT}"'), id="no emptyOutDir"),
+        pytest.param(build(f'outDir: "{OUT}", emptyOutDir: false'), id="emptyOutDir false"),
+        pytest.param(build(f'outDir: "{OUT}", emptyOutDir: yes'), id="emptyOutDir computed"),
+        pytest.param(build("emptyOutDir: true"), id="no outDir"),
+        pytest.param(
+            build(f'outDir: "{OUT}", emptyOutDir: true, rollupOptions: {{ output: {{ dir: "elsewhere" }} }}'),
+            id="rollup output dir",
+        ),
+        pytest.param(
+            build(f'outDir: "{OUT}", emptyOutDir: true, rollupOptions: {{ output: [{{ dir: "elsewhere" }}] }}'),
+            id="rollup output not an object",
+        ),
+        pytest.param(out_dir(f'new URL("{OUT}?x", import.meta.url).pathname'), id="url with a query"),
+        pytest.param(out_dir(f'new URL("{OUT}%2f", import.meta.url).pathname'), id="url with a percent"),
+        pytest.param(out_dir(f'new URL("{OUT}#x", import.meta.url).pathname'), id="url with a fragment"),
+        pytest.param(out_dir(f'resolve(import.meta.dirname, "{OUT}")'), id="import.meta.dirname"),
+        pytest.param(
+            'const __dirname = "x";\n' + out_dir(f'path.resolve(__dirname, "{OUT}")'), id="shadowed __dirname"
+        ),
+        pytest.param("function f(resolve: any) {}\n" + out_dir(f'resolve(__dirname, "{OUT}")'), id="shadowed resolve"),
+        pytest.param(
+            'import { fileURLToPath } from "./mine";\n' + out_dir(f'fileURLToPath(new URL("{OUT}", import.meta.url))'),
+            id="fileURLToPath from elsewhere",
+        ),
+        pytest.param(
+            'import path from "./mine";\n' + out_dir(f'path.resolve(__dirname, "{OUT}")'), id="path from elsewhere"
+        ),
+        pytest.param(
+            'import { __dirname } from "./paths";\n' + out_dir(f'path.resolve(__dirname, "{OUT}")'),
+            id="imported __dirname",
+        ),
+        pytest.param(
+            'import { URL } from "./myurl";\n' + out_dir(f'new URL("{OUT}", import.meta.url).pathname'),
+            id="imported URL",
+        ),
+        pytest.param(
+            'import URL from "./myurl";\n' + out_dir(f'new URL("{OUT}", import.meta.url).pathname'), id="default URL"
+        ),
+        pytest.param(
+            'import { resolve } from "./mine";\n' + out_dir(f'resolve(__dirname, "{OUT}")'), id="resolve from elsewhere"
+        ),
+        pytest.param(
+            'import { join } from "./mine";\n' + out_dir(f'join(__dirname, "{OUT}")'), id="join from elsewhere"
+        ),
+        pytest.param(
+            'import { defineConfig } from "./mine";\n' + out_dir(f'"{OUT}"'), id="defineConfig from elsewhere"
+        ),
+        pytest.param(
+            'import { dirname } from "./mine";\nconst __dirname = dirname(fileURLToPath(import.meta.url));\n'
+            + out_dir(f'resolve(__dirname, "{OUT}")'),
+            id="dirname from elsewhere",
+        ),
+        pytest.param(
+            'const __dirname = dirname("/elsewhere");\n' + out_dir(f'resolve(__dirname, "{OUT}")'), id="other __dirname"
+        ),
+        pytest.param('process.chdir("elsewhere");\n' + out_dir(f'"{OUT}"'), id="top-level call"),
+        pytest.param(
+            "globalThis.URL = Other;\n" + out_dir(f'new URL("{OUT}", import.meta.url).pathname'), id="URL assigned"
+        ),
+        pytest.param(
+            "path.resolve = other;\n" + out_dir(f'path.resolve(__dirname, "{OUT}")'), id="path.resolve assigned"
+        ),
+        pytest.param("const base = { x: 1 };\n" + out_dir(f'"{OUT}"'), id="other top-level declaration"),
+        pytest.param(
+            default_with(f'outDir: "{OUT}", emptyOutDir: true', 'plugins: [{ name: "x", config() { return {}; } }], '),
+            id="plugin config hook",
+        ),
+        pytest.param(
+            default_with(f'outDir: "{OUT}", emptyOutDir: true', 'plugins: [{ name: "x", configResolved: (c) => c }], '),
+            id="plugin configResolved hook",
+        ),
+        pytest.param(build(f'outDir: "{OUT}", emptyOutDir: true, write: false'), id="write false"),
+        pytest.param(build(f'outDir: "{OUT}", emptyOutDir: true, write: dry'), id="write computed"),
+        pytest.param(
+            f'export default defineConfig(({{ path }}) => ({{ build: {{ outDir: "{OUT}", emptyOutDir: true }} }}));\n',
+            id="path is a parameter of the config function",
+        ),
+        pytest.param(
+            default_with(
+                f'outDir: "{OUT}", emptyOutDir: true', 'plugins: [{ name: "x", ["config"]() { return {}; } }], '
+            ),
+            id="plugin computed key",
+        ),
+        pytest.param(
+            default_with(f'outDir: "{OUT}", emptyOutDir: true', 'plugins: [{ name: "x", [`config`]: () => ({}) }], '),
+            id="plugin computed template key",
+        ),
+        pytest.param(
+            "let __dirname = dirname(fileURLToPath(import.meta.url));\n" + out_dir(f'resolve(__dirname, "{OUT}")'),
+            id="let __dirname",
+        ),
+        pytest.param(
+            'import { dirname } from "node:path";\n'
+            "let __dirname = dirname(fileURLToPath(import.meta.url));\n" + out_dir(f'resolve(__dirname, "{OUT}")'),
+            id="let __dirname with dirname",
+        ),
+        pytest.param(
+            f'export default defineConfig(function resolve() {{ return {{ build: {{ outDir: resolve(__dirname, "{OUT}"), emptyOutDir: true }} }}; }});\n',
+            id="the config function is named resolve",
+        ),
+        pytest.param(
+            f'export default defineConfig(function path() {{ return {{ build: {{ outDir: path.resolve(__dirname, "{OUT}"), emptyOutDir: true }} }}; }});\n',
+            id="the config function is named path",
+        ),
+        pytest.param("export default defineConfig({ build: {\n", id="syntax error"),
+        pytest.param(
+            f'module.exports = {{ build: {{ outDir: "{OUT}", emptyOutDir: true }} }};\n', id="no export default"
+        ),
+    ],
+)
+def test_a_build_output_that_is_not_proven_leaves_the_outside_files_candidates(
+    with_toolchain: Path, config: str
+) -> None:
+    reason, notes = left_out_clients(committed_repo(with_toolchain / "repo", chat_files(config)))
+    assert reason.startswith("an HTTP client no config expresses is used")
+    assert any(note.startswith(CHAT_CANDIDATE) for note in notes)
+    assert any(note.startswith("candidate: <script> in a template outside the frontend root") for note in notes)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "vite build --outDir elsewhere",
+        "vite build --outDir=elsewhere",
+        "vite build --out-dir elsewhere",
+        "tsc -b && vite build --config other.config.ts",
+        "vite build --config=other.config.ts",
+        "vite build -c other.config.ts",
+        "npx vite build ../elsewhere",
+        "(vite build ../elsewhere)",
+        "node node_modules/vite/bin/vite.js build ../elsewhere",
+        "npm run build -- --outDir elsewhere",
+        "pnpm build --outDir elsewhere",
+        "turbo run build -- --outDir elsewhere",
+        "vite build --no-emptyOutDir",
+        "vite build --emptyOutDir=false",
+        "npm run build -- --emptyOutDir false",
+    ],
+)
+@pytest.mark.parametrize("directory", ["web/chat", "web", ""])
+def test_a_script_that_moves_the_build_leaves_the_outside_files_candidates(
+    with_toolchain: Path, script: str, directory: str
+) -> None:
+    package = json.dumps({**json.loads(PACKAGE), "scripts": {"build": script}}) + "\n"
+    files = chat_files(out_dir(f'"{OUT}"'), **{f"{directory + '/' if directory else ''}package.json": package})
+    repo = committed_repo(with_toolchain / "repo", files)
+    hand = FrontendConfig("web/chat", "web/chat/tsconfig.json", None, (), PagesConfig())
+    row = detect(repo, proven_backend(), existing_config(frontend=hand))[shape_frontend.CLIENTS_LABEL]
+    assert isinstance(row.finding, LeftOut)
+    assert any(note.startswith(CHAT_CANDIDATE) for note in row.notes)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "tsc -b && vite build --mode production",
+        "vite build --base /chat/ --mode staging",
+        "vite --port 3000",
+        "vite preview --host",
+        "vite dev ../elsewhere",
+    ],
+)
+def test_a_script_that_leaves_the_build_alone_keeps_the_build_output_out_of_the_candidates(
+    with_toolchain: Path, script: str
+) -> None:
+    package = json.dumps({**json.loads(PACKAGE), "scripts": {"build": script}}) + "\n"
+    files = chat_files(out_dir(f'"{OUT}"'), **{"web/chat/package.json": package})
+    assert clients(committed_repo(with_toolchain / "repo", files)).finding == Proven((FETCH_CLIENT,))
+
+
+def test_a_helper_answer_with_another_schema_leaves_the_outside_files_candidates(
+    with_toolchain: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer = {"vite_schema": 2, "out_dir": "../../app/static/chat", "reason": ""}
+    monkeypatch.setattr(shape_frontend.ts_bridge, "run_helper", lambda *_a, **_k: answer)
+    _, notes = left_out_clients(committed_repo(with_toolchain / "repo", chat_files(out_dir(f'"{OUT}"'))))
+    assert any(note.startswith(CHAT_CANDIDATE) for note in notes)
+
+
+def test_two_vite_configs_leave_the_outside_files_candidates(with_toolchain: Path) -> None:
+    files = chat_files(out_dir(f'"{OUT}"'), **{"web/chat/vite.config.js": out_dir(f'"{OUT}"')})
+    _, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
+    assert any(note.startswith(CHAT_CANDIDATE) for note in notes)
+
+
+def test_output_outside_the_build_directory_is_still_a_candidate(with_toolchain: Path) -> None:
+    files = chat_files(out_dir(f'"{OUT}"'), **{"app/static/other/app.js": "fetch('/x');\n"})
+    reason, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
+    assert reason.startswith("an HTTP client no config expresses is used")
+    assert [note for note in notes if "outside the frontend root" in note] == [
+        "candidate: JavaScript outside the frontend root (app/static/other/app.js, outside the frontend root, "
+        "so the route analysis does not read its requests)"
+    ]
+
+
+def test_without_a_toolchain_the_build_output_stays_a_candidate(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("STACK_INTEL_NODE", str(isolated / "no-such-runtime"))
+    _, notes = left_out_clients(scratch_repo(isolated / "repo", chat_files(out_dir(f'"{OUT}"'))))
+    assert any(note.startswith(CHAT_CANDIDATE) for note in notes)
+
+
 def test_a_client_whose_calls_only_fetch_public_files_is_not_written(with_toolchain: Path) -> None:
     source = 'export const config = () => fetch("/config.json");\n'
     files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source}), "web/public/config.json": "{}\n"}
@@ -968,6 +1319,18 @@ def test_a_hand_written_backend_alone_gets_the_frontend_and_the_client_to_paste(
     out = capsys.readouterr().out
     frontend = '  it has no [frontend]; this was detected:\n    [frontend]\n    root = "web"\n    tsconfig = "web/tsconfig.json"\n'
     assert frontend + PASTE in out
+
+
+def test_a_kept_frontend_with_committed_build_output_gets_the_client_to_paste(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {**SECOND_APP, **chat_files(out_dir(f'"{OUT}"'))}
+    hand = '\n[frontend]\nroot = "web/chat"\ntsconfig = "web/chat/tsconfig.json"\n'
+    repo = committed_repo(with_toolchain / "repo", {**files, CONFIG_REL: HAND_BACKEND + hand})
+    assert repo_init.main(["--repo-root", str(repo), "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci"]) == 0
+    out = capsys.readouterr().out
+    assert PASTE in out
+    assert "outside the frontend root" not in out
 
 
 def test_an_existing_backend_proves_the_client_where_detection_leaves_it_out(with_toolchain: Path) -> None:

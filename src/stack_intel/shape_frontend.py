@@ -115,6 +115,12 @@ _OTHER_CALLS = re.compile(
     r"|\b(queryFn)\s*:\s*(?:async\s*)?\(?\s*\{\s*queryKey\b"
 )
 _PLAIN_JS = (".js", ".jsx", ".mjs", ".cjs")
+_VITE_CONFIGS = tuple(f"vite.config.{suffix}" for suffix in ("ts", "mts", "cts", "js", "mjs", "cjs"))
+_VITE_TIMEOUT_S = 30.0
+_SHELL_BREAKS = re.compile(r"&&|\|\||[;|&\n]")
+_VITE_BIN = re.compile(r"vite(?:\.m?js)?")
+_VITE_VALUE_OPTIONS = frozenset({"--mode", "-m", "--base", "--logLevel", "-l", "--target", "--assetsDir"})
+_VITE_SCHEMA = 1
 _TEMPLATES = (".html", ".htm", ".jinja", ".jinja2", ".j2", ".hbs", ".ejs", ".njk")
 _COMPONENT_SUFFIXES = (".svelte", ".vue", ".astro")
 _GENERATED_DIRS = frozenset({"generated", "openapi"})
@@ -556,6 +562,92 @@ def _axios_clients(rel: str, text: str, accounted: set[tuple[str, int]]) -> Iter
             yield _Client(f"bare {name}", f"{rel}:{_line(text, bare.start())}", spec)
 
 
+def _clean_word(word: str) -> str:
+    return word.strip("()\"'`")
+
+
+def _script_moves_the_build(command: str) -> bool:
+    """Whether a script names ``--outDir``, ``emptyOutDir`` or a config file in any position (so
+    ``npm run build -- --outDir x`` counts), or runs ``vite build`` with a root."""
+    words = [_clean_word(word) for word in command.split()]
+    for word in words:
+        if "emptyoutdir" in word.lower().replace("-", ""):
+            return True
+        option = word.lower().lstrip("-").replace("-", "")
+        if (
+            word == "-c"
+            or word.startswith("-c=")
+            or (word.startswith("--") and option.partition("=")[0] in ("outdir", "config"))
+        ):
+            return True
+    for part in _SHELL_BREAKS.split(command):
+        args = [_clean_word(word) for word in part.split()]
+        for at, word in enumerate(args):
+            if not _VITE_BIN.fullmatch(posixpath.basename(word)) or args[at + 1 : at + 2] != ["build"]:
+                continue
+            rest = iter(args[at + 2 :])
+            for arg in rest:
+                if arg in _VITE_VALUE_OPTIONS:
+                    next(rest, None)
+                elif not arg.startswith("-"):
+                    return True
+    return False
+
+
+def _vite_flags_override(survey: Survey, root: str) -> bool:
+    """Whether a script in a ``package.json`` from the frontend root up to the repository root moves the build."""
+    directory = root
+    while True:
+        rel = _join(directory, "package.json")
+        if rel in survey.files.files:
+            data, _ = _read_json(survey, rel)
+            scripts = data.get("scripts") if isinstance(data, dict) else None
+            if any(isinstance(c, str) and _script_moves_the_build(c) for c in (scripts or {}).values()):
+                return True
+        if not directory:
+            return False
+        directory = _dir(directory)
+
+
+def _build_output(survey: Survey, frontend: FrontendConfig) -> str | None:
+    """The directory (repository-relative) the Vite config at the frontend root writes its build to, as the
+    helper reads it from the config's syntax; None whenever that is not provable, which leaves every file
+    outside the root a candidate."""
+    root = "" if frontend.root == "." else frontend.root
+    configs = [rel for rel in (_join(root, name) for name in _VITE_CONFIGS) if rel in survey.files.files]
+    if len(configs) != 1:
+        return None
+    if _vite_flags_override(survey, root):
+        return None
+    toolchain = provision.find_toolchain(survey.root, frontend_root=frontend.root)
+    if not toolchain.available:
+        return None
+    try:
+        text = read_regular_file(survey.root / configs[0], survey.root).decode("utf-8", errors="replace")
+        answer = ts_bridge.run_helper(
+            toolchain,
+            "vite",
+            {"name": posixpath.basename(configs[0]), "text": text},
+            timeout_s=_VITE_TIMEOUT_S,
+        )
+    except OSError, ts_bridge.HelperError, ts_bridge.ToolchainUnavailable:
+        return None
+    relative = answer.get("out_dir")
+    if answer.get("vite_schema") != _VITE_SCHEMA or not isinstance(relative, str):
+        return None
+    out = posixpath.normpath(posixpath.join(root, relative))
+    if (
+        out in ("", ".")
+        or out.startswith("../")
+        or out == ".."
+        or posixpath.isabs(out)
+        or out == root
+        or _under(root, out)
+    ):
+        return None
+    return out
+
+
 def _outside_script(survey: Survey, rel: str) -> _Client | None:
     """Script outside the frontend root, whose requests the route analysis never reads: a JavaScript file, or a
     template with a ``<script>`` element."""
@@ -577,6 +669,13 @@ def _outside_script(survey: Survey, rel: str) -> _Client | None:
 def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
     """Every client the frontend's non-test source names, the first site of each."""
     root = "" if frontend.root == "." else frontend.root
+    built: list[str | None] = []
+
+    def in_build_output(rel: str) -> bool:
+        if not built:
+            built.append(_build_output(survey, frontend))
+        return built[0] is not None and _under(rel, built[0])
+
     found: dict[ClientSpec | str, _Client] = {}
     accounted: set[tuple[str, int]] = set()
     base_urls: list[tuple[str, int, int]] = []
@@ -589,7 +688,7 @@ def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
         if code_paths.is_test_path(rel):
             continue
         if not _under(rel, root):
-            if (outside := _outside_script(survey, rel)) is not None:
+            if (outside := _outside_script(survey, rel)) is not None and not in_build_output(rel):
                 add(outside)
             continue
         if component:

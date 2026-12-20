@@ -138,7 +138,7 @@ ProblemCode = Literal[
 NO_CLIENTS: ProblemCode = "no_clients"
 RuntimeKind = Literal["node", "bun"]
 Installer = Literal["npm", "bun"]
-HelperMode = Literal["facts", "routes", "nav"]
+HelperMode = Literal["facts", "routes", "nav", "vite"]
 HelperStep = Literal["start", "write request", "busy", "timeout", "exit", "decode output", "protocol"]
 
 # subprocess.CREATE_NO_WINDOW exists only on Windows; the value is fixed by the Win32 API.

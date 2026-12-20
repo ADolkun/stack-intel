@@ -735,6 +735,21 @@ def test_helper_protocol_errors_exit_2_with_one_json_line(typescript_toolchain, 
     assert reason in json.loads(lines[0])["protocol_error"]
 
 
+def test_the_vite_mode_rejects_a_request_without_text(typescript_toolchain) -> None:
+    with pytest.raises(ts_bridge.HelperError) as caught:
+        ts_bridge.run_helper(typescript_toolchain, "vite", {"name": "vite.config.ts"}, timeout_s=30)
+    assert caught.value.step == "protocol"
+    assert "name and text must be strings" in str(caught.value)
+
+
+def test_the_vite_mode_answers_with_its_schema(typescript_toolchain) -> None:
+    text = 'export default { build: { outDir: "../out", emptyOutDir: true } };\n'
+    response = ts_bridge.run_helper(
+        typescript_toolchain, "vite", {"name": "vite.config.ts", "text": text}, timeout_s=30
+    )
+    assert (response["vite_schema"], response["out_dir"]) == (1, "../out")
+
+
 def test_helper_validates_typescript_dir_before_require(typescript_toolchain, tmp_path: Path) -> None:
     fake = tmp_path / "fake-typescript"
     _write(fake / "package.json", json.dumps({"name": "left-pad", "main": "index.js"}))
