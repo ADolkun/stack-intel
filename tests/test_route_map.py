@@ -4576,6 +4576,39 @@ def test_a_module_exported_by_a_listed_or_default_export_is_reported_where_the_i
     assert _outcomes(scan, "app/use.js", 1)[1] == 0
 
 
+def test_an_exported_const_copy_of_a_namespace_is_read_through_its_export(scan_tree) -> None:
+    tree = {
+        **DEFAULT_LIB,
+        "lib/copy.js": 'import * as rjns0 from "./rj.js";\nexport const rjns = rjns0;\n',
+        "app/use.js": 'import * as i from "../lib/copy.js";\nexport const f = () => i.rjns.default("/api/x");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.js", 2) == (["/api/x"], 0)
+
+
+@pytest.mark.parametrize(
+    ("lib", "name"),
+    [
+        ('import * as d0 from "./rj.js";\nexport const n = d0;\n', "n"),
+        ('import * as d from "./rj.js";\nexport { d };\n', "d"),
+        ('import * as d from "./rj.js";\nexport { d as k };\n', "k"),
+        ('import { m } from "./y.js";\nexport { m as k };\n', "k"),
+    ],
+)
+def test_a_namespace_exported_by_another_file_is_reported_where_the_importer_lets_it_escape(
+    scan_tree, lib: str, name: str
+) -> None:
+    tree = {
+        **DEFAULT_LIB,
+        "lib/y.js": 'export const m = await import("./rj.js");\n',
+        "lib/x.js": lib,
+        "app/use.js": f'import {{ {name} }} from "../lib/x.js";\nexport const f = () => register({name});\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.js", 2)[1] == 1
+    assert _outcomes(scan, "app/use.js", 1)[1] == 0
+
+
 def test_a_const_copy_of_a_namespace_is_read_once(scan_tree) -> None:
     use = 'import * as d from "../lib/rj.js";\nconst n = d;\nexport const f = () => n.default("/api/x");\n'
     scan = _default_scan(scan_tree, use)

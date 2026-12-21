@@ -1006,11 +1006,17 @@ class RoutesAnalyzer {
 
   // `ns.inner` where the module `ns` re-exports another as `export * as inner from "./m"` or `export { inner }`.
   async moduleOfMember(access, depth) {
+    const ts = this.ts;
     const nameNode = this.calleeName(access);
-    if (!nameNode || !this.namespaceExportNames().has(nameNode.text)) return null;
+    if (!nameNode || !this.moduleNames().names.has(nameNode.text)) return null;
     const parentModule = await this.moduleOf(access.expression, depth + 1);
     const exported = parentModule && (await this.exportedSymbols(parentModule)).find((x) => x.name === nameNode.text);
-    return exported ? this.asModule(await this.resolveAlias(exported)) : null;
+    if (!exported) return null;
+    const target = await this.resolveAlias(exported);
+    const module = await this.asModule(target);
+    if (module) return module;
+    const d = target && (await target.declarationNodes())[0];
+    return d && ts.isVariableDeclaration(d) && this.isConstDeclaration(d) && d.initializer ? this.moduleOf(d.initializer, depth + 1) : null;
   }
 
   // `import("m")` or `require("m")`, for a module in the program.
@@ -2284,9 +2290,9 @@ class RoutesAnalyzer {
     const copies = [];
     walkNodes(ts, src.sf, (node) => {
       if (ts.isNamespaceImport(node)) holders.push({ name: node.name, decl: node, module: () => this.moduleOf(node.name, 0) });
-      else if (ts.isImportSpecifier(node) && this.exportedModuleNames().has((node.propertyName || node.name).text)) {
+      else if (ts.isImportSpecifier(node) && this.moduleNames().names.has((node.propertyName || node.name).text)) {
         holders.push({ name: node.name, decl: node, module: () => this.moduleOf(node.name, 0) });
-      } else if (ts.isImportClause(node) && node.name && this.exportedModuleNames().has("default")) {
+      } else if (ts.isImportClause(node) && node.name && this.moduleNames().defaultBases.has(moduleBase(node.parent.moduleSpecifier.text))) {
         holders.push({ name: node.name, decl: node, module: () => this.moduleOf(node.name, 0) });
       } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
         const holder = { name: node.name, decl: node, module: () => this.moduleOf(node.initializer, 0) };
@@ -2323,56 +2329,60 @@ class RoutesAnalyzer {
       const callee = e.expression;
       return callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === "require");
     }
-    if (ts.isPropertyAccessExpression(e)) return this.namespaceExportNames().has(e.name.text);
+    if (ts.isPropertyAccessExpression(e)) return this.moduleNames().names.has(e.name.text);
     return orIdentifier && ts.isIdentifier(e);
   }
 
-  // The names some file exports as a constant holding a module (`export const m = await import("./x")`,
-  // `export { m as n }`, and `default` for `export default m`).
-  exportedModuleNames() {
-    if (this.moduleHolderExports === undefined) {
+  // What the files export as a module, read from their top-level statements alone: `names` are the member names that
+  // may hold one (`export * as n from`, `export const m = await import("./x")`, `export const n = ns`,
+  // `export { ns as n }`, an import of such a name exported again), and `defaultBases` the file names whose default is
+  // one (`export default m`). A name is a candidate for the checker only if it is here.
+  moduleNames() {
+    if (this.moduleNameIndex === undefined) {
       const ts = this.ts;
-      const exported = new Set();
-      this.moduleHolderExports = exported;
-      for (const src of this.sources) {
-        const locals = new Set();
-        const isExport = (n) => (n.modifiers || []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
-        for (const statement of src.sf.statements) {
-          if (!ts.isVariableStatement(statement)) continue;
-          for (const d of statement.declarationList.declarations) {
-            if (!ts.isIdentifier(d.name) || !d.initializer || !this.isModuleValueShape(d.initializer, false)) continue;
-            locals.add(d.name.text);
-            if (isExport(statement)) exported.add(d.name.text);
+      const names = new Set();
+      const defaultBases = new Set();
+      this.moduleNameIndex = { names, defaultBases };
+      const isExport = (n) => (n.modifiers || []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+      let size = -1;
+      while (size !== names.size + defaultBases.size) {
+        size = names.size + defaultBases.size;
+        for (const src of this.sources) {
+          const locals = new Set();
+          const base = moduleBase(src.sf.fileName);
+          for (const statement of src.sf.statements) {
+            if (ts.isImportDeclaration(statement) && statement.importClause) {
+              const { name, namedBindings } = statement.importClause;
+              if (name && defaultBases.has(moduleBase(statement.moduleSpecifier.text))) locals.add(name.text);
+              if (namedBindings && ts.isNamespaceImport(namedBindings)) locals.add(namedBindings.name.text);
+              else if (namedBindings) for (const el of namedBindings.elements) if (names.has((el.propertyName || el.name).text)) locals.add(el.name.text);
+            } else if (ts.isExportDeclaration(statement) && statement.exportClause && ts.isNamespaceExport(statement.exportClause)) {
+              names.add(statement.exportClause.name.text);
+            }
           }
-        }
-        for (const statement of src.sf.statements) {
-          if (ts.isExportAssignment(statement) && !statement.isExportEquals && ts.isIdentifier(unwrap(ts, statement.expression)) && locals.has(unwrap(ts, statement.expression).text)) {
-            exported.add("default");
-          } else if (ts.isExportDeclaration(statement) && !statement.moduleSpecifier && statement.exportClause && ts.isNamedExports(statement.exportClause)) {
-            for (const n of statement.exportClause.elements) if (locals.has((n.propertyName || n.name).text)) exported.add(n.name.text);
+          for (const statement of src.sf.statements) {
+            if (ts.isVariableStatement(statement)) {
+              for (const d of statement.declarationList.declarations) {
+                const init = d.initializer && unwrap(ts, d.initializer);
+                if (!ts.isIdentifier(d.name) || !init || !(this.isModuleValueShape(init, false) || (ts.isIdentifier(init) && locals.has(init.text)))) continue;
+                locals.add(d.name.text);
+                if (isExport(statement)) names.add(d.name.text);
+              }
+            } else if (ts.isExportAssignment(statement)) {
+              const e = unwrap(ts, statement.expression);
+              if (!statement.isExportEquals && ts.isIdentifier(e) && locals.has(e.text)) defaultBases.add(base);
+            } else if (ts.isExportDeclaration(statement) && !statement.moduleSpecifier && statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+              for (const el of statement.exportClause.elements) {
+                if (!locals.has((el.propertyName || el.name).text)) continue;
+                if (el.name.text === "default") defaultBases.add(base);
+                else names.add(el.name.text);
+              }
+            }
           }
         }
       }
     }
-    return this.moduleHolderExports;
-  }
-
-  namespaceExportNames() {
-    if (this.nsExportNames === undefined) {
-      this.nsExportNames = new Set();
-      const ts = this.ts;
-      for (const src of this.sources) {
-        const namespaces = new Set();
-        const listed = [];
-        walkNodes(ts, src.sf, (n) => {
-          if (ts.isNamespaceExport(n)) this.nsExportNames.add(n.name.text);
-          else if (ts.isNamespaceImport(n)) namespaces.add(n.name.text);
-          else if (ts.isExportSpecifier(n) && !n.parent.parent.moduleSpecifier) listed.push(n);
-        });
-        for (const n of listed) if (namespaces.has((n.propertyName || n.name).text)) this.nsExportNames.add(n.name.text);
-      }
-    }
-    return this.nsExportNames;
+    return this.moduleNameIndex;
   }
 
   async reportHolderUses(src, { name, decl, module }) {
@@ -4991,6 +5001,13 @@ function variantJson(v) {
 }
 
 // Whether an identifier is assigned: `x = v`, `x += v`, `x++`, `[x] = v`, `({ x } = v)`, `for (x of v)`.
+// The name a module goes by in an import path or a file name: `./lib/api.js` and `./lib/api/index.js` are both `api`.
+function moduleBase(path) {
+  const parts = path.replace(/\.[cm]?[jt]sx?$/, "").split("/").filter((p) => p !== "" && p !== "." && p !== "..");
+  if (parts[parts.length - 1] === "index") parts.pop();
+  return parts[parts.length - 1] || "";
+}
+
 function isWriteTarget(ts, id) {
   let node = id;
   let parent = node.parent;
