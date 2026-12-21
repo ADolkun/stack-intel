@@ -365,7 +365,7 @@ def _plan(state: _Run, skip: set[str], add: set[str], writing: bool) -> repo_wir
             state.planned.append(piece)
     absent = [piece.name for piece, reason in left if reason is None]
     adding = Item(
-        f"not in this repository. To add {'it' if len(absent) == 1 else 'them'}, run:",
+        f"not set up by stack-intel here. To add {'it' if len(absent) == 1 else 'them'}, run:",
         block=(f"{INIT_COMMAND} --add {','.join(absent)}",),
     )
     for piece, reason in left:

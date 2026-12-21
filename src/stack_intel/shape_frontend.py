@@ -1177,7 +1177,7 @@ def _clients_row(
                 f"against {tally.exact} with it; a proxy that strips the base is not something a client expresses"
             )
         if not tally.calls:
-            dropped.append(f"{client.what} dropped: the route analysis finds no call of it in tracked files")
+            dropped.append(f"{client.what}: no call of it found in tracked files, so init does not propose it")
         elif not tally.exact and (spec.module is not None or spec.base_path):
             own = "a wrapper" if wrapper is not None else "an instance"
             return left_out(
@@ -1208,7 +1208,7 @@ def _clients_row(
     kept_labels = {_label(spec) for spec in kept}
     linked = [spec for _client, spec, wrapper in links if wrapper.via[-1] in kept_labels]
     dropped.extend(
-        f"{client.what} dropped: the route analysis finds no call of it in tracked files"
+        f"{client.what}: no call of it found in tracked files, so init does not propose it"
         for client, spec, wrapper in links
         if spec not in linked and wrapper.endpoint_calls
     )

@@ -881,7 +881,7 @@ def test_a_later_run_without_the_pieces_lists_them_and_adds_them_only_when_asked
     (repo / SETTINGS).unlink()
     out = set_up_twice(repo, capsys)
     assert (
-        "Not set up MCP server, agent hooks not in this repository. To add them, run: "
+        "Not set up MCP server, agent hooks not set up by stack-intel here. To add them, run: "
         "uvx stack-intel@latest init --add mcp,hooks"
     ) in flat(out)
     assert not (repo / ".mcp.json").exists() and not (repo / SETTINGS).exists()
