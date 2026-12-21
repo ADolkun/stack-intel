@@ -4700,6 +4700,20 @@ def test_an_export_name_with_regex_characters_fails_no_file(scan_tree, lib: str)
     assert [p.message for p in scan.problems if p.kind == "analysis_failed"] == []
 
 
+@pytest.mark.parametrize(
+    "lib",
+    [
+        'export { default } from "";\n',
+        'import x from "";\nexport const y = x;\n',
+        'const x = require("");\nexport const y = x;\n',
+    ],
+)
+def test_an_empty_specifier_fails_no_file(scan_tree, lib: str) -> None:
+    tree = {**DEFAULT_LIB, "lib/hold.js": 'const m = await import("./rj.js");\nexport default m;\n', "lib/re.js": lib}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert [p.message for p in scan.problems if p.kind == "analysis_failed"] == []
+
+
 def test_a_bare_specifier_is_resolved_from_the_importing_directory(typescript_toolchain, tmp_path: Path) -> None:
     tree = {
         **DEFAULT_LIB,

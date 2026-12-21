@@ -399,6 +399,7 @@ class Compiler {
     for (const sf of sourceFiles) {
       const dir = path.dirname(sf.fileName);
       for (const literal of [...sf.imports, ...sf.moduleAugmentations]) {
+        if (literal.text === "") continue;
         const key = `${dir}\0${literal.text}`;
         if (!entries.has(key) && !wanted.has(key)) wanted.set(key, { moduleName: literal.text, containingDirectory: dir });
       }
@@ -426,8 +427,11 @@ class Compiler {
   }
 
   // The file `specifier` resolves to from `containingFile`, for a specifier the
-  // checker did not resolve (`require()` in a .ts file). Null when none.
+  // checker did not resolve (`require()` in a .ts file). Null when none. The
+  // server rejects an empty specifier as a client error, so neither this nor
+  // addEntries sends one: `require("")` resolves to nothing.
   async resolveFileName(specifier, containingFile) {
+    if (specifier === "") return null;
     const { resolvedModule } = await this.resolver.resolveModuleName(specifier, path.dirname(containingFile));
     return resolvedModule ? resolvedModule.resolvedFileName : null;
   }
