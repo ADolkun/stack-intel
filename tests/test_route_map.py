@@ -4851,6 +4851,145 @@ def test_a_re_export_from_a_declared_package_name_shared_with_a_base_url_file_is
     assert _outcomes(scan, "app/use.js", 2)[1] == 1
 
 
+def _no_row_and_no_problem(scan, path: str = "app/use.js") -> bool:
+    return (
+        scan.at(path, 1) == []
+        and all(scan.at(path, n) == [] for n in range(1, 8))
+        and [p for p in scan.problems if p.file == f"frontend/{path}"] == []
+    )
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        'export function f(require) { return require("../lib/rj.js").default("/api/s"); }\n',
+        'const require = (p) => p;\nexport const f = () => require("../lib/rj.js").default("/api/s");\n',
+        'export const f = (require) => { const { default: g } = require("../lib/rj.js"); return g("/api/s"); };\n',
+        'export function f(require) { const r = require; return r("../lib/rj.js").default("/api/s"); }\n',
+    ],
+)
+def test_a_require_that_is_a_local_binding_is_no_loader(scan_tree, use: str) -> None:
+    assert _no_row_and_no_problem(_default_scan(scan_tree, use))
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        'export const f = () => require("../lib/rj.js").default("/api/x");\n',
+        'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\nexport const f = () => require("../lib/rj.js").default("/api/x");\n',
+    ],
+)
+def test_a_real_require_still_gives_its_row(scan_tree, use: str) -> None:
+    scan = _default_scan(scan_tree, use)
+    assert _outcomes(scan, "app/use.js", use.count("\n")) == (["/api/x"], 0)
+
+
+API_MODULE_TREE = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/api.js": MEMBER_API}
+
+
+def _member_scan(scan_tree, use: str):
+    return scan_tree({**API_MODULE_TREE, "app/use.js": use}, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        'const c = require("../lib/api.js");\nc.requestJson = (u) => u;\nexport const f = () => c.requestJson("/api/x");\n',
+        'const c = require("../lib/api.js");\nc["requestJson"] = (u) => u;\nexport const f = () => c.requestJson("/api/x");\n',
+        'const c = require("../lib/api.js");\nc.requestJson += 1;\nexport const f = () => c.requestJson("/api/x");\n',
+        'const c = require("../lib/api.js");\nconst set = () => { c.requestJson = (u) => u; };\nexport const f = () => c.requestJson("/api/x");\n',
+        'import * as c from "../lib/api.js";\nc.requestJson = (u) => u;\nexport const f = () => c.requestJson("/api/x");\n',
+    ],
+)
+def test_a_member_of_a_module_the_file_rewrites_gives_no_row(scan_tree, use: str) -> None:
+    scan = _member_scan(scan_tree, use)
+    assert all(scan.at("app/use.js", n) == [] for n in range(1, 5))
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        'const c = require("../lib/api.js");\nc.other = 1;\nexport const f = () => c.requestJson("/api/x");\n',
+        'const c = require("../lib/api.js");\nconst d = {};\nd.requestJson = 1;\nexport const f = () => c.requestJson("/api/x");\n',
+        'const c = require("../lib/api.js");\nexport const f = () => c.requestJson("/api/x");\n',
+    ],
+)
+def test_a_write_to_another_member_or_object_leaves_the_row(scan_tree, use: str) -> None:
+    scan = _member_scan(scan_tree, use)
+    assert _outcomes(scan, "app/use.js", use.count("\n"))[0] == ["/api/x"]
+
+
+@pytest.mark.parametrize(
+    ("use", "line"),
+    [
+        ('const r = require;\nexport const f = () => r("../lib/rj.js").default("/api/x");\n', 2),
+        ('const r = require;\nconst { default: rj } = r("../lib/rj.js");\nexport const f = () => rj("/api/x");\n', 3),
+        ('const r = require;\nexport const f = () => r("../lib/api.js").requestJson("/api/x");\n', 2),
+    ],
+)
+def test_a_const_alias_of_require_is_a_loader(scan_tree, use: str, line: int) -> None:
+    tree = {**DEFAULT_LIB, **API_MODULE_TREE, "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.js", line) == (["/api/x"], 0)
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "const r = require;\nexport const f = () => register(r);\n",
+        "export const f = () => register(require);\n",
+        "export const o = { load: require };\n",
+        "const r = require;\nexport default r;\n",
+    ],
+)
+def test_a_require_that_leaves_the_file_is_reported_where_it_escapes(scan_tree, use: str) -> None:
+    scan = _default_scan(scan_tree, use)
+    last = use.count("\n")
+    assert sum(_outcomes(scan, "app/use.js", n)[1] for n in range(1, last + 1)) == 1
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "const r = require;\nexport const f = 1;\n",
+        'export const f = () => require.resolve("../lib/rj.js");\n',
+        'export const f = typeof require === "function" && require.main === module;\n',
+        "export const f = (require) => register(require);\n",
+    ],
+)
+def test_ordinary_uses_of_require_give_nothing(scan_tree, use: str) -> None:
+    assert _no_row_and_no_problem(_default_scan(scan_tree, use))
+
+
+@pytest.mark.parametrize(
+    ("reexport", "use"),
+    [
+        (
+            'import h from "@holder";\nexport default h;\n',
+            'import q from "../lib/re.js";\nexport const f = () => register(q);\n',
+        ),
+        (
+            'import h from "@holder";\nexport { h as default };\n',
+            'import q from "../lib/re.js";\nexport const f = () => register(q);\n',
+        ),
+        (
+            'import h from "@holder";\nexport { h as k };\n',
+            'import { k } from "../lib/re.js";\nexport const f = () => register(k);\n',
+        ),
+    ],
+)
+def test_an_aliased_default_imported_and_exported_again_is_followed(scan_tree, reexport: str, use: str) -> None:
+    tree = {
+        **DEFAULT_LIB,
+        "tsconfig.json": ALIASED_TSCONFIG,
+        "lib/hold.js": 'const local = await import("./rj.js");\nexport default local;\n',
+        "lib/re.js": reexport,
+        "app/use.js": use,
+    }
+    scan = scan_tree(tree, replace(FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.js", 2)[1] == 1
+
+
 def test_a_declared_package_name_shared_with_a_base_url_file_is_still_resolved(scan_tree) -> None:
     tree = {
         **DEFAULT_LIB,
