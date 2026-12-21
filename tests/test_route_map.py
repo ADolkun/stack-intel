@@ -4961,6 +4961,80 @@ def test_ordinary_uses_of_require_give_nothing(scan_tree, use: str) -> None:
     assert _no_row_and_no_problem(_default_scan(scan_tree, use))
 
 
+CJS_HEAD = 'const { requestJson } = require("./request-json.js");\nconst other = (u) => u;\n'
+
+
+@pytest.mark.parametrize(
+    "exports",
+    [
+        "const extra = { requestJson: other };\nmodule.exports = { requestJson, ...extra };\n",
+        "module.exports = { requestJson, requestJson: other };\n",
+        'module.exports = { requestJson, ["requestJson"]: other };\n',
+        'module.exports = { requestJson };\nmodule["exports"].requestJson = other;\n',
+        'module.exports = { requestJson };\nexports["requestJson"] = other;\n',
+    ],
+)
+@pytest.mark.parametrize(
+    "use",
+    [
+        'export const f = () => require("../lib/api.js").requestJson("/api/x");\n',
+        'const r = require;\nexport const f = () => r("../lib/api.js").requestJson("/api/x");\n',
+    ],
+)
+def test_a_module_export_the_file_may_rewrite_gives_no_row(scan_tree, exports: str, use: str) -> None:
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/api.js": CJS_HEAD + exports, "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    line = use.count("\n")
+    assert scan.at("app/use.js", line) == []
+    assert _outcomes(scan, "app/use.js", line)[1] >= 1
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "const a = 1, r = require;\nregister(r);\n",
+        "const r = /* c */ require;\nregister(r);\n",
+        'const a = 1, r = require;\nregister(r("../lib/rj.js"));\n',
+    ],
+)
+def test_an_alias_of_require_in_any_declaration_form_is_reported_where_it_escapes(scan_tree, use: str) -> None:
+    scan = _default_scan(scan_tree, use)
+    assert sum(_outcomes(scan, "app/use.js", n)[1] for n in (1, 2)) == 1
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        'export const f = typeof require === "function" && require;\n',
+        'const req = typeof require === "function" ? require : null;\nexport const g = req;\n',
+        "export const m = factory(require, exports);\n",
+    ],
+)
+def test_an_escaping_require_is_no_diagnostic_where_no_module_default_exports_a_client(scan_tree, use: str) -> None:
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _no_row_and_no_problem(scan)
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        'declare var require: any;\nexport const f = () => require("../lib/rj.js").default("/api/x");\n',
+        'declare function require(id: string): any;\nexport const f = () => require("../lib/rj.js").default("/api/x");\n',
+        'declare global { function require(id: string): any; }\nexport const f = () => require("../lib/rj.js").default("/api/x");\n',
+    ],
+)
+def test_a_declared_ambient_require_is_the_loader(scan_tree, use: str) -> None:
+    scan = scan_tree({**DEFAULT_LIB, "app/use.ts": use}, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.ts", 2) == (["/api/x"], 0)
+
+
+def test_a_write_to_a_property_of_the_client_leaves_the_row(scan_tree) -> None:
+    use = 'const c = require("../lib/api.js");\nc.requestJson.displayName = "x";\nexport const f = () => c.requestJson("/api/x");\n'
+    scan = _member_scan(scan_tree, use)
+    assert _outcomes(scan, "app/use.js", 3) == (["/api/x"], 0)
+
+
 @pytest.mark.parametrize(
     ("reexport", "use"),
     [
