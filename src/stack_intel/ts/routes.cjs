@@ -5120,8 +5120,9 @@ function variantJson(v) {
   };
 }
 
-// `import(` or `require(`, with whitespace or comments before the parenthesis.
-const LOAD_CALL = /\b(?:import|require)\s*(?:\/\*[\s\S]*?\*\/\s*|\/\/[^\n]*\n\s*)*\(/;
+// `import(` or `require(`, with whitespace or comments before the parenthesis. A block comment's body cannot contain
+// `*/`, so the pattern has one way to match any text and stays linear.
+const LOAD_CALL = /\b(?:import|require)\s*(?:\/\*(?:[^*]|\*+[^*/])*\*+\/\s*|\/\/[^\n]*\n\s*)*\(/;
 
 // The name a module goes by in an import path or a file name: `./lib/api.js` and `./lib/api/index.js` are both `api`.
 function moduleBase(path) {
