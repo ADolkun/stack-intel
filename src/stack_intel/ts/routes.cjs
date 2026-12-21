@@ -286,7 +286,8 @@ class RoutesAnalyzer {
     this.writtenProperties = null; // [{key, held}], built on first use
     this.rootNames = new WeakMap(); // aliasNames result -> the names it started from
     this.memberNameCache = new WeakMap(); // clientNames set -> the names that may be properties
-    this.aliasedDefaultCache = new Map(); // bare specifier -> whether it resolves to a file whose default is a module holder
+    this.bareResolutions = new Map(); // importer directory and bare specifier -> the file it resolves to, or null
+    this.resolvedReexports = new Map(); // the same key, for the `export { default } from` specifiers read by moduleNames
     this.importedModuleCache = new Map(); // directory, specifier and import kind -> the module when its default is a client
     this.writeTargetCache = new WeakMap(); // source file -> its assigned identifiers by name
     this.dynamicScopeFiles = new WeakMap(); // source file -> whether it has a direct `eval` or a `with`
@@ -306,6 +307,7 @@ class RoutesAnalyzer {
     this.clientNames = await this.aliasNames(this.clientNames);
     this.openClientNames = await this.aliasNames(this.openClientNames);
     this.builderNames = await this.aliasNames(this.builderNames);
+    await this.resolveBareReexports();
     await this.perFile((src) => this.walkClientCalls(src));
     await this.perFile((src) => this.walkClientReferences(src));
     await this.perFile((src) => this.walkBuilderCalls(src));
@@ -2344,29 +2346,52 @@ class RoutesAnalyzer {
     for (const value of values) await this.reportValueEscape(src, value);
   }
 
-  // Whether `specifier` names a file whose default is a module holder. A relative path is matched by file name alone;
-  // a bare specifier that no declared package accounts for (a `paths` alias, a `baseUrl` path) is resolved with the
-  // program's own module resolution, once per specifier. A package import costs nothing.
+  // The file a bare specifier resolves to from the importing file's directory, once per directory and specifier: a
+  // `paths` alias, a `baseUrl` path or a package link can resolve differently from each directory.
+  resolveBare(sf, specifier) {
+    const key = `${sf.fileName.replace(/[^/]*$/, "")}\0${specifier}`;
+    let found = this.bareResolutions.get(key);
+    if (found === undefined) {
+      found = this.compiler.resolveFileName(specifier, sf.fileName).then((file) => (file ? this.canonical(file) : null));
+      this.bareResolutions.set(key, found);
+    }
+    return found;
+  }
+
+  // The bare specifiers of `export { default } from "@alias"` are resolved before moduleNames reads them, which is
+  // synchronous.
+  async resolveBareReexports() {
+    const ts = this.ts;
+    for (const src of this.sources) {
+      for (const statement of src.sf.statements) {
+        if (!ts.isExportDeclaration(statement) || !statement.moduleSpecifier || !statement.exportClause || !ts.isNamedExports(statement.exportClause)) continue;
+        const specifier = statement.moduleSpecifier.text;
+        if (/^\.\.?(\/|$)/.test(specifier) || this.isPackageImport(specifier)) continue;
+        if (!statement.exportClause.elements.some((el) => (el.propertyName || el.name).text === "default")) continue;
+        this.resolvedReexports.set(`${src.sf.fileName.replace(/[^/]*$/, "")}\0${specifier}`, await this.resolveBare(src.sf, specifier));
+      }
+    }
+  }
+
+  // Whether `specifier`, imported by `sf`, names a file whose default is a module holder. A relative path is matched
+  // by file name alone; any other specifier that is no declared package, or shares its name with such a file, is
+  // resolved with the program's own module resolution. An ordinary package import costs nothing.
   async importsDefaultHolder(sf, specifier) {
     const { defaultBases, defaultFiles } = this.moduleNames();
     if (defaultFiles.size === 0) return false;
     if (/^\.\.?(\/|$)/.test(specifier)) return defaultBases.has(moduleBase(specifier));
-    if (this.isPackageImport(specifier)) return false;
-    let found = this.aliasedDefaultCache.get(specifier);
-    if (found === undefined) {
-      found = this.compiler.resolveFileName(specifier, sf.fileName).then((file) => Boolean(file) && defaultFiles.has(this.canonical(file)));
-      this.aliasedDefaultCache.set(specifier, found);
-    }
-    return found;
+    if (this.isPackageImport(specifier) && !defaultBases.has(moduleBase(specifier))) return false;
+    const file = await this.resolveBare(sf, specifier);
+    return file !== null && defaultFiles.has(file);
   }
 
   // Whether a file's text holds something moduleEscapesOf picks up besides imports: a load call, or a member that
   // some file exports as a module.
   mayHoldModule(text) {
-    if (text.includes("import(") || text.includes("require(")) return true;
+    if (LOAD_CALL.test(text)) return true;
     if (this.memberPattern === undefined) {
       const { names } = this.moduleNames();
-      this.memberPattern = names.size === 0 ? null : new RegExp(`\\.(${[...names].map((n) => n.replace(/[$]/g, "\\$")).join("|")})\\b`);
+      this.memberPattern = names.size === 0 ? null : new RegExp(`\\.(?:${[...names].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?![\\p{ID_Continue}$])`, "u");
     }
     return this.memberPattern !== null && this.memberPattern.test(text);
   }
@@ -2375,7 +2400,7 @@ class RoutesAnalyzer {
   // member name, an export specifier. These need the checker; any other occurrence is a read.
   mayDeclare(id) {
     const parent = id.parent;
-    return Boolean(parent) && (parent.name === id || parent.propertyName === id);
+    return Boolean(parent) && (parent.name === id || parent.propertyName === id || parent.label === id || (this.ts.isQualifiedName(parent) && parent.right === id));
   }
 
   // The module an import binding holds and whether its default is a client, once per module and kind of import:
@@ -2440,7 +2465,11 @@ class RoutesAnalyzer {
             } else if (ts.isExportDeclaration(statement) && statement.moduleSpecifier && statement.exportClause && ts.isNamedExports(statement.exportClause)) {
               for (const el of statement.exportClause.elements) {
                 const imported = (el.propertyName || el.name).text;
-                if (!(imported === "default" ? defaultBases.has(moduleBase(statement.moduleSpecifier.text)) : names.has(imported))) continue;
+                const from = statement.moduleSpecifier.text;
+                const fromHolder = /^\.\.?(\/|$)/.test(from)
+                  ? defaultBases.has(moduleBase(from))
+                  : defaultFiles.has(this.resolvedReexports.get(`${src.sf.fileName.replace(/[^/]*$/, "")}\0${from}`));
+                if (!(imported === "default" ? fromHolder : names.has(imported))) continue;
                 if (el.name.text === "default") addDefault();
                 else names.add(el.name.text);
               }
@@ -2536,6 +2565,7 @@ class RoutesAnalyzer {
     if (ts.isVariableDeclaration(parent)) {
       return parent.initializer === id && (ts.isObjectBindingPattern(parent.name) || (ts.isIdentifier(parent.name) && this.isConstDeclaration(parent)));
     }
+    if (ts.isQualifiedName(parent)) return parent.left === id;
     return ts.isTypeNode(parent) || ts.isTypeQueryNode(parent) || ts.isImportClause(parent) || ts.isNamespaceImport(parent) || ts.isExportSpecifier(parent);
   }
 
@@ -5089,6 +5119,9 @@ function variantJson(v) {
     via: v.via,
   };
 }
+
+// `import(` or `require(`, with whitespace or comments before the parenthesis.
+const LOAD_CALL = /\b(?:import|require)\s*(?:\/\*[\s\S]*?\*\/\s*|\/\/[^\n]*\n\s*)*\(/;
 
 // The name a module goes by in an import path or a file name: `./lib/api.js` and `./lib/api/index.js` are both `api`.
 function moduleBase(path) {
