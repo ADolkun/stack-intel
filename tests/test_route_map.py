@@ -4534,6 +4534,29 @@ def test_a_rewritten_receiver_that_is_no_client_is_no_diagnostic(scan_tree, use:
     assert [p for p in scan.problems if p.file == "frontend/app/use.ts"] == []
 
 
+@pytest.mark.parametrize(
+    "use",
+    [
+        'import { m } from "../lib/x.js";\nexport const f = () => register(m);\n',
+        'import { m } from "../lib/x.js";\nconst n = m;\nexport const f = () => register(n);\n',
+        'import { m as k } from "../lib/x.js";\nexport const f = () => register(k);\n',
+    ],
+)
+def test_a_module_held_by_an_imported_constant_is_reported_where_it_escapes(scan_tree, use: str) -> None:
+    tree = {**DEFAULT_LIB, "lib/x.js": 'export const m = await import("./rj.js");\n', "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    last = use.count("\n")
+    assert _outcomes(scan, "app/use.js", last)[1] == 1
+    assert sum(_outcomes(scan, "app/use.js", n)[1] for n in range(1, last)) == 0
+
+
+def test_a_const_copy_of_a_namespace_is_read_once(scan_tree) -> None:
+    use = 'import * as d from "../lib/rj.js";\nconst n = d;\nexport const f = () => n.default("/api/x");\n'
+    scan = _default_scan(scan_tree, use)
+    assert _outcomes(scan, "app/use.js", 3) == (["/api/x"], 0)
+    assert _outcomes(scan, "app/use.js", 2)[1] == 0
+
+
 def test_a_rewritten_then_parameter_gives_no_row(scan_tree) -> None:
     use = 'export const f = () => import("../lib/rj.js").then((m) => {\n  m = other;\n  return m.default("/api/x");\n});\n'
     scan = _default_scan(scan_tree, use)

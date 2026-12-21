@@ -2284,7 +2284,9 @@ class RoutesAnalyzer {
     const copies = [];
     walkNodes(ts, src.sf, (node) => {
       if (ts.isNamespaceImport(node)) holders.push({ name: node.name, decl: node, module: () => this.moduleOf(node.name, 0) });
-      else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      else if (ts.isImportSpecifier(node) && this.exportedModuleNames().has((node.propertyName || node.name).text)) {
+        holders.push({ name: node.name, decl: node, module: () => this.moduleOf(node.name, 0) });
+      } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
         const holder = { name: node.name, decl: node, module: () => this.moduleOf(node.initializer, 0) };
         if (this.isModuleValueShape(node.initializer, false)) holders.push(holder);
         else if (this.isModuleValueShape(node.initializer, true)) copies.push(holder);
@@ -2321,6 +2323,23 @@ class RoutesAnalyzer {
     }
     if (ts.isPropertyAccessExpression(e)) return this.namespaceExportNames().has(e.name.text);
     return orIdentifier && ts.isIdentifier(e);
+  }
+
+  // The names some file exports as a constant holding a module (`export const m = await import("./x")`).
+  exportedModuleNames() {
+    if (this.moduleHolderExports === undefined) {
+      const ts = this.ts;
+      this.moduleHolderExports = new Set();
+      for (const src of this.sources) {
+        for (const statement of src.sf.statements) {
+          if (!ts.isVariableStatement(statement) || !(statement.modifiers || []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
+          for (const d of statement.declarationList.declarations) {
+            if (ts.isIdentifier(d.name) && d.initializer && this.isModuleValueShape(d.initializer, false)) this.moduleHolderExports.add(d.name.text);
+          }
+        }
+      }
+    }
+    return this.moduleHolderExports;
   }
 
   namespaceExportNames() {
@@ -2392,13 +2411,16 @@ class RoutesAnalyzer {
     return sym ? (await sym.declarationNodes())[0] : null;
   }
 
-  // `m.name`, `m["name"]` and `const { a } = m` read members of the module, which are resolved on their own.
+  // `m.name`, `m["name"]`, `const { a } = m` and `const n = m` read members of the module, or copy it into a holder of
+  // its own, which is checked on its own.
   isNamespaceRead(id) {
     const ts = this.ts;
     const parent = id.parent;
     if (ts.isPropertyAccessExpression(parent)) return parent.expression === id;
     if (ts.isElementAccessExpression(parent)) return parent.expression === id && ts.isStringLiteralLike(unwrap(ts, parent.argumentExpression));
-    if (ts.isVariableDeclaration(parent)) return parent.initializer === id && ts.isObjectBindingPattern(parent.name);
+    if (ts.isVariableDeclaration(parent)) {
+      return parent.initializer === id && (ts.isObjectBindingPattern(parent.name) || (ts.isIdentifier(parent.name) && this.isConstDeclaration(parent)));
+    }
     return ts.isTypeNode(parent) || ts.isTypeQueryNode(parent) || ts.isImportClause(parent) || ts.isNamespaceImport(parent) || ts.isExportSpecifier(parent);
   }
 
