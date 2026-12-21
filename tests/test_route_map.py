@@ -4779,6 +4779,64 @@ def test_a_default_re_exported_through_an_alias_is_reported_where_the_importer_l
     assert _outcomes(scan, "app/use.js", 2)[1] == 1
 
 
+def test_an_alias_re_export_is_resolved_before_any_early_read_of_the_export_names(scan_tree) -> None:
+    tree = {
+        **DEFAULT_LIB,
+        "tsconfig.json": ALIASED_TSCONFIG,
+        "lib/hold.js": 'const local = await import("./rj.js");\nexport default local;\n',
+        "lib/re.js": 'export { default } from "@holder";\n',
+        "app/use.js": 'import q from "../lib/re.js";\nexport const f = () => register(q);\n',
+        "app/early.js": 'import * as i from "../lib/index.js";\nexport const g = i.rjns.default;\n',
+    }
+    scan = scan_tree(tree, replace(FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.js", 2)[1] == 1
+
+
+def test_an_alias_re_export_of_a_file_with_a_known_base_name_is_followed(scan_tree) -> None:
+    tsconfig = json.dumps(
+        {
+            "compilerOptions": {
+                "module": "esnext",
+                "moduleResolution": "bundler",
+                "allowJs": True,
+                "paths": {"@mid": ["./lib/b/hold.js"], "@h": ["./lib/hold.js"]},
+            }
+        }
+    )
+    tree = {
+        **DEFAULT_LIB,
+        "tsconfig.json": tsconfig,
+        "lib/hold.js": 'const local = await import("./rj.js");\nexport default local;\n',
+        "lib/a.js": 'export { default } from "@mid";\n',
+        "lib/b/hold.js": 'export { default } from "@h";\n',
+        "app/use.js": 'import q from "../lib/a.js";\nexport const f = () => register(q);\n',
+    }
+    scan = scan_tree(tree, replace(FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.js", 2)[1] == 1
+
+
+def test_a_re_export_from_a_declared_package_name_shared_with_a_base_url_file_is_followed(scan_tree) -> None:
+    tree = {
+        **DEFAULT_LIB,
+        "package.json": '{"dependencies": {"hold": "1.0.0"}}',
+        "tsconfig.json": json.dumps(
+            {
+                "compilerOptions": {
+                    "module": "esnext",
+                    "moduleResolution": "bundler",
+                    "allowJs": True,
+                    "baseUrl": "./lib",
+                }
+            }
+        ),
+        "lib/hold.js": 'const local = await import("./rj.js");\nexport default local;\n',
+        "lib/re.js": 'export { default } from "hold";\n',
+        "app/use.js": 'import q from "../lib/re.js";\nexport const f = () => register(q);\n',
+    }
+    scan = scan_tree(tree, replace(FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.js", 2)[1] == 1
+
+
 def test_a_declared_package_name_shared_with_a_base_url_file_is_still_resolved(scan_tree) -> None:
     tree = {
         **DEFAULT_LIB,

@@ -301,13 +301,13 @@ class RoutesAnalyzer {
 
   async analyze() {
     await this.collectSources();
+    await this.resolveBareReexports();
     await this.resolveClients();
     await this.refuseMethodClasses();
     await this.resolveBuilders();
     this.clientNames = await this.aliasNames(this.clientNames);
     this.openClientNames = await this.aliasNames(this.openClientNames);
     this.builderNames = await this.aliasNames(this.builderNames);
-    await this.resolveBareReexports();
     await this.perFile((src) => this.walkClientCalls(src));
     await this.perFile((src) => this.walkClientReferences(src));
     await this.perFile((src) => this.walkBuilderCalls(src));
@@ -2309,20 +2309,32 @@ class RoutesAnalyzer {
       if (namedBindings && ts.isNamespaceImport(namedBindings)) add(namedBindings.name, namedBindings, "*");
       else if (namedBindings) for (const el of namedBindings.elements) if (names.has((el.propertyName || el.name).text)) add(el.name, el, (el.propertyName || el.name).text);
     }
-    if (holders.length === 0 && !this.mayHoldModule(src.sf.text)) return null;
     const values = [];
     const copies = [];
     // Where each imported holder is named, found in the same walk.
     const occurrences = new Map(holders.map((h) => [h.name.text, []]));
+    const K = ts.SyntaxKind;
+    const tracked = occurrences.size > 0;
     const visit = (node) => {
-      if (ts.isIdentifier(node) && occurrences.has(node.text)) occurrences.get(node.text).push(node);
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-        const holder = { name: node.name, decl: node, module: () => this.moduleOf(node.initializer, 0) };
-        if (this.isModuleValueShape(node.initializer, false)) holders.push(holder);
-        else if (this.isModuleValueShape(node.initializer, true)) copies.push(holder);
-      } else if (ts.isParameter(node) && ts.isIdentifier(node.name) && this.thenCallOf(node)) {
-        holders.push({ name: node.name, decl: node, module: () => this.moduleOfThenParameter(node, 0) });
-      } else if ((ts.isCallExpression(node) || ts.isPropertyAccessExpression(node)) && this.isModuleValueShape(node, false)) values.push(node);
+      switch (node.kind) {
+        case K.Identifier:
+          if (tracked && occurrences.has(node.text)) occurrences.get(node.text).push(node);
+          break;
+        case K.VariableDeclaration:
+          if (ts.isIdentifier(node.name) && node.initializer) {
+            const holder = { name: node.name, decl: node, module: () => this.moduleOf(node.initializer, 0) };
+            if (this.isModuleValueShape(node.initializer, false)) holders.push(holder);
+            else if (this.isModuleValueShape(node.initializer, true)) copies.push(holder);
+          }
+          break;
+        case K.Parameter:
+          if (ts.isIdentifier(node.name) && this.thenCallOf(node)) holders.push({ name: node.name, decl: node, module: () => this.moduleOfThenParameter(node, 0) });
+          break;
+        case K.CallExpression:
+        case K.PropertyAccessExpression:
+          if (this.isModuleValueShape(node, false)) values.push(node);
+          break;
+      }
     };
     return { holders, values, copies, occurrences, visit };
   }
@@ -2358,19 +2370,23 @@ class RoutesAnalyzer {
     return found;
   }
 
-  // The bare specifiers of `export { default } from "@alias"` are resolved before moduleNames reads them, which is
-  // synchronous.
+  // The bare specifiers of `export { default } from "@alias"` are resolved, together, before anything reads
+  // moduleNames, which is synchronous. A declared package is skipped unless a file of the program has its name.
   async resolveBareReexports() {
     const ts = this.ts;
+    const bases = new Set(this.sources.map((src) => moduleBase(src.sf.fileName)));
+    const pending = [];
     for (const src of this.sources) {
       for (const statement of src.sf.statements) {
         if (!ts.isExportDeclaration(statement) || !statement.moduleSpecifier || !statement.exportClause || !ts.isNamedExports(statement.exportClause)) continue;
         const specifier = statement.moduleSpecifier.text;
-        if (/^\.\.?(\/|$)/.test(specifier) || this.isPackageImport(specifier)) continue;
+        if (/^\.\.?(\/|$)/.test(specifier) || (this.isPackageImport(specifier) && !bases.has(moduleBase(specifier)))) continue;
         if (!statement.exportClause.elements.some((el) => (el.propertyName || el.name).text === "default")) continue;
-        this.resolvedReexports.set(`${src.sf.fileName.replace(/[^/]*$/, "")}\0${specifier}`, await this.resolveBare(src.sf, specifier));
+        pending.push(this.resolveBare(src.sf, specifier).then((file) => this.resolvedReexports.set(`${src.sf.fileName.replace(/[^/]*$/, "")}\0${specifier}`, file)));
       }
     }
+    await Promise.all(pending);
+    this.reexportsResolved = true;
   }
 
   // Whether `specifier`, imported by `sf`, names a file whose default is a module holder. A relative path is matched
@@ -2383,17 +2399,6 @@ class RoutesAnalyzer {
     if (this.isPackageImport(specifier) && !defaultBases.has(moduleBase(specifier))) return false;
     const file = await this.resolveBare(sf, specifier);
     return file !== null && defaultFiles.has(file);
-  }
-
-  // Whether a file's text holds something moduleEscapesOf picks up besides imports: a load call, or a member that
-  // some file exports as a module.
-  mayHoldModule(text) {
-    if (LOAD_CALL.test(text)) return true;
-    if (this.memberPattern === undefined) {
-      const { names } = this.moduleNames();
-      this.memberPattern = names.size === 0 ? null : new RegExp(`\\.(?:${[...names].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?![\\p{ID_Continue}$])`, "u");
-    }
-    return this.memberPattern !== null && this.memberPattern.test(text);
   }
 
   // Whether an identifier may be something other than a read of the binding its name means: a declaration, a key, a
@@ -2438,6 +2443,7 @@ class RoutesAnalyzer {
   // one (`export default m`). A name is a candidate for the checker only if it is here.
   moduleNames() {
     if (this.moduleNameIndex === undefined) {
+      if (!this.reexportsResolved) throw new Error("moduleNames was read before resolveBareReexports");
       const ts = this.ts;
       const names = new Set();
       const defaultBases = new Set();
@@ -2445,8 +2451,8 @@ class RoutesAnalyzer {
       this.moduleNameIndex = { names, defaultBases, defaultFiles };
       const isExport = (n) => (n.modifiers || []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
       let size = -1;
-      while (size !== names.size + defaultBases.size) {
-        size = names.size + defaultBases.size;
+      while (size !== names.size + defaultBases.size + defaultFiles.size) {
+        size = names.size + defaultBases.size + defaultFiles.size;
         for (const src of this.sources) {
           const locals = new Set();
           const base = moduleBase(src.sf.fileName);
@@ -5119,10 +5125,6 @@ function variantJson(v) {
     via: v.via,
   };
 }
-
-// `import(` or `require(`, with whitespace or comments before the parenthesis. A block comment's body cannot contain
-// `*/`, so the pattern has one way to match any text and stays linear.
-const LOAD_CALL = /\b(?:import|require)\s*(?:\/\*(?:[^*]|\*+[^*/])*\*+\/\s*|\/\/[^\n]*\n\s*)*\(/;
 
 // The name a module goes by in an import path or a file name: `./lib/api.js` and `./lib/api/index.js` are both `api`.
 function moduleBase(path) {
