@@ -1369,7 +1369,7 @@ def test_skip_agents_still_records_setup(release: Release, tmp_path: Path, capsy
     assert recorded(repo) == "1.0.0" and not (repo / "AGENTS.md").exists()
     out = later_run_after_deleting(repo, capsys, ".mcp.json")
     assert (
-        "Not set up routing block, MCP server not in this repository. To add them, run: "
+        "Not set up routing block, MCP server not set up by stack-intel here. To add them, run: "
         "uvx stack-intel@latest init --add agents,mcp"
     ) in flat(out)
 
@@ -1387,7 +1387,7 @@ def test_a_repository_with_its_own_launcher_still_records_setup(
     assert not (repo / ".mcp.json").exists() and not (tmp_path / "uvx.log").exists(), "nothing proved"
     assert recorded(repo) == "1.0.0" and (repo / "AGENTS.md").exists()
     assert (
-        "Not set up routing block, MCP server not in this repository. To add them, run: "
+        "Not set up routing block, MCP server not set up by stack-intel here. To add them, run: "
         "uvx stack-intel@latest init --add agents,mcp"
     ) in flat(later_run_after_deleting(repo, capsys, "AGENTS.md"))
 

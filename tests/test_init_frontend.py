@@ -1197,7 +1197,7 @@ def test_a_fetch_wrapper_is_written_as_a_call_client_and_fetch_dropped(with_tool
     row = clients(repo)
     assert row.finding == Proven((APIFETCH_CLIENT,))
     assert row.detail == ("apiFetch (web/src/api.ts, via fetch): 2 calls, 2 match a route",)
-    assert row.lines == ("fetch dropped: the route analysis finds no call of it in tracked files",)
+    assert row.lines == ("fetch: no call of it found in tracked files, so init does not propose it",)
 
 
 def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolchain: Path) -> None:
@@ -1224,7 +1224,7 @@ def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolch
         (ClientSpec(kind="call", module="web/src/api.ts", export="apiJson", url_arg=0, init_arg=1),)
     )
     assert row.detail == ("apiJson (web/src/api.ts, via apiRequest → fetch): 2 calls, 2 match a route",)
-    assert row.lines == ("fetch dropped: the route analysis finds no call of it in tracked files",)
+    assert row.lines == ("fetch: no call of it found in tracked files, so init does not propose it",)
 
 
 def test_a_fetch_held_in_a_let_leaves_every_client_out(with_toolchain: Path) -> None:
@@ -1360,7 +1360,7 @@ def test_a_method_wrapper_is_proposed_as_a_method_client_and_fetch_dropped(with_
     files = {**PROJECT_BACKEND, **frontend_files(**{"src/items.ts": ITEMS_CLIENT})}
     row = clients(committed_repo(with_toolchain / "repo", files))
     assert row.finding == Proven((ITEMS_CLIENT_SPEC,))
-    assert row.lines == ("fetch dropped: the route analysis finds no call of it in tracked files",)
+    assert row.lines == ("fetch: no call of it found in tracked files, so init does not propose it",)
 
 
 def test_a_method_wrapper_given_a_fetch_in_non_test_code_is_refused_with_its_reason(with_toolchain: Path) -> None:

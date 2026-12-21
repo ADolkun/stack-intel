@@ -647,7 +647,7 @@ Using .stack-intel/config.toml
   clients   fetch
 
 Not set up
-  MCP server, agent hooks  not in this repository. To add them, run:
+  MCP server, agent hooks  not set up by stack-intel here. To add them, run:
                              uvx stack-intel@latest init --add mcp,hooks
   CI workflow              not a GitHub repository (no .github/workflows/ and no github.com remote).
                            In another CI, run:
@@ -692,7 +692,7 @@ Using .stack-intel/config.toml
   clients   fetch
 
 Not set up
-  MCP server, agent hooks  not in this repository. To add them, run:
+  MCP server, agent hooks  not set up by stack-intel here. To add them, run:
                              uvx stack-intel@latest init --add mcp,hooks
   CI workflow              not a GitHub repository (no .github/workflows/ and no github.com remote).
                            In another CI, run:
