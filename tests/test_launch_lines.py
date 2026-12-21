@@ -397,15 +397,23 @@ def _standin_wheel(directory: Path, name: str, version: str, files: dict[str, st
     return wheel
 
 
-def _standin_release(directory: Path, version: str, pin: str = "1.0") -> Path:
+def _standin_release(directory: Path, version: str, pin: str = "1.0", refuses: bool = False) -> Path:
     """A ``stack-intel`` whose command prints its version, needing ``depa``, with a ``locked`` extra that pins
-    it to ``pin``."""
+    it to ``pin``. With ``refuses``, any command but ``--version`` prints the line the releases in the field
+    print for a config they cannot read, and exits 2."""
+    refusal = (
+        "def main():\n"
+        "    import sys\n"
+        f"    if sys.argv[1:] == ['--version']:\n        print('stack-intel {version}')\n        return\n"
+        "    print(\"stack-intel: .stack-intel/config.toml: unknown key 'home_paths' in [docs]\", file=sys.stderr)\n"
+        "    raise SystemExit(2)\n"
+    )
     return _standin_wheel(
         directory,
         "stack-intel",
         version,
         {
-            "standin/__init__.py": f"def main():\n    print('stack-intel {version}')\n",
+            "standin/__init__.py": refusal if refuses else f"def main():\n    print('stack-intel {version}')\n",
             f"stack_intel-{version}.dist-info/entry_points.txt": "[console_scripts]\nstack-intel = standin:main\n",
         },
         f"Requires-Dist: depa\nProvides-Extra: locked\nRequires-Dist: depa=={pin} ; extra == 'locked'\n",
@@ -742,3 +750,19 @@ def test_the_agents_locked_launcher_fails_rather_than_run_an_older_release(stand
     out = stand_in.run(f"{Launcher().text} --version")
     assert out.returncode != 0 and "1.0.0" not in out.stdout, out.stdout
     assert stand_in.run(f"{Launcher().unlocked} --version").stdout == "stack-intel 1.0.1\n"
+
+
+@needs_uv
+def test_a_git_hook_fetches_the_newest_release_when_the_recorded_one_refuses_the_config(
+    stand_in: _StandIn, tmp_path: Path
+) -> None:
+    files = stand_in.root / "files"
+    _list(stand_in.root, "depa", [_standin_wheel(files, "depa", "1.0", {"depa/__init__.py": ""}).name])
+    releases = [_standin_release(files, "1.0.0", refuses=True).name, _standin_release(files, "1.0.1").name]
+    _list(stand_in.root, "stack-intel", releases)
+    cached = stand_in.run("uvx -p 3.14 'stack-intel[locked]==1.0.0' --version")
+    assert cached.stdout == "stack-intel 1.0.0\n", cached.stderr
+    write(tmp_path / "cache" / "latest-3.14", "1.0.0 locked\n")
+    out = stand_in.run(Launcher().git_hook("doc-check"))
+    assert (out.returncode, out.stdout) == (0, "stack-intel 1.0.1\n"), out.stderr[-2000:]
+    assert (tmp_path / "cache" / "latest-3.14").read_text() == "1.0.1 locked\n"

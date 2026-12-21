@@ -37,7 +37,7 @@ from packaging.version import InvalidVersion, Version
 
 from stack_intel import agent_json, problems, timings
 from stack_intel.code_paths import is_test_path
-from stack_intel.config import DEFAULT_LAUNCHER, INIT_COMMAND, Config
+from stack_intel.config import CONFIG_REL, DEFAULT_LAUNCHER, INIT_COMMAND, Config
 from stack_intel.file_reads import read_regular_file
 from stack_intel.init_text import Item, docs_url
 from stack_intel.newest_release import RECORD_PREFIX
@@ -124,6 +124,15 @@ _NO_SUCH_VERSION = f'*"no version of {PACKAGE}"*|*"no versions of {PACKAGE}"*'
 _NOTE = (
     '[ "$_si_how" != unlocked ] || '
     'echo "stack-intel $_si_v: its locked dependencies could not be installed; running it unlocked" >&2'
+)
+# The line every release since 0.3.0rc7 prints for a config error, and the reasons after it that no newer
+# release can change: these texts are the same in all of them.
+_CONFIG_REFUSED = f"stack-intel: {CONFIG_REL}: "
+_UNCHANGEABLE = (
+    "invalid TOML: ",
+    "the config is not UTF-8",
+    "cannot read the config",
+    "there is none in this repository",
 )
 # A stack-intel release named in a command or a pin: the name (with any extras) followed by a version
 # specifier or an `@` version or URL, or the name as the value of uv's `--from`.
@@ -247,15 +256,26 @@ class Launcher:
         refused pin) goes straight to the unlocked form. Each refresh fetches again the page that offline starts
         read at the same moment, and some of them then fail, so a refused pin, which every fetch meets, must not
         refresh."""
+        return self._fetch("$_si_m.$$")
+
+    def _fetch(self, temp: str) -> str:
         unlocked = f"{self.learned(locked=False)} --version >/dev/null 2>&1 && _si_how=unlocked"
         retry = _download(self.learned(refresh=True), unlocked)
         return (
             f'command -v uv >/dev/null 2>&1 && case "$UV_OFFLINE" in {_TRUE}) false;; esac && '
             f"{self.learn()} && "
             f"{_download(self.learned(), f'case $_si_e in {_NO_SUCH_VERSION}) {retry};; *) {unlocked};; esac')} && "
-            '{ mkdir -p "$_si_d" && printf \'%s %s\\n\' "$_si_v" "$_si_how" >"$_si_m.$$" && mv -f "$_si_m.$$" "$_si_m" || '
-            '{ rm -f "$_si_m.$$"; false; }; } 2>/dev/null'
+            f'{{ mkdir -p "$_si_d" && printf \'%s %s\\n\' "$_si_v" "$_si_how" >"{temp}" && mv -f "{temp}" "$_si_m" || '
+            f'{{ rm -f "{temp}"; false; }}; }} 2>/dev/null'
         )
+
+    def _fetch_now(self, temp: str = "$_si_m.$$") -> str:
+        """``FETCH`` in the foreground, writing the record through ``temp``: ``$_si_v`` and ``$_si_how`` are
+        cleared first, so afterwards ``$_si_v`` is the version learned (empty when it could not be) and
+        ``$_si_how`` is set only when it was downloaded. A release that runs but cannot be recorded is named
+        on standard error."""
+        unwritten = 'echo "stack-intel: could not write $_si_m; running stack-intel $_si_v without recording it" >&2'
+        return f'_si_v= _si_how=; {{ {self._fetch(temp)}; }} >/dev/null || [ -z "$_si_how" ] || {unwritten}'
 
     @property
     def refresh(self) -> str:
@@ -285,11 +305,7 @@ class Launcher:
         When the fetch downloads a release but cannot write the record, the release still runs, and a line on
         standard error names the record's path. uv's errors show on standard error."""
         probe = '"$@" --version >/dev/null 2>&1'
-        unwritten = 'echo "stack-intel: could not write $_si_m; running stack-intel $_si_v without recording it" >&2'
-        return (
-            f"_si_r=; {self.pick} && {probe} || {{ _si_r=$_si_v; _si_v= _si_how=; "
-            f'{{ {self.fetch}; }} >/dev/null || [ -z "$_si_how" ] || {unwritten}; {self.use} && {probe}; }}'
-        )
+        return f"_si_r=; {self.pick} && {probe} || {{ _si_r=$_si_v; {self._fetch_now()}; {self.use} && {probe}; }}"
 
     @staticmethod
     def _cannot_start(end: str) -> str:
@@ -340,13 +356,33 @@ class Launcher:
         command's, except when uv itself failed to start it (its first line, past uv's warnings, is uv's
         ``error:``; stack-intel never starts a line so): a fetch beside it can refresh uv's cached index page
         between the probe and the check. ``quiet``: the check's output is printed only when it fails, for a
-        command that prints a summary even when clean (``doc-check``)."""
+        command that prints a summary even when clean (``doc-check``).
+
+        Releases since 0.3.0rc7 print ``_CONFIG_REFUSED`` for every config error, but exit 2 alone also means
+        a check that could not run, and the recorded release may predate a key the config uses. So on exit 2
+        with that line anywhere in the output (the newer-release note can precede it), the newest release
+        decides: the check runs again with it when it is newer; the error stands when the lookup names the
+        recorded release; when the newest cannot be learned or downloaded the hook skips. The errors in
+        ``_UNCHANGEABLE`` never fetch."""
         first = "$(printf '%s\\n' \"$_si_out\" | sed -n '/^warning:/d; /^[[:space:]]*$/d; p; q')"
         shown = "printf '%s\\n' \"$_si_out\"; "
+        run = f'_si_out=$("$@" {args} 2>&1); _si_rc=$?; '
+        unchangeable = "|".join(f'2:*"{_CONFIG_REFUSED}{reason}"*' for reason in _UNCHANGEABLE)
+        skipped = (
+            f'echo "stack-intel: $_si_r, the recorded release, refuses {CONFIG_REL}, and the newest release, '
+            'which may read it, could not be learned or downloaded; skipped"; exit 0'
+        )
+        newest = (
+            f'case $_si_rc:$_si_out in {unchangeable}) ;; 2:*"{_CONFIG_REFUSED}"*) _si_r=$_si_v; '
+            f"{self._fetch_now('$_si_m.$$.fg')}; "
+            'if [ "$_si_v" = "$_si_r" ]; then :; '
+            f'elif [ -n "$_si_how" ]; then {self.use} && {{ {_NOTE}; {run}}}; '
+            f"else {shown}{skipped}; fi;; esac; "
+        )
         return (
             "command -v uvx >/dev/null 2>&1 || { echo 'stack-intel: uv is not installed (https://docs.astral.sh/uv/); "
             f"skipped'; exit 0; }}; {self.record}; {self.ready} || {{ {self._cannot_start('; skipped')}; exit 0; }}; "
-            f'{self.refresh}; {_NOTE}; _si_out=$("$@" {args} 2>&1); _si_rc=$?; '
+            f"{self.refresh}; {_NOTE}; {run}{newest}"
             f"{'[ $_si_rc -eq 0 ] && exit 0; ' + shown if quiet else '[ -z "$_si_out" ] || ' + shown + '[ $_si_rc -eq 0 ] && exit 0; '}"
             f'case {first} in error:*) echo "stack-intel: uv could not start stack-intel $_si_v; skipped"; exit 0;; esac; '
             "exit $_si_rc"
