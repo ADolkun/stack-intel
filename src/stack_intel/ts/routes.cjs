@@ -286,6 +286,8 @@ class RoutesAnalyzer {
     this.writtenProperties = null; // [{key, held}], built on first use
     this.rootNames = new WeakMap(); // aliasNames result -> the names it started from
     this.memberNameCache = new WeakMap(); // clientNames set -> the names that may be properties
+    this.aliasedDefaultCache = new Map(); // bare specifier -> whether it resolves to a file whose default is a module holder
+    this.importedModuleCache = new Map(); // directory, specifier and import kind -> the module when its default is a client
     this.writeTargetCache = new WeakMap(); // source file -> its assigned identifiers by name
     this.dynamicScopeFiles = new WeakMap(); // source file -> whether it has a direct `eval` or a `with`
     this.defaultClientCache = new WeakMap(); // clientNames set -> whether a module's default is a client
@@ -306,7 +308,6 @@ class RoutesAnalyzer {
     this.builderNames = await this.aliasNames(this.builderNames);
     await this.perFile((src) => this.walkClientCalls(src));
     await this.perFile((src) => this.walkClientReferences(src));
-    await this.perFile((src) => this.walkModuleEscapes(src));
     await this.perFile((src) => this.walkBuilderCalls(src));
     if (this.req.marker) await this.walkWebSockets();
   }
@@ -1054,6 +1055,12 @@ class RoutesAnalyzer {
   // The module a `.then` callback receives as its first parameter, for
   // `import("m").then((mod) => ...)`; null for any other parameter.
   async moduleOfThenParameter(param, depth) {
+    const call = this.thenCallOf(param);
+    return call ? this.moduleOf(unwrap(this.ts, call.expression).expression, depth) : null;
+  }
+
+  // The `x.then(...)` call whose first callback has `param` as its first parameter, or null.
+  thenCallOf(param) {
     const ts = this.ts;
     const fn = param.parent;
     if (!fn || fn.parameters[0] !== param || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return null;
@@ -1061,8 +1068,7 @@ class RoutesAnalyzer {
     const call = c && c.parent;
     if (!call || !ts.isCallExpression(call) || call.arguments[0] !== c.node) return null;
     const callee = unwrap(ts, call.expression);
-    if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "then") return null;
-    return this.moduleOf(callee.expression, depth);
+    return ts.isPropertyAccessExpression(callee) && callee.name.text === "then" ? call : null;
   }
 
   // A module specifier the checker did not resolve (`require()` in a .ts file
@@ -2266,7 +2272,9 @@ class RoutesAnalyzer {
     // Every client call has been read by now, so the references left to check
     // are known before the first is resolved, and are resolved together.
     const references = [];
+    const escapes = await this.moduleEscapesOf(src);
     walkNodes(this.ts, src.sf, (node) => {
+      if (escapes) escapes.visit(node);
       const name = this.referenceName(node);
       if (name === null || this.handledRefs.has(name) || !this.isValueReference(node)) return;
       const isDefault = name.text === "default" && this.isMemberAccess(name) && this.hasDefaultClient();
@@ -2276,47 +2284,113 @@ class RoutesAnalyzer {
     });
     await this.checker.prefetchSymbols(references);
     for (const node of references) await this.clientReferenceAt(node, src);
+    if (escapes) await this.reportModuleEscapes(src, escapes);
   }
 
   // A module whose default is a client is read as `m.default`, `m["default"]` or `{ default: f } = m` only where `m` is
   // proven to be it, so a module that is used any other way (passed on, stored, called, held by a `let`) is reported
   // where it escapes: a namespace, a `require()` or `import()` result, an `export * as ns` member, or a `.then`
   // parameter. Candidates are picked by their syntax before the checker is asked about any of them.
-  async walkModuleEscapes(src) {
-    if (src.isTest || !this.hasDefaultClient()) return;
+  // Called from the walk of walkClientReferences, so the file is read once: the collector sees every node, and
+  // reportModuleEscapes then resolves what it found. Null where the file can hold none.
+  async moduleEscapesOf(src) {
+    if (!this.hasDefaultClient()) return null;
     const ts = this.ts;
+    const { names } = this.moduleNames();
     const holders = [];
+    for (const statement of src.sf.statements) {
+      if (!ts.isImportDeclaration(statement) || !statement.importClause) continue;
+      const { name, namedBindings } = statement.importClause;
+      const specifier = statement.moduleSpecifier.text;
+      const add = (id, decl, kind) => holders.push({ name: id, decl, proven: true, module: () => this.importedModule(src.sf, specifier, kind, id) });
+      if (name && (await this.importsDefaultHolder(src.sf, specifier))) add(name, statement.importClause, "default");
+      if (namedBindings && ts.isNamespaceImport(namedBindings)) add(namedBindings.name, namedBindings, "*");
+      else if (namedBindings) for (const el of namedBindings.elements) if (names.has((el.propertyName || el.name).text)) add(el.name, el, (el.propertyName || el.name).text);
+    }
+    if (holders.length === 0 && !this.mayHoldModule(src.sf.text)) return null;
     const values = [];
     const copies = [];
-    walkNodes(ts, src.sf, (node) => {
-      if (ts.isNamespaceImport(node)) holders.push({ name: node.name, decl: node, module: () => this.moduleOf(node.name, 0) });
-      else if (ts.isImportSpecifier(node) && this.moduleNames().names.has((node.propertyName || node.name).text)) {
-        holders.push({ name: node.name, decl: node, module: () => this.moduleOf(node.name, 0) });
-      } else if (ts.isImportClause(node) && node.name && this.moduleNames().defaultBases.has(moduleBase(node.parent.moduleSpecifier.text))) {
-        holders.push({ name: node.name, decl: node, module: () => this.moduleOf(node.name, 0) });
-      } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+    // Where each imported holder is named, found in the same walk.
+    const occurrences = new Map(holders.map((h) => [h.name.text, []]));
+    const visit = (node) => {
+      if (ts.isIdentifier(node) && occurrences.has(node.text)) occurrences.get(node.text).push(node);
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
         const holder = { name: node.name, decl: node, module: () => this.moduleOf(node.initializer, 0) };
         if (this.isModuleValueShape(node.initializer, false)) holders.push(holder);
         else if (this.isModuleValueShape(node.initializer, true)) copies.push(holder);
-      } else if (ts.isParameter(node) && ts.isIdentifier(node.name)) {
+      } else if (ts.isParameter(node) && ts.isIdentifier(node.name) && this.thenCallOf(node)) {
         holders.push({ name: node.name, decl: node, module: () => this.moduleOfThenParameter(node, 0) });
       } else if ((ts.isCallExpression(node) || ts.isPropertyAccessExpression(node)) && this.isModuleValueShape(node, false)) values.push(node);
-    });
+    };
+    return { holders, values, copies, occurrences, visit };
+  }
+
+  async reportModuleEscapes(src, { holders, values, copies, occurrences }) {
+    const ts = this.ts;
     // A copy of another name (`const d2 = d`) is a holder only when that name is one, as far as the syntax shows.
-    const names = new Set(holders.map((h) => h.name.text));
+    const known = new Set(holders.map((h) => h.name.text));
     for (let grew = true; grew; ) {
       grew = false;
       for (const copy of copies) {
         const from = unwrap(ts, copy.decl.initializer);
-        if (ts.isIdentifier(from) && names.has(from.text) && !holders.includes(copy)) {
-          names.add(copy.name.text);
+        if (ts.isIdentifier(from) && known.has(from.text) && !holders.includes(copy)) {
+          known.add(copy.name.text);
           holders.push(copy);
           grew = true;
         }
       }
     }
-    for (const holder of holders) await this.reportHolderUses(src, holder);
+    for (const holder of holders) await this.reportHolderUses(src, holder, holder.proven ? occurrences.get(holder.name.text) : null);
     for (const value of values) await this.reportValueEscape(src, value);
+  }
+
+  // Whether `specifier` names a file whose default is a module holder. A relative path is matched by file name alone;
+  // a bare specifier that no declared package accounts for (a `paths` alias, a `baseUrl` path) is resolved with the
+  // program's own module resolution, once per specifier. A package import costs nothing.
+  async importsDefaultHolder(sf, specifier) {
+    const { defaultBases, defaultFiles } = this.moduleNames();
+    if (defaultFiles.size === 0) return false;
+    if (/^\.\.?(\/|$)/.test(specifier)) return defaultBases.has(moduleBase(specifier));
+    if (this.isPackageImport(specifier)) return false;
+    let found = this.aliasedDefaultCache.get(specifier);
+    if (found === undefined) {
+      found = this.compiler.resolveFileName(specifier, sf.fileName).then((file) => Boolean(file) && defaultFiles.has(this.canonical(file)));
+      this.aliasedDefaultCache.set(specifier, found);
+    }
+    return found;
+  }
+
+  // Whether a file's text holds something moduleEscapesOf picks up besides imports: a load call, or a member that
+  // some file exports as a module.
+  mayHoldModule(text) {
+    if (text.includes("import(") || text.includes("require(")) return true;
+    if (this.memberPattern === undefined) {
+      const { names } = this.moduleNames();
+      this.memberPattern = names.size === 0 ? null : new RegExp(`\\.(${[...names].map((n) => n.replace(/[$]/g, "\\$")).join("|")})\\b`);
+    }
+    return this.memberPattern !== null && this.memberPattern.test(text);
+  }
+
+  // Whether an identifier may be something other than a read of the binding its name means: a declaration, a key, a
+  // member name, an export specifier. These need the checker; any other occurrence is a read.
+  mayDeclare(id) {
+    const parent = id.parent;
+    return Boolean(parent) && (parent.name === id || parent.propertyName === id);
+  }
+
+  // The module an import binding holds and whether its default is a client, once per module and kind of import:
+  // returns the module only when it is a client. The same specifier from one directory names one file.
+  importedModule(sf, specifier, kind, id) {
+    const key = `${sf.fileName.replace(/[^/]*$/, "")}\0${specifier}\0${kind}`;
+    let found = this.importedModuleCache.get(key);
+    if (found === undefined) {
+      found = (async () => {
+        const moduleSym = await this.moduleOf(id, 0);
+        return moduleSym && (await this.clientExport(moduleSym, "default")) ? moduleSym : null;
+      })();
+      this.importedModuleCache.set(key, found);
+    }
+    return found;
   }
 
   // An `import()` or `require()` call, an `export * as ns` member read, or, as an initializer, an identifier,
@@ -2342,7 +2416,8 @@ class RoutesAnalyzer {
       const ts = this.ts;
       const names = new Set();
       const defaultBases = new Set();
-      this.moduleNameIndex = { names, defaultBases };
+      const defaultFiles = new Set();
+      this.moduleNameIndex = { names, defaultBases, defaultFiles };
       const isExport = (n) => (n.modifiers || []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
       let size = -1;
       while (size !== names.size + defaultBases.size) {
@@ -2350,6 +2425,10 @@ class RoutesAnalyzer {
         for (const src of this.sources) {
           const locals = new Set();
           const base = moduleBase(src.sf.fileName);
+          const addDefault = () => {
+            defaultBases.add(base);
+            defaultFiles.add(this.canonical(src.sf.fileName));
+          };
           for (const statement of src.sf.statements) {
             if (ts.isImportDeclaration(statement) && statement.importClause) {
               const { name, namedBindings } = statement.importClause;
@@ -2358,6 +2437,13 @@ class RoutesAnalyzer {
               else if (namedBindings) for (const el of namedBindings.elements) if (names.has((el.propertyName || el.name).text)) locals.add(el.name.text);
             } else if (ts.isExportDeclaration(statement) && statement.exportClause && ts.isNamespaceExport(statement.exportClause)) {
               names.add(statement.exportClause.name.text);
+            } else if (ts.isExportDeclaration(statement) && statement.moduleSpecifier && statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+              for (const el of statement.exportClause.elements) {
+                const imported = (el.propertyName || el.name).text;
+                if (!(imported === "default" ? defaultBases.has(moduleBase(statement.moduleSpecifier.text)) : names.has(imported))) continue;
+                if (el.name.text === "default") addDefault();
+                else names.add(el.name.text);
+              }
             }
           }
           for (const statement of src.sf.statements) {
@@ -2370,11 +2456,11 @@ class RoutesAnalyzer {
               }
             } else if (ts.isExportAssignment(statement)) {
               const e = unwrap(ts, statement.expression);
-              if (!statement.isExportEquals && ts.isIdentifier(e) && locals.has(e.text)) defaultBases.add(base);
+              if (!statement.isExportEquals && ts.isIdentifier(e) && locals.has(e.text)) addDefault();
             } else if (ts.isExportDeclaration(statement) && !statement.moduleSpecifier && statement.exportClause && ts.isNamedExports(statement.exportClause)) {
               for (const el of statement.exportClause.elements) {
                 if (!locals.has((el.propertyName || el.name).text)) continue;
-                if (el.name.text === "default") defaultBases.add(base);
+                if (el.name.text === "default") addDefault();
                 else names.add(el.name.text);
               }
             }
@@ -2385,18 +2471,22 @@ class RoutesAnalyzer {
     return this.moduleNameIndex;
   }
 
-  async reportHolderUses(src, { name, decl, module }) {
+  async reportHolderUses(src, { name, decl, module, proven }, occurrences) {
     const ts = this.ts;
     const moduleSym = await module();
-    if (!moduleSym || !(await this.clientExport(moduleSym, "default"))) return;
+    if (!moduleSym || (!proven && !(await this.clientExport(moduleSym, "default")))) return;
     // A `let` or `var` that is assigned again may hold another value by the time it is read, so even its member reads
     // are not followed.
     const fixed = !(await this.isRewritten(name, decl));
     const uses = [];
-    walkNodes(ts, src.sf, (node) => void (ts.isIdentifier(node) && node.text === name.text && node !== name && !(fixed && this.isNamespaceRead(node)) && uses.push(node)));
-    const own = await this.rawDeclOf(name);
+    const consider = (node) => void (node !== name && !(fixed && this.isNamespaceRead(node)) && uses.push(node));
+    if (occurrences) occurrences.forEach(consider);
+    else walkNodes(ts, src.sf, (node) => void (ts.isIdentifier(node) && node.text === name.text && consider(node)));
+    // An import binding is the only thing its name can mean unless the file declares the name again.
+    const shadowed = !occurrences || occurrences.some((o) => o !== name && this.mayDeclare(o));
+    const own = shadowed ? await this.rawDeclOf(name) : null;
     for (const use of uses) {
-      if ((await this.rawDeclOf(use)) === own) this.addUnresolved(src, use, name.text, "client_not_resolved");
+      if (!shadowed || (await this.rawDeclOf(use)) === own) this.addUnresolved(src, use, name.text, "client_not_resolved");
     }
   }
 
@@ -5000,7 +5090,6 @@ function variantJson(v) {
   };
 }
 
-// Whether an identifier is assigned: `x = v`, `x += v`, `x++`, `[x] = v`, `({ x } = v)`, `for (x of v)`.
 // The name a module goes by in an import path or a file name: `./lib/api.js` and `./lib/api/index.js` are both `api`.
 function moduleBase(path) {
   const parts = path.replace(/\.[cm]?[jt]sx?$/, "").split("/").filter((p) => p !== "" && p !== "." && p !== "..");
@@ -5008,6 +5097,7 @@ function moduleBase(path) {
   return parts[parts.length - 1] || "";
 }
 
+// Whether an identifier is assigned: `x = v`, `x += v`, `x++`, `[x] = v`, `({ x } = v)`, `for (x of v)`.
 function isWriteTarget(ts, id) {
   let node = id;
   let parent = node.parent;

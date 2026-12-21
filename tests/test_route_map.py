@@ -4609,6 +4609,69 @@ def test_a_namespace_exported_by_another_file_is_reported_where_the_importer_let
     assert _outcomes(scan, "app/use.js", 1)[1] == 0
 
 
+@pytest.mark.parametrize(
+    ("reexport", "use"),
+    [
+        ('export { default } from "./x.js";\n', 'import q from "../lib/re.js";\nexport const f = () => register(q);\n'),
+        (
+            'export { default as k } from "./x.js";\n',
+            'import { k } from "../lib/re.js";\nexport const f = () => register(k);\n',
+        ),
+        (
+            'export { default as k } from "./x.js";\n',
+            'import * as r from "../lib/re.js";\nexport const f = () => register(r.k);\n',
+        ),
+        (
+            'export { k as j } from "./re0.js";\n',
+            'import { j } from "../lib/re.js";\nexport const f = () => register(j);\n',
+        ),
+    ],
+)
+def test_a_default_re_exported_by_name_is_reported_where_the_importer_lets_it_escape(
+    scan_tree, reexport: str, use: str
+) -> None:
+    tree = {
+        **DEFAULT_LIB,
+        "lib/x.js": 'const m = await import("./rj.js");\nexport default m;\n',
+        "lib/re0.js": 'export { default as k } from "./x.js";\n',
+        "lib/re.js": reexport,
+        "app/use.js": use,
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.js", 2)[1] == 1
+    assert _outcomes(scan, "app/use.js", 1)[1] == 0
+
+
+ALIASED_TSCONFIG = json.dumps(
+    {
+        "compilerOptions": {
+            "module": "esnext",
+            "moduleResolution": "bundler",
+            "allowJs": True,
+            "paths": {"@holder": ["./lib/hold.js"], "@rjns": ["./lib/rj.js"]},
+        }
+    }
+)
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        'import h from "@holder";\nexport const f = () => register(h);\n',
+        'import * as ns from "@rjns";\nexport const f = () => register(ns);\n',
+    ],
+)
+def test_a_module_imported_through_a_path_alias_is_reported_where_it_escapes(scan_tree, use: str) -> None:
+    tree = {
+        **DEFAULT_LIB,
+        "tsconfig.json": ALIASED_TSCONFIG,
+        "lib/hold.js": 'const local = await import("./rj.js");\nexport default local;\n',
+        "app/use.js": use,
+    }
+    scan = scan_tree(tree, replace(FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.js", 2)[1] == 1
+
+
 def test_a_const_copy_of_a_namespace_is_read_once(scan_tree) -> None:
     use = 'import * as d from "../lib/rj.js";\nconst n = d;\nexport const f = () => n.default("/api/x");\n'
     scan = _default_scan(scan_tree, use)
