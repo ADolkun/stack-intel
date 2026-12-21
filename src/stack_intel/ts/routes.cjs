@@ -671,8 +671,10 @@ class RoutesAnalyzer {
       add(node.name.text, this.defaultKey(sf.fileName));
     } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && ts.isIdentifier(node.name)) {
       let declaration = node.parent;
-      while (declaration && !ts.isVariableDeclaration(declaration)) declaration = declaration.parent;
-      const exported = declaration !== undefined && this.isExportedDeclaration(declaration);
+      while (ts.isBindingElement(declaration) || ts.isObjectBindingPattern(declaration) || ts.isArrayBindingPattern(declaration)) {
+        declaration = declaration.parent;
+      }
+      const exported = ts.isVariableDeclaration(declaration) && this.isExportedDeclaration(declaration);
       add(nameText(ts, node.propertyName || node.name), node.name.text, false, exported);
     } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
       const exported = this.isExportedDeclaration(node);

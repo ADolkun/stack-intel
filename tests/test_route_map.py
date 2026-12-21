@@ -4166,6 +4166,16 @@ def test_a_member_of_a_response_named_like_a_client_alias_is_no_diagnostic(scan_
     assert scan.problems == []
 
 
+def test_a_destructured_parameter_of_an_exported_function_is_no_export(scan_tree) -> None:
+    use = (
+        'import { requestJson as json } from "../lib/request-json.js";\n'
+        "export const d = ({ json }) => json;\n"
+        'export const b = () => fetch("/api/users").then((r) => r.json());\n'
+    )
+    scan = _alias_scan(scan_tree, use)
+    assert not_resolved(scan) == []
+
+
 def test_a_member_of_an_untyped_value_may_be_the_client(scan_tree) -> None:
     use = (
         'import { requestJson as json } from "../lib/request-json.js";\n'
