@@ -10,7 +10,9 @@ Every call is logged to ``$UVX_LOG``. ``FAILS`` makes every call fail with ``$FA
 every offline one, ``LOCKED_FAILS`` the newest release's locked set, as a refused or yanked pin does (with ``$LOCKED_MESSAGE``), and
 ``LOCKED_NETWORK_FAILS`` every online locked call, as a dropped connection does (with no message under
 ``FAIL_QUIETLY``), and ``STALE_PAGE`` every online call for the newest release, as uv's cached index page from
-before it was published does, until a call with ``--refresh-package`` reads the page again. ``SLEEP`` makes every call (``uv``'s too) take that many seconds, as a cold download does.
+before it was published does, until a call with ``--refresh-package`` reads the page again. ``REFUSES`` (space-separated versions) makes any command but ``--version`` of those releases print ``$REFUSAL``
+(default ``REFUSAL``) on standard error and exit ``$REFUSE_EXIT`` (default 2), as a release does for a config it cannot read.
+``SLEEP`` makes every call (``uv``'s too) take that many seconds, as a cold download does.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from pathlib import Path
 from stack_intel import launcher
 
 NEWEST = "1.0.1"
+REFUSAL = "stack-intel: .stack-intel/config.toml: unknown key 'home_paths' in [docs]"
 
 SCRIPT = r"""#!/bin/sh
 echo "$*" >> "$UVX_LOG"
@@ -59,7 +62,8 @@ else
 fi
 case " $* " in
   *" --version "*) echo "stack-intel $v";;
-  *) echo "ran $kind $v: $*"; exit "${CHECK_EXIT:-0}";;
+  *) [ -z "$REFUSES" ] || case " $REFUSES " in *" $v "*) printf '%s\n' "${REFUSAL:-__REFUSAL__}" >&2; exit "${REFUSE_EXIT:-2}";; esac
+    echo "ran $kind $v: $*"; exit "${CHECK_EXIT:-0}";;
 esac
 """
 
@@ -82,7 +86,7 @@ def learn_call(python: str = "3.14") -> str:
 def install(bin_dir: Path) -> Path:
     """The fake as ``bin_dir/uvx`` and ``bin_dir/uv``; returns ``bin_dir``."""
     bin_dir.mkdir(parents=True, exist_ok=True)
-    for name, script in (("uvx", SCRIPT), ("uv", UV_SCRIPT)):
+    for name, script in (("uvx", SCRIPT.replace("__REFUSAL__", REFUSAL)), ("uv", UV_SCRIPT)):
         (bin_dir / name).write_text(script, encoding="utf-8")
         (bin_dir / name).chmod(0o755)
     return bin_dir

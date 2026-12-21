@@ -19,7 +19,7 @@ from fixture_repo import hermetic_git, write
 from init_repos import committed_repo, flat, scratch_repo, snapshot
 from packaging.specifiers import SpecifierSet
 
-from stack_intel import launcher, repo_init, repo_wiring, ts_bridge
+from stack_intel import cli, launcher, repo_init, repo_wiring, ts_bridge
 from stack_intel.config import CONFIG_REL, parse_config
 from stack_intel.init_text import Item, docs_url
 from stack_intel.launcher import Launcher
@@ -758,6 +758,150 @@ def test_a_git_hook_exits_with_the_checks_own_code(fake_uvx: Path, tmp_path: Pat
         assert out.stdout == (
             "ran locked 1.0.1: --offline -p 3.14 stack-intel[locked]==1.0.1 doc-check\n" if shown else ""
         )
+
+
+SKIPPED_100 = (
+    "stack-intel: 1.0.0, the recorded release, refuses .stack-intel/config.toml, and the newest release, "
+    "which may read it, could not be learned or downloaded; skipped\n"
+)
+REFUSED = fake_uvx_script.REFUSAL + "\n"
+CHECK_101 = "--offline -p 3.14 stack-intel[locked]==1.0.1 doc-check"
+
+
+def refusing(tmp_path: Path, record: str, cached: str, **env: str) -> dict[str, str]:
+    """A record, a cached release and the environment of a recorded release that refuses the config."""
+    write(tmp_path / "cache" / "latest-3.14", f"{record}\n")
+    fake_uvx_script.cache(tmp_path / "uvx.log", cached)
+    return env
+
+
+def doc_checks(tmp_path: Path) -> list[str]:
+    return [call for call in fake_uvx_script.calls(tmp_path / "uvx.log") if call.endswith(" doc-check")]
+
+
+@pytest.mark.parametrize("quiet", [False, True], ids=["doc-impact", "doc-check"])
+class TestAGitHookWhenTheRecordedReleaseRefusesTheConfig:
+    def test_it_fetches_the_newest_and_runs_the_check_again_with_it(
+        self, fake_uvx: Path, tmp_path: Path, quiet: bool
+    ) -> None:
+        env = refusing(tmp_path, "1.0.0 locked", "locked-1.0.0", REFUSES="1.0.0")
+        out = sh(L.git_hook("doc-check", quiet=quiet), fake_uvx, tmp_path, **env)
+        assert out.returncode == 0
+        assert out.stdout == ("" if quiet else f"ran locked 1.0.1: {CHECK_101}\n")
+        assert CHECK_101 in doc_checks(tmp_path)
+        assert (tmp_path / "cache" / "latest-3.14").read_text() == "1.0.1 locked\n"
+        second = tmp_path / "second"
+        second.mkdir()
+        env = refusing(second, "1.0.0 locked", "locked-1.0.0", REFUSES="1.0.0")
+        failing = sh(L.git_hook("doc-check", quiet=quiet), fake_uvx, second, **env, CHECK_EXIT="1")
+        assert (failing.returncode, failing.stdout) == (1, f"ran locked 1.0.1: {CHECK_101}\n")
+        assert CHECK_101 in doc_checks(second)
+
+    @pytest.mark.parametrize(
+        "broken",
+        [{"UV_OFFLINE": "1"}, {"LEARN_FAILS": "1"}, {"LOCKED_NETWORK_FAILS": "1"}],
+        ids=["offline", "lookup-fails", "download-fails"],
+    )
+    def test_it_skips_when_the_newest_cannot_be_learned_or_downloaded(
+        self, fake_uvx: Path, tmp_path: Path, quiet: bool, broken: dict[str, str]
+    ) -> None:
+        env = refusing(tmp_path, "1.0.0 locked", "locked-1.0.0", REFUSES="1.0.0", **broken)
+        out = sh(L.git_hook("doc-check", quiet=quiet), fake_uvx, tmp_path, **env)
+        assert (out.returncode, out.stdout) == (0, REFUSED + SKIPPED_100)
+        assert (tmp_path / "cache" / "latest-3.14").read_text() == "1.0.0 locked\n"
+        assert CHECK_101 not in doc_checks(tmp_path)
+
+    def test_it_keeps_the_error_when_the_lookup_names_the_recorded_release(
+        self, fake_uvx: Path, tmp_path: Path, quiet: bool
+    ) -> None:
+        env = refusing(tmp_path, "1.0.1 locked", "locked-1.0.1", REFUSES="1.0.1")
+        out = sh(L.git_hook("doc-check", quiet=quiet), fake_uvx, tmp_path, **env)
+        assert (out.returncode, out.stdout) == (2, REFUSED)
+        assert len(doc_checks(tmp_path)) == 1
+
+    def test_it_keeps_the_error_when_the_download_fails_but_the_lookup_names_the_recorded_release(
+        self, fake_uvx: Path, tmp_path: Path, quiet: bool
+    ) -> None:
+        env = refusing(tmp_path, "1.0.1 locked", "locked-1.0.1", REFUSES="1.0.1", LOCKED_NETWORK_FAILS="1")
+        out = sh(L.git_hook("doc-check", quiet=quiet), fake_uvx, tmp_path, **env)
+        assert (out.returncode, out.stdout) == (2, REFUSED)
+
+    def test_it_fails_when_the_newest_refuses_it_too(self, fake_uvx: Path, tmp_path: Path, quiet: bool) -> None:
+        env = refusing(tmp_path, "1.0.0 locked", "locked-1.0.0", REFUSES="1.0.0 1.0.1")
+        out = sh(L.git_hook("doc-check", quiet=quiet), fake_uvx, tmp_path, **env)
+        assert (out.returncode, out.stdout) == (2, REFUSED)
+        assert CHECK_101 in doc_checks(tmp_path)
+        assert (tmp_path / "cache" / "latest-3.14").read_text() == "1.0.1 locked\n"
+
+    def test_exit_2_without_the_config_line_fetches_nothing(self, fake_uvx: Path, tmp_path: Path, quiet: bool) -> None:
+        env = refusing(tmp_path, "1.0.0 locked", "locked-1.0.0", CHECK_EXIT="2")
+        out = sh(L.git_hook("doc-check", quiet=quiet), fake_uvx, tmp_path, **env)
+        assert (out.returncode, out.stdout) == (
+            2,
+            "ran locked 1.0.0: --offline -p 3.14 stack-intel[locked]==1.0.0 doc-check\n",
+        )
+        assert len(doc_checks(tmp_path)) == 1
+
+    def test_another_exit_code_with_the_config_line_fetches_nothing(
+        self, fake_uvx: Path, tmp_path: Path, quiet: bool
+    ) -> None:
+        env = refusing(tmp_path, "1.0.0 locked", "locked-1.0.0", REFUSES="1.0.0", REFUSE_EXIT="1")
+        out = sh(L.git_hook("doc-check", quiet=quiet), fake_uvx, tmp_path, **env)
+        assert (out.returncode, out.stdout) == (1, REFUSED)
+        assert CHECK_101 not in doc_checks(tmp_path)
+
+    def test_it_runs_the_newest_unlocked_when_its_locked_set_cannot_be_installed(
+        self, fake_uvx: Path, tmp_path: Path, quiet: bool
+    ) -> None:
+        env = refusing(tmp_path, "1.0.0 locked", "locked-1.0.0", REFUSES="1.0.0", LOCKED_FAILS="1")
+        out = sh(L.git_hook("doc-check", quiet=quiet), fake_uvx, tmp_path, **env)
+        assert out.returncode == 0
+        assert out.stdout == ("" if quiet else "ran unlocked 1.0.1: --offline -p 3.14 stack-intel==1.0.1 doc-check\n")
+        assert NOTE_101 in out.stderr
+        assert (tmp_path / "cache" / "latest-3.14").read_text() == "1.0.1 unlocked\n"
+
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "invalid TOML: Expected '=' after a key in a key/value pair (at line 3, column 5)",
+            "the config is not UTF-8 ('utf-8' codec can't decode byte 0xff in position 0: invalid start byte)",
+            "cannot read the config (PermissionError: [Errno 13] Permission denied)",
+            "there is none in this repository; run uvx stack-intel@latest init to set it up "
+            "(--dry-run shows what it would write)",
+        ],
+        ids=["toml", "utf8", "unreadable", "none"],
+    )
+    @pytest.mark.parametrize("broken", [{}, {"UV_OFFLINE": "1"}], ids=["online", "offline"])
+    def test_an_error_no_release_can_change_fails_at_once(
+        self, fake_uvx: Path, tmp_path: Path, quiet: bool, reason: str, broken: dict[str, str]
+    ) -> None:
+        message = f"{launcher._CONFIG_REFUSED}{reason}"
+        env = refusing(tmp_path, "1.0.0 locked", "locked-1.0.0", REFUSES="1.0.0", REFUSAL=message, **broken)
+        out = sh(L.git_hook("doc-check", quiet=quiet), fake_uvx, tmp_path, **env)
+        assert (out.returncode, out.stdout) == (2, message + "\n")
+        assert CHECK_101 not in doc_checks(tmp_path)
+
+
+def test_the_clause_writes_its_record_through_a_temp_file_of_its_own() -> None:
+    """``REFRESH`` runs detached, where ``$$`` is still this shell's, so a fetch of the same name would collide."""
+    line = L.git_hook("doc-check")
+    assert line.count('>"$_si_m.$$.fg" ') == 1
+    assert line.count('>"$_si_m.$$" ') == 2, "the readiness fetch and REFRESH"
+
+
+@pytest.mark.parametrize("command", ["doc-check", "doc-impact --staged --fail-on-broken"])
+@pytest.mark.parametrize(
+    ("config", "reason"),
+    [('[docs]\nscope = ["README.md"]\nnot_a_key = 1\n', ""), ("[docs", "invalid TOML: ")],
+    ids=["unknown-key", "invalid-toml"],
+)
+def test_the_cli_prints_the_line_a_git_hook_matches(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str, config: str, reason: str
+) -> None:
+    repo = tmp_path / "repo"
+    write(repo / CONFIG_REL, config)
+    assert cli.main([*command.split()[:1], "--repo-root", str(repo), *command.split()[1:]]) == 2
+    assert capsys.readouterr().err.startswith(launcher._CONFIG_REFUSED + reason)
 
 
 # ── The proof and the release ────────────────────────────────────────────
