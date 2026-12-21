@@ -2286,6 +2286,8 @@ class RoutesAnalyzer {
       if (ts.isNamespaceImport(node)) holders.push({ name: node.name, decl: node, module: () => this.moduleOf(node.name, 0) });
       else if (ts.isImportSpecifier(node) && this.exportedModuleNames().has((node.propertyName || node.name).text)) {
         holders.push({ name: node.name, decl: node, module: () => this.moduleOf(node.name, 0) });
+      } else if (ts.isImportClause(node) && node.name && this.exportedModuleNames().has("default")) {
+        holders.push({ name: node.name, decl: node, module: () => this.moduleOf(node.name, 0) });
       } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
         const holder = { name: node.name, decl: node, module: () => this.moduleOf(node.initializer, 0) };
         if (this.isModuleValueShape(node.initializer, false)) holders.push(holder);
@@ -2325,16 +2327,29 @@ class RoutesAnalyzer {
     return orIdentifier && ts.isIdentifier(e);
   }
 
-  // The names some file exports as a constant holding a module (`export const m = await import("./x")`).
+  // The names some file exports as a constant holding a module (`export const m = await import("./x")`,
+  // `export { m as n }`, and `default` for `export default m`).
   exportedModuleNames() {
     if (this.moduleHolderExports === undefined) {
       const ts = this.ts;
-      this.moduleHolderExports = new Set();
+      const exported = new Set();
+      this.moduleHolderExports = exported;
       for (const src of this.sources) {
+        const locals = new Set();
+        const isExport = (n) => (n.modifiers || []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
         for (const statement of src.sf.statements) {
-          if (!ts.isVariableStatement(statement) || !(statement.modifiers || []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
+          if (!ts.isVariableStatement(statement)) continue;
           for (const d of statement.declarationList.declarations) {
-            if (ts.isIdentifier(d.name) && d.initializer && this.isModuleValueShape(d.initializer, false)) this.moduleHolderExports.add(d.name.text);
+            if (!ts.isIdentifier(d.name) || !d.initializer || !this.isModuleValueShape(d.initializer, false)) continue;
+            locals.add(d.name.text);
+            if (isExport(statement)) exported.add(d.name.text);
+          }
+        }
+        for (const statement of src.sf.statements) {
+          if (ts.isExportAssignment(statement) && !statement.isExportEquals && ts.isIdentifier(unwrap(ts, statement.expression)) && locals.has(unwrap(ts, statement.expression).text)) {
+            exported.add("default");
+          } else if (ts.isExportDeclaration(statement) && !statement.moduleSpecifier && statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+            for (const n of statement.exportClause.elements) if (locals.has((n.propertyName || n.name).text)) exported.add(n.name.text);
           }
         }
       }

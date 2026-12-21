@@ -4550,6 +4550,32 @@ def test_a_module_held_by_an_imported_constant_is_reported_where_it_escapes(scan
     assert sum(_outcomes(scan, "app/use.js", n)[1] for n in range(1, last)) == 0
 
 
+@pytest.mark.parametrize(
+    ("lib", "use"),
+    [
+        (
+            'const local = await import("./rj.js");\nexport { local };\n',
+            'import { local } from "../lib/x.js";\nexport const f = () => register(local);\n',
+        ),
+        (
+            'const local = await import("./rj.js");\nexport { local as X };\n',
+            'import { X } from "../lib/x.js";\nexport const f = () => register(X);\n',
+        ),
+        (
+            'const local = require("./rj.js");\nexport default local;\n',
+            'import X from "../lib/x.js";\nexport const f = () => register(X);\n',
+        ),
+    ],
+)
+def test_a_module_exported_by_a_listed_or_default_export_is_reported_where_the_importer_lets_it_escape(
+    scan_tree, lib: str, use: str
+) -> None:
+    tree = {**DEFAULT_LIB, "lib/x.js": lib, "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.js", 2)[1] == 1
+    assert _outcomes(scan, "app/use.js", 1)[1] == 0
+
+
 def test_a_const_copy_of_a_namespace_is_read_once(scan_tree) -> None:
     use = 'import * as d from "../lib/rj.js";\nconst n = d;\nexport const f = () => n.default("/api/x");\n'
     scan = _default_scan(scan_tree, use)
