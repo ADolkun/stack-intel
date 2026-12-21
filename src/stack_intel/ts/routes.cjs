@@ -286,6 +286,7 @@ class RoutesAnalyzer {
     this.writtenProperties = null; // [{key, held}], built on first use
     this.rootNames = new WeakMap(); // aliasNames result -> the names it started from
     this.memberNameCache = new WeakMap(); // clientNames set -> the names that may be properties
+    this.defaultClientCache = new WeakMap(); // clientNames set -> whether a module's default is a client
     this.failedFiles = new Set(); // files already reported by perFile
     this.baseClientFns = new Set(); // functions of the configured clients, while wrappers are proposed
     this.shiftedSpecs = new Map(); // global spec -> the spec of its `.call(thisArg, ...)`
@@ -303,6 +304,7 @@ class RoutesAnalyzer {
     this.builderNames = await this.aliasNames(this.builderNames);
     await this.perFile((src) => this.walkClientCalls(src));
     await this.perFile((src) => this.walkClientReferences(src));
+    await this.perFile((src) => this.walkModuleEscapes(src));
     await this.perFile((src) => this.walkBuilderCalls(src));
     if (this.req.marker) await this.walkWebSockets();
   }
@@ -594,6 +596,16 @@ class RoutesAnalyzer {
     return members.has(ANY_PROPERTY) || members.has(name);
   }
 
+  // `x.default` names no client unless some module's default is one, and then only where `x` is proven to be that module.
+  hasDefaultClient() {
+    let has = this.defaultClientCache.get(this.clientNames);
+    if (has === undefined) {
+      has = [...this.clientNames].some((n) => n.startsWith("default:"));
+      this.defaultClientCache.set(this.clientNames, has);
+    }
+    return has;
+  }
+
   propertyNames(names) {
     const members = new Set(this.rootNames.get(names));
     for (const edge of this.renameEdges) if (edge.exported && names.has(edge.from)) members.add(edge.to);
@@ -640,8 +652,6 @@ class RoutesAnalyzer {
     for (const src of this.sources) {
       await this.guarded(src, () => walkNodesAsync(this.ts, src.sf, (node) => this.renameEdgesOf(node, src.sf, edges)));
     }
-    // A namespace reads a module's default as its member `default`.
-    for (const edge of [...edges]) if (edge.to.startsWith("default:")) edges.push({ from: edge.to, to: "default", wrapper: false, exported: true });
     return edges;
   }
 
@@ -681,7 +691,12 @@ class RoutesAnalyzer {
         declaration = declaration.parent;
       }
       const exported = ts.isVariableDeclaration(declaration) && this.isExportedDeclaration(declaration);
-      add(nameText(ts, node.propertyName || node.name), node.name.text, false, exported);
+      const key = nameText(ts, node.propertyName || node.name);
+      if (key === "default") {
+        const source = node.parent.parent === declaration ? (ts.isParameter(declaration) ? declaration : declaration.initializer) : null;
+        return source ? this.moduleDefaultEdge(source, node.name.text, (from, to) => add(from, to, false, exported)) : undefined;
+      }
+      add(key, node.name.text, false, exported);
     } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
       const exported = this.isExportedDeclaration(node);
       return this.variableEdges(unwrap(ts, node.initializer), node.name.text, (from, to, wrapper) => add(from, to, wrapper, exported));
@@ -715,11 +730,21 @@ class RoutesAnalyzer {
     add(from, to, false, ts.isExportSpecifier(node));
   }
 
+  // `x.default`, `x["default"]` and `{ default: g } = x` read a module's default only where `x` is that module.
+  async moduleDefaultEdge(source, to, add) {
+    const moduleSym = this.ts.isParameter(source) ? await this.moduleOfThenParameter(source, 0) : await this.moduleOf(source, 0);
+    const file = moduleSym && (await moduleSym.declarationNodes())[0];
+    if (file) add(this.defaultKey(file.fileName), to);
+  }
+
   variableEdges(init, to, add) {
     const ts = this.ts;
     if (ts.isIdentifier(init)) add(init.text, to);
-    else if (ts.isPropertyAccessExpression(init)) add(init.name.text, to);
-    else if (ts.isElementAccessExpression(init)) add(nameText(ts, unwrap(ts, init.argumentExpression)), to);
+    else if (ts.isPropertyAccessExpression(init) || ts.isElementAccessExpression(init)) {
+      const name = ts.isPropertyAccessExpression(init) ? init.name.text : nameText(ts, unwrap(ts, init.argumentExpression));
+      if (name === "default") return this.moduleDefaultEdge(init.expression, to, add);
+      add(name, to);
+    }
     else if (ts.isCallExpression(init) && init.arguments.length > 0) return this.wrapperEdges(init, to, add);
     return undefined;
   }
@@ -880,7 +905,9 @@ class RoutesAnalyzer {
   async clientOf(expr, depth = 0) {
     const ts = this.ts;
     const nameNode = this.calleeName(expr);
-    if (!nameNode || depth > 8 || !this.clientNames.has(nameNode.text)) return null;
+    if (!nameNode || depth > 8) return null;
+    if (nameNode.text === "default" && this.isMemberAccess(nameNode)) return this.clientOfDefaultMember(expr, depth);
+    if (!this.clientNames.has(nameNode.text)) return null;
     if (this.isMemberAccess(nameNode) && !this.mayBeProperty(nameNode.text)) return null;
     const decls = await this.declsOf(nameNode);
     const direct = await this.clientOfExported(decls, depth);
@@ -904,6 +931,13 @@ class RoutesAnalyzer {
       return this.clientOf(d.initializer, depth + 1);
     }
     return null;
+  }
+
+  async clientOfDefaultMember(expr, depth) {
+    const access = unwrap(this.ts, expr);
+    if (!this.hasDefaultClient() || !access.expression) return null;
+    const moduleSym = await this.moduleOf(access.expression, depth + 1);
+    return moduleSym ? this.clientExport(moduleSym, "default", depth + 1) : null;
   }
 
   // The classes a receiver expression may be an instance of, as written: `new K()`, a conditional or `||`/`??` of
@@ -1014,13 +1048,16 @@ class RoutesAnalyzer {
     return this.clientOfSymbol((await this.exportedSymbols(moduleSym)).find((s) => s.name === name), depth);
   }
 
-  // The client a symbol (through aliases) declares, or holds as a destructured binding; null when none.
+  // The client a symbol (through aliases) declares, or holds as a destructured binding or a const alias; null when none.
   async clientOfSymbol(sym, depth = 0) {
     const target = sym && (await this.resolveAlias(sym));
     const decls = target ? await target.declarationNodes() : [];
     const exported = await this.clientOfExported(decls, depth);
-    if (exported || !decls[0] || !this.ts.isBindingElement(decls[0])) return exported;
-    return this.clientOfBinding(decls[0], depth + 1);
+    const d = decls[0];
+    if (exported || !d) return exported;
+    if (this.ts.isBindingElement(d)) return this.clientOfBinding(d, depth + 1);
+    if (this.isConstDeclaration(d) && d.initializer && this.ts.isIdentifier(d.name)) return this.clientOf(d.initializer, depth + 1);
+    return null;
   }
 
   // clientOfDecls, and a CommonJS `module.exports = { apiJson }` too, which exports the function through a property
@@ -1047,7 +1084,7 @@ class RoutesAnalyzer {
   isOnlyModuleExports(object) {
     const ts = this.ts;
     const parent = object.parent;
-    if (!parent || !ts.isBinaryExpression(parent) || parent.right !== object || parent.operatorToken.kind !== ts.SyntaxKind.EqualsToken) {
+    if (!parent || !ts.isBinaryExpression(parent) || parent.right !== object || parent.operatorToken.kind !== ts.SyntaxKind.EqualsToken || !ts.isExpressionStatement(parent.parent)) {
       return false;
     }
     const sf = object.getSourceFile();
@@ -1090,21 +1127,30 @@ class RoutesAnalyzer {
     } while (holder && ts.isBindingElement(holder));
     if (!holder) return null;
     const key = path[path.length - 1];
-    if (!this.mayBeProperty(key)) return null;
+    if (key !== "default" && !this.mayBeProperty(key)) return null;
+    if (!this.isConstBinding(holder)) return UNRESOLVED;
     if (ts.isParameter(holder)) {
       // A destructured parameter: the module of a `.then` callback, else a
       // value the analysis cannot see, which may be the client.
       const moduleSym = path.length === 1 ? await this.moduleOfThenParameter(holder, depth) : null;
-      return moduleSym ? this.clientExport(moduleSym, key, depth + 1) : UNRESOLVED;
+      return moduleSym ? this.clientExport(moduleSym, key, depth + 1) : key === "default" ? null : UNRESOLVED;
     }
     if (!ts.isVariableDeclaration(holder) || !holder.initializer) return null;
     if (path.length > 1) return this.clientAtPath(holder.initializer, path, depth + 1);
     const moduleSym = await this.moduleOf(holder.initializer, depth);
-    return moduleSym ? this.clientExport(moduleSym, key, depth + 1) : this.clientOfProperty(holder.initializer, key);
+    if (moduleSym) return this.clientExport(moduleSym, key, depth + 1);
+    return key === "default" ? null : this.clientOfProperty(holder.initializer, key, depth + 1);
   }
 
-  // The client at `path` of a value, followed through object literals, consts and modules; a value or key the
-  // analysis cannot follow may hold it.
+  // A binding no later write can change: a `let` or `var` may be assigned another value.
+  isConstBinding(holder) {
+    const ts = this.ts;
+    if (!ts.isVariableDeclaration(holder)) return true;
+    return ts.isVariableDeclarationList(holder.parent) && (holder.parent.flags & ts.NodeFlags.Const) !== 0;
+  }
+
+  // The client at `path` of a value, followed through inline object literals and modules; anything else, a const
+  // included, may have changed since it was written, and may hold it.
   async clientAtPath(expr, path, depth) {
     const ts = this.ts;
     if (depth > 8) return UNRESOLVED;
@@ -1121,24 +1167,20 @@ class RoutesAnalyzer {
       }
       if (!found) return null;
       const value = ts.isShorthandPropertyAssignment(found) ? found.name : ts.isPropertyAssignment(found) ? found.initializer : null;
-      if (!value) return UNRESOLVED;
+      if (!value) return null;
       return rest.length === 0 ? this.clientOf(value, depth + 1) : this.clientAtPath(value, rest, depth + 1);
     }
-    if (ts.isIdentifier(e)) {
-      const d = (await this.declsOf(e))[0];
-      if (d && this.isConstDeclaration(d) && d.initializer && ts.isIdentifier(d.name)) return this.clientAtPath(d.initializer, path, depth + 1);
-    }
-    return rest.length === 0 ? this.clientOfProperty(e, key) : UNRESOLVED;
+    return UNRESOLVED;
   }
 
   // The client held in property `name` of a value, by its type. An unknown
   // type may hold the client.
-  async clientOfProperty(value, name) {
+  async clientOfProperty(value, name, depth) {
     const ts = this.ts;
     if (isJavaScriptFile(value)) return UNRESOLVED;
     const type = await this.checker.getTypeAtLocation(value);
     const prop = type && (await type.getProperty(name));
-    if (prop) return this.clientOfSymbol(prop);
+    if (prop) return this.clientOfSymbol(prop, depth);
     return type && type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) ? UNRESOLVED : null;
   }
 
@@ -2141,19 +2183,60 @@ class RoutesAnalyzer {
     const references = [];
     walkNodes(this.ts, src.sf, (node) => {
       const name = this.referenceName(node);
-      if (name === null || !this.clientNames.has(name.text) || this.handledRefs.has(name) || !this.isValueReference(node)) return;
-      if (this.isMemberAccess(name) && !this.mayBeProperty(name.text)) return;
+      if (name === null || this.handledRefs.has(name) || !this.isValueReference(node)) return;
+      const isDefault = name.text === "default" && this.isMemberAccess(name) && this.hasDefaultClient();
+      if (!isDefault && !this.clientNames.has(name.text)) return;
+      if (!isDefault && this.isMemberAccess(name) && !this.mayBeProperty(name.text)) return;
       references.push(node);
     });
     await this.checker.prefetchSymbols(references);
     for (const node of references) await this.clientReferenceAt(node, src);
   }
 
+  // A module whose default is a client is read as `m.default`, `m["default"]` or `{ default: f } = m` only where `m` is
+  // proven to be it, so a namespace, `require()` result or `.then` parameter of such a module that is used any other
+  // way (passed on, stored, called) is reported where it escapes.
+  async walkModuleEscapes(src) {
+    if (src.isTest || !this.hasDefaultClient()) return;
+    const ts = this.ts;
+    const holders = [];
+    walkNodes(ts, src.sf, (node) => {
+      if (ts.isNamespaceImport(node)) holders.push(node.name);
+      else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) holders.push(node.name);
+      else if (ts.isParameter(node) && ts.isIdentifier(node.name) && node.parent.parameters[0] === node) holders.push(node.name);
+    });
+    for (const name of holders) {
+      const moduleSym = await this.moduleOf(name, 0);
+      if (!moduleSym || !(await this.clientExport(moduleSym, "default"))) continue;
+      const decl = await this.rawDeclOf(name);
+      const uses = [];
+      walkNodes(ts, src.sf, (node) => void (ts.isIdentifier(node) && node.text === name.text && node !== name && !this.isNamespaceRead(node) && uses.push(node)));
+      for (const use of uses) {
+        if ((await this.rawDeclOf(use)) === decl) this.addUnresolved(src, use, name.text, "client_not_resolved");
+      }
+    }
+  }
+
+  async rawDeclOf(id) {
+    const sym = await this.checker.getSymbolAtLocation(id);
+    return sym ? (await sym.declarationNodes())[0] : null;
+  }
+
+  // `m.name`, `m["name"]` and `const { a } = m` read members of the module, which are resolved on their own.
+  isNamespaceRead(id) {
+    const ts = this.ts;
+    const parent = id.parent;
+    if (ts.isPropertyAccessExpression(parent)) return parent.expression === id;
+    if (ts.isElementAccessExpression(parent)) return parent.expression === id && ts.isStringLiteralLike(unwrap(ts, parent.argumentExpression));
+    if (ts.isVariableDeclaration(parent)) return parent.initializer === id && ts.isObjectBindingPattern(parent.name);
+    return ts.isTypeNode(parent) || ts.isTypeQueryNode(parent) || ts.isImportClause(parent) || ts.isNamespaceImport(parent);
+  }
+
   async clientReferenceAt(node, src) {
     const name = this.referenceName(node);
     // `a.#f` names its member through the access; a callee name resolves on its own.
     const target = this.ts.isPrivateIdentifier(node) ? node.parent : node;
-    const spec = await this.clientOf(target);
+    const spec = await this.clientOf(this.isMemberAccess(node) ? node.parent : target);
     if (!spec || this.insideDeclarations(node, this.clientByDecl) || this.isModuleExportsBinding(node)) return;
     // `const f = api.get` names a request member, not the instance, so `f`
     // is not followed: the reference itself is what is reported.

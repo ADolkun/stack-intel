@@ -4312,21 +4312,62 @@ def test_a_client_destructured_from_the_namespace_of_a_destructured_alias_export
     assert _outcomes(scan, "app/use.js", line) == (["/api/x"], 0)
 
 
-NESTED_EXPORT_LIBS = {
-    "object": 'import * as rj from "./request-json.js";\nexport const { inner: { requestJson: json } } = { inner: rj };\n',
-    "const object": 'import * as rj from "./request-json.js";\nconst o = { inner: rj };\nexport const { inner: { requestJson: json } } = o;\n',
-}
+NESTED_USE = 'import { json } from "../lib/api.js";\nexport const f = () => json("/api/x");\n'
+NESTED_RJ = 'import * as rj from "./request-json.js";\n'
 
 
-@pytest.mark.parametrize("lib", NESTED_EXPORT_LIBS)
-def test_a_client_exported_through_a_nested_destructuring_is_a_row(scan_tree, lib: str) -> None:
-    tree = {
-        "lib/request-json.js": ALIAS_REQUEST_JSON,
-        "lib/api.js": NESTED_EXPORT_LIBS[lib],
-        "app/use.js": 'import { json } from "../lib/api.js";\nexport const f = () => json("/api/x");\n',
-    }
-    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+def _nested_scan(scan_tree, lib: str, use: str = NESTED_USE):
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/api.js": lib, "app/use.js": use}
+    return scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+
+
+def test_a_client_exported_through_a_nested_destructuring_is_a_row(scan_tree) -> None:
+    scan = _nested_scan(scan_tree, NESTED_RJ + "export const { inner: { requestJson: json } } = { inner: rj };\n")
     assert _outcomes(scan, "app/use.js", 2) == (["/api/x"], 0)
+
+
+@pytest.mark.parametrize(
+    "lib",
+    [
+        NESTED_RJ + "const o = { inner: rj };\nexport const { inner: { requestJson: json } } = o;\n",
+        NESTED_RJ
+        + "const o = { inner: rj };\no.inner = { requestJson: (u) => u };\n"
+        + "export const { inner: { requestJson: json } } = o;\n",
+        NESTED_RJ + "export let { requestJson: json } = rj;\njson = (u) => u;\n",
+        NESTED_RJ + "export let { inner: { requestJson: json } } = { inner: rj };\njson = (u) => u;\n",
+    ],
+)
+def test_a_client_a_later_write_may_have_changed_is_a_diagnostic_not_a_row(scan_tree, lib: str) -> None:
+    scan = _nested_scan(scan_tree, lib)
+    assert _outcomes(scan, "app/use.js", 2) == ([], 1)
+
+
+def test_a_method_in_the_object_a_client_is_destructured_from_is_not_the_client(scan_tree) -> None:
+    lib = "export const { inner: { requestJson: json } } = { inner: { requestJson(u) { return u; } } };\n"
+    scan = _nested_scan(scan_tree, lib)
+    assert _outcomes(scan, "app/use.js", 2) == ([], 0)
+
+
+def test_a_local_const_object_changed_later_is_a_diagnostic(scan_tree) -> None:
+    use = (
+        'import * as rj from "../lib/request-json.js";\n'
+        "const o = { a: rj };\no.a = { requestJson: (u) => u };\n"
+        "const { a: { requestJson: j } } = o;\n"
+        'export const f = () => j("/api/x");\n'
+    )
+    scan = _nested_scan(scan_tree, "export const unused = 1;\n", use)
+    assert _outcomes(scan, "app/use.js", 5) == ([], 1)
+
+
+def test_a_binding_that_loops_through_its_own_module_ends(scan_tree) -> None:
+    lib = (
+        'declare const x: typeof import("./self");\n'
+        "export const { requestJson } = x;\n"
+        'export const f = () => requestJson("/api/x");\n'
+    )
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/self.ts": lib}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "lib/self.ts", 3)[1] <= 1
 
 
 def test_a_client_exported_through_a_destructured_array_is_a_diagnostic(scan_tree) -> None:
@@ -4337,6 +4378,106 @@ def test_a_client_exported_through_a_destructured_array_is_a_diagnostic(scan_tre
     }
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
     assert _outcomes(scan, "app/use.js", 2) == ([], 1)
+
+
+DEFAULT_LIB = {
+    "lib/request-json.js": ALIAS_REQUEST_JSON,
+    "lib/rj.js": 'import { requestJson } from "./request-json.js";\nexport default requestJson;\n',
+    "lib/other.js": "export default function other(u) { return u; }\n",
+    "lib/data.json": '{"default": 1}',
+}
+
+
+def _default_scan(scan_tree, use: str):
+    return scan_tree({**DEFAULT_LIB, "app/use.js": use}, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        'import { z } from "zod";\nexport const s = z.string().default("x");\n',
+        'export const m = () => import("../lib/other.js").then((m) => m.default);\n',
+        'export const m = () => import("../lib/other.js").then((m) => m.default("/api/x"));\n',
+        'export const r = require("react").default;\n',
+        'export const c = async () => (await import("pkg")).default;\n',
+        'import * as d from "../lib/data.json";\nexport const j = d.default;\n',
+        "export const p = (s) => JSON.parse(s).default;\n",
+        "export const o = (opts) => opts.default;\n",
+        "export const o = (opts) => opts.default('/api/x');\n",
+        "export const o = (opts) => opts['default'];\n",
+        'export const c = async () => (await import("../lib/other.js")).default("/api/x");\n',
+        "export const g = (opts) => { const { default: d } = opts; return d('/api/x'); };\n",
+        'import * as ns from "../lib/other.js";\nexport const n = ns.default("/api/x");\nexport const s = (f) => f(ns);\n',
+    ],
+)
+def test_a_default_member_of_a_value_not_proven_to_default_export_a_client_is_no_diagnostic(
+    scan_tree, use: str
+) -> None:
+    scan = _default_scan(scan_tree, use)
+    assert scan.problems == []
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        'import { z } from "zod";\nexport const s = z.string().default("x");\n',
+        'export const m = () => import("../lib/other.js").then((m) => m.default);\n',
+        "export const o = (opts) => opts.default;\n",
+    ],
+)
+def test_a_default_exported_instance_makes_no_diagnostic_on_other_default_members(scan_tree, use: str) -> None:
+    clients = (FETCH_SPEC, ClientSpec(kind="instance", module="frontend/lib/http.js", export="api", base_path="/api"))
+    tree = {
+        "lib/http.js": "export const api = { get(url) { return fetch(url); } };\nexport default api;\n",
+        "lib/other.js": "export default function other(u) { return u; }\n",
+        "app/use.js": use,
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=clients))
+    assert [p for p in scan.problems if p.file == "frontend/app/use.js"] == []
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        'import * as d from "../lib/rj.js";\nexport const f = () => d.default("/api/x");\n',
+        'import * as d from "../lib/rj.js";\nexport const f = () => d["default"]("/api/x");\n',
+        'const d = require("../lib/rj.js");\nexport const f = () => d.default("/api/x");\n',
+        'import * as d from "../lib/rj.js";\nconst g = d.default;\nexport const f = () => g("/api/x");\n',
+        'import * as d from "../lib/rj.js";\nconst { default: g } = d;\nexport const f = () => g("/api/x");\n',
+        'export const f = () => import("../lib/rj.js").then((m) => m.default("/api/x"));\n',
+        'export const f = () => import("../lib/rj.js").then(({ default: g }) => g("/api/x"));\n',
+        'export const f = async () => (await import("../lib/rj.js")).default("/api/x");\n',
+    ],
+)
+def test_the_default_of_a_module_is_a_row_where_the_module_is_proven(scan_tree, use: str) -> None:
+    scan = _default_scan(scan_tree, use)
+    line = use.count("\n")
+    assert _outcomes(scan, "app/use.js", line) == (["/api/x"], 0)
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        'import * as d from "../lib/rj.js";\nexport const f = () => register(d);\n',
+        'const d = require("../lib/rj.js");\nexport const f = () => register(d);\n',
+        'export const f = () => import("../lib/rj.js").then((m) => register(m));\n',
+    ],
+)
+def test_a_module_whose_default_is_a_client_is_reported_where_it_escapes(scan_tree, use: str) -> None:
+    scan = _default_scan(scan_tree, use)
+    assert _outcomes(scan, "app/use.js", use.count("\n"))[1] == 1
+
+
+def test_a_module_exports_assigned_to_a_name_proves_no_property(scan_tree) -> None:
+    exports = "const m = module.exports = { json: requestJson };\nm.json = (u) => u;\n"
+    api = 'const { requestJson } = require("./request-json.js");\n' + exports
+    tree = {
+        "lib/request-json.js": ALIAS_REQUEST_JSON,
+        "lib/api.js": api,
+        "app/use.js": 'const c = require("../lib/api.js");\nexport const f = () => c.json("/api/x");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert scan.paths("app/use.js", 2) == []
 
 
 def test_a_longhand_module_exports_property_is_one_row(scan_tree) -> None:
