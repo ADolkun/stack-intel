@@ -904,14 +904,22 @@ class RoutesAnalyzer {
   // `const f = client` aliases. UNRESOLVED when the name may denote a client
   // but no declaration can be found; null when it denotes something else.
   async clientOf(expr, depth = 0) {
+    const spec = await this.resolveClientOf(expr, depth);
+    if (!spec || spec === UNRESOLVED) return spec;
+    // The checker follows `let { f } = require("m")` and `let c = require("m")` to the export, whatever is assigned
+    // later, so a client found through a binding that is rewritten may be another value.
+    const nameNode = this.calleeName(expr);
+    const rewritten = this.isMemberAccess(nameNode) ? await this.isRewrittenReceiver(nameNode) : await this.isRewrittenBinding(await this.rawDeclOf(nameNode));
+    return rewritten ? UNRESOLVED : spec;
+  }
+
+  async resolveClientOf(expr, depth) {
     const ts = this.ts;
     const nameNode = this.calleeName(expr);
     if (!nameNode || depth > 8) return null;
     if (nameNode.text === "default" && this.isMemberAccess(nameNode)) return this.clientOfDefaultMember(expr, depth);
     if (!this.clientNames.has(nameNode.text)) return null;
     if (this.isMemberAccess(nameNode) && !this.mayBeProperty(nameNode.text)) return null;
-    // The checker follows `let { f } = require("m")` and `let c = require("m")` to the export, whatever is assigned later.
-    if (this.isMemberAccess(nameNode) ? await this.isRewrittenReceiver(nameNode) : await this.isRewrittenBinding(await this.rawDeclOf(nameNode))) return UNRESOLVED;
     const decls = await this.declsOf(nameNode);
     const direct = await this.clientOfExported(decls, depth);
     // A member that declarations of more than one class answer to (a receiver typed `A | B`) may be any of them.

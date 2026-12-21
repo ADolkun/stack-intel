@@ -4507,6 +4507,33 @@ def test_a_rewritten_receiver_of_a_named_member_gives_no_row(scan_tree, rewrite:
     assert _outcomes(scan, "app/use.js", 3)[1] >= 1
 
 
+@pytest.mark.parametrize(
+    "use",
+    [
+        "interface R { json(): Promise<unknown>; }\nexport async function f(r: R) { r = r; return r.json(); }\n",
+        "class S { requestJson(u: string) { return u; } }\n"
+        'export function f(s?: S) { s = s || new S(); return s.requestJson("/x"); }\n',
+        "class S { requestJson(u: string) { return u; } }\n"
+        'export function f() { let s = new S(); s = new S(); return s.requestJson("/x"); }\n',
+        "export function h(ctx: { api: { get(u: string): void } }) { ctx = { ...ctx }; return ctx.api.get('/x'); }\n",
+    ],
+)
+def test_a_rewritten_receiver_that_is_no_client_is_no_diagnostic(scan_tree, use: str) -> None:
+    clients = (
+        FETCH_SPEC,
+        ClientSpec(kind="call", module="frontend/lib/request-json.js", export="requestJson", url_arg=0, init_arg=1),
+        ClientSpec(kind="instance", module="frontend/lib/http.js", export="api", base_path="/api"),
+    )
+    tree = {
+        "lib/request-json.js": ALIAS_REQUEST_JSON,
+        "lib/http.js": "export const api = { get(url) { return fetch(url); } };\nexport default api;\n",
+        "lib/alias.js": 'export { requestJson as json } from "./request-json.js";\n',
+        "app/use.ts": use,
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=clients))
+    assert [p for p in scan.problems if p.file == "frontend/app/use.ts"] == []
+
+
 def test_a_rewritten_then_parameter_gives_no_row(scan_tree) -> None:
     use = 'export const f = () => import("../lib/rj.js").then((m) => {\n  m = other;\n  return m.default("/api/x");\n});\n'
     scan = _default_scan(scan_tree, use)
