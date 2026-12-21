@@ -988,7 +988,17 @@ class RoutesAnalyzer {
     let e = unwrap(ts, expr);
     while (ts.isAwaitExpression(e)) e = unwrap(ts, e.expression);
     if (ts.isCallExpression(e)) return this.moduleOfLoad(e);
+    if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return this.moduleOfMember(e, depth);
     return ts.isIdentifier(e) ? this.moduleOfName(e, depth) : null;
+  }
+
+  // `ns.inner` where the module `ns` re-exports another as `export * as inner from "./m"`.
+  async moduleOfMember(access, depth) {
+    const nameNode = this.calleeName(access);
+    if (!nameNode || !this.namespaceExportNames().has(nameNode.text)) return null;
+    const parentModule = await this.moduleOf(access.expression, depth + 1);
+    const exported = parentModule && (await this.exportedSymbols(parentModule)).find((x) => x.name === nameNode.text);
+    return exported ? this.asModule(await this.resolveAlias(exported)) : null;
   }
 
   // `import("m")` or `require("m")`, for a module in the program.
@@ -1128,7 +1138,7 @@ class RoutesAnalyzer {
     if (!holder) return null;
     const key = path[path.length - 1];
     if (key !== "default" && !this.mayBeProperty(key)) return null;
-    if (!this.isConstBinding(holder)) return UNRESOLVED;
+    if (await this.isRewritten(element, holder)) return UNRESOLVED;
     if (ts.isParameter(holder)) {
       // A destructured parameter: the module of a `.then` callback, else a
       // value the analysis cannot see, which may be the client.
@@ -1142,11 +1152,16 @@ class RoutesAnalyzer {
     return key === "default" ? null : this.clientOfProperty(holder.initializer, key, depth + 1);
   }
 
-  // A binding no later write can change: a `let` or `var` may be assigned another value.
-  isConstBinding(holder) {
+  // Whether a `let` or `var` binding is assigned another value somewhere in its file.
+  async isRewritten(element, holder) {
     const ts = this.ts;
-    if (!ts.isVariableDeclaration(holder)) return true;
-    return ts.isVariableDeclarationList(holder.parent) && (holder.parent.flags & ts.NodeFlags.Const) !== 0;
+    if (!ts.isVariableDeclaration(holder) || this.isConstDeclaration(holder)) return false;
+    if (!ts.isIdentifier(element.name)) return true;
+    const own = await this.rawDeclOf(element.name);
+    const writes = [];
+    walkNodes(ts, element.getSourceFile(), (node) => void (ts.isIdentifier(node) && node.text === element.name.text && node !== element.name && isWriteTarget(ts, node) && writes.push(node)));
+    for (const write of writes) if ((await this.rawDeclOf(write)) === own) return true;
+    return false;
   }
 
   // The client at `path` of a value, followed through inline object literals and modules; anything else, a const
@@ -2194,27 +2209,83 @@ class RoutesAnalyzer {
   }
 
   // A module whose default is a client is read as `m.default`, `m["default"]` or `{ default: f } = m` only where `m` is
-  // proven to be it, so a namespace, `require()` result or `.then` parameter of such a module that is used any other
-  // way (passed on, stored, called) is reported where it escapes.
+  // proven to be it, so a module that is used any other way (passed on, stored, called, held by a `let`) is reported
+  // where it escapes: a namespace, a `require()` or `import()` result, an `export * as ns` member, or a `.then`
+  // parameter. Candidates are picked by their syntax before the checker is asked about any of them.
   async walkModuleEscapes(src) {
     if (src.isTest || !this.hasDefaultClient()) return;
     const ts = this.ts;
     const holders = [];
+    const values = [];
     walkNodes(ts, src.sf, (node) => {
-      if (ts.isNamespaceImport(node)) holders.push(node.name);
-      else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) holders.push(node.name);
-      else if (ts.isParameter(node) && ts.isIdentifier(node.name) && node.parent.parameters[0] === node) holders.push(node.name);
+      if (ts.isNamespaceImport(node)) holders.push({ name: node.name, decl: node, module: () => this.moduleOf(node.name, 0) });
+      else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+        if (this.isModuleValueShape(node.initializer, true)) holders.push({ name: node.name, decl: node, module: () => this.moduleOf(node.initializer, 0) });
+      } else if (ts.isParameter(node) && ts.isIdentifier(node.name)) {
+        holders.push({ name: node.name, decl: node, module: () => this.moduleOfThenParameter(node, 0) });
+      } else if ((ts.isCallExpression(node) || ts.isPropertyAccessExpression(node)) && this.isModuleValueShape(node, false)) values.push(node);
     });
-    for (const name of holders) {
-      const moduleSym = await this.moduleOf(name, 0);
-      if (!moduleSym || !(await this.clientExport(moduleSym, "default"))) continue;
-      const decl = await this.rawDeclOf(name);
-      const uses = [];
-      walkNodes(ts, src.sf, (node) => void (ts.isIdentifier(node) && node.text === name.text && node !== name && !this.isNamespaceRead(node) && uses.push(node)));
-      for (const use of uses) {
-        if ((await this.rawDeclOf(use)) === decl) this.addUnresolved(src, use, name.text, "client_not_resolved");
-      }
+    for (const holder of holders) await this.reportHolderUses(src, holder);
+    for (const value of values) await this.reportValueEscape(src, value);
+  }
+
+  // An `import()` or `require()` call, an `export * as ns` member read, or, as an initializer, an identifier,
+  // each possibly under `await` or a cast.
+  isModuleValueShape(expr, orIdentifier) {
+    const ts = this.ts;
+    let e = unwrap(ts, expr);
+    while (ts.isAwaitExpression(e)) e = unwrap(ts, e.expression);
+    if (ts.isCallExpression(e)) {
+      const callee = e.expression;
+      return callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === "require");
     }
+    if (ts.isPropertyAccessExpression(e)) return this.namespaceExportNames().has(e.name.text);
+    return orIdentifier && ts.isIdentifier(e);
+  }
+
+  namespaceExportNames() {
+    if (this.nsExportNames === undefined) {
+      this.nsExportNames = new Set();
+      for (const src of this.sources) walkNodes(this.ts, src.sf, (n) => void (this.ts.isNamespaceExport(n) && this.nsExportNames.add(n.name.text)));
+    }
+    return this.nsExportNames;
+  }
+
+  async reportHolderUses(src, { name, decl, module }) {
+    const ts = this.ts;
+    const moduleSym = await module();
+    if (!moduleSym || !(await this.clientExport(moduleSym, "default"))) return;
+    // A `let` or `var` may hold another value by the time it is read, so even its member reads are not followed.
+    const fixed = !ts.isVariableDeclaration(decl) || this.isConstDeclaration(decl);
+    const uses = [];
+    walkNodes(ts, src.sf, (node) => void (ts.isIdentifier(node) && node.text === name.text && node !== name && !(fixed && this.isNamespaceRead(node)) && uses.push(node)));
+    const own = await this.rawDeclOf(name);
+    for (const use of uses) {
+      if ((await this.rawDeclOf(use)) === own) this.addUnresolved(src, use, name.text, "client_not_resolved");
+    }
+  }
+
+  // A module value that is neither read by member nor kept in a holder of its own: an argument, a return value,
+  // a `.then` callback that is no inline function.
+  async reportValueEscape(src, node) {
+    const ts = this.ts;
+    const moduleSym = await this.moduleOf(node, 0);
+    if (!moduleSym || !(await this.clientExport(moduleSym, "default"))) return;
+    let c = { node, parent: node.parent };
+    while (c.parent && (ts.isAwaitExpression(c.parent) || ts.isParenthesizedExpression(c.parent) || ts.isAsExpression(c.parent) || ts.isSatisfiesExpression(c.parent) || ts.isNonNullExpression(c.parent))) {
+      c = { node: c.parent, parent: c.parent.parent };
+    }
+    const { node: at, parent } = c;
+    const label = ts.isPropertyAccessExpression(node) ? node.name.text : "import";
+    if (ts.isPropertyAccessExpression(parent) && parent.expression === at) {
+      const call = parent.name.text === "then" && parent.parent;
+      const callback = call && ts.isCallExpression(call) ? call.arguments[0] : null;
+      if (callback && !ts.isArrowFunction(unwrap(ts, callback)) && !ts.isFunctionExpression(unwrap(ts, callback))) this.addUnresolved(src, callback, label, "client_not_resolved");
+      return;
+    }
+    if (ts.isElementAccessExpression(parent) && parent.expression === at) return;
+    if (ts.isExpressionStatement(parent) || ts.isVariableDeclaration(parent)) return;
+    this.addUnresolved(src, node, label, "client_not_resolved");
   }
 
   async rawDeclOf(id) {
@@ -4784,6 +4855,24 @@ function variantJson(v) {
 }
 
 // The node and its nearest ancestor that is not a transparent wrapper.
+// Whether an identifier is assigned: `x = v`, `x += v`, `x++`, `[x] = v`, `({ x } = v)`, `for (x of v)`.
+function isWriteTarget(ts, id) {
+  let node = id;
+  let parent = node.parent;
+  while (
+    parent &&
+    (ts.isArrayLiteralExpression(parent) || ts.isObjectLiteralExpression(parent) || ts.isSpreadElement(parent) || ts.isSpreadAssignment(parent) || ts.isShorthandPropertyAssignment(parent) || ts.isParenthesizedExpression(parent) || (ts.isPropertyAssignment(parent) && parent.initializer === node))
+  ) {
+    node = parent;
+    parent = node.parent;
+  }
+  if (!parent) return false;
+  const K = ts.SyntaxKind;
+  if (ts.isBinaryExpression(parent)) return parent.left === node && parent.operatorToken.kind >= K.FirstAssignment && parent.operatorToken.kind <= K.LastAssignment;
+  if (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) return parent.operator === K.PlusPlusToken || parent.operator === K.MinusMinusToken;
+  return (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) && parent.initializer === node;
+}
+
 function parentThroughTransparent(ts, node) {
   let c = node;
   let p = node.parent;
