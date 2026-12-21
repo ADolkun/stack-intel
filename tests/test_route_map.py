@@ -4135,6 +4135,62 @@ def _apijson_scan(scan_tree, exports: str):
     return scan_tree(tree, replace(JS_FRONTEND, clients=APIJSON_CLIENTS))
 
 
+ALIAS_REQUEST_JSON = (
+    "export async function requestJson(url, options) {\n"
+    "  const res = await fetch(url, { cache: 'no-store', ...options });\n"
+    "  return res.json();\n}\n"
+)
+ALIAS_CLIENTS = (
+    FETCH_SPEC,
+    ClientSpec(kind="call", module="frontend/lib/request-json.js", export="requestJson", url_arg=0, init_arg=1),
+)
+
+
+def _alias_scan(scan_tree, use: str):
+    tree = js_tree(**{"lib/request-json.js": ALIAS_REQUEST_JSON, "app/use.js": use})
+    return scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+
+
+def test_a_member_of_a_response_named_like_a_client_alias_is_no_diagnostic(scan_tree) -> None:
+    use = (
+        'import { requestJson as json } from "../lib/request-json.js";\n'
+        'export const a = () => json("/api/items");\n'
+        'export const b = () => fetch("/api/users").then((r) => r.json());\n'
+        "export async function c(parser) {\n"
+        '  const r = await fetch("/api/users");\n'
+        "  return [await r.json(), parser.json()];\n}\n"
+    )
+    scan = _alias_scan(scan_tree, use)
+    assert scan.paths("app/use.js", 2) == ["/api/items"]
+    assert not_resolved(scan) == []
+    assert scan.problems == []
+
+
+def test_a_member_of_an_untyped_value_may_be_the_client(scan_tree) -> None:
+    use = (
+        'import * as api from "../lib/request-json.js";\n'
+        "export const a = (x) => x.requestJson('/api/items');\n"
+        "export const b = (x) => x.json('/api/items');\n"
+    )
+    scan = _alias_scan(scan_tree, use)
+    assert not_resolved(scan) == [("frontend/app/use.js", 2)]
+
+
+@pytest.mark.parametrize(
+    "holder",
+    [
+        "const o = { json };\nexport const a = (x) => x.json('/api/items');\n",
+        "const o = { json: json };\nexport const a = (x) => x.json('/api/items');\n",
+        "const o = {};\no.json = json;\nexport const a = (x) => x.json('/api/items');\n",
+        "export const view = <Page json={json} />;\nexport const a = (props) => props.json('/api/items');\n",
+    ],
+)
+def test_an_alias_written_as_a_property_may_be_called_through_any_object(scan_tree, holder: str) -> None:
+    use = 'import { requestJson as json } from "../lib/request-json.js";\n' + holder
+    scan = _alias_scan(scan_tree, use)
+    assert [line for _, line in not_resolved(scan)] == [use.count("\n")]
+
+
 def test_a_longhand_module_exports_property_is_one_row(scan_tree) -> None:
     scan = _apijson_scan(scan_tree, "module.exports = { apiJson: apiJson };\n")
     diagnostics = [p for p in scan.problems if (p.file, p.line) == ("frontend/app/use.js", 2)]

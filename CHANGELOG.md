@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+### Fixed
+
+- **Replies that change, not CI:** a member that only a local import alias names is no longer read as a possible client. With `import { requestJson as json } from "./request-json.js"` and `requestJson` configured as a client, every `response.json()` and `parser.json` in the program was a `client_not_resolved` diagnostic (and `dump routes --json` exited 2), because the alias `json` counted as a name any object could carry. A member access (`x.json()`, `x["json"]`, `const { json } = x`) is now a possible client only when its name is a configured one, is exported under that name (`export { requestJson as json }`, `export const json = requestJson`), or is written as a property that holds a client name (`{ json }`, `{ json: requestJson }`, `o.json = requestJson`, `<Page json={requestJson} />`); the alias still matches a call written as `json(...)`. **Fewer diagnostics in the route answers:** a repository with such an alias loses the `client_not_resolved` diagnostics on unrelated members of that name; a member of an untyped value that carries a configured name keeps its diagnostic.
+
 ## 0.3.0rc9 - 2026-12-20
 
 0.3.0rc9 follows 0.3.0rc8 and reaches every repository `init` set up by itself. `requires-python` stays `>=3.14`, the capture schema (`app_routes.SCHEMA`) is unchanged and no file moved. Run `init` again to get the workflow's new `concurrency` group and the generated files' new headers (template 0.3.0rc9): it replaces a workflow an earlier release wrote unchanged and keeps an edited one, where you add the group by hand. Run it once, too, where it can now propose what it left out before: a JavaScript frontend with no `tsconfig` (a React app's `fetch('/api/...')` calls), now that `[frontend] tsconfig` is optional; a kept config only shows it, so add that `[frontend]` by hand.
