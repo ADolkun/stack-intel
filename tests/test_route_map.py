@@ -4495,6 +4495,25 @@ def test_a_module_holder_that_is_assigned_gives_no_row(scan_tree, keyword: str, 
     assert _outcomes(scan, "app/use.js", 3)[1] >= 1
 
 
+MEMBER_API = 'const { requestJson } = require("./request-json.js");\nmodule.exports = { requestJson };\n'
+
+
+@pytest.mark.parametrize("rewrite", ["c = other;", "const set = () => { c = other; };", "eval('c = other');"])
+def test_a_rewritten_receiver_of_a_named_member_gives_no_row(scan_tree, rewrite: str) -> None:
+    use = f'let c = require("../lib/api.js");\n{rewrite}\nexport const f = () => c.requestJson("/api/x");\n'
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/api.js": MEMBER_API, "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert all(scan.at("app/use.js", n) == [] for n in (1, 2, 3))
+    assert _outcomes(scan, "app/use.js", 3)[1] >= 1
+
+
+def test_a_rewritten_then_parameter_gives_no_row(scan_tree) -> None:
+    use = 'export const f = () => import("../lib/rj.js").then((m) => {\n  m = other;\n  return m.default("/api/x");\n});\n'
+    scan = _default_scan(scan_tree, use)
+    assert all(scan.at("app/use.js", n) == [] for n in (1, 2, 3, 4))
+    assert _outcomes(scan, "app/use.js", 3)[1] >= 1
+
+
 def test_a_module_holder_declared_again_gives_no_row(scan_tree) -> None:
     use = 'var m = require("../lib/rj.js");\nfunction m() {}\nexport const f = () => m.default("/api/x");\n'
     scan = _default_scan(scan_tree, use)

@@ -910,8 +910,8 @@ class RoutesAnalyzer {
     if (nameNode.text === "default" && this.isMemberAccess(nameNode)) return this.clientOfDefaultMember(expr, depth);
     if (!this.clientNames.has(nameNode.text)) return null;
     if (this.isMemberAccess(nameNode) && !this.mayBeProperty(nameNode.text)) return null;
-    // The checker follows `let { f } = require("m")` to the export, whatever is assigned to `f` later.
-    if (!this.isMemberAccess(nameNode) && (await this.isRewrittenBinding(await this.rawDeclOf(nameNode)))) return UNRESOLVED;
+    // The checker follows `let { f } = require("m")` and `let c = require("m")` to the export, whatever is assigned later.
+    if (this.isMemberAccess(nameNode) ? await this.isRewrittenReceiver(nameNode) : await this.isRewrittenBinding(await this.rawDeclOf(nameNode))) return UNRESOLVED;
     const decls = await this.declsOf(nameNode);
     const direct = await this.clientOfExported(decls, depth);
     // A member that declarations of more than one class answer to (a receiver typed `A | B`) may be any of them.
@@ -1023,7 +1023,7 @@ class RoutesAnalyzer {
     // In a JavaScript file the checker takes `let d = require("m")` for an alias of the module, whatever `d` holds later.
     const raw = await this.symbolAt(name);
     const written = raw ? await raw.declarationNodes() : [];
-    const variable = written.find((w) => ts.isVariableDeclaration(w));
+    const variable = written.find((w) => ts.isVariableDeclaration(w) || ts.isParameter(w));
     if (variable && (written.length > 1 || (await this.isRewritten(variable.name, variable)))) return null;
     const sym = await this.resolveAlias(await this.checker.getSymbolAtLocation(name));
     const module = await this.asModule(sym);
@@ -1162,6 +1162,14 @@ class RoutesAnalyzer {
     return key === "default" ? null : this.clientOfProperty(holder.initializer, key, depth + 1);
   }
 
+  async isRewrittenReceiver(nameNode) {
+    const root = this.accessRoot(nameNode);
+    const sym = this.ts.isIdentifier(root) ? await this.symbolAt(root) : null;
+    const decls = sym ? await sym.declarationNodes() : [];
+    const holder = decls.find((d) => this.ts.isVariableDeclaration(d) || this.ts.isParameter(d));
+    return Boolean(holder) && (decls.length > 1 || (await this.isRewritten(holder.name, holder)));
+  }
+
   async isRewrittenBinding(decl) {
     const ts = this.ts;
     let holder = decl;
@@ -1184,10 +1192,10 @@ class RoutesAnalyzer {
     return found;
   }
 
-  // Whether the `let` or `var` binding `name` is assigned another value or declared again in its file.
+  // Whether the `let`, `var` or parameter binding `name` is assigned another value or declared again in its file.
   async isRewritten(name, holder) {
     const ts = this.ts;
-    if (!ts.isVariableDeclaration(holder) || this.isConstDeclaration(holder)) return false;
+    if (ts.isVariableDeclaration(holder) ? this.isConstDeclaration(holder) : !ts.isParameter(holder)) return false;
     if (!ts.isIdentifier(name) || this.hasDynamicScope(name.getSourceFile())) return true;
     const own = await this.symbolAt(name);
     const decls = own ? await own.declarationNodes() : [];
@@ -2301,7 +2309,7 @@ class RoutesAnalyzer {
     if (!moduleSym || !(await this.clientExport(moduleSym, "default"))) return;
     // A `let` or `var` that is assigned again may hold another value by the time it is read, so even its member reads
     // are not followed.
-    const fixed = !ts.isVariableDeclaration(decl) || !(await this.isRewritten(name, decl));
+    const fixed = !(await this.isRewritten(name, decl));
     const uses = [];
     walkNodes(ts, src.sf, (node) => void (ts.isIdentifier(node) && node.text === name.text && node !== name && !(fixed && this.isNamespaceRead(node)) && uses.push(node)));
     const own = await this.rawDeclOf(name);
