@@ -69,6 +69,7 @@ const COMPONENT_WRAPPERS = new Set(["memo", "forwardRef"]);
 // A callee whose name may denote a client but whose declaration the checker
 // cannot find: reported, never silently skipped.
 const UNRESOLVED = Symbol("unresolved client");
+const ANY_PROPERTY = Symbol("any property name");
 // A computed property key the evaluator cannot read: it may be any name.
 const UNKNOWN_KEY = Symbol("unknown key");
 const WHITESPACE_RE = /\s/;
@@ -590,7 +591,7 @@ class RoutesAnalyzer {
       members = this.propertyNames(this.clientNames);
       this.memberNameCache.set(this.clientNames, members);
     }
-    return members.has(name);
+    return members.has(ANY_PROPERTY) || members.has(name);
   }
 
   propertyNames(names) {
@@ -605,6 +606,12 @@ class RoutesAnalyzer {
     if (this.writtenProperties !== null) return this.writtenProperties;
     const ts = this.ts;
     const writes = [];
+    // A key the analysis cannot read (`api[key] = x`, `{ [key]: x }`) may be any name.
+    const keyOf = (key, bare) => {
+      const k = ts.isComputedPropertyName(key) ? unwrap(ts, key.expression) : key;
+      if (bare && ts.isIdentifier(key)) return key.text;
+      return ts.isStringLiteral(k) || ts.isNoSubstitutionTemplateLiteral(k) || ts.isNumericLiteral(k) ? k.text : ANY_PROPERTY;
+    };
     const identifiersOf = (expr) => {
       const held = new Set();
       if (expr) walkNodes(ts, expr, (n) => void (ts.isIdentifier(n) && held.add(n.text)));
@@ -613,13 +620,13 @@ class RoutesAnalyzer {
     for (const src of this.sources) {
       walkNodes(ts, src.sf, (node) => {
         if (ts.isShorthandPropertyAssignment(node)) writes.push({ key: node.name.text, held: new Set([node.name.text]) });
-        else if ((ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node)) && nameText(ts, node.name)) {
-          writes.push({ key: nameText(ts, node.name), held: identifiersOf(node.initializer) });
+        else if (ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node)) {
+          writes.push({ key: keyOf(node.name, true), held: identifiersOf(node.initializer) });
         } else if (ts.isJsxAttribute(node)) {
           writes.push({ key: node.name.getText(), held: identifiersOf(node.initializer) });
         } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
           const left = unwrap(ts, node.left);
-          const key = ts.isPropertyAccessExpression(left) ? left.name.text : ts.isElementAccessExpression(left) ? nameText(ts, unwrap(ts, left.argumentExpression)) : null;
+          const key = ts.isPropertyAccessExpression(left) ? left.name.text : ts.isElementAccessExpression(left) ? keyOf(unwrap(ts, left.argumentExpression)) : null;
           if (key) writes.push({ key, held: identifiersOf(node.right) });
         }
       });
@@ -663,13 +670,20 @@ class RoutesAnalyzer {
     if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name && this.isDefaultExport(node)) {
       add(node.name.text, this.defaultKey(sf.fileName));
     } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && ts.isIdentifier(node.name)) {
-      add(nameText(ts, node.propertyName || node.name), node.name.text);
+      let declaration = node.parent;
+      while (declaration && !ts.isVariableDeclaration(declaration)) declaration = declaration.parent;
+      const exported = declaration !== undefined && this.isExportedDeclaration(declaration);
+      add(nameText(ts, node.propertyName || node.name), node.name.text, false, exported);
     } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      const statement = node.parent.parent;
-      const exported = ts.isVariableStatement(statement) && (statement.modifiers || []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+      const exported = this.isExportedDeclaration(node);
       return this.variableEdges(unwrap(ts, node.initializer), node.name.text, (from, to, wrapper) => add(from, to, wrapper, exported));
     }
     return undefined;
+  }
+
+  isExportedDeclaration(declaration) {
+    const statement = declaration.parent.parent;
+    return this.ts.isVariableStatement(statement) && (statement.modifiers || []).some((m) => m.kind === this.ts.SyntaxKind.ExportKeyword);
   }
 
   // The rename-edge key of a module's default export.
@@ -2189,7 +2203,7 @@ class RoutesAnalyzer {
   // rounds stop when a round finds the wrappers it started from.
   async proposeWrappers() {
     const baseDecls = new Map(this.clientByDecl);
-    const baseNames = new Set(this.clientNames);
+    const baseNames = new Set(this.rootNames.get(this.clientNames));
     const settledNames = this.clientNames;
     this.baseClientFns = new Set([...baseDecls.keys()].map((d) => this.functionOfDecl(d)).filter(Boolean));
     // A global client written as the fallback of `??` or `||`, a property of its name defaulted by one, or a

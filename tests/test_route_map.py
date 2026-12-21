@@ -4168,12 +4168,14 @@ def test_a_member_of_a_response_named_like_a_client_alias_is_no_diagnostic(scan_
 
 def test_a_member_of_an_untyped_value_may_be_the_client(scan_tree) -> None:
     use = (
-        'import * as api from "../lib/request-json.js";\n'
+        'import { requestJson as json } from "../lib/request-json.js";\n'
         "export const a = (x) => x.requestJson('/api/items');\n"
         "export const b = (x) => x.json('/api/items');\n"
+        "export const c = () => json('/api/items');\n"
     )
     scan = _alias_scan(scan_tree, use)
     assert not_resolved(scan) == [("frontend/app/use.js", 2)]
+    assert scan.paths("app/use.js", 4) == ["/api/items"]
 
 
 @pytest.mark.parametrize(
@@ -4181,6 +4183,9 @@ def test_a_member_of_an_untyped_value_may_be_the_client(scan_tree) -> None:
     [
         "const o = { json };\nexport const a = (x) => x.json('/api/items');\n",
         "const o = { json: json };\nexport const a = (x) => x.json('/api/items');\n",
+        "const o = { ['json']: json };\nexport const a = (x) => x.json('/api/items');\n",
+        "const o = { [`json`]: json };\nexport const a = (x) => x.json('/api/items');\n",
+        "const K = 'json';\nconst o = {};\no[K] = json;\nexport const a = (x) => x.json('/api/items');\n",
         "const o = {};\no.json = json;\nexport const a = (x) => x.json('/api/items');\n",
         "export const view = <Page json={json} />;\nexport const a = (props) => props.json('/api/items');\n",
     ],
@@ -4189,6 +4194,67 @@ def test_an_alias_written_as_a_property_may_be_called_through_any_object(scan_tr
     use = 'import { requestJson as json } from "../lib/request-json.js";\n' + holder
     scan = _alias_scan(scan_tree, use)
     assert [line for _, line in not_resolved(scan)] == [use.count("\n")]
+
+
+@pytest.mark.parametrize(
+    "escape",
+    [
+        "const o = Object.fromEntries([['json', json]]);",
+        "const o = {};\nReflect.set(o, 'json', json);",
+        "function attach(o, fn) { o.json = fn; }\nattach({}, json);",
+        "const make = (f) => ({ json: f });\nconst { json: j } = make(json);",
+    ],
+)
+def test_an_alias_stored_by_a_helper_is_reported_where_it_escapes(scan_tree, escape: str) -> None:
+    use = 'import { requestJson as json } from "../lib/request-json.js";\n' + escape + "\n"
+    scan = _alias_scan(scan_tree, use)
+    assert [p for p in scan.problems if p.file == "frontend/app/use.js"] != []
+
+
+EXPORTED_ALIAS_LIBS = {
+    "destructured": 'import * as rj from "./request-json.js";\nexport const { requestJson: json } = rj;\n',
+    "declared": 'import { requestJson } from "./request-json.js";\nexport const json = requestJson;\n',
+    "listed": 'import { requestJson } from "./request-json.js";\nexport { requestJson as json };\n',
+}
+EXPORTED_ALIAS_USES = {
+    "js namespace": ("app/use.js", 'import * as a from "../lib/api.js";\nexport const f = () => a.json("/api/y1");\n'),
+    "ts namespace": ("app/use.ts", 'import * as a from "../lib/api.js";\nexport const f = () => a.json("/api/y1");\n'),
+    "require": ("app/use.js", 'const a = require("../lib/api.js");\nexport const f = () => a.json("/api/y1");\n'),
+    "barrel": (
+        "app/use.js",
+        'import * as a from "../lib/index.js";\nexport const f = () => a.json("/api/y1");\n',
+    ),
+}
+
+
+@pytest.mark.parametrize("use", EXPORTED_ALIAS_USES)
+@pytest.mark.parametrize("lib", EXPORTED_ALIAS_LIBS)
+def test_a_call_of_a_client_exported_under_another_name_is_never_dropped(scan_tree, lib: str, use: str) -> None:
+    path, source = EXPORTED_ALIAS_USES[use]
+    tree = {
+        "lib/request-json.js": ALIAS_REQUEST_JSON,
+        "lib/api.js": EXPORTED_ALIAS_LIBS[lib],
+        "lib/index.js": 'export * from "./api.js";\n',
+        path: source,
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    file = f"frontend/{path}"
+    assert len(scan.at(path, 2)) + len([p for p in scan.problems if (p.file, p.line) == (file, 2)]) >= 1
+
+
+def test_an_instance_exported_under_another_name_is_never_dropped(scan_tree) -> None:
+    clients = (FETCH_SPEC, ClientSpec(kind="instance", module="frontend/lib/http.js", export="api", base_path="/api"))
+    tree = {
+        "lib/http.js": "export const api = { get(url) { return fetch(url); } };\n",
+        "lib/api.js": 'import * as h from "./http.js";\nexport const { api: http } = h;\n',
+        "app/use.js": 'import * as a from "../lib/api.js";\nexport const f = () => a.http.get("/users");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=clients))
+    assert (
+        len(scan.at("app/use.js", 2))
+        + len([p for p in scan.problems if (p.file, p.line) == ("frontend/app/use.js", 2)])
+        >= 1
+    )
 
 
 def test_a_longhand_module_exports_property_is_one_row(scan_tree) -> None:
