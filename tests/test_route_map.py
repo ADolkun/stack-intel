@@ -4467,14 +4467,48 @@ def test_the_default_of_a_module_is_a_row_where_the_module_is_proven(scan_tree, 
         'export const f = () => import("../lib/rj.js").then(handler);\n',
         'export const f = () => import("../lib/rj.js");\n',
         'let m = require("../lib/rj.js");\nexport const f = () => register(m);\n',
-        'let m = require("../lib/rj.js");\nexport const f = () => m.default("/api/x");\n',
-        'let m = await import("../lib/rj.js");\nexport const f = () => m.default("/api/x");\n',
+        'let m = require("../lib/rj.js");\nm = other;\nexport const f = () => m.default("/api/x");\n',
         'import * as i from "../lib/index.js";\nexport const f = () => register(i.rjns);\n',
     ],
 )
 def test_a_module_whose_default_is_a_client_is_reported_where_it_escapes(scan_tree, use: str) -> None:
     scan = _default_scan(scan_tree, use)
     assert _outcomes(scan, "app/use.js", use.count("\n"))[1] == 1
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        'let { requestJson } = await import("../lib/request-json.js");\n({ requestJson } = { requestJson: (u) => u });\nexport const f = () => requestJson("/api/x");\n',
+        'let { requestJson } = require("../lib/request-json.js");\n[requestJson] = [(u) => u];\nexport const f = () => requestJson("/api/x");\n',
+        'var { requestJson } = require("../lib/request-json.js");\nvar requestJson = (u) => u;\nexport const f = () => requestJson("/api/x");\n',
+    ],
+)
+def test_a_let_or_var_binding_that_is_assigned_or_declared_again_is_a_diagnostic(scan_tree, use: str) -> None:
+    scan = _default_scan(scan_tree, use)
+    assert _outcomes(scan, "app/use.js", 3) == ([], 1)
+
+
+def test_a_namespace_re_exported_by_name_is_read_through_its_export(scan_tree) -> None:
+    tree = {
+        **DEFAULT_LIB,
+        "lib/named.js": 'import * as rjns from "./rj.js";\nexport { rjns };\n',
+        "app/use.js": 'import * as i from "../lib/named.js";\nexport const f = () => i.rjns.default("/api/x");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.js", 2) == (["/api/x"], 0)
+
+
+def test_an_unassigned_var_holder_of_a_module_is_a_row_and_no_second_diagnostic(scan_tree) -> None:
+    use = 'var d = require("../lib/rj.js");\nexport const f = () => d.default("/api/x");\n'
+    scan = _default_scan(scan_tree, use)
+    assert _outcomes(scan, "app/use.js", 2) == (["/api/x"], 0)
+
+
+def test_an_unassigned_let_holder_of_an_awaited_import_is_a_row(scan_tree) -> None:
+    use = 'let m = await import("../lib/rj.js");\nexport const f = () => m.default("/api/x");\n'
+    scan = _default_scan(scan_tree, use)
+    assert _outcomes(scan, "app/use.js", 2) == (["/api/x"], 0)
 
 
 def test_a_namespace_export_of_a_module_whose_default_is_a_client_is_a_row(scan_tree) -> None:

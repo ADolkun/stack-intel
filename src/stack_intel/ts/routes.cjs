@@ -909,6 +909,8 @@ class RoutesAnalyzer {
     if (nameNode.text === "default" && this.isMemberAccess(nameNode)) return this.clientOfDefaultMember(expr, depth);
     if (!this.clientNames.has(nameNode.text)) return null;
     if (this.isMemberAccess(nameNode) && !this.mayBeProperty(nameNode.text)) return null;
+    // The checker follows `let { f } = require("m")` to the export, whatever is assigned to `f` later.
+    if (!this.isMemberAccess(nameNode) && (await this.isRewrittenBinding(await this.rawDeclOf(nameNode)))) return UNRESOLVED;
     const decls = await this.declsOf(nameNode);
     const direct = await this.clientOfExported(decls, depth);
     // A member that declarations of more than one class answer to (a receiver typed `A | B`) may be any of them.
@@ -992,7 +994,7 @@ class RoutesAnalyzer {
     return ts.isIdentifier(e) ? this.moduleOfName(e, depth) : null;
   }
 
-  // `ns.inner` where the module `ns` re-exports another as `export * as inner from "./m"`.
+  // `ns.inner` where the module `ns` re-exports another as `export * as inner from "./m"` or `export { inner }`.
   async moduleOfMember(access, depth) {
     const nameNode = this.calleeName(access);
     if (!nameNode || !this.namespaceExportNames().has(nameNode.text)) return null;
@@ -1022,7 +1024,9 @@ class RoutesAnalyzer {
     if (module) return module;
     const d = sym && (await sym.declarationNodes())[0];
     if (!d) return null;
-    if (this.isConstDeclaration(d) && d.initializer && ts.isIdentifier(d.name)) return this.moduleOf(d.initializer, depth + 1);
+    if (ts.isVariableDeclaration(d) && d.initializer && ts.isIdentifier(d.name) && (this.isConstDeclaration(d) || !(await this.isRewritten(d.name, d)))) {
+      return this.moduleOf(d.initializer, depth + 1);
+    }
     return ts.isParameter(d) ? this.moduleOfThenParameter(d, depth + 1) : null;
   }
 
@@ -1138,7 +1142,7 @@ class RoutesAnalyzer {
     if (!holder) return null;
     const key = path[path.length - 1];
     if (key !== "default" && !this.mayBeProperty(key)) return null;
-    if (await this.isRewritten(element, holder)) return UNRESOLVED;
+    if (await this.isRewritten(element.name, holder)) return UNRESOLVED;
     if (ts.isParameter(holder)) {
       // A destructured parameter: the module of a `.then` callback, else a
       // value the analysis cannot see, which may be the client.
@@ -1152,15 +1156,24 @@ class RoutesAnalyzer {
     return key === "default" ? null : this.clientOfProperty(holder.initializer, key, depth + 1);
   }
 
-  // Whether a `let` or `var` binding is assigned another value somewhere in its file.
-  async isRewritten(element, holder) {
+  async isRewrittenBinding(decl) {
+    const ts = this.ts;
+    let holder = decl;
+    while (holder && ts.isBindingElement(holder)) holder = holder.parent.parent;
+    return Boolean(holder) && holder !== decl && ts.isVariableDeclaration(holder) && (await this.isRewritten(decl.name, holder));
+  }
+
+  // Whether the `let` or `var` binding `name` is assigned another value or declared again in its file.
+  async isRewritten(name, holder) {
     const ts = this.ts;
     if (!ts.isVariableDeclaration(holder) || this.isConstDeclaration(holder)) return false;
-    if (!ts.isIdentifier(element.name)) return true;
-    const own = await this.rawDeclOf(element.name);
+    if (!ts.isIdentifier(name)) return true;
+    const own = await this.symbolAt(name);
+    const decls = own ? await own.declarationNodes() : [];
+    if (decls.length !== 1) return true;
     const writes = [];
-    walkNodes(ts, element.getSourceFile(), (node) => void (ts.isIdentifier(node) && node.text === element.name.text && node !== element.name && isWriteTarget(ts, node) && writes.push(node)));
-    for (const write of writes) if ((await this.rawDeclOf(write)) === own) return true;
+    walkNodes(ts, name.getSourceFile(), (node) => void (ts.isIdentifier(node) && node.text === name.text && node !== name && isWriteTarget(ts, node) && writes.push(node)));
+    for (const write of writes) if ((await this.rawDeclOf(write)) === decls[0]) return true;
     return false;
   }
 
@@ -2246,7 +2259,17 @@ class RoutesAnalyzer {
   namespaceExportNames() {
     if (this.nsExportNames === undefined) {
       this.nsExportNames = new Set();
-      for (const src of this.sources) walkNodes(this.ts, src.sf, (n) => void (this.ts.isNamespaceExport(n) && this.nsExportNames.add(n.name.text)));
+      const ts = this.ts;
+      for (const src of this.sources) {
+        const namespaces = new Set();
+        const listed = [];
+        walkNodes(ts, src.sf, (n) => {
+          if (ts.isNamespaceExport(n)) this.nsExportNames.add(n.name.text);
+          else if (ts.isNamespaceImport(n)) namespaces.add(n.name.text);
+          else if (ts.isExportSpecifier(n) && !n.parent.parent.moduleSpecifier) listed.push(n);
+        });
+        for (const n of listed) if (namespaces.has((n.propertyName || n.name).text)) this.nsExportNames.add(n.name.text);
+      }
     }
     return this.nsExportNames;
   }
@@ -2255,8 +2278,9 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const moduleSym = await module();
     if (!moduleSym || !(await this.clientExport(moduleSym, "default"))) return;
-    // A `let` or `var` may hold another value by the time it is read, so even its member reads are not followed.
-    const fixed = !ts.isVariableDeclaration(decl) || this.isConstDeclaration(decl);
+    // A `let` or `var` that is assigned again may hold another value by the time it is read, so even its member reads
+    // are not followed.
+    const fixed = !ts.isVariableDeclaration(decl) || !(await this.isRewritten(name, decl));
     const uses = [];
     walkNodes(ts, src.sf, (node) => void (ts.isIdentifier(node) && node.text === name.text && node !== name && !(fixed && this.isNamespaceRead(node)) && uses.push(node)));
     const own = await this.rawDeclOf(name);
@@ -2288,8 +2312,16 @@ class RoutesAnalyzer {
     this.addUnresolved(src, node, label, "client_not_resolved");
   }
 
+  // The symbol an identifier names; for a shorthand `({ x } = v)` the variable `x`, not the property.
+  async symbolAt(id) {
+    const parent = id.parent;
+    return parent && this.ts.isShorthandPropertyAssignment(parent) && parent.name === id
+      ? this.checker.getShorthandAssignmentValueSymbol(parent)
+      : this.checker.getSymbolAtLocation(id);
+  }
+
   async rawDeclOf(id) {
-    const sym = await this.checker.getSymbolAtLocation(id);
+    const sym = await this.symbolAt(id);
     return sym ? (await sym.declarationNodes())[0] : null;
   }
 
@@ -4854,7 +4886,6 @@ function variantJson(v) {
   };
 }
 
-// The node and its nearest ancestor that is not a transparent wrapper.
 // Whether an identifier is assigned: `x = v`, `x += v`, `x++`, `[x] = v`, `({ x } = v)`, `for (x of v)`.
 function isWriteTarget(ts, id) {
   let node = id;
@@ -4873,6 +4904,7 @@ function isWriteTarget(ts, id) {
   return (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) && parent.initializer === node;
 }
 
+// The node and its nearest ancestor that is not a transparent wrapper.
 function parentThroughTransparent(ts, node) {
   let c = node;
   let p = node.parent;
