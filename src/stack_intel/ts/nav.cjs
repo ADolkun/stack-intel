@@ -666,6 +666,7 @@ class Projects {
 
   // The canonical path `specifier` names for a file of `entry`'s project; null when it names none.
   async resolved(entry, fromFile, specifier) {
+    if (specifier === "") return null;
     let resolver = this.resolvers.get(entry);
     if (resolver === undefined) {
       const options = entry.project.program.getCompilerOptions();
