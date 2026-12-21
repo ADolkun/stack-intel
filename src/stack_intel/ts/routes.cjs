@@ -286,6 +286,7 @@ class RoutesAnalyzer {
     this.writtenProperties = null; // [{key, held}], built on first use
     this.rootNames = new WeakMap(); // aliasNames result -> the names it started from
     this.memberNameCache = new WeakMap(); // clientNames set -> the names that may be properties
+    this.dynamicScopeFiles = new WeakMap(); // source file -> whether it has a direct `eval` or a `with`
     this.defaultClientCache = new WeakMap(); // clientNames set -> whether a module's default is a client
     this.failedFiles = new Set(); // files already reported by perFile
     this.baseClientFns = new Set(); // functions of the configured clients, while wrappers are proposed
@@ -1019,6 +1020,11 @@ class RoutesAnalyzer {
   // A namespace import, or a const or `.then` parameter holding a module.
   async moduleOfName(name, depth) {
     const ts = this.ts;
+    // In a JavaScript file the checker takes `let d = require("m")` for an alias of the module, whatever `d` holds later.
+    const raw = await this.symbolAt(name);
+    const written = raw ? await raw.declarationNodes() : [];
+    const variable = written.find((w) => ts.isVariableDeclaration(w));
+    if (variable && (written.length > 1 || (await this.isRewritten(variable.name, variable)))) return null;
     const sym = await this.resolveAlias(await this.checker.getSymbolAtLocation(name));
     const module = await this.asModule(sym);
     if (module) return module;
@@ -1163,11 +1169,26 @@ class RoutesAnalyzer {
     return Boolean(holder) && holder !== decl && ts.isVariableDeclaration(holder) && (await this.isRewritten(decl.name, holder));
   }
 
+  // A direct `eval(...)` or a `with` statement can assign any binding of its file by name.
+  hasDynamicScope(sf) {
+    let found = this.dynamicScopeFiles.get(sf);
+    if (found === undefined) {
+      const ts = this.ts;
+      found = false;
+      walkNodes(ts, sf, (n) => {
+        if (ts.isWithStatement(n) || (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "eval")) found = true;
+        return !found;
+      });
+      this.dynamicScopeFiles.set(sf, found);
+    }
+    return found;
+  }
+
   // Whether the `let` or `var` binding `name` is assigned another value or declared again in its file.
   async isRewritten(name, holder) {
     const ts = this.ts;
     if (!ts.isVariableDeclaration(holder) || this.isConstDeclaration(holder)) return false;
-    if (!ts.isIdentifier(name)) return true;
+    if (!ts.isIdentifier(name) || this.hasDynamicScope(name.getSourceFile())) return true;
     const own = await this.symbolAt(name);
     const decls = own ? await own.declarationNodes() : [];
     if (decls.length !== 1) return true;
@@ -2332,7 +2353,7 @@ class RoutesAnalyzer {
     if (ts.isPropertyAccessExpression(parent)) return parent.expression === id;
     if (ts.isElementAccessExpression(parent)) return parent.expression === id && ts.isStringLiteralLike(unwrap(ts, parent.argumentExpression));
     if (ts.isVariableDeclaration(parent)) return parent.initializer === id && ts.isObjectBindingPattern(parent.name);
-    return ts.isTypeNode(parent) || ts.isTypeQueryNode(parent) || ts.isImportClause(parent) || ts.isNamespaceImport(parent);
+    return ts.isTypeNode(parent) || ts.isTypeQueryNode(parent) || ts.isImportClause(parent) || ts.isNamespaceImport(parent) || ts.isExportSpecifier(parent);
   }
 
   async clientReferenceAt(node, src) {

@@ -4467,13 +4467,50 @@ def test_the_default_of_a_module_is_a_row_where_the_module_is_proven(scan_tree, 
         'export const f = () => import("../lib/rj.js").then(handler);\n',
         'export const f = () => import("../lib/rj.js");\n',
         'let m = require("../lib/rj.js");\nexport const f = () => register(m);\n',
-        'let m = require("../lib/rj.js");\nm = other;\nexport const f = () => m.default("/api/x");\n',
         'import * as i from "../lib/index.js";\nexport const f = () => register(i.rjns);\n',
     ],
 )
 def test_a_module_whose_default_is_a_client_is_reported_where_it_escapes(scan_tree, use: str) -> None:
     scan = _default_scan(scan_tree, use)
     assert _outcomes(scan, "app/use.js", use.count("\n"))[1] == 1
+    assert all(scan.at("app/use.js", n) == [] for n in range(1, use.count("\n") + 1))
+
+
+@pytest.mark.parametrize(
+    "rewrite",
+    [
+        "m = other;",
+        "[m] = [other];",
+        "for (m of others) {}",
+        "const set = () => { m = other; };",
+        "eval('m = other');",
+        "with ({}) { m = other; }",
+    ],
+)
+@pytest.mark.parametrize("keyword", ["let", "var"])
+def test_a_module_holder_that_is_assigned_gives_no_row(scan_tree, keyword: str, rewrite: str) -> None:
+    use = f'{keyword} m = require("../lib/rj.js");\n{rewrite}\nexport const f = () => m.default("/api/x");\n'
+    scan = _default_scan(scan_tree, use)
+    assert all(scan.at("app/use.js", n) == [] for n in (1, 2, 3))
+    assert _outcomes(scan, "app/use.js", 3)[1] >= 1
+
+
+def test_a_module_holder_declared_again_gives_no_row(scan_tree) -> None:
+    use = 'var m = require("../lib/rj.js");\nfunction m() {}\nexport const f = () => m.default("/api/x");\n'
+    scan = _default_scan(scan_tree, use)
+    assert all(scan.at("app/use.js", n) == [] for n in (1, 2, 3))
+    assert _outcomes(scan, "app/use.js", 3)[1] >= 1
+
+
+def test_a_namespace_exported_under_another_name_is_no_escape(scan_tree) -> None:
+    tree = {
+        **DEFAULT_LIB,
+        "lib/named.js": 'import * as rjns from "./rj.js";\nexport { rjns as y };\n',
+        "app/use.js": 'import * as i from "../lib/named.js";\nexport const f = () => i.y.default("/api/x");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.js", 2) == (["/api/x"], 0)
+    assert [p for p in scan.problems if p.file == "frontend/lib/named.js"] == []
 
 
 @pytest.mark.parametrize(
