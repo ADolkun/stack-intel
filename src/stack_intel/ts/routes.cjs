@@ -640,6 +640,8 @@ class RoutesAnalyzer {
     for (const src of this.sources) {
       await this.guarded(src, () => walkNodesAsync(this.ts, src.sf, (node) => this.renameEdgesOf(node, src.sf, edges)));
     }
+    // A namespace reads a module's default as its member `default`.
+    for (const edge of [...edges]) if (edge.to.startsWith("default:")) edges.push({ from: edge.to, to: "default", wrapper: false, exported: true });
     return edges;
   }
 
@@ -655,6 +657,10 @@ class RoutesAnalyzer {
     if (ts.isImportClause(node) && node.name) return this.defaultImportEdge(node, add);
     // `export default X`, `export default memo(X)`: the default is a rename of X.
     if (ts.isExportAssignment(node)) return this.variableEdges(unwrap(ts, node.expression), this.defaultKey(sf.fileName), add);
+    if (ts.isPropertyAssignment(node) && ts.isIdentifier(unwrap(ts, node.initializer)) && ts.isObjectLiteralExpression(node.parent) && this.isOnlyModuleExports(node.parent)) {
+      add(unwrap(ts, node.initializer).text, nameText(ts, node.name), false, true);
+      return undefined;
+    }
     return this.declarationEdges(node, sf, add);
   }
 
@@ -877,7 +883,7 @@ class RoutesAnalyzer {
     if (!nameNode || depth > 8 || !this.clientNames.has(nameNode.text)) return null;
     if (this.isMemberAccess(nameNode) && !this.mayBeProperty(nameNode.text)) return null;
     const decls = await this.declsOf(nameNode);
-    const direct = await this.clientOfExported(decls);
+    const direct = await this.clientOfExported(decls, depth);
     // A member that declarations of more than one class answer to (a receiver typed `A | B`) may be any of them.
     if (direct) {
       const access = unwrap(ts, expr);
@@ -887,7 +893,7 @@ class RoutesAnalyzer {
     const e = unwrap(ts, expr);
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
       const moduleSym = await this.moduleOf(e.expression, depth + 1);
-      if (moduleSym) return this.clientExport(moduleSym, nameNode.text);
+      if (moduleSym) return this.clientExport(moduleSym, nameNode.text, depth + 1);
     }
     const d = decls[0];
     if (!d) return (await this.importsFromOutside(nameNode)) ? null : UNRESOLVED;
@@ -1004,20 +1010,23 @@ class RoutesAnalyzer {
     return d && this.ts.isSourceFile(d) ? sym : null;
   }
 
-  async clientExport(moduleSym, name) {
-    return this.clientOfSymbol((await this.exportedSymbols(moduleSym)).find((s) => s.name === name));
+  async clientExport(moduleSym, name, depth = 0) {
+    return this.clientOfSymbol((await this.exportedSymbols(moduleSym)).find((s) => s.name === name), depth);
   }
 
-  // The client a symbol (through aliases) declares; null when none.
-  async clientOfSymbol(sym) {
+  // The client a symbol (through aliases) declares, or holds as a destructured binding; null when none.
+  async clientOfSymbol(sym, depth = 0) {
     const target = sym && (await this.resolveAlias(sym));
-    return this.clientOfExported(target ? await target.declarationNodes() : []);
+    const decls = target ? await target.declarationNodes() : [];
+    const exported = await this.clientOfExported(decls, depth);
+    if (exported || !decls[0] || !this.ts.isBindingElement(decls[0])) return exported;
+    return this.clientOfBinding(decls[0], depth + 1);
   }
 
   // clientOfDecls, and a CommonJS `module.exports = { apiJson }` too, which exports the function through a property
   // that names it. The property counts only as the one export of a JS file that names `module.exports` once, as the
   // left side of that assignment, and never `exports`, and has no other declaration: any other object holding the name may be reassigned, so it proves nothing (UNRESOLVED).
-  async clientOfExported(decls) {
+  async clientOfExported(decls, depth = 0) {
     const direct = this.clientOfDecls(decls);
     if (direct) return direct;
     const ts = this.ts;
@@ -1028,7 +1037,7 @@ class RoutesAnalyzer {
       const value = shorthand
         ? await this.checker.getShorthandAssignmentValueSymbol(d)
         : await this.checker.getSymbolAtLocation(unwrap(ts, d.initializer));
-      const through = await this.clientOfSymbol(value);
+      const through = await this.clientOfSymbol(value, depth + 1);
       if (!through) continue;
       return decls.length === 1 && this.isOnlyModuleExports(d.parent) ? through : UNRESOLVED;
     }
@@ -1064,25 +1073,62 @@ class RoutesAnalyzer {
     return null;
   }
 
-  // `const { apiJson } = api`, `const { apiJson: get } = await import(...)`
-  // and `import(...).then(({ apiJson }) => ...)`.
+  // `const { apiJson } = api`, `const { apiJson: get } = await import(...)`,
+  // `import(...).then(({ apiJson }) => ...)` and a nested `const { a: { apiJson } } = holder`.
   async clientOfBinding(element, depth) {
     const ts = this.ts;
-    const pattern = element.parent;
-    const holder = pattern && pattern.parent;
-    if (!ts.isObjectBindingPattern(pattern) || element.dotDotDotToken || !holder) return null;
-    const key = element.propertyName || element.name;
-    if (!(ts.isIdentifier(key) || ts.isStringLiteral(key))) return UNRESOLVED;
-    if (!this.mayBeProperty(key.text)) return null;
+    if (depth > 8) return UNRESOLVED;
+    const path = [];
+    let holder = element;
+    do {
+      const pattern = holder.parent;
+      if (!ts.isObjectBindingPattern(pattern) || holder.dotDotDotToken) return path.length === 0 ? null : UNRESOLVED;
+      const key = holder.propertyName || holder.name;
+      if (!(ts.isIdentifier(key) || ts.isStringLiteral(key))) return UNRESOLVED;
+      path.unshift(key.text);
+      holder = pattern.parent;
+    } while (holder && ts.isBindingElement(holder));
+    if (!holder) return null;
+    const key = path[path.length - 1];
+    if (!this.mayBeProperty(key)) return null;
     if (ts.isParameter(holder)) {
       // A destructured parameter: the module of a `.then` callback, else a
       // value the analysis cannot see, which may be the client.
-      const moduleSym = await this.moduleOfThenParameter(holder, depth);
-      return moduleSym ? this.clientExport(moduleSym, key.text) : UNRESOLVED;
+      const moduleSym = path.length === 1 ? await this.moduleOfThenParameter(holder, depth) : null;
+      return moduleSym ? this.clientExport(moduleSym, key, depth + 1) : UNRESOLVED;
     }
     if (!ts.isVariableDeclaration(holder) || !holder.initializer) return null;
+    if (path.length > 1) return this.clientAtPath(holder.initializer, path, depth + 1);
     const moduleSym = await this.moduleOf(holder.initializer, depth);
-    return moduleSym ? this.clientExport(moduleSym, key.text) : this.clientOfProperty(holder.initializer, key.text);
+    return moduleSym ? this.clientExport(moduleSym, key, depth + 1) : this.clientOfProperty(holder.initializer, key);
+  }
+
+  // The client at `path` of a value, followed through object literals, consts and modules; a value or key the
+  // analysis cannot follow may hold it.
+  async clientAtPath(expr, path, depth) {
+    const ts = this.ts;
+    if (depth > 8) return UNRESOLVED;
+    const [key, ...rest] = path;
+    const e = unwrap(ts, expr);
+    const moduleSym = await this.moduleOf(e, depth);
+    if (moduleSym) return rest.length === 0 ? this.clientExport(moduleSym, key, depth + 1) : UNRESOLVED;
+    if (ts.isObjectLiteralExpression(e)) {
+      let found = null;
+      for (const prop of e.properties) {
+        const name = prop.name && !ts.isComputedPropertyName(prop.name) ? nameText(ts, prop.name) : null;
+        if (name === null) return UNRESOLVED;
+        if (name === key) found = prop;
+      }
+      if (!found) return null;
+      const value = ts.isShorthandPropertyAssignment(found) ? found.name : ts.isPropertyAssignment(found) ? found.initializer : null;
+      if (!value) return UNRESOLVED;
+      return rest.length === 0 ? this.clientOf(value, depth + 1) : this.clientAtPath(value, rest, depth + 1);
+    }
+    if (ts.isIdentifier(e)) {
+      const d = (await this.declsOf(e))[0];
+      if (d && this.isConstDeclaration(d) && d.initializer && ts.isIdentifier(d.name)) return this.clientAtPath(d.initializer, path, depth + 1);
+    }
+    return rest.length === 0 ? this.clientOfProperty(e, key) : UNRESOLVED;
   }
 
   // The client held in property `name` of a value, by its type. An unknown

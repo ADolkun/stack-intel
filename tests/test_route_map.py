@@ -4267,6 +4267,78 @@ def test_an_instance_exported_under_another_name_is_never_dropped(scan_tree) -> 
     )
 
 
+def _outcomes(scan, path: str, line: int) -> tuple[list[str], int]:
+    file = f"frontend/{path}"
+    return scan.paths(path, line), len([p for p in scan.problems if (p.file, p.line) == (file, line)])
+
+
+def test_a_client_exported_by_commonjs_under_another_name_is_a_row(scan_tree) -> None:
+    tree = {
+        "lib/request-json.js": ALIAS_REQUEST_JSON,
+        "lib/api.js": 'const { requestJson } = require("./request-json.js");\nmodule.exports = { json: requestJson };\n',
+        "app/use.js": 'const c = require("../lib/api.js");\nexport const f = () => c.json("/api/x");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.js", 2) == (["/api/x"], 0)
+
+
+def test_the_default_of_a_module_read_through_a_namespace_is_a_row(scan_tree) -> None:
+    tree = {
+        "lib/request-json.js": ALIAS_REQUEST_JSON,
+        "lib/rj.js": 'import { requestJson } from "./request-json.js";\nexport default requestJson;\n',
+        "app/use.js": 'import * as d from "../lib/rj.js";\nexport const f = () => d.default("/api/x");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.js", 2) == (["/api/x"], 0)
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        'import * as ns from "../lib/api.js";\nconst { json: j } = ns;\nexport const f = () => j("/api/x");\n',
+        'import * as ns from "../lib/api.js";\nconst { json } = ns;\nexport const f = () => json("/api/x");\n',
+        'export const f = () => import("../lib/api.js").then(({ json }) => json("/api/x"));\n',
+        'export const f = async () => { const { json } = await import("../lib/api.js"); return json("/api/x"); };\n',
+    ],
+)
+def test_a_client_destructured_from_the_namespace_of_a_destructured_alias_export_is_a_row(scan_tree, use: str) -> None:
+    tree = {
+        "lib/request-json.js": ALIAS_REQUEST_JSON,
+        "lib/api.js": EXPORTED_ALIAS_LIBS["destructured"],
+        "app/use.js": use,
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    line = use.count("\n")
+    assert _outcomes(scan, "app/use.js", line) == (["/api/x"], 0)
+
+
+NESTED_EXPORT_LIBS = {
+    "object": 'import * as rj from "./request-json.js";\nexport const { inner: { requestJson: json } } = { inner: rj };\n',
+    "const object": 'import * as rj from "./request-json.js";\nconst o = { inner: rj };\nexport const { inner: { requestJson: json } } = o;\n',
+}
+
+
+@pytest.mark.parametrize("lib", NESTED_EXPORT_LIBS)
+def test_a_client_exported_through_a_nested_destructuring_is_a_row(scan_tree, lib: str) -> None:
+    tree = {
+        "lib/request-json.js": ALIAS_REQUEST_JSON,
+        "lib/api.js": NESTED_EXPORT_LIBS[lib],
+        "app/use.js": 'import { json } from "../lib/api.js";\nexport const f = () => json("/api/x");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.js", 2) == (["/api/x"], 0)
+
+
+def test_a_client_exported_through_a_destructured_array_is_a_diagnostic(scan_tree) -> None:
+    tree = {
+        "lib/request-json.js": ALIAS_REQUEST_JSON,
+        "lib/api.js": 'import * as rj from "./request-json.js";\nexport const [{ requestJson: json }] = [rj];\n',
+        "app/use.js": 'import * as a from "../lib/api.js";\nexport const f = () => a.json("/api/x");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.js", 2) == ([], 1)
+
+
 def test_a_longhand_module_exports_property_is_one_row(scan_tree) -> None:
     scan = _apijson_scan(scan_tree, "module.exports = { apiJson: apiJson };\n")
     diagnostics = [p for p in scan.problems if (p.file, p.line) == ("frontend/app/use.js", 2)]
