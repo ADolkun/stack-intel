@@ -286,6 +286,7 @@ class RoutesAnalyzer {
     this.writtenProperties = null; // [{key, held}], built on first use
     this.rootNames = new WeakMap(); // aliasNames result -> the names it started from
     this.memberNameCache = new WeakMap(); // clientNames set -> the names that may be properties
+    this.writeTargetCache = new WeakMap(); // source file -> its assigned identifiers by name
     this.dynamicScopeFiles = new WeakMap(); // source file -> whether it has a direct `eval` or a `with`
     this.defaultClientCache = new WeakMap(); // clientNames set -> whether a module's default is a client
     this.failedFiles = new Set(); // files already reported by perFile
@@ -1185,6 +1186,19 @@ class RoutesAnalyzer {
     return Boolean(holder) && holder !== decl && ts.isVariableDeclaration(holder) && (await this.isRewritten(decl.name, holder));
   }
 
+  // The identifiers a file assigns, by name.
+  writeTargets(sf) {
+    let writes = this.writeTargetCache.get(sf);
+    if (writes === undefined) {
+      writes = new Map();
+      walkNodes(this.ts, sf, (node) => {
+        if (this.ts.isIdentifier(node) && isWriteTarget(this.ts, node)) writes.set(node.text, [...(writes.get(node.text) || []), node]);
+      });
+      this.writeTargetCache.set(sf, writes);
+    }
+    return writes;
+  }
+
   // A direct `eval(...)` or a `with` statement can assign any binding of its file by name.
   hasDynamicScope(sf) {
     let found = this.dynamicScopeFiles.get(sf);
@@ -1208,9 +1222,9 @@ class RoutesAnalyzer {
     const own = await this.symbolAt(name);
     const decls = own ? await own.declarationNodes() : [];
     if (decls.length !== 1) return true;
-    const writes = [];
-    walkNodes(ts, name.getSourceFile(), (node) => void (ts.isIdentifier(node) && node.text === name.text && node !== name && isWriteTarget(ts, node) && writes.push(node)));
-    for (const write of writes) if ((await this.rawDeclOf(write)) === decls[0]) return true;
+    for (const write of this.writeTargets(name.getSourceFile()).get(name.text) || []) {
+      if (write !== name && (await this.rawDeclOf(write)) === decls[0]) return true;
+    }
     return false;
   }
 
@@ -2267,14 +2281,30 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const holders = [];
     const values = [];
+    const copies = [];
     walkNodes(ts, src.sf, (node) => {
       if (ts.isNamespaceImport(node)) holders.push({ name: node.name, decl: node, module: () => this.moduleOf(node.name, 0) });
       else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-        if (this.isModuleValueShape(node.initializer, true)) holders.push({ name: node.name, decl: node, module: () => this.moduleOf(node.initializer, 0) });
+        const holder = { name: node.name, decl: node, module: () => this.moduleOf(node.initializer, 0) };
+        if (this.isModuleValueShape(node.initializer, false)) holders.push(holder);
+        else if (this.isModuleValueShape(node.initializer, true)) copies.push(holder);
       } else if (ts.isParameter(node) && ts.isIdentifier(node.name)) {
         holders.push({ name: node.name, decl: node, module: () => this.moduleOfThenParameter(node, 0) });
       } else if ((ts.isCallExpression(node) || ts.isPropertyAccessExpression(node)) && this.isModuleValueShape(node, false)) values.push(node);
     });
+    // A copy of another name (`const d2 = d`) is a holder only when that name is one, as far as the syntax shows.
+    const names = new Set(holders.map((h) => h.name.text));
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const copy of copies) {
+        const from = unwrap(ts, copy.decl.initializer);
+        if (ts.isIdentifier(from) && names.has(from.text) && !holders.includes(copy)) {
+          names.add(copy.name.text);
+          holders.push(copy);
+          grew = true;
+        }
+      }
+    }
     for (const holder of holders) await this.reportHolderUses(src, holder);
     for (const value of values) await this.reportValueEscape(src, value);
   }
