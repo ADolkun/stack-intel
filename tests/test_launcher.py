@@ -790,8 +790,12 @@ class TestAGitHookWhenTheRecordedReleaseRefusesTheConfig:
         assert out.stdout == ("" if quiet else f"ran locked 1.0.1: {CHECK_101}\n")
         assert CHECK_101 in doc_checks(tmp_path)
         assert (tmp_path / "cache" / "latest-3.14").read_text() == "1.0.1 locked\n"
-        failing = sh(L.git_hook("doc-check", quiet=quiet), fake_uvx, tmp_path, **env, CHECK_EXIT="1")
+        second = tmp_path / "second"
+        second.mkdir()
+        env = refusing(second, "1.0.0 locked", "locked-1.0.0", REFUSES="1.0.0")
+        failing = sh(L.git_hook("doc-check", quiet=quiet), fake_uvx, second, **env, CHECK_EXIT="1")
         assert (failing.returncode, failing.stdout) == (1, f"ran locked 1.0.1: {CHECK_101}\n")
+        assert CHECK_101 in doc_checks(second)
 
     @pytest.mark.parametrize(
         "broken",

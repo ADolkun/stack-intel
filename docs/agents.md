@@ -191,7 +191,7 @@ Each hook is silent when nothing broke, and capped when something did. `stack-in
 | no fetch has recorded a version yet (a new machine, or one where only 0.3.0rc6 or earlier ran) | nothing runs, even when uv's cache holds a release, since it may be older than the newest; SessionStart fetches the latest release in the background, so the hooks after it run |
 | uv's cache no longer holds the recorded release (a cleaned cache) | the offline start fails at once, with uv's message on standard error, which `claude --debug` shows; SessionStart's fetch downloads it again |
 | the newest release's locked dependencies cannot be installed (a pinned version was yanked, has no wheel for the Python, or your own `UV_CONSTRAINT` or `UV_EXCLUDE_NEWER` contradicts a pin) | run that release unlocked, with a one-line note on standard error; see [When the locked set cannot be installed](install.md#when-the-locked-set-cannot-be-installed) |
-| the recorded release cannot read the config (a key, table or value a newer release added) | nothing until a fetch records the newest release (SessionStart's, or a git hook's); edits before then are not reported this session, and the git hooks and CI check them |
+| the recorded release cannot read the config (a key, table or value a newer release added) | nothing until a fetch records the newest release (SessionStart's, the MCP server's or a git hook's); edits before then are not reported this session, and the git hooks and CI check them |
 
 `init` runs that fetch once before it writes a line that uses it, which also fills the cache, so the hooks work from the first edit. A later `init` moves only what changes with the repository, such as the `-p` when the backend's Python rises.
 
