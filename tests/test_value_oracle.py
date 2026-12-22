@@ -56,12 +56,59 @@ CHANGING_CLIENTS = {
     "putUrl": '  arguments[0] = "/api/other";\n  return fetch(url, init);',
     "putDeclared": '  init.method = "PUT";\n  return fetch(url, init);',
     "putDeclaredCopy": '  return fetch(url, { ...init, method: "PUT" });',
+    # Copies and literals spelled another way.
+    "putObjCopy": '  return fetch(url, Object.assign({}, init, { method: "PUT" }));',
+    "putObjUnder": '  return fetch(url, Object.assign({ method: "PUT" }, init));',
+    "putLet": '  let o = { ...init, method: "PUT" };\n  return fetch(url, o);',
+    "putCopyCallee": "  const o = { ...init };\n  force(o);\n  return fetch(url, o);",
+    "putSpread": '  return fetch(url, { ...init, ...{ method: "PUT" } });',
+    "putMaybe": '  return fetch(url, { ...init, ...(init?.headers ? { method: "PUT" } : {}) });',
+    "putRest": '  const { method, ...rest } = init || {};\n  return fetch(url, { ...rest, method: "PUT" });',
+    "putDrop": "  const { method, ...rest } = init || {};\n  return fetch(url, rest);",
+    "putBack": '  const { method = "GET", ...rest } = init || {};\n  return fetch(url, { ...rest, method });',
+    "putAliasChain": "  const o = init;\n  return putForced(url, o);",
+    # A literal where the caller gives no init.
+    "putOr": '  return fetch(url, init || { method: "PUT" });',
+    "putGiven": '  if (!init) init = { method: "PUT" };\n  return fetch(url, init);',
+    "putParam": "  return fetch(url, init);",
+    "putReplaced": '  init = { method: "PUT" };\n  return fetch(url, init);',
+    # The method passed on, normalised.
+    "putNormal": '  return fetch(url, { ...init, method: (init?.method || "GET").toUpperCase() });',
+    "putShort": '  const method = (init?.method ?? "GET").toUpperCase();\n  return fetch(url, { ...init, method });',
+    "putHelper": '  init = init || {};\n  init.method = upper(init.method || "GET");\n  return fetch(url, init);',
+    "putHelperCopy": "  return fetch(url, { ...init, method: upper(init?.method) });",
+    "putHelperForced": "  init.method = pick(init.method);\n  return fetch(url, init);",
+    "putIfBody": '  init = init || {};\n  if (init.body && !init.method) init.method = "POST";\n  return fetch(url, init);',
+    "putBodyFirst": """  init.body = "{}";\n  if (init.body && !init.method) init.method = "PUT";\n  return fetch(url, init);""",
+    "putAgain": '  let o = { ...init };\n  o = { ...o, method: "PUT" };\n  return fetch(url, o);',
+    "putLater": '  let o;\n  o = { ...init, method: "PUT" };\n  return fetch(url, o);',
+    "putKeptLet": "  let o = { ...init };\n  o = { ...o, headers: {} };\n  return fetch(url, o);",
+    # Two clients that call each other.
+    "putPing": "  if (init?.again) return putPong(url, init);\n  return fetch(url, init);",
+    "putPong": '  if (init?.never) return putPing(url, init);\n  return fetch(url, { ...init, method: "PUT" });',
 }
+FORCE = 'const force = (o) => {\n  o.method = "PUT";\n};\n'
 CLIENT_HEADS = {
-    "putCallee": 'const force = (o) => {\n  o.method = "PUT";\n};\n',
+    "putCallee": FORCE,
+    "putCopyCallee": FORCE,
     "putChain": 'import { putForced } from "./putForced.js";\n',
+    "putAliasChain": 'import { putForced } from "./putForced.js";\n',
+    "putHelper": "const upper = (m) => m.toUpperCase();\n",
+    "putHelperCopy": 'function upper(m = "GET") {\n  return m.toUpperCase();\n}\n',
+    "putHelperForced": 'const pick = () => "PUT";\n',
+    "putPing": 'import { putPong } from "./putPong.js";\n',
+    "putPong": 'import { putPing } from "./putPing.js";\n',
 }
+CLIENT_PARAMS = {"putParam": 'url, init = { method: "PUT" }'}
 DECLARED_DEFAULTS = {"putDeclared": "PUT", "putDeclaredCopy": "PUT"}
+
+OPTION_CLIENTS = {
+    "optPut": '  options.method = "PUT";\n  return fetch(options.url, options);',
+    "optCopy": '  return fetch(options.url, { ...options, method: "PUT" });',
+    "optLate": '  return fetch(options.url, { method: "PUT", ...options });',
+    "optSame": "  return fetch(options.url, options);",
+    "optNormal": '  return fetch(options.url, { ...options, method: (options.method || "GET").toUpperCase() });',
+}
 
 LIBRARY = {
     "package.json": "{}\n",
@@ -71,10 +118,17 @@ LIBRARY = {
     "lib/patched-http.js": "export const patched = { get: (url) => fetch(url) };\n",
     "lib/download.js": "export function download(options) {\n  const { url } = options;\n  return fetch(url);\n}\n",
     "lib/send.js": "export function send(options) {\n  return fetch(options.url, { method: options.method });\n}\n",
+    "lib/putter.js": "export class Putter {\n  send(url, init) {\n"
+    '    return fetch(url, { ...init, method: "PUT" });\n  }\n}\n',
+    "lib/putting.js": 'export const putting = { request: (o) => fetch(o.url, { ...o, method: "PUT" }) };\n',
+    "lib/marking.js": "export const marking = {\n  request(o) {\n"
+    '    o.method = "PUT";\n    return fetch(o.url, o);\n  },\n};\n',
     **{
-        f"lib/{name}.js": CLIENT_HEADS.get(name, "") + f"export function {name}(url, init) {{\n{body}\n}}\n"
+        f"lib/{name}.js": CLIENT_HEADS.get(name, "")
+        + f"export function {name}({CLIENT_PARAMS.get(name, 'url, init')}) {{\n{body}\n}}\n"
         for name, body in CHANGING_CLIENTS.items()
     },
+    **{f"lib/{name}.js": f"export function {name}(options) {{\n{body}\n}}\n" for name, body in OPTION_CLIENTS.items()},
 }
 CLIENTS = (
     *ALIAS_CLIENTS,
@@ -101,6 +155,20 @@ CLIENTS = (
         )
         for name in CHANGING_CLIENTS
     ),
+    *(
+        ClientSpec(
+            kind="options",
+            module=f"frontend/lib/{name}.js",
+            export=name,
+            options_arg=0,
+            url_property="url",
+            method_property="method",
+        )
+        for name in OPTION_CLIENTS
+    ),
+    ClientSpec(kind="method", module="frontend/lib/putter.js", export="Putter", member="send", url_arg=0, init_arg=1),
+    ClientSpec(kind="instance", module="frontend/lib/putting.js", export="putting", base_path=""),
+    ClientSpec(kind="instance", module="frontend/lib/marking.js", export="marking", base_path=""),
 )
 
 
@@ -398,24 +466,94 @@ PARAMS = [
     ),
 ]
 
-CLIENT_CALLS = [
-    replace(
-        use(
-            f"client {name} {caller}",
-            f'import {{ {name} }} from "../../lib/{name}.js";\n/*call*/{name}("/api/x", {init});',
+# Callers that give no init, of the clients that take one as optional.
+NO_INIT = (
+    "putAssign",
+    "putForced",
+    "putLate",
+    "putChain",
+    "putFresh",
+    "putDefault",
+    "putDeclaredCopy",
+    "putObjCopy",
+    "putObjUnder",
+    "putRest",
+    "putDrop",
+    "putBack",
+    "putOr",
+    "putGiven",
+    "putParam",
+    "putReplaced",
+    "putNormal",
+    "putShort",
+    "putHelper",
+    "putHelperCopy",
+    "putIfBody",
+    "putPing",
+    "putPong",
+)
+CLIENT_CALLERS = {"headers": "{ headers: {} }", "method": '{ method: "DELETE" }'}
+# The calls whose row must stay exact: the client passes what the caller gives.
+UNCHANGED = {
+    *product(
+        (
+            "putDefault",
+            "putHeaders",
+            "putFill",
+            "putFresh",
+            "putNested",
+            "putUrl",
+            "putNormal",
+            "putShort",
+            "putHelper",
         ),
-        kept=(name, caller)
-        in {
-            *product(("putDefault", "putHeaders", "putFill", "putFresh", "putNested", "putUrl"), ("headers", "method")),
-            ("putDeclared", "headers"),
-            ("putDeclaredCopy", "headers"),
-            ("putLate", "method"),
-        },
+        ("headers", "method"),
+    ),
+    *product(("putHelperCopy", "putBack", "putKeptLet"), ("headers", "method")),
+    *product(("putDefault", "putFresh", "putNormal", "putShort", "putHelper", "putHelperCopy", "putBack"), ("none",)),
+    ("putDeclared", "headers"),
+    *product(("putDeclaredCopy",), ("headers", "none")),
+    *product(("putOr", "putGiven", "putParam"), ("headers", "method")),
+    ("putLate", "method"),
+    ("putObjUnder", "method"),
+    ("putIfBody", "headers"),
+    ("putIfBody", "method"),
+    ("putIfBody", "none"),
+    ("putIfNone", "method"),
+    ("putBodyFirst", "method"),
+}
+
+
+def _client_call(name: str, caller: str, args: str, *, imports: str, callee: str) -> Case:
+    return replace(
+        use(f"client {name} {caller}", f"{imports}\n/*call*/{callee}({args});"), kept=(name, caller) in UNCHANGED
     )
-    for name, (caller, init) in product(
-        CHANGING_CLIENTS, {"headers": "{ headers: {} }", "method": '{ method: "DELETE" }'}.items()
-    )
-]
+
+
+def _client_calls() -> list[Case]:
+    cases = []
+    for name in CHANGING_CLIENTS:
+        imports = f'import {{ {name} }} from "../../lib/{name}.js";'
+        callers = {**CLIENT_CALLERS, **({"none": None} if name in NO_INIT else {})}
+        for caller, init in callers.items():
+            args = '"/api/x"' if init is None else f'"/api/x", {init}'
+            cases.append(_client_call(name, caller, args, imports=imports, callee=name))
+    options = {"method": '{ url: "/api/x", method: "DELETE" }', "none": '{ url: "/api/x" }'}
+    for name, (caller, args) in product(OPTION_CLIENTS, options.items()):
+        imports = f'import {{ {name} }} from "../../lib/{name}.js";'
+        cases.append(_client_call(name, caller, args, imports=imports, callee=name))
+    for name, (caller, args) in product(("putting", "marking"), options.items()):
+        imports = f'import {{ {name} }} from "../../lib/{name}.js";'
+        cases.append(_client_call(name, caller, args, imports=imports, callee=f"{name}.request"))
+    imports = 'import { Putter } from "../../lib/putter.js";\nconst c = new Putter();'
+    for caller, args in {"method": '"/api/x", { method: "DELETE" }', "none": '"/api/x"'}.items():
+        cases.append(_client_call("putter", caller, args, imports=imports, callee="c.send"))
+    return cases
+
+
+UNCHANGED |= {("optSame", "method"), ("optSame", "none"), ("optNormal", "method"), ("optNormal", "none")}
+UNCHANGED |= {("optLate", "method")}
+CLIENT_CALLS = _client_calls()
 
 # `api.js` exports the client in a way that loading it may not leave in place.
 CJS_CLIENT = 'const { requestJson } = require("../../lib/request-json.js");\n'
@@ -750,19 +888,7 @@ NOT_KEPT = "a kept case without exactly its rows"
 def expected_violations() -> list[tuple[str, str, list[str]]]:
     """``(kind, cause, case names)``, one group per cause, so that the fix of a cause removes exactly its group."""
 
-    def clients(*names: str, callers: tuple[str, ...] = ("headers", "method")) -> list[str]:
-        return [f"client {name} {caller}" for name, caller in product(names, callers)]
-
     return [
-        (
-            FALSE_ROW,
-            "a client requests with a copy of its init, or a method beside it, and reads as passing it on",
-            [
-                *clients("putAssign", "putCopy", "putForced", "putChain"),
-                *clients("putLate", callers=("headers",)),
-                *clients("putDeclaredCopy", callers=("method",)),
-            ],
-        ),
         (
             FALSE_ROW,
             "a CommonJS export is read as the client though loading its file does not leave the client in it",

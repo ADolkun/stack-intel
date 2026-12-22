@@ -17,6 +17,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import replace
+from itertools import product
 from pathlib import Path
 
 import pytest
@@ -6844,18 +6845,171 @@ def test_an_options_client_reads_no_method_from_a_written_options_object(
     assert [p.line for p in scan.kinds("unresolved_http_method")] == [4]
 
 
-def test_a_configured_clients_request_with_a_written_copy_of_its_init_is_not_its_own(scan_tree) -> None:
-    client = (
-        "export function requestJson(url, init) {\n"
-        "  const copy = { ...init };\n  copy.WRITTEN = 1;\n"
-        "  return fetch(url, copy);\n}\n"
-    )
-    spec = ClientSpec(kind="call", module="frontend/lib/request.js", export="requestJson", url_arg=0, init_arg=1)
-    frontend = replace(JS_FRONTEND, clients=(FETCH_SPEC, spec))
-    kept = scan_tree({"lib/request.js": client.replace("WRITTEN", "headers")}, frontend)
-    assert kept.calls == [] and kept.kinds("unresolved_frontend_path") == []
-    changed = scan_tree({"lib/request.js": client.replace("WRITTEN", "method")}, frontend)
-    assert [p.line for p in changed.kinds("unresolved_frontend_path")] == [4]
+def _client_of(body: str, *, name: str = "requestJson") -> str:
+    return f"export function {name}(url, init) {{\n{body}\n}}\n"
+
+
+def _call_client(name: str, *, default_method: str = "GET") -> ClientSpec:
+    module = f"frontend/lib/{name}.js"
+    return ClientSpec(kind="call", module=module, export=name, url_arg=0, init_arg=1, default_method=default_method)
+
+
+def _calls_of(scan: Scan, client: str) -> list[tuple[str, str]]:
+    """Each call of ``client``'s method, and its URL."""
+    return [(c["method"], render(u)) for c in scan.calls if c["client"] == client for u in c["urls"]]
+
+
+def test_a_configured_clients_request_with_a_written_copy_of_its_init_is_its_own(scan_tree) -> None:
+    client = _client_of("  const copy = { ...init };\n  copy.WRITTEN = 1;\n  return fetch(url, copy);")
+    use = 'import { requestJson } from "../lib/requestJson.js";\nrequestJson("/api/a", { headers: {} });\n'
+    frontend = replace(JS_FRONTEND, clients=(FETCH_SPEC, _call_client("requestJson")))
+    for written, method in (("headers", "GET"), ("method", "UNKNOWN")):
+        tree = {"lib/requestJson.js": client.replace("WRITTEN", written), "app/use.js": use}
+        scan = scan_tree(tree, frontend)
+        assert _calls_of(scan, "requestJson") == [(method, "/api/a")]
+        assert scan.kinds("unresolved_frontend_path") == []
+
+
+def test_a_client_that_changes_its_init_names_the_client_and_the_change(scan_tree) -> None:
+    tree = {
+        "lib/requestJson.js": _client_of('  return fetch(url, { ...init, method: "PUT" });'),
+        "app/use.js": (
+            'import { requestJson } from "../lib/requestJson.js";\n'
+            'requestJson("/api/a");\nrequestJson("/api/b", { headers: {} });\n'
+        ),
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, _call_client("requestJson"))))
+    why = 'the init is changed inside requestJson, `method: "PUT"` at frontend/lib/requestJson.js:2'
+    said = [p.message for p in scan.kinds("unresolved_http_method")]
+    assert len(said) == 2 and all(why in message for message in said), said
+
+
+@pytest.mark.parametrize(
+    "aside",
+    [
+        pytest.param('  fetch(url, { method: "HEAD" });', id="a preflight"),
+        pytest.param('  fetch("/api/login", { ...init, method: "POST" });', id="another URL"),
+        pytest.param('  const LOGIN = "/api/login";\n  fetch(LOGIN, { ...init, method: "POST" });', id="a const URL"),
+        pytest.param('  fetch("/api/log", { method: "POST", body: init?.method });', id="a log"),
+    ],
+)
+def test_a_request_of_its_own_beside_the_clients_leaves_the_callers_method(scan_tree, aside: str) -> None:
+    tree = {
+        "lib/requestJson.js": _client_of(aside + "\n  return fetch(url, init);"),
+        "app/use.js": (
+            'import { requestJson } from "../lib/requestJson.js";\nrequestJson("/api/a", { method: "DELETE" });\n'
+        ),
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, _call_client("requestJson"))))
+    assert _calls_of(scan, "requestJson") == [("DELETE", "/api/a")]
+
+
+# Each calls the other; only `pong` sets a method, and `ping` reaches it.
+PING = 'import { pong } from "./pong.js";\n' + _client_of(
+    "  if (init?.again) return pong(url, init);\n  return fetch(url, init);", name="ping"
+)
+PONG = 'import { ping } from "./ping.js";\n' + _client_of(
+    '  if (init?.never) return ping(url, init);\n  return fetch(url, { ...init, method: "PUT" });', name="pong"
+)
+
+
+@pytest.mark.parametrize("first", ["ping", "pong"])
+def test_two_clients_that_call_each_other_read_the_same_whichever_is_asked_first(scan_tree, first: str) -> None:
+    second = "pong" if first == "ping" else "ping"
+    tree = {
+        "lib/ping.js": PING,
+        "lib/pong.js": PONG,
+        "app/use.js": (
+            'import { ping } from "../lib/ping.js";\nimport { pong } from "../lib/pong.js";\n'
+            f'{first}("/api/{first}", {{ headers: {{}} }});\n{second}("/api/{second}", {{ headers: {{}} }});\n'
+        ),
+    }
+    clients = (FETCH_SPEC, _call_client("ping"), _call_client("pong"))
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=clients))
+    assert sorted((c["client"], c["method"]) for c in scan.calls) == [("ping", "UNKNOWN"), ("pong", "UNKNOWN")]
+
+
+# What a configured client does with its init, and the method it sends for each init a wrapper over it may give: None
+# for no init at all, "{}" for one without a method.
+INNER_CLIENTS = {
+    "passes": ("  return fetch(url, init);", {None: "GET", "{}": "GET", "DELETE": "DELETE"}),
+    "fills": (
+        '  init = init || {};\n  init.method = init.method || "GET";\n  return fetch(url, init);',
+        {None: "GET", "{}": "GET", "DELETE": "DELETE"},
+    ),
+    "copies": ('  return fetch(url, { ...init, method: "PUT" });', {None: "PUT", "{}": "PUT", "DELETE": "PUT"}),
+    "writes": (
+        '  init = init || {};\n  init.method = "PUT";\n  return fetch(url, init);',
+        {None: "PUT", "{}": "PUT", "DELETE": "PUT"},
+    ),
+    "defaults": ('  return fetch(url, init || { method: "PUT" });', {None: "PUT", "{}": "GET", "DELETE": "DELETE"}),
+}
+# Each wrapper over such a client: the init it passes on; "its own" is the one its callers give.
+OUTER_WRAPPERS = {"its-own": "its own", "none": None, "headers": "{}", "method": "DELETE"}
+OUTER_ARGUMENT = {"its own": ", init", None: "", "{}": ", { headers: {} }", "DELETE": ', { method: "DELETE" }'}
+
+
+def test_init_proposes_a_wrapper_over_a_client_only_where_routes_reads_its_calls(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    repo = tmp_path / "repo"
+    tree, inner, outer, proposed, sends = {}, [], {}, set(), {}
+    for (name, (body, sent)), (shape, given) in product(INNER_CLIENTS.items(), OUTER_WRAPPERS.items()):
+        wrapper = f"{name}_{shape.replace('-', '_')}"
+        tree[f"lib/{name}.js"] = _client_of(body, name=name)
+        params = "url, init" if given == "its own" else "url"
+        tree[f"lib/{wrapper}.js"] = (
+            f'import {{ {name} }} from "./{name}.js";\n'
+            f"export function {wrapper}({params}) {{\n  return {name}(url{OUTER_ARGUMENT[given]});\n}}\n"
+        )
+        head = f'import {{ {wrapper} }} from "../lib/{wrapper}.js";\n'
+        if given == "its own":
+            calls = [("", sent[None]), (', { method: "POST" }', "POST" if sent["DELETE"] == "DELETE" else "PUT")]
+            if all(sent[x] == sent_to for x, sent_to in ((None, "GET"), ("DELETE", "DELETE"))):
+                proposed.add(wrapper)
+        else:
+            calls = [("", sent[given])]
+            # A wrapper is proposed with the method it sends; a client that sends another than asked proposes none.
+            if sent[given] == (given if given == "DELETE" else "GET"):
+                proposed.add(wrapper)
+        for number, (argument, method) in enumerate(calls):
+            tree[f"app/{wrapper}_{number}.js"] = f'{head}{wrapper}("/api/x"{argument});\n'
+            sends[f"frontend/app/{wrapper}_{number}.js"] = (wrapper, method)
+        outer[wrapper] = given
+    inner = [_call_client(name) for name in INNER_CLIENTS]
+    write_tree(repo, tree)
+    frontend = replace(JS_FRONTEND, clients=(FETCH_SPEC, *inner))
+    scan = route_map.scan_frontend(repo, frontend, typescript_toolchain, propose_wrappers=True)
+    assert isinstance(scan, route_map.FrontendScan), scan
+    assert {w.export for w in scan.wrappers} == proposed
+    refused = {r.name: r.why for r in scan.refused_wrappers}
+    assert refused.keys() == outer.keys() - proposed
+    changed = ("the init is changed inside", "a write to `init` at")
+    assert all(any(said in why for said in changed) for why in refused.values()), refused
+    # A refused wrapper written by hand, whose calls give its init, must not be read with a method it does not send.
+    by_hand = [_call_client(w) for w, given in outer.items() if w not in proposed and given == "its own"]
+    written = [
+        ClientSpec(
+            kind="call",
+            module=f"frontend/lib/{w.export}.js",
+            export=w.export,
+            url_arg=w.url_arg,
+            init_arg=w.init_arg,
+            default_method=w.default_method,
+        )
+        for w in scan.wrappers
+    ]
+    frontend = replace(JS_FRONTEND, clients=(FETCH_SPEC, *inner, *written, *by_hand))
+    read = route_map.scan_frontend(repo, frontend, typescript_toolchain)
+    assert isinstance(read, route_map.FrontendScan), read
+    rows = {c["file"]: (c["client"], c["method"]) for c in read.calls if c["file"] in sends}
+    hand = {w.export for w in by_hand}
+    wrong = {
+        file: (row, sends[file])
+        for file, row in rows.items()
+        if row != sends[file] and not (row[0] in hand and row[1] == "UNKNOWN")
+    }
+    assert rows.keys() == {f for f, (w, _) in sends.items() if w in proposed | hand} and not wrong, wrong
 
 
 def test_a_written_init_object_is_unknown_in_a_typescript_file_too(scan_tree) -> None:

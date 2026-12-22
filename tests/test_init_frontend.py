@@ -1572,6 +1572,48 @@ def test_a_wrapper_whose_init_object_is_written_is_refused(with_toolchain: Path,
     assert [line.partition(", ")[2] for line in row.lines if line.startswith("Found requestJson")] == [why]
 
 
+USES_ARGUMENTS = "uses `arguments`, through which it may change what it passes on"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(
+            request_json("init", params="url, init = {}", before='  arguments[1].method = "PUT";\n'), id="set"
+        ),
+        pytest.param(
+            'function force(a) {\n  a[1].method = "PUT";\n}\n'
+            + request_json("init", params="url, init = {}", before="  force(arguments);\n"),
+            id="handed on",
+        ),
+        pytest.param(request_json("init", params="url, init", before='  arguments[0] = "/other";\n'), id="the URL"),
+        pytest.param(
+            request_json("init", params="url, init", before="  const set = () => (arguments[1] = {});\n  set();\n"),
+            id="in an arrow function",
+        ),
+    ],
+)
+def test_a_wrapper_that_uses_arguments_is_refused(with_toolchain: Path, source: str) -> None:
+    row = javascript_clients(with_toolchain / "repo", source)
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert [line.partition(", ")[2] for line in row.lines if line.startswith("Found requestJson")] == [USES_ARGUMENTS]
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        pytest.param("  if (arguments.length > 2) return null;\n", id="counted"),
+        pytest.param("  const n = function () {\n    return arguments[0];\n  };\n  n(1);\n", id="of another function"),
+        pytest.param("  const o = { arguments: 1 };\n  o.arguments = 2;\n", id="a property of that name"),
+    ],
+)
+def test_a_wrapper_that_cannot_change_its_init_through_arguments_is_a_call_client(
+    with_toolchain: Path, before: str
+) -> None:
+    row = javascript_clients(with_toolchain / "repo", request_json("init", params="url, init", before=before))
+    assert row.finding == Proven((replace(APIFETCH_CLIENT, module="web/src/api.js", export="requestJson"),))
+
+
 @pytest.mark.parametrize(
     "source",
     [
