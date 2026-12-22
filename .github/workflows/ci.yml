@@ -70,12 +70,13 @@ jobs:
         run: git ls-files '*.cjs' | xargs -r -n1 node --check
 
   test:
-    # The main ruleset requires "test (<os>)": the default variant keeps that name.
+    # The main ruleset requires "test (<os>)": the default variant keeps that name, and macOS has it in
+    # test-macos-gate.
     name: test (${{ matrix.os }}${{ matrix.variant }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
         python: ["3.14"]
         fastapi: [live]
         node: [26]
@@ -110,14 +111,15 @@ jobs:
             node: none
             variant: ", Bun 1.4.5 without Node"
     runs-on: ${{ matrix.os }}
-    # The macOS job's parallel tests take 12–30 minutes on hosted runners, Ubuntu's 5–7. The job's limit sits above the
-    # parallel step's plus the scaling step and setup, so a step that runs out still leaves the job to upload its log.
+    # The job's limit sits above the parallel step's plus the scaling step and setup, so a step that runs out still leaves
+    # the job to upload its log.
     timeout-minutes: 50
     env:
       STACK_INTEL_REQUIRE_TOOLCHAIN: "1"
       UV_PYTHON: ${{ matrix.python }}
       FASTAPI_GROUP: fastapi-${{ matrix.fastapi }}
-    steps:
+    # test-macos runs these same steps.
+    steps: &test-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -175,7 +177,8 @@ jobs:
 
       # A stuck test prints every thread's stack at faulthandler_timeout; this limit ends the step before the job's,
       # so the log with that stack is kept.
-      - run: uv run --no-sync pytest -n auto --dist worksteal -m "not scaling" --durations=20
+      # SHARD is "<i>/<n>" in test-macos and empty elsewhere; tests/conftest.py splits the tests by it.
+      - run: uv run --no-sync pytest -n auto --dist worksteal -m "not scaling" --durations=20 ${SHARD:+--shard $SHARD}
         timeout-minutes: 40
         # Empty without Bun, and the tests that need a real Bun skip.
         env:
@@ -186,12 +189,53 @@ jobs:
       # It also runs after a failed parallel step, so one failure does not hide the other.
       - name: Scaling tests
         if: ${{ !cancelled() }}
-        run: uv run --no-sync pytest -m scaling
+        run: uv run --no-sync pytest -m scaling ${SHARD:+--shard $SHARD}
 
       # Every edit of every router corpus case, in every mode and both directions: the default run covers one each.
       - name: Slow tests
         if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && contains(fromJSON('["", ", Python 3.15"]'), matrix.variant) }}
         run: uv run --no-sync pytest -n auto --dist worksteal -m slow
+
+  # macOS runners have 3 cores to Ubuntu's 4 and start processes, git above all, much more slowly.
+  test-macos:
+    name: test (${{ matrix.os }}, shard ${{ matrix.shard }} of ${{ strategy.job-total }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+        python: ["3.14"]
+        fastapi: [live]
+        node: [26]
+        shard: [1, 2]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      STACK_INTEL_REQUIRE_TOOLCHAIN: "1"
+      UV_PYTHON: ${{ matrix.python }}
+      FASTAPI_GROUP: fastapi-${{ matrix.fastapi }}
+      SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+    steps: *test-steps
+
+  # The check the main ruleset requires. It runs whatever happened to the shards, since GitHub counts a skipped
+  # required check as passed, and passes only when every shard did.
+  test-macos-gate:
+    name: test (macos-latest)
+    needs: test-macos
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every shard passed
+        env:
+          RESULT: ${{ needs.test-macos.result }}
+        # ci_wait.py, outside this repository, matches the sentence to re-run a shard that got no runner. GitHub
+        # gives `abandoned`, which its docs do not list, when a shard got none.
+        run: |
+          case "$RESULT" in
+            cancelled|abandoned)
+              echo "::error::A macOS shard was cancelled or got no runner; the gate failed only because of that."
+          esac
+          test "$RESULT" = success
 
   wheel:
     strategy:

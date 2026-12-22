@@ -103,7 +103,8 @@ def cache(log: Path, *entries: str) -> None:
 def calls(log: Path, count: int = 0) -> list[str]:
     """The logged calls, once there are ``count``: a detached ``REFRESH`` may log after its line returns."""
     for _ in range(200):
-        if log.exists() and len(log.read_text(encoding="utf-8").splitlines()) >= count:
+        lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        if len(lines) >= count:
             break
         subprocess.run(["sleep", "0.05"], check=True)
-    return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return lines
