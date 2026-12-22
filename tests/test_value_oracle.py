@@ -396,6 +396,34 @@ PARAMS = [
         "param slash-added",
         'const u = (p) => {\n  if (!p.startsWith("/")) p = "/" + p;\n  return `/api${p}`;\n};\n/*call*/fetch(u("items"));',
     ),
+    use("param declared-again", 'function u(p) {\n  var p = "/api/b";\n  return p;\n}\n/*call*/fetch(u("/api/a"));'),
+    use(
+        "param assigned-by-a-closure",
+        'const u = (p) => {\n  const set = () => {\n    p = "/api/b";\n  };\n  set();\n  return p;\n};\n'
+        '/*call*/fetch(u("/api/a"));',
+    ),
+    use(
+        "param destructured-reassigned",
+        'const u = ({ p }) => {\n  p = "/v2" + p;\n  return p;\n};\n/*call*/fetch(u({ p: "/api/a" }));',
+    ),
+    use(
+        "param object-reassigned",
+        'const u = (o) => {\n  o = { p: "/api/b" };\n  return o.p;\n};\n/*call*/fetch(u({ p: "/api/a" }));',
+    ),
+    use(
+        "param object-reassigned-then-destructured",
+        'const u = (o) => {\n  o = { p: "/api/b" };\n  const { p } = o;\n  return p;\n};\n'
+        '/*call*/fetch(u({ p: "/api/a" }));',
+    ),
+    use(
+        "param fallback-for-an-empty-argument",
+        'const u = (p) => {\n  p = p || "items";\n  return `/api/${p}`;\n};\n/*call*/fetch(u(""));',
+    ),
+    use(
+        "param prefixed-by-a-hook",
+        'const useThing = (p) => {\n  if (!p.startsWith("/")) p = "/" + p;\n  /*call*/fetch(`/api${p}`);\n};\n'
+        'useThing("items");',
+    ),
 ]
 
 CLIENT_CALLS = [
@@ -735,11 +763,35 @@ KEPT = [
         "param-slash-already-there",
         'const u = (p) => {\n  if (!p.startsWith("/")) p = "/" + p;\n  return `/api${p}`;\n};\n/*call*/fetch(u("/items"));',
     ),
+    *(
+        kept(f"param-{name}", f"const u = (p) => {{\n  {body}\n  return p;\n}};\n/*call*/fetch(u({argument}));")
+        for name, body, argument in (
+            ("nullish-assigned", 'p ??= "/api/b";', '"/api/a"'),
+            ("set-if-none", 'if (!p) p = "/api/b";', '"/api/a"'),
+            ("prefix-test-not-taken", 'if (p.startsWith("/old")) p = "/api/b";', '"/api/a"'),
+            ("shorter-than-the-prefix", 'if (p.startsWith("/api/old")) p = "/api/b";', '"/api"'),
+            ("template-slash-already-there", 'if (!p.startsWith("/")) p = "/" + p;', '`/api/${"a"}`'),
+            ("another-name-assigned", 'let q = p;\n  q = "/api/b";', '"/api/a"'),
+        )
+    ),
+    kept(
+        "param-slash-already-there-in-a-hook",
+        'const useThing = (p) => {\n  if (!p.startsWith("/")) p = "/" + p;\n  /*call*/fetch(p);\n};\n'
+        'useThing("/api/a");',
+    ),
 ]
 
 
 def cases() -> list[Case]:
-    return [*_table(), *OTHER_WRITES, *PARAMS, *CLIENT_CALLS, *EXPORT_CASES, *LIMITS, *KEPT]
+    return [
+        *_table(),
+        *OTHER_WRITES,
+        *PARAMS,
+        *CLIENT_CALLS,
+        *EXPORT_CASES,
+        *LIMITS,
+        *KEPT,
+    ]
 
 
 FALSE_ROW = "a row for a request that does not happen"
@@ -767,11 +819,6 @@ def expected_violations() -> list[tuple[str, str, list[str]]]:
             FALSE_ROW,
             "a CommonJS export is read as the client though loading its file does not leave the client in it",
             [case.name for case in EXPORT_CASES if not case.requests],
-        ),
-        (
-            FALSE_ROW,
-            "a builder's parameter that the function assigns is read as the argument",
-            [case.name for case in PARAMS],
         ),
         # The rest are limits that stay.
         (

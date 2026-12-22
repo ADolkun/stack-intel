@@ -2691,7 +2691,8 @@ class RoutesAnalyzer {
       if (!decl) return null;
       if (ts.isParameter(decl) && env.has(decl)) {
         const bound = env.get(decl);
-        return bound.expr ? await this.objectLiteralOf(bound.expr, bound.env, depth + 1) : null;
+        if (!bound.expr || (ts.isIdentifier(decl.name) && (await this.isReassigned(decl.name, () => null)))) return null;
+        return await this.objectLiteralOf(bound.expr, bound.env, depth + 1);
       }
       if (this.isConstDeclaration(decl) && decl.initializer) return await this.objectLiteralOf(decl.initializer, env, depth + 1);
     }
@@ -4722,11 +4723,68 @@ class RoutesAnalyzer {
     if (env.has(param)) {
       const bound = env.get(param);
       if (!bound.expr) return this.hole(holeNode);
-      if (propPath.length === 0) return await this.evalExpr(bound.expr, bound.env, ctx, depth + 1);
-      const value = await this.navigate(bound.expr, bound.env, propPath, depth);
-      return value?.expr ? await this.evalExpr(value.expr, value.env, ctx, depth + 1) : this.hole(holeNode, value || {});
+      const value = propPath.length === 0 ? bound : await this.navigate(bound.expr, bound.env, propPath, depth);
+      if (!value?.expr) return this.hole(holeNode, value || {});
+      const name = this.boundName(param, propPath);
+      // `p.a` is read through `p`, whose new value no test of a string reads.
+      const texts = name === param.name && propPath.length > 0
+        ? () => null
+        : async () => (await this.evalExpr(value.expr, value.env, { ...ctx, record: false }, depth + 1)).map((v) => compress(v.parts));
+      if (name && (await this.isReassigned(name, texts))) return this.hole(holeNode);
+      return await this.evalExpr(value.expr, value.env, ctx, depth + 1);
     }
     return this.hole(holeNode, { param, propPath });
+  }
+
+  // The name a read of `propPath` of `param` goes through: the parameter, or the name its pattern binds.
+  boundName(param, propPath) {
+    const ts = this.ts;
+    let name = param.name;
+    for (const key of propPath) {
+      if (ts.isIdentifier(name)) break;
+      name = name.elements.find((el) => !el.dotDotDotToken && (el.propertyName || el.name).text === key)?.name;
+      if (!name) return null;
+    }
+    return ts.isIdentifier(name) ? name : null;
+  }
+
+  // Whether a function may give `name`, which a parameter declares, another value than the argument: any assignment
+  // but one the argument leaves unrun. `texts` reads the argument's compressed parts, one list a variant, or null for
+  // no string; it is asked only of a function that assigns.
+  async isReassigned(name, texts) {
+    const ts = this.ts;
+    const own = await this.symbolAt(name);
+    const decls = own ? await own.declarationNodes() : [];
+    // `var p = v` in the body declares the parameter again.
+    const writes = decls.filter((d) => ts.isVariableDeclaration(d) && (d.initializer || !ts.isVariableStatement(d.parent.parent))).map((d) => d.name);
+    for (const write of this.writeTargets(name.getSourceFile()).get(name.text) || []) {
+      if (write !== name && (await this.rawDeclOf(write)) === name.parent) writes.push(write);
+    }
+    if (writes.length === 0) return false;
+    const argument = await texts();
+    return !writes.every((write) => this.leavesArgument(write, name.text, argument));
+  }
+
+  // Whether the assignment `write` of parameter `name` does not run for this argument: a fallback (`p = p || v`,
+  // `if (!p) p = v`) of one that is not empty, or one that stands alone under `name.startsWith("…")`, negated or
+  // not, which every variant answers the other way.
+  leavesArgument(write, name, argument) {
+    const ts = this.ts;
+    if (this.fillOf(write)) return !argument?.some((parts) => parts.length === 0);
+    const assignment = write.parent;
+    let statement = assignment.parent;
+    if (!ts.isBinaryExpression(assignment) || assignment.left !== write || !ts.isExpressionStatement(statement)) return false;
+    if (ts.isBlock(statement.parent) && statement.parent.statements.length === 1) statement = statement.parent;
+    const branch = statement.parent;
+    if (!ts.isIfStatement(branch) || branch.thenStatement !== statement) return false;
+    let test = unwrap(ts, branch.expression);
+    const negated = ts.isPrefixUnaryExpression(test) && test.operator === ts.SyntaxKind.ExclamationToken;
+    if (negated) test = unwrap(ts, test.operand);
+    if (!ts.isCallExpression(test) || test.arguments.length !== 1) return false;
+    const callee = unwrap(ts, test.expression);
+    const prefix = unwrap(ts, test.arguments[0]);
+    if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "startsWith" || callee.expression.getText() !== name) return false;
+    return argument !== null && ts.isStringLiteralLike(prefix) && argument.every((parts) => startsWithText(parts, prefix.text) === negated);
   }
 
   // The value at `propPath` of an object, as { expr, env }; { write } where something writes a member on the way, and
@@ -5326,8 +5384,15 @@ class RoutesAnalyzer {
       if (await this.collectSiteValue(site, index, propPath, name, acc, unreadable) === "omitted") omitted = true;
     }
     if (omitted) await this.collectDefault(param, propPath, acc, unreadable);
+    const binding = this.boundName(param, propPath);
+    const literals = [];
+    // A literal the function may replace is not what the URL holds.
+    for (const text of acc.literals) {
+      if (binding && (await this.isReassigned(binding, () => [compress([{ text }])]))) acc.nonLiteral = true;
+      else literals.push(text);
+    }
     // Only max_url_variants of them are kept: sorted, the same ones whatever order the sites are read in.
-    return { literals: [...acc.literals].sort(), nonLiteral: acc.nonLiteral };
+    return { literals: literals.sort(), nonLiteral: acc.nonLiteral };
   }
 
   // The function's display name and the name its sites are found by, or null
@@ -5671,6 +5736,13 @@ function withBasePath(v, basePath) {
   if (first === undefined || first.text === undefined || isAbsoluteUrl(v.parts)) return v;
   const text = first.text.startsWith("/") ? first.text : `/${first.text}`;
   return { ...v, parts: [{ text: basePath + text }, ...v.parts.slice(1)] };
+}
+
+// Whether the text of compressed parts starts with `prefix`; null where a hole leaves it open.
+function startsWithText(parts, prefix) {
+  const head = parts[0]?.text ?? "";
+  if (head.startsWith(prefix)) return true;
+  return parts.every((p) => p.text !== undefined) || !prefix.startsWith(head) ? false : null;
 }
 
 function startsWithPath(parts) {
