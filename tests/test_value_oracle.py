@@ -558,6 +558,46 @@ SCRIPTS = [
         {"a.js": 'const S13 = "/api/a";\n', "b.js": "/*call*/fetch(S13);\n", "c.js": 'const S13 = "/api/c";\n'},
         ("c.js", "b.js"),
     ),
+    global_scripts(
+        "own-destructured",
+        _pair(14, 'const { $ } = { $: "/api/a" };', 'const { $ } = { $: "/api/b" };', "fetch($)"),
+        ("b.js",),
+        kept=True,
+    ),
+    global_scripts(
+        "destructured-without-its-own",
+        {
+            "a.js": 'const { S15 } = { S15: "/api/a" };\n',
+            "b.js": "/*call*/fetch(S15);\n",
+            "c.js": 'const { S15 } = { S15: "/api/c" };\n',
+        },
+        ("c.js", "b.js"),
+    ),
+    global_scripts(
+        "destructured-var",
+        _pair(16, 'var { $ } = { $: "/api/a" };', 'var { $ } = { $: "/api/b" };', "fetch($)"),
+        ("b.js",),
+    ),
+    global_scripts(
+        "own-const-written-alike",
+        {
+            "a.js": 'const P17 = "/api/a";\nconst S17 = P17;\n',
+            "z.js": 'const P17 = "/api/z";\nconst S17 = P17;\n/*call*/fetch(S17);\n',
+        },
+        ("z.js",),
+        kept=True,
+    ),
+    global_scripts(
+        "methods-written-alike",
+        _pair(
+            19,
+            'const $ = { u() {\n  return "/api/a";\n} };',
+            'const $ = { u() {\n  return "/api/a";\n} };',
+            "fetch($.u())",
+        ),
+        ("b.js",),
+        kept=True,
+    ),
 ]
 
 CLIENT_CALLS = [

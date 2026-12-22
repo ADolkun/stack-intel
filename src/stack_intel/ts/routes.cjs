@@ -429,22 +429,32 @@ class RoutesAnalyzer {
     return shared.own ? [shared.own] : [];
   }
 
-  // Global scripts share one scope, and the checker takes the first of the declarations they make of a name. Where
-  // those differ, for `node`, a use of the name the checker gives `decl`: { own, first }. `own` is the declaration it
-  // reads, the `const`, `let` or `class` of its own file, since that file does not run where another has declared the
-  // name; null without one. `first`, by path, is where a write of the name goes without one. Else undefined.
+  // Global scripts share one scope, and the checker takes the first of the declarations they make of a name. For
+  // `node`, a use of a name the checker gives `decl`: { own, first, differ }. `own` is the declaration it reads, the
+  // `const`, `let` or `class` of its own file, since that file does not run where another has declared the name; null
+  // without one, where the declarations `differ` as written. `first`, by path, is where a write of the name goes
+  // without one. Else undefined.
   async sharedGlobal(node, decl) {
     const ts = this.ts;
     if (!decl?.name || !ts.isIdentifier(decl.name)) return undefined;
-    const decls = await this.sharedDecls(decl.name.text);
-    if (!decls?.includes(decl)) return undefined;
-    const lexical = (d) => ts.isClassDeclaration(d) || (ts.isVariableDeclaration(d) && (d.parent.flags & (ts.NodeFlags.Const | ts.NodeFlags.Let)) !== 0);
-    const own = decls.find((d) => d.getSourceFile() === node.getSourceFile() && lexical(d));
-    return { own: own || null, first: decls[0] };
+    const found = await this.sharedDecls(decl.name.text);
+    if (!found?.decls.includes(decl)) return undefined;
+    const lexical = (d) => ts.isClassDeclaration(d) || (ts.isVariableDeclaration(this.declarationOf(d)) && (this.declarationOf(d).parent.flags & (ts.NodeFlags.Const | ts.NodeFlags.Let)) !== 0);
+    // Declarations written alike may still read different things, so a file's own is taken even then.
+    const own = found.decls.find((d) => d.getSourceFile() === node.getSourceFile() && lexical(d));
+    if (!own && !found.differ) return undefined;
+    return { own: own || null, first: found.decls[0], differ: found.differ };
   }
 
-  // The declarations global scripts make of `name`, by path, where more than one file makes one and the values differ
-  // as written; null otherwise. Enums are left out: their declarations add to one object.
+  // The variable declaration a binding element is part of; any other declaration itself.
+  declarationOf(decl) {
+    let d = decl;
+    while (this.ts.isBindingElement(d)) d = d.parent.parent;
+    return d;
+  }
+
+  // The declarations global scripts make of `name`, by path, where more than one file makes one, and whether they
+  // `differ` as written: { decls, differ }; null otherwise. Enums are left out: their declarations add to one object.
   async sharedDecls(name) {
     const ts = this.ts;
     if (this.topValues === null) {
@@ -454,12 +464,23 @@ class RoutesAnalyzer {
         if (!this.topValues.has(decl.name.text)) this.topValues.set(decl.name.text, []);
         this.topValues.get(decl.name.text).push(decl);
       };
+      const destructured = (pattern, value) => {
+        for (const element of pattern.elements) {
+          if (!element.name) continue;
+          if (ts.isIdentifier(element.name)) add(element, value);
+          else destructured(element.name, value);
+        }
+      };
       for (const src of this.sourcesByPath) {
         if (src.isTest) continue;
         for (const statement of src.sf.statements) {
           if (statement.flags & ts.NodeFlags.Ambient) continue;
-          if (ts.isVariableStatement(statement)) for (const d of statement.declarationList.declarations) add(d, d.initializer);
-          else if (ts.isFunctionDeclaration(statement)) add(statement, statement.body);
+          if (ts.isVariableStatement(statement)) {
+            for (const d of statement.declarationList.declarations) {
+              if (ts.isIdentifier(d.name)) add(d, d.initializer);
+              else destructured(d.name, d.initializer);
+            }
+          } else if (ts.isFunctionDeclaration(statement)) add(statement, statement.body);
           else if (ts.isClassDeclaration(statement)) add(statement, statement);
         }
       }
@@ -471,8 +492,11 @@ class RoutesAnalyzer {
       const scripts = [];
       // A source file with a symbol is a module, whose names are its own.
       if (inSeveralFiles(all)) for (const d of all) if (!(await this.checker.getSymbolAtLocation(d.getSourceFile()))) scripts.push(d);
-      const value = (d) => (ts.isVariableDeclaration(d) ? unwrap(ts, d.initializer) : d).getText();
-      shared = inSeveralFiles(scripts) && new Set(scripts.map(value)).size > 1 ? scripts : null;
+      const value = (d) => {
+        if (ts.isVariableDeclaration(d)) return unwrap(ts, d.initializer).getText();
+        return this.declarationOf(d).getText();
+      };
+      shared = inSeveralFiles(scripts) ? { decls: scripts, differ: new Set(scripts.map(value)).size > 1 } : null;
       this.sharedNames.set(name, shared);
     }
     return shared;
@@ -4938,7 +4962,9 @@ class RoutesAnalyzer {
     let { base, path } = this.accessChain(e);
     // A member of nothing throws, so no request is made of that choice.
     let objects = (await this.objectChoices(base, new Set())).filter((object) => !this.givesNothing(object));
-    const shared = this.ts.isIdentifier(base) && (await this.sharedGlobal(base, await this.checkerDecl(base)));
+    const typed = this.ts.isIdentifier(base) ? await this.checkerDecl(base) : null;
+    const global = typed ? await this.sharedGlobal(base, typed) : undefined;
+    const shared = Boolean(global) && global.own !== typed;
     const several = Boolean(shared) || objects.length > 1;
     if (!several) {
       if ((await this.declsOf(this.memberNameNode(e))).length > 0 || !(await this.givesFrozen(e.expression, 0))) return null;
@@ -4952,7 +4978,7 @@ class RoutesAnalyzer {
       values.push(await this.navigate(read ? read.root : object, env, read ? [...read.path, ...path] : path, depth));
     }
     const literals = objects.filter((object) => this.ts.isObjectLiteralExpression(object)).length;
-    return shared || literals > 1 || values.some((value) => value?.expr || value?.write) ? values : null;
+    return (shared && global.differ) || literals > 1 || values.some((value) => value?.expr || value?.write) ? values : null;
   }
 
   // Whether `expr` holds what `Object.freeze` returned, or is read through it: a member of such a value, however deep,
