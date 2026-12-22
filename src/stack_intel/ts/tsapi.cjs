@@ -717,6 +717,11 @@ class CheckerView {
     return this.view(await this.checker.getAliasedSymbol(view.symbol));
   }
 
+  // One step along an alias. The compiler fails on a symbol with no declarations.
+  async getImmediateAliasedSymbol(view) {
+    return this.view(await this.checker.getImmediateAliasedSymbol(view.symbol));
+  }
+
   async getExportsOfModule(view) {
     return (await this.checker.getExportsOfModule(view.symbol)).map((symbol) => this.view(symbol));
   }

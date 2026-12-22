@@ -214,6 +214,10 @@ function errorText(err) {
   return text.split("\n", 1)[0];
 }
 
+// What the test of a branch may name for loading a CommonJS file to run it: `typeof module !== "undefined"`, a UMD's
+// `define.amd`.
+const MODULE_SYSTEM_NAMES = new Set(["module", "exports", "require", "define", "amd", "undefined"]);
+
 // ── Analysis ─────────────────────────────────────────────────────────────
 
 const isWellFormed = (s) => s === wellFormed(s);
@@ -927,8 +931,121 @@ class RoutesAnalyzer {
     // The checker follows `let { f } = require("m")` and `let c = require("m")` to the export, whatever is assigned
     // later, so a client found through a binding that is rewritten may be another value.
     const nameNode = this.calleeName(expr);
-    const rewritten = this.isMemberAccess(nameNode) ? await this.isRewrittenReceiver(nameNode) : await this.isRewrittenBinding(await this.rawDeclOf(nameNode));
-    return rewritten ? UNRESOLVED : spec;
+    const member = this.isMemberAccess(nameNode);
+    if (member ? await this.isRewrittenReceiver(nameNode) : await this.isRewrittenBinding(await this.rawDeclOf(nameNode))) return UNRESOLVED;
+    // The written `c.f` itself stays a reference.
+    if (member && this.isWriteTarget(nameNode.parent)) return spec;
+    return (await this.changedExport(await this.symbolAt(nameNode), nameNode)) ? UNRESOLVED : spec;
+  }
+
+  // The declarations that give a CommonJS export a value it may no longer hold when `read`, the name a call is made
+  // by, or null where no `read` is known, takes it: those of `sym` or of any symbol its aliases name, one hop at a
+  // time. null where every export on the way still holds its value.
+  async changedExport(sym, read) {
+    const ts = this.ts;
+    let before = [];
+    for (let hops = 0; sym && hops <= 16; hops += 1) {
+      const decls = await sym.declarationNodes();
+      // The checker takes the whole `module.exports` for a `.default` that `require()` reads and the file never writes.
+      if (sym.name === "export=" && (await this.requiresDefault(before))) {
+        const { ownWrites } = this.fileFacts(decls[0].getSourceFile());
+        if (!ownWrites.some((write) => sameMember(write.member, "default"))) return decls;
+      }
+      for (const d of decls) if (await this.isChangedExport(d, sym.name, read)) return decls;
+      // The compiler fails on an alias with no declaration to step from.
+      if (!(sym.flags & ts.SymbolFlags.Alias) || decls.length === 0) return null;
+      before = decls;
+      sym = await this.checker.getImmediateAliasedSymbol(sym);
+    }
+    return null;
+  }
+
+  // Whether one of `decls` is the `f` of `const { default: f } = require(m)`.
+  async requiresDefault(decls) {
+    const ts = this.ts;
+    for (const d of decls) {
+      if (!ts.isBindingElement(d) || nameText(ts, d.propertyName) !== "default") continue;
+      const holder = d.parent.parent;
+      if (ts.isVariableDeclaration(holder) && holder.initializer && !(await this.isImported(holder.initializer))) return true;
+    }
+    return false;
+  }
+
+  // What `d` writes of its CommonJS file's exports: [member] for one export, [] for the whole `module.exports`, null
+  // where it is no such write.
+  exportWritten(d) {
+    const ts = this.ts;
+    if (ts.isBinaryExpression(d)) {
+      const left = this.accessPath(d.left);
+      const own = left && this.ownExportPath(left);
+      return own && own.length <= 1 ? own : null;
+    }
+    if (ts.isCallExpression(d)) {
+      const keys = this.keysWrittenBy(d);
+      const object = keys.length > 0 ? this.accessPath(d.arguments[0]) : null;
+      return object && this.ownExportPath(object)?.length === 0 ? [keys[0]] : null;
+    }
+    // `module.exports = { f }`; asked about literals only, so that no declaration file is walked for one.
+    return d.parent && ts.isObjectLiteralExpression(d.parent) && d.name && this.fileFacts(d.getSourceFile()).wholeExports.includes(d.parent) ? [d.name.text] : null;
+  }
+
+  // Whether the export `d` writes under `name` may not hold what it was given when `read` takes it: it is written
+  // more than once, or where loading its file may not run it, or below a `read` that runs as the file loads, or by
+  // anything else.
+  async isChangedExport(d, name, read) {
+    const written = this.exportWritten(d);
+    if (!written) return false;
+    const sf = d.getSourceFile();
+    const facts = this.fileFacts(sf);
+    const whole = written.length === 0;
+    const writes = whole ? facts.wholeExports : facts.ownWrites.filter((write) => write.member === name).map((write) => write.at);
+    // Another `module.exports` takes a literal's members with it.
+    const literal = !whole && facts.wholeExports.includes(d.parent);
+    if (writes.length > 1 || (literal && facts.wholeExports.length > 1)) return true;
+    if (!writes.every((at) => this.runsAtLoad(at))) return true;
+    if (read && read.getSourceFile() === sf && writes.some((at) => read.pos < at.pos) && this.runsAtLoad(read)) return true;
+    if (whole) return false;
+    return Boolean(await this.memberWrites.find(await this.memberWrites.exportsOf(sf, 0), name, { has: true }));
+  }
+
+  // Whether loading its file runs `node`: it stands in a statement of the file, or of a function the file calls where
+  // it is written, under no branch but one whose test names only the module system.
+  runsAtLoad(node) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const namesModulesOnly = (test) => {
+      let only = true;
+      walkNodes(ts, test, (n) => {
+        if (ts.isIdentifier(n) && !MODULE_SYSTEM_NAMES.has(n.text)) only = false;
+        return only;
+      });
+      return only;
+    };
+    const unsure = [K.CatchClause, K.CaseClause, K.DefaultClause, K.ForStatement, K.ForOfStatement, K.ForInStatement, K.WhileStatement, K.DoStatement];
+    const logical = [K.AmpersandAmpersandToken, K.BarBarToken, K.QuestionQuestionToken];
+    for (let n = node; n.parent; n = n.parent) {
+      const p = n.parent;
+      if (ts.isFunctionLike(p)) {
+        if (!this.isCalledWhereWritten(p)) return false;
+      } else if (ts.isIfStatement(p) || ts.isConditionalExpression(p)) {
+        const test = ts.isIfStatement(p) ? p.expression : p.condition;
+        if (n !== test && !namesModulesOnly(test)) return false;
+      } else if (ts.isBinaryExpression(p)) {
+        if (n === p.right && logical.includes(p.operatorToken.kind) && !namesModulesOnly(p.left)) return false;
+      } else if (unsure.includes(p.kind) || ts.isClassLike(p)) return false;
+    }
+    return true;
+  }
+
+  // `(function () {})()`, `.call(this)` and `.apply(…)`.
+  isCalledWhereWritten(fn) {
+    const ts = this.ts;
+    if (fn.asteriskToken) return false;
+    let c = parentThroughTransparent(ts, fn);
+    if (c && ts.isPropertyAccessExpression(c.parent) && c.parent.expression === c.node && ["call", "apply"].includes(c.parent.name.text)) {
+      c = parentThroughTransparent(ts, c.parent);
+    }
+    return Boolean(c) && ts.isCallExpression(c.parent) && c.parent.expression === c.node;
   }
 
   async resolveClientOf(expr, depth) {
@@ -1254,13 +1371,12 @@ class RoutesAnalyzer {
 
   // The client a symbol (through aliases) declares, or holds as a destructured binding or a const alias; null when none.
   async clientOfSymbol(sym, depth = 0) {
-    // An export its own file also sets to `undefined`, other than as a placeholder, may be gone. That matters unless
-    // every value written to it is plainly the file's own.
-    const defined = sym ? await sym.declarationNodes() : [];
-    const first = defined[0];
-    const own = first && this.ts.isBinaryExpression(first) ? this.accessPath(first.left) : null;
-    if (own && this.ownExportPath(own)?.length === 1 && this.fileFacts(first.getSourceFile()).unset.has(sym.name)) {
-      if (!(await this.writesOnlyOwnValues(defined.filter((d) => this.ts.isBinaryExpression(d))))) return UNRESOLVED;
+    // An export that may not hold what it was given may be anything, unless every value written to it is plainly the
+    // file's own.
+    const changed = await this.changedExport(sym, null);
+    if (changed) {
+      const writes = changed.filter((d) => this.ts.isBinaryExpression(d));
+      if (writes.length === 0 || !(await this.writesOnlyOwnValues(writes))) return UNRESOLVED;
     }
     const target = sym && (await this.resolveAlias(sym));
     const decls = target ? await target.declarationNodes() : [];
@@ -1402,7 +1518,7 @@ class RoutesAnalyzer {
   async isRewrittenMember(object, name) {
     const read = this.accessPath(object);
     const own = read && this.ownExportPath({ root: read.root, path: [...read.path, name] });
-    if (own?.length === 1 && this.fileFacts(object.getSourceFile()).ownWrites.filter((written) => sameMember(written, name)).length > 1) return true;
+    if (own?.length === 1 && this.fileFacts(object.getSourceFile()).ownWrites.filter((write) => sameMember(write.member, name)).length > 1) return true;
     return Boolean(await this.writeOf(object, name));
   }
 
@@ -1545,14 +1661,14 @@ class RoutesAnalyzer {
   }
 
   // One walk of a file: its calls, whether it declares a `require`, its aliases of `require`, its writes of members,
-  // those of its own exports and which of those it sets to `undefined`, what it assigns to `module.exports`, how often
-  // it uses that or `exports`, the properties that hold a named value and the variables a call may load into.
+  // those of its own exports, what it assigns to `module.exports`, how often it uses that or `exports` other than to
+  // test it, the properties that hold a named value and the variables a call may load into.
   fileFacts(sf) {
     let facts = this.fileFactCache.get(sf);
     if (facts !== undefined) return facts;
     const ts = this.ts;
     const K = ts.SyntaxKind;
-    facts = { calls: [], declaresRequire: false, requireAliases: new Set(), memberWrites: [], ownWrites: [], unset: new Set(), wholeExports: [], exportsUses: 0, holds: [], loads: [] };
+    facts = { calls: [], declaresRequire: false, requireAliases: new Set(), memberWrites: [], ownWrites: [], wholeExports: [], exportsUses: 0, holds: [], loads: [] };
     // Reading a name costs a decode, so names are read only in a file whose text can hold them.
     const loads = sf.text.includes("require");
     const exporting = sf.text.includes("exports");
@@ -1565,15 +1681,14 @@ class RoutesAnalyzer {
         const unsets = value && isUndefinedValue(ts, assignedValue(ts, value));
         // `exports.f = void 0` at the top level of the file, before any value for `f`, is the placeholder tsc and Babel
         // write: it neither defines nor replaces `f`.
-        if (!(unsets && isTopLevel(ts, value.parent) && !facts.ownWrites.some((written) => sameMember(written, own[0])))) {
-          facts.ownWrites.push(own[0]);
-          if (unsets) facts.unset.add(own[0]);
+        if (!(unsets && isTopLevel(ts, value.parent) && !facts.ownWrites.some((write) => sameMember(write.member, own[0])))) {
+          facts.ownWrites.push({ member: own[0], at });
         }
       } else if (own?.length === 0) {
         if (!value) return;
         // `module.exports = { f }` is a write of each member it names.
         facts.wholeExports.push(assignedValue(ts, value));
-        facts.ownWrites.push(...this.literalKeys(assignedValue(ts, value)).filter((key) => key !== null));
+        for (const key of this.literalKeys(assignedValue(ts, value))) if (key !== null) facts.ownWrites.push({ member: key, at });
       } else facts.memberWrites.push({ object, member, at, value, fill: this.fillOf(at), recased: this.recasedOf(at) });
     };
     walkNodes(ts, sf, (node) => {
@@ -1585,7 +1700,7 @@ class RoutesAnalyzer {
         case K.Identifier:
           if (loads && node.text === "require" && node.parent.name === node && !ts.isPropertyAccessExpression(node.parent)) facts.declaresRequire = true;
           // `const m = module` hands the exports to another name.
-          else if (exporting && (node.text === "exports" || (node.text === "module" && node.parent.initializer === node && ts.isVariableDeclaration(node.parent))) && this.isCommonJsName(node)) facts.exportsUses++;
+          else if (exporting && (node.text === "exports" || (node.text === "module" && node.parent.initializer === node && ts.isVariableDeclaration(node.parent))) && this.isCommonJsName(node) && !this.isOnlyTested(node)) facts.exportsUses++;
           break;
         case K.VariableDeclaration:
           if (node.initializer && (node.initializer.kind === K.CallExpression || node.initializer.kind === K.AwaitExpression)) facts.loads.push(node);
@@ -1599,7 +1714,7 @@ class RoutesAnalyzer {
           break;
         case K.PropertyAccessExpression:
         case K.ElementAccessExpression:
-          if (exporting && isModuleExports(ts, node) && this.isCommonJsName(node.expression)) facts.exportsUses++;
+          if (exporting && isModuleExports(ts, node) && this.isCommonJsName(node.expression) && !this.isOnlyTested(node)) facts.exportsUses++;
           if (this.isWriteTarget(node)) add(node.expression, this.writtenMember(node), node, this.assignedTo(node));
           break;
       }
@@ -3147,6 +3262,10 @@ class RoutesAnalyzer {
     if (ts.isIfStatement(parent) || ts.isWhileStatement(parent)) return parent.expression === node;
     if (ts.isConditionalExpression(parent)) return parent.condition === node;
     if (ts.isPrefixUnaryExpression(parent)) return parent.operator === K.ExclamationToken;
+    if (ts.isBinaryExpression(parent) && [K.AmpersandAmpersandToken, K.BarBarToken, K.QuestionQuestionToken].includes(parent.operatorToken.kind)) {
+      // The left of `&&` is only tested; any other operand is what the whole expression may give.
+      return (parent.operatorToken.kind === K.AmpersandAmpersandToken && parent.left === node) || this.isOnlyTested(parent);
+    }
     return ts.isBinaryExpression(parent) && [K.EqualsEqualsToken, K.EqualsEqualsEqualsToken, K.ExclamationEqualsToken, K.ExclamationEqualsEqualsToken].includes(parent.operatorToken.kind);
   }
 

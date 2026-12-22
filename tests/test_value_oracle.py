@@ -500,6 +500,75 @@ EXPORT_CASES = [
     ),
 ]
 
+# Ways an export is gone, or was never there, by the time it is called, each read as a member and by name.
+GONE_EXPORTS = {
+    "literal-replaced-by-another": "module.exports = { requestJson };\nmodule.exports = { other: 1 };",
+    "written-under-an-alias": "exports.requestJson = requestJson;\nconst self = exports;\nself.requestJson = () => {};",
+    "in-a-loop": "for (const x of []) exports.requestJson = requestJson;",
+    "in-a-catch": "try {\n} catch {\n  exports.requestJson = requestJson;\n}",
+    "in-a-generator": "(function* () {\n  exports.requestJson = requestJson;\n})();",
+    "in-a-callback": "[].forEach(() => {\n  exports.requestJson = requestJson;\n});",
+    "under-a-window-test": 'if (typeof window !== "undefined") exports.requestJson = requestJson;',
+    "under-and": "globalThis.nothing && (exports.requestJson = requestJson);",
+    "in-a-ternary": "globalThis.nothing ? (exports.requestJson = requestJson) : 0;",
+    "defined-in-a-function": "exports.init = () => {\n"
+    '  Object.defineProperty(exports, "requestJson", { value: requestJson });\n};',
+}
+EXPORT_READS = {
+    "member": ('const o = require("./api.js");', "o.requestJson"),
+    "name": ('const { requestJson } = require("./api.js");', "requestJson"),
+}
+
+
+def _missing(name: str, api: str, load: str, call: str) -> Case:
+    return _export(name, api, f'{load}\ntry {{\n  /*call*/{call}("/api/x");\n}} catch {{}}', requests=False)
+
+
+EXPORT_CASES += [
+    *(
+        _missing(f"{name} read-by-{read}", api, load, call)
+        for (name, api), (read, (load, call)) in product(GONE_EXPORTS.items(), EXPORT_READS.items())
+    ),
+    _missing(
+        "whole-replaced",
+        "module.exports = requestJson;\nmodule.exports = () => {};",
+        'const f = require("./api.js");',
+        "f",
+    ),
+    _missing(
+        "default-the-file-never-writes",
+        "module.exports = requestJson;",
+        'const { default: f } = require("./api.js");',
+        "f",
+    ),
+]
+
+
+def _patched_import(name: str, patch: str, load: str, call: str) -> Case:
+    """An ES module reading a CommonJS export that another file has replaced."""
+    files = {
+        "api.js": CJS_CLIENT + "exports.requestJson = requestJson;\n",
+        "patch.js": patch + "\nmodule.exports = {};\n",
+        "use.js": f'import "./patch.js";\n{load}\n/*call*/{call}("/api/x");\n',
+    }
+    return Case(f"export {name}", files, requests=False)
+
+
+EXPORT_CASES += [
+    _patched_import(
+        "another-file-writes-it-read-by-import",
+        'require("./api.js").requestJson = () => {};',
+        'import { requestJson } from "./api.js";',
+        "requestJson",
+    ),
+    _patched_import(
+        "another-file-writes-it-read-by-namespace",
+        'Object.assign(require("./api.js"), { requestJson: () => {} });',
+        'import * as ns from "./api.js";',
+        "ns.requestJson",
+    ),
+]
+
 # Followed only through a container or a flow the analysis does not take, so the write goes unseen.
 LIMITS = [
     use(
@@ -533,6 +602,10 @@ LIMITS = [
 
 def kept(name: str, body: str, *, ts: bool = False, others: dict[str, str] | None = None) -> Case:
     return replace(use(f"kept {name}", body, ts=ts, others=others), kept=True)
+
+
+def kept_script(name: str, use: str, api: str) -> Case:
+    return Case(f"kept {name}", {"api.js": CJS_CLIENT + api, "use.js": use + "\nmodule.exports = {};\n"}, kept=True)
 
 
 def kept_commonjs(name: str, api: str) -> Case:
@@ -726,6 +799,32 @@ KEPT = [
         "module-guard-reading-exports",
         CJS_CLIENT + 'if (typeof module !== "undefined" && module.exports) {\n  module.exports = { requestJson };\n}\n',
     ),
+    # Exports that loading the file does put in place.
+    kept_commonjs("iife", CJS_CLIENT + "(function () {\n  module.exports = { requestJson };\n})();\n"),
+    kept_commonjs("iife-call", CJS_CLIENT + "(function () {\n  exports.requestJson = requestJson;\n}).call(this);\n"),
+    kept_commonjs("iife-bang", CJS_CLIENT + "!function () {\n  exports.requestJson = requestJson;\n}();\n"),
+    kept_commonjs(
+        "umd",
+        CJS_CLIENT + "(function () {\n"
+        '  if (typeof define === "function" && define.amd) define([], () => requestJson);\n'
+        '  else if (typeof exports === "object") exports.requestJson = requestJson;\n'
+        "})();\n",
+    ),
+    kept_commonjs("in-a-try", CJS_CLIENT + "try {\n  exports.requestJson = requestJson;\n} catch {}\n"),
+    kept_commonjs(
+        "module-ternary",
+        CJS_CLIENT + 'typeof exports !== "undefined" ? (exports.requestJson = requestJson) : 0;\n',
+    ),
+    kept_commonjs(
+        "module-and",
+        CJS_CLIENT + 'typeof exports !== "undefined" && (exports.requestJson = requestJson);\n',
+    ),
+    kept_script(
+        "own-call-in-a-function-above-the-export",
+        'require("./api.js").run();',
+        'function run() {\n  /*call*/exports.requestJson("/api/x");\n}\n'
+        "exports.requestJson = requestJson;\nexports.run = run;\n",
+    ),
     # A builder that normalises its parameter and leaves this argument as it is.
     kept(
         "param-or-empty",
@@ -765,11 +864,6 @@ def expected_violations() -> list[tuple[str, str, list[str]]]:
         ),
         (
             FALSE_ROW,
-            "a CommonJS export is read as the client though loading its file does not leave the client in it",
-            [case.name for case in EXPORT_CASES if not case.requests],
-        ),
-        (
-            FALSE_ROW,
             "a builder's parameter that the function assigns is read as the argument",
             [case.name for case in PARAMS],
         ),
@@ -783,11 +877,6 @@ def expected_violations() -> list[tuple[str, str, list[str]]]:
         (FALSE_ROW, "limit: a write by `eval` is not read", ["limit eval"]),
         (FALSE_ROW, "limit: a replaced global `fetch` is still read as `fetch`", ["limit replaced-global-fetch"]),
         (NOT_KEPT, "limit: a frozen object's members are not read", ["kept frozen-endpoints"]),
-        (
-            NOT_KEPT,
-            "limit: a whole `module.exports` under a test that also reads `module.exports` gives no row",
-            ["kept module-guard-reading-exports"],
-        ),
     ]
 
 

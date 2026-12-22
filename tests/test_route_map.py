@@ -5212,16 +5212,10 @@ OFF = "exports.off = () => {{ exports.requestJson = {0}; }};\n"
     ],
     ids=[*MEMBER_IMPORTS, "await-import", "held-then-destructured"],
 )
-def test_an_importer_of_an_export_set_to_undefined_is_reported(scan_tree, use: str) -> None:
-    scan = _own_export_scan(scan_tree, OWN_EXPORT + OFF.format("undefined"), use, RE_EXPORT)
+@pytest.mark.parametrize("unset", ["undefined", "void 0"])
+def test_an_importer_of_an_export_set_to_undefined_is_reported(scan_tree, use: str, unset: str) -> None:
+    scan = _own_export_scan(scan_tree, OWN_EXPORT + OFF.format(unset), use, RE_EXPORT)
     assert _rows_and_reported_lines(scan) == ([], [2])
-
-
-# A known limit: the checker follows these to the client without asking what else the file writes there.
-@pytest.mark.parametrize("use", MEMBER_IMPORTS.values(), ids=MEMBER_IMPORTS)
-def test_an_export_set_to_void_0_keeps_its_row_through_member_access(scan_tree, use: str) -> None:
-    scan = _own_export_scan(scan_tree, OWN_EXPORT + OFF.format("void 0"), use, RE_EXPORT)
-    assert _rows_and_reported_lines(scan)[0] == [2]
 
 
 @pytest.mark.parametrize("unset", ["undefined", "void 0"])
@@ -5245,7 +5239,7 @@ def test_an_unset_under_an_unreadable_key_counts_for_every_own_call(scan_tree, u
     assert _rows_and_reported_lines(scan, "lib/own.js")[0] == []
 
 
-# Writes before the value that only the exporting file's own call is sure to count.
+# Writes before the value that only running the file would place before or after it.
 BEFORE_THE_VALUE = {
     "function": OFF,
     "branch": "if (window.off) exports.requestJson = {0};\n",
@@ -5256,16 +5250,10 @@ BEFORE_THE_VALUE = {
 }
 
 
-# A known limit: the checker follows the one value to the client, and the importer sees no other write.
+@pytest.mark.parametrize("unset", ["undefined", "void 0"])
 @pytest.mark.parametrize("write", BEFORE_THE_VALUE.values(), ids=BEFORE_THE_VALUE)
-def test_an_importer_keeps_its_row_for_undefined_before_the_value(scan_tree, write: str) -> None:
-    scan = _own_export_scan(scan_tree, OWN_HEAD + write.format("undefined") + "exports.requestJson = requestJson;\n")
-    assert _rows_and_reported_lines(scan) == ([2], [])
-
-
-@pytest.mark.parametrize("write", BEFORE_THE_VALUE.values(), ids=BEFORE_THE_VALUE)
-def test_an_importer_is_reported_for_void_0_before_the_value(scan_tree, write: str) -> None:
-    scan = _own_export_scan(scan_tree, OWN_HEAD + write.format("void 0") + "exports.requestJson = requestJson;\n")
+def test_an_importer_is_reported_for_an_unset_before_the_value(scan_tree, write: str, unset: str) -> None:
+    scan = _own_export_scan(scan_tree, OWN_HEAD + write.format(unset) + "exports.requestJson = requestJson;\n")
     assert _rows_and_reported_lines(scan) == ([], [2])
 
 

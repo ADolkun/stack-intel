@@ -435,14 +435,6 @@ OBJECT_EXPORTS = (
     "spread",
     "spread-beside",
 )
-# The loads and uses that give a row today for an export the file never leaves the client in; a named import of an
-# export written twice is reported.
-REPLACED_EXPORT_READS = (
-    (("require",), tuple(use for use in USES if use != "let-rewritten")),
-    (("import",), ("member", "destructured", "held")),
-    (("namespace",), ("member", "destructured", "held", "holder")),
-)
-
 # A module with `import` in it types a holder's member from the assignment, which gives no row, as on main.
 HOLDER_LOADS = ("require", "namespace")
 
@@ -462,18 +454,6 @@ def expected_violations() -> dict[str, tuple[str, str]]:
             FALSE_ROW,
             "limit: a write by `eval` is not read",
             (("literal", "exports-members"), ("require",), ("member",), ("eval",)),
-        ),
-        *(
-            (
-                FALSE_ROW,
-                "the export is defined only where loading the file does not run it",
-                (("never-run", "untaken-branch"), *reads),
-            )
-            for reads in (*REPLACED_EXPORT_READS, (("import-named",), ("call",)))
-        ),
-        *(
-            (FALSE_ROW, "a later assignment replaces the export that holds the client", (("written-twice",), *reads))
-            for reads in REPLACED_EXPORT_READS
         ),
         (
             SILENT,
@@ -515,11 +495,6 @@ def expected_violations() -> dict[str, tuple[str, str]]:
         (SILENT, holder, (("getter",), ("require", "namespace"), ("holder",))),
         (SILENT, holder, (("reexport-member",), ("namespace",), ("holder",))),
         (
-            FALSE_ROW,
-            "the checker gives `const { default: f } = require(m)` of `module.exports = fn` the function",
-            (("bare-function",), ("require",), ("destructured-default",)),
-        ),
-        (
             SILENT,
             "a named import of a CommonJS member whose value is not the client itself is not followed",
             (("assigned-later", "conditional-value", "define-getter", "reexport-member"), ("import-named",), ("call",)),
@@ -530,11 +505,6 @@ def expected_violations() -> dict[str, tuple[str, str]]:
             (("instance-whole",), ("require", "alias", "import", "namespace", "import-default"), ("instance-direct",)),
         ),
         (SILENT, getter, (("getter",), ("import-named",), ("call",))),
-        (
-            FALSE_ROW,
-            "member access follows the client's value, though its module later sets the name to `void 0`",
-            (("exports-voided", "void-after-value"), ("require", "namespace"), ("member", "held", "holder")),
-        ),
         (
             SILENT,
             "Bun gives a default import of `module.exports = require(m)` the default export of an ES module `m`",
