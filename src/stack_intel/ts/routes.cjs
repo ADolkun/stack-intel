@@ -281,6 +281,7 @@ class RoutesAnalyzer {
     this.valueUseCache = new Map(); // class declaration -> valueUses
     this.topValues = null; // name -> the top-level declarations that give it a value, built on first use
     this.sharedNames = new Map(); // name -> sharedDecls
+    this.variableValues = new Map(); // declaration -> variableValue
     this.thisUses = new Map(); // class -> thisUse result
     this.classIndexValue = null;
     this.methodClasses = []; // [{spec, classes}] for each resolved method client
@@ -4984,45 +4985,89 @@ class RoutesAnalyzer {
 
   // Member `e` followed through the literals, one `navigate` result for each object it may be read from, where the
   // checker's property cannot say: the object is one of several, of which the checker types one; a name that global
-  // scripts give different values; or what `Object.freeze` returns, a mapped type whose members have no symbol. Null
+  // scripts give different values; or what `Object.freeze` returns, a mapped type whose members have no symbol. [null]
+  // where a variable on the way is given another value, so the member may be of an object it no longer holds. Null
   // where the property stands, as it does for a choice with no literal to tell the objects apart by.
   async followedMember(e, env, depth) {
-    let { base, path } = this.accessChain(e);
-    // A member of nothing throws, so no request is made of that choice.
-    let objects = (await this.objectChoices(base, new Set())).filter((object) => !this.givesNothing(object));
-    const typed = this.ts.isIdentifier(base) ? await this.checkerDecl(base) : null;
+    const ts = this.ts;
+    const way = await this.wayTo(e.expression);
+    if (way.replaced) return [null];
+    const { base } = this.accessChain(e);
+    const typed = ts.isIdentifier(base) ? await this.checkerDecl(base) : null;
     const global = typed ? await this.sharedGlobal(base, typed) : undefined;
     const shared = Boolean(global) && global.own !== typed;
-    const several = Boolean(shared) || objects.length > 1;
-    if (!several) {
-      if ((await this.declsOf(this.memberNameNode(e))).length > 0 || !(await this.givesFrozen(e.expression, 0))) return null;
-      objects = await this.objectChoices(e.expression, new Set());
-      path = path.slice(-1);
-    }
+    const nameNode = this.memberNameNode(e);
+    if (!shared && !way.several && (!way.frozen || (await this.declsOf(nameNode)).length > 0)) return null;
+    // A member of nothing throws, so no request is made of that choice.
+    const objects = (await this.objectChoices(e.expression, env, new Set())).filter((object) => !object?.expr || !this.givesNothing(object.expr));
     const values = [];
-    for (const object of objects) {
-      // `A.v1` is followed from `A`.
-      const read = this.accessPath(object);
-      values.push(await this.navigate(read ? read.root : object, env, read ? [...read.path, ...path] : path, depth));
-    }
-    const literals = objects.filter((object) => this.ts.isObjectLiteralExpression(object)).length;
+    for (const object of objects) values.push(object?.expr ? await this.navigate(object.expr, object.env, [nameNode.text], depth) : object);
+    const literals = objects.filter((object) => object?.expr && ts.isObjectLiteralExpression(object.expr)).length;
     return (shared && global.differ) || literals > 1 || values.some((value) => value?.expr || value?.write) ? values : null;
   }
 
-  // Whether `expr` holds what `Object.freeze` returned, or is read through it: a member of such a value, however deep,
-  // has no symbol either.
-  async givesFrozen(expr, depth) {
+  // What stands on the way to `expr`'s value that the member the checker types may be wrong about: `several` values,
+  // what `Object.freeze` returns (`frozen`), or a variable that is given another value (`replaced`).
+  async wayTo(expr, seen = new Set(), way = {}) {
     const ts = this.ts;
     const e = unwrapTypes(ts, expr);
-    if (isFreeze(ts, e)) return true;
-    if (depth > this.req.limits.max_eval_depth) return false;
-    const held = await this.heldValue(e);
-    if (held && (await this.givesFrozen(held, depth + 1))) return true;
-    return (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) && this.givesFrozen(e.expression, depth + 1);
+    if (isFreeze(ts, e)) way.frozen = true;
+    const inner = unwrap(ts, e);
+    const values = this.memberWrites.valuesOf(inner);
+    if (values.length > 1 || values[0] !== inner) {
+      if (values.length > 1) way.several = true;
+      for (const value of values) await this.wayTo(value, seen, way);
+      return way;
+    }
+    const access = ts.isPropertyAccessExpression(inner) || ts.isElementAccessExpression(inner);
+    if (!access && !ts.isIdentifier(inner)) return way;
+    const name = access ? this.memberNameNode(inner) : inner;
+    const decl = name ? (await this.declsOf(name))[0] : null;
+    if (decl && (await this.variableValue(decl))?.replaced) way.replaced = true;
+    const held = await this.heldValue(inner);
+    if (held && !seen.has(held) && seen.size <= this.req.limits.max_eval_depth) {
+      seen.add(held);
+      await this.wayTo(held, seen, way);
+    }
+    if (access) await this.wayTo(inner.expression, seen, way);
+    return way;
   }
 
-  // What the name or member `e` is declared to hold, where that cannot change: a const's value, a literal's property
-  // or a default export; null otherwise.
+  // What a variable is given: { value }, its initializer or the one value assigned to it, null for none; { replaced }
+  // where it may be given another. Null for any other declaration.
+  async variableValue(decl) {
+    if (!this.variableValues.has(decl)) this.variableValues.set(decl, await this.readVariable(decl));
+    return this.variableValues.get(decl);
+  }
+
+  async readVariable(decl) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const declaration = this.declarationOf(decl);
+    if (!ts.isVariableDeclaration(declaration) || !decl.name || !ts.isIdentifier(decl.name)) return null;
+    // What a binding element takes from its initializer is read elsewhere.
+    const initial = decl === declaration ? decl.initializer : null;
+    if (this.isConstDeclaration(declaration)) return { value: initial || null };
+    const writes = await this.writesOf(decl.name, decl);
+    if (decl !== declaration && writes.length > 0) return { replaced: true };
+    const values = initial ? [initial] : [];
+    for (const write of writes) {
+      const at = write.parent;
+      if (ts.isVariableDeclaration(at) && at.name === write && at.initializer) values.push(at.initializer);
+      else if (ts.isBinaryExpression(at) && at.left === write && [K.EqualsToken, K.BarBarEqualsToken, K.QuestionQuestionEqualsToken, K.AmpersandAmpersandEqualsToken].includes(at.operatorToken.kind)) values.push(at.right);
+      else return { replaced: true };
+    }
+    const given = values.filter((value) => !this.givesNothing(value));
+    // Instances of one class have the same members.
+    const kinds = new Set(given.map((value) => {
+      const e = unwrap(ts, value);
+      return ts.isNewExpression(e) ? `new ${e.expression.getText()}` : e.getText();
+    }));
+    return kinds.size > 1 ? { replaced: true } : { value: given[0] || null };
+  }
+
+  // What the name or member `e` is declared to hold, where that cannot change: a const's value or a variable's only
+  // one, a literal's property or a default export; null otherwise.
   async heldValue(e) {
     const ts = this.ts;
     const access = ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e);
@@ -5031,24 +5076,42 @@ class RoutesAnalyzer {
     if (!decl) return null;
     if (ts.isExportAssignment(decl)) return decl.expression;
     if (ts.isPropertyAssignment(decl)) return decl.initializer;
-    return this.isConstDeclaration(decl) && ts.isIdentifier(decl.name) ? decl.initializer || null : null;
+    if (ts.isShorthandPropertyAssignment(decl)) return decl.name;
+    return (await this.variableValue(decl))?.value || null;
   }
 
-  // The objects `expr` may be: the branches of `? :`, `||` and `??`, through the names that hold them.
-  async objectChoices(expr, seen) {
+  // The objects `expr` may be, each as { expr, env }: the branches of `? :`, `||` and `??`, through the names and
+  // members that hold them. Where one cannot be read, null, or { write } as `navigate` gives.
+  async objectChoices(expr, env, seen) {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     const values = this.memberWrites.valuesOf(e);
-    if (values.length === 1 && values[0] === e) {
-      // A literal's property is followed by its path, which a write of a literal around it is found on.
-      const held = ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) ? await this.heldValue(e) : null;
-      if (!held || seen.has(held) || ts.isPropertyAssignment(held.parent)) return [e];
-      seen.add(held);
-      return this.objectChoices(held, seen);
+    if (values.length > 1 || values[0] !== e) {
+      const out = [];
+      for (const value of values) out.push(...(await this.objectChoices(value, env, seen)));
+      return out;
     }
+    const leaf = [{ expr: e, env }];
+    const access = ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e);
+    if (!access && !ts.isIdentifier(e)) return leaf;
+    const held = await this.heldValue(e);
+    // A literal's property is read from the object it is on, which a write of the member is found on.
+    if (held && !ts.isPropertyAssignment(held.parent) && !ts.isShorthandPropertyAssignment(held.parent)) {
+      if (seen.has(held) || seen.size > this.req.limits.max_eval_depth) return leaf;
+      seen.add(held);
+      const out = await this.objectChoices(held, env, seen);
+      seen.delete(held);
+      return out;
+    }
+    const name = access ? this.memberNameNode(e) : null;
+    if (!name) return leaf;
     const out = [];
-    for (const value of values) out.push(...(await this.objectChoices(value, seen)));
-    return out;
+    for (const object of await this.objectChoices(e.expression, env, seen)) {
+      const value = object?.expr ? await this.navigate(object.expr, object.env, [name.text], 0) : object;
+      out.push(...(value?.expr ? await this.objectChoices(value.expr, value.env, seen) : [value]));
+    }
+    // What no literal gives is left as the member it is.
+    return out.some((value) => value?.expr || value?.write) ? out : leaf;
   }
 
   async evalFollowed(e, values, ctx, depth) {
@@ -5510,16 +5573,26 @@ class RoutesAnalyzer {
     if (!nameNode) return this.hole(call);
     const callee = unwrap(this.ts, call.expression);
     const followed = this.ts.isIdentifier(callee) ? null : await this.followedMember(callee, env, depth);
-    // Of a choice of functions none is read.
-    if (followed && (followed.length > 1 || !followed[0]?.expr)) return this.hole(call, (followed.length === 1 && followed[0]) || {});
-    const decl = followed ? unwrap(this.ts, followed[0].expr) : (await this.declsOf(nameNode)).find((d) => {
+    if (followed) {
+      const lists = [];
+      for (const value of followed) {
+        lists.push(value?.expr ? await this.evalFunctionCall(call, unwrap(this.ts, value.expr), env, ctx, depth) : this.hole(call, value || {}));
+      }
+      return this.union(lists, ctx, followed.length > 1 ? "conditional" : null);
+    }
+    const decl = (await this.declsOf(nameNode)).find((d) => {
       const f = this.functionOfDecl(d);
       return f && this.ts.bodyOf(f);
     });
+    const written = this.ts.isIdentifier(callee) ? null : await this.writtenRead(callee, decl);
+    if (written && this.functionOfDecl(decl)) return this.hole(call, written);
+    return await this.evalFunctionCall(call, decl, env, ctx, depth);
+  }
+
+  // evalCall of the function `decl` declares or is.
+  async evalFunctionCall(call, decl, env, ctx, depth) {
     const fn = this.functionOfDecl(decl);
     if (!fn || !this.ts.bodyOf(fn) || fn.getSourceFile().isDeclarationFile || ctx.stack.has(fn)) return this.hole(call);
-    const written = followed || this.ts.isIdentifier(callee) ? null : await this.writtenRead(callee, decl);
-    if (written) return this.hole(call, written);
     const builderName = this.builderByDecl.get(decl);
     if (ctx.record && builderName !== undefined) this.consumed.add(call);
     const inner = this.bindParams(fn, call.arguments, env);

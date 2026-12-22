@@ -448,6 +448,11 @@ CHOSEN = [
         "const-holding-a-ternary": "const go = (f) => {\n  const C = f ? A : Z;\n  /*call*/fetch(C.url);\n};\ngo(true);\ngo(false);",
         "or": "const go = (flag) => /*call*/fetch(((flag && A) || Z).url);\ngo(true);\ngo(false);",
         "or-nothing": "const go = (flag) => /*call*/fetch((flag ? A : null).url);\ngo(true);",
+        "member-holding-a-ternary": "const go = (f) => {\n  const H = { v1: f ? A : Z };\n  /*call*/fetch(H.v1.url);\n};\ngo(true);\ngo(false);",
+        "member-holding-a-ternary-deep": "const go = (f) => {\n  const H = { a: { b: f ? A : Z } };\n  /*call*/fetch(H.a.b.v1.url);\n};\ngo(true);\ngo(false);",
+        "let-holding-a-ternary": "const go = (f) => {\n  let C = f ? A : Z;\n  /*call*/fetch(C.url);\n};\ngo(true);\ngo(false);",
+        "let-assigned-a-ternary": "const go = (f) => {\n  let C;\n  C = f ? A : Z;\n  /*call*/fetch(C.url);\n};\ngo(true);\ngo(false);",
+        "function-member": 'const B = { u: () => "/api/b" };\nconst C = { u: () => "/api/c" };\nconst go = (f) => /*call*/fetch((f ? B : C).u());\ngo(true);\ngo(false);',
     }.items()
 ] + [
     # A choice with no object literal in it keeps the member the checker types.
@@ -471,9 +476,18 @@ CHOSEN = [
         OBJECTS + 'Z.url = "/api/y";\nconst go = (f) => /*call*/fetch((f ? A : Z).url);\ngo(true);\ngo(false);',
     ),
     use(
-        "chosen function-member",
-        'const A = { url: () => "/api/a" };\nconst Z = { url: () => "/api/z" };\n'
-        "const go = (f) => /*call*/fetch((f ? A : Z).url());\ngo(false);",
+        "chosen member-written",
+        OBJECTS
+        + "const go = (f) => {\n  const H = { v1: f ? A : Z };\n  H.v1 = Z;\n  /*call*/fetch(H.v1.url);\n};\ngo(true);",
+    ),
+    use(
+        "chosen written-through-a-member",
+        OBJECTS
+        + 'const go = (f) => {\n  const H = { v1: f ? A : Z };\n  H.v1.url = "/api/y";\n  /*call*/fetch(H.v1.url);\n};\ngo(true);\ngo(false);',
+    ),
+    use(
+        "chosen function-or-another-value",
+        'const B = { u: () => "/api/b" };\nconst go = (f) => /*call*/fetch((f ? B : { u: String }).u());\ngo(true);\ngo(false);',
     ),
 ]
 
@@ -597,6 +611,14 @@ SCRIPTS = [
         ),
         ("b.js",),
         kept=True,
+    ),
+    global_scripts(
+        "reassigned-by-another-script",
+        {
+            "a.js": 'const A18 = { url: "/api/a" };\nvar S18 = A18;\n',
+            "b.js": 'S18 = { url: "/api/b" };\n/*call*/fetch(S18.url);\n',
+        },
+        ("a.js", "b.js"),
     ),
 ]
 
@@ -983,6 +1005,25 @@ KEPT = [
         'const useThing = (p) => {\n  if (!p.startsWith("/")) p = "/" + p;\n  /*call*/fetch(p);\n};\n'
         'useThing("/api/a");',
     ),
+    # A variable given one value is that value.
+    *(
+        kept(f"variable-{name}", 'const A = { url: "/api/a" };\n' + body)
+        for name, body in {
+            "never-reassigned": "let api = A;\n/*call*/fetch(api.url);",
+            "assigned-once": "let api = null;\napi = A;\n/*call*/fetch(api.url);",
+            "a-new-one-each-time": "let api = A;\napi = A;\n/*call*/fetch(api.url);",
+            "assigned-the-same": "let api = A;\nconst reset = () => {\n  api = A;\n};\nreset();\n/*call*/fetch(api.url);",
+            "cleared": "let api = A;\n/*call*/fetch(api.url);\napi = null;",
+        }.items()
+    ),
+    kept(
+        "variable-instance-renewed",
+        'class Service {\n  url() {\n    return "/api/s";\n  }\n}\nlet service = new Service();\nservice = new Service(true);\n/*call*/fetch(service.url());',
+    ),
+    kept(
+        "variable-instance",
+        'class Service {\n  url() {\n    return "/api/s";\n  }\n}\nlet service;\nservice = new Service();\n/*call*/fetch(service.url());',
+    ),
     # A frozen object is the object: what it is given to reads it, and no write changes its members.
     *(
         kept(f"frozen-{name}", body)
@@ -1062,6 +1103,40 @@ PARAMS_READ_LATE = [
 ]
 
 
+# A member read through a variable that is assigned again is not the first object's.
+SWAPPED = (
+    'const A = { url: "/api/a", v1: { url: "/api/v1/a" }, u: () => "/api/u/a", m: "PUT", o: { method: "PUT" } };\n'
+    'const Z = { url: "/api/z", v1: { url: "/api/v1/z" }, u: () => "/api/u/z", m: "POST", o: { method: "POST" } };\n'
+)
+VARIABLES = [
+    use(f"variable {name}", SWAPPED + body)
+    for name, body in {
+        "reassigned": "let L = A;\nL = Z;\n/*call*/fetch(L.url);",
+        "reassigned-in-a-branch": "let L = A;\nconst go = (f) => {\n  if (f) L = Z;\n  /*call*/fetch(L.url);\n};\ngo(false);\ngo(true);",
+        "reassigned-in-a-function": "let L = A;\nconst swap = () => {\n  L = Z;\n};\nswap();\n/*call*/fetch(L.url);",
+        "declared-again": "var L = A;\nvar L = Z;\n/*call*/fetch(L.url);",
+        "destructured-into": "let L = A;\n[L] = [Z];\n/*call*/fetch(L.url);",
+        "looped-over": "let L = A;\nfor (L of [Z]) {\n}\n/*call*/fetch(L.url);",
+        "nested-member": "let L = A;\nL = Z;\n/*call*/fetch(L.v1.url);",
+        "destructured": "let { v1 } = A;\nv1 = Z.v1;\n/*call*/fetch(v1.url);",
+        "held-by-a-const": "let L = A;\nL = Z;\nconst C = L;\n/*call*/fetch(C.url);",
+        "held-by-a-property": "let L = A;\nL = Z;\nconst H = { api: L };\n/*call*/fetch(H.api.url);",
+        "held-by-a-shorthand": "let L = A;\nL = Z;\nconst H = { L };\n/*call*/fetch(H.L.url);",
+        "builder": "let L = A;\nL = Z;\n/*call*/fetch(L.u());",
+        "method": 'let L = A;\nL = Z;\n/*call*/fetch("/api/x", { method: L.m });',
+        "init": 'let L = A;\nL = Z;\n/*call*/fetch("/api/x", L.o);',
+        "instance": 'class P {\n  url() {\n    return "/api/p";\n  }\n}\nclass Q {\n  url() {\n    return "/api/q";\n  }\n}\n'
+        "let s = new P();\ns = new Q();\n/*call*/fetch(s.url());",
+    }.items()
+] + [
+    use(
+        "variable imported",
+        'import { api } from "./cfg.js";\n/*call*/fetch(api.url);',
+        others={"cfg.js": 'const A = { url: "/api/a" };\nexport let api = A;\napi = { url: "/api/z" };'},
+    ),
+]
+
+
 def cases() -> list[Case]:
     return [
         *_table(),
@@ -1069,6 +1144,7 @@ def cases() -> list[Case]:
         *PARAMS,
         *PARAMS_READ_FIRST,
         *PARAMS_READ_LATE,
+        *VARIABLES,
         *CHOSEN,
         *SCRIPTS,
         *CLIENT_CALLS,
