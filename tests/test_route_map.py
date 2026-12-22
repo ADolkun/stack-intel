@@ -6904,6 +6904,82 @@ def test_a_request_of_its_own_beside_the_clients_leaves_the_callers_method(scan_
     assert _calls_of(scan, "requestJson") == [("DELETE", "/api/a")]
 
 
+# Each body of a client a caller asks a DELETE of: the method its row states, and the lines where the client's own
+# request is reported.
+OWN_REQUESTS = {
+    "a new init that sets a method": ('  return fetch(url, { method: "PUT" });', "UNKNOWN", []),
+    "a new init that passes it on": ("  return fetch(url, { method: init.method });", "DELETE", []),
+    "a new init without one": ("  return fetch(url, { headers: init.headers });", "UNKNOWN", []),
+    "no init": ("  return fetch(url);", "UNKNOWN", []),
+    "a const init written from its own": (
+        "  const o = { headers: {} };\n  o.method = init.method;\n  return fetch(url, o);",
+        "DELETE",
+        [],
+    ),
+    "a copy as a preflight": ('  fetch(url, { ...init, method: "HEAD" });\n  return fetch(url, init);', "DELETE", [2]),
+    "a new init as a preflight": ('  fetch(url, { method: "OPTIONS" });\n  return fetch(url, init);', "DELETE", [2]),
+    "a HEAD that is all it sends": ('  return fetch(url, { method: "HEAD" });', "UNKNOWN", []),
+    "a HEAD returned for other callers": (
+        '  if (init.probe) return fetch(url, { ...init, method: "HEAD" });\n  return fetch(url, init);',
+        "DELETE",
+        [],
+    ),
+    "a count of its arguments": (
+        "  if (arguments.length > 1) init.x = 1;\n  return fetch(url, init);",
+        "DELETE",
+        [],
+    ),
+    "a new init behind a host prefix": ('  return fetch(`${window.API}${url}`, { method: "PUT" });', "UNKNOWN", [2]),
+    "an init a call makes": ("  return fetch(url, build(init));", "DELETE", [2]),
+    "a spread that cannot be read": ("  return fetch(url, { ...defaults(), headers: init.headers });", "DELETE", [2]),
+}
+
+
+@pytest.mark.parametrize(("body", "method", "reported"), OWN_REQUESTS.values(), ids=OWN_REQUESTS)
+def test_a_clients_own_request_is_read_from_the_init_it_makes(
+    scan_tree, body: str, method: str, reported: list[int]
+) -> None:
+    tree = {
+        "lib/requestJson.js": _client_of(body),
+        "app/use.js": (
+            'import { requestJson } from "../lib/requestJson.js";\nrequestJson("/api/a", { method: "DELETE" });\n'
+        ),
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, _call_client("requestJson"))))
+    assert _calls_of(scan, "requestJson") == [(method, "/api/a")]
+    assert [p.line for p in scan.kinds("unresolved_frontend_path")] == reported
+
+
+@pytest.mark.parametrize(("written", "reported"), [("method", False), ("headers", False), ("url", True)])
+def test_an_options_client_writes_its_url_only_through_that_property(scan_tree, written: str, reported: bool) -> None:
+    client = ClientSpec(
+        kind="options",
+        module="frontend/lib/send.js",
+        export="send",
+        options_arg=0,
+        url_property="url",
+        method_property="method",
+    )
+    tree = {
+        "lib/send.js": f'export function send(options) {{\n  options.{written} = "PUT";\n'
+        "  return fetch(options.url, options);\n}\n",
+        "app/use.js": 'import { send } from "../lib/send.js";\nsend({ url: "/api/a" });\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert bool(scan.kinds("unresolved_frontend_path")) == reported
+
+
+def test_an_instances_request_member_makes_its_own_request(scan_tree) -> None:
+    tree = {
+        "lib/http.js": "export const http = {\n  request: (o) => fetch(o.url, { method: o.method }),\n};\n",
+        "app/use.js": 'import { http } from "../lib/http.js";\nhttp.request({ url: "/api/a", method: "DELETE" });\n',
+    }
+    spec = ClientSpec(kind="instance", module="frontend/lib/http.js", export="http", base_path="")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
+    assert _calls_of(scan, "http") == [("DELETE", "/api/a")]
+    assert scan.kinds("unresolved_frontend_path") == []
+
+
 # Each calls the other; only `pong` sets a method, and `ping` reaches it.
 PING = 'import { pong } from "./pong.js";\n' + _client_of(
     "  if (init?.again) return pong(url, init);\n  return fetch(url, init);", name="ping"
@@ -6943,6 +7019,23 @@ INNER_CLIENTS = {
         {None: "PUT", "{}": "PUT", "DELETE": "PUT"},
     ),
     "defaults": ('  return fetch(url, init || { method: "PUT" });', {None: "PUT", "{}": "GET", "DELETE": "DELETE"}),
+    "rebuilds": (
+        '  return fetch(url, { method: "PUT", headers: init?.headers });',
+        {None: "PUT", "{}": "PUT", "DELETE": "PUT"},
+    ),
+    "drops": ("  return fetch(url, { headers: init?.headers });", {None: "GET", "{}": "GET", "DELETE": "GET"}),
+    "hands": (
+        "  return fetch(url, { method: init?.method, headers: init?.headers });",
+        {None: "GET", "{}": "GET", "DELETE": "DELETE"},
+    ),
+    "helps": (
+        '  const withPut = (o) => ({ ...o, method: "PUT" });\n  return fetch(url, withPut(init));',
+        {None: "PUT", "{}": "PUT", "DELETE": "PUT"},
+    ),
+    "probes": (
+        '  fetch(url, { ...init, method: "HEAD" });\n  return fetch(url, init);',
+        {None: "GET", "{}": "GET", "DELETE": "DELETE"},
+    ),
 }
 # Each wrapper over such a client: the init it passes on; "its own" is the one its callers give.
 OUTER_WRAPPERS = {"its-own": "its own", "none": None, "headers": "{}", "method": "DELETE"}
@@ -6964,7 +7057,10 @@ def test_init_proposes_a_wrapper_over_a_client_only_where_routes_reads_its_calls
         )
         head = f'import {{ {wrapper} }} from "../lib/{wrapper}.js";\n'
         if given == "its own":
-            calls = [("", sent[None]), (', { method: "POST" }', "POST" if sent["DELETE"] == "DELETE" else "PUT")]
+            calls = [
+                ("", sent[None]),
+                (', { method: "POST" }', "POST" if sent["DELETE"] == "DELETE" else sent["DELETE"]),
+            ]
             if all(sent[x] == sent_to for x, sent_to in ((None, "GET"), ("DELETE", "DELETE"))):
                 proposed.add(wrapper)
         else:

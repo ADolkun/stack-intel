@@ -39,6 +39,8 @@ const CLIENT_KINDS = ["call", "options", "instance", "global", "method"];
 // member name, except `request`, which reads it from its config object.
 const INSTANCE_VERBS = new Set(["get", "post", "put", "patch", "delete", "head", "options"]);
 const INSTANCE_REQUEST = "request";
+// Methods a client may send beside its request, as a preflight.
+const PROBE_METHODS = new Set(["HEAD", "OPTIONS"]);
 const GLOBAL_BASES = new Set([
   "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError", "AggregateError",
   "Element", "Node", "EventTarget", "Event", "CustomEvent", "Array", "Map", "Set", "WeakMap", "WeakSet", "Promise", "Object",
@@ -1442,7 +1444,7 @@ class RoutesAnalyzer {
     const { at, object, name, file } = write;
     const sf = at.getSourceFile();
     const [line] = lineColumn(sf, at.getStart(sf));
-    const text = this.ts.isCallExpression(at) ? `${object.getText()}.${name}` : at.getText();
+    const text = this.ts.isCallExpression(at) && object ? `${object.getText()}.${name}` : at.getText();
     return { member: wellFormed(truncate(text, 80)), file, line };
   }
 
@@ -1632,7 +1634,8 @@ class RoutesAnalyzer {
 
   // { fill, needs } of the write at `at`. `fill`: the value it gives a member that has none, leaving one that has, as
   // in `o.m ||= v`, `o.m ??= v`, `o.m = o.m || v`, `if (!o.m) o.m = v` and `o.m = o.m.bind(o)`; null for any other
-  // write. `needs`: the other members of `o` that the condition of that `if` asks for, as in `if (o.body && !o.m)`.
+  // write. `needs`: the other members of `o` that the condition of an `if` around the write asks for, as in
+  // `if (o.body)`.
   fillOf(at) {
     const ts = this.ts;
     const K = ts.SyntaxKind;
@@ -1659,9 +1662,9 @@ class RoutesAnalyzer {
       return [e];
     };
     const asked = conjuncts(statement.parent.expression);
-    if (!asked.some((e) => ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken && isMember(e.operand))) return filled(null);
+    const fill = asked.some((e) => ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken && isMember(e.operand));
     const sibling = (e) => ts.isPropertyAccessExpression(e) && at.expression && e.expression.getText() === at.expression.getText();
-    return filled(a.right, asked.filter(sibling).map((e) => e.name.text));
+    return filled(fill ? a.right : null, asked.filter(sibling).map((e) => e.name.text));
   }
 
   // The members one of OBJECT_WRITERS writes on its first argument.
@@ -2103,9 +2106,9 @@ class RoutesAnalyzer {
     const param = hole.param;
     const path = (hole.propPath || []).join(".");
     // A URL parameter the client reassigns may hold another URL by the time of the call.
-    if (!ts.isIdentifier(param.name) || this.assignmentTo(param.parent, new Set([param.name.text]))) return false;
+    if (!ts.isIdentifier(param.name) || this.assignmentTo(param.parent, new Set([param.name.text]), path || null)) return false;
     for (const { owner, decl, params } of owners) {
-      if (!params.has(param) || path !== (owner.kind === "options" ? owner.urlProperty : "")) continue;
+      if (!params.has(param) || path !== this.urlPath(owner, param)) continue;
       if ((spec.basePath || "") + prefix !== owner.basePath) continue;
       // Before call clients took a base_path, a prefixed call inside an instance was always a call of its own;
       // it stays one, so no request a config could describe before is lost.
@@ -2116,21 +2119,25 @@ class RoutesAnalyzer {
   }
 
   // Whether an inner call makes the enclosing client's request rather than
-  // another one to the same URL (a `HEAD` preflight): it passes no init, or
-  // the client's own init on, changed or not (methodChange reads what a change
-  // does to the callers), or, for a client without an init parameter, sets the
-  // client's own method.
+  // another one to the same URL. A client that reads its method from an init
+  // makes it with any init the analysis can read, changed or new (methodChange
+  // reads what that does to the callers), unless the call is a preflight. Any
+  // other client makes it with no init, or setting the client's own method.
   async sameRequestInit(call, spec, verb, owner, decl, param) {
     const ts = this.ts;
     const fn = param.parent;
     const ownFn = this.functionOfDecl(decl);
     const ownInit = (owner.kind === "call" || owner.kind === "method") && ownFn === fn && owner.initArg !== null ? fn.parameters[owner.initArg] || null : null;
-    const ownOptions = owner.kind === "options" && ownFn === fn && owner.methodProperty !== null ? param : null;
+    let own = ownInit;
+    if (owner.kind === "options" && ownFn === fn && owner.methodProperty !== null) own = param;
+    if (owner.kind === "instance" && this.urlPath(owner, param) !== "") own = param;
+    if (own) {
+      const made = await this.initUseOfCall(call, { spec, verb }, own, owner);
+      if (made) return !(await this.isPreflight(call, made, own, owner));
+    }
     const init = this.initArgument(call, spec, verb);
     const bare = init && unwrap(ts, init);
     const passesInit = Boolean(bare) && !(ts.isIdentifier(bare) && bare.text === "undefined");
-    const own = ownInit || ownOptions;
-    if (own && passesInit && (await this.initCopy(init, own, "method"))) return true;
     const m = await this.forwardMethod(call, { spec, verb }, fn, param);
     if (m.refuse) return false;
     if (m.initParam) return m.initParam === ownInit;
@@ -2139,9 +2146,18 @@ class RoutesAnalyzer {
     return !ownInit && m.fixed === owner.defaultMethod;
   }
 
+  // The property of the URL parameter `param` of the client `spec` that holds the URL, "" when it is the URL itself.
+  urlPath(spec, param) {
+    if (spec.kind === "options") return spec.urlProperty;
+    if (spec.kind !== "instance") return "";
+    const fn = param.parent;
+    const named = this.ts.isMethodDeclaration(fn) ? fn : fn.parent;
+    return named.name && named.name.text === INSTANCE_REQUEST && fn.parameters[0] === param ? "url" : "";
+  }
+
   // The parameters a client's URL arrives in: the `url_arg` or `options_arg`
   // parameter of a function client, or the first parameter of each request
-  // member (`get`, `post`, ...) of an instance written as an object.
+  // member (`get`, `post`, ..., `request`) of an instance written as an object.
   urlParams(decl, spec) {
     const ts = this.ts;
     const fn = this.functionOfDecl(decl);
@@ -2150,7 +2166,8 @@ class RoutesAnalyzer {
       return fn.parameters[index] ? [fn.parameters[index]] : [];
     }
     if (spec.kind !== "instance") return [];
-    return this.instanceMembers(decl).filter((m) => INSTANCE_VERBS.has(m.name) && m.fn.parameters[0]).map((m) => m.fn.parameters[0]);
+    const requests = (m) => (INSTANCE_VERBS.has(m.name) || m.name === INSTANCE_REQUEST) && m.fn.parameters[0];
+    return this.instanceMembers(decl).filter(requests).map((m) => m.fn.parameters[0]);
   }
 
   // { name, fn } of each function an instance written as an object or a class holds under a name.
@@ -2713,6 +2730,7 @@ class RoutesAnalyzer {
       for (const set of uses.sets) {
         if (set.absent && caller.given) continue;
         if (set.fill && caller.has) continue;
+        if (await this.memberWrites.neverFills(set, uses.holders, caller.lacks)) continue;
         // Dropping the caller's method sends what the client sends when it is given none.
         if ((set.dropped ? spec.defaultMethod : set.value) !== caller.stated) return set;
       }
@@ -2721,10 +2739,10 @@ class RoutesAnalyzer {
     return null;
   }
 
-  // How the client `spec` reads the init it is given: `holders`, the objects whose writes change it; `sets`, the
-  // literals that name a method over it or in its place, { at, file, value (null: no one constant), fill, absent (only
-  // for a caller that gives no init), dropped (it names none where the caller's was) }; and `inner`, the clients it
-  // passes the init on to.
+  // How the client `spec` reads the init it is given: `holders`, the objects whose writes change it; `sets`, what
+  // names a method over it or in its place, { at, file, value (null: no one constant), fill (only for a caller that
+  // names no method), absent (only for one that gives no init), needs (only for one that gives these members), dropped
+  // (it names none where the caller's was) }; and `inner`, the clients it passes the init on to.
   async initUses(spec) {
     let uses = this.initUseCache.get(spec);
     if (uses) return uses;
@@ -2743,19 +2761,283 @@ class RoutesAnalyzer {
         use({ holders: made ? made.holders : [], sets: sets.map((set) => ({ ...set, absent: true })) });
       }
       if (ts.isIdentifier(k.name)) use(await this.assignedInit(k, k, property));
+      // Whatever `arguments` is handed to may write the init through it.
+      const handed = await this.handedArguments(fn);
+      if (handed) uses.sets.push(this.setAt(handed, null, false));
       for (const call of this.fileFacts(fn.getSourceFile()).calls) {
         if (call.pos < fn.pos || call.end > fn.end) continue;
         const known = await this.knownClientCall(call);
         if (!known || known.spec === UNRESOLVED) continue;
-        const arg = this.initArgument(call, known.spec, known.verb);
-        const made = arg && (await this.initCopy(arg, k, property));
-        if (!made || (await this.requestsFixedUrl(call, known.spec, known.verb))) continue;
-        use(made);
-        if (known.spec !== spec) uses.inner.push(known.spec);
+        const made = await this.initUseOfCall(call, known, k, spec);
+        if (!made || (await this.isPreflight(call, made, k, spec))) continue;
+        use(this.within(made, await this.reachedWhen(call, fn, k, property)));
+        const passesInit = !known.verb || known.verb === INSTANCE_REQUEST;
+        if (passesInit && known.spec !== spec) uses.inner.push(known.spec);
       }
     }
     this.initUseCache.set(spec, uses);
     return uses;
+  }
+
+  // What the client call `call`, inside the client `spec` whose init is `k`, does to the method, as initCopy answers:
+  // for a copy of `k` passed to a URL that is not written out, or for a request of the client's URL with another init.
+  // null for another request, and for an init that cannot be read.
+  async initUseOfCall(call, known, k, spec) {
+    const property = spec.kind === "options" ? spec.methodProperty : "method";
+    const arg = this.initArgument(call, known.spec, known.verb);
+    const copy = arg && (await this.initCopy(arg, k, property));
+    if (copy) return (await this.requestsFixedUrl(call, known.spec, known.verb)) ? null : copy;
+    if (!(await this.requestsOwnUrl(call, known, k, spec))) return null;
+    return this.newInit(call, known, arg, k, property);
+  }
+
+  // Whether a call requests the URL the client `spec` is given, after its base path or a prefix no text gives.
+  async requestsOwnUrl(call, known, k, spec) {
+    const url = await this.requestUrl(call, known.spec, known.verb);
+    if (!url) return false;
+    const ctx = this.newContext({ propFlow: false, record: false });
+    ctx.destructuredParams = true;
+    const variants = await this.evalExpr(url.expr, url.env, ctx, 0);
+    if (variants.length !== 1) return false;
+    const parts = compress(variants[0].parts);
+    const last = parts[parts.length - 1];
+    const param = spec.kind === "call" || spec.kind === "method" ? k.parent.parameters[spec.urlArg] : k;
+    if (!last || !last.param || last.param !== param || (last.propPath || []).join(".") !== this.urlPath(spec, param)) return false;
+    const text = parts.slice(0, -1).map((part) => part.text || "").join("");
+    return text === "" || (known.spec.basePath || "") + text === spec.basePath;
+  }
+
+  // initCopy of a request made with an init that is no copy of `k`: the method it names for every caller, the
+  // caller's own, or none. null when the init cannot be read.
+  async newInit(call, known, arg, k, property) {
+    const { spec: inner, verb } = known;
+    const sends = (method) => ({ holders: [], sets: [this.setAt(call, method, false)] });
+    if (verb && verb !== INSTANCE_REQUEST) return sends(verb.toUpperCase());
+    if (call.arguments.some((a) => this.ts.isSpreadElement(a))) return null;
+    if (inner.kind !== "instance" && inner.kind !== "options" && inner.initArg === null) return sends(inner.defaultMethod);
+    const named = inner.kind === "options" ? inner.methodProperty : "method";
+    if (named === null) return null;
+    if (!arg) return { holders: [], sets: [this.droppedAt(call)] };
+    return this.writtenInit(arg, k, { property, named }, 0);
+  }
+
+  droppedAt(at) {
+    return { ...this.setAt(at, null, false), dropped: true };
+  }
+
+  // newInit of the value `expr`: a literal or a const that holds one, a branch of either, or what a one-return helper
+  // makes of the init. `names.property` is the member of `k` the client reads, `names.named` the one the request reads.
+  async writtenInit(expr, k, names, depth) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    if (depth > MAX_COPY_HOPS) return null;
+    if (isUndefinedValue(ts, e)) return { holders: [], sets: [this.droppedAt(e)] };
+    const out = { holders: [], sets: [] };
+    const add = (made) => {
+      out.holders.push(...made.holders);
+      out.sets.push(...made.sets);
+    };
+    if (ts.isConditionalExpression(e)) {
+      for (const [branch, holds] of [[e.whenTrue, true], [e.whenFalse, false]]) {
+        const made = await this.writtenInit(branch, k, names, depth + 1);
+        if (!made) return null;
+        add(this.within(made, await this.givenWhen([[e.condition, holds]], k, names.property)));
+      }
+      return out;
+    }
+    const branches = this.memberWrites.valuesOf(e);
+    if (branches.length > 1 || branches[0] !== e) {
+      for (const branch of branches) {
+        const made = await this.writtenInit(branch, k, names, depth + 1);
+        if (!made) return null;
+        add(made);
+      }
+      return out;
+    }
+    const fresh = { named: names.named, at: e };
+    if (ts.isObjectLiteralExpression(e)) {
+      const made = await this.copiedInit(this.initItems(e), k, names.property, depth, new Set(), fresh);
+      if (made) made.holders.push(e);
+      return made;
+    }
+    if (ts.isCallExpression(e) && this.isObjectAssign(e)) {
+      return this.copiedInit(this.assignItems(e), k, names.property, depth, new Set(), fresh);
+    }
+    if (ts.isIdentifier(e)) {
+      const d = (await this.declsOf(e))[0];
+      return d && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) ? this.localInit(d, k, names, depth) : null;
+    }
+    if (!ts.isCallExpression(e)) return null;
+    const helper = await this.oneReturn(e);
+    for (const [i, arg] of helper ? e.arguments.entries() : []) {
+      const param = helper.fn.parameters[i];
+      const given = param && (await this.initCopy(arg, k, names.property));
+      if (!given) continue;
+      const made = await this.writtenInit(helper.returned, param, names, depth + 1);
+      return made && { holders: [param, ...given.holders, ...made.holders], sets: [...given.sets, ...made.sets] };
+    }
+    return null;
+  }
+
+  // writtenInit of the variable `d`: its initializer, and the writes of the method made on that object, or, when it is
+  // assigned again, any value assigned to it. null when one of them cannot be read, and for a write under a key that
+  // cannot be.
+  async localInit(d, k, names, depth) {
+    const ts = this.ts;
+    const sf = d.getSourceFile();
+    const assigned = await this.assignmentsOf(d);
+    if (assigned.length > 0) {
+      const out = { holders: [], sets: [] };
+      for (const { at, value } of [...(d.initializer ? [{ at: d, value: d.initializer }] : []), ...assigned]) {
+        const made = value && (await this.writtenInit(value, k, names, depth + 1));
+        if (!made) return null;
+        const reached = this.within(made, await this.reachedWhen(at, k.parent, k, names.property));
+        out.holders.push(...reached.holders);
+        out.sets.push(...reached.sets);
+      }
+      return out;
+    }
+    if (!d.initializer) return null;
+    const made = await this.writtenInit(d.initializer, k, names, depth + 1);
+    const literal = unwrap(ts, d.initializer);
+    if (!made || !ts.isObjectLiteralExpression(literal)) return made;
+    const writes = [];
+    for (const w of this.fileFacts(sf).memberWrites) {
+      if ((w.member !== null && w.member !== names.named) || !(await this.memberWrites.holdersOf(w.object)).includes(literal)) continue;
+      if (w.member === null) return null;
+      writes.push(w);
+    }
+    // With no write of its own the literal stays a holder, and `find` reads the writes of what it is handed to.
+    if (writes.length === 0) return made;
+    made.holders = made.holders.filter((holder) => holder !== literal);
+    for (const w of writes) w.own = await this.writtenMethodKept(w);
+    made.sets = await this.overwritten(made.sets, writes, k, names.property);
+    return made;
+  }
+
+  // Whether the write at `at` is made on every run of its function for a caller that names a method: a statement of its
+  // body, or the only one of an `if` that asks for that method.
+  async alwaysWhenNamed(at, k, property) {
+    const ts = this.ts;
+    let statement = at;
+    while (statement.parent && !ts.isExpressionStatement(statement)) statement = statement.parent;
+    if (ts.isBlock(statement.parent) && statement.parent.statements.length === 1) statement = statement.parent;
+    const up = statement.parent;
+    if (ts.isBlock(up)) return ts.isFunctionLike(up.parent);
+    return ts.isIfStatement(up) && up.thenStatement === statement && (await this.givenMethod(unwrap(ts, up.expression), k, property)) !== undefined;
+  }
+
+  // Whether a `HEAD` or `OPTIONS` request is a preflight: the client does not return it, and makes another request
+  // with its init.
+  async isPreflight(call, made, k, spec) {
+    const probes = (use) => use.sets.length === 1 && !use.sets[0].fill && PROBE_METHODS.has(use.sets[0].value);
+    if (!probes(made) || this.isReturned(call)) return false;
+    const fn = k.parent;
+    for (const other of this.fileFacts(fn.getSourceFile()).calls) {
+      if (other === call || other.pos < fn.pos || other.end > fn.end) continue;
+      const known = await this.knownClientCall(other);
+      if (!known || known.spec === UNRESOLVED) continue;
+      const use = await this.initUseOfCall(other, known, k, spec);
+      if (use && !probes(use)) return true;
+    }
+    return false;
+  }
+
+  // Whether what `call` gives, awaited or one of the values of a branch, is what its function returns.
+  isReturned(call) {
+    const ts = this.ts;
+    let node = call;
+    for (let up = node.parent; up; node = up, up = up.parent) {
+      if (ts.isReturnStatement(up)) return true;
+      if (ts.isArrowFunction(up)) return up.body === node;
+      const passes = ts.isAwaitExpression(up) || ts.isParenthesizedExpression(up) || ts.isAsExpression(up) || ts.isNonNullExpression(up) || ts.isConditionalExpression(up) || ts.isBinaryExpression(up);
+      if (!passes) return false;
+    }
+    return false;
+  }
+
+  // The first use of the `arguments` of `fn` that hands them on whole, other than to forward them: to `apply`, or
+  // spread into a client call.
+  async handedArguments(fn) {
+    const ts = this.ts;
+    const uses = [];
+    walkNodes(ts, ts.bodyOf(fn), (n) => {
+      if (ts.isFunctionLike(n) && !ts.isArrowFunction(n)) return false;
+      if (!ts.isIdentifier(n) || n.text !== "arguments") return true;
+      const p = n.parent;
+      if (!(ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) || ts.isPropertyAssignment(p))) uses.push(p);
+      return true;
+    });
+    for (const use of uses) {
+      if (ts.isCallExpression(use) && ts.isPropertyAccessExpression(use.expression) && use.expression.name.text === "apply") continue;
+      const known = ts.isSpreadElement(use) && ts.isCallExpression(use.parent) && (await this.knownClientCall(use.parent));
+      if (!known || known.spec === UNRESOLVED) return use;
+    }
+    return null;
+  }
+
+  // What an init must be for `node` of the client function `fn` to be reached, read from the conditions around it and
+  // the returns before it: { absent } (only when the caller gives none), { fill } (only when it names no method) and
+  // { needs } (only when it gives these members).
+  async reachedWhen(node, fn, k, property) {
+    const ts = this.ts;
+    const leaves = (statement) => {
+      const last = ts.isBlock(statement) ? statement.statements[statement.statements.length - 1] : statement;
+      return Boolean(last) && (ts.isReturnStatement(last) || ts.isThrowStatement(last));
+    };
+    const conditions = [];
+    for (let p = node; p !== fn && p.parent; p = p.parent) {
+      const up = p.parent;
+      if (ts.isIfStatement(up) && p !== up.expression) conditions.push([up.expression, p === up.thenStatement]);
+      else if (ts.isConditionalExpression(up) && p !== up.condition) conditions.push([up.condition, p === up.whenTrue]);
+      else if (ts.isBlock(up)) {
+        for (const before of up.statements) {
+          if (before === p) break;
+          if (ts.isIfStatement(before) && !before.elseStatement && leaves(before.thenStatement)) conditions.push([before.expression, false]);
+        }
+      }
+    }
+    return this.givenWhen(conditions, k, property);
+  }
+
+  // reachedWhen of `[condition, whether it holds]` pairs.
+  async givenWhen(conditions, k, property) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const out = { absent: false, fill: false, needs: [] };
+    const queue = [...conditions];
+    for (const [condition, holds] of queue) {
+      const e = unwrap(ts, condition);
+      if (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) queue.push([e.operand, !holds]);
+      else if (ts.isBinaryExpression(e) && e.operatorToken.kind === (holds ? K.AmpersandAmpersandToken : K.BarBarToken)) queue.push([e.left, holds], [e.right, holds]);
+      else if (ts.isIdentifier(e) && (await this.declsOf(e))[0] === k) out.absent ||= !holds;
+      else {
+        let name = null;
+        if (ts.isPropertyAccessExpression(e)) name = e.name.text;
+        else if (ts.isIdentifier(e)) {
+          const d = (await this.declsOf(e))[0];
+          if (d && ts.isBindingElement(d)) name = nameText(ts, d.propertyName || d.name);
+        }
+        if (name === null || (await this.givenMethod(e, k, name)) === undefined) continue;
+        if (name === property) out.fill ||= !holds;
+        else if (holds) out.needs.push(name);
+      }
+    }
+    return out;
+  }
+
+  // initCopy's answer for what is reached only `where` reachedWhen says.
+  within(made, where) {
+    const sets = made.sets.map((set) => ({ ...set, absent: set.absent || where.absent, fill: set.fill || where.fill, needs: [...(set.needs || []), ...where.needs] }));
+    return { holders: made.holders, sets };
+  }
+
+  // { fn, returned } of the helper a call makes, when the program has it and it has one return; else null.
+  async oneReturn(call) {
+    const name = this.calleeName(unwrap(this.ts, call.expression));
+    const fn = name && this.functionOfDecl((await this.declsOf(name))[0]);
+    const returns = fn && this.ts.bodyOf(fn) ? this.returnsOf(fn) : [];
+    return returns.length === 1 ? { fn, returned: returns[0] } : null;
   }
 
   // What the assignments to the parameter or variable `d` put in it, as initCopy answers; `copies` says whether any
@@ -2771,9 +3053,9 @@ class RoutesAnalyzer {
       if (!assigns || (await this.declsOf(id))[0] !== d) continue;
       const made = await this.initCopy(n.right, k, property, depth + 1, seen);
       const sets = made ? made.sets : [await this.literalMethod(n.right, property)].filter(Boolean);
-      // `init = init || {…}` and `if (!init) init = {…}` are what a caller that gives no init gets.
-      const absent = Boolean(this.fillOf(id).fill);
-      out.sets.push(...(absent ? sets.map((set) => ({ ...set, absent })) : sets));
+      // `init = init || {…}` is what a caller that gives no init gets, as an assignment under `if (!init)` is.
+      const where = this.fillOf(id).fill ? { absent: true, fill: false, needs: [] } : await this.reachedWhen(n, k.parent, k, property);
+      out.sets.push(...this.within({ holders: [], sets }, where).sets);
       if (!made) continue;
       out.copies = true;
       out.holders.push(...made.holders);
@@ -2821,6 +3103,22 @@ class RoutesAnalyzer {
     const e = unwrap(ts, expr);
     const same = (holders = []) => ({ holders, sets: [] });
     if (depth > MAX_COPY_HOPS) return null;
+    if (ts.isConditionalExpression(e)) {
+      const sides = [];
+      for (const [branch, holds] of [[e.whenTrue, true], [e.whenFalse, false]]) {
+        const made = await this.initCopy(branch, k, property, depth + 1, seen);
+        sides.push({ branch, made, where: await this.givenWhen([[e.condition, holds]], k, property) });
+      }
+      if (!sides.some((side) => side.made)) return null;
+      const out = same();
+      for (const { branch, made, where } of sides) {
+        const set = made ? null : await this.literalMethod(branch, property);
+        const one = this.within(made || { holders: [], sets: set ? [set] : [] }, where);
+        out.holders.push(...one.holders);
+        out.sets.push(...one.sets);
+      }
+      return out;
+    }
     const branches = this.memberWrites.valuesOf(e);
     if (branches.length > 1 || branches[0] !== e) {
       const made = [];
@@ -2846,12 +3144,19 @@ class RoutesAnalyzer {
       if (made) made.holders.push(e);
       return made;
     }
-    if (ts.isCallExpression(e) && this.isObjectAssign(e)) {
-      const items = e.arguments.flatMap((a) => {
-        const literal = unwrap(ts, a);
-        return ts.isObjectLiteralExpression(literal) ? this.initItems(literal) : [{ at: a, spread: a }];
-      });
-      return this.copiedInit(items, k, property, depth, seen);
+    if (ts.isCallExpression(e) && this.isObjectAssign(e)) return this.copiedInit(this.assignItems(e), k, property, depth, seen);
+    if (ts.isCallExpression(e)) {
+      // A helper with one return that makes a copy of the init it is passed.
+      const helper = await this.oneReturn(e);
+      for (const [i, arg] of helper && !seen.has(helper.fn) ? e.arguments.entries() : []) {
+        const param = helper.fn.parameters[i];
+        const given = param && (await this.initCopy(arg, k, property, depth + 1, seen));
+        if (!given) continue;
+        seen.add(helper.fn);
+        const made = await this.helperCopy(helper, e, param, property, depth, seen);
+        seen.delete(helper.fn);
+        return made && { holders: [param, ...given.holders, ...made.holders], sets: [...given.sets, ...made.sets] };
+      }
     }
     if (ts.isIdentifier(e)) {
       const d = (await this.declsOf(e))[0];
@@ -2885,9 +3190,39 @@ class RoutesAnalyzer {
     return literal.properties.map((p) => (this.ts.isSpreadAssignment(p) ? { at: p, spread: p.expression } : { at: p, prop: p }));
   }
 
+  // initCopy of what a helper returns from its parameter `k`: in a literal or an `Object.assign`, a spread of another
+  // parameter is a spread of the argument `call` passes it.
+  async helperCopy(helper, call, k, property, depth, seen) {
+    const ts = this.ts;
+    const returned = unwrap(ts, helper.returned);
+    let items = null;
+    if (ts.isObjectLiteralExpression(returned)) items = this.initItems(returned);
+    else if (ts.isCallExpression(returned) && this.isObjectAssign(returned)) items = this.assignItems(returned);
+    if (!items) return this.initCopy(returned, k, property, depth + 1, seen);
+    for (const item of items) {
+      const name = item.spread && unwrap(ts, item.spread);
+      const d = name && ts.isIdentifier(name) ? (await this.declsOf(name))[0] : null;
+      const at = d && d !== k ? helper.fn.parameters.indexOf(d) : -1;
+      if (at >= 0 && call.arguments[at]) item.spread = call.arguments[at];
+    }
+    const made = await this.copiedInit(items, k, property, depth + 1, seen);
+    if (made) made.holders.push(returned);
+    return made;
+  }
+
+  // The entries of an `Object.assign`, its literals' own and its other sources as spreads.
+  assignItems(call) {
+    return call.arguments.flatMap((a) => {
+      const literal = unwrap(this.ts, a);
+      return this.ts.isObjectLiteralExpression(literal) ? this.initItems(literal) : [{ at: a, spread: a }];
+    });
+  }
+
   // initCopy of the entries of a literal or an `Object.assign`: null when none of them spreads `k`. A method named
-  // before the spread of `k` only fills a missing one; one named after it replaces the caller's.
-  async copiedInit(items, k, property, depth, seen) {
+  // before the spread of `k` only fills a missing one; one named after it replaces the caller's. With `fresh`
+  // ({ named, at }), entries that spread no `k` make a new init, whose method is the member `named`: null then when a
+  // spread cannot be read.
+  async copiedInit(items, k, property, depth, seen, fresh = null) {
     const ts = this.ts;
     const holders = [];
     let sets = [];
@@ -2903,23 +3238,101 @@ class RoutesAnalyzer {
       holders.push(...made.holders);
       sets.push(...made.sets);
     }
-    if (own < 0) return null;
+    if (own < 0) {
+      if (!fresh) return null;
+      sets.push(this.droppedAt(fresh.at));
+    }
+    const named = fresh ? fresh.named : property;
     for (const [i, item] of others) {
       const fill = i < own;
       if (item.spread) {
+        const may = await this.spreadMayDefine(item.spread, named, new Map(), 0, false);
         // A spread the analysis cannot read is trusted, as a function that makes the init is.
-        if (await this.spreadMayDefine(item.spread, property, new Map(), 0, false)) sets.push(this.setAt(item.at, null, fill));
+        if (may) sets.push(this.setAt(item.at, await this.spreadMethod(item.spread, named), fill));
+        else if (fresh && own < 0 && (await this.spreadMayDefine(item.spread, named, new Map(), 0))) return null;
         continue;
       }
       const key = await this.propertyName(item.prop);
-      if (key !== property && key !== UNKNOWN_KEY) continue;
+      if (key !== named && key !== UNKNOWN_KEY) continue;
       sets = sets.filter((set) => !set.dropped);
       const value = ts.isPropertyAssignment(item.prop) ? item.prop.initializer : ts.isShorthandPropertyAssignment(item.prop) ? item.prop.name : null;
-      const kept = key === property && value ? await this.keptMethod(value, (x) => this.givenMethod(x, k, property)) : undefined;
-      if (kept === undefined) sets.push(this.setAt(item.at, value && (await this.methodText(value)), fill));
-      else if (kept) sets.push(this.setAt(item.at, await this.methodText(kept), true));
+      sets.push(...(await this.methodSets(item.at, key === named ? value : null, k, property, fill)));
     }
     return { holders, sets };
+  }
+
+  // The one constant method the object a spread gives names; null when it has none.
+  async spreadMethod(expr, property) {
+    const found = await this.objectLiteralOf(expr, new Map(), 0);
+    const prop = found && (await this.literalProperty(found.object, property, found.env));
+    return prop && prop.value && !prop.ambiguous ? this.methodText(prop.value) : null;
+  }
+
+  // The sets of a method entry or write at `at` that stores `value` (null: none that can be read): none where it keeps
+  // the method `k` gives, a fill where it only defaults it, else its constant; a `? :` is read branch by branch, and a
+  // variable that is assigned again with all its assignments.
+  async methodSets(at, value, k, property, fill = false, depth = 0) {
+    const ts = this.ts;
+    if (!value || depth > MAX_COPY_HOPS) return [this.setAt(at, null, fill)];
+    const e = unwrap(ts, value);
+    const given = (x) => this.givenMethod(x, k, property);
+    const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
+    const variable = d && (ts.isVariableDeclaration(d) || ts.isBindingElement(d)) && ts.isIdentifier(d.name);
+    const writes = variable ? await this.assignmentsOf(d) : [];
+    if (writes.length > 0) {
+      // A destructured `method` starts as the caller's.
+      let initial = [this.droppedAt(d)];
+      const taken = ts.isBindingElement(d) ? await given(e) : undefined;
+      if (taken !== undefined) initial = taken ? [this.setAt(at, await this.methodText(taken), true)] : [];
+      else if (ts.isBindingElement(d)) initial = [this.setAt(at, null, fill)];
+      else if (d.initializer) initial = await this.methodSets(at, d.initializer, k, property, fill, depth + 1);
+      return this.overwritten(initial, writes, k, property, depth);
+    }
+    const kept = await this.keptMethod(e, given);
+    if (kept !== undefined) return kept ? [this.setAt(at, await this.methodText(kept), true)] : [];
+    if (!ts.isConditionalExpression(e)) return [this.setAt(at, await this.methodText(e), fill)];
+    const out = [];
+    for (const [branch, holds] of [[e.whenTrue, true], [e.whenFalse, false]]) {
+      const sets = await this.methodSets(at, branch, k, property, fill, depth + 1);
+      out.push(...this.within({ holders: [], sets }, await this.givenWhen([[e.condition, holds]], k, property)).sets);
+    }
+    return out;
+  }
+
+  // The assignments to the variable `d`, each { at, value, fill, own }: `value` null for one that is no plain
+  // assignment, `own` keptMethod of a value that reads the variable itself.
+  async assignmentsOf(d) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const out = [];
+    for (const id of this.writeTargets(d.getSourceFile()).get(d.name.text) || []) {
+      if ((await this.declsOf(id))[0] !== d) continue;
+      const c = parentThroughTransparent(ts, id);
+      const n = c && c.parent;
+      const plain = n && ts.isBinaryExpression(n) && n.left === c.node && [K.EqualsToken, K.BarBarEqualsToken, K.QuestionQuestionEqualsToken].includes(n.operatorToken.kind);
+      const value = plain ? n.right : null;
+      const self = async (x) => (ts.isIdentifier(x) && (await this.declsOf(x))[0] === d ? null : undefined);
+      out.push({ at: plain ? n : id, value, fill: Boolean(this.fillOf(id).fill), own: value ? await this.keptMethod(value, self) : undefined });
+    }
+    return out;
+  }
+
+  // What the sets `initial` of a method become under its later `writes` ({ at, value, fill, own }). A write that keeps
+  // the caller's method, made whenever the caller names one, leaves `initial` to the callers that name none.
+  async overwritten(initial, writes, k, property, depth = 0) {
+    let sets = initial;
+    const written = [];
+    for (const w of writes) {
+      let made;
+      if (w.own !== undefined) made = w.own ? [this.setAt(w.at, await this.methodText(w.own), true)] : [];
+      else {
+        made = await this.methodSets(w.at, w.value, k, property, w.fill, depth + 1);
+        const keeps = w.value && (await this.keptMethod(w.value, (x) => this.givenMethod(x, k, property))) !== undefined;
+        if (keeps && (await this.alwaysWhenNamed(w.at, k, property))) sets = sets.filter((set) => !set.dropped).map((set) => ({ ...set, fill: true }));
+      }
+      written.push(...this.within({ holders: [], sets: made }, await this.reachedWhen(w.at, k.parent, k, property)).sets);
+    }
+    return [...sets, ...written];
   }
 
   setAt(at, value, fill) {
@@ -2954,7 +3367,18 @@ class RoutesAnalyzer {
   // destructured `method`, undefined when `e` is neither.
   async givenMethod(e, k, property) {
     const ts = this.ts;
-    const holds = async (expr) => (await this.memberWrites.holdersOf(expr)).includes(k);
+    const holds = async (expr, depth = 0) => {
+      if ((await this.memberWrites.holdersOf(expr)).includes(k)) return true;
+      const id = unwrap(ts, expr);
+      const d = ts.isIdentifier(id) ? (await this.declsOf(id))[0] : null;
+      const rest = d && this.restOf(d);
+      if (!rest || rest.takes || depth > MAX_COPY_HOPS) return false;
+      return rest.holder === k || Boolean(rest.holder.initializer && (await holds(rest.holder.initializer, depth + 1)));
+    };
+    // `init && init.method` is the method, or nothing without an init.
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && (await holds(e.left))) {
+      return this.givenMethod(unwrap(ts, e.right), k, property);
+    }
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
       return this.calleeName(e)?.text === property && (await holds(e.expression)) ? null : undefined;
     }
@@ -2980,6 +3404,9 @@ class RoutesAnalyzer {
       const left = await kept(e.left);
       return left === undefined ? undefined : left || e.right;
     }
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.AmpersandAmpersandToken) {
+      return (await given(unwrap(ts, e.left))) === undefined ? undefined : kept(e.right);
+    }
     if (ts.isConditionalExpression(e)) {
       const then = (await given(unwrap(ts, e.condition))) === undefined ? undefined : await kept(e.whenTrue);
       return then === undefined ? undefined : then || e.whenFalse;
@@ -2992,16 +3419,14 @@ class RoutesAnalyzer {
     const callee = unwrap(ts, e.expression);
     if (ts.isPropertyAccessExpression(callee) && callee.name.text === "toUpperCase") return kept(callee.expression);
     // A helper of the program with one return: it is passed the method and returns it recased.
-    const name = this.calleeName(callee);
-    if (!name || e.arguments.length !== 1) return undefined;
+    if (e.arguments.length !== 1) return undefined;
     const passed = await kept(e.arguments[0]);
     if (passed === undefined) return undefined;
-    const fn = this.functionOfDecl((await this.declsOf(name))[0]);
-    const param = fn && ts.bodyOf(fn) && fn.parameters[0];
-    const returns = param ? this.returnsOf(fn) : [];
-    if (returns.length !== 1) return undefined;
+    const helper = await this.oneReturn(e);
+    const param = helper && helper.fn.parameters[0];
+    if (!param) return undefined;
     const isParam = async (x) => (ts.isIdentifier(x) && (await this.declsOf(x))[0] === param ? null : undefined);
-    const inside = await this.keptMethod(returns[0], isParam, depth + 1);
+    const inside = await this.keptMethod(helper.returned, isParam, depth + 1);
     return inside === undefined ? undefined : passed || inside || param.initializer || null;
   }
 
@@ -4852,8 +5277,9 @@ class RoutesAnalyzer {
   }
 
   // The first of `names` that `fn`'s body assigns to, or a member of which
-  // it assigns (`init.method = "POST"`); null when it assigns to none.
-  assignmentTo(fn, names) {
+  // it assigns (`init.method = "POST"`); null when it assigns to none. With
+  // `member`, a write of another member of a name does not count.
+  assignmentTo(fn, names, member = null) {
     const ts = this.ts;
     const kinds = ts.SyntaxKind;
     let hit = null;
@@ -4865,7 +5291,11 @@ class RoutesAnalyzer {
       if (target !== null) {
         walkNodes(ts, target, (t) => {
           const isMemberName = t.parent && ts.isPropertyAccessExpression(t.parent) && t.parent.name === t;
-          if (hit === null && ts.isIdentifier(t) && !isMemberName && names.has(t.text)) hit = t.text;
+          if (hit === null && ts.isIdentifier(t) && !isMemberName && names.has(t.text)) {
+            const access = t.parent && (ts.isPropertyAccessExpression(t.parent) || ts.isElementAccessExpression(t.parent)) && t.parent.expression === t ? t.parent : null;
+            const key = access && this.writtenMember(access);
+            if (member === null || key === null || key === member) hit = t.text;
+          }
           return hit === null;
         });
       }
