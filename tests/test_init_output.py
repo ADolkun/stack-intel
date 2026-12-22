@@ -13,10 +13,20 @@ import pytest
 from fixture_repo import hermetic_git, write
 from init_repos import notes_app, snapshot, two_services
 
-from stack_intel import doc_check, doc_queries, doc_report, doc_sync, init_output, launcher, repo_init, ts_bridge
-from stack_intel.config import CONFIG_REL, parse_config
+from stack_intel import (
+    doc_check,
+    doc_queries,
+    doc_report,
+    doc_sync,
+    init_output,
+    launcher,
+    repo_init,
+    repo_shape,
+    ts_bridge,
+)
+from stack_intel.config import CONFIG_REL, BackendConfig, Config, parse_config
 from stack_intel.init_text import Item
-from stack_intel.repo_shape import LeftOut, Row
+from stack_intel.repo_shape import LeftOut, Proven, Row
 
 # ── The renderer ─────────────────────────────────────────────────────────
 
@@ -293,6 +303,61 @@ def test_candidates_hang_under_the_text_and_their_toml_under_the_number() -> Non
     ]
 
 
+PROVEN = BackendConfig(root="backend", package="app", app="app.main:app", lock=None, python_version_file=None)
+SOURCE = "run by Dockerfile:11"
+HEADLINE = "app.main:app in backend/"
+
+
+def _place(config: Config, backend: BackendConfig) -> Config:
+    return replace(config, backend=backend)
+
+
+BACKEND_ROW = Row("backend", Proven(PROVEN), _place, ("app/main.py · run by Dockerfile:11, Makefile:2",), source=SOURCE)
+
+
+def _headline(table: init_output.Table) -> str:
+    part = table.parts[0]
+    assert isinstance(part, Item)
+    return part.text
+
+
+@pytest.mark.parametrize(
+    ("kept", "verbose", "shown"),
+    [
+        (None, False, f"{HEADLINE} ({SOURCE})"),
+        (None, True, HEADLINE),
+        (PROVEN, False, f"{HEADLINE} ({SOURCE})"),
+        (PROVEN, True, f"{HEADLINE} ({SOURCE})"),
+        (replace(PROVEN, package=None, lock="uv.lock"), False, f"{HEADLINE} ({SOURCE})"),
+        (replace(PROVEN, app="app.other:app"), False, "app.other:app in backend/"),
+        (replace(PROVEN, root="."), False, "app.main:app"),
+        (replace(PROVEN, source="capture"), False, f"{HEADLINE} · routes from the captured route table"),
+    ],
+    ids=[
+        "detected",
+        "detected-verbose",
+        "kept",
+        "kept-verbose",
+        "kept-same-app-other-keys",
+        "kept-other-app",
+        "kept-other-root",
+        "kept-capture",
+    ],
+)
+def test_the_backend_line_names_what_runs_the_app_only_beside_the_proven_app_and_once(
+    tmp_path: Path, kept: BackendConfig | None, verbose: bool, shown: str
+) -> None:
+    base = repo_shape.empty_config(tmp_path / "config.toml")
+    if kept is None:
+        [table] = init_output.detected_tables([BACKEND_ROW], base, verbose=verbose)
+    else:
+        tables, _ = init_output.kept_tables([BACKEND_ROW], replace(base, backend=kept), base, verbose=verbose)
+        [table] = [table for table in tables if table.label == "backend"]
+    assert _headline(table) == shown
+    said = [part.text for part in table.parts if isinstance(part, Item)]
+    assert " ".join(said).count("Dockerfile:11") <= 1
+
+
 # ── Each state ───────────────────────────────────────────────────────────
 
 
@@ -350,7 +415,7 @@ stack-intel <version> · <repo>
 
 Detected
   docs      README.md, docs/**/*.md
-  backend   api.main:app
+  backend   api.main:app (run by Procfile:1)
   frontend  web/ · Next.js app pages
   clients   fetch
 
@@ -453,7 +518,7 @@ stack-intel <version> · <repo>
 
 Using .stack-intel/config.toml
   docs      README.md, docs/**/*.md
-  backend   api.main:app
+  backend   api.main:app (run by Procfile:1)
   frontend  web/ · Next.js app pages
   clients   fetch
 
@@ -582,7 +647,7 @@ stack-intel <version> · <repo>
 
 Detected
   docs      README.md, docs/**/*.md
-  backend   api.main:app
+  backend   api.main:app (run by Procfile:1)
   frontend  web/ · Next.js app pages
   clients   fetch
 
@@ -642,7 +707,7 @@ stack-intel <version> · <repo>
 
 Using .stack-intel/config.toml
   docs      README.md, docs/**/*.md
-  backend   api.main:app
+  backend   api.main:app (run by Procfile:1)
   frontend  web/ · Next.js app pages
   clients   fetch
 
@@ -687,7 +752,7 @@ stack-intel <version> · <repo>
 
 Using .stack-intel/config.toml
   docs      README.md, docs/**/*.md
-  backend   api.main:app
+  backend   api.main:app (run by Procfile:1)
   frontend  web/ · Next.js app pages
   clients   fetch
 
@@ -720,7 +785,7 @@ stack-intel <version> · <repo>
 
 Detected
   docs      README.md, docs/**/*.md
-  backend   api.main:app
+  backend   api.main:app (run by Procfile:1)
   frontend  web/ · Next.js app pages
   clients   fetch
 
@@ -755,7 +820,7 @@ stack-intel <version> · <repo>
 
 Using .stack-intel/config.toml
   docs      README.md, docs/**/*.md
-  backend   api.main:app
+  backend   api.main:app (run by Procfile:1)
   frontend  web/ · Next.js app pages
   clients   fetch
 
@@ -780,7 +845,7 @@ stack-intel <version> · <repo>
 
 Using .stack-intel/config.toml
   docs      README.md, docs/**/*.md
-  backend   api.main:app
+  backend   api.main:app (run by Procfile:1)
   frontend  web/ · Next.js app pages
   clients   fetch
 
@@ -851,7 +916,7 @@ stack-intel <version> · <repo>
 
 Detected
   docs      README.md, docs/**/*.md
-  backend   api.main:app
+  backend   api.main:app (run by Procfile:1)
   frontend  web/ · Next.js app pages
   clients   fetch
 
@@ -1021,7 +1086,7 @@ stack-intel <version> · <repo> · dry run (writes nothing in the repository)
 
 Detected
   docs      README.md, docs/**/*.md
-  backend   api.main:app
+  backend   api.main:app (run by Procfile:1)
   frontend  left out: web/tsconfig.json has references (web/tsconfig.a.json, web/tsconfig.b.json),
             and which one holds the app's options is not known
               1. [frontend]
@@ -1217,7 +1282,7 @@ stack-intel <version> · <repo>
 
 Using .stack-intel/config.toml
   docs      README.md, docs/**/*.md
-  backend   api.main:app
+  backend   api.main:app (run by Procfile:1)
   frontend  web/ · Next.js app pages
   clients   fetch
 

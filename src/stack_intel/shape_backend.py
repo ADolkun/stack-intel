@@ -1166,10 +1166,14 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
     config = proven.config
     routes = len(proven.model.routes) if proven.model is not None else 0
     layout = f"package {config.package}" if config.package else "no package"
-    evidence = ", ".join(sorted({ref.where for ref in refs if _runs(ref, proven, refs)}))
-    detail = (f"{proven.file}, {layout} · {routes} route{'' if routes == 1 else 's'} · run by {evidence}",)
+    running = sorted(
+        (ref for ref in refs if _runs(ref, proven, refs)), key=lambda ref: (ref.file, ref.lines[:1], ref.where)
+    )
+    evidence = list(dict.fromkeys(ref.where for ref in running))
+    detail = (f"{proven.file}, {layout} · {routes} route{'' if routes == 1 else 's'} · run by {', '.join(evidence)}",)
     proven_notes = (proven.lock_note,) if proven.lock_note is not None else ()
-    return Row(LABEL, Proven(config), _place_backend, detail, proven_notes), proven
+    source = f"run by {evidence[0]}"
+    return Row(LABEL, Proven(config), _place_backend, detail, proven_notes, source=source), proven
 
 
 def _lock_holds(survey: Survey, lock: str) -> bool:

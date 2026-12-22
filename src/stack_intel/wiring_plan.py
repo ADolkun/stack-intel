@@ -42,7 +42,9 @@ class Setup:
     ``launcher``: the proved launcher the lines this run writes use, None when it writes none, with ``no_launcher`` the reason. ``init`` sets both before
     any piece is planned, and only when one may be, so ``present`` must not read them. ``pieces``: the names
     of the pieces this run sets up or brings up to date, set before any is planned. ``added``: the pieces
-    ``--add`` names, which a piece adds wherever it is missing even when it is present elsewhere."""
+    ``--add`` names, which a piece adds wherever it is missing even when it is present elsewhere. ``changed``:
+    the paths the writes change (a planned text can equal the file's), set once every piece is planned, so only
+    ``finish`` may read it."""
 
     root: Path
     files: RepoFiles
@@ -59,6 +61,7 @@ class Setup:
     added: frozenset[str] = frozenset()
     added_servers: set[str] = field(default_factory=set)
     added_hooks: tuple[str, ...] = ()
+    changed: frozenset[str] = frozenset()
 
     def text(self, rel: str) -> str | None:
         """What ``rel`` holds once the planned changes are written: the planned text, else the file's own

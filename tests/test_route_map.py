@@ -5353,6 +5353,7 @@ OTHER_VALUES = {
     "new": "exports.requestJson = new Declared();",
     "conditional": "exports.requestJson = window.on ? declared : arrow;",
     "itself": 'const { requestJson: again } = require("./own.js");\nexports.requestJson = again;',
+    "another-scripts-function": "exports.requestJson = send;",
 }
 # A static import is decided before this rule, so it is no place for it.
 TAKES = {"destructured": REQUIRE_OWN, "member": MEMBER_IMPORTS["held"]}
@@ -5368,7 +5369,8 @@ def test_an_unset_export_is_reported_unless_its_values_are_its_own(
     scan_tree, write: str, reported: list[int], use: str
 ) -> None:
     own = VALUES_HEAD + write + "\nexports.requestJson = undefined;\n"
-    scan = _own_export_scan(scan_tree, own, use, {"lib/other.js": "exports.send = (u) => u;\n"})
+    others = {"lib/other.js": "exports.send = (u) => u;\n", "lib/global.js": "function send(u) { return u; }\n"}
+    scan = _own_export_scan(scan_tree, own, use, others)
     assert _rows_and_reported_lines(scan) == ([], reported)
 
 
@@ -6648,3 +6650,267 @@ def test_a_global_client_inside_a_private_method_is_read_at_its_calls(scan_tree)
     static = edit(GLOBAL_TS, ("private get", "private static get"), ("this.get(", "Loader.get("))
     changed = scan_tree({"tsconfig.json": TSCONFIG, "lib/loader.ts": static}, FETCH_FRONTEND)
     assert changed.calls == [] and not_static(changed) == [6]
+
+
+# ── an init object written after it is made ──────────────────────────────
+
+# Writes on `opts` that may set or remove its `method`.
+METHOD_WRITES = {
+    "assigned": 'opts.method = "POST";',
+    "compound": 'opts.method ||= "POST";',
+    "added-to": 'opts.method += "X";',
+    "updated": "opts.method++;",
+    "element": 'opts["method"] = "POST";',
+    "template-element": 'opts[`method`] = "POST";',
+    "constant-key": 'const K = "method";\nopts[K] = "POST";',
+    "unreadable-key": 'opts[window.key] = "POST";',
+    "deleted": "delete opts.method;",
+    "array-target": '[opts.method] = ["POST"];',
+    "object-target": '({ verb: opts.method } = { verb: "POST" });',
+    "for-of-target": 'for (opts.method of ["POST"]);',
+    "for-in-target": "for (opts.method in window.verbs);",
+    "parenthesized": '(opts).method = "POST";',
+    "in-a-function": 'export const post = () => { opts.method = "POST"; };',
+    "assign": 'Object.assign(opts, { method: "POST" });',
+    "assign-later-source": 'Object.assign(opts, { headers: {} }, { method: "POST" });',
+    "assign-unreadable": "Object.assign(opts, window.extra);",
+    "assign-const": 'const more = { method: "POST" };\nObject.assign(opts, more);',
+    "assign-written-const": 'const more = {};\nmore.method = "POST";\nObject.assign(opts, more);',
+    "define-property": 'Object.defineProperty(opts, "method", { value: "POST" });',
+    "define-property-unreadable": 'Object.defineProperty(opts, window.key, { value: "POST" });',
+    "define-properties": 'Object.defineProperties(opts, { method: { value: "POST" } });',
+    "reflect-set": 'Reflect.set(opts, "method", "POST");',
+    "reflect-delete": 'Reflect.deleteProperty(opts, "method");',
+    "assign-parenthesized": '(Object).assign(opts, { method: "POST" });',
+}
+# Writes that leave `method` as the literal has it.
+OTHER_WRITES = {
+    "untouched": "",
+    "headers": "opts.headers = {};",
+    "body": 'opts.body = "x";',
+    "into-headers": 'opts.headers["method"] = "x";\nopts.headers.method = "x";',
+    "element": 'opts["headers"] = {};',
+    "constant-key": 'const K = "headers";\nopts[K] = {};',
+    "deleted": "delete opts.body;",
+    "targets": '[opts.body] = ["x"];\nfor (opts.body of ["x"]);',
+    "assign": 'Object.assign(opts, { headers: {} }, { body: "x" });',
+    "assign-const": "const more = { headers: {} };\nmore.body = 1;\nObject.assign(opts, more);",
+    "assign-into-headers": "Object.assign(opts.headers, window.extra);",
+    "define-property": 'Object.defineProperty(opts, "headers", { value: {} });',
+    "define-properties": "Object.defineProperties(opts, { body: { value: 1 } });",
+    "reflect-set": 'Reflect.set(opts, "body", 1);',
+    "assign-undefined": "Object.assign(opts, window.b ? { body: window.b } : undefined);",
+    "assign-null": "Object.assign(opts, window.b ? { body: window.b } : null);",
+    "assign-void": "Object.assign(opts, void 0, null, undefined);",
+    "another-object-of-the-name": 'export const post = (opts) => { opts.method = "POST"; };',
+    "read": "window.log(opts.method, opts);",
+    # Not followed: a write through another name, or by a function handed the object.
+    "through-an-alias": 'const other = opts;\nother.method = "POST";',
+    "by-a-function": "patch(opts);",
+}
+
+
+def _init_case(write: str, *, literal: str = "{}", call: str = 'fetch("/api/items", opts);') -> str:
+    return f"export {{}};\nconst opts = {literal};\n{write}\n{call}\n"
+
+
+# Ways the written object reaches the call.
+INIT_READS = {
+    "alias": _init_case('opts.method = "POST";\nconst other = opts;', call='fetch("/api/items", other);'),
+    "written-alias": _init_case('const other = opts;\nother.method = "POST";', call='fetch("/api/items", other);'),
+    "spread": _init_case('opts.method = "POST";', call='fetch("/api/items", { ...opts });'),
+    "spread-in-a-const": _init_case(
+        'opts.method = "POST";\nconst all = { ...opts, headers: {} };', call='fetch("/api/items", all);'
+    ),
+    "branch": _init_case('opts.method = "POST";', call='fetch("/api/items", window.on ? opts : undefined);'),
+    "fallback": _init_case('opts.method = "POST";', call='fetch("/api/items", window.init ?? opts);'),
+    "written-after-the-call": _init_case("", call='fetch("/api/items", opts);\nopts.method = "POST";'),
+    "literal-method": _init_case('opts.method = "PUT";', literal='{ method: "POST" }'),
+    "written-conditional": (
+        'export {};\nconst opts = window.on ? {} : {};\nopts.method = "POST";\nfetch("/api/items", opts);\n'
+    ),
+}
+KEPT_LITERALS = {
+    "method-then-headers": _init_case("opts.headers = {};", literal='{ method: "POST" }'),
+    "beside-a-spread-with-headers": _init_case(
+        "opts.headers = {};", call='fetch("/api/items", { method: "POST", ...opts });'
+    ),
+    "beside-a-spread-that-may-be-nothing": _init_case(
+        "", call='fetch("/api/items", { method: "POST", ...(window.b ? { body: window.b } : undefined) });'
+    ),
+}
+
+
+def _init_methods(scan_tree) -> Scan:
+    tree = {
+        **{f"written/{name}.js": _init_case(write) for name, write in METHOD_WRITES.items()},
+        **{f"other/{name}.js": _init_case(write) for name, write in OTHER_WRITES.items()},
+        **{f"read/{name}.js": source for name, source in INIT_READS.items()},
+        **{f"kept/{name}.js": source for name, source in KEPT_LITERALS.items()},
+    }
+    return scan_tree(tree, JS_FRONTEND)
+
+
+def _method_in(scan: Scan, rel: str) -> tuple[str, str, list[str], int]:
+    [call] = [c for c in scan.calls if c["file"] == f"frontend/{rel}"]
+    limits = [p for p in scan.kinds("unresolved_http_method") if p.file == f"frontend/{rel}"]
+    return call["method"], call["method_source"], [render(u) for u in call["urls"]], len(limits)
+
+
+UNKNOWN_METHOD = ("UNKNOWN", "unresolved", ["/api/items"], 1)
+
+
+@pytest.mark.parametrize("name", METHOD_WRITES)
+def test_a_write_that_may_change_an_init_objects_method_leaves_it_unknown(scan_tree, name: str) -> None:
+    assert _method_in(_init_methods(scan_tree), f"written/{name}.js") == UNKNOWN_METHOD
+
+
+@pytest.mark.parametrize("name", OTHER_WRITES)
+def test_a_write_that_leaves_an_init_objects_method_keeps_it(scan_tree, name: str) -> None:
+    assert _method_in(_init_methods(scan_tree), f"other/{name}.js") == ("GET", "default", ["/api/items"], 0)
+
+
+@pytest.mark.parametrize("name", INIT_READS)
+def test_a_written_init_object_is_unknown_however_it_reaches_the_call(scan_tree, name: str) -> None:
+    assert _method_in(_init_methods(scan_tree), f"read/{name}.js") == UNKNOWN_METHOD
+
+
+@pytest.mark.parametrize("name", KEPT_LITERALS)
+def test_a_literal_method_stays_beside_writes_of_other_members(scan_tree, name: str) -> None:
+    assert _method_in(_init_methods(scan_tree), f"kept/{name}.js") == ("POST", "init", ["/api/items"], 0)
+
+
+def test_an_exported_init_object_is_written_in_its_own_file_only(scan_tree) -> None:
+    tree = {
+        "lib/written.js": 'export const opts = {};\nopts.method = "POST";\n',
+        "lib/plain.js": "export const opts = {};\n",
+        "app/a.js": 'import { opts } from "../lib/written.js";\nfetch("/api/items", opts);\n',
+        # Not followed: a write from another file.
+        "app/b.js": 'import { opts } from "../lib/plain.js";\nopts.method = "POST";\nfetch("/api/items", opts);\n',
+    }
+    scan = scan_tree(tree, JS_FRONTEND)
+    assert _method_in(scan, "app/a.js") == UNKNOWN_METHOD
+    assert _method_in(scan, "app/b.js") == ("GET", "default", ["/api/items"], 0)
+
+
+@pytest.mark.parametrize("method_property", [None, "method", "verb"])
+def test_an_options_client_reads_no_method_from_a_written_options_object(
+    scan_tree, method_property: str | None
+) -> None:
+    name = method_property or "method"
+    use = (
+        'import { downloadExport } from "../lib/download.js";\n'
+        f'const written = {{ url: "/api/a" }};\nwritten.{name} = "POST";\ndownloadExport(written);\n'
+        'const plain = { url: "/api/b" };\nplain.headers = {};\ndownloadExport(plain);\n'
+    )
+    tree = {"lib/download.js": "export function downloadExport(options) {}\n", "app/use.js": use}
+    spec = replace(DOWNLOAD_SPEC, module="frontend/lib/download.js", method_property=method_property)
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(spec,)))
+    assert [(c["line"], c["method"]) for c in scan.calls] == [(4, "UNKNOWN"), (7, "GET")]
+    assert [p.line for p in scan.kinds("unresolved_http_method")] == [4]
+
+
+def test_a_configured_clients_request_with_a_written_copy_of_its_init_is_not_its_own(scan_tree) -> None:
+    client = (
+        "export function requestJson(url, init) {\n"
+        "  const copy = { ...init };\n  copy.WRITTEN = 1;\n"
+        "  return fetch(url, copy);\n}\n"
+    )
+    spec = ClientSpec(kind="call", module="frontend/lib/request.js", export="requestJson", url_arg=0, init_arg=1)
+    frontend = replace(JS_FRONTEND, clients=(FETCH_SPEC, spec))
+    kept = scan_tree({"lib/request.js": client.replace("WRITTEN", "headers")}, frontend)
+    assert kept.calls == [] and kept.kinds("unresolved_frontend_path") == []
+    changed = scan_tree({"lib/request.js": client.replace("WRITTEN", "method")}, frontend)
+    assert [p.line for p in changed.kinds("unresolved_frontend_path")] == [4]
+
+
+def test_a_written_init_object_is_unknown_in_a_typescript_file_too(scan_tree) -> None:
+    source = (
+        "export {};\n"
+        'const written: RequestInit = {};\nwritten.method = "POST";\nfetch("/api/items", written);\n'
+        'const kept: RequestInit = {};\nkept.body = "x";\nfetch("/api/items", kept as RequestInit);\n'
+        'const cast: RequestInit = {};\n(Object as any).assign(cast, { method: "PUT" });\nfetch("/api/items", cast);\n'
+    )
+    scan = scan_tree({"app/use.ts": source}, JS_FRONTEND)
+    assert [(c["line"], c["method"]) for c in scan.calls] == [(4, "UNKNOWN"), (7, "GET"), (10, "UNKNOWN")]
+
+
+@pytest.mark.parametrize(("member", "method"), [("method", "UNKNOWN"), ("headers", "GET")])
+def test_an_instance_request_reads_no_method_from_a_written_config(scan_tree, member: str, method: str) -> None:
+    tree = {
+        "lib/http.js": 'import axios from "axios";\nexport const api = axios.create();\n',
+        "app/use.js": (
+            'import { api } from "../lib/http.js";\n'
+            f'const config = {{ url: "/items" }};\nconfig.{member} = "post";\napi.request(config);\n'
+        ),
+    }
+    spec = replace(AXIOS_API, module="frontend/lib/http.js")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(spec,)))
+    assert [c["method"] for c in scan.calls] == [method]
+
+
+# A parameter of a private method, bound to the object its call passes.
+@pytest.mark.parametrize(("member", "method"), [("method", "UNKNOWN"), ("headers", "GET")])
+def test_a_forwarded_init_parameter_reads_no_method_once_written(scan_tree, member: str, method: str) -> None:
+    source = (
+        "export class Items {\n"
+        f'  #send(url, init) {{\n    Object.assign(init, {{ {member}: "PUT" }});\n    return fetch(url, init);\n  }}\n'
+        '  list() {\n    return this.#send("/api/items", {});\n  }\n}\n'
+    )
+    scan = scan_tree({"app/use.js": source}, JS_FRONTEND)
+    assert [(c["line"], c["method"]) for c in scan.calls] == [(7, method)]
+
+
+# Each object is assigned from the next eight times over: without one answer kept per object, the last is asked 8**11
+# times, which outlasts the timeout set here.
+def test_init_objects_assigned_down_a_chain_are_answered_once_each(scan_tree, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ts_bridge, "ROUTES_TIMEOUT_S", 30.0)
+    source = "export {};\n" + "".join(f"const o{i} = {{}};\n" for i in range(12))
+    source += "".join(f"Object.assign(o{i}, o{i + 1});\n" * 8 for i in range(11))
+    source += 'fetch("/api/items", o0);\n'
+    scan = scan_tree({"app/use.js": source}, JS_FRONTEND)
+    assert [c["method"] for c in scan.calls] == ["GET"]
+
+
+def _assigned_down_a_chain(length: int, last: str) -> str:
+    """``o0`` to ``o<length - 1>``, each assigned from the next, and ``last`` run on the last."""
+    source = "export {};\n" + "".join(f"const o{i} = {{}};\n" for i in range(length))
+    source += "".join(f"Object.assign(o{i}, o{i + 1});\n" for i in range(length - 1))
+    return source + last.format(f"o{length - 1}")
+
+
+def _methods_by_path(scan: Scan) -> dict[str, str]:
+    return {render(c["urls"][0]): c["method"] for c in scan.calls}
+
+
+CHAIN_ENDS = {"nothing-written": ("", "GET"), "method-written": ('{0}.method = "POST";\n', "UNKNOWN")}
+
+
+# 40 objects, more than the evaluation depth: an answer is the object's own, not one of the path that asked for it.
+@pytest.mark.parametrize("order", [("o0", "o29"), ("o29", "o0")], ids=["first-object-first", "later-object-first"])
+@pytest.mark.parametrize(("last", "method"), CHAIN_ENDS.values(), ids=CHAIN_ENDS)
+def test_objects_assigned_down_a_long_chain_read_the_same_in_either_order(
+    scan_tree, order: tuple[str, str], last: str, method: str
+) -> None:
+    source = _assigned_down_a_chain(40, last) + "".join(f'fetch("/api/{name}", {name});\n' for name in order)
+    scan = scan_tree({"app/use.js": source}, JS_FRONTEND)
+    assert _methods_by_path(scan) == {"/api/o0": method, "/api/o29": method}
+
+
+@pytest.mark.parametrize(("last", "method"), CHAIN_ENDS.values(), ids=CHAIN_ENDS)
+def test_thousands_of_objects_assigned_down_a_chain_are_read(
+    scan_tree, monkeypatch: pytest.MonkeyPatch, last: str, method: str
+) -> None:
+    monkeypatch.setattr(ts_bridge, "ROUTES_TIMEOUT_S", 30.0)
+    source = _assigned_down_a_chain(3000, last) + 'fetch("/api/o0", o0);\n'
+    scan = scan_tree({"app/use.js": source}, JS_FRONTEND)
+    assert _methods_by_path(scan) == {"/api/o0": method}
+
+
+# Objects assigned over each other are not proven, whichever is asked first.
+@pytest.mark.parametrize("order", [("a", "b"), ("b", "a")], ids=["a-first", "b-first"])
+def test_objects_assigned_over_each_other_read_the_same_in_either_order(scan_tree, order: tuple[str, str]) -> None:
+    source = "export {};\nconst a = {};\nconst b = {};\nObject.assign(a, b);\nObject.assign(b, a);\n"
+    source += "".join(f'fetch("/api/{name}", {name});\n' for name in order)
+    scan = scan_tree({"app/use.js": source}, JS_FRONTEND)
+    assert _methods_by_path(scan) == {"/api/a": "UNKNOWN", "/api/b": "UNKNOWN"}
