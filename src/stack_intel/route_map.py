@@ -464,7 +464,8 @@ def _scan_from_response(
     )
     return FrontendScan(
         calls=calls,
-        problems=problems,
+        # A line may read a client several times, each read reporting the same thing.
+        problems=list(dict.fromkeys(problems)),
         files_scanned=len(scanned),
         typescript_version=response.get("typescript_version"),
         timings_ms=dict(response.get("timings_ms") or {}),
