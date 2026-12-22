@@ -7580,6 +7580,24 @@ def test_one_place_is_reported_once(scan_tree, source: str, line: int) -> None:
     assert [n for n, _ in found] == [line]
 
 
+# How a file may spell `exports` and `module` where it exports a client.
+SPELLED_EXPORTS = {
+    "plain": "exports.f = requestJson;",
+    # A file is read for exports only where its text holds the word, so each of these says it in a comment.
+    "escaped-first": r"\u0065xports.f = requestJson; // exports",
+    "escaped-last": r"export\u0073.f = requestJson; // exports",
+    "escaped-module": r"m\u006Fdule.export\u0073 = { f: requestJson }; // exports",
+    "after-a-comment": "/* the client */ exports/* here */.f = requestJson;",
+}
+
+
+@pytest.mark.parametrize("written", SPELLED_EXPORTS.values(), ids=SPELLED_EXPORTS)
+def test_an_export_is_read_however_its_name_is_spelled(scan_tree, written: str) -> None:
+    tree = {"lib/requestJson.js": _client_of("  return fetch(url, init);")} | _exporting(written + "\n")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, _call_client("requestJson"))))
+    assert _calls_of(scan, "requestJson") == [("GET", "/api/x")]
+
+
 _CONFIG = 'export const E = { url: "/api/a" };\n'
 _PATCH = "export function patch(o) {\n  o.url = window.url;\n}\n"
 _PATCH_USE = 'import { patch } from "../lib/patch.js";\n'

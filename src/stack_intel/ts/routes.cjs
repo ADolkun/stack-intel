@@ -2142,9 +2142,12 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const K = ts.SyntaxKind;
     facts = { calls: [], declaresRequire: false, assignsRequire: false, requireAliases: new Set(), memberWrites: [], ownWrites: [], wholeExports: [], exportsUses: 0, exportsPassedOn: false, exportsRejoinedAt: Infinity, bindings: [] };
-    // Reading a name costs a decode, so names are read only in a file whose text can hold them.
+    // Reading a name costs a decode, so names are read only where the text can spell one looked for: at its end, or
+    // with an escape.
     const loads = sf.text.includes("require");
     const exporting = sf.text.includes("exports");
+    const words = [...(loads ? ["require"] : []), ...(exporting ? ["exports", "module"] : [])];
+    const mayName = (node) => words.some((word) => sf.text.endsWith(word, node.end)) || (words.length > 0 && sf.text.slice(node.pos, node.end).includes("\\"));
     // A write of `member` (null: a key the syntax does not give) of `object` at `at`, which stores `value`: a definition
     // of the file's own exports, or else a write of the object.
     const add = (object, member, at, value = null) => {
@@ -2172,6 +2175,7 @@ class RoutesAnalyzer {
           for (const key of new Set(this.keysWrittenBy(node))) add(node.arguments[0], key, node, this.givenValue(node, key));
           break;
         case K.Identifier:
+          if (!mayName(node)) break;
           if (loads && node.text === "require") {
             if (node.parent.name === node && !ts.isPropertyAccessExpression(node.parent)) facts.declaresRequire = true;
             // `require = fake` rebinds the loader itself.

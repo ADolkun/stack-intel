@@ -54,8 +54,9 @@ class MemberWrites {
     this.holderCache = new WeakMap(); // expression -> holdersOf, for a question asked at depth 0
     this.handed = new Map(); // holder -> the parameters calls hand it to
     this.imports = null; // source file -> the files that import or load it
-    this.args = null; // name -> the call arguments that may pass what it holds
-    this.defaults = null; // name -> the parameters that default to what it holds
+    this.args = new Map(); // source file -> ByKey: the arguments of its calls that may pass what a name holds
+    this.defaults = new Map(); // source file -> ByKey: its parameters that default to what a name holds
+    this.order = null; // the source files outside tests, in the order they are read
     this.bindings = new ByKey(this); // key -> what gives the value going by it another key
     this.indexed = new Set(); // the source files whose bindings are in it
     this.locals = new Map(); // scope -> name -> the key of the variable it declares
@@ -767,35 +768,43 @@ class MemberWrites {
 
   // The arguments of the program's calls that may pass what `name` holds: { call, index, value, at }.
   argumentsNamed(name) {
-    if (this.args === null) {
+    return this.entriesNamed(this.args, name, (sf, args) => {
       const ts = this.ts;
-      this.args = new ByKey(this);
-      for (const src of this.a.sources) {
-        if (src.isTest) continue;
-        for (const call of this.a.fileFacts(src.sf).calls) {
-          call.arguments.forEach((arg, index) => {
-            if (ts.isSpreadElement(arg)) return;
-            for (const value of this.leavesOf(arg)) this.args.add(value, { call, index, value, at: this.a.calleeName(value) });
-          });
-        }
+      for (const call of this.a.fileFacts(sf).calls) {
+        call.arguments.forEach((arg, index) => {
+          if (ts.isSpreadElement(arg)) return;
+          for (const value of this.leavesOf(arg)) args.add(value, { call, index, value, at: this.a.calleeName(value) });
+        });
       }
-    }
-    return this.args.get(name);
+    });
   }
 
   // The parameters whose default may be what `name` holds.
   defaultsNamed(name) {
-    if (this.defaults === null) {
-      this.defaults = new ByKey(this);
-      for (const src of this.a.sources) {
-        if (src.isTest) continue;
-        for (const param of this.a.fileFacts(src.sf).bindings) {
-          if (!param.kind || !this.ts.isParameter(param) || !this.ts.isIdentifier(param.name)) continue;
-          for (const leaf of this.leavesOf(param.initializer)) this.defaults.add(leaf, param);
-        }
+    return this.entriesNamed(this.defaults, name, (sf, defaults) => {
+      for (const param of this.a.fileFacts(sf).bindings) {
+        if (!param.kind || !this.ts.isParameter(param) || !this.ts.isIdentifier(param.name)) continue;
+        for (const leaf of this.leavesOf(param.initializer)) defaults.add(leaf, param);
       }
+    });
+  }
+
+  // What `indexes` files under `name`, in the order of the files. A file is indexed once a name asked for can be read
+  // in it, which for a variable and a literal is their own file only: a bundle has calls by the hundred thousand.
+  entriesNamed(indexes, name, index) {
+    this.order ||= new Set(this.a.sources.filter((src) => !src.isTest).map((src) => src.sf));
+    const own = typeof name === "object" ? (name.kind === undefined ? name.scope : name).getSourceFile() : null;
+    const out = [];
+    for (const sf of own ? [own] : this.order) {
+      if (!this.order.has(sf)) continue;
+      let filed = indexes.get(sf);
+      if (!filed) {
+        indexes.set(sf, (filed = new ByKey(this)));
+        index(sf, filed);
+      }
+      for (const entry of filed.get(name)) out.push(entry);
     }
-    return this.defaults.get(name);
+    return out;
   }
 
   // The parameters an argument of a call arrives in.
