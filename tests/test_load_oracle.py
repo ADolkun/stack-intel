@@ -467,6 +467,10 @@ def cases() -> list[Case]:
         *(Case(e, load, "member") for e, load in product(SELF_CALLS, ("require", "alias", "import"))),
         *(Case(e, load, "call") for e, load in product(EXPORTS, STATIC_LOADS)),
         *(
+            Case(e, "import-default", use)
+            for e, use in product(("literal", "whole", "exports-members"), ("member", "default", "held-default", "destructured-default"))
+        ),
+        *(
             Case(e, load, use)
             for e, load, use in product(INSTANCE_EXPORTS, ("require", "alias", "import", "namespace"), INSTANCE_USES)
         ),
@@ -499,11 +503,6 @@ def expected_violations() -> dict[str, tuple[str, str]]:
             SILENT,
             "Bun gives a default import of `module.exports = require(m)` the default export of an ES module `m`",
             (("whole",), ("import-default",), ("call",)),
-        ),
-        (
-            SILENT,
-            "`.default` on a default import of a `module.exports = { ... }` file is not reported",
-            (("instance-literal",), ("import-default",), ("instance-default",)),
         ),
     ]
     return {Case(*case).name: (kind, why) for kind, why, dims in groups for case in product(*dims)}

@@ -134,6 +134,10 @@ exports-members import held
 exports-members import member
 exports-members import member property-of-client
 exports-members import member prototype
+exports-members import-default default
+exports-members import-default destructured-default
+exports-members import-default held-default
+exports-members import-default member
 exports-members import-named call
 exports-members namespace destructured
 exports-members namespace held
@@ -202,6 +206,7 @@ instance-esm require instance-default
 instance-esm require instance-destructured-default
 instance-esm require instance-member
 instance-literal import instance-member
+instance-literal import-default instance-default
 instance-literal namespace instance-member
 instance-literal require instance-default
 instance-literal require instance-destructured-default
@@ -243,6 +248,10 @@ literal import held
 literal import member
 literal import member property-of-client
 literal import member prototype
+literal import-default default
+literal import-default destructured-default
+literal import-default held-default
+literal import-default member
 literal import-named call
 literal namespace destructured
 literal namespace held

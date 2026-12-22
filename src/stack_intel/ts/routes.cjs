@@ -1569,6 +1569,14 @@ class RoutesAnalyzer {
     // A `module.exports = value` file resolves past its module to the value, so the load is read instead.
     const namespace = written.find((w) => ts.isNamespaceImport(w));
     if (namespace) return this.asModule(await this.checker.getSymbolAtLocation(namespace.parent.parent.moduleSpecifier));
+    // A default import of such a file is its `module.exports`, as `require()` gives it.
+    const clause = written.find((w) => ts.isImportClause(w) || (ts.isImportSpecifier(w) && nameText(ts, w.propertyName) === "default"));
+    if (clause) {
+      const statement = ts.isImportClause(clause) ? clause.parent : clause.parent.parent.parent;
+      const loaded = await this.asModule(await this.checker.getSymbolAtLocation(statement.moduleSpecifier));
+      const sf = loaded && (await loaded.declarationNodes())[0];
+      if (sf && this.fileFacts(sf).wholeExports.length > 0 && !sf.text.includes("__esModule")) return loaded;
+    }
     const d = variable && ts.isVariableDeclaration(variable) ? variable : sym && (await sym.declarationNodes())[0];
     if (!d) return null;
     if (ts.isBindingElement(d)) {
