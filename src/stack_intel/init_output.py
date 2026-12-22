@@ -182,6 +182,10 @@ def _details(row: Row[Any]) -> tuple[Item, ...]:
     return tuple(Item(line) for line in row.detail)
 
 
+def _sourced(text: str, row: Row[Any]) -> str:
+    return f"{text} ({row.source})" if row.source else text
+
+
 def detected_tables(rows: Sequence[Row[Any]], base: Config, *, verbose: bool = False) -> list[Table]:
     """What detection found, in detector order, each proven value placed into the proposal so far."""
     tables: list[Table] = []
@@ -193,7 +197,9 @@ def detected_tables(rows: Sequence[Row[Any]], base: Config, *, verbose: bool = F
         match finding:
             case Proven(value):
                 config = row.place(config, value)
-                tables.append(Table(row.label, (Item(_described(row.label, config)), *detail, *evidence)))
+                text = _described(row.label, config)
+                headline = Item(text if detail else _sourced(text, row))
+                tables.append(Table(row.label, (headline, *detail, *evidence)))
             case LeftOut(reason, candidates):
                 parts: list[Item | Candidates] = [Item(f"left out: {reason}")]
                 if candidates:
@@ -230,6 +236,10 @@ def kept_tables(
         if (text := describe(existing)) is not None:
             # Only the docs row's detail is about the kept table: the others describe what detection proposed.
             kept_detail = _details(row) if verbose and row is not None and label == "docs" else ()
+            # What proves a detected value holds for the kept one only when the two read alike.
+            if row is not None and row.source and isinstance(row.finding, Proven):
+                if describe(row.place(existing, row.finding.value)) == text:
+                    text = _sourced(text, row)
             tables.append(Table(label, (Item(text), *kept_detail, *evidence)))
             continue
         if row is None or (label == PREFIXES_LABEL and existing.docs is None):

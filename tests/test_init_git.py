@@ -868,9 +868,69 @@ def test_hooks_lefthook_wrote_do_not_block_the_install(
     first = (hooks_dir(repo) / "pre-commit").read_text()
     capsys.readouterr()
     assert init(repo) == 0
-    assert "\nThe git hooks are on in this clone (init ran lefthook install).\n" in capsys.readouterr().out
+    assert "\nThe git hooks are on in this clone.\n" in capsys.readouterr().out
     assert (hooks_dir(repo) / "pre-commit").read_text() == first
     assert hook_names(repo) == ["pre-commit", "pre-push"]
+
+
+def crlf(path: Path) -> None:
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+
+
+def drop_staged(path: Path) -> None:
+    path.write_text(path.read_text().replace("doc-impact --staged", "doc-impact"))
+
+
+def unextended(path: Path) -> None:
+    path.write_text(path.read_text().replace(EXTENDS, ""))
+
+
+BOTH_HOOKS = ("pre-commit", "pre-push")
+
+
+@pytest.mark.parametrize(
+    ("hooks", "change", "ran"),
+    [
+        (BOTH_HOOKS, None, False),
+        (BOTH_HOOKS, (OURS, crlf), False),
+        (BOTH_HOOKS, ("AGENTS.md", Path.unlink), False),
+        (BOTH_HOOKS, (OURS, drop_staged), True),
+        (BOTH_HOOKS, (OURS, Path.unlink), True),
+        (BOTH_HOOKS, ("lefthook.yml", unextended), True),
+        ((), None, True),
+        (("pre-commit",), None, True),
+    ],
+    ids=[
+        "nothing-changed",
+        "line-ends-only",
+        "another-file-rewritten",
+        "our-hook-file-rewritten",
+        "our-hook-file-created",
+        "main-config-rewritten",
+        "hooks-gone",
+        "one-hook-only",
+    ],
+)
+def test_a_rerun_says_init_ran_lefthook_only_when_that_turned_the_hooks_on_or_refreshed_them(
+    machine: Machine,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    hooks: tuple[str, ...],
+    change: tuple[str, Callable[[Path], None]] | None,
+    ran: bool,
+) -> None:
+    repo = repo_with(tmp_path)
+    assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
+    for hook in hooks:
+        fake(hooks_dir(repo) / hook, "# call_lefthook\n")
+    if change is not None:
+        rel, edit = change
+        edit(repo / rel)
+    capsys.readouterr()
+    assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
+    said = " (init ran lefthook install)" if ran else ""
+    assert f"\nThe git hooks are on in this clone{said}.\n" in capsys.readouterr().out
+    assert machine.installs() == [f"{repo.resolve()} install"] * 2
 
 
 def test_a_second_work_tree_does_not_install(

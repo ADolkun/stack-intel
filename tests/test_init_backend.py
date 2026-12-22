@@ -1350,6 +1350,41 @@ def test_a_fastapi_entrypoint_with_two_packages_under_src_is_left_out(isolated: 
     assert finding.candidates == (config("src", "pkg.main:app", "pkg"),)
 
 
+SERVE = "uvicorn main:app"
+RUN_SOURCES = {
+    "command": ({"Procfile": f"web: {SERVE}\n"}, "run by Procfile:1"),
+    "code": (
+        {"run.py": 'import uvicorn\n\nuvicorn.run("main:app")\n'},
+        "run by run.py:3",
+    ),
+    "compose": (
+        {
+            "compose.yaml": f"services:\n  api:\n    build: .\n    command: {SERVE}\n",
+            "Dockerfile": "FROM python:3.14\nWORKDIR /app\nCOPY . .\n",
+        },
+        "run by compose.yaml (services.api.command)",
+    ),
+    "entrypoint": (
+        {"pyproject.toml": '[tool.fastapi]\nentrypoint = "main:app"\n'},
+        "run by pyproject.toml [tool.fastapi] entrypoint",
+    ),
+    "several-the-first-only": (
+        {
+            "Procfile": f"web: {SERVE}\n",
+            "Makefile": f"api:\n\t{SERVE}\n",
+            "serve.sh": f'cd "$(dirname "$0")"\n{SERVE}\n',
+        },
+        "run by Makefile:2",
+    ),
+}
+
+
+@pytest.mark.parametrize(("files", "source"), RUN_SOURCES.values(), ids=RUN_SOURCES.keys())
+def test_a_proven_backend_row_names_one_run_source(isolated: Path, files: dict[str, str], source: str) -> None:
+    repo = scratch_repo(isolated / "repo", {"main.py": SERVED_APP, **files})
+    assert backend(repo).source == source
+
+
 BUILDER = (
     "FROM python:3.14-slim AS builder\n"
     "COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/\n"

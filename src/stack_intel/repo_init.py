@@ -650,6 +650,7 @@ def _init(args: argparse.Namespace, written: _Written) -> int:
     with timings.span("plan"):
         setup = _plan(state, skip, add, writing=(args.yes and not args.dry_run) or asking)
         plans = _writes(setup)
+        setup.changed = frozenset(plan.rel for plan in plans)
     if not asking:
         _emit(_tables_block(state, args.verbose))
     _emit(init_output.not_set_up(state.not_set_up))

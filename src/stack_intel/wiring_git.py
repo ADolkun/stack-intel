@@ -700,6 +700,8 @@ class GitHooksPiece:
             return []
         if binary is None:
             return []
+        # Read before the install, which is what would turn them on.
+        was_on = hooks_installed(setup) and setup.changed.isdisjoint((LEFTHOOK_REL, _main_config(setup)))
         try:
             out = subprocess.run(
                 [binary, "install"],
@@ -720,7 +722,8 @@ class GitHooksPiece:
                 Item(f"lefthook install failed: {why}. Fix that, then run:", block=("lefthook install",))
             )
             return []
-        return ["The git hooks are on in this clone (init ran lefthook install)."]
+        how = "" if was_on else " (init ran lefthook install)"
+        return [f"The git hooks are on in this clone{how}."]
 
 
 def _runs(text: str, command: str) -> bool:
