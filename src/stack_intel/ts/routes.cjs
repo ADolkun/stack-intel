@@ -4918,7 +4918,7 @@ class RoutesAnalyzer {
   // Member `e` followed through the literals, one `navigate` result for each object it may be read from, where the
   // checker's property cannot say: the object is one of several, of which the checker types one; a name that global
   // scripts give different values; or what `Object.freeze` returns, a mapped type whose members have no symbol. Null
-  // where the property stands.
+  // where the property stands, as it does for a choice with no literal to tell the objects apart by.
   async followedMember(e, env, depth) {
     let { base, path } = this.accessChain(e);
     // A member of nothing throws, so no request is made of that choice.
@@ -4936,7 +4936,8 @@ class RoutesAnalyzer {
       const read = this.accessPath(object);
       values.push(await this.navigate(read ? read.root : object, env, read ? [...read.path, ...path] : path, depth));
     }
-    return several || values[0]?.expr || values[0]?.write ? values : null;
+    const literals = objects.filter((object) => this.ts.isObjectLiteralExpression(object)).length;
+    return shared || literals > 1 || values.some((value) => value?.expr || value?.write) ? values : null;
   }
 
   // Whether `expr` holds what `Object.freeze` returned, or is read through it: a member of such a value, however deep,

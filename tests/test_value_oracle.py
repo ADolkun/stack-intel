@@ -442,6 +442,21 @@ CHOSEN = [
         "or-nothing": "const go = (flag) => /*call*/fetch((flag ? A : null).url);\ngo(true);",
     }.items()
 ] + [
+    # A choice with no object literal in it keeps the member the checker types.
+    replace(
+        use(
+            "chosen instance-or-new",
+            'class Service {\n  url() {\n    return "/api/s";\n  }\n}\nconst go = (given?: Service) => {\n'
+            "  const service = given ?? new Service();\n  /*call*/fetch(service.url());\n};\ngo();",
+            ts=True,
+        ),
+        kept=True,
+    ),
+    use(
+        "chosen method-shorthand",
+        'const A = { url() {\n  return "/api/a";\n} };\nconst Z = { url() {\n  return "/api/z";\n} };\n'
+        "const go = (f) => /*call*/fetch((f ? A : Z).url());\ngo(false);",
+    ),
     use("chosen or-a-parameter", OBJECTS + "const go = (o) => /*call*/fetch((o || Z).url);\ngo(A);\ngo(undefined);"),
     use(
         "chosen written-branch",
@@ -455,7 +470,7 @@ CHOSEN = [
 ]
 
 
-def scripts(name: str, files: dict[str, str], runs: tuple[str, ...], *, kept: bool = False) -> Case:
+def global_scripts(name: str, files: dict[str, str], runs: tuple[str, ...], *, kept: bool = False) -> Case:
     """Global scripts, ``runs`` of them in the order a page would load them. Their names are one scope over the whole
     repository, so each case declares its own."""
     loader = (
@@ -473,58 +488,64 @@ def _pair(number: int, first: str, second: str, read: str) -> dict[str, str]:
 
 
 SCRIPTS = [
-    scripts(
+    global_scripts(
         "one-declaration",
         {"a.js": 'const S1 = "/api/a";\n', "b.js": "/*call*/fetch(S1);\n"},
         ("a.js", "b.js"),
         kept=True,
     ),
-    scripts("same-value", _pair(2, 'const $ = "/api/a";', 'const $ = "/api/a";', "fetch($)"), ("b.js",), kept=True),
+    global_scripts(
+        "same-value", _pair(2, 'const $ = "/api/a";', 'const $ = "/api/a";', "fetch($)"), ("b.js",), kept=True
+    ),
     # A script whose `const` another has declared does not run at all, so one that runs reads its own.
-    scripts("own-const", _pair(3, 'const $ = "/api/a";', 'const $ = "/api/b";', "fetch($)"), ("b.js",), kept=True),
-    scripts(
+    global_scripts(
+        "own-const", _pair(3, 'const $ = "/api/a";', 'const $ = "/api/b";', "fetch($)"), ("b.js",), kept=True
+    ),
+    global_scripts(
         "own-const-read-first",
         {"a.js": 'const S4 = "/api/a";\n/*call*/fetch(S4);\n', "z.js": 'const S4 = "/api/z";\n'},
         ("a.js",),
         kept=True,
     ),
-    scripts(
+    global_scripts(
         "own-object",
         _pair(5, 'const $ = { a: "/api/a" };', 'const $ = { a: "/api/b" };', "fetch($.a)"),
         ("b.js",),
         kept=True,
     ),
-    scripts(
+    global_scripts(
         "own-object-of-a-first-script",
         {"a.js": 'const S6 = { a: "/api/a" };\n/*call*/fetch(S6.a);\n', "z.js": 'const S6 = { a: "/api/z" };\n'},
         ("a.js",),
         kept=True,
     ),
-    scripts(
+    global_scripts(
         "own-builder-object",
         _pair(7, 'const $ = { u: () => "/api/a" };', 'const $ = { u: () => "/api/b" };', "fetch($.u())"),
         ("b.js",),
         kept=True,
     ),
-    scripts(
+    global_scripts(
         "own-init",
         _pair(8, 'const $ = { method: "PUT" };', 'const $ = { method: "POST" };', 'fetch("/api/x", $)'),
         ("b.js",),
         kept=True,
     ),
-    scripts(
+    global_scripts(
         "own-written",
         _pair(9, 'const $ = { a: "/api/a" };', 'const $ = { a: "/api/b" };\n$.a = "/api/c";', "fetch($.a)"),
         ("b.js",),
     ),
-    scripts("const-after-var", _pair(10, 'const $ = "/api/a";', 'var $ = "/api/b";', "fetch($)"), ("b.js",)),
-    scripts("var-after-const", _pair(11, 'var $ = "/api/a";', 'const $ = "/api/b";', "fetch($)"), ("b.js",), kept=True),
-    scripts(
+    global_scripts("const-after-var", _pair(10, 'const $ = "/api/a";', 'var $ = "/api/b";', "fetch($)"), ("b.js",)),
+    global_scripts(
+        "var-after-const", _pair(11, 'var $ = "/api/a";', 'const $ = "/api/b";', "fetch($)"), ("b.js",), kept=True
+    ),
+    global_scripts(
         "functions-that-differ",
         _pair(12, 'function $() {\n  return "/api/a";\n}', 'function $() {\n  return "/api/b";\n}', "fetch($())"),
         ("b.js",),
     ),
-    scripts(
+    global_scripts(
         "no-declaration-of-its-own",
         {"a.js": 'const S13 = "/api/a";\n', "b.js": "/*call*/fetch(S13);\n", "c.js": 'const S13 = "/api/c";\n'},
         ("c.js", "b.js"),
