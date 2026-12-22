@@ -5142,6 +5142,127 @@ def test_tscs_void_placeholder_does_not_count_as_a_write(scan_tree) -> None:
     assert 6 in _rows_and_reported_lines(scan, "lib/own.js")[1]
 
 
+OWN_EXPORT = OWN_HEAD + "exports.requestJson = requestJson;\n"
+REQUIRE_OWN = 'const { requestJson } = require("../lib/own.js");\nrequestJson("/api/x");\n'
+
+
+def _own_export_scan(scan_tree, own: str, use: str = REQUIRE_OWN, extra: dict[str, str] | None = None):
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/own.js": own, "app/use.js": use, **(extra or {})}
+    return scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+
+
+@pytest.mark.parametrize("unset", ["undefined", "void 0"])
+@pytest.mark.parametrize(
+    "write",
+    [
+        "exports.off = () => {{ exports.requestJson = {0}; }};",
+        "exports.requestJson = {0};",
+        "if (window.off) exports.requestJson = {0};",
+        "window.off && (exports.requestJson = {0});",
+    ],
+    ids=["function", "top-level", "branch", "and"],
+)
+def test_an_own_export_unset_after_its_value_is_reported_where_it_is_called(scan_tree, write: str, unset: str) -> None:
+    scan = _own_export_scan(scan_tree, OWN_EXPORT + write.format(unset) + "\n")
+    assert _rows_and_reported_lines(scan) == ([], [2])
+
+
+@pytest.mark.parametrize("unset", ["undefined", "void 0"])
+def test_a_file_calling_its_own_export_after_unsetting_it_gives_no_row(scan_tree, unset: str) -> None:
+    body = f'exports.requestJson = {unset};\nexports.requestJson("/api/own");\n'
+    scan = _own_export_scan(scan_tree, OWN_EXPORT + body)
+    assert _rows_and_reported_lines(scan, "lib/own.js")[0] == []
+
+
+@pytest.mark.parametrize(
+    "placeholder",
+    [
+        "exports.requestJson = void 0;",
+        "exports.load = exports.requestJson = void 0;",
+        "exports.requestJson = void 0;\nexports.requestJson = undefined;",
+        "let held = exports.requestJson = void 0;",
+    ],
+    ids=["one", "chained", "two", "declaration"],
+)
+def test_a_placeholder_before_an_own_exports_value_leaves_its_row(scan_tree, placeholder: str) -> None:
+    scan = _own_export_scan(scan_tree, f"{OWN_HEAD}{placeholder}\nexports.requestJson = requestJson;\n")
+    assert _rows_and_reported_lines(scan) == ([2], [])
+
+
+# Ways a file takes `requestJson` from `lib/own.js` as a member, each calling it on line 2.
+MEMBER_IMPORTS = {
+    "held": 'const o = require("../lib/own.js");\no.requestJson("/api/x");\n',
+    "inline": '\nrequire("../lib/own.js").requestJson("/api/x");\n',
+    "namespace": 'import * as ns from "../lib/own.js";\nns.requestJson("/api/x");\n',
+    "default-import": 'import o from "../lib/own.js";\no.requestJson("/api/x");\n',
+    "re-export": 'const { requestJson } = require("../lib/re.js");\nrequestJson("/api/x");\n',
+}
+RE_EXPORT = {"lib/re.js": 'exports.requestJson = require("./own.js").requestJson;\n'}
+OFF = "exports.off = () => {{ exports.requestJson = {0}; }};\n"
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        *MEMBER_IMPORTS.values(),
+        'const { requestJson } = await import("../lib/own.js");\nrequestJson("/api/x");\n',
+        'const o = require("../lib/own.js"); const { requestJson } = o;\nrequestJson("/api/x");\n',
+    ],
+    ids=[*MEMBER_IMPORTS, "await-import", "held-then-destructured"],
+)
+def test_an_importer_of_an_export_set_to_undefined_is_reported(scan_tree, use: str) -> None:
+    scan = _own_export_scan(scan_tree, OWN_EXPORT + OFF.format("undefined"), use, RE_EXPORT)
+    assert _rows_and_reported_lines(scan) == ([], [2])
+
+
+# A known limit: the checker follows these to the client without asking what else the file writes there.
+@pytest.mark.parametrize("use", MEMBER_IMPORTS.values(), ids=MEMBER_IMPORTS)
+def test_an_export_set_to_void_0_keeps_its_row_through_member_access(scan_tree, use: str) -> None:
+    scan = _own_export_scan(scan_tree, OWN_EXPORT + OFF.format("void 0"), use, RE_EXPORT)
+    assert _rows_and_reported_lines(scan)[0] == [2]
+
+
+@pytest.mark.parametrize("unset", ["undefined", "void 0"])
+@pytest.mark.parametrize(
+    "write",
+    [OFF, "if (window.off) exports.requestJson = {0};\n"],
+    ids=["function", "branch"],
+)
+def test_an_own_call_counts_an_unset_in_a_function_or_branch_also_before_the_value(
+    scan_tree, write: str, unset: str
+) -> None:
+    own = OWN_HEAD + write.format(unset) + 'exports.requestJson = requestJson;\nexports.requestJson("/api/own");\n'
+    scan = _own_export_scan(scan_tree, own)
+    assert _rows_and_reported_lines(scan, "lib/own.js")[0] == []
+
+
+@pytest.mark.parametrize("unset", ["undefined", "void 0"])
+def test_an_unset_under_an_unreadable_key_counts_for_every_own_call(scan_tree, unset: str) -> None:
+    own = OWN_EXPORT + f'exports[String(window.name)] = {unset};\nexports.requestJson("/api/own");\n'
+    scan = _own_export_scan(scan_tree, own)
+    assert _rows_and_reported_lines(scan, "lib/own.js")[0] == []
+
+
+# A known limit: an importer sees neither write, and the checker follows the one value to the client.
+@pytest.mark.parametrize(
+    "own",
+    [
+        OWN_HEAD + OFF.format("undefined") + "exports.requestJson = requestJson;\n",
+        OWN_EXPORT + "exports[String(window.name)] = undefined;\n",
+    ],
+    ids=["before-the-value", "unreadable-key"],
+)
+def test_an_importer_keeps_its_row_for_an_unset_it_cannot_see(scan_tree, own: str) -> None:
+    assert _rows_and_reported_lines(_own_export_scan(scan_tree, own)) == ([2], [])
+
+
+@pytest.mark.parametrize("unset", ["undefined", "void 0"])
+def test_a_modules_own_function_set_to_undefined_is_not_reported(scan_tree, unset: str) -> None:
+    own = "function requestJson(u) { return u; }\nexports.requestJson = requestJson;\n" + OFF.format(unset)
+    scan = _own_export_scan(scan_tree, own)
+    assert _rows_and_reported_lines(scan) == ([], [])
+
+
 UNMARKED = 'const { requestJson } = require("./request-json.js");\nexports.default = requestJson;\n'
 MARKED = 'Object.defineProperty(exports, "__esModule", { value: true });\n' + UNMARKED
 DEFAULT_IMPORTS = [

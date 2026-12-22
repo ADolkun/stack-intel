@@ -1247,6 +1247,12 @@ class RoutesAnalyzer {
 
   // The client a symbol (through aliases) declares, or holds as a destructured binding or a const alias; null when none.
   async clientOfSymbol(sym, depth = 0) {
+    // An export its own file also sets to `undefined`, other than as a placeholder, may be gone. That matters only
+    // where one of its values is a client.
+    const defined = sym ? await sym.declarationNodes() : [];
+    if (defined[0] && this.ts.isBinaryExpression(defined[0]) && this.fileFacts(defined[0].getSourceFile()).unset.has(sym.name)) {
+      for (const d of defined) if (this.ts.isBinaryExpression(d) && (await this.clientOf(d.right, depth + 1))) return UNRESOLVED;
+    }
     const target = sym && (await this.resolveAlias(sym));
     const decls = target ? await target.declarationNodes() : [];
     const exported = await this.clientOfExported(decls, depth);
@@ -1368,11 +1374,10 @@ class RoutesAnalyzer {
     const path = own || read.path;
     if (path.length !== 1) return false;
     const [member] = path;
-    const same = (written) => written === null || member === null || written === member;
     const facts = this.fileFacts(read.root.getSourceFile());
-    if (own) return facts.ownWrites.filter(same).length > 1;
+    if (own) return facts.ownWrites.filter((written) => sameMember(written, member)).length > 1;
     const writes = facts.writes.get(read.root.text);
-    if (!writes?.some((write) => same(write.member)) || !(await this.moduleOf(read.root, 0))) return false;
+    if (!writes?.some((write) => sameMember(write.member, member)) || !(await this.moduleOf(read.root, 0))) return false;
     const members = (await this.writtenByDeclaration(writes)).get(await this.rawDeclOf(read.root));
     return Boolean(members) && (member === null || members.has(null) || members.has(member));
   }
@@ -1461,7 +1466,7 @@ class RoutesAnalyzer {
     if (facts !== undefined) return facts;
     const ts = this.ts;
     const K = ts.SyntaxKind;
-    facts = { calls: [], declaresRequire: false, requireAliases: new Set(), writes: new Map(), ownWrites: [], exportsUses: 0 };
+    facts = { calls: [], declaresRequire: false, requireAliases: new Set(), writes: new Map(), ownWrites: [], unset: new Set(), exportsUses: 0 };
     // Reading a name costs a decode, so names are read only in a file whose text can hold them.
     const loads = sf.text.includes("require");
     const exporting = sf.text.includes("exports");
@@ -1471,8 +1476,13 @@ class RoutesAnalyzer {
       const path = [...read.path, ...members];
       const own = this.ownExportPath({ root, path });
       if (own?.length === 1) {
-        // `exports.f = void 0`, which tsc writes before `exports.f = f`, neither defines nor replaces `f`.
-        if (!(value && isUndefinedValue(ts, assignedValue(ts, value)))) facts.ownWrites.push(own[0]);
+        const unsets = value && isUndefinedValue(ts, assignedValue(ts, value));
+        // `exports.f = void 0` at the top level of the file, before any value for `f`, is the placeholder tsc and Babel
+        // write: it neither defines nor replaces `f`.
+        if (!(unsets && isTopLevel(ts, value.parent) && !facts.ownWrites.some((written) => sameMember(written, own[0])))) {
+          facts.ownWrites.push(own[0]);
+          if (unsets) facts.unset.add(own[0]);
+        }
       }
       // `module.exports = { f }` is a write of each member it names.
       else if (own?.length === 0 && value) facts.ownWrites.push(...this.literalKeys(assignedValue(ts, value)).filter((key) => key !== null));
@@ -5522,6 +5532,20 @@ function assignedValue(ts, expr) {
 
 function isUndefinedValue(ts, expr) {
   return expr.kind === ts.SyntaxKind.VoidExpression || (ts.isIdentifier(expr) && expr.text === "undefined");
+}
+
+// Whether the assignment `a`, or the chain `b = a` it ends, is a whole statement of its file or what one declares
+// (`let api = exports.api = void 0`, as Babel writes a namespace).
+function isTopLevel(ts, a) {
+  let node = a;
+  while (ts.isBinaryExpression(node.parent)) node = node.parent;
+  const statement = ts.isVariableDeclaration(node.parent) ? node.parent.parent.parent : node.parent;
+  return (ts.isExpressionStatement(statement) || ts.isVariableStatement(statement)) && ts.isSourceFile(statement.parent);
+}
+
+// Whether two written keys may name one member: a key that cannot be read is null and may name any.
+function sameMember(a, b) {
+  return a === null || b === null || a === b;
 }
 
 // Whether an identifier is assigned: `x = v`, `x += v`, `x++`, `[x] = v`, `({ x } = v)`, `for (x of v)`.
