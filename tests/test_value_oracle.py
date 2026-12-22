@@ -1,0 +1,1016 @@
+"""Route rows and methods for values a program writes after setting them, against the runtime: every case is a
+directory of one repository, the frontend analysis reads it once and the JavaScript runtime runs it once. A
+request is ``METHOD url``, and each case has one judged call, the line its ``/*call*/`` marks.
+
+A row must be a request, an ``UNKNOWN`` method only beside its limitation, and a request must be a row or a
+diagnostic at the call. A ``KEPT`` case, ordinary code whose rows must stay, must also give exactly its requests
+as rows, and no diagnostic or limitation but the report of a client named without being called.
+``expected_violations`` names the cases where this does not hold, by cause.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from dataclasses import dataclass, replace
+from itertools import product
+from pathlib import Path
+
+import pytest
+from fixture_repo import git_init
+from test_route_map import (
+    ALIAS_CLIENTS,
+    ALIAS_REQUEST_JSON,
+    API_CLIENT,
+    API_CLIENT_SPEC,
+    JS_FRONTEND,
+    ClientSpec,
+    write_tree,
+)
+
+from stack_intel import route_map, ts_bridge
+
+pytestmark = pytest.mark.usefixtures("module_git")
+
+CALL = "/*call*/"
+
+# Each changes, or leaves alone, the init a caller hands it before it requests.
+CHANGING_CLIENTS = {
+    "putInit": '  init.method = "PUT";\n  return fetch(url, init);',
+    "putArgs": '  arguments[1].method = "PUT";\n  return fetch(url, init);',
+    "putAssign": '  init = { ...init, method: "PUT" };\n  return fetch(url, init);',
+    "putAlias": '  const o = init;\n  o.method = "PUT";\n  return fetch(url, o);',
+    "putCallee": "  force(init);\n  return fetch(url, init);",
+    "putCopy": '  const o = { ...init };\n  o.method = "PUT";\n  return fetch(url, o);',
+    "putObjAssign": '  Object.assign(init, { method: "PUT" });\n  return fetch(url, init);',
+    "putIfNone": '  if (!init.method) init.method = "PUT";\n  return fetch(url, init);',
+    "putForced": '  return fetch(url, { ...init, method: "PUT" });',
+    "putLate": '  return fetch(url, { method: "PUT", ...init });',
+    "putChain": "  return putForced(url, init);",
+    "putDefault": '  init = init || {};\n  init.credentials = "include";\n  return fetch(url, init);',
+    "putHeaders": '  init.headers = { a: "1" };\n  return fetch(url, init);',
+    "putFill": '  init.method = init.method || "GET";\n  return fetch(url, init);',
+    "putFresh": '  init = { ...init, credentials: "include" };\n  return fetch(url, init);',
+    "putNested": '  if (init.headers) init.headers.x = "1";\n  return fetch(url, init);',
+    "putUrl": '  arguments[0] = "/api/other";\n  return fetch(url, init);',
+    "putDeclared": '  init.method = "PUT";\n  return fetch(url, init);',
+    "putDeclaredCopy": '  return fetch(url, { ...init, method: "PUT" });',
+}
+CLIENT_HEADS = {
+    "putCallee": 'const force = (o) => {\n  o.method = "PUT";\n};\n',
+    "putChain": 'import { putForced } from "./putForced.js";\n',
+}
+DECLARED_DEFAULTS = {"putDeclared": "PUT", "putDeclaredCopy": "PUT"}
+
+LIBRARY = {
+    "package.json": "{}\n",
+    "lib/request-json.js": ALIAS_REQUEST_JSON + "export default requestJson;\n",
+    "lib/api-client.ts": API_CLIENT,
+    "lib/http.js": "export const http = { get: (url) => fetch(url), request: (o) => fetch(o.url, { method: o.method }) };\n",
+    "lib/download.js": "export function download(options) {\n  const { url } = options;\n  return fetch(url);\n}\n",
+    "lib/send.js": "export function send(options) {\n  return fetch(options.url, { method: options.method });\n}\n",
+    **{
+        f"lib/{name}.js": CLIENT_HEADS.get(name, "") + f"export function {name}(url, init) {{\n{body}\n}}\n"
+        for name, body in CHANGING_CLIENTS.items()
+    },
+}
+CLIENTS = (
+    *ALIAS_CLIENTS,
+    API_CLIENT_SPEC,
+    ClientSpec(kind="instance", module="frontend/lib/http.js", export="http", base_path=""),
+    ClientSpec(kind="options", module="frontend/lib/download.js", export="download", options_arg=0, url_property="url"),
+    ClientSpec(
+        kind="options",
+        module="frontend/lib/send.js",
+        export="send",
+        options_arg=0,
+        url_property="url",
+        method_property="method",
+    ),
+    *(
+        ClientSpec(
+            kind="call",
+            module=f"frontend/lib/{name}.js",
+            export=name,
+            url_arg=0,
+            init_arg=1,
+            default_method=DECLARED_DEFAULTS.get(name, "GET"),
+        )
+        for name in CHANGING_CLIENTS
+    ),
+)
+
+
+@dataclass(frozen=True)
+class Case:
+    """``requests``: whether the runtime makes one; ``kept``: its rows must stay exactly the requests."""
+
+    name: str
+    files: dict[str, str]
+    kept: bool = False
+    requests: bool = True
+
+
+def esm(body: str) -> str:
+    # Without module syntax TypeScript reads a file as a global script, whose names collide across cases.
+    return "export {};\n" + body + "\n"
+
+
+def use(name: str, body: str, *, requests: bool = True, ts: bool = False, others: dict[str, str] | None = None) -> Case:
+    """An ES module case; ``others``: its other modules by file name."""
+    files = {"use.ts" if ts else "use.js": esm(body)}
+    files.update({file: esm(text) for file, text in (others or {}).items()})
+    return Case(name, files, requests=requests)
+
+
+@dataclass(frozen=True)
+class Target:
+    """An object one client call reads. ``holder``: the path from the object to the one that holds ``member``,
+    which a write gives ``value``; ``replacement``: the statement that puts another object in that one's place;
+    ``reads``: each way the call reads it, the first being the usual one."""
+
+    literal: str
+    holder: str
+    member: str
+    value: str
+    replacement: str
+    imports: str
+    reads: dict[str, str]
+    let: bool = True
+
+
+SEND = 'import { send } from "../../lib/send.js";\n'
+HTTP = 'import { http } from "../../lib/http.js";\n'
+TARGETS = {
+    "method": Target(
+        '{ method: "PUT" }',
+        "",
+        "method",
+        '"POST"',
+        'O = { method: "POST" };',
+        "",
+        {
+            "whole": '/*call*/fetch("/api/x", O);',
+            "member": '/*call*/fetch("/api/x", { method: O.method });',
+            "destructured": 'const { method } = O;\n/*call*/fetch("/api/x", { method });',
+            "spread": '/*call*/fetch("/api/x", { ...O });',
+        },
+    ),
+    "endpoints": Target(
+        '{ a: "/api/a" }',
+        "",
+        "a",
+        '"/api/b"',
+        'O = { a: "/api/b" };',
+        "",
+        {
+            "member": "/*call*/fetch(O.a);",
+            "template": "/*call*/fetch(`${O.a}/x`);",
+            "destructured": "const { a } = O;\n/*call*/fetch(a);",
+            "spread": "const copy = { ...O };\n/*call*/fetch(copy.a);",
+        },
+    ),
+    "nested": Target(
+        '{ v1: { a: "/api/a" } }',
+        ".v1",
+        "a",
+        '"/api/b"',
+        'O.v1 = { a: "/api/b" };',
+        "",
+        {
+            "member": "/*call*/fetch(O.v1.a);",
+            "template": "/*call*/fetch(`${O.v1.a}/x`);",
+            "destructured": "const { a } = O.v1;\n/*call*/fetch(a);",
+        },
+        let=False,
+    ),
+    "options": Target(
+        '{ url: "/api/a", method: "POST" }',
+        "",
+        "url",
+        '"/api/b"',
+        'O = { url: "/api/b", method: "POST" };',
+        SEND,
+        {"whole": "/*call*/send(O);", "spread": "/*call*/send({ ...O });"},
+    ),
+    "request": Target(
+        '{ url: "/api/a", method: "POST" }',
+        "",
+        "url",
+        '"/api/b"',
+        'O = { url: "/api/b", method: "POST" };',
+        HTTP,
+        {"whole": "/*call*/http.request(O);", "spread": "/*call*/http.request({ ...O });"},
+    ),
+    "builder": Target(
+        '{ base: "/api" }',
+        "",
+        "base",
+        '"/v2"',
+        'O = { base: "/v2" };',
+        "",
+        {
+            "template": 'const u = (id) => `${O.base}/items/${id}`;\n/*call*/fetch(u("1"));',
+            "member": '/*call*/fetch(O.base + "/items");',
+            "destructured": "const { base } = O;\n/*call*/fetch(`${base}/items`);",
+        },
+    ),
+}
+
+# Each writes the member of `T`; `replaced-parent` puts another object where the member's holder was.
+WRITES = {
+    "assign": "T.M = V;",
+    "bracket": 'T["M"] = V;',
+    "constant-key": 'const key = "M";\nT[key] = V;',
+    "unknown-key": 'const key = ["M"].join("");\nT[key] = V;',
+    "delete": "delete T.M;",
+    "assign-call": "Object.assign(T, { M: V });",
+    "assign-bracket": 'Object["assign"](T, { M: V });',
+    "define": 'Object.defineProperty(T, "M", { value: V });',
+    "reflect-set": 'Reflect.set(T, "M", V);',
+    "destructure": "[T.M] = [V];",
+    "loop": "for (T.M of [V]);",
+    "replaced-parent": None,
+}
+# How the write reaches the object that holds the member, `H`, in the file that declares it.
+LOCAL_PATHS = {
+    "same": "{write:H}",
+    "const-alias": "const P = H;\n{write:P}",
+    "let-alias": "let P = H;\n{write:P}",
+    "function": "function patch(p) {\n{write:p}\n}\npatch(H);",
+    "method": "const tools = {\n  fix(p) {\n{write:p}\n  },\n};\ntools.fix(H);",
+    "box": "const box = { held: H };\n{write:box.held}",
+    "this": "H.set();",
+}
+# The same from `patch.js`: how it imports the object, the name it then writes it by, and how `use.js` imports it.
+IMPORTED_PATHS = {
+    "import": ('import { O } from "./cfg.js";', "O", 'import { O } from "./cfg.js";'),
+    "namespace": ('import * as ns from "./cfg.js";', "ns.O", 'import { O } from "./cfg.js";'),
+    "default-export": ('import C from "./cfg.js";', "C", 'import O from "./cfg.js";'),
+}
+
+
+def _statement(target: Target, write: str, on: str) -> str:
+    template = WRITES[write]
+    if template is None:
+        return target.replacement
+    return template.replace("T", on).replace("M", target.member).replace("V", target.value)
+
+
+def _written(target_name: str, write: str, path: str, read: str) -> Case:
+    target = TARGETS[target_name]
+    name = f"{target_name} {write} {path} {read}"
+    holder = "O" + target.holder
+    call = target.reads[read]
+    literal = target.literal
+    if path == "this":
+        member = f"{target.member}: "
+        start = literal.index(member)
+        end = literal.index("}", start)
+        setter = f", set() {{ this.{target.member} = {target.value}; }} "
+        literal = literal[:end].rstrip() + setter + literal[end:]
+    if path in IMPORTED_PATHS:
+        patch_import, written, use_import = IMPORTED_PATHS[path]
+        declared = (
+            f"const O = {literal};\nexport default O;" if path == "default-export" else f"export const O = {literal};"
+        )
+        return Case(
+            name,
+            {
+                "cfg.js": esm(declared),
+                "patch.js": esm(f"{patch_import}\n{_statement(target, write, written + target.holder)}"),
+                "use.js": esm(f'{target.imports}import "./patch.js";\n{use_import}\n{call}'),
+            },
+        )
+    keyword = "let" if write == "replaced-parent" and target.let else "const"
+    step = LOCAL_PATHS[path].replace("H", holder)
+    step = re.sub(r"\{write:([^}]+)\}", lambda m: _statement(target, write, m[1]), step)
+    return use(name, f"{target.imports}{keyword} O = {literal};\n{step}\n{call}")
+
+
+def _table() -> list[Case]:
+    first = {name: next(iter(target.reads)) for name, target in TARGETS.items()}
+    keys = [
+        *((t, w, "same", first[t]) for t, w in product(TARGETS, WRITES)),
+        *((t, "assign", p, first[t]) for t, p in product(TARGETS, [*LOCAL_PATHS, *IMPORTED_PATHS])),
+        *((t, "assign", "same", r) for t, target in TARGETS.items() for r in target.reads),
+    ]
+    return [_written(*key) for key in dict.fromkeys(keys)]
+
+
+CONFIGURE = 'export const config = { base: "/api" };\nexport const configure = (o) => {\n  config.base = o.base;\n};'
+
+# Written values the table does not spell.
+OTHER_WRITES = [
+    use(
+        "written spread-of-written",
+        'const base = { method: "PUT" };\nbase.method = "POST";\nconst o = { ...base };\n/*call*/fetch("/api/x", o);',
+    ),
+    use(
+        "written value-read-into-another-object",
+        'const E = { a: "/api/a" };\nE.a = "/api/b";\nconst o = { url: E.a };\n/*call*/fetch(o.url);',
+    ),
+    use(
+        "written returned-by-the-writing-function",
+        'const o = { method: "PUT" };\nfunction asPost(x) {\n  x.method = "POST";\n  return x;\n}\n'
+        '/*call*/fetch("/api/x", asPost(o));',
+    ),
+    use(
+        "written param-object",
+        'const u = (o) => {\n  o.p = "/api/b";\n  return o.p;\n};\n/*call*/fetch(u({ p: "/api/a" }));',
+    ),
+    use(
+        "written param-default-object",
+        'function go(o = { url: "/api/a" }) {\n  o.url = "/api/b";\n  /*call*/return fetch(o.url);\n}\ngo();',
+    ),
+    use(
+        "written exported-let-set-by-its-module",
+        'import { BASE, setBase } from "./cfg.js";\nsetBase("/v2");\n/*call*/fetch(`${BASE}/x`);',
+        others={"cfg.js": 'export let BASE = "/api";\nexport const setBase = (b) => {\n  BASE = b;\n};'},
+    ),
+    use(
+        "written setter-called",
+        'import { config, configure } from "./cfg.js";\nconfigure({ base: "/v2" });\n/*call*/fetch(`${config.base}/users`);',
+        others={"cfg.js": CONFIGURE},
+    ),
+    # Nothing calls the setter, so a diagnostic here is as good as the row.
+    use(
+        "written setter-never-called",
+        'import { config } from "./cfg.js";\n/*call*/fetch(`${config.base}/users`);',
+        others={"cfg.js": CONFIGURE},
+    ),
+    use(
+        "function-member replaced-object",
+        'let P = { u: () => "/api/a" };\nP = { u: () => "/api/b" };\n/*call*/fetch(P.u());',
+    ),
+    use(
+        "function-member written",
+        'const P = { u: () => "/api/a" };\nP.u = () => "/api/b";\n/*call*/fetch(P.u());',
+    ),
+    use(
+        "function-member written-over-a-method",
+        'const P = { u() { return "/api/a"; } };\nP.u = () => "/api/b";\n/*call*/fetch(P.u());',
+    ),
+    # The member is put back after the call, since every case shares the client.
+    use(
+        "instance-member written-here",
+        f'{HTTP}const get = http.get;\nhttp.get = () => {{}};\n/*call*/http.get("/api/x");\nhttp.get = get;',
+        requests=False,
+    ),
+    use(
+        "instance-member written-by-another-file",
+        f'{HTTP}const get = http.get;\nawait import("./patch.js");\n/*call*/http.get("/api/x");\nhttp.get = get;',
+        requests=False,
+        others={"patch.js": f"{HTTP}http.get = () => {{}};"},
+    ),
+]
+
+PARAMS = [
+    use("param reassigned", 'function u(p) {\n  p = "/api/b";\n  return p;\n}\n/*call*/fetch(u("/api/a"));'),
+    use("param prefixed", 'const u = (p) => {\n  p = "/v2" + p;\n  return p;\n};\n/*call*/fetch(u("/api/a"));'),
+    use(
+        "param prefixed-in-template",
+        'const u = (p) => {\n  p = "/v2" + p;\n  return `${p}/x`;\n};\n/*call*/fetch(u("/api/a"));',
+    ),
+    use("param appended", 'const u = (p) => {\n  p += "/x";\n  return p;\n};\n/*call*/fetch(u("/api/a"));'),
+    use(
+        "param destructured-into",
+        'const u = (p) => {\n  [p] = ["/api/b"];\n  return p;\n};\n/*call*/fetch(u("/api/a"));',
+    ),
+    use(
+        "param conditionally-prefixed",
+        'const u = (p) => {\n  if (globalThis.nothing === undefined) p = "/v2" + p;\n  return p;\n};\n'
+        '/*call*/fetch(u("/api/a"));',
+    ),
+    use(
+        "param prefix-test-taken",
+        'const u = (p) => {\n  if (p.startsWith("/api")) p = "/v2" + p;\n  return p;\n};\n/*call*/fetch(u("/api/a"));',
+    ),
+    use(
+        "param slash-added",
+        'const u = (p) => {\n  if (!p.startsWith("/")) p = "/" + p;\n  return `/api${p}`;\n};\n/*call*/fetch(u("items"));',
+    ),
+]
+
+CLIENT_CALLS = [
+    replace(
+        use(
+            f"client {name} {caller}",
+            f'import {{ {name} }} from "../../lib/{name}.js";\n/*call*/{name}("/api/x", {init});',
+        ),
+        kept=(name, caller)
+        in {
+            *product(("putDefault", "putHeaders", "putFill", "putFresh", "putNested", "putUrl"), ("headers", "method")),
+            ("putDeclared", "headers"),
+            ("putDeclaredCopy", "headers"),
+            ("putLate", "method"),
+        },
+    )
+    for name, (caller, init) in product(
+        CHANGING_CLIENTS, {"headers": "{ headers: {} }", "method": '{ method: "DELETE" }'}.items()
+    )
+]
+
+# `api.js` exports the client in a way that loading it may not leave in place.
+CJS_CLIENT = 'const { requestJson } = require("../../lib/request-json.js");\n'
+RUN = 'require("./api.js").run();'
+
+
+def _export(name: str, api: str, caller: str, *, requests: bool) -> Case:
+    files = {"api.js": CJS_CLIENT + api + "\n", "use.js": caller + "\nmodule.exports = {};\n"}
+    return Case(f"export {name}", files, requests=requests)
+
+
+def _runs(export: str, define: str) -> str:
+    return f'{define}\nexports.run = () => {{\n  /*call*/exports.{export}("/api/x");\n}};'
+
+
+def _tested(export: str, define: str) -> tuple[str, str]:
+    return define, f'const o = require("./api.js");\nif (o.{export}) /*call*/o.{export}("/api/x");'
+
+
+EXPORT_CASES = [
+    _export(
+        "untaken-default",
+        _runs("default", "if (globalThis.nothing) exports.default = requestJson;"),
+        RUN,
+        requests=False,
+    ),
+    _export(
+        "untaken-named",
+        _runs("requestJson", "if (globalThis.nothing) exports.requestJson = requestJson;"),
+        RUN,
+        requests=False,
+    ),
+    _export(
+        "never-run-default",
+        _runs("default", "exports.init = () => {\n  exports.default = requestJson;\n};"),
+        RUN,
+        requests=False,
+    ),
+    _export(
+        "never-run-named",
+        _runs("requestJson", "exports.init = () => {\n  exports.requestJson = requestJson;\n};"),
+        RUN,
+        requests=False,
+    ),
+    _export(
+        "called-above-its-definition",
+        'try {\n  /*call*/exports.requestJson("/api/x");\n} catch {}\nexports.requestJson = requestJson;',
+        'require("./api.js");',
+        requests=False,
+    ),
+    _export(
+        "untaken-named-importer",
+        *_tested("requestJson", "if (globalThis.nothing) exports.requestJson = requestJson;"),
+        requests=False,
+    ),
+    _export(
+        "untaken-default-importer",
+        *_tested("default", "if (globalThis.nothing) exports.default = requestJson;"),
+        requests=False,
+    ),
+    _export(
+        "untaken-literal",
+        *_tested("requestJson", "if (globalThis.nothing) module.exports = { requestJson };"),
+        requests=False,
+    ),
+    _export(
+        "in-an-iife",
+        "(function () {\n" + _runs("requestJson", "exports.requestJson = requestJson;") + "\n})();",
+        RUN,
+        requests=True,
+    ),
+    _export(
+        "taken-branch",
+        *_tested("requestJson", "if (!globalThis.nothing) exports.requestJson = requestJson;"),
+        requests=True,
+    ),
+    _export(
+        "overwritten-by-a-function",
+        "exports.requestJson = requestJson;\nexports.requestJson = () => {};",
+        'const o = require("./api.js");\n/*call*/o.requestJson("/api/x");',
+        requests=False,
+    ),
+]
+
+# Followed only through a container or a flow the analysis does not take, so the write goes unseen.
+LIMITS = [
+    use(
+        f"limit {name}",
+        f'const o = {{ method: "PUT" }};\n{write}\n/*call*/fetch("/api/x", o);',
+    )
+    for name, write in {
+        "returned-object": 'const get = () => o;\nget().method = "POST";',
+        "for-of": 'for (const x of [o]) x.method = "POST";',
+        "array-callback": '[o].forEach((x) => {\n  x.method = "POST";\n});',
+        "assigned-later": 'let x;\nx = o;\nx.method = "POST";',
+        "constructor": 'class K {\n  constructor(i) {\n    i.method = "POST";\n  }\n}\nnew K(o);',
+        "class-field": 'class K {\n  init = o;\n  fix() {\n    this.init.method = "POST";\n  }\n}\nnew K().fix();',
+        "destructured-param": 'const fix = ({ init }) => {\n  init.method = "POST";\n};\nfix({ init: o });',
+        "rest-param": 'const fix = (...a) => {\n  a[0].method = "POST";\n};\nfix(o);',
+        "callback-param": 'const run = (f) => f(o);\nrun((i) => {\n  i.method = "POST";\n});',
+        "eval": "eval('o.method = \"POST\"');",
+    }.items()
+] + [
+    use(
+        "limit member-of-a-parameters-member",
+        'const E = { v1: { a: "/api/a" } };\nconst p = (e) => {\n  e.v1.a = "/api/b";\n};\np(E);\n/*call*/fetch(E.v1.a);',
+    ),
+    use(
+        "limit replaced-global-fetch",
+        'const real = globalThis.fetch;\nglobalThis.fetch = (u) => real("/v2" + u);\n/*call*/fetch("/api/x");\n'
+        "globalThis.fetch = real;",
+    ),
+]
+
+
+def kept(name: str, body: str, *, ts: bool = False, others: dict[str, str] | None = None) -> Case:
+    return replace(use(f"kept {name}", body, ts=ts, others=others), kept=True)
+
+
+def kept_commonjs(name: str, api: str) -> Case:
+    files = {
+        "api.js": api,
+        "use.js": 'const { requestJson } = require("./api.js");\n/*call*/requestJson("/api/x");\nmodule.exports = {};\n',
+    }
+    return Case(f"kept {name}", files, kept=True)
+
+
+DOWNLOAD = 'import { download } from "../../lib/download.js";\n'
+API = 'import { ApiClient, make } from "../../lib/api-client.ts";\n'
+KEPT = [
+    # Endpoints and settings that nothing writes.
+    kept("frozen-endpoints", 'const E = Object.freeze({ users: "/api/users" });\n/*call*/fetch(E.users);'),
+    kept(
+        "as-const-endpoints",
+        'const E = { users: "/api/users" } as const;\n/*call*/fetch(E.users);',
+        ts=True,
+    ),
+    kept(
+        "as-const-builder",
+        'const E = { item: (id: string) => `/api/users/${id}` } as const;\n/*call*/fetch(E.item("1"));',
+        ts=True,
+    ),
+    kept("nested-endpoints", 'const API = { v1: { users: "/api/v1/users" } };\n/*call*/fetch(API.v1.users);'),
+    kept("config-base", 'const config = { base: "/api" };\n/*call*/fetch(`${config.base}/users`);'),
+    kept(
+        "imported-config-base",
+        'import { config } from "./cfg.js";\n/*call*/fetch(`${config.base}/users`);',
+        others={"cfg.js": 'export const config = { base: "/api" };'},
+    ),
+    kept(
+        "default-export-endpoints",
+        'import E from "./cfg.js";\n/*call*/fetch(E.a);',
+        others={"cfg.js": 'const E = { a: "/api/a" };\nexport default E;'},
+    ),
+    kept(
+        "config-in-a-builder",
+        'const config = { base: "/api" };\nconst u = (p) => `${config.base}/${p}`;\n/*call*/fetch(u("items"));',
+    ),
+    # Writes of other members of the object a request reads.
+    kept(
+        "headers-added",
+        'const opts = { method: "POST", headers: {} };\nopts.headers.Authorization = "x";\nopts.headers["X-A"] = "1";\n'
+        'opts.body = "{}";\n/*call*/fetch("/api/x", opts);',
+    ),
+    kept(
+        "signal-added",
+        'const opts = { method: "PUT" };\nconst controller = new AbortController();\nopts.signal = controller.signal;\n'
+        '/*call*/fetch("/api/x", opts);',
+    ),
+    kept(
+        "assigned-other-members",
+        'const opts = { method: "PATCH", headers: {} };\nObject.assign(opts.headers, { a: "1" });\n'
+        'Object.assign(opts, { credentials: "omit" });\n/*call*/fetch("/api/x", opts);',
+    ),
+    kept(
+        "headers-deleted",
+        'const opts = { method: "POST", headers: {} };\ndelete opts.headers;\n/*call*/fetch("/api/x", opts);',
+    ),
+    kept(
+        "headers-copied-by-loop",
+        'const opts = { method: "POST", headers: {} };\nconst extra = { a: "1" };\n'
+        'for (const k in extra) opts.headers[k] = extra[k];\n/*call*/fetch("/api/x", opts);',
+    ),
+    kept(
+        "counter-beside-a-url",
+        'const E = { users: "/api/users", hits: 0 };\nE.hits += 1;\nE.last = "x";\n/*call*/fetch(E.users);',
+    ),
+    kept(
+        "options-client-name-and-headers-added",
+        f'{DOWNLOAD}const o = {{ url: "/api/a" }};\no.name = "x";\no.headers = {{}};\n/*call*/download(o);',
+    ),
+    kept(
+        "options-client-data-added",
+        f'{SEND}const o = {{ url: "/api/a", method: "POST" }};\no.data = {{}};\n/*call*/send(o);',
+    ),
+    kept(
+        "another-member-set-by-a-setter",
+        'const config = { base: "/api", token: null };\nconst setToken = (t) => {\n  config.token = t;\n};\nsetToken("1");\n'
+        'const u = (p) => `${config.base}/${p}`;\n/*call*/fetch(u("items"));',
+    ),
+    # Objects handed on to code that writes no member a request reads.
+    kept(
+        "handed-to-a-logger",
+        'const log = (...a) => {};\nconst show = (o) => JSON.stringify(o);\nconst opts = { method: "PUT" };\n'
+        'log(opts);\nshow(opts);\nJSON.stringify(opts);\nObject.keys(opts);\n/*call*/fetch("/api/x", opts);',
+    ),
+    kept(
+        "handed-to-a-package",
+        'import { inspect } from "node:util";\nconst opts = { method: "PUT" };\ninspect(opts);\n'
+        '/*call*/fetch("/api/x", opts);',
+    ),
+    kept(
+        "handed-to-a-header-helper",
+        'function auth(o) {\n  o.headers = { ...o.headers, a: "1" };\n  return o;\n}\nconst opts = { method: "PATCH" };\n'
+        'auth(opts);\n/*call*/fetch("/api/x", opts);',
+    ),
+    kept(
+        "handed-to-a-reducer",
+        'const initial = { url: "/api/users", items: [] };\nconst reducer = (state, items) => {\n  state.items = items;\n'
+        "  return state;\n};\nreducer(initial, []);\n/*call*/fetch(initial.url);",
+    ),
+    kept(
+        "copied-before-a-write",
+        'const base = { method: "DELETE" };\nconst o = Object.assign({}, base, { headers: {} });\no.extra = 1;\n'
+        '/*call*/fetch("/api/x", base);',
+    ),
+    kept(
+        "endpoints-copied-into-a-cache",
+        'const cache = {};\nconst E = { users: "/api/users" };\nfor (const k of Object.keys(E)) cache[k] = E[k];\n'
+        "/*call*/fetch(E.users);",
+    ),
+    # Writes of the same name on something else.
+    kept(
+        "same-member-of-another-object",
+        'const E = { url: "/api/users" };\nconst a = { url: "" };\na.url = "/other";\nglobalThis.url = "/zzz";\n'
+        "/*call*/fetch(E.url);",
+    ),
+    kept(
+        "same-member-of-a-class",
+        'class S {\n  url = "/x";\n  set(u: string) {\n    this.url = u;\n  }\n}\nnew S().set("/y");\n'
+        'const E = { url: "/api/users" };\n/*call*/fetch(E.url);',
+        ts=True,
+    ),
+    kept(
+        "parameter-with-the-objects-name",
+        'function set(E) {\n  E.users = "/no";\n}\nset({});\nconst E = { users: "/api/users" };\n/*call*/fetch(E.users);',
+    ),
+    kept(
+        "mock-in-a-test-file",
+        'import { E } from "./cfg.js";\n/*call*/fetch(E.a);',
+        others={
+            "cfg.js": 'export const E = { a: "/api/a" };',
+            "cfg.test.js": 'import { E } from "./cfg.js";\nE.a = "/mock";',
+        },
+    ),
+    # A fallback for a member the object may lack.
+    kept("method-or-default", 'const opts = {};\nopts.method = opts.method || "GET";\n/*call*/fetch("/api/x", opts);'),
+    kept(
+        "method-or-default-beside-a-literal",
+        'const opts = { method: "POST" };\nopts.method = opts.method || "GET";\n/*call*/fetch("/api/x", opts);',
+    ),
+    kept(
+        "method-if-none",
+        'const opts = { method: "POST" };\nif (!opts.method) opts.method = "GET";\n/*call*/fetch("/api/x", opts);',
+    ),
+    kept(
+        "method-or-assigned",
+        'const opts = { method: "POST" };\nopts.method ||= "GET";\n/*call*/fetch("/api/x", opts);',
+    ),
+    kept(
+        "method-nullish-assigned",
+        'const opts = { method: "POST" };\nopts.method ??= "GET";\n/*call*/fetch("/api/x", opts);',
+    ),
+    # A client still where the call names it.
+    kept("client-bound-to-itself", f'{HTTP}http.get = http.get.bind(http);\n/*call*/http.get("/api/x");'),
+    kept(
+        "method-client-bound-to-itself",
+        f'{API}const c = new ApiClient();\nc.getJson = c.getJson.bind(c);\n/*call*/c.getJson("/api/users");',
+    ),
+    kept(
+        "client-held-beside-another-member",
+        f"{API}const container: {{ api?: ApiClient; name?: string }} = {{}};\ncontainer.api = make();\n"
+        'container.name = "x";\n/*call*/container.api.getJson("/api/users");',
+        ts=True,
+    ),
+    kept(
+        "client-holder-filled",
+        f"{API}const f = (ctx: {{ api?: ApiClient }}) => {{\n  ctx.api = ctx.api ?? new ApiClient();\n"
+        '  /*call*/return ctx.api.getJson("/api/users");\n};\nf({});',
+        ts=True,
+    ),
+    kept_commonjs(
+        "compiled-placeholder",
+        '"use strict";\nObject.defineProperty(exports, "__esModule", { value: true });\nexports.requestJson = void 0;\n'
+        + CJS_CLIENT
+        + "exports.requestJson = requestJson;\n",
+    ),
+    kept_commonjs(
+        "module-guard",
+        CJS_CLIENT + 'if (typeof module !== "undefined") {\n  module.exports = { requestJson };\n}\n',
+    ),
+    kept_commonjs(
+        "module-guard-member",
+        CJS_CLIENT
+        + 'if (typeof module !== "undefined" && module.exports) {\n  exports.requestJson = requestJson;\n}\n',
+    ),
+    kept_commonjs(
+        "module-guard-reading-exports",
+        CJS_CLIENT + 'if (typeof module !== "undefined" && module.exports) {\n  module.exports = { requestJson };\n}\n',
+    ),
+    # A builder that normalises its parameter and leaves this argument as it is.
+    kept(
+        "param-or-empty",
+        'const u = (p) => {\n  p = p || "";\n  return `/api/${p}`;\n};\n/*call*/fetch(u("items"));',
+    ),
+    kept(
+        "param-slash-already-there",
+        'const u = (p) => {\n  if (!p.startsWith("/")) p = "/" + p;\n  return `/api${p}`;\n};\n/*call*/fetch(u("/items"));',
+    ),
+]
+
+
+def cases() -> list[Case]:
+    return [*_table(), *OTHER_WRITES, *PARAMS, *CLIENT_CALLS, *EXPORT_CASES, *LIMITS, *KEPT]
+
+
+FALSE_ROW = "a row for a request that does not happen"
+SILENT = "a request with neither a row nor a diagnostic at the call"
+NOT_KEPT = "a kept case without exactly its rows"
+
+
+def expected_violations() -> list[tuple[str, str, list[str]]]:
+    """``(kind, cause, case names)``, one group per cause, so that the fix of a cause removes exactly its group."""
+    first = {name: next(iter(target.reads)) for name, target in TARGETS.items()}
+    # The method of an init object written under its own name already reads UNKNOWN, but for `Object["assign"]`.
+    values = [name for name in TARGETS if name != "method"]
+    own_name = [
+        "method assign-bracket same whole",
+        "method assign same member",
+        "method assign same destructured",
+        *(f"{t} {w} same {first[t]}" for t, w in product(values, WRITES) if w != "replaced-parent"),
+        "nested replaced-parent same member",
+        "endpoints assign same template",
+        "endpoints assign same destructured",
+        "endpoints assign same spread",
+        "nested assign same template",
+        "builder assign same member",
+        "builder assign same destructured",
+        "written value-read-into-another-object",
+    ]
+    other_names = [
+        *(
+            f"{t} assign {path} {first[t]}"
+            for t, path in product(TARGETS, [*LOCAL_PATHS, *IMPORTED_PATHS])
+            if path != "same"
+        ),
+        "written param-object",
+        "written setter-called",
+    ]
+
+    def clients(*names: str, callers: tuple[str, ...] = ("headers", "method")) -> list[str]:
+        return [f"client {name} {caller}" for name, caller in product(names, callers)]
+
+    fills = (
+        "method-or-default",
+        "method-or-default-beside-a-literal",
+        "method-if-none",
+        "method-or-assigned",
+        "method-nullish-assigned",
+    )
+    return [
+        (FALSE_ROW, "a write under the object's own name leaves the member read as it was set", own_name),
+        (FALSE_ROW, "a write through another name of the object, or by a function handed it, is not seen", other_names),
+        (
+            FALSE_ROW,
+            "a function read from a member is the one set, though another replaces it",
+            [f"function-member {name}" for name in ("replaced-object", "written", "written-over-a-method")],
+        ),
+        (
+            FALSE_ROW,
+            "a member written on an instance client leaves its calls read as requests",
+            ["instance-member written-here", "instance-member written-by-another-file"],
+        ),
+        (
+            FALSE_ROW,
+            "a client writes the init object it is handed, and its caller's method is read without that write",
+            [
+                *clients("putInit", "putArgs", "putAlias", "putCallee", "putObjAssign"),
+                *clients("putIfNone", callers=("headers",)),
+                *clients("putDeclared", callers=("method",)),
+            ],
+        ),
+        (
+            FALSE_ROW,
+            "a client requests with a copy of its init, or a method beside it, and reads as passing it on",
+            [
+                *clients("putAssign", "putCopy", "putForced", "putChain"),
+                *clients("putLate", callers=("headers",)),
+                *clients("putDeclaredCopy", callers=("method",)),
+            ],
+        ),
+        (
+            FALSE_ROW,
+            "a CommonJS export is read as the client though loading its file does not leave the client in it",
+            [case.name for case in EXPORT_CASES if not case.requests],
+        ),
+        (
+            FALSE_ROW,
+            "a builder's parameter that the function assigns is read as the argument",
+            [case.name for case in PARAMS],
+        ),
+        (NOT_KEPT, "a fallback for a member the object may lack reads as UNKNOWN", [f"kept {n}" for n in fills]),
+        # The rest are limits that stay.
+        (
+            FALSE_ROW,
+            "limit: a write through a container, a return value, a class, a destructured or rest parameter, a "
+            "callback or a variable assigned later is not followed",
+            [case.name for case in LIMITS if case.name not in ("limit eval", "limit replaced-global-fetch")],
+        ),
+        (FALSE_ROW, "limit: a write by `eval` is not read", ["limit eval"]),
+        (FALSE_ROW, "limit: a replaced global `fetch` is still read as `fetch`", ["limit replaced-global-fetch"]),
+        (NOT_KEPT, "limit: a frozen object's members are not read", ["kept frozen-endpoints"]),
+        (
+            NOT_KEPT,
+            "limit: a whole `module.exports` under a test that also reads `module.exports` gives no row",
+            ["kept module-guard-reading-exports"],
+        ),
+    ]
+
+
+DRIVER = """\
+const { pathToFileURL } = require("node:url");
+let input = "";
+process.stdin.on("data", (chunk) => (input += chunk));
+process.stdin.on("end", async () => {
+  const requests = {};
+  const errors = {};
+  let made;
+  const stub = async (url, init) => {
+    made.push([init?.method ?? "GET", String(url)]);
+    return { json: async () => ({}) };
+  };
+  for (const [id, file] of JSON.parse(input)) {
+    made = requests[id] = [];
+    globalThis.fetch = stub;
+    try {
+      await import(pathToFileURL(file).href);
+    } catch (error) {
+      errors[id] = String(error);
+    }
+    await new Promise((done) => setTimeout(done, 0));
+  }
+  process.stdout.write(JSON.stringify({ requests, errors }));
+});
+"""
+
+
+@dataclass
+class Result:
+    cases: list[Case]
+    violations: dict[str, str]
+    shown: dict[str, str]
+    errors: dict[str, str]
+    requested: set[str]
+
+
+@dataclass(frozen=True)
+class Row:
+    line: tuple[str, int]
+    method: str
+    parts: tuple[dict, ...]
+
+    @property
+    def url(self) -> str:
+        return "".join(p["text"] if "text" in p else "{" + p["expr"] + "}" for p in self.parts)
+
+    def may_be(self, url: str) -> bool:
+        pattern = "".join(re.escape(p["text"]) if "text" in p else "[^?#]*" for p in self.parts)
+        return re.fullmatch(pattern, url) is not None
+
+
+def _marked(case: Case) -> tuple[str, int]:
+    found = [
+        (name, number)
+        for name, text in case.files.items()
+        for number, line in enumerate(text.split("\n"), 1)
+        if CALL in line
+    ]
+    assert len(found) == 1, (case.name, found)
+    return found[0]
+
+
+def _violation(case: Case, requests: set[tuple[str, str]], rows: list[Row], problems: list) -> str | None:
+    if case.kept:
+        exact = {(row.method, row.url) for row in rows} == requests
+        said = [p for p in problems if "(client_reference_not_called)" not in p.message]
+        return None if exact and not said else NOT_KEPT
+    unknown = {(p.file, p.line) for p in problems if p.kind == "unresolved_http_method"}
+
+    def is_request(row: Row, method: str, url: str) -> bool:
+        return (row.method == method or (row.method == "UNKNOWN" and row.line in unknown)) and row.may_be(url)
+
+    if any(not any(is_request(row, *request) for request in requests) for row in rows):
+        return FALSE_ROW
+    file, line = _marked(case)
+    if any(p.is_diagnostic and p.file == file and p.line == line for p in problems):
+        return None
+    if any(not any(is_request(row, *request) for row in rows) for request in requests):
+        return SILENT
+    return None
+
+
+def run_oracle(root: Path, toolchain: ts_bridge.Toolchain) -> Result:
+    table = cases()
+    assert len({case.name for case in table}) == len(table)
+    tree = dict(LIBRARY)
+    for number, case in enumerate(table):
+        tree.update({f"cases/c{number}/{name}": text for name, text in case.files.items()})
+    repo = git_init(root / "repo")
+    write_tree(repo, tree)
+    scan = route_map.scan_frontend(repo, replace(JS_FRONTEND, clients=CLIENTS), toolchain)
+    assert isinstance(scan, route_map.FrontendScan), scan
+
+    driver = root / "driver.cjs"
+    driver.write_text(DRIVER, encoding="utf-8")
+    entries = [
+        (
+            f"c{number}",
+            str(repo / "frontend" / "cases" / f"c{number}" / ("use.ts" if "use.ts" in case.files else "use.js")),
+        )
+        for number, case in enumerate(table)
+    ]
+    proc = subprocess.run(
+        [*toolchain.runtime_argv(), str(driver)],
+        input=json.dumps(entries),
+        capture_output=True,
+        text=True,
+        cwd=root,
+        check=False,
+        timeout=300,
+    )
+    assert proc.returncode == 0, proc.stderr
+    ran = json.loads(proc.stdout)
+
+    def local(path: str) -> tuple[str, str]:
+        """``(c7, use.js)`` of ``frontend/cases/c7/use.js``; empty outside the cases."""
+        parts = path.split("/")
+        return (parts[2], parts[3]) if parts[1] == "cases" else ("", "")
+
+    rows: dict[str, list[Row]] = {}
+    for call in scan.calls:
+        key, name = local(call["file"])
+        rows.setdefault(key, []).extend(
+            Row((name, call["line"]), call["method"], tuple(url["parts"])) for url in call["urls"]
+        )
+    problems: dict[str, list] = {}
+    for problem in scan.problems:
+        key, name = local(problem.file or "frontend/-")
+        problems.setdefault(key, []).append(replace(problem, file=name))
+
+    violations: dict[str, str] = {}
+    shown: dict[str, str] = {}
+    errors: dict[str, str] = {}
+    requested: set[str] = set()
+    for number, case in enumerate(table):
+        key = f"c{number}"
+        requests = {(method, url) for method, url in ran["requests"][key]}
+        if requests:
+            requested.add(case.name)
+        if key in ran["errors"]:
+            errors[case.name] = ran["errors"][key]
+        kind = _violation(case, requests, rows.get(key, []), problems.get(key, []))
+        if kind is None:
+            continue
+        violations[case.name] = kind
+        shown[case.name] = "".join(
+            [f"--- {key}/{name}\n{text}" for name, text in case.files.items()]
+            + [f"requests: {sorted(requests)}\n"]
+            + [f"row {row.line}: {row.method} {row.url}\n" for row in rows.get(key, [])]
+            + [f"{p.kind} {p.file}:{p.line} {p.message}\n" for p in problems.get(key, [])]
+        )
+    return Result(table, violations, shown, errors, requested)
+
+
+def test_rows_agree_with_the_runtime(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    result = run_oracle(tmp_path_factory.mktemp("value-oracle"), typescript_toolchain)
+    # An export that was never defined throws where it is called; any other error is a broken case.
+    broken = {name: error for name, error in result.errors.items() if not error.startswith("TypeError")}
+    assert not broken
+    wrong = [case.name for case in result.cases if case.requests != (case.name in result.requested)]
+    assert not wrong, f"the runtime does not request what the case says: {wrong}"
+    listed = [(name, kind) for kind, _, names in expected_violations() for name in names]
+    expected = dict(listed)
+    assert len(expected) == len(listed), "a case is listed under two causes"
+    new = {name: kind for name, kind in result.violations.items() if expected.get(name) != kind}
+    gone = sorted(set(expected) - set(result.violations))
+    shown = "\n".join(f"{name}: {kind}\n{result.shown[name]}" for name, kind in list(new.items())[:12])
+    assert not new and not gone, (
+        f"{len(gone)} expected but gone, take them off the list: {gone}\n"
+        f"{len(new)} new violations: {sorted(new)}\n{shown}"
+    )

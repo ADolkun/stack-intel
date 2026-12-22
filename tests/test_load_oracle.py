@@ -92,6 +92,15 @@ EXPORTS = {
         "exports.requestJson = undefined;\nexports.default = undefined;",
         "exports-voided": "exports.requestJson = requestJson;\nexports.default = requestJson;\n"
         "exports.requestJson = void 0;\nexports.default = void 0;",
+        # As `tsc` emits a placeholder before the value, which a later statement takes back.
+        "void-after-value": "exports.requestJson = void 0;\nexports.default = void 0;\n"
+        "exports.requestJson = requestJson;\nexports.default = requestJson;\n"
+        "exports.requestJson = void 0;\nexports.default = void 0;",
+        "written-twice": "exports.requestJson = requestJson;\nexports.default = requestJson;\n"
+        "exports.requestJson = () => {};\nexports.default = () => {};",
+        "untaken-branch": "if (globalThis.nothing) {\n  exports.requestJson = requestJson;\n  exports.default = requestJson;\n}",
+        "never-run": "exports.start = () => {\n  exports.requestJson = requestJson;\n  exports.default = requestJson;\n};",
+        "module-guard": f'if (typeof module !== "undefined") {{\n  module.exports = {LITERAL};\n}}',
     }.items()
 }
 EXPORTS["let-rewritten"] = (
@@ -141,6 +150,27 @@ SELF_CALLS = {
             "exports.requestJson",
         ),
     )
+}
+
+# `api.js` exports the client under another name, or as itself for the caller to name.
+RENAMED_EXPORTS = {"renamed": CLIENT + "exports.send = requestJson;", "renamed-whole": EXPORTS["bare-function"]}
+RENAMED_USES = {
+    "renamed": {
+        "send-member": "{mark}\n{x}.send({url});",
+        "send-destructured": "const {{ send }} = {x};\n{mark}\nsend({url});",
+        "send-held": "const held = {x};\n{mark}\nheld.send({url});",
+    },
+    "renamed-whole": {
+        "whole-inline": "{mark}\n{x}({url});",
+        "whole-held": "const send = {x};\n{mark}\nsend({url});",
+    },
+}
+
+# `api.js` exports by name the namespace of `users.js`, whose `default` is the client.
+NAMESPACE = 'import * as users from "./users.js";\nexport { users };'
+NAMESPACE_EXPORTS = {
+    "cjs-default-namespace": CLIENT + "exports.default = requestJson;",
+    "esm-default-namespace": 'import { requestJson } from "../../lib/request-json.js";\nexport default requestJson;',
 }
 
 # `api.js` offers the instance client, as `http`, as `default`, or as itself.
@@ -209,6 +239,11 @@ STATIC_LOADS = {
     "import-named": Load("requestJson", 'import { requestJson } from "./api.js";', esm=True),
     "import-default": Load("f", 'import f from "./api.js";', esm=True),
 }
+# The same for the one name a renamed export or a namespace export adds.
+NAMED_LOADS = {
+    "import-send": Load("send", 'import { send } from "./api.js";', esm=True),
+    "import-users": Load("users", 'import { users } from "./api.js";', esm=True),
+}
 CALL_USES = {"call": "{mark}\n{x}({url});"}
 
 USES = {
@@ -220,6 +255,10 @@ USES = {
     "held-default": "const held = {x};\n{mark}\nheld.default({url});",
     "holder": "const box = {{}};\nbox.api = {x};\n{mark}\nbox.api.requestJson({url});",
     "let-rewritten": "let {{ requestJson }} = {x};\nrequestJson = fake;\n{mark}\nrequestJson({url});",
+}
+NAMESPACE_USES = {
+    "namespace-by-name": "const {{ users }} = {x};\n{mark}\nusers.default({url});",
+    "namespace-member": "{mark}\n{x}.users.default({url});",
 }
 
 # Each runs on `const c = <load>`, before the call.
@@ -259,8 +298,15 @@ UNFOLLOWED_WRITES = {
     "patched": "const patch = (module) => {{\n  module.requestJson = fake;\n}};\npatch(c);",
     "eval": 'eval("c.requestJson = fake");',
     "other-file": 'require("./patch.js");',
+    "other-file-destructured": 'require("./patch.js");',
+    "other-file-assign": 'require("./patch.js");',
 }
-PATCH = 'require("./api.js").requestJson = () => {};\n'
+# The `patch.js` of each write another file makes.
+PATCHES = {
+    "other-file": 'require("./api.js").requestJson = () => {};\n',
+    "other-file-destructured": '[require("./api.js").requestJson] = [() => {}];\n',
+    "other-file-assign": 'Object.assign(require("./api.js"), { requestJson: () => {} });\n',
+}
 
 
 @dataclass(frozen=True)
@@ -275,7 +321,7 @@ class Case:
         return f"{self.export} {self.load} {self.use}" + (f" {self.write}" if self.write else "")
 
     def files(self, number: int) -> dict[str, str]:
-        load = {**LOADS, **STATIC_LOADS}[self.load]
+        load = {**LOADS, **STATIC_LOADS, **NAMED_LOADS}[self.load]
         url = f'"/api/c{number}"'
         mark = f'globalThis.reached("c{number}");'
         x = load.expr
@@ -289,8 +335,10 @@ class Case:
             api = CLIENT + OTHER_FN + SELF_CALLS[self.export].format(url=url, mark=mark)
             use = f"{x}.run();"
         else:
-            api = {**EXPORTS, **INSTANCE_EXPORTS}[self.export]
-            uses = {**USES, **INSTANCE_USES, **CALL_USES}
+            namespaces = dict.fromkeys(NAMESPACE_EXPORTS, NAMESPACE)
+            api = {**EXPORTS, **RENAMED_EXPORTS, **INSTANCE_EXPORTS, **namespaces}[self.export]
+            uses = {**USES, **INSTANCE_USES, **CALL_USES, **NAMESPACE_USES}
+            uses |= RENAMED_USES["renamed"] | RENAMED_USES["renamed-whole"]
             use = "" if self.write in CLOSURE_WRITES else uses[self.use].format(x=x, url=url, mark=mark)
         # Without module syntax TypeScript reads a file as a global script, whose names collide across cases.
         head, foot = ("export {};\n", "") if load.esm else ("", "module.exports = {};\n")
@@ -302,8 +350,10 @@ class Case:
         }
         if self.load == "passed-on":
             files["helper.js"] = HELPER
-        if self.write == "other-file":
-            files["patch.js"] = PATCH
+        if self.write in PATCHES:
+            files["patch.js"] = PATCHES[self.write]
+        if self.export in NAMESPACE_EXPORTS:
+            files["users.js"] = NAMESPACE_EXPORTS[self.export] + "\n"
         return files
 
 
@@ -327,6 +377,16 @@ def cases() -> list[Case]:
             Case(e, "require", "member", write)
             for e, write in product(("literal", "exports-members"), UNFOLLOWED_WRITES)
         ),
+        *(Case(e, "require", "destructured", write) for e, write in product(("literal", "exports-members"), PATCHES)),
+        *(
+            Case(e, load, use)
+            for e, uses in RENAMED_USES.items()
+            for load, use in product(("require", "alias", "import", "namespace"), uses)
+        ),
+        Case("renamed", "import-send", "call"),
+        Case("renamed-whole", "import-default", "call"),
+        *(Case(e, load, use) for e, load, use in product(NAMESPACE_EXPORTS, ("require", "import"), NAMESPACE_USES)),
+        *(Case(e, "import-users", "default") for e in NAMESPACE_EXPORTS),
         *(Case(e, load, "member") for e, load in product(SELF_CALLS, ("require", "alias", "import"))),
         *(Case(e, load, "call") for e, load in product(EXPORTS, STATIC_LOADS)),
         *(
@@ -371,8 +431,16 @@ OBJECT_EXPORTS = (
     "exports-chain",
     "freeze",
     "iife",
+    "module-guard",
     "spread",
     "spread-beside",
+)
+# The loads and uses that give a row today for an export the file never leaves the client in; a named import of an
+# export written twice is reported.
+REPLACED_EXPORT_READS = (
+    (("require",), tuple(use for use in USES if use != "let-rewritten")),
+    (("import",), ("member", "destructured", "held")),
+    (("namespace",), ("member", "destructured", "held", "holder")),
 )
 
 # A module with `import` in it types a holder's member from the assignment, which gives no row, as on main.
@@ -392,8 +460,65 @@ def expected_violations() -> dict[str, tuple[str, str]]:
     groups = [
         (
             FALSE_ROW,
-            "a write the analysis does not follow",
-            (("literal", "exports-members"), ("require",), ("member",), UNFOLLOWED_WRITES),
+            "a write through another name of the object, or by a function handed it, is not followed",
+            (("literal", "exports-members"), ("require",), ("member",), ("other-name", "indirect-assign", "patched")),
+        ),
+        (
+            FALSE_ROW,
+            "another file writes the export, which is read as a member",
+            (("literal", "exports-members"), ("require",), ("member",), PATCHES),
+        ),
+        (
+            FALSE_ROW,
+            "another file writes the export, which is read by name",
+            (("exports-members",), ("require",), ("destructured",), PATCHES),
+        ),
+        (
+            FALSE_ROW,
+            "limit: a write by `eval` is not read",
+            (("literal", "exports-members"), ("require",), ("member",), ("eval",)),
+        ),
+        *(
+            (
+                FALSE_ROW,
+                "the export is defined only where loading the file does not run it",
+                (("never-run", "untaken-branch"), *reads),
+            )
+            for reads in (*REPLACED_EXPORT_READS, (("import-named",), ("call",)))
+        ),
+        *(
+            (FALSE_ROW, "a later assignment replaces the export that holds the client", (("written-twice",), *reads))
+            for reads in REPLACED_EXPORT_READS
+        ),
+        (
+            SILENT,
+            "a client a CommonJS file exports under another name is not followed",
+            (("renamed",), ("require", "alias", "import", "namespace"), RENAMED_USES["renamed"]),
+        ),
+        (
+            SILENT,
+            "a client a CommonJS file exports under another name is not followed",
+            (("renamed",), ("import-send",), ("call",)),
+        ),
+        (
+            SILENT,
+            "a client a CommonJS file exports under another name is not followed",
+            (("renamed-whole",), ("require", "alias"), RENAMED_USES["renamed-whole"]),
+        ),
+        (
+            FALSE_ROW,
+            "the `default` of a CommonJS module without `__esModule` is read through a namespace exported by name",
+            (("cjs-default-namespace",), ("require",), ("namespace-by-name",)),
+        ),
+        (
+            FALSE_ROW,
+            "the `default` of a CommonJS module without `__esModule` is read through a namespace exported by name",
+            (("cjs-default-namespace",), ("import-users",), ("default",)),
+        ),
+        (
+            SILENT,
+            "a namespace destructured from the result of `import()` gets neither a row nor a diagnostic",
+            (("esm-default-namespace",), ("import",), ("namespace-by-name",)),
         ),
         (SILENT, unproven, (("literal", "whole"), loads, DEFAULT_USES)),
         (SILENT, unproven, (OBJECT_EXPORTS, ("alias",), DEFAULT_USES)),
@@ -423,7 +548,7 @@ def expected_violations() -> dict[str, tuple[str, str]]:
         (
             FALSE_ROW,
             "member access follows the client's value, though its module later sets the name to `void 0`",
-            (("exports-voided",), ("require", "namespace"), ("member", "held", "holder")),
+            (("exports-voided", "void-after-value"), ("require", "namespace"), ("member", "held", "holder")),
         ),
         (
             SILENT,
@@ -583,10 +708,10 @@ def test_rows_agree_with_the_runtime(
     expected = {name: kind for name, (kind, _) in expected_violations().items()}
     new = {name: kind for name, kind in result.violations.items() if expected.get(name) != kind}
     shown = "\n".join(f"{name}: {kind}\n{result.files[name]}" for name, kind in list(new.items())[:12])
-    # A runtime that does not make the fetch cannot show that a silent one is fixed.
+    # A runtime that does not reach the call, or does not make the fetch, cannot show that a case is fixed.
     gone = sorted(
         name
-        for name in set(expected) - set(result.violations) - result.hidden
+        for name in set(expected) - set(result.violations) - result.hidden - set(result.skipped)
         if expected[name] != SILENT or name in result.fetched
     )
     assert not new, f"{len(new)} cases:\n{shown}"

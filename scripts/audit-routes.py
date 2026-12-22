@@ -1,0 +1,316 @@
+# /// script
+# requires-python = ">=3.14"
+# dependencies = []
+# ///
+"""Compare the route analysis of two stack-intel revisions over real frontends.
+
+Scans every repository of a corpus with each revision and pairs the call rows (file, line, client and URL), the
+diagnostics and the wrappers ``init`` would propose. Both sides read the same clients: the repository's own
+``[[frontend.clients]]``, else ``fetch``, an ``axios`` instance, and the clients and wrappers that base's ``init``
+finds. The corpus, the revisions and the clones are those of ``audit-verdicts.py``, beside this script.
+
+Exit status: 1 when a row was lost, a method became ``UNKNOWN`` or a diagnostic is new, 2 when a repository could
+not be scanned or the audit itself failed, 0 otherwise.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import sys
+import time
+import traceback
+from collections import Counter
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+def _load_verdicts() -> Any:
+    spec = importlib.util.spec_from_file_location(
+        "audit_routes_verdicts", Path(__file__).with_name("audit-verdicts.py")
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+verdicts = _load_verdicts()
+
+# Runs inside a revision's environment. The second argument is the clients to scan with, or null for base, which
+# chooses them for both sides.
+DRIVER = """\
+import dataclasses, json, sys, time
+from pathlib import Path
+from stack_intel import provision, route_map, shape_frontend
+from stack_intel.config import ClientSpec, load_config, parse_config
+from stack_intel.repo_files import list_repo_files
+from stack_intel.repo_shape import Survey
+
+repo, given = Path(sys.argv[1]), json.loads(sys.argv[2])
+config = load_config(repo).frontend if (repo / ".stack-intel/config.toml").is_file() else None
+frontend = config or parse_config('[frontend]\\nroot = "."\\n').require_frontend()
+toolchain = provision.find_toolchain(repo, frontend_root=frontend.root)
+
+
+def scan(clients, propose=False):
+    result = route_map.scan_frontend(
+        repo, dataclasses.replace(frontend, clients=tuple(clients)), toolchain, propose_wrappers=propose
+    )
+    if isinstance(result, route_map.FrontendUnavailable):
+        sys.exit(result.message)
+    return result
+
+
+start = list(frontend.clients)
+if not start:
+    found = shape_frontend._found_clients(Survey(repo, list_repo_files(repo)), frontend)
+    plain = [
+        ClientSpec(kind="global", name="fetch", url_arg=0, init_arg=1),
+        ClientSpec(kind="instance", package="axios", export="default"),
+    ]
+    start = list(dict.fromkeys(plain + [
+        client.spec for client in found
+        if client.spec is not None and client.spec.kind != "global" and client.spec.package != "axios"
+    ]))
+wrappers = scan(start, propose=True).wrappers
+if given is not None:
+    clients = [ClientSpec(**client) for client in given]
+elif frontend.clients:
+    clients = start
+else:
+    clients = list(dict.fromkeys(start + [
+        ClientSpec(
+            kind="method" if w.member else "call", module=w.module, export=w.export, member=w.member,
+            url_arg=w.url_arg, init_arg=w.init_arg, default_method=w.default_method, base_path=w.base_path,
+        )
+        for w in wrappers
+    ]))
+started = time.monotonic()
+result = scan(clients)
+seconds = time.monotonic() - started
+
+
+def url(variant):
+    return "".join(part["text"] if "text" in part else "{" + part["expr"] + "}" for part in variant["parts"])
+
+
+json.dump({
+    "seconds": round(seconds, 2),
+    "clients": [dataclasses.asdict(client) for client in clients],
+    "wrappers": [
+        f"{w.module} {w.export}{'.' + w.member if w.member else ''} (url_arg {w.url_arg}, init_arg {w.init_arg}, "
+        f"default {w.default_method}{', base ' + w.base_path if w.base_path else ''})"
+        for w in wrappers
+    ],
+    "rows": [
+        [c["file"], c["line"], c["client"] or "", c["method"], url(v)] for c in result.calls for v in c["urls"]
+    ],
+    "diagnostics": [[p.file or "", p.line or 0, p.kind, p.message] for p in result.problems if p.is_diagnostic],
+}, sys.stdout)
+"""
+
+
+@dataclass
+class RepoResult:
+    entry: Any
+    commit: str = ""
+    error: str | None = None
+    runs: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+@dataclass
+class Comparison:
+    """What differs between one repository's two runs, each item as the text the report prints."""
+
+    lost: list[str] = field(default_factory=list)
+    gained: list[str] = field(default_factory=list)
+    changed: list[str] = field(default_factory=list)
+    unknown: list[str] = field(default_factory=list)  # the changed methods that became UNKNOWN
+    new: list[str] = field(default_factory=list)
+    gone: list[str] = field(default_factory=list)
+    reworded: list[str] = field(default_factory=list)
+    unproposed: list[str] = field(default_factory=list)
+
+    @property
+    def regressed(self) -> bool:
+        return bool(self.lost or self.unknown or self.new)
+
+
+def _paired[K](
+    base: Sequence[tuple[K, str]], head: Sequence[tuple[K, str]]
+) -> tuple[list[tuple[K, str, str]], list[tuple[K, str]], list[tuple[K, str]]]:
+    """``(site, value)`` items as ``(changed, removed, added)``: at one site, a value only base has and one only
+    head has are one change from the first to the second."""
+    before, after = Counter(base), Counter(head)
+    removed, added = sorted((before - after).elements()), sorted((after - before).elements())
+    changed = []
+    for site, value in list(removed):
+        match = next((item for item in added if item[0] == site), None)
+        if match is not None:
+            added.remove(match)
+            removed.remove((site, value))
+            changed.append((site, value, match[1]))
+    return changed, removed, added
+
+
+def compare(base: dict[str, Any], head: dict[str, Any]) -> Comparison:
+    def rows(run: dict[str, Any]) -> list[tuple[tuple[str, int, str, str], str]]:
+        return [((file, line, client, url), method) for file, line, client, method, url in run["rows"]]
+
+    def diagnostics(run: dict[str, Any]) -> list[tuple[tuple[str, int, str], str]]:
+        return [((file, line, kind), message) for file, line, kind, message in run["diagnostics"]]
+
+    def row(site: tuple[str, int, str, str], method: str) -> str:
+        file, line, client, url = site
+        return f"{file}:{line}  {method} {url}  ({client})"
+
+    def said(site: tuple[str, int, str], message: str) -> str:
+        return f"{site[2]}  {message}"
+
+    out = Comparison()
+    methods, lost, gained = _paired(rows(base), rows(head))
+    out.lost = [row(*item) for item in lost]
+    out.gained = [row(*item) for item in gained]
+    for (file, line, client, url), before, after in methods:
+        text = f"{file}:{line}  {url}  ({client})  {before} -> {after}"
+        out.changed.append(text)
+        if after == "UNKNOWN":
+            out.unknown.append(text)
+    reworded, gone, new = _paired(diagnostics(base), diagnostics(head))
+    out.new = [said(*item) for item in new]
+    out.gone = [said(*item) for item in gone]
+    out.reworded = [f"{said(site, before)}\n      -> {after}" for site, before, after in reworded]
+    out.unproposed = sorted((Counter(base["wrappers"]) - Counter(head["wrappers"])).elements())
+    return out
+
+
+SECTIONS = (
+    ("rows lost", "lost"),
+    ("rows gained", "gained"),
+    ("methods changed", "changed"),
+    ("new diagnostics", "new"),
+    ("gone diagnostics", "gone"),
+    ("reworded diagnostics", "reworded"),
+    ("wrappers no longer proposed", "unproposed"),
+)
+
+
+def report(results: Sequence[RepoResult], sides: Sequence[Any], seconds: float) -> tuple[dict[str, Any], str, int]:
+    """(the JSON comparison, the text report, the exit status)."""
+    scanned = [(r, compare(r.runs["base"], r.runs["head"])) for r in results if r.error is None]
+    failed = [r for r in results if r.error is not None]
+
+    def where(r: RepoResult) -> str:
+        return f"{r.entry.name}@{r.commit[:12]}"
+
+    rows = {side: sum(len(r.runs[side]["rows"]) for r, _ in scanned) for side in ("base", "head")}
+    lines = [
+        f"base {sides[0].spec} ({sides[0].sha}), head {sides[1].spec} ({sides[1].sha})",
+        f"{len(scanned)} of {len(results)} repositories scanned, rows {rows['base']} -> {rows['head']}, {seconds:.0f}s",
+    ]
+    for title, name in SECTIONS:
+        found = [(r, item) for r, comparison in scanned for item in getattr(comparison, name)]
+        lines += ["", f"{title}: {len(found)}", *(f"  {where(r)}  {item}" for r, item in found)]
+    lines += ["", "scan seconds, base -> head:"]
+    lines += (f"  {where(r)}  {r.runs['base']['seconds']} -> {r.runs['head']['seconds']}" for r, _ in scanned)
+    if failed:
+        lines += ["", "could not scan:", *(f"  {r.entry.name}: {r.error}" for r in failed)]
+
+    payload = {
+        "base": {"spec": sides[0].spec, "sha": sides[0].sha},
+        "head": {"spec": sides[1].spec, "sha": sides[1].sha},
+        "seconds": round(seconds, 1),
+        "repos": [
+            {"source": r.entry.source, "name": r.entry.name, "commit": r.commit, "error": r.error, "runs": r.runs}
+            | ({name: getattr(comparison, name) for _, name in SECTIONS} if comparison is not None else {})
+            for r, comparison in [*scanned, *((r, None) for r in failed)]
+        ],
+    }
+    status = 1 if any(c.regressed for _, c in scanned) else 2 if failed else 0
+    return payload, "\n".join(lines), status
+
+
+def run_side(side: Any, clone: Path, clients: list[dict[str, Any]] | None) -> dict[str, Any]:
+    # -I keeps the clone (the working directory) off sys.path.
+    argv = [side.python, "-I", "-c", DRIVER, clone, json.dumps(clients)]
+    return json.loads(verdicts._run(argv, cwd=clone))
+
+
+def audit_repo(entry: Any, sides: Sequence[Any], work: Path) -> RepoResult:
+    result = RepoResult(entry)
+    try:
+        clone, result.commit = verdicts.prepare_clone(entry, work / "repos")
+        base, head = sides
+        result.runs["base"] = run_side(base, clone, None)
+        result.runs["head"] = run_side(head, clone, result.runs["base"]["clients"])
+    except verdicts.AuditError as exc:
+        result.error = str(exc)
+    except Exception as exc:
+        result.error = "".join(traceback.format_exception(exc)).strip()
+    return result
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    try:
+        return _audit(argv)
+    except Exception:
+        traceback.print_exc()
+        return 2
+
+
+def _audit(argv: Sequence[str] | None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--base", required=True, help="a stack-intel checkout directory, or a revision of this one")
+    parser.add_argument("--head", required=True, help="a stack-intel checkout directory, or a revision of this one")
+    parser.add_argument("--corpus", required=True, type=Path, help="one repository (URL or path) and commit per line")
+    parser.add_argument(
+        "--work", type=Path, default=verdicts.DEFAULT_WORK, help=f"clones (default: {verdicts.DEFAULT_WORK})"
+    )
+    parser.add_argument("--jobs", type=int, default=4, help="repositories scanned at once (default: 4)")
+    parser.add_argument("--json", type=Path, help="write the full comparison here")
+    args = parser.parse_args(argv)
+
+    started = time.monotonic()
+    work = args.work.expanduser().resolve()
+    try:
+        entries = verdicts.parse_corpus(args.corpus.read_text(), str(args.corpus))
+    except (OSError, verdicts.AuditError) as exc:
+        print(f"audit-routes: {exc}", file=sys.stderr)
+        return 2
+    for sub in ("repos", "revisions"):
+        (work / sub).mkdir(parents=True, exist_ok=True)
+
+    made: dict[str, Any] = {}
+    try:
+        try:
+            sides = [
+                verdicts.prepare_side(label, spec, work / "revisions", made)
+                for label, spec in (("base", args.base), ("head", args.head))
+            ]
+        except verdicts.AuditError as exc:
+            print(f"audit-routes: {exc}", file=sys.stderr)
+            return 2
+        with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+            results = list(pool.map(lambda e: audit_repo(e, sides, work), entries))
+    finally:
+        for side in made.values():
+            if not verdicts._run_ok(
+                ["git", "-C", verdicts.SCRIPT_REPO, "worktree", "remove", "--force", side.checkout]
+            ):
+                print(f"audit-routes: could not remove the worktree {side.checkout}", file=sys.stderr)
+
+    payload, text, status = report(results, sides, time.monotonic() - started)
+    print(text)
+    if args.json is not None:
+        args.json.write_text(json.dumps(payload, indent=1) + "\n")
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

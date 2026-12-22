@@ -61,6 +61,10 @@ esm-default namespace held-default
 esm-default require default
 esm-default require destructured-default
 esm-default require held-default
+esm-default-namespace import namespace-member
+esm-default-namespace import-users default
+esm-default-namespace require namespace-by-name
+esm-default-namespace require namespace-member
 exports-members create destructured assign-unrelated
 exports-members create destructured assigned-unrelated
 exports-members create destructured define-unrelated
@@ -152,6 +156,14 @@ literal require member assigned-unrelated
 literal require member define-unrelated
 literal require member property-of-client
 literal require member prototype
+module-guard import-named call
+module-guard namespace held
+module-guard namespace holder
+module-guard namespace member
+module-guard require destructured
+module-guard require held
+module-guard require holder
+module-guard require member
 reexport-member import destructured
 reexport-member import held
 reexport-member import member
@@ -164,6 +176,7 @@ reexport-member require destructured-default
 reexport-member require held
 reexport-member require held-default
 reexport-member require member
+renamed-whole import-default call
 self-crossed alias member
 self-crossed import member
 self-crossed require member
