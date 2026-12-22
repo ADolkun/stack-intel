@@ -1368,10 +1368,11 @@ class RoutesAnalyzer {
     const path = own || read.path;
     if (path.length !== 1) return false;
     const [member] = path;
+    const same = (written) => written === null || member === null || written === member;
     const facts = this.fileFacts(read.root.getSourceFile());
-    if (own) return facts.ownWrites.filter((written) => written === null || member === null || written === member).length > 1;
+    if (own) return facts.ownWrites.filter(same).length > 1;
     const writes = facts.writes.get(read.root.text);
-    if (!writes || !(await this.moduleOf(read.root, 0))) return false;
+    if (!writes?.some((write) => same(write.member)) || !(await this.moduleOf(read.root, 0))) return false;
     const members = (await this.writtenByDeclaration(writes)).get(await this.rawDeclOf(read.root));
     return Boolean(members) && (member === null || members.has(null) || members.has(member));
   }
