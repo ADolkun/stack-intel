@@ -662,6 +662,84 @@ def test_an_instance_whose_calls_all_fail_leaves_every_client_out(with_toolchain
     assert reason.startswith("api = axios.create(…): none of its 10 calls matches a route, and an instance")
 
 
+def unread_method(count: int) -> str:
+    return "".join(f'export const list{n} = () => fetch("/items", {{ method: window.name }});\n' for n in range(count))
+
+
+def possible_match(count: int) -> str:
+    return "".join(f"export const get{n} = () => fetch(`/${{window.name}}`);\n" for n in range(count))
+
+
+NO_ROUTE = 'export const gone = () => fetch("/nothing/here");\n'
+
+
+@pytest.mark.parametrize(
+    ("source", "said"),
+    [
+        (
+            unread_method(1),
+            "none of its 1 call matches a route for certain "
+            "(init cannot read the method of 1 that reaches a route's path)",
+        ),
+        (
+            unread_method(2),
+            "none of its 2 calls matches a route for certain "
+            "(init cannot read the method of 2 that reach a route's path)",
+        ),
+    ],
+    ids=["one", "two"],
+)
+def test_a_client_dropped_for_an_unknown_method_says_so(with_toolchain: Path, source: str, said: str) -> None:
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
+    reason, notes = left_out_clients(repo)
+    assert reason == "no client's calls match a backend route for certain"
+    assert notes[-1] == f"fetch dropped: {said}"
+
+
+@pytest.mark.parametrize(
+    ("source", "said"),
+    [
+        (possible_match(1), "none of its 1 call matches a route for certain (1 may match)"),
+        (possible_match(2) + NO_ROUTE, "none of its 3 calls matches a route for certain (2 may match)"),
+        (
+            unread_method(1) + possible_match(1) + NO_ROUTE,
+            "none of its 3 calls matches a route for certain "
+            "(init cannot read the method of 1 that reaches a route's path; 1 more may match)",
+        ),
+    ],
+    ids=["one", "two-of-three", "beside-an-unknown-method"],
+)
+def test_a_client_dropped_for_a_possible_match_says_so(with_toolchain: Path, source: str, said: str) -> None:
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
+    reason, notes = left_out_clients(repo)
+    assert reason == "no client's calls match a backend route for certain"
+    assert notes[-1] == f"fetch dropped: {said}"
+
+
+def test_a_wrapper_left_out_for_an_unknown_method_says_so(with_toolchain: Path) -> None:
+    api = "export const apiJson = (path: string, init?: RequestInit) => fetch(path, init);\n"
+    calls = (
+        'import { apiJson } from "./api";\n\nexport const list = () => apiJson("/items", { method: window.name });\n'
+    )
+    files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api, "src/items.ts": calls})}
+    reason, _ = left_out_clients(committed_repo(with_toolchain / "repo", files))
+    assert reason == (
+        "apiJson: none of its 1 call matches a route for certain "
+        "(init cannot read the method of 1 that reaches a route's path), and a wrapper with calls is the "
+        "repository's own API client; dropping it would show the routes it reaches as unreached"
+    )
+
+
+def test_calls_on_a_catch_all_alone_are_counted_apart(with_toolchain: Path) -> None:
+    main = 'from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get("/{rest:path}")\ndef page():\n    return {}\n'
+    source = 'export const a = () => fetch("/a");\nexport const b = () => fetch("/b");\n'
+    files = {**backend_files(main), **frontend_files(**{"src/api.ts": source})}
+    _, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
+    assert notes[-1] == (
+        "fetch dropped: none of its 2 calls matches a route for certain (2 match only a catch-all or path parameters)"
+    )
+
+
 @pytest.mark.parametrize(
     ("files", "what"),
     [

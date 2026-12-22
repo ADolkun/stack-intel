@@ -886,7 +886,9 @@ class _Tally:
     """One client's calls in tracked files, by what the route tools would say of each: a route proves it
     (``exact``), it fetches a public file, it ``possible``-ly matches, it has no route but a gap in the
     analysis keeps that unconfirmed, or a claim that may be wrong (a match through a catch-all or path
-    parameters alone, or a confirmed call to nothing)."""
+    parameters alone, or a confirmed call to nothing). Two of these are counted again: ``unknown_method`` among the
+    ``possible``, whose method the analysis cannot read, and ``broad`` among the ``wrong``, which reach a
+    catch-all or path parameters."""
 
     calls: int = 0
     exact: int = 0
@@ -894,6 +896,8 @@ class _Tally:
     possible: int = 0
     unconfirmed: int = 0
     wrong: int = 0
+    unknown_method: int = 0
+    broad: int = 0
 
 
 def _proves(match: MatchRow) -> bool:
@@ -916,7 +920,7 @@ def _tallies(
         side = match["frontend"]
         matches.setdefault((side["file"], side["line"], side["method"], side["path"]), []).append(match)
     public = frontend.pages.public_dir
-    counts: dict[str, dict[str, int]] = {}
+    counts: dict[str, Counter[str]] = {}
     for row in result["frontend_calls"]:
         if row["file"] not in tracked:
             continue
@@ -933,9 +937,12 @@ def _tallies(
         else:
             confirmed = gaps.narrowed({"frontend_only": [path]}, {}).confirmed("frontend_only", 1)
             kind = "wrong" if confirmed else "unconfirmed"
-        tally = counts.setdefault(row["client"] or "", {"calls": 0})
-        tally["calls"] += 1
-        tally[kind] = tally.get(kind, 0) + 1
+        tally = counts.setdefault(row["client"] or "", Counter())
+        tally.update(("calls", kind))
+        if kind == "possible" and row["method"] == "UNKNOWN":
+            tally["unknown_method"] += 1
+        elif kind == "wrong" and found:
+            tally["broad"] += 1
     return {label: _Tally(**tally) for label, tally in counts.items()}
 
 
@@ -1003,6 +1010,20 @@ def _place(spec: ClientSpec, wrapper: route_map.Wrapper | None) -> str:
     if wrapper is not None:
         parts.append(f"via {' → '.join(wrapper.via)}")
     return f" ({', '.join(parts)})"
+
+
+def _reached(tally: _Tally) -> str:
+    """What to say of the calls that reach a route's path when none is proven, or ``""`` when no call does."""
+    said = []
+    if tally.unknown_method:
+        verb = "reaches" if tally.unknown_method == 1 else "reach"
+        said.append(f"init cannot read the method of {tally.unknown_method} that {verb} a route's path")
+    if maybe := tally.possible - tally.unknown_method:
+        said.append(f"{maybe}{' more' if tally.unknown_method else ''} may match")
+    if tally.broad:
+        verb = "matches" if tally.broad == 1 else "match"
+        said.append(f"{tally.broad} {verb} only a catch-all or path parameters")
+    return "; ".join(said)
 
 
 def _names(names: Iterable[str]) -> str:
@@ -1178,18 +1199,18 @@ def _clients_row(
             )
         if not tally.calls:
             dropped.append(f"{client.what}: no call of it found in tracked files, so init does not propose it")
-        elif not tally.exact and (spec.module is not None or spec.base_path):
-            own = "a wrapper" if wrapper is not None else "an instance"
-            return left_out(
-                f"{client.what}: none of its {_calls(tally.calls)} matches a route, and {own} with calls is "
-                "the repository's own API client; dropping it would show the routes it reaches as unreached",
-                *dropped,
-            )
         elif not tally.exact:
-            under = f" under base_path {spec.base_path}" if spec.base_path else ""
-            dropped.append(
-                f"{client.what} dropped: none of its {_calls(tally.calls)} matches a route{under}; {_PROXY_NOTE}"
-            )
+            unmatched = f"none of its {_calls(tally.calls)} matches a route"
+            if reached := _reached(tally):
+                unmatched += f" for certain ({reached})"
+            if spec.module is not None or spec.base_path:
+                own = "a wrapper" if wrapper is not None else "an instance"
+                return left_out(
+                    f"{client.what}: {unmatched}, and {own} with calls is the repository's own API client; "
+                    "dropping it would show the routes it reaches as unreached",
+                    *dropped,
+                )
+            dropped.append(f"{client.what} dropped: {unmatched}" + ("" if reached else f"; {_PROXY_NOTE}"))
         elif tally.wrong:
             return left_out(
                 f"{client.what}: {tally.wrong} of its {_calls(tally.calls)} would be reported as calls to nothing "
@@ -1214,7 +1235,8 @@ def _clients_row(
     )
     kept = [spec for spec in specs if spec in kept or spec in linked]
     if not kept:
-        return left_out("no client's calls match a backend route", *dropped)
+        certain = " for certain" if any(tally.possible for tally in tallies.values()) else ""
+        return left_out(f"no client's calls match a backend route{certain}", *dropped)
     shown = []
     for spec in kept:
         label = _label(spec)
