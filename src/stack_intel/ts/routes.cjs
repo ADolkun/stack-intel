@@ -217,6 +217,10 @@ function errorText(err) {
 
 const isWellFormed = (s) => s === wellFormed(s);
 
+// Where a reply names the first of several places, or reads one of several declarations of a name, "first" is by
+// path: nothing may follow from the order the request lists the files in.
+const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+
 async function run(ts, request) {
   const req = validate(request);
   const t0 = Date.now();
@@ -224,7 +228,8 @@ async function run(ts, request) {
   // The compiler takes requests as JSON, which cannot carry a lone surrogate,
   // so such a path stays out of the program (collectSources reports it).
   const readable = req.files.filter((f) => isWellFormed(f.path));
-  const { compiler, configReads } = await openCompiler(ts, { ...req, files: readable }, failures);
+  // The program orders by its files the declarations of one name: a global two scripts declare, a union's member.
+  const { compiler, configReads } = await openCompiler(ts, { ...req, files: [...readable].sort(byPath) }, failures);
   try {
     const tProgram = Date.now();
     const analyzer = new RoutesAnalyzer(ts, compiler, req, failures);
@@ -282,6 +287,7 @@ class RoutesAnalyzer {
     this.handledRefs = new Set(); // client identifiers that are the callee of a read call
     this.callSites = new Map(); // function node -> call and JSX sites, built on demand
     this.sources = []; // [{sf, path, isTest}]
+    this.sourcesByPath = []; // the same, for a walk whose reply names the first of what it finds
     this.limitationKeys = new Set();
     this.renameEdges = null; // [{from, to, wrapper, exported}], built on first use
     this.writtenProperties = null; // [{key, held}], built on first use
@@ -359,6 +365,7 @@ class RoutesAnalyzer {
       }
       this.sources.push({ sf, path: file.path, isTest: file.is_test });
     }
+    this.sourcesByPath = [...this.sources].sort(byPath);
   }
 
   async perFile(fn) {
@@ -3109,16 +3116,23 @@ class RoutesAnalyzer {
 
   async walkBuilderCalls(src) {
     if (this.builderByDecl.size === 0) return;
+    const ts = this.ts;
     const calls = this.callsIn(src);
     const names = calls.map((call) => this.calleeName(call.expression));
     await this.checker.prefetchSymbols(names.filter((name) => name && this.builderNames.has(name.text)));
     for (const node of calls) {
-      // Evaluating one builder call consumes the builder calls inside it.
+      // A client call read it, or it is part of a builder call read before it.
       if (this.consumed.has(node)) continue;
       const builder = await this.builderOf(node.expression);
       if (!builder || this.insideDeclarations(node, this.builderByDecl) || this.insideDeclarations(node, this.clientByDecl)) continue;
-      const ctx = this.newContext({ propFlow: true, record: true, src });
+      const ctx = this.newContext({ propFlow: true, record: false, src });
+      ctx.read = new Set();
       const variants = await this.finishVariants(await this.evalExpr(node, new Map(), ctx, 0), ctx, src, node);
+      // Of the calls it read, only those inside it are part of it: one a const holds, in this file or another, keeps
+      // its own row, whichever of the two is walked first.
+      for (const e of ctx.read) {
+        if (!ts.isCallExpression(e) || (e.getSourceFile() === src.sf && e.pos >= node.pos && e.end <= node.end)) this.consumed.add(e);
+      }
       // A builder only names a path; GET is the default, as for a client call without init.
       this.emitCall(src, node, node, variants, {
         kind: "builder",
@@ -3281,7 +3295,7 @@ class RoutesAnalyzer {
 
   async wrapperRound(refused) {
     const round = { forwards: new Map(), refused: new Map(refused), callsTo: new Map(), forwardOf: new Map(), wrappers: new Map() };
-    for (const src of this.sources) {
+    for (const src of this.sourcesByPath) {
       if (src.isTest) continue;
       await this.guarded(src, async () => {
         const calls = this.callsIn(src);
@@ -4175,7 +4189,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const names = await this.aliasNames(new Set([cls.name.text]));
     const ids = [];
-    for (const src of this.sources) {
+    for (const src of this.sourcesByPath) {
       if (src.isTest) continue;
       walkNodes(ts, src.sf, (n) => {
         if (ts.isIdentifier(n) && names.has(n.text)) ids.push(n);
@@ -4551,6 +4565,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     if (ctx.record) this.consumed.add(e);
+    ctx.read?.add(e);
     if (depth > this.req.limits.max_eval_depth) return this.hole(e);
     if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return [makeVariant([{ text: e.text }], "literal")];
     if (ts.isNumericLiteral(e)) return [makeVariant([{ text: e.text }], "literal")];
@@ -4779,7 +4794,7 @@ class RoutesAnalyzer {
     const subclasses = new Map();
     const prototypes = new Map();
     const index = { subclasses, prototypes, opaque: false };
-    for (const src of this.sources) {
+    for (const src of this.sourcesByPath) {
       if (src.isTest) continue;
       await walkNodesAsync(ts, src.sf, (node) => {
         if (node.heritageClauses && ts.isClassLike(node)) return this.indexSubclasses(node, subclasses, index);
@@ -5216,7 +5231,8 @@ class RoutesAnalyzer {
       if (await this.collectSiteValue(site, index, propPath, name, acc, unreadable) === "omitted") omitted = true;
     }
     if (omitted) await this.collectDefault(param, propPath, acc, unreadable);
-    return { literals: [...acc.literals], nonLiteral: acc.nonLiteral };
+    // Only max_url_variants of them are kept: sorted, the same ones whatever order the sites are read in.
+    return { literals: [...acc.literals].sort(), nonLiteral: acc.nonLiteral };
   }
 
   // The function's display name and the name its sites are found by, or null
