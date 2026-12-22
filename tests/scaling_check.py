@@ -11,8 +11,10 @@ numerator and the denominator back to back, and each side keeps its best
 per-call time. Load that shifts over seconds, as when sibling test workers
 start and stop, lands on both sides alike instead of on one whole block.
 
-A ratio over the bound is measured once more before failing: a burst of load
-can still slow one side of one measurement, while a real complexity
+A ratio over the bound is measured once more, with three times the rounds,
+before failing. On a shared machine the CPU time of the same work varies by up
+to about twice with what else is using the caches and the memory, so the best
+of a few samples can be a quiet one on one side only, while a real complexity
 regression is over the bound every time.
 
 Samples are timed in the calling thread's CPU time (`time.thread_time`), not
@@ -44,8 +46,8 @@ running_a_scaling_test = False
 _MIN_MEASUREMENT_SECONDS = 0.02
 # Hang guard only; the ratio carries the actual check.
 HANG_GUARD_SECONDS = 60.0
-# Measurements of one ratio before it fails the check.
-ATTEMPTS = 2
+# Rounds of each measurement of one ratio, made until one is under the bound.
+ROUNDS = (3, 9)
 # Least share of a side's wall-clock time its samples must spend on the calling
 # thread's CPU. Single-threaded work that load only descheduled keeps most of
 # it (a sample is at least `_MIN_MEASUREMENT_SECONDS` long, and a side takes
@@ -188,7 +190,7 @@ def assert_scales_linearly[T](
     quadratic work. Inputs are built outside the timed part."""
     _require_scaling_marker()
     small, large = make(n), make(2 * n)
-    ratios = _ratios(lambda: best_ratio(run, large, small), max_ratio)
+    ratios = _ratios(lambda rounds: best_ratio(run, large, small, rounds), max_ratio)
     assert ratios[-1] < max_ratio, f"doubling the input took {', then '.join(f'{r:.2f}x' for r in ratios)} as long"
 
 
@@ -197,7 +199,7 @@ def assert_costs_like[T](hard: T, easy: T, run: Callable[[T], object], max_ratio
     same size. For regressions where a capped rescan made the work linear but
     with a large constant."""
     _require_scaling_marker()
-    ratios = _ratios(lambda: best_ratio(run, hard, easy), max_ratio)
+    ratios = _ratios(lambda rounds: best_ratio(run, hard, easy, rounds), max_ratio)
     assert ratios[-1] < max_ratio, f"the adversarial input took {', then '.join(f'{r:.2f}x' for r in ratios)} as long"
 
 
@@ -207,9 +209,11 @@ def _require_scaling_marker() -> None:
     )
 
 
-def _ratios(measure: Callable[[], float], max_ratio: float) -> list[float]:
-    """Each measured ratio, stopping at the first under ``max_ratio`` or after `ATTEMPTS`."""
-    ratios = [measure()]
-    while ratios[-1] >= max_ratio and len(ratios) < ATTEMPTS:
-        ratios.append(measure())
+def _ratios(measure: Callable[[int], float], max_ratio: float) -> list[float]:
+    """Each ratio measured with the next of `ROUNDS`, stopping at the first under ``max_ratio``."""
+    ratios: list[float] = []
+    for rounds in ROUNDS:
+        ratios.append(measure(rounds))
+        if ratios[-1] < max_ratio:
+            break
     return ratios
