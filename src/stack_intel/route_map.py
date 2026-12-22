@@ -83,7 +83,7 @@ _UNRESOLVED_TEXT = {
         "the URL does not evaluate to a path (it starts with a value the analyzer cannot read)",
     ),
     "url_not_path": ("evaluate url", "the URL evaluates to text that does not start with /"),
-    "url_written": ("evaluate url", "the URL reads a member that the program writes after setting it"),
+    "url_written": ("read written url", "the URL reads a member that the program writes after setting it"),
     "client_reference_not_called": ("read call", "the client is referenced without being called"),
     "spread_arguments": ("read call", "the URL or init argument comes from a spread"),
     "options_not_object": ("read call", "the options argument is not an object literal with a url property"),

@@ -511,8 +511,17 @@ _KIND_PHRASES: Mapping[str, tuple[str, str]] = {
 }
 
 
+# (kind, step) -> (singular, plural), for a step its kind's phrase does not describe.
+_KIND_STEP_PHRASES: Mapping[tuple[str, str], tuple[str, str]] = {
+    ("unresolved_frontend_path", "read written url"): (
+        "frontend URL reads a value written elsewhere",
+        "frontend URLs read values written elsewhere",
+    ),
+}
+
+
 def _phrase(step: str | None, kind: str | None, count: int) -> str:
-    phrases = _KIND_PHRASES.get(kind or "") or _STEP_PHRASES.get(step or "")
+    phrases = _KIND_STEP_PHRASES.get((kind or "", step or "")) or _KIND_PHRASES.get(kind or "") or _STEP_PHRASES.get(step or "")
     if phrases is not None:
         return f"{count} {phrases[0] if count == 1 else phrases[1]}"
     label = step or kind or "unknown step"
@@ -530,11 +539,12 @@ def incomplete_banner(diagnostics: Sequence[ProblemLike]) -> str:
         step = _field(problem, "step")
         kind = _field(problem, "kind")
         # Kinds with their own phrase group by kind; the rest share a step phrase.
-        key = (
-            (None, kind, _field(problem, "category"))
-            if kind in _KIND_PHRASES
-            else (step, None, _field(problem, "category"))
-        )
+        if (kind, step) in _KIND_STEP_PHRASES:
+            key = (step, kind, _field(problem, "category"))
+        elif kind in _KIND_PHRASES:
+            key = (None, kind, _field(problem, "category"))
+        else:
+            key = (step, None, _field(problem, "category"))
         groups[key] = groups.get(key, 0) + 1
     parts = [_phrase(step, kind, count) for (step, kind, _category), count in groups.items()]
     content_lost = any(_field(p, "category") == "content_lost" for p in diagnostics)

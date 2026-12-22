@@ -649,6 +649,16 @@ def test_incomplete_banner_groups_by_step_and_category() -> None:
     assert problems.incomplete_banner([resolver]) == (
         "⚠ INCOMPLETE — 1 API client reference could not be read; results may be imprecise."
     )
+    written = problems.diagnostic(
+        "unresolved_frontend_path", stage="routes", step="read written url", file="f.ts", message="m"
+    )
+    other = problems.diagnostic(
+        "unresolved_frontend_path", stage="routes", step="evaluate url", file="f.ts", message="m"
+    )
+    assert problems.incomplete_banner([written, other, written]) == (
+        "⚠ INCOMPLETE — 2 frontend URLs read values written elsewhere, 1 frontend URL is not a path; "
+        "results may be imprecise."
+    )
     # JSON dicts work as well as Problem objects.
     assert problems.incomplete_banner([read("a").as_dict()]).startswith("⚠ INCOMPLETE — 1 file could not be read;")
 
@@ -659,6 +669,7 @@ _KIND_PHRASED_STEPS = {
     "resolve client": "frontend_client_module_missing",
     "resolve app": "unresolved_app",
     "evaluate url": "unresolved_frontend_path",
+    "read written url": "unresolved_frontend_path",
     "read call": "unparsed_frontend_callsite",
     "read route capture": "routes_capture_absent",
 }
