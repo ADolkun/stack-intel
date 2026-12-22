@@ -228,11 +228,13 @@ jobs:
       - name: Every shard passed
         env:
           RESULT: ${{ needs.test-macos.result }}
-        # ci_wait.py, outside this repository, matches the sentence to re-run a shard that got no runner.
+        # ci_wait.py, outside this repository, matches the sentence to re-run a shard that got no runner. GitHub
+        # gives `abandoned`, which its docs do not list, when a shard got none.
         run: |
-          if [ "$RESULT" = cancelled ]; then
-            echo "::error::A macOS shard was cancelled or got no runner; the gate failed only because of that."
-          fi
+          case "$RESULT" in
+            cancelled|abandoned)
+              echo "::error::A macOS shard was cancelled or got no runner; the gate failed only because of that."
+          esac
           test "$RESULT" = success
 
   wheel:

@@ -173,11 +173,11 @@ def test_the_required_macos_check_passes_only_when_every_shard_did() -> None:
     (step,) = gate["steps"]
     assert step["env"] == {"RESULT": "${{ needs.test-macos.result }}"}
     lost = "::error::A macOS shard was cancelled or got no runner; the gate failed only because of that.\n"
-    for result in ("success", "failure", "cancelled", "skipped"):
+    for result in ("success", "failure", "cancelled", "abandoned", "skipped"):
         env = {**os.environ, "RESULT": result}
         run = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True)
         assert (run.returncode == 0) == (result == "success"), result
-        assert run.stdout == (lost if result == "cancelled" else ""), result
+        assert run.stdout == (lost if result in ("cancelled", "abandoned") else ""), result
 
 
 @pytest.mark.parametrize("value", ["0/2", "3/2", "1", "a/b", "1/0"])
