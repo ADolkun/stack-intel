@@ -738,8 +738,114 @@ KEPT = [
 ]
 
 
+# The ways an object gets another name: what gives it, with ``{W}`` where that name is written, the name, and the
+# other modules.
+NAMES = {
+    "alias": ("const o = E;\n{W}", "o", {}),
+    "either-branch": ("const o = globalThis.none ? {} : E;\n{W}", "o", {}),
+    "fallback": ("const o = globalThis.none || E;\n{W}", "o", {}),
+    "nullish": ("const o = globalThis.none ?? E;\n{W}", "o", {}),
+    "comma": ("const o = (0, E);\n{W}", "o", {}),
+    "var-of-a-block": ("if (!globalThis.none) {\n  var o = E;\n}\n{W}", "o", {}),
+    "var-of-a-functions-block": (
+        "function get() {\n  if (!globalThis.none) {\n    var o = E;\n  }\n{W}\n}\nget();",
+        "o",
+        {},
+    ),
+    "shared-by-case-clauses": ("switch (1) {\n  case 1:\n    let o = E;\n  case 2:\n{W}\n}", "o", {}),
+    "awaited": ("const o = await E;\n{W}", "o", {}),
+    "property": ("const box = { held: E };\n{W}", "box.held", {}),
+    "shorthand": ("const box = { E };\n{W}", "box.E", {}),
+    "destructured": ("const { held: o } = { held: E };\n{W}", "o", {}),
+    "member-written": ("const box = {};\nbox.held = E;\n{W}", "box.held", {}),
+    "member-of-this": (
+        "class K {\n  constructor() {\n    this.held = E;\n  }\n  go() {\n{W}\n  }\n}\nnew K().go();",
+        "this.held",
+        {},
+    ),
+    "parameter": ("function get(o) {\n{W}\n}\nget(E);", "o", {}),
+    "parameter-passed-on": ("function get(o) {\n{W}\n}\nconst outer = (i) => get(i);\nouter(E);", "o", {}),
+    "parameter-default": ("function get(o = E) {\n{W}\n}\nget();", "o", {}),
+    "arguments": ("function get(o) {\n{W}\n}\nget(E);", "arguments[0]", {}),
+    "arguments-alias": ("function get(o) {\nconst x = arguments[0];\n{W}\n}\nget(E);", "x", {}),
+    "renamed-import": ('import { E as o } from "./cfg.js";\n{W}', "o", {}),
+    "namespace-import": ('import * as c from "./cfg.js";\n{W}', "c.E", {}),
+    "default-import": ('import o from "./cfg.js";\n{W}', "o", {}),
+    "renamed-export": (
+        'import { held } from "./barrel.js";\n{W}',
+        "held",
+        {"barrel.js": 'export { E as held } from "./cfg.js";'},
+    ),
+    "exported-alias": (
+        'import { held } from "./barrel.js";\n{W}',
+        "held",
+        {"barrel.js": 'import { E } from "./cfg.js";\nexport const held = E;'},
+    ),
+    "default-exported-object": (
+        'import box from "./barrel.js";\n{W}',
+        "box.held",
+        {"barrel.js": 'import { E } from "./cfg.js";\nexport default { held: E };'},
+    ),
+    "dynamic-import": ('const { E: o } = await import("./cfg.js");\n{W}', "o", {}),
+    "dynamic-namespace": ('const m = await import("./cfg.js");\n{W}', "m.E", {}),
+}
+# What writes the URL of the object going by ``{x}``.
+NAMED_WRITES = {
+    "handed": "patch({x});",
+    "unknown-key": '{x}[["url"].join("")] = "/api/b";',
+}
+PATCH_FUNCTION = 'function patch(y) {\n  y.url = "/api/b";\n}\n'
+NAMED_CFG = 'export const E = { url: "/api/a" };\nexport default E;'
+
+
+def _names() -> list[Case]:
+    return [
+        use(
+            f"named {name} {place}",
+            f'{PATCH_FUNCTION}import {{ E }} from "./cfg.js";\n{setup.replace("{W}", write.replace("{x}", x))}\n'
+            "/*call*/fetch(E.url);",
+            others={"cfg.js": NAMED_CFG, **others},
+        )
+        for (name, (setup, x, others)), (place, write) in product(NAMES.items(), NAMED_WRITES.items())
+    ]
+
+
+# A namesake of ``E`` that something writes is another object.
+NAMESAKES = [
+    use(
+        f"kept namesake-{place}",
+        f'{PATCH_FUNCTION}import {{ E }} from "./cfg.js";\nimport "./other.js";\nconst o = E;\n/*call*/fetch(o.url);',
+        others={
+            "cfg.js": NAMED_CFG,
+            "other.js": f'{PATCH_FUNCTION}function set() {{\n  const o = {{ url: "" }};\n  const E = o;\n  '
+            f"{write.replace('{x}', 'E')}\n}}\nset();",
+        },
+    )
+    for place, write in NAMED_WRITES.items()
+]
+
+# Writes the analysis does not see: the module of a computed `import()`, and a name published on the global object.
+PUBLISHED = 'export const E = { url: "/api/a" };\nglobalThis.publishedByTheOracle = E;'
+UNSEEN_NAMES = [
+    use(
+        f"limit {name}",
+        'import { E } from "./cfg.js";\nimport "./patch.js";\n/*call*/fetch(E.url);',
+        others={"cfg.js": cfg, "patch.js": patch},
+    )
+    for name, cfg, patch in (
+        (
+            "computed-import",
+            NAMED_CFG,
+            'const at = ["./cfg", "js"].join(".");\nconst m = await import(at);\nm.E.url = "/api/b";',
+        ),
+        ("published-on-the-global-object", PUBLISHED, 'globalThis.publishedByTheOracle.url = "/api/b";'),
+    )
+]
+
+
 def cases() -> list[Case]:
-    return [*_table(), *OTHER_WRITES, *PARAMS, *CLIENT_CALLS, *EXPORT_CASES, *LIMITS, *KEPT]
+    named = [*_names(), *(replace(case, kept=True) for case in NAMESAKES), *UNSEEN_NAMES]
+    return [*_table(), *OTHER_WRITES, *PARAMS, *CLIENT_CALLS, *EXPORT_CASES, *LIMITS, *named, *KEPT]
 
 
 FALSE_ROW = "a row for a request that does not happen"
@@ -781,6 +887,11 @@ def expected_violations() -> list[tuple[str, str, list[str]]]:
             [case.name for case in LIMITS if case.name not in ("limit eval", "limit replaced-global-fetch")],
         ),
         (FALSE_ROW, "limit: a write by `eval` is not read", ["limit eval"]),
+        (
+            FALSE_ROW,
+            "limit: a write through a computed `import()` or a name published on the global object is not followed",
+            [case.name for case in UNSEEN_NAMES],
+        ),
         (FALSE_ROW, "limit: a replaced global `fetch` is still read as `fetch`", ["limit replaced-global-fetch"]),
         (NOT_KEPT, "limit: a frozen object's members are not read", ["kept frozen-endpoints"]),
         (

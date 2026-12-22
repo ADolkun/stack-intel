@@ -7062,6 +7062,46 @@ def test_a_function_handed_an_object_writes_it_whichever_file_names_it(scan_tree
     assert "written at frontend/lib/patch.js:2" in problem.message
 
 
+_AXIOS = 'import axios from "axios";\n'
+# Writes of `get` on what the package gives, or on a namesake of it.
+PACKAGE_WRITES = {
+    "same-file": ({"app/use.js": _AXIOS + "axios.get = window.send;\n"}, False),
+    "another-file": ({"lib/patch.js": 'import http from "axios";\nhttp.get = window.send;\n'}, False),
+    "require": ({"lib/patch.js": 'const http = require("axios");\nhttp.get = window.send;\n'}, False),
+    "handed": (
+        {"lib/patch.js": _AXIOS + "function patch(o) {\n  o.get = window.send;\n}\npatch(axios);\n"},
+        False,
+    ),
+    "unreadable-key": ({"lib/patch.js": _AXIOS + "axios[window.key] = window.send;\n"}, False),
+    "a-property-of-it": ({"lib/patch.js": _AXIOS + "axios.defaults.timeout = 1;\n"}, True),
+    "another-package": ({"lib/patch.js": 'import other from "other";\nother.get = window.send;\n'}, True),
+}
+# The declarations an installed package may have: the program does not read them as its own.
+AXIOS_TYPES = {
+    "node_modules/axios/package.json": '{"name": "axios", "types": "index.d.ts"}\n',
+    "node_modules/axios/index.d.ts": "declare const axios: { get(url: string): Promise<any>; defaults: any };\n"
+    "export default axios;\n",
+}
+
+
+@pytest.mark.parametrize("types", [{}, AXIOS_TYPES], ids=["untyped", "typed"])
+@pytest.mark.parametrize(("files", "kept"), PACKAGE_WRITES.values(), ids=PACKAGE_WRITES)
+def test_a_write_to_what_a_package_gives_counts_for_every_import_of_it(
+    scan_tree, files: dict[str, str], kept: bool, types: dict[str, str]
+) -> None:
+    use = files.get("app/use.js", _AXIOS) + 'axios.get("/api/a");\n'
+    tree = {
+        ".gitignore": "node_modules/\n",
+        "package.json": '{"dependencies": {"axios": "1.0.0", "other": "1.0.0"}}',
+        **types,
+        **files,
+        "app/use.js": use,
+    }
+    axios = ClientSpec(kind="instance", package="axios", export="default", base_path="")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, axios)))
+    assert _methods_by_path(scan) == ({"/api/a": "GET"} if kept else {})
+
+
 def test_a_client_that_keeps_the_method_it_is_given_keeps_its_callers_rows(scan_tree) -> None:
     tree = {
         "lib/put.js": 'export function put(url, init) {\n  init.method = "PUT";\n  return fetch(url, init);\n}\n',

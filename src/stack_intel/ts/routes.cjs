@@ -15,6 +15,7 @@ const { MemberWrites } = require("./member_writes.cjs");
 const {
   ProtocolError,
   unwrap,
+  nameText,
   lineColumn,
   callerName,
   callerPlace,
@@ -1488,10 +1489,15 @@ class RoutesAnalyzer {
 
   // Whether a scope around `id` declares its name.
   isBound(id) {
-    for (let scope = this.scopeOf(id.parent); scope; scope = this.scopeOf(scope.parent)) {
-      if (this.boundNames(scope).has(id.text)) return true;
+    return this.bindingScope(id.parent, id.text) !== null;
+  }
+
+  // The scope at or above `node` that declares `name`; null when none does.
+  bindingScope(node, name) {
+    for (let scope = this.scopeOf(node); scope; scope = this.scopeOf(scope.parent)) {
+      if (this.boundNames(scope).has(name)) return scope;
     }
-    return false;
+    return null;
   }
 
   // Whether a value has no member to spread or copy: `null`, `false`, `0`, `""`, `void 0` or the global `undefined`.
@@ -1517,8 +1523,8 @@ class RoutesAnalyzer {
     return scope;
   }
 
-  // The names a function's parameters or a block's own statements bind, once per scope: a large file asks for its
-  // top level at every `exports.f`.
+  // The names a scope binds, once per scope: a large file asks for its top level at every `exports.f`. A `var`, and a
+  // declaration of a `case` clause, which the other clauses read too, belong to the whole function or file.
   boundNames(scope) {
     let names = this.boundNameCache.get(scope);
     if (names !== undefined) return names;
@@ -1529,9 +1535,9 @@ class RoutesAnalyzer {
       if (ts.isIdentifier(name)) names.add(name.text);
       else name.elements?.forEach((el) => bind(el.name));
     };
-    if (ts.isFunctionLike(scope)) scope.parameters.forEach((param) => bind(param.name));
-    for (const statement of scope.statements || []) {
-      if (statement.flags & ts.NodeFlags.Ambient) continue;
+    const blockScoped = (list) => (list.flags & ts.NodeFlags.BlockScoped) !== 0;
+    const declare = (statement) => {
+      if (statement.flags & ts.NodeFlags.Ambient) return;
       if (ts.isVariableStatement(statement)) statement.declarationList.declarations.forEach((d) => bind(d.name));
       else if (ts.isImportDeclaration(statement)) {
         const { name, namedBindings } = statement.importClause || {};
@@ -1539,6 +1545,23 @@ class RoutesAnalyzer {
         bind(namedBindings?.name);
         namedBindings?.elements?.forEach((el) => bind(el.name));
       } else bind(statement.name);
+    };
+    const whole = ts.isFunctionLike(scope) || ts.isSourceFile(scope);
+    if (ts.isFunctionLike(scope)) scope.parameters.forEach((param) => bind(param.name));
+    if (!ts.isCaseOrDefaultClause(scope)) {
+      for (const statement of scope.statements || []) {
+        if (whole || !ts.isVariableStatement(statement) || blockScoped(statement.declarationList)) declare(statement);
+      }
+    }
+    if (whole) {
+      walkNodes(ts, scope, (n) => {
+        if (n === scope) return true;
+        if (ts.isFunctionLike(n)) return false;
+        if (ts.isVariableDeclarationList(n) && !blockScoped(n)) n.declarations.forEach((d) => bind(d.name));
+        else if (ts.isCaseOrDefaultClause(n)) n.statements.forEach(declare);
+        // A declaration stands only among statements, so no expression is entered: minified code is mostly those.
+        return ts.isStatement(n) || ts.isModuleBlock(n) || ts.isCaseBlock(n) || ts.isCaseOrDefaultClause(n) || ts.isCatchClause(n);
+      });
     }
     this.boundNameCache.set(scope, names);
     return names;
@@ -1546,13 +1569,13 @@ class RoutesAnalyzer {
 
   // One walk of a file: its calls, whether it declares a `require`, its aliases of `require`, its writes of members,
   // those of its own exports and which of those it sets to `undefined`, what it assigns to `module.exports`, how often
-  // it uses that or `exports`, the properties that hold a named value and the variables a call may load into.
+  // it uses that or `exports`, and the nodes that bind a name to a value.
   fileFacts(sf) {
     let facts = this.fileFactCache.get(sf);
     if (facts !== undefined) return facts;
     const ts = this.ts;
     const K = ts.SyntaxKind;
-    facts = { calls: [], declaresRequire: false, requireAliases: new Set(), memberWrites: [], ownWrites: [], unset: new Set(), wholeExports: [], exportsUses: 0, holds: [], loads: [] };
+    facts = { calls: [], declaresRequire: false, requireAliases: new Set(), memberWrites: [], ownWrites: [], unset: new Set(), wholeExports: [], exportsUses: 0, bindings: [] };
     // Reading a name costs a decode, so names are read only in a file whose text can hold them.
     const loads = sf.text.includes("require");
     const exporting = sf.text.includes("exports");
@@ -1562,6 +1585,7 @@ class RoutesAnalyzer {
       const read = this.accessPath(object);
       const own = read && this.ownExportPath({ root: read.root, path: [...read.path, member] });
       if (own?.length === 1) {
+        if (value && member !== null) facts.bindings.push({ name: member, value });
         const unsets = value && isUndefinedValue(ts, assignedValue(ts, value));
         // `exports.f = void 0` at the top level of the file, before any value for `f`, is the placeholder tsc and Babel
         // write: it neither defines nor replaces `f`.
@@ -1588,14 +1612,18 @@ class RoutesAnalyzer {
           else if (exporting && (node.text === "exports" || (node.text === "module" && node.parent.initializer === node && ts.isVariableDeclaration(node.parent))) && this.isCommonJsName(node)) facts.exportsUses++;
           break;
         case K.VariableDeclaration:
-          if (node.initializer && (node.initializer.kind === K.CallExpression || node.initializer.kind === K.AwaitExpression)) facts.loads.push(node);
+          if (node.initializer) facts.bindings.push(node);
           if (loads && ts.isIdentifier(node.name) && node.initializer && this.isConstDeclaration(node)) {
             const init = unwrap(ts, node.initializer);
             if (ts.isIdentifier(init) && init.text === "require") facts.requireAliases.add(node.name.text);
           }
           break;
         case K.PropertyAssignment:
-          if (node.initializer.kind === K.Identifier || node.initializer.kind === K.PropertyAccessExpression) facts.holds.push(node);
+        case K.ShorthandPropertyAssignment:
+          facts.bindings.push(node);
+          break;
+        case K.Parameter:
+          if (node.initializer) facts.bindings.push(node);
           break;
         case K.PropertyAccessExpression:
         case K.ElementAccessExpression:
@@ -5248,7 +5276,6 @@ class RoutesAnalyzer {
     const written = this.ts.isIdentifier(callee) ? null : await this.writtenRead(callee, decl);
     if (written) return this.hole(call, written);
     const builderName = this.builderByDecl.get(decl);
-    if (ctx.record && builderName !== undefined) this.consumed.add(call);
     const inner = this.bindParams(fn, call.arguments, env);
     ctx.stack.add(fn);
     let out;
@@ -5568,11 +5595,6 @@ function inlineName(ts, n) {
 // Source text quoted as Markdown code; a template literal is quoted already.
 function codeSpan(text) {
   return text.startsWith("`") ? text : `\`${text}\``;
-}
-
-// An identifier's or string literal's text; null for anything else.
-function nameText(ts, n) {
-  return n && (ts.isIdentifier(n) || ts.isStringLiteral(n)) ? n.text : null;
 }
 
 // A JavaScript file's JSDoc is reparsed into modifier nodes (`@private`, `@readonly`) that nothing checks or erases.
