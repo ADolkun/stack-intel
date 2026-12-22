@@ -1467,6 +1467,10 @@ def test_a_wrapper_whose_init_object_is_written_is_refused(with_toolchain: Path,
             'const extra = { headers: {} };\nextra.headers["X-A"] = "1";\n' + request_json(WITH_EXTRA),
             id="second spread of a module const",
         ),
+        pytest.param(
+            request_json("{ ...options, ...(url ? { body: url } : undefined), ...(url ? null : { cache: 1 }) }"),
+            id="second spread that may be undefined or null",
+        ),
     ],
 )
 def test_a_wrapper_whose_init_object_has_other_members_written_is_a_call_client(

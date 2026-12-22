@@ -1376,6 +1376,10 @@ RUN_SOURCES = {
         },
         "run by Makefile:2",
     ),
+    "two-lines-of-a-file": (
+        {"Makefile": f"api:\n\t{SERVE}\n" + "\n" * 8 + f"again:\n\t{SERVE}\n"},
+        "run by Makefile:2",
+    ),
 }
 
 

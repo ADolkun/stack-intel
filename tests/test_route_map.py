@@ -6681,6 +6681,7 @@ METHOD_WRITES = {
     "define-properties": 'Object.defineProperties(opts, { method: { value: "POST" } });',
     "reflect-set": 'Reflect.set(opts, "method", "POST");',
     "reflect-delete": 'Reflect.deleteProperty(opts, "method");',
+    "assign-parenthesized": '(Object).assign(opts, { method: "POST" });',
 }
 # Writes that leave `method` as the literal has it.
 OTHER_WRITES = {
@@ -6698,6 +6699,9 @@ OTHER_WRITES = {
     "define-property": 'Object.defineProperty(opts, "headers", { value: {} });',
     "define-properties": "Object.defineProperties(opts, { body: { value: 1 } });",
     "reflect-set": 'Reflect.set(opts, "body", 1);',
+    "assign-undefined": "Object.assign(opts, window.b ? { body: window.b } : undefined);",
+    "assign-null": "Object.assign(opts, window.b ? { body: window.b } : null);",
+    "assign-void": "Object.assign(opts, void 0, null, undefined);",
     "another-object-of-the-name": 'export const post = (opts) => { opts.method = "POST"; };',
     "read": "window.log(opts.method, opts);",
     # Not followed: a write through another name, or by a function handed the object.
@@ -6730,6 +6734,9 @@ KEPT_LITERALS = {
     "method-then-headers": _init_case("opts.headers = {};", literal='{ method: "POST" }'),
     "beside-a-spread-with-headers": _init_case(
         "opts.headers = {};", call='fetch("/api/items", { method: "POST", ...opts });'
+    ),
+    "beside-a-spread-that-may-be-nothing": _init_case(
+        "", call='fetch("/api/items", { method: "POST", ...(window.b ? { body: window.b } : undefined) });'
     ),
 }
 
@@ -6822,9 +6829,10 @@ def test_a_written_init_object_is_unknown_in_a_typescript_file_too(scan_tree) ->
         "export {};\n"
         'const written: RequestInit = {};\nwritten.method = "POST";\nfetch("/api/items", written);\n'
         'const kept: RequestInit = {};\nkept.body = "x";\nfetch("/api/items", kept as RequestInit);\n'
+        'const cast: RequestInit = {};\n(Object as any).assign(cast, { method: "PUT" });\nfetch("/api/items", cast);\n'
     )
     scan = scan_tree({"app/use.ts": source}, JS_FRONTEND)
-    assert [(c["line"], c["method"]) for c in scan.calls] == [(4, "UNKNOWN"), (7, "GET")]
+    assert [(c["line"], c["method"]) for c in scan.calls] == [(4, "UNKNOWN"), (7, "GET"), (10, "UNKNOWN")]
 
 
 @pytest.mark.parametrize(("member", "method"), [("method", "UNKNOWN"), ("headers", "GET")])
@@ -6862,3 +6870,47 @@ def test_init_objects_assigned_down_a_chain_are_answered_once_each(scan_tree, mo
     source += 'fetch("/api/items", o0);\n'
     scan = scan_tree({"app/use.js": source}, JS_FRONTEND)
     assert [c["method"] for c in scan.calls] == ["GET"]
+
+
+def _assigned_down_a_chain(length: int, last: str) -> str:
+    """``o0`` to ``o<length - 1>``, each assigned from the next, and ``last`` run on the last."""
+    source = "export {};\n" + "".join(f"const o{i} = {{}};\n" for i in range(length))
+    source += "".join(f"Object.assign(o{i}, o{i + 1});\n" for i in range(length - 1))
+    return source + last.format(f"o{length - 1}")
+
+
+def _methods_by_path(scan: Scan) -> dict[str, str]:
+    return {render(c["urls"][0]): c["method"] for c in scan.calls}
+
+
+CHAIN_ENDS = {"nothing-written": ("", "GET"), "method-written": ('{0}.method = "POST";\n', "UNKNOWN")}
+
+
+# 40 objects, more than the evaluation depth: an answer is the object's own, not one of the path that asked for it.
+@pytest.mark.parametrize("order", [("o0", "o29"), ("o29", "o0")], ids=["first-object-first", "later-object-first"])
+@pytest.mark.parametrize(("last", "method"), CHAIN_ENDS.values(), ids=CHAIN_ENDS)
+def test_objects_assigned_down_a_long_chain_read_the_same_in_either_order(
+    scan_tree, order: tuple[str, str], last: str, method: str
+) -> None:
+    source = _assigned_down_a_chain(40, last) + "".join(f'fetch("/api/{name}", {name});\n' for name in order)
+    scan = scan_tree({"app/use.js": source}, JS_FRONTEND)
+    assert _methods_by_path(scan) == {"/api/o0": method, "/api/o29": method}
+
+
+@pytest.mark.parametrize(("last", "method"), CHAIN_ENDS.values(), ids=CHAIN_ENDS)
+def test_thousands_of_objects_assigned_down_a_chain_are_read(
+    scan_tree, monkeypatch: pytest.MonkeyPatch, last: str, method: str
+) -> None:
+    monkeypatch.setattr(ts_bridge, "ROUTES_TIMEOUT_S", 30.0)
+    source = _assigned_down_a_chain(3000, last) + 'fetch("/api/o0", o0);\n'
+    scan = scan_tree({"app/use.js": source}, JS_FRONTEND)
+    assert _methods_by_path(scan) == {"/api/o0": method}
+
+
+# Objects assigned over each other are not proven, whichever is asked first.
+@pytest.mark.parametrize("order", [("a", "b"), ("b", "a")], ids=["a-first", "b-first"])
+def test_objects_assigned_over_each_other_read_the_same_in_either_order(scan_tree, order: tuple[str, str]) -> None:
+    source = "export {};\nconst a = {};\nconst b = {};\nObject.assign(a, b);\nObject.assign(b, a);\n"
+    source += "".join(f'fetch("/api/{name}", {name});\n' for name in order)
+    scan = scan_tree({"app/use.js": source}, JS_FRONTEND)
+    assert _methods_by_path(scan) == {"/api/a": "UNKNOWN", "/api/b": "UNKNOWN"}
