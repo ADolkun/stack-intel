@@ -20,7 +20,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import threading
 import time
@@ -33,6 +32,7 @@ from typing import Any, Literal
 
 from stack_intel import toolchain_pins
 from stack_intel.code_paths import FileStamp, rel_posix
+from stack_intel.process_group import kill_group
 
 TOOL_DIR = Path(__file__).resolve().parent
 HELPER_DIR = TOOL_DIR / "ts"
@@ -972,11 +972,7 @@ def _kill_session(proc: subprocess.Popen[bytes]) -> None:
     if _IS_WINDOWS:
         proc.kill()
         return
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError, PermissionError:
-        # Nothing is left to kill. macOS answers EPERM, not ESRCH, for a group of exited processes.
-        pass
+    kill_group(proc.pid)
 
 
 _slots = threading.BoundedSemaphore(MAX_HELPERS)

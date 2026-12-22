@@ -25,7 +25,7 @@ from pathlib import Path
 
 from stack_intel.config import CaptureConfig
 from stack_intel.oracles import fastapi_oracle
-from stack_intel.process_group import REAP_S
+from stack_intel.process_group import REAP_S, kill_group
 
 ORACLE = Path(fastapi_oracle.__file__).resolve()
 TIMEOUT_S = 300
@@ -96,7 +96,7 @@ def _run(command: Sequence[str], cwd: Path, logs: Path, env: Mapping[str, str]) 
                 try:
                     _wait_unreaped(process.pid, command, pending)
                 finally:
-                    _kill_group(process.pid)
+                    kill_group(process.pid)
                     with suppress(subprocess.TimeoutExpired):
                         process.wait(REAP_S)
         if process.returncode is None:
@@ -143,14 +143,6 @@ def _wait_unreaped(pid: int, command: Sequence[str], pending: list[int]) -> None
             raise subprocess.TimeoutExpired(command, TIMEOUT_S)
         time.sleep(min(delay, remaining))
         delay = min(delay * 2, 0.05)
-
-
-def _kill_group(pgid: int) -> None:
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except ProcessLookupError, PermissionError:
-        # No process is left in the group; macOS reports EPERM instead when only zombies are.
-        pass
 
 
 def _tail(path: Path) -> str:

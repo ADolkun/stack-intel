@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import os
 import signal
+import sys
 import time
 
 # A killed process is reaped at once; the bound is for a kernel that does not deliver the signal.
 REAP_S = 5.0
+# How long `kill_group` repeats its signal on macOS while the group still has a live member; a process the
+# kernel cannot end (stuck in I/O) must not hold up the caller.
+KILL_S = 0.5
 
 
 def end_group(group: int, grace_s: float) -> None:
@@ -20,12 +24,25 @@ def end_group(group: int, grace_s: float) -> None:
         _signal(group, signal.SIGTERM)
         time.sleep(grace_s)
     finally:
-        _signal(group, signal.SIGKILL)
+        kill_group(group)
 
 
-def _signal(group: int, sig: signal.Signals) -> None:
+def kill_group(group: int) -> None:
+    """SIGKILL to every process of ``group``.
+
+    macOS signals the members the group has when the signal is sent, so a process one of them is
+    forking then survives it. The signal is repeated until the kernel finds no live member (ESRCH,
+    or EPERM when only exited ones are left). On Linux a fork cannot slip past a group signal, and
+    exited members still answer success, so one signal is all there is to send."""
+    deadline = time.monotonic() + KILL_S
+    while _signal(group, signal.SIGKILL) and sys.platform == "darwin" and time.monotonic() < deadline:
+        time.sleep(0.001)
+
+
+def _signal(group: int, sig: signal.Signals) -> bool:
+    """Whether the signal reached a member of ``group``."""
     try:
         os.killpg(group, sig)
     except OSError:
-        # Nothing is left to signal. macOS answers EPERM, not ESRCH, for a group of exited processes.
-        pass
+        return False
+    return True
