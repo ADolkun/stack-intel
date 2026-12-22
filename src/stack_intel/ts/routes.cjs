@@ -4883,8 +4883,11 @@ class RoutesAnalyzer {
       return true;
     };
     // An assignment stores after its right side is read.
-    const stored = ({ parent }) => ((ts.isBinaryExpression(parent) && parent.left.kind === ts.SyntaxKind.Identifier) || ts.isVariableDeclaration(parent) ? parent.end : 0);
-    return stands(read, false) && writes.every((write) => stands(write, true) && read.end <= Math.max(write.end, stored(write)));
+    const stored = (write) => {
+      const at = write.parent;
+      return (ts.isBinaryExpression(at) && at.left === write) || ts.isVariableDeclaration(at) ? at.end : write.end;
+    };
+    return stands(read, false) && writes.every((write) => stands(write, true) && read.end <= stored(write));
   }
 
   // Whether the assignment `write` of parameter `name` leaves this argument: a fallback (`p = p || v`, `if (!p) p = v`)
@@ -5044,7 +5047,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const K = ts.SyntaxKind;
     const declaration = this.declarationOf(decl);
-    if (!ts.isVariableDeclaration(declaration) || !decl.name || !ts.isIdentifier(decl.name)) return null;
+    if (!ts.isVariableDeclaration(declaration) || !decl.name || !ts.isIdentifier(decl.name) || declaration.getSourceFile().isDeclarationFile) return null;
     // What a binding element takes from its initializer is read elsewhere.
     const initial = decl === declaration ? decl.initializer : null;
     if (this.isConstDeclaration(declaration)) return { value: initial || null };
