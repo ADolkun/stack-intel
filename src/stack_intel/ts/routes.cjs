@@ -42,6 +42,9 @@ const CLIENT_KINDS = ["call", "options", "instance", "global", "method"];
 // The members of an `instance` client that make a request: the method is the
 // member name, except `request`, which reads it from its config object.
 const INSTANCE_VERBS = new Set(["get", "post", "put", "patch", "delete", "head", "options"]);
+// The built-in `fetch`, for a call of it in a client that no config names.
+const BUILTIN_FETCH = Object.freeze({ kind: "global", label: "fetch", urlArg: 0, initArg: 1, basePath: "", defaultMethod: "GET" });
+const GLOBAL_OBJECTS = new Set(["window", "globalThis", "self"]);
 const INSTANCE_REQUEST = "request";
 // Methods a client may send beside its request, as a preflight.
 const PROBE_METHODS = new Set(["HEAD", "OPTIONS"]);
@@ -297,6 +300,7 @@ class RoutesAnalyzer {
     this.subclassedSpecs = new Set(); // method specs whose calls are not read
     this.privateHosts = new Map(); // private member name -> the classes of the method clients declaring it
     this.globalClients = new Map(); // global function name -> client spec
+    this.calledFetches = new Map(); // fetch spec -> the spec of it through `.call`
     this.packageClients = []; // instance clients imported from an npm package
     this.builderNames = new Set();
     this.consumed = new Set(); // expression nodes read while evaluating a client or builder URL
@@ -2570,6 +2574,92 @@ class RoutesAnalyzer {
     return { spec, verb, nameNode: this.calleeName(node.expression) };
   }
 
+  // The request a call written in a client makes, as knownClientCall answers: the built-in `fetch`, however the
+  // client reaches it, is one whether or not a config names it, so what a client does with its init does not depend on
+  // that. `call` is the node whose arguments the request takes. Only a client is read with this: elsewhere an
+  // unconfigured `fetch` is no client.
+  async requestIn(call) {
+    const ts = this.ts;
+    let known = await this.knownClientCall(call);
+    const global = this.globalClients.get("fetch") || BUILTIN_FETCH;
+    if (!known) {
+      const callee = unwrap(ts, call.expression);
+      if (await this.mayBeFetch(callee)) known = { spec: global, verb: null, nameNode: null };
+      // `fetch.call(thisArg, url, init)`
+      else if (ts.isPropertyAccessExpression(callee) && callee.name.text === "call" && (await this.mayBeFetch(callee.expression))) {
+        known = { spec: this.calledFetch(global), verb: null, nameNode: null };
+      } else return null;
+    }
+    // `fetch(new Request(url, init))` requests with what the `Request` is made of.
+    const [first, second] = call.arguments;
+    const made = known.spec === global && !second && first && (await this.constValue(first));
+    const request = made && ts.isNewExpression(made) && ts.isIdentifier(made.expression) && made.expression.text === "Request" && (await this.isUnshadowed(made.expression));
+    return { ...known, call: request && made.arguments?.length ? made : call };
+  }
+
+  // `fetch` as `.call` takes it: the URL and the init stand one argument later.
+  calledFetch(spec) {
+    let called = this.calledFetches.get(spec);
+    if (!called) this.calledFetches.set(spec, (called = { ...spec, urlArg: spec.urlArg + 1, initArg: spec.initArg === null ? null : spec.initArg + 1 }));
+    return called;
+  }
+
+  // Whether `expr` may be the built-in `fetch`: the global or a member of a global object, bound or not, or a name or
+  // a choice that may hold it.
+  async mayBeFetch(expr, depth = 0) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    if (depth > MAX_COPY_HOPS) return false;
+    const values = this.memberWrites.valuesOf(e);
+    if (values.length > 1 || values[0] !== e) {
+      for (const value of values) if (await this.mayBeFetch(value, depth + 1)) return true;
+      return false;
+    }
+    if (ts.isCallExpression(e)) {
+      const callee = unwrap(ts, e.expression);
+      return ts.isPropertyAccessExpression(callee) && callee.name.text === "bind" && (await this.mayBeFetch(callee.expression, depth + 1));
+    }
+    if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return this.memberNameNode(e)?.text === "fetch" && (await this.isGlobalObject(e.expression));
+    if (!ts.isIdentifier(e)) return false;
+    if (e.text === "fetch" && (await this.isUnshadowed(e))) return true;
+    const d = (await this.declsOf(e))[0];
+    if (!d) return false;
+    if (ts.isBindingElement(d)) {
+      // `const { fetch: send } = window`
+      const from = ts.isObjectBindingPattern(d.parent) && ts.isVariableDeclaration(d.parent.parent) && d.parent.parent.initializer;
+      return Boolean(from) && nameText(ts, d.propertyName || d.name) === "fetch" && (await this.isGlobalObject(from));
+    }
+    if (!(ts.isVariableDeclaration(d) || ts.isParameter(d)) || !ts.isIdentifier(d.name)) return false;
+    const given = [d.initializer, ...(await this.assignmentsOf(d)).map((write) => write.value)];
+    for (const value of given) if (value && (await this.mayBeFetch(value, depth + 1))) return true;
+    return false;
+  }
+
+  async isGlobalObject(expr) {
+    const e = await this.constValue(expr);
+    return this.ts.isIdentifier(e) && GLOBAL_OBJECTS.has(e.text) && (await this.isUnshadowed(e));
+  }
+
+  // What `expr` is written as, through the consts that hold it.
+  async constValue(expr) {
+    let e = unwrap(this.ts, expr);
+    for (let hops = 0; this.ts.isIdentifier(e) && hops < MAX_COPY_HOPS; hops += 1) {
+      const d = (await this.declsOf(e))[0];
+      if (!d || !this.isConstDeclaration(d) || !this.ts.isIdentifier(d.name) || !d.initializer) break;
+      e = unwrap(this.ts, d.initializer);
+    }
+    return e;
+  }
+
+  // Whether a name is the global one: no local binding or import shadows it. The hermetic program has no lib files, so
+  // a real global has no declaration at all.
+  async isUnshadowed(id) {
+    const sym = await this.checker.getSymbolAtLocation(id);
+    if (!sym) return true;
+    if (sym.flags & this.ts.SymbolFlags.Alias) return false;
+    return (await sym.declarationNodes()).every((d) => d.getSourceFile().isDeclarationFile);
+  }
+
   // TypeScript refuses a call of a `private` member, and `#name` cannot be written, outside the class: a name that
   // only such members of method clients carry, outside those classes, is some other object's member when the
   // receiver is a platform value or its type is known to have no such member. Through `any`, `unknown` or a string
@@ -2885,18 +2975,12 @@ class RoutesAnalyzer {
     return found;
   }
 
-  // The configured global function a callee names (`fetch`), unless a local
-  // binding or an import shadows it. The hermetic program has no lib files, so
-  // a real global has no declaration at all.
+  // The configured global function a callee names (`fetch`), unless it is shadowed.
   async globalClientOf(callee) {
     const id = unwrap(this.ts, callee);
     if (!this.ts.isIdentifier(id)) return null;
     const spec = this.globalClients.get(id.text);
-    if (!spec) return null;
-    const sym = await this.checker.getSymbolAtLocation(id);
-    if (!sym) return spec;
-    if (sym.flags & this.ts.SymbolFlags.Alias) return null;
-    return (await sym.declarationNodes()).every((d) => d.getSourceFile().isDeclarationFile) ? spec : null;
+    return spec && (await this.isUnshadowed(id)) ? spec : null;
   }
 
   // For `api.get(...)`, `api["post"](...)`: the instance, the node naming it and
@@ -3419,11 +3503,11 @@ class RoutesAnalyzer {
       if (handed) uses.sets.push(this.setAt(handed, null, false));
       for (const call of this.fileFacts(fn.getSourceFile()).calls) {
         if (call.pos < fn.pos || call.end > fn.end) continue;
-        const known = await this.knownClientCall(call);
+        const known = await this.requestIn(call);
         if (!known || known.spec === UNRESOLVED) continue;
-        const made = await this.initUseOfCall(call, known, k, spec);
-        if (!made || (await this.isPreflight(call, made, k, spec))) continue;
-        use(this.within(made, await this.reachedWhen(call, fn, k, property)));
+        const made = await this.initUseOfCall(known.call, known, k, spec);
+        if (!made || (await this.isPreflight(known.call, made, k, spec))) continue;
+        use(this.within(made, await this.reachedWhen(known.call, fn, k, property)));
         const passesInit = !known.verb || known.verb === INSTANCE_REQUEST;
         if (passesInit && known.spec !== spec) uses.inner.push(known.spec);
       }
@@ -3588,10 +3672,10 @@ class RoutesAnalyzer {
     if (!probes(made) || this.isReturned(call)) return false;
     const fn = k.parent;
     for (const other of this.fileFacts(fn.getSourceFile()).calls) {
-      if (other === call || other.pos < fn.pos || other.end > fn.end) continue;
-      const known = await this.knownClientCall(other);
-      if (!known || known.spec === UNRESOLVED) continue;
-      const use = await this.initUseOfCall(other, known, k, spec);
+      if (other.pos < fn.pos || other.end > fn.end) continue;
+      const known = await this.requestIn(other);
+      if (!known || known.spec === UNRESOLVED || known.call === call) continue;
+      const use = await this.initUseOfCall(known.call, known, k, spec);
       if (use && !probes(use)) return true;
     }
     return false;
@@ -3624,7 +3708,7 @@ class RoutesAnalyzer {
     });
     for (const use of uses) {
       if (ts.isCallExpression(use) && ts.isPropertyAccessExpression(use.expression) && use.expression.name.text === "apply") continue;
-      const known = ts.isSpreadElement(use) && ts.isCallExpression(use.parent) && (await this.knownClientCall(use.parent));
+      const known = ts.isSpreadElement(use) && ts.isCallExpression(use.parent) && (await this.requestIn(use.parent));
       if (!known || known.spec === UNRESOLVED) return use;
     }
     return null;

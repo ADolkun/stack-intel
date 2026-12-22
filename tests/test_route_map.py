@@ -7110,6 +7110,36 @@ OWN_REQUESTS = {
     "a fallback for a flag": ("  return fetch(url, (window.flag && init) || { headers: {} });", "UNKNOWN", []),
     "a fallback for a chosen init": ("  return fetch(url, (window.flag ? init : undefined) ?? {});", "UNKNOWN", []),
 }
+# The ways a client reaches the built-in `fetch`, around the same request: {init} stands for the init it passes.
+BUILTIN_FETCHES = {
+    "bare": "  return fetch(url, {init});",
+    "window": "  return window.fetch(url, {init});",
+    "globalThis": "  return globalThis.fetch(url, {init});",
+    "self by its key": '  return self["fetch"](url, {init});',
+    "optional": "  return globalThis.fetch?.(url, {init});",
+    "after a comma": "  return (0, fetch)(url, {init});",
+    "under another name": "  const send = fetch;\n  return send(url, {init});",
+    "bound": "  const send = window.fetch.bind(window);\n  return send(url, {init});",
+    "taken apart": "  const { fetch: send } = window;\n  return send(url, {init});",
+    "a fallback": "  const send = window.custom || fetch;\n  return send(url, {init});",
+    "through call": "  return fetch.call(globalThis, url, {init});",
+    "of a Request": "  return fetch(new Request(url, {init}));",
+    "of a Request held": "  const made = new Request(url, {init});\n  return fetch(made);",
+    "of a global object held": "  const scope = window;\n  return scope.fetch(url, {init});",
+}
+# A `fetch` call that is configured reports the URL it cannot read from a `Request`.
+OWN_REQUESTS |= {
+    f"{name}, {sent}": (
+        body.replace("{init}", init),
+        method,
+        {"of a Request": [2], "of a Request held": [3]}.get(name, []),
+    )
+    for name, body in BUILTIN_FETCHES.items()
+    for sent, init, method in (
+        ("another method", '{ ...init, method: "PUT" }', "UNKNOWN"),
+        ("the init", "init", "DELETE"),
+    )
+}
 
 
 DROPPED_INITS = {
@@ -7137,9 +7167,11 @@ def test_a_client_that_does_not_pass_the_init_on_says_so(scan_tree, body: str, w
     assert f"({why} at frontend/lib/requestJson.js:" in limitation.message
 
 
+# The built-in `fetch` is a client's request whether or not a config names it; only a config makes it report.
+@pytest.mark.parametrize("beside", [(FETCH_SPEC,), ()], ids=["beside-fetch", "alone"])
 @pytest.mark.parametrize(("body", "method", "reported"), OWN_REQUESTS.values(), ids=OWN_REQUESTS)
 def test_a_clients_own_request_is_read_from_the_init_it_makes(
-    scan_tree, body: str, method: str, reported: list[int]
+    scan_tree, body: str, method: str, reported: list[int], beside: tuple[ClientSpec, ...]
 ) -> None:
     tree = {
         "lib/requestJson.js": _client_of(body),
@@ -7147,9 +7179,11 @@ def test_a_clients_own_request_is_read_from_the_init_it_makes(
             'import { requestJson } from "../lib/requestJson.js";\nrequestJson("/api/a", { method: "DELETE" });\n'
         ),
     }
-    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, _call_client("requestJson"))))
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(*beside, _call_client("requestJson"))))
     assert _calls_of(scan, "requestJson") == [(method, "/api/a")]
-    assert [p.line for p in scan.kinds("unresolved_frontend_path")] == reported
+    assert [p.line for p in scan.kinds("unresolved_frontend_path")] == (reported if beside else [])
+    if not beside:
+        assert [c["client"] for c in scan.calls] == ["requestJson"]
 
 
 @pytest.mark.parametrize(("written", "reported"), [("method", False), ("headers", False), ("url", True)])
