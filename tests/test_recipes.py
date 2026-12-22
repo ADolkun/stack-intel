@@ -3,8 +3,11 @@ of them."""
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -129,6 +132,50 @@ def test_ci_lint_job_runs_the_template_steps() -> None:
         assert [step["with"]["fetch-depth"] for step in checkout] == [0]
 
 
+def _jobs() -> dict[str, Any]:
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+
+
+def _collected(*args: str) -> list[str]:
+    env = {name: value for name, value in os.environ.items() if name != "PYTEST_ADDOPTS"}
+    command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", *args]
+    out = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, check=True).stdout
+    return [line for line in out.splitlines() if line.startswith("tests/") and "::" in line]
+
+
+def test_the_macos_shards_run_every_test_once_between_them() -> None:
+    jobs = _jobs()
+    sharded = jobs["test-macos"]
+    matrix = dict(sharded["strategy"]["matrix"])
+    shards = matrix.pop("shard")
+    assert all(len(values) == 1 for values in matrix.values()), "strategy.job-total must count only the shards"
+    assert sharded["env"]["SHARD"] == "${{ matrix.shard }}/${{ strategy.job-total }}"
+    assert sharded["steps"] == jobs["test"]["steps"]
+    pytest_runs = [step["run"] for step in sharded["steps"] if "run --no-sync pytest" in step.get("run", "")]
+    # The slow tests run on Ubuntu alone.
+    assert ["${SHARD:+--shard $SHARD}" in run for run in pytest_runs] == [True, True, False]
+
+    every = _collected()
+    parts = [_collected("--shard", f"{shard}/{len(shards)}") for shard in shards]
+    assert all(parts)
+    assert sorted(node for part in parts for node in part) == sorted(every)
+    assert {node.partition("::")[0] for node in every} == {
+        f"tests/{path.name}" for path in ROOT.glob("tests/test_*.py")
+    }
+
+
+def test_the_required_macos_check_passes_only_when_every_shard_did() -> None:
+    jobs = _jobs()
+    gate = jobs["test-macos-gate"]
+    assert (gate["needs"], gate["if"]) == ("test-macos", "${{ always() }}")
+    assert "macos-latest" not in jobs["test"]["strategy"]["matrix"]["os"]
+    (step,) = gate["steps"]
+    assert step["env"] == {"RESULT": "${{ needs.test-macos.result }}"}
+    for result in ("success", "failure", "cancelled", "skipped"):
+        code = subprocess.run(["bash", "-e", "-c", step["run"]], env={**os.environ, "RESULT": result}).returncode
+        assert (code == 0) == (result == "success"), result
+
+
 def test_the_templates_action_refs_are_the_repositorys() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     for ref in (wiring_git.CHECKOUT, wiring_git.SETUP_UV):
@@ -178,8 +225,9 @@ def test_ci_impact_step_is_advisory_and_keeps_the_base_name_out_of_the_shell() -
 
 def test_ci_job_names_are_the_required_checks() -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-    assert set(jobs) == {"lint", "test", "wheel"}
+    assert set(jobs) == {"lint", "test", "test-macos", "test-macos-gate", "wheel"}
     assert jobs["test"]["name"] == "test (${{ matrix.os }}${{ matrix.variant }})"
+    assert jobs["test-macos-gate"]["name"] == "test (macos-latest)"
 
 
 def test_docs_state_the_install_steps_and_the_silent_failure() -> None:

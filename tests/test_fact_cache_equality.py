@@ -1220,11 +1220,30 @@ SERVED_NAMES = [
 USES_TS = 'import { steadyWidget } from "./steady";\n\nexport const usesWidget = steadyWidget;\n'
 
 
-def served(runtime: analysis_runtime.AnalysisRuntime, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+# The case whose every ``doc_refs`` call builds the report, so repeated builds of an unchanged tree are compared too.
+BUILDS_EVERY_CALL = "edit-then-revert"
+
+
+def served(
+    runtime: analysis_runtime.AnalysisRuntime, monkeypatch: pytest.MonkeyPatch, *, every_call: bool
+) -> list[str]:
     """``symbol_resolve`` on both sides and on the backend for each name, then ``doc_refs``, whose
-    TypeScript rows then come from the facts those calls kept."""
+    TypeScript rows then come from the facts those calls kept.
+
+    Without ``every_call`` the report is built for ``doc_refs(doc=)`` and the first name, and the other
+    names are looked up in the second build: a build starts some 25 git processes, and the tree does not
+    change within one pass."""
+    build = runtime.get_doc_report
+    reports: list[analysis_runtime.DocReportResult] = []
+
+    def report() -> analysis_runtime.DocReportResult:
+        if every_call or len(reports) < 2:
+            reports.append(build())
+        return reports[-1]
+
     with monkeypatch.context() as patch:
         patch.setattr(tool_answers, "runtime", runtime)
+        patch.setattr(runtime, "get_doc_report", report)
         out = [mcp_server.symbol_resolve(name, side=side) for name in SERVED_NAMES for side in ("both", "backend")]
         out.append(mcp_server.doc_refs(doc="docs/odd.md"))
         out.extend(mcp_server.doc_refs(symbol=name) for name in SERVED_NAMES)
@@ -1239,11 +1258,12 @@ def test_a_server_answers_symbol_resolve_and_doc_refs_as_an_uncached_process(
     process that keeps nothing; so are a new process's from the warm store."""
     odd.write("frontend/src/uses.ts", USES_TS)
     git(odd.root, "add", "-A")
+    every_call = name == BUILDS_EVERY_CALL
 
     def uncached() -> list[str]:
         with odd.monkeypatch.context() as patch:
             patch.setattr(fact_store, "shared", lambda repo_root=None: fact_store.NO_STORE)
-            return served(odd.runtime(store=False), monkeypatch)
+            return served(odd.runtime(store=False), monkeypatch, every_call=every_call)
 
     def tsconfig_and_an_imported_file(between: Callable[[], None]) -> None:
         odd.write("frontend/tsconfig.json", '{"compilerOptions": {"jsx": "preserve", "target": "es5"}}\n')
@@ -1254,15 +1274,15 @@ def test_a_server_answers_symbol_resolve_and_doc_refs_as_an_uncached_process(
     odd.check()
     with odd.process() as server:
         reference = uncached()
-        assert served(server, monkeypatch) == reference
-        assert served(server, monkeypatch) == reference
+        assert served(server, monkeypatch, every_call=every_call) == reference
+        assert served(server, monkeypatch, every_call=every_call) == reference
 
         def between() -> None:
-            assert served(server, monkeypatch) == uncached()
+            assert served(server, monkeypatch, every_call=every_call) == uncached()
 
         change(between)
         reference = uncached()
-        assert served(server, monkeypatch) == reference
-        assert served(server, monkeypatch) == reference
+        assert served(server, monkeypatch, every_call=every_call) == reference
+        assert served(server, monkeypatch, every_call=every_call) == reference
     with odd.process() as warm:
-        assert served(warm, monkeypatch) == reference
+        assert served(warm, monkeypatch, every_call=every_call) == reference
