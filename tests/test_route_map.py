@@ -4372,6 +4372,39 @@ def test_a_renamed_export_that_may_not_hold_the_client_is_reported(scan_tree, ap
     assert _outcomes(scan, "app/use.js", 2) == ([], 1)
 
 
+REASSIGNED_TAKES = {
+    "called": 'require("../lib/api.js")("/api/x");\n',
+    "held": 'const send = require("../lib/api.js"); send("/api/x");\n',
+    "member": 'require("../lib/api.js").requestJson("/api/x");\n',
+    "destructured": 'const { requestJson } = require("../lib/api.js"); requestJson("/api/x");\n',
+    "holder": 'const box = {}; box.api = require("../lib/api.js"); box.api.requestJson("/api/x");\n',
+}
+
+
+@pytest.mark.parametrize("take", REASSIGNED_TAKES)
+def test_a_call_through_a_reassigned_require_is_reported(scan_tree, take: str) -> None:
+    whole = take in ("called", "held")
+    api = CJS_REQUEST_JSON + ("module.exports = requestJson;\n" if whole else "exports.requestJson = requestJson;\n")
+    scan = _cjs_scan(scan_tree, api, "app/use.js", "require = () => (u) => u;\n" + REASSIGNED_TAKES[take])
+    rows, reported = _outcomes(scan, "app/use.js", 2)
+    assert rows == [] and reported >= 1
+
+
+@pytest.mark.parametrize(
+    "export",
+    [
+        "exports.json = requestJson;",
+        'exports["json"] = requestJson;',
+        "module.exports.json = requestJson;",
+        "exports.requestJson = requestJson;",
+        "module.exports = exports.json = requestJson;",
+    ],
+)
+def test_a_line_that_exports_a_client_under_a_name_reports_it_once(scan_tree, export: str) -> None:
+    scan = _cjs_scan(scan_tree, CJS_REQUEST_JSON + export + "\n", "app/use.js", "")
+    assert _outcomes(scan, "lib/api.js", 2) == ([], 1)
+
+
 # Calls that share a name with what a CommonJS file exports a client under, or with no export, on objects that are not
 # the client.
 BYSTANDING_CALLS = (

@@ -118,6 +118,66 @@ EXPORTS["define-getter"] = 'const api = require("../../lib/request-json.js");\n'
     for name in ("__esModule", "requestJson", "default")
 )
 
+DEFINED = "exports.requestJson = requestJson;\nexports.default = requestJson;"
+OVERWRITER = "const set = (target) => {\n  target.requestJson = other;\n  target.default = other;\n};"
+
+
+def _async(body: str) -> str:
+    return f"(async () => {{\n{body}\n}})();"
+
+
+# Idioms of assigning `module.exports`, and writes that loading the file may not run or may undo.
+IDIOMS = {
+    name: CLIENT + OTHER_FN + body
+    for name, body in {
+        "chain-module-first": f"module.exports = exports = {LITERAL};",
+        "ternary": f"globalThis.nothing ? (module.exports = {LITERAL}) : 0;",
+        "ternary-run": f"!globalThis.nothing ? (module.exports = {LITERAL}) : 0;",
+        "ternary-guard": f'typeof module !== "undefined" ? (module.exports = {LITERAL}) : 0;',
+        "and": f"globalThis.nothing && (module.exports = {LITERAL});",
+        "and-guard": f'typeof module !== "undefined" && (module.exports = {LITERAL});',
+        "placeholder-before-whole": f"exports.requestJson = void 0;\nexports.default = void 0;\nmodule.exports = {LITERAL};",
+        "literal-passed-on": f"{OVERWRITER}\nmodule.exports = {LITERAL};\nset(module.exports);",
+        "const-chain-passed-on": f"{OVERWRITER}\nconst api = module.exports = {LITERAL};\nset(api);",
+        "assigned-chain-passed-on": f"{OVERWRITER}\nlet api;\napi = module.exports = {LITERAL};\nset(api);",
+        "argument-passed-on": f"{OVERWRITER}\nset(module.exports = {LITERAL});",
+        "module-passed-on": f"{OVERWRITER}\nmodule.exports = {LITERAL};\n((handed) => set(handed.exports))(module);",
+        "members-passed-on": f"{OVERWRITER}\n{DEFINED}\nset(exports);",
+        "members-written-through-this": f"{DEFINED}\nthis.requestJson = other;\nthis.default = other;",
+        "constant-key": f'{DEFINED}\nconst key = "requestJson";\nexports[key] = other;\nexports["def" + "ault"] = other;',
+        "async-before-await": _async(f"{DEFINED}\nawait 0;"),
+        "async-after-await": _async(f"await 0;\n{DEFINED}"),
+        "async-after-for-await": _async(f"for await (const item of [1]) {{}}\n{DEFINED}"),
+        "async-awaited-value": _async("exports.requestJson = await requestJson;\nexports.default = await requestJson;"),
+        "async-literal-after-await": _async(f"await 0;\nmodule.exports = {LITERAL};"),
+    }.items()
+}
+# A member added to the object `module.exports` holds, or to the one it held.
+ADDED_EXPORTS = {
+    name: CLIENT + OTHER_FN + body
+    for name, body in {
+        "chain-module-first-added": f"module.exports = exports = {LITERAL};\nexports.send = requestJson;",
+        "chain-exports-first-added": f"exports = module.exports = {LITERAL};\nexports.send = requestJson;",
+        "literal-added": f"module.exports = {LITERAL};\nmodule.exports.send = requestJson;",
+        "function-added": "module.exports = other;\nmodule.exports.send = requestJson;",
+        "rejoined-added": "module.exports = other;\nexports = module.exports;\nexports.send = requestJson;",
+        "stale-added": f"module.exports = {LITERAL};\nexports.send = requestJson;",
+        "added-before-whole": "module.exports.send = requestJson;\nmodule.exports = other;",
+        "added-twice": "module.exports = other;\nmodule.exports.send = requestJson;\nmodule.exports.send = other;",
+    }.items()
+}
+# The client is `module.exports` itself, beside a `default` of it.
+DEFAULT_EXPORTS = {
+    name: CLIENT + OTHER_FN + body
+    for name, body in {
+        "whole-from-default": "exports.default = requestJson;\nmodule.exports = exports.default;",
+        "whole-default-chain": "module.exports = exports.default = requestJson;",
+        "whole-own-default": "module.exports = requestJson;\nmodule.exports.default = requestJson;",
+        "whole-other-default": "module.exports = requestJson;\nmodule.exports.default = other;",
+        "whole-itself-as-default": "module.exports = requestJson;\nmodule.exports.default = module.exports;",
+    }.items()
+}
+
 # `api.js` calls its own export from `run`, which `use.js` calls.
 SELF_CALLS = {
     name: f"{head}\n{define} = () => {{{{\n{{mark}}\n{call}({{url}});\n}}}};"
@@ -208,6 +268,8 @@ LOADS = {
     "alias": Load(ALIASED, "const r = require;"),
     "alias-second": Load(ALIASED, "const a = 1, r = require;"),
     "alias-comment": Load(ALIASED, "const r = /* c */ require;"),
+    "require-fake": Load(REQUIRE, "require = () => fakeModule;"),
+    "require-same": Load(REQUIRE, "require = require.bind(null);"),
     "let-fake": Load(ALIASED, "let r = require;\nr = () => fakeModule;"),
     "let-same": Load(ALIASED, "let r = require;\nr = require;"),
     "parameter": Load(REQUIRE, "(function (require) {", "})(require);"),
@@ -336,7 +398,8 @@ class Case:
             use = f"{x}.run();"
         else:
             namespaces = dict.fromkeys(NAMESPACE_EXPORTS, NAMESPACE)
-            api = {**EXPORTS, **RENAMED_EXPORTS, **INSTANCE_EXPORTS, **namespaces}[self.export]
+            shaped = {**IDIOMS, **ADDED_EXPORTS, **DEFAULT_EXPORTS}
+            api = {**EXPORTS, **shaped, **RENAMED_EXPORTS, **INSTANCE_EXPORTS, **namespaces}[self.export]
             uses = {**USES, **INSTANCE_USES, **CALL_USES, **NAMESPACE_USES}
             uses |= RENAMED_USES["renamed"] | RENAMED_USES["renamed-whole"]
             use = "" if self.write in CLOSURE_WRITES else uses[self.use].format(x=x, url=url, mark=mark)
@@ -385,6 +448,20 @@ def cases() -> list[Case]:
         ),
         Case("renamed", "import-send", "call"),
         Case("renamed-whole", "import-default", "call"),
+        *(Case(e, load, use) for e, load, use in product(IDIOMS, ("require", "import"), held)),
+        *(
+            Case(e, load, use)
+            for e, load, use in product(ADDED_EXPORTS, ("require", "import"), ("send-member", "send-destructured"))
+        ),
+        *(
+            Case(e, load, use)
+            for e, load, use in product(
+                DEFAULT_EXPORTS,
+                ("require", "import", "namespace"),
+                ("default", "held-default", "destructured-default", "whole-inline", "whole-held"),
+            )
+        ),
+        *(Case(e, "import-default", "call") for e in DEFAULT_EXPORTS),
         *(Case(e, load, use) for e, load, use in product(NAMESPACE_EXPORTS, ("require", "import"), NAMESPACE_USES)),
         *(Case(e, "import-users", "default") for e in NAMESPACE_EXPORTS),
         *(Case(e, load, "member") for e, load in product(SELF_CALLS, ("require", "alias", "import"))),

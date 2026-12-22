@@ -228,7 +228,8 @@ class MemberWrites {
       for (const branch of branches) for (const h of await this.holdersOf(branch, depth + 1)) all.add(h);
       out = [...all];
     } else if (e.kind === ts.SyntaxKind.ThisKeyword) {
-      out = this.literalOfThis(e);
+      // At the top level of a CommonJS file `this` is its `exports`.
+      out = this.a.thisContainer(e) ? this.literalOfThis(e) : await this.exportsOf(e.getSourceFile(), depth);
     } else if (ts.isCallExpression(e) || ts.isAwaitExpression(e)) {
       const module = await this.a.moduleOf(e, 0);
       if (module) out = await this.exportsOf((await module.declarationNodes())[0], depth);
@@ -446,7 +447,8 @@ class MemberWrites {
           }
           for (const d of this.a.fileFacts(src.sf).loads) if (ts.isIdentifier(d.name) && this.isLoad(d.initializer)) loaded.add(d.name.text);
         }
-        const names = new Set([LOAD]);
+        // `set(module.exports)` in the file itself hands its exports on too.
+        const names = new Set([LOAD, "exports"]);
         for (const name of loaded) for (const n of await this.namesOf(name)) names.add(n);
         const near = [...names].flatMap((n) => this.argumentsNamed(n));
         await this.a.checker.prefetchSymbols(near.map((x) => x.at).filter(Boolean));
