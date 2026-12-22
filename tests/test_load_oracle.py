@@ -401,54 +401,12 @@ def cases() -> list[Case]:
     return list(dict.fromkeys(table))
 
 
-DEFAULT_USES = ("default", "held-default", "destructured-default")
-# Loads that are not proven and still give the module when the case runs.
-UNPROVEN = (
-    "alias",
-    "alias-second",
-    "alias-comment",
-    "let-same",
-    "parameter",
-    "parameter-named",
-    "block",
-    "amd",
-    "create-let",
-    "create-var",
-    "create-other-name",
-    "passed-on",
-)
-# Unproven loads through a name the load report does not count: a `let` alias, and `createRequire` under another name.
-UNREPORTED = ("let-same", "create-other-name")
-# Exports whose `default` member is a property of a CommonJS value, which the checker lists as no export.
-OBJECT_EXPORTS = (
-    "assign-copy",
-    "assigned-later",
-    "conditional-value",
-    "getter",
-    "const",
-    "const-chain",
-    "else-branch",
-    "exports-chain",
-    "freeze",
-    "iife",
-    "module-guard",
-    "spread",
-    "spread-beside",
-)
-# A module with `import` in it types a holder's member from the assignment, which gives no row, as on main.
-HOLDER_LOADS = ("require", "namespace")
-
 SILENT = "a fetch with neither a row nor a diagnostic"
 FALSE_ROW = "a row for a fetch that does not happen"
 
 
 def expected_violations() -> dict[str, tuple[str, str]]:
     """The cases that break a rule, each with the kind of violation and why."""
-    unproven = "a load that is not proven is reported only where the checker lists a default export"
-    unreported = "a load through a `let` alias or a `createRequire` under another name is not reported"
-    loads = tuple(load for load in UNPROVEN if load not in UNREPORTED)
-    getter = "the checker lists a getter export; what it returns is not read"
-    holder = "the checker types a holder's member from the assignment, which reads nothing from these exports"
     groups = [
         (
             FALSE_ROW,
@@ -457,60 +415,14 @@ def expected_violations() -> dict[str, tuple[str, str]]:
         ),
         (
             SILENT,
-            "a client a CommonJS file exports under another name is not followed",
-            (("renamed",), ("require", "alias", "import", "namespace"), RENAMED_USES["renamed"]),
+            "an instance client that is a CommonJS file's whole `module.exports` is not followed through `.default`",
+            (("instance-whole",), ("require", "import", "namespace"), ("instance-direct",)),
         ),
-        (
-            SILENT,
-            "a client a CommonJS file exports under another name is not followed",
-            (("renamed",), ("import-send",), ("call",)),
-        ),
-        (
-            SILENT,
-            "a client a CommonJS file exports under another name is not followed",
-            (("renamed-whole",), ("require", "alias"), RENAMED_USES["renamed-whole"]),
-        ),
-        (
-            FALSE_ROW,
-            "the `default` of a CommonJS module without `__esModule` is read through a namespace exported by name",
-            (("cjs-default-namespace",), ("require",), ("namespace-by-name",)),
-        ),
-        (
-            FALSE_ROW,
-            "the `default` of a CommonJS module without `__esModule` is read through a namespace exported by name",
-            (("cjs-default-namespace",), ("import-users",), ("default",)),
-        ),
-        (
-            SILENT,
-            "a namespace destructured from the result of `import()` gets neither a row nor a diagnostic",
-            (("esm-default-namespace",), ("import",), ("namespace-by-name",)),
-        ),
-        (SILENT, unproven, (("literal", "whole"), loads, DEFAULT_USES)),
-        (SILENT, unproven, (OBJECT_EXPORTS, ("alias",), DEFAULT_USES)),
-        (SILENT, unreported, (("literal", "whole", "esm"), UNREPORTED, DEFAULT_USES)),
-        (SILENT, getter, (("define-getter",), ("require", "import", "namespace"), ("member", "destructured", "held"))),
-        (SILENT, getter, (("define-getter",), ("require", "alias"), DEFAULT_USES)),
-        (SILENT, getter, (("define-getter",), HOLDER_LOADS, ("holder",))),
-        (SILENT, holder, (("assigned-later", "conditional-value"), HOLDER_LOADS, ("holder",))),
-        (SILENT, holder, (("getter",), ("require", "namespace"), ("holder",))),
-        (SILENT, holder, (("reexport-member",), ("namespace",), ("holder",))),
-        (
-            SILENT,
-            "a named import of a CommonJS member whose value is not the client itself is not followed",
-            (("assigned-later", "conditional-value", "define-getter", "reexport-member"), ("import-named",), ("call",)),
-        ),
-        (
-            SILENT,
-            "an instance client that is a CommonJS file's whole `module.exports` is not followed",
-            (("instance-whole",), ("require", "alias", "import", "namespace", "import-default"), ("instance-direct",)),
-        ),
-        (SILENT, getter, (("getter",), ("import-named",), ("call",))),
         (
             SILENT,
             "Bun gives a default import of `module.exports = require(m)` the default export of an ES module `m`",
             (("whole",), ("import-default",), ("call",)),
         ),
-        (SILENT, unproven, (("instance-literal",), ("alias",), ("instance-default", "instance-destructured-default"))),
         (
             SILENT,
             "`.default` on a default import of a `module.exports = { ... }` file is not reported",

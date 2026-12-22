@@ -4282,6 +4282,149 @@ def test_a_client_exported_by_commonjs_under_another_name_is_a_row(scan_tree) ->
     assert _outcomes(scan, "app/use.js", 2) == (["/api/x"], 0)
 
 
+CJS_REQUEST_JSON = 'const { requestJson } = require("./request-json.js");\n'
+# Ways a CommonJS file exports the client as `send`.
+RENAMING_EXPORTS = {
+    "member": "exports.send = requestJson;",
+    "module-member": "module.exports.send = requestJson;",
+    "literal": "module.exports = { send: requestJson };",
+    "literal-member": 'module.exports = { send: require("./request-json.js").requestJson };',
+    "literal-getter": "module.exports = { get send() { return requestJson; } };",
+    "element": 'exports["send"] = requestJson;',
+    "own-member": "exports.requestJson = requestJson;\nexports.send = exports.requestJson;",
+    "define-value": 'Object.defineProperty(exports, "send", { value: requestJson });',
+    "define-get": 'Object.defineProperty(exports, "send", { enumerable: true, get() { return requestJson; } });',
+    "define-get-member": 'const api = require("./request-json.js");\n'
+    'Object.defineProperty(exports, "send", { enumerable: true, get: function () { return api.requestJson; } });',
+}
+RENAMED_TAKES = {
+    "member": ("app/use.js", 'const c = require("../lib/api.js");\nc.send("/api/x");\n'),
+    "name": ("app/use.js", 'const { send } = require("../lib/api.js");\nsend("/api/x");\n'),
+    "named-import": ("app/use.js", 'import { send } from "../lib/api.js";\nsend("/api/x");\n'),
+    "namespace": ("app/use.js", 'import * as c from "../lib/api.js";\nc.send("/api/x");\n'),
+    "ts": ("app/use.ts", 'const c = require("../lib/api.js");\nc.send("/api/x");\n'),
+}
+
+
+def _cjs_scan(scan_tree, api: str, path: str, use: str, others: dict[str, str] | None = None):
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/api.js": api, path: use, **(others or {})}
+    return scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+
+
+@pytest.mark.parametrize("take", RENAMED_TAKES)
+@pytest.mark.parametrize("export", RENAMING_EXPORTS)
+def test_a_client_commonjs_exports_as_send_is_a_row_or_reported(scan_tree, export: str, take: str) -> None:
+    path, use = RENAMED_TAKES[take]
+    scan = _cjs_scan(scan_tree, CJS_REQUEST_JSON + RENAMING_EXPORTS[export] + "\n", path, use)
+    assert _outcomes(scan, path, 2) == (["/api/x"], 0)
+
+
+@pytest.mark.parametrize("take", RENAMED_TAKES)
+@pytest.mark.parametrize("target", ["exports", "module.exports"])
+def test_a_client_object_assign_exports_as_send_is_reported(scan_tree, target: str, take: str) -> None:
+    path, use = RENAMED_TAKES[take]
+    scan = _cjs_scan(scan_tree, CJS_REQUEST_JSON + f"Object.assign({target}, {{ send: requestJson }});\n", path, use)
+    assert _outcomes(scan, path, 2) == ([], 1)
+
+
+# Ways a CommonJS file exports the client as its whole `module.exports`, and ways to take it under another name.
+WHOLE_EXPORTS = {
+    "whole": CJS_REQUEST_JSON + "module.exports = requestJson;\n",
+    "member": 'module.exports = require("./request-json.js").requestJson;\n',
+    "chain": CJS_REQUEST_JSON + "exports = module.exports = requestJson;\n",
+    "re-export": 'module.exports = require("./whole.js");\n',
+    "from-default": CJS_REQUEST_JSON + "exports.default = requestJson;\nmodule.exports = exports.default;\n",
+}
+WHOLE_TAKES = {
+    "held": ("app/use.js", 'const send = require("../lib/api.js");\nsend("/api/x");\n'),
+    "inline": ("app/use.js", '\nrequire("../lib/api.js")("/api/x");\n'),
+    "default-import": ("app/use.js", 'import send from "../lib/api.js";\nsend("/api/x");\n'),
+    "import-equals": ("app/use.ts", 'import send = require("../lib/api.js");\nsend("/api/x");\n'),
+}
+
+
+@pytest.mark.parametrize("take", WHOLE_TAKES)
+@pytest.mark.parametrize("export", WHOLE_EXPORTS)
+def test_a_client_that_is_a_whole_commonjs_export_is_followed_under_any_name(scan_tree, export: str, take: str) -> None:
+    path, use = WHOLE_TAKES[take]
+    others = {"lib/whole.js": WHOLE_EXPORTS["whole"]}
+    scan = _cjs_scan(scan_tree, WHOLE_EXPORTS[export], path, use, others)
+    rows, reported = _outcomes(scan, path, 2)
+    assert (rows, reported) in ((["/api/x"], 0), ([], 1))
+    # The checker types neither what `import =` gives in every form, nor what `module.exports = exports.default` holds
+    # for a name that takes it, so only that it is said is asked of those.
+    assert take == "import-equals" or (export == "from-default" and take != "inline") or rows == ["/api/x"]
+
+
+@pytest.mark.parametrize(
+    ("api", "call"),
+    [
+        ("exports.send = requestJson;\nexports.send = () => {};", "c.send"),
+        ("if (window.on) module.exports = requestJson;", "c"),
+        ("module.exports = requestJson;\nmodule.exports = (u) => u;", "c"),
+        ("exports.init = () => {\n  module.exports = { send: requestJson };\n};", "c.send"),
+    ],
+    ids=["twice", "branch", "replaced", "never-run"],
+)
+def test_a_renamed_export_that_may_not_hold_the_client_is_reported(scan_tree, api: str, call: str) -> None:
+    use = f'const c = require("../lib/api.js");\n{call}("/api/x");\n'
+    scan = _cjs_scan(scan_tree, CJS_REQUEST_JSON + api + "\n", "app/use.js", use)
+    assert _outcomes(scan, "app/use.js", 2) == ([], 1)
+
+
+# Calls that share a name with what a CommonJS file exports a client under, or with no export, on objects that are not
+# the client.
+BYSTANDING_CALLS = (
+    "export async function a(map, id) {\n"
+    '  const response = await fetch("/api/users");\n'
+    "  await response.json();\n"
+    "  map.get(id);\n"
+    "  map.post(id);\n}\n"
+    "const bus = { send(u) { return u; } };\n"
+    'bus.send("/api/x");\n'
+    "class Socket {\n  send(u) { return u; }\n}\n"
+    'new Socket().send("/api/x");\n'
+)
+
+
+@pytest.mark.parametrize("export", RENAMING_EXPORTS)
+def test_a_renamed_export_reports_no_call_on_an_object_that_declares_the_member(scan_tree, export: str) -> None:
+    api = CJS_REQUEST_JSON + RENAMING_EXPORTS[export] + "\n"
+    scan = _cjs_scan(scan_tree, api, "app/use.js", BYSTANDING_CALLS)
+    assert scan.paths("app/use.js", 2) == ["/api/users"]
+    assert [p for p in scan.problems if p.file == "frontend/app/use.js"] == []
+
+
+@pytest.mark.parametrize(
+    "api", ["exports.send = (u) => u;", "module.exports = { send: (u) => u };"], ids=["member", "literal"]
+)
+def test_an_export_that_holds_no_client_adds_no_name(scan_tree, api: str) -> None:
+    use = 'export const f = (socket) => socket.send("/api/x");\n'
+    assert _cjs_scan(scan_tree, api + "\n", "app/use.js", use).problems == []
+
+
+USERS = 'const { requestJson } = require("./request-json.js");\nexports.default = requestJson;\n'
+USERS_ES = 'import { requestJson } from "./request-json.js";\nexport default requestJson;\n'
+NAMESPACE_TAKES = {
+    "named-import": 'import { users } from "../lib/api.js";\nusers.default("/api/x");\n',
+    "namespace": 'import * as api from "../lib/api.js";\napi.users.default("/api/x");\n',
+    "require": 'const { users } = require("../lib/api.js");\nusers.default("/api/x");\n',
+    "await-import": 'const { users } = await import("../lib/api.js");\nusers.default("/api/x");\n',
+    "await-import-renamed": 'const { users: u } = await import("../lib/api.js");\nu.default("/api/x");\n',
+    "then": '\nimport("../lib/api.js").then(({ users }) => users.default("/api/x"));\n',
+}
+
+
+@pytest.mark.parametrize("take", NAMESPACE_TAKES)
+@pytest.mark.parametrize(("users", "called"), [(USERS, False), (USERS_ES, True)], ids=["commonjs", "es"])
+def test_the_default_of_a_namespace_is_the_same_however_it_was_taken(
+    scan_tree, take: str, users: str, called: bool
+) -> None:
+    api = 'import * as users from "./users.js";\nexport { users };\n'
+    scan = _cjs_scan(scan_tree, api, "app/use.js", NAMESPACE_TAKES[take], {"lib/users.js": users})
+    assert _outcomes(scan, "app/use.js", 2) == ((["/api/x"], 0) if called else ([], 1))
+
+
 def test_the_default_of_a_module_read_through_a_namespace_is_a_row(scan_tree) -> None:
     tree = {
         "lib/request-json.js": ALIAS_REQUEST_JSON,
@@ -4866,6 +5009,16 @@ def _rows_and_reported_lines(scan, path: str = "app/use.js") -> tuple[list[int],
         ('const r = require;\nexport const f = () => r("../lib/rj.js").default("/api/s");\n', 2),
         ('const a = 1, r = require;\nexport const f = () => r("../lib/rj.js");\n', 2),
         ('const r = /* c */ require;\nexport const f = () => r("../lib/rj.js");\n', 2),
+        ('let r = require;\nexport const f = () => r("../lib/rj.js");\n', 2),
+        ('var r = require;\nexport const f = () => r("../lib/rj.js");\n', 2),
+        (
+            'import { createRequire } from "module";\nlet r = createRequire(import.meta.url);\nexport const f = () => r("../lib/rj.js");\n',
+            3,
+        ),
+        (
+            'import { createRequire as make } from "module";\nvar r = make(import.meta.url);\nexport const f = () => r("../lib/rj.js");\n',
+            3,
+        ),
         ('export const f = (load) => load("../lib/rj.js");\n', 1),
     ],
 )
@@ -4936,7 +5089,6 @@ def test_a_proven_require_still_gives_its_row(scan_tree, head: str) -> None:
         '  readFileSync("../lib/rj.js");\n  resolve("../lib/rj.js");\n};\n',
         'export const k = ({ load }) => load("../lib/rj.js");\n',
         'export const l = (go) => {\n  go(".");\n  go("..");\n};\n',
-        'let r = require;\nexport const n = () => r("../lib/rj.js");\n',
     ],
 )
 def test_code_that_loads_no_client_is_no_diagnostic(scan_tree, use: str) -> None:
@@ -4946,8 +5098,8 @@ def test_code_that_loads_no_client_is_no_diagnostic(scan_tree, use: str) -> None
 @pytest.mark.parametrize(
     ("use", "rows", "reported"),
     [
-        ('const api = require("../lib/api.js");\nexport const f = () => api.requestJson("/api/x");\n', [], [2]),
-        ('const { requestJson } = require("../lib/api.js");\nexport const f = () => requestJson("/api/x");\n', [], [2]),
+        ('const api = require("../lib/api.js");\nexport const f = () => api.requestJson("/api/x");\n', [2], []),
+        ('const { requestJson } = require("../lib/api.js");\nexport const f = () => requestJson("/api/x");\n', [2], []),
         ('import { requestJson } from "../lib/api.js";\nexport const f = () => requestJson("/api/x");\n', [2], []),
         ('const plain = require("../lib/plain.js");\nexport const f = () => plain.a;\n', [], []),
     ],
