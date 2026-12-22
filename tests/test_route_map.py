@@ -5353,6 +5353,7 @@ OTHER_VALUES = {
     "new": "exports.requestJson = new Declared();",
     "conditional": "exports.requestJson = window.on ? declared : arrow;",
     "itself": 'const { requestJson: again } = require("./own.js");\nexports.requestJson = again;',
+    "another-scripts-function": "exports.requestJson = send;",
 }
 # A static import is decided before this rule, so it is no place for it.
 TAKES = {"destructured": REQUIRE_OWN, "member": MEMBER_IMPORTS["held"]}
@@ -5368,7 +5369,8 @@ def test_an_unset_export_is_reported_unless_its_values_are_its_own(
     scan_tree, write: str, reported: list[int], use: str
 ) -> None:
     own = VALUES_HEAD + write + "\nexports.requestJson = undefined;\n"
-    scan = _own_export_scan(scan_tree, own, use, {"lib/other.js": "exports.send = (u) => u;\n"})
+    others = {"lib/other.js": "exports.send = (u) => u;\n", "lib/global.js": "function send(u) { return u; }\n"}
+    scan = _own_export_scan(scan_tree, own, use, others)
     assert _rows_and_reported_lines(scan) == ([], reported)
 
 
