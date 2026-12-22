@@ -4851,10 +4851,6 @@ def test_a_re_export_from_a_declared_package_name_shared_with_a_base_url_file_is
     assert _outcomes(scan, "app/use.js", 2)[1] == 1
 
 
-def _no_row_and_no_problem(scan, path: str = "app/use.js") -> bool:
-    return _rows_and_reported_lines(scan, path) == ([], [])
-
-
 def _rows_and_reported_lines(scan, path: str = "app/use.js") -> tuple[list[int], list[int]]:
     file = f"frontend/{path}"
     rows = sorted(c["line"] for c in scan.calls if c["file"] == file)
@@ -4936,10 +4932,15 @@ def test_a_proven_require_still_gives_its_row(scan_tree, head: str) -> None:
         'var fs = __require("fs");\n'
         'var p = __require("../lib/other.js");\n',
         "exports.requestJson = (u) => u;\n",
+        'export const j = () => {\n  navigate("./api");\n  navigate("..");\n  join("../lib", "x");\n'
+        '  readFileSync("../lib/rj.js");\n  resolve("../lib/rj.js");\n};\n',
+        'export const k = ({ load }) => load("../lib/rj.js");\n',
+        'export const l = (go) => {\n  go(".");\n  go("..");\n};\n',
+        'let r = require;\nexport const n = () => r("../lib/rj.js");\n',
     ],
 )
 def test_code_that_loads_no_client_is_no_diagnostic(scan_tree, use: str) -> None:
-    assert _no_row_and_no_problem(_default_scan(scan_tree, use))
+    assert _rows_and_reported_lines(_default_scan(scan_tree, use)) == ([], [])
 
 
 @pytest.mark.parametrize(
@@ -4967,16 +4968,15 @@ def _member_scan(scan_tree, use: str):
 @pytest.mark.parametrize(
     "use",
     [
-        'const c = require("../lib/api.js");\nc.requestJson = (u) => u;\nexport const f = () => c.requestJson("/api/x");\n',
-        'const c = require("../lib/api.js");\nc["requestJson"] = (u) => u;\nexport const f = () => c.requestJson("/api/x");\n',
-        'const c = require("../lib/api.js");\nc.requestJson += 1;\nexport const f = () => c.requestJson("/api/x");\n',
         'const c = require("../lib/api.js");\nconst set = () => { c.requestJson = (u) => u; };\nexport const f = () => c.requestJson("/api/x");\n',
         'import * as c from "../lib/api.js";\nc.requestJson = (u) => u;\nexport const f = () => c.requestJson("/api/x");\n',
+        'const c = await import("../lib/api.js");\nc.requestJson = (u) => u;\nexport const f = () => c.requestJson("/api/x");\n',
     ],
 )
-def test_a_member_of_a_module_the_file_rewrites_gives_no_row(scan_tree, use: str) -> None:
-    scan = _member_scan(scan_tree, use)
-    assert all(scan.at("app/use.js", n) == [] for n in range(1, 5))
+def test_a_member_of_a_module_the_file_rewrites_is_reported(scan_tree, use: str) -> None:
+    rows, reported = _rows_and_reported_lines(_member_scan(scan_tree, use))
+    assert rows == []
+    assert 3 in reported
 
 
 @pytest.mark.parametrize(
@@ -4990,26 +4990,6 @@ def test_a_member_of_a_module_the_file_rewrites_gives_no_row(scan_tree, use: str
 def test_a_write_to_another_member_or_object_leaves_the_row(scan_tree, use: str) -> None:
     scan = _member_scan(scan_tree, use)
     assert _outcomes(scan, "app/use.js", use.count("\n"))[0] == ["/api/x"]
-
-
-CJS_HEAD = 'const { requestJson } = require("./request-json.js");\nconst other = (u) => u;\n'
-
-
-@pytest.mark.parametrize(
-    "exports",
-    [
-        "const extra = { requestJson: other };\nmodule.exports = { requestJson, ...extra };\n",
-        "module.exports = { requestJson, requestJson: other };\n",
-        'module.exports = { requestJson, ["requestJson"]: other };\n',
-        'module.exports = { requestJson };\nmodule["exports"].requestJson = other;\n',
-        'module.exports = { requestJson };\nexports["requestJson"] = other;\n',
-    ],
-)
-def test_a_module_export_the_file_may_rewrite_gives_no_row(scan_tree, exports: str) -> None:
-    use = 'export const f = () => require("../lib/api.js").requestJson("/api/x");\n'
-    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/api.js": CJS_HEAD + exports, "app/use.js": use}
-    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
-    assert _rows_and_reported_lines(scan) == ([], [1])
 
 
 @pytest.mark.parametrize(
@@ -5032,6 +5012,7 @@ def test_a_declared_ambient_require_is_the_loader(scan_tree, use: str) -> None:
         "c!.requestJson = fake;",
         "(c satisfies object).requestJson = fake;",
         "delete (c as any).requestJson;",
+        "(<any>c.requestJson) = fake;",
     ],
 )
 def test_a_member_written_through_a_typescript_cast_gives_no_row(scan_tree, write: str) -> None:
@@ -5040,6 +5021,182 @@ def test_a_member_written_through_a_typescript_cast_gives_no_row(scan_tree, writ
     rows, reported = _rows_and_reported_lines(scan, "app/use.ts")
     assert rows == []
     assert 3 in reported
+
+
+API_CLIENT = (
+    "export class ApiClient {\n  getJson(url: string) {\n    return fetch(url);\n  }\n}\n"
+    "export function make() {\n  return new ApiClient();\n}\nexport const shared = new ApiClient();\n"
+)
+API_CLIENT_SPEC = ClientSpec(
+    kind="method", module="frontend/lib/api-client.ts", export="ApiClient", member="getJson", url_arg=0
+)
+HOLDER_HEAD = 'import { ApiClient, make } from "../lib/api-client";\n'
+FUNCTIONS_HEAD = 'import * as api from "../lib/request-json.js";\n'
+
+
+@pytest.mark.parametrize(
+    ("name", "use"),
+    [
+        (
+            "use.ts",
+            HOLDER_HEAD + "const container: { api?: ApiClient } = {};\ncontainer.api = make();\n"
+            'container.api.getJson("/api/users");\n',
+        ),
+        (
+            "use.ts",
+            HOLDER_HEAD + "export function f(ctx: { api?: ApiClient }) {\n  ctx.api = ctx.api ?? new ApiClient();\n"
+            '  return ctx.api.getJson("/api/users");\n}\n',
+        ),
+        (
+            "use.ts",
+            HOLDER_HEAD + "class Reg {\n  static api: ApiClient;\n}\nReg.api = make();\n"
+            'Reg.api.getJson("/api/users");\n',
+        ),
+        (
+            "use.ts",
+            HOLDER_HEAD + "declare const window: { api: ApiClient };\nwindow.api = make();\n"
+            'window.api.getJson("/api/users");\n',
+        ),
+        (
+            "use.ts",
+            HOLDER_HEAD + 'const c = new ApiClient();\nc.getJson = c.getJson.bind(c);\nc.getJson("/api/users");\n',
+        ),
+        (
+            "use.js",
+            HOLDER_HEAD + 'const c = new ApiClient();\nc.getJson = c.getJson.bind(c);\nc.getJson("/api/users");\n',
+        ),
+        ("use.js", FUNCTIONS_HEAD + 'const s = {};\ns.api = api;\ns.api.requestJson("/api/users");\n'),
+        ("use.js", 'exports.api = require("../lib/request-json.js");\nexports.api.requestJson("/api/users");\n'),
+        (
+            "use.js",
+            'const m = require("../lib/holder.js");\nm.api = m.api || {};\nm.api.requestJson("/api/users");\n',
+        ),
+        (
+            "use.ts",
+            'import * as lib from "../lib/api-client";\nlib.shared.getJson = lib.shared.getJson.bind(lib.shared);\n'
+            'lib.shared.getJson("/api/users");\n',
+        ),
+    ],
+    ids=[
+        "container",
+        "context",
+        "static",
+        "window",
+        "bind-ts",
+        "bind-js",
+        "namespace",
+        "exports",
+        "module-object",
+        "held",
+    ],
+)
+def test_a_write_to_an_object_that_holds_the_client_leaves_the_row(scan_tree, name: str, use: str) -> None:
+    tree = {
+        "lib/request-json.js": ALIAS_REQUEST_JSON,
+        "lib/api-client.ts": API_CLIENT,
+        "lib/holder.js": 'exports.api = require("./request-json.js");\n',
+        f"app/{name}": use,
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(*ALIAS_CLIENTS, API_CLIENT_SPEC)))
+    line = next(n for n, text in enumerate(use.splitlines(), 1) if '"/api/users"' in text)
+    assert scan.paths(f"app/{name}", line) == ["/api/users"]
+    assert line not in _rows_and_reported_lines(scan, f"app/{name}")[1]
+
+
+OWN_HEAD = 'const { requestJson } = require("./request-json.js");\n'
+
+
+def _own_scan(scan_tree, body: str):
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/own.js": OWN_HEAD + body}
+    return scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+
+
+@pytest.mark.parametrize(
+    ("defines", "calls"),
+    [("exports", "exports"), ("module.exports", "module.exports"), ("exports", "module.exports")],
+)
+def test_a_module_calling_its_own_export_gives_a_row(scan_tree, defines: str, calls: str) -> None:
+    body = f'{defines}.requestJson = requestJson;\nexports.f = () => {calls}.requestJson("/api/x");\n'
+    scan = _own_scan(scan_tree, body)
+    assert scan.paths("lib/own.js", 3) == ["/api/x"]
+
+
+@pytest.mark.parametrize(
+    "define",
+    [
+        "exports = module.exports = { requestJson };\nexports.requestJson = (u) => u;",
+        "exports.requestJson = requestJson;\nexports.requestJson = (u) => u;",
+        "exports.requestJson = requestJson;\ndelete module.exports.requestJson;",
+    ],
+)
+def test_a_module_calling_an_export_it_rewrote_is_reported(scan_tree, define: str) -> None:
+    body = f'{define}\nexports.f = () => exports.requestJson("/api/x");\n'
+    rows, reported = _rows_and_reported_lines(_own_scan(scan_tree, body), "lib/own.js")
+    assert rows == []
+    assert body.count("\n") + 1 in reported
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "import h from lib/x.js;\nexport default h;\n",
+        "import h from ./lib/x;\nexport default h;\n",
+        "import h from a.b;\nexport default h;\n",
+        "export { default } from a.b;\n",
+    ],
+)
+def test_a_specifier_without_quotes_costs_no_other_file(scan_tree, use: str) -> None:
+    ok = 'import q from "../lib/rj.js";\nexport const f = () => q("/api/x");\n'
+    scan = scan_tree({**DEFAULT_LIB, "app/use.js": use, "app/ok.js": ok}, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert scan.paths("app/ok.js", 2) == ["/api/x"]
+    assert [p for p in scan.problems if p.file == "frontend/app/ok.js"] == []
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "const pkg = { exports: [] };",
+        "const { exports: listed } = pkg;",
+        "[1].map((module) => ({ value: module }));",
+        "function load(module) {\n  return module.exports;\n}",
+        "for (const x of []) {\n  const exports = {};\n  exports.requestJson = x;\n}",
+    ],
+)
+def test_a_name_that_is_not_the_commonjs_one_leaves_the_exports_readable(scan_tree, other: str) -> None:
+    api = f"{OWN_HEAD}{other}\nmodule.exports = {{ requestJson }};\n"
+    use = 'const c = require("../lib/own.js");\nexport const f = () => c.requestJson("/api/x");\n'
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/own.js": api, "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert scan.paths("app/use.js", 2) == ["/api/x"]
+    assert _rows_and_reported_lines(scan)[1] == []
+
+
+@pytest.mark.parametrize(
+    "exports",
+    [
+        "module.exports = { requestJson: (u) => u };\n",
+        "module.exports = ({ requestJson: function (u) { return u; } });\n",
+        "module.exports = {\n  requestJson(u) {\n    return u;\n  },\n};\n",
+        "module.exports = { 1: 2, other: 3 };\n",
+    ],
+)
+def test_a_function_of_its_own_under_a_clients_name_is_no_client(scan_tree, exports: str) -> None:
+    use = 'const c = require("../lib/own.js");\nexport const f = () => c.requestJson("/api/x");\n'
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/own.js": exports, "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _rows_and_reported_lines(scan) == ([], [])
+
+
+def test_a_function_written_in_a_clients_own_module_may_be_the_client(scan_tree) -> None:
+    spec = ClientSpec(kind="call", module="frontend/lib/own.js", export="requestJson", url_arg=0)
+    use = 'const c = require("../lib/own.js");\nexport const f = () => c.requestJson("/api/x");\n'
+    tree = {
+        "lib/request-json.js": ALIAS_REQUEST_JSON,
+        "lib/own.js": "module.exports = { requestJson: (u) => fetch(u) };\n",
+        "app/use.js": use,
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(*ALIAS_CLIENTS, spec)))
+    assert _rows_and_reported_lines(scan) == ([], [2])
 
 
 def test_a_write_to_a_property_of_the_client_leaves_the_row(scan_tree) -> None:

@@ -1,8 +1,9 @@
 """Route rows for loaded modules against the runtime: every case of a table of load, export, use and write forms
 is a directory of one repository, the frontend analysis reads it once and the JavaScript runtime runs it once.
 
-For each case that loads, a row means the runtime fetched that URL, and a fetch means a row or a diagnostic at
-the call or at the load. ``expected_violations`` names the cases where that does not hold, and why.
+For each case that loads, a row means the runtime fetched that URL, a fetch means a row or a diagnostic at the
+call or at the load, and where ``must_row`` holds a fetch means a row. ``expected_violations`` names the cases
+where that does not hold, with the kind of violation and why.
 """
 
 from __future__ import annotations
@@ -71,6 +72,40 @@ EXPORTS["let-rewritten"] = (
 )
 EXPORTS["esm"] = LIBRARY["lib/both.js"].replace('"./', '"../../lib/')
 EXPORTS["esm-default"] = 'import { requestJson } from "../../lib/request-json.js";\nexport default requestJson;\n'
+MEMBER = 'require("../../lib/request-json.js").requestJson'
+EXPORTS["reexport-member"] = f"exports.requestJson = {MEMBER};\nexports.default = {MEMBER};"
+# What tsc emits for `export { requestJson } from "./m"`.
+EXPORTS["define-getter"] = 'const api = require("../../lib/request-json.js");\n' + "\n".join(
+    f'Object.defineProperty(exports, "{name}", {{ enumerable: true, get() {{ return api.requestJson; }} }});'
+    for name in ("__esModule", "requestJson", "default")
+)
+
+# `api.js` calls its own export from `run`, which `use.js` calls.
+SELF_CALLS = {
+    name: f"{head}\n{define} = () => {{{{\n{{mark}}\n{call}({{url}});\n}}}};"
+    for name, head, define, call in (
+        ("self-exports", "exports.requestJson = requestJson;", "exports.run", "exports.requestJson"),
+        (
+            "self-module",
+            "module.exports.requestJson = requestJson;",
+            "module.exports.run",
+            "module.exports.requestJson",
+        ),
+        ("self-crossed", "exports.requestJson = requestJson;", "exports.run", "module.exports.requestJson"),
+        (
+            "self-overwritten",
+            "exports.requestJson = requestJson;\nexports.requestJson = other;",
+            "exports.run",
+            "exports.requestJson",
+        ),
+        (
+            "self-literal-overwritten",
+            "exports = module.exports = {{ requestJson }};\nexports.requestJson = other;",
+            "exports.run",
+            "exports.requestJson",
+        ),
+    )
+}
 
 
 @dataclass(frozen=True)
@@ -126,6 +161,7 @@ USES = {
     "destructured-default": "const {{ default: rj }} = {x};\n{mark}\nrj({url});",
     "held": "const held = {x};\n{mark}\nheld.requestJson({url});",
     "held-default": "const held = {x};\n{mark}\nheld.default({url});",
+    "holder": "const box = {{}};\nbox.api = {x};\n{mark}\nbox.api.requestJson({url});",
     "let-rewritten": "let {{ requestJson }} = {x};\nrequestJson = fake;\n{mark}\nrequestJson({url});",
 }
 
@@ -140,6 +176,7 @@ WRITES = {
     "delete-reflect": 'Reflect.deleteProperty(c, "requestJson");',
     "assign": "Object.assign(c, {{ requestJson: fake }});",
     "assign-shorthand": "{{\n  const requestJson = fake;\n  Object.assign(c, {{ requestJson }});\n}}",
+    "assigned-unrelated": "c.unrelated = fake;",
     "assign-unrelated": "Object.assign(c, {{ unrelated: fake }});",
     "assign-unread": "Object.assign(c, {{ ...fakeModule }});",
     "assign-variable": "Object.assign(c, fakeModule);",
@@ -191,14 +228,19 @@ class Case:
             holder = "let" if self.write == "receiver" else "const"
             writes = f"{holder} c = {x};\n" + template.format(url=url, mark=mark)
             x = "c"
-        use = "" if self.write in CLOSURE_WRITES else USES[self.use].format(x=x, url=url, mark=mark)
+        if self.export in SELF_CALLS:
+            api = CLIENT + OTHER_FN + SELF_CALLS[self.export].format(url=url, mark=mark)
+            use = f"{x}.run();"
+        else:
+            api = EXPORTS[self.export]
+            use = "" if self.write in CLOSURE_WRITES else USES[self.use].format(x=x, url=url, mark=mark)
         # Without module syntax TypeScript reads a file as a global script, whose names collide across cases.
         head, foot = ("export {};\n", "") if load.esm else ("", "module.exports = {};\n")
         fakes = "const fake = () => {};\nconst fakeModule = { requestJson: fake, default: fake };"
         parts = (load.before, writes, use, load.after)
         files = {
             "use.js": head + fakes + "\n" + "\n".join(p for p in parts if p) + "\n" + foot,
-            "api.js": EXPORTS[self.export] + "\n",
+            "api.js": api + "\n",
         }
         if self.load == "passed-on":
             files["helper.js"] = HELPER
@@ -227,10 +269,12 @@ def cases() -> list[Case]:
             Case(e, "require", "member", write)
             for e, write in product(("literal", "exports-members"), UNFOLLOWED_WRITES)
         ),
+        *(Case(e, load, "member") for e, load in product(SELF_CALLS, ("require", "alias", "import"))),
     ]
     return list(dict.fromkeys(table))
 
 
+DEFAULT_USES = ("default", "held-default", "destructured-default")
 # Loads that are not proven and still give the module when the case runs.
 UNPROVEN = (
     "alias",
@@ -246,7 +290,8 @@ UNPROVEN = (
     "create-other-name",
     "passed-on",
 )
-DEFAULT_USES = ("default", "held-default", "destructured-default")
+# Unproven loads through a name the load report does not count: a `let` alias, and `createRequire` under another name.
+UNREPORTED = ("let-same", "create-other-name")
 # Exports whose `default` member is a property of a CommonJS value, which the checker lists as no export.
 OBJECT_EXPORTS = (
     "assign-copy",
@@ -263,27 +308,65 @@ OBJECT_EXPORTS = (
     "spread-beside",
 )
 
+PROVEN = ("require", "create", "create-renamed", "import", "namespace")
+UNRELATED_WRITES = ("", "assigned-unrelated", "assign-unrelated", "define-unrelated", "property-of-client")
+NAMED_USES = ("member", "destructured", "held", "holder")
+# The exports the checker lists, with the uses of each that must give a row through every proven load.
+ALL_USES = ("member", "default", "destructured", "destructured-default", "held", "held-default", "holder")
+ROWS = {
+    "esm": ALL_USES,
+    "esm-default": DEFAULT_USES,
+    "exports-members": ALL_USES,
+    "reexport-member": ALL_USES[:-1],
+    **dict.fromkeys(SELF_CALLS, ("member",)),
+}
+# A module with `import` in it types a holder's member from the assignment, which gives no row, as on main.
+HOLDER_LOADS = ("require", "namespace")
 
-def expected_violations() -> dict[str, str]:
-    """The cases that break the two rules, each with why."""
+SILENT = "a fetch with neither a row nor a diagnostic"
+FALSE_ROW = "a row for a fetch that does not happen"
+NO_ROW = "a diagnostic where a proven load must give a row"
+
+
+def must_row(case: Case) -> bool:
+    loads = HOLDER_LOADS if case.use == "holder" else PROVEN
+    return case.load in loads and case.write in UNRELATED_WRITES and case.use in ROWS.get(case.export, ())
+
+
+def expected_violations() -> dict[str, tuple[str, str]]:
+    """The cases that break a rule, each with the kind of violation and why."""
     unproven = "a load that is not proven is reported only where the checker lists a default export"
+    unreported = "a load through a `let` alias or a `createRequire` under another name is not reported"
+    loads = tuple(load for load in UNPROVEN if load not in UNREPORTED)
+    getter = "the checker lists a getter export; what it returns is not read"
+    holder = "the checker types a holder's member from the assignment, which reads nothing from these exports"
     groups = [
         (
+            FALSE_ROW,
             "a write the analysis does not follow",
             (("literal", "exports-members"), ("require",), ("member",), UNFOLLOWED_WRITES),
         ),
-        (unproven, (("literal", "whole"), UNPROVEN, DEFAULT_USES)),
-        (unproven, (OBJECT_EXPORTS, ("alias",), DEFAULT_USES)),
+        (SILENT, unproven, (("literal", "whole"), loads, DEFAULT_USES)),
+        (SILENT, unproven, (OBJECT_EXPORTS, ("alias",), DEFAULT_USES)),
+        (SILENT, unreported, (("literal", "whole", "esm"), UNREPORTED, DEFAULT_USES)),
+        (SILENT, getter, (("define-getter",), ("require", "import", "namespace"), ("member", "destructured", "held"))),
+        (SILENT, getter, (("define-getter",), ("require", "alias"), DEFAULT_USES)),
+        (SILENT, getter, (("define-getter",), HOLDER_LOADS, ("holder",))),
+        (SILENT, holder, (("assigned-later", "conditional-value"), HOLDER_LOADS, ("holder",))),
+        (SILENT, holder, (("getter",), ("require", "namespace"), ("holder",))),
+        (SILENT, holder, (("reexport-member",), ("namespace",), ("holder",))),
         (
+            FALSE_ROW,
             "the checker takes `exports.default` for the default export; an import of the CommonJS file gets `exports`",
-            (("exports-members",), ("import", "namespace"), DEFAULT_USES),
+            (("exports-members", "reexport-member"), ("import", "namespace"), DEFAULT_USES),
         ),
         (
+            FALSE_ROW,
             "the checker gives `const { default: f } = require(m)` of `module.exports = fn` the function",
             (("bare-function",), ("require",), ("destructured-default",)),
         ),
     ]
-    return {Case(*case).name: why for why, dimensions in groups for case in product(*dimensions)}
+    return {Case(*case).name: (kind, why) for kind, why, dims in groups for case in product(*dims)}
 
 
 DRIVER = """\
@@ -321,6 +404,8 @@ class Result:
     skipped: dict[str, str]
     violations: dict[str, str]
     files: dict[str, str]
+    hidden: set[str]
+    rowed: list[Case]
 
 
 def run_oracle(root: Path, toolchain: ts_bridge.Toolchain) -> Result:
@@ -367,6 +452,7 @@ def run_oracle(root: Path, toolchain: ts_bridge.Toolchain) -> Result:
     skipped: dict[str, str] = {}
     violations: dict[str, str] = {}
     files: dict[str, str] = {}
+    rowed: list[Case] = []
     for number, case in enumerate(table):
         key = f"c{number}"
         if key not in reached:
@@ -377,39 +463,46 @@ def run_oracle(root: Path, toolchain: ts_bridge.Toolchain) -> Result:
             continue
         url = f"/api/c{number}"
         sources = case.files(number)
+        said_here = said.get(key, [])
         at_call_or_load = any(
-            name != "api.js" and re.search(rf"{url}\b|require|import|load|\./", sources[name].split("\n")[line - 1])
-            for name, line in said.get(key, [])
+            url in (text := sources[name].split("\n")[line - 1])
+            or (name != "api.js" and re.search(r"require|import|load|\./", text))
+            for name, line in said_here
         )
-        if url in rows.get(key, ()) and url not in fetched:
-            violations[case.name] = "a row for a fetch that does not happen"
-        elif url in fetched and url not in rows.get(key, ()) and not at_call_or_load:
-            violations[case.name] = "a fetch with neither a row nor a diagnostic"
+        row, fetch = url in rows.get(key, ()), url in fetched
+        if row and fetch:
+            rowed.append(case)
+        if row and not fetch:
+            violations[case.name] = FALSE_ROW
+        elif fetch and not row and not at_call_or_load:
+            violations[case.name] = SILENT
+        elif fetch and not row and must_row(case):
+            violations[case.name] = NO_ROW
         else:
             continue
         files[case.name] = "".join(f"--- {key}/{name}\n{text}" for name, text in sources.items())
-    return Result(table, skipped, violations, files)
+    return Result(
+        table,
+        skipped,
+        violations,
+        files,
+        {case.name for number, case in enumerate(table) if f"c{number}" in set(ran["hidden"]) & reached},
+        rowed,
+    )
 
 
-@pytest.fixture(scope="module")
-def result(typescript_toolchain: ts_bridge.Toolchain, tmp_path_factory: pytest.TempPathFactory) -> Result:
-    return run_oracle(tmp_path_factory.mktemp("load-oracle"), typescript_toolchain)
-
-
-def test_every_row_is_a_fetch_and_every_fetch_is_answered(result: Result) -> None:
-    unexpected = {k: v for k, v in result.violations.items() if k not in expected_violations()}
-    shown = "\n".join(f"{name}: {why}\n{result.files[name]}" for name, why in list(unexpected.items())[:12])
-    assert not unexpected, f"{len(unexpected)} cases:\n{shown}"
-
-
-def test_every_expected_violation_still_violates(result: Result) -> None:
-    passing = sorted(set(expected_violations()) - set(result.violations))
-    assert not passing, f"no longer violations; take them off the list: {passing}"
-
-
-def test_the_runtime_loads_the_cases(result: Result) -> None:
+def test_rows_agree_with_the_runtime(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    result = run_oracle(tmp_path_factory.mktemp("load-oracle"), typescript_toolchain)
     refused = {
         name: error for name, error in result.skipped.items() if not error.startswith(("TypeError", "SyntaxError"))
     }
     assert not refused
     assert len(result.skipped) < len(result.cases) / 4
+    expected = {name: kind for name, (kind, _) in expected_violations().items()}
+    new = {name: kind for name, kind in result.violations.items() if expected.get(name) != kind}
+    shown = "\n".join(f"{name}: {kind}\n{result.files[name]}" for name, kind in list(new.items())[:12])
+    gone = sorted(set(expected) - set(result.violations) - result.hidden)
+    assert not new, f"{len(new)} cases:\n{shown}"
+    assert not gone, f"no longer violations; take them off the list: {gone}"
