@@ -358,6 +358,11 @@ function truncate(s, n) {
   return points.length <= n ? s : points.slice(0, n).join("");
 }
 
+// An identifier's or string literal's text; null for anything else.
+function nameText(ts, n) {
+  return n && (ts.isIdentifier(n) || ts.isStringLiteral(n)) ? n.text : null;
+}
+
 module.exports = {
   ProtocolError,
   loadTypeScript,
@@ -382,4 +387,5 @@ module.exports = {
   isComponentName,
   containsJsxOutsideNestedFunctions,
   truncate,
+  nameText,
 };

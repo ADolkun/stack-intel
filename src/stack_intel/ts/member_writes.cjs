@@ -1,13 +1,48 @@
 "use strict";
 // Which members of an object something writes after the object is made, anywhere in the program. An object stands for
 // itself as a "holder": its literal; else the parameter, the rest element or the variable that holds a value the
-// analysis cannot see; or the source file, for a CommonJS module's exports.
+// analysis cannot see; the source file, for a CommonJS module's exports; or what a package gives, where the package's
+// types are not installed.
 
-const { isFreeze, isTransparent, unwrapValue: unwrap } = require("./common.cjs");
+const { isFreeze, isTransparent, nameText, unwrapValue: unwrap } = require("./common.cjs");
 
 const MAX_HOPS = 8;
-// The key, among arguments by name, of those that load a module where they stand.
-const LOAD = Symbol("a load passed as an argument");
+// Names besides the program's own: what a load of a module gives, `arguments[n]`, and every default export's.
+const WHOLE = Symbol("a loaded module");
+const ARGUMENTS = Symbol("an element of arguments");
+const DEFAULT = "default";
+
+// Entries filed under the key of a leaf. A leaf is grouped by how it is written, which costs next to nothing, and its
+// scope is looked up only once a key written that way is asked for: a bundle has leaves by the hundred thousand.
+class ByKey {
+  constructor(writes) {
+    this.writes = writes;
+    this.unread = new Map(); // spelling -> [leaf, entry]
+    this.filed = new Map(); // key -> entries
+  }
+
+  // `from`: a leaf, or what is a key as it stands (a name, an object literal).
+  add(from, entry) {
+    if (typeof from !== "object" || this.writes.ts.isObjectLiteralExpression(from)) return file(this.filed, from, entry);
+    const spelling = this.writes.spellingOf(from);
+    if (spelling !== null) file(this.unread, spelling, [from, entry]);
+  }
+
+  get(key) {
+    const spelling = typeof key === "object" && key.kind === undefined ? key.name : key;
+    for (const [leaf, entry] of this.unread.get(spelling) || []) {
+      const found = this.writes.nameOf(leaf);
+      if (found !== null) file(this.filed, found, entry);
+    }
+    this.unread.delete(spelling);
+    return this.filed.get(key) || [];
+  }
+}
+
+function file(map, key, entry) {
+  if (!map.has(key)) map.set(key, []);
+  map.get(key).push(entry);
+}
 
 class MemberWrites {
   constructor(analyzer) {
@@ -17,11 +52,17 @@ class MemberWrites {
     this.byName = new Map(); // member name -> Map of holder -> writes
     this.holderCache = new WeakMap(); // expression -> holdersOf, for a question asked at depth 0
     this.handed = new Map(); // holder -> the parameters calls hand it to
-    this.modules = null; // source file -> the parameters calls hand its exports to
     this.imports = null; // source file -> the files that import or load it
-    this.args = null; // name -> the call arguments that end in it
-    this.keys = null; // name -> the property names an object literal holds its value under
-    this.names = new Map(); // name -> every name its value may be handed on by
+    this.args = null; // name -> the call arguments that may pass what it holds
+    this.defaults = null; // name -> the parameters that default to what it holds
+    this.bindings = new ByKey(this); // key -> what gives the value going by it another key
+    this.indexed = new Set(); // the source files whose bindings are in it
+    this.locals = new Map(); // scope -> name -> the key of the variable it declares
+    this.modules = new Map(); // source file -> whether its top level is its own
+    this.reaches = new Map(); // holder -> the keys it goes by and where
+    this.unreadable = null; // ByKey: the writes under an unreadable key, by the object they are made on
+    this.unreadableByHolder = new Map(); // holder -> its writes under an unreadable key
+    this.packages = new Map(); // package and member -> the holder standing for them
     this.answers = new WeakMap(); // node -> Map of question -> answer
     this.open = new WeakMap(); // node -> the questions being read about it
     this.depth = 0;
@@ -61,7 +102,7 @@ class MemberWrites {
         if (!via && lacks && stated !== null && (await this.neverFills(w, holders, lacks))) continue;
         if (await this.differs(w, has && !via, stated)) return hit(w);
       }
-      for (const w of frozen ? [] : (await this.written(null)).get(holder) || []) {
+      for (const w of frozen ? [] : await this.unreadableOn(holder)) {
         const sources = this.copiedBy(w.at);
         if (sources === null) {
           if (await this.evaluated(w.at, name, () => this.a.writeMayName(w.at, name))) return hit(w);
@@ -188,8 +229,8 @@ class MemberWrites {
     if (this.sites === null) {
       this.sites = new Map();
       // By path, so that which write is named does not depend on the order files are given in.
-      const sources = this.a.sources.filter((src) => !src.isTest).sort((x, y) => (x.path < y.path ? -1 : 1));
-      for (const src of sources) {
+      for (const src of this.a.sourcesByPath) {
+        if (src.isTest) continue;
         for (const write of this.a.fileFacts(src.sf).memberWrites) {
           if (!this.sites.has(write.member)) this.sites.set(write.member, []);
           this.sites.get(write.member).push({ ...write, file: src.path });
@@ -210,7 +251,19 @@ class MemberWrites {
   }
 
   async resolve(sites) {
-    // Every name an object is reached through, asked for together.
+    await this.prefetch(sites);
+    const byHolder = new Map();
+    for (const w of sites) {
+      for (const holder of await this.holdersOf(w.object)) {
+        if (!byHolder.has(holder)) byHolder.set(holder, []);
+        byHolder.get(holder).push(w);
+      }
+    }
+    return byHolder;
+  }
+
+  // Every name the writes' objects are reached through, asked for together.
+  async prefetch(sites) {
     const names = [];
     for (const { object } of sites) {
       for (let e = unwrap(this.ts, object); e; e = unwrap(this.ts, e.expression)) {
@@ -221,14 +274,46 @@ class MemberWrites {
       }
     }
     await this.a.checker.prefetchSymbols(names);
-    const byHolder = new Map();
-    for (const w of sites) {
-      for (const holder of await this.holdersOf(w.object)) {
-        if (!byHolder.has(holder)) byHolder.set(holder, []);
-        byHolder.get(holder).push(w);
-      }
+  }
+
+  // The writes under a key the syntax does not give that are made on `holder`, in the order of their files. Only the
+  // objects going by one of the holder's names, where it can be named, are asked about: minified code has thousands.
+  unreadableOn(holder) {
+    let found = this.unreadableByHolder.get(holder);
+    if (found === undefined) {
+      found = this.findUnreadable(holder);
+      this.unreadableByHolder.set(holder, found);
     }
-    return byHolder;
+    return found;
+  }
+
+  async findUnreadable(holder) {
+    if (this.sitesNamed(null).length === 0) return [];
+    if (this.unreadable === null) {
+      this.unreadable = new ByKey(this);
+      this.sitesNamed(null).forEach((write, order) => {
+        const site = { write, order, holders: null };
+        for (const leaf of this.leavesOf(write.object)) this.unreadable.add(leaf, site);
+      });
+    }
+    const { names, within } = await this.reachOf(holder);
+    const keys = this.isLiteral(holder) ? [...this.keysOf(holder, names), holder] : this.keysOf(holder, names);
+    const near = new Set();
+    for (const key of keys) for (const site of this.unreadable.get(key)) if (within(site.write.object)) near.add(site);
+    const sites = [...near].sort((x, y) => x.order - y.order);
+    const unresolved = sites.filter((site) => site.holders === null);
+    await this.prefetch(unresolved.map((site) => site.write));
+    for (const site of unresolved) site.holders = await this.holdersOf(site.write.object);
+    return sites.filter((site) => site.holders.includes(holder)).map((site) => site.write);
+  }
+
+  isLiteral(holder) {
+    return !holder.package && this.ts.isObjectLiteralExpression(holder);
+  }
+
+  // `this` is a literal in its functions, and a CommonJS module's exports at the top level of its file.
+  keysOf(holder, names) {
+    return this.isLiteral(holder) || this.ts.isSourceFile(holder) ? [...names, "this"] : [...names];
   }
 
   // The holders an expression may stand for, followed through names, imports, members of literals, destructuring,
@@ -251,6 +336,7 @@ class MemberWrites {
     } else if (ts.isCallExpression(e) || ts.isAwaitExpression(e)) {
       const module = await this.a.moduleOf(e, 0);
       if (module) out = await this.exportsOf((await module.declarationNodes())[0], depth);
+      else if (this.isLoad(e)) out = this.packageOf(this.loadedSpecifier(e), null);
       else if (ts.isAwaitExpression(e)) out = await this.holdersOf(e.expression, depth + 1);
     } else if (ts.isIdentifier(e)) {
       out = e.text === "exports" && this.a.isCommonJsName(e) ? await this.exportsOf(e.getSourceFile(), depth) : await this.holdersOfName(e, depth);
@@ -283,7 +369,25 @@ class MemberWrites {
       if (sf && this.a.fileFacts(sf).exportsUses > 0) return this.exportsOf(sf, depth);
     }
     const [decl] = await this.a.declsOf(id);
-    return decl && decl !== raw ? this.holdersOfDecl(decl, depth) : [];
+    if (decl && decl !== raw) return this.holdersOfDecl(decl, depth);
+    const statement = ts.isImportSpecifier(raw) ? raw.parent.parent.parent : ts.isNamespaceImport(raw) ? raw.parent.parent : raw.parent;
+    const member = ts.isImportSpecifier(raw) ? (raw.propertyName || raw.name).text : null;
+    return this.packageOf(statement.moduleSpecifier, member === DEFAULT ? null : member);
+  }
+
+  loadedSpecifier(expr) {
+    let e = unwrap(this.ts, expr);
+    while (this.ts.isAwaitExpression(e)) e = unwrap(this.ts, e.expression);
+    return e.arguments[0];
+  }
+
+  // The holder of what `specifier` gives under `member`, or as a whole, when it names a package the program has no
+  // declaration of: every file's import of it is the same object.
+  packageOf(specifier, member) {
+    if (!specifier || !this.ts.isStringLiteralLike(specifier) || !this.a.isPackageImport(specifier.text)) return [];
+    const key = JSON.stringify([specifier.text, member]);
+    if (!this.packages.has(key)) this.packages.set(key, { package: key, member });
+    return [this.packages.get(key)];
   }
 
   async holdersOfDecl(d, depth) {
@@ -358,64 +462,235 @@ class MemberWrites {
     return member && this.ts.isObjectLiteralExpression(member.parent) ? [member.parent] : [];
   }
 
-  // The parameters of the program's functions that a call hands `holder` to, as the argument itself or by a name.
+  // The parameters of the program's functions that get `holder`: a call hands it to them, as the argument itself or by
+  // a name, or their default is it.
   handedTo(holder) {
     let found = this.handed.get(holder);
     if (found === undefined) {
-      found = this.ts.isSourceFile(holder) ? this.modulesHanded().then((byFile) => byFile.get(holder) || []) : this.findHandedTo(holder);
+      found = this.findHandedTo(holder);
       this.handed.set(holder, found);
     }
     return found;
   }
 
   async findHandedTo(holder) {
+    const { born, names, within } = await this.reachOf(holder);
+    const out = [...born.params];
+    const passed = [...born.passed];
+    const keys = this.keysOf(holder, names);
+    const near = keys.flatMap((n) => this.argumentsNamed(n)).filter(({ call }) => within(call));
+    await this.a.checker.prefetchSymbols(near.map((x) => x.at).filter(Boolean));
+    for (const x of near) if ((await this.holdersOf(x.value)).includes(holder)) passed.push(x);
+    for (const x of passed) out.push(...(await this.parametersOf(x)));
+    for (const param of keys.flatMap((n) => this.defaultsNamed(n)).filter(within)) {
+      if ((await this.holdersOf(param.initializer)).includes(holder)) out.push(param);
+    }
+    return out;
+  }
+
+  // The keys `holder` is given where it is made, and the arguments and parameter defaults it is written as. A variable
+  // is keyed by the scope that declares it; a global, a property and an export by its name.
+  birthOf(holder) {
     const ts = this.ts;
     const K = ts.SyntaxKind;
-    const out = [];
-    const passed = [];
-    let bound = holder; // the declaration whose name the object goes by
-    if (ts.isObjectLiteralExpression(holder)) {
-      let c = holder;
-      while (
-        ts.isParenthesizedExpression(c.parent) || ts.isAsExpression(c.parent) || ts.isSatisfiesExpression(c.parent) || ts.isNonNullExpression(c.parent) ||
-        (ts.isConditionalExpression(c.parent) && c.parent.condition !== c) ||
-        (ts.isBinaryExpression(c.parent) && [K.BarBarToken, K.QuestionQuestionToken, K.AmpersandAmpersandToken].includes(c.parent.operatorToken.kind))
-      ) c = c.parent;
-      bound = c.parent;
-      if (ts.isCallExpression(bound) && bound.arguments.includes(c)) passed.push({ call: bound, index: bound.arguments.indexOf(c) });
-      // A parameter's default is what the parameter holds.
-      else if (ts.isParameter(bound)) out.push(bound);
+    const born = { names: [], passed: [], params: [] };
+    const give = (key) => {
+      if (key !== null) born.names.push(key);
+    };
+    const param = (p) => {
+      if (ts.isIdentifier(p.name)) give(this.keyOf(p.name.text, p));
+      give(this.localKey(p.parent, ARGUMENTS));
+    };
+    if (holder.package) return { ...born, names: holder.member === null ? [WHOLE, DEFAULT] : [holder.member] };
+    if (ts.isSourceFile(holder)) return { ...born, names: [WHOLE] };
+    if (!ts.isObjectLiteralExpression(holder)) {
+      if (ts.isParameter(holder)) param(holder);
+      else if (holder.name && ts.isIdentifier(holder.name)) {
+        const declaration = ts.isFunctionDeclaration(holder) || ts.isClassDeclaration(holder);
+        give(this.keyOf(holder.name.text, declaration ? holder.parent : holder));
+        // An importer, or a reader of its namespace, asks for it by this name.
+        if (declaration && holder.modifiers?.some((m) => m.kind === K.ExportKeyword)) give(holder.name.text);
+      }
+      if (ts.isExportAssignment(holder) || holder.modifiers?.some((m) => m.kind === K.DefaultKeyword)) give(DEFAULT);
+      return born;
     }
-    let name = bound.name && ts.isIdentifier(bound.name) && !ts.isParameter(holder.parent) ? bound.name.text : null;
-    if (ts.isExportAssignment(bound)) name = this.a.defaultKey(bound.getSourceFile().fileName);
-    if (name !== null) {
-      // A local is passed on only inside its function, and a module's binding only where the module is imported: the
-      // names of minified code alias each other by the thousand, and every argument under one costs a question.
-      const scope = this.a.enclosingFunction(bound);
-      const files = scope ? null : await this.filesNaming(bound.getSourceFile());
-      const names = [...(await this.namesOf(name))];
-      if (ts.isObjectLiteralExpression(holder)) names.push("this");
-      const near = names
-        .flatMap((n) => this.argumentsNamed(n))
-        .filter(({ call }) => {
-          if (scope) return call.getSourceFile() === scope.getSourceFile() && call.pos >= scope.pos && call.end <= scope.end;
-          return files === null || files.has(call.getSourceFile());
-        });
-      await this.a.checker.prefetchSymbols(near.map((x) => x.at).filter(Boolean));
-      for (const x of near) if ((await this.holdersOf(x.value)).includes(holder)) passed.push(x);
+    for (let c = holder; ; c = c.parent) {
+      const p = c.parent;
+      if (
+        ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isNonNullExpression(p) || ts.isAwaitExpression(p) ||
+        (ts.isConditionalExpression(p) && p.condition !== c) ||
+        (ts.isBinaryExpression(p) && [K.BarBarToken, K.QuestionQuestionToken, K.AmpersandAmpersandToken, K.CommaToken].includes(p.operatorToken.kind))
+      ) continue;
+      if (ts.isBinaryExpression(p) && p.operatorToken.kind === K.EqualsToken && p.right === c) {
+        const left = unwrap(ts, p.left);
+        if (ts.isIdentifier(left)) continue;
+        give(this.nameOf(left));
+      } else if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name)) give(this.keyOf(p.name.text, p));
+      else if (ts.isPropertyAssignment(p)) give(nameText(ts, p.name));
+      else if (ts.isExportAssignment(p)) give(p.isExportEquals ? WHOLE : DEFAULT);
+      else if (ts.isParameter(p)) {
+        born.params.push(p);
+        param(p);
+      } else if (ts.isCallExpression(p) && p.arguments.includes(c)) born.passed.push({ call: p, index: p.arguments.indexOf(c) });
+      return born;
     }
-    for (const x of passed) out.push(...(await this.parametersOf(x)));
-    return out;
+  }
+
+  // Every key `holder` may go by, and whether a node is in a file that can name what its file declares.
+  reachOf(holder) {
+    let found = this.reaches.get(holder);
+    if (found === undefined) {
+      found = this.findReach(holder);
+      this.reaches.set(holder, found);
+    }
+    return found;
+  }
+
+  async findReach(holder) {
+    const born = this.birthOf(holder);
+    const sf = holder.package ? null : holder.getSourceFile();
+    const files = sf && (await this.filesNaming(sf));
+    const within = (node) => !files || files.has(node.getSourceFile());
+    const names = new Set(born.names);
+    // `this` may be kept under another name.
+    const whole = holder === sf;
+    if (whole || this.isLiteral(holder)) {
+      this.index(sf);
+      for (const { node, to } of this.bindings.get("this")) {
+        if (node.getSourceFile() !== sf) continue;
+        if (whole ? !this.a.thisContainer(node) : node.pos >= holder.pos && node.end <= holder.end) names.add(this.boundKey(to));
+      }
+    }
+    let everywhere = false;
+    for (const key of names) {
+      if (typeof key === "object") this.index(key.scope.getSourceFile());
+      else if (!everywhere) {
+        everywhere = true;
+        for (const file of files || this.a.sourcesByPath.filter((src) => !src.isTest).map((src) => src.sf)) this.index(file);
+      }
+      for (const b of this.bindings.get(key)) if (within(b.node)) names.add(this.boundKey(b.to));
+    }
+    return { born, names, within };
+  }
+
+  // Whether what `sf` declares at its top level is its own, and not the global scope's.
+  isModule(sf) {
+    let found = this.modules.get(sf);
+    if (found === undefined) {
+      const ts = this.ts;
+      found =
+        this.a.fileFacts(sf).exportsUses > 0 ||
+        sf.statements.some((s) => ts.isImportDeclaration(s) || ts.isExportDeclaration(s) || ts.isExportAssignment(s) || s.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+      this.modules.set(sf, found);
+    }
+    return found;
+  }
+
+  // The key a name read or declared at `node` is followed by.
+  keyOf(name, node) {
+    const scope = this.a.bindingScope(node, name);
+    return !scope || (this.ts.isSourceFile(scope) && !this.isModule(scope)) ? name : this.localKey(scope, name);
+  }
+
+  localKey(scope, name) {
+    let names = this.locals.get(scope);
+    if (!names) this.locals.set(scope, (names = new Map()));
+    if (!names.has(name)) names.set(name, { scope, name });
+    return names.get(name);
+  }
+
+  // A binding's target: a name as it stands, or the identifier that declares a variable.
+  boundKey(to) {
+    return typeof to === "object" ? this.keyOf(to.text, to) : to;
+  }
+
+  // Each form holdersOf follows from one key to another: { to, node }.
+  index(sf) {
+    if (this.indexed.has(sf)) return;
+    this.indexed.add(sf);
+    const ts = this.ts;
+    const bind = (from, to, node) => {
+      if (from !== null && to !== null) this.bindings.add(from, { to, node });
+    };
+    const bindValue = (value, to, node) => {
+      for (const leaf of this.leavesOf(value)) bind(leaf, to, node);
+    };
+    const facts = this.a.fileFacts(sf);
+    for (const node of facts.bindings) {
+      if (!node.kind) bindValue(node.value, node.name, node.value);
+      else if (ts.isPropertyAssignment(node)) bindValue(node.initializer, nameText(ts, node.name), node);
+      else if (ts.isShorthandPropertyAssignment(node)) bind(node.name, node.name.text, node);
+      else if (ts.isVariableDeclaration(node)) {
+        const exported = this.a.isExportedDeclaration(node);
+        const declare = (name) => {
+          if (exported) bind(name, name.text, node);
+          return name;
+        };
+        if (ts.isIdentifier(node.name)) bindValue(node.initializer, declare(node.name), node);
+        else if (ts.isObjectBindingPattern(node.name)) {
+          for (const el of node.name.elements) {
+            const key = el.propertyName || el.name;
+            if (ts.isIdentifier(el.name) && (ts.isIdentifier(key) || ts.isStringLiteral(key))) bind(key.text, declare(el.name), node);
+          }
+        }
+      }
+    }
+    for (const w of facts.memberWrites) if (w.value && w.member !== null) bindValue(w.value, w.member, w.at);
+    for (const value of facts.wholeExports) bindValue(value, WHOLE, value);
+    for (const s of sf.statements) {
+      if (ts.isImportDeclaration(s)) {
+        const clause = s.importClause;
+        const named = clause?.namedBindings;
+        if (clause?.name) for (const from of [DEFAULT, WHOLE]) bind(from, clause.name, s);
+        if (named && ts.isNamespaceImport(named)) bind(WHOLE, named.name, s);
+        for (const el of named?.elements || []) bind(nameText(ts, el.propertyName || el.name), el.name, s);
+      } else if (ts.isExportDeclaration(s) && s.exportClause) {
+        if (ts.isNamespaceExport(s.exportClause)) bind(WHOLE, s.exportClause.name.text, s);
+        else {
+          for (const el of s.exportClause.elements) {
+            const from = el.propertyName || el.name;
+            bind(s.moduleSpecifier ? nameText(ts, from) : from, nameText(ts, el.name), s);
+          }
+        }
+      } else if (ts.isExportAssignment(s)) bindValue(s.expression, s.isExportEquals ? WHOLE : DEFAULT, s);
+    }
+  }
+
+  // The expressions `expr` takes its value from, through `await` of anything but a load.
+  leavesOf(expr) {
+    return this.valuesOf(expr).flatMap((e) => (this.ts.isAwaitExpression(e) && !this.isLoad(e) ? this.leavesOf(e.expression) : [e]));
+  }
+
+  // How the value of a leaf is written: its name, or what stands for one; null when holdersOf follows it from none.
+  spellingOf(e) {
+    const ts = this.ts;
+    if (this.isLoad(e)) return WHOLE;
+    if (ts.isIdentifier(e)) return e.text === "exports" && this.a.isCommonJsName(e) ? WHOLE : e.text;
+    if (e.kind === ts.SyntaxKind.ThisKeyword) return "this";
+    if (!ts.isPropertyAccessExpression(e) && !ts.isElementAccessExpression(e)) return null;
+    const base = unwrap(ts, e.expression);
+    const name = this.a.calleeName(e)?.text ?? null;
+    if (ts.isIdentifier(base)) {
+      if (base.text === "module" && name === "exports" && this.a.isCommonJsName(base)) return WHOLE;
+      if (base.text === "arguments" && ts.isElementAccessExpression(e)) return ARGUMENTS;
+    }
+    return name;
+  }
+
+  // The key the value of a leaf is read under.
+  nameOf(e) {
+    const spelling = this.spellingOf(e);
+    if (spelling === ARGUMENTS) {
+      const fn = this.a.thisContainer(e);
+      return fn ? this.localKey(fn, ARGUMENTS) : null;
+    }
+    return typeof spelling === "string" && this.ts.isIdentifier(e) ? this.keyOf(spelling, e) : spelling;
   }
 
   // The files that can name what `sf` declares at its top level: itself and those that import it, through any number
   // of files; null for a script, whose names are every file's.
   async filesNaming(sf) {
-    const ts = this.ts;
-    const isModule =
-      this.a.fileFacts(sf).exportsUses > 0 ||
-      sf.statements.some((s) => ts.isImportDeclaration(s) || ts.isExportDeclaration(s) || ts.isExportAssignment(s) || s.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
-    if (!isModule) return null;
+    if (!this.isModule(sf)) return null;
     const importers = await this.importers();
     const files = new Set([sf]);
     for (const file of files) for (const importer of importers.get(file) || []) files.add(importer);
@@ -450,40 +725,6 @@ class MemberWrites {
     return this.imports;
   }
 
-  // The parameters that calls hand each CommonJS module's exports to: the arguments under a name that some file binds
-  // a load to, and the loads written as arguments.
-  modulesHanded() {
-    if (this.modules === null) {
-      this.modules = (async () => {
-        const ts = this.ts;
-        const loaded = new Set();
-        for (const src of this.a.sources) {
-          if (src.isTest) continue;
-          for (const { importClause } of src.sf.statements.filter((s) => ts.isImportDeclaration(s))) {
-            if (importClause?.name) loaded.add(importClause.name.text);
-            if (importClause?.namedBindings && ts.isNamespaceImport(importClause.namedBindings)) loaded.add(importClause.namedBindings.name.text);
-          }
-          for (const d of this.a.fileFacts(src.sf).loads) if (ts.isIdentifier(d.name) && this.isLoad(d.initializer)) loaded.add(d.name.text);
-        }
-        // `set(module.exports)` in the file itself hands its exports on too.
-        const names = new Set([LOAD, "exports"]);
-        for (const name of loaded) for (const n of await this.namesOf(name)) names.add(n);
-        const near = [...names].flatMap((n) => this.argumentsNamed(n));
-        await this.a.checker.prefetchSymbols(near.map((x) => x.at).filter(Boolean));
-        const byFile = new Map();
-        for (const x of near) {
-          for (const h of await this.holdersOf(x.value)) {
-            if (!ts.isSourceFile(h)) continue;
-            if (!byFile.has(h)) byFile.set(h, []);
-            byFile.get(h).push(...(await this.parametersOf(x)));
-          }
-        }
-        return byFile;
-      })();
-    }
-    return this.modules;
-  }
-
   isLoad(expr) {
     const ts = this.ts;
     let e = unwrap(ts, expr);
@@ -491,64 +732,37 @@ class MemberWrites {
     return ts.isCallExpression(e) && (e.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(e.expression) && e.expression.text === "require"));
   }
 
-  // The names a value bound to `name` may be passed by: its renames, and the properties literals hold it under.
-  namesOf(name) {
-    let found = this.names.get(name);
-    if (found === undefined) {
-      found = (async () => {
-        let names = new Set([name]);
-        for (;;) {
-          names = await this.a.aliasNames(names);
-          const more = [...names].flatMap((n) => this.keysHolding(n)).filter((key) => !names.has(key));
-          if (more.length === 0) return names;
-          names = new Set([...names, ...more]);
-        }
-      })();
-      this.names.set(name, found);
-    }
-    return found;
-  }
-
-  keysHolding(name) {
-    if (this.keys === null) {
-      const ts = this.ts;
-      this.keys = new Map();
-      for (const src of this.a.sources) {
-        if (src.isTest) continue;
-        for (const prop of this.a.fileFacts(src.sf).holds) {
-          const held = this.a.calleeName(prop.initializer)?.text;
-          const key = ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name) ? prop.name.text : null;
-          if (held === undefined || key === null || key === held) continue;
-          if (!this.keys.has(held)) this.keys.set(held, new Set());
-          this.keys.get(held).add(key);
-        }
-      }
-    }
-    return [...(this.keys.get(name) || [])];
-  }
-
   // The arguments of the program's calls that may pass what `name` holds: { call, index, value, at }.
   argumentsNamed(name) {
     if (this.args === null) {
       const ts = this.ts;
-      this.args = new Map();
+      this.args = new ByKey(this);
       for (const src of this.a.sources) {
         if (src.isTest) continue;
         for (const call of this.a.fileFacts(src.sf).calls) {
           call.arguments.forEach((arg, index) => {
             if (ts.isSpreadElement(arg)) return;
-            for (const value of this.valuesOf(arg)) {
-              const at = this.a.calleeName(value);
-              const key = at ? at.text : value.kind === ts.SyntaxKind.ThisKeyword ? "this" : this.isLoad(value) ? LOAD : null;
-              if (key === null) continue;
-              if (!this.args.has(key)) this.args.set(key, []);
-              this.args.get(key).push({ call, index, value, at });
-            }
+            for (const value of this.leavesOf(arg)) this.args.add(value, { call, index, value, at: this.a.calleeName(value) });
           });
         }
       }
     }
-    return this.args.get(name) || [];
+    return this.args.get(name);
+  }
+
+  // The parameters whose default may be what `name` holds.
+  defaultsNamed(name) {
+    if (this.defaults === null) {
+      this.defaults = new ByKey(this);
+      for (const src of this.a.sources) {
+        if (src.isTest) continue;
+        for (const param of this.a.fileFacts(src.sf).bindings) {
+          if (!param.kind || !this.ts.isParameter(param) || !this.ts.isIdentifier(param.name)) continue;
+          for (const leaf of this.leavesOf(param.initializer)) this.defaults.add(leaf, param);
+        }
+      }
+    }
+    return this.defaults.get(name);
   }
 
   // The parameters an argument of a call arrives in.
