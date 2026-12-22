@@ -1008,11 +1008,67 @@ KEPT = [
 ]
 
 
+def _before(name: str, body: str) -> Case:
+    """A parameter read before the only assignments to it still holds the argument."""
+    return replace(use(f"param-read {name}", body), kept=True)
+
+
+PARAMS_READ_FIRST = [
+    _before(
+        "then-assigned",
+        'const useThing = (url) => {\n  /*call*/fetch(url);\n  url = "/api/b";\n};\nuseThing("/api/a");',
+    ),
+    _before(
+        "then-paged",
+        "const useThing = (url, next) => {\n  /*call*/fetch(url);\n  while (next) {\n    url = next;\n    next = null;\n  }\n};\n"
+        'useThing("/api/a", null);',
+    ),
+    _before(
+        "then-paged-by-a-builder",
+        "const u = (url, next) => {\n  const first = url;\n  while (next) {\n    url = next;\n    next = null;\n  }\n  return first;\n};\n"
+        '/*call*/fetch(u("/api/a", "/api/b"));',
+    ),
+    _before(
+        "by-a-builder",
+        'const u = (p) => {\n  const r = p;\n  p = "/api/b";\n  return r;\n};\n/*call*/fetch(u("/api/a"));',
+    ),
+    _before(
+        "in-the-assignment",
+        'const useThing = (url) => {\n  url = String(/*call*/fetch(url));\n};\nuseThing("/api/a");',
+    ),
+    _before(
+        "of-an-object",
+        'const useThing = (o) => {\n  /*call*/fetch(o.url);\n  o = null;\n};\nuseThing({ url: "/api/a" });',
+    ),
+    _before(
+        "destructured",
+        'const useThing = ({ url }) => {\n  /*call*/fetch(url);\n  url = "/api/b";\n};\nuseThing({ url: "/api/a" });',
+    ),
+    _before(
+        "of-a-hook",
+        'const useThing = (p) => {\n  /*call*/fetch(p);\n  p = "/api/b";\n};\nuseThing("/api/a");',
+    ),
+]
+
+PARAMS_READ_LATE = [
+    use(f"param-read {name}", body)
+    for name, body in {
+        "in-a-loop": 'const useThing = (url) => {\n  for (const i of [1, 2]) {\n    /*call*/fetch(url);\n    url = `/api/${i}`;\n  }\n};\nuseThing("/api/a");',
+        "after-a-hoisted-assignment": 'const useThing = (url) => {\n  set();\n  /*call*/fetch(url);\n  function set() {\n    url = "/api/b";\n  }\n};\nuseThing("/api/a");',
+        "by-a-closure": 'const useThing = (url) => {\n  const get = () => /*call*/fetch(url);\n  url = "/api/b";\n  get();\n};\nuseThing("/api/a");',
+        "after-its-own-assignment": 'const useThing = (p) => {\n  p = "/api" + p;\n  p = p + "/x";\n  /*call*/fetch(p);\n};\nuseThing("/a");',
+        "by-a-class-field": 'const useThing = (p) => {\n  class K {\n    f = /*call*/fetch(p);\n  }\n  p = "/api/b";\n  new K();\n};\nuseThing("/api/a");',
+    }.items()
+]
+
+
 def cases() -> list[Case]:
     return [
         *_table(),
         *OTHER_WRITES,
         *PARAMS,
+        *PARAMS_READ_FIRST,
+        *PARAMS_READ_LATE,
         *CHOSEN,
         *SCRIPTS,
         *CLIENT_CALLS,

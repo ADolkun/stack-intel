@@ -2778,7 +2778,7 @@ class RoutesAnalyzer {
       if (!decl) return null;
       if (ts.isParameter(decl) && env.has(decl)) {
         const bound = env.get(decl);
-        if (!bound.expr || (ts.isIdentifier(decl.name) && (await this.isReassigned(decl.name, () => null)))) return null;
+        if (!bound.expr || (ts.isIdentifier(decl.name) && (await this.isReassigned(decl.name, () => null, e)))) return null;
         return await this.objectLiteralOf(bound.expr, bound.env, depth + 1);
       }
       if (this.isConstDeclaration(decl) && decl.initializer) return await this.objectLiteralOf(decl.initializer, env, depth + 1);
@@ -4823,10 +4823,10 @@ class RoutesAnalyzer {
       const texts = name === param.name && propPath.length > 0
         ? () => null
         : async () => (await this.evalExpr(value.expr, value.env, { ...ctx, record: false }, depth + 1)).map((v) => compress(v.parts));
-      if (name && (await this.isReassigned(name, texts))) return this.hole(holeNode);
+      if (name && (await this.isReassigned(name, texts, holeNode))) return this.hole(holeNode);
       return await this.evalExpr(value.expr, value.env, ctx, depth + 1);
     }
-    return this.hole(holeNode, { param, propPath });
+    return this.hole(holeNode, { param, propPath, read: holeNode });
   }
 
   // The name a read of `propPath` of `param` goes through: the parameter, or the name its pattern binds.
@@ -4842,20 +4842,48 @@ class RoutesAnalyzer {
   }
 
   // Whether a function may give `name`, which a parameter declares, another value than the argument: any assignment
-  // but one the argument leaves unrun. `texts` reads the argument's compressed parts, one list a variant, or null for
-  // no string; it is asked only of a function that assigns.
-  async isReassigned(name, texts) {
+  // but one the argument leaves unrun, unless `read`, where it is given, runs before them all. `texts` reads the
+  // argument's compressed parts, one list a variant, or null for no string; it is asked only of a function that assigns.
+  async isReassigned(name, texts, read = null) {
+    const writes = await this.writesOf(name, name.parent);
+    if (writes.length === 0 || (read && this.runsBefore(read, name, writes))) return false;
+    const argument = await texts();
+    return !writes.every((write) => this.leavesArgument(write, name.text, argument));
+  }
+
+  // The identifiers that give the binding `name`, which `decl` declares, another value: assignments of it and `var`
+  // declarations of it again, those of every file for a global script's.
+  async writesOf(name, decl) {
     const ts = this.ts;
     const own = await this.symbolAt(name);
     const decls = own ? await own.declarationNodes() : [];
-    // `var p = v` in the body declares the parameter again.
-    const writes = decls.filter((d) => ts.isVariableDeclaration(d) && (d.initializer || !ts.isVariableStatement(d.parent.parent))).map((d) => d.name);
-    for (const write of this.writeTargets(name.getSourceFile()).get(name.text) || []) {
-      if (write !== name && (await this.rawDeclOf(write)) === name.parent) writes.push(write);
+    // `var p = v` in the body declares a parameter again.
+    const writes = decls.filter((d) => d !== decl && ts.isVariableDeclaration(d) && (d.initializer || !ts.isVariableStatement(d.parent.parent))).map((d) => d.name);
+    const sf = name.getSourceFile();
+    const declaration = this.declarationOf(decl);
+    const global = ts.isVariableDeclaration(declaration) && ts.isSourceFile(declaration.parent.parent.parent) && !(await this.checker.getSymbolAtLocation(sf));
+    for (const file of global ? this.sources.filter((src) => !src.isTest).map((src) => src.sf) : [sf]) {
+      for (const write of this.writeTargets(file).get(name.text) || []) {
+        if (write !== name && !writes.includes(write) && decls.includes(await this.checkerDecl(write))) writes.push(write);
+      }
     }
-    if (writes.length === 0) return false;
-    const argument = await texts();
-    return !writes.every((write) => this.leavesArgument(write, name.text, argument));
+    return writes;
+  }
+
+  // Whether `read` runs before any of `writes`, those of the parameter `name`: all stand in its function, outside any
+  // nested function or class field, and `read` outside its loops and before each of them stores.
+  runsBefore(read, name, writes) {
+    const ts = this.ts;
+    const fn = this.enclosingFunction(name);
+    const stands = (node, loops) => {
+      for (let p = node.parent; p !== fn; p = p.parent) {
+        if (!p || ts.isFunctionLike(p) || ts.isPropertyDeclaration(p) || (!loops && ts.isIterationStatement(p, false))) return false;
+      }
+      return true;
+    };
+    // An assignment stores after its right side is read.
+    const stored = ({ parent }) => ((ts.isBinaryExpression(parent) && parent.left.kind === ts.SyntaxKind.Identifier) || ts.isVariableDeclaration(parent) ? parent.end : 0);
+    return stands(read, false) && writes.every((write) => stands(write, true) && read.end <= Math.max(write.end, stored(write)));
   }
 
   // Whether the assignment `write` of parameter `name` leaves this argument: a fallback (`p = p || v`, `if (!p) p = v`)
@@ -5535,7 +5563,7 @@ class RoutesAnalyzer {
     const idx = v.parts.findIndex((p) => p.hole !== undefined && p.param && !p.propFlowDone);
     if (idx === -1) return null;
     const part = v.parts[idx];
-    const values = await this.propValues(part.param, part.propPath, src);
+    const values = await this.propValues(part.param, part.propPath, src, part.read);
     const flagged = replacePart(v, idx, { ...part, propFlowDone: true });
     if (values === null || (values.literals.length === 0 && !values.nonLiteral)) return [flagged];
     const out = values.literals.map((text) =>
@@ -5549,7 +5577,7 @@ class RoutesAnalyzer {
   // Literal values passed for a component or hook parameter (or one of its
   // props) at every call and JSX site, with the parameter's default for sites
   // that omit it; null when the function is neither a component nor a hook.
-  async propValues(param, propPath, src) {
+  async propValues(param, propPath, src, read) {
     const ts = this.ts;
     const fn = param.parent;
     if (!fn || !ts.isFunctionLike(fn)) return null;
@@ -5575,7 +5603,7 @@ class RoutesAnalyzer {
     const literals = [];
     // A literal the function may replace is not what the URL holds.
     for (const text of acc.literals) {
-      if (binding && (await this.isReassigned(binding, () => [compress([{ text }])]))) acc.nonLiteral = true;
+      if (binding && (await this.isReassigned(binding, () => [compress([{ text }])], read))) acc.nonLiteral = true;
       else literals.push(text);
     }
     // Only max_url_variants of them are kept: sorted, the same ones whatever order the sites are read in.
