@@ -593,14 +593,19 @@ class Result:
     bystanders: list[str]
 
 
+def tree(table: list[Case]) -> dict[str, str]:
+    """The oracle's repository: the library, the bystanders and one directory per case."""
+    files = dict(LIBRARY)
+    files.update({f"bystanders/{name}": text for name, text in BYSTANDERS.items()})
+    for number, case in enumerate(table):
+        files.update({f"cases/c{number}/{name}": text for name, text in case.files(number).items()})
+    return files
+
+
 def run_oracle(root: Path, toolchain: ts_bridge.Toolchain) -> Result:
     table = cases()
-    tree = dict(LIBRARY)
-    tree.update({f"bystanders/{name}": text for name, text in BYSTANDERS.items()})
-    for number, case in enumerate(table):
-        tree.update({f"cases/c{number}/{name}": text for name, text in case.files(number).items()})
     repo = git_init(root / "repo")
-    write_tree(repo, tree)
+    write_tree(repo, tree(table))
     scan = Scan(repo, route_map.scan_frontend(repo, replace(JS_FRONTEND, clients=CLIENTS), toolchain))
 
     driver = root / "driver.cjs"

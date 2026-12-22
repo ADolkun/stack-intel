@@ -873,14 +873,19 @@ def _violation(case: Case, requests: set[tuple[str, str]], rows: list[Row], prob
     return None
 
 
+def tree(table: list[Case]) -> dict[str, str]:
+    """The oracle's repository: the library, and one directory per case."""
+    files = dict(LIBRARY)
+    for number, case in enumerate(table):
+        files.update({f"cases/c{number}/{name}": text for name, text in case.files.items()})
+    return files
+
+
 def run_oracle(root: Path, toolchain: ts_bridge.Toolchain) -> Result:
     table = cases()
     assert len({case.name for case in table}) == len(table)
-    tree = dict(LIBRARY)
-    for number, case in enumerate(table):
-        tree.update({f"cases/c{number}/{name}": text for name, text in case.files.items()})
     repo = git_init(root / "repo")
-    write_tree(repo, tree)
+    write_tree(repo, tree(table))
     scan = route_map.scan_frontend(repo, replace(JS_FRONTEND, clients=CLIENTS), toolchain)
     assert isinstance(scan, route_map.FrontendScan), scan
 
