@@ -3685,7 +3685,7 @@ class RoutesAnalyzer {
     }
     for (const w of round.wrappers.values()) {
       if (!w.initCheck) continue;
-      const escape = await this.initEscape(w.fn, w.initCheck.k, w.initCheck.inits);
+      const escape = await this.initEscape(w.fn, w.initCheck.k, w.initCheck.inits, null, null, true);
       if (escape) {
         const { src, call } = w.initCheck.fwd;
         refused.push({ file: src.path, line: this.location(call, src).line, name: w.label, why: `${escape}, so the method of its calls is not known` });
@@ -3917,7 +3917,7 @@ class RoutesAnalyzer {
     const m = await this.forwardMethod(call, inner, fn, param);
     if (m.refuse || (m.fixed && fn.parameters.length > urlArg + 1)) return null;
     const k = m.initParam;
-    if (k && ((k.initializer && !(await this.methodlessLiteral(k.initializer))) || (await this.initEscape(fn, k, new Set([call.arguments[inner.spec.initArg]]), param.name.text)))) return null;
+    if (k && ((k.initializer && !(await this.methodlessLiteral(k.initializer))) || (await this.initEscape(fn, k, new Set([call.arguments[inner.spec.initArg]]), param.name.text, null, true)))) return null;
     return {
       export: method.cls.name.text,
       member: memberNameText(this.ts, method.nameNode),
@@ -3987,7 +3987,7 @@ class RoutesAnalyzer {
     }
     if (this.usesArguments(fn)) return refuse(first.fwd, "uses `arguments`, through which it may change what it passes on");
     const names = new Set([first.fwd.param.name.text]);
-    if (first.d.initParam) names.add(first.d.initParam.name.text);
+    if (first.d.initParam) for (const name of this.initBindings(first.d.initParam)) names.add(name.text);
     for (const { index } of first.d.provisions) names.add(fn.parameters[index].name.text);
     const assigned = this.assignmentTo(fn, names);
     if (assigned) return refuse(first.fwd, `assigns to its parameter \`${assigned}\` before passing it on`);
@@ -4005,7 +4005,7 @@ class RoutesAnalyzer {
       const inits = new Set(described.map(({ fwd }) => fwd.call.arguments[fwd.inner.spec.initArg]));
       // A call that also passes the URL parameter may be a forward to a wrapper of a later round (or the
       // function itself); proposeWrappers checks every wrapper again once the rounds settle.
-      const escape = await this.initEscape(fn, k, inits, first.fwd.param.name.text);
+      const escape = await this.initEscape(fn, k, inits, first.fwd.param.name.text, null, true);
       if (escape) return refuse(first.fwd, `${escape}, so the method of its calls is not known`);
     }
     const { top } = first.fwd;
@@ -4224,12 +4224,20 @@ class RoutesAnalyzer {
     return ts.isObjectLiteralExpression(right) && right.properties.length === 0 ? node.left : null;
   }
 
-  // The parameter of `fn` other than its URL parameter `p` that `expr` names.
+  // The parameter of `fn` other than its URL parameter `p` that `expr` names, or whose rest it is: the init without
+  // members other than `method`, as in `const { skipAuth, ...rest } = init || {}`.
   async initParam(expr, fn, p) {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     if (!ts.isIdentifier(e)) return null;
     const d = (await this.declsOf(e))[0];
+    const rest = d && this.restOf(d);
+    if (rest) {
+      if (rest.takes) return null;
+      if (ts.isParameter(rest.holder)) return rest.holder.parent === fn && rest.holder !== p ? rest.holder : null;
+      const given = rest.holder.initializer && unwrap(ts, rest.holder.initializer);
+      return given ? this.initParam(this.leftOfOrEmpty(given) || given, fn, p) : null;
+    }
     const ok = d && ts.isParameter(d) && d.parent === fn && d !== p && ts.isIdentifier(d.name) && !d.dotDotDotToken;
     return ok ? d : null;
   }
@@ -4726,12 +4734,20 @@ class RoutesAnalyzer {
     return prop.value === null && !prop.ambiguous;
   }
 
+  // The identifiers an init parameter binds what it is given under: its own, or the rest of its pattern.
+  initBindings(k) {
+    if (this.ts.isIdentifier(k.name)) return [k.name];
+    return k.name.elements.filter((element) => element.dotDotDotToken).map((element) => element.name);
+  }
+
   // Why the init parameter `k` may reach the inner client with another
   // method than its caller gave, or null. `k`, and every const copied or
   // spread from it, may only be the init of a forward (`inits`), be spread
   // into one or into such a const, or have a member read; any other use (an
   // argument of another call, a member assigned) may change the method.
-  async initEscape(fn, k, inits, urlName = null, stop = null) {
+  // With `apart`, `k` may also be destructured, its rest being such a const:
+  // only for an init, since a member taken out of options may hold a client.
+  async initEscape(fn, k, inits, urlName = null, stop = null, apart = false) {
     const ts = this.ts;
     const refs = [];
     // With `stop`, a statement of the body: only what runs before it, the other parameters' defaults included.
@@ -4750,12 +4766,12 @@ class RoutesAnalyzer {
       if (parent && ts.isPropertyAccessExpression(parent) && parent.name === id) continue;
       decls.set(id, (await this.declsOf(id))[0]);
     }
-    const tainted = new Set([k]);
+    const tainted = new Set([k, ...(ts.isObjectBindingPattern(k.name) ? this.initBindings(k).map((name) => name.parent) : [])]);
     for (let grew = true; grew; ) {
       grew = false;
       for (const [id, d] of decls) {
         if (!tainted.has(d)) continue;
-        const use = this.initUse(id, inits, urlName);
+        const use = this.initUse(id, inits, urlName, apart);
         if (use.taints && !tainted.has(use.taints)) {
           tainted.add(use.taints);
           grew = true;
@@ -4764,7 +4780,7 @@ class RoutesAnalyzer {
     }
     for (const [id, d] of decls) {
       if (!tainted.has(d)) continue;
-      const use = this.initUse(id, inits, urlName);
+      const use = this.initUse(id, inits, urlName, apart);
       if (use.why) return use.why;
     }
     return null;
@@ -4773,7 +4789,7 @@ class RoutesAnalyzer {
   // How one reference to the init parameter, or a copy of it, is used: {}
   // when it stays what the caller passed, { taints } for a const that copies
   // it, { why } for a use that may change the method.
-  initUse(id, inits, urlName = null) {
+  initUse(id, inits, urlName = null, apart = false) {
     const ts = this.ts;
     const name = id.text;
     const c = parentThroughTransparent(ts, id);
@@ -4799,6 +4815,12 @@ class RoutesAnalyzer {
     }
     const copy = constOf(id);
     if (copy) return { taints: copy };
+    // `const { skipAuth, ...rest } = init || {}` reads `init` and copies the rest of it.
+    const from = spread && spread.parent;
+    if (apart && from && this.isConstDeclaration(from) && from.initializer === spread.node && ts.isObjectBindingPattern(from.name)) {
+      const rest = from.name.elements.find((element) => element.dotDotDotToken);
+      return rest ? { taints: rest } : {};
+    }
     if ((ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) && parent.expression === node) {
       let top = parent;
       for (let up = parentThroughTransparent(ts, top); up && (ts.isPropertyAccessExpression(up.parent) || ts.isElementAccessExpression(up.parent)) && up.parent.expression === up.node; up = parentThroughTransparent(ts, top)) {

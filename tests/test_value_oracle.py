@@ -83,6 +83,14 @@ CHANGING_CLIENTS = {
     "putAgain": '  let o = { ...init };\n  o = { ...o, method: "PUT" };\n  return fetch(url, o);',
     "putLater": '  let o;\n  o = { ...init, method: "PUT" };\n  return fetch(url, o);',
     "putKeptLet": "  let o = { ...init };\n  o = { ...o, headers: {} };\n  return fetch(url, o);",
+    # The rest of the init.
+    "putSkip": "  const { skipAuth, ...rest } = init || {};\n  return fetch(url, { ...rest });",
+    "putParamRest": "  return fetch(url, { ...rest });",
+    "putRestSet": '  const { skipAuth, ...rest } = init || {};\n  rest.method = "PUT";\n  return fetch(url, { ...rest });',
+    "putRestOver": (
+        '  const { skipAuth, ...rest } = init || {};\n  Object.assign(rest, { method: "PUT" });\n  return fetch(url, rest);'
+    ),
+    "putRestHanded": "  const { skipAuth, ...rest } = init || {};\n  force(rest);\n  return fetch(url, rest);",
     # Two clients that call each other.
     "putPing": "  if (init?.again) return putPong(url, init);\n  return fetch(url, init);",
     "putPong": '  if (init?.never) return putPing(url, init);\n  return fetch(url, { ...init, method: "PUT" });',
@@ -91,6 +99,7 @@ FORCE = 'const force = (o) => {\n  o.method = "PUT";\n};\n'
 CLIENT_HEADS = {
     "putCallee": FORCE,
     "putCopyCallee": FORCE,
+    "putRestHanded": FORCE,
     "putChain": 'import { putForced } from "./putForced.js";\n',
     "putAliasChain": 'import { putForced } from "./putForced.js";\n',
     "putHelper": "const upper = (m) => m.toUpperCase();\n",
@@ -99,7 +108,7 @@ CLIENT_HEADS = {
     "putPing": 'import { putPong } from "./putPong.js";\n',
     "putPong": 'import { putPing } from "./putPing.js";\n',
 }
-CLIENT_PARAMS = {"putParam": 'url, init = { method: "PUT" }'}
+CLIENT_PARAMS = {"putParam": 'url, init = { method: "PUT" }', "putParamRest": "url, { skipAuth, ...rest } = {}"}
 DECLARED_DEFAULTS = {"putDeclared": "PUT", "putDeclaredCopy": "PUT"}
 
 OPTION_CLIENTS = {
@@ -489,6 +498,8 @@ NO_INIT = (
     "putHelper",
     "putHelperCopy",
     "putIfBody",
+    "putSkip",
+    "putParamRest",
     "putPing",
     "putPong",
 )
@@ -510,6 +521,7 @@ UNCHANGED = {
         ("headers", "method"),
     ),
     *product(("putHelperCopy", "putBack", "putKeptLet"), ("headers", "method")),
+    *product(("putSkip", "putParamRest"), ("headers", "method", "none")),
     *product(("putDefault", "putFresh", "putNormal", "putShort", "putHelper", "putHelperCopy", "putBack"), ("none",)),
     ("putDeclared", "headers"),
     *product(("putDeclaredCopy",), ("headers", "none")),

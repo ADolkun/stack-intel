@@ -16,7 +16,7 @@ from bun_shape import write_bun_shape
 from fixture_repo import hermetic_git
 from init_repos import ITEMS, committed_repo, flat, package_backend, scratch_repo, snapshot
 
-from stack_intel import cli, repo_init, repo_shape, shape_frontend, ts_bridge
+from stack_intel import cli, repo_init, repo_shape, route_map, shape_frontend, ts_bridge
 from stack_intel.config import (
     CONFIG_REL,
     BackendConfig,
@@ -1567,6 +1567,123 @@ def written_to(name: str) -> str:
     ],
 )
 def test_a_wrapper_whose_init_object_is_written_is_refused(with_toolchain: Path, source: str, why: str) -> None:
+    row = javascript_clients(with_toolchain / "repo", source)
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert [line.partition(", ")[2] for line in row.lines if line.startswith("Found requestJson")] == [why]
+
+
+TAKES = "  const { skipAuth, ...rest } = options || {};\n"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(request_json("{ ...rest }", before=TAKES), id="or empty"),
+        pytest.param(
+            request_json('{ cache: "no-store", ...rest }', before=TAKES.replace("||", "??")), id="nullish empty"
+        ),
+        pytest.param(
+            request_json("rest", params="url, options = {}", before=TAKES.replace(" || {}", "")), id="bare rest"
+        ),
+        pytest.param(request_json("{ ...rest }", params="url, { skipAuth, ...rest } = {}"), id="in the parameters"),
+        pytest.param(request_json("rest", params="url, { skipAuth, ...rest } = {}"), id="parameter rest as is"),
+        pytest.param(
+            request_json(
+                '{ headers: { a: "1", ...headers }, ...rest }',
+                params="url, options = {}",
+                before="  const { headers, ...rest } = options;\n",
+            ),
+            id="headers taken out",
+        ),
+        pytest.param(
+            request_json(
+                "{ ...rest, headers, body: JSON.stringify(body) }",
+                params="url, options = {}",
+                before="  const { body, headers, ...rest } = options;\n",
+            ),
+            id="body and headers taken out",
+        ),
+        pytest.param(
+            request_json("{ ...more }", before=TAKES + "  const { retry, ...more } = rest;\n"), id="a rest of a rest"
+        ),
+        pytest.param(
+            request_json("options", before="  const { timeout } = options || {};\n  setTimeout(stop, timeout);\n"),
+            id="only read apart",
+        ),
+    ],
+)
+def test_a_wrapper_that_passes_on_the_rest_of_its_init_is_proposed(
+    with_toolchain: Path, typescript_toolchain: ts_bridge.Toolchain, source: str
+) -> None:
+    repo = with_toolchain / "repo"
+    row = javascript_clients(repo, source)
+    client = replace(APIFETCH_CLIENT, module="web/src/api.js", export="requestJson")
+    assert row.finding == Proven((client,)), row.lines
+    scan = route_map.scan_frontend(repo, replace(frontend(repo), clients=(FETCH_CLIENT, client)), typescript_toolchain)
+    assert isinstance(scan, route_map.FrontendScan), scan
+    assert sorted(call["method"] for call in scan.calls) == ["GET", "POST"]
+    assert scan.problems == []
+
+
+SPREAD = "a spread in the init of fetch may set the method, so the method of its calls is not known"
+
+
+def passed_as(name: str) -> str:
+    return f"passes `{name}` as the init of fetch, so the method of its calls is not known"
+
+
+@pytest.mark.parametrize(
+    ("source", "why"),
+    [
+        pytest.param(
+            request_json("{ ...rest }", params="url, options = {}", before="  const { method, ...rest } = options;\n"),
+            SPREAD,
+            id="method taken out",
+        ),
+        pytest.param(
+            request_json("rest", params="url, { method, ...rest } = {}"), passed_as("rest"), id="out of a parameter"
+        ),
+        pytest.param(
+            request_json(
+                "{ method, ...rest }",
+                params="url, options = {}",
+                before='  const { method = "GET", ...rest } = options;\n',
+            ),
+            SPREAD,
+            id="method put back",
+        ),
+        pytest.param(
+            request_json(
+                "rest",
+                params="url, options = {}, key",
+                before="  const { [key]: taken, ...rest } = options;\n",
+            ),
+            passed_as("rest"),
+            id="a key that cannot be read",
+        ),
+        pytest.param(
+            request_json("rest", params="url, options = {}", before="  let { a, ...rest } = options;\n"),
+            passed_as("rest"),
+            id="a rest that may be replaced",
+        ),
+        pytest.param(
+            request_json("{ ...rest }", before=TAKES + '  rest.method = "PUT";\n'),
+            "assigns to a member of `rest`, so the method of its calls is not known",
+            id="the rest written",
+        ),
+        pytest.param(
+            request_json("{ ...rest }", before=TAKES + '  Object.assign(rest, { method: "PUT" });\n'),
+            "passes `rest` to `Object.assign`, so the method of its calls is not known",
+            id="the rest assigned over",
+        ),
+        pytest.param(
+            request_json("rest", params='url, { a, ...rest } = { method: "PUT" }'),
+            'its init parameter\'s default `{ method: "PUT" }` may set the method',
+            id="a default that sets it",
+        ),
+    ],
+)
+def test_a_wrapper_whose_rest_may_change_the_method_is_refused(with_toolchain: Path, source: str, why: str) -> None:
     row = javascript_clients(with_toolchain / "repo", source)
     assert isinstance(row.finding, LeftOut), row.finding
     assert [line.partition(", ")[2] for line in row.lines if line.startswith("Found requestJson")] == [why]
