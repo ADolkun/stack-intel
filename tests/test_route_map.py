@@ -7110,6 +7110,83 @@ OWN_REQUESTS = {
     "a fallback for a flag": ("  return fetch(url, (window.flag && init) || { headers: {} });", "UNKNOWN", []),
     "a fallback for a chosen init": ("  return fetch(url, (window.flag ? init : undefined) ?? {});", "UNKNOWN", []),
 }
+# A choice between the caller's init and nothing, or something else, on a condition that is not the init itself may
+# drop the init: whatever names, spreads and functions it goes through.
+DROPPING_CHOICES = {
+    "and": ("", "window.flag && init"),
+    "and spread": ("", "{ ...(window.flag && init) }"),
+    "and by a name, spread": ("const a = window.flag && init;", "{ ...a }"),
+    "and by a name, with a fallback": ("const a = window.flag && init;", "a || {}"),
+    "and by two names": ("const a = window.flag && init;\n  const b = a || {};", "b"),
+    "and by a name": ("const a = window.flag && init;", "a"),
+    "and by a name, tested": ("const a = window.flag && init;", "a ? a : {}"),
+    "and by a name, as the test": ("const has = window.flag && init;", "has ? init : {}"),
+    "and assigned to the init": ("init = window.flag && init;", "init"),
+    "and in an Object.assign": ("", "Object.assign({}, window.flag && init)"),
+    "and spread beside another entry": ("", "{ ...(window.flag && init), headers: {} }"),
+    "the init and something else": ("", "init && window.flag"),
+    "a member of the init and the init": ("", "init.headers && init"),
+    "a flag or the init": ("", "window.flag || init"),
+    "a default or the init": ("", "window.defaults ?? init"),
+    "a flag, else a default": ("", "window.flag ? init : window.defaults"),
+    "a flag, else an empty copy": ("", "window.flag ? { ...init } : { headers: {} }"),
+    "assigned under a flag": ("let a;\n  if (window.flag) a = init;", "a"),
+    "assigned under a flag over an empty init": ("let a = {};\n  if (window.flag) a = init;", "a"),
+    "assigned under a flag, with a fallback": ("let a;\n  if (window.flag) a = init;", "a || {}"),
+    "assigned in a switch": ("let a;\n  switch (window.flag) {\n    case 1:\n      a = init;\n  }", "a"),
+    "through a helper": ("const pick = (o) => window.flag && o;", "pick(init)"),
+    "through a helper that may not return": (
+        "const pick = (o) => {\n    if (window.flag) return o;\n  };",
+        "pick(init)",
+    ),
+    "read by its method": ("const a = window.flag && init;", "{ method: a?.method }"),
+    "held by a member": ("const o = { i: window.flag && init };", "o.i"),
+    "assigned where a value is": ("init &&= window.flag && init;", "init"),
+    "taken apart for its method": ("const a = window.flag && init;\n  const { method } = a || {};", "{ method }"),
+}
+KEEPING_CHOICES = {
+    "or": ("", "init || {}"),
+    "nullish": ("", "init ?? {}"),
+    "the init and the init": ("", "init && init"),
+    "the init as the test": ("", "init ? init : {}"),
+    "not undefined": ("", "init !== undefined ? init : {}"),
+    "not null": ("", "init != null ? init : {}"),
+    "undefined first": ("", "undefined === init ? {} : init"),
+    "an object by typeof": ("", 'typeof init === "object" ? init : {}'),
+    "undefined by typeof": ("", 'typeof init === "undefined" ? {} : init'),
+    "as a boolean": ("", "Boolean(init) ? init : {}"),
+    "negated twice": ("", "!!init ? init : {}"),
+    "or spread": ("", "{ ...(init || {}) }"),
+    "or by a name": ("const a = init || {};", "a"),
+    "or by a name, as the test": ("const a = init || {};", "a ? a : {}"),
+    "a test by a name": ("const has = !!init;", "has ? init : {}"),
+    "defaulted when missing": ("if (!init) init = {};", "init"),
+    "left without it when missing": ('if (typeof init === "undefined") return fetch(url);', "init"),
+    "the init and a copy": ("", "init && { ...init, headers: {} }"),
+    "a copy either way": ("", "init ? { ...init, headers: {} } : { headers: {} }"),
+    "assigned where the init is given": ("let a;\n  if (init) a = init;", "a"),
+    "assigned where it is not undefined": ("let a;\n  if (init !== undefined) a = init;", "a"),
+    "through a helper that gives it back": ("const id = (o) => o;", "id(init) || {}"),
+    "held by a member": ("const o = { i: init || {} };", "o.i"),
+    "assigned either way": ("let a;\n  if (window.flag) a = init;\n  else a = { ...init };", "a"),
+    "assigned in a try": ("let a;\n  try {\n    a = init;\n  } catch {}", "a"),
+    "the init or a default": ("", "init || window.defaults"),
+    "a flag, either way the init": ("", "window.flag ? init : init"),
+    "spread again under a flag": ("", "{ ...init, ...(window.flag && init) }"),
+    "headers added under a flag": ("", "{ ...init, ...(window.flag && { headers: {} }) }"),
+    "through a helper with a default": ("const copy = (o) => o || {};", "copy(init)"),
+    "through a helper that returns either way": (
+        "const pick = (o) => {\n    if (window.flag) return o;\n    else return { ...o };\n  };",
+        "pick(init)",
+    ),
+    "read by its method": ("const a = init || {};", "{ method: a.method }"),
+}
+OWN_REQUESTS |= {
+    f"{kind}: {name}": (f"  {before}\n  return fetch(url, {init});", method, [])
+    for kind, method, choices in (("drops", "UNKNOWN", DROPPING_CHOICES), ("keeps", "DELETE", KEEPING_CHOICES))
+    for name, (before, init) in choices.items()
+}
+
 # The ways a client reaches the built-in `fetch`, around the same request: {init} stands for the init it passes.
 BUILTIN_FETCHES = {
     "bare": "  return fetch(url, {init});",

@@ -3575,20 +3575,12 @@ class RoutesAnalyzer {
       out.holders.push(...made.holders);
       out.sets.push(...made.sets);
     };
-    if (ts.isConditionalExpression(e)) {
-      for (const [branch, holds] of [[e.whenTrue, true], [e.whenFalse, false]]) {
-        const made = await this.writtenInit(branch, k, names, depth + 1);
+    const choices = this.initChoices(e);
+    if (choices) {
+      for (const { value, when, falsy } of choices) {
+        const made = falsy ? { holders: [], sets: [{ ...this.droppedAt(value, true), may: true }] } : await this.writtenInit(value, k, names, depth + 1);
         if (!made) return null;
-        add(this.within(made, await this.givenWhen([[e.condition, holds]], k, names.property)));
-      }
-      return out;
-    }
-    const branches = this.memberWrites.valuesOf(e);
-    if (branches.length > 1 || branches[0] !== e) {
-      for (const branch of branches) {
-        const made = await this.writtenInit(branch, k, names, depth + 1);
-        if (!made) return null;
-        add(made);
+        add(this.within(made, await this.givenWhen(when, k, names.property)));
       }
       return out;
     }
@@ -3719,10 +3711,6 @@ class RoutesAnalyzer {
   // { needs } (only when it gives these members).
   async reachedWhen(node, fn, k, property) {
     const ts = this.ts;
-    const leaves = (statement) => {
-      const last = ts.isBlock(statement) ? statement.statements[statement.statements.length - 1] : statement;
-      return Boolean(last) && (ts.isReturnStatement(last) || ts.isThrowStatement(last));
-    };
     const conditions = [];
     for (let p = node; p !== fn && p.parent; p = p.parent) {
       const up = p.parent;
@@ -3731,7 +3719,7 @@ class RoutesAnalyzer {
       else if (ts.isBlock(up)) {
         for (const before of up.statements) {
           if (before === p) break;
-          if (ts.isIfStatement(before) && !before.elseStatement && leaves(before.thenStatement)) conditions.push([before.expression, false]);
+          if (ts.isIfStatement(before) && !before.elseStatement && this.leaves(before.thenStatement)) conditions.push([before.expression, false]);
         }
       }
     }
@@ -3748,7 +3736,10 @@ class RoutesAnalyzer {
       const e = unwrap(ts, condition);
       if (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) queue.push([e.operand, !holds]);
       else if (ts.isBinaryExpression(e) && e.operatorToken.kind === (holds ? K.AmpersandAmpersandToken : K.BarBarToken)) queue.push([e.left, holds], [e.right, holds]);
-      else if (ts.isIdentifier(e) && (await this.declsOf(e))[0] === k) out.absent ||= !holds;
+      else if (this.presenceTest(e)) {
+        const test = this.presenceTest(e);
+        queue.push([test.of, holds === test.given]);
+      } else if (!holds && (await this.truthyWhenGiven(e, k))) out.absent = true;
       else {
         let name = null;
         if (ts.isPropertyAccessExpression(e)) name = e.name.text;
@@ -3762,6 +3753,27 @@ class RoutesAnalyzer {
       }
     }
     return out;
+  }
+
+  // `{ of, given }` of a condition that asks whether a value is there: it tests `of`, and holds when that is given
+  // (`given`) or when it is not. Null for any other condition.
+  presenceTest(e) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === "Boolean" && e.arguments.length === 1) return { of: e.arguments[0], given: true };
+    if (!ts.isBinaryExpression(e)) return null;
+    const op = e.operatorToken.kind;
+    const equal = op === K.EqualsEqualsEqualsToken || op === K.EqualsEqualsToken;
+    if (!equal && op !== K.ExclamationEqualsEqualsToken && op !== K.ExclamationEqualsToken) return null;
+    for (const [a, b] of [[e.left, e.right], [e.right, e.left]]) {
+      const tested = unwrap(ts, a);
+      const against = unwrap(ts, b);
+      if (against.kind === K.NullKeyword || ts.isVoidExpression(against) || (ts.isIdentifier(against) && against.text === "undefined")) return { of: tested, given: !equal };
+      if (ts.isTypeOfExpression(tested) && ts.isStringLiteralLike(against) && (against.text === "object" || against.text === "undefined")) {
+        return { of: tested.expression, given: (against.text === "object") === equal };
+      }
+    }
+    return null;
   }
 
   // initCopy's answer for what is reached only `where` reachedWhen says.
@@ -3791,11 +3803,11 @@ class RoutesAnalyzer {
   async assignedInit(d, k, property, depth = 0, seen = new Set()) {
     const ts = this.ts;
     const K = ts.SyntaxKind;
-    const out = { copies: false, holders: [], sets: [] };
+    const out = { copies: false, always: false, holders: [], sets: [] };
     for (const id of this.writeTargets(d.getSourceFile()).get(d.name.text) || []) {
       const c = parentThroughTransparent(ts, id);
       const n = c && c.parent;
-      const assigns = n && ts.isBinaryExpression(n) && n.left === c.node && [K.EqualsToken, K.BarBarEqualsToken, K.QuestionQuestionEqualsToken].includes(n.operatorToken.kind);
+      const assigns = n && ts.isBinaryExpression(n) && n.left === c.node && [K.EqualsToken, K.BarBarEqualsToken, K.QuestionQuestionEqualsToken, K.AmpersandAmpersandEqualsToken].includes(n.operatorToken.kind);
       if (!assigns || (await this.declsOf(id))[0] !== d) continue;
       const made = await this.initCopy(n.right, k, property, depth + 1, seen);
       const sets = (made || (await this.otherInit(n.right, k, property, depth, seen))).sets;
@@ -3804,6 +3816,7 @@ class RoutesAnalyzer {
       out.sets.push(...this.within({ holders: [], sets }, where).sets);
       if (!made) continue;
       out.copies = true;
+      out.always ||= k.parent !== d && (await this.runsWhenGiven(n, d, k));
       out.holders.push(...made.holders);
     }
     return out;
@@ -3846,33 +3859,154 @@ class RoutesAnalyzer {
   // init, or none. Nothing where it cannot be read, as what a function makes is trusted. A value that reads a variable
   // of `seen`, whose values are being read, counts only for the method it names, as in `o = { ...o, a }`.
   async otherInit(expr, k, property, depth, seen) {
-    const names = new Set([...seen].filter((d) => this.ts.isVariableDeclaration(d)).map((d) => d.name.text));
-    const reads = [];
-    if (names.size > 0) {
-      walkNodes(this.ts, expr, (n) => {
-        if (this.ts.isIdentifier(n) && names.has(n.text)) reads.push(n);
-        return true;
-      });
-    }
-    for (const id of reads) {
-      if (!seen.has((await this.declsOf(id))[0])) continue;
+    if (await this.reads(expr, new Set([...seen].filter((d) => this.ts.isVariableDeclaration(d))))) {
       const set = await this.literalMethod(expr, property);
       return { holders: [], sets: set ? [set] : [] };
     }
     return (await this.writtenInit(expr, k, { property, named: property }, depth + 1)) || { holders: [], sets: [] };
   }
 
-  // Whether `e` is `a || b` or `a ?? b` with nothing on its left that may choose against a value it was given, as
-  // `flag && init` may.
-  fallsBackForNothing(e) {
+  // The values an init written as a choice may be, each { value, when: [[condition, whether it holds]] }: `a && b` is
+  // `b`, or the `a` that chose against it, which is `falsy` and so no init where it is not the caller's. Null for any
+  // other expression.
+  initChoices(e) {
     const ts = this.ts;
-    const falls = (node) => ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.BarBarToken || node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken);
-    const chooses = (node) => {
-      const n = unwrap(ts, node);
-      if (falls(n)) return chooses(n.left) || chooses(n.right);
-      return ts.isConditionalExpression(n) || (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken);
+    const K = ts.SyntaxKind;
+    if (ts.isConditionalExpression(e)) return [{ value: e.whenTrue, when: [[e.condition, true]] }, { value: e.whenFalse, when: [[e.condition, false]] }];
+    if (!ts.isBinaryExpression(e)) return null;
+    const op = e.operatorToken.kind;
+    if (op === K.BarBarToken || op === K.QuestionQuestionToken) return [{ value: e.left, when: [] }, { value: e.right, when: [[e.left, false]] }];
+    if (op === K.AmpersandAmpersandToken) return [{ value: e.right, when: [[e.left, true]] }, { value: e.left, when: [[e.left, false]], falsy: true }];
+    return op === K.EqualsToken || op === K.CommaToken ? [{ value: e.right, when: [] }] : null;
+  }
+
+  // Whether `expr` is truthy for every caller of the client that gives the init `k`, so that where it is falsy there
+  // is none.
+  async truthyWhenGiven(expr, k, depth = 0) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const e = unwrap(ts, expr);
+    const truthy = (x) => this.truthyWhenGiven(x, k, depth + 1);
+    if (depth > MAX_COPY_HOPS) return false;
+    if (ts.isObjectLiteralExpression(e) || ts.isArrayLiteralExpression(e) || ts.isNewExpression(e) || ts.isFunctionLike(e)) return true;
+    // `init !== undefined`
+    const test = this.presenceTest(e);
+    if (test) return test.given && (await truthy(test.of));
+    if (ts.isConditionalExpression(e)) return (await truthy(e.whenTrue)) && (await truthy(e.whenFalse));
+    if (ts.isBinaryExpression(e)) {
+      const op = e.operatorToken.kind;
+      if (op === K.BarBarToken) return (await truthy(e.left)) || (await truthy(e.right));
+      if (op === K.AmpersandAmpersandToken) return (await truthy(e.left)) && (await truthy(e.right));
+      if (op === K.QuestionQuestionToken) return truthy(e.left);
+      return (op === K.EqualsToken || op === K.CommaToken) && (await truthy(e.right));
+    }
+    if (ts.isCallExpression(e)) {
+      if (this.isObjectAssign(e)) return true;
+      // A helper that gives what it is passed, or a copy of it, from every return.
+      const helper = await this.helperOf(e);
+      if (!helper || (ts.isBlock(ts.bodyOf(helper.fn)) && !this.leaves(ts.bodyOf(helper.fn)))) return false;
+      for (const [i, arg] of e.arguments.entries()) {
+        const param = helper.fn.parameters[i];
+        if (!param || !(await truthy(arg))) continue;
+        for (const returned of helper.returns) if (!(await this.truthyWhenGiven(returned, param, depth + 1))) return false;
+        return helper.returns.length > 0;
+      }
+      return false;
+    }
+    // `!!x`
+    if (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) {
+      const inner = unwrap(ts, e.operand);
+      return ts.isPrefixUnaryExpression(inner) && inner.operator === K.ExclamationToken && (await truthy(inner.operand));
+    }
+    if (!ts.isIdentifier(e)) return false;
+    const d = (await this.declsOf(e))[0];
+    if (d === k) return true;
+    if (d && this.restOf(d)) return true;
+    if (!d || !ts.isVariableDeclaration(d) || !ts.isIdentifier(d.name) || !d.initializer) return false;
+    for (const value of [d.initializer, ...(await this.assignmentsOf(d)).map((write) => write.value)]) if (!value || !(await truthy(value))) return false;
+    return true;
+  }
+
+  // Whether `expr`, which may hold the init `k`, may be something else for a caller that gives one, as `flag && init`
+  // may.
+  async mayBeOther(expr, k, depth = 0) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    if (depth > MAX_COPY_HOPS) return false;
+    const choices = this.initChoices(e);
+    if (choices) {
+      for (const { value, when, falsy } of choices) {
+        if ((await this.givenWhen(when, k, "method")).absent) continue;
+        if (falsy || !(await this.memberWrites.holdersOf(value)).includes(k) || (await this.mayBeOther(value, k, depth + 1))) return true;
+      }
+      return false;
+    }
+    const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
+    if (!d) {
+      const held = ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e) ? await this.heldValue(e) : null;
+      return Boolean(held) && (await this.mayBeOther(held, k, depth + 1));
+    }
+    if (d === k || !ts.isVariableDeclaration(d) || !ts.isIdentifier(d.name)) return false;
+    const writes = await this.assignmentsOf(d);
+    if (!d.initializer && writes.length > 0) {
+      for (const { at } of writes) if (!(await this.runsWhenGiven(at, d, k))) return true;
+    }
+    for (const value of [d.initializer, ...writes.map((write) => write.value)]) if (value && (await this.mayBeOther(value, k, depth + 1))) return true;
+    return false;
+  }
+
+  // Whether the assignment `node` of the variable `d` runs for every caller of the client that gives the init `k`: in
+  // no condition but one that such a caller meets, or an `if` whose other side assigns `d` too.
+  async runsWhenGiven(node, d, k) {
+    const ts = this.ts;
+    const writesIn = async (statement) => {
+      for (const id of this.writeTargets(d.getSourceFile()).get(d.name.text) || []) {
+        if (id.pos >= statement.pos && id.end <= statement.end && (await this.declsOf(id))[0] === d) return true;
+      }
+      return false;
     };
-    return falls(e) && !chooses(e.left);
+    for (let p = node; p !== k.parent && p.parent && p.parent !== k.parent; p = p.parent) {
+      const up = p.parent;
+      if (ts.isIfStatement(up)) {
+        if (p === up.expression) continue;
+        const then = p === up.thenStatement;
+        if (then && (await this.truthyWhenGiven(up.expression, k))) continue;
+        const other = then ? up.elseStatement : up.thenStatement;
+        if (!other || !(await writesIn(other))) return false;
+        continue;
+      }
+      const runs = ts.isExpressionStatement(up) || ts.isBlock(up) || ts.isParenthesizedExpression(up) || (ts.isTryStatement(up) && p === up.tryBlock) || (ts.isBinaryExpression(up) && up.operatorToken.kind === ts.SyntaxKind.EqualsToken);
+      if (!runs) return false;
+    }
+    return true;
+  }
+
+  // What a choice sends that is no copy of the init `k` where another choice is one: what writtenInit reads of it, and
+  // no init where it is `falsy`, or cannot be read and is not made from `k`, as what a function makes of the init is
+  // trusted.
+  async insteadOfCopy(value, falsy, k, property, depth, seen) {
+    if (await this.reads(value, seen)) return this.otherInit(value, k, property, depth, seen);
+    const dropped = { ...this.droppedAt(value, true), may: true };
+    if (!falsy) {
+      const made = await this.writtenInit(value, k, { property, named: property }, depth + 1);
+      if (made) return { holders: made.holders, sets: made.sets.map((set) => (set.dropped ? { ...set, may: true } : set)) };
+      if (await this.reads(value, new Set([k]))) return { holders: [], sets: [] };
+    }
+    return { holders: [], sets: [dropped] };
+  }
+
+  // Whether `expr` reads one of the declarations `decls`.
+  async reads(expr, decls) {
+    const names = new Set([...decls].map((d) => d.name?.text).filter(Boolean));
+    if (names.size === 0) return false;
+    const found = [];
+    walkNodes(this.ts, expr, (n) => {
+      if (this.ts.isIdentifier(n) && names.has(n.text)) found.push(n);
+      return true;
+    });
+    if (this.ts.isIdentifier(expr) && names.has(expr.text)) found.push(expr);
+    for (const id of found) if (decls.has((await this.declsOf(id))[0])) return true;
+    return false;
   }
 
   // What the value `expr` does to the method of the init parameter `k` it is made from: { holders, sets }, as in
@@ -3882,31 +4016,14 @@ class RoutesAnalyzer {
     const e = unwrap(ts, expr);
     const same = (holders = []) => ({ holders, sets: [] });
     if (depth > MAX_COPY_HOPS) return null;
-    if (ts.isConditionalExpression(e)) {
-      const sides = [];
-      for (const [branch, holds] of [[e.whenTrue, true], [e.whenFalse, false]]) {
-        const made = await this.initCopy(branch, k, property, depth + 1, seen);
-        sides.push({ branch, made, where: await this.givenWhen([[e.condition, holds]], k, property) });
-      }
-      if (!sides.some((side) => side.made)) return null;
-      const out = same();
-      for (const { branch, made, where } of sides) {
-        const one = this.within(made || (await this.otherInit(branch, k, property, depth, seen)), where);
-        out.holders.push(...one.holders);
-        out.sets.push(...one.sets);
-      }
-      return out;
-    }
-    const branches = this.memberWrites.valuesOf(e);
-    if (branches.length > 1 || branches[0] !== e) {
+    const choices = this.initChoices(e);
+    if (choices) {
       const made = [];
-      for (const branch of branches) made.push(await this.initCopy(branch, k, property, depth + 1, seen));
+      for (const { value } of choices) made.push(await this.initCopy(value, k, property, depth + 1, seen));
       if (!made.some(Boolean)) return null;
-      // In `init || {…}` the literal is what a caller that gives no init gets.
-      const absent = this.fallsBackForNothing(e);
       const out = same();
-      for (const [i, copied] of made.entries()) {
-        const one = copied || this.within(await this.otherInit(branches[i], k, property, depth, seen), { absent, fill: false, needs: [] });
+      for (const [i, { value, when, falsy }] of choices.entries()) {
+        const one = this.within(made[i] || (await this.insteadOfCopy(value, falsy, k, property, depth, seen)), await this.givenWhen(when, k, property));
         out.holders.push(...one.holders);
         out.sets.push(...one.sets);
       }
@@ -3952,10 +4069,14 @@ class RoutesAnalyzer {
         seen.delete(d);
         if (!made && !later.copies) return null;
         const own = made || { holders: [], sets: [d.initializer && (await this.literalMethod(d.initializer, property))].filter(Boolean) };
+        // `let o; if (flag) o = init;` may send what `o` held before.
+        if (!made && !later.always) own.sets.push({ ...this.droppedAt(d, true), may: true });
         return { holders: [...own.holders, ...later.holders, ...(await this.memberWrites.holdersOf(e))], sets: [...own.sets, ...later.sets] };
       }
     }
-    return (await this.memberWrites.holdersOf(e)).includes(k) ? same() : null;
+    if (!(await this.memberWrites.holdersOf(e)).includes(k)) return null;
+    // `{ i: flag && init }.i` is the init only where the flag holds.
+    return (await this.mayBeOther(e, k)) ? { holders: [], sets: [{ ...this.droppedAt(e, true), may: true }] } : same();
   }
 
   // The entries of a literal in order: { at, spread } or { at, prop }.
@@ -3975,7 +4096,28 @@ class RoutesAnalyzer {
       out.holders.push(...one.holders);
       out.sets.push(...one.sets);
     }
-    return copies ? out : null;
+    if (!copies) return null;
+    const body = this.ts.bodyOf(helper.fn);
+    if (this.ts.isBlock(body) && !this.leaves(body)) {
+      const before = body.statements.filter((s) => this.ts.isIfStatement(s) && !s.elseStatement && this.leaves(s.thenStatement));
+      const dropped = { holders: [], sets: [{ ...this.droppedAt(call, true), may: true }] };
+      out.sets.push(...this.within(dropped, await this.givenWhen(before.map((s) => [s.expression, false]), k, property)).sets);
+    }
+    return out;
+  }
+
+  // Whether a statement never runs on to the next one.
+  leaves(statement) {
+    const ts = this.ts;
+    if (!statement) return false;
+    if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement)) return true;
+    if (ts.isBlock(statement)) return statement.statements.some((s) => this.leaves(s));
+    if (ts.isIfStatement(statement)) return this.leaves(statement.thenStatement) && this.leaves(statement.elseStatement);
+    if (ts.isTryStatement(statement)) return this.leaves(statement.finallyBlock) || (this.leaves(statement.tryBlock) && (!statement.catchClause || this.leaves(statement.catchClause.block)));
+    if (!ts.isSwitchStatement(statement)) return false;
+    const { clauses } = statement.caseBlock;
+    const stops = (clause) => clause.statements.some((s) => this.leaves(s));
+    return clauses.some((c) => ts.isDefaultClause(c)) && clauses.every((c, i) => stops(c) || (c.statements.length === 0 && i < clauses.length - 1));
   }
 
   // initCopy of what a helper returns from its parameter `k`: in a literal or an `Object.assign`, a spread of another
@@ -4019,6 +4161,8 @@ class RoutesAnalyzer {
     const holders = [];
     let sets = own < 0 ? [this.droppedAt(fresh.at)] : [];
     let entry = false;
+    // `{ ...init, ...(flag && init) }` gives the caller's method either way.
+    const kept = copies.some((copy) => copy && !copy.sets.some((set) => set.dropped));
     const named = fresh ? fresh.named : property;
     for (const [i, item] of items.entries()) {
       if (copies[i]) {
@@ -4043,7 +4187,7 @@ class RoutesAnalyzer {
       const value = ts.isPropertyAssignment(item.prop) ? item.prop.initializer : ts.isShorthandPropertyAssignment(item.prop) ? item.prop.name : null;
       sets.push(...(await this.methodSets(item.at, key === named ? value : null, k, property, fill)));
     }
-    return { holders, sets: entry ? sets.filter((set) => !set.dropped) : sets };
+    return { holders, sets: entry || kept ? sets.filter((set) => !set.dropped) : sets };
   }
 
   // The one constant method the object a spread gives names; null when it has none.
@@ -4158,7 +4302,7 @@ class RoutesAnalyzer {
   async givenMethod(e, k, property) {
     const ts = this.ts;
     const mayHold = async (expr, depth = 0) => {
-      if ((await this.memberWrites.holdersOf(expr)).includes(k)) return true;
+      if ((await this.memberWrites.holdersOf(expr)).includes(k)) return !(await this.mayBeOther(expr, k));
       const id = unwrap(ts, expr);
       const d = ts.isIdentifier(id) ? (await this.declsOf(id))[0] : null;
       const rest = d && this.restOf(d);
@@ -4241,7 +4385,7 @@ class RoutesAnalyzer {
   whyChanged(change, spec) {
     const { member, file, line } = this.writtenAt(change);
     let what = `the init ${change.may ? "may be changed" : "is changed"} inside ${spec.label}`;
-    if (change.dropped) what = `${spec.label} does not pass the ${change.whole ? "init" : "init's method"} on`;
+    if (change.dropped) what = `${spec.label} ${change.may ? "may not" : "does not"} pass the ${change.whole ? "init" : "init's method"} on`;
     return `${what}, \`${member}\` at ${this.repoPath(file)}:${line}`;
   }
 
