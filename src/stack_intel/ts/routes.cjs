@@ -3587,7 +3587,8 @@ class RoutesAnalyzer {
 
   // The method a forward gives: { fixed } when the inner call sets it, {
   // initParam, method } when the wrapper's parameter `initParam` is the inner
-  // init (as is, or spread into an object without a `method`), else { refuse }.
+  // init (as is, or spread, alone or as `?? {}` / `|| {}`, into an object
+  // without a `method`), else { refuse }.
   async forwardMethod(call, inner, fn, p) {
     const ts = this.ts;
     const { spec, verb } = inner;
@@ -3633,13 +3634,15 @@ class RoutesAnalyzer {
     const unknown = (why) => ({ refuse: `${why}, so the method of its calls is not known` });
     const spreads = [];
     for (const prop of object.properties) {
-      if (ts.isSpreadAssignment(prop) && (await this.initParam(prop.expression, fn, p))) spreads.push(prop);
+      if (!ts.isSpreadAssignment(prop)) continue;
+      const param = await this.initParam(this.leftOfOrEmpty(unwrap(ts, prop.expression)) || prop.expression, fn, p);
+      if (param) spreads.push({ prop, param });
     }
     if (spreads.length > 1) return unknown(`spreads two of its parameters into the init of ${spec.label}`);
     if (spreads.length === 1) {
       if (property !== "method") return unknown(`spreads one of its parameters into the options of ${spec.label}, which reads its method from ${codeSpan(property)}`);
       for (const prop of object.properties) {
-        if (prop === spreads[0]) continue;
+        if (prop === spreads[0].prop) continue;
         if (ts.isSpreadAssignment(prop)) {
           if (await this.spreadMayDefine(prop.expression, "method", env, 0)) return unknown(`another spread in the init of ${spec.label} may set the method`);
           continue;
@@ -3647,7 +3650,7 @@ class RoutesAnalyzer {
         const key = await this.propertyName(prop, env);
         if (key === UNKNOWN_KEY || key === "method") return unknown(`the init it passes on to ${spec.label} sets the method beside its own init`);
       }
-      return { initParam: await this.initParam(spreads[0].expression, fn, p), method: spec.defaultMethod };
+      return { initParam: spreads[0].param, method: spec.defaultMethod };
     }
     const prop = await this.propertyValue(object, property, env);
     if (prop.ambiguous) return unknown(`a ${prop.cause} in the init of ${spec.label} may set the method`);
@@ -3663,6 +3666,16 @@ class RoutesAnalyzer {
       return unknown(`the method ${codeSpan(truncate(prop.value.getText(), 60))} in the init of ${spec.label} is not one constant`);
     }
     return { fixed: method };
+  }
+
+  // The left of `x ?? {}` or `x || {}`, which spreads into an object as `x` does; null for any other node.
+  leftOfOrEmpty(node) {
+    const ts = this.ts;
+    if (!ts.isBinaryExpression(node)) return null;
+    const op = node.operatorToken.kind;
+    if (op !== ts.SyntaxKind.QuestionQuestionToken && op !== ts.SyntaxKind.BarBarToken) return null;
+    const right = unwrap(ts, node.right);
+    return ts.isObjectLiteralExpression(right) && right.properties.length === 0 ? node.left : null;
   }
 
   // The parameter of `fn` other than its URL parameter `p` that `expr` names.
@@ -4229,8 +4242,9 @@ class RoutesAnalyzer {
       const up = parentThroughTransparent(ts, parent);
       if ((op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken) && up && inits.has(up.node)) return {};
     }
-    if (ts.isSpreadAssignment(parent)) {
-      const object = parent.parent;
+    const spread = ts.isBinaryExpression(parent) && this.leftOfOrEmpty(parent) === node ? parentThroughTransparent(ts, parent) : c;
+    if (spread && ts.isSpreadAssignment(spread.parent)) {
+      const object = spread.parent.parent;
       const up = parentThroughTransparent(ts, object);
       if (up && inits.has(up.node)) return {};
       const copy = constOf(object);
