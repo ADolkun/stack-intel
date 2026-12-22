@@ -7452,6 +7452,73 @@ def test_a_written_url_names_the_write(scan_tree, tree: dict[str, str], member: 
     ) in problem.message
 
 
+_HTTP = 'import { http } from "../lib/http.js";\n'
+_CJS = 'const { requestJson } = require("../lib/requestJson.js");\n'
+_LOADED = 'const o = require("../lib/api.js");\no.f("/api/x");\n'
+
+
+def _exporting(body: str, use: str = _LOADED) -> dict[str, str]:
+    return {"lib/api.js": _CJS + body, "app/use.js": use}
+
+
+# A client that the program changes, or may not export: the diagnostic at the call says what the program does, and
+# where. (what the call reads, the tree, why, the line it names)
+CHANGED_CLIENTS = {
+    "member": (
+        {"app/use.js": _HTTP + 'http.get = fake;\nhttp.get("/api/x");\n'},
+        "the program writes it after setting it",
+        "`http.get`, written at frontend/app/use.js:2",
+    ),
+    "binding": (
+        {"app/use.js": 'let { requestJson } = require("../lib/requestJson.js");\nrequestJson = fake;\nrequestJson("/x");\n'},
+        "the program writes it after setting it",
+        "`requestJson = fake`, written at frontend/app/use.js:2",
+    ),
+    "holder": (
+        {"app/use.js": 'let c = require("../lib/requestJson.js");\nc = fake;\nc.requestJson("/x");\n'},
+        "the program writes it after setting it",
+        "`c = fake`, written at frontend/app/use.js:2",
+    ),
+    "set-to-void": (
+        _exporting("exports.f = requestJson;\nexports.f = void 0;\n"),
+        "the program writes it after setting it",
+        "`exports.f = void 0`, written at frontend/lib/api.js:3",
+    ),
+    "written-twice-taken-apart": (
+        _exporting(
+            "exports.f = requestJson;\nexports.f = () => {};\n", 'const { f } = require("../lib/api.js");\nf("/x");\n'
+        ),
+        "the program writes it after setting it",
+        "`exports.f = () => {}`, written at frontend/lib/api.js:3",
+    ),
+    "under-a-condition": (
+        _exporting("if (window.on) exports.f = requestJson;\n"),
+        "loading its file may not run the export",
+        "`exports.f = requestJson`, exported at frontend/lib/api.js:2",
+    ),
+    "above-its-export": (
+        {"app/use.js": _CJS + 'exports.f("/x");\nexports.f = requestJson;\n'},
+        "it is read before the line that exports it runs",
+        "`exports.f = requestJson`, exported at frontend/app/use.js:3",
+    ),
+    "by-another-file": (
+        _exporting("exports.f = requestJson;\n", 'require("../lib/api.js").f = fake;\n' + _LOADED),
+        "the program writes it after setting it",
+        '`require("../lib/api.js").f`, written at frontend/app/use.js:1',
+    ),
+}
+
+
+@pytest.mark.parametrize(("tree", "cause", "where"), CHANGED_CLIENTS.values(), ids=CHANGED_CLIENTS)
+def test_a_changed_client_says_what_changes_it(scan_tree, tree: dict[str, str], cause: str, where: str) -> None:
+    tree = {"lib/requestJson.js": _client_of("  return fetch(url, init);"), "lib/http.js": "export const http = {};\n"} | tree
+    http = ClientSpec(kind="instance", module="frontend/lib/http.js", export="http", base_path="")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, _call_client("requestJson"), http)))
+    assert not scan.calls
+    [message] = [p.message for p in scan.problems if p.message.endswith(('("/x")', '("/api/x")'))]
+    assert f"{cause}, so whether it is an API client is unknown ({where}) (client_not_resolved)" in message
+
+
 _CONFIG = 'export const E = { url: "/api/a" };\n'
 _PATCH = "export function patch(o) {\n  o.url = window.url;\n}\n"
 _PATCH_USE = 'import { patch } from "../lib/patch.js";\n'

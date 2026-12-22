@@ -1152,23 +1152,114 @@ class RoutesAnalyzer {
     return name !== null && this.fileFacts(d.getSourceFile()).wholeExports.includes(d.parent) ? [name] : null;
   }
 
-  // Whether the export `d` writes under `name` may not hold what it was given when `read` takes it: it is written
-  // more than once, or where loading its file may not run it, or below a `read` that runs as the file loads, or by
-  // anything else.
+  // Whether the export `d` writes under `name` may not hold what it was given when `read` takes it.
   async isChangedExport(d, name, read) {
+    return Boolean(await this.exportChange(d, name, read));
+  }
+
+  // What takes that from the export, as { at, file, how }, null where nothing does: it is written more than once, or
+  // where loading its file may not run it (`unrun`), or below a `read` that runs as the file loads (`late`), or by
+  // anything else.
+  async exportChange(d, name, read) {
     const written = this.exportWritten(d);
-    if (!written) return false;
+    if (!written) return null;
     const sf = d.getSourceFile();
     const facts = this.fileFacts(sf);
     const whole = written.length === 0;
     const writes = whole ? facts.wholeExports : await this.ownWritesOf(facts, name);
+    // The statement that writes: what is assigned and a written member both stand right below it.
+    const change = (at, how = "written") => ({ at: this.ts.isBinaryExpression(at.parent) ? at.parent : at, file: this.sourceOf(at).path, how });
     // Another `module.exports` takes a literal's members with it.
     const literal = !whole && facts.wholeExports.includes(d.parent);
-    if (writes.length > 1 || (literal && facts.wholeExports.length > 1)) return true;
-    if (!writes.every((at) => this.runsAtLoad(at))) return true;
-    if (read && read.getSourceFile() === sf && writes.some((at) => read.pos < at.pos) && this.runsAtLoad(read)) return true;
-    if (whole) return false;
-    return Boolean(await this.memberWrites.findWrite(await this.memberWrites.exportsOf(sf, 0), name, { has: true }));
+    if (writes.length > 1) return change(writes[1]);
+    if (literal && facts.wholeExports.length > 1) return change(facts.wholeExports.find((value) => value !== d.parent));
+    const unrun = writes.find((at) => !this.runsAtLoad(at));
+    if (unrun) return change(unrun, "unrun");
+    const later = read && read.getSourceFile() === sf && writes.find((at) => read.pos < at.pos);
+    if (later && this.runsAtLoad(read)) return change(later, "late");
+    if (whole) return null;
+    const write = await this.memberWrites.findWrite(await this.memberWrites.exportsOf(sf, 0), name, { has: true });
+    return write && { ...write, how: "written" };
+  }
+
+  // What leaves `expr`, a name or member a call or a use reads, unproven to be a client: the write of it or of what it
+  // was taken from, or the export that may not run before it, as exportChange answers. Asked only for a diagnostic, so
+  // it may look again where resolving a client stopped. null where none of these is found.
+  async whyUnresolved(expr, depth = 0) {
+    const ts = this.ts;
+    let e = unwrap(ts, expr);
+    while (ts.isAwaitExpression(e)) e = unwrap(ts, e.expression);
+    if (depth > MAX_COPY_HOPS) return null;
+    // A load through a `require` that is assigned again.
+    if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === "require") {
+      const [id] = this.writeTargets(e.getSourceFile()).get("require") || [];
+      return id ? this.assignmentAt(id) : null;
+    }
+    const nameNode = this.calleeName(e);
+    if (!nameNode) return null;
+    const member = this.isMemberAccess(nameNode);
+    const symbols = [await this.symbolAt(nameNode)];
+    if (member) {
+      const object = nameNode.parent.expression;
+      const write = await this.writeOf(object, nameNode.text);
+      if (write) return { ...write, how: "written" };
+      const module = await this.moduleOf(object, depth + 1);
+      if (module) symbols.push(await this.listedExport(module, nameNode.text));
+    } else {
+      const write = await this.assignedAgain(await this.rawDeclOf(nameNode));
+      if (write) return write;
+    }
+    for (let sym of symbols) {
+      for (let hops = 0; sym && hops <= 16; hops += 1) {
+        const decls = await sym.declarationNodes();
+        for (const d of decls) {
+          const change = await this.exportChange(d, sym.name, nameNode);
+          if (change) return change;
+          const why = await this.whyHeld(d, depth);
+          if (why) return why;
+        }
+        if (!(sym.flags & ts.SymbolFlags.Alias) || decls.length === 0) break;
+        sym = await this.checker.getImmediateAliasedSymbol(sym);
+      }
+    }
+    return member ? this.whyUnresolved(nameNode.parent.expression, depth + 1) : null;
+  }
+
+  // whyUnresolved of what the declaration `d` takes its value from.
+  async whyHeld(d, depth) {
+    const ts = this.ts;
+    if (ts.isBindingElement(d) && ts.isObjectBindingPattern(d.parent) && ts.isVariableDeclaration(d.parent.parent) && d.parent.parent.initializer) {
+      const module = await this.moduleOf(d.parent.parent.initializer, depth + 1);
+      const key = nameText(ts, d.propertyName || d.name);
+      const exported = module && key !== null && (await this.listedExport(module, key));
+      for (const inner of exported ? await exported.declarationNodes() : []) {
+        const change = await this.exportChange(inner, key, d.name);
+        if (change) return change;
+      }
+      return null;
+    }
+    let value = null;
+    if (this.exportWritten(d)) value = this.exportedValue(d, "");
+    else if (this.isConstDeclaration(d) && ts.isIdentifier(d.name)) value = d.initializer;
+    return value ? this.whyUnresolved(value, depth + 1) : null;
+  }
+
+  // The first assignment to the variable, parameter or binding `d` after its declaration, or null.
+  async assignedAgain(d) {
+    const ts = this.ts;
+    const variable = d && (ts.isVariableDeclaration(d) || ts.isParameter(d) || ts.isBindingElement(d));
+    if (!variable || !ts.isIdentifier(d.name)) return null;
+    for (const id of this.writeTargets(d.getSourceFile()).get(d.name.text) || []) {
+      if (id !== d.name && (await this.rawDeclOf(id)) === d) return this.assignmentAt(id);
+    }
+    return null;
+  }
+
+  // The write of the name `id`, as whyUnresolved answers.
+  assignmentAt(id) {
+    const c = parentThroughTransparent(this.ts, id);
+    const at = c && this.ts.isBinaryExpression(c.parent) && c.parent.left === c.node ? c.parent : id;
+    return { at, file: this.sourceOf(at).path, how: "written" };
   }
 
   // The writes of the file's own export `name`, one under a computed key only where that key is this name: a compiled
@@ -1528,7 +1619,7 @@ class RoutesAnalyzer {
       if (!arg || !ts.isStringLiteralLike(arg) || arg.text === "." || arg.text === "..") continue;
       if (!isRelative(arg.text) && callee.text !== "require" && !requireAliases.has(callee.text)) continue;
       if (!(await this.isUnfollowedLoader(callee, isRelative(arg.text)))) continue;
-      if (await this.importedModule(src.sf, arg.text, "unproven", () => this.moduleNamed(arg.text, src.sf))) this.addUnresolved(src, call, callee.text, "client_not_resolved");
+      if (await this.importedModule(src.sf, arg.text, "unproven", () => this.moduleNamed(arg.text, src.sf))) await this.addUnproven(src, call, callee.text, call);
     }
   }
 
@@ -2384,7 +2475,17 @@ class RoutesAnalyzer {
   addUnresolved(src, node, client, reason, write = null) {
     if (src.isTest) return;
     const loc = this.location(node, src);
-    this.unresolved.push({ ...loc, client, reason, text: this.rawText(node), ...(write ? { written: this.writtenAt(write) } : {}) });
+    const written = write && { ...this.writtenAt(write), ...(write.how && write.how !== "written" ? { how: write.how } : {}) };
+    this.unresolved.push({ ...loc, client, reason, text: this.rawText(node), ...(written ? { written } : {}) });
+  }
+
+  // A `client_not_resolved` diagnostic at `node`, with what left the client unproven where that is found: `expr` is
+  // what was read, or the client it is a member of.
+  async addUnproven(src, node, client, ...exprs) {
+    if (src.isTest) return;
+    let why = null;
+    for (const expr of exprs) why ||= await this.whyUnresolved(expr);
+    this.addUnresolved(src, node, client, "client_not_resolved", why);
   }
 
   // ── client calls ──
@@ -2434,13 +2535,14 @@ class RoutesAnalyzer {
     const name = nameNode?.text ?? "require";
     if (spec === UNRESOLVED) {
       if (!this.insideDeclarations(node, this.clientByDecl) && !(nameNode && (await this.isPrivateElsewhere(nameNode)))) {
-        this.addUnresolved(src, node, name, "client_not_resolved");
+        // Of an instance's `api.get`, the write may be of `get` or of `api`.
+        await this.addUnproven(src, node, name, node.expression, ...(verb ? [unwrap(this.ts, node.expression).expression] : []));
       }
       return;
     }
     if (this.subclassedSpecs.has(spec)) return;
     if (!(await this.provenMethodClient(nameNode, spec))) {
-      if (!this.insideDeclarations(node, this.clientByDecl)) this.addUnresolved(src, node, name, "client_not_resolved");
+      if (!this.insideDeclarations(node, this.clientByDecl)) await this.addUnproven(src, node, name, node.expression);
       return;
     }
     if (await this.ownRequestOfClient(node, spec, verb)) return;
@@ -4459,7 +4561,7 @@ class RoutesAnalyzer {
     const shadowed = !occurrences || occurrences.some((o) => o !== name && this.mayDeclare(o));
     const own = shadowed ? await this.rawDeclOf(name) : null;
     for (const use of uses) {
-      if (!shadowed || (await this.rawDeclOf(use)) === own) this.addUnresolved(src, use, name.text, "client_not_resolved");
+      if (!shadowed || (await this.rawDeclOf(use)) === own) await this.addUnproven(src, use, name.text, use);
     }
   }
 
@@ -4531,9 +4633,9 @@ class RoutesAnalyzer {
     if (use === "setup" || (use === null && this.isAliasInitializer(node))) return;
     if (spec === UNRESOLVED) {
       if (name.text === "default" && this.isOnlyTested(node.parent)) return;
-      if (!(await this.isPrivateElsewhere(name))) this.addUnresolved(src, target, name.text, "client_not_resolved");
+      if (!(await this.isPrivateElsewhere(name))) await this.addUnproven(src, target, name.text, target);
     } else if (!this.subclassedSpecs.has(spec) && !(await this.provenMethodClient(name, spec))) {
-      this.addUnresolved(src, target, name.text, "client_not_resolved");
+      await this.addUnproven(src, target, name.text, target);
     } else this.addUnresolved(src, target, spec.label, "client_reference_not_called");
   }
 

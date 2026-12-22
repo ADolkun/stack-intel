@@ -545,6 +545,7 @@ class RoutesWriteJson(TypedDict):
     member: str
     file: str
     line: int
+    how: NotRequired[Literal["unrun", "late"]]
 
 
 class RoutesUnresolvedJson(TypedDict):

@@ -100,6 +100,14 @@ _UNRESOLVED_TEXT = {
 }
 
 
+# What the helper found that left a client unproven, by `written.how`.
+_UNPROVEN_CLIENT = {
+    "written": ("the program writes it after setting it", "written at"),
+    "unrun": ("loading its file may not run the export", "exported at"),
+    "late": ("it is read before the line that exports it runs", "exported at"),
+}
+
+
 def _unresolved_message(rel: str, item: dict, why: str, reason: str) -> str:
     where = f"{rel}:{item.get('line')}"
     text = item.get("text", "")
@@ -400,7 +408,11 @@ def _scan_from_response(
         step, why = _UNRESOLVED_TEXT.get(reason, ("read call", reason))
         if written := item.get("written"):
             at = f"{_rel(written['file'], repo_root)}:{written['line']}"
-            why = f"{why} (`{written['member']}`, written at {at})"
+            placed = "written at"
+            if reason == "client_not_resolved":
+                cause, placed = _UNPROVEN_CLIENT[written.get("how", "written")]
+                why = f"{cause}, so whether it is an API client is unknown"
+            why = f"{why} (`{written['member']}`, {placed} {at})"
         kind = "unresolved_frontend_path" if reason in _URL_REASONS else "unparsed_frontend_callsite"
         problems.append(
             diagnostic(
