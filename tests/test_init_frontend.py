@@ -1403,6 +1403,79 @@ def test_a_wrapper_whose_init_may_change_the_method_is_refused(with_toolchain: P
     assert [line.partition(", ")[2] for line in row.lines if line.startswith("Found requestJson")] == [why]
 
 
+EXTRA = "  const extra = {};\n"
+WITH_EXTRA = "{ ...options, ...extra }"
+SPREAD_MAY_SET = "another spread in the init of fetch may set the method, so the method of its calls is not known"
+
+
+def written_to(name: str) -> str:
+    return f"a write to `{name}` may set the method in the init of fetch, so the method of its calls is not known"
+
+
+@pytest.mark.parametrize(
+    ("source", "why"),
+    [
+        pytest.param(
+            request_json(WITH_EXTRA, before=EXTRA + '  extra.method = "PUT";\n'), SPREAD_MAY_SET, id="second spread"
+        ),
+        pytest.param(
+            'const extra = {};\nextra.method = "PUT";\n' + request_json(WITH_EXTRA),
+            SPREAD_MAY_SET,
+            id="second spread of a module const",
+        ),
+        pytest.param(
+            request_json(WITH_EXTRA, before=EXTRA + '  Object.assign(extra, { method: "PUT" });\n'),
+            SPREAD_MAY_SET,
+            id="second spread assigned over",
+        ),
+        pytest.param(
+            request_json("init", before='  const init = { ...options };\n  [init.method] = ["PUT"];\n'),
+            "assigns to a member of `init`, so the method of its calls is not known",
+            id="the copy destructured into",
+        ),
+        pytest.param(
+            request_json("options", before='  for (options.method of ["PUT"]);\n'),
+            "assigns to a member of `options`, so the method of its calls is not known",
+            id="the parameter looped into",
+        ),
+        pytest.param(
+            request_json("init", params="url", before='  const init = {};\n  init.method = "PUT";\n'),
+            written_to("init"),
+            id="no init parameter",
+        ),
+        pytest.param(
+            request_json("init", params="url", before='  const init = { method: "GET" };\n  init.method = "PUT";\n'),
+            written_to("init"),
+            id="no init parameter, over a method",
+        ),
+    ],
+)
+def test_a_wrapper_whose_init_object_is_written_is_refused(with_toolchain: Path, source: str, why: str) -> None:
+    row = javascript_clients(with_toolchain / "repo", source)
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert [line.partition(", ")[2] for line in row.lines if line.startswith("Found requestJson")] == [why]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(
+            request_json(WITH_EXTRA, before=EXTRA + "  extra.headers = {};\n  extra.body = 1;\n"),
+            id="second spread",
+        ),
+        pytest.param(
+            'const extra = { headers: {} };\nextra.headers["X-A"] = "1";\n' + request_json(WITH_EXTRA),
+            id="second spread of a module const",
+        ),
+    ],
+)
+def test_a_wrapper_whose_init_object_has_other_members_written_is_a_call_client(
+    with_toolchain: Path, source: str
+) -> None:
+    row = javascript_clients(with_toolchain / "repo", source)
+    assert row.finding == Proven((replace(APIFETCH_CLIENT, module="web/src/api.js", export="requestJson"),))
+
+
 def test_init_writes_a_wrapper_that_spreads_its_init_or_an_empty_object_and_routes_reads_each_method(
     with_toolchain: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1468,7 +1541,7 @@ def test_init_writes_a_wrapper_with_its_path_prefix_as_base_path(
     cli.main(["dump", "routes", "--json", "--repo-root", str(repo)])
     routes = json.loads(capsys.readouterr().out)
     assert routes["summary"]["matched_calls"] == 1
-    assert not [d for d in routes["diagnostics"] if d.get("stage") == "frontend"]
+    assert not [d for d in routes["diagnostics"] if d.get("stage") == "frontend routes"]
 
 
 ITEMS_CLIENT = """\
@@ -1698,7 +1771,7 @@ def test_init_writes_a_method_client_and_the_route_analysis_reads_its_calls(
         ("GET", "/projects/{encodeURIComponent_options_projectId}/items/{encodeURIComponent_id}", "exact"),
         ("POST", "/projects/{encodeURIComponent_options_projectId}/items", "exact"),
     ]
-    assert not [d for d in routes["diagnostics"] if d.get("stage") == "frontend"]
+    assert not [d for d in routes["diagnostics"] if d.get("stage") == "frontend routes"]
 
 
 REACT_PACKAGE = json.dumps(
