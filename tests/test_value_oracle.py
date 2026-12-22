@@ -420,6 +420,14 @@ PARAMS = [
         'const u = (p) => {\n  p = p || "items";\n  return `/api/${p}`;\n};\n/*call*/fetch(u(""));',
     ),
     use(
+        "param ternary-prefixed",
+        'const u = (p) => {\n  p = p.startsWith("/api") ? "/v2" + p : p;\n  return p;\n};\n/*call*/fetch(u("/api/a"));',
+    ),
+    use(
+        "param ternary-slash-added",
+        'const u = (p) => {\n  p = p.startsWith("/") ? p : "/" + p;\n  return `/api${p}`;\n};\n/*call*/fetch(u("items"));',
+    ),
+    use(
         "param prefixed-by-a-hook",
         'const useThing = (p) => {\n  if (!p.startsWith("/")) p = "/" + p;\n  /*call*/fetch(`/api${p}`);\n};\n'
         'useThing("items");',
@@ -921,6 +929,13 @@ KEPT = [
             ("shorter-than-the-prefix", 'if (p.startsWith("/api/old")) p = "/api/b";', '"/api"'),
             ("template-slash-already-there", 'if (!p.startsWith("/")) p = "/" + p;', '`/api/${"a"}`'),
             ("another-name-assigned", 'let q = p;\n  q = "/api/b";', '"/api/a"'),
+        )
+    ),
+    *(
+        kept(f"param-{name}", f"const u = (p) => {{\n  {body}\n  return p;\n}};\n/*call*/fetch(u({argument}));")
+        for name, body, argument in (
+            ("ternary-slash-already-there", 'p = p.startsWith("/") ? p : "/" + p;', '"/api/a"'),
+            ("ternary-negated", 'p = !p.startsWith("/") ? "/" + p : p;', '"/api/a"'),
         )
     ),
     kept(

@@ -4834,26 +4834,41 @@ class RoutesAnalyzer {
     return !writes.every((write) => this.leavesArgument(write, name.text, argument));
   }
 
-  // Whether the assignment `write` of parameter `name` does not run for this argument: a fallback (`p = p || v`,
-  // `if (!p) p = v`) of one that is not empty, or one that stands alone under `name.startsWith("…")`, negated or
-  // not, which every variant answers the other way.
+  // Whether the assignment `write` of parameter `name` leaves this argument: a fallback (`p = p || v`, `if (!p) p = v`)
+  // of one that is not empty, or one that a `name.startsWith("…")` test, negated or not, keeps from changing it: under
+  // that `if` alone, or with the parameter itself as the branch of `? :` every variant takes.
   leavesArgument(write, name, argument) {
     const ts = this.ts;
     if (this.fillOf(write)) return !argument?.some((parts) => parts.length === 0);
     const assignment = write.parent;
+    if (!ts.isBinaryExpression(assignment) || assignment.left !== write || assignment.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return false;
+    const value = unwrap(ts, assignment.right);
+    if (ts.isConditionalExpression(value)) {
+      const taken = this.startsWithTest(value.condition, name, argument);
+      const kept = taken === null ? null : unwrap(ts, taken ? value.whenTrue : value.whenFalse);
+      return kept !== null && ts.isIdentifier(kept) && kept.text === name;
+    }
     let statement = assignment.parent;
-    if (!ts.isBinaryExpression(assignment) || assignment.left !== write || !ts.isExpressionStatement(statement)) return false;
+    if (!ts.isExpressionStatement(statement)) return false;
     if (ts.isBlock(statement.parent) && statement.parent.statements.length === 1) statement = statement.parent;
     const branch = statement.parent;
-    if (!ts.isIfStatement(branch) || branch.thenStatement !== statement) return false;
-    let test = unwrap(ts, branch.expression);
+    return ts.isIfStatement(branch) && branch.thenStatement === statement && this.startsWithTest(branch.expression, name, argument) === false;
+  }
+
+  // What `name.startsWith("…")`, negated or not, gives for every variant of the argument; null for any other test and
+  // where the variants do not agree or leave it open.
+  startsWithTest(condition, name, argument) {
+    const ts = this.ts;
+    let test = unwrap(ts, condition);
     const negated = ts.isPrefixUnaryExpression(test) && test.operator === ts.SyntaxKind.ExclamationToken;
     if (negated) test = unwrap(ts, test.operand);
-    if (!ts.isCallExpression(test) || test.arguments.length !== 1) return false;
+    if (argument === null || !ts.isCallExpression(test) || test.arguments.length !== 1) return null;
     const callee = unwrap(ts, test.expression);
     const prefix = unwrap(ts, test.arguments[0]);
-    if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "startsWith" || callee.expression.getText() !== name) return false;
-    return argument !== null && ts.isStringLiteralLike(prefix) && argument.every((parts) => startsWithText(parts, prefix.text) === negated);
+    if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "startsWith" || callee.expression.getText() !== name || !ts.isStringLiteralLike(prefix)) return null;
+    const answers = new Set(argument.map((parts) => startsWithText(parts, prefix.text)));
+    const [answer] = answers;
+    return answers.size === 1 && answer !== null ? answer !== negated : null;
   }
 
   // The value at `propPath` of an object, as { expr, env }; { write } where something writes a member on the way, and
