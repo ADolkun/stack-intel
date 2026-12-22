@@ -1197,11 +1197,29 @@ def test_scaling_check_measures_an_over_bound_ratio_once_more_before_failing(
     monkeypatch.setattr(scaling_check, "running_a_scaling_test", True)
 
     noisy = iter([3.4, 2.1])
-    assert scaling_check._ratios(lambda: next(noisy), 3.0) == [3.4, 2.1], "a one-off spike is re-measured"
+    assert scaling_check._ratios(lambda _: next(noisy), 3.0) == [3.4, 2.1], "a one-off spike is re-measured"
     steady = iter([4.0, 4.1, 9.9])
-    assert scaling_check._ratios(lambda: next(steady), 3.0) == [4.0, 4.1], "a real regression fails"
+    assert scaling_check._ratios(lambda _: next(steady), 3.0) == [4.0, 4.1], "a real regression fails"
     with pytest.raises(AssertionError, match=r"took \d+\.\d\dx, then \d+\.\d\dx as long"):
         scaling_check.assert_costs_like(2, 1, lambda _: None, max_ratio=0.0)
+
+
+def test_scaling_check_measures_an_over_bound_ratio_again_with_more_rounds(
+    clock: _FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a shared machine one size can miss a quiet sample for longer than two measurements of three rounds."""
+    import scaling_check
+
+    monkeypatch.setattr(scaling_check, "running_a_scaling_test", True)
+    large_calls = 0
+
+    def run(n: int) -> None:
+        nonlocal large_calls
+        large_calls += n == 2
+        clock.work(0.025 if n == 1 else 0.09 if large_calls <= 6 else 0.05)
+
+    scaling_check.assert_scales_linearly(lambda n: n, run, 1)
+    assert large_calls > 6
 
 
 def test_a_scaling_assertion_in_a_test_without_the_scaling_marker_fails_at_once() -> None:

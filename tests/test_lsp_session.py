@@ -236,6 +236,8 @@ def test_an_interrupt_during_the_grace_period_still_kills_the_whole_group(
     assert child and alive(child)
 
     def interrupted(_seconds: float) -> None:
+        # The grace period only: the kill that follows runs on the real clock.
+        monkeypatch.setattr(process_group, "time", time)
         raise KeyboardInterrupt
 
     # Only this module's clock: the reaping that follows sleeps too.

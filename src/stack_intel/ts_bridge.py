@@ -20,7 +20,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import threading
 import time
@@ -33,6 +32,7 @@ from typing import Any, Literal
 
 from stack_intel import toolchain_pins
 from stack_intel.code_paths import FileStamp, rel_posix
+from stack_intel.process_group import kill_group
 
 TOOL_DIR = Path(__file__).resolve().parent
 HELPER_DIR = TOOL_DIR / "ts"
@@ -961,8 +961,9 @@ def run_in_own_session(
                 exc.stdout, exc.stderr = exc.stdout or b"", exc.stderr or b""
             raise
         finally:
-            # After a normal exit the leader is reaped, but its id stays taken for as
-            # long as the group has a member, so this reaches that group or nothing.
+            # After a normal exit the leader is already reaped. Its id stays taken while the group
+            # has a member; once it has none, a repeat of the signal could in theory reach a new
+            # group that was given the id.
             _kill_session(proc)
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
@@ -972,11 +973,7 @@ def _kill_session(proc: subprocess.Popen[bytes]) -> None:
     if _IS_WINDOWS:
         proc.kill()
         return
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError, PermissionError:
-        # Nothing is left to kill. macOS answers EPERM, not ESRCH, for a group of exited processes.
-        pass
+    kill_group(proc.pid)
 
 
 _slots = threading.BoundedSemaphore(MAX_HELPERS)

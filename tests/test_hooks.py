@@ -12,7 +12,8 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -99,18 +100,32 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return Path(_git(root, "rev-parse", "--show-toplevel"))
 
 
-# A run's own alarm ends it `ceil(GIVE_UP_S) + 2` s after the fork, too close to the deadline for a wall-clock
-# bound to tell the two apart on a loaded runner. Pushed `ALARM_PUSHED_S` later, the alarm is out of reach of
-# `LATE_S`, so a run that only the alarm ends fails the bound by seconds rather than by scheduling noise.
-ALARM_PUSHED_S = 10
+# A run's own alarm ends it `ceil(GIVE_UP_S) + 2` s after the fork. Pushed past the 300 s the fake gits and
+# the stuck call last, it cannot be what ends a run within `BUDGET_S`: only the deadline or a signal can.
+ALARM_PUSHED_S = 300
 PUSH_ALARM = f"import signal; alarm = signal.alarm; signal.alarm = lambda s: alarm(s and s + {ALARM_PUSHED_S}); "
-LATE_S = 3.0
-# The budget of a test that ends the run at its limit, with a fake git to reach first: on a loaded machine a run
-# took up to 6.5 s to reach that git, against 0.2 s idle.
-DEADLINE_S = 10.0
+# The budget of a test that ends the run at its limit. It starts once the run is where the test wants it
+# (`_deadline_after`), so it has no start-up to cover.
+DEADLINE_S = 1.0
 # git's own timeout (`git_history._GIT_TIMEOUT_S`, 10 s) kills a hung git and lets the run end by itself, leaving
 # whatever that git started: a deadline test lifts it, or the two limits race.
 NO_GIT_TIMEOUT = "from stack_intel import git_history; git_history._GIT_TIMEOUT_S = 600; "
+
+
+def _deadline_after(path: Path, words: int) -> str:
+    """Script lines that start the run's deadline once ``path`` holds ``words`` words, so load cannot spend it
+    before the run gets there: the run's wait for its child is held back until then, or until the child ends."""
+    return (
+        "import pathlib, select, time\n"
+        "wait = select.select\n"
+        "def held(read, write, error, timeout):\n"
+        f"    path, until = pathlib.Path({str(path)!r}), time.monotonic() + {BUDGET_S}\n"
+        "    while not wait(read, [], [], 0.02)[0] and time.monotonic() < until:\n"
+        f"        if path.exists() and len(path.read_text().split()) >= {words}:\n"
+        "            break\n"
+        "    return wait(read, write, error, timeout)\n"
+        "select.select = held\n"
+    )
 
 
 def _payload(repo: Path, event: str, **fields: Any) -> dict[str, Any]:
@@ -626,36 +641,46 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
     pids = tmp_path / "pids"
     fake = bin_dir / "git"
     fake.write_text(
-        f'#!/bin/sh\ntrap \'\' TERM\necho $$ >> "{pids}"\nsleep 30 &\necho $! >> "{pids}"\nwait\n',
+        f'#!/bin/sh\ntrap \'\' TERM\necho $$ >> "{pids}"\nsleep 300 &\necho $! >> "{pids}"\nwait\n',
         encoding="utf-8",
     )
     fake.chmod(0o755)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
     event = "session-start"
     run = (
-        f"{PUSH_ALARM}{NO_GIT_TIMEOUT}import sys; from stack_intel import cli, hooks; hooks.GIVE_UP_S['{event}'] = {DEADLINE_S}; "
+        f"{PUSH_ALARM}{NO_GIT_TIMEOUT}{_deadline_after(pids, 2)}"
+        f"import sys; from stack_intel import cli, hooks; hooks.GIVE_UP_S['{event}'] = {DEADLINE_S}; "
         f"sys.argv[1:] = ['hook', '{event}']; cli.entry()"
     )
-    # As the documented command runs it: its `exit 0` hides the SIGKILL the run ends with.
-    proc = subprocess.run(
-        ["sh", "-c", f'"{sys.executable}" -c "{run}"; exit 0'],
-        input=json.dumps(_payload(repo, "SessionStart")).encode(),
-        capture_output=True,
-        env=env,
-        timeout=30,
-        check=False,
+    with _hook_run(run, env, pids) as guard:
+        # Far under the fake git's 300 s: returning at all is the hook giving up.
+        out, err = guard.communicate(json.dumps(_payload(repo, "SessionStart")).encode(), timeout=BUDGET_S)
+        assert (guard.returncode, out, err) == (0, b"", b"")
+        assert len(_recorded(pids)) >= 2
+        _assert_gone(_recorded(pids))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups")
+@pytest.mark.parametrize("event", sorted(hooks.GIVE_UP_S))
+def test_a_run_waits_its_events_limit_then_gives_its_group_the_grace(event: str) -> None:
+    """The two waits of a run that gives up, read as the numbers it passes: a wall clock on a loaded machine cannot
+    tell a limit from a much longer one. The wait for the child is reported as over at once."""
+    script = (
+        "import json, select, sys\n"
+        "from stack_intel import cli, hooks\n"
+        "waits, end = [], hooks.end_group\n"
+        "def over(read, write, error, timeout):\n"
+        "    waits.append(timeout)\n"
+        "    return [], [], []\n"
+        "def ended(group, grace_s):\n"
+        "    waits.append(grace_s)\n"
+        "    end(group, 0.0)\n"
+        "select.select, hooks.end_group, hooks._serve = over, ended, lambda *a, **k: None\n"
+        f"cli.main(['hook', {event!r}])\n"
+        "print(json.dumps(waits))\n"
     )
-    # Counted from the fake git's start, which comes after the deadline's, so the interpreter's start-up on a
-    # slow runner is not in it.
-    since_git_started = time.time() - pids.stat().st_mtime
-    assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
-    assert since_git_started < DEADLINE_S + hooks.GRACE_S + LATE_S
-    started_pids = [int(line) for line in pids.read_text(encoding="utf-8").split()]
-    assert len(started_pids) >= 2
-    time.sleep(1.0)
-    for pid in started_pids:
-        with pytest.raises(ProcessLookupError):
-            os.kill(pid, 0)
+    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=BUDGET_S, check=True)
+    assert json.loads(proc.stdout) == [hooks.GIVE_UP_S[event], hooks.GRACE_S]
 
 
 def _status(repo: Path) -> str:
@@ -768,20 +793,18 @@ def test_a_hook_stuck_in_one_call_that_holds_the_gil_is_ended_silently(repo: Pat
     # A backtracking regex holds the GIL for its whole match, so no thread of the run could end it.
     began = tmp_path / "began"
     stuck = (
-        f"{PUSH_ALARM}import re, sys; from stack_intel import cli, hooks; "
-        f"hooks.respond = lambda *a, **k: (open({str(began)!r}, 'w').close(), re.match('(a*)*b', 'a' * 40)); "
+        f"{PUSH_ALARM}{_deadline_after(began, 1)}import os, pathlib, re, sys; from stack_intel import cli, hooks; "
+        f"hooks.GIVE_UP_S['session-start'] = {DEADLINE_S}; "
+        f"hooks.respond = lambda *a, **k: (pathlib.Path({str(began)!r}).write_text(str(os.getpid())), "
+        "re.match('(a*)*b', 'a' * 40)); "
         "sys.exit(cli.main(['hook', 'session-start']))"
     )
-    proc = subprocess.run(
-        ["sh", "-c", f'"{sys.executable}" -c "{stuck}"; exit 0'],
-        input=json.dumps(_payload(repo, "SessionStart")).encode(),
-        capture_output=True,
-        timeout=30,
-        check=False,
-    )
-    assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
-    # Counted from the start of the stuck call, so the interpreter's start-up is not in it.
-    assert time.time() - began.stat().st_mtime < hooks.GIVE_UP_S["session-start"] + hooks.GRACE_S + LATE_S
+    with _hook_run(stuck, None, began) as guard:
+        # The match takes hours and holds the output open: returning at all is the run being ended.
+        out, err = guard.communicate(json.dumps(_payload(repo, "SessionStart")).encode(), timeout=BUDGET_S)
+        assert (guard.returncode, out, err) == (0, b"", b"")
+        assert _recorded(began)
+        _assert_gone(_recorded(began))
 
 
 def _gone(pid: int) -> bool:
@@ -792,17 +815,49 @@ def _gone(pid: int) -> bool:
     return False
 
 
+def _assert_gone(pids: list[int]) -> None:
+    """Each of ``pids`` ends. A killed orphan stays until launchd or init reaps it, which load can delay; wait
+    for that far less than the 300 s an unkilled one sleeps."""
+    deadline = time.monotonic() + BUDGET_S
+    while not all(_gone(pid) for pid in pids) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert [pid for pid in pids if not _gone(pid)] == []
+
+
+def _recorded(pids: Path) -> list[int]:
+    return [int(pid) for pid in pids.read_text(encoding="utf-8").split()] if pids.exists() else []
+
+
+@contextmanager
+def _hook_run(script: str, env: dict[str, str] | None, pids: Path) -> Generator[subprocess.Popen[bytes]]:
+    """``script`` run as the documented command runs a hook, whose `exit 0` hides the SIGKILL a run ends with, in a
+    process group of its own, as Claude Code signals it. On the way out that group and every pid in ``pids`` are
+    killed, so a test that fails leaves nothing running."""
+    with subprocess.Popen(
+        ["sh", "-c", f'"{sys.executable}" -c "{script}"; exit 0'],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        start_new_session=True,
+    ) as guard:
+        try:
+            yield guard
+        finally:
+            with suppress(OSError):
+                os.killpg(guard.pid, signal.SIGKILL)
+            for pid in _recorded(pids):
+                with suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
+
+
 def _wait_for_git(guard: subprocess.Popen[bytes], pids: Path, count: int) -> None:
     """Wait for the fake git to have recorded ``count`` pids. A hook that gave up or failed before it reached git
     fails here with what it printed, instead of looking like a git that was only slow."""
     deadline = time.monotonic() + BUDGET_S
-
-    def recorded() -> int:
-        return len(pids.read_text(encoding="utf-8").split() if pids.exists() else [])
-
-    while recorded() < count:
+    while len(_recorded(pids)) < count:
         if guard.poll() is not None:
-            if recorded() >= count:
+            if len(_recorded(pids)) >= count:
                 return
             out, err = guard.communicate(timeout=5)
             pytest.fail(
@@ -830,27 +885,16 @@ def test_a_hook_cancelled_by_a_signal_to_its_shell_leaves_nothing_running(
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", hooks.DEBUG_ENV: "1"}
     # The signal is the subject, not the budget: a run that gave up first would never reach git.
     script = UNHURRIED + "import sys\nfrom stack_intel import cli\nsys.exit(cli.main(['hook', 'session-start']))\n"
-    # As Claude Code runs the documented command, in a process group it signals to cancel the hook.
-    guard = subprocess.Popen(
-        ["sh", "-c", f'"{sys.executable}" -c "{script}"; exit 0'],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=env,
-        start_new_session=True,
-    )
-    assert guard.stdin is not None
-    guard.stdin.write(json.dumps(_payload(repo, "SessionStart")).encode())
-    guard.stdin.close()
-    _wait_for_git(guard, pids, 3)
-    time.sleep(1.0)
-    os.killpg(guard.pid, sig)
-    guard.wait(timeout=10)
-    started = [int(pid) for pid in pids.read_text(encoding="utf-8").split()]
-    deadline = time.monotonic() + 1.5
-    while not all(_gone(pid) for pid in started) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert [pid for pid in started if not _gone(pid)] == []
+    with _hook_run(script, env, pids) as guard:
+        assert guard.stdin is not None
+        guard.stdin.write(json.dumps(_payload(repo, "SessionStart")).encode())
+        guard.stdin.close()
+        _wait_for_git(guard, pids, 3)
+        time.sleep(1.0)
+        # Claude Code cancels a hook by signalling its process group.
+        os.killpg(guard.pid, sig)
+        guard.wait(timeout=BUDGET_S)
+        _assert_gone(_recorded(pids))
 
 
 @pytest.mark.skipif(os.name == "nt", reason="process groups")
@@ -858,25 +902,24 @@ def test_a_stop_that_gives_up_before_replying_records_nothing(repo: Path, tmp_pa
     bin_dir = tmp_path / "fake-bin"
     bin_dir.mkdir()
     fake = bin_dir / "git"
+    hung = tmp_path / "hung"
     # The analysis's `git grep` hangs; everything else is git.
     fake.write_text(
-        f'#!/bin/sh\ncase " $* " in *" grep "*) exec sleep 30;; esac\nexec "{shutil.which("git")}" "$@"\n',
+        f'#!/bin/sh\ncase " $* " in *" grep "*) echo $$ >> "{hung}"; exec sleep 30;; esac\nexec "{shutil.which("git")}" "$@"\n',
         encoding="utf-8",
     )
     fake.chmod(0o755)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-    shorter = "from stack_intel import cli, hooks; hooks.GIVE_UP_S['stop'] = 1.0; cli.main(['hook', 'stop'])"
+    shorter = (
+        f"{PUSH_ALARM}{NO_GIT_TIMEOUT}{_deadline_after(hung, 1)}from stack_intel import cli, hooks; "
+        f"hooks.GIVE_UP_S['stop'] = {DEADLINE_S}; cli.main(['hook', 'stop'])"
+    )
     start(repo)
     _remove_render_page(repo)
-    proc = subprocess.run(
-        ["sh", "-c", f'"{sys.executable}" -c "{shorter}"; exit 0'],
-        input=json.dumps(_payload(repo, "Stop")).encode(),
-        capture_output=True,
-        env=env,
-        timeout=30,
-        check=False,
-    )
-    assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
+    with _hook_run(shorter, env, hung) as guard:
+        out, err = guard.communicate(json.dumps(_payload(repo, "Stop")).encode(), timeout=BUDGET_S)
+        assert (guard.returncode, out, err) == (0, b"", b"")
+        assert _recorded(hung)
     session = _session(repo)
     assert session.events("blocked") == [] and session.events("stop_digest") == []
     _put(repo, "docs/other.md", "# Other\n\nA later edit.\n")
@@ -1285,34 +1328,20 @@ def test_a_git_hung_in_the_worker_of_the_worktree_listing_ends_with_the_group(
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
     budget = DEADLINE_S if how == "deadline" else BUDGET_S
     shorter = (
-        f"{PUSH_ALARM}{NO_GIT_TIMEOUT}from stack_intel import cli, hooks; "
+        f"{PUSH_ALARM}{NO_GIT_TIMEOUT}{_deadline_after(pids, 1)}from stack_intel import cli, hooks; "
         f"hooks.GIVE_UP_S['session-start'] = {budget}; cli.main(['hook', 'session-start'])"
     )
-    guard = subprocess.Popen(
-        ["sh", "-c", f'"{sys.executable}" -c "{shorter}"; exit 0'],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=env,
-        start_new_session=True,
-    )
-    assert guard.stdin is not None
-    guard.stdin.write(json.dumps(_payload(repo, "SessionStart")).encode())
-    guard.stdin.close()
-    _wait_for_git(guard, pids, 1)
-    began = time.monotonic()
-    if how == "SIGTERM":
-        os.killpg(guard.pid, signal.SIGTERM)
-    assert guard.stdout is not None and guard.stderr is not None
-    out, err = guard.stdout.read(), guard.stderr.read()
-    assert guard.wait(timeout=15) == (0 if how == "deadline" else -signal.SIGTERM)
-    assert (out, err) == (b"", b"")
-    assert time.monotonic() - began < (0.0 if how == "SIGTERM" else DEADLINE_S) + hooks.GRACE_S + LATE_S
-    started = [int(pid) for pid in pids.read_text(encoding="utf-8").split()]
-    deadline = time.monotonic() + 1.5
-    while not all(_gone(pid) for pid in started) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert [pid for pid in started if not _gone(pid)] == []
+    with _hook_run(shorter, env, pids) as guard:
+        assert guard.stdin is not None
+        guard.stdin.write(json.dumps(_payload(repo, "SessionStart")).encode())
+        guard.stdin.close()
+        _wait_for_git(guard, pids, 1)
+        if how == "SIGTERM":
+            os.killpg(guard.pid, signal.SIGTERM)
+        out, err = guard.communicate(timeout=BUDGET_S)
+        assert guard.returncode == (0 if how == "deadline" else -signal.SIGTERM)
+        assert (out, err) == (b"", b"")
+        _assert_gone(_recorded(pids))
 
 
 def test_a_post_edit_of_a_code_file_loads_neither_the_symbol_index_nor_the_backend_model(repo: Path) -> None:
