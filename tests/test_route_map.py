@@ -5121,6 +5121,65 @@ def test_a_module_calling_its_own_export_gives_a_row(scan_tree, defines: str, ca
     assert scan.paths("lib/own.js", 3) == ["/api/x"]
 
 
+# What tsc 7.1 emits, as CommonJS, for `export const requestJson = base` and a call of it in the same file.
+TSC_OWN = """\
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.load = exports.requestJson = void 0;
+const request_json_1 = require("./request-json.js");
+exports.requestJson = request_json_1.requestJson;
+const load = () => (0, exports.requestJson)("/api/comma");
+exports.load = load;
+exports.direct = () => exports.requestJson("/api/direct");
+"""
+
+
+def test_tscs_void_placeholder_does_not_count_as_a_write(scan_tree) -> None:
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/own.js": TSC_OWN}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert scan.paths("lib/own.js", 8) == ["/api/direct"]
+    # `(0, exports.f)(…)` gives no row for any client, so it stays a reference that is not called.
+    assert 6 in _rows_and_reported_lines(scan, "lib/own.js")[1]
+
+
+UNMARKED = 'const { requestJson } = require("./request-json.js");\nexports.default = requestJson;\n'
+MARKED = 'Object.defineProperty(exports, "__esModule", { value: true });\n' + UNMARKED
+DEFAULT_IMPORTS = [
+    'import * as ns from "../lib/x.js";\nns.default("/api/x");\n',
+    'import * as ns from "../lib/x.js";\nconst { default: requestJson } = ns;\nrequestJson("/api/x");\n',
+    'const m = await import("../lib/x.js");\nm.default("/api/x");\n',
+    'const { default: requestJson } = await import("../lib/x.js");\nrequestJson("/api/x");\n',
+    'import("../lib/x.js").then((m) => m.default("/api/x"));\nexport {};\n',
+    'import("../lib/x.js").then(({ default: requestJson }) => requestJson("/api/x"));\nexport {};\n',
+]
+
+
+@pytest.mark.parametrize("use", DEFAULT_IMPORTS)
+@pytest.mark.parametrize(
+    ("library", "called"),
+    [
+        (UNMARKED, False),
+        ('exports.default = require("./request-json.js").requestJson;\n', False),
+        (MARKED, True),
+        (
+            'import { requestJson } from "./request-json.js";\nexport default requestJson;\n'
+            'if (typeof module !== "undefined") module.exports = requestJson;\n',
+            True,
+        ),
+    ],
+    ids=["unmarked", "unmarked-reexport", "esmodule", "hybrid"],
+)
+def test_an_imported_default_is_the_exports_member_only_for_a_marked_file(
+    scan_tree, library: str, called: bool, use: str
+) -> None:
+    # `.default` is read only where some client is a default export, as `lib/rj.js` makes this one.
+    scan = scan_tree(
+        {**DEFAULT_LIB, "lib/x.js": library, "app/use.js": use}, replace(JS_FRONTEND, clients=ALIAS_CLIENTS)
+    )
+    line = next(n for n, text in enumerate(use.splitlines(), 1) if "/api/x" in text)
+    assert _rows_and_reported_lines(scan) == (([line], []) if called else ([], [line]))
+
+
 @pytest.mark.parametrize(
     "define",
     [

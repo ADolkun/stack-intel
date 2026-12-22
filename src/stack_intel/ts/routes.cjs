@@ -963,7 +963,31 @@ class RoutesAnalyzer {
     const access = unwrap(this.ts, expr);
     if (!this.hasDefaultClient() || !access.expression) return null;
     const moduleSym = await this.moduleOf(access.expression, depth + 1);
-    return moduleSym ? this.clientExport(moduleSym, "default", depth + 1) : null;
+    return moduleSym ? this.clientOfLoadedExport(moduleSym, "default", access.expression, depth + 1) : null;
+  }
+
+  // `clientExport` for the module `expr` loads. The checker takes `exports.default` for `default`, but to `import` that
+  // is the whole `module.exports` unless the file writing it marks itself `__esModule`.
+  async clientOfLoadedExport(moduleSym, name, expr, depth) {
+    const spec = await this.clientExport(moduleSym, name, depth);
+    if (name !== "default" || !spec || spec === UNRESOLVED || !(await this.isImported(expr))) return spec;
+    const written = await this.listedExport(moduleSym, "default");
+    const [d] = written ? await written.declarationNodes() : [];
+    return d && this.ts.isBinaryExpression(d) && !d.getSourceFile().text.includes("__esModule") ? UNRESOLVED : spec;
+  }
+
+  // Whether `expr` holds what `import * as` or `import()` gave, not what `require()` did.
+  async isImported(expr, depth = 0) {
+    const ts = this.ts;
+    let e = unwrap(ts, expr);
+    while (ts.isAwaitExpression(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) e = unwrap(ts, e.expression);
+    if (ts.isCallExpression(e)) return e.expression.kind === ts.SyntaxKind.ImportKeyword;
+    const d = ts.isIdentifier(e) && depth <= 8 ? await this.rawDeclOf(e) : null;
+    if (!d) return false;
+    if (ts.isNamespaceImport(d)) return true;
+    if (ts.isVariableDeclaration(d)) return Boolean(d.initializer) && (await this.isImported(d.initializer, depth + 1));
+    const then = ts.isParameter(d) ? this.thenCallOf(d) : null;
+    return Boolean(then) && (await this.isImported(unwrap(ts, then.expression).expression, depth + 1));
   }
 
   // The classes a receiver expression may be an instance of, as written: `new K()`, a conditional or `||`/`??` of
@@ -1280,12 +1304,13 @@ class RoutesAnalyzer {
       // A destructured parameter: the module of a `.then` callback, else a
       // value the analysis cannot see, which may be the client.
       const moduleSym = path.length === 1 ? await this.moduleOfThenParameter(holder, depth) : null;
-      return moduleSym ? this.clientExport(moduleSym, key, depth + 1) : key === "default" ? null : UNRESOLVED;
+      if (!moduleSym) return key === "default" ? null : UNRESOLVED;
+      return this.clientOfLoadedExport(moduleSym, key, unwrap(ts, this.thenCallOf(holder).expression).expression, depth + 1);
     }
     if (!ts.isVariableDeclaration(holder) || !holder.initializer) return null;
     if (path.length > 1) return this.clientAtPath(holder.initializer, path, depth + 1);
     const moduleSym = await this.moduleOf(holder.initializer, depth);
-    if (moduleSym) return this.clientExport(moduleSym, key, depth + 1);
+    if (moduleSym) return this.clientOfLoadedExport(moduleSym, key, holder.initializer, depth + 1);
     return key === "default" ? null : this.clientOfProperty(holder.initializer, key, depth + 1);
   }
 
@@ -1394,7 +1419,10 @@ class RoutesAnalyzer {
       const { root } = read;
       const path = [...read.path, ...members];
       const own = this.ownExportPath({ root, path });
-      if (own?.length === 1) facts.ownWrites.push(own[0]);
+      if (own?.length === 1) {
+        // `exports.f = void 0`, which tsc writes before `exports.f = f`, neither defines nor replaces `f`.
+        if (!(value && isUndefinedValue(ts, assignedValue(ts, value)))) facts.ownWrites.push(own[0]);
+      }
       // `module.exports = { f }` is a write of each member it names.
       else if (own?.length === 0 && value) facts.ownWrites.push(...this.literalKeys(assignedValue(ts, value)).filter((key) => key !== null));
       if (path.length !== 1) return;
@@ -5415,6 +5443,10 @@ function assignedValue(ts, expr) {
   let e = unwrap(ts, expr);
   while (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken) e = unwrap(ts, e.right);
   return e;
+}
+
+function isUndefinedValue(ts, expr) {
+  return expr.kind === ts.SyntaxKind.VoidExpression || (ts.isIdentifier(expr) && expr.text === "undefined");
 }
 
 // Whether an identifier is assigned: `x = v`, `x += v`, `x++`, `[x] = v`, `({ x } = v)`, `for (x of v)`.

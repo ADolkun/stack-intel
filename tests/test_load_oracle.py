@@ -85,6 +85,13 @@ SELF_CALLS = {
     name: f"{head}\n{define} = () => {{{{\n{{mark}}\n{call}({{url}});\n}}}};"
     for name, head, define, call in (
         ("self-exports", "exports.requestJson = requestJson;", "exports.run", "exports.requestJson"),
+        # As tsc emits an exported const.
+        (
+            "self-tsc",
+            "exports.requestJson = void 0;\nexports.requestJson = requestJson;",
+            "exports.run",
+            "exports.requestJson",
+        ),
         (
             "self-module",
             "module.exports.requestJson = requestJson;",
@@ -355,11 +362,6 @@ def expected_violations() -> dict[str, tuple[str, str]]:
         (SILENT, holder, (("assigned-later", "conditional-value"), HOLDER_LOADS, ("holder",))),
         (SILENT, holder, (("getter",), ("require", "namespace"), ("holder",))),
         (SILENT, holder, (("reexport-member",), ("namespace",), ("holder",))),
-        (
-            FALSE_ROW,
-            "the checker takes `exports.default` for the default export; an import of the CommonJS file gets `exports`",
-            (("exports-members", "reexport-member"), ("import", "namespace"), DEFAULT_USES),
-        ),
         (
             FALSE_ROW,
             "the checker gives `const { default: f } = require(m)` of `module.exports = fn` the function",
