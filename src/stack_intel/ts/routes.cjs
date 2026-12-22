@@ -1013,13 +1013,14 @@ class RoutesAnalyzer {
   runsAtLoad(node) {
     const ts = this.ts;
     const K = ts.SyntaxKind;
+    // A constant test says nothing of the module system: `if (false)` runs nothing.
     const namesModulesOnly = (test) => {
-      let only = true;
+      const names = [];
       walkNodes(ts, test, (n) => {
-        if (ts.isIdentifier(n) && !MODULE_SYSTEM_NAMES.has(n.text)) only = false;
-        return only;
+        if (ts.isIdentifier(n)) names.push(n.text);
+        return true;
       });
-      return only;
+      return names.length > 0 && names.every((name) => MODULE_SYSTEM_NAMES.has(name));
     };
     const unsure = [K.CatchClause, K.CaseClause, K.DefaultClause, K.ForStatement, K.ForOfStatement, K.ForInStatement, K.WhileStatement, K.DoStatement];
     const logical = [K.AmpersandAmpersandToken, K.BarBarToken, K.QuestionQuestionToken];

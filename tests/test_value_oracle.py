@@ -509,6 +509,9 @@ GONE_EXPORTS = {
     "in-a-generator": "(function* () {\n  exports.requestJson = requestJson;\n})();",
     "in-a-callback": "[].forEach(() => {\n  exports.requestJson = requestJson;\n});",
     "under-a-window-test": 'if (typeof window !== "undefined") exports.requestJson = requestJson;',
+    "under-a-false-test": "if (false) exports.requestJson = requestJson;",
+    "a-literal-under-a-false-test": "if (false) module.exports = { requestJson: requestJson };",
+    "under-and-false": "false && (exports.requestJson = requestJson);",
     "under-and": "globalThis.nothing && (exports.requestJson = requestJson);",
     "in-a-ternary": "globalThis.nothing ? (exports.requestJson = requestJson) : 0;",
     "defined-in-a-function": "exports.init = () => {\n"
