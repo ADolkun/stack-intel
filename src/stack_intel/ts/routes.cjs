@@ -434,7 +434,8 @@ class RoutesAnalyzer {
   // `node`, a use of a name the checker gives `decl`: { own, first, differ }. `own` is the declaration it reads, the
   // `const`, `let` or `class` of its own file, since that file does not run where another has declared the name; null
   // without one, where the declarations `differ` as written. `first`, by path, is where a write of the name goes
-  // without one. Else undefined.
+  // without one. Else undefined, as for a function: a page's script declares the client it calls, and others do not
+  // run on that page, so what calls it keeps the checker's declaration; evalCall reads no URL from one.
   async sharedGlobal(node, decl) {
     const ts = this.ts;
     if (!decl?.name || !ts.isIdentifier(decl.name)) return undefined;
@@ -443,7 +444,8 @@ class RoutesAnalyzer {
     const lexical = (d) => ts.isClassDeclaration(d) || (ts.isVariableDeclaration(this.declarationOf(d)) && (this.declarationOf(d).parent.flags & (ts.NodeFlags.Const | ts.NodeFlags.Let)) !== 0);
     // Declarations written alike may still read different things, so a file's own is taken even then.
     const own = found.decls.find((d) => d.getSourceFile() === node.getSourceFile() && lexical(d));
-    if (!own && !found.differ) return undefined;
+    const held = ts.isVariableDeclaration(decl) && decl.initializer ? unwrap(ts, decl.initializer) : decl;
+    if (!own && (!found.differ || ts.isFunctionLike(held))) return undefined;
     return { own: own || null, first: found.decls[0], differ: found.differ };
   }
 
@@ -5587,6 +5589,11 @@ class RoutesAnalyzer {
       const f = this.functionOfDecl(d);
       return f && this.ts.bodyOf(f);
     });
+    // Which script's function runs depends on what a page loads.
+    if (decl && this.ts.isFunctionDeclaration(decl) && decl.name) {
+      const shared = await this.sharedDecls(decl.name.text);
+      if (shared?.differ && shared.decls.includes(decl)) return this.hole(call);
+    }
     const written = this.ts.isIdentifier(callee) ? null : await this.writtenRead(callee, decl);
     if (written && this.functionOfDecl(decl)) return this.hole(call, written);
     return await this.evalFunctionCall(call, decl, env, ctx, depth);
