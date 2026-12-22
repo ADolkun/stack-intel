@@ -691,11 +691,16 @@ def _lost_promises(toolchain: ts_bridge.Toolchain, files: list[Path]) -> list[di
 
 
 # Session.api keeps the promise of the compiler it is starting, so that every
-# file of a window waits for the same one.
+# file of a window waits for the same one. MemberWrites keeps the promise of
+# each answer it is working out, so that every reader waits for the same one.
 # The last two answer at once: a snapshot holds its projects, a program its options.
 _PROMISES_KEPT_ON_PURPOSE = {
     "ts": [
         ("facts.cjs", "this.ts.openApi({ cwd: process.cwd() })"),
+        ("member_writes.cjs", "this.resolveWrites(this.sitesNamed(name))"),
+        ("member_writes.cjs", "this.findUnreadable(holder)"),
+        ("member_writes.cjs", "this.findHandedTo(holder)"),
+        ("member_writes.cjs", "this.findReach(holder)"),
         ("nav.cjs", "entry.project.program.getCompilerOptions()"),
         ("tsapi.cjs", "snapshot.getProjects()"),
     ]

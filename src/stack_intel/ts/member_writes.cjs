@@ -23,23 +23,23 @@ class ByKey {
 
   // `from`: a leaf, or what is a key as it stands (a name, an object literal).
   add(from, entry) {
-    if (typeof from !== "object" || this.writes.ts.isObjectLiteralExpression(from)) return file(this.filed, from, entry);
+    if (typeof from !== "object" || this.writes.ts.isObjectLiteralExpression(from)) return fileUnder(this.filed, from, entry);
     const spelling = this.writes.spellingOf(from);
-    if (spelling !== null) file(this.unread, spelling, [from, entry]);
+    if (spelling !== null) fileUnder(this.unread, spelling, [from, entry]);
   }
 
   get(key) {
     const spelling = typeof key === "object" && key.kind === undefined ? key.name : key;
     for (const [leaf, entry] of this.unread.get(spelling) || []) {
       const found = this.writes.nameOf(leaf);
-      if (found !== null) file(this.filed, found, entry);
+      if (found !== null) fileUnder(this.filed, found, entry);
     }
     this.unread.delete(spelling);
     return this.filed.get(key) || [];
   }
 }
 
-function file(map, key, entry) {
+function fileUnder(map, key, entry) {
   if (!map.has(key)) map.set(key, []);
   map.get(key).push(entry);
 }
@@ -75,7 +75,7 @@ class MemberWrites {
   // `lacks`: whether the object is made without a member, so a fill that also asks for it does not happen.
   //
   // One walk over a set: the holders, the parameters calls hand them to, and what is copied onto them.
-  async find(holders, name, { has = false, stated = null, lacks = null } = {}) {
+  async findWrite(holders, name, { has = false, stated = null, lacks = null } = {}) {
     if (holders.length === 0 || (this.sitesNamed(name).length === 0 && this.sitesNamed(null).length === 0)) return null;
     const ts = this.ts;
     const queue = [];
@@ -124,7 +124,7 @@ class MemberWrites {
 
   // Whether the write `w` asks for a member that the object is made without and nothing gives it.
   async neverFills(w, holders, lacks) {
-    for (const need of w.needs || []) if ((await lacks(need)) && !(await this.find(holders, need))) return true;
+    for (const need of w.needs || []) if ((await lacks(need)) && !(await this.findWrite(holders, need))) return true;
     return false;
   }
 
@@ -241,16 +241,16 @@ class MemberWrites {
   }
 
   // The writes of member `name` by the holder they are made on.
-  written(name) {
+  async written(name) {
     let found = this.byName.get(name);
     if (found === undefined) {
-      found = this.resolve(this.sitesNamed(name));
+      found = this.resolveWrites(this.sitesNamed(name));
       this.byName.set(name, found);
     }
     return found;
   }
 
-  async resolve(sites) {
+  async resolveWrites(sites) {
     await this.prefetch(sites);
     const byHolder = new Map();
     for (const w of sites) {
@@ -278,7 +278,7 @@ class MemberWrites {
 
   // The writes under a key the syntax does not give that are made on `holder`, in the order of their files. Only the
   // objects going by one of the holder's names, where it can be named, are asked about: minified code has thousands.
-  unreadableOn(holder) {
+  async unreadableOn(holder) {
     let found = this.unreadableByHolder.get(holder);
     if (found === undefined) {
       found = this.findUnreadable(holder);
@@ -297,7 +297,7 @@ class MemberWrites {
       });
     }
     const { names, within } = await this.reachOf(holder);
-    const keys = this.isLiteral(holder) ? [...this.keysOf(holder, names), holder] : this.keysOf(holder, names);
+    const keys = this.isLiteral(holder) ? [...this.keysNaming(holder, names), holder] : this.keysNaming(holder, names);
     const near = new Set();
     for (const key of keys) for (const site of this.unreadable.get(key)) if (within(site.write.object)) near.add(site);
     const sites = [...near].sort((x, y) => x.order - y.order);
@@ -312,7 +312,7 @@ class MemberWrites {
   }
 
   // `this` is a literal in its functions, and a CommonJS module's exports at the top level of its file.
-  keysOf(holder, names) {
+  keysNaming(holder, names) {
     return this.isLiteral(holder) || this.ts.isSourceFile(holder) ? [...names, "this"] : [...names];
   }
 
@@ -464,7 +464,7 @@ class MemberWrites {
 
   // The parameters of the program's functions that get `holder`: a call hands it to them, as the argument itself or by
   // a name, or their default is it.
-  handedTo(holder) {
+  async handedTo(holder) {
     let found = this.handed.get(holder);
     if (found === undefined) {
       found = this.findHandedTo(holder);
@@ -477,7 +477,7 @@ class MemberWrites {
     const { born, names, within } = await this.reachOf(holder);
     const out = [...born.params];
     const passed = [...born.passed];
-    const keys = this.keysOf(holder, names);
+    const keys = this.keysNaming(holder, names);
     const near = keys.flatMap((n) => this.argumentsNamed(n)).filter(({ call }) => within(call));
     await this.a.checker.prefetchSymbols(near.map((x) => x.at).filter(Boolean));
     for (const x of near) if ((await this.holdersOf(x.value)).includes(holder)) passed.push(x);
@@ -537,7 +537,7 @@ class MemberWrites {
   }
 
   // Every key `holder` may go by, and whether a node is in a file that can name what its file declares.
-  reachOf(holder) {
+  async reachOf(holder) {
     let found = this.reaches.get(holder);
     if (found === undefined) {
       found = this.findReach(holder);

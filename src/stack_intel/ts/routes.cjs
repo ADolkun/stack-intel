@@ -1168,7 +1168,7 @@ class RoutesAnalyzer {
     if (!writes.every((at) => this.runsAtLoad(at))) return true;
     if (read && read.getSourceFile() === sf && writes.some((at) => read.pos < at.pos) && this.runsAtLoad(read)) return true;
     if (whole) return false;
-    return Boolean(await this.memberWrites.find(await this.memberWrites.exportsOf(sf, 0), name, { has: true }));
+    return Boolean(await this.memberWrites.findWrite(await this.memberWrites.exportsOf(sf, 0), name, { has: true }));
   }
 
   // The writes of the file's own export `name`, one under a computed key only where that key is this name: a compiled
@@ -1575,7 +1575,7 @@ class RoutesAnalyzer {
       const taken = await this.takenFromModule(d, depth);
       if (!taken.module || !this.moduleNames().names.has(taken.name) || (await this.isRewritten(d.name, d.parent.parent))) return null;
       const { module: member, initializer } = await this.memberOfModule(taken.module, taken.name);
-      return member || (initializer ? this.moduleOf(initializer, depth + 1) : null);
+      return member || (initializer ? await this.moduleOf(initializer, depth + 1) : null);
     }
     if (ts.isVariableDeclaration(d) && d.initializer && ts.isIdentifier(d.name) && (this.isConstDeclaration(d) || !(await this.isRewritten(d.name, d)))) {
       return this.moduleOf(d.initializer, depth + 1);
@@ -1840,7 +1840,7 @@ class RoutesAnalyzer {
     const holder = decls.find((d) => this.ts.isVariableDeclaration(d) || this.ts.isParameter(d));
     if (holder && (decls.length > 1 || (await this.isRewritten(holder.name, holder)))) return true;
     // The written `c.f` itself stays a reference.
-    return !this.isWriteTarget(nameNode.parent) && this.isRewrittenMember(nameNode.parent.expression, nameNode.text);
+    return !this.isWriteTarget(nameNode.parent) && (await this.isRewrittenMember(nameNode.parent.expression, nameNode.text));
   }
 
   // `a.b["c"]` as { root: a, path: ["b", "c"] }, a member that cannot be read as null; null when no name is at the root.
@@ -1872,7 +1872,7 @@ class RoutesAnalyzer {
 
   // The first write of member `name` of an object that gives it, or null.
   async writeOf(object, name) {
-    return this.memberWrites.find(await this.memberWrites.holdersOf(object), name, { has: true });
+    return this.memberWrites.findWrite(await this.memberWrites.holdersOf(object), name, { has: true });
   }
 
   // What marks the hole left for a member read or called that may be another value than its literal gives: { write },
@@ -1889,7 +1889,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     for (let p = prop; p && p.name && ts.isObjectLiteralExpression(p.parent); ) {
       const name = nameText(ts, p.name);
-      const write = name === null ? null : await this.memberWrites.find([p.parent], name, { has: true });
+      const write = name === null ? null : await this.memberWrites.findWrite([p.parent], name, { has: true });
       if (write) return { write };
       const c = wrappedValue(ts, p.parent);
       if (ts.isVariableDeclaration(c.parent) && c.parent.initializer === c && (await this.isRewritten(c.parent.name, c.parent))) return {};
@@ -2178,13 +2178,13 @@ class RoutesAnalyzer {
     if (op === K.BarBarEqualsToken || op === K.QuestionQuestionEqualsToken) return filled(a.right);
     if (op !== K.EqualsToken) return filled(null);
     const right = unwrap(ts, a.right);
-    const isMember = (e) => unwrap(ts, e).getText() === at.getText();
+    const isSameMember = (e) => unwrap(ts, e).getText() === at.getText();
     if (ts.isCallExpression(right)) {
       const bind = unwrap(ts, right.expression);
-      if (ts.isPropertyAccessExpression(bind) && this.calleeName(bind).text === "bind" && isMember(bind.expression)) return filled(a.right);
+      if (ts.isPropertyAccessExpression(bind) && this.calleeName(bind).text === "bind" && isSameMember(bind.expression)) return filled(a.right);
     }
     const orElse = ts.isBinaryExpression(right) && [K.BarBarToken, K.QuestionQuestionToken].includes(right.operatorToken.kind);
-    if (orElse && isMember(right.left)) return filled(right.right);
+    if (orElse && isSameMember(right.left)) return filled(right.right);
     const statement = ts.isBlock(a.parent.parent) && a.parent.parent.statements.length === 1 ? a.parent.parent : a.parent;
     if (!ts.isIfStatement(statement.parent) || statement.parent.thenStatement !== statement) return filled(null);
     const conjuncts = (condition) => {
@@ -2193,7 +2193,7 @@ class RoutesAnalyzer {
       return [e];
     };
     const asked = conjuncts(statement.parent.expression);
-    const fill = asked.some((e) => ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken && isMember(e.operand));
+    const fill = asked.some((e) => ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken && isSameMember(e.operand));
     const sibling = (e) => ts.isPropertyAccessExpression(e) && at.expression && e.expression.getText() === at.expression.getText();
     return filled(fill ? a.right : null, asked.filter(sibling).map((e) => e.name.text));
   }
@@ -2240,7 +2240,7 @@ class RoutesAnalyzer {
     if (await this.isUnprovenLoad(holder.initializer)) return true;
     if (path.length === 0) return false;
     if (await this.isRewritten(decl.name, holder)) return true;
-    return path.length === 1 && this.isRewrittenMember(holder.initializer, path[0]);
+    return path.length === 1 && (await this.isRewrittenMember(holder.initializer, path[0]));
   }
 
   // The identifiers a file assigns, by name.
@@ -3259,7 +3259,7 @@ class RoutesAnalyzer {
     const queue = [spec];
     for (const each of queue) {
       const uses = await this.initUses(each);
-      const write = await this.memberWrites.find(uses.holders, uses.property, caller);
+      const write = await this.memberWrites.findWrite(uses.holders, uses.property, caller);
       if (write) return write;
       for (const set of uses.sets) {
         if (set.absent && caller.given) continue;
@@ -3901,26 +3901,26 @@ class RoutesAnalyzer {
   // destructured `method`, undefined when `e` is neither.
   async givenMethod(e, k, property) {
     const ts = this.ts;
-    const holds = async (expr, depth = 0) => {
+    const mayHold = async (expr, depth = 0) => {
       if ((await this.memberWrites.holdersOf(expr)).includes(k)) return true;
       const id = unwrap(ts, expr);
       const d = ts.isIdentifier(id) ? (await this.declsOf(id))[0] : null;
       const rest = d && this.restOf(d);
       if (!rest || rest.takes || depth > MAX_COPY_HOPS) return false;
-      return rest.holder === k || Boolean(rest.holder.initializer && (await holds(rest.holder.initializer, depth + 1)));
+      return rest.holder === k || Boolean(rest.holder.initializer && (await mayHold(rest.holder.initializer, depth + 1)));
     };
     // `init && init.method` is the method, or nothing without an init.
-    if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && (await holds(e.left))) {
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && (await mayHold(e.left))) {
       return this.givenMethod(unwrap(ts, e.right), k, property);
     }
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
-      return this.calleeName(e)?.text === property && (await holds(e.expression)) ? null : undefined;
+      return this.calleeName(e)?.text === property && (await mayHold(e.expression)) ? null : undefined;
     }
     const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
     if (!d || !ts.isBindingElement(d) || d.dotDotDotToken || !ts.isObjectBindingPattern(d.parent)) return undefined;
     if (nameText(ts, d.propertyName || d.name) !== property) return undefined;
     const from = d.parent.parent;
-    const own = from === k || (ts.isVariableDeclaration(from) && from.initializer && (await holds(from.initializer)));
+    const own = from === k || (ts.isVariableDeclaration(from) && from.initializer && (await mayHold(from.initializer)));
     return own ? d.initializer || null : undefined;
   }
 
@@ -4050,7 +4050,7 @@ class RoutesAnalyzer {
     const found = await this.literalProperty(object, name, env, depth);
     const has = found.value !== null && !found.ambiguous;
     const stated = unset === null ? null : has ? found.value : unset;
-    const write = await this.memberWrites.find([object], name, { has, stated, lacks: (member) => this.lacksMember(object, env, member) });
+    const write = await this.memberWrites.findWrite([object], name, { has, stated, lacks: (member) => this.lacksMember(object, env, member) });
     if (write) Object.assign(found, { ambiguous: true, cause: "write", write });
     return found;
   }
