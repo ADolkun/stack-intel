@@ -7500,3 +7500,31 @@ def test_a_client_that_keeps_the_method_it_is_given_keeps_its_callers_rows(scan_
     up = ClientSpec(kind="call", module="frontend/lib/up.js", export="up", url_arg=0, init_arg=1)
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, put, up)))
     assert _methods_by_path(scan) == {"/api/a": "PUT", "/api/b": "UNKNOWN", "/api/c": "DELETE"}
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            'function api(path) {\n  return fetch(path, { credentials: "include" });\n}',
+            "function api(path) {\n  return fetch(path);\n}",
+        ),
+        (
+            "async function api(path) {\n  return await fetch(path);\n}",
+            "function api(path) {\n  return fetch(path);\n}",
+        ),
+        (
+            'var api = (path) => fetch(path, { credentials: "include" });',
+            "function api(path) {\n  return fetch(path);\n}",
+        ),
+    ],
+    ids=["functions", "an-async-function", "a-var-and-a-function"],
+)
+def test_a_client_that_global_scripts_each_declare_keeps_every_call(scan_tree, first: str, second: str) -> None:
+    tree = {"app.js": f'{first}\napi("/api/a");\n', "security.js": f'{second}\napi("/api/b");\n'}
+    client = ClientSpec(kind="call", module="frontend/app.js", export="api", url_arg=0, init_arg=1)
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(client,)))
+    assert sorted("".join(p.get("text", "") for p in url["parts"]) for c in scan.calls for url in c["urls"]) == [
+        "/api/a",
+        "/api/b",
+    ]

@@ -3,7 +3,7 @@
 // itself as a "holder": its literal; else the parameter, the rest element or the variable that holds a value the
 // analysis cannot see; or the source file, for a CommonJS module's exports.
 
-const { unwrap } = require("./common.cjs");
+const { isFreeze, isTransparent, unwrapValue: unwrap } = require("./common.cjs");
 
 const MAX_HOPS = 8;
 // The key, among arguments by name, of those that load a module where they stand.
@@ -55,11 +55,13 @@ class MemberWrites {
     for (const holder of holders) add(holder, null, false);
     for (const { holder, via, copied } of queue) {
       const hit = (w) => ({ ...(via || w), name });
-      for (const w of (await this.written(name)).get(holder) || []) {
+      // No write changes a member of a literal that is frozen where it is made.
+      const frozen = this.isFrozen(holder);
+      for (const w of frozen ? [] : (await this.written(name)).get(holder) || []) {
         if (!via && lacks && stated !== null && (await this.neverFills(w, holders, lacks))) continue;
         if (await this.differs(w, has && !via, stated)) return hit(w);
       }
-      for (const w of (await this.written(null)).get(holder) || []) {
+      for (const w of frozen ? [] : (await this.written(null)).get(holder) || []) {
         const sources = this.copiedBy(w.at);
         if (sources === null) {
           if (await this.evaluated(w.at, name, () => this.a.writeMayName(w.at, name))) return hit(w);
@@ -74,7 +76,7 @@ class MemberWrites {
           } else if (p.name && (await this.evaluated(p.name, name, () => this.a.keyMayBe(p, name)))) return hit(via);
         }
       }
-      for (const param of await this.handedTo(holder)) add(param, via, false);
+      for (const param of frozen ? [] : await this.handedTo(holder)) add(param, via, false);
     }
     return null;
   }
@@ -83,6 +85,12 @@ class MemberWrites {
   async neverFills(w, holders, lacks) {
     for (const need of w.needs || []) if ((await lacks(need)) && !(await this.find(holders, need))) return true;
     return false;
+  }
+
+  isFrozen(node) {
+    let c = node;
+    while (isTransparent(this.ts, c.parent)) c = c.parent;
+    return isFreeze(this.ts, c.parent) && c.parent.arguments[0] === c;
   }
 
   // Whether the named write `w` may give its member another value than the reader takes it for.

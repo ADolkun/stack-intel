@@ -572,6 +572,230 @@ PARAMS = [
         "param slash-added",
         'const u = (p) => {\n  if (!p.startsWith("/")) p = "/" + p;\n  return `/api${p}`;\n};\n/*call*/fetch(u("items"));',
     ),
+    use("param declared-again", 'function u(p) {\n  var p = "/api/b";\n  return p;\n}\n/*call*/fetch(u("/api/a"));'),
+    use(
+        "param assigned-by-a-closure",
+        'const u = (p) => {\n  const set = () => {\n    p = "/api/b";\n  };\n  set();\n  return p;\n};\n'
+        '/*call*/fetch(u("/api/a"));',
+    ),
+    use(
+        "param destructured-reassigned",
+        'const u = ({ p }) => {\n  p = "/v2" + p;\n  return p;\n};\n/*call*/fetch(u({ p: "/api/a" }));',
+    ),
+    use(
+        "param object-reassigned",
+        'const u = (o) => {\n  o = { p: "/api/b" };\n  return o.p;\n};\n/*call*/fetch(u({ p: "/api/a" }));',
+    ),
+    use(
+        "param object-reassigned-then-destructured",
+        'const u = (o) => {\n  o = { p: "/api/b" };\n  const { p } = o;\n  return p;\n};\n'
+        '/*call*/fetch(u({ p: "/api/a" }));',
+    ),
+    use(
+        "param fallback-for-an-empty-argument",
+        'const u = (p) => {\n  p = p || "items";\n  return `/api/${p}`;\n};\n/*call*/fetch(u(""));',
+    ),
+    use(
+        "param ternary-prefixed",
+        'const u = (p) => {\n  p = p.startsWith("/api") ? "/v2" + p : p;\n  return p;\n};\n/*call*/fetch(u("/api/a"));',
+    ),
+    use(
+        "param ternary-slash-added",
+        'const u = (p) => {\n  p = p.startsWith("/") ? p : "/" + p;\n  return `/api${p}`;\n};\n/*call*/fetch(u("items"));',
+    ),
+    use(
+        "param prefixed-by-a-hook",
+        'const useThing = (p) => {\n  if (!p.startsWith("/")) p = "/" + p;\n  /*call*/fetch(`/api${p}`);\n};\n'
+        'useThing("items");',
+    ),
+]
+
+# `(f ? A : Z).url`: the object is one of several, and the checker types only one of them.
+OBJECTS = (
+    'const A = { url: "/api/a", v1: { url: "/api/v1/a" } };\nconst Z = { url: "/api/z", v1: { url: "/api/v1/z" } };\n'
+)
+CHOSEN = [
+    replace(use(f"chosen {name}", OBJECTS + body), kept=True)
+    for name, body in {
+        "ternary": "const go = (f) => /*call*/fetch((f ? A : Z).url);\ngo(true);\ngo(false);",
+        "ternary-element": 'const go = (f) => /*call*/fetch((f ? A : Z)["url"]);\ngo(true);\ngo(false);',
+        "ternary-nested": "const go = (f) => /*call*/fetch((f ? A : Z).v1.url);\ngo(true);\ngo(false);",
+        "ternary-of-members": "const go = (f) => /*call*/fetch((f ? A.v1 : Z.v1).url);\ngo(true);\ngo(false);",
+        "const-holding-a-ternary": "const go = (f) => {\n  const C = f ? A : Z;\n  /*call*/fetch(C.url);\n};\ngo(true);\ngo(false);",
+        "or": "const go = (flag) => /*call*/fetch(((flag && A) || Z).url);\ngo(true);\ngo(false);",
+        "or-nothing": "const go = (flag) => /*call*/fetch((flag ? A : null).url);\ngo(true);",
+        "member-holding-a-ternary": "const go = (f) => {\n  const H = { v1: f ? A : Z };\n  /*call*/fetch(H.v1.url);\n};\ngo(true);\ngo(false);",
+        "member-holding-a-ternary-deep": "const go = (f) => {\n  const H = { a: { b: f ? A : Z } };\n  /*call*/fetch(H.a.b.v1.url);\n};\ngo(true);\ngo(false);",
+        "let-holding-a-ternary": "const go = (f) => {\n  let C = f ? A : Z;\n  /*call*/fetch(C.url);\n};\ngo(true);\ngo(false);",
+        "let-assigned-a-ternary": "const go = (f) => {\n  let C;\n  C = f ? A : Z;\n  /*call*/fetch(C.url);\n};\ngo(true);\ngo(false);",
+        "function-member": 'const B = { u: () => "/api/b" };\nconst C = { u: () => "/api/c" };\nconst go = (f) => /*call*/fetch((f ? B : C).u());\ngo(true);\ngo(false);',
+    }.items()
+] + [
+    # A choice with no object literal in it keeps the member the checker types.
+    replace(
+        use(
+            "chosen instance-or-new",
+            'class Service {\n  url() {\n    return "/api/s";\n  }\n}\nconst go = (given?: Service) => {\n'
+            "  const service = given ?? new Service();\n  /*call*/fetch(service.url());\n};\ngo();",
+            ts=True,
+        ),
+        kept=True,
+    ),
+    use(
+        "chosen method-shorthand",
+        'const A = { url() {\n  return "/api/a";\n} };\nconst Z = { url() {\n  return "/api/z";\n} };\n'
+        "const go = (f) => /*call*/fetch((f ? A : Z).url());\ngo(false);",
+    ),
+    use("chosen or-a-parameter", OBJECTS + "const go = (o) => /*call*/fetch((o || Z).url);\ngo(A);\ngo(undefined);"),
+    use(
+        "chosen written-branch",
+        OBJECTS + 'Z.url = "/api/y";\nconst go = (f) => /*call*/fetch((f ? A : Z).url);\ngo(true);\ngo(false);',
+    ),
+    use(
+        "chosen member-written",
+        OBJECTS
+        + "const go = (f) => {\n  const H = { v1: f ? A : Z };\n  H.v1 = Z;\n  /*call*/fetch(H.v1.url);\n};\ngo(true);",
+    ),
+    use(
+        "chosen written-through-a-member",
+        OBJECTS
+        + 'const go = (f) => {\n  const H = { v1: f ? A : Z };\n  H.v1.url = "/api/y";\n  /*call*/fetch(H.v1.url);\n};\ngo(true);\ngo(false);',
+    ),
+    use(
+        "chosen function-or-another-value",
+        'const B = { u: () => "/api/b" };\nconst go = (f) => /*call*/fetch((f ? B : { u: String }).u());\ngo(true);\ngo(false);',
+    ),
+]
+
+
+def global_scripts(name: str, files: dict[str, str], runs: tuple[str, ...], *, kept: bool = False) -> Case:
+    """Global scripts, ``runs`` of them in the order a page would load them. Their names are one scope over the whole
+    repository, so each case declares its own."""
+    loader = (
+        'const vm = require("node:vm");\nconst { readFileSync } = require("node:fs");\n'
+        f'for (const file of {json.dumps(runs)}) vm.runInThisContext(readFileSync(`${{__dirname}}/${{file}}`, "utf8"));\n'
+        "module.exports = {};\n"
+    )
+    return Case(f"scripts {name}", {**files, "use.js": loader}, kept=kept)
+
+
+def _pair(number: int, first: str, second: str, read: str) -> dict[str, str]:
+    """``a.js`` and ``b.js``, each with one declaration of ``S<number>``; ``b.js`` reads it."""
+    files = {"a.js": f"{first}\n", "b.js": f"{second}\n/*call*/{read};\n"}
+    return {name: text.replace("$", f"S{number}") for name, text in files.items()}
+
+
+SCRIPTS = [
+    global_scripts(
+        "one-declaration",
+        {"a.js": 'const S1 = "/api/a";\n', "b.js": "/*call*/fetch(S1);\n"},
+        ("a.js", "b.js"),
+        kept=True,
+    ),
+    global_scripts(
+        "same-value", _pair(2, 'const $ = "/api/a";', 'const $ = "/api/a";', "fetch($)"), ("b.js",), kept=True
+    ),
+    # A script whose `const` another has declared does not run at all, so one that runs reads its own.
+    global_scripts(
+        "own-const", _pair(3, 'const $ = "/api/a";', 'const $ = "/api/b";', "fetch($)"), ("b.js",), kept=True
+    ),
+    global_scripts(
+        "own-const-read-first",
+        {"a.js": 'const S4 = "/api/a";\n/*call*/fetch(S4);\n', "z.js": 'const S4 = "/api/z";\n'},
+        ("a.js",),
+        kept=True,
+    ),
+    global_scripts(
+        "own-object",
+        _pair(5, 'const $ = { a: "/api/a" };', 'const $ = { a: "/api/b" };', "fetch($.a)"),
+        ("b.js",),
+        kept=True,
+    ),
+    global_scripts(
+        "own-object-of-a-first-script",
+        {"a.js": 'const S6 = { a: "/api/a" };\n/*call*/fetch(S6.a);\n', "z.js": 'const S6 = { a: "/api/z" };\n'},
+        ("a.js",),
+        kept=True,
+    ),
+    global_scripts(
+        "own-builder-object",
+        _pair(7, 'const $ = { u: () => "/api/a" };', 'const $ = { u: () => "/api/b" };', "fetch($.u())"),
+        ("b.js",),
+        kept=True,
+    ),
+    global_scripts(
+        "own-init",
+        _pair(8, 'const $ = { method: "PUT" };', 'const $ = { method: "POST" };', 'fetch("/api/x", $)'),
+        ("b.js",),
+        kept=True,
+    ),
+    global_scripts(
+        "own-written",
+        _pair(9, 'const $ = { a: "/api/a" };', 'const $ = { a: "/api/b" };\n$.a = "/api/c";', "fetch($.a)"),
+        ("b.js",),
+    ),
+    global_scripts("const-after-var", _pair(10, 'const $ = "/api/a";', 'var $ = "/api/b";', "fetch($)"), ("b.js",)),
+    global_scripts(
+        "var-after-const", _pair(11, 'var $ = "/api/a";', 'const $ = "/api/b";', "fetch($)"), ("b.js",), kept=True
+    ),
+    global_scripts(
+        "functions-that-differ",
+        _pair(12, 'function $() {\n  return "/api/a";\n}', 'function $() {\n  return "/api/b";\n}', "fetch($())"),
+        ("b.js",),
+    ),
+    global_scripts(
+        "no-declaration-of-its-own",
+        {"a.js": 'const S13 = "/api/a";\n', "b.js": "/*call*/fetch(S13);\n", "c.js": 'const S13 = "/api/c";\n'},
+        ("c.js", "b.js"),
+    ),
+    global_scripts(
+        "own-destructured",
+        _pair(14, 'const { $ } = { $: "/api/a" };', 'const { $ } = { $: "/api/b" };', "fetch($)"),
+        ("b.js",),
+        kept=True,
+    ),
+    global_scripts(
+        "destructured-without-its-own",
+        {
+            "a.js": 'const { S15 } = { S15: "/api/a" };\n',
+            "b.js": "/*call*/fetch(S15);\n",
+            "c.js": 'const { S15 } = { S15: "/api/c" };\n',
+        },
+        ("c.js", "b.js"),
+    ),
+    global_scripts(
+        "destructured-var",
+        _pair(16, 'var { $ } = { $: "/api/a" };', 'var { $ } = { $: "/api/b" };', "fetch($)"),
+        ("b.js",),
+    ),
+    global_scripts(
+        "own-const-written-alike",
+        {
+            "a.js": 'const P17 = "/api/a";\nconst S17 = P17;\n',
+            "z.js": 'const P17 = "/api/z";\nconst S17 = P17;\n/*call*/fetch(S17);\n',
+        },
+        ("z.js",),
+        kept=True,
+    ),
+    global_scripts(
+        "methods-written-alike",
+        _pair(
+            19,
+            'const $ = { u() {\n  return "/api/a";\n} };',
+            'const $ = { u() {\n  return "/api/a";\n} };',
+            "fetch($.u())",
+        ),
+        ("b.js",),
+        kept=True,
+    ),
+    global_scripts(
+        "reassigned-by-another-script",
+        {
+            "a.js": 'const A18 = { url: "/api/a" };\nvar S18 = A18;\n',
+            "b.js": 'S18 = { url: "/api/b" };\n/*call*/fetch(S18.url);\n',
+        },
+        ("a.js", "b.js"),
+    ),
 ]
 
 # Callers that give no init, of the clients that take one as optional.
@@ -870,6 +1094,17 @@ EXPORT_CASES += [
     ),
 ]
 
+# A frozen object's nested objects stay writable, and a write before the freeze counts.
+FROZEN_WRITES = [
+    use(f"frozen {name}", body)
+    for name, body in {
+        "nested": 'const E = Object.freeze({ v1: { a: "/api/a" } });\nE.v1.a = "/api/b";\n/*call*/fetch(E.v1.a);',
+        "before": 'const E = { a: "/api/a" };\nE.a = "/api/b";\nObject.freeze(E);\n/*call*/fetch(E.a);',
+        "before-by-another-name": 'const E = { a: "/api/a" };\nE.a = "/api/b";\nconst F = Object.freeze(E);\n/*call*/fetch(F.a);',
+        "replaced-let": 'let P = Object.freeze({ u: () => "/api/a" });\nP = { u: () => "/api/b" };\n/*call*/fetch(P.u());',
+    }.items()
+]
+
 # Followed only through a container or a flow the analysis does not take, so the write goes unseen.
 LIMITS = [
     use(
@@ -921,6 +1156,18 @@ DOWNLOAD = 'import { download } from "../../lib/download.js";\n'
 API = 'import { ApiClient, make } from "../../lib/api-client.ts";\n'
 KEPT = [
     # Endpoints and settings that nothing writes.
+    *(
+        kept(
+            f"frozen-{name}",
+            f"{load}\n/*call*/fetch({read});",
+            others={"cfg.js": f'export const E = Object.freeze({{ users: "/api/users" }});\nexport default {default};'},
+        )
+        for name, load, read, default in (
+            ("imported", 'import { E } from "./cfg.js";', "E.users", "E"),
+            ("default-export", 'import C from "./cfg.js";', "C.users", 'Object.freeze({ users: "/api/users" })'),
+            ("namespace", 'import * as ns from "./cfg.js";', "ns.E.users", "E"),
+        )
+    ),
     kept("frozen-endpoints", 'const E = Object.freeze({ users: "/api/users" });\n/*call*/fetch(E.users);'),
     kept(
         "as-const-endpoints",
@@ -1135,11 +1382,177 @@ KEPT = [
         "param-slash-already-there",
         'const u = (p) => {\n  if (!p.startsWith("/")) p = "/" + p;\n  return `/api${p}`;\n};\n/*call*/fetch(u("/items"));',
     ),
+    *(
+        kept(f"param-{name}", f"const u = (p) => {{\n  {body}\n  return p;\n}};\n/*call*/fetch(u({argument}));")
+        for name, body, argument in (
+            ("nullish-assigned", 'p ??= "/api/b";', '"/api/a"'),
+            ("set-if-none", 'if (!p) p = "/api/b";', '"/api/a"'),
+            ("prefix-test-not-taken", 'if (p.startsWith("/old")) p = "/api/b";', '"/api/a"'),
+            ("shorter-than-the-prefix", 'if (p.startsWith("/api/old")) p = "/api/b";', '"/api"'),
+            ("template-slash-already-there", 'if (!p.startsWith("/")) p = "/" + p;', '`/api/${"a"}`'),
+            ("another-name-assigned", 'let q = p;\n  q = "/api/b";', '"/api/a"'),
+        )
+    ),
+    *(
+        kept(f"param-{name}", f"const u = (p) => {{\n  {body}\n  return p;\n}};\n/*call*/fetch(u({argument}));")
+        for name, body, argument in (
+            ("ternary-slash-already-there", 'p = p.startsWith("/") ? p : "/" + p;', '"/api/a"'),
+            ("ternary-negated", 'p = !p.startsWith("/") ? "/" + p : p;', '"/api/a"'),
+        )
+    ),
+    kept(
+        "param-slash-already-there-in-a-hook",
+        'const useThing = (p) => {\n  if (!p.startsWith("/")) p = "/" + p;\n  /*call*/fetch(p);\n};\n'
+        'useThing("/api/a");',
+    ),
+    # A variable given one value is that value.
+    *(
+        kept(f"variable-{name}", 'const A = { url: "/api/a" };\n' + body)
+        for name, body in {
+            "never-reassigned": "let api = A;\n/*call*/fetch(api.url);",
+            "assigned-once": "let api = null;\napi = A;\n/*call*/fetch(api.url);",
+            "a-new-one-each-time": "let api = A;\napi = A;\n/*call*/fetch(api.url);",
+            "assigned-the-same": "let api = A;\nconst reset = () => {\n  api = A;\n};\nreset();\n/*call*/fetch(api.url);",
+            "cleared": "let api = A;\n/*call*/fetch(api.url);\napi = null;",
+        }.items()
+    ),
+    kept(
+        "variable-instance-renewed",
+        'class Service {\n  url() {\n    return "/api/s";\n  }\n}\nlet service = new Service();\nservice = new Service(true);\n/*call*/fetch(service.url());',
+    ),
+    kept(
+        "variable-instance",
+        'class Service {\n  url() {\n    return "/api/s";\n  }\n}\nlet service;\nservice = new Service();\n/*call*/fetch(service.url());',
+    ),
+    # A frozen object is the object: what it is given to reads it, and no write changes its members.
+    *(
+        kept(f"frozen-{name}", body)
+        for name, body in {
+            "nested-endpoints": 'const E = Object.freeze({ v1: { users: "/api/users" } });\n/*call*/fetch(E.v1.users);',
+            "twice": 'const E = Object.freeze({ v1: Object.freeze({ users: "/api/users" }) });\nconst F = E;\n/*call*/fetch(F.v1.users);',
+            "inner-object": 'const E = { v1: Object.freeze({ users: "/api/users" }) };\n/*call*/fetch(E.v1.users);',
+            "held-by-name": 'const raw = { users: "/api/users" };\nconst E = Object.freeze(raw);\n/*call*/fetch(E.users);',
+            "base": 'const config = Object.freeze({ base: "/api" });\n/*call*/fetch(`${config.base}/users`);',
+            "destructured": 'const { users } = Object.freeze({ users: "/api/users" });\n/*call*/fetch(users);',
+            "builder": 'const E = Object.freeze({ item: (id) => `/api/users/${id}` });\nconst get = (id) => E.item(id);\n/*call*/fetch(get("1"));',
+            "method": 'const M = Object.freeze({ put: "PUT" });\n/*call*/fetch("/api/x", { method: M.put });',
+            "init": 'const opts = Object.freeze({ method: "PUT" });\n/*call*/fetch("/api/x", opts);',
+            "inline-init": '/*call*/fetch("/api/x", Object.freeze({ method: "PUT" }));',
+            "spread-beside-the-method": 'const extra = Object.freeze({ headers: {} });\n/*call*/fetch("/api/x", { method: "PUT", ...extra });',
+            "options": f'{DOWNLOAD}const o = Object.freeze({{ url: "/api/a" }});\n/*call*/download(o);',
+            "written-after": 'const E = Object.freeze({ a: "/api/a" });\ntry {\n  E.a = "/api/b";\n} catch {}\n/*call*/fetch(E.a);',
+            "assigned-after": 'const E = Object.freeze({ a: "/api/a" });\ntry {\n  Object.assign(E, { a: "/api/b" });\n} catch {}\n/*call*/fetch(E.a);',
+            "by-a-bracket": 'const E = Object["freeze"]({ users: "/api/users" });\n/*call*/fetch(E.users);',
+            "handed-to-a-writer": 'const E = Object.freeze({ a: "/api/a" });\nconst patch = (o) => {\n  o.a = "/api/b";\n};\ntry {\n  patch(E);\n} catch {}\n/*call*/fetch(E.a);',
+        }.items()
+    ),
+]
+
+
+def _before(name: str, body: str) -> Case:
+    """A parameter read before the only assignments to it still holds the argument."""
+    return replace(use(f"param-read {name}", body), kept=True)
+
+
+PARAMS_READ_FIRST = [
+    _before(
+        "then-assigned",
+        'const useThing = (url) => {\n  /*call*/fetch(url);\n  url = "/api/b";\n};\nuseThing("/api/a");',
+    ),
+    _before(
+        "then-paged",
+        "const useThing = (url, next) => {\n  /*call*/fetch(url);\n  while (next) {\n    url = next;\n    next = null;\n  }\n};\n"
+        'useThing("/api/a", null);',
+    ),
+    _before(
+        "then-paged-by-a-builder",
+        "const u = (url, next) => {\n  const first = url;\n  while (next) {\n    url = next;\n    next = null;\n  }\n  return first;\n};\n"
+        '/*call*/fetch(u("/api/a", "/api/b"));',
+    ),
+    _before(
+        "by-a-builder",
+        'const u = (p) => {\n  const r = p;\n  p = "/api/b";\n  return r;\n};\n/*call*/fetch(u("/api/a"));',
+    ),
+    _before(
+        "in-the-assignment",
+        'const useThing = (url) => {\n  url = String(/*call*/fetch(url));\n};\nuseThing("/api/a");',
+    ),
+    _before(
+        "of-an-object",
+        'const useThing = (o) => {\n  /*call*/fetch(o.url);\n  o = null;\n};\nuseThing({ url: "/api/a" });',
+    ),
+    _before(
+        "destructured",
+        'const useThing = ({ url }) => {\n  /*call*/fetch(url);\n  url = "/api/b";\n};\nuseThing({ url: "/api/a" });',
+    ),
+    _before(
+        "of-a-hook",
+        'const useThing = (p) => {\n  /*call*/fetch(p);\n  p = "/api/b";\n};\nuseThing("/api/a");',
+    ),
+]
+
+PARAMS_READ_LATE = [
+    use(f"param-read {name}", body)
+    for name, body in {
+        "in-a-loop": 'const useThing = (url) => {\n  for (const i of [1, 2]) {\n    /*call*/fetch(url);\n    url = `/api/${i}`;\n  }\n};\nuseThing("/api/a");',
+        "after-a-hoisted-assignment": 'const useThing = (url) => {\n  set();\n  /*call*/fetch(url);\n  function set() {\n    url = "/api/b";\n  }\n};\nuseThing("/api/a");',
+        "by-a-closure": 'const useThing = (url) => {\n  const get = () => /*call*/fetch(url);\n  url = "/api/b";\n  get();\n};\nuseThing("/api/a");',
+        "after-its-own-assignment": 'const useThing = (p) => {\n  p = "/api" + p;\n  p = p + "/x";\n  /*call*/fetch(p);\n};\nuseThing("/a");',
+        "by-a-class-field": 'const useThing = (p) => {\n  class K {\n    f = /*call*/fetch(p);\n  }\n  p = "/api/b";\n  new K();\n};\nuseThing("/api/a");',
+    }.items()
+]
+
+
+# A member read through a variable that is assigned again is not the first object's.
+SWAPPED = (
+    'const A = { url: "/api/a", v1: { url: "/api/v1/a" }, u: () => "/api/u/a", m: "PUT", o: { method: "PUT" } };\n'
+    'const Z = { url: "/api/z", v1: { url: "/api/v1/z" }, u: () => "/api/u/z", m: "POST", o: { method: "POST" } };\n'
+)
+VARIABLES = [
+    use(f"variable {name}", SWAPPED + body)
+    for name, body in {
+        "reassigned": "let L = A;\nL = Z;\n/*call*/fetch(L.url);",
+        "reassigned-in-a-branch": "let L = A;\nconst go = (f) => {\n  if (f) L = Z;\n  /*call*/fetch(L.url);\n};\ngo(false);\ngo(true);",
+        "reassigned-in-a-function": "let L = A;\nconst swap = () => {\n  L = Z;\n};\nswap();\n/*call*/fetch(L.url);",
+        "declared-again": "var L = A;\nvar L = Z;\n/*call*/fetch(L.url);",
+        "destructured-into": "let L = A;\n[L] = [Z];\n/*call*/fetch(L.url);",
+        "looped-over": "let L = A;\nfor (L of [Z]) {\n}\n/*call*/fetch(L.url);",
+        "nested-member": "let L = A;\nL = Z;\n/*call*/fetch(L.v1.url);",
+        "destructured": "let { v1 } = A;\nv1 = Z.v1;\n/*call*/fetch(v1.url);",
+        "held-by-a-const": "let L = A;\nL = Z;\nconst C = L;\n/*call*/fetch(C.url);",
+        "held-by-a-property": "let L = A;\nL = Z;\nconst H = { api: L };\n/*call*/fetch(H.api.url);",
+        "held-by-a-shorthand": "let L = A;\nL = Z;\nconst H = { L };\n/*call*/fetch(H.L.url);",
+        "builder": "let L = A;\nL = Z;\n/*call*/fetch(L.u());",
+        "method": 'let L = A;\nL = Z;\n/*call*/fetch("/api/x", { method: L.m });',
+        "init": 'let L = A;\nL = Z;\n/*call*/fetch("/api/x", L.o);',
+        "instance": 'class P {\n  url() {\n    return "/api/p";\n  }\n}\nclass Q {\n  url() {\n    return "/api/q";\n  }\n}\n'
+        "let s = new P();\ns = new Q();\n/*call*/fetch(s.url());",
+    }.items()
+] + [
+    use(
+        "variable imported",
+        'import { api } from "./cfg.js";\n/*call*/fetch(api.url);',
+        others={"cfg.js": 'const A = { url: "/api/a" };\nexport let api = A;\napi = { url: "/api/z" };'},
+    ),
 ]
 
 
 def cases() -> list[Case]:
-    return [*_table(), *OTHER_WRITES, *PARAMS, *CLIENT_CALLS, *EXPORT_CASES, *LIMITS, *KEPT]
+    return [
+        *_table(),
+        *OTHER_WRITES,
+        *PARAMS,
+        *PARAMS_READ_FIRST,
+        *PARAMS_READ_LATE,
+        *VARIABLES,
+        *CHOSEN,
+        *SCRIPTS,
+        *CLIENT_CALLS,
+        *EXPORT_CASES,
+        *FROZEN_WRITES,
+        *LIMITS,
+        *KEPT,
+    ]
 
 
 FALSE_ROW = "a row for a request that does not happen"
@@ -1151,11 +1564,6 @@ def expected_violations() -> list[tuple[str, str, list[str]]]:
     """``(kind, cause, case names)``, one group per cause, so that the fix of a cause removes exactly its group."""
 
     return [
-        (
-            FALSE_ROW,
-            "a builder's parameter that the function assigns is read as the argument",
-            [case.name for case in PARAMS],
-        ),
         # The rest are limits that stay.
         (
             FALSE_ROW,
@@ -1165,7 +1573,6 @@ def expected_violations() -> list[tuple[str, str, list[str]]]:
         ),
         (FALSE_ROW, "limit: a write by `eval` is not read", ["limit eval"]),
         (FALSE_ROW, "limit: a replaced global `fetch` is still read as `fetch`", ["limit replaced-global-fetch"]),
-        (NOT_KEPT, "limit: a frozen object's members are not read", ["kept frozen-endpoints"]),
     ]
 
 
