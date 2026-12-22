@@ -961,6 +961,7 @@ KEPT = [
             "options": f'{DOWNLOAD}const o = Object.freeze({{ url: "/api/a" }});\n/*call*/download(o);',
             "written-after": 'const E = Object.freeze({ a: "/api/a" });\ntry {\n  E.a = "/api/b";\n} catch {}\n/*call*/fetch(E.a);',
             "assigned-after": 'const E = Object.freeze({ a: "/api/a" });\ntry {\n  Object.assign(E, { a: "/api/b" });\n} catch {}\n/*call*/fetch(E.a);',
+            "by-a-bracket": 'const E = Object["freeze"]({ users: "/api/users" });\n/*call*/fetch(E.users);',
             "handed-to-a-writer": 'const E = Object.freeze({ a: "/api/a" });\nconst patch = (o) => {\n  o.a = "/api/b";\n};\ntry {\n  patch(E);\n} catch {}\n/*call*/fetch(E.a);',
         }.items()
     ),

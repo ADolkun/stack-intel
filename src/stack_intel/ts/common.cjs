@@ -46,7 +46,8 @@ function unwrap(ts, expr) {
 function isFreeze(ts, node) {
   if (!node || !ts.isCallExpression(node) || node.arguments.length !== 1) return false;
   const callee = node.expression;
-  return ts.isPropertyAccessExpression(callee) && callee.name.text === "freeze" && ts.isIdentifier(callee.expression) && callee.expression.text === "Object";
+  const member = ts.isPropertyAccessExpression(callee) ? callee.name : ts.isElementAccessExpression(callee) && ts.isStringLiteral(callee.argumentExpression) && callee.argumentExpression;
+  return Boolean(member) && member.text === "freeze" && ts.isIdentifier(callee.expression) && callee.expression.text === "Object";
 }
 
 // `unwrap` for a reader of values and object literals.
