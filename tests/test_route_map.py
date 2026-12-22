@@ -7105,6 +7105,10 @@ OWN_REQUESTS = {
     "a new init behind a host prefix": ('  return fetch(`${window.API}${url}`, { method: "PUT" });', "UNKNOWN", [2]),
     "an init a call makes": ("  return fetch(url, build(init));", "DELETE", [2]),
     "a spread that cannot be read": ("  return fetch(url, { ...defaults(), headers: init.headers });", "UNKNOWN", []),
+    "a fallback for no init": ("  return fetch(url, init || { headers: {} });", "DELETE", []),
+    "a chain of fallbacks for no init": ("  return fetch(url, init ?? window.defaults ?? {});", "DELETE", []),
+    "a fallback for a flag": ("  return fetch(url, (window.flag && init) || { headers: {} });", "UNKNOWN", []),
+    "a fallback for a chosen init": ("  return fetch(url, (window.flag ? init : undefined) ?? {});", "UNKNOWN", []),
 }
 
 

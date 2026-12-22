@@ -3778,6 +3778,19 @@ class RoutesAnalyzer {
     return (await this.writtenInit(expr, k, { property, named: property }, depth + 1)) || { holders: [], sets: [] };
   }
 
+  // Whether `e` is `a || b` or `a ?? b` with nothing on its left that may choose against a value it was given, as
+  // `flag && init` may.
+  fallsBackForNothing(e) {
+    const ts = this.ts;
+    const falls = (node) => ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.BarBarToken || node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken);
+    const chooses = (node) => {
+      const n = unwrap(ts, node);
+      if (falls(n)) return chooses(n.left) || chooses(n.right);
+      return ts.isConditionalExpression(n) || (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken);
+    };
+    return falls(e) && !chooses(e.left);
+  }
+
   // What the value `expr` does to the method of the init parameter `k` it is made from: { holders, sets }, as in
   // initUses, for `k` itself, a copy of it, or a branch of either; null when it is not made from `k`.
   async initCopy(expr, k, property, depth = 0, seen = new Set()) {
@@ -3806,8 +3819,7 @@ class RoutesAnalyzer {
       for (const branch of branches) made.push(await this.initCopy(branch, k, property, depth + 1, seen));
       if (!made.some(Boolean)) return null;
       // In `init || {…}` the literal is what a caller that gives no init gets.
-      const op = ts.isBinaryExpression(e) && e.operatorToken.kind;
-      const absent = op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken;
+      const absent = this.fallsBackForNothing(e);
       const out = same();
       for (const [i, copied] of made.entries()) {
         const one = copied || this.within(await this.otherInit(branches[i], k, property, depth, seen), { absent, fill: false, needs: [] });
