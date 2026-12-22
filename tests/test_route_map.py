@@ -4851,6 +4851,567 @@ def test_a_re_export_from_a_declared_package_name_shared_with_a_base_url_file_is
     assert _outcomes(scan, "app/use.js", 2)[1] == 1
 
 
+def _rows_and_reported_lines(scan, path: str = "app/use.js") -> tuple[list[int], list[int]]:
+    file = f"frontend/{path}"
+    rows = sorted(c["line"] for c in scan.calls if c["file"] == file)
+    return rows, sorted({p.line for p in scan.problems if p.file == file})
+
+
+@pytest.mark.parametrize(
+    ("use", "line"),
+    [
+        ('export function f(require) { return require("../lib/rj.js").default("/api/s"); }\n', 1),
+        ('const require = (p) => p;\nexport const f = () => require("../lib/rj.js").default("/api/s");\n', 2),
+        ('export const f = (require) => { const { default: g } = require("../lib/rj.js"); return g("/api/s"); };\n', 1),
+        ('const r = require;\nexport const f = () => r("../lib/rj.js").default("/api/s");\n', 2),
+        ('const a = 1, r = require;\nexport const f = () => r("../lib/rj.js");\n', 2),
+        ('const r = /* c */ require;\nexport const f = () => r("../lib/rj.js");\n', 2),
+        ('export const f = (load) => load("../lib/rj.js");\n', 1),
+    ],
+)
+def test_a_load_that_is_not_proven_is_reported_where_it_loads_a_default_client(scan_tree, use: str, line: int) -> None:
+    assert _rows_and_reported_lines(_default_scan(scan_tree, use)) == ([], [line])
+
+
+@pytest.mark.parametrize(
+    ("head", "loader", "lines"),
+    [
+        ("const require = (p) => p;", "require", [2]),
+        ("const r = require;", "r", [2]),
+        ("const load = (p) => p;", "load", []),
+    ],
+)
+def test_a_bare_specifier_counts_only_for_require_and_its_alias(
+    scan_tree, head: str, loader: str, lines: list[int]
+) -> None:
+    tree = {
+        **DEFAULT_LIB,
+        "tsconfig.json": ALIASED_TSCONFIG,
+        "lib/hold.js": DEFAULT_LIB["lib/rj.js"],
+        "app/use.js": f'{head}\nexport const f = () => {loader}("@holder");\n',
+    }
+    scan = scan_tree(tree, replace(FRONTEND, clients=ALIAS_CLIENTS))
+    assert _rows_and_reported_lines(scan) == ([], lines)
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "",
+        'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\n',
+        'import { createRequire as make } from "node:module";\nconst require = make(import.meta.url);\n',
+        'import * as m from "node:module";\nconst require = m.createRequire(import.meta.url);\n',
+    ],
+)
+def test_a_proven_require_still_gives_its_row(scan_tree, head: str) -> None:
+    use = head + 'export const f = () => require("../lib/rj.js").default("/api/x");\n'
+    assert _rows_and_reported_lines(_default_scan(scan_tree, use)) == ([use.count("\n")], [])
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "const r = require;\nexport const f = () => register(r);\n",
+        "export const f = () => register(require);\n",
+        'export const f = () => require.resolve("../lib/rj.js");\n',
+        'export const f = typeof require === "function" && require.main === module;\n',
+        "export const m = factory(require, exports);\n",
+        "(function (root, factory) {\n"
+        '  if (typeof define === "function" && define.amd) define(["require", "exports"], factory);\n'
+        '  else if (typeof exports === "object") factory(require, exports);\n'
+        "})(this, function (require, exports) {\n"
+        '  const dep = require("../lib/other.js");\n'
+        "  exports.a = dep.a;\n"
+        "});\n",
+        'export const e = () => window.require("electron");\n',
+        'export const g = (rule) => rule.require("../lib/rj.js");\n',
+        "export const h = (o) => { o.require = true; };\n",
+        "export const i = (need, f) => f({ require: need });\n",
+        'require = (function outer(modules) { return (name) => modules[name]; })({});\nrequire("../lib/other.js");\n',
+        'var __require = ((x) => (typeof require !== "undefined" ? require : x))((x) => x);\n'
+        'var fs = __require("fs");\n'
+        'var p = __require("../lib/other.js");\n',
+        "exports.requestJson = (u) => u;\n",
+        'export const j = () => {\n  navigate("./api");\n  navigate("..");\n  join("../lib", "x");\n'
+        '  readFileSync("../lib/rj.js");\n  resolve("../lib/rj.js");\n};\n',
+        'export const k = ({ load }) => load("../lib/rj.js");\n',
+        'export const l = (go) => {\n  go(".");\n  go("..");\n};\n',
+        'let r = require;\nexport const n = () => r("../lib/rj.js");\n',
+    ],
+)
+def test_code_that_loads_no_client_is_no_diagnostic(scan_tree, use: str) -> None:
+    assert _rows_and_reported_lines(_default_scan(scan_tree, use)) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("use", "rows", "reported"),
+    [
+        ('const api = require("../lib/api.js");\nexport const f = () => api.requestJson("/api/x");\n', [], [2]),
+        ('const { requestJson } = require("../lib/api.js");\nexport const f = () => requestJson("/api/x");\n', [], [2]),
+        ('import { requestJson } from "../lib/api.js";\nexport const f = () => requestJson("/api/x");\n', [2], []),
+        ('const plain = require("../lib/plain.js");\nexport const f = () => plain.a;\n', [], []),
+    ],
+)
+def test_a_typescript_caller_of_a_commonjs_module(scan_tree, use: str, rows: list[int], reported: list[int]) -> None:
+    tree = {**API_MODULE_TREE, "lib/plain.js": "module.exports = { a: 1 };\n", "app/use.ts": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _rows_and_reported_lines(scan, "app/use.ts") == (rows, reported)
+
+
+API_MODULE_TREE = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/api.js": MEMBER_API}
+
+
+def _member_scan(scan_tree, use: str):
+    return scan_tree({**API_MODULE_TREE, "app/use.js": use}, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        'const c = require("../lib/api.js");\nconst set = () => { c.requestJson = (u) => u; };\nexport const f = () => c.requestJson("/api/x");\n',
+        'import * as c from "../lib/api.js";\nc.requestJson = (u) => u;\nexport const f = () => c.requestJson("/api/x");\n',
+        'const c = await import("../lib/api.js");\nc.requestJson = (u) => u;\nexport const f = () => c.requestJson("/api/x");\n',
+    ],
+)
+def test_a_member_of_a_module_the_file_rewrites_is_reported(scan_tree, use: str) -> None:
+    rows, reported = _rows_and_reported_lines(_member_scan(scan_tree, use))
+    assert rows == []
+    assert 3 in reported
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        'const c = require("../lib/api.js");\nc.other = 1;\nexport const f = () => c.requestJson("/api/x");\n',
+        'const c = require("../lib/api.js");\nconst d = {};\nd.requestJson = 1;\nexport const f = () => c.requestJson("/api/x");\n',
+        'const c = require("../lib/api.js");\nexport const f = () => c.requestJson("/api/x");\n',
+    ],
+)
+def test_a_write_to_another_member_or_object_leaves_the_row(scan_tree, use: str) -> None:
+    scan = _member_scan(scan_tree, use)
+    assert _outcomes(scan, "app/use.js", use.count("\n"))[0] == ["/api/x"]
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        'declare var require: any;\nexport const f = () => require("../lib/rj.js").default("/api/x");\n',
+        'declare function require(id: string): any;\nexport const f = () => require("../lib/rj.js").default("/api/x");\n',
+        'declare global { function require(id: string): any; }\nexport const f = () => require("../lib/rj.js").default("/api/x");\n',
+    ],
+)
+def test_a_declared_ambient_require_is_the_loader(scan_tree, use: str) -> None:
+    scan = scan_tree({**DEFAULT_LIB, "app/use.ts": use}, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.ts", 2) == (["/api/x"], 0)
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        "(c as any).requestJson = fake;",
+        "c!.requestJson = fake;",
+        "(c satisfies object).requestJson = fake;",
+        "delete (c as any).requestJson;",
+        "(<any>c.requestJson) = fake;",
+    ],
+)
+def test_a_member_written_through_a_typescript_cast_gives_no_row(scan_tree, write: str) -> None:
+    use = f'import * as c from "../lib/api.js";\n{write}\nexport const f = () => c.requestJson("/api/x");\n'
+    scan = scan_tree({**API_MODULE_TREE, "app/use.ts": use}, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    rows, reported = _rows_and_reported_lines(scan, "app/use.ts")
+    assert rows == []
+    assert 3 in reported
+
+
+API_CLIENT = (
+    "export class ApiClient {\n  getJson(url: string) {\n    return fetch(url);\n  }\n}\n"
+    "export function make() {\n  return new ApiClient();\n}\nexport const shared = new ApiClient();\n"
+)
+API_CLIENT_SPEC = ClientSpec(
+    kind="method", module="frontend/lib/api-client.ts", export="ApiClient", member="getJson", url_arg=0
+)
+HOLDER_HEAD = 'import { ApiClient, make } from "../lib/api-client";\n'
+FUNCTIONS_HEAD = 'import * as api from "../lib/request-json.js";\n'
+
+
+@pytest.mark.parametrize(
+    ("name", "use"),
+    [
+        (
+            "use.ts",
+            HOLDER_HEAD + "const container: { api?: ApiClient } = {};\ncontainer.api = make();\n"
+            'container.api.getJson("/api/users");\n',
+        ),
+        (
+            "use.ts",
+            HOLDER_HEAD + "export function f(ctx: { api?: ApiClient }) {\n  ctx.api = ctx.api ?? new ApiClient();\n"
+            '  return ctx.api.getJson("/api/users");\n}\n',
+        ),
+        (
+            "use.ts",
+            HOLDER_HEAD + "class Reg {\n  static api: ApiClient;\n}\nReg.api = make();\n"
+            'Reg.api.getJson("/api/users");\n',
+        ),
+        (
+            "use.ts",
+            HOLDER_HEAD + "declare const window: { api: ApiClient };\nwindow.api = make();\n"
+            'window.api.getJson("/api/users");\n',
+        ),
+        (
+            "use.ts",
+            HOLDER_HEAD + 'const c = new ApiClient();\nc.getJson = c.getJson.bind(c);\nc.getJson("/api/users");\n',
+        ),
+        (
+            "use.js",
+            HOLDER_HEAD + 'const c = new ApiClient();\nc.getJson = c.getJson.bind(c);\nc.getJson("/api/users");\n',
+        ),
+        ("use.js", FUNCTIONS_HEAD + 'const s = {};\ns.api = api;\ns.api.requestJson("/api/users");\n'),
+        ("use.js", 'exports.api = require("../lib/request-json.js");\nexports.api.requestJson("/api/users");\n'),
+        (
+            "use.js",
+            'const m = require("../lib/holder.js");\nm.api = m.api || {};\nm.api.requestJson("/api/users");\n',
+        ),
+        (
+            "use.ts",
+            'import * as lib from "../lib/api-client";\nlib.shared.getJson = lib.shared.getJson.bind(lib.shared);\n'
+            'lib.shared.getJson("/api/users");\n',
+        ),
+    ],
+    ids=[
+        "container",
+        "context",
+        "static",
+        "window",
+        "bind-ts",
+        "bind-js",
+        "namespace",
+        "exports",
+        "module-object",
+        "held",
+    ],
+)
+def test_a_write_to_an_object_that_holds_the_client_leaves_the_row(scan_tree, name: str, use: str) -> None:
+    tree = {
+        "lib/request-json.js": ALIAS_REQUEST_JSON,
+        "lib/api-client.ts": API_CLIENT,
+        "lib/holder.js": 'exports.api = require("./request-json.js");\n',
+        f"app/{name}": use,
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(*ALIAS_CLIENTS, API_CLIENT_SPEC)))
+    line = next(n for n, text in enumerate(use.splitlines(), 1) if '"/api/users"' in text)
+    assert scan.paths(f"app/{name}", line) == ["/api/users"]
+    assert line not in _rows_and_reported_lines(scan, f"app/{name}")[1]
+
+
+OWN_HEAD = 'const { requestJson } = require("./request-json.js");\n'
+
+
+def _own_scan(scan_tree, body: str):
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/own.js": OWN_HEAD + body}
+    return scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+
+
+@pytest.mark.parametrize(
+    ("defines", "calls"),
+    [("exports", "exports"), ("module.exports", "module.exports"), ("exports", "module.exports")],
+)
+def test_a_module_calling_its_own_export_gives_a_row(scan_tree, defines: str, calls: str) -> None:
+    body = f'{defines}.requestJson = requestJson;\nexports.f = () => {calls}.requestJson("/api/x");\n'
+    scan = _own_scan(scan_tree, body)
+    assert scan.paths("lib/own.js", 3) == ["/api/x"]
+
+
+# What tsc 7.1 emits, as CommonJS, for `export const requestJson = base` and a call of it in the same file.
+TSC_OWN = """\
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.load = exports.requestJson = void 0;
+const request_json_1 = require("./request-json.js");
+exports.requestJson = request_json_1.requestJson;
+const load = () => (0, exports.requestJson)("/api/comma");
+exports.load = load;
+exports.direct = () => exports.requestJson("/api/direct");
+"""
+
+
+def test_tscs_void_placeholder_does_not_count_as_a_write(scan_tree) -> None:
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/own.js": TSC_OWN}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert scan.paths("lib/own.js", 8) == ["/api/direct"]
+    # `(0, exports.f)(…)` gives no row for any client, so it stays a reference that is not called.
+    assert 6 in _rows_and_reported_lines(scan, "lib/own.js")[1]
+
+
+UNMARKED = 'const { requestJson } = require("./request-json.js");\nexports.default = requestJson;\n'
+MARKED = 'Object.defineProperty(exports, "__esModule", { value: true });\n' + UNMARKED
+DEFAULT_IMPORTS = [
+    'import * as ns from "../lib/x.js";\nns.default("/api/x");\n',
+    'import * as ns from "../lib/x.js";\nconst { default: requestJson } = ns;\nrequestJson("/api/x");\n',
+    'const m = await import("../lib/x.js");\nm.default("/api/x");\n',
+    'const { default: requestJson } = await import("../lib/x.js");\nrequestJson("/api/x");\n',
+    'import("../lib/x.js").then((m) => m.default("/api/x"));\nexport {};\n',
+    'import("../lib/x.js").then(({ default: requestJson }) => requestJson("/api/x"));\nexport {};\n',
+]
+
+
+@pytest.mark.parametrize("use", DEFAULT_IMPORTS)
+@pytest.mark.parametrize(
+    ("library", "called"),
+    [
+        (UNMARKED, False),
+        ('exports.default = require("./request-json.js").requestJson;\n', False),
+        (MARKED, True),
+        (
+            'import { requestJson } from "./request-json.js";\nexport default requestJson;\n'
+            'if (typeof module !== "undefined") module.exports = requestJson;\n',
+            True,
+        ),
+    ],
+    ids=["unmarked", "unmarked-reexport", "esmodule", "hybrid"],
+)
+def test_an_imported_default_is_the_exports_member_only_for_a_marked_file(
+    scan_tree, library: str, called: bool, use: str
+) -> None:
+    # `.default` is read only where some client is a default export, as `lib/rj.js` makes this one.
+    scan = scan_tree(
+        {**DEFAULT_LIB, "lib/x.js": library, "app/use.js": use}, replace(JS_FRONTEND, clients=ALIAS_CLIENTS)
+    )
+    line = next(n for n, text in enumerate(use.splitlines(), 1) if "/api/x" in text)
+    assert _rows_and_reported_lines(scan) == (([line], []) if called else ([], [line]))
+    assert [
+        p.message
+        for p in scan.problems
+        if p.file == "frontend/lib/x.js" and "client_reference_not_called" not in p.message
+    ] == []
+
+
+# `lib/d.js` writes `exports.default` with no `__esModule`, and `lib/lib.js` hands it on under a name.
+MEMBER_USES = [
+    'import * as lib from "../lib/lib.js";\nlib.users.default("/api/x");\n',
+    'import * as lib from "../lib/lib.js";\nconst { default: requestJson } = lib.users;\nrequestJson("/api/x");\n',
+    'import * as lib from "../lib/lib.js";\nconst users = lib.users;\nusers.default("/api/x");\n',
+    'const lib = await import("../lib/lib.js");\nlib.users.default("/api/x");\n',
+    'import("../lib/lib.js").then((lib) => lib.users.default("/api/x"));\nexport {};\n',
+]
+
+
+@pytest.mark.parametrize("use", MEMBER_USES)
+@pytest.mark.parametrize(
+    ("holder", "called"),
+    [('export const users = require("./d.js");\n', True), ('export * as users from "./d.js";\n', False)],
+    ids=["require", "namespace"],
+)
+def test_a_member_of_a_namespace_holds_what_its_own_declaration_loads(
+    scan_tree, holder: str, called: bool, use: str
+) -> None:
+    tree = {**DEFAULT_LIB, "lib/d.js": UNMARKED, "lib/lib.js": holder, "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    line = next(n for n, text in enumerate(use.splitlines(), 1) if "/api/x" in text)
+    assert _rows_and_reported_lines(scan) == (([line], []) if called else ([], [line]))
+
+
+AXIOS_JS = 'import axios from "axios";\nexport const api = axios.create({});\nexport default api;\n'
+OWN_DEFAULTS = {
+    "plain": 'const { series } = require("gulp");\nconst build = (cb) => cb();\nexports.build = build;\nexports.default = series(build);\n',
+    "object": 'exports.default = { a: 1 };\nexports["default"] = 1;\nmodule.exports = exports.default;\n',
+    "assigned-over": "const main = () => 1;\nexports = module.exports = main;\nexports.default = main;\n",
+    "tsc": '"use strict";\nObject.defineProperty(exports, "__esModule", { value: true });\nexports.default = void 0;\n'
+    "const options = { a: 1 };\nexports.default = options;\n",
+    "babel": '"use strict";\nObject.defineProperty(exports, "__esModule", { value: true });\nexports.default = void 0;\n'
+    "const options = { a: 1 };\nvar _default = exports.default = options;\n",
+}
+
+
+@pytest.mark.parametrize("body", OWN_DEFAULTS.values(), ids=OWN_DEFAULTS)
+def test_a_files_own_default_is_no_client_of_another(scan_tree, body: str) -> None:
+    tree = {
+        "lib/api.js": AXIOS_JS,
+        "app/a.js": 'import api from "../lib/api.js";\napi.get("/api/ok");\n',
+        "gulpfile.js": body,
+    }
+    clients = (FETCH_SPEC, ClientSpec(kind="instance", module="frontend/lib/api.js", export="api", base_path=""))
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=clients))
+    assert scan.paths("app/a.js", 2) == ["/api/ok"]
+    assert scan.problems == []
+
+
+@pytest.mark.parametrize(
+    "define",
+    [
+        "exports.default = requestJson;",
+        'exports["default"] = requestJson;',
+        "exports.default = void 0;\nexports.default = requestJson;",
+        "module.exports.default = requestJson;",
+        'exports.default = require("./request-json.js").requestJson;',
+    ],
+)
+def test_a_module_calling_its_own_default_gives_a_row(scan_tree, define: str) -> None:
+    target = "module.exports" if define.startswith("module") else "exports"
+    body = OWN_HEAD + f'{define}\nexports.f = () => {target}.default("/api/x");\n'
+    scan = scan_tree({**DEFAULT_LIB, "lib/own.js": body}, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert scan.paths("lib/own.js", body.count("\n")) == ["/api/x"]
+
+
+@pytest.mark.parametrize("own", ["exports", "module.exports"])
+def test_a_files_write_and_read_of_its_own_default_add_no_diagnostic(scan_tree, own: str) -> None:
+    body = OWN_HEAD + f"{own}.default = requestJson;\nregister({own}.default);\n"
+    scan = scan_tree({**DEFAULT_LIB, "lib/own.js": body}, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    reported = [
+        (p.line, "client_reference_not_called" in p.message) for p in scan.problems if p.file == "frontend/lib/own.js"
+    ]
+    assert reported == [(2, True)]
+
+
+def test_a_name_destructured_from_the_files_own_exports_that_nothing_lists_is_reported(scan_tree) -> None:
+    body = 'Object.assign(exports, require("./request-json.js"));\nconst { requestJson } = exports;\nrequestJson("/api/x");\n'
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/own.js": body}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _rows_and_reported_lines(scan, "lib/own.js") == ([], [3])
+
+
+def test_a_write_to_one_functions_module_leaves_anothers_row(scan_tree) -> None:
+    body = 'function f{n}(other) {{\n  const m = require("../lib/own.js");\n{write}  m.requestJson("/api/{n}");\n}}\n'
+    own = OWN_HEAD + "exports.requestJson = requestJson;\n"
+    use = body.format(n=1, write="  m.requestJson = other;\n") + body.format(n=2, write="") + "module.exports = {};\n"
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/own.js": own, "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    rows, reported = _rows_and_reported_lines(scan)
+    assert rows == [8]
+    assert 4 in reported
+
+
+@pytest.mark.parametrize(
+    ("use", "reported"),
+    [
+        ("{read};\n", False),
+        ("if ({read}) {{}}\n", False),
+        ('const has = !{read} || typeof {read} === "function";\n', False),
+        ("const same = {read} === null ? 1 : 2;\n", False),
+        ("register({read});\n", True),
+        ("module.exports = {read};\n", True),
+        ("const size = {read}.length;\n", True),
+    ],
+)
+def test_an_unreadable_default_is_reported_only_where_it_goes_somewhere(scan_tree, use: str, reported: bool) -> None:
+    line = use.format(read='require("../lib/cfg.js").default')
+    tree = {**DEFAULT_LIB, "lib/cfg.js": 'module.exports = require("some-preset");\n', "app/use.js": line}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _rows_and_reported_lines(scan) == ([], [1] if reported else [])
+
+
+@pytest.mark.parametrize(
+    "define",
+    [
+        "exports = module.exports = { requestJson };\nexports.requestJson = (u) => u;",
+        "exports.requestJson = requestJson;\nexports.requestJson = (u) => u;",
+        "exports.requestJson = requestJson;\ndelete module.exports.requestJson;",
+    ],
+)
+def test_a_module_calling_an_export_it_rewrote_is_reported(scan_tree, define: str) -> None:
+    body = f'{define}\nexports.f = () => exports.requestJson("/api/x");\n'
+    rows, reported = _rows_and_reported_lines(_own_scan(scan_tree, body), "lib/own.js")
+    assert rows == []
+    assert body.count("\n") + 1 in reported
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "import h from lib/x.js;\nexport default h;\n",
+        "import h from ./lib/x;\nexport default h;\n",
+        "import h from a.b;\nexport default h;\n",
+        "export { default } from a.b;\n",
+    ],
+)
+def test_a_specifier_without_quotes_costs_no_other_file(scan_tree, use: str) -> None:
+    ok = 'import q from "../lib/rj.js";\nexport const f = () => q("/api/x");\n'
+    scan = scan_tree({**DEFAULT_LIB, "app/use.js": use, "app/ok.js": ok}, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert scan.paths("app/ok.js", 2) == ["/api/x"]
+    assert [p for p in scan.problems if p.file == "frontend/app/ok.js"] == []
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "const pkg = { exports: [] };",
+        "const { exports: listed } = pkg;",
+        "[1].map((module) => ({ value: module }));",
+        "function load(module) {\n  return module.exports;\n}",
+        "for (const x of []) {\n  const exports = {};\n  exports.requestJson = x;\n}",
+    ],
+)
+def test_a_name_that_is_not_the_commonjs_one_leaves_the_exports_readable(scan_tree, other: str) -> None:
+    api = f"{OWN_HEAD}{other}\nmodule.exports = {{ requestJson }};\n"
+    use = 'const c = require("../lib/own.js");\nexport const f = () => c.requestJson("/api/x");\n'
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/own.js": api, "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert scan.paths("app/use.js", 2) == ["/api/x"]
+    assert _rows_and_reported_lines(scan)[1] == []
+
+
+@pytest.mark.parametrize(
+    "exports",
+    [
+        "module.exports = { requestJson: (u) => u };\n",
+        "module.exports = ({ requestJson: function (u) { return u; } });\n",
+        "module.exports = {\n  requestJson(u) {\n    return u;\n  },\n};\n",
+        "module.exports = { 1: 2, other: 3 };\n",
+    ],
+)
+def test_a_function_of_its_own_under_a_clients_name_is_no_client(scan_tree, exports: str) -> None:
+    use = 'const c = require("../lib/own.js");\nexport const f = () => c.requestJson("/api/x");\n'
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/own.js": exports, "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _rows_and_reported_lines(scan) == ([], [])
+
+
+def test_a_function_written_in_a_clients_own_module_may_be_the_client(scan_tree) -> None:
+    spec = ClientSpec(kind="call", module="frontend/lib/own.js", export="requestJson", url_arg=0)
+    use = 'const c = require("../lib/own.js");\nexport const f = () => c.requestJson("/api/x");\n'
+    tree = {
+        "lib/request-json.js": ALIAS_REQUEST_JSON,
+        "lib/own.js": "module.exports = { requestJson: (u) => fetch(u) };\n",
+        "app/use.js": use,
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(*ALIAS_CLIENTS, spec)))
+    assert _rows_and_reported_lines(scan) == ([], [2])
+
+
+def test_a_write_to_a_property_of_the_client_leaves_the_row(scan_tree) -> None:
+    use = 'const c = require("../lib/api.js");\nc.requestJson.displayName = "x";\nexport const f = () => c.requestJson("/api/x");\n'
+    scan = _member_scan(scan_tree, use)
+    assert _outcomes(scan, "app/use.js", 3) == (["/api/x"], 0)
+
+
+@pytest.mark.parametrize(
+    ("reexport", "use"),
+    [
+        (
+            'import h from "@holder";\nexport default h;\n',
+            'import q from "../lib/re.js";\nexport const f = () => register(q);\n',
+        ),
+        (
+            'import h from "@holder";\nexport { h as default };\n',
+            'import q from "../lib/re.js";\nexport const f = () => register(q);\n',
+        ),
+        (
+            'import h from "@holder";\nexport { h as k };\n',
+            'import { k } from "../lib/re.js";\nexport const f = () => register(k);\n',
+        ),
+    ],
+)
+def test_an_aliased_default_imported_and_exported_again_is_followed(scan_tree, reexport: str, use: str) -> None:
+    tree = {
+        **DEFAULT_LIB,
+        "tsconfig.json": ALIASED_TSCONFIG,
+        "lib/hold.js": 'const local = await import("./rj.js");\nexport default local;\n',
+        "lib/re.js": reexport,
+        "app/use.js": use,
+    }
+    scan = scan_tree(tree, replace(FRONTEND, clients=ALIAS_CLIENTS))
+    assert _outcomes(scan, "app/use.js", 2)[1] == 1
+
+
 def test_a_declared_package_name_shared_with_a_base_url_file_is_still_resolved(scan_tree) -> None:
     tree = {
         **DEFAULT_LIB,

@@ -1,0 +1,213 @@
+bare-function import-default call
+esm create default
+esm create destructured
+esm create destructured define-unrelated
+esm create destructured property-of-client
+esm create destructured prototype
+esm create destructured-default
+esm create held
+esm create held-default
+esm create member
+esm create member define-unrelated
+esm create member property-of-client
+esm create member prototype
+esm create-renamed default
+esm create-renamed destructured
+esm create-renamed destructured-default
+esm create-renamed held
+esm create-renamed held-default
+esm create-renamed member
+esm import default
+esm import destructured
+esm import destructured property-of-client
+esm import destructured prototype
+esm import destructured-default
+esm import held
+esm import held-default
+esm import member
+esm import member property-of-client
+esm import member prototype
+esm import-default call
+esm import-named call
+esm namespace default
+esm namespace destructured
+esm namespace destructured-default
+esm namespace held
+esm namespace held-default
+esm namespace holder
+esm namespace member
+esm require default
+esm require destructured
+esm require destructured assigned-unrelated
+esm require destructured define-unrelated
+esm require destructured property-of-client
+esm require destructured prototype
+esm require destructured-default
+esm require held
+esm require held-default
+esm require holder
+esm require member
+esm require member assigned-unrelated
+esm require member define-unrelated
+esm require member property-of-client
+esm require member prototype
+esm-default import default
+esm-default import destructured-default
+esm-default import held-default
+esm-default import-default call
+esm-default namespace default
+esm-default namespace destructured-default
+esm-default namespace held-default
+esm-default require default
+esm-default require destructured-default
+esm-default require held-default
+exports-members create destructured assign-unrelated
+exports-members create destructured assigned-unrelated
+exports-members create destructured define-unrelated
+exports-members create destructured property-of-client
+exports-members create destructured prototype
+exports-members create member assign-closure-unrelated
+exports-members create member assign-unrelated
+exports-members create member assigned-unrelated
+exports-members create member define-unrelated
+exports-members create member property-of-client
+exports-members create member prototype
+exports-members import destructured
+exports-members import destructured property-of-client
+exports-members import destructured prototype
+exports-members import held
+exports-members import member
+exports-members import member property-of-client
+exports-members import member prototype
+exports-members import-named call
+exports-members namespace destructured
+exports-members namespace held
+exports-members namespace holder
+exports-members namespace member
+exports-members require default
+exports-members require destructured
+exports-members require destructured assign-unrelated
+exports-members require destructured assigned-unrelated
+exports-members require destructured define-unrelated
+exports-members require destructured property-of-client
+exports-members require destructured prototype
+exports-members require destructured-default
+exports-members require held
+exports-members require held-default
+exports-members require holder
+exports-members require member
+exports-members require member assign-closure-unrelated
+exports-members require member assign-unrelated
+exports-members require member assigned-unrelated
+exports-members require member define-unrelated
+exports-members require member property-of-client
+exports-members require member prototype
+iife import-named call
+iife namespace held
+iife namespace holder
+iife namespace member
+iife require destructured
+iife require held
+iife require holder
+iife require member
+instance-esm import instance-default
+instance-esm import instance-destructured-default
+instance-esm import instance-member
+instance-esm import-default instance-direct
+instance-esm namespace instance-default
+instance-esm namespace instance-destructured-default
+instance-esm namespace instance-member
+instance-esm require instance-default
+instance-esm require instance-destructured-default
+instance-esm require instance-member
+instance-literal namespace instance-member
+instance-literal require instance-member
+instance-members import instance-member
+instance-members import-default instance-default
+instance-members namespace instance-member
+instance-members require instance-default
+instance-members require instance-destructured-default
+instance-members require instance-member
+literal create destructured
+literal create held
+literal create member assign-closure-unrelated
+literal create member assign-unrelated
+literal create member assigned-unrelated
+literal create member define-unrelated
+literal create member property-of-client
+literal create member prototype
+literal create-renamed destructured
+literal create-renamed held
+literal import-named call
+literal namespace held
+literal namespace holder
+literal namespace member
+literal require destructured
+literal require held
+literal require holder
+literal require member
+literal require member assign-closure-unrelated
+literal require member assign-unrelated
+literal require member assigned-unrelated
+literal require member define-unrelated
+literal require member property-of-client
+literal require member prototype
+reexport-member import destructured
+reexport-member import held
+reexport-member import member
+reexport-member namespace destructured
+reexport-member namespace held
+reexport-member namespace member
+reexport-member require default
+reexport-member require destructured
+reexport-member require destructured-default
+reexport-member require held
+reexport-member require held-default
+reexport-member require member
+self-crossed alias member
+self-crossed import member
+self-crossed require member
+self-exports alias member
+self-exports import member
+self-exports require member
+self-module alias member
+self-module import member
+self-module require member
+self-tsc alias member
+self-tsc import member
+self-tsc require member
+spread import-named call
+spread namespace held
+spread namespace holder
+spread namespace member
+spread require destructured
+spread require held
+spread require holder
+spread require member
+spread-beside import-named call
+spread-beside namespace held
+spread-beside namespace holder
+spread-beside namespace member
+spread-beside require destructured
+spread-beside require held
+spread-beside require holder
+spread-beside require member
+whole create destructured
+whole create held
+whole create member define-unrelated
+whole create member property-of-client
+whole create member prototype
+whole create-renamed destructured
+whole create-renamed held
+whole import-named call
+whole namespace held
+whole namespace holder
+whole namespace member
+whole require destructured
+whole require held
+whole require holder
+whole require member
+whole require member assigned-unrelated
+whole require member define-unrelated
+whole require member property-of-client
+whole require member prototype
