@@ -297,8 +297,6 @@ class RoutesAnalyzer {
     this.writtenCache = new WeakMap(); // one name's writes in a file -> writtenByDeclaration
     this.dynamicScopeFiles = new WeakMap(); // source file -> whether it has a direct `eval` or a `with`
     this.defaultClientCache = new WeakMap(); // clientNames set -> whether a module's default is a client
-    this.writeAnswers = new WeakMap(); // clientNames set -> export -> depth -> writesClient
-    this.valuesRead = null; // the exports the question writesClient is answering has read -> the depth it read each at
     this.failedFiles = new Set(); // files already reported by perFile
     this.baseClientFns = new Set(); // functions of the configured clients, while wrappers are proposed
     this.shiftedSpecs = new Map(); // global spec -> the spec of its `.call(thisArg, ...)`
@@ -1235,8 +1233,7 @@ class RoutesAnalyzer {
     const last = literal.properties[keys.lastIndexOf(name)];
     if (!last) return null;
     const value = ts.isPropertyAssignment(last) ? unwrap(ts, last.initializer) : last;
-    const readable = ts.isMethodDeclaration(value) || ts.isArrowFunction(value) || ts.isFunctionExpression(value);
-    return readable && !this.clientModules.has(sf.fileName) ? null : UNRESOLVED;
+    return isFunctionValue(ts, value) && !this.clientModules.has(sf.fileName) ? null : UNRESOLVED;
   }
 
   // The keys an object literal writes, null for what cannot be read: a spread, a computed key, or a value that is no literal.
@@ -1249,11 +1246,13 @@ class RoutesAnalyzer {
 
   // The client a symbol (through aliases) declares, or holds as a destructured binding or a const alias; null when none.
   async clientOfSymbol(sym, depth = 0) {
-    // An export its own file also sets to `undefined`, other than as a placeholder, may be gone. That matters only
-    // where one of its values is a client.
+    // An export its own file also sets to `undefined`, other than as a placeholder, may be gone. That matters unless
+    // every value written to it is plainly the file's own.
     const defined = sym ? await sym.declarationNodes() : [];
-    if (defined[0] && this.ts.isBinaryExpression(defined[0]) && this.fileFacts(defined[0].getSourceFile()).unset.has(sym.name)) {
-      if (await this.writesClient(sym, defined, depth)) return UNRESOLVED;
+    const first = defined[0];
+    const own = first && this.ts.isBinaryExpression(first) ? this.accessPath(first.left) : null;
+    if (own && this.ownExportPath(own)?.length === 1 && this.fileFacts(first.getSourceFile()).unset.has(sym.name)) {
+      if (!(await this.writesOnlyOwnValues(defined.filter((d) => this.ts.isBinaryExpression(d))))) return UNRESOLVED;
     }
     const target = sym && (await this.resolveAlias(sym));
     const decls = target ? await target.declarationNodes() : [];
@@ -1271,36 +1270,27 @@ class RoutesAnalyzer {
     return null;
   }
 
-  // Whether a value written to the export `sym` is a client. Exports can read each other, and every site that names
-  // one asks: a question reads an export's values once (again only with more depth left), and its answer is kept for
-  // the client names it was asked under. The state is shared, since the helper asks one question at a time.
-  async writesClient(sym, writes, depth) {
-    const outermost = !this.valuesRead;
-    let answers = null;
-    if (outermost) {
-      if (!this.writeAnswers.has(this.clientNames)) this.writeAnswers.set(this.clientNames, new Map());
-      const bySym = this.writeAnswers.get(this.clientNames);
-      if (!bySym.has(sym)) bySym.set(sym, []);
-      answers = bySym.get(sym);
-      if (answers[depth] !== undefined) return answers[depth];
-      this.valuesRead = new Map();
+  // Whether every write to an export is plainly the file's own value, so that taking it fetches nothing: a function,
+  // class, literal, object or array written there, or a name the file declares as a function or class, or as a const
+  // holding one. Nothing else is followed. In a client's own module any of these may be the client.
+  async writesOnlyOwnValues(writes) {
+    const ts = this.ts;
+    const literals = [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword];
+    const isData = (v) =>
+      literals.includes(v.kind) || ts.isLiteralExpression(v) || ts.isObjectLiteralExpression(v) || ts.isArrayLiteralExpression(v);
+    const isCode = (v) => isFunctionValue(ts, v) || ts.isFunctionDeclaration(v) || ts.isClassDeclaration(v) || ts.isClassExpression(v);
+    for (const write of writes) {
+      const sf = write.getSourceFile();
+      if (this.clientModules.has(sf.fileName) || this.clientByDecl.has(write)) return false;
+      const value = assignedValue(ts, write.right);
+      if (isUndefinedValue(ts, value)) continue;
+      if (ts.isIdentifier(value)) {
+        const decl = await this.rawDeclOf(value);
+        if (!decl || decl.getSourceFile() !== sf || this.clientByDecl.has(decl)) return false;
+        if (!isCode(this.isConstDeclaration(decl) && decl.initializer ? unwrap(ts, decl.initializer) : decl)) return false;
+      } else if (!(isCode(value) || isData(value))) return false;
     }
-    try {
-      let found = false;
-      if (!(this.valuesRead.get(sym) <= depth)) {
-        this.valuesRead.set(sym, depth);
-        for (const d of writes) {
-          if (this.ts.isBinaryExpression(d) && (await this.clientOf(d.right, depth + 1))) {
-            found = true;
-            break;
-          }
-        }
-      }
-      if (answers) answers[depth] = found;
-      return found;
-    } finally {
-      if (outermost) this.valuesRead = null;
-    }
+    return true;
   }
 
   // clientOfDecls, and a CommonJS `module.exports = { apiJson }` too, which exports the function through a property
@@ -5569,23 +5559,23 @@ function isUndefinedValue(ts, expr) {
   return expr.kind === ts.SyntaxKind.VoidExpression || (ts.isIdentifier(expr) && expr.text === "undefined");
 }
 
-const topLevels = new WeakMap(); // each part of `a = (b = v), c` -> whether the whole is a statement of its file
-
-// Whether `node` is, through any parentheses, chain or comma list around it, a whole statement of its file or what one
-// declares (`let api = exports.api = void 0`, as Babel writes a namespace). An operand of `&&` or `||` is a branch.
-function isTopLevel(ts, node) {
-  const parts = [node];
-  const joins = (p) =>
-    ts.isParenthesizedExpression(p) ||
-    (ts.isBinaryExpression(p) && (p.operatorToken.kind === ts.SyntaxKind.EqualsToken || p.operatorToken.kind === ts.SyntaxKind.CommaToken));
-  while (!topLevels.has(node) && joins(node.parent)) parts.push((node = node.parent));
-  let found = topLevels.get(node);
-  if (found === undefined) {
-    const statement = ts.isVariableDeclaration(node.parent) ? node.parent.parent.parent : node.parent;
-    found = (ts.isExpressionStatement(statement) || ts.isVariableStatement(statement)) && ts.isSourceFile(statement.parent);
+// Whether the assignment `a`, through any parentheses and binary expressions around it, is a whole statement of its file
+// or what one declares (`let api = exports.api = void 0`, as Babel writes a namespace). An operand of `&&`, `||` or `??`,
+// which takes an assignment only in parentheses, is a branch.
+function isTopLevel(ts, a) {
+  const K = ts.SyntaxKind;
+  const branches = [K.AmpersandAmpersandToken, K.BarBarToken, K.QuestionQuestionToken];
+  let node = a;
+  while (ts.isBinaryExpression(node.parent) || ts.isParenthesizedExpression(node.parent)) {
+    if (ts.isParenthesizedExpression(node) && ts.isBinaryExpression(node.parent) && branches.includes(node.parent.operatorToken.kind)) return false;
+    node = node.parent;
   }
-  for (const part of parts) topLevels.set(part, found);
-  return found;
+  const statement = ts.isVariableDeclaration(node.parent) ? node.parent.parent.parent : node.parent;
+  return (ts.isExpressionStatement(statement) || ts.isVariableStatement(statement)) && ts.isSourceFile(statement.parent);
+}
+
+function isFunctionValue(ts, node) {
+  return ts.isMethodDeclaration(node) || ts.isArrowFunction(node) || ts.isFunctionExpression(node);
 }
 
 // Whether two written keys may name one member: a key that cannot be read is null and may name any.
