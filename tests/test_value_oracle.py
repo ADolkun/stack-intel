@@ -56,12 +56,162 @@ CHANGING_CLIENTS = {
     "putUrl": '  arguments[0] = "/api/other";\n  return fetch(url, init);',
     "putDeclared": '  init.method = "PUT";\n  return fetch(url, init);',
     "putDeclaredCopy": '  return fetch(url, { ...init, method: "PUT" });',
+    # Copies and literals spelled another way.
+    "putObjCopy": '  return fetch(url, Object.assign({}, init, { method: "PUT" }));',
+    "putObjUnder": '  return fetch(url, Object.assign({ method: "PUT" }, init));',
+    "putLet": '  let o = { ...init, method: "PUT" };\n  return fetch(url, o);',
+    "putCopyCallee": "  const o = { ...init };\n  force(o);\n  return fetch(url, o);",
+    "putSpread": '  return fetch(url, { ...init, ...{ method: "PUT" } });',
+    "putMaybe": '  return fetch(url, { ...init, ...(init?.headers ? { method: "PUT" } : {}) });',
+    "putRest": '  const { method, ...rest } = init || {};\n  return fetch(url, { ...rest, method: "PUT" });',
+    "putDrop": "  const { method, ...rest } = init || {};\n  return fetch(url, rest);",
+    "putBack": '  const { method = "GET", ...rest } = init || {};\n  return fetch(url, { ...rest, method });',
+    "putAliasChain": "  const o = init;\n  return putForced(url, o);",
+    # A literal where the caller gives no init.
+    "putOr": '  return fetch(url, init || { method: "PUT" });',
+    "putGiven": '  if (!init) init = { method: "PUT" };\n  return fetch(url, init);',
+    "putParam": "  return fetch(url, init);",
+    "putReplaced": '  init = { method: "PUT" };\n  return fetch(url, init);',
+    # The method passed on, normalised.
+    "putNormal": '  return fetch(url, { ...init, method: (init?.method || "GET").toUpperCase() });',
+    "putShort": '  const method = (init?.method ?? "GET").toUpperCase();\n  return fetch(url, { ...init, method });',
+    "putHelper": '  init = init || {};\n  init.method = upper(init.method || "GET");\n  return fetch(url, init);',
+    "putHelperCopy": "  return fetch(url, { ...init, method: upper(init?.method) });",
+    "putHelperForced": "  init.method = pick(init.method);\n  return fetch(url, init);",
+    "putIfBody": '  init = init || {};\n  if (init.body && !init.method) init.method = "POST";\n  return fetch(url, init);',
+    "putBodyFirst": """  init.body = "{}";\n  if (init.body && !init.method) init.method = "PUT";\n  return fetch(url, init);""",
+    "putAgain": '  let o = { ...init };\n  o = { ...o, method: "PUT" };\n  return fetch(url, o);',
+    "putLater": '  let o;\n  o = { ...init, method: "PUT" };\n  return fetch(url, o);',
+    "putKeptLet": "  let o = { ...init };\n  o = { ...o, headers: {} };\n  return fetch(url, o);",
+    # The rest of the init.
+    "putSkip": "  const { skipAuth, ...rest } = init || {};\n  return fetch(url, { ...rest });",
+    "putParamRest": "  return fetch(url, { ...rest });",
+    "putRestSet": '  const { skipAuth, ...rest } = init || {};\n  rest.method = "PUT";\n  return fetch(url, { ...rest });',
+    "putRestOver": (
+        '  const { skipAuth, ...rest } = init || {};\n  Object.assign(rest, { method: "PUT" });\n  return fetch(url, rest);'
+    ),
+    "putRestHanded": "  const { skipAuth, ...rest } = init || {};\n  force(rest);\n  return fetch(url, rest);",
+    # Two clients that call each other.
+    "putPing": "  if (init?.again) return putPong(url, init);\n  return fetch(url, init);",
+    "putPong": '  if (init?.never) return putPing(url, init);\n  return fetch(url, { ...init, method: "PUT" });',
 }
+# Each requests with an init of its own, or changes the one it is handed only for some callers. Callers give a body too.
+BUILT_CLIENTS = {
+    # A new init.
+    "putNew": '  return fetch(url, { method: "PUT", headers: init?.headers });',
+    "getNew": '  return fetch(url, { method: "GET", headers: init?.headers });',
+    "passNew": "  return fetch(url, { method: init?.method, headers: init?.headers });",
+    "passOr": '  return fetch(url, { method: init?.method || "GET" });',
+    "passTaken": '  const { method = "GET", headers } = init || {};\n  return fetch(url, { method, headers });',
+    "dropNew": "  return fetch(url, { headers: init?.headers });",
+    "dropTaken": "  const { headers } = init || {};\n  return fetch(url, { headers });",
+    "dropBare": "  return fetch(url);",
+    "putTaken": '  const { headers } = init || {};\n  return fetch(url, { method: "PUT", headers });',
+    "putBuilt": '  const options = { method: "PUT", headers: init?.headers };\n  return fetch(url, options);',
+    "putBuiltLater": """  const options = { headers: {} };\n  options.method = "PUT";\n  return fetch(url, options);""",
+    "passBuilt": (
+        "  const options = { headers: {} };\n  if (init?.method) options.method = init.method;\n  return fetch(url, options);"
+    ),
+    "passOnto": "  const options = {};\n  Object.assign(options, init);\n  return fetch(url, options);",
+    "passDefaulted": (
+        '  const options = { method: "GET", headers: {} };\n'
+        "  if (init?.method) options.method = init.method;\n  return fetch(url, options);"
+    ),
+    "passFilled": (
+        '  const options = { method: init?.method || "GET" };\n'
+        "  if (init?.body) options.body = init.body;\n  return fetch(url, options);"
+    ),
+    "bodyBuilt": (
+        '  const options = { method: init?.method ?? "GET" };\n'
+        '  if (init?.body) options.method = "POST";\n  return fetch(url, options);'
+    ),
+    "bodyPicked": '  return fetch(url, { method: init?.body ? "POST" : "GET" });',
+    "passLet": ('  let method = "GET";\n  if (init?.method) method = init.method;\n  return fetch(url, { method });'),
+    "passLetLate": (
+        '  let method = init?.method;\n  method ??= "GET";\n  method = method.toUpperCase();\n'
+        "  return fetch(url, { method });"
+    ),
+    "bodyLet": (
+        '  let { method = "GET" } = init || {};\n  if (init?.body) method = "POST";\n  return fetch(url, { method });'
+    ),
+    "passAnd": '  return fetch(url, { method: (init && init.method) || "GET" });',
+    "passAndUpper": '  return fetch(url, { method: (init?.method && init.method.toUpperCase()) || "GET" });',
+    "bodyRest": (
+        "  const { body, ...rest } = init || {};\n"
+        '  return fetch(url, { ...rest, method: body ? "POST" : rest.method, body });'
+    ),
+    "passLater": "  let options;\n  options = { method: init?.method };\n  return fetch(url, options);",
+    "putLaterNew": '  let options = { headers: {} };\n  options = { method: "PUT" };\n  return fetch(url, options);',
+    "getVerb": "  return http.get(url);",
+    "unlessGiven": "  if (!init) return fetch(url);\n  return fetch(url, init);",
+    # `arguments` handed on.
+    "putArgsHanded": "  forceAll(arguments);\n  return fetch(url, init);",
+    "passApplied": "  return fetch.apply(this, arguments);",
+    "passSpreadOn": "  return fetch(...arguments);",
+    # A one-return helper makes the init.
+    "putWrapped": "  return fetch(url, withPut(init));",
+    "putRemade": "  return fetch(url, remade(init));",
+    "putNamed": '  return fetch(url, withMethod(init, "PUT"));',
+    "putByHelper": "  return fetch(url, written(init));",
+    "passWrapped": "  return fetch(url, withAccept(init));",
+    "putMerged": '  return fetch(url, merge(init, { method: "PUT" }));',
+    "passMerged": '  return fetch(url, merge({ method: "GET" }, init));',
+    "passUnder": '  const defaults = { method: "GET" };\n  return fetch(url, { ...defaults, ...init });',
+    "passRemade": "  return fetch(url, same(init));",
+    # A method only where the caller's is missing, or asks for more.
+    "fillEither": '  return fetch(url, init?.method ? init : { ...init, method: "GET" });',
+    "fillIf": '  if (!init?.method) return fetch(url, { ...init, method: "GET" });\n  return fetch(url, init);',
+    "bodyIf": '  if (init?.body) return fetch(url, { ...init, method: "POST" });\n  return fetch(url, init);',
+    "bodyEither": '  return fetch(url, init?.body ? { ...init, method: "POST" } : init);',
+    "bodyAssigned": '  if (init?.body) init = { ...init, method: "POST" };\n  return fetch(url, init);',
+    "bodyWritten": '  if (init?.body) init.method = "POST";\n  return fetch(url, init);',
+    # A preflight beside the request, and a client that only sends one.
+    "probeCopy": '  await fetch(url, { ...init, method: "HEAD" });\n  return fetch(url, init);',
+    "probeNew": '  await fetch(url, { method: "HEAD" });\n  return fetch(url, init);',
+    "headOnly": '  return fetch(url, { ...init, method: "HEAD" });',
+}
+CHANGING_CLIENTS |= BUILT_CLIENTS
+# The requests beside a client's own, which no caller's row states.
+ASIDE = {"probeCopy": frozenset({"HEAD"}), "probeNew": frozenset({"HEAD"}), "optProbe": frozenset({"HEAD"})}
+FORCE = 'const force = (o) => {\n  o.method = "PUT";\n};\n'
 CLIENT_HEADS = {
-    "putCallee": 'const force = (o) => {\n  o.method = "PUT";\n};\n',
+    "putCallee": FORCE,
+    "putCopyCallee": FORCE,
+    "putRestHanded": FORCE,
     "putChain": 'import { putForced } from "./putForced.js";\n',
+    "putAliasChain": 'import { putForced } from "./putForced.js";\n',
+    "putHelper": "const upper = (m) => m.toUpperCase();\n",
+    "putHelperCopy": 'function upper(m = "GET") {\n  return m.toUpperCase();\n}\n',
+    "putHelperForced": 'const pick = () => "PUT";\n',
+    "putPing": 'import { putPong } from "./putPong.js";\n',
+    "putPong": 'import { putPing } from "./putPing.js";\n',
+    "getVerb": 'import { http } from "./http.js";\n',
+    "putArgsHanded": 'const forceAll = (all) => {\n  all[1].method = "PUT";\n};\n',
+    "putWrapped": 'const withPut = (o) => ({ ...o, method: "PUT" });\n',
+    "putRemade": 'const remade = (o) => ({ method: "PUT", headers: o?.headers });\n',
+    "putNamed": "const withMethod = (o, m) => ({ ...o, method: m });\n",
+    "putByHelper": 'function written(o = {}) {\n  o.method = "PUT";\n  return o;\n}\n',
+    "passWrapped": 'const withAccept = (o) => ({ ...o, headers: { ...o?.headers, a: "1" } });\n',
+    "putMerged": "const merge = (a, b) => ({ ...a, ...b });\n",
+    "passMerged": "const merge = (a, b) => ({ ...a, ...b });\n",
+    "passRemade": "const same = (o) => ({ method: o?.method, headers: o?.headers });\n",
 }
+ASYNC_CLIENTS = ("probeCopy", "probeNew")
+CLIENT_PARAMS = {"putParam": 'url, init = { method: "PUT" }', "putParamRest": "url, { skipAuth, ...rest } = {}"}
 DECLARED_DEFAULTS = {"putDeclared": "PUT", "putDeclaredCopy": "PUT"}
+
+OPTION_CLIENTS = {
+    "optPut": '  options.method = "PUT";\n  return fetch(options.url, options);',
+    "optCopy": '  return fetch(options.url, { ...options, method: "PUT" });',
+    "optLate": '  return fetch(options.url, { method: "PUT", ...options });',
+    "optSame": "  return fetch(options.url, options);",
+    "optNormal": '  return fetch(options.url, { ...options, method: (options.method || "GET").toUpperCase() });',
+    "optPass": '  return fetch(options.url, { method: options.method ?? "GET" });',
+    "optNew": '  return fetch(options.url, { method: "PUT", headers: options.headers });',
+    "optDrop": "  return fetch(options.url, { headers: options.headers });",
+    "optBody": '  return fetch(options.url, options.body ? { ...options, method: "POST" } : options);',
+    "optProbe": '  await fetch(options.url, { ...options, method: "HEAD" });\n  return fetch(options.url, options);',
+}
 
 LIBRARY = {
     "package.json": "{}\n",
@@ -71,9 +221,20 @@ LIBRARY = {
     "lib/patched-http.js": "export const patched = { get: (url) => fetch(url) };\n",
     "lib/download.js": "export function download(options) {\n  const { url } = options;\n  return fetch(url);\n}\n",
     "lib/send.js": "export function send(options) {\n  return fetch(options.url, { method: options.method });\n}\n",
+    "lib/putter.js": "export class Putter {\n  send(url, init) {\n"
+    '    return fetch(url, { ...init, method: "PUT" });\n  }\n}\n',
+    "lib/putting.js": 'export const putting = { request: (o) => fetch(o.url, { ...o, method: "PUT" }) };\n',
+    "lib/marking.js": "export const marking = {\n  request(o) {\n"
+    '    o.method = "PUT";\n    return fetch(o.url, o);\n  },\n};\n',
     **{
-        f"lib/{name}.js": CLIENT_HEADS.get(name, "") + f"export function {name}(url, init) {{\n{body}\n}}\n"
+        f"lib/{name}.js": CLIENT_HEADS.get(name, "")
+        + f"export {'async ' if name in ASYNC_CLIENTS else ''}function {name}"
+        + f"({CLIENT_PARAMS.get(name, 'url, init')}) {{\n{body}\n}}\n"
         for name, body in CHANGING_CLIENTS.items()
+    },
+    **{
+        f"lib/{name}.js": f"export {'async ' if name == 'optProbe' else ''}function {name}(options) {{\n{body}\n}}\n"
+        for name, body in OPTION_CLIENTS.items()
     },
 }
 CLIENTS = (
@@ -101,6 +262,20 @@ CLIENTS = (
         )
         for name in CHANGING_CLIENTS
     ),
+    *(
+        ClientSpec(
+            kind="options",
+            module=f"frontend/lib/{name}.js",
+            export=name,
+            options_arg=0,
+            url_property="url",
+            method_property="method",
+        )
+        for name in OPTION_CLIENTS
+    ),
+    ClientSpec(kind="method", module="frontend/lib/putter.js", export="Putter", member="send", url_arg=0, init_arg=1),
+    ClientSpec(kind="instance", module="frontend/lib/putting.js", export="putting", base_path=""),
+    ClientSpec(kind="instance", module="frontend/lib/marking.js", export="marking", base_path=""),
 )
 
 
@@ -112,6 +287,7 @@ class Case:
     files: dict[str, str]
     kept: bool = False
     requests: bool = True
+    aside: frozenset[str] = frozenset()
 
 
 def esm(body: str) -> str:
@@ -398,24 +574,146 @@ PARAMS = [
     ),
 ]
 
-CLIENT_CALLS = [
-    replace(
-        use(
-            f"client {name} {caller}",
-            f'import {{ {name} }} from "../../lib/{name}.js";\n/*call*/{name}("/api/x", {init});',
+# Callers that give no init, of the clients that take one as optional.
+NO_INIT = (
+    "putAssign",
+    "putForced",
+    "putLate",
+    "putChain",
+    "putFresh",
+    "putDefault",
+    "putDeclaredCopy",
+    "putObjCopy",
+    "putObjUnder",
+    "putRest",
+    "putDrop",
+    "putBack",
+    "putOr",
+    "putGiven",
+    "putParam",
+    "putReplaced",
+    "putNormal",
+    "putShort",
+    "putHelper",
+    "putHelperCopy",
+    "putIfBody",
+    "putSkip",
+    "putParamRest",
+    "putPing",
+    "putPong",
+    *(name for name in BUILT_CLIENTS if name != "putArgsHanded"),
+)
+CLIENT_CALLERS = {"headers": "{ headers: {} }", "method": '{ method: "DELETE" }'}
+# The calls whose row must stay exact: the client passes what the caller gives.
+UNCHANGED = {
+    *product(
+        (
+            "putDefault",
+            "putHeaders",
+            "putFill",
+            "putFresh",
+            "putNested",
+            "putUrl",
+            "putNormal",
+            "putShort",
+            "putHelper",
         ),
-        kept=(name, caller)
-        in {
-            *product(("putDefault", "putHeaders", "putFill", "putFresh", "putNested", "putUrl"), ("headers", "method")),
-            ("putDeclared", "headers"),
-            ("putDeclaredCopy", "headers"),
-            ("putLate", "method"),
-        },
-    )
-    for name, (caller, init) in product(
-        CHANGING_CLIENTS, {"headers": "{ headers: {} }", "method": '{ method: "DELETE" }'}.items()
-    )
-]
+        ("headers", "method"),
+    ),
+    *product(("putHelperCopy", "putBack", "putKeptLet"), ("headers", "method")),
+    *product(("putSkip", "putParamRest"), ("headers", "method", "none")),
+    *product(("putDefault", "putFresh", "putNormal", "putShort", "putHelper", "putHelperCopy", "putBack"), ("none",)),
+    ("putDeclared", "headers"),
+    *product(("putDeclaredCopy",), ("headers", "none")),
+    *product(("putOr", "putGiven", "putParam"), ("headers", "method")),
+    ("putLate", "method"),
+    ("putObjUnder", "method"),
+    ("putIfBody", "headers"),
+    ("putIfBody", "method"),
+    ("putIfBody", "none"),
+    ("putIfNone", "method"),
+    ("putBodyFirst", "method"),
+    *product(
+        (
+            "passNew",
+            "passOr",
+            "passTaken",
+            "passBuilt",
+            "passDefaulted",
+            "passLet",
+            "passLetLate",
+            "passAnd",
+            "passAndUpper",
+            "passLater",
+            "passFilled",
+            "passOnto",
+            "unlessGiven",
+            "passApplied",
+            "passSpreadOn",
+            "passWrapped",
+            "passMerged",
+            "passUnder",
+            "passRemade",
+            "fillEither",
+            "fillIf",
+            "probeCopy",
+            "probeNew",
+        ),
+        ("headers", "method", "none", "body"),
+    ),
+    *product(("getNew", "dropNew", "dropTaken", "dropBare", "getVerb"), ("headers", "none", "body")),
+    *product(
+        ("bodyIf", "bodyEither", "bodyAssigned", "bodyWritten", "bodyBuilt", "bodyLet", "bodyRest"),
+        ("headers", "method", "none"),
+    ),
+    *product(("bodyPicked",), ("headers", "none")),
+}
+
+
+def _client_call(name: str, caller: str, args: str, *, imports: str, callee: str) -> Case:
+    case = use(f"client {name} {caller}", f"{imports}\n/*call*/{callee}({args});")
+    return replace(case, kept=(name, caller) in UNCHANGED, aside=ASIDE.get(name, frozenset()))
+
+
+def _client_calls() -> list[Case]:
+    cases = [
+        _client_call(
+            "http",
+            caller,
+            args,
+            imports='import { http } from "../../lib/http.js";',
+            callee="http.request",
+        )
+        for caller, args in {"method": '{ url: "/api/x", method: "DELETE" }', "none": '{ url: "/api/x" }'}.items()
+    ]
+    for name in CHANGING_CLIENTS:
+        imports = f'import {{ {name} }} from "../../lib/{name}.js";'
+        callers = {**CLIENT_CALLERS, **({"none": None} if name in NO_INIT else {})}
+        if name in BUILT_CLIENTS:
+            callers["body"] = '{ body: "{}" }'
+        for caller, init in callers.items():
+            args = '"/api/x"' if init is None else f'"/api/x", {init}'
+            cases.append(_client_call(name, caller, args, imports=imports, callee=name))
+    options = {"method": '{ url: "/api/x", method: "DELETE" }', "none": '{ url: "/api/x" }'}
+    body = {"body": '{ url: "/api/x", body: "{}" }'}
+    for name, (caller, args) in product(OPTION_CLIENTS, (options | body).items()):
+        imports = f'import {{ {name} }} from "../../lib/{name}.js";'
+        cases.append(_client_call(name, caller, args, imports=imports, callee=name))
+    for name, (caller, args) in product(("putting", "marking"), options.items()):
+        imports = f'import {{ {name} }} from "../../lib/{name}.js";'
+        cases.append(_client_call(name, caller, args, imports=imports, callee=f"{name}.request"))
+    imports = 'import { Putter } from "../../lib/putter.js";\nconst c = new Putter();'
+    for caller, args in {"method": '"/api/x", { method: "DELETE" }', "none": '"/api/x"'}.items():
+        cases.append(_client_call("putter", caller, args, imports=imports, callee="c.send"))
+    return cases
+
+
+UNCHANGED |= {("optSame", "method"), ("optSame", "none"), ("optNormal", "method"), ("optNormal", "none")}
+UNCHANGED |= {("optLate", "method")}
+UNCHANGED |= {*product(("optPass", "optProbe"), ("method", "none", "body"))}
+UNCHANGED |= {("optSame", "body"), ("optNormal", "body"), ("optDrop", "none"), ("optDrop", "body")}
+UNCHANGED |= {("optBody", "method"), ("optBody", "none"), ("http", "method"), ("http", "none")}
+CLIENT_CALLS = _client_calls()
 
 # `api.js` exports the client in a way that loading it may not leave in place.
 CJS_CLIENT = 'const { requestJson } = require("../../lib/request-json.js");\n'
@@ -852,19 +1150,7 @@ NOT_KEPT = "a kept case without exactly its rows"
 def expected_violations() -> list[tuple[str, str, list[str]]]:
     """``(kind, cause, case names)``, one group per cause, so that the fix of a cause removes exactly its group."""
 
-    def clients(*names: str, callers: tuple[str, ...] = ("headers", "method")) -> list[str]:
-        return [f"client {name} {caller}" for name, caller in product(names, callers)]
-
     return [
-        (
-            FALSE_ROW,
-            "a client requests with a copy of its init, or a method beside it, and reads as passing it on",
-            [
-                *clients("putAssign", "putCopy", "putForced", "putChain"),
-                *clients("putLate", callers=("headers",)),
-                *clients("putDeclaredCopy", callers=("method",)),
-            ],
-        ),
         (
             FALSE_ROW,
             "a builder's parameter that the function assigns is read as the argument",
@@ -946,6 +1232,7 @@ def _marked(case: Case) -> tuple[str, int]:
 
 
 def _violation(case: Case, requests: set[tuple[str, str]], rows: list[Row], problems: list) -> str | None:
+    requests = {(method, url) for method, url in requests if method not in case.aside}
     if case.kept:
         exact = {(row.method, row.url) for row in rows} == requests
         said = [p for p in problems if "(client_reference_not_called)" not in p.message]

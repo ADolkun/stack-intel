@@ -31,9 +31,10 @@ class MemberWrites {
   // The first write that may change member `name` of one of `holders`, or null: { object, at, file, name }. `has`: the
   // object gives the member itself, so a write that only fills a missing one leaves it. `stated`: the method the reader
   // takes the member for, as a string or the expression the object gives it, so a write of that method leaves it too.
+  // `lacks`: whether the object is made without a member, so a fill that also asks for it does not happen.
   //
   // One walk over a set: the holders, the parameters calls hand them to, and what is copied onto them.
-  async find(holders, name, { has = false, stated = null } = {}) {
+  async find(holders, name, { has = false, stated = null, lacks = null } = {}) {
     if (holders.length === 0 || (this.sitesNamed(name).length === 0 && this.sitesNamed(null).length === 0)) return null;
     const ts = this.ts;
     const queue = [];
@@ -55,6 +56,7 @@ class MemberWrites {
     for (const { holder, via, copied } of queue) {
       const hit = (w) => ({ ...(via || w), name });
       for (const w of (await this.written(name)).get(holder) || []) {
+        if (!via && lacks && stated !== null && (await this.neverFills(w, holders, lacks))) continue;
         if (await this.differs(w, has && !via, stated)) return hit(w);
       }
       for (const w of (await this.written(null)).get(holder) || []) {
@@ -77,13 +79,21 @@ class MemberWrites {
     return null;
   }
 
+  // Whether the write `w` asks for a member that the object is made without and nothing gives it.
+  async neverFills(w, holders, lacks) {
+    for (const need of w.needs || []) if ((await lacks(need)) && !(await this.find(holders, need))) return true;
+    return false;
+  }
+
   // Whether the named write `w` may give its member another value than the reader takes it for.
   async differs(w, has, stated) {
     if (has && w.fill) return false;
+    if (stated === null) return true;
     // A method is compared in capitals, so upper-casing it changes at most a missing one.
-    if (stated !== null && w.recased !== undefined && (has || w.recased === null)) return false;
-    const given = w.recased || w.fill || w.value;
-    if (stated === null || !given) return true;
+    const kept = await this.a.writtenMethodKept(w);
+    if (kept !== undefined && (has || kept === null)) return false;
+    const given = kept || w.fill || w.value;
+    if (!given) return true;
     return this.evaluated(w, stated, async () => {
       const method = typeof stated === "string" ? stated : await this.a.methodText(stated);
       return method === null || (await this.a.methodText(given)) !== method;
