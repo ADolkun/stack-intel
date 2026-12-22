@@ -4912,12 +4912,38 @@ class RoutesAnalyzer {
     return fromDecl || await this.evalParamMember(e, env, ctx, depth);
   }
 
-  // Member `e` followed through the literals where the checker's property cannot say: under a name that global scripts
-  // give different values. Null where the property stands.
+  // Member `e` followed through the literals, one `navigate` result for each object it may be read from, where the
+  // checker's property cannot say: the object is one of several, of which the checker types one, or a name that global
+  // scripts give different values. Null where the property stands.
   async followedMember(e, env, depth) {
     const { base, path } = this.accessChain(e);
-    if (!this.ts.isIdentifier(base) || !(await this.sharedGlobal(base, await this.checkerDecl(base)))) return null;
-    return [await this.navigate(base, env, path, depth)];
+    // A member of nothing throws, so no request is made of that choice.
+    const objects = (await this.objectChoices(base, new Set())).filter((object) => !this.givesNothing(object));
+    const shared = this.ts.isIdentifier(base) && (await this.sharedGlobal(base, await this.checkerDecl(base)));
+    if (!shared && objects.length < 2) return null;
+    const values = [];
+    for (const object of objects) {
+      // `A.v1` is followed from `A`.
+      const read = this.accessPath(object);
+      values.push(await this.navigate(read ? read.root : object, env, read ? [...read.path, ...path] : path, depth));
+    }
+    return values;
+  }
+
+  // The objects `expr` may be: the branches of `? :`, `||` and `??`, through the consts that hold them.
+  async objectChoices(expr, seen) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    const values = this.memberWrites.valuesOf(e);
+    if (values.length === 1 && values[0] === e) {
+      const decl = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
+      if (!decl || !this.isConstDeclaration(decl) || !decl.initializer || !ts.isIdentifier(decl.name) || seen.has(decl)) return [e];
+      seen.add(decl);
+      return this.objectChoices(decl.initializer, seen);
+    }
+    const out = [];
+    for (const value of values) out.push(...(await this.objectChoices(value, seen)));
+    return out;
   }
 
   async evalFollowed(e, values, ctx, depth) {

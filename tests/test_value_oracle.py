@@ -426,6 +426,34 @@ PARAMS = [
     ),
 ]
 
+# `(f ? A : Z).url`: the object is one of several, and the checker types only one of them.
+OBJECTS = (
+    'const A = { url: "/api/a", v1: { url: "/api/v1/a" } };\nconst Z = { url: "/api/z", v1: { url: "/api/v1/z" } };\n'
+)
+CHOSEN = [
+    replace(use(f"chosen {name}", OBJECTS + body), kept=True)
+    for name, body in {
+        "ternary": "const go = (f) => /*call*/fetch((f ? A : Z).url);\ngo(true);\ngo(false);",
+        "ternary-element": 'const go = (f) => /*call*/fetch((f ? A : Z)["url"]);\ngo(true);\ngo(false);',
+        "ternary-nested": "const go = (f) => /*call*/fetch((f ? A : Z).v1.url);\ngo(true);\ngo(false);",
+        "ternary-of-members": "const go = (f) => /*call*/fetch((f ? A.v1 : Z.v1).url);\ngo(true);\ngo(false);",
+        "const-holding-a-ternary": "const go = (f) => {\n  const C = f ? A : Z;\n  /*call*/fetch(C.url);\n};\ngo(true);\ngo(false);",
+        "or": "const go = (flag) => /*call*/fetch(((flag && A) || Z).url);\ngo(true);\ngo(false);",
+        "or-nothing": "const go = (flag) => /*call*/fetch((flag ? A : null).url);\ngo(true);",
+    }.items()
+] + [
+    use("chosen or-a-parameter", OBJECTS + "const go = (o) => /*call*/fetch((o || Z).url);\ngo(A);\ngo(undefined);"),
+    use(
+        "chosen written-branch",
+        OBJECTS + 'Z.url = "/api/y";\nconst go = (f) => /*call*/fetch((f ? A : Z).url);\ngo(true);\ngo(false);',
+    ),
+    use(
+        "chosen function-member",
+        'const A = { url: () => "/api/a" };\nconst Z = { url: () => "/api/z" };\n'
+        "const go = (f) => /*call*/fetch((f ? A : Z).url());\ngo(false);",
+    ),
+]
+
 
 def scripts(name: str, files: dict[str, str], runs: tuple[str, ...], *, kept: bool = False) -> Case:
     """Global scripts, ``runs`` of them in the order a page would load them. Their names are one scope over the whole
@@ -864,6 +892,7 @@ def cases() -> list[Case]:
         *_table(),
         *OTHER_WRITES,
         *PARAMS,
+        *CHOSEN,
         *SCRIPTS,
         *CLIENT_CALLS,
         *EXPORT_CASES,
