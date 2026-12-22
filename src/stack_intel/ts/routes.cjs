@@ -4237,7 +4237,7 @@ class RoutesAnalyzer {
     }
     const statics = new Set(cls.members.filter((m) => m.name && hasModifier(ts, m, kinds.StaticKeyword)).map((m) => memberNameText(ts, m.name)));
     statics.delete("prototype");
-    const uses = await this.valueUses(cls);
+    const uses = [...(await this.valueUses(cls))];
     // `new this(...)` and `this.create(...)` in a static member build or reach the class too.
     walkNodes(ts, cls, (n) => {
       if (n.kind !== kinds.ThisKeyword) return true;
