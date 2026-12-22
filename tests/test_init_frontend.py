@@ -671,6 +671,7 @@ def possible_match(count: int) -> str:
 
 
 NO_ROUTE = 'export const gone = () => fetch("/nothing/here");\n'
+PROXY = "a dev proxy or gateway may rewrite the path"
 
 
 @pytest.mark.parametrize(
@@ -686,8 +687,13 @@ NO_ROUTE = 'export const gone = () => fetch("/nothing/here");\n'
             "none of its 2 calls matches a route for certain "
             "(init cannot read the method of 2 that reach a route's path)",
         ),
+        (
+            'export const list = () => fetch("/items/", { method: window.name });\n',
+            "none of its 1 call matches a route for certain "
+            "(init cannot read the method of 1 that reaches a route's path)",
+        ),
     ],
-    ids=["one", "two"],
+    ids=["one", "two", "behind-a-trailing-slash-redirect"],
 )
 def test_a_client_dropped_for_an_unknown_method_says_so(with_toolchain: Path, source: str, said: str) -> None:
     repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
@@ -706,11 +712,21 @@ def test_a_client_dropped_for_an_unknown_method_says_so(with_toolchain: Path, so
             "none of its 3 calls matches a route for certain "
             "(init cannot read the method of 1 that reaches a route's path; 1 more may match)",
         ),
+        (
+            "export const list = () => fetch(`/${window.name}`, { method: window.name });\n",
+            "none of its 1 call matches a route for certain (1 may match)",
+        ),
+        (
+            "export function Items({ path }: { path: string }) {\n  fetch(path, { method: window.name });\n"
+            '  return null;\n}\nexport const Page = () => <Items path="/items" />;\n',
+            "none of its 1 call matches a route for certain (1 may match)",
+        ),
     ],
-    ids=["one", "two-of-three", "beside-an-unknown-method"],
+    ids=["one", "two-of-three", "beside-an-unknown-method", "unknown-method-and-a-hole", "unknown-method-and-a-prop"],
 )
 def test_a_client_dropped_for_a_possible_match_says_so(with_toolchain: Path, source: str, said: str) -> None:
-    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
+    name = "src/api.tsx" if "<" in source else "src/api.ts"
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{name: source})})
     reason, notes = left_out_clients(repo)
     assert reason == "no client's calls match a backend route for certain"
     assert notes[-1] == f"fetch dropped: {said}"
@@ -730,13 +746,35 @@ def test_a_wrapper_left_out_for_an_unknown_method_says_so(with_toolchain: Path) 
     )
 
 
+def test_a_known_method_on_a_route_that_takes_any_is_only_a_possible_match(with_toolchain: Path) -> None:
+    main = (
+        "import os\n\nfrom fastapi import FastAPI\n\napp = FastAPI()\n\n\n"
+        'def items():\n    return []\n\n\napp.add_api_route("/items", items, methods=os.environ["VERBS"].split())\n'
+    )
+    files = {**backend_files(main), **frontend_files(**{"src/api.ts": FETCH})}
+    _, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
+    assert notes[-1] == "fetch dropped: none of its 1 call matches a route for certain (1 may match)"
+
+
+def test_a_catch_all_match_beside_a_possible_one_leaves_the_proxy_unnamed(with_toolchain: Path) -> None:
+    main = 'from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get("/{slug}")\ndef page():\n    return {}\n'
+    source = 'export const a = () => fetch("/a");\nexport const b = () => fetch(`/b-${window.name}`);\n'
+    files = {**backend_files(main), **frontend_files(**{"src/api.ts": source})}
+    _, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
+    assert notes[-1] == (
+        "fetch dropped: none of its 2 calls matches a route for certain "
+        "(1 may match; 1 matches only a catch-all or path parameters)"
+    )
+
+
 def test_calls_on_a_catch_all_alone_are_counted_apart(with_toolchain: Path) -> None:
     main = 'from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get("/{rest:path}")\ndef page():\n    return {}\n'
     source = 'export const a = () => fetch("/a");\nexport const b = () => fetch("/b");\n'
     files = {**backend_files(main), **frontend_files(**{"src/api.ts": source})}
     _, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
     assert notes[-1] == (
-        "fetch dropped: none of its 2 calls matches a route for certain (2 match only a catch-all or path parameters)"
+        "fetch dropped: none of its 2 calls matches a route for certain "
+        f"(2 match only a catch-all or path parameters); {PROXY}"
     )
 
 

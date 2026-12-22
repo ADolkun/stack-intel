@@ -887,8 +887,8 @@ class _Tally:
     (``exact``), it fetches a public file, it ``possible``-ly matches, it has no route but a gap in the
     analysis keeps that unconfirmed, or a claim that may be wrong (a match through a catch-all or path
     parameters alone, or a confirmed call to nothing). Two of these are counted again: ``unknown_method`` among the
-    ``possible``, whose method the analysis cannot read, and ``broad`` among the ``wrong``, which reach a
-    catch-all or path parameters."""
+    ``possible``, whose path is known in full but whose method the analysis cannot read, and ``broad`` among the
+    ``wrong``, which reach a catch-all or path parameters."""
 
     calls: int = 0
     exact: int = 0
@@ -939,7 +939,8 @@ def _tallies(
             kind = "wrong" if confirmed else "unconfirmed"
         tally = counts.setdefault(row["client"] or "", Counter())
         tally.update(("calls", kind))
-        if kind == "possible" and row["method"] == "UNKNOWN":
+        # A hole or a prop value leaves open whether the path reaches the route at all.
+        if kind == "possible" and row["method"] == "UNKNOWN" and row["confidence"] == "exact" and "{" not in path:
             tally["unknown_method"] += 1
         elif kind == "wrong" and found:
             tally["broad"] += 1
@@ -1210,7 +1211,8 @@ def _clients_row(
                     "dropping it would show the routes it reaches as unreached",
                     *dropped,
                 )
-            dropped.append(f"{client.what} dropped: {unmatched}" + ("" if reached else f"; {_PROXY_NOTE}"))
+            # A catch-all that serves the single-page app takes a rewritten path too.
+            dropped.append(f"{client.what} dropped: {unmatched}" + ("" if tally.possible else f"; {_PROXY_NOTE}"))
         elif tally.wrong:
             return left_out(
                 f"{client.what}: {tally.wrong} of its {_calls(tally.calls)} would be reported as calls to nothing "
