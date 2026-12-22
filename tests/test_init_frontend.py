@@ -14,7 +14,7 @@ import bun_shape
 import pytest
 from bun_shape import write_bun_shape
 from fixture_repo import hermetic_git
-from init_repos import committed_repo, flat, package_backend, scratch_repo, snapshot
+from init_repos import ITEMS, committed_repo, flat, package_backend, scratch_repo, snapshot
 
 from stack_intel import cli, repo_init, repo_shape, shape_frontend, ts_bridge
 from stack_intel.config import (
@@ -1299,6 +1299,226 @@ def test_a_refused_wrapper_leaves_every_client_out_with_its_reason(with_toolchai
     )
 
 
+def request_json(init: str, *, params: str = "url, options", before: str = "") -> str:
+    return (
+        f"export async function requestJson({params}) {{\n{before}"
+        f"  const response = await fetch(url, {init});\n  return response.json();\n}}\n"
+        'export const items = () => requestJson("/items");\n'
+        'export const add = () => requestJson("/items", { method: "POST" });\n'
+    )
+
+
+def javascript_clients(repo: Path, source: str) -> Row:
+    files = {"web/package.json": PACKAGE, "web/src/api.js": source}
+    return clients(committed_repo(repo, {**BACKEND_FILES, **files}))
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(request_json('{ cache: "no-store", ...options }'), id="as is"),
+        pytest.param(request_json('{ cache: "no-store", ...(options || {}) }'), id="or empty"),
+        pytest.param(request_json('{ cache: "no-store", ...(options ?? {}) }'), id="nullish empty"),
+        pytest.param(request_json('{ ...((options) || ({})), cache: "no-store" }'), id="parenthesized, first"),
+        pytest.param(request_json("{ ...(options || {}) }", params="url, options = {}"), id="with a default"),
+        pytest.param(
+            request_json('{ ...(options || {}), headers: { "X-A": "1", ...options?.headers } }'), id="beside headers"
+        ),
+        pytest.param(request_json("init", before="  const init = { ...(options || {}) };\n"), id="into a const"),
+    ],
+)
+def test_a_wrapper_that_spreads_its_init_on_is_a_call_client(with_toolchain: Path, source: str) -> None:
+    row = javascript_clients(with_toolchain / "repo", source)
+    assert row.finding == Proven((replace(APIFETCH_CLIENT, module="web/src/api.js", export="requestJson"),))
+    assert row.detail == ("requestJson (web/src/api.js, via fetch): 2 calls, 2 match a route",)
+
+
+@pytest.mark.parametrize("spread", ["...(init || {})", "...(init ?? {})"], ids=["or empty", "nullish empty"])
+def test_an_outer_wrapper_and_a_method_that_spread_their_init_or_an_empty_object_are_proven(
+    with_toolchain: Path, spread: str
+) -> None:
+    chain = CHAIN.replace("{ ...init,", f"{{ {spread},")
+    assert spread in chain
+    files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": chain})}
+    row = clients(committed_repo(with_toolchain / "chain", files))
+    assert row.finding == Proven(
+        (ClientSpec(kind="call", module="web/src/api.ts", export="apiJson", url_arg=0, init_arg=1),)
+    )
+    method = ITEMS_CLIENT.replace("...init,", f"{spread},")
+    assert spread in method
+    files = {**PROJECT_BACKEND, **frontend_files(**{"src/items.ts": method})}
+    assert clients(committed_repo(with_toolchain / "method", files)).finding == Proven((ITEMS_CLIENT_SPEC,))
+
+
+BESIDE = "the init it passes on to fetch sets the method beside its own init, so the method of its calls is not known"
+MAY_SET = "a spread in the init of fetch may set the method, so the method of its calls is not known"
+
+
+@pytest.mark.parametrize(
+    ("source", "why"),
+    [
+        pytest.param(request_json('{ ...(options || {}), method: "GET" }'), BESIDE, id="method after"),
+        pytest.param(request_json('{ method: "GET", ...(options ?? {}) }'), BESIDE, id="method before"),
+        pytest.param(request_json('{ ...(options || { method: "PUT" }) }'), MAY_SET, id="a method when there is none"),
+        pytest.param(
+            request_json("{ ...(options || fallback) }", before='  const fallback = { method: "PUT" };\n'),
+            MAY_SET,
+            id="another object when there is none",
+        ),
+        pytest.param(
+            request_json("{ ...(options || {}), ...base }", before='  const base = { method: "PUT" };\n'),
+            "another spread in the init of fetch may set the method, so the method of its calls is not known",
+            id="a second spread with a method",
+        ),
+        pytest.param(
+            request_json("{ ...(options || {}) }", before='  options.method = "PUT";\n'),
+            "assigns to its parameter `options` before passing it on",
+            id="mutated",
+        ),
+        pytest.param(
+            request_json("{ ...(options || {}) }", before="  tweak(options);\n"),
+            "passes `options` to `tweak`, so the method of its calls is not known",
+            id="escapes",
+        ),
+        pytest.param(
+            request_json("init", before='  const init = { ...(options || {}) };\n  init.method = "PUT";\n'),
+            "assigns to a member of `init`, so the method of its calls is not known",
+            id="the copy mutated",
+        ),
+        pytest.param(
+            request_json("{ ...(options || {}) }", before="  tweak({ ...(options || {}) });\n"),
+            "spreads `options` into an object it does not pass on as is, so the method of its calls is not known",
+            id="spread elsewhere",
+        ),
+        pytest.param(
+            request_json("{ ...(options || {}) }", before="  const other = options || {};\n  tweak(other);\n"),
+            "uses `options` in `options || {}`, so the method of its calls is not known",
+            id="bound outside a spread",
+        ),
+    ],
+)
+def test_a_wrapper_whose_init_may_change_the_method_is_refused(with_toolchain: Path, source: str, why: str) -> None:
+    row = javascript_clients(with_toolchain / "repo", source)
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert [line.partition(", ")[2] for line in row.lines if line.startswith("Found requestJson")] == [why]
+
+
+EXTRA = "  const extra = {};\n"
+WITH_EXTRA = "{ ...options, ...extra }"
+SPREAD_MAY_SET = "another spread in the init of fetch may set the method, so the method of its calls is not known"
+
+
+def written_to(name: str) -> str:
+    return f"a write to `{name}` may set the method in the init of fetch, so the method of its calls is not known"
+
+
+@pytest.mark.parametrize(
+    ("source", "why"),
+    [
+        pytest.param(
+            request_json(WITH_EXTRA, before=EXTRA + '  extra.method = "PUT";\n'), SPREAD_MAY_SET, id="second spread"
+        ),
+        pytest.param(
+            'const extra = {};\nextra.method = "PUT";\n' + request_json(WITH_EXTRA),
+            SPREAD_MAY_SET,
+            id="second spread of a module const",
+        ),
+        pytest.param(
+            request_json(WITH_EXTRA, before=EXTRA + '  Object.assign(extra, { method: "PUT" });\n'),
+            SPREAD_MAY_SET,
+            id="second spread assigned over",
+        ),
+        pytest.param(
+            request_json("init", before='  const init = { ...options };\n  [init.method] = ["PUT"];\n'),
+            "assigns to a member of `init`, so the method of its calls is not known",
+            id="the copy destructured into",
+        ),
+        pytest.param(
+            request_json("options", before='  for (options.method of ["PUT"]);\n'),
+            "assigns to a member of `options`, so the method of its calls is not known",
+            id="the parameter looped into",
+        ),
+        pytest.param(
+            request_json("init", params="url", before='  const init = {};\n  init.method = "PUT";\n'),
+            written_to("init"),
+            id="no init parameter",
+        ),
+        pytest.param(
+            request_json("init", params="url", before='  const init = { method: "GET" };\n  init.method = "PUT";\n'),
+            written_to("init"),
+            id="no init parameter, over a method",
+        ),
+    ],
+)
+def test_a_wrapper_whose_init_object_is_written_is_refused(with_toolchain: Path, source: str, why: str) -> None:
+    row = javascript_clients(with_toolchain / "repo", source)
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert [line.partition(", ")[2] for line in row.lines if line.startswith("Found requestJson")] == [why]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(
+            request_json(WITH_EXTRA, before=EXTRA + "  extra.headers = {};\n  extra.body = 1;\n"),
+            id="second spread",
+        ),
+        pytest.param(
+            'const extra = { headers: {} };\nextra.headers["X-A"] = "1";\n' + request_json(WITH_EXTRA),
+            id="second spread of a module const",
+        ),
+    ],
+)
+def test_a_wrapper_whose_init_object_has_other_members_written_is_a_call_client(
+    with_toolchain: Path, source: str
+) -> None:
+    row = javascript_clients(with_toolchain / "repo", source)
+    assert row.finding == Proven((replace(APIFETCH_CLIENT, module="web/src/api.js", export="requestJson"),))
+
+
+def test_init_writes_a_wrapper_that_spreads_its_init_or_an_empty_object_and_routes_reads_each_method(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    api = (
+        "export async function requestJson(url, options) {\n"
+        '  const response = await fetch(url, { cache: "no-store", ...(options || {}) });\n'
+        "  return response.json();\n}\n"
+    )
+    app = (
+        'import { requestJson } from "./api";\n'
+        "export default function App() {\n"
+        '  requestJson("/api/items");\n'
+        '  requestJson("/api/items", { method: "POST" });\n'
+        "  fetch('/api/users');\n"
+        "  return <main />;\n}\n"
+    )
+    repo = package_backend(
+        with_toolchain / "repo",
+        **{
+            "backend/app/api/items.py": ITEMS + '\n\n@router.post("/items")\ndef add():\n    return {}\n',
+            "frontend/package.json": REACT_PACKAGE,
+            "frontend/src/api.js": api,
+            "frontend/src/App.jsx": app,
+        },
+    )
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
+    assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
+    text = (repo / CONFIG_REL).read_text(encoding="utf-8")
+    assert 'kind = "call"\nmodule = "frontend/src/api.js"\nexport = "requestJson"\n' in text
+    capsys.readouterr()
+    assert cli.main(["config-check", "--repo-root", str(repo)]) == 0
+    capsys.readouterr()
+    assert cli.main(["dump", "routes", "--json", "--repo-root", str(repo)]) == 0
+    routes = json.loads(capsys.readouterr().out)
+    assert sorted((m["frontend"]["method"], m["frontend"]["path"], m["confidence"]) for m in routes["matches"]) == [
+        ("GET", "/api/items", "exact"),
+        ("GET", "/api/users", "exact"),
+        ("POST", "/api/items", "exact"),
+    ]
+    assert routes["diagnostics"] == []
+
+
 def test_init_writes_a_wrapper_with_its_path_prefix_as_base_path(
     with_toolchain: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1321,7 +1541,7 @@ def test_init_writes_a_wrapper_with_its_path_prefix_as_base_path(
     cli.main(["dump", "routes", "--json", "--repo-root", str(repo)])
     routes = json.loads(capsys.readouterr().out)
     assert routes["summary"]["matched_calls"] == 1
-    assert not [d for d in routes["diagnostics"] if d.get("stage") == "frontend"]
+    assert not [d for d in routes["diagnostics"] if d.get("stage") == "frontend routes"]
 
 
 ITEMS_CLIENT = """\
@@ -1551,7 +1771,7 @@ def test_init_writes_a_method_client_and_the_route_analysis_reads_its_calls(
         ("GET", "/projects/{encodeURIComponent_options_projectId}/items/{encodeURIComponent_id}", "exact"),
         ("POST", "/projects/{encodeURIComponent_options_projectId}/items", "exact"),
     ]
-    assert not [d for d in routes["diagnostics"] if d.get("stage") == "frontend"]
+    assert not [d for d in routes["diagnostics"] if d.get("stage") == "frontend routes"]
 
 
 REACT_PACKAGE = json.dumps(
