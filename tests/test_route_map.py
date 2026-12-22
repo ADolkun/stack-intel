@@ -7108,6 +7108,31 @@ OWN_REQUESTS = {
 }
 
 
+DROPPED_INITS = {
+    "no-init": ("  return fetch(url);", "requestJson does not pass the init on, `fetch(url)`"),
+    "undefined": ("  return fetch(url, undefined);", "requestJson does not pass the init on, `undefined`"),
+    "other-members": (
+        "  return fetch(url, { headers: init.headers });",
+        "requestJson does not pass the init's method on, `{ headers: init.headers }`",
+    ),
+    "rest-without-method": (
+        "  const { method, ...rest } = init;\n  return fetch(url, rest);",
+        "requestJson does not pass the init's method on, `method`",
+    ),
+}
+
+
+@pytest.mark.parametrize(("body", "why"), DROPPED_INITS.values(), ids=DROPPED_INITS)
+def test_a_client_that_does_not_pass_the_init_on_says_so(scan_tree, body: str, why: str) -> None:
+    tree = {
+        "lib/requestJson.js": _client_of(body),
+        "app/use.js": 'import { requestJson } from "../lib/requestJson.js";\nrequestJson("/api/a", { method: "DELETE" });\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, _call_client("requestJson"))))
+    [limitation] = scan.kinds("unresolved_http_method")
+    assert f"({why} at frontend/lib/requestJson.js:" in limitation.message
+
+
 @pytest.mark.parametrize(("body", "method", "reported"), OWN_REQUESTS.values(), ids=OWN_REQUESTS)
 def test_a_clients_own_request_is_read_from_the_init_it_makes(
     scan_tree, body: str, method: str, reported: list[int]
@@ -7253,7 +7278,7 @@ def test_init_proposes_a_wrapper_over_a_client_only_where_routes_reads_its_calls
     assert {w.export for w in scan.wrappers} == proposed
     refused = {r.name: r.why for r in scan.refused_wrappers}
     assert refused.keys() == outer.keys() - proposed
-    changed = ("the init is changed inside", "a write to `init` at")
+    changed = ("the init is changed inside", "does not pass the init", "a write to `init` at")
     assert all(any(said in why for said in changed) for why in refused.values()), refused
     # A refused wrapper written by hand, whose calls give its init, must not be read with a method it does not send.
     by_hand = [_call_client(w) for w, given in outer.items() if w not in proposed and given == "its own"]

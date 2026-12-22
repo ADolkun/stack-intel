@@ -3461,12 +3461,13 @@ class RoutesAnalyzer {
     if (inner.kind !== "instance" && inner.kind !== "options" && inner.initArg === null) return sends(inner.defaultMethod);
     const named = inner.kind === "options" ? inner.methodProperty : "method";
     if (named === null) return null;
-    if (!arg) return { holders: [], sets: [this.droppedAt(call)] };
+    if (!arg) return { holders: [], sets: [this.droppedAt(call, true)] };
     return this.writtenInit(arg, k, { property, named }, 0);
   }
 
-  droppedAt(at) {
-    return { ...this.setAt(at, null, false), dropped: true };
+  // The set of an init that names no method where the caller's was. `whole`: none of the caller's init is passed on.
+  droppedAt(at, whole = false) {
+    return { ...this.setAt(at, null, false), dropped: true, whole };
   }
 
   // newInit of the value `expr`: a literal or a const that holds one, a branch of either, or what a one-return helper
@@ -3475,7 +3476,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     if (depth > MAX_COPY_HOPS) return null;
-    if (this.givesNothing(e)) return { holders: [], sets: [this.droppedAt(e)] };
+    if (this.givesNothing(e)) return { holders: [], sets: [this.droppedAt(e, true)] };
     const out = { holders: [], sets: [] };
     const add = (made) => {
       out.holders.push(...made.holders);
@@ -4134,8 +4135,9 @@ class RoutesAnalyzer {
 
   whyChanged(change, spec) {
     const { member, file, line } = this.writtenAt(change);
-    const how = change.may ? "may be changed" : "is changed";
-    return `the init ${how} inside ${spec.label}, \`${member}\` at ${this.repoPath(file)}:${line}`;
+    let what = `the init ${change.may ? "may be changed" : "is changed"} inside ${spec.label}`;
+    if (change.dropped) what = `${spec.label} does not pass the ${change.whole ? "init" : "init's method"} on`;
+    return `${what}, \`${member}\` at ${this.repoPath(file)}:${line}`;
   }
 
   // The expressions an init of the form `a ? b : c`, `a ?? b` or `a || b` can be; null for any other init.
