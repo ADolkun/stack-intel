@@ -5,6 +5,9 @@ For each case that loads, a row means the runtime fetched that URL, and a fetch 
 call or at the load. ``expected_violations`` names the cases where that does not hold, with the kind of violation and
 why. ``load_oracle_rows.txt`` records the true rows, so none turns into a diagnostic unnoticed, and the files under
 ``bystanders/``, which load no client, take no row and no diagnostic.
+To regenerate ``load_oracle_rows.txt``, write the sorted union of ``run_oracle(...).rowed`` under Node.js and under Bun
+(named by ``STACK_INTEL_NODE``), one case per line: 12 entries are judged only under Bun, so a file rebuilt from a Node
+run alone would drop them.
 """
 
 from __future__ import annotations
@@ -566,11 +569,6 @@ def test_rows_agree_with_the_runtime(
     assert not refused
     assert len(result.skipped) < len(result.cases) / 4
     assert not result.bystanders, result.bystanders
-    recorded = set(ROWS_FILE.read_text(encoding="utf-8").splitlines())
-    lost = sorted(recorded - result.rowed - result.hidden - set(result.skipped))
-    assert not lost, f"{len(lost)} true rows lost: {lost[:20]}"
-    unrecorded = sorted(result.rowed - recorded)
-    assert not unrecorded, f"add these true rows to {ROWS_FILE.name}: {unrecorded}"
     expected = {name: kind for name, (kind, _) in expected_violations().items()}
     new = {name: kind for name, kind in result.violations.items() if expected.get(name) != kind}
     shown = "\n".join(f"{name}: {kind}\n{result.files[name]}" for name, kind in list(new.items())[:12])
@@ -582,3 +580,8 @@ def test_rows_agree_with_the_runtime(
     )
     assert not new, f"{len(new)} cases:\n{shown}"
     assert not gone, f"no longer violations; take them off the list: {gone}"
+    recorded = set(ROWS_FILE.read_text(encoding="utf-8").splitlines())
+    lost = sorted(recorded - result.rowed - result.hidden - set(result.skipped))
+    assert not lost, f"{len(lost)} true rows lost: {lost[:20]}"
+    unrecorded = sorted(result.rowed - recorded)
+    assert not unrecorded, f"add these true rows to {ROWS_FILE.name}: {unrecorded}"

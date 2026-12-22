@@ -5252,6 +5252,16 @@ def test_a_module_calling_its_own_default_gives_a_row(scan_tree, define: str) ->
     assert scan.paths("lib/own.js", body.count("\n")) == ["/api/x"]
 
 
+@pytest.mark.parametrize("own", ["exports", "module.exports"])
+def test_a_files_write_and_read_of_its_own_default_add_no_diagnostic(scan_tree, own: str) -> None:
+    body = OWN_HEAD + f"{own}.default = requestJson;\nregister({own}.default);\n"
+    scan = scan_tree({**DEFAULT_LIB, "lib/own.js": body}, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    reported = [
+        (p.line, "client_reference_not_called" in p.message) for p in scan.problems if p.file == "frontend/lib/own.js"
+    ]
+    assert reported == [(2, True)]
+
+
 def test_a_name_destructured_from_the_files_own_exports_that_nothing_lists_is_reported(scan_tree) -> None:
     body = 'Object.assign(exports, require("./request-json.js"));\nconst { requestJson } = exports;\nrequestJson("/api/x");\n'
     tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/own.js": body}
