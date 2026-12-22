@@ -228,7 +228,12 @@ jobs:
       - name: Every shard passed
         env:
           RESULT: ${{ needs.test-macos.result }}
-        run: test "$RESULT" = success
+        # ci_wait.py, outside this repository, matches the sentence to re-run a shard that got no runner.
+        run: |
+          if [ "$RESULT" = cancelled ]; then
+            echo "::error::A macOS shard was cancelled or got no runner; the gate failed only because of that."
+          fi
+          test "$RESULT" = success
 
   wheel:
     strategy:

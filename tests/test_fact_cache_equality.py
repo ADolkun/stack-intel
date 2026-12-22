@@ -1222,6 +1222,7 @@ USES_TS = 'import { steadyWidget } from "./steady";\n\nexport const usesWidget =
 
 # The case whose every ``doc_refs`` call builds the report, so repeated builds of an unchanged tree are compared too.
 BUILDS_EVERY_CALL = "edit-then-revert"
+assert BUILDS_EVERY_CALL in ODD_CHANGES
 
 
 def served(
