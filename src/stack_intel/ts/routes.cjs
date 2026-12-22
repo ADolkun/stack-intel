@@ -3331,6 +3331,11 @@ class RoutesAnalyzer {
     const variants = (await this.evalExpr(prop.value, found.env, ctx, 0)).map((v) => compress(v.parts));
     const texts = new Set();
     for (const parts of variants) {
+      const written = parts.find((part) => part.write);
+      if (written) {
+        const { member, file, line } = this.writtenAt(written.write);
+        return why(`method \`${truncate(prop.value.getText(), 60)}\` reads a member that the program writes after setting it: \`${member}\`, written at ${this.repoPath(file)}:${line}`);
+      }
       if (parts.length !== 1 || parts[0].text === undefined) return why(`method \`${truncate(prop.value.getText(), 60)}\` is not a string constant`);
       texts.add(parts[0].text.toUpperCase());
     }

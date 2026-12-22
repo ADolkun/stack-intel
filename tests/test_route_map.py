@@ -7544,6 +7544,25 @@ def test_a_changed_client_says_what_changes_it(scan_tree, tree: dict[str, str], 
     assert f"{cause}, so whether it is an API client is unknown ({where}) (client_not_resolved)" in message
 
 
+_VERB = 'const o = { m: "PUT" };\n'
+# A method read from a member that is written. (the file after the object, the write it names, the line it is on)
+WRITTEN_METHODS = {
+    "member": ('o.m = "POST";\nfetch("/api/x", { method: o.m });\n', "o.m", 2),
+    "shorthand": ('o.m = "POST";\nconst { m: method } = o;\nfetch("/api/x", { method });\n', "o.m", 2),
+    "const": ('o.m = "POST";\nconst verb = o.m;\nfetch("/api/x", { method: verb });\n', "o.m", 2),
+    "template": ('o.m = "PA";\nfetch("/api/x", { method: `${o.m}TCH` });\n', "o.m", 2),
+    "branch": ('o.m = "POST";\nfetch("/api/x", { method: window.on ? "PUT" : o.m });\n', "o.m", 2),
+}
+
+
+@pytest.mark.parametrize(("rest", "member", "line"), WRITTEN_METHODS.values(), ids=WRITTEN_METHODS)
+def test_a_written_method_names_the_write(scan_tree, rest: str, member: str, line: int) -> None:
+    scan = scan_tree({"app/use.js": _VERB + rest}, JS_FRONTEND)
+    assert [c["method"] for c in scan.calls] == ["UNKNOWN"]
+    [limitation] = scan.kinds("unresolved_http_method")
+    assert f"writes after setting it: `{member}`, written at frontend/app/use.js:{line})" in limitation.message
+
+
 _CONFIG = 'export const E = { url: "/api/a" };\n'
 _PATCH = "export function patch(o) {\n  o.url = window.url;\n}\n"
 _PATCH_USE = 'import { patch } from "../lib/patch.js";\n'

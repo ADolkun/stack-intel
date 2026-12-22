@@ -270,7 +270,7 @@ Callers are still read with the method they pass, though these can change it: an
 A URL, a method and a client are read from what the code writes: a literal, a `const`, a member of an object. A member that something writes after the object is made is not read as it was set, wherever in the frontend the write is:
 
 - a URL that starts with it is an `unresolved_frontend_path` diagnostic, reason `url_written`, which names the member and the file and line of the write; further into a URL it is a hole, such as `/api/items/{E.id}`;
-- a method is `UNKNOWN`, with an `unresolved_http_method` limitation;
+- a method is `UNKNOWN`, with an `unresolved_http_method` limitation that names the write;
 - a client gives no row, and possibly a `client_not_resolved` diagnostic, which names the member or binding and the file and line of the write.
 
 **A write** is an assignment, a `delete`, a destructuring or loop target, or a call of `Object.assign`, `Object.defineProperty`, `Object.defineProperties` or their `Reflect` forms. A key that cannot be read counts for every member.
