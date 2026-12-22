@@ -170,6 +170,61 @@ BUILT_CLIENTS = {
     "probeNew": '  await fetch(url, { method: "HEAD" });\n  return fetch(url, init);',
     "headOnly": '  return fetch(url, { ...init, method: "HEAD" });',
 }
+# A spread of what a function or a variable of the program gives, or of nothing the analysis can read, over the caller's
+# init or under it.
+SPREAD_CLIENTS = {
+    "spreadHelper": "  return fetch(url, { ...init, ...putting() });",
+    "spreadUnder": "  return fetch(url, { ...putting(), ...init });",
+    "spreadNested": "  return fetch(url, { ...init, ...through() });",
+    "spreadConst": "  const extra = putting();\n  return fetch(url, { ...init, ...extra });",
+    "spreadAssigned": "  return fetch(url, Object.assign({}, init, putting()));",
+    "spreadMember": "  return fetch(url, { ...init, ...auth.putting() });",
+    "spreadCopy": "  const o = { ...init, ...putting() };\n  return fetch(url, o);",
+    "spreadAwaited": "  return fetch(url, { ...init, ...(await later()) });",
+    "spreadWritten": '  const e = plain();\n  e.method = "PUT";\n  return fetch(url, { ...init, ...e });',
+    "spreadEither": "  return fetch(url, { ...init, ...either() });",
+    "spreadRecursive": "  return fetch(url, { ...init, ...deeper(1) });",
+    "spreadUnread": '  return fetch(url, { ...init, ...JSON.parse(\'{"method":"PUT"}\') });',
+    "spreadPlain": "  return fetch(url, { ...init, ...plain() });",
+    "spreadPlainUnder": "  return fetch(url, { ...plain(), ...init });",
+    "spreadHeadersOf": "  return fetch(url, { ...init, ...headersOf(init) });",
+    "spreadEitherPlain": "  return fetch(url, { ...init, ...whichever() });",
+    "spreadPromise": "  return fetch(url, { ...init, ...later() });",
+    "spreadMemberLiteral": "  return fetch(url, { ...init, ...auth.settings });",
+    "spreadOverridden": '  return fetch(url, { ...init, ...either(), method: init?.method ?? "GET" });',
+    # A branch or a return that is not the caller's init.
+    "condNew": "  return fetch(url, globalThis.unset ? init : {});",
+    "condUndefined": "  return fetch(url, globalThis.unset ? init : undefined);",
+    "helperEmpty": "  return fetch(url, emptied(init));",
+    "helperEarly": "  return fetch(url, early(init));",
+    "helperKept": "  return fetch(url, kept(init));",
+}
+SPREAD_HEAD = (
+    'const putting = () => ({ method: "PUT" });\n'
+    "const through = () => putting();\n"
+    'const later = async () => ({ method: "PUT" });\n'
+    'const auth = { putting: () => ({ method: "PUT" }), settings: { headers: {} } };\n'
+    "const plain = () => ({ headers: {} });\n"
+    "const headersOf = (o) => ({ headers: o?.headers });\n"
+    'function either() {\n  if (globalThis.unset) return {};\n  return { method: "PUT" };\n}\n'
+    "function whichever() {\n  if (globalThis.unset) return {};\n  return { headers: {} };\n}\n"
+    'function deeper(n) {\n  return n > 3 ? { method: "PUT" } : { ...deeper(n + 1) };\n}\n'
+    "const emptied = (o) => {\n  if (!globalThis.unset) return {};\n  return { ...o, headers: {} };\n};\n"
+    'const early = (o) => {\n  if (globalThis.unset) return o;\n  return { ...o, method: "PUT" };\n};\n'
+    "const kept = (o) => {\n  if (o?.method) return o;\n  return { ...o, method: \"GET\" };\n};\n"
+)
+SPREAD_UNCHANGED = (
+    "spreadPlain",
+    "spreadPlainUnder",
+    "spreadHeadersOf",
+    "spreadEitherPlain",
+    "spreadPromise",
+    "spreadMemberLiteral",
+    "spreadOverridden",
+    "helperKept",
+)
+ASYNC_SPREADS = ("spreadAwaited",)
+CHANGING_CLIENTS |= SPREAD_CLIENTS
 CHANGING_CLIENTS |= BUILT_CLIENTS
 # The requests beside a client's own, which no caller's row states.
 ASIDE = {"probeCopy": frozenset({"HEAD"}), "probeNew": frozenset({"HEAD"}), "optProbe": frozenset({"HEAD"})}
@@ -196,7 +251,8 @@ CLIENT_HEADS = {
     "passMerged": "const merge = (a, b) => ({ ...a, ...b });\n",
     "passRemade": "const same = (o) => ({ method: o?.method, headers: o?.headers });\n",
 }
-ASYNC_CLIENTS = ("probeCopy", "probeNew")
+CLIENT_HEADS |= dict.fromkeys(SPREAD_CLIENTS, SPREAD_HEAD)
+ASYNC_CLIENTS = ("probeCopy", "probeNew", *ASYNC_SPREADS)
 CLIENT_PARAMS = {"putParam": 'url, init = { method: "PUT" }', "putParamRest": "url, { skipAuth, ...rest } = {}"}
 DECLARED_DEFAULTS = {"putDeclared": "PUT", "putDeclaredCopy": "PUT"}
 
@@ -826,6 +882,7 @@ NO_INIT = (
     "putPing",
     "putPong",
     *(name for name in BUILT_CLIENTS if name != "putArgsHanded"),
+    *SPREAD_CLIENTS,
 )
 CLIENT_CALLERS = {"headers": "{ headers: {} }", "method": '{ method: "DELETE" }'}
 # The calls whose row must stay exact: the client passes what the caller gives.
@@ -933,7 +990,8 @@ def _client_calls() -> list[Case]:
 
 
 UNCHANGED |= {("optSame", "method"), ("optSame", "none"), ("optNormal", "method"), ("optNormal", "none")}
-UNCHANGED |= {("optLate", "method")}
+UNCHANGED |= {("optLate", "method"), ("spreadUnder", "method")}
+UNCHANGED |= {*product(SPREAD_UNCHANGED, ("headers", "method", "none"))}
 UNCHANGED |= {*product(("optPass", "optProbe"), ("method", "none", "body"))}
 UNCHANGED |= {("optSame", "body"), ("optNormal", "body"), ("optDrop", "none"), ("optDrop", "body")}
 UNCHANGED |= {("optBody", "method"), ("optBody", "none"), ("http", "method"), ("http", "none")}

@@ -7104,7 +7104,7 @@ OWN_REQUESTS = {
     ),
     "a new init behind a host prefix": ('  return fetch(`${window.API}${url}`, { method: "PUT" });', "UNKNOWN", [2]),
     "an init a call makes": ("  return fetch(url, build(init));", "DELETE", [2]),
-    "a spread that cannot be read": ("  return fetch(url, { ...defaults(), headers: init.headers });", "DELETE", [2]),
+    "a spread that cannot be read": ("  return fetch(url, { ...defaults(), headers: init.headers });", "UNKNOWN", []),
 }
 
 
