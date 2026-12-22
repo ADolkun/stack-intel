@@ -6172,7 +6172,7 @@ class RoutesAnalyzer {
   // that `if` alone, or with the parameter itself as the branch of `? :` every variant takes.
   leavesArgument(write, name, argument) {
     const ts = this.ts;
-    if (this.fillOf(write)) return !argument?.some((parts) => parts.length === 0);
+    if (this.fillOf(write).fill) return !argument?.some((parts) => parts.length === 0);
     const assignment = write.parent;
     if (!ts.isBinaryExpression(assignment) || assignment.left !== write || assignment.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return false;
     const value = unwrap(ts, assignment.right);
