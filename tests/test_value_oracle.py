@@ -211,7 +211,7 @@ SPREAD_HEAD = (
     'function deeper(n) {\n  return n > 3 ? { method: "PUT" } : { ...deeper(n + 1) };\n}\n'
     "const emptied = (o) => {\n  if (!globalThis.unset) return {};\n  return { ...o, headers: {} };\n};\n"
     'const early = (o) => {\n  if (globalThis.unset) return o;\n  return { ...o, method: "PUT" };\n};\n'
-    "const kept = (o) => {\n  if (o?.method) return o;\n  return { ...o, method: \"GET\" };\n};\n"
+    'const kept = (o) => {\n  if (o?.method) return o;\n  return { ...o, method: "GET" };\n};\n'
 )
 SPREAD_UNCHANGED = (
     "spreadPlain",

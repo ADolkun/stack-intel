@@ -7495,7 +7495,9 @@ CHANGED_CLIENTS = {
         "`http.get`, written at frontend/app/use.js:2",
     ),
     "binding": (
-        {"app/use.js": 'let { requestJson } = require("../lib/requestJson.js");\nrequestJson = fake;\nrequestJson("/x");\n'},
+        {
+            "app/use.js": 'let { requestJson } = require("../lib/requestJson.js");\nrequestJson = fake;\nrequestJson("/x");\n'
+        },
         "the program writes it after setting it",
         "`requestJson = fake`, written at frontend/app/use.js:2",
     ),
@@ -7536,7 +7538,10 @@ CHANGED_CLIENTS = {
 
 @pytest.mark.parametrize(("tree", "cause", "where"), CHANGED_CLIENTS.values(), ids=CHANGED_CLIENTS)
 def test_a_changed_client_says_what_changes_it(scan_tree, tree: dict[str, str], cause: str, where: str) -> None:
-    tree = {"lib/requestJson.js": _client_of("  return fetch(url, init);"), "lib/http.js": "export const http = {};\n"} | tree
+    tree = {
+        "lib/requestJson.js": _client_of("  return fetch(url, init);"),
+        "lib/http.js": "export const http = {};\n",
+    } | tree
     http = ClientSpec(kind="instance", module="frontend/lib/http.js", export="http", base_path="")
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, _call_client("requestJson"), http)))
     assert not scan.calls
@@ -7567,14 +7572,19 @@ def test_a_written_method_names_the_write(scan_tree, rest: str, member: str, lin
 REPEATED_READS = {
     "bound-to-itself": ('import { http } from "../lib/http.js";\nhttp.get = http.get.bind(http);\n', 2),
     "listed": ('import { http } from "../lib/http.js";\nexport const all = [http.get, http.get, http.get];\n', 2),
-    "default-and-named": ('import { http } from "../lib/http.js";\nexport default { http: http.get, default: http.get };\n', 2),
+    "default-and-named": (
+        'import { http } from "../lib/http.js";\nexport default { http: http.get, default: http.get };\n',
+        2,
+    ),
 }
 
 
 @pytest.mark.parametrize(("source", "line"), REPEATED_READS.values(), ids=REPEATED_READS)
 def test_one_place_is_reported_once(scan_tree, source: str, line: int) -> None:
     http = ClientSpec(kind="instance", module="frontend/lib/http.js", export="http", base_path="")
-    scan = scan_tree({"lib/http.js": "export const http = {};\n", "app/use.js": source}, replace(JS_FRONTEND, clients=(http,)))
+    scan = scan_tree(
+        {"lib/http.js": "export const http = {};\n", "app/use.js": source}, replace(JS_FRONTEND, clients=(http,))
+    )
     found = [(p.line, p.message) for p in scan.problems]
     assert len(found) == len(set(found))
     assert [n for n, _ in found] == [line]

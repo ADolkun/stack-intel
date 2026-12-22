@@ -521,7 +521,11 @@ _KIND_STEP_PHRASES: Mapping[tuple[str, str], tuple[str, str]] = {
 
 
 def _phrase(step: str | None, kind: str | None, count: int) -> str:
-    phrases = _KIND_STEP_PHRASES.get((kind or "", step or "")) or _KIND_PHRASES.get(kind or "") or _STEP_PHRASES.get(step or "")
+    phrases = (
+        _KIND_STEP_PHRASES.get((kind or "", step or ""))
+        or _KIND_PHRASES.get(kind or "")
+        or _STEP_PHRASES.get(step or "")
+    )
     if phrases is not None:
         return f"{count} {phrases[0] if count == 1 else phrases[1]}"
     label = step or kind or "unknown step"

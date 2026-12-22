@@ -468,7 +468,9 @@ def cases() -> list[Case]:
         *(Case(e, load, "call") for e, load in product(EXPORTS, STATIC_LOADS)),
         *(
             Case(e, "import-default", use)
-            for e, use in product(("literal", "whole", "exports-members"), ("member", "default", "held-default", "destructured-default"))
+            for e, use in product(
+                ("literal", "whole", "exports-members"), ("member", "default", "held-default", "destructured-default")
+            )
         ),
         *(
             Case(e, load, use)
