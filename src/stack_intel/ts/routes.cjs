@@ -297,6 +297,8 @@ class RoutesAnalyzer {
     this.writtenCache = new WeakMap(); // one name's writes in a file -> writtenByDeclaration
     this.dynamicScopeFiles = new WeakMap(); // source file -> whether it has a direct `eval` or a `with`
     this.defaultClientCache = new WeakMap(); // clientNames set -> whether a module's default is a client
+    this.writeAnswers = new WeakMap(); // clientNames set -> export -> depth -> writesClient
+    this.valuesRead = null; // the exports the question writesClient is answering has read -> the depth it read each at
     this.failedFiles = new Set(); // files already reported by perFile
     this.baseClientFns = new Set(); // functions of the configured clients, while wrappers are proposed
     this.shiftedSpecs = new Map(); // global spec -> the spec of its `.call(thisArg, ...)`
@@ -1251,7 +1253,7 @@ class RoutesAnalyzer {
     // where one of its values is a client.
     const defined = sym ? await sym.declarationNodes() : [];
     if (defined[0] && this.ts.isBinaryExpression(defined[0]) && this.fileFacts(defined[0].getSourceFile()).unset.has(sym.name)) {
-      for (const d of defined) if (this.ts.isBinaryExpression(d) && (await this.clientOf(d.right, depth + 1))) return UNRESOLVED;
+      if (await this.writesClient(sym, defined, depth)) return UNRESOLVED;
     }
     const target = sym && (await this.resolveAlias(sym));
     const decls = target ? await target.declarationNodes() : [];
@@ -1267,6 +1269,38 @@ class RoutesAnalyzer {
     if (this.ts.isBindingElement(d)) return this.clientOfBinding(d, depth + 1);
     if (this.isConstDeclaration(d) && d.initializer && this.ts.isIdentifier(d.name)) return this.clientOf(d.initializer, depth + 1);
     return null;
+  }
+
+  // Whether a value written to the export `sym` is a client. Exports can read each other, and every site that names
+  // one asks: a question reads an export's values once (again only with more depth left), and its answer is kept for
+  // the client names it was asked under. The state is shared, since the helper asks one question at a time.
+  async writesClient(sym, writes, depth) {
+    const outermost = !this.valuesRead;
+    let answers = null;
+    if (outermost) {
+      if (!this.writeAnswers.has(this.clientNames)) this.writeAnswers.set(this.clientNames, new Map());
+      const bySym = this.writeAnswers.get(this.clientNames);
+      if (!bySym.has(sym)) bySym.set(sym, []);
+      answers = bySym.get(sym);
+      if (answers[depth] !== undefined) return answers[depth];
+      this.valuesRead = new Map();
+    }
+    try {
+      let found = false;
+      if (!(this.valuesRead.get(sym) <= depth)) {
+        this.valuesRead.set(sym, depth);
+        for (const d of writes) {
+          if (this.ts.isBinaryExpression(d) && (await this.clientOf(d.right, depth + 1))) {
+            found = true;
+            break;
+          }
+        }
+      }
+      if (answers) answers[depth] = found;
+      return found;
+    } finally {
+      if (outermost) this.valuesRead = null;
+    }
   }
 
   // clientOfDecls, and a CommonJS `module.exports = { apiJson }` too, which exports the function through a property
@@ -1460,7 +1494,8 @@ class RoutesAnalyzer {
   }
 
   // One walk of a file: its calls, whether it declares a `require`, its aliases of `require`, the members it writes
-  // on a name and on its own exports, and how often it uses `module.exports` or `exports`.
+  // on a name and on its own exports, which of those it sets to `undefined`, and how often it uses `module.exports` or
+  // `exports`.
   fileFacts(sf) {
     let facts = this.fileFactCache.get(sf);
     if (facts !== undefined) return facts;
@@ -5534,13 +5569,23 @@ function isUndefinedValue(ts, expr) {
   return expr.kind === ts.SyntaxKind.VoidExpression || (ts.isIdentifier(expr) && expr.text === "undefined");
 }
 
-// Whether the assignment `a`, or the chain `b = a` it ends, is a whole statement of its file or what one declares
-// (`let api = exports.api = void 0`, as Babel writes a namespace).
-function isTopLevel(ts, a) {
-  let node = a;
-  while (ts.isBinaryExpression(node.parent)) node = node.parent;
-  const statement = ts.isVariableDeclaration(node.parent) ? node.parent.parent.parent : node.parent;
-  return (ts.isExpressionStatement(statement) || ts.isVariableStatement(statement)) && ts.isSourceFile(statement.parent);
+const topLevels = new WeakMap(); // each part of `a = (b = v), c` -> whether the whole is a statement of its file
+
+// Whether `node` is, through any parentheses, chain or comma list around it, a whole statement of its file or what one
+// declares (`let api = exports.api = void 0`, as Babel writes a namespace). An operand of `&&` or `||` is a branch.
+function isTopLevel(ts, node) {
+  const parts = [node];
+  const joins = (p) =>
+    ts.isParenthesizedExpression(p) ||
+    (ts.isBinaryExpression(p) && (p.operatorToken.kind === ts.SyntaxKind.EqualsToken || p.operatorToken.kind === ts.SyntaxKind.CommaToken));
+  while (!topLevels.has(node) && joins(node.parent)) parts.push((node = node.parent));
+  let found = topLevels.get(node);
+  if (found === undefined) {
+    const statement = ts.isVariableDeclaration(node.parent) ? node.parent.parent.parent : node.parent;
+    found = (ts.isExpressionStatement(statement) || ts.isVariableStatement(statement)) && ts.isSourceFile(statement.parent);
+  }
+  for (const part of parts) topLevels.set(part, found);
+  return found;
 }
 
 // Whether two written keys may name one member: a key that cannot be read is null and may name any.

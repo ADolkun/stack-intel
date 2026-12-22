@@ -5181,8 +5181,9 @@ def test_a_file_calling_its_own_export_after_unsetting_it_gives_no_row(scan_tree
         "exports.load = exports.requestJson = void 0;",
         "exports.requestJson = void 0;\nexports.requestJson = undefined;",
         "let held = exports.requestJson = void 0;",
+        "(exports.requestJson = void 0);",
     ],
-    ids=["one", "chained", "two", "declaration"],
+    ids=["one", "chained", "two", "declaration", "parenthesized"],
 )
 def test_a_placeholder_before_an_own_exports_value_leaves_its_row(scan_tree, placeholder: str) -> None:
     scan = _own_export_scan(scan_tree, f"{OWN_HEAD}{placeholder}\nexports.requestJson = requestJson;\n")
@@ -5243,17 +5244,76 @@ def test_an_unset_under_an_unreadable_key_counts_for_every_own_call(scan_tree, u
     assert _rows_and_reported_lines(scan, "lib/own.js")[0] == []
 
 
-# A known limit: an importer sees neither write, and the checker follows the one value to the client.
+# Writes before the value that only the exporting file's own call is sure to count.
+BEFORE_THE_VALUE = {
+    "function": OFF,
+    "branch": "if (window.off) exports.requestJson = {0};\n",
+    "iife": "(() => {{ exports.requestJson = {0}; }})();\n",
+    "and": "window.off && (exports.requestJson = {0});\n",
+}
+
+
+# A known limit: the checker follows the one value to the client, and the importer sees no other write.
+@pytest.mark.parametrize("write", BEFORE_THE_VALUE.values(), ids=BEFORE_THE_VALUE)
+def test_an_importer_keeps_its_row_for_undefined_before_the_value(scan_tree, write: str) -> None:
+    scan = _own_export_scan(scan_tree, OWN_HEAD + write.format("undefined") + "exports.requestJson = requestJson;\n")
+    assert _rows_and_reported_lines(scan) == ([2], [])
+
+
+@pytest.mark.parametrize("write", BEFORE_THE_VALUE.values(), ids=BEFORE_THE_VALUE)
+def test_an_importer_is_reported_for_void_0_before_the_value(scan_tree, write: str) -> None:
+    scan = _own_export_scan(scan_tree, OWN_HEAD + write.format("void 0") + "exports.requestJson = requestJson;\n")
+    assert _rows_and_reported_lines(scan) == ([], [2])
+
+
+@pytest.mark.parametrize("unset", ["undefined", "void 0"])
+def test_an_importer_keeps_its_row_for_an_unreadable_key(scan_tree, unset: str) -> None:
+    scan = _own_export_scan(scan_tree, OWN_EXPORT + f"exports[String(window.name)] = {unset};\n")
+    assert _rows_and_reported_lines(scan) == ([2], [])
+
+
+@pytest.mark.parametrize("unset", ["undefined", "void 0"])
+def test_an_importer_is_reported_where_only_a_later_value_is_the_client(scan_tree, unset: str) -> None:
+    own = "const other = (u) => u;\nexports.requestJson = other;\n" + "exports.requestJson = requestJson;\n"
+    scan = _own_export_scan(scan_tree, OWN_HEAD + own + f"exports.requestJson = {unset};\n")
+    assert _rows_and_reported_lines(scan) == ([], [2])
+
+
+def _reads_the_default_of(other: str, writes: int) -> str:
+    lines = [f'if (window.x{i}) exports.default = require("./{other}.js").default;\n' for i in range(writes)]
+    return "".join(lines)
+
+
+# A read that comes back to an export must not read all its values again, nor must each site that asks about it: with
+# these counts either one outlasts the scan's own timeout.
 @pytest.mark.parametrize(
-    "own",
+    ("files", "expected"),
     [
-        OWN_HEAD + OFF.format("undefined") + "exports.requestJson = requestJson;\n",
-        OWN_EXPORT + "exports[String(window.name)] = undefined;\n",
+        ({"a": "exports.default = exports.default;\n" * 8}, ([], [])),
+        ({"a": _reads_the_default_of("b", 400), "b": _reads_the_default_of("a", 400)}, ([], [])),
+        (
+            {
+                "a": _reads_the_default_of("b", 12),
+                "b": _reads_the_default_of("a", 12) + OWN_HEAD + "exports.default = requestJson;\n",
+            },
+            ([], [2]),
+        ),
     ],
-    ids=["before-the-value", "unreadable-key"],
+    ids=["itself", "each-other", "each-other-and-a-client"],
 )
-def test_an_importer_keeps_its_row_for_an_unset_it_cannot_see(scan_tree, own: str) -> None:
-    assert _rows_and_reported_lines(_own_export_scan(scan_tree, own)) == ([2], [])
+def test_exports_that_read_each_other_are_read_once(scan_tree, files: dict[str, str], expected) -> None:
+    tree = {f"lib/{name}.js": body + "exports.default = undefined;\n" for name, body in files.items()}
+    use = 'const d = require("../lib/a.js");\nd.default("/api/x");\n'
+    scan = scan_tree({**DEFAULT_LIB, **tree, "app/use.js": use}, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _rows_and_reported_lines(scan) == expected
+
+
+# At the depth limit a destructured binding reads as unresolved, so a cycle followed that far would report a client
+# where there is none.
+def test_an_export_taking_itself_through_a_binding_is_not_reported(scan_tree) -> None:
+    own = 'const { requestJson } = require("./own.js");\nexports.requestJson = requestJson;\nexports.requestJson = undefined;\n'
+    scan = _own_export_scan(scan_tree, own, 'const d = require("../lib/own.js");\nd.requestJson("/api/x");\n')
+    assert _rows_and_reported_lines(scan) == ([], [])
 
 
 @pytest.mark.parametrize("unset", ["undefined", "void 0"])
