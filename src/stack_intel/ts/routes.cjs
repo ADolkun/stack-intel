@@ -288,11 +288,13 @@ class RoutesAnalyzer {
     this.rootNames = new WeakMap(); // aliasNames result -> the names it started from
     this.memberNameCache = new WeakMap(); // clientNames set -> the names that may be properties
     this.bareResolutions = new Map(); // importer directory and bare specifier -> the file it resolves to, or null
-    this.resolvedReexports = new Map(); // the same key, for the `export { default } from` specifiers read by moduleNames
+    this.resolvedReexports = new Map(); // the same key, for the default re-exports and default imports moduleNames reads
     this.importedModuleCache = new Map(); // directory, specifier and load kind -> the module when its default is a client
     this.writeTargetCache = new WeakMap(); // source file -> its assigned identifiers by name
     this.fileFactCache = new WeakMap(); // source file -> fileFacts
     this.boundNameCache = new WeakMap(); // scope node -> the names it binds
+    this.scopeCache = new WeakMap(); // node -> the nearest scope at or above it
+    this.writtenCache = new WeakMap(); // one name's writes in a file -> writtenByDeclaration
     this.dynamicScopeFiles = new WeakMap(); // source file -> whether it has a direct `eval` or a `with`
     this.defaultClientCache = new WeakMap(); // clientNames set -> whether a module's default is a client
     this.failedFiles = new Set(); // files already reported by perFile
@@ -938,12 +940,8 @@ class RoutesAnalyzer {
     }
     const e = unwrap(ts, expr);
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
-      const moduleSym = await this.moduleOf(e.expression, depth + 1);
-      if (moduleSym) {
-        // A file's own `exports.f = v` loads nothing, so only what the checker lists counts there.
-        const own = (await moduleSym.declarationNodes())[0] === e.getSourceFile();
-        return own ? await this.listedClient(moduleSym, nameNode.text, depth + 1) : await this.clientExport(moduleSym, nameNode.text, depth + 1);
-      }
+      const spec = await this.clientOfModuleMember(e, nameNode.text, depth);
+      if (spec !== undefined) return spec;
     }
     // In a JavaScript file the checker resolves `const { f } = require("m")` to a property of the exported value;
     // what the module exports is read from the module.
@@ -962,8 +960,19 @@ class RoutesAnalyzer {
   async clientOfDefaultMember(expr, depth) {
     const access = unwrap(this.ts, expr);
     if (!this.hasDefaultClient() || !access.expression) return null;
+    // A file's own `exports.default` loads nothing: its definition says what a call of it is.
+    const read = this.accessPath(access);
+    if (read && this.ownExportPath(read)?.length === 1) return this.clientOfSymbol(await this.symbolAt(this.calleeName(access)), depth);
+    return (await this.clientOfModuleMember(access, "default", depth)) ?? null;
+  }
+
+  // The client the member read `access` gives where its object is a module, undefined where it is none.
+  async clientOfModuleMember(access, name, depth) {
     const moduleSym = await this.moduleOf(access.expression, depth + 1);
-    return moduleSym ? this.clientOfLoadedExport(moduleSym, "default", access.expression, depth + 1) : null;
+    if (!moduleSym) return undefined;
+    // A file's own `exports.f = v` loads nothing, so only what the checker lists counts there.
+    if ((await moduleSym.declarationNodes())[0] === access.getSourceFile()) return this.listedClient(moduleSym, name, depth + 1);
+    return this.clientOfLoadedExport(moduleSym, name, access.expression, depth + 1);
   }
 
   // `clientExport` for the module `expr` loads. The checker takes `exports.default` for `default`, but to `import` that
@@ -980,9 +989,15 @@ class RoutesAnalyzer {
   async isImported(expr, depth = 0) {
     const ts = this.ts;
     let e = unwrap(ts, expr);
-    while (ts.isAwaitExpression(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) e = unwrap(ts, e.expression);
+    while (ts.isAwaitExpression(e)) e = unwrap(ts, e.expression);
+    if (depth > 8) return false;
     if (ts.isCallExpression(e)) return e.expression.kind === ts.SyntaxKind.ImportKeyword;
-    const d = ts.isIdentifier(e) && depth <= 8 ? await this.rawDeclOf(e) : null;
+    if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
+      // A member of a namespace holds what its own declaration gave, whatever gave the namespace.
+      const { module, initializer } = await this.namespaceMember(e, depth);
+      return Boolean(module) || (Boolean(initializer) && (await this.isImported(initializer, depth + 1)));
+    }
+    const d = ts.isIdentifier(e) ? await this.rawDeclOf(e) : null;
     if (!d) return false;
     if (ts.isNamespaceImport(d)) return true;
     if (ts.isVariableDeclaration(d)) return Boolean(d.initializer) && (await this.isImported(d.initializer, depth + 1));
@@ -1042,19 +1057,26 @@ class RoutesAnalyzer {
     return ts.isIdentifier(e) ? this.moduleOfName(e, depth) : null;
   }
 
-  // `ns.inner` where the module `ns` re-exports another as `export * as inner from "./m"` or `export { inner }`.
   async moduleOfMember(access, depth) {
+    const { module, initializer } = await this.namespaceMember(access, depth);
+    if (module) return module;
+    return initializer ? this.moduleOf(initializer, depth + 1) : null;
+  }
+
+  // What `ns.inner` names where the module `ns` exports `inner`: a module (`export * as inner from "./m"` or
+  // `export { inner }`), or the initializer of its const.
+  async namespaceMember(access, depth) {
     const ts = this.ts;
     const nameNode = this.calleeName(access);
-    if (!nameNode || !this.moduleNames().names.has(nameNode.text)) return null;
+    if (!nameNode || !this.moduleNames().names.has(nameNode.text)) return {};
     const parentModule = await this.moduleOf(access.expression, depth + 1);
     const exported = parentModule && (await this.listedExport(parentModule, nameNode.text));
-    if (!exported) return null;
+    if (!exported) return {};
     const target = await this.resolveAlias(exported);
     const module = await this.asModule(target);
-    if (module) return module;
+    if (module) return { module };
     const d = target && (await target.declarationNodes())[0];
-    return d && ts.isVariableDeclaration(d) && this.isConstDeclaration(d) && d.initializer ? this.moduleOf(d.initializer, depth + 1) : null;
+    return d && ts.isVariableDeclaration(d) && this.isConstDeclaration(d) ? { initializer: d.initializer } : {};
   }
 
   // `import("m")` or `require("m")`, for a module in the program.
@@ -1346,16 +1368,31 @@ class RoutesAnalyzer {
     const path = own || read.path;
     if (path.length !== 1) return false;
     const [member] = path;
-    const same = (written) => written === null || member === null || written === member;
     const facts = this.fileFacts(read.root.getSourceFile());
-    if (own) return facts.ownWrites.filter(same).length > 1;
-    const writes = (facts.writes.get(read.root.text) || []).filter((write) => same(write.member));
-    if (writes.length === 0 || !(await this.moduleOf(read.root, 0))) return false;
-    const decl = await this.rawDeclOf(read.root);
-    for (const write of writes) {
-      if ((await this.rawDeclOf(write.root)) === decl) return true;
+    if (own) return facts.ownWrites.filter((written) => written === null || member === null || written === member).length > 1;
+    const writes = facts.writes.get(read.root.text);
+    if (!writes || !(await this.moduleOf(read.root, 0))) return false;
+    const members = (await this.writtenByDeclaration(writes)).get(await this.rawDeclOf(read.root));
+    return Boolean(members) && (member === null || members.has(null) || members.has(member));
+  }
+
+  // The members written through each declaration that the roots of `writes` name, grouped once: a file can write
+  // `m.f` in thousands of functions, each with its own `m`.
+  writtenByDeclaration(writes) {
+    let found = this.writtenCache.get(writes);
+    if (found === undefined) {
+      found = (async () => {
+        const byDecl = new Map();
+        for (const { root, member } of writes) {
+          const decl = await this.rawDeclOf(root);
+          if (!byDecl.has(decl)) byDecl.set(decl, new Set());
+          byDecl.get(decl).add(member);
+        }
+        return byDecl;
+      })();
+      this.writtenCache.set(writes, found);
     }
-    return false;
+    return found;
   }
 
   // The member path of the file's own exports that `read` names (`module.exports.f` is `exports.f`), or null.
@@ -1370,10 +1407,23 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const parent = id.parent;
     if ((parent.name === id || parent.propertyName === id) && !ts.isShorthandPropertyAssignment(parent)) return false;
-    for (let p = parent; p; p = p.parent) {
-      if ((p.statements || ts.isFunctionLike(p)) && this.boundNames(p).has(id.text)) return false;
+    for (let scope = this.scopeOf(parent); scope; scope = this.scopeOf(scope.parent)) {
+      if (this.boundNames(scope).has(id.text)) return false;
     }
     return true;
+  }
+
+  // The nearest scope at or above `node`, kept for each node passed: every link of `a = b = c` nests one level deeper.
+  scopeOf(node) {
+    const passed = [];
+    let p = node;
+    while (p && !this.scopeCache.has(p) && !(p.statements || this.ts.isFunctionLike(p))) {
+      passed.push(p);
+      p = p.parent;
+    }
+    const scope = p && (this.scopeCache.get(p) ?? p);
+    for (const each of passed) this.scopeCache.set(each, scope);
+    return scope;
   }
 
   // The names a function's parameters or a block's own statements bind, once per scope: a large file asks for its
@@ -2564,6 +2614,9 @@ class RoutesAnalyzer {
       const isDefault = name.text === "default" && this.isMemberAccess(name) && this.hasDefaultClient();
       if (!isDefault && !this.clientNames.has(name.text)) return;
       if (!isDefault && this.isMemberAccess(name) && !this.mayBeProperty(name.text)) return;
+      // A file that writes or reads its own `exports.default` loads nothing; a call of it is read as a call.
+      const read = isDefault ? this.accessPath(name.parent) : null;
+      if (read && this.ownExportPath(read)?.length === 1) return;
       references.push(node);
     });
     await this.checker.prefetchSymbols(references);
@@ -2881,10 +2934,23 @@ class RoutesAnalyzer {
     const use = spec !== UNRESOLVED && spec.kind === "instance" ? this.instanceMemberUse(target) : null;
     if (use === "setup" || (use === null && this.isAliasInitializer(node))) return;
     if (spec === UNRESOLVED) {
+      if (name.text === "default" && this.isOnlyTested(node.parent)) return;
       if (!(await this.isPrivateElsewhere(name))) this.addUnresolved(src, target, name.text, "client_not_resolved");
     } else if (!this.subclassedSpecs.has(spec) && !(await this.provenMethodClient(name, spec))) {
       this.addUnresolved(src, target, name.text, "client_not_resolved");
     } else this.addUnresolved(src, target, spec.label, "client_reference_not_called");
+  }
+
+  // Whether the value `expr` reads is only discarded or tested, so nothing can come to call it.
+  isOnlyTested(expr) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const { node, parent } = parentThroughTransparent(ts, expr);
+    if (ts.isExpressionStatement(parent) || ts.isTypeOfExpression(parent)) return true;
+    if (ts.isIfStatement(parent) || ts.isWhileStatement(parent)) return parent.expression === node;
+    if (ts.isConditionalExpression(parent)) return parent.condition === node;
+    if (ts.isPrefixUnaryExpression(parent)) return parent.operator === K.ExclamationToken;
+    return ts.isBinaryExpression(parent) && [K.EqualsEqualsToken, K.EqualsEqualsEqualsToken, K.ExclamationEqualsToken, K.ExclamationEqualsEqualsToken].includes(parent.operatorToken.kind);
   }
 
   // `module.exports = { apiJson }` exports the client as `export { apiJson }` does: the importers' references are checked.
@@ -5438,11 +5504,19 @@ function specifierKey(sf, specifier) {
   return `${sf.fileName.replace(/[^/]*$/, "")}\0${specifier}`;
 }
 
-// The value `a = b = v` stores.
+const assignedValues = new WeakMap(); // each link of `a = b = v` -> v
+
+// The value `a = b = v` stores. Every link asks, so each keeps the answer.
 function assignedValue(ts, expr) {
+  const links = [];
   let e = unwrap(ts, expr);
-  while (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken) e = unwrap(ts, e.right);
-  return e;
+  while (!assignedValues.has(e) && ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    links.push(e);
+    e = unwrap(ts, e.right);
+  }
+  const value = assignedValues.get(e) ?? e;
+  for (const link of links) assignedValues.set(link, value);
+  return value;
 }
 
 function isUndefinedValue(ts, expr) {

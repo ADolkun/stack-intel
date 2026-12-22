@@ -5178,6 +5178,115 @@ def test_an_imported_default_is_the_exports_member_only_for_a_marked_file(
     )
     line = next(n for n, text in enumerate(use.splitlines(), 1) if "/api/x" in text)
     assert _rows_and_reported_lines(scan) == (([line], []) if called else ([], [line]))
+    assert [
+        p.message
+        for p in scan.problems
+        if p.file == "frontend/lib/x.js" and "client_reference_not_called" not in p.message
+    ] == []
+
+
+# `lib/d.js` writes `exports.default` with no `__esModule`, and `lib/lib.js` hands it on under a name.
+MEMBER_USES = [
+    'import * as lib from "../lib/lib.js";\nlib.users.default("/api/x");\n',
+    'import * as lib from "../lib/lib.js";\nconst { default: requestJson } = lib.users;\nrequestJson("/api/x");\n',
+    'import * as lib from "../lib/lib.js";\nconst users = lib.users;\nusers.default("/api/x");\n',
+    'const lib = await import("../lib/lib.js");\nlib.users.default("/api/x");\n',
+    'import("../lib/lib.js").then((lib) => lib.users.default("/api/x"));\nexport {};\n',
+]
+
+
+@pytest.mark.parametrize("use", MEMBER_USES)
+@pytest.mark.parametrize(
+    ("holder", "called"),
+    [('export const users = require("./d.js");\n', True), ('export * as users from "./d.js";\n', False)],
+    ids=["require", "namespace"],
+)
+def test_a_member_of_a_namespace_holds_what_its_own_declaration_loads(
+    scan_tree, holder: str, called: bool, use: str
+) -> None:
+    tree = {**DEFAULT_LIB, "lib/d.js": UNMARKED, "lib/lib.js": holder, "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    line = next(n for n, text in enumerate(use.splitlines(), 1) if "/api/x" in text)
+    assert _rows_and_reported_lines(scan) == (([line], []) if called else ([], [line]))
+
+
+AXIOS_JS = 'import axios from "axios";\nexport const api = axios.create({});\nexport default api;\n'
+OWN_DEFAULTS = {
+    "plain": 'const { series } = require("gulp");\nconst build = (cb) => cb();\nexports.build = build;\nexports.default = series(build);\n',
+    "object": 'exports.default = { a: 1 };\nexports["default"] = 1;\nmodule.exports = exports.default;\n',
+    "assigned-over": "const main = () => 1;\nexports = module.exports = main;\nexports.default = main;\n",
+    "tsc": '"use strict";\nObject.defineProperty(exports, "__esModule", { value: true });\nexports.default = void 0;\n'
+    "const options = { a: 1 };\nexports.default = options;\n",
+    "babel": '"use strict";\nObject.defineProperty(exports, "__esModule", { value: true });\nexports.default = void 0;\n'
+    "const options = { a: 1 };\nvar _default = exports.default = options;\n",
+}
+
+
+@pytest.mark.parametrize("body", OWN_DEFAULTS.values(), ids=OWN_DEFAULTS)
+def test_a_files_own_default_is_no_client_of_another(scan_tree, body: str) -> None:
+    tree = {
+        "lib/api.js": AXIOS_JS,
+        "app/a.js": 'import api from "../lib/api.js";\napi.get("/api/ok");\n',
+        "gulpfile.js": body,
+    }
+    clients = (FETCH_SPEC, ClientSpec(kind="instance", module="frontend/lib/api.js", export="api", base_path=""))
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=clients))
+    assert scan.paths("app/a.js", 2) == ["/api/ok"]
+    assert scan.problems == []
+
+
+@pytest.mark.parametrize(
+    "define",
+    [
+        "exports.default = requestJson;",
+        'exports["default"] = requestJson;',
+        "exports.default = void 0;\nexports.default = requestJson;",
+        "module.exports.default = requestJson;",
+        'exports.default = require("./request-json.js").requestJson;',
+    ],
+)
+def test_a_module_calling_its_own_default_gives_a_row(scan_tree, define: str) -> None:
+    target = "module.exports" if define.startswith("module") else "exports"
+    body = OWN_HEAD + f'{define}\nexports.f = () => {target}.default("/api/x");\n'
+    scan = scan_tree({**DEFAULT_LIB, "lib/own.js": body}, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert scan.paths("lib/own.js", body.count("\n")) == ["/api/x"]
+
+
+def test_a_name_destructured_from_the_files_own_exports_that_nothing_lists_is_reported(scan_tree) -> None:
+    body = 'Object.assign(exports, require("./request-json.js"));\nconst { requestJson } = exports;\nrequestJson("/api/x");\n'
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/own.js": body}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _rows_and_reported_lines(scan, "lib/own.js") == ([], [3])
+
+
+def test_a_write_to_one_functions_module_leaves_anothers_row(scan_tree) -> None:
+    body = 'function f{n}(other) {{\n  const m = require("../lib/own.js");\n{write}  m.requestJson("/api/{n}");\n}}\n'
+    own = OWN_HEAD + "exports.requestJson = requestJson;\n"
+    use = body.format(n=1, write="  m.requestJson = other;\n") + body.format(n=2, write="") + "module.exports = {};\n"
+    tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/own.js": own, "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    rows, reported = _rows_and_reported_lines(scan)
+    assert rows == [8]
+    assert 4 in reported
+
+
+@pytest.mark.parametrize(
+    ("use", "reported"),
+    [
+        ("{read};\n", False),
+        ("if ({read}) {{}}\n", False),
+        ('const has = !{read} || typeof {read} === "function";\n', False),
+        ("const same = {read} === null ? 1 : 2;\n", False),
+        ("register({read});\n", True),
+        ("module.exports = {read};\n", True),
+        ("const size = {read}.length;\n", True),
+    ],
+)
+def test_an_unreadable_default_is_reported_only_where_it_goes_somewhere(scan_tree, use: str, reported: bool) -> None:
+    line = use.format(read='require("../lib/cfg.js").default')
+    tree = {**DEFAULT_LIB, "lib/cfg.js": 'module.exports = require("some-preset");\n', "app/use.js": line}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
+    assert _rows_and_reported_lines(scan) == ([], [1] if reported else [])
 
 
 @pytest.mark.parametrize(
