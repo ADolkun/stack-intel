@@ -276,6 +276,8 @@ class RoutesAnalyzer {
     this.forwarders = new Map(); // private method -> its call sites, or null
     this.fieldProofs = new Map(); // field declaration -> provenField result
     this.valueUseCache = new Map(); // class declaration -> valueUses
+    this.topValues = null; // name -> the top-level declarations that give it a value, built on first use
+    this.sharedNames = new Map(); // name -> sharedDecls
     this.thisUses = new Map(); // class -> thisUse result
     this.classIndexValue = null;
     this.methodClasses = []; // [{spec, classes}] for each resolved method client
@@ -418,7 +420,59 @@ class RoutesAnalyzer {
         ? await this.checker.getShorthandAssignmentValueSymbol(parent)
         : await this.checker.getSymbolAtLocation(node);
     const sym = await this.resolveAlias(raw);
-    return sym ? sym.declarationNodes() : [];
+    const decls = sym ? await sym.declarationNodes() : [];
+    const shared = await this.sharedGlobal(node, decls[0]);
+    if (shared === undefined) return decls;
+    return shared.own ? [shared.own] : [];
+  }
+
+  // Global scripts share one scope, and the checker takes the first of the declarations they make of a name. Where
+  // those differ, for `node`, a use of the name the checker gives `decl`: { own, first }. `own` is the declaration it
+  // reads, the `const`, `let` or `class` of its own file, since that file does not run where another has declared the
+  // name; null without one. `first`, by path, is where a write of the name goes without one. Else undefined.
+  async sharedGlobal(node, decl) {
+    const ts = this.ts;
+    if (!decl?.name || !ts.isIdentifier(decl.name)) return undefined;
+    const decls = await this.sharedDecls(decl.name.text);
+    if (!decls?.includes(decl)) return undefined;
+    const lexical = (d) => ts.isClassDeclaration(d) || (ts.isVariableDeclaration(d) && (d.parent.flags & (ts.NodeFlags.Const | ts.NodeFlags.Let)) !== 0);
+    const own = decls.find((d) => d.getSourceFile() === node.getSourceFile() && lexical(d));
+    return { own: own || null, first: decls[0] };
+  }
+
+  // The declarations global scripts make of `name`, by path, where more than one file makes one and the values differ
+  // as written; null otherwise. Enums are left out: their declarations add to one object.
+  async sharedDecls(name) {
+    const ts = this.ts;
+    if (this.topValues === null) {
+      this.topValues = new Map();
+      const add = (decl, value) => {
+        if (!value || !decl.name || !ts.isIdentifier(decl.name)) return;
+        if (!this.topValues.has(decl.name.text)) this.topValues.set(decl.name.text, []);
+        this.topValues.get(decl.name.text).push(decl);
+      };
+      for (const src of this.sourcesByPath) {
+        if (src.isTest) continue;
+        for (const statement of src.sf.statements) {
+          if (statement.flags & ts.NodeFlags.Ambient) continue;
+          if (ts.isVariableStatement(statement)) for (const d of statement.declarationList.declarations) add(d, d.initializer);
+          else if (ts.isFunctionDeclaration(statement)) add(statement, statement.body);
+          else if (ts.isClassDeclaration(statement)) add(statement, statement);
+        }
+      }
+    }
+    let shared = this.sharedNames.get(name);
+    if (shared === undefined) {
+      const all = this.topValues.get(name) || [];
+      const inSeveralFiles = (decls) => new Set(decls.map((d) => d.getSourceFile())).size > 1;
+      const scripts = [];
+      // A source file with a symbol is a module, whose names are its own.
+      if (inSeveralFiles(all)) for (const d of all) if (!(await this.checker.getSymbolAtLocation(d.getSourceFile()))) scripts.push(d);
+      const value = (d) => (ts.isVariableDeclaration(d) ? unwrap(ts, d.initializer) : d).getText();
+      shared = inSeveralFiles(scripts) && new Set(scripts.map(value)).size > 1 ? scripts : null;
+      this.sharedNames.set(name, shared);
+    }
+    return shared;
   }
 
   async resolveClients() {
@@ -1387,14 +1441,20 @@ class RoutesAnalyzer {
 
   // `a.b["c"]` as { root: a, path: ["b", "c"] }, a member that cannot be read as null; null when no name is at the root.
   accessPath(expr) {
+    const { base, path } = this.accessChain(expr);
+    return this.ts.isIdentifier(base) ? { root: base, path } : null;
+  }
+
+  // accessPath of anything: { base, path }.
+  accessChain(expr) {
     const ts = this.ts;
     const path = [];
-    let e = unwrap(ts, expr);
-    while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
-      path.unshift(this.calleeName(e)?.text ?? null);
-      e = unwrap(ts, e.expression);
+    let base = unwrap(ts, expr);
+    while (ts.isPropertyAccessExpression(base) || ts.isElementAccessExpression(base)) {
+      path.unshift(this.calleeName(base)?.text ?? null);
+      base = unwrap(ts, base.expression);
     }
-    return ts.isIdentifier(e) ? { root: e, path } : null;
+    return { base, path };
   }
 
   // Whether something replaces member `name` of what `object` holds: a write of it, or, for the file's own export, a
@@ -3102,9 +3162,15 @@ class RoutesAnalyzer {
       : this.checker.getSymbolAtLocation(id);
   }
 
-  async rawDeclOf(id) {
+  async checkerDecl(id) {
     const sym = await this.symbolAt(id);
     return sym ? (await sym.declarationNodes())[0] : null;
+  }
+
+  async rawDeclOf(id) {
+    const decl = await this.checkerDecl(id);
+    const shared = await this.sharedGlobal(id, decl);
+    return shared ? shared.own || shared.first : decl;
   }
 
   // `m.name`, `m["name"]`, `const { a } = m` and `const n = m` read members of the module, or copy it into a holder of
@@ -4837,11 +4903,31 @@ class RoutesAnalyzer {
   async evalMember(e, env, ctx, depth) {
     const nameNode = this.memberNameNode(e);
     if (!nameNode) return this.hole(e);
+    const followed = await this.followedMember(e, env, depth);
+    if (followed) return await this.evalFollowed(e, followed, ctx, depth);
     const decl = (await this.declsOf(nameNode))[0];
     const written = await this.writtenRead(e, decl);
     if (written) return this.hole(e, written);
     const fromDecl = decl ? await this.evalMemberDecl(decl, e, env, ctx, depth) : null;
     return fromDecl || await this.evalParamMember(e, env, ctx, depth);
+  }
+
+  // Member `e` followed through the literals where the checker's property cannot say: under a name that global scripts
+  // give different values. Null where the property stands.
+  async followedMember(e, env, depth) {
+    const { base, path } = this.accessChain(e);
+    if (!this.ts.isIdentifier(base) || !(await this.sharedGlobal(base, await this.checkerDecl(base)))) return null;
+    return [await this.navigate(base, env, path, depth)];
+  }
+
+  async evalFollowed(e, values, ctx, depth) {
+    if (!values.some((value) => value?.expr)) return this.hole(e, values.find((value) => value?.write) || {});
+    const origin = values.length > 1 ? null : "const";
+    const lists = [];
+    for (const value of values) {
+      lists.push(value?.expr ? await this.evalDeclValue(value.expr, value.expr, value.env, ctx, depth, origin, e) : this.hole(e, value || {}));
+    }
+    return this.union(lists, ctx, values.length > 1 ? "conditional" : null);
   }
 
   // The name of `a.b`, or the literal key of `a["b"]`; null for a computed key.
@@ -5296,14 +5382,17 @@ class RoutesAnalyzer {
   async evalCall(call, env, ctx, depth) {
     const nameNode = this.calleeName(call.expression);
     if (!nameNode) return this.hole(call);
-    const decl = (await this.declsOf(nameNode)).find((d) => {
+    const callee = unwrap(this.ts, call.expression);
+    const followed = this.ts.isIdentifier(callee) ? null : await this.followedMember(callee, env, depth);
+    // Of a choice of functions none is read.
+    if (followed && (followed.length > 1 || !followed[0]?.expr)) return this.hole(call, (followed.length === 1 && followed[0]) || {});
+    const decl = followed ? unwrap(this.ts, followed[0].expr) : (await this.declsOf(nameNode)).find((d) => {
       const f = this.functionOfDecl(d);
       return f && this.ts.bodyOf(f);
     });
     const fn = this.functionOfDecl(decl);
     if (!fn || !this.ts.bodyOf(fn) || fn.getSourceFile().isDeclarationFile || ctx.stack.has(fn)) return this.hole(call);
-    const callee = unwrap(this.ts, call.expression);
-    const written = this.ts.isIdentifier(callee) ? null : await this.writtenRead(callee, decl);
+    const written = followed || this.ts.isIdentifier(callee) ? null : await this.writtenRead(callee, decl);
     if (written) return this.hole(call, written);
     const builderName = this.builderByDecl.get(decl);
     if (ctx.record && builderName !== undefined) this.consumed.add(call);
