@@ -86,6 +86,12 @@ EXPORTS = {
         "exports-members": "exports.requestJson = requestJson;\nexports.default = requestJson;",
         "exports-overwritten": "exports.requestJson = requestJson;\nexports.default = requestJson;\nexports.requestJson = other;\nexports.default = other;",
         "bare-function": "module.exports = requestJson;",
+        "exports-unset-by-function": "exports.requestJson = requestJson;\nexports.default = requestJson;\n"
+        "exports.off = () => {\n  exports.requestJson = undefined;\n  exports.default = undefined;\n};",
+        "exports-unset": "exports.requestJson = requestJson;\nexports.default = requestJson;\n"
+        "exports.requestJson = undefined;\nexports.default = undefined;",
+        "exports-voided": "exports.requestJson = requestJson;\nexports.default = requestJson;\n"
+        "exports.requestJson = void 0;\nexports.default = void 0;",
     }.items()
 }
 EXPORTS["let-rewritten"] = (
@@ -414,6 +420,11 @@ def expected_violations() -> dict[str, tuple[str, str]]:
             (("instance-whole",), ("require", "alias", "import", "namespace", "import-default"), ("instance-direct",)),
         ),
         (SILENT, getter, (("getter",), ("import-named",), ("call",))),
+        (
+            FALSE_ROW,
+            "member access follows the client's value, though its module later sets the name to `void 0`",
+            (("exports-voided",), ("require", "namespace"), ("member", "held", "holder")),
+        ),
         (
             SILENT,
             "Bun gives a default import of `module.exports = require(m)` the default export of an ES module `m`",

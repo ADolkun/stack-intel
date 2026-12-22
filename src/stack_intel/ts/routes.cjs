@@ -1233,8 +1233,7 @@ class RoutesAnalyzer {
     const last = literal.properties[keys.lastIndexOf(name)];
     if (!last) return null;
     const value = ts.isPropertyAssignment(last) ? unwrap(ts, last.initializer) : last;
-    const readable = ts.isMethodDeclaration(value) || ts.isArrowFunction(value) || ts.isFunctionExpression(value);
-    return readable && !this.clientModules.has(sf.fileName) ? null : UNRESOLVED;
+    return isFunctionValue(ts, value) && !this.clientModules.has(sf.fileName) ? null : UNRESOLVED;
   }
 
   // The keys an object literal writes, null for what cannot be read: a spread, a computed key, or a value that is no literal.
@@ -1247,6 +1246,14 @@ class RoutesAnalyzer {
 
   // The client a symbol (through aliases) declares, or holds as a destructured binding or a const alias; null when none.
   async clientOfSymbol(sym, depth = 0) {
+    // An export its own file also sets to `undefined`, other than as a placeholder, may be gone. That matters unless
+    // every value written to it is plainly the file's own.
+    const defined = sym ? await sym.declarationNodes() : [];
+    const first = defined[0];
+    const own = first && this.ts.isBinaryExpression(first) ? this.accessPath(first.left) : null;
+    if (own && this.ownExportPath(own)?.length === 1 && this.fileFacts(first.getSourceFile()).unset.has(sym.name)) {
+      if (!(await this.writesOnlyOwnValues(defined.filter((d) => this.ts.isBinaryExpression(d))))) return UNRESOLVED;
+    }
     const target = sym && (await this.resolveAlias(sym));
     const decls = target ? await target.declarationNodes() : [];
     const exported = await this.clientOfExported(decls, depth);
@@ -1261,6 +1268,29 @@ class RoutesAnalyzer {
     if (this.ts.isBindingElement(d)) return this.clientOfBinding(d, depth + 1);
     if (this.isConstDeclaration(d) && d.initializer && this.ts.isIdentifier(d.name)) return this.clientOf(d.initializer, depth + 1);
     return null;
+  }
+
+  // Whether every write to an export is plainly the file's own value, so that taking it fetches nothing: a function,
+  // class, literal, object or array written there, or a name the file declares as a function or class, or as a const
+  // holding one. Nothing else is followed. In a client's own module any of these may be the client.
+  async writesOnlyOwnValues(writes) {
+    const ts = this.ts;
+    const literals = [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword];
+    const isData = (v) =>
+      literals.includes(v.kind) || ts.isLiteralExpression(v) || ts.isObjectLiteralExpression(v) || ts.isArrayLiteralExpression(v);
+    const isCode = (v) => isFunctionValue(ts, v) || ts.isFunctionDeclaration(v) || ts.isClassDeclaration(v) || ts.isClassExpression(v);
+    for (const write of writes) {
+      const sf = write.getSourceFile();
+      if (this.clientModules.has(sf.fileName) || this.clientByDecl.has(write)) return false;
+      const value = assignedValue(ts, write.right);
+      if (isUndefinedValue(ts, value)) continue;
+      if (ts.isIdentifier(value)) {
+        const decl = await this.rawDeclOf(value);
+        if (!decl || decl.getSourceFile() !== sf || this.clientByDecl.has(decl)) return false;
+        if (!isCode(this.isConstDeclaration(decl) && decl.initializer ? unwrap(ts, decl.initializer) : decl)) return false;
+      } else if (!(isCode(value) || isData(value))) return false;
+    }
+    return true;
   }
 
   // clientOfDecls, and a CommonJS `module.exports = { apiJson }` too, which exports the function through a property
@@ -1368,11 +1398,10 @@ class RoutesAnalyzer {
     const path = own || read.path;
     if (path.length !== 1) return false;
     const [member] = path;
-    const same = (written) => written === null || member === null || written === member;
     const facts = this.fileFacts(read.root.getSourceFile());
-    if (own) return facts.ownWrites.filter(same).length > 1;
+    if (own) return facts.ownWrites.filter((written) => sameMember(written, member)).length > 1;
     const writes = facts.writes.get(read.root.text);
-    if (!writes?.some((write) => same(write.member)) || !(await this.moduleOf(read.root, 0))) return false;
+    if (!writes?.some((write) => sameMember(write.member, member)) || !(await this.moduleOf(read.root, 0))) return false;
     const members = (await this.writtenByDeclaration(writes)).get(await this.rawDeclOf(read.root));
     return Boolean(members) && (member === null || members.has(null) || members.has(member));
   }
@@ -1455,13 +1484,14 @@ class RoutesAnalyzer {
   }
 
   // One walk of a file: its calls, whether it declares a `require`, its aliases of `require`, the members it writes
-  // on a name and on its own exports, and how often it uses `module.exports` or `exports`.
+  // on a name and on its own exports, which of those it sets to `undefined`, and how often it uses `module.exports` or
+  // `exports`.
   fileFacts(sf) {
     let facts = this.fileFactCache.get(sf);
     if (facts !== undefined) return facts;
     const ts = this.ts;
     const K = ts.SyntaxKind;
-    facts = { calls: [], declaresRequire: false, requireAliases: new Set(), writes: new Map(), ownWrites: [], exportsUses: 0 };
+    facts = { calls: [], declaresRequire: false, requireAliases: new Set(), writes: new Map(), ownWrites: [], unset: new Set(), exportsUses: 0 };
     // Reading a name costs a decode, so names are read only in a file whose text can hold them.
     const loads = sf.text.includes("require");
     const exporting = sf.text.includes("exports");
@@ -1471,8 +1501,13 @@ class RoutesAnalyzer {
       const path = [...read.path, ...members];
       const own = this.ownExportPath({ root, path });
       if (own?.length === 1) {
-        // `exports.f = void 0`, which tsc writes before `exports.f = f`, neither defines nor replaces `f`.
-        if (!(value && isUndefinedValue(ts, assignedValue(ts, value)))) facts.ownWrites.push(own[0]);
+        const unsets = value && isUndefinedValue(ts, assignedValue(ts, value));
+        // `exports.f = void 0` at the top level of the file, before any value for `f`, is the placeholder tsc and Babel
+        // write: it neither defines nor replaces `f`.
+        if (!(unsets && isTopLevel(ts, value.parent) && !facts.ownWrites.some((written) => sameMember(written, own[0])))) {
+          facts.ownWrites.push(own[0]);
+          if (unsets) facts.unset.add(own[0]);
+        }
       }
       // `module.exports = { f }` is a write of each member it names.
       else if (own?.length === 0 && value) facts.ownWrites.push(...this.literalKeys(assignedValue(ts, value)).filter((key) => key !== null));
@@ -5522,6 +5557,30 @@ function assignedValue(ts, expr) {
 
 function isUndefinedValue(ts, expr) {
   return expr.kind === ts.SyntaxKind.VoidExpression || (ts.isIdentifier(expr) && expr.text === "undefined");
+}
+
+// Whether the assignment `a`, through any parentheses and binary expressions around it, is a whole statement of its file
+// or what one declares (`let api = exports.api = void 0`, as Babel writes a namespace). An operand of `&&`, `||` or `??`,
+// which takes an assignment only in parentheses, is a branch.
+function isTopLevel(ts, a) {
+  const K = ts.SyntaxKind;
+  const branches = [K.AmpersandAmpersandToken, K.BarBarToken, K.QuestionQuestionToken];
+  let node = a;
+  while (ts.isBinaryExpression(node.parent) || ts.isParenthesizedExpression(node.parent)) {
+    if (ts.isParenthesizedExpression(node) && ts.isBinaryExpression(node.parent) && branches.includes(node.parent.operatorToken.kind)) return false;
+    node = node.parent;
+  }
+  const statement = ts.isVariableDeclaration(node.parent) ? node.parent.parent.parent : node.parent;
+  return (ts.isExpressionStatement(statement) || ts.isVariableStatement(statement)) && ts.isSourceFile(statement.parent);
+}
+
+function isFunctionValue(ts, node) {
+  return ts.isMethodDeclaration(node) || ts.isArrowFunction(node) || ts.isFunctionExpression(node);
+}
+
+// Whether two written keys may name one member: a key that cannot be read is null and may name any.
+function sameMember(a, b) {
+  return a === null || b === null || a === b;
 }
 
 // Whether an identifier is assigned: `x = v`, `x += v`, `x++`, `[x] = v`, `({ x } = v)`, `for (x of v)`.
