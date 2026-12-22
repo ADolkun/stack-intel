@@ -275,7 +275,7 @@ A URL, a method and a client are read from what the code writes: a literal, a `c
 
 **A write** is an assignment, a `delete`, a destructuring or loop target, or a call of `Object.assign`, `Object.defineProperty`, `Object.defineProperties` or their `Reflect` forms. A key that cannot be read counts for every member.
 
-**It counts** under the object's own name and under every other one the analysis follows: a variable declared with it, an import of it (of a package too), a member that holds it (`box.init`), `this` in its own functions, a branch of `? :`, `||`, `??` or `&&`, an `await`, a parameter default, `arguments[n]`, and the parameter of a frontend function that a call hands it to.
+**It counts** under the object's own name and under every other one the analysis follows: a variable declared with it, an import of it (of a package too), a member that holds it (`box.init`), `this` in its own functions, a branch of `? :`, `||`, `??` or `&&`, an `await`, a parameter default, `arguments[n]`, `rest[n]` of a rest parameter, and the parameter of a frontend function that a call hands it to, `f.call(…)` and a function called where it is written included.
 
 **Not counted:** writes of other members; writes in test files; a value given only where the object lacks the member, when it has it (`o.method = o.method || "GET"`, `||=`, `??=`, `if (!o.method) …`); `o.f = o.f.bind(o)`; a write of the method the object already gives, such as upper-casing it; and a write on a literal frozen where it is made (`Object.freeze({ … })`), though its nested objects stay writable and a write before a later freeze counts. Handing the object to a function that does not write the member, or to a package, changes nothing.
 
@@ -285,9 +285,9 @@ A URL, a method and a client are read from what the code writes: a literal, a `c
 
 **Not followed.** The value is then read as it was set, so a row can be wrong:
 
-- a write through an array, a loop variable, a callback's parameter, what a function returns, a constructor argument, a class field, a destructured or rest parameter, a member of a parameter's member (`p.v1.a = …`), or a variable assigned after its declaration;
+- a write through an array, a loop variable, a callback's parameter, what a function returns, a constructor argument, a class field, a destructured parameter, `...arguments` or a rest handed on whole, a member of a parameter's member (`p.v1.a = …`), or a variable assigned after its declaration;
 - a write by `eval`, through a computed `import()` or a name published on the global object, or by code outside the frontend;
-- a write through `arguments[n]` in a function that declares no parameter at `n`, and, outside strict mode, an assignment to `arguments[n]`, which changes the parameter;
+- outside strict mode, an assignment to `arguments[n]`, which changes the parameter;
 - a `readonly` field written through another instance, or an enum member written (TypeScript refuses both);
 - a global `fetch` that the page replaces, which is still read as `fetch`.
 

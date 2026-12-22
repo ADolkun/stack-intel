@@ -1120,6 +1120,39 @@ FROZEN_WRITES = [
     }.items()
 ]
 
+# A write through an argument that no parameter names, by what hands the object on and what reads it there.
+ARGUMENT_WRITES = [
+    use(f"argument {name}", f'const o = {{ method: "PUT" }};\n{write}\n/*call*/fetch("/api/x", o);')
+    for name, write in {
+        "written": 'function f() {\n  arguments[0].method = "POST";\n}\nf(o);',
+        "second": 'function f(a) {\n  arguments[1].method = "POST";\n}\nf(1, o);',
+        "bracket": 'function f() {\n  arguments[0]["method"] = "POST";\n}\nf(o);',
+        "unread-key": 'function f(k) {\n  arguments[1][k] = "POST";\n}\nf("method", o);',
+        "object-assign": 'function f() {\n  Object.assign(arguments[0], { method: "POST" });\n}\nf(o);',
+        "copied-from-another": "function f() {\n  Object.assign(arguments[0], arguments[1]);\n}\n"
+        'f(o, { method: "POST" });',
+        "alias": 'function f() {\n  const x = arguments[0];\n  x.method = "POST";\n}\nf(o);',
+        "handed-on": 'const g = (y) => {\n  y.method = "POST";\n};\nfunction f() {\n  g(arguments[0]);\n}\nf(o);',
+        "alias-handed-on": 'const g = (y) => {\n  y.method = "POST";\n};\n'
+        "function f() {\n  const x = arguments[0];\n  g(x);\n}\nf(o);",
+        "in-an-arrow": 'function f() {\n  const g = () => {\n    arguments[0].method = "POST";\n  };\n  g();\n}\nf(o);',
+        "function-expression-called-there": '(function () {\n  arguments[0].method = "POST";\n})(o);',
+        "parameter-called-there": '((x) => {\n  x.method = "POST";\n})(o);',
+        "object-method": 'const h = {\n  f() {\n    arguments[0].method = "POST";\n  },\n};\nh.f(o);',
+        "through-call": 'function g(y) {\n  y.method = "POST";\n}\ng.call(null, o);',
+        "rest": 'const fix = (...a) => {\n  a[0].method = "POST";\n};\nfix(o);',
+        "rest-after-a-parameter": 'function f(a, ...rest) {\n  rest[0].method = "POST";\n}\nf(1, o);',
+        "rest-alias": 'function f(...rest) {\n  const x = rest[0];\n  x.method = "POST";\n}\nf(o);',
+        "rest-handed-on": 'const g = (y) => {\n  y.method = "POST";\n};\nfunction f(...rest) {\n  g(rest[0]);\n}\nf(o);',
+        "arguments-beside-a-rest": 'function f(a, ...rest) {\n  arguments[1].method = "POST";\n}\nf(1, o);',
+    }.items()
+] + [
+    use(
+        "argument url-member",
+        'const E = { a: "/api/a" };\nfunction f() {\n  arguments[0].a = "/api/b";\n}\nf(E);\n/*call*/fetch(E.a);',
+    ),
+]
+
 # Followed only through a container or a flow the analysis does not take, so the write goes unseen.
 LIMITS = [
     use(
@@ -1134,7 +1167,7 @@ LIMITS = [
         "constructor": 'class K {\n  constructor(i) {\n    i.method = "POST";\n  }\n}\nnew K(o);',
         "class-field": 'class K {\n  init = o;\n  fix() {\n    this.init.method = "POST";\n  }\n}\nnew K().fix();',
         "destructured-param": 'const fix = ({ init }) => {\n  init.method = "POST";\n};\nfix({ init: o });',
-        "rest-param": 'const fix = (...a) => {\n  a[0].method = "POST";\n};\nfix(o);',
+        "spread-arguments": 'const g = (y) => {\n  y.method = "POST";\n};\nfunction f() {\n  g(...arguments);\n}\nf(o);',
         "callback-param": 'const run = (f) => f(o);\nrun((i) => {\n  i.method = "POST";\n});',
         "eval": "eval('o.method = \"POST\"');",
     }.items()
@@ -1170,6 +1203,16 @@ def kept_commonjs(name: str, api: str) -> Case:
 DOWNLOAD = 'import { download } from "../../lib/download.js";\n'
 API = 'import { ApiClient, make } from "../../lib/api-client.ts";\n'
 KEPT = [
+    # A write of another argument, and an argument only read.
+    *(
+        kept(f"argument-{name}", f'const o = {{ method: "PUT" }};\n{use_}\n/*call*/fetch("/api/x", o);')
+        for name, use_ in {
+            "another-index": 'const p = {};\nfunction f() {\n  arguments[1].method = "POST";\n}\nf(o, p);',
+            "another-rest-index": 'function f(...rest) {\n  rest[1].method = "POST";\n}\nf(o, {});',
+            "not-handed": 'function f() {\n  arguments[0].method = "POST";\n}\nf({});',
+            "read": "function f() {\n  console.error(arguments.length, arguments[0].method);\n}\nf(o);",
+        }.items()
+    ),
     # Endpoints and settings that nothing writes.
     *(
         kept(
@@ -1671,6 +1714,7 @@ def cases() -> list[Case]:
         *CLIENT_CALLS,
         *EXPORT_CASES,
         *FROZEN_WRITES,
+        *ARGUMENT_WRITES,
         *LIMITS,
         *named,
         *KEPT,
@@ -1689,8 +1733,8 @@ def expected_violations() -> list[tuple[str, str, list[str]]]:
         # The rest are limits that stay.
         (
             FALSE_ROW,
-            "limit: a write through a container, a return value, a class, a destructured or rest parameter, a "
-            "callback or a variable assigned later is not followed",
+            "limit: a write through a container, a return value, a class, a destructured parameter, a callback or "
+            "a variable assigned later is not followed",
             [case.name for case in LIMITS if case.name not in ("limit eval", "limit replaced-global-fetch")],
         ),
         (FALSE_ROW, "limit: a write by `eval` is not read", ["limit eval"]),

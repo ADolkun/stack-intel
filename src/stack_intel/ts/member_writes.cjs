@@ -1,8 +1,9 @@
 "use strict";
 // Which members of an object something writes after the object is made, anywhere in the program. An object stands for
 // itself as a "holder": its literal; else the parameter, the rest element or the variable that holds a value the
-// analysis cannot see; the source file, for a CommonJS module's exports; or what a package gives, where the package's
-// types are not installed.
+// analysis cannot see; the source file, for a CommonJS module's exports; what a package gives, where the package's
+// types are not installed; or the place of an argument that no parameter of its function names, which `arguments[n]` or
+// a rest parameter reads.
 
 const { isFreeze, isTransparent, nameText, unwrapValue: unwrap } = require("./common.cjs");
 
@@ -63,6 +64,7 @@ class MemberWrites {
     this.unreadable = null; // ByKey: the writes under an unreadable key, by the object they are made on
     this.unreadableByHolder = new Map(); // holder -> its writes under an unreadable key
     this.packages = new Map(); // package and member -> the holder standing for them
+    this.slots = new Map(); // function -> position -> the holder standing for the argument there
     this.answers = new WeakMap(); // node -> Map of question -> answer
     this.open = new WeakMap(); // node -> the questions being read about it
     this.depth = 0;
@@ -422,10 +424,15 @@ class MemberWrites {
     if (ts.isIdentifier(base) && base.text === "module" && this.a.calleeName(e)?.text === "exports" && this.a.isCommonJsName(base)) {
       return this.exportsOf(e.getSourceFile(), depth);
     }
+    const at = ts.isElementAccessExpression(e) && unwrap(ts, e.argumentExpression);
+    const position = at && ts.isNumericLiteral(at) ? Number(at.text) : null;
     if (ts.isIdentifier(base) && base.text === "arguments" && ts.isElementAccessExpression(e)) {
-      const at = unwrap(ts, e.argumentExpression);
-      const param = ts.isNumericLiteral(at) ? this.a.thisContainer(e)?.parameters?.[Number(at.text)] : null;
-      return param ? [param] : [];
+      const fn = this.a.thisContainer(e);
+      return position !== null && fn && ts.isFunctionLike(fn) ? [this.argumentAt(fn, position)] : [];
+    }
+    if (position !== null && ts.isIdentifier(base)) {
+      const rest = await this.a.rawDeclOf(base);
+      if (rest && ts.isParameter(rest) && rest.dotDotDotToken) return [this.argumentAt(rest.parent, this.positional(rest.parent).indexOf(rest) + position)];
     }
     const key = this.a.calleeName(e);
     if (!key) return [];
@@ -453,6 +460,22 @@ class MemberWrites {
     const target = exported && (await this.a.resolveAlias(exported));
     const decl = target && (await target.declarationNodes())[0];
     return decl ? this.holdersOfDecl(decl, depth + 1) : [];
+  }
+
+  // The parameters `fn` takes its arguments in; a `this` annotation is none of them.
+  positional(fn) {
+    const first = fn.parameters[0]?.name;
+    return first && this.ts.isIdentifier(first) && first.text === "this" ? fn.parameters.slice(1) : [...fn.parameters];
+  }
+
+  // The holder of the argument `fn` gets at `position`: the parameter that names it, else a place of its own.
+  argumentAt(fn, position) {
+    const param = this.positional(fn)[position];
+    if (param && !param.dotDotDotToken) return param;
+    let places = this.slots.get(fn);
+    if (!places) this.slots.set(fn, (places = new Map()));
+    if (!places.has(position)) places.set(position, { slot: fn, getSourceFile: () => fn.getSourceFile() });
+    return places.get(position);
   }
 
   // The literal whose function `this` is written in.
@@ -502,6 +525,7 @@ class MemberWrites {
       give(this.localKey(p.parent, ARGUMENTS));
     };
     if (holder.package) return { ...born, names: holder.member === null ? [WHOLE, DEFAULT] : [holder.member] };
+    if (holder.slot) return { ...born, names: [this.localKey(holder.slot, ARGUMENTS)] };
     if (ts.isSourceFile(holder)) return { ...born, names: [WHOLE] };
     if (!ts.isObjectLiteralExpression(holder)) {
       if (ts.isParameter(holder)) param(holder);
@@ -672,7 +696,8 @@ class MemberWrites {
     const name = this.a.calleeName(e)?.text ?? null;
     if (ts.isIdentifier(base)) {
       if (base.text === "module" && name === "exports" && this.a.isCommonJsName(base)) return WHOLE;
-      if (base.text === "arguments" && ts.isElementAccessExpression(e)) return ARGUMENTS;
+      // `arguments[n]`, and `rest[n]` of a rest parameter.
+      if (ts.isElementAccessExpression(e) && (base.text === "arguments" || ts.isNumericLiteral(unwrap(ts, e.argumentExpression)))) return ARGUMENTS;
     }
     return name;
   }
@@ -681,10 +706,18 @@ class MemberWrites {
   nameOf(e) {
     const spelling = this.spellingOf(e);
     if (spelling === ARGUMENTS) {
-      const fn = this.a.thisContainer(e);
+      const base = unwrap(this.ts, e.expression);
+      const fn = base.text === "arguments" ? this.a.thisContainer(e) : this.restOwner(e, base.text);
       return fn ? this.localKey(fn, ARGUMENTS) : null;
     }
     return typeof spelling === "string" && this.ts.isIdentifier(e) ? this.keyOf(spelling, e) : spelling;
+  }
+
+  // The function whose rest parameter `name` is where `node` reads it, else null.
+  restOwner(node, name) {
+    const scope = this.a.bindingScope(node, name);
+    const last = scope && this.ts.isFunctionLike(scope) ? scope.parameters[scope.parameters.length - 1] : null;
+    return last && last.dotDotDotToken && this.ts.isIdentifier(last.name) && last.name.text === name ? scope : null;
   }
 
   // The files that can name what `sf` declares at its top level: itself and those that import it, through any number
@@ -768,17 +801,36 @@ class MemberWrites {
   // The parameters an argument of a call arrives in.
   async parametersOf({ call, index }) {
     const ts = this.ts;
-    const callee = this.a.calleeName(call.expression);
-    if (!callee || call.arguments.slice(0, index).some((a) => ts.isSpreadElement(a))) return [];
-    const out = [];
-    for (const d of await this.a.declsOf(callee)) {
+    if (call.arguments.slice(0, index).some((a) => ts.isSpreadElement(a))) return [];
+    const written = unwrap(ts, call.expression);
+    const out = await this.argumentsOf(written, index);
+    // `f.call(thisArg, x)` hands `x` to the first parameter of `f`.
+    if (index > 0 && ts.isPropertyAccessExpression(written) && written.name.text === "call") {
+      out.push(...(await this.argumentsOf(unwrap(ts, written.expression), index - 1)));
+    }
+    return out;
+  }
+
+  // Where the argument at `position` arrives in each function `callee` may call.
+  async argumentsOf(callee, position) {
+    const ts = this.ts;
+    // `((o) => {})(x)` calls the function written there.
+    const fns = ts.isFunctionLike(callee) ? [callee] : [];
+    const name = this.a.calleeName(callee);
+    for (const d of name ? await this.a.declsOf(name) : []) {
       // `exports.f = function (o) {}` and `export default (o) => {}` declare a function too.
       const value = ts.isBinaryExpression(d) ? d.right : ts.isExportAssignment(d) ? d.expression : null;
       const fn = value ? unwrap(ts, value) : this.a.functionOfDecl(d);
-      const param = fn && ts.isFunctionLike(fn) ? fn.parameters[index] : null;
-      if (param && !param.dotDotDotToken) out.push(param);
+      if (fn && ts.isFunctionLike(fn)) fns.push(fn);
     }
-    return out;
+    return fns.filter((fn) => this.readsArgument(fn, position)).map((fn) => this.argumentAt(fn, position));
+  }
+
+  // Whether `fn` can reach the argument at `index`: by a parameter, a rest, or `arguments`, which an arrow has not.
+  readsArgument(fn, index) {
+    const params = this.positional(fn);
+    if (index < params.length || params[params.length - 1]?.dotDotDotToken) return true;
+    return !this.ts.isArrowFunction(fn) && fn.getSourceFile().text.slice(fn.pos, fn.end).includes("arguments");
   }
 }
 
