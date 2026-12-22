@@ -961,8 +961,9 @@ def run_in_own_session(
                 exc.stdout, exc.stderr = exc.stdout or b"", exc.stderr or b""
             raise
         finally:
-            # After a normal exit the leader is reaped, but its id stays taken for as
-            # long as the group has a member, so this reaches that group or nothing.
+            # After a normal exit the leader is already reaped. Its id stays taken while the group
+            # has a member; once it has none, a repeat of the signal could in theory reach a new
+            # group that was given the id.
             _kill_session(proc)
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 

@@ -32,8 +32,11 @@ def kill_group(group: int) -> None:
 
     macOS signals the members the group has when the signal is sent, so a process one of them is
     forking then survives it. The signal is repeated until the kernel finds no live member (ESRCH,
-    or EPERM when only exited ones are left). On Linux a fork cannot slip past a group signal, and
-    exited members still answer success, so one signal is all there is to send."""
+    or EPERM when no member can be signalled). On Linux a fork cannot slip past a group signal, and
+    exited members still answer success, so one signal is all there is to send.
+
+    The group's leader should still be unreaped, as for `end_group`: the group id is then the
+    group's own until the last signal."""
     deadline = time.monotonic() + KILL_S
     while _signal(group, signal.SIGKILL) and sys.platform == "darwin" and time.monotonic() < deadline:
         time.sleep(0.001)
