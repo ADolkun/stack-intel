@@ -14,7 +14,10 @@ const { openCompiler } = require("./tsapi.cjs");
 const { MemberWrites } = require("./member_writes.cjs");
 const {
   ProtocolError,
-  unwrap,
+  unwrap: unwrapTypes,
+  unwrapValue: unwrap,
+  wrappedValue,
+  isFreeze,
   lineColumn,
   callerName,
   callerPlace,
@@ -1487,9 +1490,9 @@ class RoutesAnalyzer {
       const name = nameText(ts, p.name);
       const write = name === null ? null : await this.memberWrites.find([p.parent], name, { has: true });
       if (write) return { write };
-      const c = parentThroughTransparent(ts, p.parent);
-      if (c && ts.isVariableDeclaration(c.parent) && c.parent.initializer === c.node && (await this.isRewritten(c.parent.name, c.parent))) return {};
-      p = c && ts.isPropertyAssignment(c.parent) && c.parent.initializer === c.node ? c.parent : null;
+      const c = wrappedValue(ts, p.parent);
+      if (ts.isVariableDeclaration(c.parent) && c.parent.initializer === c && (await this.isRewritten(c.parent.name, c.parent))) return {};
+      p = ts.isPropertyAssignment(c.parent) && c.parent.initializer === c ? c.parent : null;
     }
     return null;
   }
@@ -4913,33 +4916,65 @@ class RoutesAnalyzer {
   }
 
   // Member `e` followed through the literals, one `navigate` result for each object it may be read from, where the
-  // checker's property cannot say: the object is one of several, of which the checker types one, or a name that global
-  // scripts give different values. Null where the property stands.
+  // checker's property cannot say: the object is one of several, of which the checker types one; a name that global
+  // scripts give different values; or what `Object.freeze` returns, a mapped type whose members have no symbol. Null
+  // where the property stands.
   async followedMember(e, env, depth) {
-    const { base, path } = this.accessChain(e);
+    let { base, path } = this.accessChain(e);
     // A member of nothing throws, so no request is made of that choice.
-    const objects = (await this.objectChoices(base, new Set())).filter((object) => !this.givesNothing(object));
+    let objects = (await this.objectChoices(base, new Set())).filter((object) => !this.givesNothing(object));
     const shared = this.ts.isIdentifier(base) && (await this.sharedGlobal(base, await this.checkerDecl(base)));
-    if (!shared && objects.length < 2) return null;
+    const several = Boolean(shared) || objects.length > 1;
+    if (!several) {
+      if ((await this.declsOf(this.memberNameNode(e))).length > 0 || !(await this.givesFrozen(e.expression, 0))) return null;
+      objects = await this.objectChoices(e.expression, new Set());
+      path = path.slice(-1);
+    }
     const values = [];
     for (const object of objects) {
       // `A.v1` is followed from `A`.
       const read = this.accessPath(object);
       values.push(await this.navigate(read ? read.root : object, env, read ? [...read.path, ...path] : path, depth));
     }
-    return values;
+    return several || values[0]?.expr || values[0]?.write ? values : null;
   }
 
-  // The objects `expr` may be: the branches of `? :`, `||` and `??`, through the consts that hold them.
+  // Whether `expr` holds what `Object.freeze` returned, or is read through it: a member of such a value, however deep,
+  // has no symbol either.
+  async givesFrozen(expr, depth) {
+    const ts = this.ts;
+    const e = unwrapTypes(ts, expr);
+    if (isFreeze(ts, e)) return true;
+    if (depth > this.req.limits.max_eval_depth) return false;
+    const held = await this.heldValue(e);
+    if (held && (await this.givesFrozen(held, depth + 1))) return true;
+    return (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) && this.givesFrozen(e.expression, depth + 1);
+  }
+
+  // What the name or member `e` is declared to hold, where that cannot change: a const's value, a literal's property
+  // or a default export; null otherwise.
+  async heldValue(e) {
+    const ts = this.ts;
+    const access = ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e);
+    const name = access ? this.memberNameNode(e) : ts.isIdentifier(e) ? e : null;
+    const decl = name ? (await this.declsOf(name))[0] : null;
+    if (!decl) return null;
+    if (ts.isExportAssignment(decl)) return decl.expression;
+    if (ts.isPropertyAssignment(decl)) return decl.initializer;
+    return this.isConstDeclaration(decl) && ts.isIdentifier(decl.name) ? decl.initializer || null : null;
+  }
+
+  // The objects `expr` may be: the branches of `? :`, `||` and `??`, through the names that hold them.
   async objectChoices(expr, seen) {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     const values = this.memberWrites.valuesOf(e);
     if (values.length === 1 && values[0] === e) {
-      const decl = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
-      if (!decl || !this.isConstDeclaration(decl) || !decl.initializer || !ts.isIdentifier(decl.name) || seen.has(decl)) return [e];
-      seen.add(decl);
-      return this.objectChoices(decl.initializer, seen);
+      // A literal's property is followed by its path, which a write of a literal around it is found on.
+      const held = ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) ? await this.heldValue(e) : null;
+      if (!held || seen.has(held) || ts.isPropertyAssignment(held.parent)) return [e];
+      seen.add(held);
+      return this.objectChoices(held, seen);
     }
     const out = [];
     for (const value of values) out.push(...(await this.objectChoices(value, seen)));
@@ -5344,14 +5379,9 @@ class RoutesAnalyzer {
     const ts = this.ts;
     let node = prop;
     for (;;) {
-      let p = node.parent;
-      if (!p || !ts.isObjectLiteralExpression(p)) return false;
-      let c = p;
-      p = p.parent;
-      while (p && (ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isParenthesizedExpression(p))) {
-        c = p;
-        p = p.parent;
-      }
+      if (!node.parent || !ts.isObjectLiteralExpression(node.parent)) return false;
+      const c = wrappedValue(ts, node.parent);
+      const p = c.parent;
       if (!p) return false;
       if (this.isConstDeclaration(p) && p.initializer === c) return true;
       if (ts.isPropertyAssignment(p) && p.initializer === c) {

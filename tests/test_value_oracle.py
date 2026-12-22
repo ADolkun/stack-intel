@@ -633,6 +633,17 @@ EXPORT_CASES = [
     ),
 ]
 
+# A frozen object's nested objects stay writable, and a write before the freeze counts.
+FROZEN_WRITES = [
+    use(f"frozen {name}", body)
+    for name, body in {
+        "nested": 'const E = Object.freeze({ v1: { a: "/api/a" } });\nE.v1.a = "/api/b";\n/*call*/fetch(E.v1.a);',
+        "before": 'const E = { a: "/api/a" };\nE.a = "/api/b";\nObject.freeze(E);\n/*call*/fetch(E.a);',
+        "before-by-another-name": 'const E = { a: "/api/a" };\nE.a = "/api/b";\nconst F = Object.freeze(E);\n/*call*/fetch(F.a);',
+        "replaced-let": 'let P = Object.freeze({ u: () => "/api/a" });\nP = { u: () => "/api/b" };\n/*call*/fetch(P.u());',
+    }.items()
+]
+
 # Followed only through a container or a flow the analysis does not take, so the write goes unseen.
 LIMITS = [
     use(
@@ -680,6 +691,18 @@ DOWNLOAD = 'import { download } from "../../lib/download.js";\n'
 API = 'import { ApiClient, make } from "../../lib/api-client.ts";\n'
 KEPT = [
     # Endpoints and settings that nothing writes.
+    *(
+        kept(
+            f"frozen-{name}",
+            f"{load}\n/*call*/fetch({read});",
+            others={"cfg.js": f'export const E = Object.freeze({{ users: "/api/users" }});\nexport default {default};'},
+        )
+        for name, load, read, default in (
+            ("imported", 'import { E } from "./cfg.js";', "E.users", "E"),
+            ("default-export", 'import C from "./cfg.js";', "C.users", 'Object.freeze({ users: "/api/users" })'),
+            ("namespace", 'import * as ns from "./cfg.js";', "ns.E.users", "E"),
+        )
+    ),
     kept("frozen-endpoints", 'const E = Object.freeze({ users: "/api/users" });\n/*call*/fetch(E.users);'),
     kept(
         "as-const-endpoints",
@@ -884,6 +907,27 @@ KEPT = [
         'const useThing = (p) => {\n  if (!p.startsWith("/")) p = "/" + p;\n  /*call*/fetch(p);\n};\n'
         'useThing("/api/a");',
     ),
+    # A frozen object is the object: what it is given to reads it, and no write changes its members.
+    *(
+        kept(f"frozen-{name}", body)
+        for name, body in {
+            "nested-endpoints": 'const E = Object.freeze({ v1: { users: "/api/users" } });\n/*call*/fetch(E.v1.users);',
+            "twice": 'const E = Object.freeze({ v1: Object.freeze({ users: "/api/users" }) });\nconst F = E;\n/*call*/fetch(F.v1.users);',
+            "inner-object": 'const E = { v1: Object.freeze({ users: "/api/users" }) };\n/*call*/fetch(E.v1.users);',
+            "held-by-name": 'const raw = { users: "/api/users" };\nconst E = Object.freeze(raw);\n/*call*/fetch(E.users);',
+            "base": 'const config = Object.freeze({ base: "/api" });\n/*call*/fetch(`${config.base}/users`);',
+            "destructured": 'const { users } = Object.freeze({ users: "/api/users" });\n/*call*/fetch(users);',
+            "builder": 'const E = Object.freeze({ item: (id) => `/api/users/${id}` });\nconst get = (id) => E.item(id);\n/*call*/fetch(get("1"));',
+            "method": 'const M = Object.freeze({ put: "PUT" });\n/*call*/fetch("/api/x", { method: M.put });',
+            "init": 'const opts = Object.freeze({ method: "PUT" });\n/*call*/fetch("/api/x", opts);',
+            "inline-init": '/*call*/fetch("/api/x", Object.freeze({ method: "PUT" }));',
+            "spread-beside-the-method": 'const extra = Object.freeze({ headers: {} });\n/*call*/fetch("/api/x", { method: "PUT", ...extra });',
+            "options": f'{DOWNLOAD}const o = Object.freeze({{ url: "/api/a" }});\n/*call*/download(o);',
+            "written-after": 'const E = Object.freeze({ a: "/api/a" });\ntry {\n  E.a = "/api/b";\n} catch {}\n/*call*/fetch(E.a);',
+            "assigned-after": 'const E = Object.freeze({ a: "/api/a" });\ntry {\n  Object.assign(E, { a: "/api/b" });\n} catch {}\n/*call*/fetch(E.a);',
+            "handed-to-a-writer": 'const E = Object.freeze({ a: "/api/a" });\nconst patch = (o) => {\n  o.a = "/api/b";\n};\ntry {\n  patch(E);\n} catch {}\n/*call*/fetch(E.a);',
+        }.items()
+    ),
 ]
 
 
@@ -896,6 +940,7 @@ def cases() -> list[Case]:
         *SCRIPTS,
         *CLIENT_CALLS,
         *EXPORT_CASES,
+        *FROZEN_WRITES,
         *LIMITS,
         *KEPT,
     ]
@@ -936,7 +981,6 @@ def expected_violations() -> list[tuple[str, str, list[str]]]:
         ),
         (FALSE_ROW, "limit: a write by `eval` is not read", ["limit eval"]),
         (FALSE_ROW, "limit: a replaced global `fetch` is still read as `fetch`", ["limit replaced-global-fetch"]),
-        (NOT_KEPT, "limit: a frozen object's members are not read", ["kept frozen-endpoints"]),
         (
             NOT_KEPT,
             "limit: a whole `module.exports` under a test that also reads `module.exports` gives no row",

@@ -42,6 +42,27 @@ function unwrap(ts, expr) {
   return e;
 }
 
+// `Object.freeze(x)`, which gives `x` itself.
+function isFreeze(ts, node) {
+  if (!node || !ts.isCallExpression(node) || node.arguments.length !== 1) return false;
+  const callee = node.expression;
+  return ts.isPropertyAccessExpression(callee) && callee.name.text === "freeze" && ts.isIdentifier(callee.expression) && callee.expression.text === "Object";
+}
+
+// `unwrap` for a reader of values and object literals.
+function unwrapValue(ts, expr) {
+  let e = unwrap(ts, expr);
+  while (isFreeze(ts, e)) e = unwrap(ts, e.arguments[0]);
+  return e;
+}
+
+// The outermost expression with the value of `node`: what `unwrapValue` reads back to it.
+function wrappedValue(ts, node) {
+  let c = node;
+  while (isTransparent(ts, c.parent) || isFreeze(ts, c.parent)) c = c.parent;
+  return c;
+}
+
 const SURROGATE_RE = /[\uD800-\uDFFF]/;
 const LF = 10;
 const CR = 13;
@@ -341,6 +362,9 @@ module.exports = {
   loadTypeScript,
   isTransparent,
   unwrap,
+  isFreeze,
+  unwrapValue,
+  wrappedValue,
   lineStarts,
   lineIndex,
   lineColumn,
