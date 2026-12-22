@@ -290,8 +290,8 @@ CLOSURE_WRITES = {
     "assign-closure": "Object.assign(c, {{ requestJson: fake, run: () => c.requestJson({url}) }});\n{mark}\nc.run();",
     "assign-closure-unrelated": "Object.assign(c, {{ run: () => c.requestJson({url}) }});\n{mark}\nc.run();",
 }
-# Writes the analysis does not follow: through another name of the object, an indirect `Object.assign`, a
-# function that is handed the object, `eval`, and another file.
+# Writes by other routes than the object's own name: another name of it, an indirect `Object.assign`, a function
+# that is handed the object, another file, and `eval`, which is not read.
 UNFOLLOWED_WRITES = {
     "other-name": "const d = c;\nd.requestJson = fake;",
     "indirect-assign": 'Object["assign"](c, {{ requestJson: fake }});',
@@ -458,21 +458,6 @@ def expected_violations() -> dict[str, tuple[str, str]]:
     getter = "the checker lists a getter export; what it returns is not read"
     holder = "the checker types a holder's member from the assignment, which reads nothing from these exports"
     groups = [
-        (
-            FALSE_ROW,
-            "a write through another name of the object, or by a function handed it, is not followed",
-            (("literal", "exports-members"), ("require",), ("member",), ("other-name", "indirect-assign", "patched")),
-        ),
-        (
-            FALSE_ROW,
-            "another file writes the export, which is read as a member",
-            (("literal", "exports-members"), ("require",), ("member",), PATCHES),
-        ),
-        (
-            FALSE_ROW,
-            "another file writes the export, which is read by name",
-            (("exports-members",), ("require",), ("destructured",), PATCHES),
-        ),
         (
             FALSE_ROW,
             "limit: a write by `eval` is not read",

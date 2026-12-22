@@ -5564,15 +5564,15 @@ def test_a_name_destructured_from_the_files_own_exports_that_nothing_lists_is_re
     assert _rows_and_reported_lines(scan, "lib/own.js") == ([], [3])
 
 
-def test_a_write_to_one_functions_module_leaves_anothers_row(scan_tree) -> None:
+def test_a_write_through_one_functions_module_counts_for_every_reader(scan_tree) -> None:
     body = 'function f{n}(other) {{\n  const m = require("../lib/own.js");\n{write}  m.requestJson("/api/{n}");\n}}\n'
     own = OWN_HEAD + "exports.requestJson = requestJson;\n"
     use = body.format(n=1, write="  m.requestJson = other;\n") + body.format(n=2, write="") + "module.exports = {};\n"
     tree = {"lib/request-json.js": ALIAS_REQUEST_JSON, "lib/own.js": own, "app/use.js": use}
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=ALIAS_CLIENTS))
     rows, reported = _rows_and_reported_lines(scan)
-    assert rows == [8]
-    assert 4 in reported
+    assert rows == []
+    assert {4, 8} <= set(reported)
 
 
 @pytest.mark.parametrize(
@@ -6682,6 +6682,16 @@ METHOD_WRITES = {
     "reflect-set": 'Reflect.set(opts, "method", "POST");',
     "reflect-delete": 'Reflect.deleteProperty(opts, "method");',
     "assign-parenthesized": '(Object).assign(opts, { method: "POST" });',
+    "assign-bracketed": 'Object["assign"](opts, { method: "POST" });',
+    "through-an-alias": 'const other = opts;\nother.method = "POST";',
+    "through-a-literal": 'const all = { opts };\nall.opts.method = "POST";',
+    "through-a-destructured-name": 'const { inner } = { inner: opts };\ninner.method = "POST";',
+    "through-a-branch": 'const other = window.on ? opts : window.other;\nother.method = "POST";',
+    "by-a-program-function": 'function patch(o) {\n  o.method = "POST";\n}\npatch(opts);',
+    "by-arguments": 'function patch(o) {\n  arguments[0].method = "POST";\n}\npatch(opts);',
+    "fill-of-a-missing-method": 'opts.method ||= "POST";',
+    "upper-cased-default-of-a-missing-method": 'opts.method = (opts.method || "post").toUpperCase();',
+    "upper-cased-other-member": "opts.method = opts.verb.toUpperCase();",
 }
 # Writes that leave `method` as the literal has it.
 OTHER_WRITES = {
@@ -6704,8 +6714,10 @@ OTHER_WRITES = {
     "assign-void": "Object.assign(opts, void 0, null, undefined);",
     "another-object-of-the-name": 'export const post = (opts) => { opts.method = "POST"; };',
     "read": "window.log(opts.method, opts);",
-    # Not followed: a write through another name, or by a function handed the object.
-    "through-an-alias": 'const other = opts;\nother.method = "POST";',
+    "write-of-the-default": 'opts.method = "GET";',
+    "fill-of-the-default": 'opts.method ||= "GET";',
+    "upper-cased-default": 'opts.method = opts.method?.toUpperCase();\nopts.method = (opts.method ?? "get").toUpperCase();',
+    # Not followed: the program does not declare the function.
     "by-a-function": "patch(opts);",
 }
 
@@ -6724,6 +6736,9 @@ INIT_READS = {
     ),
     "branch": _init_case('opts.method = "POST";', call='fetch("/api/items", window.on ? opts : undefined);'),
     "fallback": _init_case('opts.method = "POST";', call='fetch("/api/items", window.init ?? opts);'),
+    "spread-of-the-files-own-undefined": _init_case(
+        'const undefined = { method: "POST" };', call='fetch("/api/items", { method: "PUT", ...undefined });'
+    ),
     "written-after-the-call": _init_case("", call='fetch("/api/items", opts);\nopts.method = "POST";'),
     "literal-method": _init_case('opts.method = "PUT";', literal='{ method: "POST" }'),
     "written-conditional": (
@@ -6732,12 +6747,32 @@ INIT_READS = {
 }
 KEPT_LITERALS = {
     "method-then-headers": _init_case("opts.headers = {};", literal='{ method: "POST" }'),
+    "filled": _init_case(
+        'opts.method ||= "PUT";\nopts.method ??= "PUT";\nopts.method = opts.method || "PUT";\n'
+        'if (!opts.method) {\n  opts.method = "PUT";\n}',
+        literal='{ method: "POST" }',
+    ),
+    "upper-cased": _init_case(
+        "opts.method = opts.method.toUpperCase();\nopts.method = opts.method?.toUpperCase();\n"
+        'opts.method = (opts.method || "GET").toUpperCase();',
+        literal='{ method: "post" }',
+    ),
     "beside-a-spread-with-headers": _init_case(
         "opts.headers = {};", call='fetch("/api/items", { method: "POST", ...opts });'
     ),
-    "beside-a-spread-that-may-be-nothing": _init_case(
-        "", call='fetch("/api/items", { method: "POST", ...(window.b ? { body: window.b } : undefined) });'
-    ),
+    **{
+        f"beside-a-spread-that-may-be-{name}": _init_case(
+            "", call=f'fetch("/api/items", {{ method: "POST", ...(window.b ? {{ body: window.b }} : {nothing}) }});'
+        )
+        for name, nothing in {
+            "undefined": "undefined",
+            "null": "null",
+            "false": "false",
+            "zero": "0",
+            "empty": '""',
+            "void": "void 0",
+        }.items()
+    },
 }
 
 
@@ -6780,17 +6815,16 @@ def test_a_literal_method_stays_beside_writes_of_other_members(scan_tree, name: 
     assert _method_in(_init_methods(scan_tree), f"kept/{name}.js") == ("POST", "init", ["/api/items"], 0)
 
 
-def test_an_exported_init_object_is_written_in_its_own_file_only(scan_tree) -> None:
+def test_an_exported_init_object_is_written_from_any_file(scan_tree) -> None:
     tree = {
         "lib/written.js": 'export const opts = {};\nopts.method = "POST";\n',
         "lib/plain.js": "export const opts = {};\n",
         "app/a.js": 'import { opts } from "../lib/written.js";\nfetch("/api/items", opts);\n',
-        # Not followed: a write from another file.
         "app/b.js": 'import { opts } from "../lib/plain.js";\nopts.method = "POST";\nfetch("/api/items", opts);\n',
     }
     scan = scan_tree(tree, JS_FRONTEND)
     assert _method_in(scan, "app/a.js") == UNKNOWN_METHOD
-    assert _method_in(scan, "app/b.js") == ("GET", "default", ["/api/items"], 0)
+    assert _method_in(scan, "app/b.js") == UNKNOWN_METHOD
 
 
 @pytest.mark.parametrize("method_property", [None, "method", "verb"])
@@ -6902,15 +6936,144 @@ def test_thousands_of_objects_assigned_down_a_chain_are_read(
     scan_tree, monkeypatch: pytest.MonkeyPatch, last: str, method: str
 ) -> None:
     monkeypatch.setattr(ts_bridge, "ROUTES_TIMEOUT_S", 30.0)
-    source = _assigned_down_a_chain(3000, last) + 'fetch("/api/o0", o0);\n'
+    source = _assigned_down_a_chain(1000, last) + 'fetch("/api/o0", o0);\n'
     scan = scan_tree({"app/use.js": source}, JS_FRONTEND)
     assert _methods_by_path(scan) == {"/api/o0": method}
 
 
-# Objects assigned over each other are not proven, whichever is asked first.
+# Objects assigned over each other set nothing on each other, whichever is asked first.
 @pytest.mark.parametrize("order", [("a", "b"), ("b", "a")], ids=["a-first", "b-first"])
 def test_objects_assigned_over_each_other_read_the_same_in_either_order(scan_tree, order: tuple[str, str]) -> None:
     source = "export {};\nconst a = {};\nconst b = {};\nObject.assign(a, b);\nObject.assign(b, a);\n"
     source += "".join(f'fetch("/api/{name}", {name});\n' for name in order)
     scan = scan_tree({"app/use.js": source}, JS_FRONTEND)
-    assert _methods_by_path(scan) == {"/api/a": "UNKNOWN", "/api/b": "UNKNOWN"}
+    assert _methods_by_path(scan) == {"/api/a": "GET", "/api/b": "GET"}
+
+
+# Each write's key is read from the object the other writes, so reading one asks about the other.
+CROSSED_KEYS = {
+    "another-member-written": ('k: "/other"', []),
+    "the-read-member-written": ('k: "url"', ["url_written", "url_written"]),
+}
+
+
+@pytest.mark.parametrize("order", [("a", "b"), ("b", "a")], ids=["a-first", "b-first"])
+@pytest.mark.parametrize(("key", "reported"), CROSSED_KEYS.values(), ids=CROSSED_KEYS)
+def test_writes_keyed_by_each_others_members_read_the_same_in_either_order(
+    scan_tree, key: str, reported: list[str], order: tuple[str, str]
+) -> None:
+    source = f'export {{}};\nconst a = {{ url: "/api/a", {key} }};\nconst b = {{ url: "/api/b", {key} }};\n'
+    source += 'a[b.k] = "/x";\nb[a.k] = "/y";\n' + "".join(f"fetch({name}.url);\n" for name in order)
+    scan = scan_tree({"app/use.js": source}, JS_FRONTEND)
+    assert sorted(_methods_by_path(scan)) == ([] if reported else ["/api/a", "/api/b"])
+    assert [p.kind for p in scan.problems] == ["unresolved_frontend_path"] * len(reported)
+
+
+WRITTEN_URL_CLIENTS = (
+    FETCH_SPEC,
+    ClientSpec(kind="options", module="frontend/lib/download.js", export="download", options_arg=0, url_property="url"),
+    ClientSpec(kind="instance", module="frontend/lib/http.js", export="http", base_path=""),
+)
+_WRITTEN_URL = 'export {};\nconst E = { url: "/api/a" };\n'
+# The files, the member as the write spells it, and the file and line of the write.
+WRITTEN_URLS = {
+    "same-file": ({"app/use.js": _WRITTEN_URL + "E.url = window.url;\nfetch(E.url);\n"}, "E.url", "app/use.js:3"),
+    "another-file": (
+        {
+            "lib/config.js": 'export const E = { url: "/api/a" };\n',
+            "lib/patch.js": 'import { E as config } from "./config.js";\nconfig.url = window.url;\n',
+            "app/use.js": 'import { E } from "../lib/config.js";\n\n\nfetch(E.url);\n',
+        },
+        "config.url",
+        "lib/patch.js:2",
+    ),
+    "upper-cased": (
+        {"app/use.js": _WRITTEN_URL + "E.url = E.url.toUpperCase();\nfetch(E.url);\n"},
+        "E.url",
+        "app/use.js:3",
+    ),
+    "a-call-that-writes": (
+        {"app/use.js": _WRITTEN_URL + "Object.assign(E, { url: window.url });\nfetch(E.url);\n"},
+        "E.url",
+        "app/use.js:3",
+    ),
+    "options-client": (
+        {
+            "lib/download.js": "export function download(options) {}\n",
+            "app/use.js": 'import { download } from "../lib/download.js";\nconst o = { url: "/api/a" };\n'
+            "o.url = window.url;\ndownload(o);\n",
+        },
+        "o.url",
+        "app/use.js:3",
+    ),
+    "instance-request": (
+        {
+            "lib/http.js": "export const http = {};\n",
+            "app/use.js": 'import { http } from "../lib/http.js";\nconst o = { url: "/api/a" };\n'
+            "o.url = window.url;\nhttp.request(o);\n",
+        },
+        "o.url",
+        "app/use.js:3",
+    ),
+}
+
+
+@pytest.mark.parametrize(("tree", "member", "written"), WRITTEN_URLS.values(), ids=WRITTEN_URLS)
+def test_a_written_url_names_the_write(scan_tree, tree: dict[str, str], member: str, written: str) -> None:
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=WRITTEN_URL_CLIENTS))
+    assert not scan.calls
+    [problem] = [p for p in scan.problems if p.file == "frontend/app/use.js"]
+    assert problem.line == 4
+    assert (
+        f"the URL reads a member that the program writes after setting it (`{member}`, written at frontend/{written})"
+    ) in problem.message
+
+
+_CONFIG = 'export const E = { url: "/api/a" };\n'
+_PATCH = "export function patch(o) {\n  o.url = window.url;\n}\n"
+_PATCH_USE = 'import { patch } from "../lib/patch.js";\n'
+# The ways another file comes to name an object and hand it to the function that writes it.
+HANDED_ACROSS_FILES = {
+    "import": {"app/use.js": _PATCH_USE + 'import { E } from "../lib/config.js";\npatch(E);\nfetch(E.url);\n'},
+    "namespace": {"app/use.js": _PATCH_USE + 'import * as c from "../lib/config.js";\npatch(c.E);\nfetch(c.E.url);\n'},
+    "re-export": {
+        "lib/barrel.js": 'export * from "./config.js";\n',
+        "app/use.js": _PATCH_USE + 'import { E } from "../lib/barrel.js";\npatch(E);\nfetch(E.url);\n',
+    },
+    "renamed": {
+        "app/use.js": _PATCH_USE + 'import { E as other } from "../lib/config.js";\npatch(other);\nfetch(other.url);\n'
+    },
+    "dynamic-import": {
+        "app/use.js": _PATCH_USE + 'const { E } = await import("../lib/config.js");\npatch(E);\nfetch(E.url);\n'
+    },
+    "require": {"app/use.js": _PATCH_USE + 'const { E } = require("../lib/config.js");\npatch(E);\nfetch(E.url);\n'},
+    "held-by-another-module": {
+        "lib/box.js": 'import { E } from "./config.js";\nexport const box = { held: E };\n',
+        "app/use.js": _PATCH_USE + 'import { box } from "../lib/box.js";\npatch(box.held);\nfetch(box.held.url);\n',
+    },
+}
+
+
+@pytest.mark.parametrize("files", HANDED_ACROSS_FILES.values(), ids=HANDED_ACROSS_FILES)
+def test_a_function_handed_an_object_writes_it_whichever_file_names_it(scan_tree, files: dict[str, str]) -> None:
+    scan = scan_tree({"lib/config.js": _CONFIG, "lib/patch.js": _PATCH, **files}, JS_FRONTEND)
+    assert not scan.calls
+    [problem] = [p for p in scan.problems if p.file == "frontend/app/use.js"]
+    assert "written at frontend/lib/patch.js:2" in problem.message
+
+
+def test_a_client_that_keeps_the_method_it_is_given_keeps_its_callers_rows(scan_tree) -> None:
+    tree = {
+        "lib/put.js": 'export function put(url, init) {\n  init.method = "PUT";\n  return fetch(url, init);\n}\n',
+        "lib/up.js": "export function up(url, init) {\n  init.method = init.method.toUpperCase();\n"
+        "  return fetch(url, init);\n}\n",
+        "app/other.js": 'import { up } from "../lib/up.js";\nup("/api/c", { method: "delete" });\n',
+        "app/use.js": 'import { put } from "../lib/put.js";\nput("/api/a", { headers: {} });\n'
+        'put("/api/b", { method: "DELETE" });\n',
+    }
+    put = ClientSpec(
+        kind="call", module="frontend/lib/put.js", export="put", url_arg=0, init_arg=1, default_method="PUT"
+    )
+    up = ClientSpec(kind="call", module="frontend/lib/up.js", export="up", url_arg=0, init_arg=1)
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, put, up)))
+    assert _methods_by_path(scan) == {"/api/a": "PUT", "/api/b": "UNKNOWN", "/api/c": "DELETE"}

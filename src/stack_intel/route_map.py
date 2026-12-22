@@ -67,7 +67,7 @@ MAX_EVAL_DEPTH = 32
 
 # Unresolved reasons about the URL value (unresolved_frontend_path); the rest
 # are about the call's shape (unparsed_frontend_callsite).
-_URL_REASONS = frozenset({"url_not_static", "url_not_path"})
+_URL_REASONS = frozenset({"url_not_static", "url_not_path", "url_written"})
 # Helper `files_failed` steps -> diagnostic kind; an entry's own `kind`
 # (parse_failed: the parser threw and the file was left out) wins.
 _FAILED_STEP_KINDS = {
@@ -83,6 +83,7 @@ _UNRESOLVED_TEXT = {
         "the URL does not evaluate to a path (it starts with a value the analyzer cannot read)",
     ),
     "url_not_path": ("evaluate url", "the URL evaluates to text that does not start with /"),
+    "url_written": ("evaluate url", "the URL reads a member that the program writes after setting it"),
     "client_reference_not_called": ("read call", "the client is referenced without being called"),
     "spread_arguments": ("read call", "the URL or init argument comes from a spread"),
     "options_not_object": ("read call", "the options argument is not an object literal with a url property"),
@@ -397,6 +398,9 @@ def _scan_from_response(
         rel = _rel(item["file"], repo_root)
         reason = item.get("reason", "url_not_static")
         step, why = _UNRESOLVED_TEXT.get(reason, ("read call", reason))
+        if written := item.get("written"):
+            at = f"{_rel(written['file'], repo_root)}:{written['line']}"
+            why = f"{why} (`{written['member']}`, written at {at})"
         kind = "unresolved_frontend_path" if reason in _URL_REASONS else "unparsed_frontend_callsite"
         problems.append(
             diagnostic(

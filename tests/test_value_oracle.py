@@ -68,6 +68,7 @@ LIBRARY = {
     "lib/request-json.js": ALIAS_REQUEST_JSON + "export default requestJson;\n",
     "lib/api-client.ts": API_CLIENT,
     "lib/http.js": "export const http = { get: (url) => fetch(url), request: (o) => fetch(o.url, { method: o.method }) };\n",
+    "lib/patched-http.js": "export const patched = { get: (url) => fetch(url) };\n",
     "lib/download.js": "export function download(options) {\n  const { url } = options;\n  return fetch(url);\n}\n",
     "lib/send.js": "export function send(options) {\n  return fetch(options.url, { method: options.method });\n}\n",
     **{
@@ -79,6 +80,7 @@ CLIENTS = (
     *ALIAS_CLIENTS,
     API_CLIENT_SPEC,
     ClientSpec(kind="instance", module="frontend/lib/http.js", export="http", base_path=""),
+    ClientSpec(kind="instance", module="frontend/lib/patched-http.js", export="patched", base_path=""),
     ClientSpec(kind="options", module="frontend/lib/download.js", export="download", options_arg=0, url_property="url"),
     ClientSpec(
         kind="options",
@@ -142,6 +144,7 @@ class Target:
 
 SEND = 'import { send } from "../../lib/send.js";\n'
 HTTP = 'import { http } from "../../lib/http.js";\n'
+PATCHED = 'import { patched } from "../../lib/patched-http.js";\n'
 TARGETS = {
     "method": Target(
         '{ method: "PUT" }',
@@ -352,17 +355,19 @@ OTHER_WRITES = [
         "function-member written-over-a-method",
         'const P = { u() { return "/api/a"; } };\nP.u = () => "/api/b";\n/*call*/fetch(P.u());',
     ),
-    # The member is put back after the call, since every case shares the client.
+    # A client of their own, since a write counts for every case that calls it. The member is put back after the call,
+    # since both cases run against it.
     use(
         "instance-member written-here",
-        f'{HTTP}const get = http.get;\nhttp.get = () => {{}};\n/*call*/http.get("/api/x");\nhttp.get = get;',
+        f'{PATCHED}const get = patched.get;\npatched.get = () => {{}};\n/*call*/patched.get("/api/x");\npatched.get = get;',
         requests=False,
     ),
     use(
         "instance-member written-by-another-file",
-        f'{HTTP}const get = http.get;\nawait import("./patch.js");\n/*call*/http.get("/api/x");\nhttp.get = get;',
+        f'{PATCHED}const get = patched.get;\nawait import("./patch.js");\n/*call*/patched.get("/api/x");\n'
+        "patched.get = get;",
         requests=False,
-        others={"patch.js": f"{HTTP}http.get = () => {{}};"},
+        others={"patch.js": f"{PATCHED}patched.get = () => {{}};"},
     ),
 ]
 
@@ -744,65 +749,11 @@ NOT_KEPT = "a kept case without exactly its rows"
 
 def expected_violations() -> list[tuple[str, str, list[str]]]:
     """``(kind, cause, case names)``, one group per cause, so that the fix of a cause removes exactly its group."""
-    first = {name: next(iter(target.reads)) for name, target in TARGETS.items()}
-    # The method of an init object written under its own name already reads UNKNOWN, but for `Object["assign"]`.
-    values = [name for name in TARGETS if name != "method"]
-    own_name = [
-        "method assign-bracket same whole",
-        "method assign same member",
-        "method assign same destructured",
-        *(f"{t} {w} same {first[t]}" for t, w in product(values, WRITES) if w != "replaced-parent"),
-        "nested replaced-parent same member",
-        "endpoints assign same template",
-        "endpoints assign same destructured",
-        "endpoints assign same spread",
-        "nested assign same template",
-        "builder assign same member",
-        "builder assign same destructured",
-        "written value-read-into-another-object",
-    ]
-    other_names = [
-        *(
-            f"{t} assign {path} {first[t]}"
-            for t, path in product(TARGETS, [*LOCAL_PATHS, *IMPORTED_PATHS])
-            if path != "same"
-        ),
-        "written param-object",
-        "written setter-called",
-    ]
 
     def clients(*names: str, callers: tuple[str, ...] = ("headers", "method")) -> list[str]:
         return [f"client {name} {caller}" for name, caller in product(names, callers)]
 
-    fills = (
-        "method-or-default",
-        "method-or-default-beside-a-literal",
-        "method-if-none",
-        "method-or-assigned",
-        "method-nullish-assigned",
-    )
     return [
-        (FALSE_ROW, "a write under the object's own name leaves the member read as it was set", own_name),
-        (FALSE_ROW, "a write through another name of the object, or by a function handed it, is not seen", other_names),
-        (
-            FALSE_ROW,
-            "a function read from a member is the one set, though another replaces it",
-            [f"function-member {name}" for name in ("replaced-object", "written", "written-over-a-method")],
-        ),
-        (
-            FALSE_ROW,
-            "a member written on an instance client leaves its calls read as requests",
-            ["instance-member written-here", "instance-member written-by-another-file"],
-        ),
-        (
-            FALSE_ROW,
-            "a client writes the init object it is handed, and its caller's method is read without that write",
-            [
-                *clients("putInit", "putArgs", "putAlias", "putCallee", "putObjAssign"),
-                *clients("putIfNone", callers=("headers",)),
-                *clients("putDeclared", callers=("method",)),
-            ],
-        ),
         (
             FALSE_ROW,
             "a client requests with a copy of its init, or a method beside it, and reads as passing it on",
@@ -822,7 +773,6 @@ def expected_violations() -> list[tuple[str, str, list[str]]]:
             "a builder's parameter that the function assigns is read as the argument",
             [case.name for case in PARAMS],
         ),
-        (NOT_KEPT, "a fallback for a member the object may lack reads as UNKNOWN", [f"kept {n}" for n in fills]),
         # The rest are limits that stay.
         (
             FALSE_ROW,

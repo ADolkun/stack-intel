@@ -11,6 +11,7 @@
 
 const path = require("path");
 const { openCompiler } = require("./tsapi.cjs");
+const { MemberWrites } = require("./member_writes.cjs");
 const {
   ProtocolError,
   unwrap,
@@ -294,10 +295,7 @@ class RoutesAnalyzer {
     this.fileFactCache = new WeakMap(); // source file -> fileFacts
     this.boundNameCache = new WeakMap(); // scope node -> the names it binds
     this.scopeCache = new WeakMap(); // node -> the nearest scope at or above it
-    this.writtenCache = new WeakMap(); // one name's writes in a file -> writtenByDeclaration
-    this.mayWriteCache = new WeakMap(); // declaration -> Map of property -> mayWrite
-    // The properties an init or options object gives its method in.
-    this.methodKeys = new Set(["method", ...req.clients.map((c) => c.methodProperty).filter(Boolean)]);
+    this.memberWrites = new MemberWrites(this);
     this.dynamicScopeFiles = new WeakMap(); // source file -> whether it has a direct `eval` or a `with`
     this.defaultClientCache = new WeakMap(); // clientNames set -> whether a module's default is a client
     this.failedFiles = new Set(); // files already reported by perFile
@@ -1376,8 +1374,8 @@ class RoutesAnalyzer {
     const decls = sym ? await sym.declarationNodes() : [];
     const holder = decls.find((d) => this.ts.isVariableDeclaration(d) || this.ts.isParameter(d));
     if (holder && (decls.length > 1 || (await this.isRewritten(holder.name, holder)))) return true;
-    const read = this.accessPath(nameNode.parent);
-    return Boolean(read) && (await this.rewritesMember(read, nameNode.parent));
+    // The written `c.f` itself stays a reference.
+    return !this.isWriteTarget(nameNode.parent) && this.isRewrittenMember(nameNode.parent.expression, nameNode.text);
   }
 
   // `a.b["c"]` as { root: a, path: ["b", "c"] }, a member that cannot be read as null; null when no name is at the root.
@@ -1392,93 +1390,77 @@ class RoutesAnalyzer {
     return ts.isIdentifier(e) ? { root: e, path } : null;
   }
 
-  // Whether the file replaces the member `read` takes from a module: it assigns, deletes or defines that member of an
-  // imported module, or writes a member of its own `exports` a second time, the first write being its definition. Any
-  // other receiver, `ns.box` of an imported `ns` included, is not read. The written `c.f` itself stays a reference.
-  async rewritesMember(read, at = null) {
-    if (at && this.isWriteTarget(at)) return false;
-    const own = this.ownExportPath(read);
-    const path = own || read.path;
-    if (path.length !== 1) return false;
-    const [member] = path;
-    const facts = this.fileFacts(read.root.getSourceFile());
-    if (own) return facts.ownWrites.filter((written) => sameMember(written, member)).length > 1;
-    const writes = facts.writes.get(read.root.text);
-    if (!writes?.some((write) => sameMember(write.member, member)) || !(await this.moduleOf(read.root, 0))) return false;
-    const members = (await this.writtenByDeclaration(writes)).get(await this.rawDeclOf(read.root));
-    return Boolean(members) && (member === null || members.has(null) || members.has(member));
+  // Whether something replaces member `name` of what `object` holds: a write of it, or, for the file's own export, a
+  // second definition, the first write being its definition.
+  async isRewrittenMember(object, name) {
+    const read = this.accessPath(object);
+    const own = read && this.ownExportPath({ root: read.root, path: [...read.path, name] });
+    if (own?.length === 1 && this.fileFacts(object.getSourceFile()).ownWrites.filter((written) => sameMember(written, name)).length > 1) return true;
+    return Boolean(await this.writeOf(object, name));
   }
 
-  // The members written through each declaration that the roots of `writes` name, each with the nodes that write it,
-  // grouped once: a file can write `m.f` in thousands of functions, each with its own `m`.
-  writtenByDeclaration(writes) {
-    let found = this.writtenCache.get(writes);
-    if (found === undefined) {
-      found = (async () => {
-        const byDecl = new Map();
-        for (const { root, member, at } of writes) {
-          const decl = await this.rawDeclOf(root);
-          if (!byDecl.has(decl)) byDecl.set(decl, new Map());
-          const members = byDecl.get(decl);
-          if (!members.has(member)) members.set(member, new Set());
-          members.get(member).add(at);
-        }
-        return byDecl;
-      })();
-      this.writtenCache.set(writes, found);
-    }
-    return found;
+  // The first write of member `name` of an object that gives it, or null.
+  async writeOf(object, name) {
+    return this.memberWrites.find(await this.memberWrites.holdersOf(object), name, { has: true });
   }
 
-  // Why an object read through the constants and parameters `bindings` may no longer hold `property` as its literal
-  // has it, or null.
-  async whyWritten(bindings, property) {
-    for (const decl of bindings) {
-      if (await this.mayWrite(decl, property)) return `a write to \`${decl.name.text}\` may set the method`;
+  // What marks the hole left for a member read or called that may be another value than its literal gives: { write },
+  // {} where the variable holding the literal is assigned again, or null.
+  async writtenRead(access, decl) {
+    const name = this.calleeName(access)?.text;
+    const write = name === undefined ? null : await this.writeOf(access.expression, name);
+    if (write) return { write };
+    return decl?.parent && this.ts.isObjectLiteralExpression(decl.parent) ? this.writtenAround(decl) : null;
+  }
+
+  // writtenRead for the member `prop` declares: of it, and of each literal around it.
+  async writtenAround(prop) {
+    const ts = this.ts;
+    for (let p = prop; p && p.name && ts.isObjectLiteralExpression(p.parent); ) {
+      const name = nameText(ts, p.name);
+      const write = name === null ? null : await this.memberWrites.find([p.parent], name, { has: true });
+      if (write) return { write };
+      const c = parentThroughTransparent(ts, p.parent);
+      if (c && ts.isVariableDeclaration(c.parent) && c.parent.initializer === c.node && (await this.isRewritten(c.parent.name, c.parent))) return {};
+      p = c && ts.isPropertyAssignment(c.parent) && c.parent.initializer === c.node ? c.parent : null;
     }
     return null;
   }
 
-  // Whether the file that declares `decl` may set or delete `property` on it: a write of that member or of a key that
-  // is no constant, or one of OBJECT_WRITERS given a key or source that may name it. A write through another name,
-  // from another file or by a function handed the object is not followed. The answer is the binding's own, whoever
-  // asks, so it is kept: what it reads starts again at depth 0.
-  async mayWrite(decl, property) {
-    if (!this.ts.isIdentifier(decl.name)) return false;
-    const writes = this.fileFacts(decl.getSourceFile()).writes.get(decl.name.text);
-    if (!writes) return false;
-    let answers = this.mayWriteCache.get(decl);
-    if (answers === undefined) this.mayWriteCache.set(decl, (answers = new Map()));
-    if (!answers.has(property)) {
-      // `Object.assign(a, b); Object.assign(b, a)` asks about `a` again while answering for it.
-      answers.set(property, true);
-      const members = (await this.writtenByDeclaration(writes)).get(decl);
-      let found = Boolean(members?.has(property));
-      for (const at of (!found && members?.get(null)) || []) {
-        found = await this.writeMayName(at, property);
-        if (found) break;
-      }
-      answers.set(property, found);
-    }
-    return answers.get(property);
+  // Where a write is: the member as it is written there, its file and line.
+  writtenAt(write) {
+    const { at, object, name, file } = write;
+    const sf = at.getSourceFile();
+    const [line] = lineColumn(sf, at.getStart(sf));
+    const text = this.ts.isCallExpression(at) ? `${object.getText()}.${name}` : at.getText();
+    return { member: wellFormed(truncate(text, 80)), file, line };
   }
 
-  // Whether a write whose member the file facts cannot name, a computed key or a call of one of OBJECT_WRITERS, may
-  // be a write of `property`.
-  async writeMayName(at, property) {
-    const ts = this.ts;
-    let key = at.argumentExpression;
-    if (ts.isCallExpression(at)) {
-      const method = unwrap(ts, at.expression).name.text;
-      if (method === "assign" || method === "defineProperties") {
-        for (const source of method === "assign" ? at.arguments.slice(1) : [at.arguments[1]]) {
-          if (await this.spreadMayDefine(source, property, new Map(), 0)) return true;
-        }
-        return false;
-      }
-      key = at.arguments[1];
+  // Why a method is not stated: `write` may have set it, and is placed where it is not in `sf`, the file reporting it.
+  whyWritten(write, sf) {
+    let place = "";
+    if (write.at.getSourceFile() !== sf) {
+      const { file, line } = this.writtenAt(write);
+      place = ` at ${path.relative(this.req.repoRoot, file).split(path.sep).join("/")}:${line}`;
     }
-    const text = await this.constantKey(key);
+    return `a write to \`${truncate(write.object.getText(), 40)}\`${place} may set the method`;
+  }
+
+  // The method a constant expression spells, in capitals; null when it is none.
+  async methodText(expr) {
+    const text = await this.constantKey(expr);
+    return text === UNKNOWN_KEY ? null : text.toUpperCase();
+  }
+
+  // Whether the key a literal gives property `prop` may be `name`.
+  async keyMayBe(prop, name) {
+    const key = await this.propertyName(prop);
+    return key === UNKNOWN_KEY || key === name;
+  }
+
+  // Whether the computed key of a write, `o[key] = v` or `Reflect.set(o, key, v)` and its kin, may be `property`.
+  async writeMayName(at, property) {
+    const text = await this.constantKey(this.ts.isCallExpression(at) ? at.arguments[1] : at.argumentExpression);
     return text === UNKNOWN_KEY || text === property;
   }
 
@@ -1494,10 +1476,25 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const parent = id.parent;
     if ((parent.name === id || parent.propertyName === id) && !ts.isShorthandPropertyAssignment(parent)) return false;
-    for (let scope = this.scopeOf(parent); scope; scope = this.scopeOf(scope.parent)) {
-      if (this.boundNames(scope).has(id.text)) return false;
+    return !this.isBound(id);
+  }
+
+  // Whether a scope around `id` declares its name.
+  isBound(id) {
+    for (let scope = this.scopeOf(id.parent); scope; scope = this.scopeOf(scope.parent)) {
+      if (this.boundNames(scope).has(id.text)) return true;
     }
-    return true;
+    return false;
+  }
+
+  // Whether a value has no member to spread or copy: `null`, `false`, `0`, `""`, `void 0` or the global `undefined`.
+  givesNothing(expr) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    if (e.kind === ts.SyntaxKind.NullKeyword || e.kind === ts.SyntaxKind.FalseKeyword || ts.isVoidExpression(e)) return true;
+    if (ts.isNumericLiteral(e)) return Number(e.text) === 0;
+    if (ts.isStringLiteralLike(e)) return e.text === "";
+    return ts.isIdentifier(e) && e.text === "undefined" && !this.isBound(e);
   }
 
   // The nearest scope at or above `node`, kept for each node passed: every link of `a = b = c` nests one level deeper.
@@ -1540,23 +1537,23 @@ class RoutesAnalyzer {
     return names;
   }
 
-  // One walk of a file: its calls, whether it declares a `require`, its aliases of `require`, the members it writes
-  // on a name and on its own exports, which of those it sets to `undefined`, and how often it uses `module.exports` or
-  // `exports`.
+  // One walk of a file: its calls, whether it declares a `require`, its aliases of `require`, its writes of members,
+  // those of its own exports and which of those it sets to `undefined`, what it assigns to `module.exports`, how often
+  // it uses that or `exports`, the properties that hold a named value and the variables a call may load into.
   fileFacts(sf) {
     let facts = this.fileFactCache.get(sf);
     if (facts !== undefined) return facts;
     const ts = this.ts;
     const K = ts.SyntaxKind;
-    facts = { calls: [], declaresRequire: false, requireAliases: new Set(), writes: new Map(), ownWrites: [], unset: new Set(), exportsUses: 0 };
+    facts = { calls: [], declaresRequire: false, requireAliases: new Set(), memberWrites: [], ownWrites: [], unset: new Set(), wholeExports: [], exportsUses: 0, holds: [], loads: [] };
     // Reading a name costs a decode, so names are read only in a file whose text can hold them.
     const loads = sf.text.includes("require");
     const exporting = sf.text.includes("exports");
-    const add = (read, members, at, value = null) => {
-      if (!read) return;
-      const { root } = read;
-      const path = [...read.path, ...members];
-      const own = this.ownExportPath({ root, path });
+    // A write of `member` (null: a key the syntax does not give) of `object` at `at`, which stores `value`: a definition
+    // of the file's own exports, or else a write of the object.
+    const add = (object, member, at, value = null) => {
+      const read = this.accessPath(object);
+      const own = read && this.ownExportPath({ root: read.root, path: [...read.path, member] });
       if (own?.length === 1) {
         const unsets = value && isUndefinedValue(ts, assignedValue(ts, value));
         // `exports.f = void 0` at the top level of the file, before any value for `f`, is the placeholder tsc and Babel
@@ -1565,18 +1562,18 @@ class RoutesAnalyzer {
           facts.ownWrites.push(own[0]);
           if (unsets) facts.unset.add(own[0]);
         }
-      }
-      // `module.exports = { f }` is a write of each member it names.
-      else if (own?.length === 0 && value) facts.ownWrites.push(...this.literalKeys(assignedValue(ts, value)).filter((key) => key !== null));
-      if (path.length !== 1) return;
-      if (!facts.writes.has(root.text)) facts.writes.set(root.text, []);
-      facts.writes.get(root.text).push({ root, member: path[0], at });
+      } else if (own?.length === 0) {
+        if (!value) return;
+        // `module.exports = { f }` is a write of each member it names.
+        facts.wholeExports.push(assignedValue(ts, value));
+        facts.ownWrites.push(...this.literalKeys(assignedValue(ts, value)).filter((key) => key !== null));
+      } else facts.memberWrites.push({ object, member, at, value, fill: this.fillOf(at), recased: this.recasedOf(at) });
     };
     walkNodes(ts, sf, (node) => {
       switch (node.kind) {
         case K.CallExpression:
           facts.calls.push(node);
-          for (const key of this.keysWrittenBy(node)) add(this.accessPath(node.arguments[0]), [key], node);
+          for (const key of new Set(this.keysWrittenBy(node))) add(node.arguments[0], key, node, this.givenValue(node, key));
           break;
         case K.Identifier:
           if (loads && node.text === "require" && node.parent.name === node && !ts.isPropertyAccessExpression(node.parent)) facts.declaresRequire = true;
@@ -1584,15 +1581,19 @@ class RoutesAnalyzer {
           else if (exporting && (node.text === "exports" || (node.text === "module" && node.parent.initializer === node && ts.isVariableDeclaration(node.parent))) && this.isCommonJsName(node)) facts.exportsUses++;
           break;
         case K.VariableDeclaration:
+          if (node.initializer && (node.initializer.kind === K.CallExpression || node.initializer.kind === K.AwaitExpression)) facts.loads.push(node);
           if (loads && ts.isIdentifier(node.name) && node.initializer && this.isConstDeclaration(node)) {
             const init = unwrap(ts, node.initializer);
             if (ts.isIdentifier(init) && init.text === "require") facts.requireAliases.add(node.name.text);
           }
           break;
+        case K.PropertyAssignment:
+          if (node.initializer.kind === K.Identifier || node.initializer.kind === K.PropertyAccessExpression) facts.holds.push(node);
+          break;
         case K.PropertyAccessExpression:
         case K.ElementAccessExpression:
           if (exporting && isModuleExports(ts, node) && this.isCommonJsName(node.expression)) facts.exportsUses++;
-          if (this.isWriteTarget(node)) add(this.accessPath(node), [], node, ts.isBinaryExpression(node.parent) ? node.parent.right : null);
+          if (this.isWriteTarget(node)) add(node.expression, this.writtenMember(node), node, this.assignedTo(node));
           break;
       }
     });
@@ -1600,17 +1601,93 @@ class RoutesAnalyzer {
     return facts;
   }
 
+  // The member `o.name` or `o["name"]` writes, or `o[0]`; null for a computed key.
+  writtenMember(access) {
+    const name = this.calleeName(access);
+    if (name) return name.text;
+    const key = unwrap(this.ts, access.argumentExpression);
+    return this.ts.isNumericLiteral(key) ? key.text : null;
+  }
+
+  // What `access = value` assigns; null for any other write of `access`.
+  assignedTo(access) {
+    const c = parentThroughTransparent(this.ts, access);
+    const a = c && c.parent;
+    return a && this.ts.isBinaryExpression(a) && a.left === c.node && a.operatorToken.kind === this.ts.SyntaxKind.EqualsToken ? a.right : null;
+  }
+
+  // The value the write at `at` gives a member that has none, leaving one that has: `o.m ||= v`, `o.m ??= v`,
+  // `o.m = o.m || v`, `if (!o.m) o.m = v` and `o.m = o.m.bind(o)`; null for any other write.
+  fillOf(at) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const c = ts.isCallExpression(at) ? null : parentThroughTransparent(ts, at);
+    const a = c && c.parent;
+    if (!a || !ts.isBinaryExpression(a) || a.left !== c.node) return null;
+    const op = a.operatorToken.kind;
+    if (op === K.BarBarEqualsToken || op === K.QuestionQuestionEqualsToken) return a.right;
+    if (op !== K.EqualsToken) return null;
+    const right = unwrap(ts, a.right);
+    const isMember = (e) => unwrap(ts, e).getText() === at.getText();
+    if (ts.isCallExpression(right)) {
+      const bind = unwrap(ts, right.expression);
+      if (ts.isPropertyAccessExpression(bind) && this.calleeName(bind).text === "bind" && isMember(bind.expression)) return a.right;
+    }
+    const orElse = ts.isBinaryExpression(right) && [K.BarBarToken, K.QuestionQuestionToken].includes(right.operatorToken.kind);
+    if (orElse && isMember(right.left)) return right.right;
+    const statement = ts.isBlock(a.parent.parent) && a.parent.parent.statements.length === 1 ? a.parent.parent : a.parent;
+    if (!ts.isIfStatement(statement.parent) || statement.parent.thenStatement !== statement) return null;
+    const asksForNone = (condition) => {
+      const e = unwrap(ts, condition);
+      if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.AmpersandAmpersandToken) return asksForNone(e.left) || asksForNone(e.right);
+      return ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken && isMember(e.operand);
+    };
+    return asksForNone(statement.parent.expression) ? a.right : null;
+  }
+
+  // For `o.m = o.m.toUpperCase()` and `o.m = (o.m || v).toUpperCase()`, which name the method `o.m` already names:
+  // the value a missing member gets, null when it gets none. undefined for any other write.
+  recasedOf(at) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const value = ts.isCallExpression(at) ? null : this.assignedTo(at);
+    const call = value && unwrap(ts, value);
+    if (!call || !ts.isCallExpression(call)) return undefined;
+    const upper = unwrap(ts, call.expression);
+    if (!ts.isPropertyAccessExpression(upper) || this.calleeName(upper).text !== "toUpperCase") return undefined;
+    const isMember = (e) => unwrap(ts, e).getText() === at.getText();
+    const of = unwrap(ts, upper.expression);
+    if (isMember(of)) return null;
+    const orElse = ts.isBinaryExpression(of) && [K.BarBarToken, K.QuestionQuestionToken].includes(of.operatorToken.kind);
+    return orElse && isMember(of.left) ? of.right : undefined;
+  }
+
   // The members one of OBJECT_WRITERS writes on its first argument.
   keysWrittenBy(call) {
     const ts = this.ts;
     const callee = unwrap(ts, call.expression);
-    if (!ts.isPropertyAccessExpression(callee) || call.arguments.length < 2) return [];
-    const method = callee.name.text;
+    if (!(ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) || call.arguments.length < 2) return [];
+    const method = this.calleeName(callee)?.text;
     if (!OBJECT_WRITERS.has(`${unwrap(ts, callee.expression).text}.${method}`)) return [];
     if (method === "assign") return call.arguments.slice(1).flatMap((source) => this.literalKeys(source));
     if (method === "defineProperties") return this.literalKeys(call.arguments[1]);
     const key = unwrap(ts, call.arguments[1]);
     return [ts.isStringLiteralLike(key) ? key.text : null];
+  }
+
+  // The value an `Object.assign` or `Reflect.set` call gives member `key`, where the call spells it; else null.
+  givenValue(call, key) {
+    const ts = this.ts;
+    const method = key === null ? null : this.calleeName(call.expression)?.text;
+    if (method === "set") return call.arguments[2] || null;
+    if (method !== "assign") return null;
+    let value = null;
+    for (const source of call.arguments.slice(1)) {
+      const literal = unwrap(ts, source);
+      if (!ts.isObjectLiteralExpression(literal)) continue;
+      for (const prop of literal.properties) if (ts.isPropertyAssignment(prop) && nameText(ts, prop.name) === key) value = prop.initializer;
+    }
+    return value;
   }
 
   // Whether the name a binding declares may be another value than the checker says: assigned again, taken from an
@@ -1627,8 +1704,7 @@ class RoutesAnalyzer {
     if (await this.isUnprovenLoad(holder.initializer)) return true;
     if (path.length === 0) return false;
     if (await this.isRewritten(decl.name, holder)) return true;
-    const from = this.accessPath(holder.initializer);
-    return Boolean(from) && (await this.rewritesMember({ root: from.root, path: [...from.path, ...path] }));
+    return path.length === 1 && this.isRewrittenMember(holder.initializer, path[0]);
   }
 
   // The identifiers a file assigns, by name.
@@ -1680,6 +1756,7 @@ class RoutesAnalyzer {
     if (depth > 8) return UNRESOLVED;
     const [key, ...rest] = path;
     const e = unwrap(ts, expr);
+    if (await this.writeOf(e, key)) return UNRESOLVED;
     const moduleSym = await this.moduleOf(e, depth);
     if (moduleSym) return rest.length === 0 ? this.clientExport(moduleSym, key, depth + 1) : UNRESOLVED;
     if (ts.isObjectLiteralExpression(e)) {
@@ -1760,10 +1837,10 @@ class RoutesAnalyzer {
   }
 
   // Test files are never matched, so their unreadable calls lose nothing.
-  addUnresolved(src, node, client, reason) {
+  addUnresolved(src, node, client, reason, write = null) {
     if (src.isTest) return;
     const loc = this.location(node, src);
-    this.unresolved.push({ ...loc, client, reason, text: this.rawText(node) });
+    this.unresolved.push({ ...loc, client, reason, text: this.rawText(node), ...(write ? { written: this.writtenAt(write) } : {}) });
   }
 
   // ── client calls ──
@@ -2161,7 +2238,8 @@ class RoutesAnalyzer {
     const object = this.calleeName(e.expression);
     const spec = object && ((await this.clientOf(e.expression)) || (await this.packageClientOf(e.expression)));
     if (!spec || (spec !== UNRESOLVED && spec.kind !== "instance")) return null;
-    return { spec, object, name: member.text };
+    const written = spec !== UNRESOLVED && (await this.isRewrittenMember(e.expression, member.text));
+    return { spec: written ? UNRESOLVED : spec, object, name: member.text };
   }
 
   // The configured package instance an identifier is an import of
@@ -2227,7 +2305,7 @@ class RoutesAnalyzer {
       const options = args[spec.optionsArg] && await this.objectLiteralOf(args[spec.optionsArg], env, 0);
       const prop = options && await this.propertyValue(options.object, spec.urlProperty, options.env);
       if (!options || prop.value === null || prop.ambiguous) {
-        this.addUnresolved(src, where, spec.label, "options_not_object");
+        this.addUnresolved(src, where, spec.label, prop?.write ? "url_written" : "options_not_object", prop?.write);
         return;
       }
       urlExpr = prop.value;
@@ -2235,10 +2313,9 @@ class RoutesAnalyzer {
       if (spec.methodProperty !== null) {
         method = await this.methodOf(args[spec.optionsArg], spec, src, where, env, spec.methodProperty);
       } else {
-        const written = await this.whyWritten(options.bindings, "method");
-        const set = await this.propertyValue(options.object, "method", options.env);
-        if (written || set.value !== null || set.ambiguous) {
-          const why = written || "the options object sets method, which an options client reads only with method_property";
+        const set = await this.propertyValue(options.object, "method", options.env, 0, spec.defaultMethod);
+        if (set.value !== null || set.ambiguous) {
+          const why = set.write ? this.whyWritten(set.write, src.sf) : "the options object sets method, which an options client reads only with method_property";
           this.addLimitation("unresolved_http_method", src, where, `${spec.label} call: HTTP method could not be evaluated (${why}); reported as UNKNOWN`);
           method = { method: "UNKNOWN", source: "unresolved" };
         }
@@ -2266,7 +2343,7 @@ class RoutesAnalyzer {
       const options = args[0] && await this.objectLiteralOf(args[0], env, 0);
       const prop = options && await this.propertyValue(options.object, "url", options.env);
       if (!options || prop.value === null || prop.ambiguous) {
-        this.addUnresolved(src, where, spec.label, "options_not_object");
+        this.addUnresolved(src, where, spec.label, prop?.write ? "url_written" : "options_not_object", prop?.write);
         return;
       }
       urlExpr = prop.value;
@@ -2305,13 +2382,15 @@ class RoutesAnalyzer {
     if (info.sameOriginOnly) variants = variants.filter((v) => !isAbsoluteUrl(v.parts));
     const paths = variants.filter((v) => startsWithPath(v.parts));
     // A variant that starts with a value the evaluator cannot read is not
-    // static; one that starts with known text other than "/" is not a path.
-    const reasons = new Set(
-      variants
-        .filter((v) => !startsWithPath(v.parts))
-        .map((v) => (v.parts.length > 0 && v.parts[0].hole !== undefined ? "url_not_static" : "url_not_path")),
-    );
-    for (const reason of reasons) this.addUnresolved(src, node, info.unresolvedClient, reason);
+    // static, or reads a written member; one that starts with known text other than "/" is not a path.
+    const reasons = new Map(); // reason -> the write behind the first variant giving it
+    for (const v of variants.filter((v) => !startsWithPath(v.parts))) {
+      const first = v.parts[0];
+      let reason = "url_not_path";
+      if (first && first.hole !== undefined) reason = first.write ? "url_written" : "url_not_static";
+      if (!reasons.has(reason)) reasons.set(reason, first?.write);
+    }
+    for (const [reason, write] of reasons) this.addUnresolved(src, node, info.unresolvedClient, reason, write);
     if (paths.length === 0) return;
     const caller = this.enclosingCaller(node, src.sf);
     const loc = this.location(node, src);
@@ -2522,17 +2601,18 @@ class RoutesAnalyzer {
 
   async methodOf(initExpr, spec, src, call, env = new Map(), property = "method") {
     const found = await this.readMethod(initExpr, spec, env, 0, property);
-    if (!found.why) return found;
+    if (!found.why && !found.write) return found;
+    const why = found.write ? this.whyWritten(found.write, src.sf) : found.why;
     this.addLimitation(
       "unresolved_http_method",
       src,
       call,
-      `${spec.label} call: HTTP method could not be evaluated (${found.why}); reported as UNKNOWN`,
+      `${spec.label} call: HTTP method could not be evaluated (${why}); reported as UNKNOWN`,
     );
     return { method: "UNKNOWN", source: "unresolved" };
   }
 
-  // { method, source } of an init, or { why } when it cannot be read. An init that is a conditional, `??` or `||`
+  // { method, source } of an init, or { why } or { write } when it cannot be read. An init that is a conditional, `??` or `||`
   // is read branch by branch, and counts only when the branches agree.
   async readMethod(initExpr, spec, env, depth, property = "method") {
     const ts = this.ts;
@@ -2547,7 +2627,7 @@ class RoutesAnalyzer {
       const found = [];
       for (const branch of branches) {
         const one = await this.readMethod(branch, spec, env, depth + 1, property);
-        if (one.why) return one;
+        if (one.why || one.write) return one;
         found.push(one);
       }
       if (found.some((f) => f.method !== found[0].method)) {
@@ -2559,10 +2639,6 @@ class RoutesAnalyzer {
       const decl = (await this.declsOf(bare))[0];
       const bound = decl && ts.isParameter(decl) ? env.get(decl) : undefined;
       const branched = Boolean(decl) && this.isConstDeclaration(decl) && Boolean(decl.initializer) && Boolean(this.initBranches(unwrap(ts, decl.initializer)));
-      if (bound || branched) {
-        const written = await this.whyWritten([decl], property);
-        if (written) return why(written);
-      }
       if (bound) {
         return bound.expr ? await this.readMethod(bound.expr, spec, bound.env, depth + 1, property) : why(`init \`${bare.text}\` is not an object literal`);
       }
@@ -2570,9 +2646,8 @@ class RoutesAnalyzer {
     }
     const found = await this.objectLiteralOf(initExpr, env, 0);
     if (!found) return why(`init argument \`${truncate(initExpr.getText(), 60)}\` is not an object literal`);
-    const written = await this.whyWritten(found.bindings, property);
-    if (written) return why(written);
-    const prop = await this.propertyValue(found.object, property, found.env);
+    const prop = await this.propertyValue(found.object, property, found.env, 0, spec.defaultMethod);
+    if (prop.write) return { write: prop.write };
     if (prop.ambiguous) return why(`a ${prop.cause} in the init object may set the method`);
     if (prop.value === null) return fallback;
     const ctx = this.newContext({ propFlow: false, record: false });
@@ -2598,21 +2673,20 @@ class RoutesAnalyzer {
   }
 
   // An expression that evaluates to an object literal: the literal itself or a
-  // const (or bound parameter) whose value is one, with the declarations of the
-  // names it was read through.
-  async objectLiteralOf(expr, env, depth, bindings = []) {
+  // const (or bound parameter) whose value is one.
+  async objectLiteralOf(expr, env, depth) {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     if (depth > this.req.limits.max_eval_depth) return null;
-    if (ts.isObjectLiteralExpression(e)) return { object: e, env, bindings };
+    if (ts.isObjectLiteralExpression(e)) return { object: e, env };
     if (ts.isIdentifier(e)) {
       const decl = (await this.declsOf(e))[0];
       if (!decl) return null;
       if (ts.isParameter(decl) && env.has(decl)) {
         const bound = env.get(decl);
-        return bound.expr ? await this.objectLiteralOf(bound.expr, bound.env, depth + 1, [...bindings, decl]) : null;
+        return bound.expr ? await this.objectLiteralOf(bound.expr, bound.env, depth + 1) : null;
       }
-      if (this.isConstDeclaration(decl) && decl.initializer) return await this.objectLiteralOf(decl.initializer, env, depth + 1, [...bindings, decl]);
+      if (this.isConstDeclaration(decl) && decl.initializer) return await this.objectLiteralOf(decl.initializer, env, depth + 1);
     }
     return null;
   }
@@ -2644,9 +2718,21 @@ class RoutesAnalyzer {
 
   // The last top-level property called `name` (`value`, null when absent),
   // and whether a later spread or unreadable computed key may set it too
-  // (`ambiguous`, with `cause` naming which).
-  async propertyValue(object, name, env = new Map(), depth = 0) {
-    const found = { value: null, ambiguous: false, cause: null, spread: null };
+  // (`ambiguous`, with `cause` naming which), or something writes it (`write`).
+  // `unset` is the method a client uses where the object gives none, for a
+  // reader of the method: a write of the method it would read anyway leaves it.
+  async propertyValue(object, name, env = new Map(), depth = 0, unset = null) {
+    const found = await this.literalProperty(object, name, env, depth);
+    const has = found.value !== null && !found.ambiguous;
+    const stated = unset === null ? null : has ? found.value : unset;
+    const write = await this.memberWrites.find([object], name, { has, stated });
+    if (write) Object.assign(found, { ambiguous: true, cause: "write", write });
+    return found;
+  }
+
+  // propertyValue of the literal as it is written, whatever writes it later.
+  async literalProperty(object, name, env = new Map(), depth = 0) {
+    const found = { value: null, ambiguous: false, cause: null, spread: null, write: null };
     for (const prop of object.properties) await this.foldProperty(found, prop, name, env, depth);
     return found;
   }
@@ -2657,10 +2743,12 @@ class RoutesAnalyzer {
   async foldProperty(found, prop, name, env, depth) {
     const ts = this.ts;
     if (ts.isSpreadAssignment(prop)) {
-      if (!found.ambiguous && await this.spreadMayDefine(prop.expression, name, env, depth + 1)) {
+      const set = !found.ambiguous && (await this.spreadMayDefine(prop.expression, name, env, depth + 1));
+      if (set) {
         found.ambiguous = true;
         found.cause = "spread";
         found.spread = prop;
+        found.write = set.write || null;
       }
       return;
     }
@@ -2679,12 +2767,12 @@ class RoutesAnalyzer {
   }
 
   // False only when every object the spread can produce lacks `name`, as in
-  // `...(reason == null ? {} : { body })`.
+  // `...(reason == null ? {} : { body })`; { write } when one is written.
   async spreadMayDefine(expr, name, env, depth) {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     if (depth > this.req.limits.max_eval_depth) return true;
-    if (isUndefinedValue(ts, e) || e.kind === ts.SyntaxKind.NullKeyword) return false;
+    if (this.givesNothing(e)) return false;
     if (ts.isConditionalExpression(e)) {
       return await this.spreadMayDefine(e.whenTrue, name, env, depth + 1) || await this.spreadMayDefine(e.whenFalse, name, env, depth + 1);
     }
@@ -2697,10 +2785,8 @@ class RoutesAnalyzer {
     }
     const found = await this.objectLiteralOf(e, env, depth + 1);
     if (!found) return true;
-    // Writes are followed for the method alone: a URL or another property is read as its literal has it.
-    if (this.methodKeys.has(name) && (await this.whyWritten(found.bindings, name))) return true;
     const prop = await this.propertyValue(found.object, name, found.env, depth + 1);
-    return prop.value !== null || prop.ambiguous;
+    return prop.write ? prop : prop.value !== null || prop.ambiguous;
   }
 
   // ── uncalled client references ──
@@ -3692,14 +3778,13 @@ class RoutesAnalyzer {
     const found = arg && (await this.objectLiteralOf(arg, new Map(), 0));
     if (!found) return { refuse: `passes ${codeSpan(truncate(arg ? arg.getText() : "nothing", 60))} as the options of ${spec.label}, so the method of its calls is not known` };
     if (spec.methodProperty !== null) return this.methodOfForwardInit(found, spec, fn, p, spec.methodProperty);
-    const written = await this.whyWritten(found.bindings, "method");
-    if (written) return { refuse: `${written} in the options of ${spec.label}, so the method of its calls is not known` };
-    const set = await this.propertyValue(found.object, "method", found.env);
+    const set = await this.propertyValue(found.object, "method", found.env, 0, spec.defaultMethod);
+    if (set.write) return { refuse: `${this.whyWritten(set.write, fn.getSourceFile())} in the options of ${spec.label}, so the method of its calls is not known` };
     if (set.value === null && !set.ambiguous) return { fixed: spec.defaultMethod };
     return { refuse: `passes method in the options of ${spec.label}, which an options client reads only with method_property, so the method of its calls is not known` };
   }
 
-  async methodOfForwardInit({ object, env, bindings }, spec, fn, p, property = "method") {
+  async methodOfForwardInit({ object, env }, spec, fn, p, property = "method") {
     const ts = this.ts;
     const unknown = (why) => ({ refuse: `${why}, so the method of its calls is not known` });
     const spreads = [];
@@ -3722,11 +3807,11 @@ class RoutesAnalyzer {
       }
       // A written copy is refused by the escape check of the wrapper (initUse), in its words; sameRequestInit, which
       // has no such check, reads `written`.
-      return { initParam: spreads[0].param, method: spec.defaultMethod, written: await this.whyWritten(bindings, property) };
+      const written = Boolean(await this.memberWrites.find([object], property));
+      return { initParam: spreads[0].param, method: spec.defaultMethod, written };
     }
-    const written = await this.whyWritten(bindings, property);
-    if (written) return unknown(`${written} in the init of ${spec.label}`);
-    const prop = await this.propertyValue(object, property, env);
+    const prop = await this.propertyValue(object, property, env, 0, spec.defaultMethod);
+    if (prop.write) return unknown(`${this.whyWritten(prop.write, fn.getSourceFile())} in the init of ${spec.label}`);
     if (prop.ambiguous) return unknown(`a ${prop.cause} in the init of ${spec.label} may set the method`);
     if (prop.value === null) return { fixed: spec.defaultMethod };
     const ctx = this.newContext({ propFlow: false, record: false });
@@ -4015,7 +4100,7 @@ class RoutesAnalyzer {
     ctx.touched.push(init);
     if (!ts.isCallExpression(init)) {
       const value = await this.navigate(init, env, path, depth);
-      return value ? this.calleeClient(value.expr, value.env, ctx, depth + 1) : null;
+      return value?.expr ? this.calleeClient(value.expr, value.env, ctx, depth + 1) : null;
     }
     const nameNode = this.calleeName(init.expression);
     const decl = nameNode && (await this.declsOf(nameNode)).find((d) => {
@@ -4032,7 +4117,7 @@ class RoutesAnalyzer {
     for (const r of returns) {
       if (!ts.isObjectLiteralExpression(unwrap(ts, r))) return null;
       const value = await this.navigate(r, inner, path, depth);
-      const found = value && (await this.calleeClient(value.expr, value.env, ctx, depth + 1));
+      const found = value?.expr && (await this.calleeClient(value.expr, value.env, ctx, depth + 1));
       if (!found || (out && out.spec !== found.spec)) return null;
       out = out ? { spec: out.spec, provisions: [...out.provisions, ...found.provisions], constructions: [...(out.constructions || []), ...(found.constructions || [])] } : found;
     }
@@ -4245,11 +4330,12 @@ class RoutesAnalyzer {
     return null;
   }
 
-  // An object literal that sets no method, not even through a spread.
+  // An object literal that sets no method, not even through a spread. A write of the parameter or argument it is
+  // given as is for the checks of that name.
   async methodlessLiteral(expr) {
     const e = unwrap(this.ts, expr);
     if (!this.ts.isObjectLiteralExpression(e)) return false;
-    const prop = await this.propertyValue(e, "method");
+    const prop = await this.literalProperty(e, "method");
     return prop.value === null && !prop.ambiguous;
   }
 
@@ -4623,16 +4709,19 @@ class RoutesAnalyzer {
       if (!bound.expr) return this.hole(holeNode);
       if (propPath.length === 0) return await this.evalExpr(bound.expr, bound.env, ctx, depth + 1);
       const value = await this.navigate(bound.expr, bound.env, propPath, depth);
-      return value ? await this.evalExpr(value.expr, value.env, ctx, depth + 1) : this.hole(holeNode);
+      return value?.expr ? await this.evalExpr(value.expr, value.env, ctx, depth + 1) : this.hole(holeNode, value || {});
     }
     return this.hole(holeNode, { param, propPath });
   }
 
+  // The value at `propPath` of an object, as { expr, env }; { write } where something writes a member on the way, and
+  // null where it cannot be read otherwise.
   async navigate(expr, env, propPath, depth) {
     let cur = { expr, env };
     for (const name of propPath) {
       const found = await this.objectLiteralOf(cur.expr, cur.env, depth + 1);
       const prop = found && await this.propertyValue(found.object, name, found.env);
+      if (prop?.write) return { write: prop.write };
       if (!prop || prop.value === null || prop.ambiguous) return null;
       cur = { expr: prop.value, env: found.env };
     }
@@ -4653,7 +4742,8 @@ class RoutesAnalyzer {
     if (ts.isParameter(node)) return await this.evalParam(node, propPath, id, env, ctx, depth);
     if (this.isConstDeclaration(node) && node.initializer) {
       const value = await this.navigate(node.initializer, env, propPath, depth);
-      if (value) return await this.evalDeclValue(element, value.expr, value.env, ctx, depth, "const", id);
+      if (value?.expr) return await this.evalDeclValue(element, value.expr, value.env, ctx, depth, "const", id);
+      if (value) return this.hole(id, value);
       // `const { url } = options` reads `options.url`, for a context that asks for it.
       // A default (`{ url = "/x" }`) is a URL of its own.
       const defaulted = (() => {
@@ -4675,6 +4765,8 @@ class RoutesAnalyzer {
     const nameNode = this.memberNameNode(e);
     if (!nameNode) return this.hole(e);
     const decl = (await this.declsOf(nameNode))[0];
+    const written = await this.writtenRead(e, decl);
+    if (written) return this.hole(e, written);
     const fromDecl = decl ? await this.evalMemberDecl(decl, e, env, ctx, depth) : null;
     return fromDecl || await this.evalParamMember(e, env, ctx, depth);
   }
@@ -5137,6 +5229,9 @@ class RoutesAnalyzer {
     });
     const fn = this.functionOfDecl(decl);
     if (!fn || !this.ts.bodyOf(fn) || fn.getSourceFile().isDeclarationFile || ctx.stack.has(fn)) return this.hole(call);
+    const callee = unwrap(this.ts, call.expression);
+    const written = this.ts.isIdentifier(callee) ? null : await this.writtenRead(callee, decl);
+    if (written) return this.hole(call, written);
     const builderName = this.builderByDecl.get(decl);
     if (ctx.record && builderName !== undefined) this.consumed.add(call);
     const inner = this.bindParams(fn, call.arguments, env);

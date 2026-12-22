@@ -541,6 +541,12 @@ class RoutesCallJson(TypedDict):
     callee_column: int | None  # 1-based, in code points, on `callee_line`
 
 
+class RoutesWriteJson(TypedDict):
+    member: str
+    file: str
+    line: int
+
+
 class RoutesUnresolvedJson(TypedDict):
     file: str
     line: int
@@ -549,12 +555,14 @@ class RoutesUnresolvedJson(TypedDict):
     reason: Literal[
         "url_not_static",
         "url_not_path",
+        "url_written",
         "client_reference_not_called",
         "spread_arguments",
         "options_not_object",
         "client_not_resolved",
     ]
     text: str
+    written: NotRequired[RoutesWriteJson]
 
 
 class RoutesLimitationJson(TypedDict):
