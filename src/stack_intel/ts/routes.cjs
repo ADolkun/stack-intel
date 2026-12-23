@@ -3092,7 +3092,11 @@ class RoutesAnalyzer {
       for (const param of params) if (ts.isIdentifier(param.name) && (await this.isPassedOn(param.name, this.replacedInput))) held.add(param);
     }
     this.inputAt.set(call, held);
-    return false;
+    // Nothing is left to say where the other branch is another service's URL, which `same_origin_only` drops.
+    const ctx = this.newContext({ propFlow: true, record: false });
+    const variants = await this.evalExpr(url, new Map(), ctx, 0);
+    const unsaid = (parts) => (parts.length === 1 && held.has(parts[0].param)) || (known.spec.sameOriginOnly && isAbsoluteUrl(parts));
+    return variants.every((v) => unsaid(compress(v.parts)));
   }
 
   // Where the caller's input arrives: each function that replaces the global `fetch`, with its parameters, and each

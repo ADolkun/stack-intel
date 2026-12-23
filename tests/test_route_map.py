@@ -2138,6 +2138,14 @@ def test_a_long_chain_of_helpers_that_pass_input_on_is_read(scan_tree, monkeypat
     assert scan.calls == [] and scan.problems == []
 
 
+# The other branch is another service's URL: nothing is left to say, so neither is the method.
+def test_a_replacement_with_nothing_to_say_says_no_method(scan_tree) -> None:
+    line = 'declare const n: any; window.fetch = (i: string) => orig(i.startsWith("/api") ? `https://x.io${i}` : i, n);'
+    tree = {"tsconfig.json": TSCONFIG, "app/patch.ts": f"{_ORIG}{line}\nexport {{}};\n"}
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC,)))
+    assert scan.calls == [] and scan.problems == []
+
+
 # A function assigned to the global `fetch`, and what it passes its own arguments to: nothing, since those URLs are
 # read where `fetch` is called.
 _ORIG = "const orig = window.fetch;\n"
