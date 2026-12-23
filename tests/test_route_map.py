@@ -2076,6 +2076,15 @@ PATCHED_FETCH = {
     "as-any": "(window as any).fetch = (input: any, init?: any) => orig(input, init);",
     "node-global": "global.fetch = (input: any, init?: any) => orig(input, init);",
     "plain-name": "fetch = (input: any) => orig(input);",
+    "assigned-let": 'window.fetch = async (input: any, init?: any) => { let url: string; if (typeof input === "string") url = input; else url = input.url; return orig(url, init); };',
+    "placeholder-let": 'window.fetch = async (input: any, init?: any) => { let url = ""; if (typeof input === "string") { url = input; } else { url = input.url; } return orig(url, init); };',
+    "local-helper": 'function urlOf(input: any) { if (typeof input === "string") return input; if (input instanceof URL) return input.toString(); return input.url; }\nwindow.fetch = (input: any, init?: any) => orig(urlOf(input), init);',
+    "called-helper": "function send(input: any, init?: any) { return orig(input, init); }\nwindow.fetch = (input: any, init?: any) => send(input, init);",
+    "called-helper-chain": "const send = (input: any) => orig(input);\nconst retry = (input: any) => send(input).catch(() => send(input));\nwindow.fetch = (input: any) => retry(input);",
+    "called-method": "class Tracker { install() { window.fetch = (i: any, n?: any) => this.send(i, n); } private send(i: any, n: any) { return orig(i, n); } }",
+    "inner-function": "window.fetch = (input: any, init?: any) => { const go = (to: any) => orig(to, init); return go(input); };",
+    "clone": "window.fetch = (input: any, init?: any) => orig(input.clone(), init);",
+    "mixed": 'window.fetch = (input: string) => orig(input.startsWith("/") ? `/base${input}` : input);',
 }
 
 
@@ -2087,6 +2096,11 @@ def patched_fetch(scan_tree) -> Scan:
         "app/side.ts": _ORIG
         + 'window.fetch = (input: any) => { orig("/api/log"); return orig(input); };\nfetch("/api/a");\nexport {};\n',
         "app/prefixed.ts": _ORIG + 'window.fetch = (input: any) => orig("/proxy" + input);\nexport {};\n',
+        # A helper that others call, or that gives the input a prefix, makes requests of its own.
+        "app/shared.ts": _ORIG
+        + 'function send(to: any) { return orig(to); }\nwindow.fetch = (input: any) => send(input);\nsend("/api/b");\nexport {};\n',
+        "app/rewrites.ts": _ORIG
+        + 'const urlOf = (input: string) => "/proxy" + input;\nwindow.fetch = (input: any) => orig(urlOf(input));\nexport {};\n',
     }
     return scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC,)))
 
@@ -2094,7 +2108,8 @@ def patched_fetch(scan_tree) -> Scan:
 @pytest.mark.parametrize("name", PATCHED_FETCH)
 def test_what_a_fetch_replacement_passes_on_is_quiet(patched_fetch: Scan, name: str) -> None:
     file = f"frontend/app/patch{list(PATCHED_FETCH).index(name)}.ts"
-    assert [c["urls"] for c in patched_fetch.calls if c["file"] == file] == []
+    rows = [render(u) for c in patched_fetch.calls if c["file"] == file for u in c["urls"]]
+    assert rows == (["/base{unknown:input}"] if name == "mixed" else [])
     assert [p.message for p in patched_fetch.problems if p.file == file] == []
 
 
@@ -2108,6 +2123,9 @@ def test_what_a_fetch_replacement_requests_itself_is_a_call(patched_fetch: Scan)
         "frontend/app/prefixed.ts": ["/proxy{unknown:input}"],
     }
     assert [p.message for p in patched_fetch.problems if p.file == "frontend/app/side.ts"] == []
+    said = [p.message for p in patched_fetch.problems if p.is_diagnostic and p.file == "frontend/app/shared.ts"]
+    assert len(said) == 1 and "(url_not_static): orig(to)" in said[0]
+    assert [c["urls"] != [] for c in patched_fetch.calls if c["file"] == "frontend/app/rewrites.ts"] == [True]
 
 
 # Two clients of one maker, and what else uses the maker: the inner request is quiet only where every use of the maker

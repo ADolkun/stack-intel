@@ -310,7 +310,8 @@ class RoutesAnalyzer {
     this.builderByDecl = new Map(); // declaration node -> exported builder name
     this.clientNames = new Set();
     this.fetchNames = new Set(); // names that may hold `fetch`, see heldFetchNames
-    this.replacements = null; // the functions assigned to the global `fetch`, found on first use
+    this.replacedInput = null; // replacementInput(), found on first use
+    this.inputAt = new Map(); // a request a replacement makes -> replacedInput, where only part of its URL is passed on
     this.openClientNames = new Set(); // clientNames that no private method client alone accounts for
     this.forwarders = new Map(); // private method -> its call sites, or null
     this.fieldProofs = new Map(); // field declaration -> provenField result
@@ -3086,30 +3087,90 @@ class RoutesAnalyzer {
     return found;
   }
 
-  // What a replacement of the global `fetch` passes its own arguments to is the replaced client's own request, whose
+  // What a replacement of the global `fetch` passes its caller's input to is the replaced client's own request, whose
   // URLs are read where `fetch` is called.
   async passesOnReplacedFetch(call, known) {
     const ts = this.ts;
     const global = this.globalClients.get("fetch");
     if (!global || (known.spec !== global && known.spec !== this.calledFetches.get(global))) return false;
-    if (this.replacements === null) this.replacements = await this.fetchReplacements();
-    let fn = call.parent;
-    while (fn && !this.replacements.has(fn)) fn = fn.parent;
-    if (!fn) return false;
+    if (this.replacedInput === null) this.replacedInput = await this.replacementInput();
+    if (!isInside(call, this.replacedInput)) return false;
     let url = known.applied ? call.arguments[1] : call.arguments[known.spec.urlArg];
     if (known.applied && url && ts.isArrayLiteralExpression(unwrap(ts, url))) url = unwrap(ts, url).elements[0];
     if (!url) return false;
-    return this.isPassedOn(url, fn, new Set());
+    if (await this.isPassedOn(url, this.replacedInput)) return true;
+    // `input.startsWith("/") ? `/base${input}` : input`: the branch that only passes the input on says nothing.
+    this.inputAt.set(call, this.replacedInput);
+    return false;
   }
 
-  // Whether `expr` is an argument of the function `fn` as it was given: a parameter, a part of one, or one made a
-  // string, a `Request` or a `URL`. A prefix or a rewrite is another URL.
-  async isPassedOn(expr, fn, met) {
+  // Where the caller's input arrives: each function that replaces the global `fetch`, with its parameters, and each
+  // function that only they hand it to, with the parameters that receive it.
+  async replacementInput() {
+    const replacements = await this.fetchReplacements();
+    const input = new Map([...replacements].map((fn) => [fn, new Set(fn.parameters)]));
+    const queue = [...replacements];
+    for (const fn of queue) {
+      for (const call of callsInside(this.ts, fn)) {
+        const helper = await this.calledFunction(call);
+        if (!helper || replacements.has(helper)) continue;
+        const known = input.get(helper) || new Set();
+        const added = (await this.inputParams(call, helper, input)).filter((param) => !known.has(param));
+        if (added.length === 0) continue;
+        input.set(helper, new Set([...known, ...added]));
+        queue.push(helper);
+      }
+    }
+    // A helper that anything else uses, or gives anything else, sends requests of its own.
+    for (let settled = false; !settled; ) {
+      settled = true;
+      for (const [fn, params] of input) {
+        if (replacements.has(fn)) continue;
+        const passes = async (call) => {
+          if (!isInside(call, input)) return false;
+          for (const [i, param] of fn.parameters.entries()) {
+            if (params.has(param) && call.arguments[i] && !(await this.isPassedOn(call.arguments[i], input))) return false;
+          }
+          return true;
+        };
+        if (await this.isOnlyCalled(fn, passes)) continue;
+        input.delete(fn);
+        settled = false;
+      }
+    }
+    return input;
+  }
+
+  // The function of the program that `call` calls, by name or written there; else null.
+  async calledFunction(call) {
+    const ts = this.ts;
+    const callee = unwrap(ts, call.expression);
+    if (ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)) return callee;
+    const name = this.calleeName(callee);
+    const fn = name && this.functionOfDecl((await this.declsOf(name))[0]);
+    return fn && ts.bodyOf(fn) && !fn.getSourceFile().isDeclarationFile ? fn : null;
+  }
+
+  // The parameters of `fn` that `call` gives the input to.
+  async inputParams(call, fn, input) {
+    const given = [];
+    for (const [i, arg] of call.arguments.entries()) {
+      if (!(await this.isPassedOn(arg, input))) continue;
+      if (this.ts.isSpreadElement(arg)) given.push(...fn.parameters.slice(i));
+      else if (fn.parameters[i]) given.push(fn.parameters[i]);
+    }
+    return given;
+  }
+
+  // Whether `expr` is the caller's input, passed on: a parameter that receives it, a part or a copy of one, one made a
+  // string, a `Request` or a `URL`, a variable that holds nothing else, or what a function makes of it in these ways. A
+  // prefix or a rewrite is another value.
+  async isPassedOn(expr, input, met = new Set()) {
     const ts = this.ts;
     const K = ts.SyntaxKind;
     let e = unwrap(ts, expr);
     while (ts.isAwaitExpression(e) || ts.isSpreadElement(e)) e = unwrap(ts, e.expression);
-    const passed = (x) => this.isPassedOn(x, fn, met);
+    const passed = (x) => this.isPassedOn(x, input, met);
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return passed(e.expression);
     if (ts.isConditionalExpression(e)) return (await passed(e.whenTrue)) && (await passed(e.whenFalse));
     if (ts.isBinaryExpression(e)) {
@@ -3122,13 +3183,13 @@ class RoutesAnalyzer {
     }
     if (ts.isNewExpression(e) || ts.isCallExpression(e)) {
       const callee = unwrap(ts, e.expression);
-      if (ts.isPropertyAccessExpression(callee) && callee.name.text === "toString") return passed(callee.expression);
+      if (ts.isPropertyAccessExpression(callee) && ["toString", "clone"].includes(callee.name.text)) return passed(callee.expression);
       const converts = ts.isIdentifier(callee) && (ts.isNewExpression(e) ? ["Request", "URL"] : ["String"]).includes(callee.text);
-      if (!converts || !e.arguments?.length) return false;
-      return passed(e.arguments[0]);
+      if (converts) return e.arguments?.length ? passed(e.arguments[0]) : false;
+      return ts.isCallExpression(e) ? this.returnsInput(e, input, met) : false;
     }
     if (!ts.isIdentifier(e)) return false;
-    if (e.text === "arguments" && this.thisContainer(e) === fn) return true;
+    if (e.text === "arguments" && input.has(this.thisContainer(e))) return true;
     const d = (await this.declsOf(e))[0];
     if (!d) return false;
     if (met.has(d)) return true;
@@ -3136,14 +3197,28 @@ class RoutesAnalyzer {
     // The parameter or variable a binding takes its part of.
     let root = d;
     while (ts.isBindingElement(root)) root = root.parent.parent;
-    if (ts.isParameter(root)) {
-      if (root.parent !== fn) return false;
-    } else if (!ts.isVariableDeclaration(root) || !root.initializer || root.getSourceFile() !== fn.getSourceFile() || root.pos < fn.pos || root.end > fn.end || !(await passed(root.initializer))) {
-      return false;
-    }
-    if (!ts.isIdentifier(d.name)) return false;
-    for (const write of await this.assignmentsOf(d)) if (!write.value || !(await passed(write.value))) return false;
-    return true;
+    if (ts.isParameter(root)) return Boolean(input.get(root.parent)?.has(root));
+    if (!ts.isVariableDeclaration(root) || !isInside(root, input) || !ts.isIdentifier(d.name)) return false;
+    // An empty string, `null` or `undefined` it starts with is not a URL.
+    const values = [root.initializer, ...(await this.assignmentsOf(d)).map((write) => write.value)];
+    const held = values.filter((value) => value !== undefined && !(value && this.givesNothing(value)));
+    for (const value of held) if (!value || !(await passed(value))) return false;
+    return held.length > 0;
+  }
+
+  // Whether a function `call` gives the input to returns nothing else, as `urlOf(input)` does.
+  async returnsInput(call, input, met) {
+    const fn = await this.calledFunction(call);
+    if (!fn || met.has(fn)) return false;
+    const given = await this.inputParams(call, fn, input);
+    if (given.length === 0) return false;
+    const inner = new Map(input).set(fn, new Set([...(input.get(fn) || []), ...given]));
+    const returns = this.returnsOf(fn).filter((r) => !this.givesNothing(r));
+    met.add(fn);
+    let all = returns.length > 0;
+    for (const r of returns) all &&= await this.isPassedOn(r, inner, met);
+    met.delete(fn);
+    return all;
   }
 
   // A call of what may be `fetch` or something else: no row, and said unless no request of it could be one.
@@ -3921,7 +3996,9 @@ class RoutesAnalyzer {
     const reasons = new Map(); // reason -> the write behind the first variant giving it
     // A configured client given an absolute URL requests another service.
     const ownUrls = CLIENT_KINDS.includes(info.kind) && info.kind !== "global";
-    for (const v of variants.filter((v) => !startsWithPath(v.parts) && !(ownUrls && isAbsoluteUrl(v.parts)))) {
+    const input = this.inputAt.get(node);
+    const isInput = (parts) => parts.length === 1 && Boolean(parts[0].param && input?.get(parts[0].param.parent)?.has(parts[0].param));
+    for (const v of variants.filter((v) => !startsWithPath(v.parts) && !(ownUrls && isAbsoluteUrl(v.parts)) && !isInput(v.parts))) {
       const first = v.parts[0];
       let reason = "url_not_path";
       if (first && first.hole !== undefined) reason = !first.write ? "url_not_static" : first.write.assigned ? "url_assigned" : "url_written";
@@ -9011,6 +9088,22 @@ function enclosingClass(ts, node) {
   let cls = node.parent;
   while (cls && !ts.isClassLike(cls)) cls = cls.parent;
   return cls || null;
+}
+
+// Whether a function that `scopes` maps stands around `node`.
+function isInside(node, scopes) {
+  for (let p = node.parent; p; p = p.parent) if (scopes.has(p)) return true;
+  return false;
+}
+
+// The calls written in the function `fn`.
+function callsInside(ts, fn) {
+  const calls = [];
+  walkNodes(ts, fn, (node) => {
+    if (ts.isCallExpression(node)) calls.push(node);
+    return true;
+  });
+  return calls;
 }
 
 // The held values of the branches of one choice: IS_FETCH where each is, MAY_FETCH where one is.
