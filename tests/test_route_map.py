@@ -4480,6 +4480,64 @@ def test_a_var_a_pattern_fills_at_the_top_of_a_file_is_read(scan_tree, taken: st
     assert _methods_by_path(scan) == {"/a": "UNKNOWN", "/plain": "GET"}
 
 
+# Clients rewritten in ways that stay valid and reach the places where a node may be missing: the top of a file,
+# holes, empty patterns and bodies, overloads. Asserted only that every file is read and every call listed.
+_ODD = (
+    "var _a, _i; [, _a] = [0, 1]; [] = []; ({} = window.o); const {} = {}; for (const {} of []) {} "
+    "try {} catch ({}) {} ({ ...init } = {}); [...init] = []; for (init of []) {} "
+    "({ method: [init.method] = [] } = {}); delete init?.method; "
+)
+_TAKEN = "var defaults, extra, method;\n({ defaults, ...extra } = window.app);\n[, method] = [];\n"
+_USES = "if (defaults) init = { ...defaults, ...extra, ...init }; if (method) init.method = method; "
+
+
+def _required(head: str) -> str:
+    return re.sub(r"import (\{[^}]*\}|\w+) from ('[^']+');", r"const \1 = require(\2);", head)
+
+
+_REWRITES = {
+    "taken-at-the-top": lambda head, body: f"{_TAKEN}{_wrapper_module((head, _USES + body))}",
+    "taken-in-a-commonjs-file": lambda head, body: (
+        f"{_TAKEN}{_required(head)}exports.api = async function (url, init = {{}}) {{ {_USES}{body} }};"
+    ),
+    "statements-at-the-top": lambda head, body: (
+        f"{head}var url, init = {{}};\n{re.sub(r'\breturn\b', 'void', body)}\n"
+        "export function api(u, i) { return fetch(url, init); }"
+    ),
+    "odd-patterns": lambda head, body: _wrapper_module((head, _ODD + body)) + "\nexport function idle() {}",
+    "overloads": lambda head, body: (
+        "export function api(url: string): Promise<any>;\nexport function api(url: string, init: any): Promise<any>;\n"
+        + _wrapper_module((head, body))
+    ),
+}
+
+
+@pytest.mark.parametrize("rewrite", _REWRITES)
+def test_a_client_rewritten_is_still_read(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, rewrite: str
+) -> None:
+    written = [*CALL_WRAPPERS.values(), *(body for body, _ in SPREAD_CHANGES.values())]
+    written = [body if isinstance(body, tuple) else ("", body) for body in written]
+    written += [(head, body) for head, body, _ in HELPER_SENDS.values()]
+    suffix = "ts" if rewrite == "overloads" else "js"
+    files = {"lib/send.js": "export " + _SEND_ON}
+    clients = [FETCH_SPEC]
+    for number, (head, body) in enumerate(written):
+        files[f"lib/w{number}.{suffix}"] = _REWRITES[rewrite](head, body) + "\n"
+        files[f"cases/w{number}.js"] = f"import {{ api }} from '../lib/w{number}.js';\napi('/a{number}');\n"
+        clients.append(replace(_WRAPPER_CLIENTS["call"], module=f"frontend/lib/w{number}.{suffix}"))
+    repo = git_init(tmp_path / "repo")
+    write_tree(repo, files)
+    for propose in (False, True):
+        frontend = replace(JS_FRONTEND, clients=tuple(clients))
+        result = route_map.scan_frontend(repo, frontend, typescript_toolchain, propose_wrappers=propose)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert not [p for p in result.problems if p.kind in {"analysis_failed", "parse_failed"}]
+        assert {f"/a{number}" for number in range(len(written))} <= {
+            render(url) for c in result.calls for url in c["urls"]
+        }
+
+
 METHOD_AGAINST_A_CONSTANT = {
     "a const object": ('const Method = { GET: "GET" };\n', "method === Method.GET", True),
     "a frozen object": ('const Method = Object.freeze({ GET: "GET" });\n', "method === Method.GET", True),
