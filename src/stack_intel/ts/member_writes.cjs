@@ -66,6 +66,7 @@ class MemberWrites {
     this.packages = new Map(); // package and member -> the holder standing for them
     this.slots = new Map(); // function -> position -> the holder standing for the argument there
     this.answers = new WeakMap(); // node -> Map of question -> answer
+    this.stillLacked = new WeakMap(); // an object's `lacks` -> write -> whether it gives no such object what it lacks
     this.open = new WeakMap(); // node -> the questions being read about it
     this.depth = 0;
     this.cuts = 0;
@@ -149,7 +150,15 @@ class MemberWrites {
   // where the member is there already or another one is that such an object never has.
   async unmade(write, name, holders, lacks) {
     if (this.removes(write.at) || (await this.a.asksFor(write, name))) return true;
-    return this.a.asking(write.at, "unmade", false, async () => this.lacksOne(await this.a.needsOf(write), holders, lacks));
+    // Kept, or a chain of writes that need each other's members is walked once for each path through it.
+    let known = this.stillLacked.get(lacks);
+    if (!known) this.stillLacked.set(lacks, (known = new WeakMap()));
+    if (known.has(write.at)) return known.get(write.at);
+    const before = this.a.askedAgain;
+    const answer = await this.a.asking(write.at, "unmade", false, async () => this.lacksOne(await this.a.needsOf(write), holders, lacks));
+    // An answer that rests on a question left undecided holds only for the question that began it.
+    if (this.a.askedAgain === before) known.set(write.at, answer);
+    return answer;
   }
 
   // Whether the write at `at` only takes a member away.

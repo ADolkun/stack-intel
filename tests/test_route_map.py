@@ -2768,6 +2768,21 @@ def test_a_write_after_a_test_does_not_leave_it_undecided(scan_tree, name: str) 
     assert [c["method"] for c in scan.calls if c["file"] == "frontend/use.js"] == [method]
 
 
+@pytest.mark.parametrize("call", ['api("/a")', 'api("/a", {})'])
+def test_writes_that_need_each_others_members_are_each_read_once(scan_tree, call: str) -> None:
+    """Twice written, each member needs the one before: read once per path, this chain does not end."""
+    links = 24
+    writes = "".join(f"  if (c.m{i}) c.m{i + 1} = 1;\n  if (c.m{i}) c.m{i + 1} = 2;\n" for i in range(links))
+    source = (
+        "export function api(url, init) {\n  const c = { ...init };\n"
+        f'{writes}  if (c.m{links}) c.method = "POST";\n  return fetch(url, c);\n}}\n'
+    )
+    client = _shape_client("call", "lib/api.js", "api", url_arg=0, init_arg=1)
+    tree = {"lib/api.js": source, "use.js": f'import {{ api }} from "./lib/api.js";\n{call};\n'}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/use.js"] == ["GET"]
+
+
 # ── CLI ───────────────────────────────────────────────────────────────────
 
 

@@ -342,6 +342,7 @@ class RoutesAnalyzer {
     this.initWriteCache = new WeakMap(); // init parameter -> property -> initWrites
     this.everyClientInit = null; // clientInits of every client, for asksFor
     this.openQuestions = new WeakMap(); // node -> the questions `asking` is answering about it
+    this.askedAgain = 0; // how often `asking` met a question it was answering
     this.dynamicScopeFiles = new WeakMap(); // source file -> whether it has a direct `eval` or a `with`
     this.defaultClientCache = new WeakMap(); // clientNames set -> whether a module's default is a client
     this.failedFiles = new Set(); // files already reported by perFile
@@ -3861,18 +3862,24 @@ class RoutesAnalyzer {
       // As the caller writes it: undefined where it names none, null where that is not known.
       spelled,
       stated: found.method,
-      lacks: (name, at) => this.lacksMember(given ? initExpr : null, env, name, at),
+      lacks: this.lackedBy(given ? initExpr : null, env),
     };
   }
 
+  // lacksMember of one object, as one function, under which the answers about its writes are kept.
+  lackedBy(expr, env) {
+    const lacks = (name, at = null) => this.lacksMember(expr, env, name, at, lacks);
+    return lacks;
+  }
+
   // Whether the object `expr` gives is made without member `name` and nothing adds it later, or nothing before `at`
-  // reads it; with no `expr` there is no object, and none.
-  async lacksMember(expr, env, name, at = null) {
+  // reads it; with no `expr` there is no object, and none. `lacks`: lackedBy of the object.
+  async lacksMember(expr, env, name, at = null, lacks = this.lackedBy(expr, env)) {
     if (!expr) return true;
     const found = await this.objectLiteralOf(expr, env, 0);
     if (!found) return false;
     const prop = await this.literalProperty(found.object, name, found.env);
-    const except = async (write) => (at && (await this.standsAfter(write, at))) || (await this.memberWrites.unmade(write, name, [found.object], (need) => this.lacksMember(expr, env, need)));
+    const except = async (write) => (at && (await this.standsAfter(write, at))) || (await this.memberWrites.unmade(write, name, [found.object], lacks));
     return prop.value === null && !prop.ambiguous && !(await this.memberWrites.findWrite([found.object], name, { except }));
   }
 
@@ -3990,7 +3997,10 @@ class RoutesAnalyzer {
   async asking(node, question, undecided, read) {
     let open = this.openQuestions.get(node);
     if (!open) this.openQuestions.set(node, (open = new Set()));
-    if (open.has(question)) return undecided;
+    if (open.has(question)) {
+      this.askedAgain += 1;
+      return undecided;
+    }
     open.add(question);
     try {
       return await read();
@@ -5564,7 +5574,7 @@ class RoutesAnalyzer {
     const found = await this.literalProperty(object, name, env, depth);
     const has = found.value !== null && !found.ambiguous;
     const stated = unset === null ? null : has ? found.value : unset;
-    const write = await this.memberWrites.findWrite([object], name, { has, stated, except, lacks: (member) => this.lacksMember(object, env, member) });
+    const write = await this.memberWrites.findWrite([object], name, { has, stated, except, lacks: this.lackedBy(object, env) });
     if (write) Object.assign(found, { ambiguous: true, cause: "write", write });
     return found;
   }
