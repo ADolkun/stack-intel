@@ -95,6 +95,8 @@ class MemberWrites {
     this.open = new WeakMap(); // node -> Map of question being read about it -> whether it was met again
     this.unsure = new Map(); // node -> the questions answered "no" on one still being read
     this.unsureOrder = []; // those [node, question], in the order they were answered
+    this.collecting = false; // the writes of a member sourcesOf reads are being looked up
+    this.marks = new WeakMap(); // holder -> a number that stands for it
     this.depth = 0;
     this.cuts = 0;
   }
@@ -291,26 +293,147 @@ class MemberWrites {
   }
 
   // The object literals a copied value may be, none for a value that has no member; null when it may be anything else.
-  async sourcesOf(expr) {
+  // A member the program writes may hold what its object was made with and whatever any write gives it, so both are
+  // followed, value by value: taken once each, values that take from each other end with the same list from either side.
+  // `bases`: the answers for the objects whose members are read on the way.
+  async sourcesOf(expr, bases = new Map()) {
     const ts = this.ts;
-    const e = unwrap(ts, expr);
-    if (this.a.givesNothing(e)) return [];
-    const branches = valuesOf(this.ts, e);
-    if (branches.length > 1 || branches[0] !== e) {
-      const out = [];
-      for (const branch of branches) {
-        const found = await this.sourcesOf(branch);
-        if (found === null) return null;
-        out.push(...found);
+    const out = new Set();
+    const seen = new Set();
+    const read = new Set(); // readKey of the members already expanded
+    const queue = [expr];
+    for (const each of queue) {
+      const e = unwrap(ts, each);
+      if (seen.has(e) || this.a.givesNothing(e)) continue;
+      seen.add(e);
+      const branches = valuesOf(ts, e);
+      if (branches.length > 1 || branches[0] !== e) {
+        queue.push(...branches);
+        continue;
       }
-      return out;
+      // The variable the name reads, through any import; a namespace's member is one too.
+      const named = ts.isPropertyAccessExpression(e) ? e.name : e;
+      if (ts.isIdentifier(named)) {
+        const [d] = await this.a.declsOf(named);
+        if (d && ts.isVariableDeclaration(d) && (await this.a.isRewritten(d.name, d))) return null;
+      }
+      const held = await this.holdersOf(e);
+      if (!(held.length > 0 && held.every((h) => ts.isObjectLiteralExpression(h)))) return null;
+      for (const holder of held) out.add(holder);
+      const member = await this.readKey(e);
+      if (read.has(member)) continue;
+      read.add(member);
+      // Looking up a member's writes reads what `Object.assign` copies, which would look up those of every member copied,
+      // in every order. A member met there that the program writes is not read.
+      if (this.collecting) {
+        const written = ts.isPropertyAccessExpression(e) ? e.name.text : null;
+        if (written !== null && this.sitesNamed(written).length > 0) return null;
+        continue;
+      }
+      const later = await this.writtenTo(e, bases);
+      if (later === null) return null;
+      queue.push(...later);
     }
-    if (ts.isIdentifier(e)) {
-      const d = await this.a.rawDeclOf(e);
-      if (d && ts.isVariableDeclaration(d) && (await this.a.isRewritten(d.name, d))) return null;
+    return [...out];
+  }
+
+  // What the value `e` may hold besides what holdersOf finds: for a member read, what a write gives the member, and
+  // where the object is itself written, the member each object written to it has. null where one of those is not seen.
+  async writtenTo(e, bases) {
+    const ts = this.ts;
+    let base = null;
+    let name = null;
+    const out = [];
+    if (ts.isPropertyAccessExpression(e)) [base, name] = [e.expression, e.name.text];
+    else if (ts.isElementAccessExpression(e) && ts.isStringLiteralLike(unwrap(ts, e.argumentExpression))) {
+      [base, name] = [e.expression, unwrap(ts, e.argumentExpression).text];
+    } else if (ts.isIdentifier(e)) {
+      const [d] = await this.a.declsOf(e);
+      if (d && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name)) return d.initializer ? [d.initializer] : [];
+      if (!d || !ts.isBindingElement(d) || !ts.isObjectBindingPattern(d.parent) || d.dotDotDotToken) return [];
+      const holder = d.parent.parent;
+      if (!ts.isVariableDeclaration(holder) || !holder.initializer) return [];
+      [base, name] = [holder.initializer, nameText(ts, d.propertyName || d.name)];
+      if (d.initializer) out.push(d.initializer);
     }
-    const held = await this.holdersOf(e);
-    return held.length > 0 && held.every((h) => ts.isObjectLiteralExpression(h)) ? held : null;
+    if (name === null) return out;
+    const first = new Set(await this.holdersOf(base));
+    // An object known only as what a member or a type declares it to be, such as `this.defaults` in a class, may be
+    // written through any name. A module's namespace is not written.
+    if (first.size === 0) return (await this.isNamespace(base)) || !this.isWritten(name, base) ? out : null;
+    // An object read from a member may have been put there later: its `name` is then none of those holdersOf found.
+    const from = await this.readKey(unwrap(ts, base));
+    if (!bases.has(from)) {
+      bases.set(from, null);
+      bases.set(from, await this.sourcesOf(base, bases));
+    }
+    const all = bases.get(from);
+    if (all === null && [...first].every((holder) => holder !== UNREAD && this.isLiteral(holder))) return null;
+    const objects = new Set([...first, ...(all || [])]);
+    const spreads = new Set();
+    for (const object of objects) {
+      if (first.has(object)) continue;
+      for (const p of object.properties) {
+        if (ts.isSpreadAssignment(p)) {
+          const key = await this.readKey(unwrap(ts, p.expression));
+          if (spreads.has(key)) continue;
+          spreads.add(key);
+          const spread = await this.sourcesOf(p.expression, bases);
+          if (spread === null) return null;
+          for (const source of spread) objects.add(source);
+          continue;
+        }
+        const key = p.name && nameText(ts, p.name);
+        if (key === null) return null;
+        if (key !== name) continue;
+        if (ts.isPropertyAssignment(p)) out.push(p.initializer);
+        else if (ts.isShorthandPropertyAssignment(p)) out.push(p.name);
+        else return null;
+      }
+    }
+    const writes = [];
+    this.collecting = true;
+    try {
+      await this.findWrite([...objects], name, { every: writes });
+    } finally {
+      this.collecting = false;
+    }
+    for (const write of writes) {
+      if (this.removes(write.at)) continue;
+      const value = write.value || write.fill;
+      if (!value) return null;
+      out.push(value);
+    }
+    return out;
+  }
+
+  // What two reads of one member of the same known objects, written alike in a file, share; else `e` itself.
+  // A member given itself thousands of times is then expanded once.
+  async readKey(e) {
+    const ts = this.ts;
+    if (!ts.isPropertyAccessExpression(e) && !ts.isElementAccessExpression(e)) return e;
+    const holders = await this.holdersOf(e.expression);
+    if (holders.length === 0) return e;
+    const marks = holders.map((holder) => {
+      if (!this.marks.has(holder)) this.marks.set(holder, (this.marked = (this.marked || 0) + 1));
+      return this.marks.get(holder);
+    });
+    return `${e.getSourceFile().fileName}:${e.getText()}:${marks}`;
+  }
+
+  async isNamespace(expr) {
+    const e = unwrap(this.ts, expr);
+    const d = this.ts.isIdentifier(e) ? await this.a.rawDeclOf(e) : null;
+    return Boolean(d) && this.ts.isNamespaceImport(d);
+  }
+
+  // Whether anything writes a member called `name`, or one of those `base` is read through.
+  isWritten(name, base) {
+    if (this.sitesNamed(name).length > 0) return true;
+    for (let e = unwrap(this.ts, base); this.ts.isPropertyAccessExpression(e); e = unwrap(this.ts, e.expression)) {
+      if (this.sitesNamed(e.name.text).length > 0) return true;
+    }
+    return false;
   }
 
   sitesNamed(name) {

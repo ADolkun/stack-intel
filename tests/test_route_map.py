@@ -11218,8 +11218,34 @@ def _ring(give: str) -> str:
     return f"const q = {{ method: 'GET' }};\n{values}{writes}fetch('/q', q);\n"
 
 
+def _replaced(write: str, read: str) -> str:
+    """A member given another value 1,500 times over, and a request that spreads `read`."""
+    writes = "".join(f"o.{write.format(i)};\n" for i in range(1500))
+    return f"const o = {{ init: {{}}, a: {{ init: {{}} }} }};\nconst p = {{}};\n{writes}fetch('/q', {{ ...{read} }});\n"
+
+
+def _copied_onto_itself(source: str) -> str:
+    """Nine members of one object, each an object, and each of them or `source` copied onto it."""
+    members = "".join(f"m{i}: {{ init: {{}} }}, " for i in range(9))
+    copies = "".join(f"Object.assign(o, {source}.m{i});\n" for i in range(9))
+    return f"const o = {{ {members}}};\nconst p = {{ {members}}};\n{copies}fetch('/q', {{ ...o.m0 }});\n"
+
+
 # Source that once took time growing faster than itself, and source of the same size that did not.
 GROWING = {
+    "members-copied-onto-their-own-object": (_copied_onto_itself("o"), _copied_onto_itself("p")),
+    "a-member-spread-into-itself": (
+        _replaced("init = {{ ...o.init, k{}: 1 }}", "o.init"),
+        _replaced("init = {{ ...p.init, k{}: 1 }}", "o.init"),
+    ),
+    "a-member-given-itself": (
+        _replaced("init = o.init || {{ k{}: 1 }}", "o.init"),
+        _replaced("init = {{ k{}: 1 }}", "o.init"),
+    ),
+    "an-object-of-the-member-spread-into-itself": (
+        _replaced("a = {{ ...o.a, k{}: 1 }}", "o.a.init"),
+        _replaced("a = {{ ...p, k{}: 1 }}", "o.a.init"),
+    ),
     "a-ring-of-values": (_ring("x{}"), _ring("y")),
     "a-value-that-refers-to-itself": (
         _values_of_each_other("c ? x0 : { method: 'GET' }"),

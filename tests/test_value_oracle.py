@@ -2990,3 +2990,166 @@ def test_an_argument_a_helper_is_not_given_spreads_its_default_or_nothing(
     body = "import { api } from './api.js';\napi('/a');\napi('/b', { method: 'DELETE' });"
     table = [Case(name, {"api.js": esm(module), "use.js": esm(body)}) for name, module, _ in written]
     _assert_methods_sent(typescript_toolchain, tmp_path, table, written)
+
+
+# A member replaced after its object is made. {T} is the member that is read, {O} the object that has it.
+_FIRST = "{ credentials: 'include' }"
+_REPLACEMENTS = {
+    "harmless": "{ credentials: 'omit' }",
+    "post": "{ method: 'POST' }",
+    "unseen": 'JSON.parse(\'{"method":"POST"}\')',
+    "self-post": "{ ...{T}, method: 'POST' }",
+    "self": "{ ...{T}, cache: 'no-store' }",
+}
+# Replacements after which a request is what it was: its row must stay.
+_HARMLESS_REPLACEMENTS = ("harmless", "self")
+_URL_REPLACEMENTS = {"url": "{ url: '/b' }", "self-url": "{ ...{T}, url: '/b' }"}
+_PLAIN_WRITE = "{O}.init = V;"
+# (where the write is, what writes)
+_REPLACING = {
+    "in-the-function": ("function", _PLAIN_WRITE),
+    "under-a-condition": ("function", "if (flag) " + _PLAIN_WRITE),
+    "at-the-top": ("top", _PLAIN_WRITE),
+    "in-another-file": ("other", _PLAIN_WRITE),
+    "in-a-setter": ("setter", _PLAIN_WRITE),
+    "by-object-assign": ("function", "Object.assign({O}, { init: V });"),
+}
+# (statements before the request, the parameters of the function that makes it, the expression it spreads)
+_MEMBER_READS = {
+    "spread": ("", "", "{T}"),
+    "destructured": ("const { init: held } = {O};\n  ", "", "held"),
+    "assigned": ("", "", "Object.assign({}, {T})"),
+    "default": ("", "given = {T}", "given"),
+}
+# (the request, {X} what is read; the request's own init beside it)
+_READERS = {
+    "fetch": "fetch('/a', { ...{X}, headers: {} })",
+    "wrapper": "fetch(url, { ...{X}, ...init })",
+    "axios": "axios.request({ url: '/a', ...{X} })",
+    "options": "send({ url: '/a', ...{X} })",
+}
+
+
+def _replaced_case(owner: str, read: str, write: str, value: str, reader: str) -> tuple[str, Case]:
+    """(name, the case): ``reader`` reads the member ``init`` of ``owner`` after ``write`` gave it ``value``."""
+    before, parameters, held = _MEMBER_READS[read]
+    where, statement = _REPLACING[write]
+
+    def filled(text: str) -> str:
+        return text.replace("{T}", f"{owner}.init").replace("{O}", owner)
+
+    written = filled(statement.replace("V", filled({**_REPLACEMENTS, **_URL_REPLACEMENTS}[value])))
+    cfg = f"export const req = {{ init: {_FIRST}, a: {{ init: {_FIRST} }} }};\n"
+    cfg += written + "\n" if where == "top" else ""
+    cfg += f"export const setup = () => {{ {written if where == 'setter' else ''} }};"
+    head = "import { req, setup } from './cfg.js';\nconst flag = true;\n"
+    head += "import './write.js';\n" if where == "other" else ""
+    prelude = "setup();\n  " + (written + "\n  " if where == "function" else "") + filled(before)
+    request = _READERS[reader].replace("{X}", filled(held))
+    others = {"cfg.js": cfg}
+    if where == "other":
+        others["write.js"] = f"import {{ req }} from './cfg.js';\n{written}"
+    if reader == "wrapper":
+        signature = f"url, {filled(parameters)}" if parameters else "url, init"
+        if parameters:
+            request = "fetch(url, given)"
+        others["api.js"] = f"{head}export function api({signature}) {{\n  {prelude}return {request};\n}}"
+        body = "import { api } from './api.js';\n/*call*/api('/a');"
+    else:
+        imports = {"axios": "import axios from 'axios';\n", "options": "import { send } from '../../lib/send.js';\n"}
+        body = f"{imports.get(reader, '')}{head}function run({filled(parameters)}) {{\n  {prelude}/*call*/{request};\n}}\nrun();"
+    name = f"{owner} {read} {write} {value} {reader}"
+    case = use(name, body, others=others)
+    # A plain function's parameter is whatever its callers pass.
+    unread = read == "default" and reader != "wrapper"
+    return name, replace(case, kept=value in _HARMLESS_REPLACEMENTS and not unread)
+
+
+# Other shapes of a replacement: (statements after `req` is made, the expression spread, whether the harmless value's
+# row must stay). V: the value written.
+_OTHER_REPLACED = {
+    "the-object-replaced": ("req.a = { init: V };", "req.a.init", True),
+    "the-object-replaced-and-then-written": (
+        f"const n = {{ init: {_FIRST} }};\nreq.a = n;\nn.init = V;",
+        "req.a.init",
+        True,
+    ),
+    "the-object-spread-into-itself": ("req.a = { ...req.a, x: 1 };\nreq.a.init = V;", "req.a.init", True),
+    "the-object-replaced-by-a-spread": ("const n = { init: V };\nreq.a = { ...n };", "req.a.init", True),
+    "the-object-held-by-a-variable-assigned-again": (
+        f"let o = {{ init: {_FIRST} }};\no = {{ init: V }};",
+        "o.init",
+        False,
+    ),
+    "members-given-each-other": ("req.a = req.init;\nreq.init = req.a;\nreq.a = V;", "req.init", True),
+    "given-itself": ("req.init = req.init || {};\nreq.init = V;", "req.init", True),
+    "a-member-made-by-its-own": ("req.a = req.a.init;\nreq.a = { init: V };", "req.a.init", False),
+    "a-computed-literal-key": ("req['init'] = V;", "req.init", True),
+    "through-a-parameter": ("function set(o) { o.init = V; }\nset(req);", "req.init", True),
+    "deleted-and-written": ("delete req.init;\nreq.init = V;", "req.init", True),
+    "destructured-into": ("[req.init] = [V];", "req.init", False),
+    "reflect-set": ("Reflect.set(req, 'init', V);", "req.init", True),
+    "an-object-assigned-onto-it": ("const from = { init: V };\nObject.assign(req, from);", "req.init", False),
+    "copied-onto-another": ("req.init = V;\nconst t = {};\nObject.assign(t, req.init);", "t", True),
+    "a-method-written-on-what-is-written": ("const w = {};\nreq.init = w;\nObject.assign(w, V);", "req.init", True),
+    "the-name-written-on-other-objects": (
+        "class B { set(x) { this.init = x; } }\nnew B().set({ method: 'POST' });\n"
+        "const other = { init: {} };\nother.init = { method: 'POST' };",
+        "req.init",
+        True,
+    ),
+    "in-a-class-by-this": (
+        f"class A {{ defaults = {{ init: {_FIRST} }}; use() {{ this.defaults.init = V; }} }}\nconst a = new A();\na.use();",
+        "a.defaults.init",
+        False,
+    ),
+}
+
+
+def _other_replaced_case(shape: str, value: str) -> Case:
+    body, read, kept = _OTHER_REPLACED[shape]
+    written = f"const req = {{ init: {_FIRST}, a: {{ init: {_FIRST} }} }};\n" + re.sub(
+        r"\bV\b", _REPLACEMENTS[value], body
+    )
+    case = use(f"{shape} {value}", f"{written}\n/*call*/fetch('/a', {{ ...{read}, headers: {{}} }});")
+    return replace(case, kept=kept and value == "harmless")
+
+
+# A variable another module reads, assigned again: a row is its method or `UNKNOWN`.
+def _exported_let_case(read: str, value: str) -> Case:
+    cfg = f"export let init = {_FIRST};\nexport const set = () => {{ init = {_REPLACEMENTS[value]}; }};"
+    imports = (
+        "import * as cfg from './cfg.js';\ncfg.set();"
+        if "." in read
+        else "import { init, set } from './cfg.js';\nset();"
+    )
+    return use(
+        f"exported-let {read} {value}",
+        f"{imports}\n/*call*/fetch('/a', {{ ...{read}, headers: {{}} }});",
+        others={"cfg.js": cfg},
+    )
+
+
+def test_a_member_that_is_replaced_is_read_with_what_replaces_it(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    crossed = product(("req", "req.a"), _MEMBER_READS, _REPLACING, _REPLACEMENTS, _READERS)
+    urls = product(("req",), ("spread", "destructured"), _REPLACING, _URL_REPLACEMENTS, ("axios", "options"))
+    table = [_replaced_case(*axes)[1] for axes in [*crossed, *urls]]
+    table += [_other_replaced_case(shape, value) for shape, value in product(_OTHER_REPLACED, ("harmless", "post"))]
+    table += [_exported_let_case(read, value) for read, value in product(("init", "cfg.init"), ("harmless", "post"))]
+    repo = git_init(tmp_path / "repo")
+    write_tree(repo, tree(table))
+    wrappers = tuple(
+        ClientSpec(kind="call", module=f"frontend/cases/c{n}/api.js", export="api", url_arg=0, init_arg=1)
+        for n, case in enumerate(table)
+        if "api.js" in case.files
+    )
+    scan = route_map.scan_frontend(repo, replace(JS_FRONTEND, clients=CLIENTS + wrappers), typescript_toolchain)
+    assert isinstance(scan, route_map.FrontendScan), scan
+    ran = run_cases(tmp_path, repo, table, typescript_toolchain)
+    assert not ran["errors"]
+    result = judge(table, scan.calls, scan.problems, ran)
+    shown = "\n".join(f"{name}: {kind}\n{result.shown[name]}" for name, kind in list(result.violations.items())[:6])
+    wrong = sorted(f"{name}: {kind}" for name, kind in result.violations.items())
+    assert not wrong, "\n".join([str(len(wrong)), *wrong, shown])

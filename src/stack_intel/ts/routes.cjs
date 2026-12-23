@@ -7582,6 +7582,12 @@ class RoutesAnalyzer {
       return any(helper.returns, this.bindParams(helper.fn, e.arguments, env).set(helper.fn, null));
     }
     const access = ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e);
+    // What is written to a member may spread that member again, so a question judges each member, and each object
+    // written to one, once.
+    const asked = `judged ${name}`;
+    const judged = env.get(asked) || new Set();
+    const read = access && this.memberRead(e) !== null ? await this.memberWrites.readKey(e) : null;
+    if (read !== null && judged.has(read)) return false;
     const write = access ? await this.writeOf(e, name) : null;
     if (write) return { write };
     if (this.memberRead(e) !== null && (await this.keyReplaces(e))) return true;
@@ -7605,7 +7611,11 @@ class RoutesAnalyzer {
       if (ts.isIdentifier(e)) return member.write ? { write: member.write } : true;
     }
     const sources = await this.memberWrites.sourcesOf(e);
-    return sources === null ? !this.privateLacks(e, name) : any(sources);
+    if (sources === null) return !this.privateLacks(e, name);
+    if (read !== null) judged.add(read);
+    const fresh = sources.filter((source) => !judged.has(source));
+    for (const source of fresh) judged.add(source);
+    return any(fresh, env.has(asked) ? env : new Map(env).set(asked, judged));
   }
 
   // Whether `x.#f` gives no member `name` to what it is spread into. Only the text of the class that declares the field
