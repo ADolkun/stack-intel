@@ -181,6 +181,8 @@ function validateClients(raw) {
       urlProperty: typeof spec.url_property === "string" ? spec.url_property : null,
       methodProperty: typeof spec.method_property === "string" ? spec.method_property : null,
       basePath: basePath.replace(/\/+$/, ""),
+      // `base_path = ""` is set: the backend gets the URL as the client is given it.
+      baseGiven: spec.base_path !== undefined,
       sameOriginOnly: spec.same_origin_only === true,
     };
     if ((out.kind === "call" || out.kind === "global" || out.kind === "method") && out.urlArg === null) {
@@ -407,7 +409,7 @@ class RoutesAnalyzer {
   async reportMissingBasePaths() {
     const unbased = new Map();
     for (const [decl, spec] of this.clientByDecl) {
-      if ((spec.kind !== "call" && spec.kind !== "method") || spec.basePath !== "") continue;
+      if ((spec.kind !== "call" && spec.kind !== "method") || spec.baseGiven) continue;
       if (await this.guardedAt(decl, () => this.addsPath(decl, spec))) unbased.set(decl, spec);
     }
     if (unbased.size === 0) return;

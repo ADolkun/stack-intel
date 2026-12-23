@@ -40,7 +40,6 @@ _CLIENT_DEFAULTS: dict[str, object] = {
     "options_arg": 0,
     "url_property": "url",
     "default_method": "GET",
-    "base_path": "",
     "same_origin_only": False,
 }
 

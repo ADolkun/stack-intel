@@ -265,7 +265,7 @@ A `call`, `options`, `instance` or `method` client given a URL of another host w
 
 #### Clients without `base_path`
 
-The URL of a `call` or `method` client is read as its callers give it. Where the client puts a path in front of it, set `base_path`.
+The URL of a `call` or `method` client is read as its callers give it. Where the client puts a path in front of it, set `base_path`. Where something strips that path before the backend, such as a dev proxy or a gateway, set `base_path = ""`: the URLs are matched as the client is given them, and the scan does not ask for a `base_path`. `"/"` says the same.
 
 The scan says so where `init` would write the client with one, as for ``fetch(`/v1${url}`)``, a `const` that holds the path, a helper of the program that sends it, or a client over one that has a `base_path`: an `unresolved_frontend_path` diagnostic, reason `base_path_missing`, at the client, which names the line to add. It says nothing where `init` refuses the function or finds no path, as for a client made by `createClient("/v1")`, one that retries through itself or one that chooses its path by a condition: their calls are listed as given.
 

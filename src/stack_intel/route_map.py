@@ -126,7 +126,8 @@ def _unresolved_message(rel: str, item: dict, why: str, reason: str) -> str:
         return f"{where}: could not resolve callee {item.get('client')}: {why} ({reason}): {text}"
     if reason == "base_path_missing":
         line = f"base_path = {json.dumps(item.get('base_path'))}"
-        return f"{where}: {item.get('client')}: {why}, so its calls are listed without it: add {line} ({reason})"
+        stripped = 'or `base_path = ""` where something strips that path before the backend'
+        return f"{where}: {item.get('client')}: {why}, so its calls are listed without it: add {line}, {stripped} ({reason})"
     return f"{where}: {item.get('client')} call not matched: {why} ({reason}): {text}"
 
 

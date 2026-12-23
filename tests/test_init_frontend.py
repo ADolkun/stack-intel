@@ -1843,6 +1843,31 @@ def test_init_writes_a_wrapper_with_its_path_prefix_as_base_path(
     assert not [d for d in routes["diagnostics"] if d.get("stage") == "frontend routes"]
 
 
+@pytest.mark.parametrize(("line", "status"), [("", 2), ('base_path = ""\n', 0), ('base_path = "/"\n', 0)])
+def test_a_client_whose_path_is_stripped_before_the_backend_matches_with_an_empty_base_path(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str], line: str, status: int
+) -> None:
+    source = (
+        "export const api = (path: string, init?: RequestInit) => fetch(`/api${path}`, init);\n"
+        'export const list = () => api("/items");\n'
+        'export const add = () => api("/items", { method: "POST" });\n'
+    )
+    config = (
+        '[backend]\nroot = "."\npackage = "app"\napp = "app.main:app"\n'
+        '[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n'
+        '[[frontend.clients]]\nkind = "global"\nname = "fetch"\nsame_origin_only = true\n'
+        f'[[frontend.clients]]\nkind = "call"\nmodule = "web/src/api.ts"\nexport = "api"\n{line}'
+    )
+    files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source}), CONFIG_REL: config}
+    repo = committed_repo(with_toolchain / "repo", files)
+    assert cli.main(["dump", "routes", "--json", "--repo-root", str(repo)]) == status
+    routes = json.loads(capsys.readouterr().out)
+    matched = sorted((m["frontend"]["method"], m["frontend"]["path"], m["confidence"]) for m in routes["matches"])
+    assert matched == [("GET", "/items", "exact"), ("POST", "/items", "exact")]
+    said = [d["message"] for d in routes["diagnostics"]]
+    assert ["(base_path_missing)" in m for m in said] == ([True] if status else [])
+
+
 ITEMS_CLIENT = """\
 export class ItemsClient {
   private readonly fetchImpl: typeof fetch;

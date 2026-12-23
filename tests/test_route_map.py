@@ -2412,6 +2412,9 @@ def _exported(body: str) -> str:
     return f"export const api = (url) => {{\n{body}\n}};"
 
 
+# The end of every `base_path_missing` message.
+OR_STRIPPED = 'or `base_path = ""` where something strips that path before the backend (base_path_missing)'
+
 # `call` and `method` clients as `lib/api.js` declares them: the `base_path` the scan asks for, or None.
 BASE_PATH_ASKED = {
     "a string before": ('export const api = (url) => fetch("/v1" + url);', "/v1"),
@@ -2484,7 +2487,25 @@ def test_a_client_that_lacks_its_base_path_is_named_once(scan_tree, name: str, b
     else:
         [problem] = said
         assert (problem.file, problem.kind) == ("frontend/lib/api.js", "unresolved_frontend_path")
-        assert f'so its calls are listed without it: add base_path = "{asked}" (base_path_missing)' in problem.message
+        assert f'so its calls are listed without it: add base_path = "{asked}", {OR_STRIPPED}' in problem.message
+
+
+@pytest.mark.parametrize("base_path", [None, "", "/"], ids=["not-set", "empty", "a-slash"])
+@pytest.mark.parametrize("kind", ["call", "method"])
+def test_only_a_base_path_that_is_not_set_is_asked_for(scan_tree, kind: str, base_path: str | None) -> None:
+    source = {
+        "call": 'export const api = (url) => fetch("/v1" + url);',
+        "method": 'export class Api {\n  request(url) {\n    return fetch("/v1" + url);\n  }\n}\nexport const api = new Api();',
+    }[kind]
+    extra = {"member": "request"} if kind == "method" else {}
+    client = _shape_client(
+        kind, "lib/api.js", "api" if kind == "call" else "Api", url_arg=0, base_path=base_path, **extra
+    )
+    call = f'import {{ api }} from "./lib/api.js";\napi{".request" if kind == "method" else ""}("/a");\n'
+    scan = scan_tree({"lib/api.js": source + "\n", "use.js": call}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [render(u) for c in scan.calls if c["file"] == "frontend/use.js" for u in c["urls"]] == ["/a"]
+    said = [p.message for p in scan.problems if "(base_path_missing)" in p.message]
+    assert [f'add base_path = "/v1", {OR_STRIPPED}' in m for m in said] == ([True] if base_path is None else [])
 
 
 def test_the_default_frontend_walk_covers_only_git_visible_files(tmp_path: Path, typescript_toolchain) -> None:
