@@ -9371,7 +9371,7 @@ CHANGED_CLIENTS = {
 def test_a_changed_client_says_what_changes_it(scan_tree, tree: dict[str, str], cause: str, where: str) -> None:
     tree = {
         "lib/requestJson.js": _client_of("  return fetch(url, init);"),
-        "lib/http.js": "export const http = {};\n",
+        "lib/http.js": "export const http = { get: (url) => fetch(url) };\n",
     } | tree
     http = ClientSpec(kind="instance", module="frontend/lib/http.js", export="http", base_path="")
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, _call_client("requestJson"), http)))
@@ -10025,3 +10025,176 @@ def test_a_call_of_a_name_that_holds_fetch_is_a_request(scan_tree, declared: str
     scan = scan_tree({"app.js": f"{declared}\nsend('/x');\n"}, JS_FRONTEND)
     rows = [render(url) for call in scan.calls for url in call["urls"]]
     assert ("/x" in rows) is held
+
+
+_AXIOS = 'import axios from "axios";\n'
+_KY = 'import ky from "ky";\n'
+# What gives an `instance` client that takes `(url, config)`: a package's instance, or one made from it. (export, files)
+PACKAGE_MADE = {
+    "axios.create": ("api", {"lib/http.js": _AXIOS + "export const api = axios.create({ timeout: 1 });\n"}),
+    "ky.create": ("api", {"lib/http.js": _KY + "export const api = ky.create({});\n"}),
+    "ky.extend": ("api", {"lib/http.js": _KY + "const base = ky.create({});\nexport const api = base.extend({});\n"}),
+    "the-package-itself": ("api", {"lib/http.js": _AXIOS + "export const api = axios;\n"}),
+    "default-export": ("default", {"lib/http.js": _AXIOS + "export default axios.create();\n"}),
+    "default-export-of-a-const": (
+        "default",
+        {"lib/http.js": _AXIOS + "const c = axios.create();\nexport default c;\n"},
+    ),
+    "exported-later": ("api", {"lib/http.js": _AXIOS + "const api = axios.create();\nexport { api };\n"}),
+    "from-another-file": (
+        "api",
+        {
+            "lib/base.js": _KY + "export const base = ky.create({});\n",
+            "lib/http.js": 'import { base } from "./base.js";\nexport const api = base.extend({});\n',
+        },
+    ),
+    "commonjs": (
+        "api",
+        {"lib/http.js": 'const axios = require("axios");\nconst api = axios.create();\nmodule.exports = { api };\n'},
+    ),
+    "exports-member": ("api", {"lib/http.js": 'exports.api = require("axios").create();\n'}),
+}
+
+
+def _instance_scan(scan_tree, export: str, files: dict[str, str], use: str) -> Scan:
+    load = "api" if export == "default" else f"{{ {export} as api }}"
+    tree = files | {"app/use.js": f'import {load} from "../lib/http.js";\n{use}'}
+    spec = ClientSpec(kind="instance", module="frontend/lib/http.js", export=export, base_path="")
+    return scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
+
+
+@pytest.mark.parametrize(("export", "files"), PACKAGE_MADE.values(), ids=PACKAGE_MADE)
+def test_an_instance_a_package_makes_takes_the_url_first(scan_tree, export: str, files: dict[str, str]) -> None:
+    scan = _instance_scan(scan_tree, export, files, 'api("/c", { method: "post" });\napi.request("/d", {});\n')
+    rows = [(c["method"], render(c["urls"][0])) for c in scan.calls if c["file"] == "frontend/app/use.js"]
+    assert rows == [("POST", "/c"), ("GET", "/d")], scan.problems
+
+
+_POSTS = 'fetch(url, { method: "POST", body: data })'
+# An instance the program writes itself, or may: what its second argument means is its own.
+OWN_INSTANCES = {
+    "object": f"export const api = {{\n  get: (url) => fetch(url),\n  request: (url, data) => {_POSTS},\n}};\n",
+    "init-over": 'export const api = { request: (url, init) => fetch(url, { ...init, method: "POST" }) };\n',
+    "chosen-method": (
+        'export const api = {\n  request(url, { json, method = json ? "POST" : "GET" } = {}) {\n'
+        "    return fetch(url, { method });\n  },\n};\n"
+    ),
+    "class": f"class Api {{\n  request(url, data) {{\n    return {_POSTS};\n  }}\n}}\nexport const api = new Api();\n",
+    "function": f"export function api(url, data) {{\n  return {_POSTS};\n}}\n",
+    "arrow": f"export const api = (url, data) => {_POSTS};\n",
+    "handed-to-a-call": _AXIOS + "const wrap = (c) => c;\nexport const api = wrap(axios.create());\n",
+    "create-of-its-own": "const own = { create: () => (url, data) => url };\nexport const api = own.create();\n",
+    "let": _AXIOS + "export let api = axios.create();\n",
+    "another-package": 'import redaxios from "redaxios";\nexport const api = redaxios.create();\n',
+}
+
+
+@pytest.mark.parametrize("module", OWN_INSTANCES.values(), ids=OWN_INSTANCES)
+def test_an_instance_of_the_program_is_not_read_as_url_and_config(scan_tree, module: str) -> None:
+    use = 'api.request("/c", { name: "x" });\napi("/d", { name: "y" });\n'
+    scan = _instance_scan(scan_tree, "api", {"lib/http.js": module}, use)
+    assert not [c for c in scan.calls if c["file"] == "frontend/app/use.js"]
+    said = [(p.line, "options_not_object" in p.message) for p in scan.problems if p.file == "frontend/app/use.js"]
+    assert said == [(2, True), (3, True)], scan.problems
+
+
+_GET = "(u) => fetch(u)"
+_POST = '(u, b) => fetch(u, { method: "POST", body: b })'
+_BOTH = f"api.get = {_GET};\napi.post = {_POST};\n"
+_LOOP = "api[m] = (u) => fetch(u, { method: m.toUpperCase() });"
+# Members the object is made without and the program writes in one place: that write defines them.
+ASSIGNED_MEMBERS = {
+    "object": f"export const api = {{}};\n{_BOTH}",
+    "beside-a-declared-member": f'export const api = {{ base: "/x" }};\n{_BOTH}',
+    "function": f"export function api() {{}}\n{_BOTH}",
+    "arrow": f"export const api = () => {{}};\n{_BOTH}",
+    "commonjs": f"const api = {{}};\n{_BOTH}module.exports = {{ api }};\n",
+    "exports-member": "exports.api = {};\n" + _BOTH.replace("api.", "exports.api."),
+    "list": f'export const api = {{}};\n["get", "post"].forEach((m) => {{\n  {_LOOP}\n}});\n',
+    "for-of": f'export const api = {{}};\nfor (const m of ["get", "post"]) {_LOOP}\n',
+    "object-assign": f"export const api = {{}};\nObject.assign(api, {{ get: {_GET}, post: {_POST} }});\n",
+    # The member holds what that write gives or nothing, and a call of nothing requests nothing.
+    "under-a-condition": f"export const api = {{}};\nif (window.on) {{\n{_BOTH}}}\n",
+    "in-a-function": f"export const api = {{}};\nexport function install() {{\n{_BOTH}}}\n",
+}
+
+
+@pytest.mark.parametrize("module", ASSIGNED_MEMBERS.values(), ids=ASSIGNED_MEMBERS)
+def test_a_member_one_write_gives_an_instance_is_not_rewritten(scan_tree, module: str) -> None:
+    scan = _instance_scan(scan_tree, "api", {"lib/http.js": module}, 'api.get("/a");\napi.post("/b", {});\n')
+    rows = [(c["method"], render(c["urls"][0])) for c in scan.calls if c["file"] == "frontend/app/use.js"]
+    assert rows == [("GET", "/a"), ("POST", "/b")], scan.problems
+    assert not [p for p in scan.problems if p.file == "frontend/app/use.js"]
+
+
+def test_a_member_one_write_gives_a_required_instance_is_not_rewritten(scan_tree) -> None:
+    tree = {
+        "lib/http.js": f"const api = {{}};\n{_BOTH}module.exports = api;\n",
+        "app/use.js": 'const api = require("../lib/http.js");\napi.get("/a");\napi.post("/b", {});\n',
+    }
+    spec = ClientSpec(kind="instance", module="frontend/lib/http.js", export="api", base_path="")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
+    rows = [(c["method"], render(c["urls"][0])) for c in scan.calls if c["file"] == "frontend/app/use.js"]
+    assert rows == [("GET", "/a"), ("POST", "/b")], scan.problems
+
+
+def test_a_member_one_write_gives_a_cast_instance_is_not_rewritten(scan_tree) -> None:
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        "lib/http.ts": "type Api = { get(u: string): unknown };\nexport const api = {} as Api;\n"
+        "api.get = (u: string) => fetch(u);\n",
+        "app/use.ts": 'import { api } from "../lib/http";\napi.get("/a");\n',
+    }
+    spec = ClientSpec(kind="instance", module="frontend/lib/http.ts", export="api", base_path="")
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, spec)))
+    assert [(c["method"], render(c["urls"][0])) for c in scan.calls if c["file"] == "frontend/app/use.ts"] == [
+        ("GET", "/a")
+    ], scan.problems
+
+
+_FAKE = "api.get = window.fake;\n"
+# A second write, a write over a member the object is made with or may be, and a removal replace what a call reaches.
+REWRITTEN_MEMBERS = {
+    "written-twice": f"export const api = {{}};\napi.get = {_GET};\n{_FAKE}",
+    "written-then-filled": f"export const api = {{}};\napi.get = {_GET};\napi.get ||= window.fake;\n",
+    "a-loop-and-a-write": f'export const api = {{}};\nfor (const m of ["get"]) {_LOOP}\n{_FAKE}',
+    "declared": f"export const api = {{ get: {_GET} }};\n{_FAKE}",
+    "declared-getter": f"export const api = {{\n  get get() {{\n    return {_GET};\n  }},\n}};\n{_FAKE}",
+    "spread": f"const base = {{ get: {_GET} }};\nexport const api = {{ ...base }};\n{_FAKE}",
+    "computed": f"const key = window.key;\nexport const api = {{ [key]: {_GET} }};\n{_FAKE}",
+    "prototype": f"const base = {{ get: {_GET} }};\nexport const api = {{ __proto__: base }};\n{_FAKE}",
+    "package-instance": _AXIOS + f"export const api = axios.create();\n{_FAKE}",
+    "package": _AXIOS + f"export const api = axios;\n{_FAKE}",
+    "made-by-a-call": f"const make = () => window.client;\nexport const api = make();\n{_FAKE}",
+    "class-instance": f"class Api {{\n  get(u) {{\n    return fetch(u);\n  }}\n}}\nexport const api = new Api();\n{_FAKE}",
+    "removed": "export const api = {};\ndelete api.get;\n",
+}
+
+
+@pytest.mark.parametrize("module", REWRITTEN_MEMBERS.values(), ids=REWRITTEN_MEMBERS)
+def test_a_rewritten_member_of_an_instance_is_no_row(scan_tree, module: str) -> None:
+    scan = _instance_scan(scan_tree, "api", {"lib/http.js": module}, 'api.get("/a");\n')
+    assert not [c for c in scan.calls if c["file"] == "frontend/app/use.js"]
+    said = [p.message for p in scan.problems if p.file == "frontend/app/use.js"]
+    assert len(said) == 1 and "(client_not_resolved)" in said[0], scan.problems
+
+
+# A request member taken apart from `require()` of a package instance, and what takes none. (use, how often it is said)
+REQUIRED_MEMBERS = {
+    'const { post } = require("axios");\npost("/x");': 1,
+    'const { get: read, put } = require("axios");\nread("/x");': 1,
+    'const { defaults, ...rest } = require("axios");\nrest.get("/x");': 1,
+    'const { ["post"]: send } = require("axios");\nsend("/x");': 1,
+    'const { AxiosError, isAxiosError, defaults } = require("axios");': 0,
+    'const { post } = require("./own.js");\npost("/x");': 0,
+}
+
+
+@pytest.mark.parametrize(("use", "said"), REQUIRED_MEMBERS.items(), ids=range(len(REQUIRED_MEMBERS)))
+def test_a_request_member_taken_from_a_required_instance_is_reported(scan_tree, use: str, said: int) -> None:
+    spec = ClientSpec(kind="instance", package="axios", export="default", base_path="")
+    tree = {"app/own.js": "exports.post = (u) => u;\n", "app/use.js": use + "\n"}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
+    assert not scan.calls
+    messages = [p.message for p in scan.problems]
+    assert len(messages) == said and all(f"({NOT_CALLED})" in m for m in messages), scan.problems
