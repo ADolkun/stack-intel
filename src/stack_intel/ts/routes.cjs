@@ -2829,6 +2829,7 @@ class RoutesAnalyzer {
           break;
         case K.VariableDeclaration:
           if (node.initializer) facts.bindings.push(node);
+          for (const value of this.memberWrites.elementsOf(node)) facts.bindings.push({ name: node.name, value });
           if (loads && ts.isIdentifier(node.name) && node.initializer && this.isConstDeclaration(node)) {
             const init = unwrap(ts, node.initializer);
             if (ts.isIdentifier(init) && init.text === "require") facts.requireAliases.add(node.name.text);
@@ -2840,6 +2841,7 @@ class RoutesAnalyzer {
           break;
         case K.Parameter:
           if (node.initializer) facts.bindings.push(node);
+          for (const value of this.memberWrites.elementsOf(node)) facts.bindings.push({ name: node.name, value });
           break;
         case K.PropertyAccessExpression:
         case K.ElementAccessExpression:
@@ -6532,11 +6534,17 @@ class RoutesAnalyzer {
   // { fn, returns } of the function of the program a call makes; null when there is none, or a write replaced it.
   async helperOf(call) {
     const callee = unwrap(this.ts, call.expression);
-    const name = this.calleeName(callee);
-    const fn = name && this.functionOfDecl((await this.declsOf(name))[0]);
-    if (!fn || !this.ts.bodyOf(fn) || fn.getSourceFile().isDeclarationFile) return null;
-    if (!this.ts.isIdentifier(callee) && (await this.writeOf(callee.expression, name.text))) return null;
+    const fn = await this.helperNamed(call);
+    if (!fn) return null;
+    if (!this.ts.isIdentifier(callee) && (await this.writeOf(callee.expression, this.calleeName(callee).text))) return null;
     return { fn, returns: this.returnsOf(fn) };
+  }
+
+  // The function of the program that the name `call` calls is declared as, else null.
+  async helperNamed(call) {
+    const name = this.calleeName(unwrap(this.ts, call.expression));
+    const fn = name && this.functionOfDecl((await this.declsOf(name))[0]);
+    return fn && this.ts.bodyOf(fn) && !fn.getSourceFile().isDeclarationFile ? fn : null;
   }
 
   // { fn, returned } of the helper a call makes, when the program has it and it has one return; else null.
@@ -7579,6 +7587,8 @@ class RoutesAnalyzer {
       if (!helper || env.has(helper.fn)) return true;
       // A promise spreads no member of what it gives.
       if (!awaited && helper.fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) return false;
+      // Not every write on a call's result is followed, so what the helper did not make may have been changed.
+      if ((await this.memberWrites.handedBack(helper.fn)).some((back) => !back.parameter)) return true;
       return any(helper.returns, this.bindParams(helper.fn, e.arguments, env).set(helper.fn, null));
     }
     const access = ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e);
