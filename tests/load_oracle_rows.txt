@@ -369,6 +369,7 @@ whole create member property-of-client
 whole create member prototype
 whole create-renamed destructured
 whole create-renamed held
+whole import-default member
 whole import-named call
 whole namespace held
 whole namespace holder

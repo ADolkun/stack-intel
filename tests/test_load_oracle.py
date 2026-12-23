@@ -6,8 +6,8 @@ call or at the load. ``expected_violations`` names the cases where that does not
 why. ``load_oracle_rows.txt`` records the true rows, so none turns into a diagnostic unnoticed, and the files under
 ``bystanders/``, which load no client, take no row and no diagnostic.
 To regenerate ``load_oracle_rows.txt``, write the sorted union of ``run_oracle(...).rowed`` under Node.js and under Bun
-(named by ``STACK_INTEL_NODE``), one case per line: 12 entries are judged only under Bun, so a file rebuilt from a Node
-run alone would drop them.
+(named by ``STACK_INTEL_NODE``), one case per line: some entries are judged only under Bun, so a file rebuilt from a
+Node run alone would drop them.
 """
 
 from __future__ import annotations
@@ -34,7 +34,6 @@ LIBRARY = {
     "package.json": "{}\n",
     "lib/request-json.js": ALIAS_REQUEST_JSON + "export default requestJson;\n",
     "lib/http.js": "export const http = { get: (url) => fetch(url) };\nexport default http;\n",
-    "lib/both.js": 'import { requestJson } from "./request-json.js";\nexport { requestJson };\nexport default requestJson;\n',
 }
 CLIENTS = (*ALIAS_CLIENTS, ClientSpec(kind="instance", module="frontend/lib/http.js", export="http", base_path=""))
 
@@ -57,7 +56,12 @@ CLIENT = 'const { requestJson } = require("../../lib/request-json.js");\n'
 OTHER_FN = "const other = (u) => u;\n"
 LITERAL = "{ requestJson, default: requestJson }"
 OTHER = "{ requestJson: other, default: other }"
-BOTH = 'require("../../lib/both.js")'
+# `both.js` is a module of each case's own: under Bun a case may write on the object `require()` gives of it, which
+# would change what every later case loads.
+BOTH = 'require("./both.js")'
+BARREL = (
+    'import { requestJson } from "../../lib/request-json.js";\nexport { requestJson };\nexport default requestJson;\n'
+)
 EXPORTS = {
     name: CLIENT + OTHER_FN + body
     for name, body in {
@@ -108,7 +112,7 @@ EXPORTS["let-rewritten"] = (
     + OTHER_FN
     + f"requestJson = other;\nmodule.exports = {LITERAL};"
 )
-EXPORTS["esm"] = LIBRARY["lib/both.js"].replace('"./', '"../../lib/')
+EXPORTS["esm"] = BARREL
 EXPORTS["esm-default"] = 'import { requestJson } from "../../lib/request-json.js";\nexport default requestJson;\n'
 MEMBER = 'require("../../lib/request-json.js").requestJson'
 EXPORTS["reexport-member"] = f"exports.requestJson = {MEMBER};\nexports.default = {MEMBER};"
@@ -411,6 +415,8 @@ class Case:
             "use.js": head + fakes + "\n" + "\n".join(p for p in parts if p) + "\n" + foot,
             "api.js": api + "\n",
         }
+        if BOTH in api:
+            files["both.js"] = BARREL
         if self.load == "passed-on":
             files["helper.js"] = HELPER
         if self.write in PATCHES:
@@ -501,11 +507,6 @@ def expected_violations() -> dict[str, tuple[str, str]]:
             "an instance client that is a CommonJS file's whole `module.exports` is not followed through `.default`",
             (("instance-whole",), ("require", "import", "namespace"), ("instance-direct",)),
         ),
-        (
-            SILENT,
-            "Bun gives a default import of `module.exports = require(m)` the default export of an ES module `m`",
-            (("whole",), ("import-default",), ("call",)),
-        ),
     ]
     return {Case(*case).name: (kind, why) for kind, why, dims in groups for case in product(*dims)}
 
@@ -524,7 +525,11 @@ process.stdin.on("end", async () => {
     return { json: async () => ({}) };
   };
   globalThis.reached = (id) => reached.push(id);
-  for (const [id, file, imported] of JSON.parse(input)) {
+  const [entries, library] = JSON.parse(input);
+  // The cases share the client's function, on which some of them set members.
+  const { requestJson } = require(library);
+  const own = new Set(Reflect.ownKeys(requestJson));
+  for (const [id, file, imported] of entries) {
     try {
       await import(pathToFileURL(file).href);
     } catch (error) {
@@ -535,6 +540,7 @@ process.stdin.on("end", async () => {
       const names = await import(pathToFileURL(imported).href);
       if (["requestJson", "http"].some((name) => value[name] && !names[name])) hidden.push(id);
     }
+    for (const key of Reflect.ownKeys(requestJson)) if (!own.has(key)) delete requestJson[key];
   }
   process.stdout.write(JSON.stringify({ fetched, reached, errors, hidden }));
 });
@@ -577,7 +583,7 @@ def run_oracle(root: Path, toolchain: ts_bridge.Toolchain) -> Result:
         entries.append((f"c{number}", str(folder / "use.js"), imported))
     proc = subprocess.run(
         [*toolchain.runtime_argv(), str(driver)],
-        input=json.dumps(entries),
+        input=json.dumps([entries, str(repo / "frontend" / "lib" / "request-json.js")]),
         capture_output=True,
         text=True,
         cwd=root,
