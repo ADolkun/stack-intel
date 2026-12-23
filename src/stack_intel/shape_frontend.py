@@ -110,7 +110,7 @@ _AXIOS_DEFAULT = re.compile(
     r"""|\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*['"]axios['"]\s*\)"""
 )
 _AXIOS_NAMESPACE = re.compile(r"""\bimport\s+\*\s+as\s+[\w$]+\s+from\s*['"]axios['"]""")
-_INSTANCE_VERBS = "get|post|put|patch|delete|head|options|request"
+_INSTANCE_VERBS = "get|post|put|patch|delete|head|options|request|postForm|putForm|patchForm"
 _BASE_URL = re.compile(r"\bbaseURL\b")
 _LITERAL_PATH = re.compile(r"""(['"`])((?:/[^'"`$\\\n]*)?)\1""")
 _OTHER_CLIENTS = re.compile(
@@ -949,15 +949,10 @@ def _scan(
     toolchain: ts_bridge.Toolchain,
     *,
     propose_wrappers: bool = False,
-    read_prefixes: bool = True,
 ) -> route_map.FrontendScan | str:
     """The route helper's scan with ``specs`` as the clients, or why it did not run or a client is wrong."""
     scan = route_map.scan_frontend(
-        survey.root,
-        replace(frontend, clients=tuple(specs)),
-        toolchain,
-        propose_wrappers=propose_wrappers,
-        read_prefixes=read_prefixes,
+        survey.root, replace(frontend, clients=tuple(specs)), toolchain, propose_wrappers=propose_wrappers
     )
     if isinstance(scan, route_map.FrontendUnavailable):
         return f"the frontend scan did not run: {scan.message}"
@@ -1178,8 +1173,7 @@ def _clients_row(
     bases = [spec for spec in specs if spec.base_path]
     stripped: dict[str, _Tally] = {}
     if bases:
-        stripped_specs = [replace(spec, base_path="") for spec in specs]
-        rescan = _scan(survey, frontend, stripped_specs, toolchain, read_prefixes=False)
+        rescan = _scan(survey, frontend, [replace(spec, base_path="") for spec in specs], toolchain)
         if isinstance(rescan, str):
             return left_out(rescan)
         stripped = _tallies(survey, frontend, model, rescan)

@@ -670,6 +670,7 @@ _KIND_PHRASED_STEPS = {
     "resolve app": "unresolved_app",
     "evaluate url": "unresolved_frontend_path",
     "read written url": "unresolved_frontend_path",
+    "read base_path": "unresolved_frontend_path",
     "read call": "unparsed_frontend_callsite",
     "read route capture": "routes_capture_absent",
 }

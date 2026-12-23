@@ -67,7 +67,7 @@ MAX_EVAL_DEPTH = 32
 
 # Unresolved reasons about the URL value (unresolved_frontend_path); the rest
 # are about the call's shape (unparsed_frontend_callsite).
-_URL_REASONS = frozenset({"url_not_static", "url_not_path", "url_written", "url_assigned", "url_prefix_varies"})
+_URL_REASONS = frozenset({"url_not_static", "url_not_path", "url_written", "url_assigned", "base_path_missing"})
 # Helper `files_failed` steps -> diagnostic kind; an entry's own `kind`
 # (parse_failed: the parser threw and the file was left out) wins.
 _FAILED_STEP_KINDS = {
@@ -86,13 +86,15 @@ _UNRESOLVED_TEXT = {
     "url_written": ("read written url", "the URL reads a member that the program writes elsewhere"),
     "url_assigned": (
         "evaluate url",
-        "the URL starts with a parameter that its function assigns a value the analyzer cannot read",
+        "the URL starts with a parameter that its function assigns again, so what it starts with is not known",
     ),
-    "url_prefix_varies": (
-        "evaluate url",
-        "the path the client puts around the URL depends on what it is called with, and this call leaves it open",
-    ),
+    "base_path_missing": ("read base_path", "the client puts a path before its URL, which its config does not name"),
     "client_reference_not_called": ("read call", "the client is referenced without being called"),
+    "instance_base_unknown": ("read call", "the instance is made here, with options that may set its baseURL"),
+    "fetch_uncertain": (
+        "read call",
+        "what is called may be `fetch` or something else, so whether this is its request is unknown",
+    ),
     "spread_arguments": ("read call", "the URL or init argument comes from a spread"),
     "options_not_object": ("read call", "the options argument is not an object literal with a url property"),
     "client_not_resolved": (
@@ -122,6 +124,9 @@ def _unresolved_message(rel: str, item: dict, why: str, reason: str) -> str:
     if reason == "client_not_resolved":
         # Not a failure: the callee's name matches a client and nothing proves otherwise.
         return f"{where}: could not resolve callee {item.get('client')}: {why} ({reason}): {text}"
+    if reason == "base_path_missing":
+        line = f"base_path = {json.dumps(item.get('base_path'))}"
+        return f"{where}: {item.get('client')}: {why}, so its calls are listed without it: add {line} ({reason})"
     return f"{where}: {item.get('client')} call not matched: {why} ({reason}): {text}"
 
 
@@ -287,20 +292,16 @@ def routes_request(
     *,
     packages: Sequence[str] = (),
     propose_wrappers: bool = False,
-    read_prefixes: bool = True,
 ) -> dict:
     """The ``routes`` helper request for these files (``protocol`` and the TS dir are added by ``run_helper``).
 
     URL builders are looked for in the modules of the configured clients: a
     client module exports the functions that name the paths its clients call.
     With ``propose_wrappers`` the helper also answers the functions that wrap a
-    configured client (``init``'s proposal). Without ``read_prefixes`` a client
-    with no ``base_path`` gets none from the path it puts before its URL.
+    configured client (``init``'s proposal).
     """
     builder_modules = dict.fromkeys(spec.module for spec in frontend.clients if spec.module is not None)
     extra = {"propose_wrappers": True} if propose_wrappers else {}
-    if not read_prefixes:
-        extra["read_prefixes"] = False
     return {
         **extra,
         "repo_root": str(repo_root),
@@ -323,7 +324,6 @@ def scan_frontend(
     *,
     run_helper: Callable[..., dict] = ts_bridge.run_helper,
     propose_wrappers: bool = False,
-    read_prefixes: bool = True,
 ) -> FrontendScan | FrontendUnavailable:
     """Run the ``routes`` helper over the frontend.
 
@@ -364,7 +364,6 @@ def scan_frontend(
                 files,
                 packages=declared_packages(repo_root, frontend.root, visible),
                 propose_wrappers=propose_wrappers,
-                read_prefixes=read_prefixes,
             ),
             timeout_s=ts_bridge.ROUTES_TIMEOUT_S,
         )
