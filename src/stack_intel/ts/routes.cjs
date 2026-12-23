@@ -345,7 +345,7 @@ class RoutesAnalyzer {
     this.sources = []; // [{sf, path, isTest}]
     this.sourcesByPath = []; // the same, for a walk whose reply names the first of what it finds
     this.limitationKeys = new Set();
-    this.renameEdges = null; // [{from, to, wrapper, exported, ends}], built on first use
+    this.renameEdges = null; // [{from, to, wrapper, exported, copy, ends}], built on first use
     this.writtenProperties = null; // [{key, held}], built on first use
     this.rootNames = new WeakMap(); // aliasNames result -> the names it started from
     this.memberNameCache = new WeakMap(); // clientNames set -> the names that may be properties
@@ -863,15 +863,17 @@ class RoutesAnalyzer {
   // tracked per module (`default:<file>`), so a default import adds its local
   // name only when that module's default is tracked. `wrapperCalls` also follows
   // `const X = hoc(Y)`. A text prefilter only; the checker decides. Without it
-  // every identifier in the program would be resolved.
-  async aliasNames(base, { wrapperCalls = false } = {}) {
+  // every identifier in the program would be resolved. Without `copies`, only
+  // what may be an alias to the checker is followed: an import, an export or a
+  // `require()`, and not a variable that takes what another name holds.
+  async aliasNames(base, { wrapperCalls = false, copies = true } = {}) {
     this.renameEdges ??= await this.collectRenameEdges();
     const names = new Set(base);
     let grew = true;
     while (grew) {
       grew = false;
       for (const edge of this.renameEdges) {
-        if (edge.wrapper && !wrapperCalls) continue;
+        if ((edge.wrapper && !wrapperCalls) || (edge.copy && !copies)) continue;
         if (names.has(edge.from) && !names.has(edge.to)) {
           names.add(edge.to);
           grew = true;
@@ -976,9 +978,9 @@ class RoutesAnalyzer {
   renameEdgesOf(node, sf, edges) {
     const ts = this.ts;
     // An end that is a variable is given as the identifier that declares or reads it, any other as its text.
-    const add = (from, to, wrapper = false, exported = false) => {
+    const add = (from, to, wrapper = false, exported = false, copy = false) => {
       const [a, b] = [from?.text ?? from, to?.text ?? to];
-      if (a !== null && b !== null) edges.push({ from: a, to: b, wrapper, exported, ends: [from, to] });
+      if (a !== null && b !== null) edges.push({ from: a, to: b, wrapper, exported, copy, ends: [from, to] });
     };
     if (ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) return this.specifierEdge(node, sf, add);
     if (ts.isImportClause(node) && node.name) return this.defaultImportEdge(node, add);
@@ -1071,12 +1073,23 @@ class RoutesAnalyzer {
         const source = node.parent.parent === declaration ? (ts.isParameter(declaration) ? declaration : declaration.initializer) : null;
         return source ? this.moduleDefaultEdge(source, node.name, (from, to) => add(from, to, false, exported)) : undefined;
       }
-      add(key, node.name, false, exported);
+      const held = ts.isVariableDeclaration(declaration) && declaration.initializer;
+      add(key, node.name, false, exported, !(held && this.readsRequire(held)));
     } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
       const exported = this.isExportedDeclaration(node);
-      return this.variableEdges(unwrap(ts, node.initializer), node.name, (from, to, wrapper) => add(from, to, wrapper, exported));
+      const copy = !this.readsRequire(node.initializer);
+      return this.variableEdges(unwrap(ts, node.initializer), node.name, (from, to, wrapper) => add(from, to, wrapper, exported, copy));
     }
     return undefined;
+  }
+
+  // Whether `init` is what a `require` loads, or a member of it, which the checker may read as an alias.
+  readsRequire(init) {
+    const ts = this.ts;
+    let e = unwrap(ts, init);
+    while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) e = unwrap(ts, e.expression);
+    if (!ts.isCallExpression(e) || !ts.isIdentifier(e.expression)) return false;
+    return e.expression.text === "require" || this.fileFacts(e.getSourceFile()).requireAliases.has(e.expression.text);
   }
 
   isExportedDeclaration(declaration) {
@@ -2462,7 +2475,9 @@ class RoutesAnalyzer {
   // files reach by its text, is that text, as a member, an object key and an export are.
   nameKey(id) {
     const name = id.text;
-    const scope = this.bindingScope(id, name);
+    // A function's own name is declared around it: a parameter of the same name is another variable.
+    const own = this.ts.isFunctionDeclaration(id.parent) && id.parent.name === id;
+    const scope = this.bindingScope(own ? id.parent.parent : id, name);
     if (!scope || this.isSharedName(scope, name)) return name;
     let keys = this.localKeys.get(scope);
     if (!keys) this.localKeys.set(scope, (keys = new Map()));
@@ -8004,18 +8019,29 @@ class RoutesAnalyzer {
     return null;
   }
 
-  // The non-test nodes that use the class or function `cls` declares as a value, found by its name and the names it is
-  // aliased to.
+  // The non-test nodes that use the class or function `cls` declares as a value, found by its name and the names that
+  // may be aliases of it. An identifier that reads a variable another scope declares is not asked about, unless an
+  // import or a `require()` declares that variable: a minified file has one letter in thousands of scopes.
   async valueUses(cls) {
     let uses = this.valueUseCache.get(cls);
     if (uses) return uses;
     const ts = this.ts;
-    const names = await this.aliasNames(new Set([cls.name.text]));
+    const names = await this.aliasNames(new Set([cls.name.text]), { copies: false });
+    const declared = this.nameKey(cls.name);
+    const aliases = new Set();
+    for (const { from, wrapper, copy, ends } of this.renameEdges) {
+      if (!wrapper && !copy && names.has(from) && typeof ends[1] !== "string") aliases.add(this.nameKey(ends[1]));
+    }
+    const mayRead = (id) => {
+      if (this.isMemberAccess(id)) return true;
+      const key = this.nameKey(id);
+      return typeof key === "string" || key === declared || aliases.has(key);
+    };
     const ids = [];
     this.eachSource(this.sourcesByPath, (src) => {
       if (src.isTest) return;
       walkNodes(ts, src.sf, (n) => {
-        if (ts.isIdentifier(n) && names.has(n.text)) ids.push(n);
+        if (ts.isIdentifier(n) && names.has(n.text) && mayRead(n)) ids.push(n);
         return true;
       });
     });

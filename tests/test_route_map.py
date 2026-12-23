@@ -2409,6 +2409,79 @@ def test_a_replacement_that_changes_its_input_is_reported(scan_tree, line: str) 
     assert [p.message for p in scan.problems if p.is_diagnostic] != []
 
 
+# What a replacement hands its input to is quiet only while nothing else uses it: the files, and whether another use
+# of the helper is found.
+HELPER_USES = {
+    "only-called": ([], False),
+    "taken-as-a-value": (["export const other = helper;"], True),
+    "taken-in-a-function": (["export function f() { return helper; }"], True),
+    "another-functions-variable": (["export function f(helper: any) { return helper; }"], False),
+    "another-functions-copy": (["export function f(x: any) { const helper = x; return helper; }"], False),
+}
+
+
+@pytest.mark.parametrize(("others", "used"), HELPER_USES.values(), ids=HELPER_USES)
+def test_a_helper_of_a_replacement_is_used_where_its_variable_is(scan_tree, others: list[str], used: bool) -> None:
+    patch = f"{_ORIG}function helper(u: any) {{ return orig(u); }}\nwindow.fetch = (input: any) => helper(input);\n"
+    tree = {"tsconfig.json": TSCONFIG, "app/patch.ts": patch}
+    tree |= {f"app/use{n}.ts": f"{source}\n" for n, source in enumerate(others)}
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC,)))
+    assert bool([p for p in scan.problems if p.is_diagnostic]) is used
+
+
+# Where a module exports the helper, or a function declares it: the files, the first of which replaces `fetch`.
+_PATCH = f"{_ORIG}{{helper}}\nwindow.fetch = (input: any) => helper(input);\n"
+MODULE_HELPER_USES = {
+    "exported-and-imported": (
+        [
+            _PATCH.format(helper="export function helper(u: any) { return orig(u); }"),
+            "import { helper as go } from './use0';\nexport const other = go;",
+        ],
+        True,
+    ),
+    "exported-by-default": (
+        [
+            _PATCH.format(helper="export default function helper(u: any) { return orig(u); }"),
+            "import go from './use0';\nexport const other = go;",
+        ],
+        True,
+    ),
+    "exported-in-a-list": (
+        [
+            _PATCH.format(helper="function helper(u: any) { return orig(u); }\nexport { helper };"),
+            "import * as P from './use0';\nexport const other = P.helper;",
+        ],
+        True,
+    ),
+    "exported-and-not-used": ([_PATCH.format(helper="export function helper(u: any) { return orig(u); }")], False),
+    "a-parameter-of-its-name": (
+        [_PATCH.format(helper="function helper(helper: any) { return orig(helper); }\nexport const other = helper;")],
+        True,
+    ),
+    "in-a-function": (
+        [
+            f"{_ORIG}export function install() {{ function helper(u: any) {{ return orig(u); }} window.fetch = (input: any) => helper(input); return helper; }}\n"
+        ],
+        True,
+    ),
+    "in-a-function-only-called": (
+        [
+            f"{_ORIG}export function install(helper: any) {{ {{ const helper = (u: any) => orig(u); window.fetch = (input: any) => helper(input); }} return helper; }}\n"
+        ],
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize(("files", "used"), MODULE_HELPER_USES.values(), ids=MODULE_HELPER_USES)
+def test_a_module_or_local_helper_of_a_replacement_is_used_where_it_is_reached(
+    scan_tree, files: list[str], used: bool
+) -> None:
+    tree = {"tsconfig.json": TSCONFIG, **{f"app/use{n}.ts": f"{source}\n" for n, source in enumerate(files)}}
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC,)))
+    assert bool([p for p in scan.problems if p.is_diagnostic]) is used
+
+
 @pytest.fixture(scope="module")
 def patched_fetch(scan_tree) -> Scan:
     tree = {
@@ -9829,6 +9902,33 @@ def test_a_letter_that_holds_fetch_in_one_scope_costs_nothing_in_the_others(
         assert not result.problems
 
     # `e` is also the letter every other function uses; `send` is no other variable's.
+    assert_child_costs_like(written("hard", "e"), written("easy", "send"), scan, max_ratio=1.5)
+
+
+def _replaced_bundle(helper: str) -> str:
+    """A bundle that replaces `fetch` through a `helper`, among 3000 functions that copy their own one-letter variables
+    into one another."""
+    body = "var n=e,r=n,t=r;" + "[e,n,r,t];" * 10
+    functions = "".join(f"function f{i}(e){{{body}}}\n" for i in range(3000))
+    patch = (
+        f"const raw=window.fetch;function {helper}(u){{return raw(u)}}window.fetch=function(u){{return {helper}(u)}};"
+    )
+    return f"{functions}{patch}\n"
+
+
+@pytest.mark.scaling
+def test_a_helper_named_like_a_bundles_variables_costs_nothing_in_them(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    def written(name: str, helper: str) -> Path:
+        write_tree(tmp_path / name, {"app.js": _replaced_bundle(helper)})
+        return tmp_path / name
+
+    def scan(repo: Path) -> None:
+        result = route_map.scan_frontend(repo, JS_FRONTEND, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert not result.calls and not result.problems
+
     assert_child_costs_like(written("hard", "e"), written("easy", "send"), scan, max_ratio=1.5)
 
 
