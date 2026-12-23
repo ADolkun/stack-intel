@@ -8377,3 +8377,59 @@ def test_a_url_that_keeps_adding_itself_is_not_read(scan_tree, body: str, read: 
     rows = [render(url) for call in scan.calls for url in call["urls"]]
     assert [row.startswith("/p") for row in rows] == ([True] if read else [])
     assert [p.kind for p in scan.problems if p.is_diagnostic] == ([] if read else ["unresolved_frontend_path"])
+
+
+# A client, `value` of the variable before, whose init reaches its request through `levels` variables, each declared
+# and then assigned `writes` times more.
+def _assigned_along(levels: int, writes: int, value: str, start: str, request: str) -> dict[str, str]:
+    body, before = "", start
+    for i in range(1, levels + 1):
+        given = value.format(before)
+        body += f"  let v{i} = {given};\n" + f"  if (url) v{i} = {given};\n" * writes
+        before = f"v{i}"
+    client = f"export function api(url, init) {{\n{body}  return fetch(url, {request.format(before)});\n}}\n"
+    calls = "import { api } from './lib/api.js';\napi('/p', { method: 'PUT' });\napi('/q');\n"
+    return js_tree(**{"lib/api.js": client, "app.js": calls})
+
+
+API_JS_SPEC = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+API_JS_FRONTEND = replace(JS_FRONTEND, clients=(FETCH_SPEC, API_JS_SPEC))
+
+# What each variable is given of the one before, the first one's start, what the request is made with, and the rows
+# where every path to the request is read.
+ASSIGNED_INITS = {
+    "the-init": ("{}", "init", "{}", ["PUT /p", "GET /q"]),
+    "a-copy-of-the-init": ("{{ ...{} }}", "init", "{}", ["PUT /p", "GET /q"]),
+    "an-init-of-the-client's": ("{}", "{ method: 'GET' }", "{}", ["UNKNOWN /p", "GET /q"]),
+    "a-method-name": ("{}", "'GET'", "{{ ...init, method: {} }}", ["UNKNOWN /p", "GET /q"]),
+}
+
+
+@pytest.mark.parametrize(("value", "start", "request_", "rows"), ASSIGNED_INITS.values(), ids=ASSIGNED_INITS)
+@pytest.mark.parametrize(("levels", "writes", "read"), [(2, 2, True), (6, 16, False)], ids=["few-paths", "many"])
+def test_an_init_assigned_along_too_many_paths_gives_no_method(
+    scan_tree, value: str, start: str, request_: str, rows: list[str], levels: int, writes: int, read: bool
+) -> None:
+    scan = scan_tree(_assigned_along(levels, writes, value, start, request_), API_JS_FRONTEND)
+    found = [f"{call['method']} {render(url)}" for call in scan.calls for url in call["urls"]]
+    assert found == (rows if read else ["UNKNOWN /p", "UNKNOWN /q"])
+    assert not [p for p in scan.problems if p.kind == "analysis_failed"]
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize("value", ["{}", "{{ ...{} }}"], ids=["the-init", "a-copy-of-the-init"])
+def test_following_an_init_costs_what_the_client_does(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, value: str
+) -> None:
+    def written(name: str, given: str) -> Path:
+        write_tree(tmp_path / name, _assigned_along(5, 16, given, "init", "{}"))
+        return tmp_path / name
+
+    def scan(repo: Path) -> None:
+        result = route_map.scan_frontend(repo, API_JS_FRONTEND, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert not [p for p in result.problems if p.kind == "analysis_failed"]
+        assert "/q" in [render(url) for call in result.calls for url in call["urls"]]
+
+    # The easy client gives every variable the init itself, so there is one path to each.
+    assert_child_costs_like(written("hard", value), written("easy", value.replace("{}", "init")), scan, max_ratio=3.0)
