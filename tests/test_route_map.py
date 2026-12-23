@@ -11756,6 +11756,31 @@ def test_a_helper_named_like_a_bundles_variables_costs_nothing_in_them(
     assert_child_costs_like(written("hard", "e"), written("easy", "send"), scan, max_ratio=1.5)
 
 
+def _entries_bundle(member: str, size: int) -> str:
+    """An object of ``size`` members, the first an object and each other ``member``, as many writes on an entry picked by
+    a key, and a request that spreads the first member."""
+    members = ", ".join(f"k{i}: {member if i else '{}'}" for i in range(size))
+    writes = "".join(f"export function w{i}(n) {{ table[n].method = 'PUT'; }}\n" for i in range(size))
+    return f"const table = {{ {members} }};\n{writes}export const get = () => fetch('/a', {{ ...table.k0 }});\n"
+
+
+@pytest.mark.scaling
+def test_writes_on_entries_picked_by_a_key_cost_what_the_program_does(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    def written(name: str, member: str) -> Path:
+        write_tree(tmp_path / name, {"app.js": _entries_bundle(member, 6000)})
+        return tmp_path / name
+
+    def scan(repo: Path) -> None:
+        result = route_map.scan_frontend(repo, JS_FRONTEND, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert [call["method"] for call in result.calls] == ["UNKNOWN"]
+
+    # Each write may be on any member, and is filed once for all of them, not once for each.
+    assert_child_costs_like(written("hard", "{}"), written("easy", "0"), scan, max_ratio=1.8)
+
+
 @pytest.mark.parametrize(
     ("member", "spread", "method"),
     [

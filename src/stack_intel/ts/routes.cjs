@@ -2779,7 +2779,7 @@ class RoutesAnalyzer {
     if (facts !== undefined) return facts;
     const ts = this.ts;
     const K = ts.SyntaxKind;
-    facts = { calls: [], isModule: this.hasModuleSyntax(sf), declaresRequire: false, assignsRequire: false, requireAliases: new Set(), memberWrites: [], ownWrites: [], wholeExports: [], exportsUses: 0, exportsPassedOn: false, exportsRejoinedAt: Infinity, bindings: [] };
+    facts = { calls: [], isModule: this.hasModuleSyntax(sf), declaresRequire: false, assignsRequire: false, requireAliases: new Set(), memberWrites: [], ownWrites: [], picked: new Map(), wholeExports: [], exportsUses: 0, exportsPassedOn: false, exportsRejoinedAt: Infinity, bindings: [] };
     // Reading a name costs a decode, so names are read only where the text can spell one looked for: at its end, or
     // with an escape.
     const loads = sf.text.includes("require");
@@ -2830,6 +2830,7 @@ class RoutesAnalyzer {
         case K.VariableDeclaration:
           if (node.initializer) facts.bindings.push(node);
           for (const value of this.memberWrites.elementsOf(node)) facts.bindings.push({ name: node.name, value });
+          this.memberWrites.declarePicked(node, facts.picked);
           if (loads && ts.isIdentifier(node.name) && node.initializer && this.isConstDeclaration(node)) {
             const init = unwrap(ts, node.initializer);
             if (ts.isIdentifier(init) && init.text === "require") facts.requireAliases.add(node.name.text);
@@ -2839,9 +2840,13 @@ class RoutesAnalyzer {
         case K.ShorthandPropertyAssignment:
           facts.bindings.push(node);
           break;
+        case K.ImportSpecifier:
+          this.memberWrites.declarePicked(node, facts.picked);
+          break;
         case K.Parameter:
           if (node.initializer) facts.bindings.push(node);
           for (const value of this.memberWrites.elementsOf(node)) facts.bindings.push({ name: node.name, value });
+          this.memberWrites.declarePicked(node, facts.picked);
           break;
         case K.PropertyAccessExpression:
         case K.ElementAccessExpression:

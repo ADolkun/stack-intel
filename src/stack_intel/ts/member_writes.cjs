@@ -90,6 +90,10 @@ class MemberWrites {
     this.unreadableByHolder = new Map(); // holder -> its writes under an unreadable key
     this.packages = new Map(); // package and member -> the holder standing for them
     this.slots = new Map(); // function -> position -> the holder standing for the argument there
+    this.picks = new Map(); // object or mark -> keys -> the mark standing for an entry of it picked by one of them
+    this.entryMarks = new Map(); // holder -> the marks of the entries it may be
+    this.pickedArguments = null; // mark -> the arguments that hand an entry of it to a call
+    this.pickedUnreadable = null; // mark -> the writes under an unreadable key on an entry of it
     this.answers = new WeakMap(); // node -> Map of question -> answer
     this.stillLacked = new WeakMap(); // an object's `lacks` -> write -> whether it gives no such object what it lacks
     this.open = new WeakMap(); // node -> Map of question being read about it -> whether it was met again
@@ -143,7 +147,7 @@ class MemberWrites {
       const frozen = !unread && this.isFrozen(holder);
       const written = await this.written(name);
       // A write on an object that was not read may be on this one, and any write may be on one that was not read here.
-      const named = unread ? this.sitesNamed(name) : [...(written.get(holder) || []), ...(written.get(UNREAD) || [])];
+      const named = unread ? this.sitesNamed(name) : [holder, UNREAD, ...(this.entryMarks.get(holder) || [])].flatMap((h) => written.get(h) || []);
       for (const w of frozen ? [] : named) {
         if (spares(w) || (!via && lacks && stated !== null && (await this.lacksOne(await this.a.needsOf(w), holders, lacks, w.at)))) continue;
         if ((every || (await this.differs(w, has && !via, stated))) && (found = await hit(w))) return found;
@@ -465,7 +469,7 @@ class MemberWrites {
     await this.prefetch(sites);
     const byHolder = new Map();
     for (const w of sites) {
-      for (const holder of await this.holdersOf(w.object)) {
+      for (const holder of await this.targetsOf(w.object)) {
         if (!byHolder.has(holder)) byHolder.set(holder, []);
         byHolder.get(holder).push(w);
       }
@@ -516,7 +520,222 @@ class MemberWrites {
     const unresolved = sites.filter((site) => site.holders === null);
     await this.prefetch(unresolved.map((site) => site.write));
     for (const site of unresolved) site.holders = await this.holdersOf(site.write.object);
-    return sites.filter((site) => listHolds(site.holders, holder)).map((site) => site.write);
+    const found = sites.filter((site) => listHolds(site.holders, holder)).map((site) => site.write);
+    const picked = await this.unreadablePicked();
+    return [...found, ...(this.entryMarks.get(holder) || []).flatMap((mark) => picked.get(mark) || [])];
+  }
+
+  // The holders a write on `object` may be on: what holdersOf finds, and the marks of the entries `object` may be. A read
+  // of an entry is not widened so: what it gives is not proven by being one of them.
+  async targetsOf(object) {
+    const held = await this.holdersOf(object);
+    return this.isPicked(object) ? [...held, ...(await this.entriesOf(object))] : held;
+  }
+
+  unreadablePicked() {
+    if (this.pickedUnreadable === null) this.pickedUnreadable = this.fileByMark(this.sitesNamed(null).map((write) => [write.object, write]));
+    return this.pickedUnreadable;
+  }
+
+  // Each `[expression, item]` under the marks of the entries its expression may be.
+  async fileByMark(pairs) {
+    const out = new Map();
+    const may = pairs.filter(([expr]) => this.isPicked(expr));
+    await this.prefetch(may.map(([object]) => ({ object })));
+    for (const [expr, item] of may) {
+      for (const mark of await this.entriesOf(expr)) {
+        if (!out.has(mark)) out.set(mark, []);
+        out.get(mark).push(item);
+      }
+    }
+    return out;
+  }
+
+  // Whether `expr` is, or is a literal that keeps, what may be an entry: a name given it may then lead to one.
+  keepsPicked(expr, names) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    if (this.isPicked(e, names)) return true;
+    return ts.isObjectLiteralExpression(e) && e.properties.some((p) => ts.isPropertyAssignment(p) && this.isPicked(p.initializer, names));
+  }
+
+  // Whether `expr` may be an entry picked by a key, or a member of one, told from the syntax so that nothing else is
+  // looked up. `names` are those given an entry, each with the functions or files that declare it so.
+  isPicked(expr, names = this.a.fileFacts(expr.getSourceFile()).picked) {
+    const ts = this.ts;
+    return valuesOf(ts, expr).some((value) => {
+      let e = value;
+      while (ts.isPropertyAccessExpression(e) || (ts.isElementAccessExpression(e) && this.a.calleeName(e))) e = unwrap(ts, e.expression);
+      if (ts.isElementAccessExpression(e)) return true;
+      const scopes = ts.isIdentifier(e) && names.get(e.text);
+      for (let n = e.parent; scopes && n; n = n.parent) if (scopes.has(n)) return true;
+      return false;
+    });
+  }
+
+  // Files in `names` what `node` declares to hold an entry, after those declared before it in its file. Kept to its
+  // function: minified code gives the same few names to everything.
+  declarePicked(node, names) {
+    const ts = this.ts;
+    const declared = this.pickedNames(node, names);
+    if (declared.length === 0) return;
+    let scope = node.parent;
+    while (!ts.isFunctionLike(scope) && !ts.isSourceFile(scope)) scope = scope.parent;
+    for (const name of declared) {
+      if (!names.has(name)) names.set(name, new Set());
+      names.get(name).add(scope);
+    }
+  }
+
+  // The names `node` declares that hold an entry of an object, or may: what an import names is read in its own file.
+  pickedNames(node, names) {
+    const ts = this.ts;
+    if (ts.isImportSpecifier(node)) return [node.name.text];
+    const object = this.objectGoneOver(node);
+    const pattern = ts.isArrayBindingPattern(node.name) ? node.name.elements[1] : null;
+    if (object) return [object.entries ? pattern?.name : node.name].filter((name) => name && ts.isIdentifier(name)).map((name) => name.text);
+    if (this.elementsOf(node).some((element) => this.isPicked(element, names))) return [node.name.text];
+    if (!ts.isVariableDeclaration(node) || !node.initializer) return [];
+    const from = this.keepsPicked(node.initializer, names);
+    if (ts.isIdentifier(node.name)) return from ? [node.name.text] : [];
+    if (!ts.isObjectBindingPattern(node.name)) return [];
+    const taken = node.name.elements.filter((el) => from || (el.propertyName && ts.isComputedPropertyName(el.propertyName)));
+    return taken.filter((el) => ts.isIdentifier(el.name)).map((el) => el.name.text);
+  }
+
+  // The marks of the entries `expr` may be, of objects the program writes out; none where it is not known whose.
+  async entriesOf(expr, seen = new Set()) {
+    const ts = this.ts;
+    const out = [];
+    for (const value of valuesOf(ts, expr)) {
+      const e = unwrap(ts, value);
+      if (seen.has(e)) continue;
+      seen.add(e);
+      if (ts.isElementAccessExpression(e) && !this.a.calleeName(e)) out.push(...(await this.picked(e.expression, await this.keysPicked(e.argumentExpression), seen)));
+      else if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) out.push(...(await this.entriesUnder(e.expression, this.a.calleeName(e).text, seen)));
+      else if (ts.isIdentifier(e)) {
+        let d = await this.a.rawDeclOf(e);
+        if (d && ts.isImportSpecifier(d)) [d] = await this.a.declsOf(e);
+        out.push(...(await this.entriesNamedBy(d, seen)));
+      }
+    }
+    return out;
+  }
+
+  // The marks of the entries member `name` of `base` may be: a member of an entry, or an entry a literal keeps.
+  async entriesUnder(base, name, seen) {
+    const ts = this.ts;
+    const out = [];
+    for (const mark of await this.entriesOf(base, seen)) out.push(await this.mark(mark, [name]));
+    for (const holder of await this.holdersOf(base)) {
+      if (holder.kind !== ts.SyntaxKind.ObjectLiteralExpression) continue;
+      for (const p of holder.properties) {
+        if (ts.isPropertyAssignment(p) && nameText(ts, p.name) === name && this.isPicked(p.initializer)) out.push(...(await this.entriesOf(p.initializer, seen)));
+      }
+    }
+    return out;
+  }
+
+  async entriesNamedBy(d, seen) {
+    const ts = this.ts;
+    if (!d) return [];
+    if (ts.isBindingElement(d)) {
+      const holder = d.parent.parent;
+      if (ts.isArrayBindingPattern(d.parent)) {
+        const object = this.objectGoneOver(holder);
+        return object?.entries && d.parent.elements[1] === d ? this.picked(object.base, null, seen) : [];
+      }
+      if (!ts.isVariableDeclaration(holder) || !holder.initializer) return [];
+      const key = d.propertyName || d.name;
+      if (ts.isComputedPropertyName(key)) return this.picked(holder.initializer, await this.keysPicked(key.expression), seen);
+      const name = nameText(ts, key);
+      return name === null ? [] : this.entriesUnder(holder.initializer, name, seen);
+    }
+    if (!ts.isVariableDeclaration(d) && !ts.isParameter(d)) return [];
+    const elements = this.elementsOf(d);
+    if (elements.length > 0) {
+      const out = [];
+      for (const element of elements) out.push(...(await this.entriesOf(element, seen)));
+      return out;
+    }
+    const object = this.objectGoneOver(d);
+    if (object) return object.entries ? [] : this.picked(object.base, null, seen);
+    return ts.isVariableDeclaration(d) && d.initializer ? this.entriesOf(d.initializer, seen) : [];
+  }
+
+  async picked(base, keys, seen) {
+    const out = [];
+    for (const holder of [...(await this.holdersOf(base)), ...(this.isPicked(base) ? await this.entriesOf(base, seen) : [])]) out.push(await this.mark(holder, keys));
+    return out;
+  }
+
+  // The one mark for an entry of `base` under one of `keys`, or under any where null.
+  mark(base, keys) {
+    let marks = this.picks.get(base);
+    if (!marks) this.picks.set(base, (marks = new Map()));
+    const key = JSON.stringify(keys);
+    let made = marks.get(key);
+    if (made === undefined) {
+      made = this.makeMark(base, keys);
+      marks.set(key, made);
+    }
+    return made;
+  }
+
+  async makeMark(base, keys) {
+    const mark = { entry: base, members: new Set() };
+    for (const holder of base.members || [base]) await this.addMembers(mark, holder, keys, new Set());
+    for (const member of mark.members) {
+      if (!this.entryMarks.has(member)) this.entryMarks.set(member, []);
+      this.entryMarks.get(member).push(mark);
+    }
+    return mark;
+  }
+
+  // Adds to `mark` what the members of `holder` under `keys` hold, where it is an object or a held array written out.
+  async addMembers(mark, holder, keys, met) {
+    const ts = this.ts;
+    if (met.has(holder)) return;
+    met.add(holder);
+    const addHeld = async (value) => {
+      for (const held of await this.holdersOf(value)) mark.members.add(held);
+    };
+    if (holder.kind === ts.SyntaxKind.VariableDeclaration) {
+      const array = holder.initializer && unwrap(ts, holder.initializer);
+      if (!array || !ts.isArrayLiteralExpression(array)) return;
+      // By index, so that each of many keys does not walk the whole array.
+      for (const element of keys ? keys.filter((key) => /^\d+$/.test(key)).map((key) => array.elements[Number(key)]) : array.elements) {
+        if (element) await addHeld(element);
+      }
+      return;
+    }
+    if (holder.kind !== ts.SyntaxKind.ObjectLiteralExpression) return;
+    for (const p of holder.properties) {
+      if (ts.isSpreadAssignment(p)) {
+        for (const source of await this.holdersOf(p.expression)) await this.addMembers(mark, source, keys, met);
+        continue;
+      }
+      const name = p.name && nameText(ts, p.name);
+      if (keys && name !== null && !keys.includes(name)) continue;
+      if (ts.isPropertyAssignment(p)) await addHeld(p.initializer);
+      else if (ts.isShorthandPropertyAssignment(p)) await addHeld(p.name);
+    }
+  }
+
+  // The names a key can only be: a constant string or number, or the variable of a loop over strings written out in its
+  // head; null where it may be any.
+  async keysPicked(expr) {
+    const ts = this.ts;
+    const literal = (e) => (e && (ts.isStringLiteralLike(unwrap(ts, e)) || ts.isNumericLiteral(unwrap(ts, e))) ? unwrap(ts, e).text : null);
+    if (literal(expr) !== null) return [literal(expr)];
+    const e = unwrap(ts, expr);
+    const d = ts.isIdentifier(e) ? await this.a.rawDeclOf(e) : null;
+    if (!d || !(ts.isVariableDeclaration(d) || ts.isParameter(d))) return null;
+    if (ts.isVariableDeclaration(d) && this.a.isConstDeclaration(d) && literal(d.initializer) !== null) return [literal(d.initializer)];
+    const list = this.goneOver(d);
+    const array = list && unwrap(ts, list);
+    const names = array && ts.isArrayLiteralExpression(array) ? array.elements.map(literal) : [null];
+    return names.includes(null) ? null : names;
   }
 
   isLiteral(holder) {
@@ -678,19 +897,34 @@ class MemberWrites {
     return out;
   }
 
-  // The names and members in the array written out that `d` goes over, as the variable of `for…of` or the first
-  // parameter of a `forEach` or `map` callback: it is another name of each.
-  elementsOf(d) {
+  // What the variable of `for…of`, or the first parameter of a `forEach` or `map` callback, goes over; else null.
+  goneOver(d) {
     const ts = this.ts;
-    let list = null;
     if (ts.isVariableDeclaration(d)) {
       const loop = d.parent.parent;
-      if (loop && ts.isForOfStatement(loop) && loop.initializer === d.parent) list = loop.expression;
-    } else if (ts.isParameter(d) && this.positional(d.parent)[0] === d) {
-      const call = d.parent.parent;
-      const callee = call && ts.isCallExpression(call) && call.arguments[0] === d.parent ? unwrap(ts, call.expression) : null;
-      if (callee && ts.isPropertyAccessExpression(callee) && ["forEach", "map"].includes(callee.name.text)) list = callee.expression;
+      return loop && ts.isForOfStatement(loop) && loop.initializer === d.parent ? loop.expression : null;
     }
+    if (!ts.isParameter(d) || this.positional(d.parent)[0] !== d) return null;
+    const call = d.parent.parent;
+    const callee = call && ts.isCallExpression(call) && call.arguments[0] === d.parent ? unwrap(ts, call.expression) : null;
+    return callee && ts.isPropertyAccessExpression(callee) && ["forEach", "map"].includes(callee.name.text) ? callee.expression : null;
+  }
+
+  // { base, entries } where `d` goes over `Object.values(base)` or `Object.entries(base)`, else null.
+  objectGoneOver(d) {
+    const ts = this.ts;
+    const list = this.goneOver(d);
+    const call = list && unwrap(ts, list);
+    if (!call || !ts.isCallExpression(call) || call.arguments.length === 0) return null;
+    const callee = unwrap(ts, call.expression);
+    if (!ts.isPropertyAccessExpression(callee) || !ts.isIdentifier(callee.expression) || callee.expression.text !== "Object") return null;
+    return ["values", "entries"].includes(callee.name.text) ? { base: call.arguments[0], entries: callee.name.text === "entries" } : null;
+  }
+
+  // The names and members in the array written out that `d` goes over: it is another name of each.
+  elementsOf(d) {
+    const ts = this.ts;
+    const list = this.goneOver(d);
     const array = list && unwrap(ts, list);
     if (!array || !ts.isArrayLiteralExpression(array) || !ts.isIdentifier(d.name)) return [];
     return array.elements.map((e) => unwrap(ts, e)).filter((e) => ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e));
@@ -848,12 +1082,33 @@ class MemberWrites {
     const near = keys.flatMap((n) => this.argumentsNamed(n)).filter(({ call }) => within(call));
     await this.a.checker.prefetchSymbols(near.map((x) => x.at).filter(Boolean));
     for (const x of near) if (listHolds(await this.holdersOf(x.value), holder)) passed.push(x);
+    const picked = await this.argumentsPicked();
+    passed.push(...(this.entryMarks.get(holder) || []).flatMap((mark) => picked.get(mark) || []));
     for (const x of passed) out.push(...(await this.parametersOf(x)));
     for (const param of keys.flatMap((n) => this.defaultsNamed(n)).filter(within)) {
       if (listHolds(await this.holdersOf(param.initializer), holder)) out.push(param);
     }
     // In the order they stand, not the order the names were met in: a write through one of them is the one named.
     return out.sort(byPlace);
+  }
+
+  // The arguments of the program's calls by the marks of the entries they may be: { call, index }.
+  argumentsPicked() {
+    if (this.pickedArguments === null) this.pickedArguments = this.fileByMark(this.allArguments());
+    return this.pickedArguments;
+  }
+
+  allArguments() {
+    const out = [];
+    for (const src of this.a.sourcesByPath) {
+      if (src.isTest) continue;
+      for (const call of this.a.fileFacts(src.sf).calls) {
+        call.arguments.forEach((arg, index) => {
+          if (!this.ts.isSpreadElement(arg)) out.push([arg, { call, index }]);
+        });
+      }
+    }
+    return out;
   }
 
   // The keys `holder` is given where it is made, and the arguments and parameter defaults it is written as. A variable
