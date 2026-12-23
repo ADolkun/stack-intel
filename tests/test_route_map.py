@@ -2782,6 +2782,44 @@ def test_only_a_base_path_that_is_not_set_is_asked_for(scan_tree, kind: ClientKi
     assert [f'add base_path = "/v1", {OR_STRIPPED}' in m for m in said] == ([True] if base_path is None else [])
 
 
+_V1_SENDER = '(u) => fetch("/v1" + u)'
+# The ways CommonJS exports a client `api`.
+COMMONJS_CLIENTS = {
+    "exports": f"exports.api = {_V1_SENDER};",
+    "exports-function": 'exports.api = function (u) {\n  return fetch("/v1" + u);\n};',
+    "module-exports-member": f"module.exports.api = {_V1_SENDER};",
+    "exports-twice-named": f"exports.other = exports.api = {_V1_SENDER};",
+    "exports-wrapped": f"const memo = (f) => f;\nexports.api = memo({_V1_SENDER});",
+    "literal": f"module.exports = {{ api: {_V1_SENDER} }};",
+    "literal-method": 'module.exports = {\n  api(u) {\n    return fetch("/v1" + u);\n  },\n};',
+    "literal-shorthand": f"const api = {_V1_SENDER};\nmodule.exports = {{ api }};",
+    "literal-renamed": f"const send = {_V1_SENDER};\nmodule.exports = {{ api: send }};",
+    "literal-wrapped": f"const memo = (f) => f;\nmodule.exports = {{ api: memo({_V1_SENDER}) }};",
+}
+COMMONJS_USES = {
+    "destructured": 'const { api } = require("./lib/api.js");\napi("/a");\n',
+    "member": 'const lib = require("./lib/api.js");\nlib.api("/a");\n',
+    "imported": 'import { api } from "./lib/api.js";\napi("/a");\n',
+}
+
+
+@pytest.mark.parametrize("base_path", [None, "/v1"], ids=["no-base_path", "base_path-set"])
+@pytest.mark.parametrize("use", COMMONJS_USES)
+@pytest.mark.parametrize("name", COMMONJS_CLIENTS)
+def test_a_commonjs_client_is_read_and_asked_for_its_base_path(
+    scan_tree, name: str, use: str, base_path: str | None
+) -> None:
+    client = _shape_client("call", "lib/api.js", "api", url_arg=0, base_path=base_path)
+    tree = {"lib/api.js": COMMONJS_CLIENTS[name] + "\n", "use.js": COMMONJS_USES[use]}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    rows = [render(u) for c in scan.calls if c["file"] == "frontend/use.js" for u in c["urls"]]
+    assert rows == [f"{base_path or ''}/a"], scan.problems
+    assert _asked(scan.problems) == ({} if base_path else {"api": "/v1"})
+    # The request the client makes is read where the client is called, not as a call of its own.
+    if base_path:
+        assert [c["file"] for c in scan.calls] == ["frontend/use.js"]
+
+
 _AXIOS = 'import axios from "axios";\n'
 # What the clients of `lib/api.js` send their URLs through: the clients configured, and the `base_path` each is asked
 # for, "?" where no value is named. A client left out of the second map is asked for nothing.
@@ -7593,16 +7631,19 @@ def test_a_function_of_its_own_under_a_clients_name_is_no_client(scan_tree, expo
     assert _rows_and_reported_lines(scan) == ([], [])
 
 
-def test_a_function_written_in_a_clients_own_module_may_be_the_client(scan_tree) -> None:
-    spec = ClientSpec(kind="call", module="frontend/lib/own.js", export="requestJson", url_arg=0)
+@pytest.mark.parametrize(
+    ("export", "reported"), [("requestJson", ([2], [])), ("other", ([], [2]))], ids=["configured", "another-name"]
+)
+def test_a_function_written_in_a_clients_own_module_may_be_the_client(scan_tree, export: str, reported) -> None:
+    spec = ClientSpec(kind="call", module="frontend/lib/own.js", export=export, url_arg=0)
     use = 'const c = require("../lib/own.js");\nexport const f = () => c.requestJson("/api/x");\n'
     tree = {
         "lib/request-json.js": ALIAS_REQUEST_JSON,
-        "lib/own.js": "module.exports = { requestJson: (u) => fetch(u) };\n",
+        "lib/own.js": "module.exports = { requestJson: (u) => fetch(u), other: (u) => fetch(u) };\n",
         "app/use.js": use,
     }
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=(*ALIAS_CLIENTS, spec)))
-    assert _rows_and_reported_lines(scan) == ([], [2])
+    assert _rows_and_reported_lines(scan) == reported
 
 
 def test_a_write_to_a_property_of_the_client_leaves_the_row(scan_tree) -> None:

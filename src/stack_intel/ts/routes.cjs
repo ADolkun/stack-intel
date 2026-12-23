@@ -883,9 +883,7 @@ class RoutesAnalyzer {
   // or else the one the called function returns, as a maker or a function called where it is written does.
   async madeFunction(decl) {
     const ts = this.ts;
-    let value = null;
-    if (ts.isExportAssignment(decl)) value = decl.expression;
-    else if (ts.isPropertyAssignment(decl) || this.isConstDeclaration(decl)) value = decl.initializer;
+    const value = this.instanceValue(decl);
     const call = value && unwrap(ts, value);
     // `export default (url, init) => …`
     if (call && (ts.isArrowFunction(call) || ts.isFunctionExpression(call))) return { fn: call, args: new Map() };
@@ -1003,7 +1001,21 @@ class RoutesAnalyzer {
       }
       if (nameNode) return (await this.checker.getSymbolAtLocation(nameNode)) || null;
     }
-    return null;
+    return this.literalExport(sf, name);
+  }
+
+  // The member `name` of the file's `module.exports = {…}`, which the checker lists no export for. One that only names
+  // something is that, as `export { send as api }` is.
+  async literalExport(sf, name) {
+    const ts = this.ts;
+    const literal = this.fileFacts(sf).wholeExports.at(-1);
+    if (!literal || !ts.isObjectLiteralExpression(literal)) return null;
+    const property = literal.properties.findLast((p) => p.name && nameText(ts, p.name) === name);
+    if (!property) return null;
+    const value = ts.isPropertyAssignment(property) ? unwrap(ts, property.initializer) : property;
+    if (ts.isShorthandPropertyAssignment(value)) return this.resolveAlias(await this.checker.getShorthandAssignmentValueSymbol(value));
+    if (ts.isIdentifier(value)) return this.resolveAlias(await this.checker.getSymbolAtLocation(value));
+    return (await this.checker.getSymbolAtLocation(property.name)) || null;
   }
 
   async resolveBuilders() {
