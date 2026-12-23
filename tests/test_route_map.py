@@ -7006,7 +7006,6 @@ METHOD_WRITES = {
     "template-element": 'opts[`method`] = "POST";',
     "constant-key": 'const K = "method";\nopts[K] = "POST";',
     "unreadable-key": 'opts[window.key] = "POST";',
-    "deleted": "delete opts.method;",
     "array-target": '[opts.method] = ["POST"];',
     "object-target": '({ verb: opts.method } = { verb: "POST" });',
     "for-of-target": 'for (opts.method of ["POST"]);',
@@ -7022,7 +7021,6 @@ METHOD_WRITES = {
     "define-property-unreadable": 'Object.defineProperty(opts, window.key, { value: "POST" });',
     "define-properties": 'Object.defineProperties(opts, { method: { value: "POST" } });',
     "reflect-set": 'Reflect.set(opts, "method", "POST");',
-    "reflect-delete": 'Reflect.deleteProperty(opts, "method");',
     "assign-parenthesized": '(Object).assign(opts, { method: "POST" });',
     "assign-bracketed": 'Object["assign"](opts, { method: "POST" });',
     "through-an-alias": 'const other = opts;\nother.method = "POST";',
@@ -7038,6 +7036,9 @@ METHOD_WRITES = {
 # Writes that leave `method` as the literal has it.
 OTHER_WRITES = {
     "untouched": "",
+    # Taking a member from an object that gives none leaves the default.
+    "deleted": "delete opts.method;",
+    "reflect-delete": 'Reflect.deleteProperty(opts, "method");',
     "headers": "opts.headers = {};",
     "body": 'opts.body = "x";',
     "into-headers": 'opts.headers["method"] = "x";\nopts.headers.method = "x";',
@@ -7070,6 +7071,10 @@ def _init_case(write: str, *, literal: str = "{}", call: str = 'fetch("/api/item
 
 # Ways the written object reaches the call.
 INIT_READS = {
+    "deleted-from-a-literal": _init_case("delete opts.method;", literal='{ method: "POST" }'),
+    "reflect-deleted-from-a-literal": _init_case(
+        'Reflect.deleteProperty(opts, "method");', literal='{ method: "POST" }'
+    ),
     "alias": _init_case('opts.method = "POST";\nconst other = opts;', call='fetch("/api/items", other);'),
     "written-alias": _init_case('const other = opts;\nother.method = "POST";', call='fetch("/api/items", other);'),
     "spread": _init_case('opts.method = "POST";', call='fetch("/api/items", { ...opts });'),

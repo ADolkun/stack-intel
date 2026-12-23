@@ -96,15 +96,18 @@ class MemberWrites {
       return true;
     };
     for (const holder of holders) add(holder, null, false);
+    // A method is read as the default where nothing gives one, so removing it from an object without it changes nothing.
+    const spares = (w) => !has && stated !== null && this.removes(w.at);
     for (const { holder, via, copied } of queue) {
       const hit = (w) => ({ ...(via || w), name });
       // No write changes a member of a literal that is frozen where it is made.
       const frozen = this.isFrozen(holder);
       for (const w of frozen ? [] : (await this.written(name)).get(holder) || []) {
-        if (!via && lacks && stated !== null && (await this.neverFills(w, holders, lacks))) continue;
+        if (spares(w) || (!via && lacks && stated !== null && (await this.neverFills(w, holders, lacks)))) continue;
         if (await this.differs(w, has && !via, stated)) return hit(w);
       }
       for (const w of frozen ? [] : await this.unreadableOn(holder)) {
+        if (spares(w)) continue;
         const sources = this.copiedBy(w.at);
         if (sources === null) {
           if (await this.evaluated(w.at, name, () => this.a.writeMayName(w.at, name))) return hit(w);
@@ -128,6 +131,14 @@ class MemberWrites {
   async neverFills(w, holders, lacks) {
     for (const need of w.needs || []) if ((await lacks(need)) && !(await this.findWrite(holders, need))) return true;
     return false;
+  }
+
+  // Whether the write at `at` only takes a member away.
+  removes(at) {
+    if (this.ts.isCallExpression(at)) return calledMember(this.ts, at) === "Reflect.deleteProperty";
+    let c = at;
+    while (c.parent && isTransparent(this.ts, c.parent)) c = c.parent;
+    return Boolean(c.parent) && this.ts.isDeleteExpression(c.parent);
   }
 
   isFrozen(node) {

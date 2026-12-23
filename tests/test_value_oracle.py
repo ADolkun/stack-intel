@@ -214,6 +214,10 @@ BUILT_CLIENTS = {
         "  const o = { ...init };\n  Object.keys(o).forEach((k) => o[k] === undefined && delete o[k]);\n"
         "  return fetch(url, o);"
     ),
+    # The method taken out: a caller that names none keeps the default.
+    "passDropListed": '  const o = { ...init };\n  for (const k of ["method"]) delete o[k];\n  return fetch(url, o);',
+    "passDropOwn": "  const o = init || {};\n  delete o.method;\n  return fetch(url, o);",
+    "passDropReflect": '  const o = { ...init };\n  Reflect.deleteProperty(o, "method");\n  return fetch(url, o);',
     "getVerb": "  return http.get(url);",
     "unlessGiven": "  if (!init) return fetch(url);\n  return fetch(url, init);",
     # `arguments` handed on.
@@ -1241,6 +1245,7 @@ UNCHANGED = {
     ),
     *product(("putHelperCopy", "putBack", "putKeptLet"), ("headers", "method")),
     *product(("putSkip", "putParamRest"), ("headers", "method", "none")),
+    *product(("passDropListed", "passDropOwn", "passDropReflect"), ("headers", "none")),
     *product(("putDefault", "putFresh", "putNormal", "putShort", "putHelper", "putHelperCopy", "putBack"), ("none",)),
     ("putDeclared", "headers"),
     *product(("putDeclaredCopy",), ("headers", "none")),

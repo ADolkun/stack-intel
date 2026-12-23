@@ -4006,7 +4006,9 @@ class RoutesAnalyzer {
     const writes = [];
     for (const w of this.fileFacts(sf).memberWrites) {
       if ((w.member !== null && w.member !== names.named) || !(await this.memberWrites.holdersOf(w.object)).includes(literal)) continue;
-      if (w.member === null) return null;
+      if (w.member === null && !(await this.writeMayName(w.at, names.named))) continue;
+      // What a key that cannot be read removes is one member or another; what it writes may be anything.
+      if (w.member === null && !this.memberWrites.removes(w.at)) return null;
       writes.push(w);
     }
     // With no write of its own the literal stays a holder, and `findWrite` reads the writes of what it is handed to.
@@ -4810,7 +4812,8 @@ class RoutesAnalyzer {
     const written = [];
     for (const w of writes) {
       let made;
-      if (w.own !== undefined) made = w.own ? [this.setAt(w.at, await this.methodText(w.own), true)] : [];
+      if (this.memberWrites.removes(w.at)) made = [this.droppedAt(w.at)];
+      else if (w.own !== undefined) made = w.own ? [this.setAt(w.at, await this.methodText(w.own), true)] : [];
       else {
         made = await this.methodSets(w.at, w.value, k, property, w.fill, depth + 1);
         const keeps = w.value && (await this.keptMethod(w.value, (x) => this.givenMethod(x, k, property))) !== undefined;
