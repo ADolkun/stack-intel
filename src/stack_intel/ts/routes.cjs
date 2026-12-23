@@ -4536,10 +4536,12 @@ class RoutesAnalyzer {
     const outer = this.firstMet;
     const before = this.openCount;
     this.firstMet = Infinity;
-    const answer = await read();
-    const rests = this.firstMet < before;
-    this.firstMet = Math.min(outer, this.firstMet);
-    return [answer, rests];
+    try {
+      const answer = await read();
+      return [answer, this.firstMet < before];
+    } finally {
+      this.firstMet = Math.min(outer, this.firstMet);
+    }
   }
 
   // How the client `spec` reads the init it is given: `holders`, the objects whose writes change it; `sets`, what
@@ -4583,33 +4585,36 @@ class RoutesAnalyzer {
       uses.sets.push(...made.sets);
     };
     const outer = this.makerArgs;
-    for (const { fn, k, args } of this.clientInits(spec)) {
-      this.makerArgs = args;
-      // What another maker's arguments made of a variable is not this one's.
-      this.initWalk.made.clear();
-      uses.holders.push(k);
-      if (k.initializer) {
-        const made = await this.initCopy(k.initializer, k, property);
-        const sets = made ? made.sets : [await this.literalMethod(k.initializer, property)].filter(Boolean);
-        use({ holders: made ? made.holders : [], sets: sets.map((set) => ({ ...set, absent: true })) });
+    try {
+      for (const { fn, k, args } of this.clientInits(spec)) {
+        this.makerArgs = args;
+        // What another maker's arguments made of a variable is not this one's.
+        this.initWalk.made.clear();
+        uses.holders.push(k);
+        if (k.initializer) {
+          const made = await this.initCopy(k.initializer, k, property);
+          const sets = made ? made.sets : [await this.literalMethod(k.initializer, property)].filter(Boolean);
+          use({ holders: made ? made.holders : [], sets: sets.map((set) => ({ ...set, absent: true })) });
+        }
+        if (ts.isIdentifier(k.name)) use(await this.assignedInit(k, k, property));
+        // Whatever `arguments` is handed to may write the init through it.
+        const handed = await this.handedArguments(fn);
+        if (handed) uses.sets.push(this.setAt(handed, null, false));
+        for (const call of this.fileFacts(fn.getSourceFile()).calls) {
+          if (call.pos < fn.pos || call.end > fn.end) continue;
+          const known = await this.requestIn(call);
+          if (!known || known.spec === UNRESOLVED) continue;
+          const made = await this.initUseOfCall(known.call, known, k, spec);
+          if (!made || (await this.isPreflight(known.call, made, k, spec))) continue;
+          const where = await this.reachedWhen(known.call, fn, k, property);
+          use(this.within(made, where));
+          const passesInit = !known.verb || known.verb === INSTANCE_REQUEST;
+          if (passesInit && known.spec !== spec) uses.inner.push({ inner: known.spec, arg: this.initArgument(known.call, known.spec, known.verb), k, where });
+        }
       }
-      if (ts.isIdentifier(k.name)) use(await this.assignedInit(k, k, property));
-      // Whatever `arguments` is handed to may write the init through it.
-      const handed = await this.handedArguments(fn);
-      if (handed) uses.sets.push(this.setAt(handed, null, false));
-      for (const call of this.fileFacts(fn.getSourceFile()).calls) {
-        if (call.pos < fn.pos || call.end > fn.end) continue;
-        const known = await this.requestIn(call);
-        if (!known || known.spec === UNRESOLVED) continue;
-        const made = await this.initUseOfCall(known.call, known, k, spec);
-        if (!made || (await this.isPreflight(known.call, made, k, spec))) continue;
-        const where = await this.reachedWhen(known.call, fn, k, property);
-        use(this.within(made, where));
-        const passesInit = !known.verb || known.verb === INSTANCE_REQUEST;
-        if (passesInit && known.spec !== spec) uses.inner.push({ inner: known.spec, arg: this.initArgument(known.call, known.spec, known.verb), k, where });
-      }
+    } finally {
+      this.makerArgs = outer;
     }
-    this.makerArgs = outer;
     return uses;
   }
 
