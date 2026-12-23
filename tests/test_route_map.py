@@ -10968,7 +10968,7 @@ ENTRIES = {
         {"lib/api.js": _SEND, "lib/index.js": _BARREL},
         (_API, replace(_INDEX, base_path="/v1")),
         'import { api } from "./lib/index.js";\napi("/a");\n',
-        [("api", "/a")],
+        [("api", "/v1/a")],
     ),
     "two functions": (
         {"lib/api.js": _SEND, "lib/other.js": _SEND},
@@ -11001,7 +11001,7 @@ ENTRIES = {
         },
         (_METHOD, replace(_METHOD, module="frontend/lib/index.js", base_path="/v1")),
         'import { api } from "./lib/api.js";\napi.request("/a");\n',
-        [("Api.request", "/a")],
+        [("Api.request", "/v1/a")],
     ),
     "a package written twice": (
         {"package.json": '{"dependencies":{"axios":"1"}}\n'},
@@ -11028,3 +11028,65 @@ def test_the_order_of_the_config_decides_nothing(scan_tree, name: str) -> None:
     assert sorted((c["client"], render(c["urls"][0])) for c in listed.calls if c["file"] == "frontend/use.js") == rows
     assert turned.calls == listed.calls
     assert [p.message for p in turned.problems] == [p.message for p in listed.problems]
+
+
+_PREFIXING = 'export const api = (u) => fetch("/v1" + u);\n'
+_BY_OBJECT = "export const api = (o) => window.request(o);\n"
+_OPTIONS = ClientSpec(kind="options", module="frontend/lib/api.js", export="api", options_arg=0, url_property="url")
+_OPTIONS_INDEX = replace(_OPTIONS, module="frontend/lib/index.js")
+# Two entries for one function, one of them alone setting an option, or both: the module, the entries, the call, and the
+# method and URL it then has.
+JOINED_ENTRIES = {
+    "a base_path on the barrel": (_PREFIXING, (_API, replace(_INDEX, base_path="/v1")), 'api("/a")', ("GET", "/v1/a")),
+    "a base_path on the module": (_PREFIXING, (replace(_API, base_path="/v1"), _INDEX), 'api("/a")', ("GET", "/v1/a")),
+    "an empty base_path": (_PREFIXING, (_API, replace(_INDEX, base_path="")), 'api("/a")', ("GET", "/a")),
+    "a different base_path on each": (
+        _PREFIXING,
+        (replace(_API, base_path="/m"), replace(_INDEX, base_path="/i")),
+        'api("/a")',
+        ("GET", "/m/a"),
+    ),
+    "a default_method": (
+        'export const api = (u) => fetch(u, { method: "PUT" });\n',
+        (_API, replace(_INDEX, default_method="PUT")),
+        'api("/a")',
+        ("PUT", "/a"),
+    ),
+    "a url_arg and an init_arg": (
+        "export const api = (key, u, init) => fetch(u, init);\n",
+        (_API, replace(_INDEX, url_arg=1, init_arg=2)),
+        'api("k", "/a", { method: "PUT" })',
+        ("PUT", "/a"),
+    ),
+    "a method_property": (
+        _BY_OBJECT,
+        (_OPTIONS, replace(_OPTIONS_INDEX, method_property="verb")),
+        'api({ url: "/a", verb: "PUT" })',
+        ("PUT", "/a"),
+    ),
+    "a url_property": (
+        _BY_OBJECT,
+        (_OPTIONS, replace(_OPTIONS_INDEX, url_property="path")),
+        'api({ path: "/a" })',
+        ("GET", "/a"),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", JOINED_ENTRIES)
+def test_an_option_one_entry_sets_holds_for_the_function(scan_tree, name: str) -> None:
+    module, clients, call, row = JOINED_ENTRIES[name]
+    use = f'import {{ api }} from "./lib/index.js";\n{call};\n'
+    tree = {"lib/api.js": module, "lib/index.js": _BARREL, "use.js": use}
+    for order in (1, -1):
+        scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, *clients[::order])))
+        assert [(c["method"], render(c["urls"][0])) for c in scan.calls if c["file"] == "frontend/use.js"] == [row]
+        assert not [p.message for p in scan.problems if p.is_diagnostic]
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["listed", "reversed"])
+def test_a_same_origin_only_one_global_entry_sets_holds_for_the_global(scan_tree, order: int) -> None:
+    clients = (_GLOBAL, replace(_GLOBAL, same_origin_only=True))[::order]
+    scan = scan_tree({"use.js": 'send("https://x.test/a");\nsend("/b");\n'}, replace(JS_FRONTEND, clients=clients))
+    assert [render(c["urls"][0]) for c in scan.calls] == ["/b"]
+    assert not scan.problems

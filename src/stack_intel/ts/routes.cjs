@@ -83,6 +83,9 @@ const SENDS = {
   [FORCED]: "sends the requests of a replaced global `fetch` with another method than its caller gave",
   [DROPPED]: "sends the requests of a replaced global `fetch` without the method its caller gave",
 };
+// The options of a client entry, each with its default, which an entry that does not set it holds too; `base_path` has
+// `baseGiven` instead. An option that the entry's kind does not have holds its default or null.
+const UNSET_OPTIONS = [["defaultMethod", "GET"], ["urlArg", 0], ["initArg", 1], ["optionsArg", 0], ["urlProperty", "url"], ["methodProperty", null], ["sameOriginOnly", false]];
 const WRITES_BASE_URL = /\.baseURL\s*(?:\?\?=|\|\|=|=(?![=>]))/;
 // What a client puts before a URL it is given: `path`, null where not all of it is known, and `adds` where something is
 // certainly put there. OPEN stands for one that is being read.
@@ -453,14 +456,6 @@ class RoutesAnalyzer {
     return this.configured.filter(([, each]) => each === spec).map(([decl]) => decl);
   }
 
-  // The `base_path` set for what the client `spec` names, under any of its names; null where none is.
-  setBasePath(spec) {
-    const decls = new Set(this.declarationsOf(spec));
-    const set = this.configured.find(([decl, each]) => decls.has(decl) && each.baseGiven);
-    if (set) return set[1].basePath;
-    return spec.baseGiven ? spec.basePath : null;
-  }
-
   // pathBefore of every declaration of the client `spec`, for its URL parameter.
   async pathOfClient(spec, seen) {
     const ways = [];
@@ -536,8 +531,8 @@ class RoutesAnalyzer {
     if (under) return under;
     const { spec } = known;
     if (spec.kind === "global") return pathAdded("");
-    const set = this.setBasePath(spec.of || spec);
-    if (set !== null) return pathAdded(set);
+    const entry = spec.of || spec;
+    if (entry.baseGiven) return pathAdded(entry.basePath);
     const kind = spec.rowKind || spec.kind;
     if (kind === "instance") return this.instancePath(known, receiver, seen);
     if (kind === "options") return PATH_NOT_KNOWN;
@@ -831,7 +826,35 @@ class RoutesAnalyzer {
       } else if (spec.package !== null) this.packageClients.push(spec);
       else await this.guardedAt(await this.moduleFile(spec.module), () => this.resolveClient(spec));
     }
+    this.joinEntries(entries);
     this.nameClients(entries);
+  }
+
+  // What an entry names, one value for all that name it: its declaration, its package's export or the global. Undefined
+  // where its module does not declare it.
+  namedBy(spec) {
+    if (spec.module !== null) return this.declarationsOf(spec)[0];
+    return spec.kind === "global" ? `global ${spec.label}` : `package ${spec.package} ${spec.export}`;
+  }
+
+  // Entries of one kind that name one function are one client: an option that one of them sets holds for all, and where
+  // two set it differently, as the first by `byEntry` has it.
+  joinEntries(entries) {
+    const clients = new Map(); // what they name -> kind -> entries
+    for (const spec of entries) {
+      const what = this.namedBy(spec);
+      if (!what) continue;
+      const kinds = clients.get(what) || clients.set(what, new Map()).get(what);
+      (kinds.get(spec.kind) || kinds.set(spec.kind, []).get(spec.kind)).push(spec);
+    }
+    for (const same of [...clients.values()].flatMap((kinds) => [...kinds.values()])) {
+      const based = same.find((spec) => spec.baseGiven);
+      const set = UNSET_OPTIONS.map(([option, unset]) => [option, same.find((spec) => spec[option] !== null && spec[option] !== unset)?.[option]]);
+      for (const spec of same) {
+        if (based) Object.assign(spec, { basePath: based.basePath, baseGiven: true });
+        for (const [option, value] of set) if (value !== undefined) spec[option] = value;
+      }
+    }
   }
 
   // A client goes by its `label`. Where two different functions have one, each is named with its module, the first of
@@ -840,8 +863,8 @@ class RoutesAnalyzer {
     const named = new Map(); // label -> what has it (a declaration, or an entry of no module) -> its module
     const found = [];
     for (const spec of entries) {
-      const what = spec.module === null ? spec : this.declarationsOf(spec)[0];
-      if (!what) continue; // its module does not declare it
+      const what = this.namedBy(spec);
+      if (!what) continue;
       const holders = named.get(spec.label) || named.set(spec.label, new Map()).get(spec.label);
       if (!holders.has(what)) holders.set(what, spec.module);
       found.push([spec, what, holders]);
