@@ -2610,6 +2610,41 @@ def test_an_inner_default_applies_where_no_object_may_be_handed_on(scan_tree, na
     assert [c["method"] for c in scan.calls if c["file"] == "frontend/use.js"] == [method, "GET", "PUT"]
 
 
+# What a client does to its init `init` so that a method is there before it sends it: `D` stands for what it gives a
+# caller that names none.
+METHOD_KEPT_OR_DEFAULTED = {
+    "kept or else": "init.method = init.method || D;",
+    "kept unless missing": "init.method = init.method ?? D;",
+    "a ternary": 'init.method = init.method ? init.method : init.body ? "POST" : "GET";',
+    "under a test of it": "if (!init.method) init.method = D;",
+    "or-assigned": "init.method ||= D;",
+    "nullish-assigned": "init.method ??= D;",
+    "assigned onto it": "Object.assign(init, { method: init.method || D });",
+    "in a new object": "init = { ...init, method: init.method || D };",
+    "on a copy": '{\n    const c = { ...init };\n    c.method = c.method || (c.body ? "POST" : "GET");\n    return fetch(url, c);\n  }',
+    "upper-cased": "init.method = (init.method || D).toUpperCase();",
+    "through a constant": "const m = init.method || D;\n  init.method = m;",
+}
+
+
+@pytest.mark.parametrize("name", METHOD_KEPT_OR_DEFAULTED)
+def test_a_method_the_client_defaults_is_known_for_a_caller_that_sets_none_of_it(scan_tree, name: str) -> None:
+    body = METHOD_KEPT_OR_DEFAULTED[name].replace("D", '(init.body ? "POST" : "GET")')
+    source = f"export function api(url, init = {{}}) {{\n  {body}\n  return fetch(url, init);\n}}\n"
+    client = _shape_client("call", "lib/api.js", "api", url_arg=0, init_arg=1)
+    use = 'import { api } from "./lib/api.js";\napi("/a");\napi("/a", { body: "b" });\napi("/a", { method: "PUT" });\n'
+    scan = scan_tree({"lib/api.js": source, "use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/use.js"] == ["GET", "UNKNOWN", "PUT"]
+
+
+def test_a_method_deleted_before_it_is_defaulted_is_not_the_callers(scan_tree) -> None:
+    source = 'export function api(url, init = {}) {\n  delete init.method;\n  init.method ||= "GET";\n  return fetch(url, init);\n}\n'
+    client = _shape_client("call", "lib/api.js", "api", url_arg=0, init_arg=1)
+    use = 'import { api } from "./lib/api.js";\napi("/a");\napi("/a", { method: "PUT" });\n'
+    scan = scan_tree({"lib/api.js": source, "use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/use.js"] == ["GET", "UNKNOWN"]
+
+
 # ── CLI ───────────────────────────────────────────────────────────────────
 
 

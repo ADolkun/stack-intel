@@ -3950,10 +3950,18 @@ class RoutesAnalyzer {
     return false;
   }
 
-  // passedOver for a write that the client `spec` makes in one of its own functions.
+  // passedOver for a write that the client `spec` makes in one of its own functions, which may also give `caller` the
+  // method it has already, as in `init.method = init.method || (init.body ? "POST" : "GET")`.
   async writePassedOver(write, spec, caller, uses) {
     const own = this.clientInits(spec).find(({ fn }) => isWithin(write.at, fn));
-    return Boolean(own) && (await this.passedOver(await this.reachedWhen(write.at, own.fn, own.k, uses.property), caller, uses));
+    if (!own) return false;
+    if (await this.passedOver(await this.reachedWhen(write.at, own.fn, own.k, uses.property), caller, uses)) return true;
+    // A caller that gives none has none for a fill to keep, on the init or on a copy of it.
+    const fill = caller.spelled === undefined && ((await this.writtenMethodKept(write)) || write.fill);
+    const next = fill
+      ? await this.methodSeen(fill, own.k, uses.property, caller)
+      : await this.methodWritten(write, own.k, uses.property, caller, await this.methodAt(write.at, own.k, uses.property, caller));
+    return typeof next === "string" && next.toUpperCase() === caller.stated;
   }
 
   // Whether `write` is made only where the member `name` is already there.
