@@ -6107,6 +6107,14 @@ FIELD_RULE = "calls `this.fetchImpl`, which may be fetch, but `fetchImpl` "
             {"lib/sub.ts": 'import { ItemsClient } from "./items";\nexport class Sub extends ItemsClient {}\n'},
         ),
         (
+            "belongs to a class extended by Sub",
+            [],
+            {
+                "lib/sub.ts": 'import { ItemsClient } from "./items";\ninterface Shape {}\n'
+                "class Other implements Shape {}\nexport class Sub extends ItemsClient {}\n"
+            },
+        ),
+        (
             "belongs to a class that extends another",
             [("export class ItemsClient {", "export class ItemsClient extends Base {")],
             {},
@@ -6140,6 +6148,7 @@ FIELD_RULE = "calls `this.fetchImpl`, which may be fetch, but `fetchImpl` "
         "second-write",
         "not-readonly",
         "subclass",
+        "subclass-after-implements",
         "extends",
         "computed-this-key",
         "this-constructor",

@@ -10599,7 +10599,10 @@ class RoutesAnalyzer {
       await this.guarded(src, () => walkNodes(ts, src.sf, (node) => {
         if (node.heritageClauses && ts.isClassLike(node)) {
           found.push({ src, cls: node });
-          for (const clause of node.heritageClauses) for (const type of clause.types) names.push(...identifiersIn(ts, type.expression));
+          for (const clause of node.heritageClauses) {
+            if (clause.token !== ts.SyntaxKind.ExtendsKeyword) continue;
+            for (const type of clause.types) names.push(...identifiersIn(ts, type.expression));
+          }
         }
         if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
           const key = this.memberNameNode(node);
