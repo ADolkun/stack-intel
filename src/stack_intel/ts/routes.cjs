@@ -362,8 +362,8 @@ class RoutesAnalyzer {
     this.keyReads = []; // the open readings, in the order they began
     this.keyReader = null; // the reading that is evaluating now
     this.initUseCache = new Map(); // client spec -> initUses; holds only for the clients known when it was read
-    // Of boundedInit's walk, else null: `steps` read, `made` (declaration -> what perVariable kept of it) and `met`,
-    // the variables and helpers it came to while their values were being read.
+    // Of boundedInit's walk, else null: `steps` read, `deep` (it met a copy it does not follow), `made` (declaration ->
+    // what perVariable kept of it) and `met`, the variables and helpers it came to while their values were being read.
     this.initWalk = null;
     this.otherInits = new WeakMap(); // declaration of an init -> what mayBeOther and truthyWhenGiven answered
     this.assignments = new WeakMap(); // declaration of a variable -> assignmentsOf
@@ -4559,14 +4559,14 @@ class RoutesAnalyzer {
     return uses;
   }
 
-  // What `walk` answers, or `cut` of that where it read more than MAX_INIT_STEPS: what it left unread may have done
-  // anything to the method, for every caller.
+  // What `walk` answers, or `cut` of that where it read more than MAX_INIT_STEPS or met a copy too deep to follow: what
+  // it left unread may have done anything to the method, for every caller.
   async boundedInit(walk, cut) {
     const outer = this.initWalk;
-    this.initWalk = { steps: 0, made: new Map(), met: [] };
+    this.initWalk = { steps: 0, deep: false, made: new Map(), met: [] };
     try {
       const read = await walk();
-      return this.initWalk.steps > MAX_INIT_STEPS ? cut(read) : read;
+      return this.initWalk.deep || this.initWalk.steps > MAX_INIT_STEPS ? cut(read) : read;
     } finally {
       this.initWalk = outer;
     }
@@ -4674,6 +4674,14 @@ class RoutesAnalyzer {
     return this.initWalk !== null && ++this.initWalk.steps > MAX_INIT_STEPS;
   }
 
+  // Whether `depth` is more hops than a copy is followed through. null from such a reading would say the value is no
+  // copy, so boundedInit's walk is marked and cuts its answer.
+  tooDeep(depth) {
+    if (depth <= MAX_COPY_HOPS) return false;
+    if (this.initWalk) this.initWalk.deep = true;
+    return true;
+  }
+
   // Notes that the walk came to a variable or helper whose values are being read, or began to read one's.
   meets(x) {
     this.initWalk?.met.push(x);
@@ -4713,7 +4721,7 @@ class RoutesAnalyzer {
   async writtenInit(expr, k, names, depth) {
     const ts = this.ts;
     const e = this.unawaited(expr);
-    if (depth > MAX_COPY_HOPS || this.outOfInitSteps()) return null;
+    if (this.tooDeep(depth) || this.outOfInitSteps()) return null;
     if (this.givesNothing(e)) return { holders: [], sets: [this.droppedAt(e, true)] };
     const out = { holders: [], sets: [] };
     const add = (made) => {
@@ -5670,7 +5678,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const e = this.unawaited(expr);
     const same = (holders = []) => ({ holders, sets: [] });
-    if (depth > MAX_COPY_HOPS || this.outOfInitSteps()) return null;
+    if (this.tooDeep(depth) || this.outOfInitSteps()) return null;
     const choices = choicesOf(ts, e);
     if (choices) {
       const made = [];
