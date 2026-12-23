@@ -1784,7 +1784,13 @@ OTHER_NAMES = [
         "for-of": 'for (const x of [o]) x.method = "POST";',
         "array-callback": '[o].forEach((x) => {\n  x.method = "POST";\n});',
         "array-callback-second": 'const spare = {};\n[spare, o].map(function (x) {\n  return (x.method = "POST");\n});',
+        "constructor": 'class K {\n  constructor(i) {\n    i.method = "POST";\n  }\n}\nnew K(o);',
     }.items()
+] + [
+    use(
+        "other-name member-of-a-parameters-member",
+        'const E = { v1: { a: "/api/a" } };\nconst p = (e) => {\n  e.v1.a = "/api/b";\n};\np(E);\n/*call*/fetch(E.v1.a);',
+    ),
 ]
 
 # Followed only through a container or a flow the analysis does not take, so the write goes unseen.
@@ -1795,7 +1801,6 @@ LIMITS = [
     )
     for name, write in {
         "assigned-later": 'let x;\nx = o;\nx.method = "POST";',
-        "constructor": 'class K {\n  constructor(i) {\n    i.method = "POST";\n  }\n}\nnew K(o);',
         "class-field": 'class K {\n  init = o;\n  fix() {\n    this.init.method = "POST";\n  }\n}\nnew K().fix();',
         "destructured-param": 'const fix = ({ init }) => {\n  init.method = "POST";\n};\nfix({ init: o });',
         "spread-arguments": 'const g = (y) => {\n  y.method = "POST";\n};\nfunction f() {\n  g(...arguments);\n}\nf(o);',
@@ -1803,10 +1808,6 @@ LIMITS = [
         "eval": "eval('o.method = \"POST\"');",
     }.items()
 ] + [
-    use(
-        "limit member-of-a-parameters-member",
-        'const E = { v1: { a: "/api/a" } };\nconst p = (e) => {\n  e.v1.a = "/api/b";\n};\np(E);\n/*call*/fetch(E.v1.a);',
-    ),
     use(
         "limit replaced-global-fetch",
         'const real = globalThis.fetch;\nglobalThis.fetch = (u) => real("/v2" + u);\n/*call*/fetch("/api/x");\n'
@@ -3328,6 +3329,13 @@ _EMPTY_UNREAD = {
     "the-object-assigned-onto": "Object.assign(state, { M: { method: 'POST' } });",
     "the-object-assigned-from-a-parameter": "const set = (o) => Object.assign(state, o);\nset({ M: { method: 'POST' } });",
     "a-computed-key": "const k = [...'M'].join('');\nstate[k] = { method: 'POST' };",
+    "a-class-field": (
+        "class Client { constructor(c) { this.c = c; } use(v) { this.c.M = v; } }\n"
+        "new Client(state).use({ method: 'POST' });"
+    ),
+    "a-constructor": "class Client { constructor(c) { c.M = { method: 'POST' }; } }\nnew Client(state);",
+    "a-callback": "await Promise.resolve(state).then((c) => { c.M = { method: 'POST' }; });",
+    "a-box": "const ref = { current: null };\nref.current = state;\nref.current.M = { method: 'POST' };",
 }
 
 
@@ -3350,6 +3358,9 @@ def _empty_cases() -> list[Case]:
     for number, (name, body, kept) in enumerate(bodies):
         case = use(name, re.sub(r"\bM\b", f"m{number}", body))
         cases.append(replace(case, kept=kept))
+    # A class's own `this` is its instance.
+    own = "const state = { own: null };\nclass Other { constructor() { this.own = 1; } }\nnew Other();\n"
+    cases.append(replace(use("a-write-on-its-own-instance", own + request.replace("M", "own")), kept=True))
     # A wrapper's callers, as the token store is usually written.
     api = (
         "const store = { token: null };\nexport function login(t) { store.token = { headers: { a: t } }; }\n"
@@ -3377,6 +3388,121 @@ def test_a_member_that_starts_empty_is_read_from_what_is_written(
         if "api.js" in case.files
     )
     scan = route_map.scan_frontend(repo, replace(JS_FRONTEND, clients=CLIENTS + wrappers), typescript_toolchain)
+    assert isinstance(scan, route_map.FrontendScan), scan
+    ran = run_cases(tmp_path, repo, table, typescript_toolchain)
+    assert not ran["errors"]
+    result = judge(table, scan.calls, scan.problems, ran)
+    shown = "\n".join(f"{name}: {kind}\n{result.shown[name]}" for name, kind in list(result.violations.items())[:6])
+    wrong = sorted(f"{name}: {kind}" for name, kind in result.violations.items())
+    assert not wrong, "\n".join([str(len(wrong)), *wrong, shown])
+
+
+# A function handed an object writes a member of one of its members: {C} the object it is handed, {O} that member.
+_HANDED_WRITES = {
+    "method": "{O}.method = 'POST';",
+    "whole": "{C}.options = { method: 'POST' };",
+    "assign": "Object.assign({O}, { method: 'POST' });",
+    "another-member": "{O}.headers = { a: '1' };",
+    "read": "const read = {O}.method;",
+}
+_HARMLESS_HANDED = ("another-member", "read")
+# (the functions, the call that hands `ctx` to them), {W} the write.
+_HANDED_TO = {
+    "a-helper": "function set(c) { {W} }\nset(ctx);",
+    "an-arrow": "const set = (c) => { {W} };\nset(ctx);",
+    "an-async-helper": "async function set(c) { await 0; {W} }\nawait set(ctx);",
+    "a-method": "const api = { set(c) { {W} } };\napi.set(ctx);",
+    "a-class-method": "class Api { set(c) { {W} } }\nnew Api().set(ctx);",
+    "a-constructor": "class Api { constructor(c) { {W} } }\nnew Api(ctx);",
+    "an-inherited-constructor": "class Base { constructor(c) { {W} } }\nclass Api extends Base {}\nnew Api(ctx);",
+    "super": (
+        "class Base { constructor(c) { {W} } }\nclass Api extends Base { constructor(c) { super(c); } }\nnew Api(ctx);"
+    ),
+    "handed-on": "function last(c) { {W} }\nfunction set(c) { last(c); }\nset(ctx);",
+    "a-pattern-parameter": "const set = ({ options }) => { {P} };\nset(ctx);",
+    "a-pattern-in-the-body": "function set(c) { const { options } = c; {P} }\nset(ctx);",
+    "an-alias-in-the-body": "function set(c) { const o = c.options; {A} }\nset(ctx);",
+    "another-file": "import { set } from './set.js';\nset(ctx);",
+}
+_HANDED_READS = {
+    "spread": ("", "ctx.options"),
+    "alias": ("const read = ctx.options;\n", "read"),
+    "copy": ("const copy = { ...ctx };\n", "copy.options"),
+    "factory": ("const make = () => ctx;\nconst made = make();\n", "made.options"),
+}
+# Objects further in, a list, and a class's own `this`.
+_HANDED_ELSEWHERE = {
+    "two-members-in": (
+        "const req = { a: { options: {} } };\nfunction set(c) { c.a.options.method = 'POST'; }\nset(req);\n",
+        "req.a.options",
+    ),
+    "handed-from-the-middle": (
+        "const req = { a: { options: {} } };\nfunction set(c) { c.options.method = 'POST'; }\nset(req.a);\n",
+        "req.a.options",
+    ),
+    "a-whole-member-two-in": (
+        "const req = { a: { options: {} } };\nfunction set(c) { c.a.options = { method: 'POST' }; }\nset(req);\n",
+        "req.a.options",
+    ),
+    "an-element": ("const list = [{}];\nfunction set(c) { c[0].method = 'POST'; }\nset(list);\n", "list[0]"),
+    "an-unread-key": (
+        "const ctx = { options: {} };\nfunction set(c, k) { c.options[k] = 'POST'; }\nset(ctx, [...'method'].join(''));\n",
+        "ctx.options",
+    ),
+    "an-unread-source": (
+        "const ctx = { options: {} };\nfunction set(c, o) { Object.assign(c.options, o); }\nset(ctx, { method: 'POST' });\n",
+        "ctx.options",
+    ),
+}
+_HANDED_THIS = {
+    "this-handed": "patch(this);",
+    "a-member-of-this-handed": "patch(this.holder);",
+}
+
+
+def _handed_cases() -> list[Case]:
+    cases = []
+    for shape, write, read in product(_HANDED_TO, _HANDED_WRITES, _HANDED_READS):
+        program = _HANDED_TO[shape]
+        # A name a pattern or a variable takes cannot replace the member.
+        if write == "whole" and ("{P}" in program or "{A}" in program):
+            continue
+
+        def written(owner: str, member: str, write: str = write) -> str:
+            return _HANDED_WRITES[write].replace("{C}", owner).replace("{O}", member)
+
+        statements = (
+            program.replace("{W}", written("c", "c.options"))
+            .replace("{P}", written("c", "options"))
+            .replace("{A}", written("c", "o"))
+        )
+        before, given = _HANDED_READS[read]
+        body = (
+            f"const ctx = {{ options: {{ credentials: 'include' }} }};\n{statements}\n{before}"
+            f"/*call*/fetch('/a', {{ ...{given}, headers: {{}} }});"
+        )
+        others = {"set.js": f"export const set = (c) => {{ {written('c', 'c.options')} }};"}
+        case = use(f"{shape} {write} {read}", body, others=others if shape == "another-file" else None)
+        cases.append(replace(case, kept=write in _HARMLESS_HANDED))
+    for name, (statements, given) in _HANDED_ELSEWHERE.items():
+        cases.append(use(name, f"{statements}/*call*/fetch('/a', {{ ...{given}, headers: {{}} }});"))
+    for name, handed in _HANDED_THIS.items():
+        owner = "c" if name == "a-member-of-this-handed" else "c.holder"
+        body = (
+            f"function patch(c) {{ {owner}.options.method = 'POST'; }}\nclass Api {{ holder = {{ options: {{}} }}; "
+            f"run() {{ {handed} /*call*/fetch('/a', {{ ...this.holder.options, headers: {{}} }}); }} }}\nnew Api().run();"
+        )
+        cases.append(use(name, body))
+    return cases
+
+
+def test_a_member_written_by_a_function_handed_the_object_is_not_read_as_it_was(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    table = _handed_cases()
+    repo = git_init(tmp_path / "repo")
+    write_tree(repo, tree(table))
+    scan = route_map.scan_frontend(repo, replace(JS_FRONTEND, clients=CLIENTS), typescript_toolchain)
     assert isinstance(scan, route_map.FrontendScan), scan
     ran = run_cases(tmp_path, repo, table, typescript_toolchain)
     assert not ran["errors"]

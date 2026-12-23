@@ -99,6 +99,10 @@ class MemberWrites {
     this.marks = new WeakMap(); // holder -> a number that stands for it
     this.marked = 0;
     this.taken = new Map(); // a member's name, or null for one the syntax does not give -> takenThrough of it
+    this.unknownWrites = new Map(); // a member's name -> whether it is written on an object that is not known
+    this.onParameters = new Map(); // a member's name, or null -> onMembersOfParameters of its writes
+    this.thisArguments = new WeakMap(); // class -> an argument's text -> the calls in it that pass that
+    this.reaching = new WeakMap(); // holder -> writesReaching of it, by path and name
     this.depth = 0;
     this.cuts = 0;
   }
@@ -412,6 +416,7 @@ class MemberWrites {
     } finally {
       this.collecting = false;
     }
+    writes.push(...(await this.handedWrites(base, name)));
     for (const write of writes) {
       if (this.removes(write.at)) continue;
       const value = write.value || write.fill;
@@ -435,12 +440,175 @@ class MemberWrites {
     if (name === null) return false;
     const base = await this.holdersOf(e.expression);
     if (!(base.length > 0 && base.every((holder) => this.isLiteral(holder)))) return false;
+    if (!this.unknownWrites.has(name)) this.unknownWrites.set(name, await this.writesUnknown(name));
+    if (this.unknownWrites.get(name)) return false;
     if (!this.taken.has(name)) this.taken.set(name, await this.takenThrough(name));
     const byName = this.taken.get(name);
     if (byName === null || base.some((holder) => byName.has(holder))) return false;
     // What a computed key, a rest pattern, `Object.values` or `Object.entries` reads may be any member.
     if (!this.taken.has(null)) this.taken.set(null, await this.takenThrough(null));
     return !base.some((holder) => this.taken.get(null).has(holder));
+  }
+
+  // Whether `name` is written on an object that is not known to be a literal, which may be any. A class's own `this`
+  // is its instance.
+  async writesUnknown(name) {
+    const sites = this.sitesNamed(name);
+    await this.prefetch(sites);
+    for (const { object } of sites) {
+      const holders = await this.holdersOf(object);
+      if (holders.length > 0 && holders.every((holder) => this.isLiteral(holder))) continue;
+      const at = unwrap(this.ts, object);
+      const container = at.kind === this.ts.SyntaxKind.ThisKeyword && this.a.thisContainer(at);
+      if (!(container && this.ts.isClassLike(container.parent))) return true;
+    }
+    return false;
+  }
+
+  // Each way `e` reads a member of another value, through the variables and patterns that name it: { base, keys },
+  // where `base` is that value's expression, or the parameter a pattern takes apart in its place.
+  async pathsOf(e) {
+    const ts = this.ts;
+    const out = [];
+    const keys = [];
+    const seen = new Set();
+    for (let node = e; node; ) {
+      node = unwrap(ts, node);
+      if (seen.has(node)) break;
+      seen.add(node);
+      if (ts.isPropertyAccessExpression(node)) {
+        keys.unshift(node.name.text);
+        node = node.expression;
+      } else if (ts.isElementAccessExpression(node)) {
+        const key = unwrap(ts, node.argumentExpression);
+        if (!ts.isStringLiteralLike(key) && !ts.isNumericLiteral(key)) break;
+        keys.unshift(key.text);
+        node = node.expression;
+      } else if (ts.isIdentifier(node)) {
+        let [d] = await this.a.declsOf(node);
+        if (d && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name)) node = d.initializer;
+        else {
+          let key = null;
+          for (; d && ts.isBindingElement(d) && ts.isObjectBindingPattern(d.parent) && !d.dotDotDotToken; d = d.parent.parent) {
+            key = nameText(ts, d.propertyName || d.name);
+            if (key === null) return out;
+            keys.unshift(key);
+          }
+          if (key === null || !d) break;
+          if (ts.isParameter(d)) {
+            out.push({ base: d, keys: [...keys] });
+            break;
+          }
+          node = ts.isVariableDeclaration(d) ? d.initializer : null;
+        }
+      } else break;
+      if (node && keys.length > 0) out.push({ base: node, keys: [...keys] });
+    }
+    return out;
+  }
+
+  // The writes among `sites` made on a member of a parameter, by the parameter and the keys that lead to the object
+  // written: `p.options.method = m` is under `p` and `options`.
+  async onMembersOfParameters(sites) {
+    const ts = this.ts;
+    const found = new Map();
+    await this.prefetch(sites);
+    for (const write of sites) {
+      for (const { base, keys } of await this.pathsOf(write.object)) {
+        for (const holder of ts.isParameter(base) ? [base] : await this.holdersOf(base)) {
+          if (holder === UNREAD || holder.kind !== ts.SyntaxKind.Parameter) continue;
+          let paths = found.get(holder);
+          if (!paths) found.set(holder, (paths = new Map()));
+          const path = JSON.stringify(keys);
+          if (!paths.has(path)) paths.set(path, []);
+          paths.get(path).push(write);
+        }
+      }
+    }
+    return found;
+  }
+
+  // The writes of member `name` of what `object` reads that are made through a parameter: after `f(ctx)`,
+  // `p.options.method = m` in `f` is one for `ctx.options`. A parameter gets the object a key is read from, by name or
+  // through a spread that copies it, and as far as handedTo goes. `first`: the reader asks only whether there is one.
+  async handedWrites(object, name, first = false) {
+    if (this.sitesNamed(name).length === 0 && this.sitesNamed(null).length === 0) return [];
+    const ts = this.ts;
+    const out = new Set();
+    const queue = await this.pathsOf(object);
+    const seen = new Map(); // path -> the values it was followed from
+    for (const { base, keys } of queue) {
+      const path = JSON.stringify(keys);
+      if (!seen.has(path)) seen.set(path, new Set());
+      if (seen.get(path).has(base)) continue;
+      seen.get(path).add(base);
+      // What a function returns, which holdersOf gives only where the function did not make it.
+      const helper = ts.isCallExpression(base) ? await this.a.helperNamed(base) : null;
+      for (const returned of helper ? this.a.returnsOf(helper) : []) queue.push({ base: unwrap(ts, returned), keys });
+      const holders = ts.isParameter(base) ? [base] : await this.holdersOf(base);
+      for (const holder of holders.length > 0 ? holders : await this.handedThis(base)) {
+        if (holder === UNREAD || holder.package) continue;
+        for (const write of await this.writesReaching(holder, path, name)) out.add(write);
+        if (first && out.size > 0) return [{ ...out.values().next().value, name }];
+        if (this.isLiteral(holder)) {
+          for (const p of holder.properties) if (ts.isSpreadAssignment(p)) queue.push({ base: unwrap(ts, p.expression), keys });
+        }
+      }
+    }
+    return [...out].map((write) => ({ ...write, name }));
+  }
+
+  // handedWrites of one holder: the writes of `name` under `path` on the parameters that get it, directly or handed
+  // on. Kept, or each reader of an object handed to many functions asks all of them again.
+  async writesReaching(holder, path, name) {
+    let kept = this.reaching.get(holder);
+    if (!kept) this.reaching.set(holder, (kept = new Map()));
+    const key = JSON.stringify([path, name]);
+    if (kept.has(key)) return kept.get(key);
+    const reached = new Set([holder]);
+    for (const each of reached) for (const param of await this.handedTo(each)) reached.add(param);
+    const params = [...reached].filter((each) => each !== UNREAD && each.kind === this.ts.SyntaxKind.Parameter);
+    const out = [];
+    // Only then are the writes looked through, which in a bundle are many.
+    if (params.length > 0) {
+      for (const key of [name, null]) if (!this.onParameters.has(key)) this.onParameters.set(key, await this.onMembersOfParameters(this.sitesNamed(key)));
+      for (const each of params) {
+        out.push(...(this.onParameters.get(name).get(each)?.get(path) || []));
+        // A key the syntax does not give counts, unless it is read and names another member.
+        for (const write of this.onParameters.get(null).get(each)?.get(path) || []) {
+          if (this.copiedBy(write.at) !== null || (await this.evaluated(write.at, name, () => this.a.writeNames(write.at, name))) !== false) out.push(write);
+        }
+      }
+    }
+    // An answer given while a question is open may not be the last one.
+    if (this.depth === 0) kept.set(key, out);
+    return out;
+  }
+
+  // The parameters that get `base`, a `this` of a class or a member of it, as it is written there: no holder says which
+  // object it is, so only the class's own calls are followed.
+  async handedThis(base) {
+    const ts = this.ts;
+    let root = base;
+    while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) root = unwrap(ts, root.expression);
+    if (root.kind !== ts.SyntaxKind.ThisKeyword) return [];
+    const cls = this.a.thisContainer(root)?.parent;
+    if (!cls || !ts.isClassLike(cls)) return [];
+    let passed = this.thisArguments.get(cls);
+    if (!passed) {
+      this.thisArguments.set(cls, (passed = new Map()));
+      walkNodes(ts, cls, (call) => {
+        if (!ts.isCallExpression(call) && !ts.isNewExpression(call)) return;
+        (call.arguments || []).forEach((argument, index) => {
+          const text = unwrap(ts, argument).getText();
+          if (!passed.has(text)) passed.set(text, []);
+          passed.get(text).push({ call, index });
+        });
+      });
+    }
+    const out = [];
+    for (const each of passed.get(base.getText()) || []) out.push(...(await this.parametersOf(each)));
+    return out;
   }
 
   // The object literals whose member `name`, or with null whose every member, is read and taken further, with those a
@@ -1243,8 +1411,9 @@ class MemberWrites {
   argumentsNamed(name) {
     return this.entriesNamed(this.args, name, (sf, args) => {
       const ts = this.ts;
-      for (const call of this.a.fileFacts(sf).calls) {
-        call.arguments.forEach((arg, index) => {
+      const facts = this.a.fileFacts(sf);
+      for (const call of [...facts.calls, ...facts.constructions]) {
+        (call.arguments || []).forEach((arg, index) => {
           if (ts.isSpreadElement(arg)) return;
           for (const value of this.leavesOf(arg)) args.add(value, { call, index, value, at: this.a.calleeName(value) });
         });
@@ -1304,8 +1473,36 @@ class MemberWrites {
       const value = ts.isBinaryExpression(d) ? d.right : ts.isExportAssignment(d) ? d.expression : null;
       const fn = value ? unwrap(ts, value) : this.a.functionOfDecl(d);
       if (fn && ts.isFunctionLike(fn)) fns.push(fn);
+      else {
+        const made = await this.constructorOf(value ? fn : d);
+        if (made) fns.push(made);
+      }
+    }
+    if (callee.kind === ts.SyntaxKind.SuperKeyword) {
+      let cls = callee.parent;
+      while (cls && !ts.isClassLike(cls)) cls = cls.parent;
+      const made = cls && (await this.constructorOf(cls, new Set(), true));
+      if (made) fns.push(made);
     }
     return fns.filter((fn) => this.readsArgument(fn, position)).map((fn) => this.argumentAt(fn, position));
+  }
+
+  // The constructor that runs for `new` of what `d` declares: the class's own, else that of the class it extends; with
+  // `inherited`, the latter, which `super` runs.
+  async constructorOf(d, seen = new Set(), inherited = false) {
+    const ts = this.ts;
+    const cls = d && ts.isVariableDeclaration(d) && d.initializer ? unwrap(ts, d.initializer) : d;
+    if (!cls || !ts.isClassLike(cls) || seen.has(cls)) return null;
+    seen.add(cls);
+    const own = !inherited && cls.members.find((member) => ts.isConstructorDeclaration(member) && member.body);
+    if (own) return own;
+    const extended = cls.heritageClauses?.find((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression;
+    const name = extended && this.a.calleeName(extended);
+    for (const declared of name ? await this.a.declsOf(name) : []) {
+      const made = await this.constructorOf(declared, seen);
+      if (made) return made;
+    }
+    return null;
   }
 
   // Whether `fn` can reach the argument at `index`: by a parameter, a rest, or `arguments`, which an arrow has not.
