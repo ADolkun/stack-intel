@@ -1636,7 +1636,6 @@ def test_instance_request_with_an_unreadable_method_is_unknown_and_reported(inst
 
 def test_instance_calls_that_cannot_be_read_are_diagnostics_not_rows(instances: Scan) -> None:
     for snippet, kind in [
-        ("const absolute", "unresolved_frontend_path"),
         ("const hole", "unresolved_frontend_path"),
         ("const rawOptions", "unparsed_frontend_callsite"),
         ("const spread", "unparsed_frontend_callsite"),
@@ -1911,6 +1910,113 @@ def test_fetch_reached_another_way_is_a_row_outside_a_client(reached_fetch: Scan
         REACHED_FETCH[line]
     )
     assert [p.message for p in reached_fetch.problems if p.file == file] == []
+
+
+# A function assigned to the global `fetch`, and what it passes its own arguments to: nothing, since those URLs are
+# read where `fetch` is called.
+_ORIG = "const orig = window.fetch;\n"
+PATCHED_FETCH = {
+    "arrow": "window.fetch = async (...args) => { const [resource, config] = args; return orig(resource, config); };",
+    "named": "async function patched(input: any, init?: any) { return orig(input, init); }\nwindow.fetch = patched;",
+    "const": "const mine = (input: any, init?: any) => orig.apply(window, [input, init]);\nwindow.fetch = mine;",
+    "url-of-request": 'window.fetch = (input: any, init?: any) => { const url = typeof input === "string" ? input : input.url; return orig(url, init); };',
+    "instance-of": "window.fetch = (input: any, init?: any) => orig(input instanceof Request ? input.url : String(input), init);",
+    "new-request": "window.fetch = (input: any, init?: any) => { const request = new Request(input, init); return orig(request); };",
+    "arguments": "window.fetch = function () { return orig.apply(this, arguments); };",
+    "arguments-at": "window.fetch = function () { return orig.call(this, arguments[0], arguments[1]); };",
+    "spread": "window.fetch = async function (...args) { return await orig.apply(this, args); };",
+    "nested": "window.fetch = (input, init) => new Promise((done) => setTimeout(() => done(orig(input, init)), 0));",
+    "normalised": "window.fetch = (input: any, init?: any) => { if (input instanceof URL) input = input.toString(); return orig(input, init); };",
+    "by-name": "window.fetch = (input: any, init?: any) => fetch(input, init);",
+    "define-property": 'Object.defineProperty(window, "fetch", { configurable: true, value: (input: any, init?: any) => orig(input, init) });',
+    "define-getter": 'const mine = (input: any) => orig(input);\nObject.defineProperty(window, "fetch", { get() { return mine; } });',
+    "define-properties": "Object.defineProperties(window, { fetch: { value: (input: any) => orig(input) } });",
+    "object-assign": "Object.assign(window, { fetch: (input: any) => orig(input) });",
+    "reflect-set": 'Reflect.set(window, "fetch", (input: any) => orig(input));',
+    "factory": "function make() { return (input: any, init?: any) => orig(input, init); }\nwindow.fetch = make();",
+    "wrapped": "window.fetch = trace((input: any, init?: any) => orig(input, init));",
+    "method": "class Tracker { install() { window.fetch = this.handle.bind(this); } handle(input: any, init?: any) { return orig(input, init); } }",
+    "as-any": "(window as any).fetch = (input: any, init?: any) => orig(input, init);",
+    "node-global": "global.fetch = (input: any, init?: any) => orig(input, init);",
+    "plain-name": "fetch = (input: any) => orig(input);",
+}
+
+
+@pytest.fixture(scope="module")
+def patched_fetch(scan_tree) -> Scan:
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        **{f"app/patch{n}.ts": f"{_ORIG}{line}\nexport {{}};\n" for n, line in enumerate(PATCHED_FETCH.values())},
+        "app/side.ts": _ORIG
+        + 'window.fetch = (input: any) => { orig("/api/log"); return orig(input); };\nfetch("/api/a");\nexport {};\n',
+        "app/prefixed.ts": _ORIG + 'window.fetch = (input: any) => orig("/proxy" + input);\nexport {};\n',
+    }
+    return scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC,)))
+
+
+@pytest.mark.parametrize("name", PATCHED_FETCH)
+def test_what_a_fetch_replacement_passes_on_is_quiet(patched_fetch: Scan, name: str) -> None:
+    file = f"frontend/app/patch{list(PATCHED_FETCH).index(name)}.ts"
+    assert [c["urls"] for c in patched_fetch.calls if c["file"] == file] == []
+    assert [p.message for p in patched_fetch.problems if p.file == file] == []
+
+
+def test_what_a_fetch_replacement_requests_itself_is_a_call(patched_fetch: Scan) -> None:
+    rows = {
+        f: [render(u) for c in patched_fetch.calls if c["file"] == f for u in c["urls"]]
+        for f in ("frontend/app/side.ts", "frontend/app/prefixed.ts")
+    }
+    assert rows == {
+        "frontend/app/side.ts": ["/api/log", "/api/a"],
+        "frontend/app/prefixed.ts": ["/proxy{unknown:input}"],
+    }
+    assert [p.message for p in patched_fetch.problems if p.file == "frontend/app/side.ts"] == []
+
+
+# axios as ordinary code spells a request with it: a row, a diagnostic, or nothing where nothing is requested.
+AXIOS_USES = {
+    'axios.get("https://x.io/b"); request("https://x.io/b"); made("https://x.io/b");': ([], ""),
+    'request("/api/a");': ([("GET", "/api/a")], ""),
+    'made("/a");': ([("GET", "/v1/a")], ""),
+    "axios.interceptors.request.use((c) => c);": ([], ""),
+    'request("/api/a"); axios[pick()] = () => 1; axios.get("/api/b");': ([("GET", "/api/a"), ("GET", "/api/b")], ""),
+}
+_AXIOS_HEAD = (
+    'import axios from "axios";\nimport { request } from "../lib/api";\nimport { api as made } from "../lib/made";\n'
+)
+
+
+@pytest.fixture(
+    scope="module", params=['{ "dependencies": { "axios": "1" } }\n', "{}\n"], ids=["declared", "undeclared"]
+)
+def axios_uses(request, scan_tree) -> Scan:
+    clients = (
+        FETCH_SPEC,
+        ClientSpec(kind="instance", package="axios", export="default"),
+        ClientSpec(kind="call", module="frontend/lib/api.ts", export="request", url_arg=0),
+        ClientSpec(kind="call", module="frontend/lib/made.ts", export="api", url_arg=0),
+    )
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        "package.json": request.param,
+        "lib/api.ts": "export const request = (url: string) => fetch(url);\n",
+        "lib/made.ts": "function make(base: string) {\n  return (url: string) => fetch(base + url);\n}\n"
+        'export const api = make("/v1");\n',
+        **{f"app/use{n}.ts": f"{_AXIOS_HEAD}{line}\nexport {{}};\n" for n, line in enumerate(AXIOS_USES)},
+    }
+    return scan_tree(tree, replace(FRONTEND, clients=clients))
+
+
+@pytest.mark.parametrize("line", AXIOS_USES)
+def test_axios_as_written_is_a_row_or_is_said(axios_uses: Scan, line: str) -> None:
+    scan = axios_uses
+    rows, reason = AXIOS_USES[line]
+    file = f"frontend/app/use{list(AXIOS_USES).index(line)}.ts"
+    found = [(c["method"], render(u)) for c in scan.calls if c["file"] == file for u in c["urls"]]
+    said = [p.message for p in scan.problems if p.file == file]
+    assert found == rows, said
+    assert [reason in message for message in said] == ([True] if reason else []), said
+    assert [p.message for p in scan.problems if p.file and p.file.startswith("frontend/lib/")] == []
 
 
 # A `call` client that puts a path before its URL in every request, and whose config sets no `base_path`: the URL of the
@@ -8183,7 +8289,7 @@ PACKAGE_WRITES = {
         {"lib/patch.js": _AXIOS + "function patch(o) {\n  o.get = window.send;\n}\npatch(axios);\n"},
         False,
     ),
-    "unreadable-key": ({"lib/patch.js": _AXIOS + "axios[window.key] = window.send;\n"}, False),
+    "unreadable-key": ({"lib/patch.js": _AXIOS + "axios[window.key] = window.send;\n"}, True),
     "a-property-of-it": ({"lib/patch.js": _AXIOS + "axios.defaults.timeout = 1;\n"}, True),
     "another-package": ({"lib/patch.js": 'import other from "other";\nother.get = window.send;\n'}, True),
 }

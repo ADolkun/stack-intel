@@ -106,7 +106,8 @@ class MemberWrites {
         if (spares(w) || (!via && lacks && stated !== null && (await this.neverFills(w, holders, lacks)))) continue;
         if (await this.differs(w, has && !via, stated)) return hit(w);
       }
-      for (const w of frozen ? [] : await this.unreadableOn(holder)) {
+      // A package's own members are not replaced under a key nothing names: such a write adds one, or wraps.
+      for (const w of frozen || holder.package ? [] : await this.unreadableOn(holder)) {
         if (spares(w)) continue;
         const sources = this.copiedBy(w.at);
         if (sources === null) {
