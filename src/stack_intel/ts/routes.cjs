@@ -392,14 +392,6 @@ class RoutesAnalyzer {
     this.exportedNameCache = new WeakMap(); // scope node -> the names it declares as exports
     this.localKeys = new WeakMap(); // scope node -> name -> its nameKey
     this.memberWrites = new MemberWrites(this);
-    this.memberMentions = new WeakMap(); // source file -> indexed
-    this.readMembers = new Map(); // member and name -> readMember
-    this.keyed = null; // keyedMembers()
-    this.handed = null; // handedFromInside()
-    this.passed = null; // handedAsArguments()
-    this.judging = null; // the member whose value writtenDown is reading
-    this.extended = new Set(); // the classes another extends, filled by handedFromInside
-    this.lineages = new Map(); // class -> lineage
     this.openKeys = new Map(); // expression -> constantKey's open reading of it
     this.writtenKeys = new Map(); // a written computed key -> its constantKey
     this.keyReads = []; // the open readings, in the order they began
@@ -7592,10 +7584,7 @@ class RoutesAnalyzer {
     const access = ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e);
     const write = access ? await this.writeOf(e, name) : null;
     if (write) return { write };
-    const read = this.memberRead(e);
-    // A value being judged may spread the member it is written to, which adds nothing; no other member is followed.
-    if (read !== null && this.judging !== null) return read !== this.judging || unwrap(ts, e.expression).kind !== ts.SyntaxKind.ThisKeyword;
-    if (read !== null && (await this.keyReplaces(e))) return true;
+    if (this.memberRead(e) !== null && (await this.keyReplaces(e))) return true;
     const found = await this.objectLiteralOf(e, env, depth + 1);
     if (found) {
       const prop = await this.propertyValue(found.object, name, found.env, depth + 1);
@@ -7616,7 +7605,39 @@ class RoutesAnalyzer {
       if (ts.isIdentifier(e)) return member.write ? { write: member.write } : true;
     }
     const sources = await this.memberWrites.sourcesOf(e);
-    return sources === null ? !(await this.memberLacks(e, name)) : any(sources);
+    return sources === null ? !this.privateLacks(e, name) : any(sources);
+  }
+
+  // Whether `x.#f` gives no member `name` to what it is spread into. Only the text of the class that declares the field
+  // can reach it: one object literal there is all it is given, and otherwise it is spread or has a member read.
+  privateLacks(e, name) {
+    const ts = this.ts;
+    if (!ts.isPropertyAccessExpression(e) || !ts.isPrivateIdentifier(e.name)) return false;
+    const field = (member) => ts.isPropertyDeclaration(member) && member.name.text === e.name.text;
+    let cls = e.parent;
+    while (cls && !(ts.isClassLike(cls) && cls.members.some(field))) cls = cls.parent;
+    const declared = cls?.members.find(field);
+    if (!declared || declared.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.Decorator)) return false;
+    const values = declared.initializer ? [declared.initializer] : [];
+    let only = true;
+    walkNodes(ts, cls, (node) => {
+      if (!ts.isPropertyAccessExpression(node) || node.name.text !== e.name.text) return;
+      const { node: held, parent: p } = parentThroughTransparent(ts, node);
+      if (ts.isSpreadAssignment(p)) return;
+      if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === held && !this.isWriteTarget(p)) {
+        // A call of the member, in parentheses or as a tag too, gives it the object as `this`.
+        const { node: callee, parent: use } = parentThroughTransparent(ts, p);
+        const called = (ts.isCallExpression(use) && use.expression === callee) || (ts.isTaggedTemplateExpression(use) && use.tag === callee);
+        if (!called) return;
+      }
+      const assigned = ts.isBinaryExpression(p) && p.left === held && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && node.expression.kind === ts.SyntaxKind.ThisKeyword;
+      if (assigned && ts.isExpressionStatement(p.parent) && ts.isConstructorDeclaration(p.parent.parent.parent)) values.push(p.right);
+      else only = false;
+    });
+    const literal = only && values.length === 1 && unwrap(ts, values[0]);
+    // A getter runs on a read and could write the object; a spread or a computed key would have to be followed.
+    const own = (member) => (ts.isPropertyAssignment(member) || ts.isShorthandPropertyAssignment(member) || ts.isMethodDeclaration(member)) && !ts.isComputedPropertyName(member.name) && member.name.text !== name;
+    return Boolean(literal && ts.isObjectLiteralExpression(literal) && literal.properties.every(own));
   }
 
   // The member `a.m` or `a["m"]` reads, else null.
@@ -7624,351 +7645,6 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const access = ts.isPropertyAccessExpression(e) || (ts.isElementAccessExpression(e) && ts.isStringLiteralLike(unwrap(ts, e.argumentExpression)));
     return access ? this.calleeName(e).text : null;
-  }
-
-  // Whether `x.m`, which cannot be read, gives no member `name` to what it is spread into: `m` is a member of a class,
-  // each value the program writes for it is written down without one, and nothing else touches it. Only what stands in
-  // the text is looked at: no name, parameter or call is followed, so no answer waits on another.
-  async memberLacks(e, name) {
-    const member = this.memberRead(e);
-    if (member === null) return false;
-    // A union has a declaration for each class it may be.
-    const decls = await this.declsOf(this.calleeName(e));
-    const owns = decls.map((decl) => this.classDeclaring(decl));
-    if (owns.length === 0 || owns.includes(null)) return false;
-    this.handed ||= await this.handedFromInside();
-    if (await this.anyHanded(this.handed, owns)) return false;
-    const key = `${member} ${name}`;
-    let read = this.readMembers.get(key);
-    if (!read) this.readMembers.set(key, (read = await this.readMember(member, name)));
-    for (const [i, own] of owns.entries()) {
-      const lineage = await this.lineage(own);
-      const sealed = this.isSealed(decls[i], own);
-      // One lookup per class of the lineage: every class of a bundle may name its member alike.
-      const reaches = ({ any, cast, inside, classes, above }) =>
-        (sealed ? cast || inside.has(own) : any) || above.has(own) || above.has(null) || lineage.some((cls) => classes.has(cls)) || (lineage.includes(null) && classes.size > 0);
-      if (reaches(read.bad) || !reaches(read.given)) return false;
-    }
-    this.passed ||= await this.handedAsArguments();
-    if (await this.anyHanded(this.passed, owns)) return false;
-    this.keyed ||= await this.keyedMembers();
-    return !this.keyed.has(member);
-  }
-
-  // Whether an instance of one of `owns` is among those of `handed`.
-  async anyHanded(handed, owns) {
-    for (const own of owns) {
-      const lineage = await this.lineage(own);
-      if (handed.has(null) || lineage.some((cls) => handed.has(cls)) || (lineage.includes(null) && handed.size > 0)) return true;
-    }
-    return false;
-  }
-
-  // Whether only its own class touches the member `decl` declares: a `private` one, or a `protected` one of a class
-  // nothing extends.
-  isSealed(decl, own) {
-    const has = (kind) => decl.modifiers?.some((modifier) => modifier.kind === kind);
-    return Boolean(has(this.ts.SyntaxKind.PrivateKeyword) || (has(this.ts.SyntaxKind.ProtectedKeyword) && !this.extended.has(own) && !this.extended.has(null)));
-  }
-
-  // The classes that give `this` to what may write any member of them, with the classes they extend; null for a base
-  // that may be any class. Inside a class the text decides.
-  async handedFromInside() {
-    const handing = [];
-    for (const src of this.sourcesByPath) {
-      if (src.isTest) continue;
-      const { handing: found, extending } = this.indexed(src.sf);
-      handing.push(...found);
-      for (const cls of extending) for (const base of (await this.lineage(cls)).slice(1)) this.extended.add(base);
-    }
-    return this.lineagesOf(handing);
-  }
-
-  // As handedFromInside, the classes whose instances stand as arguments of a call that has others: outside a class the
-  // type decides. Asked once: a bundle has these by the thousand.
-  async handedAsArguments() {
-    const ts = this.ts;
-    const passed = this.sourcesByPath.flatMap((src) => (src.isTest ? [] : this.indexed(src.sf).passed));
-    const types = passed.length > 0 ? await this.checker.checker.getTypeAtLocation(passed) : [];
-    const classes = [];
-    for (const type of new Map(types.filter(Boolean).map((each) => [each.id, each])).values()) {
-      for (const each of type.isUnionType() ? await type.getTypes() : [type]) {
-        const symbol = each.flags & ts.TypeFlags.Object ? await each.getSymbol() : undefined;
-        for (const handle of symbol?.declarations || []) {
-          const decl = await handle.resolve();
-          if (decl && ts.isClassLike(decl)) classes.push(decl);
-        }
-      }
-    }
-    return this.lineagesOf(classes);
-  }
-
-  async lineagesOf(classes) {
-    const out = new Set();
-    for (const cls of classes) for (const each of await this.lineage(cls)) out.add(each);
-    return out;
-  }
-
-  // `this.m`, a value read by a key or copied and kept nowhere, `return this`, and a `const` alias used for `alias.m`
-  // give the instance to nothing.
-  keepsThis(node, cls) {
-    const ts = this.ts;
-    const K = ts.SyntaxKind;
-    const { node: c, parent: p } = parentThroughTransparent(ts, node);
-    if (ts.isPropertyAccessExpression(p) || ts.isReturnStatement(p) || ts.isForInStatement(p)) return true;
-    if (ts.isElementAccessExpression(p) && p.expression === c) {
-      return this.memberRead(p) !== null || (!this.isWriteTarget(p) && this.onlyReadsOrCopies(p));
-    }
-    if (ts.isBinaryExpression(p) && (p.operatorToken.kind === K.InKeyword || p.operatorToken.kind === K.InstanceOfKeyword)) return true;
-    if (!ts.isVariableDeclaration(p) || p.initializer !== c) return this.onlyReadsOrCopies(node);
-    if (!ts.isIdentifier(p.name) || !(p.parent.flags & ts.NodeFlags.Const)) return false;
-    let only = true;
-    walkNodes(ts, cls, (use) => {
-      if (ts.isIdentifier(use) && use !== p.name && use.text === p.name.text && !ts.isPropertyAccessExpression(use.parent)) only = false;
-    });
-    return only;
-  }
-
-  // `cls` and the program's classes it extends; null for a base that may be any of them.
-  async lineage(cls) {
-    const ts = this.ts;
-    const known = this.lineages.get(cls);
-    if (known) return known;
-    const out = [];
-    for (let at = cls; at && !out.includes(at); ) {
-      out.push(at);
-      const base = at.heritageClauses?.find((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression;
-      if (!base) break;
-      const named = ts.isIdentifier(base) || ts.isPropertyAccessExpression(base);
-      const [decl] = named ? await this.declsOf(this.calleeName(base)) : [];
-      // A global or a package's class is none of the program's.
-      if (named && (!decl || ts.isImportSpecifier(decl) || ts.isImportClause(decl) || ts.isNamespaceImport(decl))) break;
-      const held = decl && !ts.isClassLike(decl) && decl.initializer ? unwrap(ts, decl.initializer) : decl;
-      at = held && ts.isClassLike(held) ? held : null;
-      if (!at) out.push(null);
-    }
-    this.lineages.set(cls, out);
-    return out;
-  }
-
-  // The class `decl` declares a member of: a field, an accessor, a parameter property or a `this.m =`.
-  classDeclaring(decl) {
-    const ts = this.ts;
-    if (ts.isClassLike(decl.parent)) return decl.parent;
-    if (ts.isParameter(decl)) return ts.isClassLike(decl.parent.parent) ? decl.parent.parent : null;
-    const target = ts.isBinaryExpression(decl) ? unwrap(ts, decl.left) : decl;
-    const receiver = (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) && unwrap(ts, target.expression);
-    if (!receiver || receiver.kind !== ts.SyntaxKind.ThisKeyword) return null;
-    const container = this.thisContainer(receiver);
-    return container && ts.isClassLike(container.parent) ? container.parent : null;
-  }
-
-  // A file in one walk. `members`: its accesses, patterns' entries, fields, accessors and parameter properties by the
-  // member they name, and under null what takes members by no name, `[node, object]`, the node null where every value
-  // of the object is taken. `handing` and `extending`: its classes that give `this` away, and those with a base.
-  // `passed`: what stands as an argument beside others and may be an instance.
-  indexed(sf) {
-    let found = this.memberMentions.get(sf);
-    if (found) return found;
-    const ts = this.ts;
-    this.memberMentions.set(sf, (found = { members: new Map(), handing: new Set(), extending: [], passed: [] }));
-    const add = (member, entry) => {
-      if (!found.members.has(member)) found.members.set(member, []);
-      found.members.get(member).push(entry);
-    };
-    walkNodes(ts, sf, (node) => {
-      if (node.kind === ts.SyntaxKind.ThisKeyword) {
-        const cls = this.thisContainer(node)?.parent;
-        if (cls && ts.isClassLike(cls) && !found.handing.has(cls) && !this.keepsThis(node, cls)) found.handing.add(cls);
-      }
-      if (ts.isClassLike(node) && node.heritageClauses) found.extending.push(node);
-      if (ts.isCallExpression(node) && node.arguments.length > 1) {
-        for (const argument of node.arguments) {
-          const value = unwrap(ts, argument);
-          if (ts.isIdentifier(value) || ts.isPropertyAccessExpression(value) || ts.isElementAccessExpression(value) || ts.isNewExpression(value)) found.passed.push(value);
-        }
-      }
-      let member = null;
-      if (ts.isPropertyAccessExpression(node)) member = this.memberRead(node);
-      else if (ts.isElementAccessExpression(node)) {
-        member = this.memberRead(node);
-        if (member === null && !ts.isNumericLiteral(unwrap(ts, node.argumentExpression))) add(null, [node, node.expression]);
-      } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
-        const key = node.propertyName || node.name;
-        if (ts.isComputedPropertyName(key)) add(null, [null, node.parent]);
-        else member = key.text;
-      } else if ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && this.isAssignedTo(node.parent)) {
-        if (!ts.isComputedPropertyName(node.name)) member = node.name.text;
-        else if (ts.isBinaryExpression(node.parent.parent)) add(null, [null, node.parent.parent.right]);
-      } else if (ts.isPropertyDeclaration(node) || ts.isGetAccessorDeclaration(node) || (ts.isParameter(node) && node.modifiers?.length)) member = node.name.text;
-      else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
-        const callee = `${node.expression.expression.getText()}.${node.expression.name.text}`;
-        if (["Object.values", "Object.entries", "Reflect.get"].includes(callee) && node.arguments[0]) add(null, [null, node.arguments[0]]);
-      }
-      if (member !== null) add(member, node);
-    });
-    return found;
-  }
-
-  // Whether the literal `node` is assigned to, as in `({ a: x } = y)` and `for ({ a: x } of ys)`.
-  isAssignedTo(node) {
-    const ts = this.ts;
-    let c = node;
-    while (ts.isObjectLiteralExpression(c.parent) || ts.isArrayLiteralExpression(c.parent) || ts.isPropertyAssignment(c.parent) || ts.isSpreadElement(c.parent) || ts.isSpreadAssignment(c.parent)) c = c.parent;
-    const up = c.parent;
-    if (ts.isBinaryExpression(up)) return up.operatorToken.kind === ts.SyntaxKind.EqualsToken && up.left === c;
-    return (ts.isForOfStatement(up) || ts.isForInStatement(up)) && up.initializer === c;
-  }
-
-  // The declarations of the member an access or a pattern's entry reads, where the checker gives them.
-  async memberDeclarations(node, member) {
-    const ts = this.ts;
-    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-      const named = this.calleeName(node);
-      return named ? this.declsOf(named) : [];
-    }
-    if (!ts.isBindingElement(node)) return [];
-    const property = await (await this.checker.getTypeAtLocation(node.parent)).getProperty(member);
-    return property ? await property.declarationNodes() : [];
-  }
-
-  // `y = c.m = {}` names what is written a second time.
-  namedTwice(at) {
-    const held = !this.ts.isCallExpression(at) && parentThroughTransparent(this.ts, at);
-    const assignment = held && held.parent;
-    return Boolean(assignment && this.ts.isBinaryExpression(assignment) && assignment.left === held.node && !this.ts.isExpressionStatement(assignment.parent));
-  }
-
-  // Where the program gives `member` a value written down without `name` (`given`), and where it may give one with it
-  // or touches it otherwise (`bad`). Each side sums up whose member its mentions may be: `classes` those they name and
-  // `above` these with what they extend, `any` class's, and for a private field the classes `inside` which one stands
-  // unresolved and whether a receiver is `cast`.
-  async readMember(member, name) {
-    const ts = this.ts;
-    const side = () => ({ any: false, cast: false, inside: new Set(), classes: new Set(), above: new Set() });
-    const bad = side();
-    const given = side();
-    // `values`: what a write or declaration gives the member, undefined for one that is not seen.
-    const read = async (node, values) => {
-      if (await this.ofPackage(node)) return;
-      for (const value of values) {
-        const lacks = Boolean(value) && (await this.writtenDown(value, name, member));
-        const to = lacks ? given : bad;
-        const decls = await this.memberDeclarations(node, member);
-        const named = decls.map((decl) => this.classDeclaring(decl)).filter(Boolean);
-        const own = named.length > 0 ? named : [this.classDeclaring(node)].filter(Boolean);
-        for (const cls of own) {
-          to.classes.add(cls);
-          for (const each of await this.lineage(cls)) to.above.add(each);
-        }
-        if (own.length > 0) continue;
-        // Another object's member is behind a class only where the method is written onto it: the class's instance
-        // under another type.
-        if (decls.length > 0) {
-          to.any ||= this.writesOnto(node, name) || Boolean(!lacks && value && ts.isObjectLiteralExpression(unwrap(ts, value)));
-          continue;
-        }
-        to.any = true;
-        let holder = node.parent;
-        while (holder && !ts.isClassLike(holder)) holder = holder.parent;
-        if (holder) to.inside.add(holder);
-        for (let e = node.expression; isTransparent(ts, e); e = e.expression) to.cast ||= ts.isAsExpression(e) || ts.isTypeAssertionExpression(e);
-      }
-    };
-    const writes = this.memberWrites.sitesNamed(member).filter((write) => !this.memberWrites.removes(write.at));
-    const mentions = this.sourcesByPath.flatMap((src) => (src.isTest ? [] : this.indexed(src.sf).members.get(member) || []));
-    const accesses = [...writes.map((write) => write.at), ...mentions].filter((node) => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node));
-    await this.checker.prefetchSymbols(accesses.flatMap((node) => [this.calleeName(node), unwrap(ts, node.expression)]).filter((node) => node && ts.isIdentifier(node)));
-    for (const write of writes) await read(write.at, [this.namedTwice(write.at) ? undefined : write.value]);
-    for (const node of mentions) {
-      if ((ts.isPropertyDeclaration(node) || ts.isGetAccessorDeclaration(node)) && node.modifiers?.some((m) => m.kind === ts.SyntaxKind.Decorator)) {
-        // A decorator may set it.
-        await read(node, [undefined]);
-      } else if (ts.isPropertyDeclaration(node)) {
-        // A `declare`d or abstract field gets its value from what is not seen.
-        const unseen = (node.modifiers || []).some((m) => m.kind === ts.SyntaxKind.DeclareKeyword || m.kind === ts.SyntaxKind.AbstractKeyword);
-        if (node.initializer || unseen) await read(node, [node.initializer]);
-      } else if (ts.isGetAccessorDeclaration(node)) {
-        // An object literal's getter is that object's own.
-        const returns = this.returnsOf(node);
-        if (ts.isClassLike(node.parent)) await read(node, returns.length === 1 ? returns : [undefined]);
-      } else if (ts.isParameter(node) || ts.isBindingElement(node) || ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node) || !this.onlyReadsOrCopies(node, name)) {
-        await read(node, [undefined]);
-      }
-    }
-    return { bad, given };
-  }
-
-  // Whether `node` reads a member of what a package exports, which is no instance of the program's classes.
-  async ofPackage(node) {
-    const ts = this.ts;
-    if (!ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node)) return false;
-    const root = unwrap(ts, node.expression);
-    const symbol = ts.isIdentifier(root) ? await this.checker.getSymbolAtLocation(root) : undefined;
-    let decl = symbol && (await symbol.declarationNodes())[0];
-    if (decl && ts.isVariableDeclaration(decl)) {
-      const load = decl.initializer && this.memberWrites.isLoad(unwrap(ts, decl.initializer));
-      const specifier = load && this.memberWrites.loadedSpecifier(decl.initializer);
-      return Boolean(specifier && ts.isStringLiteralLike(specifier) && this.isPackageImport(specifier.text));
-    }
-    while (decl && (ts.isImportSpecifier(decl) || ts.isNamedImports(decl) || ts.isImportClause(decl) || ts.isNamespaceImport(decl))) decl = decl.parent;
-    return Boolean(decl && ts.isImportDeclaration(decl) && this.isPackageImport(decl.moduleSpecifier.text));
-  }
-
-  // Whether the mention `node` of a member writes `name`, or a key that cannot be read, onto what it holds.
-  writesOnto(node, name) {
-    const ts = this.ts;
-    const held = !ts.isCallExpression(node) && parentThroughTransparent(ts, node);
-    const p = held && held.parent;
-    if (!p) return false;
-    if (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) {
-      if (p.expression !== held.node || !this.isWriteTarget(p)) return false;
-      const key = this.memberRead(p);
-      return key === null || key === name;
-    }
-    return ts.isCallExpression(p) && p.arguments[0] === held.node && (this.isObjectAssign(p) || ["Object.defineProperty", "Object.defineProperties", "Reflect.set"].includes(calledMember(ts, p)));
-  }
-
-  // Whether `value` is written down without `name`: an object literal as a spread of it reads, or a `||` or `??` of
-  // such. Anything else, a name above all, would have to be followed.
-  async writtenDown(value, name, member) {
-    const ts = this.ts;
-    const e = unwrap(ts, value);
-    if (this.givesNothing(e)) return true;
-    const kind = ts.isBinaryExpression(e) && e.operatorToken.kind;
-    if (kind === ts.SyntaxKind.BarBarToken || kind === ts.SyntaxKind.QuestionQuestionToken) {
-      return (await this.writtenDown(e.left, name, member)) && (await this.writtenDown(e.right, name, member));
-    }
-    if (!ts.isObjectLiteralExpression(e)) return false;
-    const outer = this.judging;
-    this.judging = member;
-    try {
-      return !(await this.spreadMayDefine(e, name, new Map(), 0));
-    } finally {
-      this.judging = outer;
-    }
-  }
-
-  // Whether the mention `node` of a member only spreads or copies what it holds, reads a member of that, compares or
-  // tests it, or is the target of a write, whose value is judged by itself. With `name`, a write of another member of
-  // what it holds counts too: it sets no `name`.
-  onlyReadsOrCopies(node, name) {
-    const ts = this.ts;
-    const K = ts.SyntaxKind;
-    let c = node;
-    while (givesValue(ts, c.parent, c) && c.parent.operatorToken?.kind !== K.EqualsToken) c = c.parent;
-    const p = c.parent;
-    if (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) {
-      const other = name !== undefined && ts.isPropertyAccessExpression(p) && p.name.text !== name;
-      return p.expression === c && (!this.isWriteTarget(p) || other) && !(ts.isCallExpression(p.parent) && p.parent.expression === p);
-    }
-    const compares = [K.EqualsEqualsToken, K.EqualsEqualsEqualsToken, K.ExclamationEqualsToken, K.ExclamationEqualsEqualsToken];
-    if (ts.isBinaryExpression(p)) return p.left === c || compares.includes(p.operatorToken.kind);
-    // `Object.assign` writes its first argument and copies the rest.
-    if (ts.isCallExpression(p)) return this.isObjectAssign(p) && p.arguments.indexOf(c) > 0;
-    if (ts.isPrefixUnaryExpression(p)) return p.operator === K.ExclamationToken;
-    if (ts.isConditionalExpression(p)) return p.condition === c;
-    return [K.SpreadAssignment, K.SpreadElement, K.DeleteExpression, K.TypeOfExpression, K.IfStatement].includes(p.kind);
   }
 
   // Whether a write under a key that cannot be read (`o[k] = v`) may replace the member `e` reads on an object the
@@ -7981,26 +7657,6 @@ class RoutesAnalyzer {
       }
     }
     return false;
-  }
-
-  // Every member of the types written under a key that cannot be read, copied onto by `Object.assign`, or taken from by
-  // such a key and not only read: a class's instance is no holder, so these are found by its type. Asked once: a bundle
-  // has them by the thousand.
-  async keyedMembers() {
-    const made = this.memberWrites.sitesNamed(null).filter((write) => !this.memberWrites.removes(write.at));
-    const targets = made.map((write) => unwrap(this.ts, write.object));
-    for (const src of this.sourcesByPath) {
-      if (src.isTest) continue;
-      for (const [node, object] of this.indexed(src.sf).members.get(null) || []) {
-        if (!node || !this.onlyReadsOrCopies(node)) targets.push(unwrap(this.ts, object));
-      }
-    }
-    const types = targets.length > 0 ? await this.checker.checker.getTypeAtLocation(targets) : [];
-    const members = new Set();
-    for (const type of new Map(types.filter(Boolean).map((each) => [each.id, each])).values()) {
-      for (const property of await type.getProperties()) members.add(property.name);
-    }
-    return members;
   }
 
   // What `e` reads of what a parameter bound in `env` is given: { object, env, name, fallback } of the member it is,
