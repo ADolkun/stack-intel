@@ -40,8 +40,12 @@ const {
 const DEFAULT_LIMITS = { max_url_variants: 16, max_eval_depth: 32 };
 const RAW_MAX = 300;
 const HOOK_NAME_RE = /^use[A-Z0-9]/;
-// How many copies and branches of an init, or calls around a method, are followed.
+// How far a reader of one value goes through its branches and names, or calls around a method; the walk over an init's
+// copies has MAX_COPY_LINKS.
 const MAX_COPY_HOPS = 8;
+// The links of an init's copy walk, each a copy or a name handed on: far past what people write, and on every way
+// round the walk's recursion, so it bounds the stack too.
+const MAX_COPY_LINKS = 64;
 const HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"]);
 const CLIENT_KINDS = ["call", "options", "instance", "global", "method"];
 // The members of an `instance` client that make a request, each to the method it
@@ -362,8 +366,9 @@ class RoutesAnalyzer {
     this.keyReads = []; // the open readings, in the order they began
     this.keyReader = null; // the reading that is evaluating now
     this.initUseCache = new Map(); // client spec -> initUses; holds only for the clients known when it was read
-    // Of boundedInit's walk, else null: `steps` read, `deep` (it met a copy it does not follow), `made` (declaration ->
-    // what perVariable kept of it) and `met`, the variables and helpers it came to while their values were being read.
+    // Of boundedInit's walk, else null: `steps` read, `deepest` (the most links it has been asked to follow since
+    // perVariable last reset it), `deep` (that was more than it follows), `made` (declaration -> what perVariable kept
+    // of it) and `met`, the variables and helpers it came to while their values were being read.
     this.initWalk = null;
     this.otherInits = new WeakMap(); // declaration of an init -> what mayBeOther and truthyWhenGiven answered
     this.assignments = new WeakMap(); // declaration of a variable -> assignmentsOf
@@ -4563,7 +4568,7 @@ class RoutesAnalyzer {
   // it left unread may have done anything to the method, for every caller.
   async boundedInit(walk, cut) {
     const outer = this.initWalk;
-    this.initWalk = { steps: 0, deep: false, made: new Map(), met: [] };
+    this.initWalk = { steps: 0, deepest: 0, deep: false, made: new Map(), met: [] };
     try {
       const read = await walk();
       return this.initWalk.deep || this.initWalk.steps > MAX_INIT_STEPS ? cut(read) : read;
@@ -4674,12 +4679,19 @@ class RoutesAnalyzer {
     return this.initWalk !== null && ++this.initWalk.steps > MAX_INIT_STEPS;
   }
 
-  // Whether `depth` is more hops than a copy is followed through. null from such a reading would say the value is no
+  // Whether `depth` is more links than a copy is followed through. null from such a reading would say the value is no
   // copy, so boundedInit's walk is marked and cuts its answer.
   tooDeep(depth) {
-    if (depth <= MAX_COPY_HOPS) return false;
-    if (this.initWalk) this.initWalk.deep = true;
+    const walk = this.initWalk;
+    if (walk) walk.deepest = Math.max(walk.deepest, depth);
+    if (depth <= MAX_COPY_LINKS) return false;
+    if (walk) walk.deep = true;
     return true;
+  }
+
+  // The links followed once a variable gives `value`: a name handed on is one, and what copies counts where it is read.
+  handedLinks(value, depth) {
+    return this.ts.isIdentifier(this.unawaited(value)) ? depth + 1 : depth;
   }
 
   // Notes that the walk came to a variable or helper whose values are being read, or began to read one's.
@@ -4690,19 +4702,26 @@ class RoutesAnalyzer {
   // What `read` makes of the variable `d`, kept for the walk over a client: a variable assigned many times from another
   // is otherwise read once for every path to it. `seen`: the variables and helpers whose values are being read on the
   // way here. A reading that met one of those, or a question open before it, holds only here, and a kept one is taken
-  // only where nothing it read is on the way. null where the reading is, or where the walk has read too much.
-  async perVariable(d, key, seen, read) {
+  // only where nothing it read is on the way. `depth`: the links followed to `d`; a kept reading counts those it went
+  // on from there, so the bound does not depend on which way to `d` was read first. null where the reading is, or where
+  // the walk has read too much.
+  async perVariable(d, key, seen, depth, read) {
     const walk = this.initWalk;
     if (!walk) return read();
     let byKey = walk.made.get(d);
     if (!byKey) walk.made.set(d, (byKey = new Map()));
     let kept = byKey.get(key);
     const onTheWay = (entry) => entry.read.some((x) => seen.has(x));
-    if (kept && !onTheWay(kept)) walk.met.push(...kept.read);
-    else {
+    if (kept && !onTheWay(kept)) {
+      walk.met.push(...kept.read);
+      if (this.tooDeep(depth + kept.links)) return null;
+    } else {
       const start = walk.met.length;
+      const deepest = walk.deepest;
+      walk.deepest = depth;
       const [made, rests] = await this.restingOnOpen(read);
-      kept = { made, read: [...new Set([d, ...walk.met.slice(start)])] };
+      kept = { made, read: [...new Set([d, ...walk.met.slice(start)])], links: walk.deepest - depth };
+      walk.deepest = Math.max(deepest, walk.deepest);
       if (!rests && !onTheWay(kept)) byKey.set(key, kept);
     }
     const { made } = kept;
@@ -4766,8 +4785,8 @@ class RoutesAnalyzer {
   // assigned again, any value assigned to it. null when one of them cannot be read, and for a write under a key that
   // cannot be.
   async localInit(d, k, names, depth) {
-    const key = `local ${k.pos} ${k.getSourceFile().fileName} ${names.property} ${names.named} ${depth}`;
-    return this.perVariable(d, key, new Set(), () => this.readLocalInit(d, k, names, depth));
+    const key = `local ${k.pos} ${k.getSourceFile().fileName} ${names.property} ${names.named}`;
+    return this.perVariable(d, key, new Set(), depth, () => this.readLocalInit(d, k, names, depth));
   }
 
   async readLocalInit(d, k, names, depth) {
@@ -4777,7 +4796,7 @@ class RoutesAnalyzer {
     if (assigned.length > 0) {
       const out = { holders: [], sets: [] };
       for (const { at, value } of [...(d.initializer ? [{ at: d, value: d.initializer }] : []), ...assigned]) {
-        const made = value && (await this.writtenInit(value, k, names, depth + 1));
+        const made = value && (await this.writtenInit(value, k, names, this.handedLinks(value, depth)));
         if (!made) return null;
         const reached = this.within(made, await this.reachedWhen(at, k.parent, k, names.property));
         out.holders.push(...reached.holders);
@@ -4786,7 +4805,7 @@ class RoutesAnalyzer {
       return { holders: [...new Set(out.holders)], sets: out.sets };
     }
     if (!d.initializer) return null;
-    const made = await this.writtenInit(d.initializer, k, names, depth + 1);
+    const made = await this.writtenInit(d.initializer, k, names, this.handedLinks(d.initializer, depth));
     const literal = unwrap(ts, d.initializer);
     if (!made || !ts.isObjectLiteralExpression(literal)) return made;
     const writes = [];
@@ -5457,8 +5476,9 @@ class RoutesAnalyzer {
       const assigns = n && ts.isBinaryExpression(n) && n.left === c.node && [K.EqualsToken, K.BarBarEqualsToken, K.QuestionQuestionEqualsToken, K.AmpersandAmpersandEqualsToken].includes(n.operatorToken.kind);
       if (!assigns) continue;
       if (this.outOfInitSteps()) break;
-      const made = await this.initCopy(n.right, k, property, depth + 1, seen);
-      const sets = (made || (await this.otherInit(n.right, k, property, depth, seen))).sets;
+      const links = this.handedLinks(n.right, depth);
+      const made = await this.initCopy(n.right, k, property, links, seen);
+      const sets = (made || (await this.otherInit(n.right, k, property, links, seen))).sets;
       // `init = init || {…}` is what a caller that gives no init gets, as an assignment under `if (!init)` is.
       const where = this.fillOf(id).fill ? { absent: true, fill: false, needs: [] } : await this.reachedWhen(n, k.parent, k, property);
       out.sets.push(...this.within({ holders: [], sets }, where).sets);
@@ -5732,8 +5752,8 @@ class RoutesAnalyzer {
           this.meets(d);
           return null;
         }
-        const key = `copy ${k.pos} ${k.getSourceFile().fileName} ${property} ${depth}`;
-        const made = await this.perVariable(d, key, seen, () => this.variableCopy(d, k, property, depth, seen));
+        const key = `copy ${k.pos} ${k.getSourceFile().fileName} ${property}`;
+        const made = await this.perVariable(d, key, seen, depth, () => this.variableCopy(d, k, property, depth, seen));
         return made && { holders: [...made.holders, ...(await this.memberWrites.holdersOf(e))], sets: made.sets };
       }
     }
@@ -5746,7 +5766,7 @@ class RoutesAnalyzer {
   async variableCopy(d, k, property, depth, seen) {
     seen.add(d);
     this.meets(d);
-    const made = d.initializer ? await this.initCopy(d.initializer, k, property, depth + 1, seen) : null;
+    const made = d.initializer ? await this.initCopy(d.initializer, k, property, this.handedLinks(d.initializer, depth), seen) : null;
     const later = await this.assignedInit(d, k, property, depth, seen);
     seen.delete(d);
     if (!made && !later.copies) return null;

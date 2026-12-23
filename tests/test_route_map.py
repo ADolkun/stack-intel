@@ -9614,10 +9614,12 @@ CHANGED_UNDER_COPIES = {
         f"  return fetch(url, {_wrapped(n, "{ method: 'DELETE' }", '(url ? {} : {{}})')});\n"
     ),
     "spreads": lambda n: f"  return fetch(url, {_wrapped(n, _DELETED, '{{ ...{} }}')});\n",
+    "object-assign": lambda n: f"  return fetch(url, {_wrapped(n, _DELETED, 'Object.assign({{}}, {})')});\n",
 }
 
 
-@pytest.mark.parametrize("steps", [2, 12])
+# 70 is past the bound on copies.
+@pytest.mark.parametrize("steps", [2, 30, 70])
 @pytest.mark.parametrize("body", CHANGED_UNDER_COPIES.values(), ids=CHANGED_UNDER_COPIES)
 def test_a_method_changed_under_many_copies_is_not_the_callers(
     scan_tree, body: Callable[[int], str], steps: int
@@ -9630,33 +9632,173 @@ def test_a_method_changed_under_many_copies_is_not_the_callers(
     assert ("frontend/app.js", 2) in [(p.file, p.line) for p in scan.kinds("unresolved_http_method")]
 
 
-# What a client declares to pass its init on through `steps` steps, what it then requests with, and the rows.
+def _linked(name: str, count: int, first: str, step: str) -> str:
+    """`{name}0` given `first`, and each of the next `count` variables the one before as `step` writes it."""
+    return f"  const {name}0 = {first};\n" + "".join(
+        f"  const {name}{i} = {step.format(f'{name}{i - 1}')};\n" for i in range(1, count + 1)
+    )
+
+
+def _copied(count: int, step: str = "{{ ...{} }}") -> str:
+    """A body that requests with the last of `count` variables, each a copy of the one before and the first of the init."""
+    return _linked("v", count - 1, step.format("init"), step) + f"  return fetch(url, v{count - 1});\n"
+
+
+def _passed(value: str) -> str:
+    return f"  return fetch(url, {value});\n"
+
+
+def _on_two_chains(shared: int, on_top: int, first: str, second: str) -> str:
+    """A body that spreads the end of one chain of copies and the end of a chain that goes on from it."""
+    return (
+        _linked("s", shared, "{ ...init }", "{{ ...{} }}")
+        + _linked("t", on_top, f"{{ ...s{shared} }}", "{{ ...{} }}")
+        + _passed(f"{{ ...{first}, ...{second} }}")
+    )
+
+
+def _presets(count: int, second: int, first: str) -> str:
+    """`count` variables after `d0`, which is `first`, each spreading the one before and the one `second` before it."""
+    lines = f"  const d0 = {first};\n"
+    for i in range(1, count + 1):
+        spreads = ", ".join(f"...d{i - back}" for back in sorted({1, min(second, i)}))
+        lines += f"  const d{i} = {{ {spreads} }};\n"
+    return lines
+
+
+_PRESETS = (
+    "  const base = { cache: 'no-store' };\n"
+    "  const json = { ...base, headers: {} };\n"
+    "  const authed = { ...json };\n"
+    "  const sent = { ...authed };\n"
+    "  const traced = { ...sent };\n"
+)
+_SPREAD = "{{ ...{} }}"
+_ASSIGN = "Object.assign({{}}, {})"
+
+# A client's body that passes its caller's method on.
 PASSED_ON = {
-    "names": (
-        lambda steps: "  const v0 = init;\n" + "".join(f"  const v{i} = v{i - 1};\n" for i in range(1, steps + 1)),
-        lambda steps: f"v{steps}",
-        40,
-        ["PUT /p", "GET /q"],
+    "four-unrelated-presets": _PRESETS + _passed("{ ...traced, ...init }"),
+    "names": _linked("v", 200, "init", "{}") + _passed("v200"),
+    "names-assigned-again": "".join(f"  let v{i};\n  v{i} = {f'v{i - 1}' if i else 'init'};\n" for i in range(60))
+    + _passed("v59"),
+    "spreads-to-the-bound": _passed(_wrapped(64, "init", _SPREAD)),
+    "spread-variables": _copied(60),
+    "object-assigns": _passed(_wrapped(64, "init", _ASSIGN)),
+    "object-assign-variables": _copied(60, _ASSIGN),
+    "helper-calls": "  const copy = (o) => ({ ...o });\n" + _passed(_wrapped(60, "init", "copy({})")),
+    "choices": _passed(_wrapped(60, "init", "(url ? {} : init)")),
+    "two-chains-within-the-bound": _on_two_chains(20, 20, "s20", "t20"),
+    "a-fan": _presets(60, 2, "{ ...init }") + _passed("d60"),
+}
+# The same past the bound on copies, which is counted along the longest way whichever of the two is spread first.
+PAST_THE_BOUND = {
+    "spreads": _passed(_wrapped(65, "init", _SPREAD)),
+    "spread-variables": _copied(70),
+    "object-assigns": _passed(_wrapped(65, "init", _ASSIGN)),
+    "object-assign-variables": _copied(70, _ASSIGN),
+    "two-chains-short-first": _on_two_chains(40, 30, "s40", "t30"),
+    "two-chains-long-first": _on_two_chains(40, 30, "t30", "s40"),
+}
+CALLERS_ROWS = ["PUT /p", "GET /q"]
+NOT_READ_ROWS = ["UNKNOWN /p", "UNKNOWN /q"]
+
+
+def _client_of_kind(kind: str, body: str) -> tuple[dict[str, str], FrontendConfig]:
+    """A client of `kind` with `body`, and a call of it that names `PUT` and one that names no method."""
+    spec = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    client = f"export function api(url, init) {{\n{body}}}\n"
+    calls = "import { api } from './lib/api.js';\napi('/p', { method: 'PUT' });\napi('/q');\n"
+    if kind == "method":
+        spec = replace(spec, kind="method", export="Api", member="request")
+        client = f"export class Api {{\n  request(url, init) {{\n{body}  }}\n}}\n"
+        calls = (
+            "import { Api } from './lib/api.js';\nconst api = new Api();\n"
+            "api.request('/p', { method: 'PUT' });\napi.request('/q');\n"
+        )
+    elif kind == "options":
+        spec = ClientSpec(
+            kind="options",
+            module="frontend/lib/api.js",
+            export="api",
+            options_arg=0,
+            url_property="url",
+            method_property="method",
+        )
+        client = f"export function api(init) {{\n  const url = init.url;\n{body}}}\n"
+        calls = "import { api } from './lib/api.js';\napi({ url: '/p', method: 'PUT' });\napi({ url: '/q' });\n"
+    return js_tree(**{"lib/api.js": client, "app.js": calls}), replace(JS_FRONTEND, clients=(FETCH_SPEC, spec))
+
+
+def _assert_method_rows(scan: Scan, rows: list[str]) -> None:
+    assert [f"{call['method']} {render(url)}" for call in scan.calls for url in call["urls"]] == rows
+    assert bool(scan.kinds("unresolved_http_method")) is (rows == NOT_READ_ROWS)
+
+
+@pytest.mark.parametrize(
+    ("body", "rows"),
+    [(body, CALLERS_ROWS) for body in PASSED_ON.values()] + [(body, NOT_READ_ROWS) for body in PAST_THE_BOUND.values()],
+    ids=[*PASSED_ON, *(f"past-the-bound-{name}" for name in PAST_THE_BOUND)],
+)
+def test_a_method_passed_on_is_the_callers_up_to_the_bound(scan_tree, body: str, rows: list[str]) -> None:
+    _assert_method_rows(scan_tree(*_client_of_kind("call", body)), rows)
+
+
+KIND_BODIES = {
+    "four-unrelated-presets": (PASSED_ON["four-unrelated-presets"], CALLERS_ROWS),
+    "object-assign-variables": (_copied(30, _ASSIGN), CALLERS_ROWS),
+    "changed-under-copies": (
+        _linked("v", 30, _DELETED, _SPREAD) + _passed("v30"),
+        NOT_READ_ROWS,
     ),
-    "spreads": (lambda steps: "", lambda steps: _wrapped(steps, "init", "{{ ...{} }}"), 8, ["PUT /p", "GET /q"]),
-    "spreads-past-the-bound": (
-        lambda steps: "",
-        lambda steps: _wrapped(steps, "init", "{{ ...{} }}"),
-        9,
-        ["UNKNOWN /p", "UNKNOWN /q"],
-    ),
+    "past-the-bound": (PAST_THE_BOUND["spread-variables"], NOT_READ_ROWS),
 }
 
 
-@pytest.mark.parametrize(("declared", "passed", "steps", "rows"), PASSED_ON.values(), ids=PASSED_ON)
-def test_a_method_passed_on_is_the_callers_up_to_the_bound(
-    scan_tree, declared: Callable[[int], str], passed: Callable[[int], str], steps: int, rows: list[str]
+@pytest.mark.parametrize("kind", ["method", "options"])
+@pytest.mark.parametrize(("body", "rows"), KIND_BODIES.values(), ids=KIND_BODIES)
+def test_the_bound_on_copies_holds_for_every_kind_of_client(scan_tree, kind: str, body: str, rows: list[str]) -> None:
+    _assert_method_rows(scan_tree(*_client_of_kind(kind, body)), rows)
+
+
+# The presets (`count` after the first, each naming the one `second` before it as well as the one before), the value the
+# request is made with, and the method of the call that names `PUT`.
+COPY_SHAPES = {
+    "a-chain-of-the-init": (60, 1, "{ ...init }", "d60", "PUT"),
+    "a-fan-of-the-init": (60, 2, "{ ...init }", "d60", "PUT"),
+    "a-fan-of-presets": (60, 2, "{ a: 1 }", "{ ...d60, ...init }", "PUT"),
+    "a-chain-far-past-the-bound": (2000, 1, "{ ...init }", "d2000", "UNKNOWN"),
+}
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize(("count", "second", "first", "passed", "method"), COPY_SHAPES.values(), ids=COPY_SHAPES)
+def test_following_copies_costs_what_the_client_does(
+    typescript_toolchain: ts_bridge.Toolchain,
+    tmp_path: Path,
+    count: int,
+    second: int,
+    first: str,
+    passed: str,
+    method: str,
 ) -> None:
-    client = f"export function api(url, init) {{\n{declared(steps)}  return fetch(url, {passed(steps)});\n}}\n"
-    calls = "import { api } from './lib/api.js';\napi('/p', { method: 'PUT' });\napi('/q');\n"
-    scan = scan_tree(js_tree(**{"lib/api.js": client, "app.js": calls}), API_JS_FRONTEND)
-    assert [f"{call['method']} {render(url)}" for call in scan.calls for url in call["urls"]] == rows
-    assert bool(scan.kinds("unresolved_http_method")) is (rows[0] == "UNKNOWN /p")
+    def written(name: str, declarations: str, value: str, expected: str) -> tuple[Path, str]:
+        tree, _ = _client_of_kind("call", declarations + _passed(value))
+        write_tree(tmp_path / name, tree)
+        return tmp_path / name, expected
+
+    def scan(case: tuple[Path, str]) -> None:
+        repo, expected = case
+        result = route_map.scan_frontend(repo, API_JS_FRONTEND, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert not [p for p in result.problems if p.kind == "analysis_failed"]
+        rows = {render(url): call["method"] for call in result.calls for url in call["urls"]}
+        assert rows["/p"] == expected
+
+    # As many declarations, none of which names another.
+    flat = "".join(f"  const d{i} = {{ ...init }};\n" for i in range(count + 1))
+    hard = written("hard", _presets(count, second, first), passed, method)
+    assert_child_costs_like(hard, written("easy", flat, f"d{count}", "PUT"), scan, max_ratio=3.0)
 
 
 # What a client gives a variable that it tests for what it holds, which asks whether the variable is the init.
