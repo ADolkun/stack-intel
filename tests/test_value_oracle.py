@@ -403,6 +403,11 @@ MADE_CLIENTS = {
         "madeOptionsPut": MAKER.format(
             name="NAME", params="options", init="{ ...init, ...options.init }", args='{ init: { method: "PUT" } }'
         ),
+        # Two clients of one maker, each read with what it is made with.
+        "madeTwice": MAKER.format(
+            name="NAME", params="defaults = {}", init="{ ...defaults, ...init }", args='{ credentials: "include" }'
+        )
+        + 'export const forced = createClient({ method: "PUT" });\n',
         "madeNamed": (
             'function createClient() {\n  async function request(url, init) {\n    return fetch(url, { ...init, method: "PUT" });\n'
             "  }\n  return request;\n}\nexport const NAME = createClient();\n"
@@ -1351,7 +1356,10 @@ UNCHANGED |= {
     *product(("dropAfterDefault", "dropAfterDefaultAnd", "dropAfterDefaultAssigned"), ("headers", "none", "body"))
 }
 UNCHANGED |= {
-    *product(("madeCachedPass", "madeIifePass", "madeDefaults", "madeOptions"), ("headers", "method", "none", "body"))
+    *product(
+        ("madeCachedPass", "madeIifePass", "madeDefaults", "madeOptions", "madeTwice"),
+        ("headers", "method", "none", "body"),
+    )
 }
 UNCHANGED |= {*product((*ORDINARY, "ordClass", "ordInstance"), ("headers", "method", "none", "body"))}
 # Its method for a body is `POST`, which no caller's row states.
