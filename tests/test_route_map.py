@@ -7037,7 +7037,7 @@ METHOD_WRITES = {
 OTHER_WRITES = {
     "untouched": "",
     # Taking a member from an object that gives none leaves the default.
-    "deleted": "delete opts.method;",
+    "deleted-method": "delete opts.method;",
     "reflect-delete": 'Reflect.deleteProperty(opts, "method");',
     "headers": "opts.headers = {};",
     "body": 'opts.body = "x";',
