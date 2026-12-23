@@ -317,6 +317,93 @@ SPREAD_UNCHANGED = (
 ASYNC_SPREADS = ("spreadAwaited",)
 CHANGING_CLIENTS |= SPREAD_CLIENTS
 CHANGING_CLIENTS |= BUILT_CLIENTS
+# A client that fills, recases or replaces the method of the init before it tests it, or writes it under a test of it.
+_FORCED = '  if (init?.method === "GET") return fetch(url, { ...init, method: "POST" });\n  return fetch(url, init);'
+FILLED_CLIENTS = {
+    name: f"  init = init || {{}};\n{write}\n{_FORCED}"
+    for name, write in {
+        "rwNullish": '  init.method ??= "GET";',
+        "rwOr": '  init.method ||= "GET";',
+        "rwIfNone": '  if (!init.method) init.method = "GET";',
+        "rwTernary": '  init.method = init.method ? init.method : "GET";',
+        "rwAssigned": '  init = { method: "GET", ...init };',
+        "rwCopyHelper": "  init = withGet(init);",
+        "rwFillHelper": "  fillGet(init);",
+    }.items()
+}
+REWRITTEN_CLIENTS = FILLED_CLIENTS | {
+    "rwRecased": f'  init = init || {{}};\n  init.method = (init.method || "GET").toUpperCase();\n{_FORCED}',
+    "rwAssignedOn": f'  init = init || {{}};\n  Object.assign(init, {{ method: init.method || "GET" }});\n{_FORCED}',
+    "rwUpper": (
+        "  init = init || {};\n  init.method = init.method?.toUpperCase();\n"
+        '  if (init.method === "PATCH") return fetch(url, { ...init, method: "POST" });\n  return fetch(url, init);'
+    ),
+    "rwMaybe": (
+        '  init = init || {};\n  if (init.headers) init.method = "PUT";\n'
+        '  if (init.method === "PUT") return fetch(url, { method: "POST" });\n  return fetch(url, init);'
+    ),
+    "rwListGrown": (
+        '  if (grown.includes(init?.method)) return fetch(url, { ...init, method: "PUT" });\n  return fetch(url, init);'
+    ),
+    # The write itself stands under a test of the method.
+    "rwUnder": '  if (init?.method === "DELETE") init.method = "POST";\n  return fetch(url, init);',
+    "rwUnderNested": '  if (init?.method) {\n    if (init.method === "DELETE") init.method = "POST";\n  }\n  return fetch(url, init);',
+    "rwUnderSwitch": '  switch (init?.method) {\n    case "DELETE":\n      init.method = "POST";\n  }\n  return fetch(url, init);',
+    "rwUnderAnd": '  init?.method === "DELETE" && (init = { ...init, method: "POST" });\n  return fetch(url, init);',
+    "rwUnderOr": '  init?.method !== "DELETE" || (init = { ...init, method: "POST" });\n  return fetch(url, init);',
+    # Two clients: the inner one tests what the outer one passes it.
+    "rwInner": _FORCED,
+    "rwInnerPut": '  if (init?.method === "PUT") return fetch(url, { method: "DELETE" });\n  return fetch(url, init);',
+    "rwPassFill": '  return rwInner(url, { ...init, method: init?.method || "GET" });',
+    "rwPassUnder": '  return rwInner(url, { method: "GET", ...init });',
+    "rwPassWritten": '  init = init || {};\n  init.method ||= "GET";\n  return rwInner(url, init);',
+    "rwPassCopy": '  const o = { ...init };\n  o.method ||= "GET";\n  return rwInner(url, o);',
+    "rwPassRest": '  const { method = "GET", ...rest } = init || {};\n  return rwInner(url, { ...rest, method });',
+    "rwPassHelper": "  return rwInner(url, withGet(init));",
+    "rwPassLiteral": '  return rwInnerPut(url, { method: "PUT" });',
+    "rwPassSame": "  return rwInner(url, init);",
+}
+CHANGING_CLIENTS |= REWRITTEN_CLIENTS
+REWRITTEN_HEADS = (
+    'const withGet = (o) => ({ method: "GET", ...o });\n'
+    'const fillGet = (o) => {\n  o.method = o.method || "GET";\n};\n'
+    'const grown = ["HEAD"];\ngrown.push("GET");\n'
+    + "".join(f'import {{ {name} }} from "./{name}.js";\n' for name in ("rwInner", "rwInnerPut"))
+)
+# Conditions on the init as applications write them: inline, held in a `const`, as an early return. Each client writes a
+# method only for some caller, so the callers it leaves alone keep their row.
+_SENT = "  return fetch(url, o);"
+_POSTED = 'return fetch(url, { ...o, method: "POST" });'
+_PICK = '  const { body, json, method, ...others } = init || {};\n  const c = { method: body || json ? "POST" : "GET", ...others };\n'
+READ_CLIENTS = {
+    name: f"  const o = init || {{}};\n{lines}"
+    for name, lines in {
+        "rdHasBody": f"  if (o.body !== undefined) {_POSTED}\n{_SENT}",
+        "rdHasBodyConst": f"  const has = o.body !== undefined;\n  if (has) {_POSTED}\n{_SENT}",
+        "rdHasBodyEarly": f"  if (o.body === undefined) return fetch(url, o);\n  {_POSTED}",
+        "rdForm": f"  if (o.body instanceof FormData) {_POSTED}\n{_SENT}",
+        "rdFormConst": f"  const isForm = o.body instanceof FormData;\n  if (isForm) {_POSTED}\n{_SENT}",
+        "rdFormEarly": f"  if (!(o.body instanceof FormData)) return fetch(url, o);\n  {_POSTED}",
+        "rdIn": f'  if ("body" in o) {_POSTED}\n{_SENT}',
+        "rdInConst": f'  const has = "body" in o;\n  if (has) {_POSTED}\n{_SENT}',
+        "rdTypeof": f'  if (typeof o.body === "string") {_POSTED}\n{_SENT}',
+        "rdAll": f"  const has = o.body !== undefined && o.method === undefined;\n  if (has) {_POSTED}\n{_SENT}",
+        "rdNotNot": f"  const has = !!o.body;\n  if (has) {_POSTED}\n{_SENT}",
+        "rdRenamed": f"  const opts = o;\n  if (opts.body) {_POSTED}\n{_SENT}",
+        "rdWriteBody": f'  if (o.body) {{\n    o.method = "POST";\n    o.body = "x";\n  }}\n{_SENT}',
+    }.items()
+}
+READ_CLIENTS |= {
+    "rdCopied": f"  const o = {{ ...init }};\n  if (o.body) {_POSTED}\n{_SENT}",
+    "rdCopyWritten": '  const c = { ...init };\n  if (init?.json) c.method = "POST";\n  return fetch(url, c);',
+    # The client's own `body` is written only for a caller that passes one.
+    "rdPick": _PICK + "  if (body) c.body = JSON.stringify(body);\n  return fetch(url, c);",
+    "rdPickBlock": _PICK
+    + "  if (body) {\n    c.headers = {};\n    c.body = JSON.stringify(body);\n  }\n  return fetch(url, c);",
+    "rdPickConst": _PICK + "  const has = body !== undefined;\n  if (has) c.body = body;\n  return fetch(url, c);",
+    "rdPickAnd": _PICK + "  body && (c.body = body);\n  return fetch(url, c);",
+}
+CHANGING_CLIENTS |= READ_CLIENTS
 # The requests beside a client's own, which no caller's row states.
 ASIDE = {name: frozenset({"HEAD"}) for name in ("probeCopy", "probeNew", "probeChecked", "optProbe")}
 FORCE = 'const force = (o) => {\n  o.method = "PUT";\n};\n'
@@ -343,6 +430,11 @@ CLIENT_HEADS = {
     "passRemade": "const same = (o) => ({ method: o?.method, headers: o?.headers });\n",
 }
 CLIENT_HEADS |= dict.fromkeys(SPREAD_CLIENTS, SPREAD_HEAD)
+# An inner client imports neither inner one.
+CLIENT_HEADS |= {
+    name: REWRITTEN_HEADS.split("import ")[0] if name.startswith("rwInner") else REWRITTEN_HEADS
+    for name in REWRITTEN_CLIENTS
+}
 AUTHED = (
     'const token = async () => "t";\n'
     "async function authed(o = {}) {\n  return { ...o, headers: { ...o.headers, a: await token() } };\n}\n"
@@ -438,7 +530,24 @@ AUTH_HEADERS = 'const authHeaders = async () => ({ a: "1" });\n'
 WITH_AUTH = (
     "async function withAuth(o = {}) {\n  return { ...o, headers: { ...o.headers, ...(await authHeaders()) } };\n}\n"
 )
+_MUTATES = '  return fetch(url, { ...o, headers: { ...o.headers, a: "1" } });'
+_PLAIN = "  return fetch(url, o);"
+_SPELLED = {
+    "ordMutating": f'  if (o.method && o.method !== "GET") {_MUTATES.strip()}\n{_PLAIN}',
+    "ordMutatingConst": f'  const mutating = o.method && o.method !== "GET";\n  if (mutating) {_MUTATES.strip()}\n{_PLAIN}',
+    "ordMutatingEarly": f'  if (!o.method || o.method === "GET") {{\n  {_PLAIN}\n  }}\n{_MUTATES}',
+    "ordForm": '  return fetch(url, { ...o, headers: o.body instanceof FormData ? o.headers : { ...o.headers, a: "1" } });',
+    "ordFormConst": (
+        "  const isForm = o.body instanceof FormData;\n"
+        '  return fetch(url, { ...o, headers: isForm ? o.headers : { ...o.headers, a: "1" } });'
+    ),
+    "ordFormEarly": f"  if (o.body instanceof FormData) return fetch(url, o);\n{_MUTATES}",
+    "ordIsGet": f'  if (o.method === "GET") return fetch(url);\n{_PLAIN}',
+    "ordIsGetConst": f'  const isGet = o.method === "GET";\n  if (isGet) return fetch(url);\n{_PLAIN}',
+    "ordIsGetNot": '  const isGet = o.method === "GET";\n  if (!isGet) return fetch(url, o);\n  return fetch(url);',
+}
 ORDINARY = {
+    **{name: _wrapper(name, f"  const o = init || {{}};\n{body}") for name, body in _SPELLED.items()},
     "ordBearer": _wrapper(
         "ordBearer",
         "  return fetch(url, { ...init, headers: { ...init?.headers, Authorization: `Bearer ${token()}` } });",
@@ -1233,6 +1342,7 @@ NO_INIT = (
     *SPREAD_CLIENTS,
 )
 CLIENT_CALLERS = {"headers": "{ headers: {} }", "method": '{ method: "DELETE" }'}
+REWRITTEN_CALLERS = CLIENT_CALLERS | {"none": None, "get": '{ method: "get" }', "patch": '{ method: "PATCH" }'}
 # The calls whose row must stay exact: the client passes what the caller gives.
 UNCHANGED = {
     *product(
@@ -1335,6 +1445,13 @@ def _client_calls() -> list[Case]:
         callers = {**CLIENT_CALLERS, **({"none": None} if name in NO_INIT else {})}
         if name in BUILT_CLIENTS:
             callers["body"] = '{ body: "{}" }'
+        if name in REWRITTEN_CLIENTS:
+            callers = REWRITTEN_CALLERS
+        if name in READ_CLIENTS:
+            callers = CLIENT_CALLERS | {"none": None, "body": '{ body: "{}" }'}
+        if name == "rwUpper":
+            # The client's capitals make this one match its test.
+            callers = callers | {"lower": '{ method: "patch" }'}
         for caller, init in callers.items():
             args = '"/api/x"' if init is None else f'"/api/x", {init}'
             cases.append(_client_call(name, caller, args, imports=imports, callee=name))
@@ -1398,6 +1515,13 @@ UNCHANGED |= {
     *product(("testedIf", "testedNot", "testedSwitch", "testedMethod", "testedList"), ("headers", "method", "none"))
 }
 UNCHANGED |= {*product(("testedBoth",), ("headers", "method", "none"))}
+UNCHANGED |= {*product((*FILLED_CLIENTS, "rwRecased", "rwPassSame"), ("method",))}
+UNCHANGED |= {*product(FILLED_CLIENTS, ("patch",))}
+UNCHANGED |= {*product([name for name in REWRITTEN_CLIENTS if name.startswith("rwUnder")], ("headers", "none", "get"))}
+UNCHANGED |= {*product(("rwPassSame",), ("headers", "none"))}
+UNCHANGED |= {*product([name for name in READ_CLIENTS if not name.startswith("rdPick")], ("headers", "method", "none"))}
+# These send their own method, so a caller's `DELETE` is not what is sent.
+UNCHANGED |= {*product([name for name in READ_CLIENTS if name.startswith("rdPick")], ("headers", "none"))}
 UNCHANGED |= {*product(("testedForced",), ("headers", "none"))}
 CLIENT_CALLS = _client_calls()
 
