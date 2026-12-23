@@ -2495,6 +2495,60 @@ def test_a_condition_that_reads_what_it_decides_does_not_fail_a_scan(tmp_path: P
     assert [(c["line"], c["method"]) for c in scan.calls if c["file"] == "frontend/a.js"] == [(2, "UNKNOWN")]
 
 
+# What a client does to its copy `c` of the init, under tests of the member it writes, or to constants that read each
+# other: reading a test asked for the writes, which asked for the test, until the helper ran out of memory. Each case with
+# the method of `api("/a")`; a client that runs sends it, and none reads as another method.
+ASKED_IN_A_CIRCLE = {
+    "a body made again": (
+        'if (c.body) c.body = JSON.stringify(c.body);\n  if (c.body && !c.method) c.method = "POST";',
+        "GET",
+    ),
+    "a method under it": ('if (c.body) c.body = JSON.stringify(c.body);\n  if (c.body) c.method = "POST";', "GET"),
+    "another member made again": (
+        'if (c.json) c.json = JSON.stringify(c.json);\n  if (c.json) c.method = "POST";',
+        "GET",
+    ),
+    "a signal filled": (
+        "if (!c.signal) c.signal = AbortSignal.timeout(5);\n  if (c.signal) c.signal = c.signal;\n"
+        '  if (c.signal) c.method = "POST";',
+        "UNKNOWN",
+    ),
+    "headers filled": (
+        "if (!c.headers) c.headers = {};\n  if (c.headers) c.headers = { ...c.headers };\n"
+        '  if (c.headers) c.method = "POST";',
+        "UNKNOWN",
+    ),
+    "constants that read each other": (
+        'const a = b ? "x" : "";\n  const b = a ? "x" : "";\n  if (a) c.method = "POST";',
+        "UNKNOWN",
+    ),
+    "constants compared with each other": (
+        'const a = b === "x";\n  const b = a ? "x" : "y";\n  if (a) c.method = "POST";',
+        "UNKNOWN",
+    ),
+    "inits chosen by each other": (
+        'const x = y.method ? init : init;\n  const y = x.method ? init : init;\n  if (x.method) init.method = "POST";',
+        "UNKNOWN",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", ASKED_IN_A_CIRCLE)
+def test_a_question_that_comes_back_to_itself_is_not_decided(scan_tree, monkeypatch, name: str) -> None:
+    neutral = ts_bridge.neutral_environment
+    monkeypatch.setattr(
+        ts_bridge, "neutral_environment", lambda: {**neutral(), "NODE_OPTIONS": "--max-old-space-size=512"}
+    )
+    body, method = ASKED_IN_A_CIRCLE[name]
+    source = (
+        f"export const api = (url, init) => {{\n  const c = {{ ...init }};\n  {body}\n  return fetch(url, c);\n}};\n"
+    )
+    client = _shape_client("call", "lib/api.js", "api", url_arg=0, init_arg=1)
+    tree = {"lib/api.js": source, "use.js": 'import { api } from "./lib/api.js";\napi("/a");\n'}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/use.js"] == [method]
+
+
 # ── CLI ───────────────────────────────────────────────────────────────────
 
 

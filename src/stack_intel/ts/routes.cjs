@@ -341,6 +341,7 @@ class RoutesAnalyzer {
     this.methodsAt = new WeakMap(); // node -> init, property and caller's spelling -> methodAt
     this.initWriteCache = new WeakMap(); // init parameter -> property -> initWrites
     this.everyClientInit = null; // clientInits of every client, for asksFor
+    this.openQuestions = new WeakMap(); // node -> the questions `asking` is answering about it
     this.dynamicScopeFiles = new WeakMap(); // source file -> whether it has a direct `eval` or a `with`
     this.defaultClientCache = new WeakMap(); // clientNames set -> whether a module's default is a client
     this.failedFiles = new Set(); // files already reported by perFile
@@ -2494,8 +2495,8 @@ class RoutesAnalyzer {
 
   // { fill, needs } of the write at `at`. `fill`: the value it gives a member that has none, leaving one that has, as
   // in `o.m ||= v`, `o.m ??= v`, `o.m = o.m || v`, `if (!o.m) o.m = v` and `o.m = o.m.bind(o)`; null for any other
-  // write. `needs`: the other members of `o` that the condition of an `if` around the write asks for, as in
-  // `if (o.body)`.
+  // write. `needs`: the members of `o` that the conditions above the write ask for, as in `if (o.body)`; a write that
+  // needs the member it writes only rewrites it. Read from the syntax, so also where no client's init is in question.
   fillOf(at) {
     const ts = this.ts;
     const K = ts.SyntaxKind;
@@ -2509,9 +2510,8 @@ class RoutesAnalyzer {
       if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.AmpersandAmpersandToken) return [...conjuncts(e.left), ...conjuncts(e.right)];
       return [e];
     };
-    const statement = ts.isBlock(a.parent.parent) && a.parent.parent.statements.length === 1 ? a.parent.parent : a.parent;
-    const asked = ts.isIfStatement(statement.parent) && statement.parent.thenStatement === statement ? conjuncts(statement.parent.expression) : [];
-    const sibling = (e) => ts.isPropertyAccessExpression(e) && at.expression && e.expression.getText() === at.expression.getText() && e.getText() !== at.getText();
+    const asked = this.conditionsAbove(at, this.enclosingFunction(at)).filter((test) => test.condition && test.holds).flatMap((test) => conjuncts(test.condition));
+    const sibling = (e) => ts.isPropertyAccessExpression(e) && at.expression && e.expression.getText() === at.expression.getText();
     const needs = asked.filter(sibling).map((e) => e.name.text);
     if (op === K.BarBarEqualsToken || op === K.QuestionQuestionEqualsToken) return filled(a.right, needs);
     if (op !== K.EqualsToken) return filled(null);
@@ -3946,10 +3946,28 @@ class RoutesAnalyzer {
   // Whether `write` is made only where the member `name` is already there, so it gives the member to no init that
   // is made without it.
   async asksFor(write, name) {
+    return this.asking(write.at, `asks ${name}`, false, () => this.readAsksFor(write, name));
+  }
+
+  async readAsksFor(write, name) {
     if (write.needs?.includes(name)) return true;
     this.everyClientInit ||= [...new Set(this.clientByDecl.values())].flatMap((spec) => this.clientInits(spec));
     const own = this.everyClientInit.find(({ fn }) => isWithin(write.at, fn));
     return Boolean(own) && (await this.reachedWhen(write.at, own.fn, own.k, "method")).needs.includes(name);
+  }
+
+  // The one guard of the questions about an init, which the reads of its writes and of its tests ask in turn: one that
+  // is asked again while it is being answered is not decided.
+  async asking(node, question, undecided, read) {
+    let open = this.openQuestions.get(node);
+    if (!open) this.openQuestions.set(node, (open = new Set()));
+    if (open.has(question)) return undecided;
+    open.add(question);
+    try {
+      return await read();
+    } finally {
+      open.delete(question);
+    }
   }
 
   // How the client `spec` reads the init it is given: `holders`, the objects whose writes change it; `sets`, what
@@ -4271,6 +4289,10 @@ class RoutesAnalyzer {
   // The caller's method as `expr` gives it for `caller` (callerOf): a text, undefined where `expr` then gives none, or
   // null where `expr` is not known to be read from the method.
   async methodSeen(expr, k, property, caller, depth = 0) {
+    return this.asking(expr, `seen ${k.pos} ${property} ${caller.spelled}`, null, () => this.readMethodSeen(expr, k, property, caller, depth));
+  }
+
+  async readMethodSeen(expr, k, property, caller, depth) {
     const ts = this.ts;
     const K = ts.SyntaxKind;
     if (depth > MAX_COPY_HOPS) return null;
@@ -4353,6 +4375,10 @@ class RoutesAnalyzer {
 
   // Whether `condition` holds for `caller`; null where that does not decide it.
   async decides(condition, k, property, caller, depth = 0) {
+    return this.asking(condition, `holds ${k.pos} ${property} ${caller.spelled}`, null, () => this.readDecides(condition, k, property, caller, depth));
+  }
+
+  async readDecides(condition, k, property, caller, depth) {
     const ts = this.ts;
     const K = ts.SyntaxKind;
     if (depth > MAX_COPY_HOPS) return null;
@@ -5304,6 +5330,10 @@ class RoutesAnalyzer {
   // Whether `expr` gives the init `k`, a rest of it that keeps `property`, or a copy that has `property` from the init
   // alone.
   async isInit(expr, k, property, depth = 0) {
+    return this.asking(expr, `init ${k.pos} ${property}`, false, () => this.readIsInit(expr, k, property, depth));
+  }
+
+  async readIsInit(expr, k, property, depth) {
     const ts = this.ts;
     if (depth > MAX_COPY_HOPS) return false;
     if ((await this.memberWrites.holdersOf(expr)).includes(k)) return !(await this.mayBeOther(expr, k));
