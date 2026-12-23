@@ -11,7 +11,7 @@ import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args, get_type_hints
 
 import pytest
 
@@ -693,6 +693,17 @@ def test_every_emitted_diagnostic_step_has_a_banner_phrase() -> None:
     unphrased = sorted(s for s in steps if s not in problems._STEP_PHRASES and s not in _KIND_PHRASED_STEPS)
     assert unphrased == []
     assert all(kind in problems._KIND_PHRASES for kind in _KIND_PHRASED_STEPS.values())
+
+
+def test_the_routes_reply_type_lists_every_reason_the_scan_gives() -> None:
+    route_map = pytest.importorskip("stack_intel.route_map")
+    listed = set(get_args(get_type_hints(result_types.RoutesUnresolvedJson)["reason"]))
+    assert listed == set(route_map._UNRESOLVED_TEXT)
+    helper = (Path(problems.__file__).resolve().parent / "ts" / "routes.cjs").read_text(encoding="utf-8")
+    calls = re.findall(r"\baddUnresolved\(.*\);", helper)
+    calls += re.findall(r"\blet reason = .*\n.*reason = .*;", helper)
+    given = {reason for call in calls for reason in re.findall(r'"([a-z]+(?:_[a-z]+)+)"', call)}
+    assert {"url_assigned", "base_path_missing", "client_subclassed"} <= given <= listed
 
 
 def test_limitations_banner_lists_each_with_location() -> None:
