@@ -2167,6 +2167,12 @@ AXIOS_USES = {
     'axios.get("https://x.io/b"); request("https://x.io/b"); made("https://x.io/b");': ([], ""),
     'request("/api/a");': ([("GET", "/api/a")], ""),
     'made("/a");': ([("GET", "/v1/a")], ""),
+    'const API = "http://localhost:8000"; axios.get(`${API}/api/items`);': ([], "url_not_path"),
+    'request("http://127.0.0.1/a");': ([], "url_not_path"),
+    'made("http://0.0.0.0:3000/a");': ([], "url_not_path"),
+    'axios.get("https://[::1]:8443/a");': ([], "url_not_path"),
+    'declare const port: number; axios.get("http://localhost:" + port + "/a");': ([], "url_not_path"),
+    'axios.get("https://localhost.example.com/a"); request("https://user@example.com/a");': ([], ""),
     "axios.interceptors.request.use((c) => c);": ([], ""),
     'request("/api/a"); axios[pick()] = () => 1; axios.get("/api/b");': ([("GET", "/api/a"), ("GET", "/api/b")], ""),
 }

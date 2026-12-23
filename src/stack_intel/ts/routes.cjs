@@ -91,6 +91,8 @@ const PLATFORM_NAMES = new Set([
 ]);
 // A URL another service serves: it has a scheme, or starts with `//`.
 const ABSOLUTE_URL_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
+// An absolute URL of the machine the page runs on, where an app's own backend is developed.
+const LOOPBACK_URL_RE = /^(?:[a-z][a-z0-9+.-]*:)?\/\/(?:[^/@?#]*@)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?=[:/?#]|$)/i;
 // Highest first: a variant's origin is the strongest source that shaped it.
 const ORIGIN_RANK = ["prop_flow", "builder", "conditional", "const", "literal"];
 // Wrappers whose first argument is the component itself.
@@ -3994,11 +3996,11 @@ class RoutesAnalyzer {
     // A variant that starts with a value the evaluator cannot read is not
     // static, or reads a written member; one that starts with known text other than "/" is not a path.
     const reasons = new Map(); // reason -> the write behind the first variant giving it
-    // A configured client given an absolute URL requests another service.
+    // A configured client given an absolute URL of another host requests another service.
     const ownUrls = CLIENT_KINDS.includes(info.kind) && info.kind !== "global";
     const input = this.inputAt.get(node);
     const isInput = (parts) => parts.length === 1 && Boolean(parts[0].param && input?.get(parts[0].param.parent)?.has(parts[0].param));
-    for (const v of variants.filter((v) => !startsWithPath(v.parts) && !(ownUrls && isAbsoluteUrl(v.parts)) && !isInput(v.parts))) {
+    for (const v of variants.filter((v) => !startsWithPath(v.parts) && !(ownUrls && isAbsoluteUrl(v.parts) && !LOOPBACK_URL_RE.test(v.parts[0].text)) && !isInput(v.parts))) {
       const first = v.parts[0];
       let reason = "url_not_path";
       if (first && first.hole !== undefined) reason = !first.write ? "url_not_static" : first.write.assigned ? "url_assigned" : "url_written";
