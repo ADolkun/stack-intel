@@ -8817,7 +8817,7 @@ class RoutesAnalyzer {
     const nameNode = this.memberNameNode(e);
     if (!shared && !way.several && (!way.frozen || (await this.declsOf(nameNode)).length > 0)) return null;
     // A member of nothing throws, so no request is made of that choice.
-    const objects = (await this.objectChoices(e.expression, env, new Set())).filter((object) => !object?.expr || !this.givesNothing(object.expr));
+    const objects = (await this.objectChoices(e.expression, env)).filter((object) => !object?.expr || !this.givesNothing(object.expr));
     const values = [];
     for (const object of objects) values.push(object?.expr ? await this.navigate(object.expr, object.env, [nameNode.text], depth) : object);
     const literals = objects.filter((object) => object?.expr && ts.isObjectLiteralExpression(object.expr)).length;
@@ -8898,16 +8898,36 @@ class RoutesAnalyzer {
     return (await this.variableValue(decl))?.value || null;
   }
 
-  // The objects `expr` may be, each as { expr, env }: the branches of `? :`, `||` and `??`, through the names and
-  // members that hold them. Where one cannot be read, null, or { write } as `navigate` gives.
-  async objectChoices(expr, env, seen) {
+  // The objects `expr` may be, each once and as { expr, env }: the branches of `? :`, `||` and `??`, through the names
+  // and members that hold them. Where one cannot be read, null, or { write } as `navigate` gives. `walk`: the held
+  // values being read (`path`, outermost first, and `at`, the place of each in it), what was read of an expression
+  // (`done`) and `low`, the outermost place the reading came back to.
+  async objectChoices(expr, env, walk = { path: [], at: new Map(), done: new Map(), low: Infinity }) {
+    const e = unwrap(this.ts, expr);
+    // Each expression is read once, or a chain whose links each name the one before twice doubles the work at every
+    // link. What came back to a value above it holds only while that one is being read.
+    const known = walk.done.get(e);
+    if (known?.env === env && (!known.under || walk.at.has(known.under))) {
+      if (known.under) walk.low = Math.min(walk.low, walk.at.get(known.under));
+      return known.choices;
+    }
+    const depth = walk.path.length;
+    const outer = walk.low;
+    walk.low = Infinity;
+    const choices = await this.readChoices(e, env, walk);
+    const under = walk.low < depth ? walk.path[walk.low] : null;
+    walk.done.set(e, { env, choices, under });
+    walk.low = under ? Math.min(outer, walk.low) : outer;
+    return choices;
+  }
+
+  async readChoices(e, env, walk) {
     const ts = this.ts;
-    const e = unwrap(ts, expr);
     const values = valuesOf(ts, e);
     if (values.length > 1 || values[0] !== e) {
       const out = [];
-      for (const value of values) out.push(...(await this.objectChoices(value, env, seen)));
-      return out;
+      for (const value of values) out.push(await this.objectChoices(value, env, walk));
+      return distinctChoices(out.flat());
     }
     const leaf = [{ expr: e, env }];
     const access = ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e);
@@ -8915,21 +8935,27 @@ class RoutesAnalyzer {
     const held = await this.heldValue(e);
     // A literal's property is read from the object it is on, which a write of the member is found on.
     if (held && !ts.isPropertyAssignment(held.parent) && !ts.isShorthandPropertyAssignment(held.parent)) {
-      if (seen.has(held)) return leaf;
-      seen.add(held);
-      const out = await this.objectChoices(held, env, seen);
-      seen.delete(held);
+      const place = walk.at.get(held);
+      if (place !== undefined) {
+        walk.low = Math.min(walk.low, place);
+        return leaf;
+      }
+      walk.at.set(held, walk.path.push(held) - 1);
+      const out = await this.objectChoices(held, env, walk);
+      walk.path.pop();
+      walk.at.delete(held);
       return out;
     }
     const name = access ? this.memberNameNode(e) : null;
     if (!name) return leaf;
     const out = [];
-    for (const object of await this.objectChoices(e.expression, env, seen)) {
+    for (const object of await this.objectChoices(e.expression, env, walk)) {
       const value = object?.expr ? await this.navigate(object.expr, object.env, [name.text], 0) : object;
-      out.push(...(value?.expr ? await this.objectChoices(value.expr, value.env, seen) : [value]));
+      out.push(value?.expr ? await this.objectChoices(value.expr, value.env, walk) : [value]);
     }
+    const found = distinctChoices(out.flat());
     // What no literal gives is left as the member it is.
-    return out.some((value) => value?.expr || value?.write) ? out : leaf;
+    return found.some((value) => value?.expr || value?.write) ? found : leaf;
   }
 
   async evalFollowed(e, values, ctx, depth) {
@@ -9915,6 +9941,18 @@ function textHas(parts, method, literal) {
 // The text a variant starts with, "" where it starts with a value.
 function leadingText(v) {
   return compress(v.parts)[0]?.text ?? "";
+}
+
+// The first of the choices objectChoices gives that read the same thing in the same environment.
+function distinctChoices(choices) {
+  const met = new Map(); // what a choice reads -> the environments it is read in
+  return choices.filter((choice) => {
+    const read = choice?.expr || choice?.write || null;
+    const envs = met.get(read) || new Set();
+    if (envs.has(choice?.env)) return false;
+    met.set(read, envs.add(choice?.env));
+    return true;
+  });
 }
 
 function distinct(variants) {

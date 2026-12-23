@@ -9464,6 +9464,32 @@ def test_writes_in_one_block_cost_what_the_block_does(
     assert_child_costs_like(written("hard", 10000), written("easy", 100), scan, max_ratio=3.0)
 
 
+# A link of a chain: what `x{n}` is given of the variable before it, `x{m}`. Each names it twice.
+CHOICE_LINKS = {
+    "conditional": "const x{n} = c ? x{m} : (d ? x{m} : y);",
+    "or-and-nullish": "const x{n} = x{m} || (x{m} ?? y);",
+    "members": "const x{n} = {{ url: '/c', a: c ? x{m}.a : (d ? x{m}.a : y) }};",
+    "in-a-circle": "var x{n} = c ? x{m} : (d ? x{m} : y);",
+}
+
+
+@pytest.mark.parametrize("links", [1, 3, 40])
+@pytest.mark.parametrize("form", CHOICE_LINKS)
+def test_each_choice_of_a_chain_is_read_once(scan_tree, form: str, links: int) -> None:
+    member = ".a" if form == "members" else ""
+    # A circle: the first value may be the last.
+    start = {
+        "members": "const x0 = { a: { url: '/a' } };",
+        "in-a-circle": f"var x0 = c ? x{links} : {{ url: '/a' }};",
+    }.get(form, "const x0 = { url: '/a' };")
+    lines = [start, "const y = { url: '/b' };"]
+    lines += [CHOICE_LINKS[form].format(n=n, m=n - 1) for n in range(1, links + 1)]
+    source = "const c = Math.random(), d = 0;\n" + "\n".join(lines) + f"\nfetch(x{links}{member}.url);\n"
+    scan = scan_tree({"app.js": source}, JS_FRONTEND)
+    assert [render(url) for call in scan.calls for url in call["urls"]] == ["/a", "/b"]
+    assert not {p.kind for p in scan.problems} & {"analysis_failed", "url_variants_truncated"}
+
+
 def _follows_its_link(levels: int) -> str:
     """A name that takes, of what it holds, the link to the next of `levels` nested objects, with a write on it."""
     nested = "{}"
