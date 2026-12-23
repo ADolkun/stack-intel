@@ -9441,6 +9441,29 @@ def test_following_a_value_costs_what_the_program_does(
     assert_child_costs_like(written("hard", hard), written("easy", easy), scan, max_ratio=3.0)
 
 
+@pytest.mark.scaling
+@pytest.mark.parametrize(
+    "statement", ["if (P.z{i}) P.m{i} = 1;", "if (P.z{i}) return; P.m{i} = 1;"], ids=["writes", "guards-and-writes"]
+)
+def test_writes_in_one_block_cost_what_the_block_does(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, statement: str
+) -> None:
+    def written(name: str, size: int) -> Path:
+        lines = [statement.format(i=i) for i in range(10000)]
+        blocks = "".join("{\n" + "\n".join(lines[i : i + size]) + "\n}\n" for i in range(0, len(lines), size))
+        write_tree(tmp_path / name, {"app.js": f"(function () {{\n{blocks}}})();\nfetch('/q');\n"})
+        return tmp_path / name
+
+    def scan(repo: Path) -> None:
+        result = route_map.scan_frontend(repo, JS_FRONTEND, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert [render(url) for call in result.calls for url in call["urls"]] == ["/q"]
+        assert not result.problems
+
+    # The same statements, in one block and in blocks of 100.
+    assert_child_costs_like(written("hard", 10000), written("easy", 100), scan, max_ratio=3.0)
+
+
 def _follows_its_link(levels: int) -> str:
     """A name that takes, of what it holds, the link to the next of `levels` nested objects, with a write on it."""
     nested = "{}"

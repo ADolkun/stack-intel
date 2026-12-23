@@ -320,6 +320,7 @@ class RoutesAnalyzer {
     this.replacedInput = null; // replacementInput(), found on first use
     this.fetchAnswers = new Map(); // expression -> fetchIn
     this.returnTests = new Map(); // return value -> testsAbove it in its function
+    this.leavingIfCache = new WeakMap(); // block or `switch` clause -> leavingIfs
     this.inputAt = new Map(); // a request a replacement makes, of whose URL only part is passed on -> the parameters that hold the input
     this.openClientNames = new Set(); // clientNames that no private method client alone accounts for
     this.forwarders = new Map(); // private method -> its call sites, or null
@@ -2568,7 +2569,7 @@ class RoutesAnalyzer {
       if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.AmpersandAmpersandToken) return [...conjuncts(e.left), ...conjuncts(e.right)];
       return [e];
     };
-    const asked = this.conditionsAbove(at, this.enclosingFunction(at)).filter((test) => test.condition && test.holds).flatMap((test) => conjuncts(test.condition));
+    const asked = this.conditionsAbove(at, this.enclosingFunction(at), false).filter((test) => test.condition && test.holds).flatMap((test) => conjuncts(test.condition));
     const sibling = (e) => ts.isPropertyAccessExpression(e) && at.expression && e.expression.getText() === at.expression.getText();
     const needs = asked.filter(sibling).map((e) => e.name.text);
     if (op === K.BarBarEqualsToken || op === K.QuestionQuestionEqualsToken) return filled(a.right, needs);
@@ -4902,8 +4903,9 @@ class RoutesAnalyzer {
 
   // What stands between `fn` and `node`: the conditions of the `if`s, ternaries, `&&`s and `||`s around it and of the
   // `if`s before it that leave, each { condition, holds }; { clause } for a `switch` clause around it; and a null
-  // `condition` for what no reading of one decides.
-  conditionsAbove(node, fn) {
+  // `condition` for what no reading of one decides. `earlier`: with those `if`s before it, each of which says only what
+  // does not hold.
+  conditionsAbove(node, fn, earlier = true) {
     const ts = this.ts;
     const K = ts.SyntaxKind;
     const out = [];
@@ -4916,14 +4918,25 @@ class RoutesAnalyzer {
       else if (op === K.AmpersandAmpersandToken || op === K.BarBarToken) test(up.left, op === K.AmpersandAmpersandToken);
       else if (op === K.QuestionQuestionToken || ts.isCatchClause(at)) test(null, true);
       else if (ts.isCaseOrDefaultClause(at)) out.push({ clause: at, condition: null, holds: true });
-      if (ts.isBlock(up) || ts.isCaseOrDefaultClause(up)) {
-        for (const before of up.statements) {
-          if (before === at) break;
-          if (ts.isIfStatement(before) && !before.elseStatement && this.leaves(before.thenStatement)) test(before.expression, false);
+      if (earlier && (ts.isBlock(up) || ts.isCaseOrDefaultClause(up))) {
+        for (const before of this.leavingIfs(up)) {
+          if (at !== up.expression && before.pos >= at.pos) break;
+          test(before.expression, false);
         }
       }
     }
     return out;
+  }
+
+  // The `if`s of a block or a `switch` clause that leave it, in order. Kept: every write in a block asks for them, and a
+  // block may hold tens of thousands of statements.
+  leavingIfs(block) {
+    let found = this.leavingIfCache.get(block);
+    if (!found) {
+      found = block.statements.filter((s) => this.ts.isIfStatement(s) && !s.elseStatement && this.leaves(s.thenStatement));
+      this.leavingIfCache.set(block, found);
+    }
+    return found;
   }
 
   // What an init must be for `node` of the client function `fn` to be reached, read from conditionsAbove: { absent }
@@ -5775,9 +5788,8 @@ class RoutesAnalyzer {
     if (!copies) return null;
     const body = this.ts.bodyOf(helper.fn);
     if (this.ts.isBlock(body) && !this.leaves(body)) {
-      const before = body.statements.filter((s) => this.ts.isIfStatement(s) && !s.elseStatement && this.leaves(s.thenStatement));
       const dropped = { holders: [], sets: [{ ...this.droppedAt(call, true), may: true }] };
-      out.sets.push(...this.within(dropped, await this.givenWhen(before.map((s) => [s.expression, false]), k, property)).sets);
+      out.sets.push(...this.within(dropped, await this.givenWhen(this.leavingIfs(body).map((s) => [s.expression, false]), k, property)).sets);
     }
     return out;
   }
