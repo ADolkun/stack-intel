@@ -1136,12 +1136,18 @@ class RoutesAnalyzer {
     return writes;
   }
 
-  // The one walk of every file for what names follow: its renames and, where `fetch` is a client, what takes a value
+  // Whether what may hold `fetch` is followed: for the calls of a `fetch` client, and inside a client written in the
+  // program, whose request it is whether or not a config names `fetch` (requestIn). Read from the request, not
+  // globalClients: a client listed before `fetch` can ask for the renames while it is resolved.
+  followsFetch() {
+    return this.req.clients.some((spec) => (spec.kind === "global" ? spec.label === "fetch" : spec.package === null));
+  }
+
+  // The one walk of every file for what names follow: its renames and, where `fetch` is followed, what takes a value
   // from what (heldFetchNames).
   async collectRenameEdges() {
     const edges = [];
-    // Not globalClients: a client listed before `fetch` can ask for the renames while it is resolved.
-    const holds = this.req.clients.some((spec) => spec.kind === "global" && spec.label === "fetch");
+    const holds = this.followsFetch();
     for (const src of this.sources) {
       await this.guarded(src, () =>
         walkNodesAsync(this.ts, src.sf, (node) => {
@@ -3688,11 +3694,11 @@ class RoutesAnalyzer {
 
   // What may hold `fetch`, by syntax alone, so only a call of it is asked about: what a declaration takes from what
   // holds it, and what that is renamed to. An end of a link is the identifier of a variable, kept by the scope that
-  // declares it (nameKey), or the text of a member, whose object is not known without the checker. Empty without a
-  // configured `fetch`.
+  // declares it (nameKey), or the text of a member, whose object is not known without the checker. Empty where `fetch`
+  // is not followed.
   async heldFetchNames() {
     const held = new Map();
-    if (!this.globalClients.has("fetch")) return held;
+    if (!this.followsFetch()) return held;
     this.renameEdges ??= await this.collectRenameEdges();
     for (const { wrapper, ends } of this.renameEdges) if (!wrapper) this.addTaker(...ends);
     const keyOf = (end) => (typeof end === "string" ? end : this.nameKey(end));

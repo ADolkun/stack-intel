@@ -2959,6 +2959,95 @@ def test_a_missing_base_path_names_the_whole_path_or_none(scan_tree, name: str, 
     assert [render(u) for c in scan.calls if c["file"] == "frontend/use.js" for u in c["urls"]] == ["/a"]
 
 
+# What holds `fetch`: what is declared beside the client, what its class declares, and what is called.
+HELD_BY = {
+    "variable": ("const send = fetch;", "", "send"),
+    "object-member": ("const o = { go: fetch };", "", "o.go"),
+    "another-class-field": ("class H { f = fetch.bind(globalThis); }\nconst h = new H();", "", "h.f"),
+    "field": ("", "f = fetch;", "this.f"),
+    "bound-field": ("", "f = fetch.bind(globalThis);", "this.f"),
+    "private-field": ("", "#f = globalThis.fetch.bind(globalThis);", "this.#f"),
+    "parameter-property": ("", "constructor(private f = fetch) {}", "this.f"),
+    "parameter-given-to-a-field": ("", "f: typeof fetch;\n  constructor(f = fetch) { this.f = f; }", "this.f"),
+}
+_TWO = "import { api } from '../lib/api';\napi('/a');\napi('/b', { method: 'DELETE' });"
+_TWO_METHODS = {"/a": "GET", "/b": "DELETE"}
+# Each form of client: its source around the FIELDS of a class and what it SENDS, what it is configured as, what its
+# callers write, the methods they state and whether it is asked for a `base_path`.
+HOLDING_CLIENTS = {
+    "call": (
+        "export const api = (u: string, i?: RequestInit) => SEND;",
+        ClientSpec(kind="call", module="frontend/lib/api.ts", export="api", url_arg=0, init_arg=1),
+        _TWO,
+        _TWO_METHODS,
+        True,
+    ),
+    "method": (
+        "export class Api {\n  FIELDS\n  request(u: string, i?: RequestInit) { return SEND; }\n}",
+        ClientSpec(kind="method", module="frontend/lib/api.ts", export="Api", member="request", url_arg=0, init_arg=1),
+        "import { Api } from '../lib/api';\nconst a = new Api();\na.request('/a');\na.request('/b', { method: 'DELETE' });",
+        _TWO_METHODS,
+        True,
+    ),
+    "options": (
+        "export const api = ({ url: u, ...i }: RequestInit & { url: string }) => SEND;",
+        ClientSpec(
+            kind="options",
+            module="frontend/lib/api.ts",
+            export="api",
+            options_arg=0,
+            url_property="url",
+            method_property="method",
+        ),
+        "import { api } from '../lib/api';\napi({ url: '/a' });\napi({ url: '/b', method: 'DELETE' });",
+        _TWO_METHODS,
+        False,
+    ),
+    "instance": (
+        "export const api = { request: ({ url: u, ...i }: RequestInit & { url: string }) => SEND };",
+        ClientSpec(kind="instance", module="frontend/lib/api.ts", export="api"),
+        "import { api } from '../lib/api';\napi.request({ url: '/a' });\napi.request({ url: '/b', method: 'DELETE' });",
+        _TWO_METHODS,
+        False,
+    ),
+}
+# What the client sends through the holder.
+HELD_SENDS = {
+    "kept": "CALLEE(u, i)",
+    "prefixed": "CALLEE(`/v1${u}`, i)",
+    "forced": "CALLEE(u, { ...i, method: 'PUT' })",
+}
+
+
+@pytest.mark.parametrize("fetch", [True, False], ids=["fetch-configured", "fetch-not"])
+@pytest.mark.parametrize("sends", HELD_SENDS)
+@pytest.mark.parametrize(
+    ("form", "holder"),
+    [(form, holder) for form in HOLDING_CLIENTS for holder, held in HELD_BY.items() if form == "method" or not held[1]],
+)
+def test_a_held_fetch_is_a_clients_request_whether_or_not_fetch_is_configured(
+    scan_tree, form: str, holder: str, sends: str, fetch: bool
+) -> None:
+    beside, fields, callee = HELD_BY[holder]
+    source, client, calls, methods, asks = HOLDING_CLIENTS[form]
+    source = source.replace("FIELDS", fields).replace("SEND", HELD_SENDS[sends].replace("CALLEE", callee))
+    # A request through the holder that no client makes.
+    if fields:
+        source = source.removesuffix("}") + f"  ping() {{ return {callee}('/other'); }}\n}}"
+        outside = ""
+    else:
+        outside = f"export const ping = () => {callee}('/other');\n"
+    tree = {"tsconfig.json": TSCONFIG, "lib/api.ts": f"{beside}\n{source}\n{outside}", "app/use.ts": f"{calls}\n"}
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client) if fetch else (client,)))
+    rows = {render(u): c["method"] for c in scan.calls if c["file"] == "frontend/app/use.ts" for u in c["urls"]}
+    assert rows == (dict.fromkeys(methods, "UNKNOWN") if sends == "forced" else methods)
+    named = "Api.request" if form == "method" else "api"
+    assert _asked(scan.problems) == ({named: "/v1"} if sends == "prefixed" and asks else {})
+    elsewhere = [c for c in scan.calls if c["file"] == "frontend/lib/api.ts"]
+    unsure = [p for p in scan.problems if "(fetch_uncertain)" in p.message]
+    assert bool(elsewhere or unsure) is fetch, (elsewhere, unsure)
+
+
 @pytest.mark.parametrize("fetch", [True, False], ids=["fetch-configured", "fetch-not"])
 @pytest.mark.parametrize("name", [n for n, case in PATHS_UNDER.items() if "?" not in case[2].values() and case[2]])
 def test_the_base_paths_named_are_the_ones_the_rows_need(scan_tree, name: str, fetch: bool) -> None:
@@ -4145,6 +4234,30 @@ def propose_tree(
 
 def _wrappers(scan: route_map.FrontendScan) -> dict[str, route_map.Wrapper]:
     return {w.export: w for w in scan.wrappers}
+
+
+# `init` reads with `fetch` configured and may write only the client, so the scan of that client alone must read a held
+# `fetch` as `init` did. `init` refuses, unproven, where the init goes to what only may hold `fetch`; the scan of a
+# client written by hand reads that as its request.
+@pytest.mark.parametrize(
+    ("sends", "proposed", "method"),
+    [
+        ('(o.go("/log", { method: "POST" }), fetch(u, i))', True, "DELETE"),
+        ('(u.startsWith("/b") ? o.go(u, { ...i, method: "PUT" }) : fetch(u, i))', False, "UNKNOWN"),
+        ('(u.startsWith("/b") ? o.go(u, i) : fetch(u, i))', False, "DELETE"),
+    ],
+    ids=["another-request", "changed", "passed-on"],
+)
+def test_the_scan_of_a_client_alone_reads_a_held_fetch_as_init_does(
+    propose_tree, scan_tree, sends: str, proposed: bool, method: str
+) -> None:
+    api = f"const o = {{ go: fetch }};\nexport const api = (u: string, i?: RequestInit) => {sends};\n"
+    use = 'import { api } from "./api";\nexport const a = () => api("/a", { method: "DELETE" });\n'
+    tree = {"lib/api.ts": api, "lib/use.ts": use}
+    assert ("api" in _wrappers(propose_tree(tree))) is proposed
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="api", url_arg=0, init_arg=1)
+    scan = scan_tree({"tsconfig.json": TSCONFIG, **tree}, replace(FRONTEND, clients=(client,)))
+    assert [(c["method"], render(u)) for c in scan.calls for u in c["urls"]] == [(method, "/a")]
 
 
 def test_a_fetch_wrapper_called_by_per_endpoint_functions_is_proposed(propose_tree) -> None:
