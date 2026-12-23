@@ -316,8 +316,8 @@ class RoutesAnalyzer {
     this.clientModules = new Set(); // the file names of the configured clients' modules
     this.builderByDecl = new Map(); // declaration node -> exported builder name
     this.clientNames = new Set();
-    this.fetchNames = new Set(); // names that may hold `fetch`, see heldFetchNames
-    this.takers = new Map(); // a name -> the names given what it holds, see addTakers
+    this.fetchNames = new Set(); // keys of what may hold `fetch`, see heldFetchNames
+    this.takers = new Map(); // a key of heldFetchNames -> the keys given what it holds
     this.replacedInput = null; // replacementInput(), found on first use
     this.fetchAnswers = new Map(); // expression -> fetchIn
     this.returnTests = new Map(); // return value -> testsAbove it in its function
@@ -345,7 +345,7 @@ class RoutesAnalyzer {
     this.sources = []; // [{sf, path, isTest}]
     this.sourcesByPath = []; // the same, for a walk whose reply names the first of what it finds
     this.limitationKeys = new Set();
-    this.renameEdges = null; // [{from, to, wrapper, exported}], built on first use
+    this.renameEdges = null; // [{from, to, wrapper, exported, ends}], built on first use
     this.writtenProperties = null; // [{key, held}], built on first use
     this.rootNames = new WeakMap(); // aliasNames result -> the names it started from
     this.memberNameCache = new WeakMap(); // clientNames set -> the names that may be properties
@@ -356,6 +356,8 @@ class RoutesAnalyzer {
     this.fileFactCache = new WeakMap(); // source file -> fileFacts
     this.boundNameCache = new WeakMap(); // scope node -> the names it binds
     this.scopeCache = new WeakMap(); // node -> the nearest scope at or above it
+    this.exportedNameCache = new WeakMap(); // scope node -> the names it declares as exports
+    this.localKeys = new WeakMap(); // scope node -> name -> its nameKey
     this.memberWrites = new MemberWrites(this);
     this.openKeys = new Map(); // expression -> constantKey's open reading of it
     this.writtenKeys = new Map(); // a written computed key -> its constantKey
@@ -583,6 +585,19 @@ class RoutesAnalyzer {
     return d;
   }
 
+  // What a file imports or exports makes it a module, whose names are its own.
+  hasModuleSyntax(sf) {
+    const ts = this.ts;
+    return sf.statements.some(
+      (s) =>
+        ts.isImportDeclaration(s) ||
+        ts.isExportDeclaration(s) ||
+        ts.isExportAssignment(s) ||
+        (ts.isImportEqualsDeclaration(s) && ts.isExternalModuleReference(s.moduleReference)) ||
+        hasModifier(ts, s, ts.SyntaxKind.ExportKeyword),
+    );
+  }
+
   // The declarations global scripts make of `name`, by path, where more than one file makes one, and whether they
   // `differ` as written: { decls, differ }; null otherwise. Enums are left out: their declarations add to one object.
   async sharedDecls(name) {
@@ -601,15 +616,8 @@ class RoutesAnalyzer {
           else destructured(element.name, value);
         }
       };
-      // What a file imports or exports makes it a module, whose names are its own.
-      const isModuleSyntax = (s) =>
-        ts.isImportDeclaration(s) ||
-        ts.isExportDeclaration(s) ||
-        ts.isExportAssignment(s) ||
-        (ts.isImportEqualsDeclaration(s) && ts.isExternalModuleReference(s.moduleReference)) ||
-        (s.modifiers || []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
       this.eachSource(this.sourcesByPath, (src) => {
-        if (src.isTest || src.sf.statements.some(isModuleSyntax)) return;
+        if (src.isTest || this.hasModuleSyntax(src.sf)) return;
         for (const statement of src.sf.statements) {
           if (statement.flags & ts.NodeFlags.Ambient) continue;
           if (ts.isVariableStatement(statement)) {
@@ -857,7 +865,7 @@ class RoutesAnalyzer {
   // `const X = hoc(Y)`. A text prefilter only; the checker decides. Without it
   // every identifier in the program would be resolved.
   async aliasNames(base, { wrapperCalls = false } = {}) {
-    if (this.renameEdges === null) this.renameEdges = await this.collectRenameEdges();
+    this.renameEdges ??= await this.collectRenameEdges();
     const names = new Set(base);
     let grew = true;
     while (grew) {
@@ -954,7 +962,7 @@ class RoutesAnalyzer {
     for (const src of this.sources) {
       await this.guarded(src, () =>
         walkNodesAsync(this.ts, src.sf, (node) => {
-          if (holds) this.addTakers(node, src.sf);
+          if (holds) for (const [to, from] of this.heldAs(node, src.sf)) this.addTaker(from, to);
           return this.renameEdgesOf(node, src.sf, edges);
         }),
       );
@@ -967,8 +975,10 @@ class RoutesAnalyzer {
   // and walkNodesAsync then moves on without waiting.
   renameEdgesOf(node, sf, edges) {
     const ts = this.ts;
+    // An end that is a variable is given as the identifier that declares or reads it, any other as its text.
     const add = (from, to, wrapper = false, exported = false) => {
-      if (from !== null && to !== null) edges.push({ from, to, wrapper, exported });
+      const [a, b] = [from?.text ?? from, to?.text ?? to];
+      if (a !== null && b !== null) edges.push({ from: a, to: b, wrapper, exported, ends: [from, to] });
     };
     if (ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) return this.specifierEdge(node, sf, add);
     if (ts.isImportClause(node) && node.name) return this.defaultImportEdge(node, add);
@@ -976,7 +986,7 @@ class RoutesAnalyzer {
     if (ts.isExportAssignment(node)) return this.variableEdges(unwrap(ts, node.expression), this.defaultKey(sf.fileName), add);
     // `import f = require("m")`
     if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
-      return this.wholeEdge(node.moduleReference.expression, sf, node.name.text, add);
+      return this.wholeEdge(node.moduleReference.expression, sf, node.name, add);
     }
     if (this.fileFacts(sf).exportsUses > 0) {
       const written = this.commonJsExports(node);
@@ -1040,8 +1050,8 @@ class RoutesAnalyzer {
   async defaultImportEdge(clause, add) {
     const module = await this.importedModuleFile(clause.parent);
     if (!module) return;
-    add(this.defaultKey(module), clause.name.text);
-    add(this.wholeKey(module), clause.name.text);
+    add(this.defaultKey(module), clause.name);
+    add(this.wholeKey(module), clause.name);
   }
 
   // Renames made by a declaration: `export default function X`, a
@@ -1049,7 +1059,7 @@ class RoutesAnalyzer {
   declarationEdges(node, sf, add) {
     const ts = this.ts;
     if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name && this.isDefaultExport(node)) {
-      add(node.name.text, this.defaultKey(sf.fileName));
+      add(node.name, this.defaultKey(sf.fileName));
     } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && ts.isIdentifier(node.name)) {
       let declaration = node.parent;
       while (ts.isBindingElement(declaration) || ts.isObjectBindingPattern(declaration) || ts.isArrayBindingPattern(declaration)) {
@@ -1059,12 +1069,12 @@ class RoutesAnalyzer {
       const key = nameText(ts, node.propertyName || node.name);
       if (key === "default") {
         const source = node.parent.parent === declaration ? (ts.isParameter(declaration) ? declaration : declaration.initializer) : null;
-        return source ? this.moduleDefaultEdge(source, node.name.text, (from, to) => add(from, to, false, exported)) : undefined;
+        return source ? this.moduleDefaultEdge(source, node.name, (from, to) => add(from, to, false, exported)) : undefined;
       }
-      add(key, node.name.text, false, exported);
+      add(key, node.name, false, exported);
     } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
       const exported = this.isExportedDeclaration(node);
-      return this.variableEdges(unwrap(ts, node.initializer), node.name.text, (from, to, wrapper) => add(from, to, wrapper, exported));
+      return this.variableEdges(unwrap(ts, node.initializer), node.name, (from, to, wrapper) => add(from, to, wrapper, exported));
     }
     return undefined;
   }
@@ -1083,9 +1093,11 @@ class RoutesAnalyzer {
   // reads the default of the module named in the declaration.
   async specifierEdge(node, sf, add) {
     const ts = this.ts;
-    const to = node.name.text === "default" && ts.isExportSpecifier(node) ? this.defaultKey(sf.fileName) : node.name.text;
-    let from = nameText(ts, node.propertyName || node.name);
-    if (from === "default") {
+    // An import declares a variable here, and an export without `from` reads one.
+    const to = ts.isImportSpecifier(node) ? node.name : node.name.text === "default" ? this.defaultKey(sf.fileName) : node.name.text;
+    const source = node.propertyName || node.name;
+    let from = ts.isExportSpecifier(node) && ts.isIdentifier(source) && !node.parent.parent.moduleSpecifier ? source : nameText(ts, source);
+    if (nameText(ts, source) === "default") {
       // ImportSpecifier -> NamedImports -> ImportClause -> ImportDeclaration;
       // ExportSpecifier -> NamedExports -> ExportDeclaration.
       const owner = ts.isImportSpecifier(node) ? node.parent.parent.parent : node.parent.parent;
@@ -1107,7 +1119,7 @@ class RoutesAnalyzer {
     if (ts.isCallExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === "require" && init.arguments.length > 0) {
       return this.wholeEdge(unwrap(ts, init.arguments[0]), init.getSourceFile(), to, add);
     }
-    if (ts.isIdentifier(init)) add(init.text, to);
+    if (ts.isIdentifier(init)) add(init, to);
     else if (ts.isPropertyAccessExpression(init) || ts.isElementAccessExpression(init)) {
       const name = ts.isPropertyAccessExpression(init) ? init.name.text : nameText(ts, unwrap(ts, init.argumentExpression));
       if (name === "default") return this.moduleDefaultEdge(init.expression, to, add);
@@ -2383,11 +2395,7 @@ class RoutesAnalyzer {
     if (names !== undefined) return names;
     const ts = this.ts;
     names = new Set();
-    const bind = (name) => {
-      if (!name) return;
-      if (ts.isIdentifier(name)) names.add(name.text);
-      else name.elements?.forEach((el) => bind(el.name));
-    };
+    const bind = (name) => this.bindName(names, name);
     const blockScoped = (list) => (list.flags & ts.NodeFlags.BlockScoped) !== 0;
     const declare = (statement) => {
       if (statement.flags & ts.NodeFlags.Ambient) return;
@@ -2420,15 +2428,64 @@ class RoutesAnalyzer {
     return names;
   }
 
-  // One walk of a file: its calls, whether it declares a `require`, its aliases of `require`, its writes of members,
-  // those of its own exports, what it assigns to `module.exports`, how often it uses that or `exports` other than to
-  // test it, and the nodes that bind a name to a value.
+  // Adds to `names` what the declaration name or binding pattern `name` binds, however deep a pattern nests.
+  bindName(names, name) {
+    const left = [name];
+    while (left.length > 0) {
+      const each = left.pop();
+      if (!each) continue;
+      if (this.ts.isIdentifier(each)) names.add(each.text);
+      else for (const element of each.elements || []) left.push(element.name);
+    }
+  }
+
+  // Whether other files reach `name` of `scope` by its text: a file or a namespace's body declares it as an export, or
+  // a global script declares it. `export { f }` and `export default f` are rename edges instead.
+  isSharedName(scope, name) {
+    const ts = this.ts;
+    if (ts.isSourceFile(scope) && !this.fileFacts(scope).isModule) return true;
+    if (!ts.isSourceFile(scope) && !ts.isModuleBlock(scope)) return false;
+    let names = this.exportedNameCache.get(scope);
+    if (!names) {
+      this.exportedNameCache.set(scope, (names = new Set()));
+      for (const statement of scope.statements) {
+        if (!hasModifier(ts, statement, ts.SyntaxKind.ExportKeyword)) continue;
+        if (ts.isVariableStatement(statement)) statement.declarationList.declarations.forEach((d) => this.bindName(names, d.name));
+        else if (ts.isImportEqualsDeclaration(statement)) this.bindName(names, statement.name);
+      }
+    }
+    return names.has(name);
+  }
+
+  // The key heldFetchNames keeps the variable `id` declares or reads under: its name in the scope that declares it, so
+  // that one letter in a thousand scopes of a minified file is a thousand variables. An undeclared name, and one other
+  // files reach by its text, is that text, as a member, an object key and an export are.
+  nameKey(id) {
+    const name = id.text;
+    const scope = this.bindingScope(id, name);
+    if (!scope || this.isSharedName(scope, name)) return name;
+    let keys = this.localKeys.get(scope);
+    if (!keys) this.localKeys.set(scope, (keys = new Map()));
+    let key = keys.get(name);
+    if (!key) keys.set(name, (key = { name }));
+    return key;
+  }
+
+  // Whether what the callee name `node` denotes may hold `fetch`, by heldFetchNames.
+  mayHoldFetch(node) {
+    if (this.fetchNames.size === 0) return false;
+    return this.fetchNames.has(this.ts.isIdentifier(node) && !this.isMemberAccess(node) ? this.nameKey(node) : node.text);
+  }
+
+  // One walk of a file: its calls, whether it has module syntax or declares a `require`, its aliases of `require`, its
+  // writes of members, those of its own exports, what it assigns to `module.exports`, how often it uses that or
+  // `exports` other than to test it, and the nodes that bind a name to a value.
   fileFacts(sf) {
     let facts = this.fileFactCache.get(sf);
     if (facts !== undefined) return facts;
     const ts = this.ts;
     const K = ts.SyntaxKind;
-    facts = { calls: [], declaresRequire: false, assignsRequire: false, requireAliases: new Set(), memberWrites: [], ownWrites: [], wholeExports: [], exportsUses: 0, exportsPassedOn: false, exportsRejoinedAt: Infinity, bindings: [] };
+    facts = { calls: [], isModule: this.hasModuleSyntax(sf), declaresRequire: false, assignsRequire: false, requireAliases: new Set(), memberWrites: [], ownWrites: [], wholeExports: [], exportsUses: 0, exportsPassedOn: false, exportsRejoinedAt: Infinity, bindings: [] };
     // Reading a name costs a decode, so names are read only where the text can spell one looked for: at its end, or
     // with an escape.
     const loads = sf.text.includes("require");
@@ -2810,7 +2867,7 @@ class RoutesAnalyzer {
     const add = (expr, isCallee) => {
       const name = this.calleeName(expr);
       if (!name) return;
-      const anyIdentifier = this.packageNames.has(name.text) || (isCallee && (this.globalClients.has(name.text) || this.fetchNames.has(name.text)));
+      const anyIdentifier = this.packageNames.has(name.text) || (isCallee && (this.globalClients.has(name.text) || this.mayHoldFetch(name)));
       if (this.clientNames.has(name.text) || (anyIdentifier && ts.isIdentifier(unwrap(ts, expr)))) names.add(name);
     };
     for (const call of calls) {
@@ -2900,7 +2957,7 @@ class RoutesAnalyzer {
     const name = this.calleeName(target);
     // `(native ?? nodeFetch)(url)` writes no `fetch` where it calls it.
     const choice = ts.isBinaryExpression(target) || ts.isConditionalExpression(target);
-    if (name ? !this.fetchNames.has(name.text) : !choice && !MENTIONS_FETCH.test(target.getText())) return null;
+    if (name ? !this.mayHoldFetch(name) : !choice && !MENTIONS_FETCH.test(target.getText())) return null;
     const held = await this.fetchIn(target);
     if (!held) return null;
     return { spec: through === "call" ? this.calledFetch(spec) : spec, verb: null, nameNode: null, reached: target, unsure: held === MAY_FETCH, applied: through === "apply" };
@@ -3290,58 +3347,80 @@ class RoutesAnalyzer {
     this.addUnresolved(src, call, spec.label, "fetch_uncertain");
   }
 
-  // The names that may be `fetch`, by syntax alone, so only a call of one is asked about: what a declaration takes from
-  // one, and what that is renamed to. Empty without a configured `fetch`.
+  // What may hold `fetch`, by syntax alone, so only a call of it is asked about: what a declaration takes from what
+  // holds it, and what that is renamed to. A variable is kept by the scope that declares it (nameKey), a member by its
+  // text, since its object is not known without the checker. Empty without a configured `fetch`.
   async heldFetchNames() {
-    const names = new Set();
-    if (!this.globalClients.has("fetch")) return names;
-    names.add("fetch");
+    const held = new Set();
+    if (!this.globalClients.has("fetch")) return held;
+    held.add("fetch");
     this.renameEdges ??= await this.collectRenameEdges();
-    // A set being walked also gives what is added to it.
-    for (const held of names) for (const name of this.takers.get(held) || []) names.add(name);
-    return this.aliasNames(names);
-  }
-
-  addTakers(node, sf) {
-    const ts = this.ts;
-    const held = this.heldAs(node, sf);
-    if (ts.isBindingElement(node) && ts.isIdentifier(node.name) && node.propertyName) held.push([node.name.text, node.propertyName]);
-    for (const [name, leaf] of held) {
-      const from = leaf.text;
-      if (!this.takers.has(from)) this.takers.set(from, []);
-      this.takers.get(from).push(name);
+    for (const { wrapper, ends } of this.renameEdges) {
+      if (wrapper) continue;
+      const [from, to] = ends.map((end) => (typeof end === "string" ? end : this.nameKey(end)));
+      this.addTaker(from, to);
     }
+    // A set being walked also gives what is added to it.
+    for (const key of held) for (const to of this.takers.get(key) || []) held.add(to);
+    return held;
   }
 
-  // [name, leaf] where `node` holds a value that may be a function held elsewhere: one pair for each name or member
-  // fetchIn would read it from.
+  addTaker(from, to) {
+    if (!this.takers.has(from)) this.takers.set(from, []);
+    this.takers.get(from).push(to);
+  }
+
+  // [to, from] keys of heldFetchNames where `node` lets `to` hold what `from` holds other than by a rename: one pair for
+  // each name or member fetchIn would read it from.
   heldAs(node, sf) {
     const ts = this.ts;
     const K = ts.SyntaxKind;
+    // `import send = N.send`
+    if (ts.isImportEqualsDeclaration(node) && !ts.isExternalModuleReference(node.moduleReference)) {
+      const { right } = node.moduleReference;
+      return [[this.nameKey(node.name), right ? right.text : this.nameKey(node.moduleReference)]];
+    }
+    const pairs = [];
+    // `constructor(private f) {}` declares the member `f`, which holds what the parameter is given.
+    if (ts.isParameter(node) && ts.isIdentifier(node.name) && isParameterProperty(ts, node)) pairs.push([node.name.text, this.nameKey(node.name)]);
+    // Of `{ default: d } = x` the rename edge takes only a module's default.
+    if (ts.isBindingElement(node) && ts.isIdentifier(node.name) && node.propertyName?.text === "default") pairs.push([this.nameKey(node.name), "default"]);
     const written = this.givenAt(node);
-    if (!written?.[1]) return [];
+    if (!written?.[1]) return pairs;
     const [name, value] = written;
-    const text = ts.isExportAssignment(node) ? this.defaultKey(sf.fileName) : name && memberNameText(ts, name);
-    if (typeof text !== "string") return [];
-    const joins = [K.EqualsToken, K.BarBarEqualsToken, K.QuestionQuestionEqualsToken, K.BarBarToken, K.QuestionQuestionToken, K.AmpersandAmpersandToken, K.CommaToken];
+    let to;
+    if (ts.isExportAssignment(node)) {
+      // `export = f` is also what `require` of the module gives.
+      to = [this.defaultKey(sf.fileName), ...(node.isExportEquals ? [this.wholeKey(sf.fileName)] : [])];
+    } else {
+      const variable = name && ts.isIdentifier(name) && !(ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node) || ts.isShorthandPropertyAssignment(node) || this.isMemberAccess(name));
+      const key = variable ? this.nameKey(name) : name && memberNameText(ts, name);
+      to = typeof key === "string" || variable ? [key] : [];
+    }
+    if (to.length === 0) return pairs;
     // Walked with a stack: a generated `a || b || …` nests as deep as it is long, and this runs in the walk for renames.
-    const leaves = [];
     const left = [value];
     while (left.length > 0) {
-      const e = unwrap(ts, left.pop());
-      if (ts.isIdentifier(e)) leaves.push(e);
-      else if (ts.isPropertyAccessExpression(e)) leaves.push(e.name);
-      else if (ts.isElementAccessExpression(e)) leaves.push(e.argumentExpression);
+      // Of `a = b`, `a, b` and `a && b` fetchIn reads only `b`.
+      const e = assignedValue(ts, left.pop());
+      let from = null;
+      if (ts.isIdentifier(e)) from = this.nameKey(e);
+      else if (ts.isPropertyAccessExpression(e)) from = e.name.text;
+      // Of an element access fetchIn follows only a key that is written.
+      else if (ts.isElementAccessExpression(e)) from = this.memberNameNode(e)?.text ?? null;
       else if (ts.isConditionalExpression(e)) left.push(e.whenTrue, e.whenFalse);
       else if (ts.isBinaryExpression(e)) {
-        if (joins.includes(e.operatorToken.kind)) left.push(e.left, e.right);
+        const op = e.operatorToken.kind;
+        if (op === K.BarBarToken || op === K.QuestionQuestionToken) left.push(e.left, e.right);
+        else if (op === K.CommaToken || op === K.AmpersandAmpersandToken) left.push(e.right);
       } else if (ts.isCallExpression(e)) {
         // Of a call fetchIn follows only `.bind`.
         const via = this.functionMethodOf(unwrap(ts, e.expression));
         if (via?.method === "bind") left.push(via.target);
       }
+      if (from !== null) for (const each of to) pairs.push([each, from]);
     }
-    return leaves.map((leaf) => [text, leaf]);
+    return pairs;
   }
 
   // Whether a call of an instance, or of its `request`, is `(url, config)`, as `ky` and `axios` also take it, and not

@@ -2056,6 +2056,177 @@ def test_a_holder_of_fetch_is_found_whatever_its_file_says(scan_tree, use: str, 
     assert "(fetch_uncertain)" in problem.message
 
 
+# What makes `send` the built-in `fetch`: the declaration, the call, and whether it is certainly `fetch`.
+HOLDERS = {
+    "const": ("const send = window.fetch;", "send('/x')", True),
+    "copies": ("const first = fetch; const send = first;", "send('/x')", True),
+    "bound": ("const send = fetch.bind(null);", "send('/x')", True),
+    "taken": ("const { fetch: send } = window;", "send('/x')", True),
+    "renamed-taken": ("const deps = { go: window.fetch }; const { go: send } = deps;", "send('/x')", False),
+    "chained-assignment": ("let first: any; const send = (first = window.fetch);", "send('/x')", True),
+    "assigned": ("let send: any; send = window.fetch;", "send('/x')", False),
+    "assigned-inside": ("let send: any; const set = () => { send = window.fetch; };", "send('/x')", False),
+    "either": ("const send = pick() ?? window.fetch;", "send('/x')", False),
+    "or": ("const send = pick() || fetch;", "send('/x')", False),
+    "conditional": ("const send = pick() ? window.fetch : other;", "send('/x')", False),
+    "after-a-comma": ("const send = (pick(), window.fetch);", "send('/x')", True),
+    "after-and": ("const send = pick() && window.fetch;", "send('/x')", True),
+    "a-member": ("const deps = { send: window.fetch };", "deps.send('/x')", False),
+    "a-shorthand": ("const send = fetch; const deps = { send };", "deps.send('/x')", False),
+    "a-keyed-member": ("const deps = { send: window.fetch }; const first = deps['send'];", "first('/x')", False),
+    "a-default-key": ("const deps = { default: window.fetch }; const { default: send } = deps;", "send('/x')", False),
+}
+# Where the declaration and the call stand.
+PLACES = {
+    "a-module": "{decl}\n{call};\nexport {{}};",
+    "a-global-script": "{decl}\n{call};",
+    "a-function": "export function f() {{ {decl} {call}; }}",
+    "a-block": "export function f() {{ if (pick()) {{ {decl} {call}; }} }}",
+    "an-inner-function": "export function f() {{ {decl} return () => {call}; }}",
+    "a-case": "export function f(k: number) {{ switch (k) {{ case 1: {decl} {call}; }} }}",
+    "a-namespace": "export namespace N {{ {decl} {call}; }}",
+}
+# Holders that take more than a declaration and a call: the files of each, its use last, and whether it is certain.
+HELD_ELSEWHERE = {
+    "a-default-parameter": (["export function f(send = fetch) { send('/x'); }"], False),
+    "a-default-taken": (["export function f({ send = fetch }) { send('/x'); }"], False),
+    "a-field": (["export class A { send = fetch; go() { return this.send('/x'); } }"], False),
+    "a-parameter-property": (
+        ["export class A { constructor(private send = fetch) {} go() { this.send('/x'); } }"],
+        False,
+    ),
+    "a-parameter-property-assigned": (
+        ["export class A { constructor(public send: any) { send = window.fetch; } go() { this.send('/x'); } }"],
+        False,
+    ),
+    "a-loop": (["export function f() { for (let send = window.fetch; pick(); ) send('/x'); }"], False),
+    "a-private-field": (["export class A { #send = fetch; go() { return this.#send('/x'); } }"], False),
+    "a-namespace-alias": (
+        ["namespace N { export const send = window.fetch; }\nimport go = N.send;\ngo('/x');\nexport {};"],
+        True,
+    ),
+    "a-namespace-across-blocks": (
+        ["export namespace N { export const send = window.fetch; }\nexport namespace N { send('/x'); }"],
+        True,
+    ),
+    "another-script": (["var send = window.fetch;", "send('/x');"], False),
+    "an-export-list-in-a-namespace": (
+        ["export namespace N { const send = window.fetch; export { send }; }\nconst go = N.send;\ngo('/x');"],
+        True,
+    ),
+    "an-export": (
+        ["export const send = window.fetch;", "import { send } from './lib0';\nsend('/x');"],
+        True,
+    ),
+    "an-export-taken": (
+        ["export const { fetch: send } = window;", "import { send as go } from './lib0';\ngo('/x');"],
+        True,
+    ),
+    "an-export-assigned-later": (
+        ["export let send: any;\nsend = window.fetch;", "import { send } from './lib0';\nsend('/x');"],
+        False,
+    ),
+    "an-export-under-another-name": (
+        ["const first = window.fetch;\nexport { first as send };", "import { send as go } from './lib0';\ngo('/x');"],
+        True,
+    ),
+    "a-re-export": (
+        [
+            "export const first = window.fetch;",
+            "export { first as send } from './lib0';",
+            "import { send } from './lib1';\nsend('/x');",
+        ],
+        True,
+    ),
+    "a-copy-exported": (
+        [
+            "export const first = window.fetch;",
+            "import { first } from './lib0';\nexport const send = first;",
+            "import { send } from './lib1';\nexport function f() { const go = send; go('/x'); }",
+        ],
+        True,
+    ),
+    "a-default-export": (
+        ["const first = window.fetch;\nexport default first;", "import send from './lib0';\nsend('/x');"],
+        True,
+    ),
+    "a-default-taken-by-name": (
+        [
+            "export default window.fetch;",
+            "export async function f() { const { default: send } = await import('./lib0'); send('/x'); }",
+        ],
+        False,
+    ),
+    "a-default-list": (
+        ["const first = window.fetch;\nexport { first as default };", "import send from './lib0';\nsend('/x');"],
+        True,
+    ),
+    "a-star-re-export": (
+        ["export const send = window.fetch;", "export * from './lib0';", "import { send } from './lib1';\nsend('/x');"],
+        True,
+    ),
+    "a-namespace-member": (
+        ["export const send = window.fetch;", "import * as F from './lib0';\nconst go = F.send;\ngo('/x');"],
+        True,
+    ),
+    "a-namespace-taken-by-assignment": (
+        ["export const send = window.fetch;", "import * as F from './lib0';\nlet go: any;\ngo = F.send;\ngo('/x');"],
+        False,
+    ),
+    "a-namespace-taken-by-default": (
+        [
+            "export const send = window.fetch;",
+            "import * as F from './lib0';\nexport function f(go = F.send) { go('/x'); }",
+        ],
+        False,
+    ),
+    "an-export-assignment": (
+        ["const first = window.fetch;\nexport = first;", "import send = require('./lib0');\nsend('/x');"],
+        True,
+    ),
+}
+
+
+def _held_trees() -> dict[str, tuple[list[str], bool]]:
+    """Each case's files and whether it is certain, with names no other case has: global scripts share theirs."""
+    cases = {
+        f"{holder}-in-{place}": ([shape.format(decl=decl, call=call)], certain)
+        for holder, (decl, call, certain) in HOLDERS.items()
+        for place, shape in PLACES.items()
+    }
+    cases |= HELD_ELSEWHERE
+    for n, (case, (files, certain)) in enumerate(cases.items()):
+        renamed = [re.sub(r"\b(send|first|deps|go)\b", rf"\g<1>{n}", source) for source in files]
+        cases[case] = ([source.replace("./lib", f"./c{n}lib") for source in renamed], certain)
+    return cases
+
+
+HELD_TREES = _held_trees()
+
+
+@pytest.fixture(scope="module")
+def held_fetch(scan_tree) -> Scan:
+    tree = {"tsconfig.json": TSCONFIG}
+    for n, (files, _) in enumerate(HELD_TREES.values()):
+        *libs, use = files
+        tree |= {f"app/c{n}lib{i}.ts": f"{source}\n" for i, source in enumerate(libs)}
+        tree[f"app/c{n}.ts"] = f"{use}\n"
+    return scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC,)))
+
+
+@pytest.mark.parametrize("case", HELD_TREES)
+def test_a_holder_of_fetch_is_followed_wherever_it_stands(held_fetch: Scan, case: str) -> None:
+    file = f"frontend/app/c{list(HELD_TREES).index(case)}.ts"
+    rows = [render(u) for c in held_fetch.calls if c["file"] == file for u in c["urls"]]
+    said = [p.message for p in held_fetch.problems if p.file == file]
+    if HELD_TREES[case][1]:
+        assert (rows, said) == (["/x"], [])
+    else:
+        assert rows == []
+        [message] = said
+        assert "(fetch_uncertain)" in message
+
+
 # `const w = w.window`, here or through two files, ends the reading of what a global object is.
 @pytest.mark.parametrize(
     "files",
@@ -9633,6 +9804,32 @@ def test_finding_the_names_of_fetch_costs_what_the_program_does(
     # Declared from the last one on, each name is known when the next is read.
     hard, easy = written("hard", range(4000)), written("easy", range(3999, -1, -1))
     assert_child_costs_like(hard, easy, scan, max_ratio=3.0)
+
+
+def _minified(holder: str) -> str:
+    """As a minifier writes a bundle: 3000 functions that name their own variables with the same letters and copy them
+    into one another, and one more whose `holder` is `fetch`."""
+    body = "var n=e,r=n,t=r;e();n();r();t();"
+    functions = "".join(f"function f{i}(e){{{body}}}\n" for i in range(3000))
+    return f"{functions}function g(){{const {holder}=window.fetch;{holder}('/q')}}\n"
+
+
+@pytest.mark.scaling
+def test_a_letter_that_holds_fetch_in_one_scope_costs_nothing_in_the_others(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    def written(name: str, holder: str) -> Path:
+        write_tree(tmp_path / name, {"app.js": _minified(holder)})
+        return tmp_path / name
+
+    def scan(repo: Path) -> None:
+        result = route_map.scan_frontend(repo, JS_FRONTEND, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert [render(url) for call in result.calls for url in call["urls"]] == ["/q"]
+        assert not result.problems
+
+    # `e` is also the letter every other function uses; `send` is no other variable's.
+    assert_child_costs_like(written("hard", "e"), written("easy", "send"), scan, max_ratio=1.5)
 
 
 # Declarations that make `send` the built-in `fetch`, and one that only takes what a call of it gives.
