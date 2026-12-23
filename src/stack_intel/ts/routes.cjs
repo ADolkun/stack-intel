@@ -2840,17 +2840,19 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const K = ts.SyntaxKind;
     const readFetch = async (x) => (x ? this.fetchIn(x, met, fixed) : null);
+    // What cannot be called adds nothing to a choice: `ready ? window.fetch : undefined` is fetch wherever it is called.
+    if (this.givesNothing(e)) return undefined;
     if (fixed && (ts.isConditionalExpression(e) || ts.isBinaryExpression(e))) return null;
     if (ts.isConditionalExpression(e)) return eitherFetch([await readFetch(e.whenTrue), await readFetch(e.whenFalse)]);
     if (ts.isBinaryExpression(e)) {
       const op = e.operatorToken.kind;
       if (op === K.EqualsToken || op === K.CommaToken) return readFetch(e.right);
-      // A function is truthy, so what stands after a certain `fetch` is never taken, and `&&` goes past it.
+      // `a && b` is `b`, or an `a` that is falsy and so cannot be called.
+      if (op === K.AmpersandAmpersandToken) return readFetch(e.right);
+      // A function is truthy, so what stands after a certain `fetch` is never taken.
       const left = await readFetch(e.left);
       if (op === K.BarBarToken || op === K.QuestionQuestionToken) return left === IS_FETCH ? IS_FETCH : eitherFetch([left, await readFetch(e.right)]);
-      if (op !== K.AmpersandAmpersandToken) return null;
-      const right = await readFetch(e.right);
-      return left === IS_FETCH ? right : right && MAY_FETCH;
+      return null;
     }
     if (ts.isCallExpression(e)) {
       const via = this.functionMethodOf(unwrap(ts, e.expression));
@@ -2920,8 +2922,8 @@ class RoutesAnalyzer {
     if (!ts.isIdentifier(d.name)) return held([]);
     if (this.isConstDeclaration(d)) return held([value]);
     const writes = await this.assignmentsOf(d);
-    // A parameter, or a place that is filled later, may hold anything besides what it starts with.
-    const open = ts.isParameter(d) || !value || writes.some((write) => !write.value);
+    // A parameter may hold anything besides what it starts with; a variable, what a write that cannot be read gives it.
+    const open = ts.isParameter(d) || writes.some((write) => !write.value);
     return held([value, ...writes.map((write) => write.value)], open);
   }
 

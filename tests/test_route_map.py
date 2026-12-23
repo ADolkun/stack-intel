@@ -1913,6 +1913,12 @@ REACHED_FETCH = {
     '(globalThis.fetch || poly)("/api/x");': [("GET", "/api/x")],
     'const f = window.fetch && window.fetch.bind(window); f("/api/x");': [("GET", "/api/x")],
     'declare const flag: boolean; (flag ? window.fetch : fetch)("/api/x");': [("GET", "/api/x")],
+    'const f = typeof window !== "undefined" ? window.fetch : undefined; f?.("/api/x");': [("GET", "/api/x")],
+    'const f = typeof window !== "undefined" ? window.fetch : null; f!("/api/x");': [("GET", "/api/x")],
+    'declare const on: boolean; const f = on && window.fetch; if (f) f("/api/x");': [("GET", "/api/x")],
+    'declare const on: boolean; (on && window.fetch.bind(window) || undefined)?.("/api/x");': [("GET", "/api/x")],
+    'let f: typeof fetch; if (typeof window !== "undefined") f = window.fetch.bind(window); f!("/api/x");': [("GET", "/api/x")],
+    'declare const on: boolean; const f: any = on ? undefined : null; f?.("/api/x");': [],
     # Code that never requests, or not with `fetch`.
     'function f(ctx: any) { return ctx.fetch("/api/x"); }': [],
     'function f(fetch: (url: string) => void) { fetch("/api/x"); }': [],
