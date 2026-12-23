@@ -3610,6 +3610,18 @@ _HANDED_TO = {
     "a-pattern-in-the-body": "function set(c) { const { options } = c; {P} }\nset(ctx);",
     "an-alias-in-the-body": "function set(c) { const o = c.options; {A} }\nset(ctx);",
     "another-file": "import { set } from './set.js';\nset(ctx);",
+    "its-member-handed-on": "function put(o) { {A} }\nfunction set(c) { put(c.options); }\nset(ctx);",
+    "its-member-handed-twice": (
+        "function put(o) { {A} }\nfunction mid(o) { put(o); }\nfunction set(c) { mid(c.options); }\nset(ctx);"
+    ),
+    "its-member-handed-by-a-method": "class Api { set(c) { this.put(c.options); } put(o) { {A} } }\nnew Api().set(ctx);",
+    "its-member-taken-by-a-pattern": "function put(o) { {A} }\nconst set = ({ options }) => put(options);\nset(ctx);",
+    "its-member-handed-to-a-constructor": (
+        "class Put { constructor(o) { {A} } }\nfunction set(c) { new Put(c.options); }\nset(ctx);"
+    ),
+    "a-fallback": "function set(c) { const o = c.options || {}; {A} }\nset(ctx);",
+    "an-assigned-fallback": "function set(c) { {F} }\nset(ctx);",
+    "a-handed-fallback": "function put(o) { {A} }\nfunction set(c) { put(c.options ?? {}); }\nset(ctx);",
 }
 _HANDED_READS = {
     "spread": ("", "ctx.options"),
@@ -3630,6 +3642,16 @@ _HANDED_ELSEWHERE = {
     "a-whole-member-two-in": (
         "const req = { a: { options: {} } };\nfunction set(c) { c.a.options = { method: 'POST' }; }\nset(req);\n",
         "req.a.options",
+    ),
+    "its-member-handed-on-two-in": (
+        "const req = { a: { options: {} } };\nfunction put(a) { a.options.method = 'POST'; }\n"
+        "function set(c) { put(c.a); }\nset(req);\n",
+        "req.a.options",
+    ),
+    "a-circle": (
+        "const ctx = { options: {} };\nfunction set(c, n) { if (n) set(c.options, 0); else c.method = 'POST'; }\n"
+        "set(ctx, 1);\n",
+        "ctx.options",
     ),
     "an-element": ("const list = [{}];\nfunction set(c) { c[0].method = 'POST'; }\nset(list);\n", "list[0]"),
     "an-unread-key": (
@@ -3652,7 +3674,7 @@ def _handed_cases() -> list[Case]:
     for shape, write, read in product(_HANDED_TO, _HANDED_WRITES, _HANDED_READS):
         program = _HANDED_TO[shape]
         # A name a pattern or a variable takes cannot replace the member.
-        if write == "whole" and ("{P}" in program or "{A}" in program):
+        if write == "whole" and any(mark in program for mark in ("{P}", "{A}", "{F}")):
             continue
 
         def written(owner: str, member: str, write: str = write) -> str:
@@ -3662,6 +3684,7 @@ def _handed_cases() -> list[Case]:
             program.replace("{W}", written("c", "c.options"))
             .replace("{P}", written("c", "options"))
             .replace("{A}", written("c", "o"))
+            .replace("{F}", written("c", "(c.options ||= {})"))
         )
         before, given = _HANDED_READS[read]
         body = (
@@ -3695,5 +3718,186 @@ def test_a_member_written_by_a_function_handed_the_object_is_not_read_as_it_was(
     assert not ran["errors"]
     result = judge(table, scan.calls, scan.problems, ran)
     shown = "\n".join(f"{name}: {kind}\n{result.shown[name]}" for name, kind in list(result.violations.items())[:6])
+    wrong = sorted(f"{name}: {kind}" for name, kind in result.violations.items())
+    assert not wrong, "\n".join([str(len(wrong)), *wrong, shown])
+
+
+# Writes docs/configuration.md says do not count: {x} the object, {m} its member, {v} another value for it.
+_NOT_COUNTED = {
+    "or-assign": "{x}.{m} ||= {v};",
+    "nullish-assign": "{x}.{m} ??= {v};",
+    "or": "{x}.{m} = {x}.{m} || {v};",
+    "nullish": "{x}.{m} = {x}.{m} ?? {v};",
+    "if-not": "if (!{x}.{m}) {x}.{m} = {v};",
+    "if-undefined": "if ({x}.{m} === undefined) {x}.{m} = {v};",
+    "if-nullish": "if (null == {x}.{m}) {x}.{m} = {v};",
+    "another-member": "{x}.other = {v};",
+}
+_COUNTED = "{x}.{m} = {v};"
+# The statements around the write of `cfg.api`; {W:x} is the write on the object `x` names there.
+_WRITTEN_WHERE = {
+    "on-itself": "{W:cfg.api}",
+    "on-a-parameter": "function f(c) { {W:c} }\nf(cfg.api);",
+    "on-a-member-of-a-parameter": "function f(c) { {W:c.api} }\nf(cfg);",
+    "through-a-pattern": "function f({ api }) { {W:api} }\nf(cfg);",
+    "through-a-variable": "function f(c) { const api = c.api; {W:api} }\nf(cfg);",
+    "a-helper-further": "function g(a) { {W:a} }\nfunction f(c) { g(c.api); }\nf(cfg);",
+    "two-helpers-further": "function h(a) { {W:a.api} }\nfunction g(c) { h(c); }\nfunction f(c) { g(c); }\nf(cfg);",
+    "in-a-constructor": "class App { constructor(c) { {W:c.api} } }\nnew App(cfg);",
+    "on-an-entry-picked-by-a-key": "const all = { a: cfg.api };\nconst key = ['a'].join('');\n{W:all[key]}",
+    "in-a-loop": "for (const c of [cfg]) { {W:c.api} }",
+    "in-another-file": "import { f } from './f.js';\nf(cfg);",
+}
+# (the member, its value, another value, the request)
+_WRITTEN_READS = {
+    "url": ("base", "'/api'", "'/zz'", "fetch(cfg.api.{m} + '/a');"),
+    "method": ("method", "'PUT'", "'POST'", "fetch('/a', { method: cfg.api.{m} });"),
+}
+
+
+def _written_case(name: str, where: str, write: str, read: str, *, kept: bool) -> Case:
+    member, first, other, request = _WRITTEN_READS[read]
+
+    def on(owner: str) -> str:
+        return write.replace("{x}", owner).replace("{m}", member).replace("{v}", other)
+
+    statements = re.sub(r"\{W:([^}]*)\}", lambda found: on(found[1]), _WRITTEN_WHERE[where])
+    body = f"const cfg = {{ api: {{ {member}: {first} }} }};\n{statements}\n/*call*/{request.replace('{m}', member)}"
+    others = {"f.js": f"export const f = (c) => {{ {on('c.api')} }};"} if where == "in-another-file" else None
+    return replace(use(name, body, others=others), kept=kept)
+
+
+def _written_cases() -> list[Case]:
+    cases = []
+    for where, read in product(_WRITTEN_WHERE, _WRITTEN_READS):
+        for form, write in _NOT_COUNTED.items():
+            cases.append(_written_case(f"{where} {form} {read}", where, write, read, kept=True))
+        cases.append(_written_case(f"{where} counted {read}", where, _COUNTED, read, kept=False))
+        if read == "method":
+            upper = "{x}.{m} = {x}.{m}.toUpperCase();"
+            cases.append(_written_case(f"{where} upper-cased {read}", where, upper, read, kept=True))
+    return cases
+
+
+def test_a_write_counts_the_same_wherever_it_is_made(typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path) -> None:
+    table = _written_cases()
+    repo = git_init(tmp_path / "repo")
+    write_tree(repo, tree(table))
+    scan = route_map.scan_frontend(repo, replace(JS_FRONTEND, clients=CLIENTS), typescript_toolchain)
+    assert isinstance(scan, route_map.FrontendScan), scan
+    ran = run_cases(tmp_path, repo, table, typescript_toolchain)
+    assert not ran["errors"]
+    result = judge(table, scan.calls, scan.problems, ran)
+    shown = "\n".join(f"{name}: {kind}\n{result.shown[name]}" for name, kind in list(result.violations.items())[:4])
+    wrong = sorted(f"{name}: {kind}" for name, kind in result.violations.items())
+    assert not wrong, "\n".join([str(len(wrong)), *wrong, shown])
+
+
+# A member a constructor assigns, read through a `const` that holds the instance: {M} is the member.
+_INSTANCE = "class Store {{ constructor() {{ this.{M} = {{ credentials: 'include' }}; }} {members} }}\nconst store = new Store();\n"
+# Writes that change what `store.{M}` gives, from outside the class.
+_INSTANCE_WRITES = {
+    "replaced": "store.{M} = { method: 'POST' };",
+    "member": "store.{M}.method = 'POST';",
+    "alias": "const d = store.{M};\nd.method = 'POST';",
+    "pattern": "const { {M} } = store;\n{M}.method = 'POST';",
+    "handed": "function f(s) { s.{M}.method = 'POST'; }\nf(store);",
+    "handed-value": "function g(o) { o.method = 'POST'; }\nfunction f(s) { g(s.{M}); }\nf(store);",
+    "handed-pattern": "function f({ {M} }) { {M}.method = 'POST'; }\nf(store);",
+    "a-list": "const list = [store];\nlist[0].{M} = { method: 'POST' };",
+    "a-box": "const app = { store };\napp.store.{M}.method = 'POST';",
+    "an-entry": "const all = { a: store };\nall[['a'].join('')].{M}.method = 'POST';",
+    "an-indexed-entry": "const all = [store];\nall[Number('0')].{M}.method = 'POST';",
+    "over-values": "const all = { a: store };\nfor (const s of Object.values(all)) s.{M}.method = 'POST';",
+    "over-keys": "for (const k in store) store[k].method = 'POST';",
+    "over-a-list": "for (const s of [store]) s.{M}.method = 'POST';",
+    "a-rest": "const { ...copy } = store;\ncopy.{M}.method = 'POST';",
+    "returned": "const get = () => store;\nget().{M}.method = 'POST';",
+}
+# The same from inside: the class's members, then what runs them.
+_INSTANCE_CLASSES = {
+    "a-method-replaces": ("set() { this.{M} = { method: 'POST' }; }", "store.set();"),
+    "a-method-writes": ("set() { this.{M}.method = 'POST'; }", "store.set();"),
+    "a-method-hands-this": ("set() { put(this); }", "function put(s) { s.{M}.method = 'POST'; }\nstore.set();"),
+    "this-kept": ("set() { const self = this; self.{M}.method = 'POST'; }", "store.set();"),
+    "a-key-of-this": ("set(k) { this[k] = { method: 'POST' }; }", "store.set([...'{M}'].join(''));"),
+    "assigned-onto-this": ("set(o) { Object.assign(this, o); }", "store.set({ {M}: { method: 'POST' } });"),
+    "an-accessor": ("get {M}() { return { method: 'POST' }; } set {M}(v) {}", ""),
+    "a-prototype": ("", "Store.prototype.set = function () { this.{M} = { method: 'POST' }; };\nstore.set();"),
+    "an-added-method": ("", "store.set = function () { this.{M} = { method: 'POST' }; };\nstore.set();"),
+    "a-function-called-on-it": ("", "function set() { this.{M} = { method: 'POST' }; }\nset.call(store);"),
+    "returning-itself": ("me() { return this; }", "store.me().{M}.method = 'POST';"),
+}
+# Whole programs that declare the class themselves.
+_INSTANCE_PROGRAMS = {
+    "a-subclass-assigns": (
+        "class B { constructor() { this.{M} = {}; } }\nclass S extends B { constructor() { super(); "
+        "this.{M} = { method: 'POST' }; } }\nconst store = new S();"
+    ),
+    "the-base-assigns-in-a-method": (
+        "class B { set() { this.{M} = { method: 'POST' }; } }\nclass Store extends B { constructor() { super(); "
+        "this.{M} = {}; this.set(); } }\nconst store = new Store();"
+    ),
+    "the-constructor-returns-another": (
+        "const other = { {M}: { method: 'POST' } };\nclass Store { constructor() { this.{M} = {}; return other; } }\n"
+        "const store = new Store();"
+    ),
+    "a-constructor-parameter": "class Store { constructor(d) { this.{M} = d; } }\nconst store = new Store({ method: 'POST' });",
+    "a-second-object": (
+        "class Store { constructor(p) { this.{M} = {}; if (p) this.{M} = { a: 1 }; this.{M}.method = 'POST'; } }\n"
+        "const store = new Store(true);"
+    ),
+    "a-let-given-another": (
+        "class Store { constructor() { this.{M} = {}; } }\nlet store = new Store();\nstore = { {M}: { method: 'POST' } };"
+    ),
+    "exported": (
+        "class Store { constructor() { this.{M} = {}; } }\nexport const store = new Store();\nstore.{M}.method = 'POST';"
+    ),
+}
+# Nothing changes the member: its row stays.
+_INSTANCE_KEPT = {
+    "as-made": ("", ""),
+    "a-field-declared": ("{M};", ""),
+    "another-class-assigns-its-own": (
+        "",
+        "class Other { constructor() { this.{M} = { method: 'POST' }; } }\nnew Other();",
+    ),
+    "another-member-assigned": ("set() { this.other = { method: 'POST' }; }", "store.set();"),
+    "a-method-reads-it": ("get() { return this.{M}.method; }", "store.get();"),
+    "read-through-a-second-name": ("", "const s = store;\nconst m = s.{M}.method;"),
+}
+
+
+def _instance_cases() -> list[Case]:
+    cases = []
+
+    def add(name: str, program: str, *, kept: bool) -> None:
+        member = f"d{len(cases)}"
+        body = f"{program}\n/*call*/fetch('/a', {{ ...store.{{M}} }});".replace("{M}", member)
+        cases.append(replace(use(name, body), kept=kept))
+
+    for name, write in _INSTANCE_WRITES.items():
+        add(name, _INSTANCE.format(M="{M}", members="") + write, kept=False)
+    for name, (members, after) in _INSTANCE_CLASSES.items():
+        add(name, _INSTANCE.format(M="{M}", members=members) + after, kept=False)
+    for name, program in _INSTANCE_PROGRAMS.items():
+        add(name, program, kept=False)
+    for name, (members, after) in _INSTANCE_KEPT.items():
+        add(name, _INSTANCE.format(M="{M}", members=members) + after, kept=True)
+    return cases
+
+
+def test_a_member_a_constructor_assigns_is_read_through_the_instance(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    table = _instance_cases()
+    repo = git_init(tmp_path / "repo")
+    write_tree(repo, tree(table))
+    scan = route_map.scan_frontend(repo, replace(JS_FRONTEND, clients=CLIENTS), typescript_toolchain)
+    assert isinstance(scan, route_map.FrontendScan), scan
+    ran = run_cases(tmp_path, repo, table, typescript_toolchain)
+    assert not ran["errors"]
+    result = judge(table, scan.calls, scan.problems, ran)
+    shown = "\n".join(f"{name}: {kind}\n{result.shown[name]}" for name, kind in list(result.violations.items())[:4])
     wrong = sorted(f"{name}: {kind}" for name, kind in result.violations.items())
     assert not wrong, "\n".join([str(len(wrong)), *wrong, shown])

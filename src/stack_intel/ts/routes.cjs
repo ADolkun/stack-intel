@@ -2484,7 +2484,7 @@ class RoutesAnalyzer {
     const holders = await this.memberWrites.holdersOf(object);
     if (!holders.every((holder) => this.isMadeWithout(holder, name))) return false;
     const writes = [];
-    await this.memberWrites.findWrite(holders, name, { every: writes });
+    await this.memberWrites.findWrite(holders, name, { every: writes, handed: await this.memberWrites.handedWrites(object, name) });
     return new Set(writes.map((write) => write.at)).size === 1 && !this.memberWrites.removes(writes[0].at);
   }
 
@@ -2511,8 +2511,8 @@ class RoutesAnalyzer {
 
   // The first write of member `name` of an object that gives it, or null.
   async writeOf(object, name) {
-    const write = await this.memberWrites.findWrite(await this.memberWrites.holdersOf(object), name, { has: true });
-    return write || (await this.memberWrites.handedWrites(object, name, true))[0] || null;
+    const handed = await this.memberWrites.handedWrites(object, name);
+    return this.memberWrites.findWrite(await this.memberWrites.holdersOf(object), name, { has: true, handed });
   }
 
   // What marks the hole left for a member read or called that may be another value than its literal gives: { write },
@@ -2955,7 +2955,17 @@ class RoutesAnalyzer {
     const orElse = ts.isBinaryExpression(right) && [K.BarBarToken, K.QuestionQuestionToken].includes(right.operatorToken.kind);
     if (orElse && isSameMember(right.left)) return filled(right.right, needs);
     const fill = asked.some((e) => ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken && isSameMember(e.operand));
-    return filled(fill ? a.right : null, needs);
+    // Not a `fill`, which a client's init takes to keep a method that is falsy too.
+    const absent = (value) => isUndefinedValue(ts, unwrap(ts, value)) || unwrap(ts, value).kind === K.NullKeyword;
+    const whereUndefined = asked.some((e) => {
+      if (!ts.isBinaryExpression(e)) return false;
+      const strict = e.operatorToken.kind === K.EqualsEqualsEqualsToken;
+      if (!strict && e.operatorToken.kind !== K.EqualsEqualsToken) return false;
+      // `== null` asks for `undefined` too.
+      const asks = (value) => (strict ? isUndefinedValue(ts, unwrap(ts, value)) : absent(value));
+      return (isSameMember(e.left) && asks(e.right)) || (isSameMember(e.right) && asks(e.left));
+    });
+    return { ...filled(fill ? a.right : null, needs), whereUndefined };
   }
 
   // The members one of OBJECT_WRITERS writes on its first argument.
