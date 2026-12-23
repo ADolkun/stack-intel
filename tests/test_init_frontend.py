@@ -1435,6 +1435,105 @@ def test_a_refused_wrapper_leaves_every_client_out_with_its_reason(with_toolchai
     )
 
 
+# Replacements of the global `fetch` that send what their caller gave: the URL as it is, and the method with it.
+PASSING_REPLACEMENTS = {
+    "plain": "window.fetch = (input, init) => orig(input, init);",
+    "init-over-defaults": 'window.fetch = (input, init) => orig(input, { credentials: "include", ...init });',
+    "headers-added": 'window.fetch = (input, init) => orig(input, { ...init, headers: { ...init?.headers, a: "1" } });',
+    "header-written": 'window.fetch = (input, init = {}) => {\n  init.headers = { a: "1" };\n  return orig(input, init);\n};',
+    "init-defaulted": "window.fetch = (input, init) => {\n  init = init || {};\n  return orig(input, init);\n};",
+    "init-filled": "window.fetch = (input, init) => {\n  init ??= {};\n  return orig(input, init);\n};",
+    "init-or-empty": "window.fetch = (input, init) => orig(input, init ?? {});",
+    "alias": "window.fetch = (input, init) => {\n  const options = init;\n  return orig(input, options);\n};",
+    "init-copied": (
+        "window.fetch = (input, init) => {\n  const options = { ...init, keepalive: true };\n  return orig(input, options);\n};"
+    ),
+    "exported": "export async function patched(input, init) {\n  return orig(input, init);\n}\nwindow.fetch = patched;",
+    "named": "const patched = (input, init) => orig(input, init);\nwindow.fetch = patched;",
+    "every-argument": "window.fetch = (...args) => orig(...args);",
+    "rest-taken-apart": (
+        "window.fetch = async (...args) => {\n  const [resource, config] = args;\n  console.log(resource);\n"
+        "  return orig(resource, config);\n};"
+    ),
+    "arguments": "window.fetch = function () {\n  return orig.apply(this, arguments);\n};",
+    "arguments-at": "window.fetch = function () {\n  return orig.call(this, arguments[0], arguments[1]);\n};",
+    "applied-list": "window.fetch = function (input, init) {\n  return orig.apply(this, [input, init]);\n};",
+    "request": "window.fetch = (input, init) => orig(new Request(input, init));",
+    "helper": "const send = (to, options) => orig(to, options);\nwindow.fetch = (input, init) => send(input, init);",
+    "inner-function": "window.fetch = (input, init) => {\n  const go = (to) => orig(to, init);\n  return go(input);\n};",
+}
+_PUT = '{ ...init, method: "PUT" }'
+# Ones that may send another URL or method than their caller gave, so `fetch` cannot be read as written.
+CHANGING_REPLACEMENTS = {
+    "method-over": f"window.fetch = (input, init) => orig(input, {_PUT});",
+    "method-under": 'window.fetch = (input, init) => orig(input, { method: "PUT", ...init });',
+    "init-dropped": "window.fetch = (input, init) => orig(input);",
+    "new-init": "window.fetch = (input, init) => orig(input, { headers: init?.headers });",
+    "written": 'window.fetch = (input, init) => {\n  init.method = "PUT";\n  return orig(input, init);\n};',
+    "written-by-a-helper": (
+        'const force = (o) => {\n  o.method = "PUT";\n};\n'
+        "window.fetch = (input, init) => {\n  force(init);\n  return orig(input, init);\n};"
+    ),
+    "written-through-an-alias": (
+        'window.fetch = (input, init) => {\n  const options = init;\n  options.method = "PUT";\n  return orig(input, options);\n};'
+    ),
+    "method-under-a-test": (
+        'window.fetch = (input, init) => {\n  if (init?.method === "GET") return orig(input, { ...init, method: "POST" });\n'
+        "  return orig(input, init);\n};"
+    ),
+    "init-under-a-condition": "window.fetch = (input, init) => orig(input, window.on ? init : {});",
+    "replaced": 'window.fetch = (input, init) => {\n  init = { method: "PUT" };\n  return orig(input, init);\n};',
+    "spread-of-another": (
+        'const forced = () => ({ method: "PUT" });\nwindow.fetch = (input, init) => orig(input, { ...init, ...forced() });'
+    ),
+    "exported": f"export function patched(input, init) {{\n  return orig(input, {_PUT});\n}}\nwindow.fetch = patched;",
+    "rest-method-over": (
+        f"window.fetch = (...args) => {{\n  const [input, init] = args;\n  return orig(input, {_PUT});\n}};"
+    ),
+    "rest-written": (
+        "window.fetch = (...args) => {\n  const [input, config] = args;\n"
+        '  config.method = "PUT";\n  return orig(...args);\n};'
+    ),
+    "element-replaced": ('window.fetch = (...args) => {\n  args[1] = { method: "PUT" };\n  return orig(...args);\n};'),
+    "arguments-written": (
+        'window.fetch = function () {\n  arguments[1].method = "PUT";\n  return orig.apply(this, arguments);\n};'
+    ),
+    "applied-list": f"window.fetch = function (input, init) {{\n  return orig.apply(this, [input, {_PUT}]);\n}};",
+    "helper-given-another": (
+        f"const send = (to, options) => orig(to, options);\nwindow.fetch = (input, init) => send(input, {_PUT});"
+    ),
+    "helper-given-none": "const send = (to, options) => orig(to, options);\nwindow.fetch = (input, init) => send(input);",
+    "url-prefixed": 'window.fetch = (input, init) => orig("/proxy" + input, init);',
+    "url-rewritten": 'window.fetch = (input, init) => orig(input.replace("/a", "/b"), init);',
+    "url-chosen": 'window.fetch = (input, init) => orig(input.startsWith("/") ? `/base${input}` : input, init);',
+    "also-called": (
+        "export function patched(input, init) {\n  return orig(input, init);\n}\n"
+        'window.fetch = patched;\nexport const extra = () => patched("/items");'
+    ),
+}
+
+
+def _patched_repo(repo: Path, patch: str) -> Path:
+    files = {
+        "web/package.json": PACKAGE,
+        "web/src/patch.js": f"const orig = window.fetch;\n{patch}\nexport {{}};\n",
+        "web/src/api.js": 'export const items = () => fetch("/items");\n',
+    }
+    return committed_repo(repo, {**BACKEND_FILES, **files})
+
+
+@pytest.mark.parametrize("patch", PASSING_REPLACEMENTS.values(), ids=PASSING_REPLACEMENTS)
+def test_a_replaced_fetch_that_passes_its_request_on_stops_no_proposal(with_toolchain: Path, patch: str) -> None:
+    row = clients(_patched_repo(with_toolchain / "repo", patch))
+    assert row.finding == Proven((FETCH_CLIENT,)), row.lines
+
+
+@pytest.mark.parametrize("patch", CHANGING_REPLACEMENTS.values(), ids=CHANGING_REPLACEMENTS)
+def test_a_replaced_fetch_that_may_change_its_request_stops_the_proposal(with_toolchain: Path, patch: str) -> None:
+    row = clients(_patched_repo(with_toolchain / "repo", patch))
+    assert isinstance(row.finding, LeftOut), row.finding
+
+
 def request_json(init: str, *, params: str = "url, options", before: str = "") -> str:
     return (
         f"export async function requestJson({params}) {{\n{before}"

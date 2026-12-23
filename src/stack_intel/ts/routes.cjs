@@ -320,6 +320,7 @@ class RoutesAnalyzer {
     this.clientNames = new Set();
     this.fetchNames = new Set(); // names that may hold `fetch`, see heldFetchNames
     this.replacedInput = null; // replacementInput(), found on first use
+    this.replacements = null; // fetchReplacements(), set with it
     this.fetchAnswers = new Map(); // expression -> fetchIn
     this.returnTests = new Map(); // return value -> testsAbove it in its function
     this.inputAt = new Map(); // a request a replacement makes, of whose URL only part is passed on -> the parameters that hold the input
@@ -3176,7 +3177,7 @@ class RoutesAnalyzer {
   // Where the caller's input arrives: each function that replaces the global `fetch`, with its parameters, and each
   // function that only they hand it to, with the parameters that receive it.
   async replacementInput() {
-    const replacements = await this.fetchReplacements();
+    const replacements = (this.replacements = await this.fetchReplacements());
     const input = new Map([...replacements].map((fn) => [fn, new Set(fn.parameters)]));
     const queue = [...replacements];
     for (const fn of queue) {
@@ -3208,6 +3209,130 @@ class RoutesAnalyzer {
       }
     }
     return input;
+  }
+
+  // Whether the request `call`, which a replacement of `fetch` makes with the URL its caller gave, has the caller's
+  // method too: it gets all the arguments, or the init the caller gave, and nothing writes a method on them.
+  async sendsCallersMethod(call, known) {
+    const ts = this.ts;
+    const args = call.arguments;
+    const { urlArg, initArg } = known.spec;
+    let init = args[initArg];
+    if (known.applied) {
+      const list = args[1] && unwrap(ts, args[1]);
+      if (!list) return false;
+      if (!ts.isArrayLiteralExpression(list)) return this.passesAllArguments(list);
+      init = list.elements[1];
+    } else if (args[urlArg] && ts.isSpreadElement(args[urlArg])) {
+      return args.length === urlArg + 1 && (await this.passesAllArguments(args[urlArg].expression));
+    } else if (!init && args[urlArg]) {
+      // `fetch(new Request(input, init))`
+      const made = await this.constValue(args[urlArg]);
+      if (ts.isNewExpression(made) && ts.isIdentifier(made.expression) && made.expression.text === "Request") init = made.arguments?.[1];
+    }
+    return Boolean(init) && (await this.isCallersInit(init));
+  }
+
+  async passesAllArguments(expr) {
+    const fn = await this.allArgumentsOf(expr);
+    return this.replacements.has(fn) && !(await this.writesCallersInit(fn));
+  }
+
+  // The function whose arguments, all of them, `expr` is: `arguments`, or a rest parameter that comes first and is not
+  // assigned again; else null.
+  async allArgumentsOf(expr) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    if (!ts.isIdentifier(e)) return null;
+    if (e.text === "arguments") return this.thisContainer(e);
+    const d = (await this.declsOf(e))[0];
+    const all = d && ts.isParameter(d) && d.dotDotDotToken && d.parent.parameters[0] === d && (await this.assignmentsOf(d)).length === 0;
+    return all ? d.parent : null;
+  }
+
+  // { fn, index, decl } where `expr` is the argument `fn` takes at `index`: a parameter, `args[1]`, or a name that
+  // `const [a, b] = args` binds, `decl` being what declares it; else null.
+  async argumentPlace(expr) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    if (ts.isElementAccessExpression(e)) {
+      const at = unwrap(ts, e.argumentExpression);
+      const fn = ts.isNumericLiteral(at) ? await this.allArgumentsOf(e.expression) : null;
+      return fn && { fn, index: Number(at.text), decl: null };
+    }
+    const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
+    if (!d || d.dotDotDotToken || !d.name || !ts.isIdentifier(d.name)) return null;
+    if (ts.isParameter(d)) return { fn: d.parent, index: this.memberWrites.positional(d.parent).indexOf(d), decl: d };
+    if (!ts.isBindingElement(d) || !ts.isArrayBindingPattern(d.parent)) return null;
+    const holder = d.parent.parent;
+    const fn = ts.isVariableDeclaration(holder) && holder.initializer ? await this.allArgumentsOf(holder.initializer) : null;
+    return fn && { fn, index: d.parent.elements.indexOf(d), decl: d };
+  }
+
+  // Whether `expr` is the init the caller of a replacement gave, or a copy of it that names no method: the second
+  // argument, also in a function the replacement hands it to.
+  async isCallersInit(expr, met = new Set()) {
+    const ts = this.ts;
+    let e = unwrap(ts, expr);
+    // `init || {}`, `init ?? {}`
+    e = unwrap(ts, this.leftOfOrEmpty(e) || e);
+    if (ts.isObjectLiteralExpression(e)) {
+      let copied = false;
+      for (const p of e.properties) {
+        if (!ts.isSpreadAssignment(p)) {
+          if ([null, "method"].includes(nameText(ts, p.name))) return false;
+        } else if (await this.isCallersInit(p.expression, met)) copied = true;
+        else if (await this.spreadMayDefine(p.expression, "method", new Map(), 0)) return false;
+      }
+      return copied;
+    }
+    const place = await this.argumentPlace(e);
+    if (!place) {
+      const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
+      if (!d || !this.isConstDeclaration(d) || !ts.isIdentifier(d.name) || !d.initializer || met.has(d)) return false;
+      met.add(d);
+      return !(await this.memberWrites.findWrite(await this.memberWrites.holdersOf(e), "method")) && (await this.isCallersInit(d.initializer, met));
+    }
+    const { fn, index, decl } = place;
+    if (decl) {
+      if (met.has(decl)) return true;
+      met.add(decl);
+      if (decl.initializer && !(await this.methodlessLiteral(decl.initializer))) return false;
+      for (const { value, fill } of await this.assignmentsOf(decl)) {
+        // `init ??= {}` gives an init only to a caller that passed none.
+        if (!value || !((fill && (await this.methodlessLiteral(value))) || (await this.isCallersInit(value, met)))) return false;
+      }
+    }
+    if (this.replacements.has(fn)) return index === 1 && !(await this.writesCallersInit(fn));
+    const given = async (call) => Boolean(call.arguments[index]) && (await this.isCallersInit(call.arguments[index], met));
+    return (await this.isOnlyCalled(fn, given)) && !(await this.memberWrites.findWrite([this.memberWrites.argumentAt(fn, index)], "method"));
+  }
+
+  // Whether something writes the method of the init the caller of the replacement `fn` gave, there or in a function the
+  // init is handed to, or puts another value in place of one of its arguments.
+  async writesCallersInit(fn) {
+    for (const { object, member, at } of this.fileFacts(fn.getSourceFile()).memberWrites) {
+      if (!isWithin(at, fn)) continue;
+      // `args[1] = …`, `arguments[1] = …`
+      if ((await this.allArgumentsOf(object)) === fn) return true;
+      if (member !== null && member !== "method") continue;
+      const place = await this.argumentPlace(object);
+      if (place?.fn === fn && place.index === 1) return true;
+    }
+    return Boolean(await this.memberWrites.findWrite([this.memberWrites.argumentAt(fn, 1)], "method"));
+  }
+
+  // Whether a replacement of `fetch` around `call` is also called by its own name, so it is a client of those calls.
+  async replacementIsCalled(call) {
+    const ts = this.ts;
+    for (let p = call.parent; p; p = p.parent) {
+      const named = this.replacements.has(p) ? this.topLevelFunction(p) : null;
+      for (const use of named ? await this.valueUses(named.decl) : []) {
+        const { node, parent } = parentThroughTransparent(ts, use);
+        if (ts.isCallExpression(parent) && parent.expression === node) return true;
+      }
+    }
+    return false;
   }
 
   // The function of the program that `call` calls, by name or written there; else null.
@@ -3414,7 +3539,7 @@ class RoutesAnalyzer {
     const imported = own && this.packageTaken((await own.declarationNodes())[0]);
     if (imported && URL_FIRST_PACKAGES.has(imported.from)) return imported.exported === "default";
     const decl = (await this.declsOf(e))[0];
-    return Boolean(decl) && this.isFromPackage(this.instanceValue(decl), met);
+    return Boolean(decl) && (await this.isFromPackage(this.instanceValue(decl), met));
   }
 
   // An instance as a `call` client reads it, for that form; its rows stay an instance's.
@@ -7091,6 +7216,15 @@ class RoutesAnalyzer {
         await this.checker.prefetchSymbols(this.clientCallQueries(calls));
         for (const call of calls) {
           let known = await this.knownClientCall(call);
+          // What a replacement of `fetch` passes its caller's URL to is the replaced `fetch`, as the route scan reads
+          // it: it makes no wrapper, and only a changed method stands in the way of one.
+          if (known && known.spec !== UNRESOLVED && (await this.passesOnReplacedFetch(call, known)) && !(await this.replacementIsCalled(call))) {
+            if (!(await this.sendsCallersMethod(call, known))) {
+              const why = "sends the requests of a replaced global `fetch`, and may send another method than its caller gave";
+              this.refuseWrapper(round, this.enclosingFunction(call) || src.sf, src, call, why);
+            }
+            continue;
+          }
           if (known?.reached && (known.applied || (await this.fetchIn(known.reached)) !== IS_FETCH)) known = null;
           if (!known && this.fallbackGlobals.size > 0) known = await this.injectedClientCall(call, src, round);
           if (!known || known.spec === UNRESOLVED) continue;
