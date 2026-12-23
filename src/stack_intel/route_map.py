@@ -207,6 +207,8 @@ class FrontendScan:
     refused_wrappers: tuple[RefusedWrapper, ...] = ()
     # ``(file, line)`` of each replacement of ``fetch`` that may change what is sent, which refuses nothing.
     unproven_patches: tuple[tuple[str, int], ...] = ()
+    # ``(file, line)`` of each request a replaced ``fetch`` makes with what its caller gave, or with a URL not read.
+    replaced_requests: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -502,6 +504,7 @@ def _scan_from_response(
         wrappers=wrappers,
         refused_wrappers=refused,
         unproven_patches=tuple((_rel(p["file"], repo_root), p["line"]) for p in response.get("unproven_patches", [])),
+        replaced_requests=tuple((_rel(p["file"], repo_root), p["line"]) for p in response.get("replaced_requests", [])),
     )
 
 
