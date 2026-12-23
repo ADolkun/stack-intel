@@ -232,7 +232,7 @@ def report(results: Sequence[RepoResult], sides: Sequence[Any], seconds: float) 
             for r, comparison in [*scanned, *((r, None) for r in failed)]
         ],
     }
-    status = 1 if any(c.regressed for _, c in scanned) else 2 if failed else 0
+    status = 1 if any(c.regressed for _, c in scanned) else 2 if failed or not scanned else 0
     return payload, "\n".join(lines), status
 
 

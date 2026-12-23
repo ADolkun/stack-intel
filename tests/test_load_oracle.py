@@ -358,7 +358,7 @@ CLOSURE_WRITES = {
 }
 # Writes by other routes than the object's own name: another name of it, an indirect `Object.assign`, a function
 # that is handed the object, another file, and `eval`, which is not read.
-UNFOLLOWED_WRITES = {
+ROUNDABOUT_WRITES = {
     "other-name": "const d = c;\nd.requestJson = fake;",
     "indirect-assign": 'Object["assign"](c, {{ requestJson: fake }});',
     "patched": "const patch = (module) => {{\n  module.requestJson = fake;\n}};\npatch(c);",
@@ -393,7 +393,7 @@ class Case:
         x = load.expr
         writes = ""
         if self.write:
-            template = {**WRITES, **CLOSURE_WRITES, **UNFOLLOWED_WRITES}[self.write]
+            template = {**WRITES, **CLOSURE_WRITES, **ROUNDABOUT_WRITES}[self.write]
             holder = "let" if self.write == "receiver" else "const"
             writes = f"{holder} c = {x};\n" + template.format(url=url, mark=mark)
             x = "c"
@@ -444,7 +444,7 @@ def cases() -> list[Case]:
         ),
         *(
             Case(e, "require", "member", write)
-            for e, write in product(("literal", "exports-members"), UNFOLLOWED_WRITES)
+            for e, write in product(("literal", "exports-members"), ROUNDABOUT_WRITES)
         ),
         *(Case(e, "require", "destructured", write) for e, write in product(("literal", "exports-members"), PATCHES)),
         *(

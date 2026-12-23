@@ -108,6 +108,8 @@ def test_report_exit_status_and_listing():
     assert [r["error"] for r in payload["repos"]] == [None, "clone failed"]
 
     assert audit.report([same, failed], SIDES, 1.0)[2] == 2
+    # A corpus that names no repository compared nothing.
+    assert audit.report([], SIDES, 1.0)[2] == 2
 
 
 @pytest.fixture

@@ -329,6 +329,7 @@ class RoutesAnalyzer {
     this.scopeCache = new WeakMap(); // node -> the nearest scope at or above it
     this.memberWrites = new MemberWrites(this);
     this.openKeys = new Map(); // expression -> constantKey's open reading of it
+    this.writtenKeys = new Map(); // a written computed key -> its constantKey
     this.keyReads = []; // the open readings, in the order they began
     this.keyReader = null; // the reading that is evaluating now
     this.initUseCache = new Map(); // client spec -> initUses; holds only for the clients known when it was read
@@ -1294,7 +1295,8 @@ class RoutesAnalyzer {
       return null;
     }
     let value = null;
-    if (this.exportWritten(d)) value = this.exportedValue(d, "");
+    const written = this.exportWritten(d);
+    if (written) value = this.exportedValue(d, written[0]);
     else if (this.isConstDeclaration(d) && ts.isIdentifier(d.name)) value = d.initializer;
     return value ? this.whyUnresolved(value, depth + 1) : null;
   }
@@ -1323,9 +1325,21 @@ class RoutesAnalyzer {
     const found = [];
     for (const { member, at } of facts.ownWrites) {
       const computed = member === null && (this.ts.isCallExpression(at) ? at.arguments[1] : at.argumentExpression);
-      if (member === name || (computed && (await this.constantKey(computed)) === name)) found.push(at);
+      if (member === name || (computed && (await this.writtenKey(computed)) === name)) found.push(at);
     }
     return found;
+  }
+
+  // constantKey of a written key, once: every call of an export asks for every one its file writes.
+  async writtenKey(expr) {
+    let key = this.writtenKeys.get(expr);
+    if (key === undefined) {
+      const { cuts } = this.memberWrites;
+      key = await this.constantKey(expr);
+      // An answer a circle cut short holds only for who asked.
+      if (this.memberWrites.cuts === cuts && this.openKeys.size === 0) this.writtenKeys.set(expr, key);
+    }
+    return key;
   }
 
   // Whether loading its file runs `node`: it stands in a statement of the file, or of a function the file calls where
@@ -3802,7 +3816,7 @@ class RoutesAnalyzer {
       if (w.member === null) return null;
       writes.push(w);
     }
-    // With no write of its own the literal stays a holder, and `find` reads the writes of what it is handed to.
+    // With no write of its own the literal stays a holder, and `findWrite` reads the writes of what it is handed to.
     if (writes.length === 0) return made;
     made.holders = made.holders.filter((holder) => holder !== literal);
     for (const w of writes) w.own = await this.writtenMethodKept(w);
@@ -4216,7 +4230,7 @@ class RoutesAnalyzer {
     const choices = choicesOf(ts, e);
     if (choices) {
       for (const { value, when, falsy } of choices) {
-        if ((await this.givenWhen(when, k, "method")).absent) continue;
+        if ((await this.givenWhen(when, k, null)).absent) continue;
         if (falsy || !(await this.memberWrites.holdersOf(value)).includes(k) || (await this.mayBeOther(value, k, depth + 1))) return true;
       }
       return false;

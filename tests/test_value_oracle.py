@@ -2231,7 +2231,6 @@ def expected_violations() -> list[tuple[str, str, list[str]]]:
     """``(kind, cause, case names)``, one group per cause, so that the fix of a cause removes exactly its group."""
 
     return [
-        # The rest are limits that stay.
         (
             FALSE_ROW,
             "limit: a write through a container, a return value, a class, a destructured parameter, a callback or "
