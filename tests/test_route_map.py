@@ -4237,7 +4237,7 @@ _WRAPPER_CLIENTS = {
 }
 
 
-def _wrapper_methods(scan_tree, kind: str, module: str) -> tuple[str, ...]:
+def _wrapper_methods(scan_tree, kind: str, module: str, fetch=True, files=()) -> tuple[str, ...]:
     # ``combinations`` imports this module.
     from combinations import LIBRARY
 
@@ -4246,10 +4246,13 @@ def _wrapper_methods(scan_tree, kind: str, module: str) -> tuple[str, ...]:
     libraries = tuple(ClientSpec(kind="instance", package=name, export="default") for name in ("axios", "ky"))
     tree = {
         **LIBRARY,
+        **dict(files),
         "lib/api.js": module + "\n",
         "app/use.js": f"import {{ {export} }} from '../lib/api.js';\n{calls}\n",
     }
-    found = _methods_by_path(scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, *libraries, client))))
+    found = _methods_by_path(
+        scan_tree(tree, replace(JS_FRONTEND, clients=(*((FETCH_SPEC,) if fetch else ()), *libraries, client)))
+    )
     return tuple(found[path] for path in ("/a", "/b", "/c"))
 
 
@@ -4267,6 +4270,67 @@ def test_a_wrapper_as_people_write_it_keeps_its_callers_method(scan_tree, name: 
 @pytest.mark.parametrize(("body", "methods"), SPREAD_CHANGES.values(), ids=SPREAD_CHANGES)
 def test_a_spread_that_changes_the_method_is_not_the_callers(scan_tree, body: str, methods) -> None:
     assert _wrapper_methods(scan_tree, "call", _wrapper_module(body)) == methods
+
+
+# A helper that returns `fetch(url, init)` with its own first two parameters as they are is that request: what the
+# client does to the init it hands over counts, whether or not `fetch` is configured. (head, body, methods.)
+_SEND_ON = "const send = (url, options) => fetch(url, options);\n"
+_AS_CALLED = ("GET", "POST", "PUT")
+HELPER_SENDS = {
+    "a-method-of-its-own": (_SEND_ON, "return send(url, { ...init, method: 'PUT' });", _PUT_STAYS),
+    "a-write-on-a-copy": (
+        _SEND_ON,
+        "const copy = { ...init }; if (!copy.method) copy.method = 'PUT'; return send(url, copy);",
+        ("UNKNOWN", "POST", "PUT"),
+    ),
+    "a-function-declaration": (
+        "async function send(url, options) { return await fetch(url, options); }\n",
+        "return send(url, { method: 'PUT' });",
+        _PUT_STAYS,
+    ),
+    "a-helper-of-a-helper": (
+        _SEND_ON + "const outer = (u, o) => send(u, o);\n",
+        "return outer(url, { method: 'PUT' });",
+        _PUT_STAYS,
+    ),
+    "an-imported-helper": ("import { send } from './send.js';\n", "return send(url, { method: 'PUT' });", _PUT_STAYS),
+    "a-helper-inside-the-client": (
+        "",
+        "const go = (u, o) => fetch(u, o); return go(url, { method: 'PUT' });",
+        _PUT_STAYS,
+    ),
+    "the-init-as-it-is": (_SEND_ON, "return send(url, init);", _AS_CALLED),
+    "a-write-before-arguments-are-passed-on": (
+        _SEND_ON,
+        "init.method = 'PUT'; return send(...arguments);",
+        _PUT_STAYS,
+    ),
+    "no-init-passed": (_SEND_ON, "return send(url);", ("GET", "UNKNOWN", "UNKNOWN")),
+    "a-side-request": (_SEND_ON, "send('/log', { method: 'POST' }); return fetch(url, init);", _AS_CALLED),
+    # Not followed, so the caller's method is stated: a helper that does more, or takes them in another order.
+    "a-helper-that-calls-itself": (
+        "const send = (url, options) => send(url, options);\n",
+        "return send(url, { method: 'PUT' });",
+        _AS_CALLED,
+    ),
+    "another-order": (
+        "const swapped = (options, url) => fetch(url, options);\n",
+        "return swapped({ method: 'PUT' }, url);",
+        _AS_CALLED,
+    ),
+    "a-helper-that-adds-to-the-init": (
+        "const send = (url, options) => fetch(url, { ...options, keepalive: true });\n",
+        "return send(url, { method: 'PUT' });",
+        _AS_CALLED,
+    ),
+}
+
+
+@pytest.mark.parametrize("fetch", [True, False], ids=["fetch-configured", "client-only"])
+@pytest.mark.parametrize(("head", "body", "methods"), HELPER_SENDS.values(), ids=HELPER_SENDS)
+def test_a_helper_that_passes_a_request_on_is_that_request(scan_tree, head, body, methods, fetch: bool) -> None:
+    files = {"lib/send.js": "export " + _SEND_ON}
+    assert _wrapper_methods(scan_tree, "call", _wrapper_module((head, body)), fetch, files) == methods
 
 
 METHOD_AGAINST_A_CONSTANT = {
@@ -5186,9 +5250,13 @@ def _options_method(scan: Scan, name: str) -> tuple[str, str]:
     return call["method"], call["method_source"]
 
 
-def _options_scan(scan_tree, method_property: str | None = None):
+# ``downloadExport`` as it is above never passes a method on: this one does.
+DOWNLOAD_WITH_METHOD_TS = DOWNLOAD_TS.replace("${suffix}`)", "${suffix}`, { method: (options as RequestInit).method })")
+
+
+def _options_scan(scan_tree, method_property: str | None = None, **files: str):
     clients = (FETCH_SPEC, replace(DOWNLOAD_SPEC, method_property=method_property))
-    return scan_tree(base_tree(**{"app/uses.ts": OPTIONS_METHOD_USES}), replace(FRONTEND, clients=clients))
+    return scan_tree(base_tree(**{"app/uses.ts": OPTIONS_METHOD_USES}, **files), replace(FRONTEND, clients=clients))
 
 
 def test_an_options_client_reads_no_method_it_cannot_know(scan_tree) -> None:
@@ -5204,7 +5272,10 @@ def test_an_options_client_reads_no_method_it_cannot_know(scan_tree) -> None:
 
 
 def test_an_options_client_with_a_method_property_reads_the_method_from_it(scan_tree) -> None:
-    scan = _options_scan(scan_tree, method_property="method")
+    assert DOWNLOAD_WITH_METHOD_TS != DOWNLOAD_TS
+    # A method the client never sends is not stated: ``apiFetch`` only passes its arguments to ``fetch``.
+    assert _options_method(_options_scan(scan_tree, "method"), "post") == ("UNKNOWN", "unresolved")
+    scan = _options_scan(scan_tree, "method", **{"lib/utils/download-export.ts": DOWNLOAD_WITH_METHOD_TS})
     assert _options_method(scan, "post") == ("POST", "init")
     assert _options_method(scan, "plain") == ("GET", "default")
     assert _options_method(scan, "viaParam") == ("UNKNOWN", "unresolved")

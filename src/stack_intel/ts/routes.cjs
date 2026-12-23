@@ -4176,7 +4176,7 @@ class RoutesAnalyzer {
   // client reaches it, is one whether or not a config names it, so what a client does with its init does not depend on
   // that. `call` is the node whose arguments the request takes. Only a client is read with this: elsewhere an
   // unconfigured `fetch` is no client.
-  async requestIn(call) {
+  async requestIn(call, passing = new Set()) {
     const ts = this.ts;
     let known = await this.knownClientCall(call);
     const global = this.globalClients.get("fetch") || BUILTIN_FETCH;
@@ -4188,13 +4188,30 @@ class RoutesAnalyzer {
       // `fetch.call(thisArg, url, init)`
       else if (ts.isPropertyAccessExpression(callee) && callee.name.text === "call" && (await this.fetchIn(callee.expression))) {
         known = { spec: this.calledFetch(global), verb: null, nameNode: null };
-      } else return null;
+      } else return this.passedRequest(call, passing);
     }
     // `fetch(new Request(url, init))` requests with what the `Request` is made of.
     const [first, second] = call.arguments;
     const made = known.spec === global && !second && first && (await this.constValue(first));
     const request = made && ts.isNewExpression(made) && ts.isIdentifier(made.expression) && made.expression.text === "Request" && (await this.isUnshadowed(made.expression));
     return { ...known, call: request && made.arguments?.length ? made : call };
+  }
+
+  // requestIn of a call to a helper that returns `fetch(url, init)` with its own parameters as they are, standing where
+  // `fetch` takes them: the call is then that request. `passing`: the helpers being read on the way here.
+  async passedRequest(call, passing) {
+    const ts = this.ts;
+    const helper = await this.oneReturn(call);
+    const inner = helper && !passing.has(helper.fn) && this.unawaited(helper.returned);
+    if (!inner || !ts.isCallExpression(inner)) return null;
+    const known = await this.requestIn(inner, passing.add(helper.fn));
+    if (known?.spec.kind !== "global" || known.call !== inner) return null;
+    for (const at of [known.spec.urlArg, known.spec.initArg]) {
+      const arg = at !== null && inner.arguments[at];
+      const d = arg && ts.isIdentifier(arg) ? (await this.declsOf(arg))[0] : null;
+      if (!d || helper.fn.parameters.indexOf(d) !== at || (await this.assignmentsOf(d)).length > 0) return null;
+    }
+    return { ...known, call };
   }
 
   // `fetch` as `.call` takes it: the URL and the init stand one argument later.
