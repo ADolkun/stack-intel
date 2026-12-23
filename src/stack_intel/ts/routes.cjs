@@ -8203,16 +8203,19 @@ class RoutesAnalyzer {
     return await this.memberPresence(e.expression, env, e.name.text, null, env, depth + 1);
   }
 
-  // presence of the member `key` of `object`, or of `fallback`, read in `inner`, where the object has none.
+  // presence of the member `key` of `object`, or of `fallback`, read in `inner`, where the object has none; null where
+  // the program may write that member.
   async memberPresence(object, env, key, fallback, inner, depth) {
     const ts = this.ts;
     let e = unwrap(ts, object);
     let scope = env;
+    const holders = [];
     for (let hops = 0; ts.isIdentifier(e) && hops < MAX_COPY_HOPS; hops += 1) {
       const decl = (await this.declsOf(e))[0];
       if (!decl || !ts.isParameter(decl) || !ts.isIdentifier(decl.name) || (await this.writesOf(decl.name, decl)).length > 0) return null;
       const bound = scope.get(decl);
       if (!bound?.expr) return null;
+      holders.push(decl);
       [e, scope] = [unwrap(ts, bound.expr), bound.env];
     }
     if (!ts.isObjectLiteralExpression(e)) return null;
@@ -8222,9 +8225,12 @@ class RoutesAnalyzer {
       if (name === null) return null;
       if (name === key) found = prop;
     }
-    if (!found) return fallback ? await this.presence(fallback, inner, depth + 1) : "undefined";
-    if (ts.isPropertyAssignment(found)) return await this.presence(found.initializer, scope, depth + 1);
-    return ts.isShorthandPropertyAssignment(found) ? await this.presence(found.name, scope, depth + 1) : null;
+    let is = null;
+    if (!found) is = fallback ? await this.presence(fallback, inner, depth + 1) : "undefined";
+    else if (ts.isPropertyAssignment(found)) is = await this.presence(found.initializer, scope, depth + 1);
+    else if (ts.isShorthandPropertyAssignment(found)) is = await this.presence(found.name, scope, depth + 1);
+    // A write that only fills a missing member leaves one that is there.
+    return is === null || (await this.memberWrites.findWrite([...holders, e], key, { has: is === "truthy" })) ? null : is;
   }
 
   // The value at `propPath` of an object, as { expr, env }; { write } where something writes a member on the way, and

@@ -2146,6 +2146,35 @@ def test_a_client_without_base_path_is_read_for_each_caller(scan_tree, name: str
             assert (rows, said) == (expected, []), call
 
 
+# What a client does to the member `mode` of its second argument before it chooses a path by it, and whether that
+# leaves the argument of `api("/a", {})` deciding the path.
+WRITTEN_BEFORE_THE_TEST = {
+    'o.mode = "w";': False,
+    'o.mode ??= "w";': False,
+    'o.mode ||= "w";': False,
+    'Object.assign(o, { mode: "w" });': False,
+    'const c = o;\n  c.mode = "w";': False,
+    "fill(o);": False,
+    "": True,
+    "o.headers = {};": True,
+}
+
+
+@pytest.mark.parametrize("write", WRITTEN_BEFORE_THE_TEST)
+def test_a_written_member_does_not_decide_the_path_a_client_sends(scan_tree, write: str) -> None:
+    body = f'  {write}\n  if (o.mode === "w") return fetch("/write" + url);\n  return fetch("/read" + url);'
+    module = _wrapped(body, "url, o", head='const fill = (x) => { x.mode = "w"; };\n')
+    use = 'import { api } from "./lib/api.js";\napi("/a", {});\n'
+    client = _shape_client("call", "lib/api.js", "api", url_arg=0, init_arg=1)
+    scan = scan_tree({"lib/api.js": module, "use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    rows = [render(u) for c in scan.calls if c["file"] == "frontend/use.js" for u in c["urls"]]
+    said = [p.message for p in scan.problems if p.file == "frontend/use.js" and p.kind == "unresolved_frontend_path"]
+    if WRITTEN_BEFORE_THE_TEST[write]:
+        assert (rows, said) == (["/read/a"], [])
+    else:
+        assert rows == [] and len(said) == 1 and "(url_prefix_varies): " in said[0], (rows, said)
+
+
 def test_the_default_frontend_walk_covers_only_git_visible_files(tmp_path: Path, typescript_toolchain) -> None:
     call_in = 'import { apiFetch } from "../lib/api";\nexport const go = () => apiFetch("/x");\n'
     write_tree(tmp_path, base_tree(**{"app/seen.ts": call_in, "generated/hidden.ts": call_in}))
