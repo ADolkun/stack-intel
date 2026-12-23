@@ -3776,6 +3776,9 @@ class RoutesAnalyzer {
       else if (this.presenceTest(e)) {
         const test = this.presenceTest(e);
         queue.push([test.of, holds === test.given]);
+      } else if (!holds && ts.isBinaryExpression(e) && e.operatorToken.kind === K.AmpersandAmpersandToken && (await this.truthyWhenGiven(e.left, k))) {
+        // `!(init && init.method)`: a caller that gives an init has the left side.
+        queue.push([e.right, false]);
       } else if (!holds && (await this.truthyWhenGiven(e, k))) out.absent = true;
       else {
         let name = null;
@@ -4195,11 +4198,9 @@ class RoutesAnalyzer {
       }
       const fill = i < own;
       if (item.spread) {
-        const may = await this.spreadMayDefine(item.spread, named, new Map(), 0);
-        if (may) {
-          const method = may.write ? null : await this.spreadMethod(item.spread, named);
-          sets.push({ ...this.setAt(item.at, method, fill), may: method === null });
-        }
+        const spread = await this.spreadSets(item.at, item.spread, named, k, property, fill);
+        if (spread.keeps) sets = this.overridden(sets);
+        sets.push(...spread.sets);
         continue;
       }
       const key = await this.propertyName(item.prop);
@@ -4207,10 +4208,68 @@ class RoutesAnalyzer {
       entry = true;
       // The last definition of a member wins.
       if (key === named) sets = [];
-      const value = ts.isPropertyAssignment(item.prop) ? item.prop.initializer : ts.isShorthandPropertyAssignment(item.prop) ? item.prop.name : null;
-      sets.push(...(await this.methodSets(item.at, key === named ? value : null, k, property, fill)));
+      sets.push(...(await this.methodSets(item.at, key === named ? this.entryValue(item.prop) : null, k, property, fill)));
     }
     return { holders, sets: entry || kept ? sets.filter((set) => !set.dropped) : sets };
+  }
+
+  // What the spread `expr`, which copies no init, does to the method `named`, read branch by branch where it is a
+  // choice of literals: { sets, keeps }, `keeps` where it gives the caller's method whenever the caller names one.
+  async spreadSets(at, expr, named, k, property, fill, depth = 0) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    const out = { sets: [], keeps: false };
+    if (this.givesNothing(e)) return out;
+    const choices = depth <= MAX_COPY_HOPS && choicesOf(ts, e);
+    if (choices) {
+      out.keeps = true;
+      for (const { value, when, falsy } of choices) {
+        const where = await this.givenWhen(when, k, property);
+        // What chose against the other side of `&&` has no member to spread.
+        const one = falsy ? { sets: [], keeps: false } : await this.spreadSets(at, value, named, k, property, fill, depth + 1);
+        out.sets.push(...this.within({ holders: [], sets: one.sets }, where).sets.map((set) => ({ ...set, may: true })));
+        // A branch only a caller naming no method takes has none to keep.
+        out.keeps &&= one.keeps || where.fill;
+      }
+      return out;
+    }
+    if (ts.isObjectLiteralExpression(e)) {
+      for (const item of this.initItems(e)) {
+        if (item.spread) {
+          const inner = await this.spreadSets(at, item.spread, named, k, property, fill, depth + 1);
+          if (inner.keeps) out.sets = this.overridden(out.sets);
+          out.keeps ||= inner.keeps;
+          out.sets.push(...inner.sets);
+          continue;
+        }
+        const key = await this.propertyName(item.prop);
+        if (key !== named && key !== UNKNOWN_KEY) continue;
+        // The last definition of a member wins.
+        if (key === named) out.sets = [];
+        const value = key === named ? this.entryValue(item.prop) : null;
+        out.keeps = Boolean(value) && (await this.keptMethod(value, (x) => this.givenMethod(x, k, property))) !== undefined;
+        out.sets.push(...(await this.methodSets(at, value, k, property, fill)));
+      }
+      return out;
+    }
+    const may = await this.spreadMayDefine(e, named, new Map(), 0);
+    if (may) {
+      const method = may.write ? null : await this.spreadMethod(e, named);
+      out.sets.push({ ...this.setAt(at, method, fill), may: method === null });
+    }
+    return out;
+  }
+
+  // What the sets named before something that gives the caller's method whenever there is one still do: they are left
+  // to the callers that name none, and the method is not dropped.
+  overridden(sets) {
+    return sets.filter((set) => !set.dropped).map((set) => ({ ...set, fill: true }));
+  }
+
+  // The value a literal's entry writes out, null for a method or accessor.
+  entryValue(prop) {
+    if (this.ts.isPropertyAssignment(prop)) return prop.initializer;
+    return this.ts.isShorthandPropertyAssignment(prop) ? prop.name : null;
   }
 
   // The one constant method the object a spread gives names; null when it has none.
@@ -4285,7 +4344,7 @@ class RoutesAnalyzer {
       else {
         made = await this.methodSets(w.at, w.value, k, property, w.fill, depth + 1);
         const keeps = w.value && (await this.keptMethod(w.value, (x) => this.givenMethod(x, k, property))) !== undefined;
-        if (keeps && (await this.alwaysWhenNamed(w.at, k, property))) sets = sets.filter((set) => !set.dropped).map((set) => ({ ...set, fill: true }));
+        if (keeps && (await this.alwaysWhenNamed(w.at, k, property))) sets = this.overridden(sets);
       }
       written.push(...this.within({ holders: [], sets: made }, await this.reachedWhen(w.at, k.parent, k, property)).sets);
     }

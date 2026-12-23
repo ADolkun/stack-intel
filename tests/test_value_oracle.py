@@ -145,6 +145,19 @@ BUILT_CLIENTS = {
     ),
     "passLater": "  let options;\n  options = { method: init?.method };\n  return fetch(url, options);",
     "putLaterNew": '  let options = { headers: {} };\n  options = { method: "PUT" };\n  return fetch(url, options);',
+    # A spread that gives the caller's method back, or only sometimes.
+    "passSpreadAnd": '  return fetch(url, { ...(init?.method && { method: init.method }), headers: init?.headers });',
+    "passSpreadChosen": (
+        "  const { method } = init || {};\n  return fetch(url, { headers: {}, ...(method ? { method } : {}) });"
+    ),
+    "passSpreadOver": (
+        '  return fetch(url, { method: "GET", ...(init && init.method && { method: init.method.toUpperCase() }) });'
+    ),
+    "passSpreadNested": (
+        '  return fetch(url, { headers: {}, ...(init?.method ? { ...{ method: init.method } } : { method: "GET" }) });'
+    ),
+    "dropSpread": "  return fetch(url, { ...(globalThis.unset ? { method: init?.method } : {}) });",
+    "bodySpread": '  return fetch(url, { ...init, ...(init?.body && { method: "POST" }) });',
     "getVerb": "  return http.get(url);",
     "unlessGiven": "  if (!init) return fetch(url);\n  return fetch(url, init);",
     # `arguments` handed on.
@@ -969,6 +982,10 @@ UNCHANGED = {
             "passMerged",
             "passUnder",
             "passRemade",
+            "passSpreadAnd",
+            "passSpreadChosen",
+            "passSpreadOver",
+            "passSpreadNested",
             "fillEither",
             "fillIf",
             "probeCopy",
@@ -979,7 +996,7 @@ UNCHANGED = {
     ),
     *product(("getNew", "dropNew", "dropTaken", "dropBare", "getVerb"), ("headers", "none", "body")),
     *product(
-        ("bodyIf", "bodyEither", "bodyAssigned", "bodyWritten", "bodyBuilt", "bodyLet", "bodyRest"),
+        ("bodyIf", "bodyEither", "bodyAssigned", "bodyWritten", "bodyBuilt", "bodyLet", "bodyRest", "bodySpread"),
         ("headers", "method", "none"),
     ),
     *product(("bodyPicked",), ("headers", "none")),
