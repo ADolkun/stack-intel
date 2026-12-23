@@ -283,12 +283,13 @@ function makeFacade(version, api, ast, is, serverFS) {
     ScriptKind: ast.ScriptKind,
     SymbolFlags: api.SymbolFlags,
     TypeFlags: api.TypeFlags,
-    ...is,
+    // A hole in an array pattern, and an anonymous default function or class, have no `name` to ask about.
+    ...Object.fromEntries(Object.entries(is).map(([name, guard]) => [name, name.startsWith("is") ? (node, ...rest) => Boolean(node) && guard(node, ...rest) : guard])),
     // TypeScript 6 names for guards TypeScript 7 spells differently.
-    isParameter: is.isParameterDeclaration,
-    isGetAccessor: is.isGetAccessorDeclaration,
-    isSetAccessor: is.isSetAccessorDeclaration,
-    isTypeAssertionExpression: is.isTypeAssertion,
+    isParameter: (node) => Boolean(node) && is.isParameterDeclaration(node),
+    isGetAccessor: (node) => Boolean(node) && is.isGetAccessorDeclaration(node),
+    isSetAccessor: (node) => Boolean(node) && is.isSetAccessorDeclaration(node),
+    isTypeAssertionExpression: (node) => Boolean(node) && is.isTypeAssertion(node),
     isFunctionLike: (node) => functionLike.has(node.kind),
     isClassLike: (node) => node.kind === SyntaxKind.ClassDeclaration || node.kind === SyntaxKind.ClassExpression,
     isStringLiteralLike: (node) =>

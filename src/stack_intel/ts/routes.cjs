@@ -51,6 +51,8 @@ const INSTANCE_VERBS = new Set(["get", "post", "put", "patch", "delete", "head",
 const BUILTIN_FETCH = Object.freeze({ kind: "global", label: "fetch", urlArg: 0, initArg: 1, basePath: "", defaultMethod: "GET" });
 const GLOBAL_OBJECTS = new Set(["window", "globalThis", "self"]);
 const INSTANCE_REQUEST = "request";
+// Packages that request over HTTP: a call of one that is no configured client is a request nobody reads.
+const HTTP_PACKAGES = new Set(["axios", "ky", "ofetch", "got", "superagent", "wretch", "cross-fetch", "node-fetch", "isomorphic-fetch", "undici", "redaxios"]);
 // The member of an instance that a call names by a key nobody can read: `api[method](url)`. Written as the method it
 // sends, since every reader takes a member's name for that.
 const UNREAD_MEMBER = "unknown";
@@ -95,6 +97,9 @@ const ORIGIN_RANK = ["prop_flow", "builder", "conditional", "const", "literal"];
 // Wrappers whose first argument is the component itself.
 const COMPONENT_WRAPPERS = new Set(["memo", "forwardRef"]);
 const OBJECT_WRITERS = new Set(["Object.assign", "Object.defineProperty", "Object.defineProperties", "Reflect.set", "Reflect.defineProperty", "Reflect.deleteProperty"]);
+// The base path of a client that puts another path around its URL for one caller than for another.
+const PER_CALLER = Symbol("prefix per caller");
+
 // A callee whose name may denote a client but whose declaration the checker
 // cannot find: reported, never silently skipped.
 const UNRESOLVED = Symbol("unresolved client");
@@ -348,11 +353,16 @@ class RoutesAnalyzer {
     this.writtenKeys = new Map(); // a written computed key -> its constantKey
     this.keyReads = []; // the open readings, in the order they began
     this.keyReader = null; // the reading that is evaluating now
+    this.prefixes = new Map(); // client spec -> prefixOf, where it was read around no circle
+    this.perCallerBodies = new Map();
     this.initUseCache = new Map(); // client spec -> initUses; holds only for the clients known when it was read
     this.initSteps = null; // the values and writes boundedInit's walk has read, else null
     this.otherInits = new WeakMap(); // declaration of an init -> what mayBeOther and truthyWhenGiven answered
     this.assignments = new WeakMap(); // declaration of a variable -> assignmentsOf
     this.writeIds = new WeakMap(); // declaration of a variable -> writingNames
+    this.methodsAt = new WeakMap(); // node -> init, property and caller's spelling -> methodAt
+    this.initWriteCache = new WeakMap(); // init parameter -> property -> initWrites
+    this.everyClientInit = null; // clientInits of every client, for asksFor
     this.dynamicScopeFiles = new WeakMap(); // source file -> whether it has a direct `eval` or a `with`
     this.defaultClientCache = new WeakMap(); // clientNames set -> whether a module's default is a client
     this.failedFiles = new Set(); // files already reported by perFile
@@ -381,62 +391,253 @@ class RoutesAnalyzer {
     if (this.req.marker) await this.walkWebSockets();
   }
 
-  // A `call` or `method` client with no `base_path` that puts one path before the URL it is given, in every request it
-  // makes of it, sends that path: it is read as its base_path, or each row of its callers would be a path that nothing
-  // requests. A client may send through one that gains a prefix here, so this runs until none is added.
+  // Reads what each `call` and `method` client that has no base_path puts around its URL, before anything reads a
+  // client's URL. One that always puts the same path before it has that as its base path; one whose arguments decide it
+  // is read through for each caller.
   async readPrefixes() {
-    for (let grew = true; grew; ) {
-      grew = false;
-      for (const spec of new Set(this.clientByDecl.values())) {
-        if (spec.basePath !== "" || (spec.kind !== "call" && spec.kind !== "method")) continue;
-        const prefix = await this.sentPrefix(spec);
-        if (!prefix) continue;
-        spec.basePath = prefix;
-        grew = true;
-      }
+    const found = new Map();
+    for (const spec of new Set(this.clientByDecl.values())) found.set(spec, await this.prefixOf(spec, { on: new Set(), circles: 0 }));
+    for (const [spec, prefix] of found) {
+      if (prefix === PER_CALLER) spec.perCaller = true;
+      else if (prefix) spec.basePath = prefix;
     }
   }
 
-  // The path that every request of the URL of the client `spec` puts before it; null where they differ or one puts
-  // something else around it, and where the client makes none.
-  async sentPrefix(spec) {
+  // What the client `spec` puts before its URL: its base_path; the path every request of it puts there; PER_CALLER; ""
+  // where none can be told; or null where no request says anything. `walk.on`: the clients being read, which a request
+  // back to one of them says nothing of.
+  async prefixOf(spec, walk) {
+    if (spec.basePath !== "" || (spec.kind !== "call" && spec.kind !== "method")) return spec.basePath;
+    if (this.prefixes.has(spec)) return this.prefixes.get(spec);
+    const circles = walk.circles;
+    walk.on.add(spec);
+    const [decl] = [...this.clientByDecl].find(([, each]) => each === spec);
+    const found = await this.guardedAt(decl, () => this.sentPrefix(spec, walk));
+    walk.on.delete(spec);
+    // What was read around a circle depends on where the walk entered it.
+    if (walk.circles === circles) this.prefixes.set(spec, found);
+    return found;
+  }
+
+  // Each declaration of the client `spec` as { decl, fn, param, made }: the parameter its URL arrives in, and what its
+  // maker is given.
+  clientBodies(spec) {
     const ts = this.ts;
-    let found = null;
-    for (const [decl, each] of this.clientByDecl) {
-      if (each !== spec) continue;
-      const fn = this.clientFunction(decl);
-      const param = fn && ts.bodyOf(fn) ? fn.parameters[spec.urlArg] : null;
-      if (!param || !ts.isIdentifier(param.name)) return null;
-      const made = this.madeClients.get(decl)?.args || new Map();
+    return [...this.clientByDecl]
+      .filter(([, each]) => each === spec)
+      .map(([decl]) => {
+        const fn = this.clientFunction(decl);
+        const param = fn && ts.bodyOf(fn) ? fn.parameters[spec.urlArg] : null;
+        return { decl, fn, param: param && ts.isIdentifier(param.name) ? param : null, made: this.madeClients.get(decl)?.args || new Map() };
+      });
+  }
+
+  // The requests in `fn` of the URL that `param` gives, each { call, known, url }; null where the URL is also the URL
+  // of a request nobody reads, which may be the one the callers get.
+  async clientRequests(fn, param) {
+    const out = [];
+    for (const call of this.fileFacts(fn.getSourceFile()).calls) {
+      if (call.pos < fn.pos || call.end > fn.end) continue;
+      const known = await this.requestIn(call);
+      if (!known || known.spec === UNRESOLVED) {
+        if (await this.requestsUnread(call, known, param)) return null;
+        continue;
+      }
+      const url = await this.requestUrl(known.call, known.spec, known.verb);
+      if (url && ((await this.urlName(url.expr, param)) || (await this.mentionedParams(url.expr, new Set([param]))).size > 0)) out.push({ call, known, url });
+    }
+    return out;
+  }
+
+  // Whether `call`, which is read as no request, requests the URL `param` gives: through an HTTP package, `$fetch`,
+  // `$.ajax`, an `XMLHttpRequest`, or a name that may be a client.
+  async requestsUnread(call, known, param) {
+    const ts = this.ts;
+    const callee = unwrap(ts, call.expression);
+    let url = call.arguments[0];
+    const member = ts.isPropertyAccessExpression(callee) ? callee.name.text : null;
+    if (member === "open" && (await this.isXhr(callee.expression))) url = call.arguments[1];
+    else if (!known && !(await this.ofHttpPackage(callee)) && !["$fetch", "$.ajax", "jQuery.ajax"].includes(callee.getText())) return false;
+    const options = url && (await this.objectLiteralOf(url, new Map(), 0));
+    if (options) url = (await this.literalProperty(options.object, "url", options.env)).value;
+    return Boolean(url) && (await this.mentionedParams(url, new Set([param]))).size > 0;
+  }
+
+  async isXhr(expr) {
+    const ts = this.ts;
+    const id = unwrap(ts, expr);
+    const d = ts.isIdentifier(id) ? (await this.declsOf(id))[0] : null;
+    const made = d && ts.isVariableDeclaration(d) && d.initializer ? unwrap(ts, d.initializer) : null;
+    return Boolean(made) && ts.isNewExpression(made) && made.expression.getText() === "XMLHttpRequest";
+  }
+
+  // Whether `expr` is a member or a call of an HTTP package's export, or of what one of those made.
+  async ofHttpPackage(expr, depth = 0) {
+    const ts = this.ts;
+    const base = this.accessRoot(expr);
+    if (!ts.isIdentifier(base) || depth > MAX_COPY_HOPS) return false;
+    const symbol = await this.checker.getSymbolAtLocation(base);
+    const raw = symbol && (await symbol.declarationNodes())[0];
+    for (let owner = raw; owner; owner = owner.parent) {
+      if (ts.isImportDeclaration(owner)) return ts.isStringLiteral(owner.moduleSpecifier) && HTTP_PACKAGES.has(owner.moduleSpecifier.text);
+    }
+    const made = raw && ts.isVariableDeclaration(raw) && raw.initializer ? unwrap(ts, raw.initializer) : null;
+    if (!made || !ts.isCallExpression(made)) return false;
+    if (this.memberWrites.isLoad(made)) return HTTP_PACKAGES.has(this.memberWrites.loadedSpecifier(made).text);
+    return this.ofHttpPackage(made.expression, depth + 1);
+  }
+
+  // The name `expr` reads the URL parameter `param` by, as { name, initial }: the parameter, or a `let` or `var` that
+  // starts as it. null for any other expression.
+  async urlName(expr, param) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
+    if (d === param) return { name: param.name, initial: e };
+    if (!d || !ts.isVariableDeclaration(d) || this.isConstDeclaration(d) || !ts.isIdentifier(d.name) || !d.initializer) return null;
+    const from = unwrap(ts, d.initializer);
+    const copies = ts.isIdentifier(from) && (await this.declsOf(from))[0] === param && (await this.writesOf(param.name, param)).length === 0;
+    return copies ? { name: d.name, initial: from } : null;
+  }
+
+  // What a client's request reads where its URL is `expr`: { variants }, after the assignments of the URL parameter or
+  // its copy that reach it; { write } where one of them gives a value the old one is no part of; null where the client
+  // assigns the parameter and `expr` reads it no other way. `ctx.path` is the parameter's state.
+  async requestValue(expr, param, env, ctx) {
+    const read = await this.urlName(expr, param);
+    // A bound parameter is evaluated with its assignments.
+    if (!read && !env.has(param) && (await this.isReassigned(param.name, () => [[{ hole: "param" }]], expr))) return null;
+    if (!read || (read.name === param.name && env.has(param))) return { variants: await this.evalExpr(expr, env, ctx, 0) };
+    ctx.path = { name: read.name.text, state: ctx.path.state };
+    const reaching = await this.writesReaching(read.name, unwrap(this.ts, expr));
+    const initial = await this.evalExpr(read.initial, env, ctx, 0);
+    return reaching.length === 0 ? { variants: initial } : this.afterWrites(read.name, reaching, initial, env, ctx, 0);
+  }
+
+  // Whether the client puts a path of its own before the URL that it requests with `expr`, in the expression or by an
+  // assignment of the parameter or its copy.
+  async prefixesUrl(expr, param, env, ctx) {
+    const written = (await this.evalExpr(expr, env, ctx, 0)).some((v) => {
+      const shape = textAround(compress(v.parts), param);
+      return Boolean(shape) && shape.before !== "";
+    });
+    if (written) return true;
+    const read = (await this.urlName(expr, param)) || { name: param.name };
+    for (const { write } of await this.writesReaching(read.name, unwrap(this.ts, expr))) {
+      for (const way of (await this.builtAround(write, read.name.text, null, env)) || []) {
+        if ((await this.itemsValue(way.before, env, ctx, 0)).some((v) => compress(v.parts)[0]?.text)) return true;
+      }
+    }
+    return false;
+  }
+
+  // prefixOf, read from the requests of the client's body.
+  async sentPrefix(spec, walk) {
+    const sent = []; // { before, after, conditional } of each path a request sends
+    for (const { fn, param, made } of this.clientBodies(spec)) {
+      if (!param) return "";
       // The callers' URLs that a prefix is for are paths: what only an absolute URL reaches says nothing of it.
-      const path = { name: param.name.text, state: [{ ...makeVariant([{ text: "/" }, { hole: "param", expr: param.name.text }], "literal"), path: true }] };
-      for (const call of this.fileFacts(fn.getSourceFile()).calls) {
-        if (call.pos < fn.pos || call.end > fn.end || (await this.turnsAwayPaths(call, fn, path, made))) continue;
-        const known = await this.requestIn(call);
-        if (!known || known.spec === UNRESOLVED) continue;
-        const url = await this.requestUrl(known.call, known.spec, known.verb);
-        if (!url || (await this.mentionedParams(url.expr, new Set([param]))).size === 0) continue;
+      const path = pathState(param);
+      const requests = await this.clientRequests(fn, param);
+      if (!requests) return "";
+      for (const { call, known, url } of requests) {
+        const reached = await this.reaches(call, fn, path, made);
+        if (reached === false) continue;
+        const circle = walk.on.has(known.spec);
+        if (circle) walk.circles += 1;
+        const circles = walk.circles;
+        const inner = circle ? "" : await this.prefixOf(known.spec, walk);
+        if (inner === PER_CALLER) return PER_CALLER;
+        // A client that only leads back here says nothing either.
+        if (inner === null && walk.circles > circles) continue;
         const ctx = this.newContext({ propFlow: false, record: false });
         ctx.destructuredParams = true;
         ctx.path = path;
-        const variants = await this.evalExpr(url.expr, new Map([...made, ...url.env]), ctx, 0);
+        const env = new Map([...made, ...url.env]);
+        const value = await this.requestValue(url.expr, param, env, ctx);
+        if (!value || value.write) return (await this.prefixesUrl(url.expr, param, env, ctx)) ? PER_CALLER : "";
         // A query says nothing of the path, and one that only carries the URL is no request of it.
-        const paths = variants.map((v) => beforeQuery(compress(v.parts))).filter((parts) => parts.some((part) => part.param === param));
-        if (paths.length === 0) continue;
-        const shapes = paths.map((parts) => this.forwardShape([parts]));
-        const [shape] = shapes;
-        if (shapes.some((each) => !each || each.param !== param || each.prefix !== shape.prefix)) return null;
-        let prefix = (known.spec.basePath || "") + shape.prefix;
-        if (await this.isReassigned(param.name, () => [[{ hole: "param" }]], url.expr)) {
-          const assigned = await this.assignedPrefix(url.expr, param, made, path);
-          if (assigned === null) return null;
-          prefix += assigned;
+        const paths = pathsOf(value.variants, param);
+        for (const parts of paths) {
+          const shape = textAround(parts, param);
+          // Text the client puts around the URL with a value of its own is read for each caller; where the path starts
+          // with such a value, the rows stay as the callers write them.
+          if (!shape) return parts[0].text !== undefined || parts[0].param === param ? PER_CALLER : "";
+          const before = isAbsoluteUrl([{ text: shape.before }]) ? shape.before : (inner || "") + shape.before;
+          if (before !== "" && (!before.startsWith("/") || isAbsoluteUrl([{ text: before }]))) return "";
+          // A retry that passes the URL on as it is says nothing of it.
+          if (circle && (shape.before !== "" || shape.after !== "")) return "";
+          if (!circle) sent.push({ before, after: shape.after, conditional: reached === null || paths.length > 1 || this.testsAbove(call, fn).length > 0 });
         }
-        if (found !== null && found !== prefix) return null;
-        found = prefix;
       }
     }
-    return found;
+    const [first] = sent;
+    if (!first) return null;
+    if (sent.some((each) => each.before !== first.before || each.after !== first.after)) return sent.some((each) => each.conditional) ? PER_CALLER : "";
+    return first.after === "" && !first.before.endsWith("/") ? first.before : PER_CALLER;
+  }
+
+  // Each body of a client read per caller, with the requests of its own that it makes of its URL.
+  async ownRequests(spec) {
+    if (this.perCallerBodies.has(spec)) return this.perCallerBodies.get(spec);
+    const bodies = [];
+    for (const { decl, fn, param, made } of this.clientBodies(spec)) {
+      if (!param) continue;
+      const requests = [];
+      for (const request of (await this.clientRequests(fn, param)) || []) {
+        const { known, url } = request;
+        if (!(await this.sameRequestInit(known.call, known.spec, known.verb, spec, decl, param))) continue;
+        const ctx = this.newContext({ propFlow: false, record: false });
+        ctx.path = pathState(param);
+        const any = await this.requestValue(url.expr, param, new Map([...made, ...url.env]), ctx);
+        if (!any?.variants || pathsOf(any.variants, param).length > 0) requests.push(request);
+      }
+      bodies.push({ fn, param, made, requests });
+    }
+    this.perCallerBodies.set(spec, bodies);
+    return bodies;
+  }
+
+  // The URLs that a client read per caller requests for the call arguments `args`: those of its own requests
+  // that certainly run for them and put one path before the URL. { variants }, { write } as requestValue
+  // answers, or null where no request is certain.
+  async sentFor(spec, args, env, ctx, open = new Set()) {
+    const given = await this.evalExpr(args[spec.urlArg], env, ctx, 0);
+    const sent = [];
+    open.add(spec);
+    for (const { fn, param, made, requests } of await this.ownRequests(spec)) {
+      const bound = this.bindParams(fn, args, new Map([...made, ...env]));
+      // The URL stays a hole while the client's part is read, and the caller's goes into it after.
+      const scope = new Map(bound);
+      scope.delete(param);
+      const path = { name: param.name.text, state: given };
+      for (const { call, known, url } of requests) {
+        if (open.has(known.spec) || (await this.reaches(call, fn, path, bound)) !== true) continue;
+        if (known.spec.perCaller) {
+          const inner = await this.sentFor(known.spec, known.call.arguments, bound, ctx, open);
+          if (inner?.write) return inner;
+          sent.push(...(inner?.variants || []));
+          continue;
+        }
+        ctx.path = path;
+        const value = await this.requestValue(url.expr, param, new Map([...scope, ...url.env]), ctx);
+        ctx.path = undefined;
+        if (value?.write) return value;
+        // Where the client assigns the parameter and reads it through more than its name, its value is read whole.
+        const variants = value ? value.variants : await this.evalExpr(url.expr, new Map([...bound, ...url.env]), ctx, 0);
+        const around = variants.map((v) => ({ v, at: v.parts.findIndex((part) => part.param === param) }));
+        const before = new Set(around.filter(({ at }) => at !== -1).map(({ v, at }) => JSON.stringify(compress(v.parts.slice(0, at)))));
+        if (before.size > 1) continue;
+        for (const { v, at } of around) {
+          const whole = at === -1 ? [v] : this.product([[{ ...v, parts: v.parts.slice(0, at) }], given, [makeVariant(v.parts.slice(at + 1), "literal")]], ctx);
+          sent.push(...whole.map((each) => (known.spec.basePath ? withBasePath(each, known.spec.basePath) : each)));
+        }
+      }
+    }
+    open.delete(spec);
+    if (sent.length > 0) return { variants: distinct(sent) };
+    // A URL that is no path by itself says why on its own.
+    return given.length > 0 && given.every((v) => !startsWithPath(v.parts)) ? { variants: given } : null;
   }
 
   // The files and their syntax errors are fetched together and read in request
@@ -488,20 +689,31 @@ class RoutesAnalyzer {
     try {
       return await fn();
     } catch (err) {
-      if (!this.failedFiles.has(src.path)) {
-        this.failedFiles.add(src.path);
-        this.failures.push({
-          file: src.path,
-          step: "extract calls",
-          message: wellFormed(`${src.path}: could not extract calls (${errorText(err)})`),
-        });
-      }
+      this.failed(src, err);
       return undefined;
     }
   }
 
+  // `visit` for each of `sources`, for a pass that asks nothing of the compiler: it loses no more than the file that
+  // fails it.
+  eachSource(sources, visit) {
+    for (const src of sources) {
+      try {
+        visit(src);
+      } catch (err) {
+        this.failed(src, err);
+      }
+    }
+  }
+
+  failed(src, err) {
+    if (this.failedFiles.has(src.path)) return;
+    this.failedFiles.add(src.path);
+    this.failures.push({ file: src.path, step: "extract calls", message: wellFormed(`${src.path}: could not extract calls (${errorText(err)})`) });
+  }
+
   async moduleSymbol(relModule) {
-    const sf = await this.program.getSourceFile(path.join(this.req.repoRoot, relModule));
+    const sf = await this.moduleFile(relModule);
     if (!sf) return { sf: null, symbol: null };
     return { sf, symbol: (await this.checker.getSymbolAtLocation(sf)) || null };
   }
@@ -581,8 +793,8 @@ class RoutesAnalyzer {
           else destructured(element.name, value);
         }
       };
-      for (const src of this.sourcesByPath) {
-        if (src.isTest) continue;
+      this.eachSource(this.sourcesByPath, (src) => {
+        if (src.isTest) return;
         for (const statement of src.sf.statements) {
           if (statement.flags & ts.NodeFlags.Ambient) continue;
           if (ts.isVariableStatement(statement)) {
@@ -593,7 +805,7 @@ class RoutesAnalyzer {
           } else if (ts.isFunctionDeclaration(statement)) add(statement, statement.body);
           else if (ts.isClassDeclaration(statement)) add(statement, statement);
         }
-      }
+      });
     }
     let shared = this.sharedNames.get(name);
     if (shared === undefined) {
@@ -616,8 +828,18 @@ class RoutesAnalyzer {
     for (const spec of this.req.clients) {
       if (spec.kind === "global") this.globalClients.set(spec.label, spec);
       else if (spec.package !== null) this.packageClients.push(spec);
-      else await this.resolveClient(spec);
+      else await this.guardedAt(await this.moduleFile(spec.module), () => this.resolveClient(spec));
     }
+  }
+
+  // `fn`, which reads `node`'s file, an exception being that file's analysis_failed where it is one of the sources.
+  async guardedAt(node, fn) {
+    const src = node && this.sourceOf(node);
+    return src ? this.guarded(src, fn) : fn();
+  }
+
+  async moduleFile(relModule) {
+    return this.program.getSourceFile(path.join(this.req.repoRoot, relModule));
   }
 
   // One configured client: its declarations and names, or the missing module
@@ -732,29 +954,33 @@ class RoutesAnalyzer {
     const subclasses = (await this.classIndex()).subclasses;
     for (const { spec, classes } of this.methodClasses) {
       for (const cls of classes) {
-        const src = this.sourceOf(cls);
-        for (const sub of subclasses.get(cls) || []) {
-          this.subclassedSpecs.add(spec);
-          const clause = sub.heritageClauses.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword);
-          const subSrc = this.sourceOf(sub);
-          if (subSrc) this.addUnresolved(subSrc, clause.types[0].expression, spec.label, "client_subclassed");
-        }
-        for (const use of await this.opaqueSubclassUses(cls)) {
-          this.subclassedSpecs.add(spec);
-          const useSrc = this.sourceOf(use);
-          if (useSrc) this.addUnresolved(useSrc, use, spec.label, "client_subclassed");
-        }
-        if (!src) continue;
-        walkNodes(ts, cls, (n) => {
-          if (n.kind !== ts.SyntaxKind.ThisKeyword) return true;
-          const access = n.parent;
-          if (!ts.isElementAccessExpression(access) || access.expression !== n || this.memberNameNode(access)) return true;
-          const container = this.thisContainer(n);
-          if (container && container.parent === cls) this.addUnresolved(src, access, spec.label, "dynamic_member");
-          return true;
-        });
+        await this.guardedAt(cls, () => this.refuseMethodClass(spec, cls, this.sourceOf(cls), subclasses));
       }
     }
+  }
+
+  async refuseMethodClass(spec, cls, src, subclasses) {
+    const ts = this.ts;
+    for (const sub of subclasses.get(cls) || []) {
+      this.subclassedSpecs.add(spec);
+      const clause = sub.heritageClauses.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword);
+      const subSrc = this.sourceOf(sub);
+      if (subSrc) this.addUnresolved(subSrc, clause.types[0].expression, spec.label, "client_subclassed");
+    }
+    for (const use of await this.opaqueSubclassUses(cls)) {
+      this.subclassedSpecs.add(spec);
+      const useSrc = this.sourceOf(use);
+      if (useSrc) this.addUnresolved(useSrc, use, spec.label, "client_subclassed");
+    }
+    if (!src) return;
+    walkNodes(ts, cls, (n) => {
+      if (n.kind !== ts.SyntaxKind.ThisKeyword) return true;
+      const access = n.parent;
+      if (!ts.isElementAccessExpression(access) || access.expression !== n || this.memberNameNode(access)) return true;
+      const container = this.thisContainer(n);
+      if (container && container.parent === cls) this.addUnresolved(src, access, spec.label, "dynamic_member");
+      return true;
+    });
   }
 
   // The module's export of that name, else its top-level declaration of that
@@ -777,8 +1003,10 @@ class RoutesAnalyzer {
 
   async resolveBuilders() {
     for (const relModule of this.req.builderModules) {
-      const { symbol } = await this.moduleSymbol(relModule);
-      for (const exp of await this.exportedSymbols(symbol)) await this.resolveBuilder(exp);
+      await this.guardedAt(await this.moduleFile(relModule), async () => {
+        const { symbol } = await this.moduleSymbol(relModule);
+        for (const exp of await this.exportedSymbols(symbol)) await this.resolveBuilder(exp);
+      });
     }
   }
 
@@ -883,7 +1111,7 @@ class RoutesAnalyzer {
       if (expr) walkNodes(ts, expr, (n) => void (ts.isIdentifier(n) && held.add(n.text)));
       return held;
     };
-    for (const src of this.sources) {
+    this.eachSource(this.sources, (src) => {
       walkNodes(ts, src.sf, (node) => {
         if (ts.isShorthandPropertyAssignment(node)) writes.push({ key: node.name.text, held: new Set([node.name.text]) });
         else if (ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node)) {
@@ -896,7 +1124,7 @@ class RoutesAnalyzer {
           if (key) writes.push({ key, held: identifiersOf(node.right) });
         }
       });
-    }
+    });
     this.writtenProperties = writes;
     return writes;
   }
@@ -2388,7 +2616,7 @@ class RoutesAnalyzer {
         for (const key of this.literalKeys(assignedValue(ts, value))) if (key !== null) facts.ownWrites.push({ member: key, at });
       } else facts.memberWrites.push({ object, member, at, value, ...this.fillOf(at) });
     };
-    walkNodes(ts, sf, (node) => {
+    const collect = (node) => {
       switch (node.kind) {
         case K.CallExpression:
           facts.calls.push(node);
@@ -2432,7 +2660,15 @@ class RoutesAnalyzer {
           if (this.isWriteTarget(node) && !this.removesNothing(node)) add(node.expression, this.writtenMember(node), node, this.assignedTo(node));
           break;
       }
-    });
+    };
+    try {
+      walkNodes(ts, sf, collect);
+    } catch (err) {
+      // Asked for by whoever reads another file, so the failure is this file's and not the asker's.
+      const src = this.sourceOf(sf);
+      if (!src) throw err;
+      this.failed(src, err);
+    }
     this.fileFactCache.set(sf, facts);
     return facts;
   }
@@ -2854,14 +3090,14 @@ class RoutesAnalyzer {
     if (!this.globalClients.has("fetch")) return names;
     names.add("fetch");
     const given = []; // [name, value]
-    for (const src of this.sources) {
-      if (!MENTIONS_FETCH.test(src.sf.text)) continue;
+    this.eachSource(this.sources, (src) => {
+      if (!MENTIONS_FETCH.test(src.sf.text)) return;
       walkNodes(ts, src.sf, (node) => {
         if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
           if (!ts.isArrowFunction(node.initializer) && !ts.isFunctionExpression(node.initializer)) given.push([node.name.text, node.initializer]);
         } else if (ts.isBindingElement(node) && ts.isIdentifier(node.name) && node.propertyName && nameText(ts, node.propertyName) === "fetch") names.add(node.name.text);
       });
-    }
+    });
     const mentions = (value) => {
       let found = false;
       walkNodes(ts, value, (node) => void (found ||= ts.isIdentifier(node) && names.has(node.text)));
@@ -3159,7 +3395,24 @@ class RoutesAnalyzer {
     }
     const ctx = this.newContext({ propFlow: false, record: false });
     ctx.destructuredParams = true;
-    const variants = (await this.evalExpr(url.expr, url.env, ctx, 0)).map((v) => compress(v.parts));
+    let read = await this.evalExpr(url.expr, url.env, ctx, 0);
+    for (const param of owners.flatMap((o) => [...o.params])) {
+      // A `let` copy of the URL parameter reads as the parameter.
+      const copy = this.ts.isIdentifier(param.name) ? await this.urlName(url.expr, param) : null;
+      if (!copy || copy.name === param.name) continue;
+      ctx.path = pathState(param);
+      const value = await this.requestValue(url.expr, param, url.env, ctx);
+      if (value?.variants) read = distinct(value.variants);
+    }
+    const variants = read.map((v) => compress(v.parts));
+    // A client read per caller reads its URL as it is where it is called; what it puts a path before stays a request here.
+    for (const { owner, decl, params } of owners) {
+      if (!owner.perCaller) continue;
+      for (const param of params) {
+        const bare = variants.some((parts) => parts.length === 1 && parts[0].param === param);
+        if (bare && (await this.sameRequestInit(call, spec, verb, owner, decl, param))) return true;
+      }
+    }
     if (variants.length !== 1) return false;
     const parts = variants[0];
     let prefix = "";
@@ -3195,13 +3448,12 @@ class RoutesAnalyzer {
 
   // The path the assignments of the URL parameter `param` put before it, where `expr` reads the parameter itself; null
   // where they give anything else.
-  async assignedPrefix(expr, param, env = new Map(), path = null) {
+  async assignedPrefix(expr, param) {
     const e = unwrap(this.ts, expr);
     if (!this.ts.isIdentifier(e) || (await this.declsOf(e))[0] !== param) return null;
     const ctx = this.newContext({ propFlow: false, record: false });
-    ctx.path = path;
     const reaching = await this.writesReaching(param.name, e);
-    const after = await this.afterWrites(param.name, reaching, await this.evalExpr(e, env, ctx, 0), env, ctx, 0);
+    const after = await this.afterWrites(param.name, reaching, await this.evalExpr(e, new Map(), ctx, 0), new Map(), ctx, 0);
     if (after.write || after.variants.length !== 1) return null;
     const shape = this.forwardShape([compress(after.variants[0].parts)]);
     return shape?.param === param ? shape.prefix : null;
@@ -3547,7 +3799,16 @@ class RoutesAnalyzer {
   async emitClientCall(call, spec, urlExpr, urlEnv, method, src, at = null) {
     const site = at ? at.site : call;
     const ctx = this.newContext({ propFlow: true, record: true, src });
-    const variants = await this.finishVariants(await this.evalExpr(urlExpr, urlEnv, ctx, 0), ctx, src, site);
+    let read;
+    if (spec.perCaller) {
+      const sent = await this.sentFor(spec, call.arguments, urlEnv, ctx);
+      if (!sent || sent.write) {
+        this.addUnresolved(src, site, spec.label, sent ? "url_assigned" : "url_prefix_varies", sent?.write);
+        return;
+      }
+      read = sent.variants;
+    } else read = await this.evalExpr(urlExpr, urlEnv, ctx, 0);
+    const variants = await this.finishVariants(read, ctx, src, site);
     this.emitCall(src, site, (at && at.raw) || urlExpr, variants, {
       kind: spec.rowKind || spec.kind,
       client: spec.label,
@@ -3840,7 +4101,8 @@ class RoutesAnalyzer {
     }
     const found = await this.objectLiteralOf(initExpr, env, 0);
     if (!found) return why(`init argument \`${truncate(initExpr.getText(), 60)}\` is not an object literal`);
-    const prop = await this.propertyValue(found.object, property, found.env, 0, spec.defaultMethod);
+    const except = (write) => this.writtenByClient(write, spec);
+    const prop = await this.propertyValue(found.object, property, found.env, 0, spec.defaultMethod, except);
     if (prop.write) return { write: prop.write };
     if (prop.ambiguous) return why(`a ${prop.cause} in the init object may set the method`);
     if (prop.value === null) return fallback;
@@ -3889,29 +4151,87 @@ class RoutesAnalyzer {
     const found = await this.objectLiteralOf(expr, env, 0);
     if (!found) return false;
     const prop = await this.literalProperty(found.object, name, found.env);
-    return prop.value === null && !prop.ambiguous && !(await this.memberWrites.findWrite([found.object], name));
+    const except = (write) => this.asksFor(write, name);
+    return prop.value === null && !prop.ambiguous && !(await this.memberWrites.findWrite([found.object], name, { except }));
   }
 
   // The first write or literal by which `spec` may request with another method than `caller.stated`, or null: what it
   // does to the init it is given, in its own body and in the clients it passes that init to. One walk over those
   // clients, so two that call each other end, and the answer is the same whoever asks first.
   async methodChange(spec, caller) {
-    const queue = [spec];
-    for (const each of queue) {
+    // Each client with the method the one before passes it, which is what its own tests of the method see.
+    const queue = [[spec, caller]];
+    const met = new Map();
+    for (const [each, given] of queue) {
       const uses = await this.initUses(each);
-      const write = await this.memberWrites.findWrite(uses.holders, uses.property, caller);
+      const except = (write) => this.writePassedOver(write, each, given, uses);
+      const write = await this.memberWrites.findWrite(uses.holders, uses.property, { ...given, except });
       if (write) return write;
       for (const set of uses.sets) {
-        if (set.absent && caller.given) continue;
-        if (set.fill && caller.has) continue;
-        if (await this.memberWrites.neverFills(set, uses.holders, caller.lacks)) continue;
-        if (set.tests && (await this.ruledOut(set.tests, uses.property, caller.spelled))) continue;
+        if (await this.passedOver(set, given, uses)) continue;
         // Dropping the caller's method sends what the client sends when it is given none.
-        if ((set.dropped ? spec.defaultMethod : set.value) !== caller.stated) return set;
+        if ((set.dropped ? spec.defaultMethod : set.value) !== given.stated) return set;
       }
-      for (const inner of uses.inner) if (!queue.includes(inner)) queue.push(inner);
+      for (const { inner, arg, k, where } of uses.inner) {
+        if (await this.passedOver(where, given, uses)) continue;
+        // An options object may name the method under another property than this client's init.
+        const renamed = inner.kind === "options" && inner.methodProperty !== uses.property;
+        let spelled;
+        if (renamed) spelled = null;
+        else if (arg) spelled = await this.methodGiven(arg, k, uses.property, given);
+        const next = await this.callerPassed(arg, k, given, spelled);
+        const key = `${typeof spelled} ${spelled} ${next.given}`;
+        if (!met.has(inner)) met.set(inner, new Set());
+        if (met.get(inner).has(key)) continue;
+        met.get(inner).add(key);
+        queue.push([inner, next]);
+      }
     }
     return null;
+  }
+
+  // `caller` as an inner client has it, handed `arg` by the client of the init `k`: the method that one names, and no
+  // member it lacks but where it hands the init on as it is.
+  async callerPassed(arg, k, caller, spelled) {
+    const id = arg && unwrap(this.ts, arg);
+    const same = Boolean(id) && this.ts.isIdentifier(id) && (await this.declsOf(id))[0] === k && (await this.assignmentsOf(k)).length === 0;
+    let lacks = async () => !arg;
+    if (same) lacks = async (name) => (await caller.lacks(name)) && !(await this.memberWrites.findWrite([k], name, { except: (write) => this.asksFor(write, name) }));
+    return { given: same ? caller.given : Boolean(arg), has: typeof spelled === "string", spelled, stated: caller.stated, lacks };
+  }
+
+  // Whether `caller` never gets what is reached only `where` reachedWhen says: it gives an init, names a method, lacks
+  // a member or spells a method that a test there turns away. `holders`: the objects whose writes may give a member.
+  async passedOver(where, caller, { holders, property }) {
+    if ((where.absent && caller.given) || (where.fill && caller.has)) return true;
+    if (await this.memberWrites.neverFills(where, holders, caller.lacks)) return true;
+    return Boolean(where.tests) && (await this.ruledOut(where.tests, property, caller));
+  }
+
+  // Whether `write` stands in a function that `spec`, or a client it passes its init to, makes its request in:
+  // methodChange judges such a write, by the conditions above it.
+  async writtenByClient(write, spec) {
+    const queue = [spec];
+    for (const each of queue) {
+      if (this.clientInits(each).some(({ fn }) => isWithin(write.at, fn))) return true;
+      for (const { inner } of (await this.initUses(each)).inner) if (!queue.includes(inner)) queue.push(inner);
+    }
+    return false;
+  }
+
+  // passedOver for a write that the client `spec` makes in one of its own functions.
+  async writePassedOver(write, spec, caller, uses) {
+    const own = this.clientInits(spec).find(({ fn }) => isWithin(write.at, fn));
+    return Boolean(own) && (await this.passedOver(await this.reachedWhen(write.at, own.fn, own.k, uses.property), caller, uses));
+  }
+
+  // Whether `write` is made only where the member `name` is already there, so it gives the member to no init that
+  // is made without it.
+  async asksFor(write, name) {
+    if (write.needs?.includes(name)) return true;
+    this.everyClientInit ||= [...new Set(this.clientByDecl.values())].flatMap((spec) => this.clientInits(spec));
+    const own = this.everyClientInit.find(({ fn }) => isWithin(write.at, fn));
+    return Boolean(own) && (await this.reachedWhen(write.at, own.fn, own.k, "method")).needs.includes(name);
   }
 
   // How the client `spec` reads the init it is given: `holders`, the objects whose writes change it; `sets`, what
@@ -3973,9 +4293,10 @@ class RoutesAnalyzer {
         if (!known || known.spec === UNRESOLVED) continue;
         const made = await this.initUseOfCall(known.call, known, k, spec);
         if (!made || (await this.isPreflight(known.call, made, k, spec))) continue;
-        use(this.within(made, await this.reachedWhen(known.call, fn, k, property)));
+        const where = await this.reachedWhen(known.call, fn, k, property);
+        use(this.within(made, where));
         const passesInit = !known.verb || known.verb === INSTANCE_REQUEST;
-        if (passesInit && known.spec !== spec) uses.inner.push(known.spec);
+        if (passesInit && known.spec !== spec) uses.inner.push({ inner: known.spec, arg: this.initArgument(known.call, known.spec, known.verb), k, where });
       }
     }
     this.makerArgs = outer;
@@ -4218,26 +4539,39 @@ class RoutesAnalyzer {
     return null;
   }
 
-  // What an init must be for `node` of the client function `fn` to be reached, read from the conditions around it and
-  // the returns before it: { absent } (only when the caller gives none), { fill } (only when it names no method) and
-  // { needs } (only when it gives these members).
-  async reachedWhen(node, fn, k, property) {
+  // What stands between `fn` and `node`: the conditions of the `if`s, ternaries, `&&`s and `||`s around it and of the
+  // `if`s before it that leave, each { condition, holds }; { clause } for a `switch` clause around it; and a null
+  // `condition` for what no reading of one decides.
+  conditionsAbove(node, fn) {
     const ts = this.ts;
-    const conditions = [];
-    const switches = [];
-    for (let p = node; p !== fn && p.parent; p = p.parent) {
-      const up = p.parent;
-      if (ts.isIfStatement(up) && p !== up.expression) conditions.push([up.expression, p === up.thenStatement]);
-      else if (ts.isConditionalExpression(up) && p !== up.condition) conditions.push([up.condition, p === up.whenTrue]);
-      else if (ts.isBlock(up)) {
+    const K = ts.SyntaxKind;
+    const out = [];
+    const test = (condition, holds) => out.push({ condition, holds });
+    for (let at = node; at.parent && at !== fn; at = at.parent) {
+      const up = at.parent;
+      const op = ts.isBinaryExpression(up) && at === up.right ? up.operatorToken.kind : null;
+      if (ts.isIfStatement(up) && at !== up.expression) test(up.expression, at === up.thenStatement);
+      else if (ts.isConditionalExpression(up) && at !== up.condition) test(up.condition, at === up.whenTrue);
+      else if (op === K.AmpersandAmpersandToken || op === K.BarBarToken) test(up.left, op === K.AmpersandAmpersandToken);
+      else if (op === K.QuestionQuestionToken || ts.isCatchClause(at)) test(null, true);
+      else if (ts.isCaseOrDefaultClause(at)) out.push({ clause: at, condition: null, holds: true });
+      if (ts.isBlock(up) || ts.isCaseOrDefaultClause(up)) {
         for (const before of up.statements) {
-          if (before === p) break;
-          if (ts.isIfStatement(before) && !before.elseStatement && this.leaves(before.thenStatement)) conditions.push([before.expression, false]);
+          if (before === at) break;
+          if (ts.isIfStatement(before) && !before.elseStatement && this.leaves(before.thenStatement)) test(before.expression, false);
         }
-      } else if (ts.isCaseOrDefaultClause(up)) switches.push(this.clauseTest(up, k));
+      }
     }
-    const out = await this.givenWhen(conditions, k, property);
-    out.tests.push(...switches);
+    return out;
+  }
+
+  // What an init must be for `node` of the client function `fn` to be reached, read from conditionsAbove: { absent }
+  // (only when the caller gives none), { fill } (only when it names no method), { needs } (only when it gives these
+  // members) and { tests } of its method.
+  async reachedWhen(node, fn, k, property) {
+    const above = this.conditionsAbove(node, fn);
+    const out = await this.givenWhen(above.filter((test) => test.condition).map((test) => [test.condition, test.holds]), k, property);
+    out.tests.push(...above.filter((test) => test.clause).map((test) => this.clauseTest(test.clause, k)));
     return out;
   }
 
@@ -4246,7 +4580,7 @@ class RoutesAnalyzer {
   clauseTest(clause, k) {
     const ts = this.ts;
     const { clauses } = clause.parent;
-    const ends = (statement) => ts.isBreakStatement(statement) || this.leaves(statement) || (ts.isBlock(statement) && statement.statements.some(ends));
+    const ends = (statement) => this.leaves(statement);
     const reached = [clause];
     for (let i = clauses.indexOf(clause) - 1; i >= 0 && !clauses[i].statements.some(ends); i -= 1) reached.push(clauses[i]);
     const holds = !reached.some((c) => ts.isDefaultClause(c));
@@ -4254,24 +4588,45 @@ class RoutesAnalyzer {
     return { on: clause.parent.parent.expression, labels: labels.every((l) => ts.isStringLiteralLike(l)) ? labels.map((l) => l.text) : null, holds, k };
   }
 
-  // The caller's method as `expr` gives it for a caller that spells it `spelled` (undefined: it names none): that text,
-  // undefined where `expr` then gives none, or null where `expr` is not known to be read from the method.
-  async methodSeen(expr, k, property, spelled, depth = 0) {
+  // The caller's method as `expr` gives it for `caller` (callerOf): a text, undefined where `expr` then gives none, or
+  // null where `expr` is not known to be read from the method.
+  async methodSeen(expr, k, property, caller, depth = 0) {
     const ts = this.ts;
     const K = ts.SyntaxKind;
     if (depth > MAX_COPY_HOPS) return null;
     const e = unwrap(ts, expr);
-    const seen = (x) => this.methodSeen(x, k, property, spelled, depth + 1);
+    const seen = (x) => this.methodSeen(x, k, property, caller, depth + 1);
     const given = await this.givenMethod(e, k, property);
-    if (given !== undefined) return spelled === undefined && given ? seen(given) : spelled;
+    if (given !== undefined) {
+      // A destructured `method` is read where its pattern stands, and is another value once assigned.
+      const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
+      if (d && ts.isBindingElement(d) && (await this.assignmentsOf(d)).length > 0) return null;
+      const held = await this.methodAt(d && ts.isBindingElement(d) ? d : e, k, property, caller);
+      return held === undefined && given ? seen(given) : held;
+    }
+    // Another member of the init: nothing where the caller lacks it and no write gives it.
+    const name = await this.memberReadBy(e);
+    const taken = name === null || name === property ? undefined : await this.givenMethod(e, k, name);
+    if (taken !== undefined) {
+      const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
+      if (d && (await this.assignmentsOf(d)).length > 0) return null;
+      if (!(await this.lacksGiven(name, k, caller))) return null;
+      return taken ? seen(taken) : undefined;
+    }
     if (ts.isStringLiteralLike(e)) return e.text;
+    if (ts.isConditionalExpression(e)) {
+      const holds = await this.decides(e.condition, k, property, caller);
+      if (holds !== null) return seen(holds ? e.whenTrue : e.whenFalse);
+      const [first, second] = [await seen(e.whenTrue), await seen(e.whenFalse)];
+      return first === second ? first : null;
+    }
     if (ts.isBinaryExpression(e) && [K.BarBarToken, K.QuestionQuestionToken].includes(e.operatorToken.kind)) {
       const left = await seen(e.left);
       return left === null || left ? left : seen(e.right);
     }
     if (ts.isIdentifier(e)) {
-      const d = (await this.declsOf(e))[0];
-      return d && this.isConstDeclaration(d) && ts.isIdentifier(d.name) && d.initializer ? seen(d.initializer) : null;
+      const test = await this.constValueOf(e);
+      return test ? seen(test) : null;
     }
     const callee = ts.isCallExpression(e) && e.arguments.length === 0 ? unwrap(ts, e.expression) : null;
     if (!callee || !ts.isPropertyAccessExpression(callee) || !["toUpperCase", "toLowerCase"].includes(callee.name.text)) return null;
@@ -4280,57 +4635,331 @@ class RoutesAnalyzer {
     return value === null ? null : value[callee.name.text]();
   }
 
-  // Whether `condition` holds for a caller that spells its method `spelled`; null where that does not decide it.
-  async decides(condition, k, property, spelled) {
+  // The member that `e` reads, as a property access or an element of a binding pattern; null for anything else.
+  async memberReadBy(e) {
+    const ts = this.ts;
+    if (ts.isPropertyAccessExpression(e)) return e.name.text;
+    const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
+    return d && ts.isBindingElement(d) ? nameText(ts, d.propertyName || d.name) : null;
+  }
+
+  // Whether the init `k` of `caller` has no member `name`, and the client gives it none.
+  async lacksGiven(name, k, caller) {
+    return this.memberWrites.neverFills({ needs: [name] }, [k], caller.lacks);
+  }
+
+  // The initializer of the const `id` names; null where it names no const variable of its own.
+  async constValueOf(id) {
+    const d = (await this.declsOf(id))[0];
+    return d && this.isConstDeclaration(d) && this.ts.isIdentifier(d.name) && d.initializer ? d.initializer : null;
+  }
+
+  // `!`, `&&` and `||` of what `truth` answers (null: not decided); undefined for any other expression.
+  async logical(e, truth) {
     const ts = this.ts;
     const K = ts.SyntaxKind;
-    const e = unwrap(ts, condition);
-    const truth = (x) => this.decides(x, k, property, spelled);
     if (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) {
       const inner = await truth(e.operand);
       return inner === null ? null : !inner;
     }
-    const callee = ts.isCallExpression(e) ? unwrap(ts, e.expression) : null;
-    if (callee && e.arguments.length === 1 && ts.isPropertyAccessExpression(callee) && callee.name.text === "includes") {
-      const list = unwrap(ts, callee.expression);
-      const held = ts.isIdentifier(list) ? await this.heldValue(list) : list;
-      const array = held && unwrap(ts, held);
-      if (!array || !ts.isArrayLiteralExpression(array) || !array.elements.every((x) => ts.isStringLiteralLike(x))) return null;
-      const value = await this.methodSeen(e.arguments[0], k, property, spelled);
-      return value === null ? null : array.elements.some((x) => x.text === value);
-    }
     const op = ts.isBinaryExpression(e) ? e.operatorToken.kind : null;
-    if (op === K.AmpersandAmpersandToken || op === K.BarBarToken) {
-      const sides = [await truth(e.left), await truth(e.right)];
-      // `&&` fails on either side and `||` holds on either.
-      const decisive = op === K.BarBarToken;
-      if (sides.includes(decisive)) return decisive;
-      return sides.includes(null) ? null : !decisive;
-    }
-    const equal = op === K.EqualsEqualsEqualsToken || op === K.EqualsEqualsToken;
-    if (!equal && op !== K.ExclamationEqualsEqualsToken && op !== K.ExclamationEqualsToken) {
-      // `if (init.method)`, and `method` under any other test of its truth.
-      const value = await this.methodSeen(e, k, property, spelled);
-      return value === null ? null : Boolean(value);
-    }
-    const literal = [e.right, e.left].map((x) => unwrap(ts, x)).find((x) => ts.isStringLiteralLike(x));
-    if (!literal) return null;
-    const value = await this.methodSeen(literal === unwrap(ts, e.right) ? e.left : e.right, k, property, spelled);
-    return value === null ? null : (value === literal.text) === equal;
+    if (op !== K.AmpersandAmpersandToken && op !== K.BarBarToken) return undefined;
+    const sides = [await truth(e.left), await truth(e.right)];
+    // `&&` fails on either side and `||` holds on either.
+    const decisive = op === K.BarBarToken;
+    if (sides.includes(decisive)) return decisive;
+    return sides.includes(null) ? null : !decisive;
   }
 
-  // Whether one of `tests` keeps a caller that spells its method `spelled` from what stands under it.
-  async ruledOut(tests, property, spelled) {
-    for (const test of tests) {
-      if (test.condition) {
-        const holds = await this.decides(test.condition, test.k, property, spelled);
-        if (holds !== null && holds !== test.holds) return true;
-      } else if (test.labels) {
-        const value = await this.methodSeen(test.on, test.k, property, spelled);
-        if (value !== null && test.labels.includes(value) !== test.holds) return true;
-      }
+  // Whether `condition` holds for `caller`; null where that does not decide it.
+  async decides(condition, k, property, caller, depth = 0) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    if (depth > MAX_COPY_HOPS) return null;
+    const e = unwrap(ts, condition);
+    const truth = (x) => this.decides(x, k, property, caller, depth + 1);
+    const read = (x) => this.methodSeen(x, k, property, caller);
+    const joined = await this.logical(e, truth);
+    if (joined !== undefined) return joined;
+    const callee = ts.isCallExpression(e) ? unwrap(ts, e.expression) : null;
+    if (callee && e.arguments.length === 1 && ts.isPropertyAccessExpression(callee) && callee.name.text === "includes") {
+      const texts = await this.listedTexts(callee.expression);
+      const value = texts && (await read(e.arguments[0]));
+      return !texts || value === null ? null : texts.includes(value);
     }
+    const op = ts.isBinaryExpression(e) ? e.operatorToken.kind : null;
+    // What is not there is no instance of anything, and no member of the init.
+    if (op === K.InstanceOfKeyword) return (await read(e.left)) === undefined ? false : null;
+    if (op === K.InKeyword) {
+      const name = ts.isStringLiteralLike(e.left) && e.left.text !== property ? e.left.text : null;
+      return name !== null && (await this.isInit(e.right, k, name)) && (await this.lacksGiven(name, k, caller)) ? false : null;
+    }
+    const equal = op === K.EqualsEqualsEqualsToken || op === K.EqualsEqualsToken;
+    if (equal || op === K.ExclamationEqualsEqualsToken || op === K.ExclamationEqualsToken) {
+      const literal = [e.right, e.left].map((x) => unwrap(ts, x)).find((x) => ts.isStringLiteralLike(x));
+      const typed = [e.right, e.left].map((x) => unwrap(ts, x)).find((x) => ts.isTypeOfExpression(x));
+      if (literal && typed) {
+        const value = await read(typed.expression);
+        // A method that is there is a string.
+        return value === null ? null : ((value === undefined ? "undefined" : "string") === literal.text) === equal;
+      }
+      if (literal) {
+        const value = await read(literal === unwrap(ts, e.right) ? e.left : e.right);
+        if (value !== null) return (value === literal.text) === equal;
+      }
+      const there = this.presenceTest(e);
+      if (!there || ts.isTypeOfExpression(unwrap(ts, e.left)) || ts.isTypeOfExpression(unwrap(ts, e.right))) return null;
+      const value = await read(there.of);
+      return value === null ? null : (value !== undefined) === there.given;
+    }
+    // `if (init.method)`, and `method` under any other test of its truth.
+    const value = await read(e);
+    if (value !== null) return Boolean(value);
+    const test = ts.isIdentifier(e) ? await this.constValueOf(e) : null;
+    return test ? truth(test) : null;
+  }
+
+  // The strings of the list `expr` holds; null where it is no list of strings, or one the program changes later.
+  async listedTexts(expr) {
+    const ts = this.ts;
+    const list = unwrap(ts, expr);
+    const held = ts.isIdentifier(list) ? await this.heldValue(list) : list;
+    const array = held && unwrap(ts, held);
+    if (!array || !ts.isArrayLiteralExpression(array) || !array.elements.every((x) => ts.isStringLiteralLike(x))) return null;
+    if (ts.isIdentifier(list) && (await this.isChangedList(list))) return null;
+    return array.elements.map((x) => x.text);
+  }
+
+  // Whether the array `id` names has its elements written, under any name of it in the files that write them.
+  async isChangedList(id) {
+    const ts = this.ts;
+    const d = (await this.declsOf(id))[0];
+    if (!d || !ts.isIdentifier(d.name)) return false;
+    const writers = ["push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin"];
+    const uses = [];
+    for (const sf of new Set([d.getSourceFile(), id.getSourceFile()])) {
+      walkNodes(ts, sf, (node) => {
+        const at = ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) ? unwrap(ts, node.expression) : null;
+        if (!at || !ts.isIdentifier(at)) return;
+        const changes = this.isWriteTarget(node) || (ts.isPropertyAccessExpression(node) && writers.includes(node.name.text) && ts.isCallExpression(node.parent) && node.parent.expression === node);
+        if (changes) uses.push(at);
+      });
+    }
+    for (const use of uses) if ((await this.declsOf(use))[0] === d) return true;
     return false;
+  }
+
+  // Whether `test`, one reachedWhen gives, holds for `caller`; null where that does not decide it.
+  async testHolds(test, property, caller) {
+    if (test.condition) {
+      const holds = await this.decides(test.condition, test.k, property, caller);
+      return holds === null ? null : holds === test.holds;
+    }
+    const value = test.labels ? await this.methodSeen(test.on, test.k, property, caller) : null;
+    return value === null ? null : test.labels.includes(value) === test.holds;
+  }
+
+  // Whether one of `tests` keeps `caller` from what stands under it.
+  async ruledOut(tests, property, caller) {
+    for (const test of tests) if ((await this.testHolds(test, property, caller)) === false) return true;
+    return false;
+  }
+
+  // The method the init `k` holds where `at` reads it, for `caller`: its own, after each write of it the client may
+  // have made by then; null where that is not known.
+  async methodAt(at, k, property, caller) {
+    let byCaller = this.methodsAt.get(at);
+    if (!byCaller) this.methodsAt.set(at, (byCaller = new Map()));
+    const key = `${k.pos}:${property}`;
+    let found = byCaller.get(key);
+    if (!found) byCaller.set(key, (found = new WeakMap()));
+    if (found.has(caller)) return found.get(caller);
+    // A write whose condition reads, through a `const` declared below it, what the write decides comes back here.
+    found.set(caller, null);
+    let held = caller.spelled;
+    // The writes that have no place in that order.
+    const whenever = [];
+    for (const write of await this.initWrites(k, property)) {
+      const before = await this.precedes(write, at, k);
+      if (before === null) whenever.push(write);
+      if (!before) continue;
+      const runs = await this.runsFor(write, at, k, property, caller);
+      if (runs === false) continue;
+      const next = await this.methodWritten(write, k, property, caller, held);
+      held = runs || next === held ? next : null;
+    }
+    // A fill leaves a method that is there, however often and whenever it runs.
+    if (whenever.some((write) => !(write.fill && held))) held = null;
+    found.set(caller, held);
+    return held;
+  }
+
+  // The writes of the method of the init `k`, in the order they stand: assignments of `k` itself (`whole`), and writes
+  // of the member on it, under any name and in any function it is handed to.
+  async initWrites(k, property) {
+    let byProperty = this.initWriteCache.get(k);
+    if (!byProperty) this.initWriteCache.set(k, (byProperty = new Map()));
+    let found = byProperty.get(property);
+    if (found) return found;
+    const assigned = this.ts.isIdentifier(k.name) ? await this.assignmentsOf(k) : [];
+    const every = [];
+    await this.memberWrites.findWrite([k], property, { every });
+    const members = new Map(every.map((write) => [write.at, write]));
+    found = [...assigned.map((write) => ({ ...write, whole: true })), ...members.values()].sort((a, b) => a.at.pos - b.at.pos);
+    byProperty.set(property, found);
+    return found;
+  }
+
+  // Whether `write` of the init `k` is made before `at` reads it: true, false, or null where it may be, in a loop, a
+  // callback or a function that the init is handed to.
+  async precedes(write, at, k) {
+    const ts = this.ts;
+    const fn = k.parent;
+    const c = parentThroughTransparent(ts, write.at);
+    const stores = c && ((ts.isBinaryExpression(c.parent) && c.parent.left === c.node) || ts.isDeleteExpression(c.parent));
+    const node = stores ? c.parent : write.at;
+    if (!isWithin(node, fn)) return this.handsInit(k, at) ? null : false;
+    if (this.enclosingFunction(node) !== fn) return null;
+    // An assignment stores after its right side is read.
+    if (node.end > at.pos) {
+      for (let p = node; p !== fn; p = p.parent) if (ts.isIterationStatement(p, false) && isWithin(at, p)) return null;
+      return false;
+    }
+    for (let p = node; p !== fn && !isWithin(at, p); p = p.parent) {
+      const up = p.parent;
+      // The other side of the `if` or `? :` that `at` stands on, or a branch that returns with what it wrote.
+      if ((ts.isIfStatement(up) || ts.isConditionalExpression(up)) && isWithin(at, up)) return false;
+      if (ts.isStatement(p) && this.leaves(p, false)) return false;
+    }
+    return true;
+  }
+
+  // Whether a call before `at` is handed the init `k`, as far as the syntax shows.
+  handsInit(k, at) {
+    const ts = this.ts;
+    if (!ts.isIdentifier(k.name)) return true;
+    let handed = false;
+    walkNodes(ts, k.parent, (node) => {
+      if (handed || node.pos >= at.pos) return false;
+      if (ts.isCallExpression(node) && node.end <= at.pos) {
+        for (const arg of node.arguments) walkNodes(ts, arg, (n) => void (handed ||= ts.isIdentifier(n) && (n.text === k.name.text || n.text === "arguments")));
+      }
+      return true;
+    });
+    return handed;
+  }
+
+  // Whether `write`, which precedes `at`, runs on the way there: null where no reading decides it. What stands above
+  // both says nothing of the write.
+  async runsFor(write, at, k, property, caller) {
+    const shared = this.conditionsAbove(at, k.parent);
+    const own = this.conditionsAbove(write.at, k.parent).filter((test) => !shared.some((other) => other.condition === test.condition && other.clause === test.clause && other.holds === test.holds && (test.condition || test.clause)));
+    const where = await this.givenWhen(own.filter((test) => test.condition).map((test) => [test.condition, test.holds]), k, property);
+    if (await this.passedOver(where, caller, { holders: [k], property })) return false;
+    let runs = true;
+    for (const test of own) {
+      const read = test.clause ? this.clauseTest(test.clause, k) : { ...test, k };
+      const holds = await this.testHolds(read, property, caller);
+      if (holds === false) return false;
+      if (holds === null) runs = null;
+    }
+    return runs;
+  }
+
+  // The method the init `k` holds after `write`, having held `held`.
+  async methodWritten(write, k, property, caller, held) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const { at, value, whole } = write;
+    const seen = (x) => (this.givesNothing(unwrap(ts, x)) ? undefined : this.methodSeen(x, k, property, caller));
+    if (whole) {
+      if (!value) return null;
+      const next = await this.methodGiven(value, k, property, caller);
+      // `init ||= {…}` assigns only a caller that gives no init, which holds no method.
+      return at.operatorToken.kind === K.EqualsToken || next === held || next === undefined ? next ?? (at.operatorToken.kind === K.EqualsToken ? undefined : held) : null;
+    }
+    if (this.memberWrites.removes(at)) return undefined;
+    if (ts.isCallExpression(at)) {
+      if (calledMember(ts, at) === "Reflect.set" && at.arguments[2]) return seen(at.arguments[2]);
+      if (!this.isObjectAssign(at)) return null;
+      return this.overlaid(held, at.arguments.slice(1), (source) => this.methodGiven(source, k, property, caller));
+    }
+    const assignment = parentThroughTransparent(ts, at)?.parent;
+    if (write.member === null || !assignment || !ts.isBinaryExpression(assignment)) return null;
+    const op = assignment.operatorToken.kind;
+    if (op === K.QuestionQuestionEqualsToken) return held === null ? null : held ?? (await seen(assignment.right));
+    if (op === K.BarBarEqualsToken) return held === null ? null : held || (await seen(assignment.right));
+    return op === K.EqualsToken ? seen(assignment.right) : null;
+  }
+
+  // The method after `sources` are spread over an object that held `held`: each replaces it where it names one.
+  async overlaid(held, sources, read) {
+    let out = held;
+    for (const source of sources) {
+      const next = await read(source);
+      if (next !== undefined) out = next;
+    }
+    return out;
+  }
+
+  // The method the init `expr` gives where it is read, for `caller` of the client of the init `k`; undefined where it
+  // names none, null where that is not known.
+  async methodGiven(expr, k, property, caller, depth = 0) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    if (depth > MAX_COPY_HOPS) return null;
+    const e = this.unawaited(expr);
+    if (this.givesNothing(e)) return undefined;
+    const given = (x) => this.methodGiven(x, k, property, caller, depth + 1);
+    const choices = choicesOf(ts, e);
+    if (choices) {
+      if (ts.isConditionalExpression(e)) {
+        const holds = await this.decides(e.condition, k, property, caller);
+        if (holds !== null) return given(holds ? e.whenTrue : e.whenFalse);
+      }
+      const op = ts.isBinaryExpression(e) ? e.operatorToken.kind : null;
+      if (op === K.EqualsToken || op === K.CommaToken) return given(e.right);
+      const [first, second] = [await given(choices[0].value), await given(choices[1].value)];
+      // `init || {}` and `init ?? {}` give a method only as `init` does.
+      if (second === undefined && (op === K.BarBarToken || op === K.QuestionQuestionToken)) return first;
+      return first === second ? first : null;
+    }
+    if (ts.isObjectLiteralExpression(e)) {
+      let out;
+      for (const p of e.properties) {
+        const key = ts.isSpreadAssignment(p) ? UNKNOWN_KEY : await this.propertyName(p);
+        if (key === property) {
+          const value = this.entryValue(p);
+          if (!value) out = null;
+          else out = this.givesNothing(unwrap(ts, value)) ? undefined : await this.methodSeen(value, k, property, caller);
+        } else if (key === UNKNOWN_KEY) {
+          const next = ts.isSpreadAssignment(p) ? await given(p.expression) : null;
+          if (next !== undefined) out = next;
+        }
+      }
+      return out;
+    }
+    if (ts.isCallExpression(e)) {
+      if (this.isObjectAssign(e)) return this.overlaid(undefined, e.arguments, given);
+      // A helper with one return reads its own parameter as the client reads the init.
+      const helper = await this.oneReturn(e);
+      for (const [i, arg] of helper ? e.arguments.entries() : []) {
+        const param = helper.fn.parameters[i];
+        if (!param || !(await this.initCopy(arg, k, property))) continue;
+        return this.methodGiven(helper.returned, param, property, { ...caller, spelled: await given(arg) }, depth + 1);
+      }
+      return null;
+    }
+    const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
+    const holders = await this.memberWrites.holdersOf(e);
+    // A copy, or a rest of the init, has writes of its own.
+    const own = d && d !== k && holders.filter((holder) => holder !== k);
+    if (own && own.length > 0 && (await this.memberWrites.findWrite(own, property))) return null;
+    if (d === k || (holders.includes(k) && !(await this.mayBeOther(e, k)))) return this.methodAt(e, k, property, caller);
+    const rest = d && this.restOf(d, property);
+    if (rest && !rest.takes) return rest.holder === k ? this.methodAt(d, k, property, caller) : rest.holder.initializer ? given(rest.holder.initializer) : null;
+    const value = d ? await this.constValueOf(e) : null;
+    return value ? given(value) : null;
   }
 
   // reachedWhen of `[condition, whether it holds]` pairs.
@@ -4339,9 +4968,18 @@ class RoutesAnalyzer {
     const K = ts.SyntaxKind;
     const out = { absent: false, fill: false, needs: [], tests: [] };
     const queue = [...conditions];
+    const followed = new Set();
     for (const [condition, holds] of queue) {
       const e = unwrap(ts, condition);
-      if (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) queue.push([e.operand, !holds]);
+      const held = ts.isIdentifier(e) ? await this.constValueOf(e) : null;
+      const op = ts.isBinaryExpression(e) ? e.operatorToken.kind : null;
+      if (held && !followed.has(held)) {
+        followed.add(held);
+        queue.push([held, holds]);
+      } else if (holds && op === K.InstanceOfKeyword) queue.push([e.left, true]);
+      else if (holds && op === K.InKeyword && ts.isStringLiteralLike(e.left) && (await this.isInit(e.right, k, property))) {
+        if (e.left.text !== property) out.needs.push(e.left.text);
+      } else if (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) queue.push([e.operand, !holds]);
       else if (ts.isBinaryExpression(e) && e.operatorToken.kind === (holds ? K.AmpersandAmpersandToken : K.BarBarToken)) queue.push([e.left, holds], [e.right, holds]);
       else if (this.presenceTest(e)) {
         const test = this.presenceTest(e);
@@ -4730,17 +5368,20 @@ class RoutesAnalyzer {
     return out;
   }
 
-  // Whether a statement never runs on to the next one.
-  leaves(statement) {
+  // Whether a statement never runs on to the next one. `breaks`: a `break` counts, as it does but where it ends a
+  // `switch` that is the statement asked about.
+  leaves(statement, breaks = true) {
     const ts = this.ts;
     if (!statement) return false;
-    if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement)) return true;
-    if (ts.isBlock(statement)) return statement.statements.some((s) => this.leaves(s));
-    if (ts.isIfStatement(statement)) return this.leaves(statement.thenStatement) && this.leaves(statement.elseStatement);
-    if (ts.isTryStatement(statement)) return this.leaves(statement.finallyBlock) || (this.leaves(statement.tryBlock) && (!statement.catchClause || this.leaves(statement.catchClause.block)));
+    if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement) || ts.isContinueStatement(statement)) return true;
+    if (ts.isBreakStatement(statement)) return breaks;
+    const left = (s) => this.leaves(s, breaks);
+    if (ts.isBlock(statement)) return statement.statements.some(left);
+    if (ts.isIfStatement(statement)) return left(statement.thenStatement) && left(statement.elseStatement);
+    if (ts.isTryStatement(statement)) return left(statement.finallyBlock) || (left(statement.tryBlock) && (!statement.catchClause || left(statement.catchClause.block)));
     if (!ts.isSwitchStatement(statement)) return false;
     const { clauses } = statement.caseBlock;
-    const stops = (clause) => clause.statements.some((s) => this.leaves(s));
+    const stops = (clause) => clause.statements.some((s) => this.leaves(s, false));
     return clauses.some((c) => ts.isDefaultClause(c)) && clauses.every((c, i) => stops(c) || (c.statements.length === 0 && i < clauses.length - 1));
   }
 
@@ -5000,14 +5641,7 @@ class RoutesAnalyzer {
   // destructured `method`, undefined when `e` is neither.
   async givenMethod(e, k, property) {
     const ts = this.ts;
-    const mayHold = async (expr, depth = 0) => {
-      if ((await this.memberWrites.holdersOf(expr)).includes(k)) return !(await this.mayBeOther(expr, k));
-      const id = unwrap(ts, expr);
-      const d = ts.isIdentifier(id) ? (await this.declsOf(id))[0] : null;
-      const rest = d && this.restOf(d, property);
-      if (!rest || rest.takes || depth > MAX_COPY_HOPS) return false;
-      return rest.holder === k || Boolean(rest.holder.initializer && (await mayHold(rest.holder.initializer, depth + 1)));
-    };
+    const mayHold = (expr) => this.isInit(expr, k, property);
     // `init && init.method` is the method, or nothing without an init.
     if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && (await mayHold(e.left))) {
       return this.givenMethod(unwrap(ts, e.right), k, property);
@@ -5021,6 +5655,28 @@ class RoutesAnalyzer {
     const from = d.parent.parent;
     const own = from === k || (ts.isVariableDeclaration(from) && from.initializer && (await mayHold(from.initializer)));
     return own ? d.initializer || null : undefined;
+  }
+
+  // Whether `expr` gives the init `k`, a rest of it that keeps `property`, or a copy that has `property` from the init
+  // alone.
+  async isInit(expr, k, property, depth = 0) {
+    const ts = this.ts;
+    if (depth > MAX_COPY_HOPS) return false;
+    if ((await this.memberWrites.holdersOf(expr)).includes(k)) return !(await this.mayBeOther(expr, k));
+    const id = unwrap(ts, expr);
+    const d = ts.isIdentifier(id) ? (await this.declsOf(id))[0] : null;
+    const rest = d && this.restOf(d, property);
+    if (rest) return !rest.takes && (rest.holder === k || Boolean(rest.holder.initializer && (await this.isInit(rest.holder.initializer, k, property, depth + 1))));
+    const made = d && this.isConstDeclaration(d) && ts.isIdentifier(d.name) && d.initializer ? unwrap(ts, d.initializer) : id;
+    if (!ts.isObjectLiteralExpression(made) || !made.properties.some((p) => ts.isSpreadAssignment(p))) return false;
+    for (const p of made.properties) {
+      if (ts.isSpreadAssignment(p)) {
+        if (!(await this.isInit(p.expression, k, property, depth + 1))) return false;
+      } else if ([property, UNKNOWN_KEY].includes(await this.propertyName(p))) return false;
+    }
+    // A write of the method on the copy is not one of the init, so any tells them apart.
+    const except = property === "method" ? null : (write) => this.asksFor(write, property);
+    return !(await this.memberWrites.findWrite([made], property, { except }));
   }
 
   // What `value` makes of the method `given` reads: null when it keeps it, in capitals or as it is, else the value a
@@ -5178,11 +5834,11 @@ class RoutesAnalyzer {
   // (`ambiguous`, with `cause` naming which), or something writes it (`write`).
   // `unset` is the method a client uses where the object gives none, for a
   // reader of the method: a write of the method it would read anyway leaves it.
-  async propertyValue(object, name, env = new Map(), depth = 0, unset = null) {
+  async propertyValue(object, name, env = new Map(), depth = 0, unset = null, except = null) {
     const found = await this.literalProperty(object, name, env, depth);
     const has = found.value !== null && !found.ambiguous;
     const stated = unset === null ? null : has ? found.value : unset;
-    const write = await this.memberWrites.findWrite([object], name, { has, stated, lacks: (member) => this.lacksMember(object, env, member) });
+    const write = await this.memberWrites.findWrite([object], name, { has, stated, except, lacks: (member) => this.lacksMember(object, env, member) });
     if (write) Object.assign(found, { ambiguous: true, cause: "write", write });
     return found;
   }
@@ -5426,7 +6082,7 @@ class RoutesAnalyzer {
       (ts.isExportAssignment(st) && !st.isExportEquals && ts.isIdentifier(unwrap(ts, st.expression))) ||
       (ts.isExportDeclaration(st) && !st.moduleSpecifier && st.exportClause && ts.isNamedExports(st.exportClause)) ||
       (ts.isVariableStatement(st) && (st.modifiers || []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword) && st.declarationList.declarations.some((d) => d.initializer && ts.isIdentifier(unwrap(ts, d.initializer))));
-    for (const src of this.sources) {
+    this.eachSource(this.sources, (src) => {
       const defaultImports = [];
       for (const statement of src.sf.statements) {
         if (ts.isImportDeclaration(statement) && statement.importClause?.name) defaultImports.push(statement.moduleSpecifier.text);
@@ -5435,7 +6091,7 @@ class RoutesAnalyzer {
       }
       // A default import is read by moduleNames only in a file that exports something from a name of its own.
       if (defaultImports.length > 0 && src.sf.statements.some(exportsLocalName)) for (const specifier of defaultImports) resolves(src, specifier);
-    }
+    });
     await Promise.all(pending);
     this.reexportsResolved = true;
   }
@@ -5508,7 +6164,7 @@ class RoutesAnalyzer {
       let size = -1;
       while (size !== names.size + defaultBases.size + defaultFiles.size) {
         size = names.size + defaultBases.size + defaultFiles.size;
-        for (const src of this.sources) {
+        this.eachSource(this.sources, (src) => {
           const locals = new Set();
           const base = moduleBase(src.sf.fileName);
           const addDefault = () => {
@@ -5551,7 +6207,7 @@ class RoutesAnalyzer {
               }
             }
           }
-        }
+        });
       }
     }
     return this.moduleNameIndex;
@@ -6300,7 +6956,7 @@ class RoutesAnalyzer {
       const lacks = async () => false;
       return (
         (await this.methodChange(spec, { given: false, has: false, stated: spec.defaultMethod, lacks })) ||
-        (await this.methodChange(spec, { given: true, has: true, stated: "", lacks }))
+        (await this.methodChange(spec, { given: true, has: true, spelled: null, stated: "", lacks }))
       );
     }
     if (spec.kind === "instance" && verb !== INSTANCE_REQUEST) return null;
@@ -6836,13 +7492,13 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const names = await this.aliasNames(new Set([cls.name.text]));
     const ids = [];
-    for (const src of this.sourcesByPath) {
-      if (src.isTest) continue;
+    this.eachSource(this.sourcesByPath, (src) => {
+      if (src.isTest) return;
       walkNodes(ts, src.sf, (n) => {
         if (ts.isIdentifier(n) && names.has(n.text)) ids.push(n);
         return true;
       });
-    }
+    });
     await this.checker.prefetchSymbols(ids);
     uses = [];
     for (const id of ids) {
@@ -7342,7 +7998,7 @@ class RoutesAnalyzer {
     let name = param.name;
     for (const key of propPath) {
       if (ts.isIdentifier(name)) break;
-      name = name.elements.find((el) => !el.dotDotDotToken && (el.propertyName || el.name).text === key)?.name;
+      name = name.elements.find((el) => !el.dotDotDotToken && (el.propertyName || el.name)?.text === key)?.name;
       if (!name) return null;
     }
     return ts.isIdentifier(name) ? name : null;
@@ -7404,7 +8060,7 @@ class RoutesAnalyzer {
         const up = node.parent;
         if (ts.isIterationStatement(up, false) || (ts.isFunctionLike(up) && up !== fn)) repeats = true;
         // A branch that returns takes what it assigns with it.
-        if ((ts.isBlock(up) || ts.isCaseClause(up)) && up.parent !== fn && !ts.isIterationStatement(up.parent, false) && exitsAlways(ts, up) && read && !holds(read, up)) {
+        if ((ts.isBlock(up) || ts.isCaseClause(up)) && up.parent !== fn && !ts.isIterationStatement(up.parent, false) && this.leaves(up) && read && !holds(read, up)) {
           leaves = true;
         }
       }
@@ -7418,37 +8074,21 @@ class RoutesAnalyzer {
     return out.sort((a, b) => a.write.pos - b.write.pos);
   }
 
-  // The conditions `node` runs under in `fn`, each [condition, what it holds] (null: one that no reading decides): of
-  // the `if`s, ternaries and `&&`s around it, and of the `if`s before it that leave.
+  // conditionsAbove as the URL readers take it: [condition, whether it holds] pairs.
   testsAbove(node, fn) {
-    const ts = this.ts;
-    const tests = [];
-    for (let at = node; at.parent && at !== fn; at = at.parent) {
-      const up = at.parent;
-      if (ts.isIfStatement(up) && at !== up.expression) tests.push([up.expression, at === up.thenStatement]);
-      else if (ts.isConditionalExpression(up) && at !== up.condition) tests.push([up.condition, at === up.whenTrue]);
-      else if (ts.isBinaryExpression(up) && at === up.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken].includes(up.operatorToken.kind)) {
-        tests.push([up.left, up.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken]);
-      } else if ((ts.isBinaryExpression(up) && at === up.right && up.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) || ts.isCaseClause(at) || ts.isDefaultClause(at) || ts.isCatchClause(at)) {
-        tests.push([null, true]);
-      }
-      if (ts.isBlock(up) || ts.isCaseClause(up)) {
-        for (const before of up.statements) {
-          if (before === at) break;
-          if (ts.isIfStatement(before) && !before.elseStatement && exitsAlways(ts, before.thenStatement)) tests.push([before.expression, false]);
-        }
-      }
-    }
-    return tests;
+    return this.conditionsAbove(node, fn).map((test) => [test.condition, test.holds]);
   }
 
-  // Whether no URL that is a path reaches `node` in `fn`.
-  async turnsAwayPaths(node, fn, path, env) {
+  // Whether `node` of `fn` is reached where the URL parameter `path.name` holds `path.state`: false where a test above it
+  // says no, null where one is not decided.
+  async reaches(node, fn, path, env) {
+    let out = true;
     for (const [condition, expected] of this.testsAbove(node, fn)) {
       const holds = condition ? (await this.conditionHolds(condition, path.name, path.state, env)).holds : null;
-      if (holds !== null && holds !== expected) return true;
+      if (holds === null) out = null;
+      else if (holds !== expected) return false;
     }
-    return false;
+    return out;
   }
 
   // What `name` holds after the assignments `reaching` of it, being given `variants` (null: no string): { variants,
@@ -7579,10 +8219,8 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const K = ts.SyntaxKind;
     const e = unwrap(ts, condition);
-    if (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) {
-      const { holds } = await this.conditionHolds(e.operand, name, state, env);
-      return { holds: holds === null ? null : !holds };
-    }
+    const joined = await this.logical(e, async (x) => (await this.conditionHolds(x, name, state, env)).holds);
+    if (joined !== undefined) return { holds: joined };
     const isName = (x) => ts.isIdentifier(unwrap(ts, x)) && unwrap(ts, x).text === name;
     const asked = (method, literal) => {
       const answers = new Set((state || []).map((v) => textHas(compress(v.parts), method, literal)));
@@ -7590,13 +8228,6 @@ class RoutesAnalyzer {
       return { holds: answers.size === 1 ? answer : null };
     };
     const op = ts.isBinaryExpression(e) ? e.operatorToken.kind : null;
-    if (op === K.AmpersandAmpersandToken || op === K.BarBarToken) {
-      const sides = [(await this.conditionHolds(e.left, name, state, env)).holds, (await this.conditionHolds(e.right, name, state, env)).holds];
-      // `&&` fails on either side and `||` holds on either.
-      const decisive = op === K.BarBarToken;
-      if (sides.includes(decisive)) return { holds: decisive };
-      return { holds: sides.includes(null) ? null : !decisive };
-    }
     const callee = ts.isCallExpression(e) ? unwrap(ts, e.expression) : null;
     if (state?.[0]?.path && callee && this.asksScheme(e, isName)) return { holds: false };
     if (callee && ts.isPropertyAccessExpression(callee) && isName(callee.expression) && ["startsWith", "endsWith", "includes"].includes(callee.name.text)) {
@@ -7619,7 +8250,11 @@ class RoutesAnalyzer {
       }
       const nothing = (x) => x.kind === K.NullKeyword || (ts.isIdentifier(x) && x.text === "undefined") || ts.isVoidExpression(x);
       const [value, other] = nothing(right) ? [left, right] : [right, left];
-      if (!nothing(other)) return { holds: null };
+      if (!nothing(other)) {
+        const [asked, written] = ts.isStringLiteralLike(right) ? [left, right] : [right, left];
+        const same = ts.isStringLiteralLike(written) ? await this.isText(asked, written.text, env) : null;
+        return { holds: same === null ? null : same === equal };
+      }
       const presence = await this.presence(value, env, 0);
       const strict = op === K.EqualsEqualsEqualsToken || op === K.ExclamationEqualsEqualsToken;
       let is = null;
@@ -7630,6 +8265,16 @@ class RoutesAnalyzer {
     if (isName(e)) return { holds: state?.every((v) => compress(v.parts).some((part) => part.text)) ? true : null };
     const presence = await this.presence(e, env, 0);
     return { holds: presence === null ? null : presence === "truthy" };
+  }
+
+  // Whether the string the arguments give `expr` is `text`, one they leave out being none; null where not decided.
+  async isText(expr, text, env) {
+    const presence = await this.presence(expr, env, 0);
+    if (presence === "undefined") return false;
+    if (presence === null) return null;
+    const read = await this.evalExpr(expr, env, this.newContext({ propFlow: false, record: false }), 0);
+    const [first] = read.map((v) => compress(v.parts));
+    return read.length === 1 && first.every((part) => part.text !== undefined) ? first.map((part) => part.text).join("") === text : null;
   }
 
   // `url.includes("://")`, `/^https?:/.test(url)`: a question for a scheme that the text of a path alone leaves open.
@@ -7676,16 +8321,19 @@ class RoutesAnalyzer {
     return await this.memberPresence(e.expression, env, e.name.text, null, env, depth + 1);
   }
 
-  // presence of the member `key` of `object`, or of `fallback`, read in `inner`, where the object has none.
+  // presence of the member `key` of `object`, or of `fallback`, read in `inner`, where the object has none; null where
+  // the program may write that member.
   async memberPresence(object, env, key, fallback, inner, depth) {
     const ts = this.ts;
     let e = unwrap(ts, object);
     let scope = env;
+    const holders = [];
     for (let hops = 0; ts.isIdentifier(e) && hops < MAX_COPY_HOPS; hops += 1) {
       const decl = (await this.declsOf(e))[0];
       if (!decl || !ts.isParameter(decl) || !ts.isIdentifier(decl.name) || (await this.writesOf(decl.name, decl)).length > 0) return null;
       const bound = scope.get(decl);
       if (!bound?.expr) return null;
+      holders.push(decl);
       [e, scope] = [unwrap(ts, bound.expr), bound.env];
     }
     if (!ts.isObjectLiteralExpression(e)) return null;
@@ -7695,9 +8343,12 @@ class RoutesAnalyzer {
       if (name === null) return null;
       if (name === key) found = prop;
     }
-    if (!found) return fallback ? await this.presence(fallback, inner, depth + 1) : "undefined";
-    if (ts.isPropertyAssignment(found)) return await this.presence(found.initializer, scope, depth + 1);
-    return ts.isShorthandPropertyAssignment(found) ? await this.presence(found.name, scope, depth + 1) : null;
+    let is = null;
+    if (!found) is = fallback ? await this.presence(fallback, inner, depth + 1) : "undefined";
+    else if (ts.isPropertyAssignment(found)) is = await this.presence(found.initializer, scope, depth + 1);
+    else if (ts.isShorthandPropertyAssignment(found)) is = await this.presence(found.name, scope, depth + 1);
+    // A write that only fills a missing member leaves one that is there.
+    return is === null || (await this.memberWrites.findWrite([...holders, e], key, { has: is === "truthy" })) ? null : is;
   }
 
   // The value at `propPath` of an object, as { expr, env }; { write } where something writes a member on the way, and
@@ -8002,14 +8653,14 @@ class RoutesAnalyzer {
     const index = { subclasses, prototypes, opaque: false };
     for (const src of this.sourcesByPath) {
       if (src.isTest) continue;
-      await walkNodesAsync(ts, src.sf, (node) => {
+      await this.guarded(src, () => walkNodesAsync(ts, src.sf, (node) => {
         if (node.heritageClauses && ts.isClassLike(node)) return this.indexSubclasses(node, subclasses, index);
         if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
           const key = this.memberNameNode(node);
           if (key && key.text === "prototype") return this.indexPrototype(node, prototypes);
         }
         return true;
-      });
+      }));
     }
     this.classIndexValue = index;
     return index;
@@ -8840,17 +9491,32 @@ function leadingText(v) {
   return compress(v.parts)[0]?.text ?? "";
 }
 
+// The literal text around the hole of the parameter `param` in compressed parts, as { before, after }; null where the
+// hole is not the whole argument or another hole stands with it.
+function textAround(parts, param) {
+  const at = parts.findIndex((p) => p.param === param && !p.propPath?.length);
+  if (at === -1 || parts.some((p, i) => i !== at && p.text === undefined)) return null;
+  const text = (some) => some.map((p) => p.text).join("");
+  return { before: text(parts.slice(0, at)), after: text(parts.slice(at + 1)) };
+}
+
+// `ctx.path` of a URL parameter that holds a path.
+function pathState(param) {
+  return { name: param.name.text, state: [{ ...makeVariant([{ text: "/" }, { hole: "param", expr: param.name.text }], "literal"), path: true }] };
+}
+
+// The paths of the URLs `variants` that hold the URL parameter `param`.
+function pathsOf(variants, param) {
+  return variants.map((v) => beforeQuery(compress(v.parts))).filter((parts) => parts.some((part) => part.param === param));
+}
+
 function distinct(variants) {
   const found = new Map(variants.map((v) => [JSON.stringify(compress(v.parts).map((p) => p.text ?? [p.expr])), v]));
   return [...found.values()];
 }
 
-// Whether the statement `s` leaves on every way through it.
-function exitsAlways(ts, s) {
-  if (!s) return false;
-  if (ts.isReturnStatement(s) || ts.isThrowStatement(s) || ts.isBreakStatement(s) || ts.isContinueStatement(s)) return true;
-  if (ts.isBlock(s)) return exitsAlways(ts, s.statements.at(-1));
-  return ts.isIfStatement(s) && exitsAlways(ts, s.thenStatement) && exitsAlways(ts, s.elseStatement);
+function isWithin(node, outer) {
+  return node.getSourceFile() === outer.getSourceFile() && node.pos >= outer.pos && node.end <= outer.end;
 }
 
 // The parts of a URL up to its query or fragment.

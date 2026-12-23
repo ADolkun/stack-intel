@@ -82,10 +82,11 @@ class MemberWrites {
   // The first write that may change member `name` of one of `holders`, or null: { object, at, file, name }. `has`: the
   // object gives the member itself, so a write that only fills a missing one leaves it. `stated`: the method the reader
   // takes the member for, as a string or the expression the object gives it, so a write of that method leaves it too.
-  // `lacks`: whether the object is made without a member, so a fill that also asks for it does not happen.
+  // `lacks`: whether the object is made without a member, so a fill that also asks for it does not happen. `except`:
+  // whether the reader knows a write never happens. `every`: collects each write instead of answering with the first.
   //
   // One walk over a set: the holders, the parameters calls hand them to, and what is copied onto them.
-  async findWrite(holders, name, { has = false, stated = null, lacks = null } = {}) {
+  async findWrite(holders, name, { has = false, stated = null, lacks = null, except = null, every = null } = {}) {
     if (holders.length === 0 || (this.sitesNamed(name).length === 0 && this.sitesNamed(null).length === 0)) return null;
     const ts = this.ts;
     const queue = [];
@@ -107,27 +108,34 @@ class MemberWrites {
     // A method is read as the default where nothing gives one, so removing it from an object without it changes nothing.
     const spares = (w) => !has && stated !== null && this.removes(w.at);
     for (const { holder, via, copied } of queue) {
-      const hit = (w) => ({ ...(via || w), name });
+      const hit = async (w) => {
+        const found = { ...(via || w), name };
+        if (except && (await except(found))) return null;
+        if (!every) return found;
+        every.push(found);
+        return null;
+      };
+      let found = null;
       // No write changes a member of a literal that is frozen where it is made.
       const frozen = this.isFrozen(holder);
       for (const w of frozen ? [] : (await this.written(name)).get(holder) || []) {
         if (spares(w) || (!via && lacks && stated !== null && (await this.neverFills(w, holders, lacks)))) continue;
-        if (await this.differs(w, has && !via, stated)) return hit(w);
+        if ((every || (await this.differs(w, has && !via, stated))) && (found = await hit(w))) return found;
       }
       for (const w of frozen ? [] : await this.unreadableOn(holder)) {
         if (spares(w)) continue;
         const sources = this.copiedBy(w.at);
         if (sources === null) {
-          if (await this.evaluated(w.at, name, () => this.a.writeMayName(w.at, name))) return hit(w);
+          if ((await this.evaluated(w.at, name, () => this.a.writeMayName(w.at, name))) && (found = await hit(w))) return found;
           continue;
         }
-        for (const source of sources) if (!(await copy(source, via || w))) return hit(w);
+        for (const source of sources) if (!(await copy(source, via || w)) && (found = await hit(w))) return found;
       }
       if (copied) {
         for (const p of holder.properties) {
           if (ts.isSpreadAssignment(p)) {
-            if (!(await copy(p.expression, via))) return hit(via);
-          } else if (p.name && (await this.evaluated(p.name, name, () => this.a.keyMayBe(p, name)))) return hit(via);
+            if (!(await copy(p.expression, via)) && (found = await hit(via))) return found;
+          } else if (p.name && (await this.evaluated(p.name, name, () => this.a.keyMayBe(p, name))) && (found = await hit(via))) return found;
         }
       }
       for (const param of frozen ? [] : await this.handedTo(holder)) add(param, via, false);
@@ -137,7 +145,9 @@ class MemberWrites {
 
   // Whether the write `w` asks for a member that the object is made without and nothing gives it.
   async neverFills(w, holders, lacks) {
-    for (const need of w.needs || []) if ((await lacks(need)) && !(await this.findWrite(holders, need))) return true;
+    // A write made only where the member is there already gives it to no object made without it.
+    const asking = (need) => (other) => this.a.asksFor(other, need);
+    for (const need of w.needs || []) if ((await lacks(need)) && !(await this.findWrite(holders, need, { except: asking(need) }))) return true;
     return false;
   }
 
