@@ -93,6 +93,10 @@ def _class(body: str, after: str = "export const client = new Api();\n", head: s
     return f"{head}export class Api {{ {body} {send} }}\n{after}"
 
 
+_EXTEND = "const extend = (t, s) => { for (const k in s) t[k] = s[k]; };\n"
+_ASSIGN = "const { assign: extend } = Object;\n"
+_GIVEN = '{ defaults: { method: "PATCH" } }'
+_OPTIONS = f"export const client = new Api({_GIVEN});\n"
 _PLAIN = 'const base = { credentials: "include" };\n'
 _FIELD = 'defaults = { credentials: "include" };'
 # A ``method`` the client's object gets where the runtime does, so a caller naming none sends it.
@@ -105,6 +109,106 @@ WRITTEN = {
     ),
     "field, assigned onto": _class(
         f'{_FIELD} constructor() {{ Object.assign(this.defaults, {{ method: "PATCH" }}); }}'
+    ),
+    "field, written through a key": _class(f'{_FIELD} constructor(k = "defaults") {{ this[k].method = "PATCH"; }}'),
+    "field, taken by a key": _class(
+        f'{_FIELD} constructor(k = "defaults") {{ const d = this[k]; d.method = "PATCH"; }}'
+    ),
+    "field, through an alias of the instance": _class(
+        f'{_FIELD} constructor(k = "defaults") {{ const self = this; self[k].method = "PATCH"; }}'
+    ),
+    "field, by a computed pattern": _class(
+        f'{_FIELD} constructor(k = "defaults") {{ const {{ [k]: d }} = this; d.method = "PATCH"; }}'
+    ),
+    "field, reflected": _class(f'{_FIELD} constructor() {{ Reflect.get(this, "defaults").method = "PATCH"; }}'),
+    "field, among its own values": _class(
+        f'{_FIELD} constructor() {{ for (const v of Object.values(this)) v.method = "PATCH"; }}'
+    ),
+    "field, among its own entries": _class(
+        f'{_FIELD} constructor() {{ for (const [, v] of Object.entries(this)) v.method = "PATCH"; }}'
+    ),
+    "field, for each of its keys": _class(
+        f'{_FIELD} constructor() {{ for (const k in this) this[k].method = "PATCH"; }}'
+    ),
+    "field, keyed on an instance": _class(
+        _FIELD, 'export const client = new Api();\nclient["def" + "aults"].method = "PATCH";\n'
+    ),
+    "field, keyed on a typed receiver": "// ts\n"
+    + _class(
+        _FIELD,
+        'export const client = new Api();\nfunction tune(api: Api, k: "defaults") { api[k].method = "PATCH"; }\n'
+        'tune(client, "defaults");\n',
+    ),
+    "field, among a typed receiver's values": "// ts\n"
+    + _class(
+        _FIELD,
+        'export const client = new Api();\nfunction tune(api: Api) { Object.values(api).forEach((v: any) => (v.method = "PATCH")); }\n'
+        "tune(client);\n",
+    ),
+    **{
+        f"instance, {name}": _class(f"{_FIELD} constructor(options) {{ {body} }}", _OPTIONS, head)
+        for name, head, body in (
+            ("extended by a helper", _EXTEND, "extend(this, options);"),
+            (
+                "assigned by a name taken from Object",
+                "const { assign } = Object;\n",
+                "assign(this, options);",
+            ),
+            ("kept under another name", "", "const self = this; for (const k in options) self[k] = options[k];"),
+            ("kept in a let and handed on", _EXTEND, "let self = this; extend(self, options);"),
+            ("kept in a const and handed on", _EXTEND, "const self = this; extend(self, options);"),
+            ("in a global", _ASSIGN, "globalThis.api = this; extend(globalThis.api, options);"),
+            ("in an array", _EXTEND, "extend(...[this, options]);"),
+            ("in an object", "const apply = ({ t, s }) => Object.assign(t, s);\n", "apply({ t: this, s: options });"),
+            ("handed alone", "const run = (t) => Object.assign(t, { defaults: { method: 'PATCH' } });\n", "run(this);"),
+            ("by a chosen value", _EXTEND, "extend(options && this, options);"),
+            ("written under each key", "", "for (const k in options) this[k] = options[k];"),
+        )
+    },
+    "instance, extended outside its class": _class(
+        _FIELD, f"export const client = new Api();\nextend(client, {_GIVEN});\n", _ASSIGN
+    ),
+    "instance, extended by the base class": _class(
+        _FIELD,
+        f"export const client = new Api({_GIVEN});\n",
+        _EXTEND + "class Base { constructor(o) { extend(this, o); } }\n",
+    )
+    .replace("class Api {", "class Api extends Base {")
+    .replace("constructor", "constructor", 1)
+    .replace("defaults = ", "setup(o) { extend(this, o); } defaults = "),
+    **{
+        f"field, {name} under another type": "// ts\n"
+        + _class(
+            _FIELD,
+            "export const client = new Api();\nfunction tune(o: { defaults: any }) { " + body + " }\ntune(client);\n",
+        )
+        for name, body in (
+            ("method written", 'o.defaults.method = "PATCH";'),
+            ("key written", 'const k = "method"; o.defaults[k] = "PATCH";'),
+            ("assigned onto", 'Object.assign(o.defaults, { method: "PATCH" });'),
+            ("replaced", 'o.defaults = { method: "PATCH" };'),
+        )
+    },
+    "field, private, written through a cast": "// ts\n"
+    + _class(f"private {_FIELD}", 'export const client = new Api();\n(client as any).defaults.method = "PATCH";\n'),
+    "field, a computed pattern with a literal": _class(
+        _FIELD, 'export const client = new Api();\nconst { ["defaults"]: d } = client;\nd.method = "PATCH";\n'
+    ),
+    "field, assigned by a pattern": _class(
+        _FIELD, 'export const client = new Api();\nlet d;\n({ defaults: d } = client);\nd.method = "PATCH";\n'
+    ),
+    "field, assigned by a loop's pattern": _class(
+        _FIELD, 'export const client = new Api();\nlet d;\nfor ({ defaults: d } of [client]) d.method = "PATCH";\n'
+    ),
+    "field, of the second of two classes": _api(
+        'class Mock { defaults = { mode: "cors" }; }\nclass Api { defaults = { method: "PATCH" }; }\n'
+        "const c = globalThis.mock ? new Mock() : new Api();\n",
+        "{ ...c.defaults, ...o }",
+    ),
+    "field, written through one of two classes": _class(_FIELD)
+    + 'class Mock { defaults = {}; }\nconst c = globalThis.mock ? new Mock() : client;\nc.defaults.method = "PATCH";\n',
+    "field, named twice": _class(
+        _FIELD, 'export const client = new Api();\nlet y;\ny = client.defaults = {};\ny.method = "PATCH";\n'
     ),
     "field, passed": _class(
         f"{_FIELD} constructor() {{ tune(this.defaults); }}", head='function tune(x) { x.method = "PATCH"; }\n'
@@ -277,6 +381,51 @@ UNWRITTEN = {
         "send(url, o = {})", "send(url: string, o: RequestInit = {})"
     ),
     "a getter of a private field": _class('#d = { credentials: "include" }; get defaults() { return this.#d; }'),
+    "a field read by a computed key": _class(
+        f"{_FIELD} has(k) {{ return this[k] !== undefined; }} copy(k) {{ return {{ ...this[k] }}; }}"
+    ),
+    "an instance that binds its own method": _class(
+        f"{_FIELD} constructor() {{ this.mode = () => this.defaults.mode; if (this instanceof Api) this.ok = true; }}"
+    ),
+    "an instance returned for chaining": _class(f"{_FIELD} configure() {{ this.ready = true; return this; }}"),
+    "an instance under another name": _class(f"{_FIELD} constructor() {{ const self = this; self.ready = true; }}"),
+    "an instance copied": _class(f"{_FIELD} copy() {{ return {{ ...this }}; }}"),
+    "an instance handed alone by a caller": _class(_FIELD, "export const client = new Api();\nObject.keys(client);\n"),
+    "another class's instance extended": _class(
+        _FIELD, head=_EXTEND + "class Other { x = 1; }\nextend(new Other(), { x: 2 });\n"
+    ),
+    **{
+        f"a member of the same name, {name}": _class(_FIELD, head=head)
+        for name, head in (
+            ("destructured from props", "// ts\nconst pick = ({ defaults }: { defaults: string[] }) => defaults;\n"),
+            ("of another object", "const box = { defaults: [1] };\nbox.defaults.map((x) => x);\n"),
+            ("of an object written", "const box = { defaults: { a: 1 } };\nbox.defaults.a = 2;\n"),
+            ("of an object replaced", "const box = { defaults: [1] };\nbox.defaults = [2];\n"),
+            ("of a package", 'import axios from "axios";\nif (globalThis.never) axios.defaults.method = "PATCH";\n'),
+        )
+    },
+    **{
+        f"a private member, {name}": "// ts\n" + _class(f"private {_FIELD}", head=head)
+        for name, head in (
+            ("another of that name unresolved", "const pick = (p: any) => p.defaults?.map((x: any) => x);\n"),
+            ("another of that name written", "const box: any = {};\nbox.defaults = { a: 1 };\n"),
+        )
+    },
+    "another of that name beside a class that extends": _class(_FIELD, head="class Base {}\n").replace(
+        "class Api {", "class Api extends Base {"
+    )
+    + "const other = { defaults: [1] };\nother.defaults.map((x) => x);\n",
+    "a setter that copies the member": _class(
+        f"{_FIELD} set() {{ this.defaults = {{ ...this.defaults, headers: {{ a: '1' }} }}; }}"
+    ),
+    "another member of the member written": _class(
+        f"{_FIELD} set() {{ this.defaults.headers = {{ a: '1' }}; }}",
+        "export const client = new Api();\nclient.set();\n",
+    ),
+    "values taken of another object": _class(
+        _FIELD,
+        head='const other = { a: { mode: "cors" } };\nfor (const v of Object.values(other)) v.method = "PATCH";\n',
+    ),
     "another class's member destructured and written": _class(
         _FIELD,
         head='class Other { defaults = { mode: "cors" }; }\n'

@@ -11730,6 +11730,25 @@ def test_a_helper_named_like_a_bundles_variables_costs_nothing_in_them(
     assert_child_costs_like(written("hard", "e"), written("easy", "send"), scan, max_ratio=1.5)
 
 
+@pytest.mark.parametrize(
+    ("declared", "method"),
+    [
+        ("defaults = { credentials: 'include' };", "GET"),
+        ("@tune() defaults = { credentials: 'include' };", "UNKNOWN"),
+        ("@tune() get defaults() { return { credentials: 'include' }; }", "UNKNOWN"),
+    ],
+    ids=["field", "decorated-field", "decorated-getter"],
+)
+def test_a_decorator_may_set_the_member_it_stands_on(scan_tree, declared: str, method: str) -> None:
+    # Node runs no decorator, so the runtime tables of the held matrix cannot.
+    source = (
+        "declare function tune(): any;\nexport class Api {\n"
+        f"  {declared}\n  get() {{ return fetch('/a', {{ ...this.defaults }}); }}\n}}\n"
+    )
+    scan = scan_tree({"api.ts": source}, JS_FRONTEND)
+    assert [call["method"] for call in scan.result.calls] == [method]
+
+
 def _classes_bundle(member: Callable[[int], str], functions: int) -> str:
     """``functions`` classes that each spread a member of their own into a request, beside one that writes it and one
     that reads it, and writes under a key that cannot be read."""
