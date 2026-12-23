@@ -2674,13 +2674,21 @@ class RoutesAnalyzer {
   }
 
   // Whether a call of an instance, or of its `request`, is `(url, config)`, as `ky` and `axios` also take it, and not
-  // one object that carries the URL. A lone argument is the URL where it is text.
+  // one object that carries the URL. A lone argument is the URL where it is text, or the URL an enclosing client is given.
   async takesUrlFirst(call, spec) {
     const [first, second] = call.arguments;
     if (!first || this.ts.isSpreadElement(first) || (await this.objectLiteralOf(first, new Map(), 0))) return false;
     if (second || spec.package === "ky") return true;
+    const given = new Set();
+    for (let p = call.parent; p; p = p.parent) {
+      const owner = this.clientByDecl.get(p);
+      if (owner?.kind === "call" || owner?.kind === "method") for (const param of this.urlParams(p, owner)) given.add(param);
+    }
     const ctx = this.newContext({ propFlow: false, record: false });
-    return (await this.evalExpr(first, new Map(), ctx, 0)).every((v) => compress(v.parts)[0]?.text !== undefined);
+    return (await this.evalExpr(first, new Map(), ctx, 0)).every((v) => {
+      const [head] = compress(v.parts);
+      return head?.text !== undefined || given.has(head?.param);
+    });
   }
 
   // An instance as a `call` client reads it, for that form; its rows stay an instance's.

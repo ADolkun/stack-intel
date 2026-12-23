@@ -7464,6 +7464,8 @@ URL_FIRST_CLIENTS = {
     "ky-forced": ('return ky(url, { ...o, method: "PUT" });', "UNKNOWN"),
     "axios-forced": ('return axios(url, { ...o, method: "PUT" });', "UNKNOWN"),
     "ky-dropped": ("return ky(url);", "UNKNOWN"),
+    "axios-dropped": ("return axios(url);", "UNKNOWN"),
+    "axios-dropped-template": ("return axios(`${url}`);", "UNKNOWN"),
     "ky-passed": ("return ky(url, o);", "POST"),
     "axios-copied": ("return axios(url, { ...o, headers: {} });", "POST"),
     "axios-object": ("return axios({ url, ...o });", "POST"),
