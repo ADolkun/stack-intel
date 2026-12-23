@@ -8826,3 +8826,48 @@ def test_following_an_init_costs_what_the_client_does(
 
     # The easy client gives every variable the init itself, so there is one path to each.
     assert_child_costs_like(written("hard", value), written("easy", value.replace("{}", "init")), scan, max_ratio=3.0)
+
+
+def _chain_to_fetch(order: range) -> str:
+    """4000 names, each a copy of the next and the last `fetch`, declared in `order`."""
+    lines = "".join(f"const a{i} = {'fetch' if i == 3999 else f'a{i + 1}'};\n" for i in order)
+    return f"{lines}fetch('/q');\n"
+
+
+@pytest.mark.scaling
+def test_finding_the_names_of_fetch_costs_what_the_program_does(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    def written(name: str, order: range) -> Path:
+        write_tree(tmp_path / name, {"app.js": _chain_to_fetch(order)})
+        return tmp_path / name
+
+    def scan(repo: Path) -> None:
+        result = route_map.scan_frontend(repo, JS_FRONTEND, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert "/q" in [render(url) for call in result.calls for url in call["urls"]]
+
+    # Declared from the last one on, each name is known when the next is read.
+    hard, easy = written("hard", range(4000)), written("easy", range(3999, -1, -1))
+    assert_child_costs_like(hard, easy, scan, max_ratio=3.0)
+
+
+# Declarations that make `send` the built-in `fetch`, and one that only takes what a call of it gives.
+NAMES_OF_FETCH = {
+    "the-name": ("const send = fetch;", True),
+    "a-member-of-the-global": ("const send = window.fetch;", True),
+    "a-keyed-member-of-the-global": ("const send = globalThis['fetch'];", True),
+    "bound": ("const send = window.fetch.bind(window);", True),
+    "bound-twice": ("const send = fetch.bind(null).bind(null);", True),
+    "in-parentheses": ("const send = (fetch);", True),
+    "a-copy-declared-later": ("const send = first;\nconst first = window.fetch;", True),
+    "taken-from-the-global": ("const { fetch: send } = window;", True),
+    "what-a-call-gives": ("const send = await fetch('/q');", False),
+}
+
+
+@pytest.mark.parametrize(("declared", "held"), NAMES_OF_FETCH.values(), ids=NAMES_OF_FETCH)
+def test_a_call_of_a_name_that_holds_fetch_is_a_request(scan_tree, declared: str, held: bool) -> None:
+    scan = scan_tree({"app.js": f"{declared}\nsend('/x');\n"}, JS_FRONTEND)
+    rows = [render(url) for call in scan.calls for url in call["urls"]]
+    assert ("/x" in rows) is held

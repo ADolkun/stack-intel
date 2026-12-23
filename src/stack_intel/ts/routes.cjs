@@ -3098,25 +3098,35 @@ class RoutesAnalyzer {
     const names = new Set();
     if (!this.globalClients.has("fetch")) return names;
     names.add("fetch");
-    const given = []; // [name, value]
+    const takers = new Map(); // a name -> the variables declared as it
     this.eachSource(this.sources, (src) => {
       if (!MENTIONS_FETCH.test(src.sf.text)) return;
       walkNodes(ts, src.sf, (node) => {
         if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-          if (!ts.isArrowFunction(node.initializer) && !ts.isFunctionExpression(node.initializer)) given.push([node.name.text, node.initializer]);
+          const taken = this.nameTaken(node.initializer);
+          if (taken !== null && !takers.has(taken)) takers.set(taken, []);
+          if (taken !== null) takers.get(taken).push(node.name.text);
         } else if (ts.isBindingElement(node) && ts.isIdentifier(node.name) && node.propertyName && nameText(ts, node.propertyName) === "fetch") names.add(node.name.text);
       });
     });
-    const mentions = (value) => {
-      let found = false;
-      walkNodes(ts, value, (node) => void (found ||= ts.isIdentifier(node) && names.has(node.text)));
-      return found;
-    };
-    for (let size = 0; size !== names.size; ) {
-      size = names.size;
-      for (const [name, value] of given) if (!names.has(name) && mentions(value)) names.add(name);
-    }
+    // A set being walked also gives what is added to it.
+    for (const held of names) for (const name of takers.get(held) || []) names.add(name);
     return this.aliasNames(names);
+  }
+
+  // The name `value` is, bound or not, or "fetch" for a member of that name: what isFetch can read as `fetch`. null
+  // for any other value, such as what a call of `fetch` gives.
+  nameTaken(value) {
+    const ts = this.ts;
+    let e = unwrap(ts, value);
+    while (ts.isCallExpression(e)) {
+      const callee = unwrap(ts, e.expression);
+      if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "bind") return null;
+      e = unwrap(ts, callee.expression);
+    }
+    if (ts.isIdentifier(e)) return e.text;
+    const member = ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e);
+    return member && this.memberNameNode(e)?.text === "fetch" ? "fetch" : null;
   }
 
   // Whether a call of an instance, or of its `request`, is `(url, config)`, as `ky` and `axios` also take it, and not
