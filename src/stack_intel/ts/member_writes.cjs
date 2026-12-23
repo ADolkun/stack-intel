@@ -7,7 +7,6 @@
 
 const { calledMember, givesValue, isFreeze, isTransparent, nameText, unwrapValue: unwrap, valuesOf } = require("./common.cjs");
 
-const MAX_HOPS = 8;
 // Names besides the program's own: what a load of a module gives, `arguments[n]`, and every default export's.
 const WHOLE = Symbol("a loaded module");
 const ARGUMENTS = Symbol("an element of arguments");
@@ -51,7 +50,7 @@ class MemberWrites {
     this.ts = analyzer.ts;
     this.sites = null; // member name, or null for a key the syntax does not give -> its writes, outside test files
     this.byName = new Map(); // member name -> Map of holder -> writes
-    this.holderCache = new WeakMap(); // expression -> holdersOf, for a question asked at depth 0
+    this.holderCache = new WeakMap(); // expression -> holdersOf, for a whole question, not a step of one
     this.handed = new Map(); // holder -> the parameters calls hand it to
     this.imports = null; // source file -> the files that import or load it
     this.args = new Map(); // source file -> ByKey: the arguments of its calls that may pass what a name holds
@@ -306,58 +305,69 @@ class MemberWrites {
 
   // The holders an expression may stand for, followed through names, imports, members of literals, destructuring,
   // branches, `this` in an object literal's function and `arguments[n]`.
-  async holdersOf(expr, depth = 0) {
+  async holdersOf(expr, walk = null) {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     if (ts.isObjectLiteralExpression(e)) return [e];
-    if (depth > MAX_HOPS) return [];
-    if (depth === 0 && this.holderCache.has(e)) return this.holderCache.get(e);
+    if (walk === null) {
+      if (!this.holderCache.has(e)) this.holderCache.set(e, await this.holdersOf(e, { on: new Set(), done: new Map(), circles: 0 }));
+      return this.holderCache.get(e);
+    }
+    if (walk.done.has(e)) return walk.done.get(e);
+    if (walk.on.has(e)) {
+      walk.circles += 1;
+      return [];
+    }
+    walk.on.add(e);
+    const circles = walk.circles;
     const branches = valuesOf(this.ts, e);
     let out = [];
     if (branches.length > 1 || branches[0] !== e) {
       const all = new Set();
-      for (const branch of branches) for (const h of await this.holdersOf(branch, depth + 1)) all.add(h);
+      for (const branch of branches) for (const h of await this.holdersOf(branch, walk)) all.add(h);
       out = [...all];
     } else if (e.kind === ts.SyntaxKind.ThisKeyword) {
       // At the top level of a CommonJS file `this` is its `exports`.
-      out = this.a.thisContainer(e) ? this.literalOfThis(e) : await this.exportsOf(e.getSourceFile(), depth);
+      out = this.a.thisContainer(e) ? this.literalOfThis(e) : await this.exportsOf(e.getSourceFile(), walk);
     } else if (ts.isCallExpression(e) || ts.isAwaitExpression(e)) {
       const module = await this.a.moduleOf(e, 0);
-      if (module) out = await this.exportsOf((await module.declarationNodes())[0], depth);
+      if (module) out = await this.exportsOf((await module.declarationNodes())[0], walk);
       else if (this.isLoad(e)) out = this.packageOf(this.loadedSpecifier(e), null);
-      else if (ts.isAwaitExpression(e)) out = await this.holdersOf(e.expression, depth + 1);
+      else if (ts.isAwaitExpression(e)) out = await this.holdersOf(e.expression, walk);
     } else if (ts.isIdentifier(e)) {
-      out = e.text === "exports" && this.a.isCommonJsName(e) ? await this.exportsOf(e.getSourceFile(), depth) : await this.holdersOfName(e, depth);
+      out = e.text === "exports" && this.a.isCommonJsName(e) ? await this.exportsOf(e.getSourceFile(), walk) : await this.holdersOfName(e, walk);
     } else if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
-      out = await this.holdersOfAccess(e, depth);
+      out = await this.holdersOfAccess(e, walk);
     }
-    if (depth === 0) this.holderCache.set(e, out);
+    walk.on.delete(e);
+    // What a circle cut short holds only on this way to it.
+    if (walk.circles === circles) walk.done.set(e, out);
     return out;
   }
 
   // A CommonJS module's exports: its file, and what it assigns to `module.exports`. An ES module's cannot be written.
-  async exportsOf(sf, depth) {
+  async exportsOf(sf, walk = { on: new Set(), done: new Map(), circles: 0 }) {
     if (!sf || !this.ts.isSourceFile(sf)) return [];
     const facts = this.a.fileFacts(sf);
     if (facts.exportsUses === 0) return [];
     const out = [sf];
-    for (const value of facts.wholeExports) out.push(...(await this.holdersOf(value, depth + 1)));
+    for (const value of facts.wholeExports) out.push(...(await this.holdersOf(value, walk)));
     return out;
   }
 
-  async holdersOfName(id, depth) {
+  async holdersOfName(id, walk) {
     const ts = this.ts;
     const raw = await this.a.rawDeclOf(id);
     if (!raw) return [];
-    if (!(ts.isImportClause(raw) || ts.isNamespaceImport(raw) || ts.isImportSpecifier(raw))) return this.holdersOfDecl(raw, depth);
+    if (!(ts.isImportClause(raw) || ts.isNamespaceImport(raw) || ts.isImportSpecifier(raw))) return this.holdersOfDecl(raw, walk);
     if (!ts.isImportSpecifier(raw)) {
       const statement = ts.isNamespaceImport(raw) ? raw.parent.parent : raw.parent;
       const module = await this.a.asModule(await this.a.checker.getSymbolAtLocation(statement.moduleSpecifier));
       const sf = module && (await module.declarationNodes())[0];
-      if (sf && this.a.fileFacts(sf).exportsUses > 0) return this.exportsOf(sf, depth);
+      if (sf && this.a.fileFacts(sf).exportsUses > 0) return this.exportsOf(sf, walk);
     }
     const [decl] = await this.a.declsOf(id);
-    if (decl && decl !== raw) return this.holdersOfDecl(decl, depth);
+    if (decl && decl !== raw) return this.holdersOfDecl(decl, walk);
     const statement = ts.isImportSpecifier(raw) ? raw.parent.parent.parent : ts.isNamespaceImport(raw) ? raw.parent.parent : raw.parent;
     const member = ts.isImportSpecifier(raw) ? (raw.propertyName || raw.name).text : null;
     return this.packageOf(statement.moduleSpecifier, member === DEFAULT ? null : member);
@@ -378,37 +388,37 @@ class MemberWrites {
     return [this.packages.get(key)];
   }
 
-  async holdersOfDecl(d, depth) {
+  async holdersOfDecl(d, walk) {
     const ts = this.ts;
     // What the holder of an unseen value is when `value` leads to none.
     const held = async (value) => {
-      const found = value ? await this.holdersOf(value, depth + 1) : [];
+      const found = value ? await this.holdersOf(value, walk) : [];
       return found.length > 0 ? found : [d];
     };
     if (ts.isParameter(d)) return ts.isIdentifier(d.name) ? [d] : [];
-    if (ts.isSourceFile(d)) return this.exportsOf(d, depth);
+    if (ts.isSourceFile(d)) return this.exportsOf(d, walk);
     if (ts.isFunctionDeclaration(d) || ts.isClassDeclaration(d)) return [d];
     if (ts.isExportAssignment(d)) return held(d.expression);
-    if (ts.isPropertyAssignment(d)) return this.holdersOf(d.initializer, depth + 1);
-    if (ts.isShorthandPropertyAssignment(d)) return this.holdersOf(d.name, depth + 1);
-    if (ts.isBinaryExpression(d)) return this.holdersOf(d.right, depth + 1);
+    if (ts.isPropertyAssignment(d)) return this.holdersOf(d.initializer, walk);
+    if (ts.isShorthandPropertyAssignment(d)) return this.holdersOf(d.name, walk);
+    if (ts.isBinaryExpression(d)) return this.holdersOf(d.right, walk);
     if (ts.isVariableDeclaration(d)) return ts.isIdentifier(d.name) ? held(d.initializer) : [];
     if (ts.isBindingElement(d) && ts.isObjectBindingPattern(d.parent)) {
       if (d.dotDotDotToken) return [d];
       const holder = d.parent.parent;
       const key = d.propertyName || d.name;
       if (!ts.isIdentifier(d.name) || !(ts.isIdentifier(key) || ts.isStringLiteral(key))) return [];
-      const found = ts.isVariableDeclaration(holder) && holder.initializer ? await this.membersOf(holder.initializer, key.text, depth) : [];
+      const found = ts.isVariableDeclaration(holder) && holder.initializer ? await this.membersOf(holder.initializer, key.text, walk) : [];
       return found.length > 0 ? found : [d];
     }
     return [];
   }
 
-  async holdersOfAccess(e, depth) {
+  async holdersOfAccess(e, walk) {
     const ts = this.ts;
     const base = unwrap(ts, e.expression);
     if (ts.isIdentifier(base) && base.text === "module" && this.a.calleeName(e)?.text === "exports" && this.a.isCommonJsName(base)) {
-      return this.exportsOf(e.getSourceFile(), depth);
+      return this.exportsOf(e.getSourceFile(), walk);
     }
     const at = ts.isElementAccessExpression(e) && unwrap(ts, e.argumentExpression);
     const position = at && ts.isNumericLiteral(at) ? Number(at.text) : null;
@@ -422,22 +432,22 @@ class MemberWrites {
     }
     const key = this.a.calleeName(e);
     if (!key) return [];
-    const found = await this.membersOf(e.expression, key.text, depth);
+    const found = await this.membersOf(e.expression, key.text, walk);
     if (found.length > 0) return found;
     const [decl] = await this.a.declsOf(key);
-    return decl ? this.holdersOfDecl(decl, depth + 1) : [];
+    return decl ? this.holdersOfDecl(decl, walk) : [];
   }
 
   // What member `key` of `base` holds, in an object literal or as a module's export.
-  async membersOf(base, key, depth) {
+  async membersOf(base, key, walk) {
     const ts = this.ts;
     const out = [];
-    for (const holder of await this.holdersOf(base, depth + 1)) {
+    for (const holder of await this.holdersOf(base, walk)) {
       if (!ts.isObjectLiteralExpression(holder)) continue;
       for (const p of holder.properties) {
         if (!p.name || !(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) || p.name.text !== key) continue;
-        if (ts.isPropertyAssignment(p)) out.push(...(await this.holdersOf(p.initializer, depth + 1)));
-        else if (ts.isShorthandPropertyAssignment(p)) out.push(...(await this.holdersOf(p.name, depth + 1)));
+        if (ts.isPropertyAssignment(p)) out.push(...(await this.holdersOf(p.initializer, walk)));
+        else if (ts.isShorthandPropertyAssignment(p)) out.push(...(await this.holdersOf(p.name, walk)));
       }
     }
     if (out.length > 0) return out;
@@ -445,7 +455,7 @@ class MemberWrites {
     const exported = module && (await this.a.listedExport(module, key));
     const target = exported && (await this.a.resolveAlias(exported));
     const decl = target && (await target.declarationNodes())[0];
-    return decl ? this.holdersOfDecl(decl, depth + 1) : [];
+    return decl ? this.holdersOfDecl(decl, walk) : [];
   }
 
   // The parameters `fn` takes its arguments in; a `this` annotation is none of them.

@@ -28,6 +28,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A client declared as what a call gives is now read: the one function given to the call, as in `cache(async (url, init) => …)`, or the one the called function returns, as a maker or a function called where it is written does. Where such a client changes its caller's method, the call's row said the caller's; it is now `UNKNOWN` with a diagnostic.
 - **Replies that change, not CI:** a client that is its module's default export written as an expression, `export default (url, options) => …`, was not found where it is imported: no row and no diagnostic at its calls. They are rows now.
 - A computed key that depends on its own object, as in `const a = { [key()]: "GET" }` where `key` reads a member of `a`, ran the route scan out of memory, which lost every row of the repository. Such a key is now one that cannot be read.
+- A value handed on through more than eight names is followed to its end. A client, or `fetch`, called by such a name gave no row and no diagnostic.
 - A route diagnostic is reported once for a line and message. `http.get = http.get.bind(http)` gave the same `client_reference_not_called` line three times, and the incomplete banner counted three references.
 
 ## 0.3.0rc9 - 2026-12-20

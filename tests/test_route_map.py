@@ -7862,6 +7862,43 @@ def test_a_written_method_names_the_write(scan_tree, rest: str, member: str, lin
     assert f"writes elsewhere: `{member}`, written at frontend/app/use.js:{line})" in limitation.message
 
 
+def _handed_on(name: str, value: str, times: int = 12) -> str:
+    """``const {name}0 = {value};`` and ``times`` constants that only hand it on."""
+    chain = [f"const {name}{n} = {name}{n - 1};" for n in range(1, times + 1)]
+    return "\n".join([f"const {name}0 = {value};", *chain])
+
+
+# However often a value is handed on, it is the same value: (the file, its last line's method and URLs).
+LONG_CHAINS = {
+    "a-write": (f'const o = {{ method: "GET" }};\n{_handed_on("x", "o")}\nx12.method = "PUT";\nfetch("/a", o);\n', ["UNKNOWN"], ["/a"]),
+    "a-client": (f'{_HTTP}{_handed_on("c", "http")}\nc12.get("/a");\n', ["GET"], ["/a"]),
+    "a-module-member": (f'const m = require("../lib/requestJson.js");\n{_handed_on("r", "m.requestJson")}\nr12("/a");\n', ["GET"], ["/a"]),
+    "a-url-object": (f'const e = {{ a: "/a" }};\n{_handed_on("g", "e", 40)}\nfetch(g40.a);\n', ["GET"], ["/a"]),
+    "a-deep-member": (
+        'const o = { a: { b: { c: { d: { e: { f: { g: { h: { i: { method: "GET" } } } } } } } } } };\n'
+        'o.a.b.c.d.e.f.g.h.i.method = "PUT";\nfetch("/a", o.a.b.c.d.e.f.g.h.i);\n',
+        ["UNKNOWN"],
+        ["/a"],
+    ),
+}
+
+
+@pytest.mark.parametrize(("source", "methods", "urls"), LONG_CHAINS.values(), ids=LONG_CHAINS)
+def test_a_long_chain_of_names_is_followed_to_its_end(
+    scan_tree, source: str, methods: list[str], urls: list[str]
+) -> None:
+    tree = {
+        "lib/requestJson.js": _client_of("  return fetch(url, init);"),
+        "lib/http.js": "export const http = {};\n",
+        "app/use.js": source,
+    }
+    http = ClientSpec(kind="instance", module="frontend/lib/http.js", export="http", base_path="")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, _call_client("requestJson"), http)))
+    line = source.count("\n")
+    assert [c["method"] for c in scan.at("app/use.js", line)] == methods
+    assert scan.paths("app/use.js", line) == urls
+
+
 # One line reads a client several times. (the file, the line)
 REPEATED_READS = {
     "bound-to-itself": ('import { http } from "../lib/http.js";\nhttp.get = http.get.bind(http);\n', 2),

@@ -1150,7 +1150,9 @@ class RoutesAnalyzer {
   async changedExport(sym, read) {
     const ts = this.ts;
     let before = [];
-    for (let hops = 0; sym && hops <= 16; hops += 1) {
+    const met = new Set();
+    while (sym && !met.has(sym)) {
+      met.add(sym);
       const decls = await sym.declarationNodes();
       // The checker takes the whole `module.exports` for a `.default` that `require()` reads.
       if (sym.name === "export=" && (await this.requiresDefault(before)) && !this.defaultMayBeWhole(decls[0].getSourceFile())) return decls;
@@ -1231,7 +1233,7 @@ class RoutesAnalyzer {
     const later = read && read.getSourceFile() === sf && writes.find((at) => read.pos < at.pos);
     if (later && this.runsAtLoad(read)) return change(later, "late");
     if (whole) return null;
-    const write = await this.memberWrites.findWrite(await this.memberWrites.exportsOf(sf, 0), name, { has: true });
+    const write = await this.memberWrites.findWrite(await this.memberWrites.exportsOf(sf), name, { has: true });
     return write && { ...write, how: "written" };
   }
 
@@ -1382,13 +1384,14 @@ class RoutesAnalyzer {
   async resolveClientOf(expr, depth) {
     const ts = this.ts;
     const nameNode = this.calleeName(expr);
-    if (depth > 8) return null;
-    if (!nameNode) return this.clientOfWhole(expr, depth);
+    if (!nameNode) return depth > 8 ? UNRESOLVED : this.clientOfWhole(expr, depth);
     const own = unwrap(ts, expr);
     if (ts.isPropertyAccessExpression(own) && isModuleExports(ts, own) && this.isCommonJsName(own.expression)) return this.wholeClient(own.getSourceFile(), depth);
     if (nameNode.text === "default" && this.isMemberAccess(nameNode)) return this.clientOfDefaultMember(expr, depth);
     if (!this.clientNames.has(nameNode.text)) return null;
     if (this.isMemberAccess(nameNode) && !this.mayBeProperty(nameNode.text)) return null;
+    // Nothing proves it is no client.
+    if (depth > 8) return UNRESOLVED;
     const decls = await this.declsOf(nameNode);
     const direct = await this.clientOfExported(decls, depth);
     // A member that declarations of more than one class answer to (a receiver typed `A | B`) may be any of them.
@@ -1411,7 +1414,8 @@ class RoutesAnalyzer {
     if (ts.isIndexSignatureDeclaration(d)) return isUncallableType(ts, d.type) ? null : UNRESOLVED;
     if (ts.isBindingElement(d)) return this.clientOfBinding(d, depth + 1);
     if (this.isConstDeclaration(d) && d.initializer && ts.isIdentifier(d.name)) {
-      return this.clientOf(d.initializer, depth + 1);
+      const value = unwrap(ts, d.initializer);
+      return this.clientOf(ts.isIdentifier(value) ? await this.handedOn(value) : d.initializer, depth + 1);
     }
     // The checker stops at what a CommonJS file writes under the name, so what that holds is read from the module.
     const exporting = this.exportWritten(d);
@@ -1484,6 +1488,21 @@ class RoutesAnalyzer {
   }
 
   // Whether `expr` holds what `import * as` or `import()` gave, not what `require()` did.
+  // The name at the end of the constants that only hand one on (`const b = a;`): `id` itself where it is none.
+  async handedOn(id) {
+    const ts = this.ts;
+    const met = new Set();
+    let name = id;
+    for (;;) {
+      const d = (await this.declsOf(name))[0];
+      if (!d || met.has(d) || !this.isConstDeclaration(d) || !ts.isIdentifier(d.name) || !d.initializer) return name;
+      const value = unwrap(ts, d.initializer);
+      if (!ts.isIdentifier(value)) return name;
+      met.add(d);
+      name = value;
+    }
+  }
+
   async isImported(expr, depth = 0) {
     const ts = this.ts;
     let e = unwrap(ts, expr);
@@ -2730,18 +2749,19 @@ class RoutesAnalyzer {
 
   // Whether `expr` may be the built-in `fetch`: the global or a member of a global object, bound or not, or a name or
   // a choice that may hold it.
-  async mayBeFetch(expr, depth = 0) {
+  async mayBeFetch(expr, met = new Set()) {
     const ts = this.ts;
     const e = unwrap(ts, expr);
-    if (depth > MAX_COPY_HOPS) return false;
+    if (met.has(e)) return false;
+    met.add(e);
     const values = valuesOf(ts, e);
     if (values.length > 1 || values[0] !== e) {
-      for (const value of values) if (await this.mayBeFetch(value, depth + 1)) return true;
+      for (const value of values) if (await this.mayBeFetch(value, met)) return true;
       return false;
     }
     if (ts.isCallExpression(e)) {
       const callee = unwrap(ts, e.expression);
-      return ts.isPropertyAccessExpression(callee) && callee.name.text === "bind" && (await this.mayBeFetch(callee.expression, depth + 1));
+      return ts.isPropertyAccessExpression(callee) && callee.name.text === "bind" && (await this.mayBeFetch(callee.expression, met));
     }
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return this.memberNameNode(e)?.text === "fetch" && (await this.isGlobalObject(e.expression));
     if (!ts.isIdentifier(e)) return false;
@@ -2755,7 +2775,7 @@ class RoutesAnalyzer {
     }
     if (!(ts.isVariableDeclaration(d) || ts.isParameter(d)) || !ts.isIdentifier(d.name)) return false;
     const given = [d.initializer, ...(await this.assignmentsOf(d)).map((write) => write.value)];
-    for (const value of given) if (value && (await this.mayBeFetch(value, depth + 1))) return true;
+    for (const value of given) if (value && (await this.mayBeFetch(value, met))) return true;
     return false;
   }
 
@@ -2767,9 +2787,11 @@ class RoutesAnalyzer {
   // What `expr` is written as, through the consts that hold it.
   async constValue(expr) {
     let e = unwrap(this.ts, expr);
-    for (let hops = 0; this.ts.isIdentifier(e) && hops < MAX_COPY_HOPS; hops += 1) {
+    const met = new Set();
+    while (this.ts.isIdentifier(e)) {
       const d = (await this.declsOf(e))[0];
-      if (!d || !this.isConstDeclaration(d) || !this.ts.isIdentifier(d.name) || !d.initializer) break;
+      if (!d || met.has(d) || !this.isConstDeclaration(d) || !this.ts.isIdentifier(d.name) || !d.initializer) break;
+      met.add(d);
       e = unwrap(this.ts, d.initializer);
     }
     return e;
@@ -3737,7 +3759,7 @@ class RoutesAnalyzer {
       return this.copiedInit(this.assignItems(e), k, names.property, depth, new Set(), fresh);
     }
     if (ts.isIdentifier(e)) {
-      const d = (await this.declsOf(e))[0];
+      const d = (await this.declsOf(await this.handedOn(e)))[0];
       return d && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) ? this.localInit(d, k, names, depth) : null;
     }
     if (!ts.isCallExpression(e)) return null;
@@ -4189,7 +4211,8 @@ class RoutesAnalyzer {
   async mayBeOther(expr, k, depth = 0) {
     const ts = this.ts;
     const e = unwrap(ts, expr);
-    if (depth > MAX_COPY_HOPS) return false;
+    // Nothing proves it is the init and nothing else.
+    if (depth > MAX_COPY_HOPS) return true;
     const choices = choicesOf(ts, e);
     if (choices) {
       for (const { value, when, falsy } of choices) {
@@ -4306,7 +4329,7 @@ class RoutesAnalyzer {
       }
     }
     if (ts.isIdentifier(e)) {
-      const d = (await this.declsOf(e))[0];
+      const d = (await this.declsOf(await this.handedOn(e)))[0];
       if (d === k) return same();
       const rest = d && this.restOf(d, property);
       if (rest) {
@@ -7349,7 +7372,7 @@ class RoutesAnalyzer {
     const decl = name ? (await this.declsOf(name))[0] : null;
     if (decl && (await this.variableValue(decl))?.replaced) way.replaced = true;
     const held = await this.heldValue(inner);
-    if (held && !seen.has(held) && seen.size <= this.req.limits.max_eval_depth) {
+    if (held && !seen.has(held)) {
       seen.add(held);
       await this.wayTo(held, seen, way);
     }
@@ -7421,7 +7444,7 @@ class RoutesAnalyzer {
     const held = await this.heldValue(e);
     // A literal's property is read from the object it is on, which a write of the member is found on.
     if (held && !ts.isPropertyAssignment(held.parent) && !ts.isShorthandPropertyAssignment(held.parent)) {
-      if (seen.has(held) || seen.size > this.req.limits.max_eval_depth) return leaf;
+      if (seen.has(held)) return leaf;
       seen.add(held);
       const out = await this.objectChoices(held, env, seen);
       seen.delete(held);
