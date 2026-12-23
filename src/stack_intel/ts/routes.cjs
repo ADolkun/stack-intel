@@ -3478,17 +3478,18 @@ class RoutesAnalyzer {
   // What a replacement of the global `fetch` passes its caller's input to is the replaced client's own request, whose
   // URLs are read where `fetch` is called.
   async passesOnReplacedFetch(call, known) {
-    return (await this.replacedPath(call, known)) === KEPT;
+    return Boolean((await this.replacedPath(call, known))?.silent);
   }
 
-  // What the request `call` of a replacement does to the path of the URL its caller gave: KEPT, FORCED where it
-  // certainly puts a path before or after it, or UNPROVEN; null for any other call.
+  // What the request `call` of a replacement does with the URL its caller gave, as { path, silent }: `path` KEPT, FORCED
+  // where it certainly puts a path before or after it, or UNPROVEN; `silent` where the scan has nothing to read of it.
+  // null for any other call.
   async replacedPath(call, known) {
     const ts = this.ts;
     if (!(await this.isReplacementRequest(call, known))) return null;
     const url = this.replacementUrl(call, known);
     if (!url) return null;
-    if (await this.isPassedOn(url, this.replacedInput)) return KEPT;
+    if (await this.isPassedOn(url, this.replacedInput)) return { path: KEPT, silent: true };
     // `input.startsWith("/") ? `/base${input}` : input`: the branch that only passes the input on says nothing.
     const held = new Set();
     for (const params of this.replacedInput.values()) {
@@ -3498,17 +3499,19 @@ class RoutesAnalyzer {
     const ctx = this.newContext({ propFlow: true, record: false });
     const variants = (await this.evalExpr(url, new Map(), ctx, 0)).map((v) => compress(v.parts));
     const addsNoPath = (part) => /^[?#&]/.test(part?.text ?? "");
-    // Nothing is left to say where only a query is added to the input, or where the other branch is another service's
-    // URL, which `same_origin_only` drops.
+    // Nothing is left to read where only a query is added to the input, or where the URL is one `same_origin_only` drops.
     const unsaid = (parts) => (held.has(parts[0]?.param) && (parts.length === 1 || addsNoPath(parts[1]))) || (known.spec.sameOriginOnly && isAbsoluteUrl(parts));
-    if (variants.every(unsaid)) return KEPT;
+    const before = (parts) => parts.slice(0, Math.max(0, parts.findIndex((part) => held.has(part.param))));
     const changed = (parts) => {
       const at = parts.findIndex((part) => held.has(part.param));
       if (at < 0) return false;
-      const before = parts.slice(0, at).map((part) => part.text ?? "").join("").replace(/^([a-z][a-z\d+.-]*:)?\/\/[^/?#]*/i, "");
-      return !["", "/"].includes(before) || (Boolean(parts[at + 1]?.text) && !addsNoPath(parts[at + 1]));
+      const path = before(parts).map((part) => part.text ?? "").join("").replace(/^([a-z][a-z\d+.-]*:)?\/\/[^/?#]*/i, "");
+      return !["", "/"].includes(path) || (Boolean(parts[at + 1]?.text) && !addsNoPath(parts[at + 1]));
     };
-    return variants.every(changed) ? FORCED : UNPROVEN;
+    // Of those, a host before the input leaves its path as it was; what is not read there may be a path.
+    const asGiven = (parts) => unsaid(parts) && !changed(parts) && before(parts).every((part) => part.text !== undefined);
+    const path = variants.every(asGiven) ? KEPT : variants.every(changed) ? FORCED : UNPROVEN;
+    return { path, silent: variants.every(unsaid) };
   }
 
   // Where the caller's input arrives: each function that replaces the global `fetch`, with its parameters, and each
@@ -3828,6 +3831,10 @@ class RoutesAnalyzer {
       }
       if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === "String" && e.arguments.length === 1) {
         return this.keptMethod(e.arguments[0], given);
+      }
+      // `${init?.method ?? "GET"}`
+      if (ts.isTemplateExpression(e) && !e.head.text && e.templateSpans.length === 1 && !e.templateSpans[0].literal.text) {
+        return this.keptMethod(e.templateSpans[0].expression, given);
       }
       if (!ts.isIdentifier(e)) return undefined;
       const d = (await this.declsOf(e))[0];
@@ -7966,7 +7973,7 @@ class RoutesAnalyzer {
           // only where it changes what its caller gave.
           if (known && known.spec !== UNRESOLVED && (await this.isReplacementRequest(call, known)) && !(await this.replacementIsCalled(call))) {
             const fn = this.enclosingFunction(call) || src.sf;
-            const path = await this.replacedPath(call, known);
+            const path = (await this.replacedPath(call, known))?.path;
             const host = this.replacementAround(call) || fn;
             if (path === KEPT) {
               round.asking.add(host);

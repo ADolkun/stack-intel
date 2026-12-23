@@ -1573,6 +1573,18 @@ KEEPING_REPLACEMENTS = {
         "  return orig(input, options);\n"
         "};"
     ),
+    "host-put-before": ('window.fetch = (input, init) => orig("http://localhost:8000" + input, init);'),
+    "host-put-before-in-a-template": ("window.fetch = (input, init) => orig(`https://api.example.com${input}`, init);"),
+    "host-and-slash-put-before": ('window.fetch = (input, init) => orig("http://localhost:8000/" + input, init);'),
+    "host-put-before-and-query-after": (
+        'window.fetch = (input, init) => orig("http://localhost:8000" + input + "?t=1", init);'
+    ),
+    "method-of-the-caller-in-a-template": (
+        'window.fetch = (input, init) => orig(input, { ...init, method: `${init?.method ?? "GET"}` });'
+    ),
+    "method-of-the-caller-in-a-template-recased": (
+        'window.fetch = (input, init) => orig(input, { ...init, method: `${init?.method || "GET"}`.toUpperCase() });'
+    ),
 }
 # Ones where what is sent is not proven either way: `init` proposes `fetch` and names the replacement.
 UNPROVEN_REPLACEMENTS = {
@@ -1850,6 +1862,18 @@ UNPROVEN_REPLACEMENTS = {
     ),
     "original-reflected": ("window.fetch = (...args) => Reflect.apply(orig, window, args);"),
     "never-calls-the-original": ('window.fetch = () => Promise.resolve(new Response("{}"));'),
+    "path-after-a-host-for-some-calls": (
+        'window.fetch = (input, init) => orig(input.startsWith("/s") ? "https://stats.example.com/c" + input : input, init);'
+    ),
+    "unread-part-after-a-host": (
+        'window.fetch = (input, init) => orig("https://api.example.com/" + window.tenant + input, init);'
+    ),
+    "url-object-with-a-path-put-before": (
+        'window.fetch = (input, init) => orig(new URL("/v1" + input, "http://localhost:8000"), init);'
+    ),
+    "method-made-in-a-template": (
+        "window.fetch = (input, init) => orig(input, { ...init, method: `X-${init?.method}` });"
+    ),
 }
 _METHOD = "with another method than its caller gave"
 _DROPPED = "without the method its caller gave"
@@ -1946,6 +1970,23 @@ CHANGING_REPLACEMENTS = {
     "url-prefixed-after-an-unknown": (
         _URL,
         "window.fetch = (input, init) => orig(`${window.base}/api${input}`, init);",
+    ),
+    "host-and-path-put-before": (
+        _URL,
+        'window.fetch = (input, init) => orig("http://localhost:8000/v1" + input, init);',
+    ),
+    "host-and-path-in-a-template": (
+        _URL,
+        "window.fetch = (input, init) => orig(`http://localhost:8000/v1${input}`, init);",
+    ),
+    "host-constant-and-path": (
+        _URL,
+        'const HOST = "https://api.example.com";\nwindow.fetch = (input, init) => orig(`${HOST}/v1${input}`, init);',
+    ),
+    "scheme-less-host-and-path": (_URL, 'window.fetch = (input, init) => orig("//api.example.com/v1" + input, init);'),
+    "host-put-before-and-path-after": (
+        _URL,
+        'window.fetch = (input, init) => orig("http://localhost:8000" + input + "/json", init);',
     ),
     "also-called": (
         "",
