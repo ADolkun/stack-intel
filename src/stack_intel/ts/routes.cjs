@@ -2777,14 +2777,15 @@ class RoutesAnalyzer {
       if (!this.insideDeclarations(node, this.clientByDecl)) await this.addUnproven(src, node, name, node.expression);
       return;
     }
-    // What a client gives `fetch.apply` is not followed, and its own request is read where the client is called.
-    if (known.applied && this.insideDeclarations(node, this.clientByDecl)) return;
+    const applied = known.applied ? appliedArguments(this.ts, node) : null;
+    // What a client sends to the URL it was given is read where it is called: that what sends it may not be `fetch`
+    // adds nothing there, and `fetch.apply` is not followed.
+    const url = known.applied && !applied ? node.arguments[1] : (applied || node.arguments)[spec.urlArg];
+    if ((known.applied || known.unsure) && (await this.isInReadClient(node, url))) return;
     if (!known.applied && (await this.ownRequestOfClient(node, spec, verb))) return;
     if (await this.passesOnReplacedFetch(node, known)) return;
     if (known.based) return this.addUnresolved(src, node, spec.label, "instance_base_unknown");
-    const applied = known.applied ? appliedArguments(this.ts, node) : null;
-    // Inside a client whose callers are read, what it calls to send its request adds nothing to them.
-    if (known.unsure) return (await this.isInReadClient(node)) ? undefined : this.unsureFetch(node, spec, known.applied ? applied : node.arguments, src);
+    if (known.unsure) return this.unsureFetch(node, spec, known.applied ? applied : node.arguments, src);
     if (known.applied) {
       if (!applied) return this.addUnresolved(src, node, spec.label, "spread_arguments");
       return this.clientCall(node, spec, src, { env: new Map(), site: node, args: applied });
@@ -3538,13 +3539,7 @@ class RoutesAnalyzer {
   // read, so such a call of a non-global client stays skipped.
   async ownRequestOfClient(call, spec, verb) {
     const ts = this.ts;
-    const owners = [];
-    for (let p = call.parent; p; p = p.parent) {
-      const owner = this.clientByDecl.get(p);
-      if (owner) owners.push({ owner, decl: p, params: new Set(this.urlParams(p, owner)) });
-      // A client written as a call has its function in its maker.
-      for (const decl of await this.madeClientsOf(p)) owners.push({ owner: this.clientByDecl.get(decl), decl, params: new Set(this.urlParams(decl, this.clientByDecl.get(decl))) });
-    }
+    const owners = await this.clientsAround(call);
     if (owners.length === 0) return false;
     const url = await this.requestUrl(call, spec, verb);
     if (url === null) {
@@ -3580,10 +3575,24 @@ class RoutesAnalyzer {
     return found;
   }
 
-  // Whether `node` is in the function of a configured client, whose requests are read where it is called.
-  async isInReadClient(node) {
+  // The configured clients whose function `node` is in, each with its URL parameters.
+  async clientsAround(node) {
+    const found = [];
     for (let p = node.parent; p; p = p.parent) {
-      if (this.clientByDecl.has(p) || (await this.madeClientsOf(p)).length > 0) return true;
+      // A client written as a call has its function in its maker.
+      for (const decl of [...(this.clientByDecl.has(p) ? [p] : []), ...(await this.madeClientsOf(p))]) {
+        const owner = this.clientByDecl.get(decl);
+        found.push({ owner, decl, params: new Set(this.urlParams(decl, owner)) });
+      }
+    }
+    return found;
+  }
+
+  // Whether `url` carries the URL parameter of a configured client `node` is in.
+  async isInReadClient(node, url) {
+    if (!url) return false;
+    for (const { params } of await this.clientsAround(node)) {
+      if ((await this.mentionedParams(url, params, new Set(), new Set(), true)).size > 0) return true;
     }
     return false;
   }
@@ -3742,8 +3751,8 @@ class RoutesAnalyzer {
 
   // The parameters among `params` (any parameter when null) that an
   // identifier in `expr` names, read, destructured or through the initializer
-  // of a const it names.
-  async mentionedParams(expr, params, found = new Set(), seen = new Set()) {
+  // of a const it names; with `assigned`, also through any variable and what is assigned to it.
+  async mentionedParams(expr, params, found = new Set(), seen = new Set(), assigned = false) {
     const ts = this.ts;
     if (seen.size > this.req.limits.max_eval_depth) return found;
     const ids = [];
@@ -3756,9 +3765,12 @@ class RoutesAnalyzer {
         while (d && ts.isBindingElement(d)) d = d.parent && d.parent.parent;
         if (!d || seen.has(d)) continue;
         if (params === null ? this.ts.isParameter(d) : params.has(d)) found.add(d);
-        else if (this.isConstDeclaration(d) && d.initializer && !d.getSourceFile().isDeclarationFile) {
+        else if ((this.isConstDeclaration(d) || (assigned && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name))) && !d.getSourceFile().isDeclarationFile) {
           seen.add(d);
-          await this.mentionedParams(d.initializer, params, found, seen);
+          const values = [d.initializer];
+          // What `url += path` adds stands right of the assignment.
+          if (!this.isConstDeclaration(d)) for (const w of await this.assignmentsOf(d)) values.push(w.value || parentThroughTransparent(ts, w.at)?.parent.right);
+          for (const value of values) if (value) await this.mentionedParams(value, params, found, seen, assigned);
         }
       }
     }

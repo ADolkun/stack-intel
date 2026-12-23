@@ -2090,6 +2090,45 @@ def test_an_injected_fetch_inside_a_read_client_is_quiet(scan_tree, case: str) -
     assert [p.message for p in scan.problems if p.is_diagnostic] == []
 
 
+# What a configured `call` client at lib/api.ts sends: its body, the rows besides its caller's and the reasons said.
+_OWN = "export const api = async (path: string, send = fetch) => {{ {} }};"
+_APPLIES = "export const api = (path: string) => {{ {} }};"
+CLIENT_SENDS = {
+    "new-url": (_OWN.format("return send(new URL(path, base));"), [], []),
+    "built": (_OWN.format("return send(build(path));"), [], []),
+    "appended": (_OWN.format("let url = base; url += path; return send(url);"), [], []),
+    "assigned": (_OWN.format("let url; url = base + path; return send(url);"), [], []),
+    "another-url": (_OWN.format('await send("/api/refresh"); return send(base + path);'), [], ["fetch_uncertain"]),
+    "another-url-applied": (
+        _OWN.format('await send.apply(globalThis, ["/api/refresh"]); return send(base + path);'),
+        [],
+        ["fetch_uncertain"],
+    ),
+    "apply-own": (_APPLIES.format("const args: [string] = [base + path]; return fetch.apply(window, args);"), [], []),
+    "apply-rest": ("export const api = (...args: [string]) => fetch.apply(window, args);", [], []),
+    "apply-another": (
+        _APPLIES.format('fetch.apply(window, ["/api/refresh"]); return fetch.apply(window, [base + path]);'),
+        ["/api/refresh"],
+        [],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", CLIENT_SENDS)
+def test_only_what_a_client_sends_to_its_url_is_its_own(scan_tree, case: str) -> None:
+    module, rows, reasons = CLIENT_SENDS[case]
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="api", url_arg=0)
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        "lib/api.ts": f"{_SENDS}declare function build(path: string): string;\n{module}\n",
+        "app/use.ts": 'import { api } from "../lib/api";\napi("/a");\n',
+    }
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
+    assert sorted(render(u) for c in scan.calls for u in c["urls"]) == sorted(["/a", *rows])
+    said = [p.message for p in scan.problems if p.is_diagnostic]
+    assert len(said) == len(reasons) and all(f"({r})" in m for r, m in zip(reasons, said, strict=True)), said
+
+
 # Each helper calls the next one twice with what it was given.
 def test_a_long_chain_of_helpers_that_pass_input_on_is_read(scan_tree, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ts_bridge, "ROUTES_TIMEOUT_S", 60)
