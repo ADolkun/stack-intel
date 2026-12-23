@@ -8078,6 +8078,96 @@ def test_a_method_client_in_javascript_counts_through_this_or_a_const_made_by_ne
     assert not_resolved(scan) == []
 
 
+_ESM_API = "export class Api {\n  get(url) { return fetch(url); }\n}\nexport class Other {\n  get(url) {}\n}\n"
+_CJS_API = "class Api {\n  get(url) { return fetch(url); }\n}\nclass Other {\n  get(url) {}\n}\nmodule.exports = { Api, Other };\n"
+_ESM_CLASS = "class Api {\n  get(url) { return fetch(url); }\n}\n"
+# How a JavaScript file writes the receiver of a method client's member: its lines after the import, and whether
+# that proves the receiver with no type read.
+_NEW_RECEIVERS = {
+    "new": ("new Api().get('/a');", True),
+    "new-in-parens": ("(new Api()).get('/a');", True),
+    "new-without-parens": ("(new Api).get('/a');", True),
+    "new-with-arguments": ("new Api('/x').get('/a');", True),
+    "element": ("new Api()['get']('/a');", True),
+    "optional": ("new Api()?.get('/a');", True),
+    "const": ("const c = new Api();\nc.get('/a');", True),
+    "let": ("let c = new Api();\nc.get('/a');", False),
+    "a-choice-of-instances": ("(globalThis.x ? new Api() : new Other()).get('/a');", False),
+    "a-choice-of-classes": ("new (globalThis.x ? Api : Other)().get('/a');", False),
+}
+JS_RECEIVERS = {
+    **{
+        f"{ext}-{name}": (ext, _ESM_API, f"import {{ Api, Other }} from '../lib/api.{ext}';\n{use}", proven)
+        for ext in ("js", "mjs", "jsx")
+        for name, (use, proven) in _NEW_RECEIVERS.items()
+    },
+    "imported-under-another-name": (
+        "js",
+        _ESM_API,
+        "import { Api as K } from '../lib/api.js';\nnew K().get('/a');",
+        True,
+    ),
+    "namespace": ("js", _ESM_API, "import * as lib from '../lib/api.js';\nnew lib.Api().get('/a');", True),
+    "namespace-const": (
+        "js",
+        _ESM_API,
+        "import * as lib from '../lib/api.js';\nconst c = new lib.Api();\nc.get('/a');",
+        True,
+    ),
+    "required-destructured": ("js", _CJS_API, "const { Api } = require('../lib/api');\nnew Api().get('/a');", True),
+    "required-member": ("js", _CJS_API, "const Api = require('../lib/api').Api;\nnew Api().get('/a');", True),
+    "required-namespace": ("js", _CJS_API, "const lib = require('../lib/api');\nnew lib.Api().get('/a');", True),
+    "required-inline": ("js", _CJS_API, "new (require('../lib/api').Api)().get('/a');", True),
+    **{
+        f"required-{name}": ("js", _ESM_CLASS + exports, f"{load}\nnew Api().get('/a');", True)
+        for name, exports, load in (
+            ("under-a-key", "module.exports = { Api: Api };\n", "const { Api } = require('../lib/api');"),
+            ("from-exports", "exports.Api = Api;\n", "const { Api } = require('../lib/api');"),
+            ("whole", "module.exports = Api;\n", "const Api = require('../lib/api');"),
+        )
+    },
+    "a-rewritten-export": (
+        "js",
+        _CJS_API + "module.exports.Api = Other;\n",
+        "const { Api } = require('../lib/api');\nnew Api().get('/a');",
+        False,
+    ),
+    "a-rewritten-export-elsewhere": (
+        "js",
+        _CJS_API,
+        "const lib = require('../lib/api');\nlib.Api = lib.Other;\nconst { Api } = require('../lib/api');\nnew Api().get('/a');",
+        False,
+    ),
+    "a-rewritten-class-member": (
+        "js",
+        _CJS_API,
+        "const lib = require('../lib/api');\nlib.Api = lib.Other;\nnew lib.Api().get('/a');",
+        False,
+    ),
+    "a-member-of-an-unknown-object": ("js", _ESM_API, "export const f = (lib) => new lib.Api().get('/a');", False),
+    "a-copy-of-the-class": (
+        "js",
+        _ESM_API,
+        "import { Api } from '../lib/api.js';\nconst K = Api;\nnew K().get('/a');",
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize(("ext", "api", "use", "proven"), JS_RECEIVERS.values(), ids=JS_RECEIVERS)
+def test_a_new_instance_in_javascript_is_a_method_clients_receiver(
+    scan_tree, ext: str, api: str, use: str, proven: bool
+) -> None:
+    client = _shape_client("method", f"lib/api.{ext}", "Api", member="get", url_arg=0, base_path="")
+    scan = scan_tree(
+        {f"lib/api.{ext}": api, f"app/use.{ext}": f"{use}\n"}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client))
+    )
+    rows = [render(u) for c in scan.calls if c["client"] == "Api.get" for u in c["urls"]]
+    assert rows == (["/a"] if proven else [])
+    line = use.count("\n") + 1
+    assert not_resolved(scan) == ([] if proven else [(f"frontend/app/use.{ext}", line)])
+
+
 def test_javascript_types_prove_no_receiver_of_a_method_client(scan_tree) -> None:
     use = (
         'import { ItemsClient } from "../lib/items";\n'

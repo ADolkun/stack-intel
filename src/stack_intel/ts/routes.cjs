@@ -4142,8 +4142,8 @@ class RoutesAnalyzer {
   }
 
   // A JavaScript file's types are comments nothing checks, so a method client's member counts there only through
-  // a receiver no type is needed for: the `this` of one of its classes, the class itself or its `prototype`, a const
-  // made by `new` of the class, or a default export that is one.
+  // a receiver no type is needed for: the `this` of one of its classes, the class itself or its `prototype`, `new` of
+  // the class, written there or held by a const, or a default export that is one.
   async provenMethodClient(nameNode, spec) {
     const ts = this.ts;
     if (spec.kind !== "method") return true;
@@ -4158,11 +4158,29 @@ class RoutesAnalyzer {
     if (!receiver) return false;
     const { classes } = this.methodClasses.find((m) => m.spec === spec);
     if (receiver.kind === ts.SyntaxKind.ThisKeyword) return classes.includes(this.classOfThis(receiver));
-    const isClass = async (expr) => {
+    const isClass = async (expr, met = new Set()) => {
       const e = unwrap(ts, expr);
-      return ts.isIdentifier(e) && (await this.declsOf(e)).some((d) => classes.includes(d));
+      // `lib.Api` of a module, which no comment types; an object's `Api` may be anything.
+      const member = ts.isPropertyAccessExpression(e) && (await this.moduleOf(e.expression, 0)) && !(await this.isRewrittenMember(e.expression, e.name.text));
+      const name = member ? e.name : e;
+      if (!ts.isIdentifier(name) || met.has(name)) return false;
+      met.add(name);
+      const decls = await this.declsOf(name);
+      if (decls.some((d) => classes.includes(d))) return true;
+      // `require()` names the property of `module.exports = { Api }`, and `const Api = require("m").Api` a const.
+      const [only] = decls;
+      if (decls.length !== 1) return false;
+      if (this.isConstDeclaration(only) && only.initializer && ts.isPropertyAccessExpression(unwrap(ts, only.initializer))) return isClass(only.initializer, met);
+      if (!ts.isShorthandPropertyAssignment(only) && !ts.isPropertyAssignment(only)) return false;
+      // The property is that file's first write of the member: a second, or one from elsewhere, may put another class there.
+      const again = this.fileFacts(only.getSourceFile()).ownWrites.filter((write) => sameMember(write.member, only.name.text)).length > 1;
+      return !again && !(await this.writeOf(only.parent, only.name.text)) && isClass(ts.isShorthandPropertyAssignment(only) ? only.name : only.initializer, met);
     };
-    if (await isClass(receiver)) return true;
+    const isMade = async (expr) => {
+      const made = expr && unwrap(ts, expr);
+      return Boolean(made) && ts.isNewExpression(made) && (await isClass(made.expression));
+    };
+    if ((await isClass(receiver)) || (await isMade(receiver))) return true;
     if (ts.isPropertyAccessExpression(receiver) && receiver.name.text === "prototype") return isClass(receiver.expression);
     if (!ts.isIdentifier(receiver)) return false;
     const decls = await this.declsOf(receiver);
@@ -4171,8 +4189,7 @@ class RoutesAnalyzer {
     let init = null;
     if (this.isConstDeclaration(decl) && ts.isIdentifier(decl.name)) init = decl.initializer;
     else if (ts.isExportAssignment(decl) && !decl.isExportEquals) init = decl.expression;
-    const made = init && unwrap(ts, init);
-    return Boolean(made) && ts.isNewExpression(made) && (await isClass(made.expression));
+    return isMade(init);
   }
 
   // The class whose instance `this` is at `node`: the member of a class around it, through arrow functions.
