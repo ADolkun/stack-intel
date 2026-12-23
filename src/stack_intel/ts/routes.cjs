@@ -2877,44 +2877,73 @@ class RoutesAnalyzer {
 
   // fetchIn of what the declaration `d` of a name or member holds; `readFetch` reads a value it is given.
   async fetchHeldBy(d, readFetch) {
-    const ts = this.ts;
-    // A parameter, or a place that is filled later, may hold anything besides what it starts with.
-    const atMost = (held) => held && MAY_FETCH;
-    if (ts.isPropertyAssignment(d)) return readFetch(d.initializer);
-    if (ts.isShorthandPropertyAssignment(d)) return readFetch(d.name);
-    if (ts.isExportAssignment(d)) return readFetch(d.expression);
-    if (ts.isPropertyDeclaration(d) || (ts.isBinaryExpression(d) && d.left.expression?.kind === ts.SyntaxKind.ThisKeyword)) return this.fieldFetch(d, readFetch);
-    // `exports.send = fetch` in a JavaScript file.
-    if (ts.isBinaryExpression(d)) return readFetch(d.right);
-    if (ts.isParameter(d)) {
-      if (!ts.isIdentifier(d.name)) return null;
-      const values = [d.initializer, ...(await this.assignmentsOf(d)).map((write) => write.value)];
-      const held = [];
-      for (const value of values) held.push(await readFetch(value));
-      return atMost(eitherFetch(held));
-    }
-    if (ts.isBindingElement(d)) {
-      if (!ts.isObjectBindingPattern(d.parent) || d.dotDotDotToken) return null;
-      const key = nameText(ts, d.propertyName || d.name);
-      const holder = d.parent.parent;
-      const from = ts.isVariableDeclaration(holder) && holder.initializer ? unwrap(ts, holder.initializer) : null;
-      let held = null;
-      if (key === "fetch" && from && (await this.isGlobalObject(from))) held = IS_FETCH;
-      else if (from) {
-        const literal = await this.constValue(from);
-        const member = ts.isObjectLiteralExpression(literal) ? literal.properties.find((p) => p.name && nameText(ts, p.name) === key) : await this.exportedDecl(from, key);
-        if (member) held = await this.fetchHeldBy(member, readFetch);
-      }
-      return d.initializer ? eitherFetch([held, atMost(await readFetch(d.initializer))]) : held;
-    }
-    if (!ts.isVariableDeclaration(d) || !ts.isIdentifier(d.name)) return null;
-    if (this.isConstDeclaration(d)) return readFetch(d.initializer);
-    const held = [];
-    for (const value of [d.initializer, ...(await this.assignmentsOf(d)).map((write) => write.value)]) {
-      if (value !== undefined) held.push(await readFetch(value));
-    }
+    const { values, open, builtin } = await this.valuesHeld(d);
+    // What declares no value, as a signature or a `declare const`, holds something else.
+    if (values.length === 0 && !builtin) return null;
+    const held = builtin ? [IS_FETCH] : [];
+    for (const value of values) held.push(await readFetch(value));
     const found = eitherFetch(held);
-    return d.initializer ? found : atMost(found);
+    return open ? found && MAY_FETCH : found;
+  }
+
+  // [name, value] where `node` declares or assigns a name or member, as written: no name for a default export, no
+  // value where none is given; null for any other node.
+  givenAt(node) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    if (ts.isExportAssignment(node)) return [null, node.expression];
+    if (ts.isShorthandPropertyAssignment(node)) return [node.name, node.name];
+    if (ts.isVariableDeclaration(node) || ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node)) {
+      return [node.name, node.initializer];
+    }
+    const assigns = ts.isBinaryExpression(node) && [K.EqualsToken, K.BarBarEqualsToken, K.QuestionQuestionEqualsToken].includes(node.operatorToken.kind);
+    if (!assigns) return null;
+    const to = unwrap(ts, node.left);
+    const member = ts.isPropertyAccessExpression(to) || ts.isElementAccessExpression(to);
+    return [ts.isIdentifier(to) ? to : member ? this.memberNameNode(to) : null, node.right];
+  }
+
+  // What the declaration `d` of a name or member holds: { values, open, builtin }. `values` are the expressions, or the
+  // function, it is given; `open` where it may also hold something that is not written there; `builtin` where it is a
+  // global object's own `fetch`, taken by destructuring.
+  async valuesHeld(d, met = new Set()) {
+    const ts = this.ts;
+    const held = (values, open = false) => ({ values: values.filter(Boolean), open, builtin: false });
+    if (met.has(d)) return held([]);
+    met.add(d);
+    if (ts.isFunctionDeclaration(d) || ts.isMethodDeclaration(d)) return held([d]);
+    if (ts.isBindingElement(d)) return this.valuesBound(d, met);
+    if (ts.isPropertyDeclaration(d) || (ts.isBinaryExpression(d) && d.left.expression?.kind === ts.SyntaxKind.ThisKeyword)) return this.valuesOfField(d);
+    const value = this.givenAt(d)?.[1];
+    if (!ts.isVariableDeclaration(d) && !ts.isParameter(d)) return held([value]);
+    if (!ts.isIdentifier(d.name)) return held([]);
+    if (this.isConstDeclaration(d)) return held([value]);
+    const writes = await this.assignmentsOf(d);
+    // A parameter, or a place that is filled later, may hold anything besides what it starts with.
+    const open = ts.isParameter(d) || !value || writes.some((write) => !write.value);
+    return held([value, ...writes.map((write) => write.value)], open);
+  }
+
+  // valuesHeld of a name that a pattern takes: the member it names, and its default.
+  async valuesBound(d, met) {
+    const ts = this.ts;
+    const none = { values: [], open: false, builtin: false };
+    if (!ts.isObjectBindingPattern(d.parent) || d.dotDotDotToken) return none;
+    const key = nameText(ts, d.propertyName || d.name);
+    const holder = d.parent.parent;
+    const from = ts.isVariableDeclaration(holder) && holder.initializer ? unwrap(ts, holder.initializer) : null;
+    const builtin = Boolean(from) && key === "fetch" && (await this.isGlobalObject(from));
+    let member = null;
+    if (from && !builtin) {
+      const literal = await this.constValue(from);
+      member = ts.isObjectLiteralExpression(literal) ? literal.properties.find((p) => p.name && nameText(ts, p.name) === key) : await this.exportedDecl(from, key);
+    }
+    const inner = member ? await this.valuesHeld(member, met) : none;
+    return {
+      values: [...inner.values, ...(d.initializer ? [d.initializer] : [])],
+      open: member ? inner.open : !builtin,
+      builtin: builtin || inner.builtin,
+    };
   }
 
   // The declaration of export `key` of the module `expr` holds, or null.
@@ -2926,20 +2955,21 @@ class RoutesAnalyzer {
     return (target && (await target.declarationNodes())[0]) || null;
   }
 
-  // fetchHeldBy of a class field: its initializer, and what `this.f = v` in its class gives it.
-  async fieldFetch(d, readFetch) {
+  // valuesHeld of a class field: its initializer, and what `this.f = v` in its class gives it.
+  async valuesOfField(d) {
     const ts = this.ts;
     let cls = d.parent;
     while (cls && !ts.isClassLike(cls)) cls = cls.parent;
-    if (!cls) return null;
+    if (!cls) return { values: [], open: false, builtin: false };
     const name = nameText(ts, ts.isBinaryExpression(d) ? this.memberNameNode(d.left) : d.name);
     const values = ts.isPropertyDeclaration(d) && d.initializer ? [d.initializer] : [];
+    let open = false;
     for (const write of this.fileFacts(cls.getSourceFile()).memberWrites) {
-      if (write.member === name && write.object.kind === ts.SyntaxKind.ThisKeyword && write.at.pos >= cls.pos && write.at.end <= cls.end) values.push(write.value);
+      if (write.member !== name || write.object.kind !== ts.SyntaxKind.ThisKeyword || write.at.pos < cls.pos || write.at.end > cls.end) continue;
+      if (write.value) values.push(write.value);
+      else open = true;
     }
-    const held = [];
-    for (const value of values) held.push(await readFetch(value));
-    return eitherFetch(held);
+    return { values, open, builtin: false };
   }
 
   // The functions that replace the global `fetch`: what is assigned to it, by `=`, `Object.assign`, `Reflect.set` or
@@ -2971,14 +3001,7 @@ class RoutesAnalyzer {
       }
       const name = ts.isIdentifier(e) ? e : ts.isPropertyAccessExpression(e) ? e.name : null;
       const d = name && (await this.declsOf(name))[0];
-      if (!d) return;
-      if (ts.isFunctionDeclaration(d) || ts.isMethodDeclaration(d)) found.add(d);
-      else if (ts.isExportAssignment(d)) await takeFunctions(d.expression);
-      else if (ts.isShorthandPropertyAssignment(d)) await takeFunctions(d.name);
-      else if (ts.isVariableDeclaration(d) && ts.isIdentifier(d.name)) {
-        await takeFunctions(d.initializer);
-        for (const write of await this.assignmentsOf(d)) await takeFunctions(write.value);
-      } else if (ts.isPropertyAssignment(d) || ts.isPropertyDeclaration(d)) await takeFunctions(d.initializer);
+      if (d) for (const given of (await this.valuesHeld(d)).values) await takeFunctions(given);
     };
     // The value a property descriptor gives, or what its getter returns.
     const takeDescribed = async (descriptor) => {
@@ -3128,21 +3151,13 @@ class RoutesAnalyzer {
   heldAs(node, sf) {
     const ts = this.ts;
     const K = ts.SyntaxKind;
-    const assigns = [K.EqualsToken, K.BarBarEqualsToken, K.QuestionQuestionEqualsToken];
-    let name = null;
-    let value = null;
-    if (ts.isExportAssignment(node)) value = node.expression;
-    else if (ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node)) {
-      [name, value] = [node.name, node.initializer];
-    } else if (ts.isBinaryExpression(node) && assigns.includes(node.operatorToken.kind)) {
-      const to = unwrap(ts, node.left);
-      name = ts.isIdentifier(to) ? to : ts.isPropertyAccessExpression(to) || ts.isElementAccessExpression(to) ? this.memberNameNode(to) : null;
-      value = node.right;
-    }
-    if (!value) return [];
+    // A variable's is read by heldFetchNames itself.
+    const written = ts.isVariableDeclaration(node) ? null : this.givenAt(node);
+    if (!written?.[1]) return [];
+    const [name, value] = written;
     const text = ts.isExportAssignment(node) ? this.defaultKey(sf.fileName) : name && nameText(ts, name);
     if (typeof text !== "string") return [];
-    const joins = [...assigns, K.BarBarToken, K.QuestionQuestionToken, K.AmpersandAmpersandToken, K.CommaToken];
+    const joins = [K.EqualsToken, K.BarBarEqualsToken, K.QuestionQuestionEqualsToken, K.BarBarToken, K.QuestionQuestionToken, K.AmpersandAmpersandToken, K.CommaToken];
     const leaves = (expr) => {
       const e = unwrap(ts, expr);
       if (ts.isIdentifier(e)) return [e];
