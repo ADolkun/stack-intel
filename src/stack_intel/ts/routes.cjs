@@ -367,8 +367,8 @@ class RoutesAnalyzer {
     this.privateHosts = new Map(); // private member name -> the classes of the method clients declaring it
     this.globalClients = new Map(); // global function name -> client spec
     this.calledFetches = new Map(); // fetch spec -> the spec of it through `.call`
-    this.helperRequests = new Map(); // helper -> helperRequest
-    this.helperCircles = 0; // how often a helper was met again on the way to its own request
+    this.helperRequests = new Map(); // helper read through no circle -> helperRequest
+    this.circleRequests = new Map(); // any other -> helperRequest of a question that starts at it
     this.packageClients = []; // instance clients imported from an npm package
     this.packageNames = new Set(); // names that may hold one of them, see heldPackageNames
     this.builderNames = new Set();
@@ -2664,7 +2664,7 @@ class RoutesAnalyzer {
     if (e.kind === ts.SyntaxKind.NullKeyword || e.kind === ts.SyntaxKind.FalseKeyword || ts.isVoidExpression(e)) return true;
     if (ts.isNumericLiteral(e)) return Number(e.text) === 0;
     if (ts.isStringLiteralLike(e)) return e.text === "";
-    return ts.isIdentifier(e) && e.text === "undefined" && !this.isBound(e);
+    return this.isUndefined(e);
   }
 
   // The nearest scope at or above `node`, kept for each node passed: every link of `a = b = c` nests one level deeper.
@@ -4188,7 +4188,7 @@ class RoutesAnalyzer {
   // client reaches it, is one whether or not a config names it, so what a client does with its init does not depend on
   // that. `call` is the node whose arguments the request takes. Only a client is read with this: elsewhere an
   // unconfigured `fetch` is no client.
-  async requestIn(call, passing = new Set()) {
+  async requestIn(call, reading = { on: new Set(), now: null, circles: 0, seen: new Map() }) {
     const ts = this.ts;
     let known = await this.knownClientCall(call);
     const global = this.globalClients.get("fetch") || BUILTIN_FETCH;
@@ -4200,7 +4200,7 @@ class RoutesAnalyzer {
       // `fetch.call(thisArg, url, init)`
       else if (ts.isPropertyAccessExpression(callee) && callee.name.text === "call" && (await this.fetchIn(callee.expression))) {
         known = { spec: this.calledFetch(global), verb: null, nameNode: null };
-      } else return this.passedRequest(call, passing);
+      } else return this.passedRequest(call, reading);
     }
     // `fetch(new Request(url, init))` requests with what the `Request` is made of.
     const [first, second] = call.arguments;
@@ -4210,33 +4210,46 @@ class RoutesAnalyzer {
   }
 
   // requestIn of a call to a helper that sends `fetch(url, init)` with its own parameters as they are, standing where
-  // `fetch` takes them: the call is then that request. `passing`: the helpers being read on the way here.
-  async passedRequest(call, passing) {
+  // `fetch` takes them: the call is then that request. `reading`, of one question: the helpers being read `on` the way
+  // here and the one read `now`, how many `circles` it has met, and what each helper `seen` answered.
+  async passedRequest(call, reading) {
     const helper = await this.helperOf(call);
-    const known = helper && (await this.helperRequest(helper, passing));
+    const known = helper && (await this.helperRequest(helper, reading));
     return known && { ...known, call };
   }
 
   // The request a helper passes on, or null: that of the call it returns, or else of the only request in it, where the
-  // helper itself makes that whatever it is given. Kept per helper, since many may pass on to one another; not where a
-  // helper on the way here cut the reading short, which another way there may not.
-  async helperRequest({ fn, returns }, passing) {
-    if (passing.has(fn)) {
-      this.helperCircles += 1;
+  // helper itself makes that whatever it is given. A helper is read once in a question, since helpers that call one
+  // another can be reached in every order. Many may pass on to one another, so answers are kept, none depending on
+  // what was asked before: one read through no circle holds anywhere (helperRequests) and is taken until the question
+  // meets a circle, and any other only answers a question that starts at its helper (circleRequests).
+  async helperRequest({ fn, returns }, reading) {
+    if (reading.on.has(fn)) {
+      // A call of itself says the same however the helper was reached; one back to a helper further up does not.
+      if (fn !== reading.now) reading.circles += 1;
       return null;
     }
-    if (this.helperRequests.has(fn)) return this.helperRequests.get(fn);
-    const circles = this.helperCircles;
-    passing.add(fn);
+    if (reading.circles === 0 && this.helperRequests.has(fn)) return this.helperRequests.get(fn);
+    if (reading.on.size === 0 && this.circleRequests.has(fn)) return this.circleRequests.get(fn);
+    if (reading.seen.has(fn)) {
+      reading.circles += 1;
+      return reading.seen.get(fn);
+    }
+    const { circles, now } = reading;
+    reading.on.add(fn);
+    reading.now = fn;
     const returned = returns.length === 1 ? this.unawaited(returns[0]) : null;
-    const known = (returned && (await this.passedOn(returned, fn, passing))) || (await this.onlyPassedOn(fn, passing));
-    passing.delete(fn);
-    if (circles === this.helperCircles) this.helperRequests.set(fn, known);
+    const known = (returned && (await this.passedOn(returned, fn, reading))) || (await this.onlyPassedOn(fn, reading));
+    reading.on.delete(fn);
+    reading.now = now;
+    reading.seen.set(fn, known);
+    if (reading.circles === circles) this.helperRequests.set(fn, known);
+    else if (reading.on.size === 0) this.circleRequests.set(fn, known);
     return known;
   }
 
   // requestIn of `inner`, when that is the built-in `fetch` with parameters of `fn` standing where `fetch` takes them.
-  async passedOn(inner, fn, passing) {
+  async passedOn(inner, fn, reading) {
     const ts = this.ts;
     const named = (at) => {
       const arg = inner.arguments[at];
@@ -4245,17 +4258,19 @@ class RoutesAnalyzer {
     };
     // As written, before anything is asked of the compiler: the URL and the init, one later through `fetch.call`.
     if (!ts.isCallExpression(inner) || !named(1) || !(named(0) || named(2))) return null;
-    const known = await this.requestIn(inner, passing);
+    const known = await this.requestIn(inner, reading);
     if (known?.spec.kind !== "global" || known.call !== inner) return null;
     for (const at of [known.spec.urlArg, known.spec.initArg]) {
       if (at === null || !named(at)) return null;
       const d = (await this.declsOf(inner.arguments[at]))[0];
       if (d !== fn.parameters[at] || (await this.assignmentsOf(d)).length > 0) return null;
     }
-    return known;
+    // The helper's own default takes the place of one further in: what it passes on is then never missing.
+    const initDefault = fn.parameters[known.spec.initArg].initializer;
+    return initDefault ? { ...known, initDefault } : known;
   }
 
-  async onlyPassedOn(fn, passing) {
+  async onlyPassedOn(fn, reading) {
     const ts = this.ts;
     const calls = [];
     walkNodes(ts, ts.bodyOf(fn), (n) => {
@@ -4265,9 +4280,9 @@ class RoutesAnalyzer {
     for (const inner of calls) {
       // A guard that leaves before it says when the helper runs, not what it sends.
       if (this.enclosingFunction(inner) !== fn || this.conditionsAbove(inner, fn, false).length > 0) continue;
-      const known = await this.passedOn(inner, fn, passing);
+      const known = await this.passedOn(inner, fn, reading);
       if (!known) continue;
-      for (const other of calls) if (other !== inner && (await this.requestIn(other, passing))) return null;
+      for (const other of calls) if (other !== inner && (await this.requestIn(other, reading))) return null;
       return known;
     }
     return null;
@@ -5556,9 +5571,8 @@ class RoutesAnalyzer {
         this.initWalk.made.clear();
         uses.holders.push(k);
         if (k.initializer) {
-          const made = await this.initCopy(k.initializer, k, property);
-          const sets = made ? made.sets : [await this.literalMethod(k.initializer, property)].filter(Boolean);
-          use({ holders: made ? made.holders : [], sets: sets.map((set) => ({ ...set, absent: true })) });
+          const made = await this.defaultInit(k.initializer, k, property);
+          use({ holders: made.holders, sets: made.sets.map((set) => ({ ...set, absent: true })) });
         }
         if (ts.isIdentifier(k.name)) use(await this.assignedInit(k, k, property));
         // Whatever `arguments` is handed to may write the init through it.
@@ -5595,10 +5609,36 @@ class RoutesAnalyzer {
   async readInitUseOfCall(call, known, k, spec) {
     const property = spec.kind === "options" ? spec.methodProperty : "method";
     const arg = this.initArgument(call, known.spec, known.verb);
-    const copy = arg && (await this.initCopy(arg, k, property));
-    if (copy) return (await this.requestsFixedUrl(call, known.spec, known.verb)) ? null : copy;
+    // A helper's own default is the init wherever the client gives that helper none.
+    const fallback = known.initDefault && (await this.defaultInit(known.initDefault, k, property));
+    const names = fallback && fallback.holders.length + fallback.sets.length > 0;
+    const none = !arg || this.isUndefined(arg);
+    const copy = !none && (await this.initCopy(arg, k, property));
+    if (copy) {
+      if (await this.requestsFixedUrl(call, known.spec, known.verb)) return null;
+      if (!names || k.initializer || !(await this.mayGiveNone(arg, k))) return copy;
+      return { holders: [...copy.holders, ...fallback.holders], sets: [...copy.sets, ...fallback.sets.map((set) => ({ ...set, absent: true }))] };
+    }
+    // `send(...arguments)` gives the helper what the client was given.
+    if (names && this.forwardsArguments(call)) return { holders: fallback.holders, sets: fallback.sets.map((set) => ({ ...set, absent: true })) };
     if (!(await this.requestsOwnUrl(call, known, k, spec))) return null;
-    return this.newInit(call, known, arg, k, property);
+    return names && none ? fallback : this.newInit(call, known, arg, k, property);
+  }
+
+  forwardsArguments(call) {
+    const [first, second] = call.arguments;
+    return Boolean(first && !second && this.ts.isSpreadElement(first) && this.ts.isIdentifier(first.expression) && first.expression.text === "arguments");
+  }
+
+  // What a parameter's default puts in the init `k`, as initCopy answers.
+  async defaultInit(expr, k, property) {
+    const made = await this.initCopy(expr, k, property);
+    return made || { holders: [], sets: [await this.literalMethod(expr, property)].filter(Boolean) };
+  }
+
+  isUndefined(expr) {
+    const e = unwrap(this.ts, expr);
+    return this.ts.isIdentifier(e) && e.text === "undefined" && !this.isBound(e);
   }
 
   // Whether a call requests the URL the client `spec` is given, after its base path or a prefix no text gives, with at
