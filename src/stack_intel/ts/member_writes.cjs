@@ -213,7 +213,7 @@ class MemberWrites {
       if (answer === undefined) this.forget(0);
     }
     if (answer && met) this.forget(mark);
-    if (answer || this.cuts === cuts) this.answer(node, question, answer);
+    if (answer || this.cuts === cuts) this.settle(node, question, answer);
     else {
       if (!this.unsure.has(node)) this.unsure.set(node, new Set());
       this.unsure.get(node).add(question);
@@ -221,13 +221,13 @@ class MemberWrites {
     }
     // With nothing left being read, no "no" rests on an answer still to come.
     if (this.depth === 0) {
-      for (const [each, asked] of this.unsureOrder) this.answer(each, asked, false);
+      for (const [each, asked] of this.unsureOrder) this.settle(each, asked, false);
       this.forget(0);
     }
     return answer;
   }
 
-  answer(node, question, value) {
+  settle(node, question, value) {
     if (!this.answers.has(node)) this.answers.set(node, new Map());
     this.answers.get(node).set(question, value);
   }
