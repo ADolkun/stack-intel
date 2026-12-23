@@ -315,7 +315,7 @@ class RoutesAnalyzer {
     this.replacedInput = null; // replacementInput(), found on first use
     this.fetchAnswers = { any: new Map(), fixed: new Map() }; // expression -> fetchIn
     this.returnTests = new Map(); // return value -> testsAbove it in its function
-    this.inputAt = new Map(); // a request a replacement makes -> replacedInput, where only part of its URL is passed on
+    this.inputAt = new Map(); // a request a replacement makes, of whose URL only part is passed on -> the parameters that hold the input
     this.openClientNames = new Set(); // clientNames that no private method client alone accounts for
     this.forwarders = new Map(); // private method -> its call sites, or null
     this.fieldProofs = new Map(); // field declaration -> provenField result
@@ -3117,7 +3117,11 @@ class RoutesAnalyzer {
     if (!url) return false;
     if (await this.isPassedOn(url, this.replacedInput)) return true;
     // `input.startsWith("/") ? `/base${input}` : input`: the branch that only passes the input on says nothing.
-    this.inputAt.set(call, this.replacedInput);
+    const held = new Set();
+    for (const params of this.replacedInput.values()) {
+      for (const param of params) if (ts.isIdentifier(param.name) && (await this.isPassedOn(param.name, this.replacedInput))) held.add(param);
+    }
+    this.inputAt.set(call, held);
     return false;
   }
 
@@ -3214,13 +3218,16 @@ class RoutesAnalyzer {
     // The parameter or variable a binding takes its part of.
     let root = d;
     while (ts.isBindingElement(root)) root = root.parent.parent;
-    if (ts.isParameter(root)) return Boolean(input.get(root.parent)?.has(root));
-    if (!ts.isVariableDeclaration(root) || !isInside(root, input) || !ts.isIdentifier(d.name)) return false;
-    // An empty string, `null` or `undefined` it starts with is not a URL.
-    const values = [root.initializer, ...(await this.assignmentsOf(d)).map((write) => write.value)];
+    const given = ts.isParameter(root);
+    if (given ? !input.get(root.parent)?.has(root) : !ts.isVariableDeclaration(root) || !isInside(root, input)) return false;
+    if (!ts.isIdentifier(d.name)) return given;
+    // A `URL` given another path is another value.
+    if ((await this.writeOf(e, "pathname")) || (await this.writeOf(e, "href"))) return false;
+    // All it is assigned is the input too. An empty string, `null` or `undefined` it starts with is not a URL.
+    const values = [given ? undefined : root.initializer, ...(await this.assignmentsOf(d)).map((write) => write.value)];
     const held = values.filter((value) => value !== undefined && !(value && this.givesNothing(value)));
     for (const value of held) if (!value || !(await passed(value))) return false;
-    return held.length > 0;
+    return given || held.length > 0;
   }
 
   // Whether a function `call` gives the input to returns nothing else, as `urlOf(input)` does.
@@ -4024,7 +4031,7 @@ class RoutesAnalyzer {
     // A configured client given an absolute URL of another host requests another service.
     const ownUrls = CLIENT_KINDS.includes(info.kind) && info.kind !== "global";
     const input = this.inputAt.get(node);
-    const isInput = (parts) => parts.length === 1 && Boolean(parts[0].param && input?.get(parts[0].param.parent)?.has(parts[0].param));
+    const isInput = (parts) => parts.length === 1 && Boolean(input?.has(parts[0].param));
     for (const v of variants.filter((v) => !startsWithPath(v.parts) && !(ownUrls && isAbsoluteUrl(v.parts) && !LOOPBACK_URL_RE.test(v.parts[0].text)) && !isInput(v.parts))) {
       const first = v.parts[0];
       let reason = "url_not_path";

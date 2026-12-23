@@ -2087,8 +2087,30 @@ PATCHED_FETCH = {
     "called-method": "class Tracker { install() { window.fetch = (i: any, n?: any) => this.send(i, n); } private send(i: any, n: any) { return orig(i, n); } }",
     "inner-function": "window.fetch = (input: any, init?: any) => { const go = (to: any) => orig(to, init); return go(input); };",
     "clone": "window.fetch = (input: any, init?: any) => orig(input.clone(), init);",
+    "parameter-normalized": 'window.fetch = (input: any, init?: any) => { if (typeof input !== "string") input = input.url; return orig(input, init); };',
+    "url-query": 'window.fetch = (input: any) => { const u = new URL(input); u.searchParams.set("t", "1"); return orig(u); };',
     "mixed": 'window.fetch = (input: string) => orig(input.startsWith("/") ? `/base${input}` : input);',
 }
+
+
+# Replacements that change their input before passing it on: the request they make is reported.
+REWRITTEN_INPUT = {
+    "parameter": 'window.fetch = (input: any) => { input = "/proxy" + input; return orig(input); };',
+    "parameter-in-a-branch": 'window.fetch = (input: string) => { if (input.startsWith("/")) input = "/base" + input; return orig(input); };',
+    "compound": 'window.fetch = (input: string) => { input += "/x"; return orig(input); };',
+    "helper-parameter": 'function send(u: string) { u = "/proxy" + u; return orig(u); }\nwindow.fetch = (input: string) => send(input);',
+    "variable": 'window.fetch = (input: string) => { let url = input; url = "/proxy" + url; return orig(url); };',
+    "url-pathname": 'window.fetch = (input: any) => { const u = new URL(input); u.pathname = "/proxy" + u.pathname; return orig(u); };',
+    "url-pathname-let": 'window.fetch = (input: any) => { let u: URL; u = new URL(input); u.pathname = "/proxy" + u.pathname; return orig(u.toString()); };',
+    "url-href": 'window.fetch = (input: any) => { const u = new URL(input); u.href = "/proxy"; return orig(u); };',
+}
+
+
+@pytest.mark.parametrize("line", REWRITTEN_INPUT.values(), ids=REWRITTEN_INPUT)
+def test_a_replacement_that_changes_its_input_is_reported(scan_tree, line: str) -> None:
+    tree = {"tsconfig.json": TSCONFIG, "app/patch.ts": f"{_ORIG}{line}\nexport {{}};\n"}
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC,)))
+    assert [p.message for p in scan.problems if p.is_diagnostic] != []
 
 
 @pytest.fixture(scope="module")
