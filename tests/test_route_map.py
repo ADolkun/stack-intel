@@ -4303,6 +4303,10 @@ def test_a_spread_that_changes_the_method_is_not_the_callers(scan_tree, body: st
 # client does to the init it hands over counts, whether or not `fetch` is configured. (head, body, methods.)
 _SEND_ON = "const send = (url, options) => fetch(url, options);\n"
 _AS_CALLED = ("GET", "POST", "PUT")
+_RETRIED = (
+    "async function send(u, o) { const r = await fetch(u, o); if (r.status === 401) return again(u, o); return r; }\n"
+    "const again = (u, o) => send(u, o);\n"
+)
 HELPER_SENDS = {
     "a-method-of-its-own": (_SEND_ON, "return send(url, { ...init, method: 'PUT' });", _PUT_STAYS),
     "a-write-on-a-copy": (
@@ -4368,6 +4372,25 @@ HELPER_SENDS = {
         "async function send(url, options) { const r = await fetch(url, options); "
         "if (r.status === 429) return send(url, options); return r; }\n",
         "return send(url, { method: 'PUT' });",
+        _PUT_STAYS,
+    ),
+    # Two that call each other, as a retry through a second one, in either order of asking.
+    "asked-after-the-one-that-calls-it-back": (
+        _RETRIED,
+        "await again(url, init); return send(url, { ...init, method: 'PUT' });",
+        _PUT_STAYS,
+    ),
+    "asked-before-the-one-that-calls-it-back": (
+        _RETRIED,
+        "await send(url, init); return again(url, { ...init, method: 'PUT' });",
+        _PUT_STAYS,
+    ),
+    # Three that all call each other, one passing on by the call it returns, which leaves its others unread.
+    "asked-after-one-whose-circle-was-not-read": (
+        "async function first(u, o) { await fetch(u, o); await second(u, o); await first(u, o); return third(u, o); }\n"
+        "async function second(u, o) { await second(u, o); await fetch(u, o); await first(u, o); }\n"
+        "async function third(u, o) { await first(u, o); await fetch(u, o); }\n",
+        "await first(url, init); await second(url, init); return third(url, { ...init, method: 'PUT' });",
         _PUT_STAYS,
     ),
     "a-helper-of-an-awaiting-helper": (
@@ -4450,6 +4473,100 @@ def test_each_helper_that_passes_a_request_on_is_read_once(
 
     # Each helper passes on to the one before, which the client calls too, against each sending the request itself.
     assert_child_costs_like(written("hard", "h{}"), written("easy", "fetch"), scan, max_ratio=2.5)
+
+
+# A helper's own default init, as a default of the client's own: (module, methods for a GET, a POST and a PUT caller).
+_DEFAULTING = "const send = (url, options = { method: 'PUT' }) => fetch(url, options);\n"
+_AWAITING_DEFAULT = (
+    "async function send(url, options = { method: 'PUT' }) { const r = await fetch(url, options); return r; }\n"
+)
+_HANDS_ON = "export const api = (url, init) => send(url, init);"
+_SENDS_NONE = "export const api = (url, init) => send(url);"
+HELPER_DEFAULTS = {
+    "none-given": (_DEFAULTING + _SENDS_NONE, _PUT_STAYS),
+    "the-init-handed-on": (_DEFAULTING + _HANDS_ON, ("UNKNOWN", "POST", "PUT")),
+    "undefined-given": (_DEFAULTING + "export const api = (url, init) => send(url, undefined);", _PUT_STAYS),
+    "the-init-or-undefined": (
+        _DEFAULTING + "export const api = (url, init) => send(url, init || undefined);",
+        ("UNKNOWN", "POST", "PUT"),
+    ),
+    "arguments-passed-on": (
+        _DEFAULTING + "export function api(url, init) { return send(...arguments); }",
+        ("UNKNOWN", "POST", "PUT"),
+    ),
+    "an-awaiting-helper": (_AWAITING_DEFAULT + _SENDS_NONE, _PUT_STAYS),
+    "through-another-helper": (
+        _DEFAULTING + "const outer = (u, o) => send(u, o);\nexport const api = (url, init) => outer(url);",
+        _PUT_STAYS,
+    ),
+    "the-outer-default-first": (
+        _DEFAULTING + "const outer = (u, o = {}) => send(u, o);\nexport const api = (url, init) => outer(url);",
+        ("GET", "UNKNOWN", "UNKNOWN"),
+    ),
+    "behind-the-clients-own": (_DEFAULTING + "export const api = (url, init = {}) => send(url, init);", _AS_CALLED),
+    "an-init-of-the-clients": (
+        _DEFAULTING + "export const api = (url, init) => send(url, { headers: {} });",
+        ("GET", "UNKNOWN", "UNKNOWN"),
+    ),
+    "without-a-method-handed-on": ("const send = (u, o = {}) => fetch(u, o);\n" + _HANDS_ON, _AS_CALLED),
+    "without-a-method-none-given": (
+        "const send = (u, o = {}) => fetch(u, o);\n" + _SENDS_NONE,
+        ("GET", "UNKNOWN", "UNKNOWN"),
+    ),
+}
+
+
+@pytest.mark.parametrize("fetch", [True, False], ids=["fetch-configured", "client-only"])
+@pytest.mark.parametrize(("module", "methods"), HELPER_DEFAULTS.values(), ids=HELPER_DEFAULTS)
+def test_a_helpers_default_init_counts_as_the_clients_would(scan_tree, module: str, methods, fetch: bool) -> None:
+    assert _wrapper_methods(scan_tree, "call", module, fetch) == methods
+
+
+def _layers_over_a_circle(base: str) -> str:
+    """17 helpers, each passing on to the one before, over ``base``."""
+    layers = "".join(f"const h{i} = (u, i) => h{i - 1}(u, i);\n" for i in range(1, 18))
+    return base + layers + _wrapper_module("".join(f"h{i}(url, init); " for i in range(17, 0, -1)))
+
+
+def _calling_one_another(count: int, *, later_only: bool = False) -> str:
+    helpers = ""
+    for i in range(count):
+        called = "".join(f"f{j}(u, o); " for j in range(i + 1 if later_only else 0, count) if j != i)
+        helpers += f"function f{i}(u, o) {{ {called}}}\n"
+    return helpers + _wrapper_module("".join(f"f{i}(url, init); " for i in range(count)) + "return fetch(url, init);")
+
+
+HELPER_CIRCLES = {
+    # A helper that calls itself and makes a second request is read again by no layer above it.
+    "layers-over-one": (
+        _layers_over_a_circle("const h0 = (u, i) => { if (u) return h0(u, i); fetch('/x'); return fetch(u, i); };\n"),
+        _layers_over_a_circle("const h0 = (u, i) => fetch(u, i);\n"),
+    ),
+    # Each order is one way through, against no circle to go round.
+    "all-one-another": (_calling_one_another(7), _calling_one_another(7, later_only=True)),
+    # The first helper of each question keeps its answer, against one asked again by every call to it.
+    "many-that-all-call-one-another": (_calling_one_another(24), _calling_one_another(24, later_only=True)),
+}
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize(("hard", "easy"), HELPER_CIRCLES.values(), ids=HELPER_CIRCLES)
+def test_helpers_in_a_circle_are_not_read_in_every_order(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, hard: str, easy: str
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    frontend = replace(JS_FRONTEND, clients=(FETCH_SPEC, client))
+
+    def written(name: str, module: str) -> Path:
+        write_tree(tmp_path / name, {"lib/api.js": module + "\n"})
+        return tmp_path / name
+
+    def scan(repo: Path) -> None:
+        result = route_map.scan_frontend(repo, frontend, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert not [p for p in result.problems if p.kind == "analysis_failed"]
+
+    assert_child_costs_like(written("hard", hard), written("easy", easy), scan, max_ratio=3.0)
 
 
 # A `var` that a pattern fills at the top of a file, or in a block there, has no function around it.
