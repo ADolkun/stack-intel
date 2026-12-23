@@ -793,8 +793,15 @@ class RoutesAnalyzer {
           else destructured(element.name, value);
         }
       };
+      // What a file imports or exports makes it a module, whose names are its own.
+      const isModuleSyntax = (s) =>
+        ts.isImportDeclaration(s) ||
+        ts.isExportDeclaration(s) ||
+        ts.isExportAssignment(s) ||
+        (ts.isImportEqualsDeclaration(s) && ts.isExternalModuleReference(s.moduleReference)) ||
+        (s.modifiers || []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
       this.eachSource(this.sourcesByPath, (src) => {
-        if (src.isTest) return;
+        if (src.isTest || src.sf.statements.some(isModuleSyntax)) return;
         for (const statement of src.sf.statements) {
           if (statement.flags & ts.NodeFlags.Ambient) continue;
           if (ts.isVariableStatement(statement)) {
