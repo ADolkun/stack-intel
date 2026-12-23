@@ -1905,7 +1905,9 @@ REACHED_FETCH = {
     'global.fetch("/api/x");': [("GET", "/api/x")],
     'class A { f = window.fetch.bind(window); go() { return this.f("/api/x"); } }': [("GET", "/api/x")],
     'class A { static f = fetch; go() { return A.f("/api/x"); } }': [("GET", "/api/x")],
-    'declare const o: object; class A { f = fetch; constructor() { Object.assign(o, o); this.g = 1; } g: number; go() { return this.f("/api/x"); } } class B extends A { h = 1; }': [("GET", "/api/x")],
+    'declare const o: object; class A { f = fetch; constructor() { Object.assign(o, o); this.g = 1; } g: number; go() { return this.f("/api/x"); } } class B extends A { h = 1; }': [
+        ("GET", "/api/x")
+    ],
     'class A { private f: typeof fetch; constructor() { this.f = window.fetch; } go() { return this.f("/api/x"); } }': [
         ("GET", "/api/x")
     ],
@@ -1917,7 +1919,9 @@ REACHED_FETCH = {
     'const f = typeof window !== "undefined" ? window.fetch : null; f!("/api/x");': [("GET", "/api/x")],
     'declare const on: boolean; const f = on && window.fetch; if (f) f("/api/x");': [("GET", "/api/x")],
     'declare const on: boolean; (on && window.fetch.bind(window) || undefined)?.("/api/x");': [("GET", "/api/x")],
-    'let f: typeof fetch; if (typeof window !== "undefined") f = window.fetch.bind(window); f!("/api/x");': [("GET", "/api/x")],
+    'let f: typeof fetch; if (typeof window !== "undefined") f = window.fetch.bind(window); f!("/api/x");': [
+        ("GET", "/api/x")
+    ],
     'declare const on: boolean; const f: any = on ? undefined : null; f?.("/api/x");': [],
     # Code that never requests, or not with `fetch`.
     'function f(ctx: any) { return ctx.fetch("/api/x"); }': [],
@@ -2006,33 +2010,33 @@ def test_a_commonjs_export_of_fetch_is_read(scan_tree) -> None:
 _SENDS = "declare const base: string;\n"
 INJECTED_FETCH_CLIENTS = {
     "call-direct": (
-        {"kind": "call", "export": "api"},
+        ClientSpec(kind="call", module="frontend/lib/api.ts", export="api", url_arg=0),
         "export const api = (path: string, send = fetch) => send(`${base}${path}`);",
         'import { api } from "../lib/api";\napi("/a");',
     ),
     "call-through-call": (
-        {"kind": "call", "export": "api"},
+        ClientSpec(kind="call", module="frontend/lib/api.ts", export="api", url_arg=0),
         "declare const o: { fetch?: typeof fetch };\n"
         "export function api(path: string) { const send = o.fetch ?? fetch; return send.call(globalThis, `${base}${path}`); }",
         'import { api } from "../lib/api";\napi("/a");',
     ),
     "method-direct": (
-        {"kind": "method", "export": "Api", "member": "request"},
+        ClientSpec(kind="method", module="frontend/lib/api.ts", export="Api", member="request", url_arg=0),
         "export class Api { constructor(private send = fetch) {} request(path: string) { return this.send(`${base}${path}`); } }",
         'import { Api } from "../lib/api";\nnew Api().request("/a");',
     ),
     "method-through-call": (
-        {"kind": "method", "export": "Api", "member": "request"},
+        ClientSpec(kind="method", module="frontend/lib/api.ts", export="Api", member="request", url_arg=0),
         "export class Api { constructor(private send = fetch) {} request(path: string) { return this.send.call(globalThis, `${base}${path}`); } }",
         'import { Api } from "../lib/api";\nnew Api().request("/a");',
     ),
     "made-direct": (
-        {"kind": "call", "export": "api"},
+        ClientSpec(kind="call", module="frontend/lib/api.ts", export="api", url_arg=0),
         "function make(send = fetch) { return (path: string) => send(`${base}${path}`); }\nexport const api = make();",
         'import { api } from "../lib/api";\napi("/a");',
     ),
     "made-through-call": (
-        {"kind": "call", "export": "api"},
+        ClientSpec(kind="call", module="frontend/lib/api.ts", export="api", url_arg=0),
         "function make(send = fetch) { return (path: string) => send.call(globalThis, `${base}${path}`); }\nexport const api = make();",
         'import { api } from "../lib/api";\napi("/a");',
     ),
@@ -2041,8 +2045,7 @@ INJECTED_FETCH_CLIENTS = {
 
 @pytest.mark.parametrize("case", INJECTED_FETCH_CLIENTS)
 def test_an_injected_fetch_inside_a_read_client_is_quiet(scan_tree, case: str) -> None:
-    config, module, call = INJECTED_FETCH_CLIENTS[case]
-    client = ClientSpec(module="frontend/lib/api.ts", url_arg=0, **config)
+    client, module, call = INJECTED_FETCH_CLIENTS[case]
     tree = {"tsconfig.json": TSCONFIG, "lib/api.ts": f"{_SENDS}{module}\n", "app/use.ts": f"{call}\nexport {{}};\n"}
     scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
     assert [render(u) for c in scan.calls for u in c["urls"]] == ["/a"]
@@ -2135,14 +2138,24 @@ MADE_TWICE = {
     "both-configured": (("users", "orders"), "", []),
     "one-configured": (("users",), "", ["url_not_static"]),
     "made-elsewhere": (("users", "orders"), 'import { make } from "./made";\nmake("/x")("/c");\n', ["url_not_static"]),
-    "handed-on": (("users", "orders"), 'import { make } from "./made";\nexport const factories = [make];\n', ["url_not_static"]),
+    "handed-on": (
+        ("users", "orders"),
+        'import { make } from "./made";\nexport const factories = [make];\n',
+        ["url_not_static"],
+    ),
 }
 
 
 @pytest.mark.parametrize("case", MADE_TWICE)
 def test_a_maker_of_more_than_its_configured_clients_keeps_the_inner_diagnostic(scan_tree, case: str) -> None:
     configured, other, reasons = MADE_TWICE[case]
-    clients = (FETCH_SPEC, *(ClientSpec(kind="call", module="frontend/lib/made.js", export=name, url_arg=0, init_arg=1) for name in configured))
+    clients = (
+        FETCH_SPEC,
+        *(
+            ClientSpec(kind="call", module="frontend/lib/made.js", export=name, url_arg=0, init_arg=1)
+            for name in configured
+        ),
+    )
     tree = {
         "lib/made.js": _MAKER + 'export const users = make("/users");\nexport const orders = make("/orders");\n',
         "lib/other.js": other or "export {};\n",
@@ -2166,7 +2179,10 @@ AXIOS_USES = {
     'axios.create({ baseURL: "" }).get("/api/a");': ([("GET", "/api/a")], ""),
     'const opts = { timeout: 1 }; axios.create(opts).get("/api/a");': ([("GET", "/api/a")], ""),
     'const opts = { baseURL: "/v2" }; axios.create(opts).get("/a");': ([], "instance_base_unknown"),
-    'const opts: any = { timeout: 1 }; opts.baseURL = "/v2"; axios.create(opts).get("/a");': ([], "instance_base_unknown"),
+    'const opts: any = { timeout: 1 }; opts.baseURL = "/v2"; axios.create(opts).get("/a");': (
+        [],
+        "instance_base_unknown",
+    ),
     'axios.create(pick()).get("/a");': ([], "instance_base_unknown"),
     'axios.create({ baseURL: "/v2" }).get("/a");': ([], "instance_base_unknown"),
     'axios.create({ ...pick() }).get("/a");': ([], "instance_base_unknown"),
@@ -8325,11 +8341,19 @@ URL_HELPERS = {
         "/c",
     ],
     # An argument that is `undefined`, however it gets there, takes the default, so the early return stays.
-    'function u(p, v = "v1") {\n  if (v) return p + "/a";\n  return p;\n}\nconst api = (p, v) => u(p, v);\nfetch(api("/b"));\n': ["/b/a"],
+    'function u(p, v = "v1") {\n  if (v) return p + "/a";\n  return p;\n}\nconst api = (p, v) => u(p, v);\nfetch(api("/b"));\n': [
+        "/b/a"
+    ],
     'function u(p, v = 1) {\n  if (v) return p + "/a";\n  return p;\n}\nfetch(u("/b", undefined));\n': ["/b/a"],
-    'function u(p, v = 1) {\n  if (v) return p + "/a";\n  return p;\n}\nconst api = (p, o) => u(p, o.v);\nfetch(api("/b", { x: 1 }));\n': ["/b/a"],
-    'function u(p, { v = 1 } = {}) {\n  if (v) return p + "/a";\n  return p;\n}\nconst api = (p, v) => u(p, { v });\nfetch(api("/b"));\n': ["/b/a"],
-    'function u(p, { v = 1 } = {}) {\n  if (v) return p + "/a";\n  return p;\n}\nfetch(u("/b", { v: undefined }));\n': ["/b/a"],
+    'function u(p, v = 1) {\n  if (v) return p + "/a";\n  return p;\n}\nconst api = (p, o) => u(p, o.v);\nfetch(api("/b", { x: 1 }));\n': [
+        "/b/a"
+    ],
+    'function u(p, { v = 1 } = {}) {\n  if (v) return p + "/a";\n  return p;\n}\nconst api = (p, v) => u(p, { v });\nfetch(api("/b"));\n': [
+        "/b/a"
+    ],
+    'function u(p, { v = 1 } = {}) {\n  if (v) return p + "/a";\n  return p;\n}\nfetch(u("/b", { v: undefined }));\n': [
+        "/b/a"
+    ],
     'function u(p, v = 0) {\n  if (v) return p + "/a";\n  return p;\n}\nfetch(u("/b", undefined));\n': ["/b"],
     'function u(p, v = 1) {\n  if (v) return p + "/a";\n  return p;\n}\nfetch(u("/b", null));\n': ["/b"],
     'function u(p) {\n  p += (p.includes("?") ? "&" : "?") + "a=1";\n  p += (p.includes("?") ? "&" : "?") + "b=2";\n  return p;\n}\n'
