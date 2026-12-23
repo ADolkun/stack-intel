@@ -2513,6 +2513,10 @@ process.stdin.on("end", async () => {
   const requests = {};
   const errors = {};
   let made;
+  let running;
+  // A case that does not await what it calls.
+  process.on("unhandledRejection", (error) => (errors[running] = String(error)));
+  Object.defineProperty(globalThis, "localStorage", { value: { getItem: () => "t" }, configurable: true });
   const stub = async (url, init) => {
     // As `fetch` normalises a method.
     const method = String(init?.method ?? "GET");
@@ -2522,6 +2526,7 @@ process.stdin.on("end", async () => {
   };
   for (const [id, file] of JSON.parse(input)) {
     made = requests[id] = [];
+    running = id;
     globalThis.fetch = stub;
     try {
       await import(pathToFileURL(file).href);
@@ -2592,22 +2597,17 @@ def _violation(case: Case, requests: set[tuple[str, str]], rows: list[Row], prob
     return None
 
 
-def tree(table: list[Case]) -> dict[str, str]:
+def tree(table: list[Case], library: dict[str, str] = LIBRARY) -> dict[str, str]:
     """The oracle's repository: the library, and one directory per case."""
-    files = dict(LIBRARY)
+    files = dict(library)
     for number, case in enumerate(table):
         files.update({f"cases/c{number}/{name}": text for name, text in case.files.items()})
     return files
 
 
-def run_oracle(root: Path, toolchain: ts_bridge.Toolchain) -> Result:
-    table = cases()
-    assert len({case.name for case in table}) == len(table)
-    repo = git_init(root / "repo")
-    write_tree(repo, tree(table))
-    scan = route_map.scan_frontend(repo, replace(JS_FRONTEND, clients=CLIENTS), toolchain)
-    assert isinstance(scan, route_map.FrontendScan), scan
-
+def run_cases(root: Path, repo: Path, table: list[Case], toolchain: ts_bridge.Toolchain) -> dict:
+    """What the runtime does with each case of ``tree(table)`` written to ``repo``: its ``requests`` and ``errors``,
+    by ``c<number>``."""
     driver = root / "driver.cjs"
     driver.write_text(DRIVER, encoding="utf-8")
     entries = [
@@ -2627,7 +2627,11 @@ def run_oracle(root: Path, toolchain: ts_bridge.Toolchain) -> Result:
         timeout=300,
     )
     assert proc.returncode == 0, proc.stderr
-    ran = json.loads(proc.stdout)
+    return json.loads(proc.stdout)
+
+
+def judge(table: list[Case], calls: list[dict], found: list, ran: dict) -> Result:
+    """Each case's rows and problems, of the scan's ``calls`` and ``found``, against what ``run_cases`` ran."""
 
     def local(path: str) -> tuple[str, str]:
         """``(c7, use.js)`` of ``frontend/cases/c7/use.js``; empty outside the cases."""
@@ -2635,13 +2639,13 @@ def run_oracle(root: Path, toolchain: ts_bridge.Toolchain) -> Result:
         return (parts[2], parts[3]) if parts[1] == "cases" else ("", "")
 
     rows: dict[str, list[Row]] = {}
-    for call in scan.calls:
+    for call in calls:
         key, name = local(call["file"])
         rows.setdefault(key, []).extend(
             Row((name, call["line"]), call["method"], tuple(url["parts"])) for url in call["urls"]
         )
     problems: dict[str, list] = {}
-    for problem in scan.problems:
+    for problem in found:
         key, name = local(problem.file or "frontend/-")
         problems.setdefault(key, []).append(replace(problem, file=name))
 
@@ -2668,6 +2672,16 @@ def run_oracle(root: Path, toolchain: ts_bridge.Toolchain) -> Result:
         )
     methods = {case.name: sorted(row.method for row in rows.get(f"c{n}", [])) for n, case in enumerate(table)}
     return Result(table, violations, shown, errors, requested, methods)
+
+
+def run_oracle(root: Path, toolchain: ts_bridge.Toolchain) -> Result:
+    table = cases()
+    assert len({case.name for case in table}) == len(table)
+    repo = git_init(root / "repo")
+    write_tree(repo, tree(table))
+    scan = route_map.scan_frontend(repo, replace(JS_FRONTEND, clients=CLIENTS), toolchain)
+    assert isinstance(scan, route_map.FrontendScan), scan
+    return judge(table, scan.calls, scan.problems, run_cases(root, repo, table, toolchain))
 
 
 def test_rows_agree_with_the_runtime(
