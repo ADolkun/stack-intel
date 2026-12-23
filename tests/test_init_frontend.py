@@ -1486,6 +1486,67 @@ KEEPING_REPLACEMENTS = {
     "request-beside-an-init": 'window.fetch = (input, init) => orig(new Request(input, init), { credentials: "include" });',
     "request-of-every-argument": "window.fetch = (...args) => orig(new Request(...args));",
     "inner-function": "window.fetch = (input, init) => {\n  const go = (to) => orig(to, init);\n  return go(input);\n};",
+    "let-taken-apart-spread": (
+        "window.fetch = async (...args) => {\n"
+        "  let [resource, config] = args;\n"
+        '  config = { ...config, credentials: "include" };\n'
+        "  return orig(resource, config);\n"
+        "};"
+    ),
+    "let-taken-apart-only-spread": (
+        "window.fetch = async (...args) => {\n"
+        "  let [resource, config] = args;\n"
+        "  return orig(resource, { ...config });\n"
+        "};"
+    ),
+    "var-taken-apart-spread": (
+        "window.fetch = async (...args) => {\n"
+        "  var [resource, config] = args;\n"
+        '  config = { ...config, credentials: "include" };\n'
+        "  return orig(resource, config);\n"
+        "};"
+    ),
+    "let-taken-apart-with-a-default": (
+        "window.fetch = async (...args) => {\n"
+        "  let [resource, config = {}] = args;\n"
+        "  config = { ...config, keepalive: true };\n"
+        "  return orig(resource, config);\n"
+        "};"
+    ),
+    "assigned-by-an-object-pattern": (
+        "window.fetch = (input, init) => {\n"
+        "  let method;\n"
+        "  ({ method } = init || {});\n"
+        "  return orig(input, { ...init, method });\n"
+        "};"
+    ),
+    "assigned-by-a-renaming-pattern": (
+        "window.fetch = (input, init) => {\n"
+        "  let m;\n"
+        '  ({ method: m = "GET" } = init);\n'
+        "  return orig(input, { ...init, method: m });\n"
+        "};"
+    ),
+    "parameter-assigned-again": (
+        "window.fetch = (input, init) => {\n  init = { ...init, keepalive: true };\n  return orig(input, init);\n};"
+    ),
+    "request-of-a-request": (
+        "window.fetch = (input, init) => {\n"
+        "  const req = new Request(input, init);\n"
+        '  return orig(new Request(req, { headers: { a: "1" } }));\n'
+        "};"
+    ),
+    "init-beside-a-request": (
+        "window.fetch = (input, init) => {\n"
+        "  const req = new Request(input, init);\n"
+        '  return orig(req, { headers: { a: "1" } });\n'
+        "};"
+    ),
+    "query-appended": ('window.fetch = (input, init) => orig(input + "?t=1", init);'),
+    "query-appended-in-a-template": ("window.fetch = (input, init) => orig(`${input}?_=${Date.now()}`, init);"),
+    "query-appended-either-way": (
+        'window.fetch = (input, init) => orig(input + (input.includes("?") ? "&" : "?") + "_=1", init);'
+    ),
 }
 # Ones where what is sent is not proven either way: `init` proposes `fetch` and names the replacement.
 UNPROVEN_REPLACEMENTS = {
@@ -1540,6 +1601,167 @@ UNPROVEN_REPLACEMENTS = {
     "request-kept-in-the-url-parameter": (
         "window.fetch = (input, init) => {\n  input = new Request(input, init);\n  return orig(input);\n};"
     ),
+    "method-under-a-test": (
+        "window.fetch = (input, init) => {\n"
+        '  if (init?.method === "GET") return orig(input, { ...init, method: "POST" });\n'
+        "  return orig(input, init);\n"
+        "};"
+    ),
+    "url-rewritten": ('window.fetch = (input, init) => orig(input.replace("/a", "/b"), init);'),
+    "url-chosen": ('window.fetch = (input, init) => orig(input.startsWith("/") ? `/base${input}` : input, init);'),
+    "let-object-rest": (
+        "window.fetch = (input, init) => {\n"
+        "  let { headers, ...rest } = init;\n"
+        "  return orig(input, { ...rest, headers });\n"
+        "};"
+    ),
+    "assigned-by-an-array-pattern": (
+        "window.fetch = async (...args) => {\n"
+        "  let resource, config;\n"
+        "  [resource, config] = args;\n"
+        "  return orig(resource, { ...config });\n"
+        "};"
+    ),
+    "assigned-by-a-rest-pattern": (
+        "window.fetch = (input, init) => {\n"
+        "  let rest, headers;\n"
+        "  ({ headers, ...rest } = init);\n"
+        "  return orig(input, { ...rest, headers });\n"
+        "};"
+    ),
+    "nested-pattern": (
+        "window.fetch = async (...args) => {\n"
+        "  const [resource, { headers, ...rest } = {}] = args;\n"
+        "  return orig(resource, { ...rest, headers });\n"
+        "};"
+    ),
+    "nested-pattern-of-a-let": (
+        "window.fetch = async (...args) => {\n"
+        "  let [resource, { headers, ...rest } = {}] = args;\n"
+        "  return orig(resource, { ...rest, headers });\n"
+        "};"
+    ),
+    "let-assigned-later": (
+        "window.fetch = (input, init) => {\n"
+        "  let options;\n"
+        "  options = { ...init };\n"
+        "  return orig(input, options);\n"
+        "};"
+    ),
+    "let-then-object-assign": (
+        "window.fetch = (input, init) => {\n"
+        "  let options = {};\n"
+        "  Object.assign(options, init);\n"
+        "  return orig(input, options);\n"
+        "};"
+    ),
+    "let-then-for-in": (
+        "window.fetch = (input, init) => {\n"
+        "  let options = {};\n"
+        "  for (const k in init) options[k] = init[k];\n"
+        "  return orig(input, options);\n"
+        "};"
+    ),
+    "spread-of-a-filled-let": (
+        "window.fetch = (input, init) => {\n"
+        "  let extra = {};\n"
+        "  Object.assign(extra, init);\n"
+        "  return orig(input, { ...extra });\n"
+        "};"
+    ),
+    "arguments-copied": (
+        "window.fetch = function () {\n"
+        "  var copy = Array.prototype.slice.call(arguments);\n"
+        "  return orig.apply(this, copy);\n"
+        "};"
+    ),
+    "request-from-a-list": (
+        "window.fetch = (input, init) => {\n"
+        "  const all = [];\n"
+        "  all.push(new Request(input, init));\n"
+        "  return orig(all[0]);\n"
+        "};"
+    ),
+    "request-from-a-function": (
+        "window.fetch = (input, init) => {\n"
+        "  const make = () => new Request(input, init);\n"
+        "  const request = make();\n"
+        "  return orig(request);\n"
+        "};"
+    ),
+    "origin-added": ("window.fetch = (input, init) => orig(location.origin + input, init);"),
+    "method-of-an-unknown": ("window.fetch = (input, init) => orig(input, { ...init, method: window.verb });"),
+    "method-under-an-unknown-spread": (
+        'window.fetch = (input, init) => orig(input, { ...init, method: "PUT", ...window.extra });'
+    ),
+    "method-getter": (
+        "window.fetch = (input, init) => orig(input, { ...init, get method() { return init?.method; } });"
+    ),
+    "init-as-prototype": ("window.fetch = (input, init) => orig(input, { __proto__: init });"),
+    "spread-of-an-unknown": ("window.fetch = (input, init) => orig(input, { ...window.extra });"),
+    "init-rebuilt-and-written-back": (
+        "window.fetch = (input, init) => {\n"
+        "  const method = init?.method;\n"
+        "  init = { headers: init?.headers };\n"
+        "  init.method = method;\n"
+        "  return orig(input, init);\n"
+        "};"
+    ),
+    "method-written-when-undefined": (
+        "window.fetch = (input, init = {}) => {\n"
+        '  if (init.method === undefined) init.method = "GET";\n'
+        "  return orig(input, init);\n"
+        "};"
+    ),
+    "method-recased-under-a-test": (
+        "window.fetch = (input, init = {}) => {\n"
+        '  if (init.method === "post") init.method = "POST";\n'
+        "  return orig(input, init);\n"
+        "};"
+    ),
+    "get-deleted": (
+        "window.fetch = (input, init) => {\n"
+        '  if (init?.method === "GET") delete init.method;\n'
+        "  return orig(input, init);\n"
+        "};"
+    ),
+    "method-forced-to-the-same": (
+        "window.fetch = (input, init) => {\n"
+        '  if (init?.method === "post") return orig(input, { ...init, method: "POST" });\n'
+        "  return orig(input, init);\n"
+        "};"
+    ),
+    "retried-in-a-callback": ("window.fetch = (input, init) => orig(input, init).catch(() => orig(input));"),
+    "literal-filled-later": (
+        "window.fetch = (input, init) => {\n"
+        '  const options = { method: "GET" };\n'
+        "  Object.assign(options, init);\n"
+        "  return orig(input, options);\n"
+        "};"
+    ),
+    "literal-written-later": (
+        "window.fetch = (input, init) => {\n"
+        '  const options = { method: "GET" };\n'
+        "  if (init?.method) options.method = init.method;\n"
+        "  return orig(input, options);\n"
+        "};"
+    ),
+    "written-on-one-of-two": (
+        "window.fetch = (input, init) => {\n"
+        "  const options = window.on ? init : {};\n"
+        '  options.method = "PUT";\n'
+        "  return orig(input, init);\n"
+        "};"
+    ),
+    "written-by-a-helper-under-a-test": (
+        "const force = (o) => {\n"
+        '  if (o.dry) o.method = "PUT";\n'
+        "};\n"
+        "window.fetch = (input, init) => {\n"
+        "  force(init);\n"
+        "  return orig(input, init);\n"
+        "};"
+    ),
 }
 _METHOD = "with another method than its caller gave"
 _DROPPED = "without the method its caller gave"
@@ -1551,11 +1773,6 @@ CHANGING_REPLACEMENTS = {
     "method-of-a-constant": (
         _METHOD,
         'const PUT = "PUT";\nwindow.fetch = (input, init) => orig(input, { ...init, method: PUT });',
-    ),
-    "method-under-a-test": (
-        _METHOD,
-        'window.fetch = (input, init) => {\n  if (init?.method === "GET") return orig(input, { ...init, method: "POST" });\n'
-        "  return orig(input, init);\n};",
     ),
     "on-a-copy": (
         _METHOD,
@@ -1621,6 +1838,8 @@ CHANGING_REPLACEMENTS = {
         f"window.fetch = function (input, init) {{\n  return orig.apply(this, [input, {_PUT}]);\n}};",
     ),
     "init-dropped": (_DROPPED, "window.fetch = (input, init) => orig(input);"),
+    "init-undefined": (_DROPPED, "window.fetch = (input, init) => orig(input, undefined);"),
+    "init-null": (_DROPPED, "window.fetch = (input, init) => orig(input, null);"),
     "new-init": (_DROPPED, "window.fetch = (input, init) => orig(input, { headers: init?.headers });"),
     "empty-init": (_DROPPED, "window.fetch = (input, init) => orig(input, {});"),
     "method-deleted": (
@@ -1631,10 +1850,14 @@ CHANGING_REPLACEMENTS = {
     "dropped-by-apply": (_DROPPED, "window.fetch = function (input) {\n  return orig.apply(this, [input]);\n};"),
     "installed-under-a-test": (_DROPPED, "if (window.on) {\n  window.fetch = (input, init) => orig(input);\n}"),
     "url-prefixed": (_URL, 'window.fetch = (input, init) => orig("/proxy" + input, init);'),
-    "url-rewritten": (_URL, 'window.fetch = (input, init) => orig(input.replace("/a", "/b"), init);'),
-    "url-chosen": (
+    "url-suffixed": (_URL, 'window.fetch = (input, init) => orig(input + "/json", init);'),
+    "url-prefixed-by-a-constant": (
         _URL,
-        'window.fetch = (input, init) => orig(input.startsWith("/") ? `/base${input}` : input, init);',
+        'const API = "/api";\nwindow.fetch = (input, init) => orig(API + input, init);',
+    ),
+    "url-prefixed-after-an-unknown": (
+        _URL,
+        "window.fetch = (input, init) => orig(`${window.base}/api${input}`, init);",
     ),
     "also-called": (
         "",
@@ -1685,6 +1908,8 @@ _BESIDE = {
     "another-method": f"window.fetch = (input, init) => orig(input, {_PUT});",
     "no-init": "window.fetch = (input, init) => orig(input);",
     "another-url": 'window.fetch = (input, init) => orig("/proxy" + input, init);',
+    "url-not-read": "window.fetch = (input, init) => {\n  const all = [new Request(input, init)];\n  return orig(all[0]);\n};",
+    "url-maybe-changed": 'window.fetch = (input, init) => orig(input.replace("/a", "/b"), init);',
 }
 _NOT_THROUGH_FETCH = {
     "an-instance": f'{_AXIOS}export const items = () => http.get("/items");\n',
@@ -1722,6 +1947,44 @@ def test_a_wrapper_of_fetch_goes_through_the_replacement(with_toolchain: Path) -
     row = clients(_patched_repo(with_toolchain / "unproven", _BESIDE["unproven"], api))
     assert isinstance(row.finding, Proven), row.lines
     assert note_texts(row) == (f"web/src/patch.js:2{_MAY_CHANGE}",)
+
+
+def test_what_a_replaced_fetch_requests_does_not_hide_a_call_that_is_not_read(with_toolchain: Path) -> None:
+    api = 'export const items = () => fetch("/items");\nexport const more = () => fetch(window.next);\n'
+    row = clients(_patched_repo(with_toolchain / "repo", _BESIDE["url-not-read"], api))
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert "web/src/api.js:2" in row.finding.reason
+
+
+_EXPORTING = "(url, init) => fetch(url, init);\n"
+
+
+def _exporting_clients(repo: Path, api: str) -> Row:
+    use = 'const { api } = require("./api");\nexport const items = () => api("/items");\n'
+    files = {"web/package.json": PACKAGE, "web/src/api.js": api, "web/src/use.js": use}
+    return clients(committed_repo(repo, {**BACKEND_FILES, **files}))
+
+
+@pytest.mark.parametrize("target", ["exports.api", "module.exports.api"])
+def test_a_wrapper_exported_from_a_commonjs_file_is_a_call_client(with_toolchain: Path, target: str) -> None:
+    row = _exporting_clients(with_toolchain / "repo", f"{target} = {_EXPORTING}")
+    assert row.finding == Proven((replace(APIFETCH_CLIENT, module="web/src/api.js", export="api"),)), row.lines
+
+
+@pytest.mark.parametrize(
+    "api",
+    [
+        pytest.param(f"exports.api = {_EXPORTING}exports.api = {_EXPORTING}", id="exported twice"),
+        pytest.param(f"if (window.on) exports.api = {_EXPORTING}", id="exported under a test"),
+        pytest.param(f'exports["api"] = {_EXPORTING}', id="exported by a key"),
+        pytest.param(f"exports.default = {_EXPORTING}", id="the default export"),
+        pytest.param(f"export {{}};\nexports.api = {_EXPORTING}", id="in a module with import syntax"),
+    ],
+)
+def test_a_commonjs_export_no_client_config_names_stops_the_proposal(with_toolchain: Path, api: str) -> None:
+    row = _exporting_clients(with_toolchain / "repo", api)
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert any("which a client config cannot name" in line for line in row.lines), row.lines
 
 
 def request_json(init: str, *, params: str = "url, options", before: str = "") -> str:
