@@ -4016,17 +4016,22 @@ class RoutesAnalyzer {
     const access = c && c.parent;
     if (!access) return null;
     if (ts.isVariableDeclaration(access) && access.initializer === c.node && ts.isObjectBindingPattern(access.name)) {
-      const takes = (element) => {
-        const key = element.dotDotDotToken ? null : nameText(ts, element.propertyName || element.name);
-        return key === null || isRequestMember(key);
-      };
-      return access.name.elements.some(takes) ? "request" : "setup";
+      return this.takesRequestMember(access.name) ? "request" : "setup";
     }
     if (!(ts.isPropertyAccessExpression(access) || ts.isElementAccessExpression(access)) || access.expression !== c.node) {
       return null;
     }
     const name = await this.requestMember(access);
     return name === null || (name === UNREAD_MEMBER && this.isSetupAccess(access)) ? "setup" : "request";
+  }
+
+  // Whether an object pattern takes a request member, or may: by the rest of the object or a key that cannot be read.
+  takesRequestMember(pattern) {
+    const ts = this.ts;
+    return pattern.elements.some((element) => {
+      const key = element.dotDotDotToken ? null : nameText(ts, element.propertyName || element.name);
+      return key === null || isRequestMember(key);
+    });
   }
 
   // Whether the member an unreadable key names is only set up: written, deleted, or read into what is written to the
@@ -6443,6 +6448,12 @@ class RoutesAnalyzer {
       if (packaged && (this.ts.isVariableDeclaration(node) || this.ts.isBindingElement(node)) && this.ts.isIdentifier(node.name)) {
         const from = node.initializer && unwrap(this.ts, node.initializer);
         if (this.packageSpecOf(node) || (from && this.ts.isIdentifier(from) && packaged.has(from.text))) packaged.add(node.name.text);
+      }
+      // `const { post } = require("axios")`: no name holds the instance, so no reference to one says it.
+      if (packaged && this.ts.isVariableDeclaration(node) && node.initializer && this.ts.isObjectBindingPattern(node.name)) {
+        const from = this.requiredModule(unwrap(this.ts, node.initializer));
+        const spec = this.packageClients.find((each) => each.package === from && each.export === "default");
+        if (spec && this.takesRequestMember(node.name)) this.addUnresolved(src, node, spec.label, "client_reference_not_called");
       }
       const name = this.referenceName(node);
       if (name === null || this.handledRefs.has(name) || !this.isValueReference(node)) return;

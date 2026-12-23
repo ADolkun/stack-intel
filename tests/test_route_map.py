@@ -9776,3 +9776,24 @@ def test_a_rewritten_member_of_an_instance_is_no_row(scan_tree, module: str) -> 
     assert not [c for c in scan.calls if c["file"] == "frontend/app/use.js"]
     said = [p.message for p in scan.problems if p.file == "frontend/app/use.js"]
     assert len(said) == 1 and "(client_not_resolved)" in said[0], scan.problems
+
+
+# A request member taken apart from `require()` of a package instance, and what takes none. (use, how often it is said)
+REQUIRED_MEMBERS = {
+    'const { post } = require("axios");\npost("/x");': 1,
+    'const { get: read, put } = require("axios");\nread("/x");': 1,
+    'const { defaults, ...rest } = require("axios");\nrest.get("/x");': 1,
+    'const { ["post"]: send } = require("axios");\nsend("/x");': 1,
+    'const { AxiosError, isAxiosError, defaults } = require("axios");': 0,
+    'const { post } = require("./own.js");\npost("/x");': 0,
+}
+
+
+@pytest.mark.parametrize(("use", "said"), REQUIRED_MEMBERS.items(), ids=range(len(REQUIRED_MEMBERS)))
+def test_a_request_member_taken_from_a_required_instance_is_reported(scan_tree, use: str, said: int) -> None:
+    spec = ClientSpec(kind="instance", package="axios", export="default", base_path="")
+    tree = {"app/own.js": "exports.post = (u) => u;\n", "app/use.js": use + "\n"}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
+    assert not scan.calls
+    messages = [p.message for p in scan.problems]
+    assert len(messages) == said and all(f"({NOT_CALLED})" in m for m in messages), scan.problems
