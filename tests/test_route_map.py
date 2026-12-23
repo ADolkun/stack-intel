@@ -1637,7 +1637,6 @@ def test_instance_request_with_an_unreadable_method_is_unknown_and_reported(inst
 
 def test_instance_calls_that_cannot_be_read_are_diagnostics_not_rows(instances: Scan) -> None:
     for snippet, kind in [
-        ("const absolute", "unresolved_frontend_path"),
         ("const hole", "unresolved_frontend_path"),
         ("const rawOptions", "unparsed_frontend_callsite"),
         ("const spread", "unparsed_frontend_callsite"),
@@ -1860,8 +1859,8 @@ def test_patching_an_instance_by_a_key_is_quiet(scan_tree, line: str) -> None:
     assert scan.calls == [] and scan.problems == []
 
 
-# The built-in `fetch` reached other than as `fetch(…)`, outside any client: the rows of a two-file tree. A name that may
-# only sometimes hold it, and `fetch` handed to other code, give none.
+# The built-in `fetch` reached other than as `fetch(…)`, outside any client: the rows of a tree whose two `lib` files
+# hand it on. What never requests, or requests another service, gives nothing.
 REACHED_FETCH = {
     'window.fetch("/api/x");': [("GET", "/api/x")],
     'window?.fetch("/api/x");': [("GET", "/api/x")],
@@ -1886,8 +1885,100 @@ REACHED_FETCH = {
     'const env = { ASSETS: { fetch: (url: string) => url } }; env.ASSETS.fetch("/api/x");': [],
     'const fetch = (url: string) => url; fetch("/api/x");': [],
     'import send from "node-fetch"; send("/api/x");': [],
-    'let send = fetch; send("/api/x");': [],
-    '(globalThis.custom ?? fetch)("/api/x");': [],
+    'globalThis.window.fetch("/api/x");': [("GET", "/api/x")],
+    'fetch.apply(null, ["/api/x"]);': [("GET", "/api/x")],
+    'window.fetch.apply(window, ["/api/x", { method: "POST" }]);': [("POST", "/api/x")],
+    'import * as F from "../lib/send"; F.send("/api/x");': [("GET", "/api/x")],
+    'import { send } from "../lib/send"; send("/api/x");': [("GET", "/api/x")],
+    'import { send as other } from "../lib/send"; other("/api/x");': [("GET", "/api/x")],
+    'import go from "../lib/send"; go("/api/x");': [("GET", "/api/x")],
+    'global.fetch("/api/x");': [("GET", "/api/x")],
+    '(window.fetch ?? fetch)("/api/x");': [("GET", "/api/x")],
+    'const f = window.fetch && window.fetch.bind(window); f("/api/x");': [("GET", "/api/x")],
+    'declare const flag: boolean; (flag ? window.fetch : fetch)("/api/x");': [("GET", "/api/x")],
+    'const f = typeof window !== "undefined" ? window.fetch : undefined; f?.("/api/x");': [("GET", "/api/x")],
+    'const f = typeof window !== "undefined" ? window.fetch : null; f!("/api/x");': [("GET", "/api/x")],
+    'declare const on: boolean; const f = on && window.fetch; if (f) f("/api/x");': [("GET", "/api/x")],
+    'declare const on: boolean; (on && window.fetch.bind(window) || undefined)?.("/api/x");': [("GET", "/api/x")],
+    'declare const on: boolean; const f: any = on ? undefined : null; f?.("/api/x");': [],
+    # Code that never requests, or not with `fetch`.
+    'function f(ctx: any) { return ctx.fetch("/api/x"); }': [],
+    'function f(fetch: (url: string) => void) { fetch("/api/x"); }': [],
+    'export function go() { const fetch = (url: string) => url; return fetch("/api/x"); }': [],
+    "createClient({ fetch }); new Sdk({ fetch: window.fetch.bind(window) });": [],
+    'const server = { fetch(url: string) { return url; } }; server.fetch("/api/x");': [],
+    'const app = new Hono(); app.fetch(new Request("/api/x"));': [],
+    'class A { fetch = (url: string) => url; go() { return this.fetch("/api/x"); } }': [],
+    'function local(send: (url: string) => void) { send("/api/x"); }': [],
+    # Holders the docs list as not followed.
+    'const get = () => fetch; get()("/api/x");': [],
+    '[fetch][0]("/api/x");': [],
+    'const o = { get f() { return fetch; } }; o.f("/api/x");': [],
+    'const g = typeof window !== "undefined" ? window : globalThis; g.fetch("/api/x");': [],
+    'fetch.apply(null, ["https://example.com/x"]);': [],
+    'const f = pick() ? fetch : other; f("https://example.com/x");': [],
+}
+
+# What is called may be `fetch` or something else: said, with no row.
+UNSURE_FETCH = {
+    'declare const flag: boolean, other: any; (flag ? window.fetch : other)("/api/x");': "fetch_uncertain",
+    '(globalThis.custom ?? fetch)("/api/x");': "fetch_uncertain",
+    'declare const o: any; const f = o.fetch ?? fetch; f("/api/x");': "fetch_uncertain",
+    'const f = typeof window !== "undefined" ? window.fetch : require("node-fetch"); f("/api/x");': "fetch_uncertain",
+    'let send = fetch; if (pick()) send = other; send("/api/x");': "fetch_uncertain",
+    'function get(f = fetch) { return f("/api/x"); }': "fetch_uncertain",
+    'const { fetch: f = fetch } = pick(); f("/api/x");': "fetch_uncertain",
+    'const deps = { fetch }; deps.fetch = pick(); deps.fetch("/api/x");': "fetch_uncertain",
+    'class A { constructor(private f = fetch) {} go() { return this.f("/api/x"); } }': "fetch_uncertain",
+    'function go(deps = { fetch }) { return deps.fetch("/api/x"); }': "fetch_uncertain",
+    'function go({ deps = { fetch } }) { return deps.fetch("/api/x"); }': "fetch_uncertain",
+    'declare const o: object; const { fetch: f } = { fetch: globalThis.fetch, ...o }; f("/api/x");': "fetch_uncertain",
+    'declare const o: object; const deps = { fetch, ...o }; deps.fetch("/api/x");': "fetch_uncertain",
+    'declare const k: string; const deps = { fetch, [k]: 1 }; deps.fetch("/api/x");': "fetch_uncertain",
+    'class A { f = fetch; constructor(o: object) { Object.assign(this, o); } go() { return this.f("/api/x"); } }': "fetch_uncertain",
+    'class A { [k: string]: any; f = fetch; constructor(o: any) { for (const k in o) this[k] = o[k]; } go() { return this.f("/api/x"); } }': "fetch_uncertain",
+    'class A { f = fetch; go() { return this.f("/api/x"); } } const a = new A(); a.f = pick();': "fetch_uncertain",
+    'class A { f = fetch; go() { return this.f("/api/x"); } } class B extends A { f = pick(); }': "fetch_uncertain",
+    'class A { f = fetch; go() { return this.f("/api/x"); } } class B extends A {} class C extends B { constructor() { super(); this.f = pick(); } }': "fetch_uncertain",
+    'let send = fetch; send("/api/x");': "fetch_uncertain",
+    'var send = window.fetch; send("/api/x");': "fetch_uncertain",
+    'import * as F from "../lib/send"; const { send } = F; send("/api/x");': "fetch_uncertain",
+    'export async function go() { const { send } = await import("../lib/send"); send("/api/x"); }': "fetch_uncertain",
+    'import { deps } from "../lib/send"; deps.fetch("/api/x");': "fetch_uncertain",
+    'const deps = { fetch }; deps.fetch("/api/x");': "fetch_uncertain",
+    'const deps = { get: window.fetch }; deps.get("/api/x");': "fetch_uncertain",
+    'const deps = { got: window["fetch"] }; deps.got("/api/x");': "fetch_uncertain",
+    'interface D { fetch: typeof fetch } const deps: D = { fetch }; deps.fetch("/api/x");': "fetch_uncertain",
+    'const deps: { got: typeof fetch } = { got: window.fetch }; deps.got("/api/x");': "fetch_uncertain",
+    'declare const options: object; const deps = { ...options, fetch }; deps.fetch("/api/x");': "fetch_uncertain",
+    'class A { f = window.fetch.bind(window); go() { return this.f("/api/x"); } }': "fetch_uncertain",
+    'class A { static f = fetch; go() { return A.f("/api/x"); } }': "fetch_uncertain",
+    'declare const o: object; class A { f = fetch; constructor() { Object.assign(o, o); this.g = 1; } g: number; go() { return this.f("/api/x"); } } class B extends A { h = 1; }': "fetch_uncertain",
+    'class A { private f: typeof fetch; constructor() { this.f = window.fetch; } go() { return this.f("/api/x"); } }': "fetch_uncertain",
+    '(window.fetch ?? poly)("/api/x");': "fetch_uncertain",
+    '(globalThis.fetch || poly)("/api/x");': "fetch_uncertain",
+    'let f: typeof fetch; if (typeof window !== "undefined") f = window.fetch.bind(window); f!("/api/x");': "fetch_uncertain",
+    # What holds `fetch` without being a const of it.
+    'let { fetch: f } = window; f("/api/x");': "fetch_uncertain",
+    'const { fetch: f = pick() } = window; f("/api/x");': "fetch_uncertain",
+    'const box = { deps: { fetch } }; box.deps.fetch("/api/x");': "fetch_uncertain",
+    'let deps = { fetch }; function configure(d: any) { deps = d; } deps.fetch("/api/x");': "fetch_uncertain",
+    'declare function createContext<T>(v: T): { v: T }; declare function useContext<T>(c: { v: T }): T; const api = useContext(createContext({ fetch })); api.fetch("/api/x");': "fetch_uncertain",
+    'const deps = { fetch }; deps.fetch = pick(); const { fetch: f } = deps; f("/api/x");': "fetch_uncertain",
+    'const go = (d = { fetch }) => { const x = d; return x.fetch("/api/x"); };': "fetch_uncertain",
+    'declare function merge<T>(a: T, b: any): T; merge({ fetch }, pick()).fetch("/api/x");': "fetch_uncertain",
+    'function make(d = { fetch }) { return d; } make({ fetch: pick() }).fetch("/api/x");': "fetch_uncertain",
+    'class A { f = fetch; go() { return this.f("/api/x"); } } const a = new A(); (a as any).f = pick();': "fetch_uncertain",
+    'class Api { private deps = { fetch }; constructor(o: any) { this.deps = o; } load() { return this.deps.fetch("/api/x"); } }': "fetch_uncertain",
+    'class Api { constructor(private deps = { fetch }) {} load() { return this.deps.fetch("/api/x"); } }': "fetch_uncertain",
+    # A guard with something else to call after it.
+    'declare const other: any; const native = typeof window !== "undefined" ? window.fetch : undefined; const f = native ?? other; f("/api/x");': "fetch_uncertain",
+    'declare const other: any; ((typeof window !== "undefined" ? window.fetch : undefined) ?? other)("/api/x");': "fetch_uncertain",
+    'declare const other: any, on: boolean; (on && fetch || other)("/api/x");': "fetch_uncertain",
+    'declare const other: any, on: boolean; const deps = { fetch: on ? fetch : null }; (deps.fetch || other)("/api/x");': "fetch_uncertain",
+    # Nothing where it is called writes `fetch`.
+    'declare const other: any; const native = typeof window !== "undefined" ? window.fetch : undefined; (native ?? other)("/api/x");': "fetch_uncertain",
+    "declare const a: [string]; fetch.apply(null, a);": "spread_arguments",
 }
 
 
@@ -1897,9 +1988,10 @@ def reached_fetch(scan_tree) -> Scan:
     tree = {
         "tsconfig.json": TSCONFIG,
         "lib/held.ts": "export const held = window.fetch.bind(window);\n",
+        "lib/send.ts": "export const send = fetch;\nexport const deps = { fetch };\nexport default window.fetch.bind(window);\n",
         **{
             f"app/use{n}.ts": f'import {{ held }} from "../lib/held";\n{line}\nexport {{}};\n'
-            for n, line in enumerate(REACHED_FETCH)
+            for n, line in enumerate([*REACHED_FETCH, *UNSURE_FETCH])
         },
     }
     return scan_tree(tree, parse_config(config).require_frontend())
@@ -1912,6 +2004,371 @@ def test_fetch_reached_another_way_is_a_row_outside_a_client(reached_fetch: Scan
         REACHED_FETCH[line]
     )
     assert [p.message for p in reached_fetch.problems if p.file == file] == []
+
+
+@pytest.mark.parametrize("line", UNSURE_FETCH)
+def test_a_call_of_what_may_be_fetch_is_said(reached_fetch: Scan, line: str) -> None:
+    file = f"frontend/app/use{len(REACHED_FETCH) + list(UNSURE_FETCH).index(line)}.ts"
+    assert [c for c in reached_fetch.calls if c["file"] == file] == []
+    [problem] = [p for p in reached_fetch.problems if p.file == file]
+    assert f"({UNSURE_FETCH[line]})" in problem.message
+
+
+def test_a_commonjs_export_of_fetch_is_said(scan_tree) -> None:
+    tree = {
+        "lib/added.js": "exports.send = fetch;\n",
+        "lib/whole.js": "module.exports = { send: window.fetch.bind(window) };\n",
+        "app/use.js": 'const added = require("../lib/added");\nadded.send("/a");\n'
+        'const { send } = require("../lib/added");\nsend("/b");\nrequire("../lib/whole").send("/c");\n',
+    }
+    scan = scan_tree(tree, replace(FRONTEND, tsconfig=None, clients=(FETCH_SPEC,)))
+    assert scan.calls == []
+    assert [p.message.count("(fetch_uncertain)") for p in scan.problems] == [1, 1, 1]
+
+
+# `const w = w.window`, here or through two files, ends the reading of what a global object is.
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"app/w.ts": 'const w: any = w.window;\nw.fetch("/x");\n'},
+        {
+            "app/a.ts": 'import { b } from "./b";\nexport const a: any = b.window;\na.fetch("/x");\n',
+            "app/b.ts": 'import { a } from "./a";\nexport const b: any = a.window;\nb.fetch("/y");\n',
+        },
+    ],
+    ids=["one-file", "two-files"],
+)
+def test_a_const_that_is_a_member_of_itself_loses_no_row(scan_tree, files: dict[str, str]) -> None:
+    tree = {"tsconfig.json": TSCONFIG, **files, "app/use.ts": 'fetch("/api/x");\n'}
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC,)))
+    assert [render(u) for c in scan.calls for u in c["urls"]] == ["/api/x"]
+
+
+# Clients that send through an injected fetch: (config, client module, call). The URL is not the client's parameter
+# alone, so the request inside is not the client's own by its URL.
+_SENDS = "declare const base: string;\n"
+INJECTED_FETCH_CLIENTS = {
+    "call-direct": (
+        ClientSpec(kind="call", module="frontend/lib/api.ts", export="api", url_arg=0),
+        "export const api = (path: string, send = fetch) => send(`${base}${path}`);",
+        'import { api } from "../lib/api";\napi("/a");',
+    ),
+    "call-through-call": (
+        ClientSpec(kind="call", module="frontend/lib/api.ts", export="api", url_arg=0),
+        "declare const o: { fetch?: typeof fetch };\n"
+        "export function api(path: string) { const send = o.fetch ?? fetch; return send.call(globalThis, `${base}${path}`); }",
+        'import { api } from "../lib/api";\napi("/a");',
+    ),
+    "method-direct": (
+        ClientSpec(kind="method", module="frontend/lib/api.ts", export="Api", member="request", url_arg=0),
+        "export class Api { constructor(private send = fetch) {} request(path: string) { return this.send(`${base}${path}`); } }",
+        'import { Api } from "../lib/api";\nnew Api().request("/a");',
+    ),
+    "method-through-call": (
+        ClientSpec(kind="method", module="frontend/lib/api.ts", export="Api", member="request", url_arg=0),
+        "export class Api { constructor(private send = fetch) {} request(path: string) { return this.send.call(globalThis, `${base}${path}`); } }",
+        'import { Api } from "../lib/api";\nnew Api().request("/a");',
+    ),
+    "made-direct": (
+        ClientSpec(kind="call", module="frontend/lib/api.ts", export="api", url_arg=0),
+        "function make(send = fetch) { return (path: string) => send(`${base}${path}`); }\nexport const api = make();",
+        'import { api } from "../lib/api";\napi("/a");',
+    ),
+    "made-through-call": (
+        ClientSpec(kind="call", module="frontend/lib/api.ts", export="api", url_arg=0),
+        "function make(send = fetch) { return (path: string) => send.call(globalThis, `${base}${path}`); }\nexport const api = make();",
+        'import { api } from "../lib/api";\napi("/a");',
+    ),
+}
+
+
+@pytest.mark.parametrize("case", INJECTED_FETCH_CLIENTS)
+def test_an_injected_fetch_inside_a_read_client_is_quiet(scan_tree, case: str) -> None:
+    client, module, call = INJECTED_FETCH_CLIENTS[case]
+    tree = {"tsconfig.json": TSCONFIG, "lib/api.ts": f"{_SENDS}{module}\n", "app/use.ts": f"{call}\nexport {{}};\n"}
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [render(u) for c in scan.calls for u in c["urls"]] == ["/a"]
+    assert [p.message for p in scan.problems if p.is_diagnostic] == []
+
+
+# What a configured `call` client at lib/api.ts sends: its body, the rows besides its caller's and the reasons said.
+_OWN = "export const api = async (path: string, send = fetch) => {{ {} }};"
+_APPLIES = "export const api = (path: string) => {{ {} }};"
+CLIENT_SENDS = {
+    "new-url": (_OWN.format("return send(new URL(path, base));"), [], []),
+    "built": (_OWN.format("return send(build(path));"), [], []),
+    "appended": (_OWN.format("let url = base; url += path; return send(url);"), [], []),
+    "assigned": (_OWN.format("let url; url = base + path; return send(url);"), [], []),
+    "another-url": (_OWN.format('await send("/api/refresh"); return send(base + path);'), [], ["fetch_uncertain"]),
+    "another-url-applied": (
+        _OWN.format('await send.apply(globalThis, ["/api/refresh"]); return send(base + path);'),
+        [],
+        ["fetch_uncertain"],
+    ),
+    "apply-own": (_APPLIES.format("const args: [string] = [base + path]; return fetch.apply(window, args);"), [], []),
+    "apply-rest": ("export const api = (...args: [string]) => fetch.apply(window, args);", [], []),
+    "apply-another": (
+        _APPLIES.format('fetch.apply(window, ["/api/refresh"]); return fetch.apply(window, [base + path]);'),
+        ["/api/refresh"],
+        [],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", CLIENT_SENDS)
+def test_only_what_a_client_sends_to_its_url_is_its_own(scan_tree, case: str) -> None:
+    module, rows, reasons = CLIENT_SENDS[case]
+    client = ClientSpec(kind="call", module="frontend/lib/api.ts", export="api", url_arg=0)
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        "lib/api.ts": f"{_SENDS}declare function build(path: string): string;\n{module}\n",
+        "app/use.ts": 'import { api } from "../lib/api";\napi("/a");\n',
+    }
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
+    assert sorted(render(u) for c in scan.calls for u in c["urls"]) == sorted(["/a", *rows])
+    said = [p.message for p in scan.problems if p.is_diagnostic]
+    assert len(said) == len(reasons) and all(f"({r})" in m for r, m in zip(reasons, said, strict=True)), said
+
+
+# Each helper calls the next one twice with what it was given.
+def test_a_long_chain_of_helpers_that_pass_input_on_is_read(scan_tree, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ts_bridge, "ROUTES_TIMEOUT_S", 60)
+    helpers = "".join(f"function h{n}(u: any): any {{ return u.ok ? h{n + 1}(u) : h{n + 1}(u); }}\n" for n in range(40))
+    patch = f"{_ORIG}{helpers}function h40(u: any) {{ return u; }}\nwindow.fetch = (input: any) => orig(h0(input));\n"
+    scan = scan_tree({"tsconfig.json": TSCONFIG, "app/patch.ts": patch}, replace(FRONTEND, clients=(FETCH_SPEC,)))
+    assert scan.calls == [] and scan.problems == []
+
+
+# The other branch is another service's URL: nothing is left to say, so neither is the method.
+def test_a_replacement_with_nothing_to_say_says_no_method(scan_tree) -> None:
+    line = 'declare const n: any; window.fetch = (i: string) => orig(i.startsWith("/api") ? `https://x.io${i}` : i, n);'
+    tree = {"tsconfig.json": TSCONFIG, "app/patch.ts": f"{_ORIG}{line}\nexport {{}};\n"}
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC,)))
+    assert scan.calls == [] and scan.problems == []
+
+
+# A function assigned to the global `fetch`, and what it passes its own arguments to: nothing, since those URLs are
+# read where `fetch` is called.
+_ORIG = "const orig = window.fetch;\n"
+PATCHED_FETCH = {
+    "arrow": "window.fetch = async (...args) => { const [resource, config] = args; return orig(resource, config); };",
+    "named": "async function patched(input: any, init?: any) { return orig(input, init); }\nwindow.fetch = patched;",
+    "const": "const mine = (input: any, init?: any) => orig.apply(window, [input, init]);\nwindow.fetch = mine;",
+    "url-of-request": 'window.fetch = (input: any, init?: any) => { const url = typeof input === "string" ? input : input.url; return orig(url, init); };',
+    "instance-of": "window.fetch = (input: any, init?: any) => orig(input instanceof Request ? input.url : String(input), init);",
+    "new-request": "window.fetch = (input: any, init?: any) => { const request = new Request(input, init); return orig(request); };",
+    "arguments": "window.fetch = function () { return orig.apply(this, arguments); };",
+    "arguments-at": "window.fetch = function () { return orig.call(this, arguments[0], arguments[1]); };",
+    "spread": "window.fetch = async function (...args) { return await orig.apply(this, args); };",
+    "nested": "window.fetch = (input, init) => new Promise((done) => setTimeout(() => done(orig(input, init)), 0));",
+    "normalised": "window.fetch = (input: any, init?: any) => { if (input instanceof URL) input = input.toString(); return orig(input, init); };",
+    "by-name": "window.fetch = (input: any, init?: any) => fetch(input, init);",
+    "define-property": 'Object.defineProperty(window, "fetch", { configurable: true, value: (input: any, init?: any) => orig(input, init) });',
+    "define-getter": 'const mine = (input: any) => orig(input);\nObject.defineProperty(window, "fetch", { get() { return mine; } });',
+    "define-properties": "Object.defineProperties(window, { fetch: { value: (input: any) => orig(input) } });",
+    "object-assign": "Object.assign(window, { fetch: (input: any) => orig(input) });",
+    "reflect-set": 'Reflect.set(window, "fetch", (input: any) => orig(input));',
+    "factory": "function make() { return (input: any, init?: any) => orig(input, init); }\nwindow.fetch = make();",
+    "wrapped": "window.fetch = trace((input: any, init?: any) => orig(input, init));",
+    "method": "class Tracker { install() { window.fetch = this.handle.bind(this); } handle(input: any, init?: any) { return orig(input, init); } }",
+    "as-any": "(window as any).fetch = (input: any, init?: any) => orig(input, init);",
+    "node-global": "global.fetch = (input: any, init?: any) => orig(input, init);",
+    "plain-name": "fetch = (input: any) => orig(input);",
+    "assigned-let": 'window.fetch = async (input: any, init?: any) => { let url: string; if (typeof input === "string") url = input; else url = input.url; return orig(url, init); };',
+    "placeholder-let": 'window.fetch = async (input: any, init?: any) => { let url = ""; if (typeof input === "string") { url = input; } else { url = input.url; } return orig(url, init); };',
+    "local-helper": 'function urlOf(input: any) { if (typeof input === "string") return input; if (input instanceof URL) return input.toString(); return input.url; }\nwindow.fetch = (input: any, init?: any) => orig(urlOf(input), init);',
+    "called-helper": "function send(input: any, init?: any) { return orig(input, init); }\nwindow.fetch = (input: any, init?: any) => send(input, init);",
+    "called-helper-chain": "const send = (input: any) => orig(input);\nconst retry = (input: any) => send(input).catch(() => send(input));\nwindow.fetch = (input: any) => retry(input);",
+    "called-method": "class Tracker { install() { window.fetch = (i: any, n?: any) => this.send(i, n); } private send(i: any, n: any) { return orig(i, n); } }",
+    "inner-function": "window.fetch = (input: any, init?: any) => { const go = (to: any) => orig(to, init); return go(input); };",
+    "clone": "window.fetch = (input: any, init?: any) => orig(input.clone(), init);",
+    "parameter-normalized": 'window.fetch = (input: any, init?: any) => { if (typeof input !== "string") input = input.url; return orig(input, init); };',
+    "url-query": 'window.fetch = (input: any) => { const u = new URL(input); u.searchParams.set("t", "1"); return orig(u); };',
+    "mixed": 'window.fetch = (input: string) => orig(input.startsWith("/") ? `/base${input}` : input);',
+}
+
+
+# Replacements that change their input before passing it on: the request they make is reported.
+REWRITTEN_INPUT = {
+    "parameter": 'window.fetch = (input: any) => { input = "/proxy" + input; return orig(input); };',
+    "parameter-in-a-branch": 'window.fetch = (input: string) => { if (input.startsWith("/")) input = "/base" + input; return orig(input); };',
+    "compound": 'window.fetch = (input: string) => { input += "/x"; return orig(input); };',
+    "helper-parameter": 'function send(u: string) { u = "/proxy" + u; return orig(u); }\nwindow.fetch = (input: string) => send(input);',
+    "variable": 'window.fetch = (input: string) => { let url = input; url = "/proxy" + url; return orig(url); };',
+    "url-pathname": 'window.fetch = (input: any) => { const u = new URL(input); u.pathname = "/proxy" + u.pathname; return orig(u); };',
+    "url-pathname-let": 'window.fetch = (input: any) => { let u: URL; u = new URL(input); u.pathname = "/proxy" + u.pathname; return orig(u.toString()); };',
+    "url-href": 'window.fetch = (input: any) => { const u = new URL(input); u.href = "/proxy"; return orig(u); };',
+}
+
+
+@pytest.mark.parametrize("line", REWRITTEN_INPUT.values(), ids=REWRITTEN_INPUT)
+def test_a_replacement_that_changes_its_input_is_reported(scan_tree, line: str) -> None:
+    tree = {"tsconfig.json": TSCONFIG, "app/patch.ts": f"{_ORIG}{line}\nexport {{}};\n"}
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC,)))
+    assert [p.message for p in scan.problems if p.is_diagnostic] != []
+
+
+@pytest.fixture(scope="module")
+def patched_fetch(scan_tree) -> Scan:
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        **{f"app/patch{n}.ts": f"{_ORIG}{line}\nexport {{}};\n" for n, line in enumerate(PATCHED_FETCH.values())},
+        "app/side.ts": _ORIG
+        + 'window.fetch = (input: any) => { orig("/api/log"); return orig(input); };\nfetch("/api/a");\nexport {};\n',
+        "app/prefixed.ts": _ORIG + 'window.fetch = (input: any) => orig("/proxy" + input);\nexport {};\n',
+        # A helper that others call, or that gives the input a prefix, makes requests of its own.
+        "app/shared.ts": _ORIG
+        + 'function send(to: any) { return orig(to); }\nwindow.fetch = (input: any) => send(input);\nsend("/api/b");\nexport {};\n',
+        "app/rewrites.ts": _ORIG
+        + 'const urlOf = (input: string) => "/proxy" + input;\nwindow.fetch = (input: any) => orig(urlOf(input));\nexport {};\n',
+    }
+    return scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC,)))
+
+
+@pytest.mark.parametrize("name", PATCHED_FETCH)
+def test_what_a_fetch_replacement_passes_on_is_quiet(patched_fetch: Scan, name: str) -> None:
+    file = f"frontend/app/patch{list(PATCHED_FETCH).index(name)}.ts"
+    rows = [render(u) for c in patched_fetch.calls if c["file"] == file for u in c["urls"]]
+    assert rows == (["/base{unknown:input}"] if name == "mixed" else [])
+    assert [p.message for p in patched_fetch.problems if p.file == file] == []
+
+
+def test_what_a_fetch_replacement_requests_itself_is_a_call(patched_fetch: Scan) -> None:
+    rows = {
+        f: [render(u) for c in patched_fetch.calls if c["file"] == f for u in c["urls"]]
+        for f in ("frontend/app/side.ts", "frontend/app/prefixed.ts")
+    }
+    assert rows == {
+        "frontend/app/side.ts": ["/api/log", "/api/a"],
+        "frontend/app/prefixed.ts": ["/proxy{unknown:input}"],
+    }
+    assert [p.message for p in patched_fetch.problems if p.file == "frontend/app/side.ts"] == []
+    said = [p.message for p in patched_fetch.problems if p.is_diagnostic and p.file == "frontend/app/shared.ts"]
+    assert len(said) == 1 and "(url_not_static): orig(to)" in said[0]
+    assert [c["urls"] != [] for c in patched_fetch.calls if c["file"] == "frontend/app/rewrites.ts"] == [True]
+
+
+# Two clients of one maker, and what else uses the maker: the inner request is quiet only where every use of the maker
+# is a configured client, since it is the only sign of a call of any other.
+_MAKER = "export function make(base) {\n  return (url, init) => fetch(base + url, init);\n}\n"
+MADE_TWICE = {
+    "both-configured": (("users", "orders"), "", []),
+    "one-configured": (("users",), "", ["url_not_static"]),
+    "made-elsewhere": (("users", "orders"), 'import { make } from "./made";\nmake("/x")("/c");\n', ["url_not_static"]),
+    "handed-on": (
+        ("users", "orders"),
+        'import { make } from "./made";\nexport const factories = [make];\n',
+        ["url_not_static"],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", MADE_TWICE)
+def test_a_maker_of_more_than_its_configured_clients_keeps_the_inner_diagnostic(scan_tree, case: str) -> None:
+    configured, other, reasons = MADE_TWICE[case]
+    clients = (
+        FETCH_SPEC,
+        *(
+            ClientSpec(kind="call", module="frontend/lib/made.js", export=name, url_arg=0, init_arg=1)
+            for name in configured
+        ),
+    )
+    tree = {
+        "lib/made.js": _MAKER + 'export const users = make("/users");\nexport const orders = make("/orders");\n',
+        "lib/other.js": other or "export {};\n",
+        "app/use.js": 'import { users, orders } from "../lib/made";\nusers("/a");\norders("/b");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=clients))
+    rows = [render(u) for c in scan.calls if c["file"] == "frontend/app/use.js" for u in c["urls"]]
+    assert rows == [f"/{name}/{'a' if name == 'users' else 'b'}" for name in configured]
+    said = [p.message for p in scan.problems if p.is_diagnostic and p.file == "frontend/lib/made.js"]
+    assert [any(f"({reason})" in message for reason in reasons) for message in said] == [True] * len(reasons), said
+
+
+# axios as ordinary code spells a request with it: a row, a diagnostic, or nothing where nothing is requested.
+AXIOS_USES = {
+    'axios.postForm("/api/a", {});': ([("POST", "/api/a")], ""),
+    'axios.putForm("/api/a");': ([("PUT", "/api/a")], ""),
+    'axios.patchForm("/api/a");': ([("PATCH", "/api/a")], ""),
+    'axios.create().get("/api/a");': ([("GET", "/api/a")], ""),
+    'axios.create({ timeout: 1 }).post("/api/a");': ([("POST", "/api/a")], ""),
+    'axios.create(undefined).get("/api/a");': ([("GET", "/api/a")], ""),
+    'axios.create({ baseURL: "" }).get("/api/a");': ([("GET", "/api/a")], ""),
+    'const opts = { timeout: 1 }; axios.create(opts).get("/api/a");': ([("GET", "/api/a")], ""),
+    'const opts = { baseURL: "/v2" }; axios.create(opts).get("/a");': ([], "instance_base_unknown"),
+    'const opts: any = { timeout: 1 }; opts.baseURL = "/v2"; axios.create(opts).get("/a");': (
+        [],
+        "instance_base_unknown",
+    ),
+    'axios.create(pick()).get("/a");': ([], "instance_base_unknown"),
+    'axios.create({ baseURL: "/v2" }).get("/a");': ([], "instance_base_unknown"),
+    'axios.create({ ...pick() }).get("/a");': ([], "instance_base_unknown"),
+    'axios.get("https://x.io/b"); request("https://x.io/b"); made("https://x.io/b");': ([], ""),
+    'request("/api/a");': ([("GET", "/api/a")], ""),
+    'made("/a");': ([("GET", "/v1/a")], ""),
+    'const API = "http://localhost:8000"; axios.get(`${API}/api/items`);': ([], "url_not_path"),
+    'request("http://127.0.0.1/a");': ([], "url_not_path"),
+    'made("http://0.0.0.0:3000/a");': ([], "url_not_path"),
+    'axios.get("https://[::1]:8443/a");': ([], "url_not_path"),
+    'declare const port: number; axios.get("http://localhost:" + port + "/a");': ([], "url_not_path"),
+    'axios.get("https://localhost.example.com/a"); request("https://user@example.com/a");': ([], ""),
+    "axios.interceptors.request.use((c) => c);": ([], ""),
+    'request("/api/a"); axios[pick()] = () => 1; axios.get("/api/b");': ([("GET", "/api/a"), ("GET", "/api/b")], ""),
+}
+_AXIOS_HEAD = (
+    'import axios from "axios";\nimport { request } from "../lib/api";\nimport { api as made } from "../lib/made";\n'
+)
+
+
+# The member of an instance made where it is used is no reference to a client that goes by its name.
+@pytest.mark.parametrize("member", ['axios.create().get("/api/a");', 'axios.create().request({ url: "/api/a" });'])
+def test_a_client_named_like_an_instance_member_is_not_referenced_by_it(scan_tree, member: str) -> None:
+    tree = {
+        "package.json": '{ "dependencies": { "axios": "1" } }\n',
+        "lib/api.js": "export const get = (url) => fetch(url);\nexport const request = (url) => fetch(url);\n",
+        "app/use.js": f'import axios from "axios";\n{member}\n',
+    }
+    clients = (
+        FETCH_SPEC,
+        ClientSpec(kind="instance", package="axios", export="default"),
+        *(ClientSpec(kind="call", module="frontend/lib/api.js", export=name, url_arg=0) for name in ("get", "request")),
+    )
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=clients))
+    assert [render(u) for c in scan.calls if c["file"] == "frontend/app/use.js" for u in c["urls"]] == ["/api/a"]
+    assert [p.message for p in scan.problems if p.is_diagnostic] == []
+
+
+@pytest.fixture(
+    scope="module", params=['{ "dependencies": { "axios": "1" } }\n', "{}\n"], ids=["declared", "undeclared"]
+)
+def axios_uses(request, scan_tree) -> Scan:
+    clients = (
+        FETCH_SPEC,
+        ClientSpec(kind="instance", package="axios", export="default"),
+        ClientSpec(kind="call", module="frontend/lib/api.ts", export="request", url_arg=0),
+        ClientSpec(kind="call", module="frontend/lib/made.ts", export="api", url_arg=0),
+    )
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        "package.json": request.param,
+        "lib/api.ts": "export const request = (url: string) => fetch(url);\n",
+        "lib/made.ts": "function make(base: string) {\n  return (url: string) => fetch(base + url);\n}\n"
+        'export const api = make("/v1");\n',
+        **{f"app/use{n}.ts": f"{_AXIOS_HEAD}{line}\nexport {{}};\n" for n, line in enumerate(AXIOS_USES)},
+    }
+    return scan_tree(tree, replace(FRONTEND, clients=clients))
+
+
+@pytest.mark.parametrize("line", AXIOS_USES)
+def test_axios_as_written_is_a_row_or_is_said(axios_uses: Scan, line: str) -> None:
+    scan = axios_uses
+    rows, reason = AXIOS_USES[line]
+    file = f"frontend/app/use{list(AXIOS_USES).index(line)}.ts"
+    found = [(c["method"], render(u)) for c in scan.calls if c["file"] == file for u in c["urls"]]
+    said = [p.message for p in scan.problems if p.file == file]
+    assert found == rows, said
+    assert [reason in message for message in said] == ([True] if reason else []), said
+    assert [p.message for p in scan.problems if p.file and p.file.startswith("frontend/lib/")] == []
 
 
 # `call` clients with no `base_path` whose own requests add to the URL they are given: `api("/a")` is listed with "/a".
@@ -3184,6 +3641,34 @@ def test_a_fetch_wrapper_called_by_per_endpoint_functions_is_proposed(propose_tr
     scan = propose_tree({"lib/api.ts": EXAMPLE_ONE})
     assert scan.refused_wrappers == ()
     assert scan.wrappers == (route_map.Wrapper("frontend/lib/api.ts", "apiFetch", 0, 1, "GET", "", ("fetch",), 1, 3),)
+
+
+# Wrappers `init` proposes: the URL prefixed by an assignment, and a wrapper named after the method it calls `fetch` by.
+PREFIXING_WRAPPERS = {
+    'export function send(url: string) {\n  url = "/api" + url;\n  return fetch(url);\n}\n': ("send", "/api"),
+    "export function send(url: string) {\n  url = `/api${url}`;\n  return fetch(url);\n}\n": ("send", "/api"),
+    'export function send(url: string) {\n  url = "/v1" + url;\n  url = "/api" + url;\n  return fetch(url);\n}\n': (
+        "send",
+        "/api/v1",
+    ),
+    "export function call(url: string, init?: RequestInit) {\n  return fetch.call(window, url, init);\n}\n": (
+        "call",
+        "",
+    ),
+    "export function apply(url: string, init?: RequestInit) {\n  return window.fetch.call(window, url, init);\n}\n": (
+        "apply",
+        "",
+    ),
+}
+
+
+@pytest.mark.parametrize("source", PREFIXING_WRAPPERS)
+def test_a_wrapper_that_prefixes_by_assignment_or_shares_a_method_name_is_proposed(propose_tree, source: str) -> None:
+    export, base_path = PREFIXING_WRAPPERS[source]
+    call = f'import {{ {export} }} from "../lib/api";\nexport const go = () => {export}("/a");\n'
+    scan = propose_tree({"lib/api.ts": source, "app/use.ts": call})
+    assert scan.refused_wrappers == ()
+    assert [(w.export, w.base_path) for w in scan.wrappers] == [(export, base_path)]
 
 
 def test_an_array_pattern_hole_does_not_lose_the_file_the_wrapper_search_reads(propose_tree) -> None:
@@ -8482,6 +8967,52 @@ def test_an_assignment_that_gives_another_url_is_named(scan_tree, body: str) -> 
     assert "written at frontend/app/use.js:2)" in problem.message
 
 
+# The assignment may be read and only its test undecided, so the message claims no value is unreadable.
+@pytest.mark.parametrize("body", ['if (window.x) p = "/api" + p;', 'p = "/other";'])
+def test_an_assigned_url_is_not_said_to_be_unreadable(scan_tree, body: str) -> None:
+    source = f'function u(p) {{\n  {body}\n  return p;\n}}\nfetch(u("/b"));\n'
+    [problem] = scan_tree({"app/use.js": source}, JS_FRONTEND).kinds("unresolved_frontend_path")
+    assert "assigns again, so what it starts with is not known" in problem.message
+
+
+# Each URL helper and the URLs its calls send.
+URL_HELPERS = {
+    'function u(p, id) {\n  if (id) { p += "/" + id; return p; }\n  return p;\n}\nfetch(u("/b", 7));\nfetch(u("/c"));\n': [
+        "/b/7",
+        "/c",
+    ],
+    'function u(p, id) {\n  if (!id) { return p; }\n  return p + "/" + id;\n}\nfetch(u("/b", 7));\nfetch(u("/c"));\n': [
+        "/b/7",
+        "/c",
+    ],
+    # An argument that is `undefined`, however it gets there, takes the default, so the early return stays.
+    'function u(p, v = "v1") {\n  if (v) return p + "/a";\n  return p;\n}\nconst api = (p, v) => u(p, v);\nfetch(api("/b"));\n': [
+        "/b/a"
+    ],
+    'function u(p, v = 1) {\n  if (v) return p + "/a";\n  return p;\n}\nfetch(u("/b", undefined));\n': ["/b/a"],
+    'function u(p, v = 1) {\n  if (v) return p + "/a";\n  return p;\n}\nconst api = (p, o) => u(p, o.v);\nfetch(api("/b", { x: 1 }));\n': [
+        "/b/a"
+    ],
+    'function u(p, { v = 1 } = {}) {\n  if (v) return p + "/a";\n  return p;\n}\nconst api = (p, v) => u(p, { v });\nfetch(api("/b"));\n': [
+        "/b/a"
+    ],
+    'function u(p, { v = 1 } = {}) {\n  if (v) return p + "/a";\n  return p;\n}\nfetch(u("/b", { v: undefined }));\n': [
+        "/b/a"
+    ],
+    'function u(p, v = 0) {\n  if (v) return p + "/a";\n  return p;\n}\nfetch(u("/b", undefined));\n': ["/b"],
+    'function u(p, v = 1) {\n  if (v) return p + "/a";\n  return p;\n}\nfetch(u("/b", null));\n': ["/b"],
+    'function u(p) {\n  p += (p.includes("?") ? "&" : "?") + "a=1";\n  p += (p.includes("?") ? "&" : "?") + "b=2";\n  return p;\n}\n'
+    'fetch(u("/b"));\n': ["/b?a=1&b=2"],
+}
+
+
+@pytest.mark.parametrize("source", URL_HELPERS)
+def test_a_url_helper_gives_no_url_it_cannot_send(scan_tree, source: str) -> None:
+    scan = scan_tree({"app/use.js": source}, JS_FRONTEND)
+    assert [render(u) for c in scan.calls for u in c["urls"]] == URL_HELPERS[source]
+    assert not scan.problems
+
+
 def test_a_client_that_adds_a_query_to_its_url_makes_its_own_request(scan_tree) -> None:
     body = '  if (init?.params) url += "?" + new URLSearchParams(init.params);\n  return fetch(url, init);'
     tree = {
@@ -8712,7 +9243,21 @@ PACKAGE_WRITES = {
         {"lib/patch.js": _AXIOS + "function patch(o) {\n  o.get = window.send;\n}\npatch(axios);\n"},
         False,
     ),
-    "unreadable-key": ({"lib/patch.js": _AXIOS + "axios[window.key] = window.send;\n"}, False),
+    "unreadable-key": ({"lib/patch.js": _AXIOS + "axios[window.key] = window.send;\n"}, True),
+    "constant-key": ({"lib/patch.js": _AXIOS + 'const M = "get";\naxios[M] = window.send;\n'}, False),
+    "listed-keys": (
+        {"lib/patch.js": _AXIOS + 'for (const m of ["get", "post"]) {\n  axios[m] = window.send;\n}\n'},
+        False,
+    ),
+    "keys-of-each": (
+        {"lib/patch.js": _AXIOS + '["get"].forEach((m) => {\n  axios[m] = window.send;\n});\n'},
+        False,
+    ),
+    "another-constant-key": ({"lib/patch.js": _AXIOS + 'const M = "post";\naxios[M] = window.send;\n'}, True),
+    "other-listed-keys": (
+        {"lib/patch.js": _AXIOS + 'for (const m of ["post", "put"]) {\n  axios[m] = window.send;\n}\n'},
+        True,
+    ),
     "a-property-of-it": ({"lib/patch.js": _AXIOS + "axios.defaults.timeout = 1;\n"}, True),
     "another-package": ({"lib/patch.js": 'import other from "other";\nother.get = window.send;\n'}, True),
 }

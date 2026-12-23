@@ -127,9 +127,13 @@ class MemberWrites {
         if (spares(w)) continue;
         const sources = this.copiedBy(w.at);
         if (sources === null) {
-          if ((await this.evaluated(w.at, name, () => this.a.writeMayName(w.at, name))) && (found = await hit(w))) return found;
+          // A package's own members are replaced only under a key that is read and names one: any other such write
+          // adds a member, or wraps.
+          const named = await this.evaluated(w.at, name, () => this.a.writeNames(w.at, name));
+          if ((named || (named === null && !holder.package)) && (found = await hit(w))) return found;
           continue;
         }
+        if (holder.package) continue;
         for (const source of sources) if (!(await copy(source, via || w)) && (found = await hit(w))) return found;
       }
       if (copied) {
