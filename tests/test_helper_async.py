@@ -705,6 +705,7 @@ _PROMISES_KEPT_ON_PURPOSE = {
         ("member_writes.cjs", "this.fileByMark(this.allArguments())"),
         ("member_writes.cjs", "this.makeMark(base, keys)"),
         ("nav.cjs", "entry.project.program.getCompilerOptions()"),
+        ("routes.cjs", "this.renameEdgesOf(node, src.sf, edges)"),
         ("tsapi.cjs", "snapshot.getProjects()"),
     ]
 }

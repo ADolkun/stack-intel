@@ -49,6 +49,12 @@ const MAX_COPY_HOPS = 8;
 // round the walk's recursion, so it bounds the stack too.
 const MAX_COPY_LINKS = 64;
 const HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"]);
+// Every kind of node that renameEdgesOf or heldAs answers for: they are shown no other.
+const RENAMING_KINDS = [
+  "ImportSpecifier", "ExportSpecifier", "ImportClause", "ExportAssignment", "ImportEqualsDeclaration", "BinaryExpression",
+  "CallExpression", "PropertyAssignment", "ShorthandPropertyAssignment", "PropertyDeclaration", "GetAccessor",
+  "FunctionDeclaration", "ClassDeclaration", "BindingElement", "VariableDeclaration", "Parameter",
+];
 const CLIENT_KINDS = ["call", "options", "instance", "global", "method"];
 // The packages whose instances take a request as `(url, config)` as well as one object.
 const URL_FIRST_PACKAGES = new Set(["axios", "ky"]);
@@ -1213,19 +1219,21 @@ class RoutesAnalyzer {
     const edges = [];
     const holds = this.followsFetch();
     for (const src of this.sources) {
-      await this.guarded(src, () =>
-        walkNodesAsync(this.ts, src.sf, (node) => {
+      // The walk that lists the file's facts lists these too: a second walk of every node costs more than all of this.
+      await this.guarded(src, async () => {
+        for (const node of this.fileFacts(src.sf).renameSites) {
           if (holds) for (const [to, from] of this.heldAs(node, src.sf)) this.addTaker(from, to);
-          return this.renameEdgesOf(node, src.sf, edges);
-        }),
-      );
+          const waited = this.renameEdgesOf(node, src.sf, edges);
+          if (waited) await waited;
+        }
+      });
     }
     return edges;
   }
 
   // Like declarationEdges and variableEdges below, returns a promise only for
   // a node whose edges need the checker: nearly every node of a file has none,
-  // and walkNodesAsync then moves on without waiting.
+  // and the caller then moves on without waiting.
   renameEdgesOf(node, sf, edges) {
     const ts = this.ts;
     // An end that is a variable is given as the identifier that declares or reads it, any other as its text.
@@ -2783,7 +2791,7 @@ class RoutesAnalyzer {
     if (facts !== undefined) return facts;
     const ts = this.ts;
     const K = ts.SyntaxKind;
-    facts = { calls: [], isModule: this.hasModuleSyntax(sf), declaresRequire: false, assignsRequire: false, requireAliases: new Set(), constructions: [], memberWrites: [], ownWrites: [], picked: new Map(), wholeExports: [], exportsUses: 0, exportsPassedOn: false, exportsRejoinedAt: Infinity, bindings: [] };
+    facts = { renameSites: [], calls: [], isModule: this.hasModuleSyntax(sf), declaresRequire: false, assignsRequire: false, requireAliases: new Set(), constructions: [], memberWrites: [], ownWrites: [], picked: new Map(), wholeExports: [], exportsUses: 0, exportsPassedOn: false, exportsRejoinedAt: Infinity, bindings: [] };
     // Reading a name costs a decode, so names are read only where the text can spell one looked for: at its end, or
     // with an escape.
     const loads = sf.text.includes("require");
@@ -2810,7 +2818,9 @@ class RoutesAnalyzer {
         for (const key of this.literalKeys(assignedValue(ts, value))) if (key !== null) facts.ownWrites.push({ member: key, at });
       } else facts.memberWrites.push({ object, member, at, value, ...this.fillOf(at) });
     };
+    const renaming = new Set(RENAMING_KINDS.map((kind) => K[kind]));
     const collect = (node) => {
+      if (renaming.has(node.kind)) facts.renameSites.push(node);
       switch (node.kind) {
         case K.NewExpression:
           facts.constructions.push(node);
