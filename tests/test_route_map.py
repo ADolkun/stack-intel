@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, MINIMAL_CONFIG, git_init, make_repo
 from no_clients_repo import NO_CLIENTS, no_clients_repo
+from scaling_check import assert_child_costs_like
 from test_dependency_resolver import FakeResolver, FakeSources
 
 from stack_intel import cli, include_model, route_map, ts_bridge
@@ -8296,3 +8297,44 @@ def test_a_package_instance_is_read_under_every_name_it_is_given(scan_tree, file
     axios = ClientSpec(kind="instance", package="axios", export="default", base_path="")
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=(axios,)))
     assert _methods_by_path(scan) == {"/api/a": "GET"}
+
+
+def _values_of_each_other(first: str) -> str:
+    """20 names, each a choice between two readings of the one before, the first as `first` writes it."""
+    chain = "".join(f"const x{i} = c ? x{i - 1} : x{i - 1};\n" for i in range(1, 21))
+    return f"const q = {{ method: 'GET' }};\nfetch('/q', q);\nlet x0 = {first};\n{chain}x20.method = 'PUT';\n"
+
+
+def _members_of_members(n: int) -> str:
+    """Each of `n` objects holds, in either of two literals, the member of the one before."""
+    chain = "".join(f"const y{i} = c ? {{ k: y{i - 1}.k }} : {{ k: y{i - 1}.k }};\n" for i in range(1, n + 1))
+    written = f"y{n}.k.method = 'PUT';\nconst q = {{ method: 'GET' }};\nfetch('/q', q);\n"
+    return f"const y0 = c ? {{ k: {{}} }} : {{ k: {{}} }};\n{chain}{written}"
+
+
+# Source that once took time growing faster than itself, and source of the same size that did not.
+GROWING = {
+    "a-value-that-refers-to-itself": (
+        _values_of_each_other("c ? x0 : { method: 'GET' }"),
+        _values_of_each_other("c ? y : { method: 'GET' }"),
+    ),
+    "members-reached-along-two-ways": (_members_of_members(24), _members_of_members(2)),
+}
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize(("hard", "easy"), GROWING.values(), ids=GROWING)
+def test_following_a_value_costs_what_the_program_does(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, hard: str, easy: str
+) -> None:
+    def written(name: str, source: str) -> Path:
+        write_tree(tmp_path / name, {"app.js": source})
+        return tmp_path / name
+
+    def scan(repo: Path) -> None:
+        result = route_map.scan_frontend(repo, JS_FRONTEND, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert not [p for p in result.problems if p.kind == "analysis_failed"]
+        assert "/q" in [render(url) for call in result.calls for url in call["urls"]]
+
+    assert_child_costs_like(written("hard", hard), written("easy", easy), scan, max_ratio=3.0)

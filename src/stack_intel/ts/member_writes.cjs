@@ -44,13 +44,19 @@ function fileUnder(map, key, entry) {
   map.get(key).push(entry);
 }
 
+// One walk of holdersOf: the expressions being read, by their place on its stack, and what each read one gave.
+function newWalk() {
+  return { open: new Map(), stack: [], low: 0, circles: 0, done: new Map(), looped: new Set() };
+}
+
 class MemberWrites {
   constructor(analyzer) {
     this.a = analyzer;
     this.ts = analyzer.ts;
     this.sites = null; // member name, or null for a key the syntax does not give -> its writes, outside test files
     this.byName = new Map(); // member name -> Map of holder -> writes
-    this.holderCache = new WeakMap(); // expression -> holdersOf, for a whole question, not a step of one
+    this.holderCache = new WeakMap(); // expression -> holdersOf, for a question whose walk met a circle
+    this.settled = new WeakMap(); // expression -> holdersOf, where its walk met none
     this.handed = new Map(); // holder -> the parameters calls hand it to
     this.imports = null; // source file -> the files that import or load it
     this.args = new Map(); // source file -> ByKey: the arguments of its calls that may pass what a name holds
@@ -316,48 +322,78 @@ class MemberWrites {
 
   // The holders an expression may stand for, followed through names, imports, members of literals, destructuring,
   // branches, `this` in an object literal's function and `arguments[n]`.
+  //
+  // Each expression is read once in a walk. Values that take their value from each other form a circle, closed as one
+  // group by Tarjan's algorithm: each of its members may hold what any of them does. What was read without meeting a
+  // circle is the same for every question, so it is kept; else only the answer to the question itself is.
   async holdersOf(expr, walk = null) {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     if (ts.isObjectLiteralExpression(e)) return [e];
-    if (walk === null) {
-      if (!this.holderCache.has(e)) this.holderCache.set(e, await this.holdersOf(e, { on: new Set(), done: new Map(), circles: 0 }));
-      return this.holderCache.get(e);
-    }
-    if (walk.done.has(e)) return walk.done.get(e);
-    if (walk.on.has(e)) {
+    const known = this.settled.get(e) || (walk === null ? this.holderCache.get(e) : undefined);
+    if (known !== undefined) return known;
+    if (walk === null) walk = newWalk();
+    const at = walk.open.get(e);
+    if (at !== undefined) {
+      walk.low = Math.min(walk.low, at);
       walk.circles += 1;
-      return [];
+      // Nothing yet where it is still being read, further up.
+      return walk.done.get(e) || [];
     }
-    walk.on.add(e);
+    if (walk.done.has(e)) {
+      if (walk.looped.has(e)) walk.circles += 1;
+      return walk.done.get(e);
+    }
+    const index = walk.stack.length;
+    walk.open.set(e, index);
+    walk.stack.push(e);
+    const outer = walk.low;
+    walk.low = index;
     const circles = walk.circles;
-    const branches = valuesOf(this.ts, e);
-    let out = [];
-    if (branches.length > 1 || branches[0] !== e) {
-      const all = new Set();
-      for (const branch of branches) for (const h of await this.holdersOf(branch, walk)) all.add(h);
-      out = [...all];
-    } else if (e.kind === ts.SyntaxKind.ThisKeyword) {
-      // At the top level of a CommonJS file `this` is its `exports`.
-      out = this.a.thisContainer(e) ? this.literalOfThis(e) : await this.exportsOf(e.getSourceFile(), walk);
-    } else if (ts.isCallExpression(e) || ts.isAwaitExpression(e)) {
-      const module = await this.a.moduleOf(e, 0);
-      if (module) out = await this.exportsOf((await module.declarationNodes())[0], walk);
-      else if (this.isLoad(e)) out = this.packageOf(this.loadedSpecifier(e), null);
-      else if (ts.isAwaitExpression(e)) out = await this.holdersOf(e.expression, walk);
-    } else if (ts.isIdentifier(e)) {
-      out = e.text === "exports" && this.a.isCommonJsName(e) ? await this.exportsOf(e.getSourceFile(), walk) : await this.holdersOfName(e, walk);
-    } else if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
-      out = await this.holdersOfAccess(e, walk);
+    const out = [...new Set(await this.holdersBehind(e, walk))];
+    walk.done.set(e, out);
+    if (walk.low === index) {
+      const group = walk.stack.splice(index);
+      const looped = walk.circles !== circles;
+      for (const node of group) {
+        walk.open.delete(node);
+        // `e` has what flowed back up to it, which a member read before the circle closed may lack.
+        if (node !== e) walk.done.set(node, [...new Set([...walk.done.get(node), ...out])]);
+        if (looped) walk.looped.add(node);
+      }
+      if (!looped) this.settled.set(e, out);
+      else if (index === 0) this.holderCache.set(e, out);
     }
-    walk.on.delete(e);
-    // What a circle cut short holds only on this way to it.
-    if (walk.circles === circles) walk.done.set(e, out);
+    walk.low = Math.min(outer, walk.low);
     return out;
   }
 
+  async holdersBehind(e, walk) {
+    const ts = this.ts;
+    const branches = valuesOf(ts, e);
+    if (branches.length > 1 || branches[0] !== e) {
+      const out = [];
+      for (const branch of branches) out.push(...(await this.holdersOf(branch, walk)));
+      return out;
+    }
+    if (e.kind === ts.SyntaxKind.ThisKeyword) {
+      // At the top level of a CommonJS file `this` is its `exports`.
+      return this.a.thisContainer(e) ? this.literalOfThis(e) : this.exportsOf(e.getSourceFile(), walk);
+    }
+    if (ts.isCallExpression(e) || ts.isAwaitExpression(e)) {
+      const module = await this.a.moduleOf(e, 0);
+      if (module) return this.exportsOf((await module.declarationNodes())[0], walk);
+      if (this.isLoad(e)) return this.packageOf(this.loadedSpecifier(e), null);
+      return ts.isAwaitExpression(e) ? this.holdersOf(e.expression, walk) : [];
+    }
+    if (ts.isIdentifier(e)) {
+      return e.text === "exports" && this.a.isCommonJsName(e) ? this.exportsOf(e.getSourceFile(), walk) : this.holdersOfName(e, walk);
+    }
+    return ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e) ? this.holdersOfAccess(e, walk) : [];
+  }
+
   // A CommonJS module's exports: its file, and what it assigns to `module.exports`. An ES module's cannot be written.
-  async exportsOf(sf, walk = { on: new Set(), done: new Map(), circles: 0 }) {
+  async exportsOf(sf, walk = newWalk()) {
     if (!sf || !this.ts.isSourceFile(sf)) return [];
     const facts = this.a.fileFacts(sf);
     if (facts.exportsUses === 0) return [];
