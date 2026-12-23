@@ -3008,7 +3008,7 @@ class RoutesAnalyzer {
       // A class field also holds what `this.f = v` in its class gives it.
       let cls = d.parent;
       while (cls && !ts.isClassLike(cls)) cls = cls.parent;
-      const name = nameText(ts, ts.isBinaryExpression(d) ? this.memberNameNode(d.left) : d.name);
+      const name = memberNameText(ts, ts.isBinaryExpression(d) ? this.memberNameNode(d.left) : d.name);
       for (const write of cls ? this.fileFacts(cls.getSourceFile()).memberWrites : []) {
         if (write.member === name && write.object.kind === ts.SyntaxKind.ThisKeyword && write.at.pos >= cls.pos && write.at.end <= cls.end) values.push(write.value);
       }
@@ -3321,7 +3321,7 @@ class RoutesAnalyzer {
     const written = this.givenAt(node);
     if (!written?.[1]) return [];
     const [name, value] = written;
-    const text = ts.isExportAssignment(node) ? this.defaultKey(sf.fileName) : name && nameText(ts, name);
+    const text = ts.isExportAssignment(node) ? this.defaultKey(sf.fileName) : name && memberNameText(ts, name);
     if (typeof text !== "string") return [];
     const joins = [K.EqualsToken, K.BarBarEqualsToken, K.QuestionQuestionEqualsToken, K.BarBarToken, K.QuestionQuestionToken, K.AmpersandAmpersandToken, K.CommaToken];
     // Walked with a stack: a generated `a || b || …` nests as deep as it is long, and this runs in the walk for renames.
