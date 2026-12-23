@@ -287,6 +287,11 @@ OPTION_CLIENTS = {
     "optProbe": '  await fetch(options.url, { ...options, method: "HEAD" });\n  return fetch(options.url, options);',
 }
 
+# `options` clients whose `method_property` is `verb`, so the rest of a pattern is read for that name.
+VERB_CLIENTS = {
+    "verbDrop": "  const { verb, ...rest } = options;\n  return fetch(rest.url, rest);",
+    "verbKept": "  const { method, ...rest } = options;\n  return fetch(rest.url, { ...rest, method: rest.verb });",
+}
 LIBRARY = {
     "package.json": "{}\n",
     "lib/request-json.js": ALIAS_REQUEST_JSON + "export default requestJson;\n",
@@ -308,7 +313,7 @@ LIBRARY = {
     },
     **{
         f"lib/{name}.js": f"export {'async ' if name == 'optProbe' else ''}function {name}(options) {{\n{body}\n}}\n"
-        for name, body in OPTION_CLIENTS.items()
+        for name, body in (OPTION_CLIENTS | VERB_CLIENTS).items()
     },
 }
 CLIENTS = (
@@ -346,6 +351,17 @@ CLIENTS = (
             method_property="method",
         )
         for name in OPTION_CLIENTS
+    ),
+    *(
+        ClientSpec(
+            kind="options",
+            module=f"frontend/lib/{name}.js",
+            export=name,
+            options_arg=0,
+            url_property="url",
+            method_property="verb",
+        )
+        for name in VERB_CLIENTS
     ),
     ClientSpec(kind="method", module="frontend/lib/putter.js", export="Putter", member="send", url_arg=0, init_arg=1),
     ClientSpec(kind="instance", module="frontend/lib/putting.js", export="putting", base_path=""),
@@ -999,6 +1015,10 @@ def _client_calls() -> list[Case]:
     for name, (caller, args) in product(OPTION_CLIENTS, (options | body).items()):
         imports = f'import {{ {name} }} from "../../lib/{name}.js";'
         cases.append(_client_call(name, caller, args, imports=imports, callee=name))
+    verbs = {"method": '{ url: "/api/x", verb: "DELETE" }', "none": '{ url: "/api/x" }'}
+    for name, (caller, args) in product(VERB_CLIENTS, verbs.items()):
+        imports = f'import {{ {name} }} from "../../lib/{name}.js";'
+        cases.append(_client_call(name, caller, args, imports=imports, callee=name))
     for name, (caller, args) in product(("putting", "marking"), options.items()):
         imports = f'import {{ {name} }} from "../../lib/{name}.js";'
         cases.append(_client_call(name, caller, args, imports=imports, callee=f"{name}.request"))
@@ -1014,6 +1034,7 @@ UNCHANGED |= {*product(SPREAD_UNCHANGED, ("headers", "method", "none"))}
 UNCHANGED |= {*product(("optPass", "optProbe"), ("method", "none", "body"))}
 UNCHANGED |= {("optSame", "body"), ("optNormal", "body"), ("optDrop", "none"), ("optDrop", "body")}
 UNCHANGED |= {("optBody", "method"), ("optBody", "none"), ("http", "method"), ("http", "none")}
+UNCHANGED |= {("verbKept", "method"), ("verbKept", "none")}
 CLIENT_CALLS = _client_calls()
 
 # `api.js` exports the client in a way that loading it may not leave in place.

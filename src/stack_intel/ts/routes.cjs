@@ -4074,7 +4074,7 @@ class RoutesAnalyzer {
     if (ts.isIdentifier(e)) {
       const d = (await this.declsOf(e))[0];
       if (d === k) return same();
-      const rest = d && this.restOf(d);
+      const rest = d && this.restOf(d, property);
       if (rest) {
         const made = rest.holder === k ? same() : rest.holder.initializer && (await this.initCopy(rest.holder.initializer, k, property, depth + 1, seen));
         if (!made) return null;
@@ -4309,13 +4309,13 @@ class RoutesAnalyzer {
   }
 
   // { holder, takes } of a `...rest` element of an object pattern: the parameter or variable the pattern takes apart,
-  // and the element that takes `method` out of the rest, or has a key that cannot be read, if any. Else null.
-  restOf(element) {
+  // and the element that takes `property` out of the rest, or has a key that cannot be read, if any. Else null.
+  restOf(element, property = "method") {
     const ts = this.ts;
     if (!ts.isBindingElement(element) || !element.dotDotDotToken || !ts.isObjectBindingPattern(element.parent)) return null;
     const holder = element.parent.parent;
     if (!ts.isParameter(holder) && !(ts.isVariableDeclaration(holder) && this.isConstDeclaration(holder))) return null;
-    const takes = element.parent.elements.find((x) => x !== element && [null, "method"].includes(nameText(ts, x.propertyName || x.name)));
+    const takes = element.parent.elements.find((x) => x !== element && [null, property].includes(nameText(ts, x.propertyName || x.name)));
     return { holder, takes: takes || null };
   }
 
@@ -4327,7 +4327,7 @@ class RoutesAnalyzer {
       if ((await this.memberWrites.holdersOf(expr)).includes(k)) return !(await this.mayBeOther(expr, k));
       const id = unwrap(ts, expr);
       const d = ts.isIdentifier(id) ? (await this.declsOf(id))[0] : null;
-      const rest = d && this.restOf(d);
+      const rest = d && this.restOf(d, property);
       if (!rest || rest.takes || depth > MAX_COPY_HOPS) return false;
       return rest.holder === k || Boolean(rest.holder.initializer && (await mayHold(rest.holder.initializer, depth + 1)));
     };
