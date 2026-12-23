@@ -520,6 +520,26 @@ def test_fetch_whose_calls_match_routes_is_kept(with_toolchain: Path) -> None:
     assert row.detail == ("fetch: 1 call, 1 match a route",)
 
 
+@pytest.mark.parametrize(
+    "call",
+    [
+        'window.fetch("/items")',
+        'globalThis.fetch("/items")',
+        'self.fetch("/items")',
+        'window?.fetch("/items")',
+        'fetch.call(null, "/items")',
+        'send("/items")',
+    ],
+)
+def test_fetch_reached_another_way_is_counted(with_toolchain: Path, call: str) -> None:
+    held = "const send = window.fetch.bind(window);\n" if call.startswith("send(") else ""
+    source = f"{held}export const items = () => {call};\n"
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
+    row = clients(repo)
+    assert row.finding == Proven((FETCH_CLIENT,))
+    assert row.detail == ("fetch: 1 call, 1 match a route",)
+
+
 def test_an_instance_with_matching_calls_is_kept_and_a_stray_fetch_dropped(with_toolchain: Path) -> None:
     api = (
         'import axios from "axios";\n\nexport const api = axios.create({ baseURL: "/v1/" });\n\n'

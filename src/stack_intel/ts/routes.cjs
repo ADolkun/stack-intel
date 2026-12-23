@@ -54,6 +54,7 @@ const INSTANCE_REQUEST = "request";
 // The member of an instance that a call names by a key nobody can read: `api[method](url)`. Written as the method it
 // sends, since every reader takes a member's name for that.
 const UNREAD_MEMBER = "unknown";
+const MENTIONS_FETCH = /\bfetch\b/;
 // Methods a client may send beside its request, as a preflight.
 const PROBE_METHODS = new Set(["HEAD", "OPTIONS"]);
 const GLOBAL_BASES = new Set([
@@ -297,6 +298,7 @@ class RoutesAnalyzer {
     this.clientModules = new Set(); // the file names of the configured clients' modules
     this.builderByDecl = new Map(); // declaration node -> exported builder name
     this.clientNames = new Set();
+    this.fetchNames = new Set(); // names that may hold `fetch`, see heldFetchNames
     this.openClientNames = new Set(); // clientNames that no private method client alone accounts for
     this.forwarders = new Map(); // private method -> its call sites, or null
     this.fieldProofs = new Map(); // field declaration -> provenField result
@@ -353,6 +355,7 @@ class RoutesAnalyzer {
     await this.refuseMethodClasses();
     await this.resolveBuilders();
     this.clientNames = await this.aliasNames(this.clientNames);
+    this.fetchNames = await this.heldFetchNames();
     this.openClientNames = await this.aliasNames(this.openClientNames);
     this.builderNames = await this.aliasNames(this.builderNames);
     await this.perFile((src) => this.walkClientCalls(src));
@@ -2652,7 +2655,7 @@ class RoutesAnalyzer {
     const add = (expr, isCallee) => {
       const name = this.calleeName(expr);
       if (!name) return;
-      const anyIdentifier = this.packageClients.length > 0 || (isCallee && this.globalClients.has(name.text));
+      const anyIdentifier = this.packageClients.length > 0 || (isCallee && (this.globalClients.has(name.text) || this.fetchNames.has(name.text)));
       if (this.clientNames.has(name.text) || (anyIdentifier && ts.isIdentifier(unwrap(ts, expr)))) names.add(name);
     };
     for (const call of calls) {
@@ -2701,12 +2704,75 @@ class RoutesAnalyzer {
     let known = member && { spec: member.spec, verb: member.name, nameNode: member.object };
     if (!known) {
       const spec = (await this.clientOf(node.expression)) || (await this.packageClientOf(node.expression));
-      if (!spec) return null;
+      if (!spec) return this.reachedFetch(node);
       const verb = spec !== UNRESOLVED && spec.kind === "instance" ? INSTANCE_REQUEST : null;
       known = { spec, verb, nameNode: this.calleeName(node.expression) };
     }
     if (known.verb !== INSTANCE_REQUEST || known.spec === UNRESOLVED || !(await this.takesUrlFirst(node, known.spec))) return known;
     return { ...known, spec: this.urlFirst(known.spec), verb: null };
+  }
+
+  // The configured `fetch` a call reaches other than as `fetch(…)`: as a global object's member, through `.call`, or by
+  // a const that holds it.
+  async reachedFetch(call) {
+    const ts = this.ts;
+    const spec = this.globalClients.get("fetch");
+    if (!spec) return null;
+    const callee = unwrap(ts, call.expression);
+    const through = ts.isPropertyAccessExpression(callee) && callee.name.text === "call";
+    const target = through ? unwrap(ts, callee.expression) : callee;
+    const name = this.calleeName(target);
+    if (!(name ? this.fetchNames.has(name.text) : MENTIONS_FETCH.test(target.getText())) || !(await this.isFetch(target))) return null;
+    return { spec: through ? this.calledFetch(spec) : spec, verb: null, nameNode: null };
+  }
+
+  // Whether `expr` is the built-in `fetch` and nothing else: the global, a global object's member, bound or not, or a
+  // const that holds one. What only may be is mayBeFetch's, and no row outside a client.
+  async isFetch(expr, met = new Set()) {
+    const ts = this.ts;
+    const e = await this.constValue(expr);
+    if (met.has(e)) return false;
+    met.add(e);
+    if (ts.isCallExpression(e)) {
+      const callee = unwrap(ts, e.expression);
+      return ts.isPropertyAccessExpression(callee) && callee.name.text === "bind" && (await this.isFetch(callee.expression, met));
+    }
+    if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return this.memberNameNode(e)?.text === "fetch" && (await this.isGlobalObject(e.expression));
+    if (!ts.isIdentifier(e)) return false;
+    if (e.text === "fetch" && (await this.isUnshadowed(e))) return true;
+    // `const { fetch: send } = window`
+    const d = (await this.declsOf(e))[0];
+    const holder = d && ts.isBindingElement(d) && !d.initializer && ts.isObjectBindingPattern(d.parent) ? d.parent.parent : null;
+    if (!holder || !this.isConstDeclaration(holder) || !holder.initializer) return false;
+    return nameText(ts, d.propertyName || d.name) === "fetch" && (await this.isGlobalObject(holder.initializer));
+  }
+
+  // The names that may be `fetch`, by syntax alone, so only a call of one is asked about: what a declaration takes from
+  // one, and what that is renamed to. Empty without a configured `fetch`.
+  async heldFetchNames() {
+    const ts = this.ts;
+    const names = new Set();
+    if (!this.globalClients.has("fetch")) return names;
+    names.add("fetch");
+    const given = []; // [name, value]
+    for (const src of this.sources) {
+      if (!MENTIONS_FETCH.test(src.sf.text)) continue;
+      walkNodes(ts, src.sf, (node) => {
+        if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+          if (!ts.isArrowFunction(node.initializer) && !ts.isFunctionExpression(node.initializer)) given.push([node.name.text, node.initializer]);
+        } else if (ts.isBindingElement(node) && ts.isIdentifier(node.name) && node.propertyName && nameText(ts, node.propertyName) === "fetch") names.add(node.name.text);
+      });
+    }
+    const mentions = (value) => {
+      let found = false;
+      walkNodes(ts, value, (node) => void (found ||= ts.isIdentifier(node) && names.has(node.text)));
+      return found;
+    };
+    for (let size = 0; size !== names.size; ) {
+      size = names.size;
+      for (const [name, value] of given) if (!names.has(name) && mentions(value)) names.add(name);
+    }
+    return this.aliasNames(names);
   }
 
   // Whether a call of an instance, or of its `request`, is `(url, config)`, as `ky` and `axios` also take it, and not

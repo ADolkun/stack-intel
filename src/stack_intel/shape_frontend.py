@@ -99,11 +99,12 @@ _BUILT_DIRS = frozenset(
 )
 _MINIFIED = re.compile(r"\.min\.[mc]?js$")
 
-_FETCH = re.compile(r"(?<![\w$.])fetch\s*\(")
+# The global fetch, by its name or as a global object's member, called directly or through `.call`.
+_GLOBAL = r"(?:(?:window|globalThis|self)\s*\??\.\s*)?"
+_FETCH = re.compile(rf"(?<![\w$.]){_GLOBAL}fetch\s*(?:\(|\??\.\s*call\s*\()")
 # The global fetch as the fallback of an injected one (`deps?.fetch ?? fetch`) or a value given to a name
 # (`let impl = fetch`) or a property (`{ fetch }`): a fetch the frontend may call under another name.
-_FETCH_FALLBACK = re.compile(r"(?:\?\?|\|\||(?<![=!<>])=)\s*fetch(?![\w$])|[{,:]\s*fetch\s*[,}]")
-_MEMBER_FETCH = re.compile(r"\b(?:window|globalThis|self)\s*\.\s*fetch\s*\(")
+_FETCH_FALLBACK = re.compile(rf"(?:\?\?|\|\||(?<![=!<>])=)\s*{_GLOBAL}fetch(?![\w$])|[{{,:]\s*fetch\s*[,}}]")
 _AXIOS_DEFAULT = re.compile(
     r"""\bimport\s+([A-Za-z_$][\w$]*)\s*(?:,\s*\{[^}]*\}\s*)?from\s*['"]axios['"]"""
     r"""|\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*['"]axios['"]\s*\)"""
@@ -834,12 +835,6 @@ def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
                     "fetch",
                     f"{rel}:{_line(text, match.start())}",
                     ClientSpec(kind="global", name="fetch", url_arg=0, init_arg=1, same_origin_only=True),
-                )
-            )
-        if match := _MEMBER_FETCH.search(text):
-            add(
-                _Client(
-                    "window.fetch", f"{rel}:{_line(text, match.start())}", None, "only a bare fetch( is a global client"
                 )
             )
         for client in _axios_clients(rel, text, accounted):

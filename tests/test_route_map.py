@@ -1560,7 +1560,7 @@ export const imported = () => shadow("/shadowed");
 export function local(fetch: (url: string) => void) {
   fetch("/local");
 }
-export const viaGlobalThis = () => globalThis.fetch("/not-followed");
+export const viaGlobalThis = () => globalThis.fetch("/api/x");
 """
 
 
@@ -1694,8 +1694,9 @@ def test_global_fetch_of_an_unreadable_base_is_a_diagnostic(instances: Scan) -> 
 
 
 def test_an_imported_or_local_fetch_is_not_the_global_one(instances: Scan) -> None:
-    for snippet in ("const imported", 'fetch("/local")', "const viaGlobalThis"):
+    for snippet in ("const imported", 'fetch("/local")'):
         assert instances.at("app/fetches.ts", _instance_line(snippet, FETCH_CALLS)) == [], snippet
+    assert _fetch(instances, "const viaGlobalThis") == [("GET", "/api/x")]
 
 
 def test_instance_and_global_rows_match_backend_routes_without_a_diagnostic(instances: Scan) -> None:
@@ -1856,6 +1857,55 @@ def test_patching_an_instance_by_a_key_is_quiet(scan_tree, line: str) -> None:
     tree = {"tsconfig.json": TSCONFIG, "app/setup.ts": f'import axios from "axios";\n{line}\n'}
     scan = scan_tree(tree, PACKAGES)
     assert scan.calls == [] and scan.problems == []
+
+
+# The built-in `fetch` reached other than as `fetch(…)`, outside any client: the rows of a two-file tree. A name that may
+# only sometimes hold it, and `fetch` handed to other code, give none.
+REACHED_FETCH = {
+    'window.fetch("/api/x");': [("GET", "/api/x")],
+    'window?.fetch("/api/x");': [("GET", "/api/x")],
+    'globalThis.fetch("/api/x", { method: "POST" });': [("POST", "/api/x")],
+    'self["fetch"]("/api/x");': [("GET", "/api/x")],
+    'fetch.call(null, "/api/x", { method: "PUT" });': [("PUT", "/api/x")],
+    'window.fetch.call(window, "/api/x");': [("GET", "/api/x")],
+    'window.fetch.bind(window)("/api/x");': [("GET", "/api/x")],
+    'const send = fetch; send("/api/x");': [("GET", "/api/x")],
+    'const send = window.fetch.bind(window); send("/api/x");': [("GET", "/api/x")],
+    'const send = fetch, on = send; on("/api/x");': [("GET", "/api/x")],
+    'const { fetch: send } = window; send("/api/x");': [("GET", "/api/x")],
+    'held("/api/x");': [("GET", "/api/x")],
+    'window.fetch("https://example.com/x");': [],
+    'useSWR("/api/x", fetch);': [],
+    "createClient({ fetch });": [],
+    'const env = { ASSETS: { fetch: (url: string) => url } }; env.ASSETS.fetch("/api/x");': [],
+    'const fetch = (url: string) => url; fetch("/api/x");': [],
+    'import send from "node-fetch"; send("/api/x");': [],
+    'let send = fetch; send("/api/x");': [],
+    '(globalThis.custom ?? fetch)("/api/x");': [],
+}
+
+
+@pytest.fixture(scope="module")
+def reached_fetch(scan_tree) -> Scan:
+    config = MINIMAL_CONFIG + '[[frontend.clients]]\nkind = "global"\nname = "fetch"\nsame_origin_only = true\n'
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        "lib/held.ts": "export const held = window.fetch.bind(window);\n",
+        **{
+            f"app/use{n}.ts": f'import {{ held }} from "../lib/held";\n{line}\nexport {{}};\n'
+            for n, line in enumerate(REACHED_FETCH)
+        },
+    }
+    return scan_tree(tree, parse_config(config).require_frontend())
+
+
+@pytest.mark.parametrize("line", REACHED_FETCH)
+def test_fetch_reached_another_way_is_a_row_outside_a_client(reached_fetch: Scan, line: str) -> None:
+    file = f"frontend/app/use{list(REACHED_FETCH).index(line)}.ts"
+    assert [(c["method"], render(u)) for c in reached_fetch.calls if c["file"] == file for u in c["urls"]] == (
+        REACHED_FETCH[line]
+    )
+    assert [p.message for p in reached_fetch.problems if p.file == file] == []
 
 
 def test_the_default_frontend_walk_covers_only_git_visible_files(tmp_path: Path, typescript_toolchain) -> None:
