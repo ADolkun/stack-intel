@@ -252,6 +252,8 @@ function validate(request) {
   }
   const propose = request.propose_wrappers === undefined ? false : request.propose_wrappers;
   if (typeof propose !== "boolean") throw new ProtocolError("propose_wrappers must be a boolean");
+  const setAside = request.set_aside_replaced === undefined ? false : request.set_aside_replaced;
+  if (typeof setAside !== "boolean") throw new ProtocolError("set_aside_replaced must be a boolean");
   return {
     repoRoot: path.resolve(requireString(request, "repo_root")),
     frontendRoot: path.resolve(requireString(request, "frontend_root")),
@@ -263,6 +265,7 @@ function validate(request) {
     marker: marker || null,
     limits: validateLimits(request.limits),
     proposeWrappers: propose,
+    setAsideReplaced: setAside,
   };
 }
 
@@ -311,7 +314,7 @@ async function run(ts, request) {
       missing_client_modules: analyzer.missingClientModules,
       // The name each entry of `clients` goes by, in the request's order.
       client_names: analyzer.req.clients.map((spec) => spec.label),
-      ...(proposal === null ? {} : { wrappers: proposal.wrappers, refused_wrappers: proposal.refused, unproven_patches: proposal.unproven_patches, replaced_requests: proposal.replaced_requests }),
+      ...(proposal === null ? {} : { wrappers: proposal.wrappers, refused_wrappers: proposal.refused, unproven_patches: proposal.unproven_patches }),
       files_failed: failures,
       config_reads: configReads,
       timings_ms: { program: tProgram - t0, extract: tExtract - tProgram },
@@ -348,6 +351,7 @@ class RoutesAnalyzer {
     this.fetchAnswers = new Map(); // expression -> fetchIn
     this.returnTests = new Map(); // return value -> testsAbove it in its function
     this.leavingIfCache = new WeakMap(); // block or `switch` clause -> leavingIfs
+    this.firstLeavingCache = new WeakMap(); // statement list -> firstLeaving
     this.inputAt = new Map(); // a request a replacement makes, of whose URL only part is passed on -> the parameters that hold the input
     this.openClientNames = new Set(); // clientNames that no private method client alone accounts for
     this.forwarders = new Map(); // private method -> its call sites, or null
@@ -3195,6 +3199,8 @@ class RoutesAnalyzer {
     if ((known.applied || known.unsure) && (await this.isInReadClient(node, url))) return;
     if (!known.applied && (await this.ownRequestOfClient(node, spec, verb))) return;
     if (await this.passesOnReplacedFetch(node, known)) return;
+    // `init` judges these by what the replacement changes, not by what of them is read or matches.
+    if (this.req.setAsideReplaced && (await this.isReplacementRequest(node, known)) && !(await this.replacementIsCalled(node)) && (await this.isCallersRequest(node, known))) return;
     if (known.based) return this.addUnresolved(src, node, spec.label, "instance_base_unknown");
     if (known.unsure) return this.unsureFetch(node, spec, known.applied ? applied : node.arguments, src);
     if (known.applied) {
@@ -3599,12 +3605,69 @@ class RoutesAnalyzer {
   async certainly(sent, node, fn) {
     if (sent < FORCED) return sent;
     const host = this.enclosingFunction(node);
-    if (this.conditionsAbove(node, host).length > 0) return UNPROVEN;
-    if (host === fn) return sent;
+    if (!this.alwaysRuns(node, host)) return UNPROVEN;
+    // Module code runs before any call.
+    if (host === fn || !host) return sent;
+    // Calling a generator runs none of it, and what follows an `await` of its own may run after the request.
+    if (host.asteriskToken || this.awaitsBefore(host, node)) return UNPROVEN;
     for (const call of callsInside(this.ts, fn)) {
-      if (this.conditionsAbove(call, fn).length === 0 && (await this.calledFunction(call)) === host) return sent;
+      if (this.alwaysRuns(call, fn) && (await this.calledFunction(call)) === host) return sent;
     }
     return UNPROVEN;
+  }
+
+  // Whether `node` is evaluated each time `host` runs (null: each time its file is loaded): under no test or loop, in no
+  // `try` that catches, and after no statement that can pass over it.
+  alwaysRuns(node, host) {
+    if (this.conditionsAbove(node, host, false).length > 0) return false;
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const assignsUnless = [K.BarBarEqualsToken, K.AmpersandAmpersandEqualsToken, K.QuestionQuestionEqualsToken];
+    for (let at = node; at.parent && at !== host; at = at.parent) {
+      const up = at.parent;
+      if (ts.isIterationStatement(up, false)) return false;
+      if (ts.isTryStatement(up) && at === up.tryBlock && up.catchClause) return false;
+      if (ts.isBinaryExpression(up) && at === up.right && assignsUnless.includes(up.operatorToken.kind)) return false;
+      // A default is evaluated only where nothing is given.
+      if ((ts.isParameter(up) || ts.isBindingElement(up)) && at === up.initializer) return false;
+      // `send?.(…)`
+      if (ts.isCallExpression(up) && at !== up.expression && up.questionDotToken) return false;
+      const leaving = up.statements && this.firstLeaving(up);
+      if (leaving && leaving.pos < at.pos) return false;
+    }
+    return true;
+  }
+
+  // The first statement of a block, a clause or a file that can pass over those after it. Kept: a block may hold tens of
+  // thousands of statements.
+  firstLeaving(block) {
+    let found = this.firstLeavingCache.get(block);
+    if (found === undefined) {
+      found = block.statements.find((s) => this.canLeave(s)) || null;
+      this.firstLeavingCache.set(block, found);
+    }
+    return found;
+  }
+
+  // Whether running `statement` may go on elsewhere than after it: a `return` or `throw` of the function's own, or a
+  // `break` or `continue` of something around it.
+  canLeave(statement) {
+    const ts = this.ts;
+    const staysIn = (jump) => {
+      for (let p = jump; p !== statement.parent; p = p.parent) {
+        if (jump.label) {
+          if (ts.isLabeledStatement(p) && p.label.text === jump.label.text) return true;
+        } else if (ts.isIterationStatement(p, false) || (ts.isBreakStatement(jump) && ts.isSwitchStatement(p))) return true;
+      }
+      return false;
+    };
+    let leaves = false;
+    walkNodes(ts, statement, (n) => {
+      if (leaves || ts.isFunctionLike(n) || ts.isClassLike(n)) return false;
+      leaves = ts.isReturnStatement(n) || ts.isThrowStatement(n) || ((ts.isBreakStatement(n) || ts.isContinueStatement(n)) && !staysIn(n));
+      return !leaves;
+    });
+    return leaves;
   }
 
   // `sent` with what the replacement `fn` does to the init beside: assigns it again, puts another in place of an
@@ -3655,7 +3718,7 @@ class RoutesAnalyzer {
     // `(test ? init : other).method = …` may write the other.
     if (write.member !== "method" || this.ts.isConditionalExpression(await this.constValue(write.object))) return UNPROVEN;
     if (this.memberWrites.removes(write.at)) return this.certainly(DROPPED, write.at, fn);
-    if (write.fill || (await this.writtenMethodKept(write)) !== undefined) return KEPT;
+    if (write.fill || (await this.writtenMethodKept(write)) !== undefined || (write.value && (await this.isCallersMethod(write.value)))) return KEPT;
     return write.value && (await this.methodText(write.value)) !== null ? this.certainly(FORCED, write.at, fn) : UNPROVEN;
   }
 
@@ -3738,14 +3801,62 @@ class RoutesAnalyzer {
         continue;
       }
       const value = ts.isShorthandPropertyAssignment(p) ? p.name : p.initializer;
-      if (value && (await this.readsArguments(value))) callers = true;
-      else {
+      if (value && (await this.readsArguments(value))) {
+        callers = true;
+        if (!(await this.isCallersMethod(value))) sent = Math.max(sent, UNPROVEN);
+      } else {
         const method = value ? await this.methodText(value) : null;
         if (method === null) sent = Math.max(sent, UNPROVEN);
         else if (callers || method !== "GET") sent = Math.max(sent, FORCED);
       }
     }
     return callers || sent !== KEPT ? sent : DROPPED;
+  }
+
+  // Whether `value`, given as the method, is the caller's own, recased or with a default: not another thing made of what
+  // the caller gave, as `init.body ? "POST" : "GET"` is.
+  async isCallersMethod(value) {
+    const ts = this.ts;
+    const seen = new Set();
+    // keptMethod's `given`: null where `e` is the caller's method.
+    const given = async (e) => {
+      if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
+        return this.calleeName(e)?.text === "method" && (await this.readsArguments(e.expression)) ? null : undefined;
+      }
+      if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+        return (await this.readsArguments(e.left)) ? this.keptMethod(e.right, given) : undefined;
+      }
+      if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === "String" && e.arguments.length === 1) {
+        return this.keptMethod(e.arguments[0], given);
+      }
+      if (!ts.isIdentifier(e)) return undefined;
+      const d = (await this.declsOf(e))[0];
+      // `const { method } = init`, `(input, { method = "GET" } = {})`
+      if (d && ts.isBindingElement(d)) return nameText(ts, d.propertyName || d.name) === "method" && (await this.readsArguments(e)) ? null : undefined;
+      if (!d || !ts.isVariableDeclaration(d) || this.isConstDeclaration(d) || !ts.isIdentifier(d.name)) return undefined;
+      // `verb = verb.toUpperCase()`
+      if (seen.has(d)) return null;
+      seen.add(d);
+      // A `let` holds the caller's where all that is put in it is.
+      const writes = await this.assignmentsOf(d);
+      if (!d.initializer && writes.length === 0) return undefined;
+      if (d.initializer && (await this.keptMethod(d.initializer, given)) === undefined) return undefined;
+      for (const write of writes) {
+        if (write.value) {
+          if ((await this.keptMethod(write.value, given)) === undefined) return undefined;
+        } else if (!write.pattern || this.patternKey(write.at) !== "method" || !(await this.readsArguments(write.pattern))) return undefined;
+      }
+      return null;
+    };
+    return (await this.keptMethod(value, given)) !== undefined;
+  }
+
+  // The member a destructuring assignment takes the name `id` from, as `method` in `({ method: verb = "GET" } = init)`.
+  patternKey(id) {
+    const ts = this.ts;
+    const target = ts.isBinaryExpression(id.parent) && id.parent.left === id ? id.parent : id;
+    const property = target.parent;
+    return ts.isShorthandPropertyAssignment(property) || ts.isPropertyAssignment(property) ? nameText(ts, property.name) : null;
   }
 
   // Whether `expr` reads what a replacement was given, other than the URL; with `url`, whether it reads what a
@@ -3766,12 +3877,14 @@ class RoutesAnalyzer {
     return found;
   }
 
-  // Whether every value of `url` starts as a path or an absolute URL does.
-  async isReadableUrl(url) {
-    if (!url || this.ts.isSpreadElement(url)) return false;
+  // Whether the request `call` of a replacement is made for its caller: of what it was given, or of a URL that is not
+  // read. One of a URL of its own is a call of that URL.
+  async isCallersRequest(call, known) {
+    const url = this.replacementUrl(call, known);
+    if (!url || this.ts.isSpreadElement(url) || (await this.readsArguments(url, true))) return true;
     const ctx = this.newContext({ propFlow: false, record: false });
     const variants = await this.evalExpr(url, new Map(), ctx, 0);
-    return variants.map((v) => compress(v.parts)).every((parts) => startsWithPath(parts) || isAbsoluteUrl(parts));
+    return !variants.map((v) => compress(v.parts)).every((parts) => startsWithPath(parts) || isAbsoluteUrl(parts));
   }
 
   // Whether a replacement of `fetch` around `call` is also called by its own name, so it is a client of those calls.
@@ -3779,7 +3892,8 @@ class RoutesAnalyzer {
     const ts = this.ts;
     for (let p = call.parent; p; p = p.parent) {
       const named = this.replacements.has(p) ? this.topLevelFunction(p) : null;
-      for (const use of named ? await this.valueUses(named.decl) : []) {
+      // `exports["name"] = …` declares no name to look for.
+      for (const use of named?.decl.name ? await this.valueUses(named.decl) : []) {
         const { node, parent } = parentThroughTransparent(ts, use);
         if (ts.isCallExpression(parent) && parent.expression === node) return true;
       }
@@ -4258,7 +4372,7 @@ class RoutesAnalyzer {
       if (!ts.isShorthandPropertyAssignment(only) && !ts.isPropertyAssignment(only)) return false;
       // The property is that file's first write of the member: a second, or one from elsewhere, may put another class there.
       const again = this.fileFacts(only.getSourceFile()).ownWrites.filter((write) => sameMember(write.member, only.name.text)).length > 1;
-      return !again && !(await this.writeOf(only.parent, only.name.text)) && isClass(ts.isShorthandPropertyAssignment(only) ? only.name : only.initializer, met);
+      return !again && !(await this.writeOf(only.parent, only.name.text)) && (await isClass(ts.isShorthandPropertyAssignment(only) ? only.name : only.initializer, met));
     };
     const isMade = async (expr) => {
       const made = expr && unwrap(ts, expr);
@@ -7722,7 +7836,6 @@ class RoutesAnalyzer {
     const changed = patched ? [...round.changed.refused.values()].map((r) => ({ ...r, replaced: true })) : [];
     const refused = [...round.refused.values(), ...changed];
     const unproven_patches = patched ? [...round.unproven.refused.values()].map(({ file, line }) => ({ file, line })) : [];
-    const replaced_requests = round.replaced;
     if (!settled) {
       const first = [...round.wrappers.values()][0];
       if (first) refused.push({
@@ -7731,7 +7844,7 @@ class RoutesAnalyzer {
         name: first.label,
         why: `is part of a chain of wrappers deeper than ${this.req.limits.max_eval_depth}`,
       });
-      return { wrappers: [], refused, unproven_patches, replaced_requests, proven: new Map() };
+      return { wrappers: [], refused, unproven_patches, proven: new Map() };
     }
     // A wrapper some check below refuses, and the wrappers in a chain with it, are not proven.
     const unproven = new Set();
@@ -7822,7 +7935,7 @@ class RoutesAnalyzer {
       line: w.line,
       endpoint_calls: endpointCalls(w).length,
     }));
-    return { wrappers, refused, unproven_patches, replaced_requests, proven: new Map(proven.map((w) => [w.fn, w.spec])) };
+    return { wrappers, refused, unproven_patches, proven: new Map(proven.map((w) => [w.fn, w.spec])) };
   }
 
   // Whether one of the calls `fetches` of `fetch` may request this app: a replacement matters to no other client.
@@ -7839,7 +7952,9 @@ class RoutesAnalyzer {
 
   async wrapperRound(refused) {
     const round = { forwards: new Map(), refused: new Map(refused), callsTo: new Map(), forwardOf: new Map(), wrappers: new Map() };
-    Object.assign(round, { fetches: [], replaced: [], changed: { refused: new Map() }, unproven: { refused: new Map() } });
+    // The functions that hold a request for a replacement's caller, and those of them that pass it on unchanged.
+    Object.assign(round, { asking: new Set(), passing: new Set() });
+    Object.assign(round, { fetches: [], changed: { refused: new Map() }, unproven: { refused: new Map() } });
     for (const src of this.sourcesByPath) {
       if (src.isTest) continue;
       await this.guarded(src, async () => {
@@ -7852,18 +7967,19 @@ class RoutesAnalyzer {
           if (known && known.spec !== UNRESOLVED && (await this.isReplacementRequest(call, known)) && !(await this.replacementIsCalled(call))) {
             const fn = this.enclosingFunction(call) || src.sf;
             const path = await this.replacedPath(call, known);
+            const host = this.replacementAround(call) || fn;
             if (path === KEPT) {
+              round.asking.add(host);
               const sent = await this.methodSent(call, known);
+              if (sent < FORCED) round.passing.add(host);
               if (sent === UNPROVEN) this.refuseWrapper(round.unproven, fn, src, call, "may change what is sent");
               else if (sent !== KEPT) this.refuseWrapper(round.changed, fn, src, call, SENDS[sent]);
               continue;
             }
-            // A URL that does not come from the caller's and reads as one is a request of its own.
-            const carried = await this.readsArguments(this.replacementUrl(call, known), true);
-            if (carried || !(await this.isReadableUrl(this.replacementUrl(call, known)))) {
-              round.replaced.push({ file: src.path, line: this.location(call, src).line });
+            if (await this.isCallersRequest(call, known)) {
+              round.asking.add(host);
               const around = this.replacementAround(call);
-              if (carried && path === FORCED && around && (await this.certainly(path, call, around)) === FORCED) {
+              if (path === FORCED && around && (await this.certainly(path, call, around)) === FORCED) {
                 this.refuseWrapper(round.changed, fn, src, call, "sends the requests of a replaced global `fetch` to another URL than its caller gave");
               } else this.refuseWrapper(round.unproven, fn, src, call, "may change what is sent");
               continue;
@@ -7882,12 +7998,36 @@ class RoutesAnalyzer {
         }
       });
     }
+    await this.settleReplacements(round);
     for (const [fn, list] of round.forwards) {
       if (round.refused.has(fn)) continue;
       const result = await this.wrapperOf(fn, list, round);
       if (result !== null) round.wrappers.set(fn, result);
     }
     return round;
+  }
+
+  // A certain change beside a request that passes the caller's on unchanged, as a log of its URL is, is only named. So
+  // is a replacement none of whose requests for its caller was found, as of `next(input, init)` in one a function makes.
+  async settleReplacements(round) {
+    if (this.replacedInput === null) this.replacedInput = await this.replacementInput();
+    const among = async (fn, hosts) => {
+      if (hosts.has(fn)) return true;
+      for (const call of callsInside(this.ts, fn)) if (hosts.has(await this.calledFunction(call))) return true;
+      return false;
+    };
+    for (const [host, entry] of [...round.changed.refused]) {
+      const fn = this.replacements.has(host) ? host : this.replacementAround(host);
+      if (!fn || !(await among(fn, round.passing))) continue;
+      round.changed.refused.delete(host);
+      if (!round.unproven.refused.has(host)) round.unproven.refused.set(host, { ...entry, why: "may change what is sent" });
+    }
+    for (const fn of this.replacements) {
+      const src = this.sourceOf(fn);
+      // One called by its own name is a client of those calls.
+      if (!src || src.isTest || (await among(fn, round.asking)) || (await this.replacementIsCalled(fn.body))) continue;
+      this.refuseWrapper(round.unproven, fn, src, fn, "may change what is sent");
+    }
   }
 
   // Records a known client call as a forward of the function whose
@@ -7923,9 +8063,9 @@ class RoutesAnalyzer {
       if (!this.mayWrap(fn)) return;
       const top = this.topLevelFunction(fn) || this.classMethodOf(fn);
       if (!top) {
-        const member = this.isExportsMember(fn);
-        const what = member ? "a member of `module.exports`" : `${this.unnamedKind(fn)}, which a client config cannot name`;
-        this.refuseWrapper(round, fn, src, call, `passes its URL parameter to ${spec.label}, but is ${what}`, member);
+        const named = this.handNamed(fn);
+        const what = named || `${this.unnamedKind(fn)}, which a client config cannot name`;
+        this.refuseWrapper(round, fn, src, call, `passes its URL parameter to ${spec.label}, but is ${what}`, Boolean(named));
       } else if (url.options) {
         this.refuseWrapper(round, fn, src, call, `passes its URL parameter to ${spec.label} inside an options object, which a call client does not express`);
       } else if (spec.wrapper && spec.wrapper.fn === fn) {
@@ -8003,21 +8143,40 @@ class RoutesAnalyzer {
     const c = parentThroughTransparent(ts, fn);
     const decl = c && c.parent;
     if (decl && ts.isExportAssignment(decl) && !decl.isExportEquals) return { decl, nameNode: null };
-    // `exports.api = …`, `module.exports.api = …`: the one definition of an export of a CommonJS file.
-    if (decl && ts.isBinaryExpression(decl) && decl.right === c.node && ts.isPropertyAccessExpression(decl.left)) {
-      const read = this.accessPath(decl.left);
-      const own = ts.isExpressionStatement(decl.parent) && ts.isSourceFile(decl.parent.parent) && read ? this.ownExportPath(read) : null;
-      // A `default` export is not found by that name from an `import`.
-      if (own?.length !== 1 || own[0] === "default") return null;
-      const { isModule, ownWrites } = this.fileFacts(fn.getSourceFile());
-      if (isModule || ownWrites.filter((write) => sameMember(write.member, own[0])).length !== 1) return null;
-      return { decl: decl.left, nameNode: decl.left.name };
-    }
+    // `exports.api = …`, `module.exports["api"] = …`
+    const exported = this.commonJsExport(fn);
+    if (exported) return !exported.why && ts.isSourceFile(exported.assignment.parent.parent) ? { decl: exported.assignment.left, nameNode: this.calleeName(exported.assignment.left) } : null;
     if (!decl || !ts.isVariableDeclaration(decl) || decl.initializer !== c.node || !this.isConstDeclaration(decl) || !ts.isIdentifier(decl.name)) {
       return null;
     }
     const statement = decl.parent.parent;
     return statement && ts.isVariableStatement(statement) && ts.isSourceFile(statement.parent) ? { decl, nameNode: decl.name } : null;
+  }
+
+  // { assignment, why } of a function assigned to a member of the file's own exports in a statement of its own, `why`
+  // saying what keeps a client config from reading it there, null where one does. null for any other function.
+  commonJsExport(fn) {
+    const ts = this.ts;
+    const c = parentThroughTransparent(ts, fn);
+    const assignment = c?.parent;
+    if (!assignment || !ts.isBinaryExpression(assignment) || assignment.right !== c.node || !ts.isExpressionStatement(assignment.parent)) return null;
+    const read = this.accessPath(assignment.left);
+    const own = read && this.ownExportPath(read);
+    const sf = fn.getSourceFile();
+    const { isModule, ownWrites, wholeExports } = this.fileFacts(sf);
+    if (!own || own.length > 1) return null;
+    const [name] = own;
+    let why = null;
+    if (isModule) why = "an `exports` member written in a file that has `import` or `export`";
+    else if (own.length === 0) why = "the whole `module.exports`";
+    else if (name === null) why = "a CommonJS export under a computed key";
+    else if (name === "default") why = "the `default` export of a CommonJS file";
+    else if (ownWrites.filter((write) => sameMember(write.member, name)).length !== 1) why = "a CommonJS export written more than once";
+    else if (!this.runsAtLoad(assignment.left)) why = "a CommonJS export that loading its file may not write";
+    // The checker lists none beside a whole `module.exports`, and one written before it or on the `exports` it leaves
+    // behind is no export.
+    else if (wholeExports.length > 0) why = "an export of a CommonJS file that also assigns `module.exports` whole";
+    return { assignment, why };
   }
 
   // { decl, nameNode, cls } of a method with a body in a named class at a module's top level, named by an
@@ -8080,12 +8239,15 @@ class RoutesAnalyzer {
     return member && this.thisMemberName(e.expression) ? truncate(e.getText(), 40) : null;
   }
 
-  // Whether a function is written as a member of the file's `module.exports = { … }`, where a config finds it by name.
-  isExportsMember(fn) {
+  // What a function no wrapper is made of is, where a hand-written entry finds it by name even so: a member of the
+  // file's `module.exports = { … }`, or an export written inside a function or a block. null otherwise.
+  handNamed(fn) {
     const ts = this.ts;
     const c = parentThroughTransparent(ts, fn);
     const property = ts.isMethodDeclaration(fn) ? fn : c && ts.isPropertyAssignment(c.parent) ? c.parent : null;
-    return Boolean(property) && property.parent === this.fileFacts(fn.getSourceFile()).wholeExports.at(-1);
+    if (property && property.parent === this.fileFacts(fn.getSourceFile()).wholeExports.at(-1)) return "a member of `module.exports`";
+    const exported = this.commonJsExport(fn);
+    return exported && !exported.why ? "a CommonJS export written inside a function or a block" : null;
   }
 
   unnamedKind(fn) {
@@ -8097,9 +8259,7 @@ class RoutesAnalyzer {
     if (ts.isSourceFile(fn.parent) || (holder && ts.isExportAssignment(holder))) return "a function without a name";
     const statement = holder && ts.isVariableDeclaration(holder) ? holder.parent.parent : null;
     if (statement && ts.isVariableStatement(statement) && ts.isSourceFile(statement.parent)) return "bound by let or var, which may be reassigned";
-    const written = holder && ts.isBinaryExpression(holder) && holder.right === c.node && (ts.isPropertyAccessExpression(holder.left) || ts.isElementAccessExpression(holder.left)) ? this.accessPath(holder.left) : null;
-    if (written && this.ownExportPath(written)) return "a CommonJS export written by a key, under a test, more than once or as `default`";
-    return "a nested function or a returned closure";
+    return this.commonJsExport(fn)?.why || "a nested function or a returned closure";
   }
 
   // `hand`: the refusal is a client init cannot prove, which a hand-written config entry can still name.

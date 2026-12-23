@@ -207,8 +207,6 @@ class FrontendScan:
     refused_wrappers: tuple[RefusedWrapper, ...] = ()
     # ``(file, line)`` of each replacement of ``fetch`` that may change what is sent, which refuses nothing.
     unproven_patches: tuple[tuple[str, int], ...] = ()
-    # ``(file, line)`` of each request a replaced ``fetch`` makes with what its caller gave, or with a URL not read.
-    replaced_requests: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -308,16 +306,19 @@ def routes_request(
     *,
     packages: Sequence[str] = (),
     propose_wrappers: bool = False,
+    set_aside_replaced: bool = False,
 ) -> dict:
     """The ``routes`` helper request for these files (``protocol`` and the TS dir are added by ``run_helper``).
 
     URL builders are looked for in the modules of the configured clients: a
     client module exports the functions that name the paths its clients call.
     With ``propose_wrappers`` the helper also answers the functions that wrap a
-    configured client (``init``'s proposal).
+    configured client (``init``'s proposal). With ``set_aside_replaced`` what a
+    replaced ``fetch`` requests for its caller gives no call and no diagnostic.
     """
     builder_modules = dict.fromkeys(spec.module for spec in frontend.clients if spec.module is not None)
-    extra = {"propose_wrappers": True} if propose_wrappers else {}
+    flags = {"propose_wrappers": propose_wrappers, "set_aside_replaced": set_aside_replaced}
+    extra = {name: True for name, asked in flags.items() if asked}
     return {
         **extra,
         "repo_root": str(repo_root),
@@ -340,6 +341,7 @@ def scan_frontend(
     *,
     run_helper: Callable[..., dict] = ts_bridge.run_helper,
     propose_wrappers: bool = False,
+    set_aside_replaced: bool = False,
 ) -> FrontendScan | FrontendUnavailable:
     """Run the ``routes`` helper over the frontend.
 
@@ -380,6 +382,7 @@ def scan_frontend(
                 files,
                 packages=declared_packages(repo_root, frontend.root, visible),
                 propose_wrappers=propose_wrappers,
+                set_aside_replaced=set_aside_replaced,
             ),
             timeout_s=ts_bridge.ROUTES_TIMEOUT_S,
         )
@@ -504,7 +507,6 @@ def _scan_from_response(
         wrappers=wrappers,
         refused_wrappers=refused,
         unproven_patches=tuple((_rel(p["file"], repo_root), p["line"]) for p in response.get("unproven_patches", [])),
-        replaced_requests=tuple((_rel(p["file"], repo_root), p["line"]) for p in response.get("replaced_requests", [])),
     )
 
 

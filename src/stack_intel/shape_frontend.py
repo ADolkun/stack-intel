@@ -902,11 +902,7 @@ def _proves(match: MatchRow) -> bool:
 
 
 def _tallies(
-    survey: Survey,
-    frontend: FrontendConfig,
-    model: BackendModel | CapturedApp,
-    scan: route_map.FrontendScan,
-    aside: frozenset[tuple[str, int]],
+    survey: Survey, frontend: FrontendConfig, model: BackendModel | CapturedApp, scan: route_map.FrontendScan
 ) -> dict[str, _Tally]:
     result = route_map.build_routes(model, scan)
     gaps = queries.orphan_gaps(result)
@@ -918,7 +914,7 @@ def _tallies(
     public = frontend.pages.public_dir
     counts: dict[str, Counter[str]] = {}
     for row in result["frontend_calls"]:
-        if row["file"] not in tracked or (row["file"], row["line"]) in aside:
+        if row["file"] not in tracked:
             continue
         path = row["path"]
         found = matches.get((row["file"], row["line"], row["method"], path), [])
@@ -953,7 +949,11 @@ def _scan(
 ) -> route_map.FrontendScan | str:
     """The route helper's scan with ``specs`` as the clients, or why it did not run or a client is wrong."""
     scan = route_map.scan_frontend(
-        survey.root, replace(frontend, clients=tuple(specs)), toolchain, propose_wrappers=propose_wrappers
+        survey.root,
+        replace(frontend, clients=tuple(specs)),
+        toolchain,
+        propose_wrappers=propose_wrappers,
+        set_aside_replaced=True,
     )
     if isinstance(scan, route_map.FrontendUnavailable):
         return f"the frontend scan did not run: {scan.message}"
@@ -1159,10 +1159,8 @@ def _clients_row(
         return left_out(scan)
     # What a wrapper's `via` names them by.
     proposing = dict(zip(specs, scan.client_names, strict=True))
-    # A replaced `fetch`'s own requests are judged by what they change, not by what of them is read or matches.
-    aside = frozenset(scan.replaced_requests)
     if scan.refused_wrappers:
-        return _refusal_row(found, scan, _tallies(survey, frontend, model, scan, aside))
+        return _refusal_row(found, scan, _tallies(survey, frontend, model, scan))
     patched = tuple(
         Item(f"{file}:{line} replaces `fetch` and may change what is sent; calls are read as their callers write them.")
         for file, line in scan.unproven_patches
@@ -1178,14 +1176,14 @@ def _clients_row(
     labels = scan.client_names
     if len(set(labels)) < len(labels):
         return left_out("two clients share a name, so their calls cannot be told apart")
-    if unread := [p for p in scan.problems if p.category is not None and (p.file, p.line) not in aside]:
+    if unread := [p for p in scan.problems if p.category is not None]:
         first = unread[0]
         return left_out(
             f"the route analysis cannot read all of the frontend ({len(unread)} diagnostic"
             f"{'' if len(unread) == 1 else 's'}, first: {first.message}), so the routes the calls it misses reach "
             "would show as unreached"
         )
-    tallies = _tallies(survey, frontend, model, scan, aside)
+    tallies = _tallies(survey, frontend, model, scan)
     named = tuple(client.text() for client in found)
     bases = [spec for spec in specs if spec.base_path]
     stripped: dict[str, _Tally] = {}
@@ -1193,7 +1191,7 @@ def _clients_row(
         rescan = _scan(survey, frontend, [replace(spec, base_path="") for spec in specs], toolchain)
         if isinstance(rescan, str):
             return left_out(rescan)
-        stripped = _tallies(survey, frontend, model, rescan, aside)
+        stripped = _tallies(survey, frontend, model, rescan)
     kept: list[ClientSpec] = []
     dropped: list[str] = []
     # A wrapper with no call of its own is kept only beside the client it passes the URL to, so that client's

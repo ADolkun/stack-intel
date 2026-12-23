@@ -1547,6 +1547,32 @@ KEEPING_REPLACEMENTS = {
     "query-appended-either-way": (
         'window.fetch = (input, init) => orig(input + (input.includes("?") ? "&" : "?") + "_=1", init);'
     ),
+    "method-of-the-caller-as-a-string": (
+        'window.fetch = (input, init) => orig(input, { ...init, method: String(init?.method || "GET").toUpperCase() });'
+    ),
+    "method-of-a-request-or-the-init": (
+        'window.fetch = (input, init) => orig(input, { ...init, method: init?.method ?? input.method ?? "GET" });'
+    ),
+    "method-of-a-let": (
+        "window.fetch = (input, init) => {\n"
+        '  let method = init?.method || "GET";\n'
+        "  method = method.toUpperCase();\n"
+        "  return orig(input, { ...init, method });\n"
+        "};"
+    ),
+    "method-of-the-rest-element": (
+        "window.fetch = (...args) => {\n"
+        "  const [input, init] = args;\n"
+        "  return orig(input, { ...init, method: args[1]?.method });\n"
+        "};"
+    ),
+    "method-of-the-caller-written-on-a-copy": (
+        "window.fetch = (input, init) => {\n"
+        "  const options = { ...init };\n"
+        '  options.method = init?.method || "GET";\n'
+        "  return orig(input, options);\n"
+        "};"
+    ),
 }
 # Ones where what is sent is not proven either way: `init` proposes `fetch` and names the replacement.
 UNPROVEN_REPLACEMENTS = {
@@ -1762,6 +1788,68 @@ UNPROVEN_REPLACEMENTS = {
         "  return orig(input, init);\n"
         "};"
     ),
+    "raw-url-logged-first": (
+        'window.fetch = async (input, init) => {\n  orig("/log?u=" + input);\n  return orig(input, init);\n};'
+    ),
+    "raw-url-logged-after": (
+        "window.fetch = async (input, init) => {\n"
+        "  const res = await orig(input, init);\n"
+        '  orig("/log?u=" + input);\n'
+        "  return res;\n"
+        "};"
+    ),
+    "method-logged": (
+        'window.fetch = async (input, init) => {\n  orig("/log?m=" + init?.method);\n  return orig(input, init);\n};'
+    ),
+    "dropped-beside-an-unchanged-request": (
+        "window.fetch = async (input, init) => {\n  orig(input);\n  return orig(input, init);\n};"
+    ),
+    "forced-beside-an-unchanged-request": (
+        'window.fetch = async (input, init) => {\n  orig(input, { method: "HEAD" });\n  return orig(input, init);\n};'
+    ),
+    "prefixed-beside-an-unchanged-request": (
+        'window.fetch = async (input, init) => {\n  orig("/mirror" + input, init);\n  return orig(input, init);\n};'
+    ),
+    "method-made-of-the-body": (
+        'window.fetch = (input, init) => orig(input, { ...init, method: init.body ? "POST" : "GET" });'
+    ),
+    "method-made-in-a-const": (
+        "window.fetch = (input, init) => {\n"
+        '  const method = init.body ? "POST" : "GET";\n'
+        "  return orig(input, { ...init, method });\n"
+        "};"
+    ),
+    "method-looked-up": (
+        'const VERBS = { a: "PUT" };\n'
+        "window.fetch = (input, init) => orig(input, { ...init, method: VERBS[init.kind] });"
+    ),
+    "method-of-another-member": (
+        'window.fetch = (input, init) => orig(input, { ...init, method: init.kind || "GET" });'
+    ),
+    "made-by-a-function": (
+        'const wrap = (next) => (input, init) => next(input, { ...init, method: "PUT" });\n'
+        "window.fetch = wrap(window.fetch);"
+    ),
+    "made-by-a-function-declaration": (
+        "function patch(next) {\n"
+        "  return function (input, init) {\n"
+        '    return next.call(this, input, { ...init, method: "PUT" });\n'
+        "  };\n"
+        "}\n"
+        "window.fetch = patch(window.fetch);"
+    ),
+    "made-by-a-function-logging": (
+        "const wrap = (next) => (input, init) => {\n"
+        "  log(input);\n"
+        "  return next(input, init);\n"
+        "};\n"
+        "window.fetch = wrap(window.fetch);"
+    ),
+    "original-kept-on-window": (
+        'window._fetch = window.fetch;\nwindow.fetch = (u, i) => window._fetch(u, { ...i, method: "PUT" });'
+    ),
+    "original-reflected": ("window.fetch = (...args) => Reflect.apply(orig, window, args);"),
+    "never-calls-the-original": ('window.fetch = () => Promise.resolve(new Response("{}"));'),
 }
 _METHOD = "with another method than its caller gave"
 _DROPPED = "without the method its caller gave"
@@ -1965,27 +2053,71 @@ def _exporting_clients(repo: Path, api: str) -> Row:
     return clients(committed_repo(repo, {**BACKEND_FILES, **files}))
 
 
-@pytest.mark.parametrize("target", ["exports.api", "module.exports.api"])
+@pytest.mark.parametrize("target", ["exports.api", "module.exports.api", 'exports["api"]', 'module.exports["api"]'])
 def test_a_wrapper_exported_from_a_commonjs_file_is_a_call_client(with_toolchain: Path, target: str) -> None:
     row = _exporting_clients(with_toolchain / "repo", f"{target} = {_EXPORTING}")
     assert row.finding == Proven((replace(APIFETCH_CLIENT, module="web/src/api.js", export="api"),)), row.lines
 
 
+_UNNAMED = "which a client config cannot name"
+_HAND = "which a hand-written entry can name"
+_INSIDE = f"is a CommonJS export written inside a function or a block, {_HAND}"
+
+
 @pytest.mark.parametrize(
-    "api",
+    ("api", "why"),
     [
-        pytest.param(f"exports.api = {_EXPORTING}exports.api = {_EXPORTING}", id="exported twice"),
-        pytest.param(f"if (window.on) exports.api = {_EXPORTING}", id="exported under a test"),
-        pytest.param(f'exports["api"] = {_EXPORTING}', id="exported by a key"),
-        pytest.param(f"exports.default = {_EXPORTING}", id="the default export"),
-        pytest.param(f"export {{}};\nexports.api = {_EXPORTING}", id="in a module with import syntax"),
+        pytest.param(
+            f"exports.api = {_EXPORTING}exports.api = {_EXPORTING}",
+            f"is a CommonJS export written more than once, {_UNNAMED}",
+            id="exported twice",
+        ),
+        pytest.param(
+            f"module.exports = {{ api: null }};\nmodule.exports.api = {_EXPORTING}",
+            f"is a CommonJS export written more than once, {_UNNAMED}",
+            id="over a member of the whole export",
+        ),
+        pytest.param(
+            f"if (window.on) exports.api = {_EXPORTING}",
+            f"is a CommonJS export that loading its file may not write, {_UNNAMED}",
+            id="exported under a test",
+        ),
+        pytest.param(
+            f"const key = 'api';\nexports[key] = {_EXPORTING}",
+            f"is a CommonJS export under a computed key, {_UNNAMED}",
+            id="exported under a computed key",
+        ),
+        pytest.param(
+            f"exports.default = {_EXPORTING}",
+            f"is the `default` export of a CommonJS file, {_UNNAMED}",
+            id="the default export",
+        ),
+        pytest.param(
+            f"module.exports = {_EXPORTING}", f"is the whole `module.exports`, {_UNNAMED}", id="the whole export"
+        ),
+        pytest.param(
+            f"module.exports = {{ other: 1 }};\nmodule.exports.api = {_EXPORTING}",
+            f"is an export of a CommonJS file that also assigns `module.exports` whole, {_UNNAMED}",
+            id="added to the whole export",
+        ),
+        pytest.param(
+            f"exports.api = {_EXPORTING}module.exports = {{ other: 1 }};\n",
+            f"is an export of a CommonJS file that also assigns `module.exports` whole, {_UNNAMED}",
+            id="left out by a later whole export",
+        ),
+        pytest.param(
+            f"export {{}};\nexports.api = {_EXPORTING}",
+            f"is an `exports` member written in a file that has `import` or `export`, {_UNNAMED}",
+            id="in a module with import syntax",
+        ),
+        pytest.param(f"(() => {{\n  exports.api = {_EXPORTING}}})();\n", _INSIDE, id="in a function called at once"),
+        pytest.param(f"try {{\n  exports.api = {_EXPORTING}}} catch {{}}\n", _INSIDE, id="in a block"),
     ],
 )
-def test_a_commonjs_export_no_client_config_names_stops_the_proposal(with_toolchain: Path, api: str) -> None:
+def test_a_commonjs_export_no_wrapper_is_made_of_says_what_it_is(with_toolchain: Path, api: str, why: str) -> None:
     row = _exporting_clients(with_toolchain / "repo", api)
     assert isinstance(row.finding, LeftOut), row.finding
-    assert any("which a client config cannot name" in line for line in row.lines), row.lines
-    assert not any("nested function" in line for line in row.lines), row.lines
+    assert any(why in line for line in row.lines), row.lines
 
 
 @pytest.mark.parametrize(
@@ -1998,6 +2130,578 @@ def test_a_wrapper_in_module_exports_is_named_as_one_a_hand_written_entry_reads(
     assert isinstance(row.finding, LeftOut), row.finding
     told = "a member of `module.exports`, which a hand-written entry can name"
     assert any(told in line for line in row.lines), row.lines
+
+
+# `init` refuses only a change made on every call: under a test or a loop, in a `try` that catches, in a callback or
+# after a statement that can leave, it is only named.
+@pytest.mark.parametrize(
+    ("patch", "every_call"),
+    [
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  return orig(u, { ...i, method: "PUT" });\n};',
+            True,
+            id="plain-forced",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  return orig("/proxy" + u, i);\n};',
+            True,
+            id="plain-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  return orig(u);\n};",
+            True,
+            id="plain-dropped",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  log(u);\n  return orig("/proxy" + u, i);\n};',
+            True,
+            id="after-a-statement-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  for (const p of skip) log(p);\n  return orig(u);\n};",
+            True,
+            id="after-a-loop-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  for (const p of skip) if (p) break;\n"
+            '  return orig(u, { ...i, method: "PUT" });\n'
+            "};",
+            True,
+            id="after-a-loop-that-breaks-forced",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  switch (u) {\n"
+            "    case 1:\n"
+            "      break;\n"
+            "  }\n"
+            '  return orig("/proxy" + u, i);\n'
+            "};",
+            True,
+            id="after-a-switch-that-breaks-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  done: {\n"
+            "    if (u) break done;\n"
+            "    log(u);\n"
+            "  }\n"
+            "  return orig(u);\n"
+            "};",
+            True,
+            id="after-a-labelled-break-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  skip.forEach((p) => {\n"
+            "    return p;\n"
+            "  });\n"
+            '  return orig(u, { ...i, method: "PUT" });\n'
+            "};",
+            True,
+            id="after-a-nested-return-forced",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  try {\n    log(u);\n  } catch {}\n  return orig("/proxy" + u, i);\n};',
+            True,
+            id="after-a-try-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  {\n    return orig(u);\n  }\n};",
+            True,
+            id="in-a-block-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  try {\n"
+            '    return orig(u, { ...i, method: "PUT" });\n'
+            "  } finally {\n"
+            "    log(u);\n"
+            "  }\n"
+            "};",
+            True,
+            id="in-a-try-finally-forced",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  await ready;\n  return orig("/proxy" + u, i);\n};',
+            True,
+            id="after-an-await-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            '  if (u) return orig(u, { ...i, method: "PUT" });\n'
+            "  return other(u, i);\n"
+            "};",
+            False,
+            id="if-forced",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  if (u) return orig("/proxy" + u, i);\n  return other(u, i);\n};',
+            False,
+            id="if-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  if (u) return orig(u);\n  return other(u, i);\n};",
+            False,
+            id="if-dropped",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  if (u) return other(u, i);\n  else return orig("/proxy" + u, i);\n};',
+            False,
+            id="else-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  for (let n = 0; n < 3; n++) return orig(u);\n"
+            "  return other(u, i);\n"
+            "};",
+            False,
+            id="for-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            '  for (const p of skip) return orig(u, { ...i, method: "PUT" });\n'
+            "  return other(u, i);\n"
+            "};",
+            False,
+            id="for-of-forced",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            '  for (const p in skip) return orig("/proxy" + u, i);\n'
+            "  return other(u, i);\n"
+            "};",
+            False,
+            id="for-in-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  while (u) return orig(u);\n  return other(u, i);\n};",
+            False,
+            id="while-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  do {\n"
+            '    if (u) return orig(u, { ...i, method: "PUT" });\n'
+            "  } while (u);\n"
+            "  return other(u, i);\n"
+            "};",
+            False,
+            id="do-while-forced",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  switch (u) {\n"
+            "    case 1:\n"
+            '      return orig("/proxy" + u, i);\n'
+            "  }\n"
+            "  return other(u, i);\n"
+            "};",
+            False,
+            id="switch-case-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  switch (u) {\n"
+            "    case 1:\n"
+            "      return other(u, i);\n"
+            "    default:\n"
+            "      return orig(u);\n"
+            "  }\n"
+            "};",
+            False,
+            id="switch-default-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  try {\n"
+            "    log(u);\n"
+            '    return orig(u, { ...i, method: "PUT" });\n'
+            "  } catch {\n"
+            "    return other(u, i);\n"
+            "  }\n"
+            "};",
+            False,
+            id="try-body-forced",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  try {\n"
+            "    return other(u, i);\n"
+            "  } catch {\n"
+            '    return orig("/proxy" + u, i);\n'
+            "  }\n"
+            "};",
+            False,
+            id="catch-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  if (u) return other(u, i);\n  return orig(u);\n};",
+            False,
+            id="after-an-early-return-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  if (u) {\n"
+            "    return other(u, i);\n"
+            "  } else {\n"
+            "    log(u);\n"
+            "  }\n"
+            '  return orig(u, { ...i, method: "PUT" });\n'
+            "};",
+            False,
+            id="after-an-if-else-return-forced",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  if (u) {\n"
+            "    if (i) return other(u, i);\n"
+            "  }\n"
+            '  return orig("/proxy" + u, i);\n'
+            "};",
+            False,
+            id="after-a-nested-if-return-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  for (const p of skip) if (u.startsWith(p)) return other(u, i);\n"
+            "  return orig(u);\n"
+            "};",
+            False,
+            id="after-a-loop-return-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  while (u) return other(u, i);\n"
+            '  return orig(u, { ...i, method: "PUT" });\n'
+            "};",
+            False,
+            id="after-a-while-return-forced",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  switch (u) {\n"
+            "    case 1:\n"
+            "      return other(u, i);\n"
+            "  }\n"
+            '  return orig("/proxy" + u, i);\n'
+            "};",
+            False,
+            id="after-a-switch-return-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  try {\n"
+            "    return await other(u, i);\n"
+            "  } catch {}\n"
+            "  return orig(u);\n"
+            "};",
+            False,
+            id="after-a-try-return-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  try {\n"
+            "    log(u);\n"
+            "  } catch {\n"
+            "    return other(u, i);\n"
+            "  }\n"
+            '  return orig(u, { ...i, method: "PUT" });\n'
+            "};",
+            False,
+            id="after-a-catch-return-forced",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  try {\n"
+            "    log(u);\n"
+            "  } finally {\n"
+            "    if (u) return other(u, i);\n"
+            "  }\n"
+            '  return orig("/proxy" + u, i);\n'
+            "};",
+            False,
+            id="after-a-finally-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  done: {\n    if (u) return other(u, i);\n  }\n  return orig(u);\n};",
+            False,
+            id="after-a-labelled-return-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  done: {\n"
+            "    if (u) break done;\n"
+            '    return orig(u, { ...i, method: "PUT" });\n'
+            "  }\n"
+            "  return other(u, i);\n"
+            "};",
+            False,
+            id="after-a-labelled-break-past-it-forced",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  for (const p of skip) {\n"
+            "    if (p) continue;\n"
+            '    return orig("/proxy" + u, i);\n'
+            "  }\n"
+            "  return other(u, i);\n"
+            "};",
+            False,
+            id="after-a-continue-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  if (!u) throw new Error(u);\n  return orig(u);\n};",
+            False,
+            id="after-a-throw-dropped",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  return u ? orig(u, { ...i, method: "PUT" }) : other(u, i);\n};',
+            False,
+            id="ternary-forced",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            '  return u ? (i ? other(u, i) : orig("/proxy" + u, i)) : other(u, i);\n'
+            "};",
+            False,
+            id="nested-ternary-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  return u && orig(u);\n};",
+            False,
+            id="and-dropped",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  return other(u, i) || orig(u, { ...i, method: "PUT" });\n};',
+            False,
+            id="or-forced",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  return other(u, i) ?? orig("/proxy" + u, i);\n};',
+            False,
+            id="nullish-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  let sent = other(u, i);\n  sent ||= orig(u);\n  return sent;\n};",
+            False,
+            id="or-assigned-dropped",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  return skip.on?.(orig(u, { ...i, method: "PUT" }));\n};',
+            False,
+            id="optional-call-forced",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  return ready.then(() => orig("/proxy" + u, i));\n};',
+            False,
+            id="then-callback-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  return Promise.all(skip.map(async () => orig(u)));\n};",
+            False,
+            id="async-callback-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            '  setTimeout(() => orig(u, { ...i, method: "PUT" }), 0);\n'
+            "  return other(u, i);\n"
+            "};",
+            False,
+            id="timeout-callback-forced",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  const later = () => orig("/proxy" + u, i);\n  return other(u, i);\n};',
+            False,
+            id="a-function-not-called-prefixed",
+        ),
+        pytest.param(
+            "const force = (o) => {\n"
+            '  o.method = "PUT";\n'
+            "};\n"
+            "window.fetch = (u, i) => {\n"
+            "  force(i);\n"
+            "  return orig(u, i);\n"
+            "};",
+            True,
+            id="helper",
+        ),
+        pytest.param(
+            'const opts = {};\nopts.method = "PUT";\nwindow.fetch = (u, i) => orig(u, opts);',
+            True,
+            id="module-write",
+        ),
+        pytest.param(
+            "const force = (o) => {\n"
+            "  if (!o) return;\n"
+            '  o.method = "PUT";\n'
+            "};\n"
+            "window.fetch = (u, i) => {\n"
+            "  force(i);\n"
+            "  return orig(u, i);\n"
+            "};",
+            False,
+            id="helper-after-a-return",
+        ),
+        pytest.param(
+            "const force = (o) => {\n"
+            '  for (const k of skip) o.method = "PUT";\n'
+            "};\n"
+            "window.fetch = (u, i) => {\n"
+            "  force(i);\n"
+            "  return orig(u, i);\n"
+            "};",
+            False,
+            id="helper-in-a-loop",
+        ),
+        pytest.param(
+            "const force = (o) => {\n"
+            '  o.method = "PUT";\n'
+            "};\n"
+            "window.fetch = (u, i) => {\n"
+            "  if (!u) return other(u, i);\n"
+            "  force(i);\n"
+            "  return orig(u, i);\n"
+            "};",
+            False,
+            id="helper-called-after-a-return",
+        ),
+        pytest.param(
+            "const force = async (o) => {\n"
+            "  await ready;\n"
+            '  o.method = "PUT";\n'
+            "};\n"
+            "window.fetch = (u, i) => {\n"
+            "  force(i);\n"
+            "  return orig(u, i);\n"
+            "};",
+            False,
+            id="async-helper",
+        ),
+        pytest.param(
+            "const force = function* (o) {\n"
+            '  o.method = "PUT";\n'
+            "};\n"
+            "window.fetch = (u, i) => {\n"
+            "  force(i);\n"
+            "  return orig(u, i);\n"
+            "};",
+            False,
+            id="generator-helper",
+        ),
+        pytest.param(
+            'window.fetch = (u, i) => {\n  for (const k of skip) i.method = "PUT";\n  return orig(u, i);\n};',
+            False,
+            id="write-in-a-loop",
+        ),
+        pytest.param(
+            "window.fetch = (u, i) => {\n"
+            "  for (const k of skip) if (k) return other(u, i);\n"
+            '  i.method = "PUT";\n'
+            "  return orig(u, i);\n"
+            "};",
+            False,
+            id="write-after-a-loop-return",
+        ),
+        pytest.param(
+            'window.fetch = (u, i) => {\n  u && (i.method = "PUT");\n  return orig(u, i);\n};',
+            False,
+            id="write-under-and",
+        ),
+        pytest.param(
+            'window.fetch = (u, i) => {\n  for (const k of skip) i = { method: "PUT" };\n  return orig(u, i);\n};',
+            False,
+            id="init-assigned-in-a-loop",
+        ),
+        pytest.param(
+            "window.fetch = (u, i) => {\n"
+            "  try {\n"
+            "    check(u);\n"
+            '    i = { method: "PUT" };\n'
+            "  } catch {}\n"
+            "  return orig(u, i);\n"
+            "};",
+            False,
+            id="init-assigned-in-a-try",
+        ),
+        pytest.param(
+            'window.fetch = (u, i) => {\n  let to = u;\n  if (u) to = "/proxy" + to;\n  return orig(to, i);\n};',
+            False,
+            id="url-assigned-under-a-test",
+        ),
+        pytest.param(
+            "window.fetch = (u, i) => {\n"
+            "  let to = u;\n"
+            "  for (const p of skip) to = p + to;\n"
+            "  return orig(to, i);\n"
+            "};",
+            False,
+            id="url-assigned-in-a-loop",
+        ),
+        pytest.param(
+            "window.fetch = (u, i) => {\n"
+            "  let to = u;\n"
+            "  switch (u) {\n"
+            "    case 1:\n"
+            '      to = "/proxy" + u;\n'
+            "  }\n"
+            "  return orig(to, i);\n"
+            "};",
+            False,
+            id="url-assigned-in-a-switch",
+        ),
+        pytest.param(
+            "window.fetch = (u, i) => {\n"
+            "  let to = u;\n"
+            "  try {\n"
+            '    to = "/proxy" + u;\n'
+            "  } catch {}\n"
+            "  return orig(to, i);\n"
+            "};",
+            False,
+            id="url-assigned-in-a-try",
+        ),
+        pytest.param(
+            "window.fetch = (u, i) => {\n  let to = u;\n  if (!u) return other(u, i);\n  return orig(to, i);\n};",
+            False,
+            id="url-after-a-return",
+        ),
+        pytest.param(
+            'window.fetch = (u, i) => orig(window.to || "/proxy" + u, i);',
+            False,
+            id="url-or",
+        ),
+    ],
+)
+def test_a_change_to_a_replaced_fetchs_request_is_certain_only_on_every_call(
+    with_toolchain: Path, patch: str, every_call: bool
+) -> None:
+    row = clients(_patched_repo(with_toolchain / "repo", patch))
+    if every_call:
+        assert isinstance(row.finding, LeftOut), row.finding
+    else:
+        assert row.finding == Proven((FETCH_CLIENT,)), row.lines
+
+
+def test_a_change_beside_a_request_a_helper_passes_on_unchanged_is_only_named(with_toolchain: Path) -> None:
+    patch = f'{_SEND}window.fetch = (input, init) => {{\n  orig("/log?u=" + input);\n  return send(input, init);\n}};'
+    row = clients(_patched_repo(with_toolchain / "repo", patch))
+    assert row.finding == Proven((FETCH_CLIENT,)), row.lines
+
+
+def test_a_call_on_the_line_of_a_replaced_fetchs_request_is_still_counted(with_toolchain: Path) -> None:
+    patch = "window.fetch = (u, i) => orig(cfg.base + u, i); export const more = () => fetch(cfg.other());"
+    row = clients(_patched_repo(with_toolchain / "repo", patch))
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert "1 diagnostic" in row.finding.reason
+
+
+def test_a_replacement_exported_by_a_key_is_read(with_toolchain: Path) -> None:
+    patch = 'const orig = window.fetch;\nexports["patched"] = (u, i) => orig(u, i);\nwindow.fetch = exports.patched;\n'
+    files = {"web/package.json": PACKAGE, "web/src/patch.js": patch, "web/src/api.js": _FETCH_APP}
+    row = clients(committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **files}))
+    assert row.finding == Proven((FETCH_CLIENT,)), row.lines
 
 
 def request_json(init: str, *, params: str = "url, options", before: str = "") -> str:
