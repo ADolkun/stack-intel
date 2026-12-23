@@ -52,6 +52,10 @@ from stack_intel.config import ClientSpec, load_config, parse_config
 from stack_intel.repo_files import list_repo_files
 from stack_intel.repo_shape import Survey
 
+# A client whose config names no `base_path`: "" in a revision that has no other word for it, where a later one reads ""
+# as a path set to nothing. Between the two runs it is null.
+UNSET = {f.name: f.default for f in dataclasses.fields(ClientSpec)}["base_path"]
+
 repo, given = Path(sys.argv[1]), json.loads(sys.argv[2])
 config = load_config(repo).frontend if (repo / ".stack-intel/config.toml").is_file() else None
 frontend = config or parse_config('[frontend]\\nroot = "."\\n').require_frontend()
@@ -80,14 +84,17 @@ if not start:
     ]))
 wrappers = scan(start, propose=True).wrappers
 if given is not None:
-    clients = [ClientSpec(**client) for client in given]
+    clients = [
+        ClientSpec(**client | {"base_path": UNSET if client["base_path"] is None else client["base_path"]})
+        for client in given
+    ]
 elif frontend.clients:
     clients = start
 else:
     clients = list(dict.fromkeys(start + [
         ClientSpec(
             kind="method" if w.member else "call", module=w.module, export=w.export, member=w.member,
-            url_arg=w.url_arg, init_arg=w.init_arg, default_method=w.default_method, base_path=w.base_path,
+            url_arg=w.url_arg, init_arg=w.init_arg, default_method=w.default_method, base_path=w.base_path or UNSET,
         )
         for w in wrappers
     ]))
@@ -102,7 +109,9 @@ def url(variant):
 
 json.dump({
     "seconds": round(seconds, 2),
-    "clients": [dataclasses.asdict(client) for client in clients],
+    "clients": [
+        dataclasses.asdict(client) | ({"base_path": None} if client.base_path == UNSET else {}) for client in clients
+    ],
     "wrappers": [
         f"{w.module} {w.export}{'.' + w.member if w.member else ''} (url_arg {w.url_arg}, init_arg {w.init_arg}, "
         f"default {w.default_method}{', base ' + w.base_path if w.base_path else ''})"

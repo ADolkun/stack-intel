@@ -85,8 +85,9 @@ def test_the_default_snippet_has_the_four_hooks_with_their_matchers_and_timeouts
     assert default["PostToolUse"][0]["matcher"] == "Write|Edit"
     for event, _, handler in _handlers():
         if event in EVENTS:
-            # The longest a run that gives up takes: its limit, the grace, then the repeated kill on macOS.
-            assert handler["timeout"] > hooks.GIVE_UP_S[EVENTS[event]] + hooks.GRACE_S + process_group.KILL_S, event
+            # The longest a run that gives up takes: its limit, the grace, the repeated kill on macOS, then the wait
+            # for its child.
+            assert handler["timeout"] > hooks.GIVE_UP_S[EVENTS[event]] + hooks.GRACE_S + 2 * process_group.KILL_S, event
 
 
 def test_the_default_snippet_is_what_init_writes() -> None:
