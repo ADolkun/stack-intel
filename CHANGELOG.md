@@ -47,6 +47,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - A route diagnostic is reported once for a line and message. `http.get = http.get.bind(http)` gave the same `client_reference_not_called` line three times, and the incomplete banner counted three references.
 - **Replies that change, not CI:** a function or method with overloads is read by its implementation. A `method` it writes onto a request's init was missed, so the request read as a `GET`; it is `UNKNOWN` now.
 - The route scan no longer takes time or memory out of proportion to the code where values and writes are read: a value that refers to itself, writes under keys that are read through each other, a URL that keeps adding itself and an init assigned along many paths could take minutes or run out of memory. A URL that keeps adding itself now stops at a bound, and far past what code written by hand does, so do a loop that follows a link through more than about 120 nested objects and an init whose variables multiply its paths. What is not read to the end is not guessed: the URL is an `unresolved_frontend_path` diagnostic, the method `UNKNOWN`.
+- `verify` no longer fails `handler-locations` on a handler defined inside a block, such as an `@app.get` under `if dist.is_dir():`: it said the `handler_id` `does not resolve to` the route's file and line, and exited 1. A name defined more than once now passes where one of its definitions is at that file and line.
 
 ## 0.3.0rc9 - 2026-12-20
 

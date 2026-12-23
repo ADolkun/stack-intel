@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote, unquote
 
-from stack_intel import code_paths, doc_regions, problems
+from stack_intel import code_paths, doc_regions, problems, py_index
 from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed, InvalidRoot, NotAnalysed
 from stack_intel.config import Config, ConfigFile, NotConfigured, table_names
 from stack_intel.doc_commands import continues
@@ -131,50 +131,56 @@ def unregistered_limitations(kinds: Iterable[str]) -> list[str]:
 # A lambda endpoint's id is `module:<lambda>@L<line>` (possibly nested in a qualname).
 _LAMBDA_QUALNAME = re.compile(r"(?:^|\.)<lambda>@L(\d+)$")
 
-Located = tuple[str, ast.AST]
+Definition = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+Located = tuple[str, ast.stmt]
 
 
-def find_definition(backend_dir: Path, module: str, qualname: str, repo_root: Path) -> Located | None:
-    """``(file, node)`` for ``module:qualname`` under ``backend_dir``; ``<locals>``
-    steps into a function body and ``Class()`` (an instance) names the class."""
+def find_definitions(backend_dir: Path, module: str, qualname: str, repo_root: Path) -> list[Located]:
+    """``(file, node)`` for each definition of ``module:qualname`` under ``backend_dir``;
+    ``<locals>`` steps into a function body and ``Class()`` (an instance) names the class."""
     base = backend_dir / Path(*module.split("."))
     path = base / "__init__.py" if base.is_dir() else base.with_suffix(".py")
     if not path.is_file():
-        return None
+        return []
     try:
         body: list[ast.stmt] = code_paths.parse_python(
             code_paths.decode_python(read_regular_file(path, repo_root))
         ).body
     except (OSError, LookupError, *code_paths.PARSE_ERRORS):
-        return None
-    found: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None = None
+        return []
+    found: list[Definition] = []
     for part in qualname.split("."):
         if part == "<locals>":
             continue
-        name = part.removesuffix("()")
-        found = next(
-            (
-                n
-                for n in body
-                if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) and n.name == name
-            ),
-            None,
-        )
-        if found is None:
-            return None
-        body = found.body
-    return None if found is None else (code_paths.rel_posix(path, repo_root), found)
+        found = _definitions(body, part.removesuffix("()"))
+        body = [statement for node in found for statement in node.body]
+    return [(code_paths.rel_posix(path, repo_root), node) for node in found]
+
+
+def _definitions(body: list[ast.stmt], name: str) -> list[Definition]:
+    """The definitions of ``name`` in the scope whose statements are ``body``: in its
+    blocks too (``if``, ``try``, …), but in no other function or class."""
+    found: list[Definition] = []
+    pending = list(body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, py_index.CONTROL_FLOW):
+            pending.extend(statement for inner in py_index.control_flow_bodies(node) for statement in inner)
+        elif isinstance(node, Definition) and node.name == name:
+            found.append(node)
+    return found
 
 
 def handler_location_problems(
     routes: Iterable[Mapping[str, Any]],
     read_line: Callable[[str, int], str],
-    definition: Callable[[str, str], Located | None],
+    definitions: Callable[[str, str], Iterable[Located]],
 ) -> list[str]:
-    """A named handler's line holds its ``def`` and its id resolves there; a
-    lambda endpoint has no ``def``, so its line is the one its id names and
-    holds the ``lambda``; a route installed code defines has no ``def`` in the
-    repository, so its line holds the ``include_router`` call that mounts it."""
+    """A named handler's line holds its ``def`` and its id resolves there (to one of
+    its definitions, where it has several); a lambda endpoint has no ``def``, so
+    its line is the one its id names and holds the ``lambda``; a route installed
+    code defines has no ``def`` in the repository, so its line holds the
+    ``include_router`` call that mounts it."""
     wrong: list[str] = []
     for route in routes:
         where = f"{route['method']} {route['path']}"
@@ -192,8 +198,7 @@ def handler_location_problems(
         if not re.match(rf"\s*(?:async\s+)?def\s+{re.escape(route['handler'])}\b", line):
             wrong.append(f"{where}: {route['file']}:{route['line']} is {line.strip()!r}")
             continue
-        resolved = definition(module, qualname)
-        if resolved is None or resolved[0] != route["file"] or getattr(resolved[1], "lineno", None) != route["line"]:
+        if (route["file"], route["line"]) not in {(file, node.lineno) for file, node in definitions(module, qualname)}:
             wrong.append(
                 f"{where}: handler_id {route['handler_id']} does not resolve to {route['file']}:{route['line']}"
             )
@@ -650,7 +655,7 @@ def check_handler_locations(s: Subject) -> Verdict:
     wrong = handler_location_problems(
         rows,
         s.read_line,
-        lambda module, qualname: find_definition(s.backend_dir, module, qualname, s.repo_root),
+        lambda module, qualname: find_definitions(s.backend_dir, module, qualname, s.repo_root),
     )
     return Verdict(f"{len(rows)} routes", wrong)
 
