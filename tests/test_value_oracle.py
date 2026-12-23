@@ -707,6 +707,16 @@ LIBRARY = {
     "lib/request-json.js": ALIAS_REQUEST_JSON + "export default requestJson;\n",
     "lib/api-client.ts": API_CLIENT,
     "lib/http.js": "export const http = { get: (url) => fetch(url), request: (o) => fetch(o.url, { method: o.method }) };\n",
+    # Instances whose second argument is their own: each posts whatever it is told.
+    "lib/own-post.js": (
+        "export const ownPost = {\n  get: (url) => fetch(url),\n"
+        '  request: (url, data) => fetch(url, { method: "POST", body: data }),\n};\n'
+    ),
+    "lib/own-call.js": 'export function ownCall(url, data) {\n  return fetch(url, { method: "POST", body: data });\n}\n',
+    "lib/own-class.js": (
+        "class OwnClass {\n  request(url, init) {\n"
+        '    return fetch(url, { ...init, method: "POST" });\n  }\n}\nexport const ownClass = new OwnClass();\n'
+    ),
     "lib/patched-http.js": "export const patched = { get: (url) => fetch(url) };\n",
     "lib/download.js": "export function download(options) {\n  const { url } = options;\n  return fetch(url);\n}\n",
     "lib/send.js": "export function send(options) {\n  return fetch(options.url, { method: options.method });\n}\n",
@@ -788,6 +798,14 @@ CLIENTS = (
     ),
     ClientSpec(kind="method", module="frontend/lib/putter.js", export="Putter", member="send", url_arg=0, init_arg=1),
     ClientSpec(kind="instance", module="frontend/lib/putting.js", export="putting", base_path=""),
+    *(
+        ClientSpec(kind="instance", module=f"frontend/lib/{file}.js", export=export, base_path="")
+        for file, export in (
+            ("own-post", "ownPost"),
+            ("own-call", "ownCall"),
+            ("own-class", "ownClass"),
+        )
+    ),
     ClientSpec(kind="instance", module="frontend/lib/marking.js", export="marking", base_path=""),
 )
 
@@ -2162,6 +2180,25 @@ INSTANCE_ROWS = {
 }
 
 
+def _instance_shapes() -> list[Case]:
+    """Instances the program writes itself, and ones a package makes, each called as its own code takes it."""
+
+    def imported(name: str, file: str) -> str:
+        return f'import {{ {name} }} from "../../lib/{file}.js";\n'
+
+    own = {
+        "request": (imported("ownPost", "own-post"), '/*call*/ownPost.request("/api/c", { name: "x" });'),
+        "callable": (imported("ownCall", "own-call"), '/*call*/ownCall("/api/c", { name: "x" });'),
+        "class": (imported("ownClass", "own-class"), '/*call*/ownClass.request("/api/c", { headers: {} });'),
+    }
+    made = {
+        "made-url-first": (imported("ordInstance", "ordInstance"), '/*call*/ordInstance("/api/x", { method: "put" });')
+    }
+    return [use(f"own-instance {name}", head + body) for name, (head, body) in own.items()] + [
+        kept(f"instance-shape {name}", head + body) for name, (head, body) in made.items()
+    ]
+
+
 def _instance_calls() -> list[Case]:
     head = 'import axios from "axios";\n'
     return [use(f"instance {name}", head + body) for name, body in INSTANCE_CALLS.items()] + [
@@ -2476,6 +2513,7 @@ def cases() -> list[Case]:
         *KEPT,
         *_url_helpers(),
         *_instance_calls(),
+        *_instance_shapes(),
         *[kept(f"reached-fetch {name}", body) for name, body in REACHED_FETCH.items()],
     ]
 

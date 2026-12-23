@@ -9624,3 +9624,74 @@ def test_a_call_of_a_name_that_holds_fetch_is_a_request(scan_tree, declared: str
     scan = scan_tree({"app.js": f"{declared}\nsend('/x');\n"}, JS_FRONTEND)
     rows = [render(url) for call in scan.calls for url in call["urls"]]
     assert ("/x" in rows) is held
+
+
+_AXIOS = 'import axios from "axios";\n'
+_KY = 'import ky from "ky";\n'
+# What gives an `instance` client that takes `(url, config)`: a package's instance, or one made from it. (export, files)
+PACKAGE_MADE = {
+    "axios.create": ("api", {"lib/http.js": _AXIOS + "export const api = axios.create({ timeout: 1 });\n"}),
+    "ky.create": ("api", {"lib/http.js": _KY + "export const api = ky.create({});\n"}),
+    "ky.extend": ("api", {"lib/http.js": _KY + "const base = ky.create({});\nexport const api = base.extend({});\n"}),
+    "the-package-itself": ("api", {"lib/http.js": _AXIOS + "export const api = axios;\n"}),
+    "default-export": ("default", {"lib/http.js": _AXIOS + "export default axios.create();\n"}),
+    "default-export-of-a-const": (
+        "default",
+        {"lib/http.js": _AXIOS + "const c = axios.create();\nexport default c;\n"},
+    ),
+    "exported-later": ("api", {"lib/http.js": _AXIOS + "const api = axios.create();\nexport { api };\n"}),
+    "from-another-file": (
+        "api",
+        {
+            "lib/base.js": _KY + "export const base = ky.create({});\n",
+            "lib/http.js": 'import { base } from "./base.js";\nexport const api = base.extend({});\n',
+        },
+    ),
+    "commonjs": (
+        "api",
+        {"lib/http.js": 'const axios = require("axios");\nconst api = axios.create();\nmodule.exports = { api };\n'},
+    ),
+    "exports-member": ("api", {"lib/http.js": 'exports.api = require("axios").create();\n'}),
+}
+
+
+def _instance_scan(scan_tree, export: str, files: dict[str, str], use: str) -> Scan:
+    load = "api" if export == "default" else f"{{ {export} as api }}"
+    tree = files | {"app/use.js": f'import {load} from "../lib/http.js";\n{use}'}
+    spec = ClientSpec(kind="instance", module="frontend/lib/http.js", export=export, base_path="")
+    return scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
+
+
+@pytest.mark.parametrize(("export", "files"), PACKAGE_MADE.values(), ids=PACKAGE_MADE)
+def test_an_instance_a_package_makes_takes_the_url_first(scan_tree, export: str, files: dict[str, str]) -> None:
+    scan = _instance_scan(scan_tree, export, files, 'api("/c", { method: "post" });\napi.request("/d", {});\n')
+    rows = [(c["method"], render(c["urls"][0])) for c in scan.calls if c["file"] == "frontend/app/use.js"]
+    assert rows == [("POST", "/c"), ("GET", "/d")], scan.problems
+
+
+_POSTS = 'fetch(url, { method: "POST", body: data })'
+# An instance the program writes itself, or may: what its second argument means is its own.
+OWN_INSTANCES = {
+    "object": f"export const api = {{\n  get: (url) => fetch(url),\n  request: (url, data) => {_POSTS},\n}};\n",
+    "init-over": 'export const api = { request: (url, init) => fetch(url, { ...init, method: "POST" }) };\n',
+    "chosen-method": (
+        'export const api = {\n  request(url, { json, method = json ? "POST" : "GET" } = {}) {\n'
+        "    return fetch(url, { method });\n  },\n};\n"
+    ),
+    "class": f"class Api {{\n  request(url, data) {{\n    return {_POSTS};\n  }}\n}}\nexport const api = new Api();\n",
+    "function": f"export function api(url, data) {{\n  return {_POSTS};\n}}\n",
+    "arrow": f"export const api = (url, data) => {_POSTS};\n",
+    "handed-to-a-call": _AXIOS + "const wrap = (c) => c;\nexport const api = wrap(axios.create());\n",
+    "create-of-its-own": "const own = { create: () => (url, data) => url };\nexport const api = own.create();\n",
+    "let": _AXIOS + "export let api = axios.create();\n",
+    "another-package": 'import redaxios from "redaxios";\nexport const api = redaxios.create();\n',
+}
+
+
+@pytest.mark.parametrize("module", OWN_INSTANCES.values(), ids=OWN_INSTANCES)
+def test_an_instance_of_the_program_is_not_read_as_url_and_config(scan_tree, module: str) -> None:
+    use = 'api.request("/c", { name: "x" });\napi("/d", { name: "y" });\n'
+    scan = _instance_scan(scan_tree, "api", {"lib/http.js": module}, use)
+    assert not [c for c in scan.calls if c["file"] == "frontend/app/use.js"]
+    said = [(p.line, "options_not_object" in p.message) for p in scan.problems if p.file == "frontend/app/use.js"]
+    assert said == [(2, True), (3, True)], scan.problems

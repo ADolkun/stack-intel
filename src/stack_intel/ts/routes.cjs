@@ -44,6 +44,8 @@ const HOOK_NAME_RE = /^use[A-Z0-9]/;
 const MAX_COPY_HOPS = 8;
 const HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"]);
 const CLIENT_KINDS = ["call", "options", "instance", "global", "method"];
+// The packages whose instances take a request as `(url, config)` as well as one object.
+const URL_FIRST_PACKAGES = new Set(["axios", "ky"]);
 // The members of an `instance` client that make a request, each to the method it
 // sends; axios's `…Form` ones send a form body. `request` reads its method from
 // its config object and is not listed.
@@ -3334,7 +3336,7 @@ class RoutesAnalyzer {
   // one object that carries the URL. A lone argument is the URL where it is text, or the URL an enclosing client is given.
   async takesUrlFirst(call, spec) {
     const [first, second] = call.arguments;
-    if (!first || this.ts.isSpreadElement(first) || (await this.objectLiteralOf(first, new Map(), 0))) return false;
+    if (!first || this.ts.isSpreadElement(first) || !(await this.isPackageInstance(spec)) || (await this.objectLiteralOf(first, new Map(), 0))) return false;
     if (second || spec.package === "ky") return true;
     const given = new Set();
     for (let p = call.parent; p; p = p.parent) {
@@ -3346,6 +3348,42 @@ class RoutesAnalyzer {
       const [head] = compress(v.parts);
       return head?.text !== undefined || given.has(head?.param);
     });
+  }
+
+  // Whether the `instance` client `spec` is what `axios` or `ky` gives: the package's own, or one `create` or `extend`
+  // makes of it. An instance the program writes reads its arguments its own way.
+  async isPackageInstance(spec) {
+    if (spec.package !== null) return URL_FIRST_PACKAGES.has(spec.package);
+    const decls = [...this.clientByDecl].filter(([, each]) => each === spec).map(([decl]) => decl);
+    for (const decl of decls) if (!(await this.isFromPackage(this.instanceValue(decl)))) return false;
+    return decls.length > 0;
+  }
+
+  // What the declaration of an exported instance is given, where it cannot be given another.
+  instanceValue(decl) {
+    const ts = this.ts;
+    if (ts.isVariableDeclaration(decl)) return this.isConstDeclaration(decl) ? decl.initializer : null;
+    // `exports.api = …`, which the checker declares by its left side.
+    if (ts.isPropertyAccessExpression(decl)) return ts.isBinaryExpression(decl.parent) && decl.parent.left === decl ? decl.parent.right : null;
+    return this.givenAt(decl)?.[1] ?? null;
+  }
+
+  async isFromPackage(expr, met = new Set()) {
+    const ts = this.ts;
+    const e = expr && unwrap(ts, expr);
+    if (!e || met.has(e)) return false;
+    met.add(e);
+    if (ts.isCallExpression(e)) {
+      if (this.requiredModule(e) !== null) return URL_FIRST_PACKAGES.has(this.requiredModule(e));
+      const callee = unwrap(ts, e.expression);
+      return ts.isPropertyAccessExpression(callee) && ["create", "extend"].includes(callee.name.text) && (await this.isFromPackage(callee.expression, met));
+    }
+    if (!ts.isIdentifier(e)) return false;
+    const own = await this.checker.getSymbolAtLocation(e);
+    const imported = own && this.packageTaken((await own.declarationNodes())[0]);
+    if (imported && URL_FIRST_PACKAGES.has(imported.from)) return imported.exported === "default";
+    const decl = (await this.declsOf(e))[0];
+    return Boolean(decl) && this.isFromPackage(this.instanceValue(decl), met);
   }
 
   // An instance as a `call` client reads it, for that form; its rows stay an instance's.
@@ -3912,21 +3950,31 @@ class RoutesAnalyzer {
 
   // The configured package instance a declaration takes from its package.
   packageSpecOf(decl) {
+    const taken = this.packageTaken(decl);
+    return (taken && this.packageClients.find((spec) => spec.package === taken.from && spec.export === taken.exported)) || null;
+  }
+
+  // { from, exported } where a declaration imports or requires a name of a module; else null.
+  packageTaken(decl) {
     const ts = this.ts;
-    let from = null;
-    let exported;
+    if (!decl) return null;
     if (ts.isImportClause(decl) || ts.isImportSpecifier(decl)) {
-      exported = ts.isImportClause(decl) ? "default" : nameText(ts, decl.propertyName || decl.name);
-      for (let owner = decl.parent; owner && from === null; owner = owner.parent) if (ts.isImportDeclaration(owner)) from = owner.moduleSpecifier.text;
-    } else {
-      const holder = ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) ? decl.parent.parent : decl;
-      const init = ts.isVariableDeclaration(holder) && holder.initializer ? unwrap(ts, holder.initializer) : null;
-      if (!init || !ts.isCallExpression(init) || !ts.isIdentifier(init.expression) || init.expression.text !== "require") return null;
-      const arg = init.arguments[0];
-      from = arg && ts.isStringLiteralLike(arg) ? arg.text : null;
-      exported = holder === decl ? "default" : nameText(ts, decl.propertyName || decl.name);
+      let owner = decl.parent;
+      while (owner && !ts.isImportDeclaration(owner)) owner = owner.parent;
+      return owner && { from: owner.moduleSpecifier.text, exported: ts.isImportClause(decl) ? "default" : nameText(ts, decl.propertyName || decl.name) };
     }
-    return this.packageClients.find((spec) => spec.package === from && spec.export === exported) || null;
+    const holder = ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) ? decl.parent.parent : decl;
+    const init = ts.isVariableDeclaration(holder) && holder.initializer ? unwrap(ts, holder.initializer) : null;
+    const from = init && this.requiredModule(init);
+    return from === null ? null : { from, exported: holder === decl ? "default" : nameText(ts, decl.propertyName || decl.name) };
+  }
+
+  // The module `require("m")` loads; null for any other expression.
+  requiredModule(e) {
+    const ts = this.ts;
+    if (!ts.isCallExpression(e) || !ts.isIdentifier(e.expression) || e.expression.text !== "require") return null;
+    const [arg] = e.arguments;
+    return arg && ts.isStringLiteralLike(arg) ? arg.text : null;
   }
 
   // How a reference to an instance is used: "request" for a request member read from it (`api.get`, `api[key]`,
