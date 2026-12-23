@@ -1426,8 +1426,9 @@ class MemberWrites {
     const out = [];
     for (const src of this.a.sourcesByPath) {
       if (src.isTest) continue;
-      for (const call of this.a.fileFacts(src.sf).calls) {
-        call.arguments.forEach((arg, index) => {
+      const facts = this.a.fileFacts(src.sf);
+      for (const call of [...facts.calls, ...facts.constructions]) {
+        (call.arguments || []).forEach((arg, index) => {
           if (!this.ts.isSpreadElement(arg)) out.push([arg, { call, index }]);
         });
       }

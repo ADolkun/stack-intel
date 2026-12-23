@@ -1817,6 +1817,7 @@ ENTRY_WRITES = [
         "assigned-onto": 'Object.assign(presets[name], { method: "PUT" });',
         "unread-member": 'const m = ["meth", "od"].join("");\npresets[name][m] = "PUT";',
         "handed": 'function patch(x) {\n  x.method = "PUT";\n}\npatch(presets[name]);',
+        "handed-to-a-constructor": 'class Patch {\n  constructor(x) {\n    x.method = "PUT";\n  }\n}\nnew Patch(presets[name]);',
         "held-and-handed": 'function patch(x) {\n  x.method = "PUT";\n}\nconst p = presets[name];\npatch(p);',
         "values-each": 'Object.values(presets).forEach((p) => {\n  p.method = "PUT";\n});',
         "values-of": 'for (const p of Object.values(presets)) p.method = "PUT";',
