@@ -50,6 +50,8 @@ class Holder:
     container: tuple[str, str] | None = None
     wrapper: str = ""
     module: str = ""
+    # What the value is written through, where that is not how it is read.
+    write: str = ""
 
 
 HOLDERS = {
@@ -71,11 +73,16 @@ HOLDERS = {
     "closure": Holder("v", "", True, "v = @N", True, wrapper="closure"),
     "import": Holder("shared", "", True, "setShared(@N)", module="import"),
     "return": Holder("get()", "let kept = @V;\nconst get = () => kept;", True, "kept = @N"),
+    "entry": Holder(
+        "presets.save",
+        'const presets = { save: @V, load: {} };\nconst name = ["sa", "ve"].join("");',
+        write="presets[name]",
+    ),
 }
 
 
 def obj_changes(key: str, new: str, whole: str, h: Holder) -> dict[str, str]:
-    ref = h.ref
+    ref = h.write or h.ref
     out = {
         "none": "",
         "member": f"{ref}.{key} = {new};",
@@ -108,6 +115,12 @@ def obj_changes(key: str, new: str, whole: str, h: Holder) -> dict[str, str]:
         "alias-write": f"const other = {ref};\nother.{key} = {new};",
         "destructured-write": f"const {{ w }} = {{ w: {ref} }};\nw.{key} = {new};",
     }
+    if h.write:
+        out |= {
+            "values-each": f"Object.values(presets).forEach((p) => {{ p.{key} = {new}; }});",
+            "values-of": f"for (const p of Object.values(presets)) p.{key} = {new};",
+            "entries-each": f"Object.entries(presets).forEach(([, p]) => {{ p.{key} = {new}; }});",
+        }
     if h.can_set:
         spread = f"{{ ...{ref}, {key}: {new} }}"
         setter = h.setter.replace("@N", spread)
@@ -140,7 +153,10 @@ def obj_changes(key: str, new: str, whole: str, h: Holder) -> dict[str, str]:
 
 def primitive_changes(new: str, h: Holder) -> dict[str, str]:
     out = {"none": ""}
+    # An entry's primitive is a member replaced by name.
     ref = h.ref
+    if h.write:
+        return out
     if h.can_set:
 
         def put(value: str) -> str:

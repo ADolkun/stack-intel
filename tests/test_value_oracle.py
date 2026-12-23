@@ -732,6 +732,9 @@ LIBRARY = {
     "lib/send.js": "export function send(options) {\n  return fetch(options.url, { method: options.method });\n}\n",
     "lib/putter.js": "export class Putter {\n  send(url, init) {\n"
     '    return fetch(url, { ...init, method: "PUT" });\n  }\n}\n',
+    "lib/picked.js": (
+        'const presets = { save: {} };\nexport const kept = presets[["sa", "ve"].join("")];\nexport const read = presets.save;\n'
+    ),
     "lib/putting.js": 'export const putting = { request: (o) => fetch(o.url, { ...o, method: "PUT" }) };\n',
     "lib/marking.js": "export const marking = {\n  request(o) {\n"
     '    o.method = "PUT";\n    return fetch(o.url, o);\n  },\n};\n',
@@ -1787,6 +1790,78 @@ OTHER_NAMES = [
     }.items()
 ]
 
+# A write on an entry picked out of an object by a key is one on what each member it may pick holds.
+_PRESETS = 'const save = {};\nconst presets = { save, load: {} };\nconst name = ["sa", "ve"].join("");\n'
+ENTRY_WRITES = [
+    use(f"entry {name}", f'{_PRESETS}{write}\n/*call*/fetch("/api/x", {{ ...presets.save }});')
+    for name, write in {
+        "by-a-variable": 'presets[name].method = "PUT";',
+        "by-a-parameter": 'function arm(n) {\n  presets[n].method = "PUT";\n}\narm("save");',
+        "by-a-constant": 'const K = "save";\npresets[K].method = "PUT";',
+        "by-a-loop": 'for (const k of ["save", "load"]) presets[k].method = "PUT";',
+        "by-a-callback": '["save"].forEach((k) => {\n  presets[k].method = "PUT";\n});',
+        "held": 'const p = presets[name];\np.method = "PUT";',
+        "held-or": 'const p = presets[name] || {};\np.method = "PUT";',
+        "destructured": 'const { [name]: p } = presets;\np.method = "PUT";',
+        "for-of-literal": 'for (const p of [presets[name]]) p.method = "PUT";',
+        "callback-literal": '[presets[name]].forEach((p) => {\n  p.method = "PUT";\n});',
+        "kept-in-a-literal": 'const box = { held: presets[name] };\nbox.held.method = "PUT";',
+        "taken-from-a-literal": 'const { w } = { w: presets[name] };\nw.method = "PUT";',
+        "held-in-a-closure": 'function arm() {\n  const p = presets[name];\n  [1].forEach(() => {\n    p.method = "PUT";\n  });\n}\narm();',
+        "assigned-onto": 'Object.assign(presets[name], { method: "PUT" });',
+        "unread-member": 'const m = ["meth", "od"].join("");\npresets[name][m] = "PUT";',
+        "handed": 'function patch(x) {\n  x.method = "PUT";\n}\npatch(presets[name]);',
+        "held-and-handed": 'function patch(x) {\n  x.method = "PUT";\n}\nconst p = presets[name];\npatch(p);',
+        "values-each": 'Object.values(presets).forEach((p) => {\n  p.method = "PUT";\n});',
+        "values-of": 'for (const p of Object.values(presets)) p.method = "PUT";',
+        "entries-each": 'Object.entries(presets).forEach(([, p]) => {\n  p.method = "PUT";\n});',
+        "entries-of": 'for (const [k, p] of Object.entries(presets)) if (k === "save") p.method = "PUT";',
+    }.items()
+] + [
+    use(f"entry {name}", f'{body}\n/*call*/fetch("/api/x", {read});')
+    for name, body, read in (
+        (
+            "member-of-an-entry",
+            'const services = { a: { init: {} } };\nconst n = ["a"].join("");\nservices[n].init.method = "PUT";',
+            "{ ...services.a.init }",
+        ),
+        (
+            "member-replaced",
+            'const services = { a: { init: {} } };\nconst n = ["a"].join("");\nservices[n].init = { method: "PUT" };',
+            "{ ...services.a.init }",
+        ),
+        (
+            "nested",
+            'const all = { g: { save: {} } };\nconst i = ["g"].join("");\nconst j = ["save"].join("");\n'
+            'all[i][j].method = "PUT";',
+            "{ ...all.g.save }",
+        ),
+        (
+            "of-a-spread",
+            'const base = { save: {} };\nconst presets = { ...base };\nconst n = ["save"].join("");\n'
+            'presets[n].method = "PUT";',
+            "{ ...base.save }",
+        ),
+        (
+            "of-an-array",
+            'const save = {};\nconst list = [save];\nconst i = ["x"].length - 1;\nlist[i].method = "PUT";',
+            "{ ...save }",
+        ),
+        (
+            "of-this",
+            'const store = {\n  save: {},\n  arm(n) {\n    this[n].method = "PUT";\n  },\n};\nstore.arm("save");',
+            "{ ...store.save }",
+        ),
+    )
+]
+
+ENTRY_WRITES.append(
+    use(
+        "entry held-in-another-file",
+        'import { kept, read } from "../../lib/picked.js";\nkept.method = "PUT";\n/*call*/fetch("/api/x", { ...read });',
+    )
+)
+
 # Followed only through a container or a flow the analysis does not take, so the write goes unseen.
 LIMITS = [
     use(
@@ -1834,6 +1909,17 @@ def kept_commonjs(name: str, api: str) -> Case:
 DOWNLOAD = 'import { download } from "../../lib/download.js";\n'
 API = 'import { ApiClient, make } from "../../lib/api-client.ts";\n'
 KEPT = [
+    # A key that can only name another member, or an entry of another object.
+    *(
+        kept(f"other-entry-{name}", f'{_PRESETS}{write}\n/*call*/fetch("/api/x", {{ ...presets.save }});')
+        for name, write in {
+            "constant": 'const K = "load";\npresets[K].method = "PUT";',
+            "loop": 'for (const k of ["load"]) presets[k].method = "PUT";',
+            "object": 'const others = { save: {} };\nothers[name].method = "PUT";',
+            "read-only": "const p = presets[name];\np.seen = 1;",
+            "index": 'const list = [save, {}];\nlist[1].method = "PUT";',
+        }.items()
+    ),
     # What a function makes is a new object at each call, and only the object gone over takes the loop's write.
     *(
         kept(f"own-object-{name}", body)
@@ -2550,6 +2636,7 @@ def cases() -> list[Case]:
         *FROZEN_WRITES,
         *ARGUMENT_WRITES,
         *OTHER_NAMES,
+        *ENTRY_WRITES,
         *LIMITS,
         *named,
         *KEPT,
