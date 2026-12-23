@@ -2771,7 +2771,8 @@ class RoutesAnalyzer {
     if (await this.passesOnReplacedFetch(node, known)) return;
     if (known.based) return this.addUnresolved(src, node, spec.label, "instance_base_unknown");
     const applied = known.applied ? appliedArguments(this.ts, node) : null;
-    if (known.unsure) return this.unsureFetch(node, spec, known.applied ? applied : node.arguments, src);
+    // Inside a client whose callers are read, what it calls to send its request adds nothing to them.
+    if (known.unsure) return (await this.isInReadClient(node)) ? undefined : this.unsureFetch(node, spec, known.applied ? applied : node.arguments, src);
     if (known.applied) {
       if (!applied) return this.addUnresolved(src, node, spec.label, "spread_arguments");
       return this.clientCall(node, spec, src, { env: new Map(), site: node, args: applied });
@@ -3499,6 +3500,14 @@ class RoutesAnalyzer {
       if (made.fn === fn && decl !== fn && (!made.maker || (await this.isOnlyCalled(made.maker, makes)))) found.push(decl);
     }
     return found;
+  }
+
+  // Whether `node` is in the function of a configured client, whose requests are read where it is called.
+  async isInReadClient(node) {
+    for (let p = node.parent; p; p = p.parent) {
+      if (this.clientByDecl.has(p) || (await this.madeClientsOf(p)).length > 0) return true;
+    }
+    return false;
   }
 
   // Whether the function `fn` is only ever called, and `accepts` each of its calls.

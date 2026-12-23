@@ -2001,6 +2001,54 @@ def test_a_commonjs_export_of_fetch_is_read(scan_tree) -> None:
     assert not scan.problems
 
 
+# Clients that send through an injected fetch: (config, client module, call). The URL is not the client's parameter
+# alone, so the request inside is not the client's own by its URL.
+_SENDS = "declare const base: string;\n"
+INJECTED_FETCH_CLIENTS = {
+    "call-direct": (
+        {"kind": "call", "export": "api"},
+        "export const api = (path: string, send = fetch) => send(`${base}${path}`);",
+        'import { api } from "../lib/api";\napi("/a");',
+    ),
+    "call-through-call": (
+        {"kind": "call", "export": "api"},
+        "declare const o: { fetch?: typeof fetch };\n"
+        "export function api(path: string) { const send = o.fetch ?? fetch; return send.call(globalThis, `${base}${path}`); }",
+        'import { api } from "../lib/api";\napi("/a");',
+    ),
+    "method-direct": (
+        {"kind": "method", "export": "Api", "member": "request"},
+        "export class Api { constructor(private send = fetch) {} request(path: string) { return this.send(`${base}${path}`); } }",
+        'import { Api } from "../lib/api";\nnew Api().request("/a");',
+    ),
+    "method-through-call": (
+        {"kind": "method", "export": "Api", "member": "request"},
+        "export class Api { constructor(private send = fetch) {} request(path: string) { return this.send.call(globalThis, `${base}${path}`); } }",
+        'import { Api } from "../lib/api";\nnew Api().request("/a");',
+    ),
+    "made-direct": (
+        {"kind": "call", "export": "api"},
+        "function make(send = fetch) { return (path: string) => send(`${base}${path}`); }\nexport const api = make();",
+        'import { api } from "../lib/api";\napi("/a");',
+    ),
+    "made-through-call": (
+        {"kind": "call", "export": "api"},
+        "function make(send = fetch) { return (path: string) => send.call(globalThis, `${base}${path}`); }\nexport const api = make();",
+        'import { api } from "../lib/api";\napi("/a");',
+    ),
+}
+
+
+@pytest.mark.parametrize("case", INJECTED_FETCH_CLIENTS)
+def test_an_injected_fetch_inside_a_read_client_is_quiet(scan_tree, case: str) -> None:
+    config, module, call = INJECTED_FETCH_CLIENTS[case]
+    client = ClientSpec(module="frontend/lib/api.ts", url_arg=0, **config)
+    tree = {"tsconfig.json": TSCONFIG, "lib/api.ts": f"{_SENDS}{module}\n", "app/use.ts": f"{call}\nexport {{}};\n"}
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [render(u) for c in scan.calls for u in c["urls"]] == ["/a"]
+    assert [p.message for p in scan.problems if p.is_diagnostic] == []
+
+
 # A function assigned to the global `fetch`, and what it passes its own arguments to: nothing, since those URLs are
 # read where `fetch` is called.
 _ORIG = "const orig = window.fetch;\n"
