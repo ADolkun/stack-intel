@@ -376,7 +376,8 @@ class RoutesAnalyzer {
       grew = false;
       for (const spec of new Set(this.clientByDecl.values())) {
         if (spec.basePath !== "" || (spec.kind !== "call" && spec.kind !== "method")) continue;
-        const prefix = await this.sentPrefix(spec);
+        const [decl] = [...this.clientByDecl].find(([, each]) => each === spec);
+        const prefix = await this.guardedAt(decl, () => this.sentPrefix(spec));
         if (!prefix) continue;
         spec.basePath = prefix;
         grew = true;
@@ -475,20 +476,31 @@ class RoutesAnalyzer {
     try {
       return await fn();
     } catch (err) {
-      if (!this.failedFiles.has(src.path)) {
-        this.failedFiles.add(src.path);
-        this.failures.push({
-          file: src.path,
-          step: "extract calls",
-          message: wellFormed(`${src.path}: could not extract calls (${errorText(err)})`),
-        });
-      }
+      this.failed(src, err);
       return undefined;
     }
   }
 
+  // `visit` for each of `sources`, for a pass that asks nothing of the compiler: it loses no more than the file that
+  // fails it.
+  eachSource(sources, visit) {
+    for (const src of sources) {
+      try {
+        visit(src);
+      } catch (err) {
+        this.failed(src, err);
+      }
+    }
+  }
+
+  failed(src, err) {
+    if (this.failedFiles.has(src.path)) return;
+    this.failedFiles.add(src.path);
+    this.failures.push({ file: src.path, step: "extract calls", message: wellFormed(`${src.path}: could not extract calls (${errorText(err)})`) });
+  }
+
   async moduleSymbol(relModule) {
-    const sf = await this.program.getSourceFile(path.join(this.req.repoRoot, relModule));
+    const sf = await this.moduleFile(relModule);
     if (!sf) return { sf: null, symbol: null };
     return { sf, symbol: (await this.checker.getSymbolAtLocation(sf)) || null };
   }
@@ -568,8 +580,8 @@ class RoutesAnalyzer {
           else destructured(element.name, value);
         }
       };
-      for (const src of this.sourcesByPath) {
-        if (src.isTest) continue;
+      this.eachSource(this.sourcesByPath, (src) => {
+        if (src.isTest) return;
         for (const statement of src.sf.statements) {
           if (statement.flags & ts.NodeFlags.Ambient) continue;
           if (ts.isVariableStatement(statement)) {
@@ -580,7 +592,7 @@ class RoutesAnalyzer {
           } else if (ts.isFunctionDeclaration(statement)) add(statement, statement.body);
           else if (ts.isClassDeclaration(statement)) add(statement, statement);
         }
-      }
+      });
     }
     let shared = this.sharedNames.get(name);
     if (shared === undefined) {
@@ -603,8 +615,18 @@ class RoutesAnalyzer {
     for (const spec of this.req.clients) {
       if (spec.kind === "global") this.globalClients.set(spec.label, spec);
       else if (spec.package !== null) this.packageClients.push(spec);
-      else await this.resolveClient(spec);
+      else await this.guardedAt(await this.moduleFile(spec.module), () => this.resolveClient(spec));
     }
+  }
+
+  // `fn`, which reads `node`'s file, an exception being that file's analysis_failed where it is one of the sources.
+  async guardedAt(node, fn) {
+    const src = node && this.sourceOf(node);
+    return src ? this.guarded(src, fn) : fn();
+  }
+
+  async moduleFile(relModule) {
+    return this.program.getSourceFile(path.join(this.req.repoRoot, relModule));
   }
 
   // One configured client: its declarations and names, or the missing module
@@ -719,29 +741,33 @@ class RoutesAnalyzer {
     const subclasses = (await this.classIndex()).subclasses;
     for (const { spec, classes } of this.methodClasses) {
       for (const cls of classes) {
-        const src = this.sourceOf(cls);
-        for (const sub of subclasses.get(cls) || []) {
-          this.subclassedSpecs.add(spec);
-          const clause = sub.heritageClauses.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword);
-          const subSrc = this.sourceOf(sub);
-          if (subSrc) this.addUnresolved(subSrc, clause.types[0].expression, spec.label, "client_subclassed");
-        }
-        for (const use of await this.opaqueSubclassUses(cls)) {
-          this.subclassedSpecs.add(spec);
-          const useSrc = this.sourceOf(use);
-          if (useSrc) this.addUnresolved(useSrc, use, spec.label, "client_subclassed");
-        }
-        if (!src) continue;
-        walkNodes(ts, cls, (n) => {
-          if (n.kind !== ts.SyntaxKind.ThisKeyword) return true;
-          const access = n.parent;
-          if (!ts.isElementAccessExpression(access) || access.expression !== n || this.memberNameNode(access)) return true;
-          const container = this.thisContainer(n);
-          if (container && container.parent === cls) this.addUnresolved(src, access, spec.label, "dynamic_member");
-          return true;
-        });
+        await this.guardedAt(cls, () => this.refuseMethodClass(spec, cls, this.sourceOf(cls), subclasses));
       }
     }
+  }
+
+  async refuseMethodClass(spec, cls, src, subclasses) {
+    const ts = this.ts;
+    for (const sub of subclasses.get(cls) || []) {
+      this.subclassedSpecs.add(spec);
+      const clause = sub.heritageClauses.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword);
+      const subSrc = this.sourceOf(sub);
+      if (subSrc) this.addUnresolved(subSrc, clause.types[0].expression, spec.label, "client_subclassed");
+    }
+    for (const use of await this.opaqueSubclassUses(cls)) {
+      this.subclassedSpecs.add(spec);
+      const useSrc = this.sourceOf(use);
+      if (useSrc) this.addUnresolved(useSrc, use, spec.label, "client_subclassed");
+    }
+    if (!src) return;
+    walkNodes(ts, cls, (n) => {
+      if (n.kind !== ts.SyntaxKind.ThisKeyword) return true;
+      const access = n.parent;
+      if (!ts.isElementAccessExpression(access) || access.expression !== n || this.memberNameNode(access)) return true;
+      const container = this.thisContainer(n);
+      if (container && container.parent === cls) this.addUnresolved(src, access, spec.label, "dynamic_member");
+      return true;
+    });
   }
 
   // The module's export of that name, else its top-level declaration of that
@@ -764,8 +790,10 @@ class RoutesAnalyzer {
 
   async resolveBuilders() {
     for (const relModule of this.req.builderModules) {
-      const { symbol } = await this.moduleSymbol(relModule);
-      for (const exp of await this.exportedSymbols(symbol)) await this.resolveBuilder(exp);
+      await this.guardedAt(await this.moduleFile(relModule), async () => {
+        const { symbol } = await this.moduleSymbol(relModule);
+        for (const exp of await this.exportedSymbols(symbol)) await this.resolveBuilder(exp);
+      });
     }
   }
 
@@ -870,7 +898,7 @@ class RoutesAnalyzer {
       if (expr) walkNodes(ts, expr, (n) => void (ts.isIdentifier(n) && held.add(n.text)));
       return held;
     };
-    for (const src of this.sources) {
+    this.eachSource(this.sources, (src) => {
       walkNodes(ts, src.sf, (node) => {
         if (ts.isShorthandPropertyAssignment(node)) writes.push({ key: node.name.text, held: new Set([node.name.text]) });
         else if (ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node)) {
@@ -883,7 +911,7 @@ class RoutesAnalyzer {
           if (key) writes.push({ key, held: identifiersOf(node.right) });
         }
       });
-    }
+    });
     this.writtenProperties = writes;
     return writes;
   }
@@ -2375,7 +2403,7 @@ class RoutesAnalyzer {
         for (const key of this.literalKeys(assignedValue(ts, value))) if (key !== null) facts.ownWrites.push({ member: key, at });
       } else facts.memberWrites.push({ object, member, at, value, ...this.fillOf(at) });
     };
-    walkNodes(ts, sf, (node) => {
+    const collect = (node) => {
       switch (node.kind) {
         case K.CallExpression:
           facts.calls.push(node);
@@ -2419,7 +2447,15 @@ class RoutesAnalyzer {
           if (this.isWriteTarget(node) && !this.removesNothing(node)) add(node.expression, this.writtenMember(node), node, this.assignedTo(node));
           break;
       }
-    });
+    };
+    try {
+      walkNodes(ts, sf, collect);
+    } catch (err) {
+      // Asked for by whoever reads another file, so the failure is this file's and not the asker's.
+      const src = this.sourceOf(sf);
+      if (!src) throw err;
+      this.failed(src, err);
+    }
     this.fileFactCache.set(sf, facts);
     return facts;
   }
@@ -2841,14 +2877,14 @@ class RoutesAnalyzer {
     if (!this.globalClients.has("fetch")) return names;
     names.add("fetch");
     const given = []; // [name, value]
-    for (const src of this.sources) {
-      if (!MENTIONS_FETCH.test(src.sf.text)) continue;
+    this.eachSource(this.sources, (src) => {
+      if (!MENTIONS_FETCH.test(src.sf.text)) return;
       walkNodes(ts, src.sf, (node) => {
         if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
           if (!ts.isArrowFunction(node.initializer) && !ts.isFunctionExpression(node.initializer)) given.push([node.name.text, node.initializer]);
         } else if (ts.isBindingElement(node) && ts.isIdentifier(node.name) && node.propertyName && nameText(ts, node.propertyName) === "fetch") names.add(node.name.text);
       });
-    }
+    });
     const mentions = (value) => {
       let found = false;
       walkNodes(ts, value, (node) => void (found ||= ts.isIdentifier(node) && names.has(node.text)));
@@ -5313,7 +5349,7 @@ class RoutesAnalyzer {
       (ts.isExportAssignment(st) && !st.isExportEquals && ts.isIdentifier(unwrap(ts, st.expression))) ||
       (ts.isExportDeclaration(st) && !st.moduleSpecifier && st.exportClause && ts.isNamedExports(st.exportClause)) ||
       (ts.isVariableStatement(st) && (st.modifiers || []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword) && st.declarationList.declarations.some((d) => d.initializer && ts.isIdentifier(unwrap(ts, d.initializer))));
-    for (const src of this.sources) {
+    this.eachSource(this.sources, (src) => {
       const defaultImports = [];
       for (const statement of src.sf.statements) {
         if (ts.isImportDeclaration(statement) && statement.importClause?.name) defaultImports.push(statement.moduleSpecifier.text);
@@ -5322,7 +5358,7 @@ class RoutesAnalyzer {
       }
       // A default import is read by moduleNames only in a file that exports something from a name of its own.
       if (defaultImports.length > 0 && src.sf.statements.some(exportsLocalName)) for (const specifier of defaultImports) resolves(src, specifier);
-    }
+    });
     await Promise.all(pending);
     this.reexportsResolved = true;
   }
@@ -5395,7 +5431,7 @@ class RoutesAnalyzer {
       let size = -1;
       while (size !== names.size + defaultBases.size + defaultFiles.size) {
         size = names.size + defaultBases.size + defaultFiles.size;
-        for (const src of this.sources) {
+        this.eachSource(this.sources, (src) => {
           const locals = new Set();
           const base = moduleBase(src.sf.fileName);
           const addDefault = () => {
@@ -5438,7 +5474,7 @@ class RoutesAnalyzer {
               }
             }
           }
-        }
+        });
       }
     }
     return this.moduleNameIndex;
@@ -6723,13 +6759,13 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const names = await this.aliasNames(new Set([cls.name.text]));
     const ids = [];
-    for (const src of this.sourcesByPath) {
-      if (src.isTest) continue;
+    this.eachSource(this.sourcesByPath, (src) => {
+      if (src.isTest) return;
       walkNodes(ts, src.sf, (n) => {
         if (ts.isIdentifier(n) && names.has(n.text)) ids.push(n);
         return true;
       });
-    }
+    });
     await this.checker.prefetchSymbols(ids);
     uses = [];
     for (const id of ids) {
@@ -7229,7 +7265,7 @@ class RoutesAnalyzer {
     let name = param.name;
     for (const key of propPath) {
       if (ts.isIdentifier(name)) break;
-      name = name.elements.find((el) => !el.dotDotDotToken && (el.propertyName || el.name).text === key)?.name;
+      name = name.elements.find((el) => !el.dotDotDotToken && (el.propertyName || el.name)?.text === key)?.name;
       if (!name) return null;
     }
     return ts.isIdentifier(name) ? name : null;
@@ -7884,14 +7920,14 @@ class RoutesAnalyzer {
     const index = { subclasses, prototypes, opaque: false };
     for (const src of this.sourcesByPath) {
       if (src.isTest) continue;
-      await walkNodesAsync(ts, src.sf, (node) => {
+      await this.guarded(src, () => walkNodesAsync(ts, src.sf, (node) => {
         if (node.heritageClauses && ts.isClassLike(node)) return this.indexSubclasses(node, subclasses, index);
         if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
           const key = this.memberNameNode(node);
           if (key && key.text === "prototype") return this.indexPrototype(node, prototypes);
         }
         return true;
-      });
+      }));
     }
     this.classIndexValue = index;
     return index;

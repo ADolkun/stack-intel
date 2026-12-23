@@ -2256,6 +2256,177 @@ def test_a_per_file_extraction_failure_is_analysis_failed_and_keeps_the_other_fi
     assert result["complete"] is False and result["summary"]["coverage_pct"] is None
 
 
+# Every declaration and pattern that binds a name, or leaves one out: an array pattern's hole is a binding element
+# without a name, and an anonymous default function or class has none.
+SHAPES = {
+    "lib/api.ts": """\
+export function apiFetch(url: string, init?: RequestInit) { return fetch(url, init); }
+export const download = (o: { url: string }) => fetch(o.url);
+export const http = { get: (url: string) => fetch(url) };
+export class Api { send(url: string, init?: RequestInit) { return fetch(url, init); } }
+""",
+    "shapes/patterns.ts": """\
+import { useState } from "react";
+import { apiFetch, download, http, Api } from "../lib/api";
+declare const data: any, key: string, obj: any, map: Map<string, string>;
+const [, setOpen] = useState(false);
+const [first, , third = 1] = data;
+const [, ...tail] = data;
+const [[, inner], { deep: [, deeper] }] = data;
+const { a = 1, b: { c = 2, ...d } = {}, ...others } = obj;
+const { [key]: computed, "quoted": q, 0: zero } = obj;
+let [, later] = data;
+var [, early] = data;
+[, later] = data;
+({ a: later } = obj);
+function holes([, b]: any, { c: [, d] }: any = {}, ...[, e]: any) { return [b, d, e, fetch("/holes")]; }
+const arrow = ([, b]: any = [], { x, ...y }: any = {}) => fetch("/arrow");
+for (const [, v] of map) fetch("/for-of");
+for (let [, v] = data; v; ) break;
+try { fetch("/try"); } catch ([, e]) {}
+try {} catch ({ message }) {}
+export const [, exported] = data;
+export function useIt() { const [, send] = useState(apiFetch); send("/sent"); download({ url: "/d" }); http.get("/h"); new Api().send("/m"); apiFetch("/a"); }
+""",
+    "shapes/anon-fn.ts": """\
+export default function () { const [, x] = [1, 2]; return fetch("/anon-fn"); }
+""",
+    "shapes/anon-async.ts": """\
+export default async function () { return fetch("/anon-async"); }
+""",
+    "shapes/anon-gen.ts": """\
+export default function* () { yield fetch("/anon-gen"); }
+""",
+    "shapes/anon-class.ts": """\
+export default class { send(url: string) { return fetch(url); } static { fetch("/anon-static"); } }
+""",
+    "shapes/anon-class-expr.ts": """\
+export const C = class { #x = 1; go() { return fetch("/anon-expr"); } };
+export default (class {});
+""",
+    "shapes/anon-arrow.ts": """\
+export default () => fetch("/anon-arrow");
+""",
+    "shapes/classes.ts": """\
+declare const key: string, dec: any;
+@dec export class A<T> extends Object {
+  static { const [, x] = [1, 2]; fetch("/static-block"); }
+  ;
+  [index: string]: any;
+  [key]() { return fetch("/computed"); }
+  ["quoted"] = () => fetch("/quoted");
+  0() { return fetch("/numeric"); }
+  #secret = 1;
+  static #count = 0;
+  #hidden() { return fetch("/private"); }
+  get #g() { return 1; }
+  set value(v) {}
+  accessor held = 1;
+  @dec method(@dec p: number) { return fetch("/decorated"); }
+  constructor(private readonly base: string, public other = fetch) { super(); }
+  over(a: string): void;
+  over(a: number): void;
+  over(a: any) { return fetch("/overload"); }
+}
+export abstract class B { abstract run(): void; declare x: number; }
+export function over(a: string): void;
+export function over(a: any) { return fetch("/fn-overload"); }
+export class C { constructor(a: string); constructor(a: any) {} }
+""",
+    "shapes/statements.ts": """\
+declare const make: any;
+export async function f() {
+  using a = make();
+  await using b = make();
+  label: for (;;) break label;
+  if (new.target) {}
+  const m = import.meta.url;
+  return fetch("/using");
+}
+export enum E { A, B = "b".length, "c d" = 4 }
+export declare const enum F { X }
+export namespace N.M { export const x = fetch("/namespace"); export namespace O {} }
+declare module "external" { export default function (): void; export class Q {} }
+declare global { interface Window { fetchIt: any } }
+declare function ambient(this: Window, [, a]: any): void;
+export const o = { m() { return fetch("/object-method"); }, [E.A]: 1, get g() { return 1; }, set s(v) {}, async *it() {}, 1: 2, "x y": 3 };
+export type T<U> = U extends `${infer V}` ? V : never;
+export interface I { (a: string): void; new (): I; [k: string]: any; }
+export default interface J {}
+""",
+    "shapes/view.tsx": """\
+import * as React from "react";
+export default function ({ items: [, second], ...rest }: any) {
+  return <>
+    <a {...rest} data-x="1" xlink:href="x">{second}{...rest.kids}{/* note */}</a>
+    <React.Fragment key="k"><input disabled /></React.Fragment>
+    <b onClick={() => fetch("/jsx")} />
+  </>;
+}
+""",
+    "shapes/script.js": """\
+var [, one] = [1, 2];
+function go([, x]) { return fetch("/script"); }
+var [[, two]] = three;
+""",
+    "shapes/common.js": """\
+const [, a] = require("./x");
+exports.default = function () { return fetch("/cjs"); };
+module.exports = class { };
+""",
+    "shapes/uses.ts": """\
+import anon from "./anon-fn";
+import Anon from "./anon-class";
+import arrow from "./anon-arrow";
+import * as ns from "./anon-async";
+import cjs = require("./common");
+export const run = () => { anon(); new Anon().send("/from-anon"); arrow(); ns.default(); fetch("/uses"); };
+""",
+}
+
+
+def _shape_client(kind: str, module: str, export: str, **extra) -> ClientSpec:
+    return ClientSpec(kind=kind, module=f"frontend/{module}", export=export, **extra)
+
+
+SHAPE_CLIENTS = {
+    "global": [],
+    "call": [_shape_client("call", "lib/api.ts", "apiFetch", url_arg=0, init_arg=1)],
+    "options": [_shape_client("options", "lib/api.ts", "download", options_arg=0, url_property="url")],
+    "instance": [_shape_client("instance", "lib/api.ts", "http")],
+    "method": [_shape_client("method", "lib/api.ts", "Api", member="send", url_arg=0, init_arg=1)],
+    "package": [ClientSpec(kind="instance", package="axios", export="default")],
+    "anonymous-function": [_shape_client("call", "shapes/anon-fn.ts", "default", url_arg=0)],
+    "anonymous-arrow": [_shape_client("call", "shapes/anon-arrow.ts", "default", url_arg=0)],
+    "anonymous-class": [_shape_client("method", "shapes/anon-class.ts", "default", member="send", url_arg=0)],
+}
+
+
+@pytest.mark.parametrize("propose", [False, True], ids=["scan", "init"])
+@pytest.mark.parametrize("kind", SHAPE_CLIENTS)
+def test_no_declaration_or_pattern_shape_fails_a_scan(
+    tmp_path: Path, typescript_toolchain, kind: str, propose: bool
+) -> None:
+    write_tree(tmp_path, SHAPES)
+    frontend = replace(FRONTEND, clients=(FETCH_SPEC, *SHAPE_CLIENTS[kind]))
+    scan = Scan(tmp_path, route_map.scan_frontend(tmp_path, frontend, typescript_toolchain, propose_wrappers=propose))
+    assert [p.message for p in scan.problems if p.kind == "analysis_failed"] == []
+    rows = {render(u) for c in scan.calls for u in c["urls"]}
+    assert rows >= {
+        *("/anon-arrow", "/anon-async", "/anon-expr", "/anon-gen", "/static-block", "/computed", "/private"),
+        *("/decorated", "/overload", "/holes", "/arrow", "/for-of", "/try", "/using", "/jsx", "/cjs", "/uses"),
+    }
+
+
+def test_a_setup_pass_that_fails_for_one_file_names_it_and_keeps_the_rest(tmp_path: Path, typescript_toolchain) -> None:
+    """A pattern too deep for the walk of every global script's names."""
+    deep = "var " + "[" * 20_000 + "x" + "]" * 20_000 + " = y;\n"
+    write_tree(tmp_path, {"deep.js": deep, "a.js": 'const u = "/a";\nfetch(u);\n'})
+    scan = Scan(tmp_path, route_map.scan_frontend(tmp_path, JS_FRONTEND, typescript_toolchain))
+    assert [(p.kind, p.file) for p in scan.problems] == [("analysis_failed", "frontend/deep.js")]
+    assert scan.paths("a.js", 2) == ["/a"]
+
+
 # ── CLI ───────────────────────────────────────────────────────────────────
 
 
