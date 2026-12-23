@@ -9400,8 +9400,16 @@ def _url_added_to(what: str) -> str:
     return f"function build(url, id) {{\n{writes}  return url;\n}}\nfetch(build('/p', 1));\nfetch('/q');\n"
 
 
+def _ring(give: str) -> str:
+    """400 names, each a choice between `give` and an object of its own, each written."""
+    values = "".join(f"var x{i} = c ? {give.format((i + 1) % 400)} : {{ u: {i} }};\n" for i in range(400))
+    writes = "".join(f"x{i}.method = 'PUT';\n" for i in range(400))
+    return f"const q = {{ method: 'GET' }};\n{values}{writes}fetch('/q', q);\n"
+
+
 # Source that once took time growing faster than itself, and source of the same size that did not.
 GROWING = {
+    "a-ring-of-values": (_ring("x{}"), _ring("y")),
     "a-value-that-refers-to-itself": (
         _values_of_each_other("c ? x0 : { method: 'GET' }"),
         _values_of_each_other("c ? y : { method: 'GET' }"),
@@ -9431,6 +9439,21 @@ def test_following_a_value_costs_what_the_program_does(
         assert "/q" in [render(url) for call in result.calls for url in call["urls"]]
 
     assert_child_costs_like(written("hard", hard), written("easy", easy), scan, max_ratio=3.0)
+
+
+def _follows_its_link(levels: int) -> str:
+    """A name that takes, of what it holds, the link to the next of `levels` nested objects, with a write on it."""
+    nested = "{}"
+    for _ in range(levels):
+        nested = f"{{ n: {nested} }}"
+    return f"const q = {{ method: 'GET' }};\nvar o = c ? o.n : {nested};\no.method = 'PUT';\nfetch('/q', q);\n"
+
+
+@pytest.mark.parametrize(("levels", "method"), [(60, "GET"), (200, "UNKNOWN")], ids=["read", "too-deep"])
+def test_a_circle_that_is_not_read_to_the_end_states_no_method(scan_tree, levels: int, method: str) -> None:
+    scan = scan_tree({"app.js": _follows_its_link(levels)}, JS_FRONTEND)
+    assert [call["method"] for call in scan.calls] == [method]
+    assert [p.kind for p in scan.problems if p.kind == "analysis_failed"] == []
 
 
 # What a URL helper adds to the URL it is given, and whether the URL it returns is read.
@@ -9481,14 +9504,62 @@ ASSIGNED_INITS = {
 
 
 @pytest.mark.parametrize(("value", "start", "request_", "rows"), ASSIGNED_INITS.values(), ids=ASSIGNED_INITS)
-@pytest.mark.parametrize(("levels", "writes", "read"), [(2, 2, True), (6, 16, False)], ids=["few-paths", "many"])
-def test_an_init_assigned_along_too_many_paths_gives_no_method(
-    scan_tree, value: str, start: str, request_: str, rows: list[str], levels: int, writes: int, read: bool
+@pytest.mark.parametrize(("levels", "writes"), [(2, 2), (3, 5), (3, 14)], ids=["2x2", "3x5", "3x14"])
+def test_an_init_assigned_along_many_paths_is_read(
+    scan_tree, value: str, start: str, request_: str, rows: list[str], levels: int, writes: int
 ) -> None:
     scan = scan_tree(_assigned_along(levels, writes, value, start, request_), API_JS_FRONTEND)
-    found = [f"{call['method']} {render(url)}" for call in scan.calls for url in call["urls"]]
-    assert found == (rows if read else ["UNKNOWN /p", "UNKNOWN /q"])
+    assert [f"{call['method']} {render(url)}" for call in scan.calls for url in call["urls"]] == rows
+
+
+def _assigned_in_a_circle(names: str, writes: int) -> dict[str, str]:
+    """A client whose variables each take a copy of every other, `writes` times."""
+    body = "".join(f"  let {name} = init;\n" for name in names)
+    body += "".join(f"  if (url) {a} = {{ ...{b} }};\n" * writes for a in names for b in names if a != b)
+    client = f"export function api(url, init) {{\n{body}  return fetch(url, {names[-1]});\n}}\n"
+    calls = "import { api } from './lib/api.js';\napi('/p', { method: 'PUT' });\napi('/q');\n"
+    return js_tree(**{"lib/api.js": client, "app.js": calls})
+
+
+# Inits that cannot be read once for each variable: variables that take each other, and methods handed on through many
+# variables, whose number multiplies.
+TOO_MANY_PATHS = {
+    "variables-in-a-circle": _assigned_in_a_circle("abcd", 16),
+    "an-init-of-the-client's": _assigned_along(6, 16, "{}", "{ method: 'GET' }", "{}"),
+    "a-method-name": _assigned_along(6, 16, "{}", "'GET'", "{{ ...init, method: {} }}"),
+}
+
+
+@pytest.mark.parametrize("tree", TOO_MANY_PATHS.values(), ids=TOO_MANY_PATHS)
+def test_an_init_read_along_too_many_paths_gives_no_method(scan_tree, tree: dict[str, str]) -> None:
+    scan = scan_tree(tree, API_JS_FRONTEND)
+    assert [f"{call['method']} {render(url)}" for call in scan.calls for url in call["urls"]] == [
+        "UNKNOWN /p",
+        "UNKNOWN /q",
+    ]
     assert not [p for p in scan.problems if p.kind == "analysis_failed"]
+
+
+# What a client gives a variable that it tests for what it holds, which asks whether the variable is the init.
+TESTS_WHAT_IT_GIVES = {
+    "a-body-made-again": "opts.json ? { ...opts, body: JSON.stringify(opts.json) } : opts",
+    "the-init-again": "opts.x ? { ...init, a: 1 } : init",
+    "the-variable-again": "opts && opts.x ? { ...opts, a: 1 } : opts",
+}
+
+
+@pytest.mark.parametrize("given", TESTS_WHAT_IT_GIVES.values(), ids=TESTS_WHAT_IT_GIVES)
+def test_a_client_that_tests_the_variable_it_assigns_is_read(scan_tree, monkeypatch, given: str) -> None:
+    neutral = ts_bridge.neutral_environment
+    monkeypatch.setattr(
+        ts_bridge, "neutral_environment", lambda: {**neutral(), "NODE_OPTIONS": "--max-old-space-size=512"}
+    )
+    client = (
+        f"export function api(url, init) {{\n  let opts = init;\n  opts = {given};\n  return fetch(url, opts);\n}}\n"
+    )
+    calls = "import { api } from './lib/api.js';\napi('/p', { method: 'PUT' });\napi('/q');\n"
+    scan = scan_tree(js_tree(**{"lib/api.js": client, "app.js": calls}), API_JS_FRONTEND)
+    assert [f"{call['method']} {render(url)}" for call in scan.calls for url in call["urls"]] == ["PUT /p", "GET /q"]
 
 
 @pytest.mark.scaling

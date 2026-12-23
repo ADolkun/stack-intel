@@ -21,11 +21,13 @@ Samples are timed in the calling thread's CPU time (`time.thread_time`), not
 wall-clock time, so a sibling worker's burst of load, which stretches wall time
 by whatever factor it likes, barely moves them. That is only valid when the
 measured work runs single-threaded in this process: work done in another
-thread or process, or time spent waiting, is not counted. Every user of this
-module qualifies (the analyzers' pure-Python passes over in-memory sources and
-files in a temporary directory), and a side whose samples used almost no CPU
-time while the wall clock ran fails loudly instead of passing on a ratio of
-near zeros.
+thread or process, or time spent waiting, is not counted. The analyzers'
+pure-Python passes over in-memory sources and files in a temporary directory
+qualify, and a side whose samples used almost no CPU time while the wall clock
+ran fails loudly instead of passing on a ratio of near zeros.
+
+Work done in child processes, such as the Node helper's, goes through
+`assert_child_costs_like`, which compares the CPU time those processes used.
 """
 
 from __future__ import annotations

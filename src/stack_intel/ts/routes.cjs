@@ -63,9 +63,10 @@ const MENTIONS_FETCH = /\bfetch\b/;
 // has one application for each of its writes; a URL that adds itself applies every earlier write again, so twice as
 // many for each.
 const MAX_NESTED_WRITES = 256;
-// How many values and writes may be read to learn what a client, or one call in it, does to an init. A variable that
-// is assigned many times from another one, which is assigned many times too, has as many paths as the product.
-const MAX_INIT_STEPS = 500;
+// How many values, writes and sets of a method may be read to learn what a client, or one call in it, does to an init.
+// Each variable is read once, so only variables that take each other in a circle, or methods handed on through many of
+// them, whose sets multiply, come near it.
+const MAX_INIT_STEPS = 20000;
 const ASSIGNS_FETCH = /\bfetch\s*(?:\|\||\?\?)?=(?![=>])/;
 // What an expression holds of the built-in `fetch`: it, so a call of it is a request, or it beside something else.
 const IS_FETCH = "is";
@@ -360,14 +361,18 @@ class RoutesAnalyzer {
     this.keyReads = []; // the open readings, in the order they began
     this.keyReader = null; // the reading that is evaluating now
     this.initUseCache = new Map(); // client spec -> initUses; holds only for the clients known when it was read
-    this.initSteps = null; // the values and writes boundedInit's walk has read, else null
+    // Of boundedInit's walk, else null: `steps` read, `made` (declaration -> what perVariable kept of it) and `met`,
+    // the variables and helpers it came to while their values were being read.
+    this.initWalk = null;
     this.otherInits = new WeakMap(); // declaration of an init -> what mayBeOther and truthyWhenGiven answered
     this.assignments = new WeakMap(); // declaration of a variable -> assignmentsOf
     this.writeIds = new WeakMap(); // declaration of a variable -> writingNames
     this.methodsAt = new WeakMap(); // node -> init, property and caller's spelling -> methodAt
     this.initWriteCache = new WeakMap(); // init parameter -> property -> initWrites
     this.everyClientInit = null; // clientInits of every client, for asksFor
-    this.openQuestions = new WeakMap(); // node -> the questions `asking` is answering about it
+    this.openQuestions = new WeakMap(); // node -> question `asking` is answering about it -> its place among those
+    this.openCount = 0;
+    this.firstMet = Infinity; // the earliest place of a question met again
     this.askedAgain = 0; // how often `asking` met a question it was answering
     this.dynamicScopeFiles = new WeakMap(); // source file -> whether it has a direct `eval` or a `with`
     this.defaultClientCache = new WeakMap(); // clientNames set -> whether a module's default is a client
@@ -4521,21 +4526,37 @@ class RoutesAnalyzer {
     return [...(write.needs || []), ...reached];
   }
 
-  // The one guard of the questions about an init, which the reads of its writes and of its tests ask in turn: one that
-  // is asked again while it is being answered is not decided.
+  // The one guard of the questions about an init, which the reads of its writes, of its tests and of what it may be
+  // ask in turn: one that is asked again while it is being answered gets `undecided`.
   async asking(node, question, undecided, read) {
     let open = this.openQuestions.get(node);
-    if (!open) this.openQuestions.set(node, (open = new Set()));
-    if (open.has(question)) {
+    if (!open) this.openQuestions.set(node, (open = new Map()));
+    const at = open.get(question);
+    if (at !== undefined) {
       this.askedAgain += 1;
+      this.firstMet = Math.min(this.firstMet, at);
       return undecided;
     }
-    open.add(question);
+    open.set(question, this.openCount);
+    this.openCount += 1;
     try {
       return await read();
     } finally {
       open.delete(question);
+      this.openCount -= 1;
     }
+  }
+
+  // [what `read` answers, whether it came back to a question that was open before it began]: such an answer holds only
+  // for that question, and is not kept.
+  async restingOnOpen(read) {
+    const outer = this.firstMet;
+    const before = this.openCount;
+    this.firstMet = Infinity;
+    const answer = await read();
+    const rests = this.firstMet < before;
+    this.firstMet = Math.min(outer, this.firstMet);
+    return [answer, rests];
   }
 
   // How the client `spec` reads the init it is given: `holders`, the objects whose writes change it; `sets`, what
@@ -4556,13 +4577,13 @@ class RoutesAnalyzer {
   // What `walk` answers, or `cut` of that where it read more than MAX_INIT_STEPS: what it left unread may have done
   // anything to the method, for every caller.
   async boundedInit(walk, cut) {
-    const outer = this.initSteps;
-    this.initSteps = 0;
+    const outer = this.initWalk;
+    this.initWalk = { steps: 0, made: new Map(), met: [] };
     try {
       const read = await walk();
-      return this.initSteps > MAX_INIT_STEPS ? cut(read) : read;
+      return this.initWalk.steps > MAX_INIT_STEPS ? cut(read) : read;
     } finally {
-      this.initSteps = outer;
+      this.initWalk = outer;
     }
   }
 
@@ -4581,6 +4602,8 @@ class RoutesAnalyzer {
     const outer = this.makerArgs;
     for (const { fn, k, args } of this.clientInits(spec)) {
       this.makerArgs = args;
+      // What another maker's arguments made of a variable is not this one's.
+      this.initWalk.made.clear();
       uses.holders.push(k);
       if (k.initializer) {
         const made = await this.initCopy(k.initializer, k, property);
@@ -4660,7 +4683,36 @@ class RoutesAnalyzer {
 
   // Whether boundedInit's walk has read as much as it may; the walk that asks then stops.
   outOfInitSteps() {
-    return this.initSteps !== null && ++this.initSteps > MAX_INIT_STEPS;
+    return this.initWalk !== null && ++this.initWalk.steps > MAX_INIT_STEPS;
+  }
+
+  // Notes that the walk came to a variable or helper whose values are being read, or began to read one's.
+  meets(x) {
+    this.initWalk?.met.push(x);
+  }
+
+  // What `read` makes of the variable `d`, kept for the walk over a client: a variable assigned many times from another
+  // is otherwise read once for every path to it. `seen`: the variables and helpers whose values are being read on the
+  // way here. A reading that met one of those, or a question open before it, holds only here, and a kept one is taken
+  // only where nothing it read is on the way. null where the reading is, or where the walk has read too much.
+  async perVariable(d, key, seen, read) {
+    const walk = this.initWalk;
+    if (!walk) return read();
+    let byKey = walk.made.get(d);
+    if (!byKey) walk.made.set(d, (byKey = new Map()));
+    let kept = byKey.get(key);
+    const onTheWay = (entry) => entry.read.some((x) => seen.has(x));
+    if (kept && !onTheWay(kept)) walk.met.push(...kept.read);
+    else {
+      const start = walk.met.length;
+      const [made, rests] = await this.restingOnOpen(read);
+      kept = { made, read: [...new Set([d, ...walk.met.slice(start)])] };
+      if (!rests && !onTheWay(kept)) byKey.set(key, kept);
+    }
+    const { made } = kept;
+    if (!made) return null;
+    walk.steps += made.sets.length;
+    return walk.steps > MAX_INIT_STEPS ? null : { holders: [...made.holders], sets: [...made.sets] };
   }
 
   // The set of an init that names no method where the caller's was. `whole`: none of the caller's init is passed on.
@@ -4718,6 +4770,11 @@ class RoutesAnalyzer {
   // assigned again, any value assigned to it. null when one of them cannot be read, and for a write under a key that
   // cannot be.
   async localInit(d, k, names, depth) {
+    const key = `local ${k.pos} ${k.getSourceFile().fileName} ${names.property} ${names.named} ${depth}`;
+    return this.perVariable(d, key, new Set(), () => this.readLocalInit(d, k, names, depth));
+  }
+
+  async readLocalInit(d, k, names, depth) {
     const ts = this.ts;
     const sf = d.getSourceFile();
     const assigned = await this.assignmentsOf(d);
@@ -4730,7 +4787,7 @@ class RoutesAnalyzer {
         out.holders.push(...reached.holders);
         out.sets.push(...reached.sets);
       }
-      return out;
+      return { holders: [...new Set(out.holders)], sets: out.sets };
     }
     if (!d.initializer) return null;
     const made = await this.writtenInit(d.initializer, k, names, depth + 1);
@@ -5443,7 +5500,9 @@ class RoutesAnalyzer {
   // init, or none. Nothing where it cannot be read, as what a function makes is trusted. A value that reads a variable
   // of `seen`, whose values are being read, counts only for the method it names, as in `o = { ...o, a }`.
   async otherInit(expr, k, property, depth, seen) {
-    if (await this.reads(expr, new Set([...seen].filter((d) => this.ts.isVariableDeclaration(d))))) {
+    const own = await this.reads(expr, new Set([...seen].filter((d) => this.ts.isVariableDeclaration(d))));
+    if (own.length > 0) {
+      for (const d of own) this.meets(d);
       const set = await this.literalMethod(expr, property);
       return { holders: [], sets: set ? [set] : [] };
     }
@@ -5453,20 +5512,23 @@ class RoutesAnalyzer {
   // Whether `expr` is truthy for every caller of the client that gives the init `k`, so that where it is falsy there
   // is none.
   async truthyWhenGiven(expr, k, depth = 0) {
-    return this.onceForInit("truthy", expr, k, depth, () => this.readTruthyWhenGiven(expr, k, depth));
+    return this.onceForInit("truthy", expr, k, depth, false, () => this.readTruthyWhenGiven(expr, k, depth));
   }
 
-  // The answer of `read` about a variable's value, read once: a variable assigned many times from another is otherwise
-  // read once for every path to it.
-  async onceForInit(question, expr, k, depth, read) {
+  // The answer of `read` about a value, under the guard of the questions about an init: a variable that is assigned or
+  // tested by what it holds asks the question again, which gets `undecided`. Kept for a variable, which assigned many
+  // times from another is otherwise read once for every path to it.
+  async onceForInit(question, expr, k, depth, undecided, read) {
     const e = unwrap(this.ts, expr);
     const d = this.ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
-    if (!d) return read();
+    const asked = `${question} ${k.pos} ${k.getSourceFile().fileName}`;
+    if (!d) return this.asking(e, asked, undecided, read);
     let answers = this.otherInits.get(d);
     if (!answers) this.otherInits.set(d, (answers = new Map()));
-    const key = `${question} ${depth} ${k.pos} ${k.getSourceFile().fileName}`;
-    let answer = answers.get(key);
-    if (answer === undefined) answers.set(key, (answer = await read()));
+    const key = `${asked} ${depth}`;
+    if (answers.has(key)) return answers.get(key);
+    const [answer, rests] = await this.restingOnOpen(() => this.asking(d, asked, undecided, read));
+    if (!rests) answers.set(key, answer);
     return answer;
   }
 
@@ -5518,7 +5580,7 @@ class RoutesAnalyzer {
   // Whether `expr`, which may hold the init `k`, may be something else for a caller that gives one, as `flag && init`
   // may.
   async mayBeOther(expr, k, depth = 0) {
-    return this.onceForInit("other", expr, k, depth, () => this.readMayBeOther(expr, k, depth));
+    return this.onceForInit("other", expr, k, depth, true, () => this.readMayBeOther(expr, k, depth));
   }
 
   async readMayBeOther(expr, k, depth) {
@@ -5574,28 +5636,32 @@ class RoutesAnalyzer {
   // no init where it is `falsy`, or cannot be read and is not made from `k`, as what a function makes of the init is
   // trusted.
   async insteadOfCopy(value, falsy, k, property, depth, seen) {
-    if (await this.reads(value, seen)) return this.otherInit(value, k, property, depth, seen);
+    if ((await this.reads(value, seen)).length > 0) return this.otherInit(value, k, property, depth, seen);
     const dropped = { ...this.droppedAt(value, true), may: true };
     if (!falsy) {
       const made = await this.writtenInit(value, k, { property, named: property }, depth + 1);
       if (made) return { holders: made.holders, sets: made.sets.map((set) => (set.dropped ? { ...set, may: true } : set)) };
-      if (await this.reads(value, new Set([k]))) return { holders: [], sets: [] };
+      if ((await this.reads(value, new Set([k]))).length > 0) return { holders: [], sets: [] };
     }
     return { holders: [], sets: [dropped] };
   }
 
-  // Whether `expr` reads one of the declarations `decls`.
+  // The declarations of `decls` that `expr` reads, once for each place that reads one.
   async reads(expr, decls) {
     const names = new Set([...decls].map((d) => d.name?.text).filter(Boolean));
-    if (names.size === 0) return false;
+    if (names.size === 0) return [];
     const found = [];
     walkNodes(this.ts, expr, (n) => {
       if (this.ts.isIdentifier(n) && names.has(n.text)) found.push(n);
       return true;
     });
     if (this.ts.isIdentifier(expr) && names.has(expr.text)) found.push(expr);
-    for (const id of found) if (decls.has((await this.declsOf(id))[0])) return true;
-    return false;
+    const out = [];
+    for (const id of found) {
+      const d = (await this.declsOf(id))[0];
+      if (decls.has(d)) out.push(d);
+    }
+    return out;
   }
 
   // What the value `expr` does to the method of the init parameter `k` it is made from: { holders, sets }, as in
@@ -5627,11 +5693,14 @@ class RoutesAnalyzer {
     if (ts.isCallExpression(e)) {
       // A helper that makes a copy of the init it is passed.
       const helper = await this.helperOf(e);
-      for (const [i, arg] of helper && !seen.has(helper.fn) ? e.arguments.entries() : []) {
+      const read = helper && seen.has(helper.fn);
+      if (read) this.meets(helper.fn);
+      for (const [i, arg] of helper && !read ? e.arguments.entries() : []) {
         const param = helper.fn.parameters[i];
         const given = param && (await this.initCopy(arg, k, property, depth + 1, seen));
         if (!given) continue;
         seen.add(helper.fn);
+        this.meets(helper.fn);
         const made = await this.returnedCopies(helper, e, param, property, depth, seen);
         seen.delete(helper.fn);
         return made && { holders: [param, ...given.holders, ...made.holders], sets: [...given.sets, ...made.sets] };
@@ -5651,21 +5720,32 @@ class RoutesAnalyzer {
       }
       if (d && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name)) {
         // `o = { ...o, a }` reads itself.
-        if (seen.has(d)) return null;
-        seen.add(d);
-        const made = d.initializer ? await this.initCopy(d.initializer, k, property, depth + 1, seen) : null;
-        const later = await this.assignedInit(d, k, property, depth, seen);
-        seen.delete(d);
-        if (!made && !later.copies) return null;
-        const own = made || { holders: [], sets: [d.initializer && (await this.literalMethod(d.initializer, property))].filter(Boolean) };
-        // `let o; if (flag) o = init;` may send what `o` held before.
-        if (!made && !later.always) own.sets.push({ ...this.droppedAt(d, true), may: true });
-        return { holders: [...own.holders, ...later.holders, ...(await this.memberWrites.holdersOf(e))], sets: [...own.sets, ...later.sets] };
+        if (seen.has(d)) {
+          this.meets(d);
+          return null;
+        }
+        const key = `copy ${k.pos} ${k.getSourceFile().fileName} ${property} ${depth}`;
+        const made = await this.perVariable(d, key, seen, () => this.variableCopy(d, k, property, depth, seen));
+        return made && { holders: [...made.holders, ...(await this.memberWrites.holdersOf(e))], sets: made.sets };
       }
     }
     if (!(await this.memberWrites.holdersOf(e)).includes(k)) return null;
     // `{ i: flag && init }.i` is the init only where the flag holds.
     return (await this.mayBeOther(e, k)) ? { holders: [], sets: [{ ...this.droppedAt(e, true), may: true }] } : same();
+  }
+
+  // initCopy of the variable `d`: of its initializer and of every value it is assigned.
+  async variableCopy(d, k, property, depth, seen) {
+    seen.add(d);
+    this.meets(d);
+    const made = d.initializer ? await this.initCopy(d.initializer, k, property, depth + 1, seen) : null;
+    const later = await this.assignedInit(d, k, property, depth, seen);
+    seen.delete(d);
+    if (!made && !later.copies) return null;
+    const own = made || { holders: [], sets: [d.initializer && (await this.literalMethod(d.initializer, property))].filter(Boolean) };
+    // `let o; if (flag) o = init;` may send what `o` held before.
+    if (!made && !later.always) own.sets.push({ ...this.droppedAt(d, true), may: true });
+    return { holders: [...new Set([...own.holders, ...later.holders])], sets: [...own.sets, ...later.sets] };
   }
 
   // `expr` without the `await`s around it: an `async` helper gives its caller what it returns.

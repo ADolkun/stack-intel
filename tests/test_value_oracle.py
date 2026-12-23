@@ -11,6 +11,7 @@ as rows, and no diagnostic or limitation but the report of a client named withou
 from __future__ import annotations
 
 import json
+import random
 import re
 import subprocess
 from dataclasses import dataclass, replace
@@ -2399,6 +2400,60 @@ def _circles() -> list[Case]:
     return cases
 
 
+# Values that take their value from each other, in a loop the runtime walks: each name is given what another holds, a
+# member of it, or an object that holds it, and a write is made on what one of them holds. A tuple is a choice by a flag
+# of the step, `(flag, then, else)`. Every program is written twice, the second with each choice the other way round,
+# which the runtime reads alike and the analysis in another order: both must give the same method.
+_NAMES = ("a", "b", "x")
+_VALUES = (*_NAMES, *(f"{name}?.k" for name in _NAMES), "{ k: q }", "{ k: a }", "{ k: x }", "{}", "{ x: 1 }")
+_TARGETS = (*_NAMES, "a?.k", "x?.k")
+
+
+def _choice(pick: random.Random, depth: int) -> str | tuple:
+    if depth > 1 or pick.random() < 0.45:
+        return pick.choice(_VALUES)
+    return (pick.choice((*_NAMES, "d")), _choice(pick, depth + 1), _choice(pick, depth + 1))
+
+
+def _written_choice(value: str | tuple, flipped: bool) -> str:
+    if isinstance(value, str):
+        return value
+    flag, then, other = value
+    first, second = (other, then) if flipped else (then, other)
+    test = f"!s.{flag}" if flipped else f"s.{flag}"
+    return f"({test} ? {_written_choice(first, flipped)} : {_written_choice(second, flipped)})"
+
+
+def _value_circles() -> list[Case]:
+    # A write that was missed: `x.k` was read before `x` was whole.
+    missed = (
+        "reviewed",
+        "{}, { x: 1 }, {}",
+        (("a", "b", "x?.k"), ("b", "x", ("d", "a", "{ k: q }")), ("x", "b", "{}")),
+        "a",
+    )
+    programs: list[tuple[str, str, tuple[str | tuple, ...], str]] = [missed]
+    pick = random.Random(7)
+    for number in range(48):
+        steps = ", ".join(
+            "{ " + ", ".join(f"{flag}: 1" for flag in (*_NAMES, "d") if pick.random() < 0.4) + " }" for _ in range(3)
+        )
+        values = tuple(_choice(pick, 0) for _ in _NAMES)
+        programs.append((str(number), steps, values, pick.choice(_TARGETS)))
+    cases = []
+    for name, steps, values, target in programs:
+        for flipped in (False, True):
+            declared = "".join(
+                f"  var {n} = {_written_choice(value, flipped)};\n" for n, value in zip(_NAMES, values, strict=True)
+            )
+            body = (
+                f'const steps = [{steps}];\nconst q = {{ method: "GET" }};\nfor (const s of steps) {{\n{declared}}}\n'
+                f'({target} || {{}}).method = "PUT";\n/*call*/fetch("/q", q);'
+            )
+            cases.append(use(f"circle value {name}{' flipped' if flipped else ''}", body))
+    return cases
+
+
 def cases() -> list[Case]:
     named = [*_names(), *(replace(case, kept=True) for case in NAMESAKES), *UNSEEN_NAMES]
     return [
@@ -2411,6 +2466,7 @@ def cases() -> list[Case]:
         *CHOSEN,
         *SCRIPTS,
         *_circles(),
+        *_value_circles(),
         *CLIENT_CALLS,
         *EXPORT_CASES,
         *FROZEN_WRITES,
@@ -2486,6 +2542,7 @@ class Result:
     shown: dict[str, str]
     errors: dict[str, str]
     requested: set[str]
+    methods: dict[str, list[str]]
 
 
 @dataclass(frozen=True)
@@ -2609,7 +2666,8 @@ def run_oracle(root: Path, toolchain: ts_bridge.Toolchain) -> Result:
             + [f"row {row.line}: {row.method} {row.url}\n" for row in rows.get(key, [])]
             + [f"{p.kind} {p.file}:{p.line} {p.message}\n" for p in problems.get(key, [])]
         )
-    return Result(table, violations, shown, errors, requested)
+    methods = {case.name: sorted(row.method for row in rows.get(f"c{n}", [])) for n, case in enumerate(table)}
+    return Result(table, violations, shown, errors, requested, methods)
 
 
 def test_rows_agree_with_the_runtime(
@@ -2621,6 +2679,12 @@ def test_rows_agree_with_the_runtime(
     assert not broken
     wrong = [case.name for case in result.cases if case.requests != (case.name in result.requested)]
     assert not wrong, f"the runtime does not request what the case says: {wrong}"
+    uneven = [
+        name
+        for name, methods in result.methods.items()
+        if name.startswith("circle value ") and methods != result.methods.get(name.removesuffix(" flipped"))
+    ]
+    assert not uneven, f"the reply depends on how a circle is written: {uneven}"
     listed = [(name, kind) for kind, _, names in expected_violations() for name in names]
     expected = dict(listed)
     assert len(expected) == len(listed), "a case is listed under two causes"
