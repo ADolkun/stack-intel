@@ -111,7 +111,7 @@ class MemberWrites {
       // No write changes a member of a literal that is frozen where it is made.
       const frozen = this.isFrozen(holder);
       for (const w of frozen ? [] : (await this.written(name)).get(holder) || []) {
-        if (spares(w) || (!via && lacks && stated !== null && (await this.lacksOne(await this.a.needsOf(w), holders, lacks)))) continue;
+        if (spares(w) || (!via && lacks && stated !== null && (await this.lacksOne(await this.a.needsOf(w), holders, lacks, w.at)))) continue;
         if ((every || (await this.differs(w, has && !via, stated))) && (found = await hit(w))) return found;
       }
       for (const w of frozen ? [] : await this.unreadableOn(holder)) {
@@ -135,11 +135,12 @@ class MemberWrites {
     return null;
   }
 
-  // Whether an object made without one of `needs` stays so: no write that can be made on it gives the member.
-  async lacksOne(needs, holders, lacks) {
+  // Whether an object made without one of `needs` stays so: no write that can be made on it gives the member, or none
+  // by the time `at` reads it.
+  async lacksOne(needs, holders, lacks, at = null) {
     for (const need of needs) {
-      const except = (write) => this.unmade(write, need, holders, lacks);
-      if ((await lacks(need)) && !(await this.findWrite(holders, need, { except }))) return true;
+      const except = async (write) => (at && (await this.a.standsAfter(write, at))) || (await this.unmade(write, need, holders, lacks));
+      if ((await lacks(need, at)) && !(await this.findWrite(holders, need, { except }))) return true;
     }
     return false;
   }

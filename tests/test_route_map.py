@@ -2728,6 +2728,41 @@ def test_a_case_that_names_a_constant_is_read(scan_tree) -> None:
     assert _method_scan(scan_tree, source) == ["UNKNOWN", "PUT"]
 
 
+# What a client does to its init `o` around the test of a member that makes it POST, and the method of `api("/a")`.
+# A write that stands after the test, in the client's own function, is not one the test sees.
+WRITTEN_AROUND_THE_TEST = {
+    "made again after it": ('if (o.body) o.method = "POST";\n  o.body = JSON.stringify(o.body);', "GET"),
+    "set after it": ('if (o.admin) o.method = "POST";\n  o.admin = false;', "GET"),
+    "made again on a copy": (
+        'const c = { ...o };\n  if (c.body) c.method = "POST";\n  c.body = JSON.stringify(c.body);\n  o = c;',
+        "GET",
+    ),
+    "after a test with in": ('if ("body" in o) o.method = "POST";\n  o.body = null;', "GET"),
+    "in a loop with it": (
+        'for (const x of [1, 2]) {\n    if (o.body) o.method = "POST";\n    o.body = "b";\n  }',
+        "UNKNOWN",
+    ),
+    "before the function that tests runs": (
+        'const fill = () => {\n    if (o.body) o.method = "POST";\n  };\n  o.body = "b";\n  fill();',
+        "UNKNOWN",
+    ),
+    "in a function the test follows": (
+        'const fill = () => {\n    o.body = "b";\n  };\n  fill();\n  if (o.body) o.method = "POST";',
+        "UNKNOWN",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", WRITTEN_AROUND_THE_TEST)
+def test_a_write_after_a_test_does_not_leave_it_undecided(scan_tree, name: str) -> None:
+    body, method = WRITTEN_AROUND_THE_TEST[name]
+    source = f"export function api(url, o = {{}}) {{\n  {body}\n  return fetch(url, o);\n}}\n"
+    client = _shape_client("call", "lib/api.js", "api", url_arg=0, init_arg=1)
+    use = 'import { api } from "./lib/api.js";\napi("/a");\n'
+    scan = scan_tree({"lib/api.js": source, "use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/use.js"] == [method]
+
+
 # ── CLI ───────────────────────────────────────────────────────────────────
 
 
