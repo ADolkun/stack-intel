@@ -137,6 +137,10 @@ def obj_changes(key: str, new: str, whole: str, h: Holder) -> dict[str, str]:
         # In a called function, on a member of what it is handed.
         at = f"[{k}]" if k == "0" else f".{k}"
         out["fn-member"] = f"function patch(x) {{ x{at}.{key} = {new}; }}\npatch({c});"
+        # The member itself handed on to the function that writes it, which fills it in only where it can be missing.
+        given = f"function put(y) {{ y.{key} = {new}; }}\nfunction patch(x) {{ put(x{at}); }}\npatch({c});"
+        out["fn-member-handed"] = given
+        out["fn-member-fill"] = f"function patch(x) {{ x{at}.{key} ||= {new}; }}\npatch({c});"
         out["fn-member-pattern"] = f"const patch = ({{ {k}: y }}) => {{ y.{key} = {new}; }};\npatch({c});"
         root, dot, path = c.partition(".")
         if dot:
@@ -262,7 +266,15 @@ REQUESTS = {
 # The member read through a second name of the object that holds it, a copy of it, or what a call gives.
 CONTAINER_READS = ("via-alias", "via-alias-before", "via-pattern", "via-copy", "via-factory", "via-factory-copy")
 # The changes that reach the member through the object that holds it, or one that holds that.
-MEMBER_CHANGES = ("replaced", "replaced-if", "fn-member", "fn-member-pattern", "fn-member-root")
+MEMBER_CHANGES = (
+    "replaced",
+    "replaced-if",
+    "fn-member",
+    "fn-member-handed",
+    "fn-member-fill",
+    "fn-member-pattern",
+    "fn-member-root",
+)
 
 
 def read_through(how: str, container: str, key: str, spread: bool) -> tuple[str, str, str]:

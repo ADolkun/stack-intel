@@ -68,6 +68,17 @@ function listHolds(holders, holder) {
   return holders.includes(holder) || holders.includes(UNREAD);
 }
 
+// The expressions `expr` may take its object from: valuesOf, either side of `x ||= y` and `x ??= y`, and the right of
+// `x &&= y`, as with `&&`.
+function objectSources(ts, expr) {
+  const K = ts.SyntaxKind;
+  return valuesOf(ts, expr).flatMap((e) => {
+    const op = ts.isBinaryExpression(e) && e.operatorToken.kind;
+    const sides = op === K.BarBarEqualsToken || op === K.QuestionQuestionEqualsToken ? [e.left, e.right] : op === K.AmpersandAmpersandEqualsToken ? [e.right] : null;
+    return sides ? sides.flatMap((side) => objectSources(ts, side)) : [e];
+  });
+}
+
 class MemberWrites {
   constructor(analyzer) {
     this.a = analyzer;
@@ -105,10 +116,14 @@ class MemberWrites {
     this.marks = new WeakMap(); // holder -> a number that stands for it
     this.marked = 0;
     this.taken = new Map(); // a member's name, or null for one the syntax does not give -> takenThrough of it
+    this.takingReads = new Map(); // the same -> readsTaking of it
     this.unknownWrites = new Map(); // a member's name -> whether it is written on an object that is not known
     this.onParameters = new Map(); // a member's name, or null -> onMembersOfParameters of its writes
     this.thisArguments = new WeakMap(); // class -> an argument's text -> the calls in it that pass that
     this.reaching = new WeakMap(); // holder -> writesReaching of it, by path and name
+    this.handedOnBy = new WeakMap(); // parameter -> handedOn of it
+    this.callsIn = new WeakMap(); // function -> the calls in it
+    this.instances = new WeakMap(); // a `const` holding `new` -> member name -> instanceValues of it
     this.depth = 0;
     this.cuts = 0;
   }
@@ -118,10 +133,12 @@ class MemberWrites {
   // takes the member for, as a string or the expression the object gives it, so a write of that method leaves it too.
   // `lacks`: whether the object is made without a member, so a fill that also asks for it does not happen. `except`:
   // whether the reader knows a write never happens. `every`: collects each write instead of answering with the first.
+  // `handed`: the writes handedWrites finds for the expression the holders were read from.
   //
-  // One walk over a set: the holders, the parameters calls hand them to, and what is copied onto them.
-  async findWrite(holders, name, { has = false, stated = null, lacks = null, except = null, every = null } = {}) {
-    if (holders.length === 0 || (this.sitesNamed(name).length === 0 && this.sitesNamed(null).length === 0)) return null;
+  // One walk over a set: the holders, the parameters calls hand them to, and what is copied onto them. Whether a write
+  // counts is decided here alone, whichever way it was found.
+  async findWrite(holders, name, { has = false, stated = null, lacks = null, except = null, every = null, handed = [] } = {}) {
+    if ((holders.length === 0 && handed.length === 0) || (this.sitesNamed(name).length === 0 && this.sitesNamed(null).length === 0)) return null;
     const ts = this.ts;
     const queue = [];
     const met = [new Set(), new Set()]; // as the object asked about, and as one whose members are copied onto it
@@ -141,48 +158,64 @@ class MemberWrites {
     for (const holder of holders) add(holder, null, false);
     // A method is read as the default where nothing gives one, so removing it from an object without it changes nothing.
     const spares = (w) => !has && stated !== null && this.removes(w.at);
-    for (const { holder, via, copied } of queue) {
-      const hit = async (w) => {
-        const found = { ...(via || w), name };
-        if (except && (await except(found))) return null;
-        if (!every) return found;
-        every.push(found);
-        return null;
-      };
+    const hit = async (w, via) => {
+      const found = { ...(via || w), name };
+      if (except && (await except(found))) return null;
+      if (!every) return found;
+      every.push(found);
+      return null;
+    };
+    // A write of the member.
+    const judgeNamed = async (w, via) => {
+      if (spares(w) || (!via && lacks && stated !== null && (await this.lacksOne(await this.a.needsOf(w), holders, lacks, w.at)))) return null;
+      return every || (await this.differs(w, via ? false : has, stated)) ? hit(w, via) : null;
+    };
+    // A write under a key the syntax does not give, or a copy of another object's members.
+    const judgeUnnamed = async (w, via, holder) => {
+      if (spares(w)) return null;
+      const sources = this.copiedBy(w.at);
+      if (sources === null) {
+        // A package's own members are replaced only under a key that is read and names one: any other such write
+        // adds a member, or wraps.
+        const named = await this.evaluated(w.at, name, () => this.a.writeNames(w.at, name));
+        return named || (named === null && !holder?.package) ? hit(w, via) : null;
+      }
       let found = null;
-      const unread = holder === UNREAD;
-      // No write changes a member of a literal that is frozen where it is made.
-      const frozen = !unread && this.isFrozen(holder);
-      const written = await this.written(name);
-      // A write on an object that was not read may be on this one, and any write may be on one that was not read here.
-      const named = unread ? this.sitesNamed(name) : [...(written.get(holder) || []), ...(written.get(UNREAD) || []), ...this.markedWrites(holder, written)];
-      for (const w of frozen ? [] : named) {
-        if (spares(w) || (!via && lacks && stated !== null && (await this.lacksOne(await this.a.needsOf(w), holders, lacks, w.at)))) continue;
-        if ((every || (await this.differs(w, has && !via, stated))) && (found = await hit(w))) return found;
-      }
-      for (const w of frozen ? [] : await this.unreadableOn(holder)) {
-        if (spares(w)) continue;
-        const sources = this.copiedBy(w.at);
-        if (sources === null) {
-          // A package's own members are replaced only under a key that is read and names one: any other such write
-          // adds a member, or wraps.
-          const named = await this.evaluated(w.at, name, () => this.a.writeNames(w.at, name));
-          if ((named || (named === null && !holder.package)) && (found = await hit(w))) return found;
-          continue;
+      if (holder?.package) return null;
+      for (const source of sources) if (!(await copy(source, via || w)) && (found = await hit(w, via))) return found;
+      return null;
+    };
+    let next = 0;
+    const judgeQueued = async () => {
+      for (; next < queue.length; next += 1) {
+        const { holder, via, copied } = queue[next];
+        let found = null;
+        const unread = holder === UNREAD;
+        // No write changes a member of a literal that is frozen where it is made.
+        const frozen = !unread && this.isFrozen(holder);
+        const written = await this.written(name);
+        // A write on an object that was not read may be on this one, and any write may be on one that was not read here.
+        const named = unread ? this.sitesNamed(name) : [...(written.get(holder) || []), ...(written.get(UNREAD) || []), ...this.markedWrites(holder, written)];
+        for (const w of frozen ? [] : named) if ((found = await judgeNamed(w, via))) return found;
+        for (const w of frozen ? [] : await this.unreadableOn(holder)) if ((found = await judgeUnnamed(w, via, holder))) return found;
+        if (copied && !unread) {
+          for (const p of holder.properties) {
+            if (ts.isSpreadAssignment(p)) {
+              if (!(await copy(p.expression, via)) && (found = await hit(via, via))) return found;
+            } else if (p.name && (await this.evaluated(p.name, name, () => this.a.keyMayBe(p, name))) && (found = await hit(via, via))) return found;
+          }
         }
-        if (holder.package) continue;
-        for (const source of sources) if (!(await copy(source, via || w)) && (found = await hit(w))) return found;
+        for (const param of frozen || unread ? [] : await this.handedTo(holder)) add(param, via, false);
       }
-      if (copied && !unread) {
-        for (const p of holder.properties) {
-          if (ts.isSpreadAssignment(p)) {
-            if (!(await copy(p.expression, via)) && (found = await hit(via))) return found;
-          } else if (p.name && (await this.evaluated(p.name, name, () => this.a.keyMayBe(p, name))) && (found = await hit(via))) return found;
-        }
-      }
-      for (const param of frozen || unread ? [] : await this.handedTo(holder)) add(param, via, false);
+      return null;
+    };
+    let found = await judgeQueued();
+    if (found) return found;
+    if (holders.length === 0 || !holders.every((holder) => holder !== UNREAD && this.isFrozen(holder))) {
+      for (const w of handed) if ((found = await (w.member === null ? judgeUnnamed(w, null, null) : judgeNamed(w, null)))) return found;
     }
-    return null;
+    // What a copy among those gives is walked like any other.
+    return judgeQueued();
   }
 
   // Whether an object made without one of `needs` stays so: no write that can be made on it gives the member, or none
@@ -226,11 +259,12 @@ class MemberWrites {
 
   // Whether the named write `w` may give its member another value than the reader takes it for.
   async differs(w, has, stated) {
-    if (has && w.fill) return false;
-    if (stated === null) return true;
+    if (has && (w.whereUndefined || (w.fill && (has !== "falsy" || w.nullish)))) return false;
+    // A member read as it stands may be the method sent, where the member is called so.
+    if (stated === null) return !(has === true && w.member === "method" && (await this.a.writtenMethodKept(w)) !== undefined);
     // A method is compared in capitals, so upper-casing it changes at most a missing one.
     const kept = await this.a.writtenMethodKept(w);
-    if (kept !== undefined && (has || kept === null)) return false;
+    if (kept !== undefined && (has === true || kept === null)) return false;
     const given = kept || w.fill || w.value;
     if (!given) return true;
     return this.evaluated(w, stated, async () => {
@@ -318,7 +352,7 @@ class MemberWrites {
       const e = unwrap(ts, each);
       if (seen.has(e) || this.a.givesNothing(e)) continue;
       seen.add(e);
-      const branches = valuesOf(ts, e);
+      const branches = objectSources(ts, e);
       if (branches.length > 1 || branches[0] !== e) {
         queue.push(...branches);
         continue;
@@ -331,9 +365,12 @@ class MemberWrites {
       }
       const held = await this.holdersOf(e);
       if (!held.every((h) => ts.isObjectLiteralExpression(h))) return null;
-      // A member that starts empty holds what is written to it, and a call gives what its function returns.
+      // What a field's holders give is all it holds only where an instance's class is read.
+      if ((await this.isField(e)) && !(await this.isInstanceMember(e))) return null;
+      // A member that starts empty holds what is written to it, one of an instance what its class gives it, and a call
+      // what its function returns.
       const call = ts.isCallExpression(e) && (await this.a.helperNamed(e)) !== null;
-      if (held.length === 0 && (this.collecting || !(call || (await this.startsEmpty(e))))) return null;
+      if (held.length === 0 && (this.collecting || !(call || (await this.startsEmpty(e)) || (await this.isInstanceMember(e))))) return null;
       for (const holder of held) out.add(holder);
       const member = await this.readKey(e);
       if (read.has(member)) continue;
@@ -390,7 +427,11 @@ class MemberWrites {
     const all = bases.get(from);
     if (all === null && [...first].every((holder) => this.isLiteral(holder))) return null;
     // A variable or a parameter that stands for what is not read may be another name of any object written.
-    if ([...first].some((holder) => !this.isLiteral(holder)) && (await this.isWritten(name, base))) return null;
+    if ([...first].some((holder) => !this.isLiteral(holder))) {
+      const given = await this.instanceValues(base, name);
+      if (given === null && (await this.isWritten(name, base))) return null;
+      out.push(...(given || []));
+    }
     const objects = new Set([...first, ...(all || [])]);
     const spreads = new Set();
     for (const object of objects) {
@@ -416,13 +457,13 @@ class MemberWrites {
       }
     }
     const writes = [];
+    const handed = await this.handedWrites(base, name);
     this.collecting = true;
     try {
-      await this.findWrite([...objects], name, { every: writes });
+      await this.findWrite([...objects], name, { every: writes, handed });
     } finally {
       this.collecting = false;
     }
-    writes.push(...(await this.handedWrites(base, name)));
     for (const write of writes) {
       if (this.removes(write.at)) continue;
       const value = write.value || write.fill;
@@ -430,6 +471,122 @@ class MemberWrites {
       out.push(value);
     }
     return out;
+  }
+
+  async isInstanceMember(e) {
+    return this.ts.isPropertyAccessExpression(e) && (await this.instanceValues(e.expression, e.name.text)) !== null;
+  }
+
+  async isField(e) {
+    const [d] = this.ts.isPropertyAccessExpression(e) ? await this.a.declsOf(e.name) : [];
+    return Boolean(d) && this.ts.isPropertyDeclaration(d);
+  }
+
+  // { holder, made } where `base` is a `const` holding `new`, through other `const` names; else null.
+  async madeBy(base) {
+    const ts = this.ts;
+    let holder = null;
+    let made = null;
+    const seen = new Set();
+    for (let e = unwrap(ts, base); !made; e = unwrap(ts, holder.initializer)) {
+      if (ts.isNewExpression(e)) made = e;
+      else {
+        const id = ts.isPropertyAccessExpression(e) && (await this.isNamespace(e.expression)) ? e.name : e;
+        if (!ts.isIdentifier(id) || seen.has(id)) return null;
+        seen.add(id);
+        [holder] = await this.a.declsOf(id);
+        if (!holder || !this.a.isConstDeclaration(holder) || !holder.initializer) return null;
+      }
+    }
+    return holder ? { holder, made } : null;
+  }
+
+  // What a first value and `this.name = …` give the member of `base`, where that is a `const` holding `new` of a class
+  // of the program: it is then that instance and no other value, and the member holds only what the class and the writes
+  // on the instance give it. null where something else may set it.
+  async instanceValues(base, name) {
+    const found = await this.madeBy(base);
+    if (found === null) return null;
+    const { holder, made } = found;
+    let kept = this.instances.get(holder);
+    if (!kept) this.instances.set(holder, (kept = new Map()));
+    if (kept.has(name)) return kept.get(name);
+    const values = await this.readInstance(holder, made, name);
+    // An answer given while a question is open may not be the last one.
+    if (this.depth === 0) kept.set(name, values);
+    return values;
+  }
+
+  async readInstance(holder, made, name) {
+    const ts = this.ts;
+    const chain = await this.classChain(made.expression);
+    if (chain === null) return null;
+    const { prototypes } = await this.a.classIndex();
+    if (chain.some((cls) => prototypes.has(cls) || this.a.thisUse(cls).escape || !this.givesByAssignment(cls, name))) return null;
+    // A write reaches what the member holds only through a read that is followed to it, which a pattern, a loop's
+    // element or a computed key on the instance is not.
+    for (const key of [name, null]) {
+      for (const { from, read } of this.readsTaking(key)) {
+        if (!from || !(await this.targetsOf(from)).some((each) => each === holder || (each.entry !== undefined && each.members.has(holder)))) continue;
+        if (!read || key === null || (await this.holdersOf(read)).length === 0) return null;
+      }
+    }
+    // findWrite reads the writes made on the instance by name; those of `this` it does not tie to the instance.
+    const values = chain.flatMap((cls) => cls.members.filter((member) => ts.isPropertyDeclaration(member) && member.initializer && nameText(ts, member.name) === name).map((member) => member.initializer));
+    for (const write of this.sitesNamed(name)) {
+      const object = unwrap(ts, write.object);
+      const container = object.kind === ts.SyntaxKind.ThisKeyword && this.a.thisContainer(object);
+      if (!container) continue;
+      if (!ts.isClassLike(container.parent)) {
+        // A function that is no literal's may be called on the instance.
+        if ((await this.holdersOf(write.object)).length === 0) return null;
+        continue;
+      }
+      if (!chain.includes(container.parent) || !this.a.isInstanceThisOf(object, container.parent) || this.removes(write.at)) continue;
+      const value = write.value || write.fill;
+      if (!value) return null;
+      values.push(value);
+    }
+    return values;
+  }
+
+  // The class `expr` names and those it extends; null where one of them is not a class of the program.
+  async classChain(expr) {
+    const ts = this.ts;
+    const chain = [];
+    for (let e = expr; e; ) {
+      const key = this.a.calleeName(e);
+      const [d] = key ? await this.a.declsOf(key) : [];
+      const cls = d && this.a.isConstDeclaration(d) && d.initializer ? unwrap(ts, d.initializer) : d;
+      if (!cls || !ts.isClassLike(cls) || chain.includes(cls)) return null;
+      chain.push(cls);
+      e = cls.heritageClauses?.find((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression;
+    }
+    return chain;
+  }
+
+  // Whether an instance member `name` of `cls` gets its values from a first value and `this.name = …` alone: no
+  // decorator, accessor, method or parameter property gives it, and the constructor returns no other object.
+  givesByAssignment(cls, name) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const has = (node, kind) => (node.modifiers || []).some((m) => m.kind === kind);
+    if (has(cls, K.Decorator)) return false;
+    return cls.members.every((member) => {
+      if (ts.isConstructorDeclaration(member)) {
+        let returns = false;
+        walkNodes(ts, member.body || member, (n) => {
+          if (ts.isReturnStatement(n) && n.expression) returns = true;
+          return !returns && !ts.isFunctionLike(n);
+        });
+        const property = (p) => [K.ReadonlyKeyword, K.PublicKeyword, K.PrivateKeyword, K.ProtectedKeyword].some((kind) => has(p, kind));
+        return !returns && !member.parameters.some((p) => property(p) && nameText(ts, p.name) === name);
+      }
+      if (!member.name || has(member, K.StaticKeyword)) return true;
+      const own = ts.isPrivateIdentifier(member.name) ? member.name.text : nameText(ts, member.name);
+      const field = ts.isPropertyDeclaration(member) && !has(member, K.Decorator) && !has(member, K.AccessorKeyword);
+      return own === null ? !(ts.isGetAccessor(member) || ts.isSetAccessor(member) || ts.isPropertyDeclaration(member)) : own !== name || field;
+    });
   }
 
   // Whether `e` reads a member of object literals whose value nothing takes anywhere else: no write then reaches it but
@@ -471,44 +628,38 @@ class MemberWrites {
     return false;
   }
 
-  // Each way `e` reads a member of another value, through the variables and patterns that name it: { base, keys },
-  // where `base` is that value's expression, or the parameter a pattern takes apart in its place.
+  // Each way `e` reads a member of another value, through the variables, patterns and `||`, `??`, `? :` and `&&`
+  // that name it: { base, keys }, where `base` is that value's expression, or the parameter a pattern takes apart in
+  // its place.
   async pathsOf(e) {
     const ts = this.ts;
     const out = [];
-    const keys = [];
     const seen = new Set();
-    for (let node = e; node; ) {
-      node = unwrap(ts, node);
-      if (seen.has(node)) break;
-      seen.add(node);
-      if (ts.isPropertyAccessExpression(node)) {
-        keys.unshift(node.name.text);
-        node = node.expression;
-      } else if (ts.isElementAccessExpression(node)) {
-        const key = unwrap(ts, node.argumentExpression);
-        if (!ts.isStringLiteralLike(key) && !ts.isNumericLiteral(key)) break;
-        keys.unshift(key.text);
-        node = node.expression;
-      } else if (ts.isIdentifier(node)) {
-        let [d] = await this.a.declsOf(node);
-        if (d && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name)) node = d.initializer;
-        else {
-          let key = null;
+    const queue = [{ node: e, keys: [] }];
+    for (const { node: each, keys } of queue) {
+      for (const node of objectSources(ts, each)) {
+        if (seen.has(node)) continue;
+        seen.add(node);
+        if (keys.length > 0) out.push({ base: node, keys });
+        if (ts.isPropertyAccessExpression(node)) queue.push({ node: node.expression, keys: [node.name.text, ...keys] });
+        else if (ts.isElementAccessExpression(node)) {
+          const key = unwrap(ts, node.argumentExpression);
+          if (ts.isStringLiteralLike(key) || ts.isNumericLiteral(key)) queue.push({ node: node.expression, keys: [key.text, ...keys] });
+        } else if (ts.isIdentifier(node)) {
+          let [d] = await this.a.declsOf(node);
+          if (d && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name)) {
+            if (d.initializer) queue.push({ node: d.initializer, keys });
+            continue;
+          }
+          const taken = [];
           for (; d && ts.isBindingElement(d) && ts.isObjectBindingPattern(d.parent) && !d.dotDotDotToken; d = d.parent.parent) {
-            key = nameText(ts, d.propertyName || d.name);
-            if (key === null) return out;
-            keys.unshift(key);
+            taken.unshift(nameText(ts, d.propertyName || d.name));
           }
-          if (key === null || !d) break;
-          if (ts.isParameter(d)) {
-            out.push({ base: d, keys: [...keys] });
-            break;
-          }
-          node = ts.isVariableDeclaration(d) ? d.initializer : null;
+          if (!d || taken.length === 0 || taken.includes(null)) continue;
+          if (ts.isParameter(d)) out.push({ base: d, keys: [...taken, ...keys] });
+          else if (ts.isVariableDeclaration(d) && d.initializer) queue.push({ node: d.initializer, keys: [...taken, ...keys] });
         }
-      } else break;
-      if (node && keys.length > 0) out.push({ base: node, keys: [...keys] });
+      }
     }
     return out;
   }
@@ -536,12 +687,13 @@ class MemberWrites {
 
   // The writes of member `name` of what `object` reads that are made through a parameter: after `f(ctx)`,
   // `p.options.method = m` in `f` is one for `ctx.options`. A parameter gets the object a key is read from, by name or
-  // through a spread that copies it, and as far as handedTo goes. `first`: the reader asks only whether there is one.
-  async handedWrites(object, name, first = false) {
+  // through a spread that copies it, and as far as handedTo goes. These are every such write: findWrite says which of
+  // them count.
+  async handedWrites(object, name, paths = null) {
     if (this.sitesNamed(name).length === 0 && this.sitesNamed(null).length === 0) return [];
     const ts = this.ts;
     const out = new Set();
-    const queue = await this.pathsOf(object);
+    const queue = paths || (await this.pathsOf(object));
     const seen = new Map(); // path -> the values it was followed from
     for (const { base, keys } of queue) {
       const path = JSON.stringify(keys);
@@ -555,13 +707,19 @@ class MemberWrites {
       for (const holder of holders.length > 0 ? holders : await this.handedThis(base)) {
         if (holder === UNREAD || holder.package) continue;
         for (const write of await this.writesReaching(holder, path, name)) out.add(write);
-        if (first && out.size > 0) return [{ ...out.values().next().value, name }];
         if (this.isLiteral(holder)) {
           for (const p of holder.properties) if (ts.isSpreadAssignment(p)) queue.push({ base: unwrap(ts, p.expression), keys });
         }
       }
     }
-    return [...out].map((write) => ({ ...write, name }));
+    return [...out];
+  }
+
+  // `holder` and the parameters that get it, directly or handed on.
+  async reachedFrom(holder) {
+    const reached = new Set([holder]);
+    for (const each of reached) for (const param of await this.handedTo(each)) reached.add(param);
+    return [...reached];
   }
 
   // handedWrites of one holder: the writes of `name` under `path` on the parameters that get it, directly or handed
@@ -571,23 +729,53 @@ class MemberWrites {
     if (!kept) this.reaching.set(holder, (kept = new Map()));
     const key = JSON.stringify([path, name]);
     if (kept.has(key)) return kept.get(key);
-    const reached = new Set([holder]);
-    for (const each of reached) for (const param of await this.handedTo(each)) reached.add(param);
-    const params = [...reached].filter((each) => each !== UNREAD && each.kind === this.ts.SyntaxKind.Parameter);
+    const params = (await this.reachedFrom(holder)).filter((each) => each !== UNREAD && each.kind === this.ts.SyntaxKind.Parameter);
     const out = [];
     // Only then are the writes looked through, which in a bundle are many.
     if (params.length > 0) {
       for (const key of [name, null]) if (!this.onParameters.has(key)) this.onParameters.set(key, await this.onMembersOfParameters(this.sitesNamed(key)));
+      const keys = JSON.parse(path);
       for (const each of params) {
-        out.push(...(this.onParameters.get(name).get(each)?.get(path) || []));
-        // A key the syntax does not give counts, unless it is read and names another member.
-        for (const write of this.onParameters.get(null).get(each)?.get(path) || []) {
-          if (this.copiedBy(write.at) !== null || (await this.evaluated(write.at, name, () => this.a.writeNames(write.at, name))) !== false) out.push(write);
+        for (const key of [name, null]) out.push(...(this.onParameters.get(key).get(each)?.get(path) || []));
+        // A member of it handed to another function takes the rest of the way there.
+        for (const handed of await this.handedOn(each)) {
+          if (handed.keys.length > keys.length || handed.keys.some((key, i) => key !== keys[i])) continue;
+          const rest = keys.slice(handed.keys.length);
+          for (const next of await this.parametersOf(handed)) {
+            if (rest.length > 0) out.push(...(await this.writesReaching(next, JSON.stringify(rest), name)));
+            else for (const to of await this.reachedFrom(next)) out.push(...((await this.written(name)).get(to) || []), ...(await this.unreadableOn(to)));
+          }
         }
       }
     }
     // An answer given while a question is open may not be the last one.
     if (this.depth === 0) kept.set(key, out);
+    return out;
+  }
+
+  // The arguments in the function of parameter `p` that are members of `p`: { keys, call, index }.
+  async handedOn(p) {
+    const kept = this.handedOnBy.get(p);
+    if (kept) return kept;
+    const ts = this.ts;
+    const fn = p.parent;
+    let calls = this.callsIn.get(fn);
+    if (!calls) {
+      this.callsIn.set(fn, (calls = []));
+      walkNodes(ts, fn, (n) => {
+        if (ts.isCallExpression(n) || ts.isNewExpression(n)) calls.push(n);
+      });
+    }
+    const out = [];
+    for (const call of calls) {
+      for (const [index, argument] of (call.arguments || []).entries()) {
+        if (ts.isSpreadElement(argument)) continue;
+        for (const { base, keys } of await this.pathsOf(argument)) {
+          if (base === p || (!ts.isParameter(base) && (await this.holdersOf(base)).includes(p))) out.push({ keys, call, index });
+        }
+      }
+    }
+    this.handedOnBy.set(p, out);
     return out;
   }
 
@@ -621,10 +809,8 @@ class MemberWrites {
   // spread copies into them. With a name, null where the object read is not one of them or another literal.
   async takenThrough(name) {
     const ts = this.ts;
-    const reads = [];
-    for (const { sf, isTest } of this.a.sourcesByPath) if (!isTest) this.collectTaken(sf, name, reads);
     const out = new Set();
-    for (const from of reads) {
+    for (const { from } of this.readsTaking(name)) {
       const queue = from ? [...(await this.holdersOf(from))] : [];
       // Of a read by any name, an object that is not known says nothing.
       if (name !== null && !(queue.length > 0 && queue.every((holder) => this.isLiteral(holder)))) return null;
@@ -637,12 +823,21 @@ class MemberWrites {
     return out;
   }
 
-  // Adds to `out` the object, or null where it is not written, of each read in `sf` that takes further a member called
-  // `name`, or with null one the syntax does not name.
+  // Each read that takes further a member called `name`, or with null one the syntax does not name: the object, or
+  // null where it is not written, and the access, or null for a pattern and `Object.values`.
+  readsTaking(name) {
+    let found = this.takingReads.get(name);
+    if (!found) {
+      this.takingReads.set(name, (found = []));
+      for (const { sf, isTest } of this.a.sourcesByPath) if (!isTest) this.collectTaken(sf, name, found);
+    }
+    return found;
+  }
+
   collectTaken(sf, name, out) {
     const ts = this.ts;
     if (name !== null && !sf.text.includes(name)) return;
-    const take = (node, from) => this.staysPut(node) || out.push(from);
+    const take = (node, from) => this.staysPut(node) || out.push({ from, read: node });
     walkNodes(ts, sf, (node) => {
       if (ts.isPropertyAccessExpression(node)) {
         if (name !== null && sf.text.endsWith(name, node.end) && node.name.text === name) take(node, node.expression);
@@ -655,14 +850,14 @@ class MemberWrites {
         const unsaid = node.dotDotDotToken || ts.isComputedPropertyName(key);
         if (unsaid ? name !== null : nameText(ts, key) !== name) return;
         const holder = node.parent.parent;
-        out.push(ts.isVariableDeclaration(holder) ? holder.initializer || null : null);
+        out.push({ from: ts.isVariableDeclaration(holder) ? holder.initializer || null : null, read: null });
       } else if (ts.isObjectLiteralExpression(node) && this.a.isWriteTarget(node)) {
         // `({ name: x, ...others } = o)`
         if (!node.properties.some((p) => (ts.isSpreadAssignment(p) ? name === null : nameText(ts, p.name) === name))) return;
         const p = node.parent;
-        out.push(ts.isBinaryExpression(p) && p.left === node ? p.right : null);
+        out.push({ from: ts.isBinaryExpression(p) && p.left === node ? p.right : null, read: null });
       } else if (name === null && ts.isCallExpression(node) && ["Object.values", "Object.entries"].includes(calledMember(ts, node))) {
-        if (node.arguments[0]) out.push(node.arguments[0]);
+        if (node.arguments[0]) out.push({ from: node.arguments[0], read: null });
       }
     });
   }
@@ -881,7 +1076,7 @@ class MemberWrites {
   // looked up. `names` are those given an entry, each with the functions or files that declare it so.
   isPicked(expr, names = this.a.fileFacts(expr.getSourceFile()).picked) {
     const ts = this.ts;
-    return valuesOf(ts, expr).some((value) => {
+    return objectSources(ts, expr).some((value) => {
       let e = value;
       while (ts.isPropertyAccessExpression(e) || (ts.isElementAccessExpression(e) && this.a.calleeName(e))) e = unwrap(ts, e.expression);
       if (ts.isElementAccessExpression(e)) return true;
@@ -927,7 +1122,7 @@ class MemberWrites {
   // `trail` is what one question has met: each expression with what it gave, null while it is being read.
   async entriesOf(expr, trail = { met: new Map(), circles: 0 }) {
     const out = new Set();
-    for (const value of valuesOf(this.ts, expr)) {
+    for (const value of objectSources(this.ts, expr)) {
       for (const mark of await this.entriesFrom(unwrap(this.ts, value), trail)) out.add(mark);
     }
     return [...out];
@@ -1185,7 +1380,7 @@ class MemberWrites {
 
   async holdersBehind(e, walk) {
     const ts = this.ts;
-    const branches = valuesOf(ts, e);
+    const branches = objectSources(ts, e);
     if (branches.length > 1 || branches[0] !== e) {
       const out = [];
       for (const branch of branches) out.push(...(await this.holdersOf(branch, walk)));
@@ -1226,7 +1421,7 @@ class MemberWrites {
   async handedBack(fn) {
     const ts = this.ts;
     const out = [];
-    for (const value of this.a.returnsOf(fn).flatMap((returned) => valuesOf(ts, returned))) {
+    for (const value of this.a.returnsOf(fn).flatMap((returned) => objectSources(ts, returned))) {
       let root = value;
       while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) root = unwrap(ts, root.expression);
       if (root.kind === ts.SyntaxKind.ThisKeyword) out.push({ value, parameter: false });
@@ -1335,6 +1530,26 @@ class MemberWrites {
     return [];
   }
 
+  // What a field a class declares holds: what its first value and each `this.name = …` of the class give, or nothing
+  // where one of those is not seen.
+  async holdersOfField(d, walk) {
+    const ts = this.ts;
+    const name = nameText(ts, d.name);
+    const own = !d.modifiers?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword);
+    const values = d.initializer ? [d.initializer] : [];
+    for (const write of own && name !== null ? this.sitesNamed(name) : []) {
+      const object = unwrap(ts, write.object);
+      if (object.kind === ts.SyntaxKind.ThisKeyword && this.a.isInstanceThisOf(object, d.parent) && (write.value || write.fill)) values.push(write.value || write.fill);
+    }
+    const out = [];
+    for (const value of values) {
+      const held = await this.holdersOf(value, walk);
+      if (held.length === 0 && !this.a.givesNothing(value)) return [];
+      out.push(...held);
+    }
+    return out;
+  }
+
   async holdersOfAccess(e, walk) {
     const ts = this.ts;
     const base = unwrap(ts, e.expression);
@@ -1355,7 +1570,10 @@ class MemberWrites {
     if (!key) return [];
     const declared = async () => {
       const [decl] = await this.a.declsOf(key);
-      return decl ? this.holdersOfDecl(decl, walk) : [];
+      if (!decl) return [];
+      // A field's type says nothing of what another object of that type holds.
+      const own = ts.isPropertyDeclaration(decl) && (base.kind === ts.SyntaxKind.ThisKeyword || (await this.madeBy(base)) !== null);
+      return own ? this.holdersOfField(decl, walk) : this.holdersOfDecl(decl, walk);
     };
     return this.orElse(e, walk, () => this.membersOf(e.expression, key.text, walk), declared);
   }
@@ -1488,7 +1706,7 @@ class MemberWrites {
       if (stored) give(this.nameOf(unwrap(ts, p.left)));
       if (givesValue(ts, p, c)) continue;
       if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name)) give(this.keyOf(p.name.text, p));
-      else if (ts.isPropertyAssignment(p)) give(nameText(ts, p.name));
+      else if (ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p)) give(nameText(ts, p.name));
       else if (ts.isExportAssignment(p)) give(p.isExportEquals ? WHOLE : DEFAULT);
       else if (ts.isParameter(p)) {
         born.params.push(p);
@@ -1580,7 +1798,7 @@ class MemberWrites {
     const facts = this.a.fileFacts(sf);
     for (const node of facts.bindings) {
       if (!node.kind) bindValue(node.value, node.name, node.value);
-      else if (ts.isPropertyAssignment(node)) bindValue(node.initializer, nameText(ts, node.name), node);
+      else if (ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node)) bindValue(node.initializer, nameText(ts, node.name), node);
       else if (ts.isShorthandPropertyAssignment(node)) bind(node.name, node.name.text, node);
       else if (ts.isVariableDeclaration(node)) {
         const exported = this.a.isExportedDeclaration(node);
@@ -1620,7 +1838,7 @@ class MemberWrites {
 
   // The expressions `expr` takes its value from, through `await` of anything but a load.
   leavesOf(expr) {
-    return valuesOf(this.ts, expr).flatMap((e) => (this.ts.isAwaitExpression(e) && !this.isLoad(e) ? this.leavesOf(e.expression) : [e]));
+    return objectSources(this.ts, expr).flatMap((e) => (this.ts.isAwaitExpression(e) && !this.isLoad(e) ? this.leavesOf(e.expression) : [e]));
   }
 
   // How the value of a leaf is written: its name, or what stands for one; null when holdersOf follows it from none.
