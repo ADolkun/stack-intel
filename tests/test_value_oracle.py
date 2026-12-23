@@ -1074,6 +1074,15 @@ def _client_calls() -> list[Case]:
     for name, (caller, args) in product(("putting", "marking"), options.items()):
         imports = f'import {{ {name} }} from "../../lib/{name}.js";'
         cases.append(_client_call(name, caller, args, imports=imports, callee=f"{name}.request"))
+    # A body the caller adds after making its init.
+    added = {
+        "body-added": 'const init = { headers: {} };\ninit.body = "{}";',
+        "body-handed": 'const addBody = (o) => {\n  o.body = "{}";\n};\nconst init = { headers: {} };\naddBody(init);',
+        "body-assigned": 'const init = { headers: {} };\nObject.assign(init, { body: "{}" });',
+    }
+    for name, (caller, made) in product(("bodyPicked", "bodyOr", "bodyFilled", "bodyIf", "bodySpread"), added.items()):
+        imports = f'import {{ {name} }} from "../../lib/{name}.js";\n{made}'
+        cases.append(_client_call(name, caller, '"/api/x", init', imports=imports, callee=name))
     imports = 'import { Putter } from "../../lib/putter.js";\nconst c = new Putter();'
     for caller, args in {"method": '"/api/x", { method: "DELETE" }', "none": '"/api/x"'}.items():
         cases.append(_client_call("putter", caller, args, imports=imports, callee="c.send"))

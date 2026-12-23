@@ -3463,13 +3463,14 @@ class RoutesAnalyzer {
     };
   }
 
-  // Whether the object `expr` gives is made without member `name`; with no `expr` there is no object, and none.
+  // Whether the object `expr` gives is made without member `name` and nothing adds it later; with no `expr` there is no
+  // object, and none.
   async lacksMember(expr, env, name) {
     if (!expr) return true;
     const found = await this.objectLiteralOf(expr, env, 0);
     if (!found) return false;
     const prop = await this.literalProperty(found.object, name, found.env);
-    return prop.value === null && !prop.ambiguous;
+    return prop.value === null && !prop.ambiguous && !(await this.memberWrites.findWrite([found.object], name));
   }
 
   // The first write or literal by which `spec` may request with another method than `caller.stated`, or null: what it
