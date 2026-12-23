@@ -2026,6 +2026,28 @@ def test_a_commonjs_export_of_fetch_is_said(scan_tree) -> None:
     assert [p.message.count("(fetch_uncertain)") for p in scan.problems] == [1, 1, 1]
 
 
+# How a file that imports a `const` of `fetch` holds it, each a call of `/x` through what holds it.
+HELD_AFTER_IMPORT = {
+    "in-an-object": "const o = { go: send };\no.go('/x');",
+    "in-a-field": "export class A { go = send; run() { return this.go('/x'); } }",
+    "as-a-default": "export function f(go = send) { go('/x'); }",
+    "assigned": "let go;\ngo = send;\ngo('/x');",
+}
+
+
+@pytest.mark.parametrize("comment", ["", "// fetch\n"], ids=["without-the-word", "with-the-word"])
+@pytest.mark.parametrize("use", HELD_AFTER_IMPORT.values(), ids=HELD_AFTER_IMPORT)
+def test_a_holder_of_fetch_is_found_whatever_its_file_says(scan_tree, use: str, comment: str) -> None:
+    tree = {
+        "d.js": "export const send = globalThis.fetch;\n",
+        "app.js": f"{comment}import {{ send }} from './d.js';\n{use}\n",
+    }
+    scan = scan_tree(tree, JS_FRONTEND)
+    assert scan.calls == []
+    [problem] = scan.problems
+    assert "(fetch_uncertain)" in problem.message
+
+
 # `const w = w.window`, here or through two files, ends the reading of what a global object is.
 @pytest.mark.parametrize(
     "files",

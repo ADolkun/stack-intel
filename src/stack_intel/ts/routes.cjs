@@ -317,6 +317,7 @@ class RoutesAnalyzer {
     this.builderByDecl = new Map(); // declaration node -> exported builder name
     this.clientNames = new Set();
     this.fetchNames = new Set(); // names that may hold `fetch`, see heldFetchNames
+    this.takers = new Map(); // a name -> the names given what it holds, see addTakers
     this.replacedInput = null; // replacementInput(), found on first use
     this.fetchAnswers = new Map(); // expression -> fetchIn
     this.returnTests = new Map(); // return value -> testsAbove it in its function
@@ -944,10 +945,19 @@ class RoutesAnalyzer {
     return writes;
   }
 
+  // The one walk of every file for what names follow: its renames and, where `fetch` is a client, what takes a value
+  // from what (heldFetchNames).
   async collectRenameEdges() {
     const edges = [];
+    // Not globalClients: a client listed before `fetch` can ask for the renames while it is resolved.
+    const holds = this.req.clients.some((spec) => spec.kind === "global" && spec.label === "fetch");
     for (const src of this.sources) {
-      await this.guarded(src, () => walkNodesAsync(this.ts, src.sf, (node) => this.renameEdgesOf(node, src.sf, edges)));
+      await this.guarded(src, () =>
+        walkNodesAsync(this.ts, src.sf, (node) => {
+          if (holds) this.addTakers(node, src.sf);
+          return this.renameEdgesOf(node, src.sf, edges);
+        }),
+      );
     }
     return edges;
   }
@@ -3283,26 +3293,24 @@ class RoutesAnalyzer {
   // The names that may be `fetch`, by syntax alone, so only a call of one is asked about: what a declaration takes from
   // one, and what that is renamed to. Empty without a configured `fetch`.
   async heldFetchNames() {
-    const ts = this.ts;
     const names = new Set();
     if (!this.globalClients.has("fetch")) return names;
     names.add("fetch");
-    const takers = new Map(); // a name -> the names given what it holds
-    this.eachSource(this.sources, (src) => {
-      if (!MENTIONS_FETCH.test(src.sf.text)) return;
-      walkNodes(ts, src.sf, (node) => {
-        const held = this.heldAs(node, src.sf);
-        if (ts.isBindingElement(node) && ts.isIdentifier(node.name) && node.propertyName) held.push([node.name.text, node.propertyName]);
-        for (const [name, leaf] of held) {
-          const from = leaf.text;
-          if (!takers.has(from)) takers.set(from, []);
-          takers.get(from).push(name);
-        }
-      });
-    });
+    this.renameEdges ??= await this.collectRenameEdges();
     // A set being walked also gives what is added to it.
-    for (const held of names) for (const name of takers.get(held) || []) names.add(name);
+    for (const held of names) for (const name of this.takers.get(held) || []) names.add(name);
     return this.aliasNames(names);
+  }
+
+  addTakers(node, sf) {
+    const ts = this.ts;
+    const held = this.heldAs(node, sf);
+    if (ts.isBindingElement(node) && ts.isIdentifier(node.name) && node.propertyName) held.push([node.name.text, node.propertyName]);
+    for (const [name, leaf] of held) {
+      const from = leaf.text;
+      if (!this.takers.has(from)) this.takers.set(from, []);
+      this.takers.get(from).push(name);
+    }
   }
 
   // [name, leaf] where `node` holds a value that may be a function held elsewhere: one pair for each name or member
@@ -3316,18 +3324,24 @@ class RoutesAnalyzer {
     const text = ts.isExportAssignment(node) ? this.defaultKey(sf.fileName) : name && nameText(ts, name);
     if (typeof text !== "string") return [];
     const joins = [K.EqualsToken, K.BarBarEqualsToken, K.QuestionQuestionEqualsToken, K.BarBarToken, K.QuestionQuestionToken, K.AmpersandAmpersandToken, K.CommaToken];
-    const leaves = (expr) => {
-      const e = unwrap(ts, expr);
-      if (ts.isIdentifier(e)) return [e];
-      if (ts.isPropertyAccessExpression(e)) return [e.name];
-      if (ts.isElementAccessExpression(e)) return [e.argumentExpression];
-      if (ts.isConditionalExpression(e)) return [...leaves(e.whenTrue), ...leaves(e.whenFalse)];
-      if (ts.isBinaryExpression(e)) return joins.includes(e.operatorToken.kind) ? [...leaves(e.left), ...leaves(e.right)] : [];
-      // Of a call fetchIn follows only `.bind`.
-      const via = ts.isCallExpression(e) ? this.functionMethodOf(unwrap(ts, e.expression)) : null;
-      return via?.method === "bind" ? leaves(via.target) : [];
-    };
-    return leaves(value).map((leaf) => [text, leaf]);
+    // Walked with a stack: a generated `a || b || …` nests as deep as it is long, and this runs in the walk for renames.
+    const leaves = [];
+    const left = [value];
+    while (left.length > 0) {
+      const e = unwrap(ts, left.pop());
+      if (ts.isIdentifier(e)) leaves.push(e);
+      else if (ts.isPropertyAccessExpression(e)) leaves.push(e.name);
+      else if (ts.isElementAccessExpression(e)) leaves.push(e.argumentExpression);
+      else if (ts.isConditionalExpression(e)) left.push(e.whenTrue, e.whenFalse);
+      else if (ts.isBinaryExpression(e)) {
+        if (joins.includes(e.operatorToken.kind)) left.push(e.left, e.right);
+      } else if (ts.isCallExpression(e)) {
+        // Of a call fetchIn follows only `.bind`.
+        const via = this.functionMethodOf(unwrap(ts, e.expression));
+        if (via?.method === "bind") left.push(via.target);
+      }
+    }
+    return leaves.map((leaf) => [text, leaf]);
   }
 
   // Whether a call of an instance, or of its `request`, is `(url, config)`, as `ky` and `axios` also take it, and not
