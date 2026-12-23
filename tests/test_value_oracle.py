@@ -4594,10 +4594,65 @@ _OVERRIDDEN.update(
 )
 
 
+# A class expression with a method `go`, and a mixin of the method it spreads.
+_EXPRESSED = "class {M} {{ {I}() {{ return {{}}; }} " + _GO.replace("{of}", "this.{I}()") + " }}"
+_MIX = "const {K} = (Base) => class extends Base {{ {I}() " + _POSTS + " }};\n"
+_PUTS = "const {A} = {{ {I}: " + _POSTING + " }};\n"
+# A method replaced: (the program, typed, whether the row is kept)
+_REPLACED = {
+    "mixed-into-a-named-expression": _MIX + "const {A} = " + _EXPRESSED + ";\nnew ({K}({A}))().go();",
+    "mixed-into-an-assigned-expression": _MIX + "let {A};\n{A} = " + _EXPRESSED + ";\nnew ({K}({A}))().go();",
+    "mixed-into-a-held-expression": _MIX + "const {A} = {{ held: " + _EXPRESSED + " }};\nnew ({K}({A}.held))().go();",
+    "mixed-into-an-expression-where-it-is-written": _MIX + "new ({K}(" + _EXPRESSED + "))().go();",
+    "mixed-into-a-returned-expression": _MIX + "const {S} = () => " + _EXPRESSED + ";\nnew ({K}({S}()))().go();",
+    "assigned-with-a-spread-after": _PLAIN
+    + _PUTS
+    + "Object.assign({C}.prototype, {{ {I}: 1, ...{A} }});\nnew {C}().go();",
+    "assigned-with-a-spread-in-a-later-source": _PLAIN
+    + _PUTS
+    + "Object.assign({C}.prototype, {{ {I}: 1 }}, {{ ...{A} }});\nnew {C}().go();",
+    "assigned-with-a-later-source": _PLAIN
+    + _PUTS
+    + "Object.assign({C}.prototype, {{ {I}: 1 }}, {A});\nnew {C}().go();",
+    "defined-with-a-spread-after": _PLAIN + "const {A} = {{ value: " + _POSTING + " }};\n"
+    "Object.defineProperty({C}.prototype, '{I}', {{ value: 1, ...{A} }});\nnew {C}().go();",
+    "and-assigned": _PLAIN + "const {S} = new {C}();\n{S}.{I} &&= " + _POSTING + ";\n{S}.go();",
+    "and-assigned-by-element": _PLAIN + "const {S} = new {C}();\n{S}['{I}'] &&= " + _POSTING + ";\n{S}.go();",
+    "hook-and-assigned": _HOOKED + "const {K} = new {C}();\n{K}.{I} &&= (o) => {{ o.method = 'POST'; }};\n{K}.go();",
+    "written-on-this-by-a-prototype-function": _PLAIN.replace("go()", "constructor() {{ this.init(); }} go()")
+    + "{C}.prototype.init = function () {{ this.{I} = "
+    + _POSTING
+    + "; }};\nnew {C}().go();",
+    "written-through-a-constructor-that-returns-another": _PLAIN
+    + "function {A}() {{ return new {C}(); }}\nconst {S} = new {A}();\n{S}.{I} = "
+    + _POSTING
+    + ";\n{S}.go();",
+}
+_OVERRIDDEN.update({name: (program, False, False) for name, program in _REPLACED.items()})
+# The same forms where nothing replaces the method of the class that is run: the row is kept.
+_UNREPLACED = {
+    "a-mixin-of-another-beside-an-expression": _MIX
+    + "const {A} = "
+    + _EXPRESSED
+    + ";\nclass {S} {{}}\nnew ({K}({S}))();\nnew {A}().go();",
+} | {
+    name: _PLAIN + "new {C}().go();\n" + write
+    for name, write in {
+        "a-spread-before": "export const {A} = (el, more) => Object.assign(el, {{ ...more, {I}: [] }});",
+        "a-source-before": "export const {A} = (el, more) => Object.assign(el, more, {{ {I}: [] }});",
+        "a-described-value-after": "export const {A} = (el, more) => Object.defineProperty(el, '{I}', {{ ...more, value: [] }});",
+        "a-list-and-assigned": "export const {A} = (el) => {{ el.{I} &&= []; }};",
+        "this-by-another-prototype-function": "class {K} {{}}\n{K}.prototype.set = function (f) {{ this.{I} = f; }};",
+        "on-what-a-constructor-function-makes": "function {K}() {{ return; }}\nconst {S} = new {K}();\n{S}.{I} = (v) => v;",
+    }.items()
+}
+_OVERRIDDEN.update({f"unrelated-{name}": (program, False, True) for name, program in _UNREPLACED.items()})
+
+
 def _overridden_cases() -> list[Case]:
     cases = []
     for number, (name, (program, typed, kept)) in enumerate(_OVERRIDDEN.items()):
-        names = {mark: f"{mark.lower()}{number}" for mark in ("A", "C", "D", "I", "K", "S")}
+        names = {mark: f"{mark.lower()}{number}" for mark in ("A", "C", "D", "I", "K", "M", "S")}
         cases.append(replace(use(name, program.format(**names), ts=typed), kept=kept))
     # The class and the mixin in other modules; {N} keeps one case's names from another's.
     plain = (
