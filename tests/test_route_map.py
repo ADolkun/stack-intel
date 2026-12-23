@@ -8256,3 +8256,43 @@ def test_a_client_that_global_scripts_each_declare_keeps_every_call(scan_tree, f
         "/api/a",
         "/api/b",
     ]
+
+
+_PACKAGE = 'import axios from "axios";\n'
+# What holds the package instance, by every name it can be given: the files, and the one that requests.
+PACKAGE_NAMES = {
+    "the-import": {"app/use.js": _PACKAGE + 'axios.get("/api/a");\n'},
+    "another-local-name": {"app/use.js": 'import http from "axios";\nhttp.get("/api/a");\n'},
+    "the-default-by-name": {"app/use.js": 'import { default as http } from "axios";\nhttp.get("/api/a");\n'},
+    "required": {"app/use.js": 'const http = require("axios");\nhttp.get("/api/a");\n'},
+    "required-in-a-function": {
+        "app/use.js": 'export function f() {\n  const http = require("axios");\n  return http.get("/api/a");\n}\n'
+    },
+    "required-by-its-default": {"app/use.js": 'const { default: http } = require("axios");\nhttp.get("/api/a");\n'},
+    "handed-on-twice": {"app/use.js": _PACKAGE + 'const a = axios;\nconst b = a;\nb.get("/api/a");\n'},
+    "handed-on-and-exported": {
+        "lib/http.js": _PACKAGE + "export const http = axios;\n",
+        "app/use.js": 'import { http } from "../lib/http.js";\nhttp.get("/api/a");\n',
+    },
+    "exported-under-another-name": {
+        "lib/http.js": _PACKAGE + "const http = axios;\nexport { http as api };\n",
+        "app/use.js": 'import { api as server } from "../lib/http.js";\nserver.get("/api/a");\n',
+    },
+    "re-exported": {
+        "lib/http.js": _PACKAGE + "export const http = axios;\n",
+        "lib/index.js": 'export { http as api } from "./http.js";\n',
+        "app/use.js": 'import { api } from "../lib/index.js";\napi.get("/api/a");\n',
+    },
+    "a-commonjs-export": {
+        "lib/http.js": 'const axios = require("axios");\nconst http = axios;\nexports.api = http;\n',
+        "app/use.js": 'import { api } from "../lib/http.js";\napi.get("/api/a");\n',
+    },
+}
+
+
+@pytest.mark.parametrize("files", PACKAGE_NAMES.values(), ids=PACKAGE_NAMES)
+def test_a_package_instance_is_read_under_every_name_it_is_given(scan_tree, files: dict[str, str]) -> None:
+    tree = {"package.json": '{"dependencies": {"axios": "1.0.0"}}', **files}
+    axios = ClientSpec(kind="instance", package="axios", export="default", base_path="")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(axios,)))
+    assert _methods_by_path(scan) == {"/api/a": "GET"}

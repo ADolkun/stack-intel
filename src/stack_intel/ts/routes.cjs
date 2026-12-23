@@ -317,6 +317,7 @@ class RoutesAnalyzer {
     this.globalClients = new Map(); // global function name -> client spec
     this.calledFetches = new Map(); // fetch spec -> the spec of it through `.call`
     this.packageClients = []; // instance clients imported from an npm package
+    this.packageNames = new Set(); // names that may hold one of them, see heldPackageNames
     this.builderNames = new Set();
     this.consumed = new Set(); // expression nodes read while evaluating a client or builder URL
     this.handledRefs = new Set(); // client identifiers that are the callee of a read call
@@ -359,6 +360,7 @@ class RoutesAnalyzer {
     await this.resolveBuilders();
     this.clientNames = await this.aliasNames(this.clientNames);
     this.fetchNames = await this.heldFetchNames();
+    this.packageNames = await this.heldPackageNames();
     this.openClientNames = await this.aliasNames(this.openClientNames);
     this.builderNames = await this.aliasNames(this.builderNames);
     if (this.req.readPrefixes) await this.readPrefixes();
@@ -2723,7 +2725,7 @@ class RoutesAnalyzer {
     const add = (expr, isCallee) => {
       const name = this.calleeName(expr);
       if (!name) return;
-      const anyIdentifier = this.packageClients.length > 0 || (isCallee && (this.globalClients.has(name.text) || this.fetchNames.has(name.text)));
+      const anyIdentifier = this.packageNames.has(name.text) || (isCallee && (this.globalClients.has(name.text) || this.fetchNames.has(name.text)));
       if (this.clientNames.has(name.text) || (anyIdentifier && ts.isIdentifier(unwrap(ts, expr)))) names.add(name);
     };
     for (const call of calls) {
@@ -3348,11 +3350,37 @@ class RoutesAnalyzer {
     return isRequestMember(key) ? key : null;
   }
 
+  // The names that may hold a configured package instance, by syntax alone, so packageClientOf asks only about those:
+  // what a file takes from the package, every `import x = require()`, and what these are renamed to.
+  async heldPackageNames() {
+    const ts = this.ts;
+    const names = new Set();
+    if (this.packageClients.length === 0) return names;
+    for (const src of this.sources) {
+      for (const statement of src.sf.statements) {
+        if (ts.isImportEqualsDeclaration(statement)) names.add(statement.name.text);
+        if (!ts.isImportDeclaration(statement) || !statement.importClause) continue;
+        if (!this.packageClients.some((spec) => spec.package === statement.moduleSpecifier.text)) continue;
+        const { name, namedBindings } = statement.importClause;
+        if (name) names.add(name.text);
+        for (const element of (namedBindings && ts.isNamedImports(namedBindings) && namedBindings.elements) || []) names.add(element.name.text);
+      }
+      if (!src.sf.text.includes("require")) continue;
+      for (const node of this.fileFacts(src.sf).bindings) {
+        if (!node.kind || !ts.isVariableDeclaration(node)) continue;
+        for (const held of ts.isObjectBindingPattern(node.name) ? node.name.elements : [node]) {
+          if (ts.isIdentifier(held.name) && this.packageSpecOf(held)) names.add(held.name.text);
+        }
+      }
+    }
+    return this.aliasNames(names);
+  }
+
   // The configured package instance an identifier holds: an import of it, a `require()` of it, or a const that only
   // hands one on. The package is outside the program, so nothing resolves beyond that.
   async packageClientOf(expr) {
     const id = unwrap(this.ts, expr);
-    if (this.packageClients.length === 0 || !this.ts.isIdentifier(id)) return null;
+    if (!this.ts.isIdentifier(id) || !this.packageNames.has(id.text)) return null;
     const sym = await this.checker.getSymbolAtLocation(await this.handedOn(id));
     const decl = sym && (await sym.declarationNodes())[0];
     return decl ? this.packageSpecOf(decl) : null;
