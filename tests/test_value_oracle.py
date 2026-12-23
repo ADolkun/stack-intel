@@ -1551,7 +1551,9 @@ def _patched_import(name: str, patch: str, load: str, call: str) -> Case:
     files = {
         "api.js": CJS_CLIENT + "exports.requestJson = requestJson;\n",
         "patch.js": patch + "\nmodule.exports = {};\n",
-        "use.js": f'import "./patch.js";\n{load}\n/*call*/{call}("/api/x");\n',
+        # The reader is loaded once the patch has run: Bun 1.4.5 links a static import before or after it at random.
+        "use.js": 'import "./patch.js";\nawait import("./read.js");\n',
+        "read.js": f'{load}\n/*call*/{call}("/api/x");\n',
     }
     return Case(f"export {name}", files, requests=False)
 
