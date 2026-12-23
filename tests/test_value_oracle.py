@@ -1788,6 +1788,7 @@ OTHER_NAMES = [
         "array-callback": '[o].forEach((x) => {\n  x.method = "POST";\n});',
         "array-callback-second": 'const spare = {};\n[spare, o].map(function (x) {\n  return (x.method = "POST");\n});',
         "constructor": 'class K {\n  constructor(i) {\n    i.method = "POST";\n  }\n}\nnew K(o);',
+        "class-field": 'class K {\n  init = o;\n  fix() {\n    this.init.method = "POST";\n  }\n}\nnew K().fix();',
     }.items()
 ] + [
     use(
@@ -1908,7 +1909,6 @@ LIMITS = [
     )
     for name, write in {
         "assigned-later": 'let x;\nx = o;\nx.method = "POST";',
-        "class-field": 'class K {\n  init = o;\n  fix() {\n    this.init.method = "POST";\n  }\n}\nnew K().fix();',
         "destructured-param": 'const fix = ({ init }) => {\n  init.method = "POST";\n};\nfix({ init: o });',
         "spread-arguments": 'const g = (y) => {\n  y.method = "POST";\n};\nfunction f() {\n  g(...arguments);\n}\nf(o);',
         "callback-param": 'const run = (f) => f(o);\nrun((i) => {\n  i.method = "POST";\n});',
@@ -3745,6 +3745,11 @@ _WRITTEN_WHERE = {
     "two-helpers-further": "function h(a) { {W:a.api} }\nfunction g(c) { h(c); }\nfunction f(c) { g(c); }\nf(cfg);",
     "in-a-constructor": "class App { constructor(c) { {W:c.api} } }\nnew App(cfg);",
     "on-an-entry-picked-by-a-key": "const all = { a: cfg.api };\nconst key = ['a'].join('');\n{W:all[key]}",
+    "on-a-fallback": "function f(c) { const api = c.api || {}; {W:api} }\nf(cfg);",
+    "on-a-nullish-assignment": "{W:(cfg.api ??= {})}",
+    "on-an-or-assignment-named": "const api = (cfg.api ||= {});\n{W:api}",
+    "on-an-and-assignment": "{W:(cfg.api &&= cfg.api)}",
+    "handed-an-assignment": "function f(c) { {W:c} }\nf(cfg.api ??= {});",
     "in-a-loop": "for (const c of [cfg]) { {W:c.api} }",
     "in-another-file": "import { f } from './f.js';\nf(cfg);",
 }
@@ -3752,17 +3757,25 @@ _WRITTEN_WHERE = {
 _WRITTEN_READS = {
     "url": ("base", "'/api'", "'/zz'", "fetch(cfg.api.{m} + '/a');"),
     "method": ("method", "'PUT'", "'POST'", "fetch('/a', { method: cfg.api.{m} });"),
+    "copy": ("base", "'/api'", "'/zz'", "fetch({ ...cfg.api }.{m} + '/a');"),
+    "spread": ("method", "'PUT'", "'POST'", "fetch('/a', { ...cfg.api });"),
+    "whole": ("method", "'PUT'", "'POST'", "fetch('/a', cfg.api);"),
 }
+# A written object spread or handed whole is not read member by member, so its row may be UNKNOWN. So may one of an
+# object that ``&&=`` itself assigns.
+_WRITTEN_UNREAD = ("spread", "whole", "on-an-and-assignment")
 
 
-def _written_case(name: str, where: str, write: str, read: str, *, kept: bool) -> Case:
+def _written_case(name: str, where: str, write: str, read: str, *, kept: bool, held: str | None = None) -> Case:
+    """``held``: the object ``cfg.api`` is, where not one that gives the member."""
     member, first, other, request = _WRITTEN_READS[read]
 
     def on(owner: str) -> str:
         return write.replace("{x}", owner).replace("{m}", member).replace("{v}", other)
 
-    statements = re.sub(r"\{W:([^}]*)\}", lambda found: on(found[1]), _WRITTEN_WHERE[where])
-    body = f"const cfg = {{ api: {{ {member}: {first} }} }};\n{statements}\n/*call*/{request.replace('{m}', member)}"
+    statements = re.sub(r"\{W:((?:\{\}|[^}])*)\}", lambda found: on(found[1]), _WRITTEN_WHERE[where])
+    held = held or f"{{ {member}: {first} }}"
+    body = f"const cfg = {{ api: {held} }};\n{statements}\n/*call*/{request.replace('{m}', member)}"
     others = {"f.js": f"export const f = (c) => {{ {on('c.api')} }};"} if where == "in-another-file" else None
     return replace(use(name, body, others=others), kept=kept)
 
@@ -3770,10 +3783,21 @@ def _written_case(name: str, where: str, write: str, read: str, *, kept: bool) -
 def _written_cases() -> list[Case]:
     cases = []
     for where, read in product(_WRITTEN_WHERE, _WRITTEN_READS):
+        member = _WRITTEN_READS[read][0]
         for form, write in _NOT_COUNTED.items():
-            cases.append(_written_case(f"{where} {form} {read}", where, write, read, kept=True))
+            kept = not {where, read} & set(_WRITTEN_UNREAD)
+            cases.append(_written_case(f"{where} {form} {read}", where, write, read, kept=kept))
+            # Without the member the write is what gives it; with one that is nothing, unless the form asks only
+            # whether it is ``null`` or ``undefined``.
+            lacking = _written_case(f"{where} {form} {read} lacking", where, write, read, kept=False, held="{ k: 1 }")
+            cases.append(lacking)
+            if member == "base":
+                nothing = kept and form in ("nullish-assign", "nullish", "if-undefined", "if-nullish")
+                empty, null = f"{where} {form} {read} empty", f"{where} {form} {read} null"
+                cases.append(_written_case(empty, where, write, read, kept=nothing, held="{ base: '' }"))
+                cases.append(_written_case(null, where, write, read, kept=False, held="{ base: null }"))
         cases.append(_written_case(f"{where} counted {read}", where, _COUNTED, read, kept=False))
-        if read == "method":
+        if read == "method" and where not in _WRITTEN_UNREAD:
             upper = "{x}.{m} = {x}.{m}.toUpperCase();"
             cases.append(_written_case(f"{where} upper-cased {read}", where, upper, read, kept=True))
     return cases
@@ -3854,6 +3878,27 @@ _INSTANCE_PROGRAMS = {
         "class Store { constructor() { this.{M} = {}; } }\nexport const store = new Store();\nstore.{M}.method = 'POST';"
     ),
 }
+# Other ways a class gives the member, and reads of the instance: the row stays. (the program, typed)
+_INSTANCE_GIVEN = {
+    "declared": ("class Store {{ {M}: any; constructor() {{ this.{M} = {{ k: 1 }}; }} }}", True),
+    "declared-never-assigned": ("class Store {{ {M}?: any; }}", True),
+    "field": ("class Store {{ {M} = {{ k: 1 }}; }}", False),
+    "typed-field": ("class Store {{ {M}: object = {{ k: 1 }}; }}", True),
+    "a-field-merged": ("class Store {{ {M} = {{ k: 1 }}; set() {{ this.{M} = {{ ...this.{M}, a: 1 }}; }} }}", False),
+    "declared-merged": (
+        "class Store {{ {M}: any; constructor() {{ this.{M} = {{ k: 1 }}; }} "
+        "set() {{ this.{M} = {{ ...this.{M}, a: 1 }}; }} }}",
+        True,
+    ),
+    "nothing-at-first": ("class Store {{ constructor() {{ this.{M} = null; }} }}", False),
+    "declared-nothing-at-first": ("class Store {{ {M}: object | null = null; }}", True),
+}
+# The same class shapes take every write of ``_INSTANCE_WRITES``. (the class, typed)
+_INSTANCE_SHAPES = {
+    "assigned": ("class Store {{ constructor() {{ this.{M} = {{ k: 1 }}; }} }}", False),
+    "field": _INSTANCE_GIVEN["field"],
+    "declared": _INSTANCE_GIVEN["declared"],
+}
 # Nothing changes the member: its row stays.
 _INSTANCE_KEPT = {
     "as-made": ("", ""),
@@ -3871,13 +3916,21 @@ _INSTANCE_KEPT = {
 def _instance_cases() -> list[Case]:
     cases = []
 
-    def add(name: str, program: str, *, kept: bool) -> None:
+    def add(name: str, program: str, *, kept: bool, typed: bool = False) -> None:
         member = f"d{len(cases)}"
         body = f"{program}\n/*call*/fetch('/a', {{ ...store.{{M}} }});".replace("{M}", member)
-        cases.append(replace(use(name, body), kept=kept))
+        cases.append(replace(use(name, body, ts=typed), kept=kept))
 
-    for name, write in _INSTANCE_WRITES.items():
-        add(name, _INSTANCE.format(M="{M}", members="") + write, kept=False)
+    for (shape, (cls, typed)), (name, write) in product(_INSTANCE_SHAPES.items(), _INSTANCE_WRITES.items()):
+        add(f"{shape} {name}", f"{cls.format(M='{M}')}\nconst store = new Store();\n{write}", kept=False, typed=typed)
+    for name, (cls, typed) in _INSTANCE_GIVEN.items():
+        add(name, f"{cls.format(M='{M}')}\nconst store = new Store();", kept=True, typed=typed)
+    for typed, cls in ((False, "field"), (True, "declared")):
+        member = f"n{len(cases)}"
+        ext = "ts" if typed else "js"
+        module = f"export {_INSTANCE_GIVEN[cls][0].format(M=member)}\nexport const store = new Store();\n"
+        body = f"import * as S from './s.{ext}';\n/*call*/fetch('/a', {{ ...S.store.{member} }});"
+        cases.append(replace(use(f"{cls} through a namespace", body, ts=typed, others={f"s.{ext}": module}), kept=True))
     for name, (members, after) in _INSTANCE_CLASSES.items():
         add(name, _INSTANCE.format(M="{M}", members=members) + after, kept=False)
     for name, program in _INSTANCE_PROGRAMS.items():

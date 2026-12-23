@@ -2576,6 +2576,14 @@ AXIOS_USES = {
         [],
         "instance_base_unknown",
     ),
+    'const opts: any = { timeout: 1 }; opts.baseURL ||= "/v2"; axios.create(opts).get("/a");': (
+        [],
+        "instance_base_unknown",
+    ),
+    'const opts: any = {}; const fill = (o: any) => { o.baseURL ??= "/v2"; }; fill(opts); axios.create(opts).get("/a");': (
+        [],
+        "instance_base_unknown",
+    ),
     'axios.create(pick()).get("/a");': ([], "instance_base_unknown"),
     'axios.create({ baseURL: "/v2" }).get("/a");': ([], "instance_base_unknown"),
     'axios.create({ ...pick() }).get("/a");': ([], "instance_base_unknown"),

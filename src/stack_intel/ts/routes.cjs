@@ -596,7 +596,7 @@ class RoutesAnalyzer {
   async createdPath(options) {
     const ts = this.ts;
     const object = await this.constValue(options);
-    if (this.writesBaseUrl() || !ts.isObjectLiteralExpression(object) || (await this.writeOf(options, "baseURL"))) return PATH_NOT_KNOWN;
+    if (this.writesBaseUrl() || !ts.isObjectLiteralExpression(object) || (await this.writeOf(options, "baseURL", false))) return PATH_NOT_KNOWN;
     if (!object.properties.every((p) => !ts.isSpreadAssignment(p) && nameText(ts, p.name) !== null)) return PATH_NOT_KNOWN;
     const property = object.properties.find((p) => nameText(ts, p.name) === "baseURL");
     let value = null;
@@ -2509,10 +2509,33 @@ class RoutesAnalyzer {
     );
   }
 
-  // The first write of member `name` of an object that gives it, or null.
-  async writeOf(object, name) {
+  // The first write of member `name` of an object that gives it, or null. `has`: whether the reader found the object
+  // with the member, so a write that only fills a missing one leaves it.
+  async writeOf(object, name, has = true) {
     const handed = await this.memberWrites.handedWrites(object, name);
-    return this.memberWrites.findWrite(await this.memberWrites.holdersOf(object), name, { has: true, handed });
+    const holders = await this.memberWrites.holdersOf(object);
+    return this.memberWrites.findWrite(holders, name, { has: has && this.stillHas(holders.map((holder) => this.spelledValue(holder, name))), handed });
+  }
+
+  // The value the literal `holder` spells for member `name`; undefined where it spells none.
+  spelledValue(holder, name) {
+    const ts = this.ts;
+    if (!this.memberWrites.isLiteral(holder)) return undefined;
+    return holder.properties.findLast((p) => ts.isPropertyAssignment(p) && nameText(ts, p.name) === name)?.initializer;
+  }
+
+  // findWrite's `has` of a member that is there with these values: false where one is `null` or `undefined`, which any
+  // fill replaces; "falsy" where one is nothing else, which `||=` replaces and `??=` leaves; else true.
+  stillHas(values) {
+    const ts = this.ts;
+    let has = true;
+    for (const value of values) {
+      if (!value || !this.givesNothing(value)) continue;
+      const e = unwrap(ts, value);
+      if (!(ts.isStringLiteralLike(e) || ts.isNumericLiteral(e) || e.kind === ts.SyntaxKind.FalseKeyword)) return false;
+      has = "falsy";
+    }
+    return has;
   }
 
   // What marks the hole left for a member read or called that may be another value than its literal gives: { write },
@@ -2529,7 +2552,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     for (let p = prop; p && p.name && ts.isObjectLiteralExpression(p.parent); ) {
       const name = nameText(ts, p.name);
-      const write = name === null ? null : await this.memberWrites.findWrite([p.parent], name, { has: true });
+      const write = name === null ? null : await this.memberWrites.findWrite([p.parent], name, { has: this.stillHas([this.spelledValue(p.parent, name)]), handed: await this.handedByPlace(p.parent, name) });
       if (write) return { write };
       const c = wrappedValue(ts, p.parent);
       if (ts.isVariableDeclaration(c.parent) && c.parent.initializer === c && (await this.isRewritten(c.parent.name, c.parent))) return {};
@@ -2845,6 +2868,9 @@ class RoutesAnalyzer {
         case K.ShorthandPropertyAssignment:
           facts.bindings.push(node);
           break;
+        case K.PropertyDeclaration:
+          if (node.initializer) facts.bindings.push(node);
+          break;
         case K.ImportSpecifier:
           this.memberWrites.declarePicked(node, facts.picked);
           break;
@@ -2944,7 +2970,8 @@ class RoutesAnalyzer {
     const asked = this.conditionsAbove(at, this.enclosingFunction(at), false).filter((test) => test.condition && test.holds).flatMap((test) => conjuncts(test.condition));
     const sibling = (e) => ts.isPropertyAccessExpression(e) && at.expression && e.expression.getText() === at.expression.getText();
     const needs = asked.filter(sibling).map((e) => e.name.text);
-    if (op === K.BarBarEqualsToken || op === K.QuestionQuestionEqualsToken) return filled(a.right, needs);
+    if (op === K.BarBarEqualsToken) return filled(a.right, needs);
+    if (op === K.QuestionQuestionEqualsToken) return { ...filled(a.right, needs), nullish: true };
     if (op !== K.EqualsToken) return filled(null);
     const right = unwrap(ts, a.right);
     const isSameMember = (e) => unwrap(ts, e).getText() === at.getText();
@@ -2953,7 +2980,7 @@ class RoutesAnalyzer {
       if (ts.isPropertyAccessExpression(bind) && this.calleeName(bind).text === "bind" && isSameMember(bind.expression)) return filled(a.right, needs);
     }
     const orElse = ts.isBinaryExpression(right) && [K.BarBarToken, K.QuestionQuestionToken].includes(right.operatorToken.kind);
-    if (orElse && isSameMember(right.left)) return filled(right.right, needs);
+    if (orElse && isSameMember(right.left)) return { ...filled(right.right, needs), nullish: right.operatorToken.kind === K.QuestionQuestionToken };
     const fill = asked.some((e) => ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken && isSameMember(e.operand));
     // Not a `fill`, which a client's init takes to keep a method that is falsy too.
     const absent = (value) => isUndefinedValue(ts, unwrap(ts, value)) || unwrap(ts, value).kind === K.NullKeyword;
@@ -3038,6 +3065,20 @@ class RoutesAnalyzer {
       this.dynamicScopeFiles.set(sf, found);
     }
     return found;
+  }
+
+  // handedWrites for a literal read where it stands, through the variable that holds it or a literal around it:
+  // `p.api.base = …` in a function handed `cfg` writes the `api` of `const cfg = { api: {…} }`.
+  async handedByPlace(literal, name) {
+    const ts = this.ts;
+    const keys = [];
+    for (let c = wrappedValue(ts, literal); ; c = wrappedValue(ts, c.parent.parent)) {
+      const at = c.parent;
+      if (ts.isVariableDeclaration(at) && at.initializer === c) return keys.length > 0 && ts.isIdentifier(at.name) ? this.memberWrites.handedWrites(null, name, [{ base: at.name, keys }]) : [];
+      const key = ts.isPropertyAssignment(at) && at.initializer === c ? nameText(ts, at.name) : null;
+      if (key === null) return [];
+      keys.unshift(key);
+    }
   }
 
   // Whether the `let`, `var` or parameter binding `name` is assigned another value or declared again in its file.
@@ -4812,7 +4853,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const options = await this.constValue(expr);
     if (this.givesNothing(options)) return false;
-    if (!ts.isObjectLiteralExpression(options) || (await this.writeOf(expr, "baseURL"))) return true;
+    if (!ts.isObjectLiteralExpression(options) || (await this.writeOf(expr, "baseURL", false))) return true;
     return !options.properties.every((p) => {
       const key = ts.isSpreadAssignment(p) ? null : nameText(ts, p.name);
       return key !== null && (key !== "baseURL" || (ts.isPropertyAssignment(p) && this.givesNothing(p.initializer)));
@@ -7536,8 +7577,9 @@ class RoutesAnalyzer {
   // reader of the method: a write of the method it would read anyway leaves it.
   async propertyValue(object, name, env = new Map(), depth = 0, unset = null, except = null) {
     const found = await this.literalProperty(object, name, env, depth);
-    const has = found.value !== null && !found.ambiguous;
-    const stated = unset === null ? null : has ? found.value : unset;
+    const given = found.value !== null && !found.ambiguous;
+    const has = given && this.stillHas([found.value]);
+    const stated = unset === null ? null : given ? found.value : unset;
     const write = await this.memberWrites.findWrite([object], name, { has, stated, except, lacks: this.lackedBy(object, env) });
     if (write) Object.assign(found, { ambiguous: true, cause: "write", write });
     return found;
@@ -7587,7 +7629,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     if (depth > this.req.limits.max_eval_depth) return true;
-    if (this.givesNothing(e)) return false;
+    if (this.givesNothing(e) || this.keepsItsMember(e)) return false;
     const any = async (values, inner = env, wait = awaited) => {
       for (const value of values) {
         const may = await this.spreadMayDefine(value, name, inner, depth + 1, wait);
@@ -7618,7 +7660,8 @@ class RoutesAnalyzer {
     const judged = env.get(asked) || new Set();
     const read = access && this.memberRead(e) !== null ? await this.memberWrites.readKey(e) : null;
     if (read !== null && judged.has(read)) return false;
-    const write = access ? await this.writeOf(e, name) : null;
+    // Whether the object has the member is what is asked here.
+    const write = access ? await this.writeOf(e, name, false) : null;
     if (write) return { write };
     if (this.memberRead(e) !== null && (await this.keyReplaces(e))) return true;
     const found = await this.objectLiteralOf(e, env, depth + 1);
@@ -7654,6 +7697,19 @@ class RoutesAnalyzer {
     }
     if (kept !== null) this.spreadAnswers.set(kept, may);
     return may;
+  }
+
+  // Whether `e` is the `this.m` that `this.m = { ...this.m, … };` spreads: it keeps what the member held, which the
+  // member's other values give.
+  keepsItsMember(e) {
+    const ts = this.ts;
+    const thisMember = (node) => ts.isPropertyAccessExpression(node) && node.expression.kind === ts.SyntaxKind.ThisKeyword;
+    const spread = thisMember(e) && wrappedValue(ts, e).parent;
+    if (!spread || !ts.isSpreadAssignment(spread)) return false;
+    const made = wrappedValue(ts, spread.parent);
+    const a = made.parent;
+    const stated = ts.isBinaryExpression(a) && a.right === made && a.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isExpressionStatement(a.parent);
+    return stated && thisMember(a.left) && a.left.name.text === e.name.text;
   }
 
   // Whether `x.#f` gives no member `name` to what it is spread into. Only the text of the class that declares the field

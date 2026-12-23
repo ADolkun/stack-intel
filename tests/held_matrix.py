@@ -82,6 +82,9 @@ HOLDERS = {
     "destructured-return": Holder("extra", head="const build = () => ({ extra: @C });\nconst { extra } = build();\n"),
     "destructured-parameter": Holder("extra", params=", { extra }", passes=", { extra: @C }"),
     "constructor-assignment": Holder("this.defaults", members="constructor() {\n    this.defaults = @C;\n  }"),
+    "declared-constructor-assignment": Holder(
+        "this.defaults", members="defaults: any;\n  constructor() {\n    this.defaults = @C;\n  }", typed=True
+    ),
     "constructor-parameter": Holder(
         "this.defaults", members="constructor(defaults) {\n    this.defaults = defaults;\n  }", given="@C"
     ),

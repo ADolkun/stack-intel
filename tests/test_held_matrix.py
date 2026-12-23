@@ -53,7 +53,7 @@ UNREAD_JOINS = {"helper-chosen", "method-before", "method-or"}
 def _may_be_unread(cell: matrix.Cell) -> bool:
     handed = cell.holder == "private-field" and cell.join in HANDED
     # Inside its class ``this`` may be an instance of a class extending it; a ``const`` holding ``new`` of it is not.
-    in_class = cell.holder == "constructor-assignment" and cell.kind == "method"
+    in_class = cell.holder.endswith("constructor-assignment") and cell.kind == "method"
     named = cell.content in ("get", "put")
     return handed or in_class or named or cell.holder in UNREAD_HOLDERS or cell.join in UNREAD_JOINS
 
