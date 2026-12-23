@@ -392,6 +392,9 @@ class RoutesAnalyzer {
     this.exportedNameCache = new WeakMap(); // scope node -> the names it declares as exports
     this.localKeys = new WeakMap(); // scope node -> name -> its nameKey
     this.memberWrites = new MemberWrites(this);
+    this.memberMentions = new WeakMap(); // source file -> mentionsIn
+    this.keptMembers = new Map(); // class, member and name -> memberKept
+    this.judgingValue = false; // set while writtenDown reads a literal
     this.openKeys = new Map(); // expression -> constantKey's open reading of it
     this.writtenKeys = new Map(); // a written computed key -> its constantKey
     this.keyReads = []; // the open readings, in the order they began
@@ -5742,7 +5745,8 @@ class RoutesAnalyzer {
       const made = await this.writtenInit(helper.returned, param, names, depth + 1);
       return made && { holders: [param, ...given.holders, ...made.holders], sets: [...given.sets, ...made.sets] };
     }
-    return null;
+    // What a helper builds from what is no copy: its literal, with the arguments in place of the parameters it spreads.
+    return helper ? this.helperCopy(helper, e, k, names.property, depth, new Set(), fresh) : null;
   }
 
   // writtenInit of the `...rest` `d` of an object that is no copy of the init, `{ holder, takes }` as restOf answers:
@@ -6846,7 +6850,7 @@ class RoutesAnalyzer {
 
   // initCopy of what a helper returns from its parameter `k`: in a literal or an `Object.assign`, a spread of another
   // parameter is a spread of the argument `call` passes it.
-  async helperCopy(helper, call, k, property, depth, seen) {
+  async helperCopy(helper, call, k, property, depth, seen, fresh = null) {
     const ts = this.ts;
     const returned = unwrap(ts, helper.returned);
     let items = null;
@@ -6854,12 +6858,16 @@ class RoutesAnalyzer {
     else if (ts.isCallExpression(returned) && this.isObjectAssign(returned)) items = this.assignItems(returned);
     if (!items) return this.initCopy(returned, k, property, depth + 1, seen);
     for (const item of items) {
-      const name = item.spread && unwrap(ts, item.spread);
+      let name = item.spread && unwrap(ts, item.spread);
+      // `...(b || {})` spreads what `...b` does.
+      const fallback = name && ts.isBinaryExpression(name) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(name.operatorToken.kind);
+      const right = fallback && unwrap(ts, name.right);
+      if (right && ts.isObjectLiteralExpression(right) && right.properties.length === 0) name = unwrap(ts, name.left);
       const d = name && ts.isIdentifier(name) ? (await this.declsOf(name))[0] : null;
       const at = d && d !== k ? helper.fn.parameters.indexOf(d) : -1;
       if (at >= 0 && call.arguments[at]) item.spread = call.arguments[at];
     }
-    const made = await this.copiedInit(items, k, property, depth + 1, seen);
+    const made = await this.copiedInit(items, k, property, depth + 1, seen, fresh);
     if (made) made.holders.push(returned);
     return made;
   }
@@ -7485,6 +7493,8 @@ class RoutesAnalyzer {
     const access = ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e);
     const write = access ? await this.writeOf(e, name) : null;
     if (write) return { write };
+    // A member a value being judged spreads is not followed.
+    if (this.memberRead(e) !== null && (this.judgingValue || (await this.holderReplaced(e, true)))) return true;
     const found = await this.objectLiteralOf(e, env, depth + 1);
     if (found) {
       const prop = await this.propertyValue(found.object, name, found.env, depth + 1);
@@ -7501,7 +7511,160 @@ class RoutesAnalyzer {
       if (!member.ambiguous) return member.value === null ? false : await any([member.value], given.env);
     }
     const sources = await this.memberWrites.sourcesOf(e);
-    return sources === null ? true : any(sources);
+    return sources === null ? !(await this.memberLacks(e, name)) : any(sources);
+  }
+
+  // The member `a.m` or `a["m"]` reads, else null.
+  memberRead(e) {
+    const ts = this.ts;
+    const access = ts.isPropertyAccessExpression(e) || (ts.isElementAccessExpression(e) && ts.isStringLiteralLike(unwrap(ts, e.argumentExpression)));
+    return access ? this.calleeName(e).text : null;
+  }
+
+  // Whether `x.m`, which cannot be read, gives no member `name` to what it is spread into: `m` is a member of a class,
+  // each value the program writes for it is written down without one, and nothing else touches it. Only what stands in
+  // the text is looked at: no name, parameter or call is followed, so no answer waits on another.
+  async memberLacks(e, name) {
+    const member = this.memberRead(e);
+    if (member === null) return false;
+    const [decl] = await this.declsOf(this.calleeName(e));
+    const own = decl && this.classDeclaring(decl);
+    if (!own) return false;
+    const key = `${own.pos} ${own.getSourceFile().fileName} ${member} ${name}`;
+    let kept = this.keptMembers.get(key);
+    if (kept === undefined) this.keptMembers.set(key, (kept = await this.memberKept(member, name, own)));
+    return kept && !(await this.holderReplaced(e, false));
+  }
+
+  // The class `decl` declares a member of: a field, an accessor, a parameter property or a `this.m =`.
+  classDeclaring(decl) {
+    const ts = this.ts;
+    if (ts.isClassLike(decl.parent)) return decl.parent;
+    if (ts.isParameter(decl)) return ts.isClassLike(decl.parent.parent) ? decl.parent.parent : null;
+    const target = ts.isBinaryExpression(decl) ? unwrap(ts, decl.left) : decl;
+    const receiver = (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) && unwrap(ts, target.expression);
+    if (!receiver || receiver.kind !== ts.SyntaxKind.ThisKeyword) return null;
+    const container = this.thisContainer(receiver);
+    return container && ts.isClassLike(container.parent) ? container.parent : null;
+  }
+
+  // Whether `node` is certainly on no object of `own`'s: on another class, where neither extends anything.
+  async apartFrom(node, own) {
+    const ts = this.ts;
+    const [decl] = ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) ? await this.declsOf(this.calleeName(node)) : [];
+    const other = (decl && this.classDeclaring(decl)) || this.classDeclaring(node);
+    const extends_ = (cls) => cls.heritageClauses?.some((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword);
+    return Boolean(other) && other !== own && !extends_(own) && !extends_(other);
+  }
+
+  // A file's accesses, patterns' entries, fields, accessors and parameter properties by the member they name.
+  mentionsIn(sf) {
+    let found = this.memberMentions.get(sf);
+    if (found) return found;
+    const ts = this.ts;
+    this.memberMentions.set(sf, (found = new Map()));
+    walkNodes(ts, sf, (node) => {
+      let member = null;
+      if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) member = this.memberRead(node);
+      else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) member = (node.propertyName || node.name).text;
+      else if (ts.isPropertyDeclaration(node) || ts.isGetAccessorDeclaration(node) || (ts.isParameter(node) && node.modifiers?.length)) member = node.name.text;
+      if (member === null) return;
+      if (!found.has(member)) found.set(member, []);
+      found.get(member).push(node);
+    });
+    return found;
+  }
+
+  // Whether every value written for `member` on an object of `own` is written down without `name`, at least one is, and
+  // every other mention only reads or copies what it holds. The checker is asked whose object it is only where that
+  // does not hold.
+  async memberKept(member, name, own) {
+    const ts = this.ts;
+    let given = false;
+    // `values`: what a write or declaration gives the member, undefined for one that is not seen.
+    const harmless = async (node, values) => {
+      for (const value of values) {
+        if (!(value && (await this.writtenDown(value, name)))) return this.apartFrom(node, own);
+        given ||= !(await this.apartFrom(node, own));
+      }
+      return true;
+    };
+    for (const write of this.memberWrites.sitesNamed(member)) {
+      if (!this.memberWrites.removes(write.at) && !(await harmless(write.at, [write.value]))) return false;
+    }
+    for (const src of this.sourcesByPath) {
+      if (src.isTest) continue;
+      for (const node of this.mentionsIn(src.sf).get(member) || []) {
+        let kept = true;
+        if (ts.isPropertyDeclaration(node)) {
+          // A `declare`d or abstract field gets its value from what is not seen.
+          const unseen = (node.modifiers || []).some((m) => m.kind === ts.SyntaxKind.DeclareKeyword || m.kind === ts.SyntaxKind.AbstractKeyword);
+          if (node.initializer || unseen) kept = await harmless(node, [node.initializer]);
+        } else if (ts.isGetAccessorDeclaration(node)) {
+          const returns = this.returnsOf(node);
+          kept = await harmless(node, returns.length === 1 ? returns : [undefined]);
+        } else if (ts.isParameter(node) || ts.isBindingElement(node) || !this.onlyReadsOrCopies(node)) {
+          kept = await this.apartFrom(node, own);
+        }
+        if (!kept) return false;
+      }
+    }
+    return given;
+  }
+
+  // Whether `value` is written down without `name`: an object literal as a spread of it reads, or a `||` or `??` of
+  // such. Anything else, a name above all, would have to be followed.
+  async writtenDown(value, name) {
+    const ts = this.ts;
+    const e = unwrap(ts, value);
+    if (this.givesNothing(e)) return true;
+    const kind = ts.isBinaryExpression(e) && e.operatorToken.kind;
+    if (kind === ts.SyntaxKind.BarBarToken || kind === ts.SyntaxKind.QuestionQuestionToken) {
+      return (await this.writtenDown(e.left, name)) && this.writtenDown(e.right, name);
+    }
+    if (!ts.isObjectLiteralExpression(e)) return false;
+    const outer = this.judgingValue;
+    this.judgingValue = true;
+    try {
+      return !(await this.spreadMayDefine(e, name, new Map(), 0));
+    } finally {
+      this.judgingValue = outer;
+    }
+  }
+
+  // Whether the mention `node` of a member only spreads or copies what it holds, reads a member of that, compares or
+  // tests it, or is the target of a write, whose value is judged by itself.
+  onlyReadsOrCopies(node) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    let c = node;
+    while (givesValue(ts, c.parent, c) && c.parent.operatorToken?.kind !== K.EqualsToken) c = c.parent;
+    const p = c.parent;
+    if (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) {
+      return p.expression === c && !this.isWriteTarget(p) && !(ts.isCallExpression(p.parent) && p.parent.expression === p);
+    }
+    const compares = [K.EqualsEqualsToken, K.EqualsEqualsEqualsToken, K.ExclamationEqualsToken, K.ExclamationEqualsEqualsToken];
+    if (ts.isBinaryExpression(p)) return p.left === c || compares.includes(p.operatorToken.kind);
+    // `Object.assign` writes its first argument and copies the rest.
+    if (ts.isCallExpression(p)) return this.isObjectAssign(p) && p.arguments.indexOf(c) > 0;
+    if (ts.isPrefixUnaryExpression(p)) return p.operator === K.ExclamationToken;
+    if (ts.isConditionalExpression(p)) return p.condition === c;
+    return [K.SpreadAssignment, K.SpreadElement, K.DeleteExpression, K.TypeOfExpression, K.IfStatement].includes(p.kind);
+  }
+
+  // Whether a write under a key that cannot be read (`o[k] = v`), or an `Object.assign` unless `keyed`, is made on an
+  // object that may hold the member `e` reads: one written as that holder is, or typed to have the member.
+  async holderReplaced(e, keyed) {
+    const ts = this.ts;
+    const spelled = (x) => (ts.isIdentifier(x) ? x.text : this.memberRead(x));
+    const holder = spelled(unwrap(ts, e.expression));
+    for (const write of this.memberWrites.sitesNamed(null)) {
+      if ((keyed && this.memberWrites.copiedBy(write.at)) || this.memberWrites.removes(write.at)) continue;
+      const target = unwrap(ts, write.object);
+      if (holder !== null && spelled(target) === holder) return true;
+      if (await (await this.checker.checker.getTypeAtLocation(target)).getProperty(this.memberRead(e))) return true;
+    }
+    return false;
   }
 
   // ── uncalled client references ──

@@ -525,7 +525,9 @@ def render(program: Program, number: int) -> Rendered:
     }.get(shape, "api(url, init)")
     if any(p.sets == "u" for p in pieces):
         self_call = last  # the wrapper would put its path before the URL a second time
-    body = ["init = { ...defaults, ...init };", *statements] if shape == "maker" else statements
+    # What the shape itself puts into the init, before the pieces read it.
+    joined = {"maker": ["init = { ...defaults, ...init };"], "class-client": ["init = { ...this.defaults, ...init };"]}
+    body = [*joined.get(shape, []), *statements]
     body.append(wrap.code.replace("@U", url).replace("@O", init).replace("@SEND", last).replace("@SELF", self_call))
     body_text = "\n".join(body)
     asynchronous = "async " if wrap.async_ or any(p.async_ for p in pieces) else ""
@@ -538,7 +540,8 @@ def render(program: Program, number: int) -> Rendered:
         wrapper = f"export const api = {asynchronous}(url, init{default}) => {{\n{_indent(body_text, '  ')}}};\n"
     elif shape == "class-client":
         wrapper = (
-            f"export class Api {{\n  {asynchronous}request(url, init{default}) {{\n{_indent(body_text, '    ')}"
+            f'export class Api {{\n  defaults = {{ credentials: "include" }};\n'
+            f"  {asynchronous}request(url, init{default}) {{\n{_indent(body_text, '    ')}"
             "  }\n}\nexport const client = new Api();\n"
         )
         client = {"kind": "method", "module": module, "export": "Api", "member": "request", "url_arg": 0, "init_arg": 1}
