@@ -1779,6 +1779,85 @@ def test_a_bare_package_call_matches_its_backend_route(packages: Scan) -> None:
     ]
 
 
+THROUGH_HEAD = 'import axios from "axios";\nimport { api } from "../lib/http";\nimport { copy } from "../lib/copy";\n'
+NOT_CALLED = "client_reference_not_called"
+UNREAD = ("UNKNOWN", "/x")
+# A request made through an instance other than as `api.get(url)`: the rows of the one-line file, and how often it says
+# that the client is referenced without being called.
+THROUGH_INSTANCE = {
+    'const m = "post"; api[m]("/x");': ([("POST", "/api/x")], 0),
+    'api[pick()]("/x");': ([("UNKNOWN", "/api/x")], 0),
+    'axios[pick() ? "put" : "post"]("/x");': ([UNREAD], 0),
+    'axios[pick()]({ url: "/x", method: "put" });': ([UNREAD], 0),
+    'const one = "request"; axios[one]({ url: "/x", method: "put" });': ([("PUT", "/x")], 0),
+    'const one = "defaults"; axios[one]("/x");': ([], 0),
+    'const c = axios; c.post("/x");': ([("POST", "/x")], 0),
+    'const c = axios, d = c; d("/x");': ([("GET", "/x")], 0),
+    'copy.put("/x");': ([("PUT", "/x")], 0),
+    'const old = require("axios"); old.get("/x");': ([("GET", "/x")], 0),
+    'const { get: read } = require("axios").default ?? {}; read("/x");': ([], 0),
+    'const { get } = api; get("/x");': ([], 1),
+    'const { get } = axios; get("/x");': ([], 1),
+    'const { "post": send } = axios; send("/x");': ([], 1),
+    'const { defaults, ...rest } = axios; rest.get("/x");': ([], 1),
+    'const save = axios.post; save("/x");': ([], 1),
+    'const save = copy.post; save("/x");': ([], 1),
+    '["/x"].map(axios.get);': ([], 1),
+    'const save = axios.post.bind(axios); save("/x");': ([], 1),
+    'const save = api[pick()]; save("/x");': ([], 1),
+    "const wrapped: any = {}; wrapped.get = axios[pick()];": ([], 1),
+    # An instance being set up, or passed whole.
+    'axios.defaults.headers.common[pick()] = "1";': ([], 0),
+    "axios.interceptors.request.use((config) => config);": ([], 0),
+    "api.interceptors.response.use((response) => response);": ([], 0),
+    "const { CancelToken, interceptors } = axios;": ([], 0),
+    "const source = axios.CancelToken.source();": ([], 0),
+    "axiosRetry(axios, { retries: 1 });": ([], 0),
+    "const failed = axios.isAxiosError(error);": ([], 0),
+}
+
+
+@pytest.fixture(scope="module")
+def member_uses(scan_tree) -> Scan:
+    config = (
+        MINIMAL_CONFIG
+        + '[[frontend.clients]]\nkind = "instance"\nmodule = "frontend/lib/http.ts"\nexport = "api"\nbase_path = "/api"\n'
+        + '[[frontend.clients]]\nkind = "instance"\npackage = "axios"\n'
+    )
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        "package.json": '{ "dependencies": { "axios": "1" } }\n',
+        "lib/http.ts": HTTP_TS,
+        "lib/copy.ts": 'import axios from "axios";\nexport const copy = axios;\n',
+        **{f"app/use{n}.ts": THROUGH_HEAD + line + "\nexport {};\n" for n, line in enumerate(THROUGH_INSTANCE)},
+    }
+    return scan_tree(tree, parse_config(config).require_frontend())
+
+
+@pytest.mark.parametrize("line", THROUGH_INSTANCE)
+def test_a_request_through_an_instance_is_a_row_or_is_said(member_uses: Scan, line: str) -> None:
+    rows, not_called = THROUGH_INSTANCE[line]
+    file = f"app/use{list(THROUGH_INSTANCE).index(line)}.ts"
+    found = [(c["method"], render(u)) for c in member_uses.calls if c["file"] == f"frontend/{file}" for u in c["urls"]]
+    said = [p.message for p in member_uses.problems if p.file == f"frontend/{file}"]
+    assert found == rows, said
+    assert sum(NOT_CALLED in message for message in said) == not_called, said
+    unread = [message for message in said if "the member it calls is not a string constant" in message]
+    assert len(unread) == sum(method == "UNKNOWN" for method, _ in rows), said
+    assert len(said) == not_called + len(unread), said
+
+
+# Each rewrites the instance, which the reply of every other call of the program then says, so they stand apart.
+@pytest.mark.parametrize(
+    "line",
+    ["axios[pick()] = () => 1; delete axios[pick()];", "const key = pick(); axios[key] = wrap(axios[key]);"],
+)
+def test_patching_an_instance_by_a_key_is_quiet(scan_tree, line: str) -> None:
+    tree = {"tsconfig.json": TSCONFIG, "app/setup.ts": f'import axios from "axios";\n{line}\n'}
+    scan = scan_tree(tree, PACKAGES)
+    assert scan.calls == [] and scan.problems == []
+
+
 def test_the_default_frontend_walk_covers_only_git_visible_files(tmp_path: Path, typescript_toolchain) -> None:
     call_in = 'import { apiFetch } from "../lib/api";\nexport const go = () => apiFetch("/x");\n'
     write_tree(tmp_path, base_tree(**{"app/seen.ts": call_in, "generated/hidden.ts": call_in}))
@@ -7870,9 +7949,17 @@ def _handed_on(name: str, value: str, times: int = 12) -> str:
 
 # However often a value is handed on, it is the same value: (the file, its last line's method and URLs).
 LONG_CHAINS = {
-    "a-write": (f'const o = {{ method: "GET" }};\n{_handed_on("x", "o")}\nx12.method = "PUT";\nfetch("/a", o);\n', ["UNKNOWN"], ["/a"]),
+    "a-write": (
+        f'const o = {{ method: "GET" }};\n{_handed_on("x", "o")}\nx12.method = "PUT";\nfetch("/a", o);\n',
+        ["UNKNOWN"],
+        ["/a"],
+    ),
     "a-client": (f'{_HTTP}{_handed_on("c", "http")}\nc12.get("/a");\n', ["GET"], ["/a"]),
-    "a-module-member": (f'const m = require("../lib/requestJson.js");\n{_handed_on("r", "m.requestJson")}\nr12("/a");\n', ["GET"], ["/a"]),
+    "a-module-member": (
+        f'const m = require("../lib/requestJson.js");\n{_handed_on("r", "m.requestJson")}\nr12("/a");\n',
+        ["GET"],
+        ["/a"],
+    ),
     "a-url-object": (f'const e = {{ a: "/a" }};\n{_handed_on("g", "e", 40)}\nfetch(g40.a);\n', ["GET"], ["/a"]),
     "a-deep-member": (
         'const o = { a: { b: { c: { d: { e: { f: { g: { h: { i: { method: "GET" } } } } } } } } } };\n'

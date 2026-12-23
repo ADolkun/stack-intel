@@ -550,6 +550,16 @@ ORDINARY = {
         "  const config = { ...rest, headers: { ...headers } };\n"
         '  if (timeout) config.headers["x-timeout"] = timeout;\n  return fetch(url, config);\n}\n'
     ),
+    "ordAxiosKey": _wrapper(
+        "ordAxiosKey",
+        '  return axios[(init?.method ?? "get").toLowerCase()](url, init);',
+        head='import axios from "axios";\n',
+    ),
+    "ordAxiosKeyRest": _wrapper(
+        "ordAxiosKeyRest",
+        '  const { method = "get", ...rest } = init || {};\n  return axios[method.toLowerCase()](url, rest);',
+        head='import axios from "axios";\n',
+    ),
     "ordCached": "const cached = (f) => f;\nexport const ordCached = cached(async (url, init) => fetch(url, init));\n",
     "ordMaker": (
         "function createClient(defaults = {}) {\n"
@@ -563,11 +573,16 @@ PACKAGES = {
     "ky": "export default (url, options) => fetch(url, options);\n",
     "axios": (
         'const axios = (first, config) => (typeof first === "string" ? fetch(first, config) : fetch(first.url, first));\n'
-        "axios.request = axios;\naxios.create = () => axios;\nexport default axios;\n"
+        "axios.request = axios;\naxios.create = () => axios;\n"
+        'for (const verb of ["get", "post", "put", "patch", "delete", "head", "options"]) {\n'
+        "  axios[verb] = (url, config) => fetch(url, { ...config, method: verb.toUpperCase() });\n}\n"
+        "axios.defaults = { headers: { common: {} } };\naxios.interceptors = { request: { use() {} } };\n"
+        "export default axios;\n"
     ),
 }
 LIBRARY = {
-    "package.json": "{}\n",
+    # As a repository declares what it imports from a package: that is how the analysis knows one.
+    "package.json": '{ "dependencies": { "axios": "1", "ky": "1" } }\n',
     "lib/request-json.js": ALIAS_REQUEST_JSON + "export default requestJson;\n",
     "lib/api-client.ts": API_CLIENT,
     "lib/http.js": "export const http = { get: (url) => fetch(url), request: (o) => fetch(o.url, { method: o.method }) };\n",
@@ -1948,7 +1963,7 @@ URL_HELPERS = {
     "slash": 'function f(p) {\n  if (p[0] !== "/") p = "/" + p;\n  return p;\n}',
     "trailing": 'function f(p) {\n  if (!p.endsWith("/")) p += "/";\n  return p;\n}',
     "early": 'function f(path, id) {\n  if (!id) return path;\n  path += "/" + id;\n  return path;\n}',
-    "option": 'function f(path, { id } = {}) {\n  if (id !== undefined) path += `/${id}`;\n  return path;\n}',
+    "option": "function f(path, { id } = {}) {\n  if (id !== undefined) path += `/${id}`;\n  return path;\n}",
     "and": 'function f(path, q) {\n  q && (path = path + "/" + q);\n  return path;\n}',
     "chosen": "function f(path, q) {\n  path = q ? `${path}/${q}` : path;\n  return path;\n}",
     "prefix": 'function f(p) {\n  p = "/v2" + p;\n  return p;\n}',
@@ -1976,6 +1991,41 @@ def _url_helpers() -> list[Case]:
                 continue
             cases.append(kept(f"url {name} {number}", f"{helper}\n/*call*/fetch(f({args}));"))
     return cases
+
+
+# Requests made through an instance imported from a package: by a member named with a key, or one taken apart, held or
+# passed on. The call is marked where the analysis has to say something.
+INSTANCE_CALLS = {
+    "key-chosen": 'const m = Math.random() < 2 ? "put" : "post";\n/*call*/axios[m]("/api/x");',
+    "key-listed": 'for (const m of ["get", "delete"]) /*call*/axios[m]("/api/x");',
+    "key-request": 'const m = Math.random() < 2 ? "request" : "get";\n/*call*/axios[m]({ url: "/api/x", method: "put" });',
+    "destructured": 'const { get } = axios; /*call*/get("/api/x");',
+    "destructured-renamed": 'const { post: send } = axios; /*call*/send("/api/x");',
+    "rest": 'const { defaults, ...client } = axios; /*call*/client.put("/api/x");',
+    "held": 'const save = axios.post; /*call*/save("/api/x");',
+    "held-of-a-copy": 'const c = axios;\nconst save = c.post; /*call*/save("/api/x");',
+    "held-by-key": 'const m = Math.random() < 2 ? "put" : "post";\nconst save = axios[m]; /*call*/save("/api/x");',
+    "passed": '/*call*/["/api/x"].map(axios.get);',
+    "bound": 'const save = axios.post.bind(axios); /*call*/save("/api/x");',
+    "copied-to-another": 'const api = {};\nfor (const m of ["get"]) api[m] = axios[m]; /*call*/api.get("/api/x");',
+}
+# The ones that are rows, beside an instance being set up.
+INSTANCE_ROWS = {
+    "key-literal": 'const m = "post";\n/*call*/axios[m]("/api/x");',
+    "copy": 'const c = axios;\n/*call*/c.post("/api/x");',
+    "copy-called": 'const c = axios;\nconst d = c;\n/*call*/d("/api/x");',
+    "setup": 'const name = "a";\naxios.defaults.headers.common[name] = "1";\naxios.interceptors.request.use((c) => c);\n'
+    "const { defaults, interceptors } = axios;\n"
+    'for (const key of ["b"]) axios[key] = axios[key];\n/*call*/axios.get("/api/x");',
+    "passed-whole": 'const setUp = (instance) => instance;\nsetUp(axios);\n/*call*/axios.get("/api/x");',
+}
+
+
+def _instance_calls() -> list[Case]:
+    head = 'import axios from "axios";\n'
+    return [use(f"instance {name}", head + body) for name, body in INSTANCE_CALLS.items()] + [
+        kept(f"instance {name}", head + body) for name, body in INSTANCE_ROWS.items()
+    ]
 
 
 def _before(name: str, body: str) -> Case:
@@ -2219,6 +2269,7 @@ def cases() -> list[Case]:
         *named,
         *KEPT,
         *_url_helpers(),
+        *_instance_calls(),
     ]
 
 

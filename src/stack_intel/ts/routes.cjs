@@ -51,6 +51,9 @@ const INSTANCE_VERBS = new Set(["get", "post", "put", "patch", "delete", "head",
 const BUILTIN_FETCH = Object.freeze({ kind: "global", label: "fetch", urlArg: 0, initArg: 1, basePath: "", defaultMethod: "GET" });
 const GLOBAL_OBJECTS = new Set(["window", "globalThis", "self"]);
 const INSTANCE_REQUEST = "request";
+// The member of an instance that a call names by a key nobody can read: `api[method](url)`. Written as the method it
+// sends, since every reader takes a member's name for that.
+const UNREAD_MEMBER = "unknown";
 // Methods a client may send beside its request, as a preflight.
 const PROBE_METHODS = new Set(["HEAD", "OPTIONS"]);
 const GLOBAL_BASES = new Set([
@@ -3147,56 +3150,99 @@ class RoutesAnalyzer {
     return spec && (await this.isUnshadowed(id)) ? spec : null;
   }
 
-  // For `api.get(...)`, `api["post"](...)`: the instance, the node naming it and
-  // the member called. Null when the callee is not a request member of a
-  // configured instance; the spec is UNRESOLVED when `api` may be one.
+  // For `api.get(...)`, `api["post"](...)`, `api[method](...)`: the instance, the node naming it and the member
+  // called. Null when the callee is not a request member of a configured instance; the spec is UNRESOLVED when `api`
+  // may be one.
   async instanceMemberOf(callee) {
     const ts = this.ts;
     const e = unwrap(ts, callee);
     if (!(ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e))) return null;
     const member = this.calleeName(e);
-    if (!member || !(INSTANCE_VERBS.has(member.text) || member.text === INSTANCE_REQUEST)) return null;
+    if (member && !isRequestMember(member.text)) return null;
     const object = this.calleeName(e.expression);
     const spec = object && ((await this.clientOf(e.expression)) || (await this.packageClientOf(e.expression)));
     if (!spec || (spec !== UNRESOLVED && spec.kind !== "instance")) return null;
-    const written = spec !== UNRESOLVED && (await this.isRewrittenMember(e.expression, member.text));
-    return { spec: written ? UNRESOLVED : spec, object, name: member.text };
+    const name = await this.requestMember(e);
+    if (name === null) return null;
+    const written = spec !== UNRESOLVED && name !== UNREAD_MEMBER && (await this.isRewrittenMember(e.expression, name));
+    return { spec: written ? UNRESOLVED : spec, object, name };
   }
 
-  // The configured package instance an identifier is an import of
-  // (`import axios from "axios"`, `import { http as h } from "ky"`), through the
-  // import alone: the package is outside the program, so nothing resolves.
+  // The request member an access of an instance names: a verb or `request`, UNREAD_MEMBER where its key cannot be
+  // read, null for another member.
+  async requestMember(access) {
+    const named = this.calleeName(access);
+    const key = named ? named.text : await this.constantKey(access.argumentExpression);
+    if (key === UNKNOWN_KEY) return UNREAD_MEMBER;
+    return isRequestMember(key) ? key : null;
+  }
+
+  // The configured package instance an identifier holds: an import of it, a `require()` of it, or a const that only
+  // hands one on. The package is outside the program, so nothing resolves beyond that.
   async packageClientOf(expr) {
-    const ts = this.ts;
-    const id = unwrap(ts, expr);
-    if (this.packageClients.length === 0 || !ts.isIdentifier(id)) return null;
-    const sym = await this.checker.getSymbolAtLocation(id);
-    const decl = sym && sym.flags & ts.SymbolFlags.Alias ? (await sym.declarationNodes())[0] : null;
-    if (!decl) return null;
-    let exported;
-    if (ts.isImportClause(decl)) exported = "default";
-    else if (ts.isImportSpecifier(decl)) exported = nameText(ts, decl.propertyName || decl.name);
-    else return null;
-    for (let owner = decl.parent; owner; owner = owner.parent) {
-      if (!ts.isImportDeclaration(owner)) continue;
-      const from = owner.moduleSpecifier;
-      return this.packageClients.find((spec) => spec.package === from.text && spec.export === exported) || null;
-    }
-    return null;
+    const id = unwrap(this.ts, expr);
+    if (this.packageClients.length === 0 || !this.ts.isIdentifier(id)) return null;
+    const sym = await this.checker.getSymbolAtLocation(await this.handedOn(id));
+    const decl = sym && (await sym.declarationNodes())[0];
+    return decl ? this.packageSpecOf(decl) : null;
   }
 
-  // How a reference to an instance is used as the object of a member access:
-  // "request" (`api.get`), "setup" (`api.interceptors`), or null when it is not
-  // the object of one.
-  instanceMemberUse(target) {
+  // The configured package instance a declaration takes from its package.
+  packageSpecOf(decl) {
+    const ts = this.ts;
+    let from = null;
+    let exported;
+    if (ts.isImportClause(decl) || ts.isImportSpecifier(decl)) {
+      exported = ts.isImportClause(decl) ? "default" : nameText(ts, decl.propertyName || decl.name);
+      for (let owner = decl.parent; owner && from === null; owner = owner.parent) if (ts.isImportDeclaration(owner)) from = owner.moduleSpecifier.text;
+    } else {
+      const holder = ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) ? decl.parent.parent : decl;
+      const init = ts.isVariableDeclaration(holder) && holder.initializer ? unwrap(ts, holder.initializer) : null;
+      if (!init || !ts.isCallExpression(init) || !ts.isIdentifier(init.expression) || init.expression.text !== "require") return null;
+      const arg = init.arguments[0];
+      from = arg && ts.isStringLiteralLike(arg) ? arg.text : null;
+      exported = holder === decl ? "default" : nameText(ts, decl.propertyName || decl.name);
+    }
+    return this.packageClients.find((spec) => spec.package === from && spec.export === exported) || null;
+  }
+
+  // How a reference to an instance is used: "request" for a request member read from it (`api.get`, `api[key]`,
+  // `const { get } = api`), "setup" for another member (`api.interceptors`), null for any other use.
+  async instanceMemberUse(target) {
     const ts = this.ts;
     const c = parentThroughTransparent(ts, target);
     const access = c && c.parent;
-    if (!access || !(ts.isPropertyAccessExpression(access) || ts.isElementAccessExpression(access)) || access.expression !== c.node) {
+    if (!access) return null;
+    if (ts.isVariableDeclaration(access) && access.initializer === c.node && ts.isObjectBindingPattern(access.name)) {
+      const takes = (element) => {
+        const key = element.dotDotDotToken ? null : nameText(ts, element.propertyName || element.name);
+        return key === null || isRequestMember(key);
+      };
+      return access.name.elements.some(takes) ? "request" : "setup";
+    }
+    if (!(ts.isPropertyAccessExpression(access) || ts.isElementAccessExpression(access)) || access.expression !== c.node) {
       return null;
     }
-    const member = this.calleeName(access);
-    return member && (INSTANCE_VERBS.has(member.text) || member.text === INSTANCE_REQUEST) ? "request" : "setup";
+    const name = await this.requestMember(access);
+    return name === null || (name === UNREAD_MEMBER && this.isSetupAccess(access)) ? "setup" : "request";
+  }
+
+  // Whether the member an unreadable key names is only set up: written, deleted, or read into what is written to the
+  // same object (`api[key] = wrap(api[key])`).
+  isSetupAccess(access) {
+    const ts = this.ts;
+    const object = access.expression.getText();
+    for (let n = access; n.parent && !ts.isStatement(n); n = n.parent) {
+      const parent = n.parent;
+      if (ts.isDeleteExpression(parent)) return true;
+      if (!ts.isBinaryExpression(parent)) continue;
+      const { kind } = parent.operatorToken;
+      if (kind < ts.SyntaxKind.FirstAssignment || kind > ts.SyntaxKind.LastAssignment) continue;
+      for (let to = unwrap(ts, parent.left); ts.isPropertyAccessExpression(to) || ts.isElementAccessExpression(to); to = unwrap(ts, to.expression)) {
+        if (to.expression.getText() === object) return true;
+      }
+    }
+    return false;
   }
 
   // `call` and `global` clients take the URL at `urlArg` and the method from
@@ -3260,7 +3306,13 @@ class RoutesAnalyzer {
     let urlExpr;
     let urlEnv = env;
     let method = { method: member.toUpperCase(), source: "member" };
-    if (member === INSTANCE_REQUEST) {
+    const unread = member === UNREAD_MEMBER;
+    if (unread) {
+      this.addLimitation("unresolved_http_method", src, where, `${spec.label} call: HTTP method could not be evaluated (the member it calls is not a string constant); reported as UNKNOWN`);
+      method = { method: "UNKNOWN", source: "unresolved" };
+    }
+    // An unread member called with an object may be `request`, which takes its URL from it.
+    if (member === INSTANCE_REQUEST || (unread && args[0] && (await this.objectLiteralOf(args[0], env, 0)))) {
       const options = args[0] && await this.objectLiteralOf(args[0], env, 0);
       const prop = options && await this.propertyValue(options.object, "url", options.env);
       if (!options || prop.value === null || prop.ambiguous) {
@@ -3269,7 +3321,7 @@ class RoutesAnalyzer {
       }
       urlExpr = prop.value;
       urlEnv = options.env;
-      method = await this.methodOf(args[0], spec, src, where, env);
+      if (!unread) method = await this.methodOf(args[0], spec, src, where, env);
     } else {
       urlExpr = args[0];
       if (!urlExpr) {
@@ -3728,6 +3780,8 @@ class RoutesAnalyzer {
   async newInit(call, known, arg, k, property) {
     const { spec: inner, verb } = known;
     const sends = (method) => ({ holders: [], sets: [this.setAt(call, method, false)] });
+    // `api[init.method](url)` sends the caller's method, so the key is read as a method an init names.
+    if (verb === UNREAD_MEMBER) return { holders: [], sets: await this.methodSets(call, unwrap(this.ts, call.expression).argumentExpression, k, property) };
     if (verb && verb !== INSTANCE_REQUEST) return sends(verb.toUpperCase());
     if (call.arguments.some((a) => this.ts.isSpreadElement(a))) return null;
     if (inner.kind !== "instance" && inner.kind !== "options" && inner.initArg === null) return sends(inner.defaultMethod);
@@ -4942,10 +4996,19 @@ class RoutesAnalyzer {
     // are known before the first is resolved, and are resolved together.
     const references = [];
     const escapes = await this.moduleEscapesOf(src);
+    const packaged = await this.packageNamesOf(src);
     walkNodes(this.ts, src.sf, (node) => {
       if (escapes) escapes.visit(node);
+      if (packaged && (this.ts.isVariableDeclaration(node) || this.ts.isBindingElement(node)) && this.ts.isIdentifier(node.name)) {
+        const from = node.initializer && unwrap(this.ts, node.initializer);
+        if (this.packageSpecOf(node) || (from && this.ts.isIdentifier(from) && packaged.has(from.text))) packaged.add(node.name.text);
+      }
       const name = this.referenceName(node);
       if (name === null || this.handledRefs.has(name) || !this.isValueReference(node)) return;
+      if (packaged && name === node && !this.isMemberAccess(node) && packaged.has(name.text)) {
+        references.push(node);
+        return;
+      }
       const isDefault = name.text === "default" && this.isMemberAccess(name) && this.hasDefaultClient();
       if (!isDefault && !this.clientNames.has(name.text)) return;
       if (!isDefault && this.isMemberAccess(name) && !this.mayBeProperty(name.text)) return;
@@ -4957,6 +5020,20 @@ class RoutesAnalyzer {
     await this.checker.prefetchSymbols(references);
     for (const node of references) await this.clientReferenceAt(node, src);
     if (escapes) await this.reportModuleEscapes(src, escapes);
+  }
+
+  // The names this file holds a package instance by, starting with what it imports; null without a package client.
+  async packageNamesOf(src) {
+    if (this.packageClients.length === 0) return null;
+    const ts = this.ts;
+    const names = new Set();
+    for (const statement of src.sf.statements) {
+      if (!ts.isImportDeclaration(statement) || !statement.importClause) continue;
+      const { name, namedBindings } = statement.importClause;
+      const bindings = [name, ...(namedBindings && ts.isNamedImports(namedBindings) ? namedBindings.elements.map((el) => el.name) : [])];
+      for (const binding of bindings) if (binding && (await this.packageClientOf(binding))) names.add(binding.text);
+    }
+    return names;
   }
 
   // A module whose default is a client is read as `m.default`, `m["default"]` or `{ default: f } = m` only where `m` is
@@ -5272,11 +5349,20 @@ class RoutesAnalyzer {
     const name = this.referenceName(node);
     // `a.#f` names its member through the access; a callee name resolves on its own.
     const target = this.ts.isPrivateIdentifier(node) ? node.parent : node;
+    // A package instance passed whole is as often set up (`axiosRetry(axios)`) as requested with, so only a request
+    // member read without a call is reported.
+    const instance = this.isMemberAccess(node) ? null : await this.packageClientOf(target);
+    if (instance) {
+      if (!this.insideDeclarations(node, this.clientByDecl) && (await this.instanceMemberUse(target)) === "request") {
+        this.addUnresolved(src, target, instance.label, "client_reference_not_called");
+      }
+      return;
+    }
     const spec = await this.clientOf(this.isMemberAccess(node) ? node.parent : target);
     if (!spec || this.insideDeclarations(node, this.clientByDecl) || this.isModuleExportsBinding(node) || this.isExportOfReference(node)) return;
     // `const f = api.get` names a request member, not the instance, so `f`
     // is not followed: the reference itself is what is reported.
-    const use = spec !== UNRESOLVED && spec.kind === "instance" ? this.instanceMemberUse(target) : null;
+    const use = spec !== UNRESOLVED && spec.kind === "instance" ? await this.instanceMemberUse(target) : null;
     if (use === "setup" || (use === null && this.isAliasInitializer(node))) return;
     if (spec === UNRESOLVED) {
       if (name.text === "default" && this.isOnlyTested(node.parent)) return;
@@ -5943,6 +6029,7 @@ class RoutesAnalyzer {
   async forwardMethod(call, inner, fn, p) {
     const ts = this.ts;
     const { spec, verb } = inner;
+    if (verb === UNREAD_MEMBER) return { refuse: `calls ${spec.label} by a member that cannot be read, so the method of its calls is not known` };
     if (spec.kind === "instance") return { fixed: verb.toUpperCase() };
     if (spec.kind === "options") return await this.forwardOptionsMethod(call, spec, fn, p);
     if ((spec.wrapper && spec.wrapper.fixed) || spec.initArg === null) return { fixed: spec.defaultMethod };
@@ -8529,6 +8616,11 @@ function isFunctionValue(ts, node) {
 // Whether two written keys may name one member: a key that cannot be read is null and may name any.
 function sameMember(a, b) {
   return a === null || b === null || a === b;
+}
+
+// Whether a member of an instance of this name makes a request.
+function isRequestMember(name) {
+  return INSTANCE_VERBS.has(name) || name === INSTANCE_REQUEST;
 }
 
 // Whether an identifier is assigned: `x = v`, `x += v`, `x++`, `[x] = v`, `({ x } = v)`, `for (x of v)`.

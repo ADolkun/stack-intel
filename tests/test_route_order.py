@@ -94,7 +94,7 @@ MIXED = {
     # One object handed to functions of several files, each of which writes its method, by name and as an argument of
     # a function that another file hands on.
     "handed/a.js": 'export const o = { url: "/api/h" };\nexport const fa = (p) => {\n  p.method = "PUT";\n};\n'
-    "export const second = { method: \"GET\" };\n",
+    'export const second = { method: "GET" };\n',
     "handed/b.js": 'import { o, second } from "./a.js";\nimport { fz } from "./z.js";\n'
     'const fb = (p) => {\n  p.method = "POST";\n};\nfb(o);\nfz(second);\n',
     "handed/c.js": 'import { o, fa, second } from "./a.js";\nimport { fz } from "./z.js";\nfa(o);\nfa(second);\n'
