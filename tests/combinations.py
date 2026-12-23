@@ -342,6 +342,10 @@ PIECES = (
         head="export const http = axios.create({});\n",
         instance="http",
     ),
+    Piece("spread-headers", 'fetch(@U, { ...@O, headers: { ...@O?.headers, "x-s": "1" } })', kind="send"),
+    Piece("spread-signal", "fetch(@U, { ...@O, signal: AbortSignal.timeout(1000) })", kind="send"),
+    Piece("assign-send", 'fetch(@U, Object.assign({}, @O, { credentials: "include" }))', kind="send"),
+    Piece("new-request", "fetch(new Request(@U, { ...@O }))", kind="send"),
     # What it does with the request.
     Piece(
         "retry",
@@ -353,6 +357,13 @@ PIECES = (
         "refresh-401",
         "const response = await @SEND;\nif (response?.status !== 401) return response;\n"
         'await fetch("/side/refresh", { method: "POST" });\nreturn @SEND;',
+        kind="wrap",
+        async_=True,
+    ),
+    Piece(
+        "resend-401",
+        "const response = await @SEND;\nif (response?.status !== 401) return response;\n"
+        'return fetch(@U, { ...@O, headers: { ...@O?.headers, "x-again": "1" } });',
         kind="wrap",
         async_=True,
     ),
@@ -515,7 +526,7 @@ def render(program: Program, number: int) -> Rendered:
     if any(p.sets == "u" for p in pieces):
         self_call = last  # the wrapper would put its path before the URL a second time
     body = ["init = { ...defaults, ...init };", *statements] if shape == "maker" else statements
-    body.append(wrap.code.replace("@SEND", last).replace("@SELF", self_call))
+    body.append(wrap.code.replace("@U", url).replace("@O", init).replace("@SEND", last).replace("@SELF", self_call))
     body_text = "\n".join(body)
     asynchronous = "async " if wrap.async_ or any(p.async_ for p in pieces) else ""
     default = " = {}" if any(p.object for p in pieces) else ""
