@@ -9723,6 +9723,55 @@ def test_following_a_value_costs_what_the_program_does(
     assert_child_costs_like(written("hard", hard), written("easy", easy), scan, max_ratio=3.0)
 
 
+@pytest.mark.scaling
+@pytest.mark.parametrize(
+    "statement", ["if (P.z{i}) P.m{i} = 1;", "if (P.z{i}) return; P.m{i} = 1;"], ids=["writes", "guards-and-writes"]
+)
+def test_writes_in_one_block_cost_what_the_block_does(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, statement: str
+) -> None:
+    def written(name: str, size: int) -> Path:
+        lines = [statement.format(i=i) for i in range(10000)]
+        blocks = "".join("{\n" + "\n".join(lines[i : i + size]) + "\n}\n" for i in range(0, len(lines), size))
+        write_tree(tmp_path / name, {"app.js": f"(function () {{\n{blocks}}})();\nfetch('/q');\n"})
+        return tmp_path / name
+
+    def scan(repo: Path) -> None:
+        result = route_map.scan_frontend(repo, JS_FRONTEND, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert [render(url) for call in result.calls for url in call["urls"]] == ["/q"]
+        assert not result.problems
+
+    # The same statements, in one block and in blocks of 100.
+    assert_child_costs_like(written("hard", 10000), written("easy", 100), scan, max_ratio=3.0)
+
+
+# A link of a chain: what `x{n}` is given of the variable before it, `x{m}`. Each names it twice.
+CHOICE_LINKS = {
+    "conditional": "const x{n} = c ? x{m} : (d ? x{m} : y);",
+    "or-and-nullish": "const x{n} = x{m} || (x{m} ?? y);",
+    "members": "const x{n} = {{ url: '/c', a: c ? x{m}.a : (d ? x{m}.a : y) }};",
+    "in-a-circle": "var x{n} = c ? x{m} : (d ? x{m} : y);",
+}
+
+
+@pytest.mark.parametrize("links", [1, 3, 40])
+@pytest.mark.parametrize("form", CHOICE_LINKS)
+def test_each_choice_of_a_chain_is_read_once(scan_tree, form: str, links: int) -> None:
+    member = ".a" if form == "members" else ""
+    # A circle: the first value may be the last.
+    start = {
+        "members": "const x0 = { a: { url: '/a' } };",
+        "in-a-circle": f"var x0 = c ? x{links} : {{ url: '/a' }};",
+    }.get(form, "const x0 = { url: '/a' };")
+    lines = [start, "const y = { url: '/b' };"]
+    lines += [CHOICE_LINKS[form].format(n=n, m=n - 1) for n in range(1, links + 1)]
+    source = "const c = Math.random(), d = 0;\n" + "\n".join(lines) + f"\nfetch(x{links}{member}.url);\n"
+    scan = scan_tree({"app.js": source}, JS_FRONTEND)
+    assert [render(url) for call in scan.calls for url in call["urls"]] == ["/a", "/b"]
+    assert not {p.kind for p in scan.problems} & {"analysis_failed", "url_variants_truncated"}
+
+
 def _follows_its_link(levels: int) -> str:
     """A name that takes, of what it holds, the link to the next of `levels` nested objects, with a write on it."""
     nested = "{}"
@@ -9820,6 +9869,76 @@ def test_an_init_read_along_too_many_paths_gives_no_method(scan_tree, tree: dict
         "UNKNOWN /q",
     ]
     assert not [p for p in scan.problems if p.kind == "analysis_failed"]
+
+
+def _wrapped(times: int, value: str, step: str) -> str:
+    for _ in range(times):
+        value = step.format(value)
+    return value
+
+
+_COPIES = "  const copy = (o) => ({ ...o });\n  const del = (o) => ({ ...o, method: 'DELETE' });\n"
+_DELETED = "{ ...init, method: 'DELETE' }"
+
+# A client's body, which puts `DELETE` `n` steps below the init it requests with.
+CHANGED_UNDER_COPIES = {
+    "helper-calls": lambda n: f"{_COPIES}  return fetch(url, {_wrapped(n, 'del(init)', 'copy({})')});\n",
+    "helper-variables": lambda n: (
+        f"{_COPIES}  const v0 = del(init);\n"
+        + "".join(f"  const v{i} = copy(v{i - 1});\n" for i in range(1, n + 1))
+        + f"  return fetch(url, v{n});\n"
+    ),
+    "choices": lambda n: f"  return fetch(url, {_wrapped(n, _DELETED, '(url ? {} : {{}})')});\n",
+    "a-variable-assigned-choices": lambda n: (
+        f"  let o = init;\n  o = {_wrapped(n, _DELETED, '(url ? {} : init)')};\n  return fetch(url, o);\n"
+    ),
+    "an-init-of-its-own": lambda n: (
+        f"  return fetch(url, {_wrapped(n, "{ method: 'DELETE' }", '(url ? {} : {{}})')});\n"
+    ),
+    "spreads": lambda n: f"  return fetch(url, {_wrapped(n, _DELETED, '{{ ...{} }}')});\n",
+}
+
+
+@pytest.mark.parametrize("steps", [2, 12])
+@pytest.mark.parametrize("body", CHANGED_UNDER_COPIES.values(), ids=CHANGED_UNDER_COPIES)
+def test_a_method_changed_under_many_copies_is_not_the_callers(
+    scan_tree, body: Callable[[int], str], steps: int
+) -> None:
+    client = f"export function api(url, init) {{\n{body(steps)}}}\n"
+    calls = "import { api } from './lib/api.js';\napi('/p', { method: 'PUT' });\napi('/q');\n"
+    scan = scan_tree(js_tree(**{"lib/api.js": client, "app.js": calls}), API_JS_FRONTEND)
+    rows = {render(url): call["method"] for call in scan.calls for url in call["urls"]}
+    assert rows["/p"] == "UNKNOWN"
+    assert ("frontend/app.js", 2) in [(p.file, p.line) for p in scan.kinds("unresolved_http_method")]
+
+
+# What a client declares to pass its init on through `steps` steps, what it then requests with, and the rows.
+PASSED_ON = {
+    "names": (
+        lambda steps: "  const v0 = init;\n" + "".join(f"  const v{i} = v{i - 1};\n" for i in range(1, steps + 1)),
+        lambda steps: f"v{steps}",
+        40,
+        ["PUT /p", "GET /q"],
+    ),
+    "spreads": (lambda steps: "", lambda steps: _wrapped(steps, "init", "{{ ...{} }}"), 8, ["PUT /p", "GET /q"]),
+    "spreads-past-the-bound": (
+        lambda steps: "",
+        lambda steps: _wrapped(steps, "init", "{{ ...{} }}"),
+        9,
+        ["UNKNOWN /p", "UNKNOWN /q"],
+    ),
+}
+
+
+@pytest.mark.parametrize(("declared", "passed", "steps", "rows"), PASSED_ON.values(), ids=PASSED_ON)
+def test_a_method_passed_on_is_the_callers_up_to_the_bound(
+    scan_tree, declared: Callable[[int], str], passed: Callable[[int], str], steps: int, rows: list[str]
+) -> None:
+    client = f"export function api(url, init) {{\n{declared(steps)}  return fetch(url, {passed(steps)});\n}}\n"
+    calls = "import { api } from './lib/api.js';\napi('/p', { method: 'PUT' });\napi('/q');\n"
+    scan = scan_tree(js_tree(**{"lib/api.js": client, "app.js": calls}), API_JS_FRONTEND)
+    assert [f"{call['method']} {render(url)}" for call in scan.calls for url in call["urls"]] == rows
+    assert bool(scan.kinds("unresolved_http_method")) is (rows[0] == "UNKNOWN /p")
 
 
 # What a client gives a variable that it tests for what it holds, which asks whether the variable is the init.
