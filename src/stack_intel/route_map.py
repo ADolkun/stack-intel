@@ -83,7 +83,7 @@ _UNRESOLVED_TEXT = {
         "the URL does not evaluate to a path (it starts with a value the analyzer cannot read)",
     ),
     "url_not_path": ("evaluate url", "the URL evaluates to text that does not start with /"),
-    "url_written": ("read written url", "the URL reads a member that the program writes after setting it"),
+    "url_written": ("read written url", "the URL reads a member that the program writes elsewhere"),
     "url_assigned": (
         "evaluate url",
         "the URL starts with a parameter that its function assigns a value the analyzer cannot read",
@@ -106,7 +106,7 @@ _UNRESOLVED_TEXT = {
 
 # What the helper found that left a client unproven, by `written.how`.
 _UNPROVEN_CLIENT = {
-    "written": ("the program writes it after setting it", "written at"),
+    "written": ("the program writes it elsewhere", "written at"),
     "unrun": ("loading its file may not run the export", "exported at"),
     "late": ("it is read before the line that exports it runs", "exported at"),
 }

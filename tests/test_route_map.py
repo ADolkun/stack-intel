@@ -7704,7 +7704,7 @@ def test_a_written_url_names_the_write(scan_tree, tree: dict[str, str], member: 
     [problem] = [p for p in scan.problems if p.file == "frontend/app/use.js"]
     assert problem.line == 4
     assert (
-        f"the URL reads a member that the program writes after setting it (`{member}`, written at frontend/{written})"
+        f"the URL reads a member that the program writes elsewhere (`{member}`, written at frontend/{written})"
     ) in problem.message
 
 
@@ -7785,31 +7785,31 @@ def _exporting(body: str, use: str = _LOADED) -> dict[str, str]:
 CHANGED_CLIENTS = {
     "member": (
         {"app/use.js": _HTTP + 'http.get = fake;\nhttp.get("/api/x");\n'},
-        "the program writes it after setting it",
+        "the program writes it elsewhere",
         "`http.get`, written at frontend/app/use.js:2",
     ),
     "binding": (
         {
             "app/use.js": 'let { requestJson } = require("../lib/requestJson.js");\nrequestJson = fake;\nrequestJson("/x");\n'
         },
-        "the program writes it after setting it",
+        "the program writes it elsewhere",
         "`requestJson = fake`, written at frontend/app/use.js:2",
     ),
     "holder": (
         {"app/use.js": 'let c = require("../lib/requestJson.js");\nc = fake;\nc.requestJson("/x");\n'},
-        "the program writes it after setting it",
+        "the program writes it elsewhere",
         "`c = fake`, written at frontend/app/use.js:2",
     ),
     "set-to-void": (
         _exporting("exports.f = requestJson;\nexports.f = void 0;\n"),
-        "the program writes it after setting it",
+        "the program writes it elsewhere",
         "`exports.f = void 0`, written at frontend/lib/api.js:3",
     ),
     "written-twice-taken-apart": (
         _exporting(
             "exports.f = requestJson;\nexports.f = () => {};\n", 'const { f } = require("../lib/api.js");\nf("/x");\n'
         ),
-        "the program writes it after setting it",
+        "the program writes it elsewhere",
         "`exports.f = () => {}`, written at frontend/lib/api.js:3",
     ),
     "under-a-condition": (
@@ -7824,7 +7824,7 @@ CHANGED_CLIENTS = {
     ),
     "by-another-file": (
         _exporting("exports.f = requestJson;\n", 'require("../lib/api.js").f = fake;\n' + _LOADED),
-        "the program writes it after setting it",
+        "the program writes it elsewhere",
         '`require("../lib/api.js").f`, written at frontend/app/use.js:1',
     ),
 }
@@ -7859,7 +7859,7 @@ def test_a_written_method_names_the_write(scan_tree, rest: str, member: str, lin
     scan = scan_tree({"app/use.js": _VERB + rest}, JS_FRONTEND)
     assert [c["method"] for c in scan.calls] == ["UNKNOWN"]
     [limitation] = scan.kinds("unresolved_http_method")
-    assert f"writes after setting it: `{member}`, written at frontend/app/use.js:{line})" in limitation.message
+    assert f"writes elsewhere: `{member}`, written at frontend/app/use.js:{line})" in limitation.message
 
 
 # One line reads a client several times. (the file, the line)
