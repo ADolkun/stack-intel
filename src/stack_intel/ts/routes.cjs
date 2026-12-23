@@ -3403,7 +3403,8 @@ class RoutesAnalyzer {
       if (!e || met.has(e)) return;
       met.add(e);
       if (ts.isFunctionLike(e)) {
-        found.add(e);
+        // `declare function` and an abstract method have nothing to read.
+        if (e.body) found.add(e);
         return;
       }
       const values = valuesOf(ts, e);
@@ -3435,8 +3436,8 @@ class RoutesAnalyzer {
         }
       }
     };
-    for (const src of this.sources) {
-      if (src.isTest || !MENTIONS_FETCH.test(src.sf.text)) continue;
+    await this.perFile(async (src) => {
+      if (src.isTest || !MENTIONS_FETCH.test(src.sf.text)) return;
       for (const write of this.fileFacts(src.sf).memberWrites) {
         if (write.member !== "fetch" || !(await this.isGlobalObject(write.object))) continue;
         const { at } = write;
@@ -3453,7 +3454,7 @@ class RoutesAnalyzer {
         const n = c && c.parent;
         if (n && ts.isBinaryExpression(n) && n.left === c.node && (await this.isUnshadowed(id))) await takeFunctions(n.right);
       }
-    }
+    });
     return found;
   }
 
@@ -3498,7 +3499,6 @@ class RoutesAnalyzer {
     this.inputAt.set(call, held);
     const ctx = this.newContext({ propFlow: true, record: false });
     const variants = (await this.evalExpr(url, new Map(), ctx, 0)).map((v) => compress(v.parts));
-    const addsNoPath = (part) => /^[?#&]/.test(part?.text ?? "");
     // Nothing is left to read where only a query is added to the input, or where the URL is one `same_origin_only` drops.
     const unsaid = (parts) => (held.has(parts[0]?.param) && (parts.length === 1 || addsNoPath(parts[1]))) || (known.spec.sameOriginOnly && isAbsoluteUrl(parts));
     const before = (parts) => parts.slice(0, Math.max(0, parts.findIndex((part) => held.has(part.param))));
@@ -3521,15 +3521,17 @@ class RoutesAnalyzer {
     const input = new Map([...replacements].map((fn) => [fn, new Set(fn.parameters)]));
     const queue = [...replacements];
     for (const fn of queue) {
-      for (const call of callsInside(this.ts, fn)) {
-        const helper = await this.calledFunction(call);
-        if (!helper || replacements.has(helper)) continue;
-        const known = input.get(helper) || new Set();
-        const added = (await this.inputParams(call, helper, input)).filter((param) => !known.has(param));
-        if (added.length === 0) continue;
-        input.set(helper, new Set([...known, ...added]));
-        queue.push(helper);
-      }
+      await this.guardedAt(fn, async () => {
+        for (const call of callsInside(this.ts, fn)) {
+          const helper = await this.calledFunction(call);
+          if (!helper || replacements.has(helper)) continue;
+          const known = input.get(helper) || new Set();
+          const added = (await this.inputParams(call, helper, input)).filter((param) => !known.has(param));
+          if (added.length === 0) continue;
+          input.set(helper, new Set([...known, ...added]));
+          queue.push(helper);
+        }
+      });
     }
     // A helper that anything else uses, or gives anything else, sends requests of its own.
     for (let settled = false; !settled; ) {
@@ -3543,7 +3545,7 @@ class RoutesAnalyzer {
           }
           return true;
         };
-        if (await this.isOnlyCalled(fn, passes)) continue;
+        if (await this.guardedAt(fn, () => this.isOnlyCalled(fn, passes))) continue;
         input.delete(fn);
         settled = false;
       }
@@ -8139,16 +8141,21 @@ class RoutesAnalyzer {
       return false;
     };
     for (const [host, entry] of [...round.changed.refused]) {
-      const fn = this.replacements.has(host) ? host : this.replacementAround(host);
-      if (!fn || !(await among(fn, round.passing))) continue;
-      round.changed.refused.delete(host);
-      if (!round.unproven.refused.has(host)) round.unproven.refused.set(host, { ...entry, why: "may change what is sent" });
+      await this.guardedAt(host, async () => {
+        const fn = this.replacements.has(host) ? host : this.replacementAround(host);
+        if (!fn || !(await among(fn, round.passing))) return;
+        round.changed.refused.delete(host);
+        if (!round.unproven.refused.has(host)) round.unproven.refused.set(host, { ...entry, why: "may change what is sent" });
+      });
     }
     for (const fn of this.replacements) {
       const src = this.sourceOf(fn);
-      // One called by its own name is a client of those calls.
-      if (!src || src.isTest || (await among(fn, round.asking)) || (await this.replacementIsCalled(fn.body))) continue;
-      this.refuseWrapper(round.unproven, fn, src, fn, "may change what is sent");
+      if (!src || src.isTest) continue;
+      await this.guarded(src, async () => {
+        // One called by its own name is a client of those calls.
+        if ((await among(fn, round.asking)) || (await this.replacementIsCalled(fn.body))) return;
+        this.refuseWrapper(round.unproven, fn, src, fn, "may change what is sent");
+      });
     }
   }
 

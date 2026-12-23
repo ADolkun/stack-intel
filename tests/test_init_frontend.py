@@ -1999,10 +1999,10 @@ _AXIOS = 'import axios from "axios";\nexport const http = axios.create({ baseURL
 _FETCH_APP = 'export const items = () => fetch("/items");\n'
 
 
-def _patched_repo(repo: Path, patch: str, api: str = _FETCH_APP) -> Path:
+def _patched_repo(repo: Path, patch: str, api: str = _FETCH_APP, file: str = "patch.js") -> Path:
     files = {
         "web/package.json": PACKAGE.replace('"react": "19"', '"react": "19", "axios": "1"'),
-        "web/src/patch.js": f"const orig = window.fetch;\n{patch}\nexport {{}};\n",
+        f"web/src/{file}": f"const orig = window.fetch;\n{patch}\nexport {{}};\n",
         "web/src/api.js": api,
     }
     return committed_repo(repo, {**BACKEND_FILES, **files})
@@ -2030,6 +2030,90 @@ def test_a_replaced_fetch_that_changes_its_request_stops_the_proposal(
     row = clients(_patched_repo(with_toolchain / "repo", patch))
     assert isinstance(row.finding, LeftOut), row.finding
     assert not why or any("in web/src/patch.js:" in line and line.endswith(why) for line in row.lines), row.lines
+
+
+def _overloaded(head: str, body: str = "return orig(input, init);") -> str:
+    signature = f"{head}(input: string): Promise<Response>;\n"
+    other = f"{head}(input: Request, init?: RequestInit): Promise<Response>;\n"
+    return f"{signature}{other}{head}(input: any, init?: any) {{ {body} }}\n"
+
+
+_PREFIXED = 'return orig("/proxy" + input, init);'
+_PASSING = _overloaded("function patched")
+_PASSING_METHOD = f"class P {{\n{_overloaded('go')}}}\n"
+# TypeScript, where what a name declares first may have no body: `init` reads what runs, and says nothing of a
+# function that is only declared.
+DECLARED_REPLACEMENTS = {
+    "overloads": f"{_PASSING}window.fetch = patched;",
+    "overloads-through-object-assign": f"{_PASSING}Object.assign(window, {{ fetch: patched }});",
+    "overloads-of-a-method": f"{_PASSING_METHOD}window.fetch = new P().go;",
+    "overloads-of-a-bound-method": f"{_PASSING_METHOD}const p = new P();\nwindow.fetch = p.go.bind(p);",
+    "declared-function": "declare function patched(input: string): Promise<Response>;\nwindow.fetch = patched;",
+    "abstract-method": (
+        "abstract class P {\n  abstract go(input: string): Promise<Response>;\n  wire() { window.fetch = this.go; }\n}"
+    ),
+    "method-of-a-declared-class": (
+        "declare class P { go(input: string): Promise<Response>; }\ndeclare const p: P;\nwindow.fetch = p.go;"
+    ),
+    "expression-body": "const patched = (input: any, init?: any) => orig(input, init);\nwindow.fetch = patched;",
+}
+DECLARED_REPLACEMENTS_THAT_CHANGE = {
+    "overloads": f"{_overloaded('function patched', _PREFIXED)}window.fetch = patched;",
+    "overloads-of-a-method": f"class P {{\n{_overloaded('go', _PREFIXED)}}}\nwindow.fetch = new P().go;",
+    "expression-body": (
+        'const patched = (input: any, init?: any) => orig("/proxy" + input, init);\nwindow.fetch = patched;'
+    ),
+}
+
+
+@pytest.mark.parametrize("patch", DECLARED_REPLACEMENTS.values(), ids=DECLARED_REPLACEMENTS)
+def test_a_replacement_declared_without_a_body_does_not_stop_the_scan(with_toolchain: Path, patch: str) -> None:
+    row = clients(_patched_repo(with_toolchain / "repo", patch, file="patch.ts"))
+    assert (row.finding, note_texts(row)) == (Proven((FETCH_CLIENT,)), ()), row.lines
+
+
+@pytest.mark.parametrize("patch", DECLARED_REPLACEMENTS_THAT_CHANGE.values(), ids=DECLARED_REPLACEMENTS_THAT_CHANGE)
+def test_the_body_of_an_overloaded_replacement_is_judged(with_toolchain: Path, patch: str) -> None:
+    row = clients(_patched_repo(with_toolchain / "repo", patch, file="patch.ts"))
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert any("in web/src/patch.ts:" in line and line.endswith(_URL) for line in row.lines), row.lines
+
+
+def test_a_helper_with_overloads_is_followed_from_a_replacement(with_toolchain: Path) -> None:
+    patch = f"{_overloaded('function send')}window.fetch = (input, init) => send(input, init);"
+    row = clients(_patched_repo(with_toolchain / "repo", patch, file="patch.ts"))
+    assert row.finding == Proven((FETCH_CLIENT,)), row.lines
+    [note] = note_texts(row)
+    assert note.startswith("web/src/patch.ts:")
+
+
+_OVERLOADS = (
+    "(url: string): Promise<Response>;\n{head}(url: string, init: RequestInit): Promise<Response>;\n"
+    "{head}(url: string, init?: RequestInit) {{ return fetch(url, init); }}\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("head", "tail"),
+    [
+        pytest.param("export function apiFetch", "", id="exported"),
+        pytest.param("export default function apiFetch", "", id="default export"),
+        pytest.param("function apiFetch", "export { apiFetch };\n", id="exported by name"),
+    ],
+)
+def test_an_overloaded_wrapper_is_a_call_client_with_the_implementations_init(
+    with_toolchain: Path, head: str, tail: str
+) -> None:
+    load = "apiFetch" if "default" in head else "{ apiFetch }"
+    use = f'import {load} from "./api";\nexport const a = () => apiFetch("/items");\n'
+    use += 'export const b = () => apiFetch("/items", { method: "POST" });\n'
+    api = head + _OVERLOADS.format(head=head) + tail
+    repo = committed_repo(
+        with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api, "src/use.ts": use})}
+    )
+    row = clients(repo)
+    assert row.finding == Proven((APIFETCH_CLIENT,)), row.lines
+    assert row.detail[0].endswith("2 calls, 2 match a route"), row.detail
 
 
 _BESIDE = {

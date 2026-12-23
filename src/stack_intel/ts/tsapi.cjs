@@ -660,9 +660,13 @@ class SymbolView {
     throw new Error(`SymbolView.declarations of ${this.name}: await declarationNodes() instead`);
   }
 
+  // Of an overloaded function or method the implementation comes first: it is what runs, so it is what a reader
+  // of "the declaration" means.
   async declarationNodes() {
     if (this.resolved === null) {
-      this.resolved = await Promise.all(this.symbol.declarations.map((handle) => handle.resolve()));
+      const nodes = await Promise.all(this.symbol.declarations.map((handle) => handle.resolve()));
+      const runs = nodes.find((node) => node.body && node.kind === nodes[0].kind);
+      this.resolved = runs && !nodes[0].body ? [runs, ...nodes.filter((node) => node !== runs)] : nodes;
     }
     return this.resolved;
   }

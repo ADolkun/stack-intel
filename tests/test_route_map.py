@@ -11332,3 +11332,54 @@ def test_a_same_origin_only_one_global_entry_sets_holds_for_the_global(scan_tree
     scan = scan_tree({"use.js": 'send("https://x.test/a");\nsend("/b");\n'}, replace(JS_FRONTEND, clients=clients))
     assert [render(c["urls"][0]) for c in scan.calls] == ["/b"]
     assert not scan.problems
+
+
+def _with_overloads(head: str, body: str) -> str:
+    return (
+        f"{head}(url: string): Promise<Response>;\n{head}(url: string, init: RequestInit): Promise<Response>;\n"
+        f"{head}(url: string, init?: RequestInit) {{ {body} }}\n"
+    )
+
+
+_PASSED_ON = "return fetch(url, init);"
+# Where a wrapper or what it passes to is overloaded: the signatures say nothing of what runs.
+OVERLOADED_WRAPPERS = {
+    "exported": {"lib/api.ts": _with_overloads("export function api", _PASSED_ON)},
+    "exported-by-name": {"lib/api.ts": _with_overloads("function api", _PASSED_ON) + "export { api };\n"},
+    "re-exported": {
+        "lib/api.ts": 'export * from "./impl";\n',
+        "lib/impl.ts": _with_overloads("export function api", _PASSED_ON),
+    },
+    "through-an-overloaded-helper": {
+        "lib/api.ts": (
+            _with_overloads("function send", _PASSED_ON)
+            + "export function api(url: string, init?: RequestInit) { return send(url, init); }\n"
+        )
+    },
+    "through-an-overloaded-method": {
+        "lib/api.ts": (
+            f"class Sender {{\n{_with_overloads('send', _PASSED_ON)}}}\nconst sender = new Sender();\n"
+            "export function api(url: string, init?: RequestInit) { return sender.send(url, init); }\n"
+        )
+    },
+}
+
+
+@pytest.mark.parametrize("files", OVERLOADED_WRAPPERS.values(), ids=OVERLOADED_WRAPPERS)
+def test_an_overloaded_wrapper_is_read_by_its_implementation(scan_tree, files: dict[str, str]) -> None:
+    use = 'import { api } from "./lib/api";\napi("/a");\napi("/a", { method: "PUT" });\n'
+    client = _shape_client("call", "lib/api.ts", "api", url_arg=0, init_arg=1)
+    scan = scan_tree(files | {"use.ts": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    rows = [(c["method"], render(c["urls"][0])) for c in scan.calls if c["file"] == "frontend/use.ts"]
+    assert rows == [("GET", "/a"), ("PUT", "/a")], scan.problems
+    assert not [p for p in scan.problems if p.file == "frontend/use.ts"], scan.problems
+
+
+def test_a_write_on_an_init_by_an_overloaded_function_is_seen(scan_tree) -> None:
+    source = (
+        "function force(init: RequestInit): void;\n"
+        'function force(init: any) {\n  init.method = "PUT";\n}\n'
+        'export function go() {\n  const init = {};\n  force(init);\n  return fetch("/a", init);\n}\n'
+    )
+    scan = scan_tree({"use.ts": source}, replace(JS_FRONTEND, clients=(FETCH_SPEC,)))
+    assert [(c["line"], c["method"]) for c in scan.calls] == [(8, "UNKNOWN")], scan.problems
