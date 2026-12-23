@@ -192,6 +192,14 @@ BUILT_CLIENTS = {
         "  return fetch(url, { headers: init?.headers });"
     ),
     "testedForced": '  if (init?.method === "DELETE") return fetch(url, { method: "PUT" });\n  return fetch(url, init);',
+    # The same through `async` helpers.
+    "putAsync": "  return fetch(url, await putLater(init));",
+    "putAsyncNew": "  return fetch(url, await newLater(init));",
+    "putAsyncWritten": "  const o = await writtenLater(init);\n  return fetch(url, o);",
+    "passAsync": "  return fetch(url, await authed(init));",
+    "passAsyncNamed": "  const options = await authed(init);\n  return fetch(url, options);",
+    "passAsyncAgain": "  init = await authed(init);\n  return fetch(url, init);",
+    "passAsyncMethod": "  return fetch(url, { ...init, method: await picked(init?.method) });",
     "getVerb": "  return http.get(url);",
     "unlessGiven": "  if (!init) return fetch(url);\n  return fetch(url, init);",
     # `arguments` handed on.
@@ -317,7 +325,21 @@ CLIENT_HEADS = {
     "passRemade": "const same = (o) => ({ method: o?.method, headers: o?.headers });\n",
 }
 CLIENT_HEADS |= dict.fromkeys(SPREAD_CLIENTS, SPREAD_HEAD)
-ASYNC_CLIENTS = ("probeCopy", "probeNew", "probeChecked", "probeHeld", "probeAssigned", *ASYNC_SPREADS)
+AUTHED = (
+    'const token = async () => "t";\n'
+    "async function authed(o = {}) {\n  return { ...o, headers: { ...o.headers, a: await token() } };\n}\n"
+)
+ASYNC_HEADS = {
+    "putAsync": 'const putLater = async (o) => ({ ...o, method: "PUT" });\n',
+    "putAsyncNew": 'const newLater = async (o) => ({ method: "PUT", headers: o?.headers });\n',
+    "putAsyncWritten": 'async function writtenLater(o = {}) {\n  o.method = "PUT";\n  return o;\n}\n',
+    "passAsync": AUTHED,
+    "passAsyncNamed": AUTHED,
+    "passAsyncAgain": AUTHED,
+    "passAsyncMethod": 'async function picked(m = "GET") {\n  return m.toUpperCase();\n}\n',
+}
+CLIENT_HEADS |= ASYNC_HEADS
+ASYNC_CLIENTS = ("probeCopy", "probeNew", "probeChecked", "probeHeld", "probeAssigned", *ASYNC_HEADS, *ASYNC_SPREADS)
 CLIENT_PARAMS = {"putParam": 'url, init = { method: "PUT" }', "putParamRest": "url, { skipAuth, ...rest } = {}"}
 DECLARED_DEFAULTS = {"putDeclared": "PUT", "putDeclaredCopy": "PUT"}
 
@@ -1020,6 +1042,10 @@ UNCHANGED = {
             "passSpreadChosen",
             "passSpreadOver",
             "passSpreadNested",
+            "passAsync",
+            "passAsyncNamed",
+            "passAsyncAgain",
+            "passAsyncMethod",
             "lowered",
             "fillEither",
             "fillIf",

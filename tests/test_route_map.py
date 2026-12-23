@@ -7439,6 +7439,7 @@ SAME_VALUE = {
     "asserted": "<any>{}",
     "satisfies": "{} satisfies unknown",
     "non-null": "({})!",
+    "awaited": "await {}",
     "branch": "globalThis.off ? null : {}",
     "fallback": "null ?? {}",
     "assigned": "(globalThis.last = {})",

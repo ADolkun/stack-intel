@@ -3586,7 +3586,7 @@ class RoutesAnalyzer {
   // makes of the init. `names.property` is the member of `k` the client reads, `names.named` the one the request reads.
   async writtenInit(expr, k, names, depth) {
     const ts = this.ts;
-    const e = unwrap(ts, expr);
+    const e = this.unawaited(expr);
     if (depth > MAX_COPY_HOPS) return null;
     if (this.givesNothing(e)) return { holders: [], sets: [this.droppedAt(e, true)] };
     const out = { holders: [], sets: [] };
@@ -3821,9 +3821,9 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const K = ts.SyntaxKind;
     const e = unwrap(ts, condition);
-    const holds = (x) => this.decides(x, k, property, spelled);
+    const truth = (x) => this.decides(x, k, property, spelled);
     if (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) {
-      const inner = await holds(e.operand);
+      const inner = await truth(e.operand);
       return inner === null ? null : !inner;
     }
     const callee = ts.isCallExpression(e) ? unwrap(ts, e.expression) : null;
@@ -3837,7 +3837,7 @@ class RoutesAnalyzer {
     }
     const op = ts.isBinaryExpression(e) ? e.operatorToken.kind : null;
     if (op === K.AmpersandAmpersandToken || op === K.BarBarToken) {
-      const sides = [await holds(e.left), await holds(e.right)];
+      const sides = [await truth(e.left), await truth(e.right)];
       // `&&` fails on either side and `||` holds on either.
       const decisive = op === K.BarBarToken;
       if (sides.includes(decisive)) return decisive;
@@ -4145,7 +4145,7 @@ class RoutesAnalyzer {
   // initUses, for `k` itself, a copy of it, or a branch of either; null when it is not made from `k`.
   async initCopy(expr, k, property, depth = 0, seen = new Set()) {
     const ts = this.ts;
-    const e = unwrap(ts, expr);
+    const e = this.unawaited(expr);
     const same = (holders = []) => ({ holders, sets: [] });
     if (depth > MAX_COPY_HOPS) return null;
     const choices = choicesOf(ts, e);
@@ -4209,6 +4209,13 @@ class RoutesAnalyzer {
     if (!(await this.memberWrites.holdersOf(e)).includes(k)) return null;
     // `{ i: flag && init }.i` is the init only where the flag holds.
     return (await this.mayBeOther(e, k)) ? { holders: [], sets: [{ ...this.droppedAt(e, true), may: true }] } : same();
+  }
+
+  // `expr` without the `await`s around it: an `async` helper gives its caller what it returns.
+  unawaited(expr) {
+    let e = unwrap(this.ts, expr);
+    while (this.ts.isAwaitExpression(e)) e = unwrap(this.ts, e.expression);
+    return e;
   }
 
   // The entries of a literal in order: { at, spread } or { at, prop }.
@@ -4381,8 +4388,7 @@ class RoutesAnalyzer {
   // The one constant method the object a spread gives names; null when it has none.
   async spreadMethod(expr, property, env = new Map(), depth = 0) {
     const ts = this.ts;
-    let e = unwrap(ts, expr);
-    while (ts.isAwaitExpression(e)) e = unwrap(ts, e.expression);
+    const e = this.unawaited(expr);
     const helper = ts.isCallExpression(e) && depth < MAX_COPY_HOPS ? await this.oneReturn(e) : null;
     if (helper) return this.spreadMethod(helper.returned, property, this.bindParams(helper.fn, e.arguments, env), depth + 1);
     const found = await this.objectLiteralOf(e, env, 0);
@@ -4521,6 +4527,7 @@ class RoutesAnalyzer {
     const own = await given(e);
     if (own !== undefined) return own;
     const kept = (x) => this.keptMethod(x, given, depth + 1);
+    if (ts.isAwaitExpression(e)) return kept(e.expression);
     if (ts.isBinaryExpression(e) && [K.BarBarToken, K.QuestionQuestionToken].includes(e.operatorToken.kind)) {
       const left = await kept(e.left);
       return left === undefined ? undefined : left || e.right;
