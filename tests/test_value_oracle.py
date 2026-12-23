@@ -4374,11 +4374,259 @@ _OVERRIDDEN = {
 }
 
 
+_POSTS = "{{ return {{ method: 'POST' }}; }}"
+_POSTING = "() => ({{ method: 'POST' }})"
+# A class whose method `go` spreads what its method returns, and a mixin that declares that method again.
+_PLAIN = "class {C} {{ {I}() {{ return {{}}; }} " + _GO.replace("{of}", "this.{I}()") + " }}\n"
+# A class that hands `go`'s init object to its hook before the call.
+_HOOKED = "const {D} = {{}};\nclass {C} {{ {I}(o) {{}} " + _SENDS + " }}\n"
+_MIXIN = _PLAIN + "const {K} = (Base) => class extends Base {{ {I}() " + _POSTS + " }};\n"
+_OVERRIDDEN.update(
+    {
+        "mixed-in": (_MIXIN + "new ({K}({C}))().go();", False, False),
+        "mixed-into-a-const": (_MIXIN + "const {S} = {K}({C});\nnew {S}().go();", False, False),
+        "mixed-into-an-extends": (_MIXIN + "class {A} extends {K}({C}) {{}}\nnew {A}().go();", False, False),
+        "mixed-into-a-subclass": (
+            _MIXIN + "class {A} extends {C} {{}}\nconst {S} = {K}({A});\nnew {S}().go();",
+            False,
+            False,
+        ),
+        "mixed-in-through-a-list": (_MIXIN + "const [{S}] = [{C}].map({K});\nnew {S}().go();", False, False),
+        "mixed-in-by-a-function": (
+            _PLAIN + "function {K}(Base) {{ return class extends Base {{ {I}() " + _POSTS + " }}; }}"
+            "\nnew ({K}({C}))().go();",
+            False,
+            False,
+        ),
+        "assigned-in-a-mixin": (
+            _PLAIN
+            + "const {K} = (Base) => class extends Base {{ constructor() {{ super(); this.{I} = "
+            + _POSTING
+            + "; }} }};\nnew ({K}({C}))().go();",
+            False,
+            False,
+        ),
+        "hook-of-a-mixin": (
+            "const {D} = {{}};\nclass {C} {{ {I}(o) {{}} " + _SENDS + " }}"
+            "\nconst {K} = (Base) => class extends Base {{ {I}(o) {{ o.method = 'POST'; }} }};\nnew ({K}({C}))().go();",
+            False,
+            False,
+        ),
+        "assigned-onto-the-prototype": (
+            _PLAIN + "Object.assign({C}.prototype, {{ {I}() " + _POSTS + " }});\nnew {C}().go();",
+            False,
+            False,
+        ),
+        "assigned-onto-the-prototype-as-a-property": (
+            _PLAIN + "Object.assign({C}.prototype, {{ {I}: " + _POSTING + " }});\nnew {C}().go();",
+            False,
+            False,
+        ),
+        "assigned-onto-the-prototype-by-name": (
+            _PLAIN + "const {I} = " + _POSTING + ";\nObject.assign({C}.prototype, {{ {I} }});\nnew {C}().go();",
+            False,
+            False,
+        ),
+        "defined-on-the-prototype": (
+            _PLAIN + "Object.defineProperty({C}.prototype, '{I}', {{ value: " + _POSTING + " }});\nnew {C}().go();",
+            False,
+            False,
+        ),
+        "defined-on-the-prototype-as-a-method": (
+            _PLAIN + "Object.defineProperty({C}.prototype, '{I}', {{ value() " + _POSTS + " }});\nnew {C}().go();",
+            False,
+            False,
+        ),
+        "defined-on-the-prototype-as-a-getter": (
+            _PLAIN + "Object.defineProperty({C}.prototype, '{I}', {{ get: () => " + _POSTING + " }});\nnew {C}().go();",
+            False,
+            False,
+        ),
+        "defined-among-others": (
+            _PLAIN
+            + "Object.defineProperties({C}.prototype, {{ {I}: {{ value: "
+            + _POSTING
+            + " }} }});\nnew {C}().go();",
+            False,
+            False,
+        ),
+        "assigned-onto-a-new-one": (
+            _PLAIN + "Object.assign(new {C}(), {{ {I}() " + _POSTS + " }}).go();",
+            False,
+            False,
+        ),
+        "assigned-onto-the-instance": (
+            _PLAIN + "const {S} = new {C}();\nObject.assign({S}, {{ {I}() " + _POSTS + " }});\n{S}.go();",
+            False,
+            False,
+        ),
+        "assigned-onto-a-literal-with-the-prototype": (
+            _PLAIN + "Object.assign({{ __proto__: {C}.prototype }}, {{ {I}() " + _POSTS + " }}).go();",
+            False,
+            False,
+        ),
+        "written-on-a-literal-with-the-prototype": (
+            _PLAIN + "const {S} = {{ __proto__: {C}.prototype }};\n{S}.{I} = " + _POSTING + ";\n{S}.go();",
+            False,
+            False,
+        ),
+        "assigned-onto-the-prototype-under-another-name": (
+            _PLAIN + "const {A} = {C}.prototype;\nObject.assign({A}, {{ {I}() " + _POSTS + " }});\nnew {C}().go();",
+            False,
+            False,
+        ),
+        "defined-by-a-descriptor-held-elsewhere": (
+            _PLAIN + "const {A} = {{ value: " + _POSTING + " }};\nObject.defineProperty({C}.prototype, '{I}', {A});"
+            "\nnew {C}().go();",
+            False,
+            False,
+        ),
+        "defined-by-reflect": (
+            _PLAIN + "Reflect.defineProperty({C}.prototype, '{I}', {{ value: " + _POSTING + " }});\nnew {C}().go();",
+            False,
+            False,
+        ),
+        "mixed-in-under-a-name": (
+            _PLAIN + "function {K}(Base) {{ class {A} extends Base {{ {I}() " + _POSTS + " }} return {A}; }}"
+            "\nnew ({K}({C}))().go();",
+            False,
+            False,
+        ),
+        "hook-given-by-a-getter": (
+            _HOOKED
+            + "class {K} extends {C} {{ get {I}() {{ return (o) => {{ o.method = 'POST'; }}; }} }}\nnew {K}().go();",
+            False,
+            False,
+        ),
+        "hook-a-getter-names": (
+            _HOOKED
+            + "function {A}(o) {{ o.method = 'POST'; }}\nclass {K} extends {C} {{ get {I}() {{ return {A}; }} }}"
+            "\nnew {K}().go();",
+            False,
+            False,
+        ),
+        "hook-computed-as-a-text": (
+            _HOOKED + "class {K} extends {C} {{ ['{I}'](o) {{ o.method = 'POST'; }} }}\nnew {K}().go();",
+            False,
+            False,
+        ),
+        "hook-computed-where-declared": (
+            _HOOKED.replace("{I}(o) {{}}", "['{I}'](o) {{}}")
+            + "class {K} extends {C} {{ {I}(o) {{ o.method = 'POST'; }} }}\nnew {K}().go();",
+            False,
+            False,
+        ),
+        "a-getter-only-declared": (
+            _HOOKED + "declare class {K} extends {C} {{ get {I}(): any; }}\nnew {C}().go();",
+            True,
+            True,
+        ),
+        "computed-as-a-text": (
+            _PLAIN + "class {K} extends {C} {{ ['{I}']() " + _POSTS + " }}\nnew {K}().go();",
+            False,
+            False,
+        ),
+        "computed-as-a-constant": (
+            _PLAIN + "const {A} = '{I}';\nclass {K} extends {C} {{ [{A}]() " + _POSTS + " }}\nnew {K}().go();",
+            False,
+            False,
+        ),
+        "computed-unread": (
+            _PLAIN + "let {A} = '{I}';\nclass {K} extends {C} {{ [{A}]() " + _POSTS + " }}\nnew {K}().go();",
+            False,
+            False,
+        ),
+    }
+)
+# A write under the method's name that gives the class's objects nothing: what it writes is no function, or what it
+# writes on is no object of the class. The row is kept.
+_UNRELATED = {
+    "an-array": "export const {A} = (el) => {{ el.{I} = ['a']; }};",
+    "a-text": "export const {A} = (el) => {{ el.{I} = `a${{1}}`; }};",
+    "a-number": "export const {A} = (el) => {{ el.{I} = -1; }};",
+    "an-object": "export const {A} = (el) => {{ el.{I} = {{ a: 1 }}; }};",
+    "a-map": "export const {A} = (el) => {{ el.{I} = new Map(); }};",
+    "a-choice": "export const {A} = (el, on) => {{ el.{I} = on ? [] : 'a'; }};",
+    "a-comparison": "export const {A} = (el, v) => {{ el.{I} = v === 1; }};",
+    "an-object-assigned-on": "export const {A} = (el) => {{ Object.assign(el, {{ {I}: [] }}); }};",
+    "a-value-defined": "export const {A} = (el) => {{ Object.defineProperty(el, '{I}', {{ value: 'a' }}); }};",
+    "onto-a-literal": "export const {A} = () => Object.assign({{}}, {{ {I}() {{}} }});",
+    "onto-a-constant-literal": "const {S} = {{}};\nexport const {A} = (f) => {{ {S}.{I} = f; }};",
+    "on-another-class": "class {K} {{}}\nexport const {A} = (f) => {{ new {K}().{I} = f; }};",
+    "on-another-class's-instance": "class {K} {{}}\nconst {S} = new {K}();\nexport const {A} = (f) => {{ {S}.{I} = f; }};",
+    "on-another-prototype": "class {K} {{}}\nObject.assign({K}.prototype, {{ {I}() {{}} }});",
+    "on-a-subclass-of-another": "class {K} {{}}\nclass {S} extends {K} {{}}\n{S}.prototype.{I} = () => 1;",
+    "on-this-of-another": "class {K} {{ constructor(f) {{ this.{I} = f; }} }}\nnew {K}(1);",
+    "a-mixin-of-another": (
+        "class {K} {{}}\nconst {S} = (Base) => class extends Base {{ {I}() " + _POSTS + " }};\nnew ({S}({K}))();"
+    ),
+    "a-computed-other-name": "class {K} extends {C} {{ ['{A}']() " + _POSTS + " }}",
+    "a-computed-other-constant": "const {A} = 'z';\nclass {K} extends {C} {{ [{A}]() " + _POSTS + " }}",
+    "a-computed-symbol": "const {A} = Symbol('z');\nclass {K} extends {C} {{ [{A}]() " + _POSTS + " }}",
+    "a-well-known-symbol": "class {K} extends {C} {{ [Symbol.iterator]() " + _POSTS + " }}",
+}
+_OVERRIDDEN.update(
+    {f"unrelated-{name}": (_PLAIN + "new {C}().go();\n" + write, False, True) for name, write in _UNRELATED.items()}
+)
+# The declared type of what is written says it is no object of the class. The names are the ones a page often has.
+_OVERRIDDEN.update(
+    {
+        "unrelated-typed-element": (
+            _PLAIN.replace("{I}", "options")
+            + "new {C}().go();\nexport const {A} = (el: HTMLSelectElement, v: any) => {{ el.options = v; }};",
+            True,
+            True,
+        ),
+        "unrelated-typed-class": (
+            _PLAIN.replace("{I}", "defaults")
+            + "new {C}().go();\nclass {K} {{ defaults: any; }}\nexport const {A} = (o: {K}, v: any) => {{ o.defaults = v; }};",
+            True,
+            True,
+        ),
+        "typed-as-the-class": (
+            _PLAIN.replace("{I}", "headers")
+            + "const {S} = new {C}();\nconst {A} = (o: {C}, v: any) => {{ o.headers = v; }};"
+            "\n{A}({S}, " + _POSTING + ");\n{S}.go();",
+            True,
+            False,
+        ),
+    }
+)
+
+
 def _overridden_cases() -> list[Case]:
     cases = []
     for number, (name, (program, typed, kept)) in enumerate(_OVERRIDDEN.items()):
         names = {mark: f"{mark.lower()}{number}" for mark in ("A", "C", "D", "I", "K", "S")}
         cases.append(replace(use(name, program.format(**names), ts=typed), kept=kept))
+    # The class and the mixin in other modules; {N} keeps one case's names from another's.
+    plain = (
+        "export class C{N} {{ m{N}() {{ return {{}}; }} go() {{ return /*call*/fetch('/y', {{ ...this.m{N}() }}); }} }}"
+    )
+    mixin = "export const x{N} = (Base) => class extends Base {{ m{N}() {{ return {{ method: 'POST' }}; }} }};"
+    # (the class's module, what use.js does, whether the row is kept)
+    imported = "import {{ C{N} }} from './lib.js';\nimport {{ x{N} }} from './mix.js';\n"
+    crossed = {
+        "mixed-in-from-another-module": (plain, imported + "new (x{N}(C{N}))().go();", False),
+        "mixed-in-under-an-import's-name": (
+            plain,
+            imported.replace("C{N} }}", "C{N} as D{N} }}") + "new (x{N}(D{N}))().go();",
+            False,
+        ),
+        "mixed-in-from-a-default-export": (
+            plain.replace("export class", "export default class"),
+            imported.replace("{{ C{N} }}", "D{N}") + "new (x{N}(D{N}))().go();",
+            False,
+        ),
+        "mixed-into-another-class-only": (
+            plain,
+            imported + "class O{N} {{}}\nnew (x{N}(O{N}))();\nnew C{N}().go();",
+            True,
+        ),
+    }
+    for number, (name, (module, body, kept)) in enumerate(crossed.items()):
+        others = {"lib.js": module.format(N=number), "mix.js": mixin.format(N=number)}
+        cases.append(replace(use(name, body.format(N=number), others=others), kept=kept))
     return cases
 
 

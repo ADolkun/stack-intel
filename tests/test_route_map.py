@@ -4510,6 +4510,54 @@ def test_a_file_of_hand_ons_of_an_instance_member_is_read_once(
     )
 
 
+@pytest.mark.scaling
+def test_the_writes_under_a_method_name_are_read_once(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    frontend = replace(JS_FRONTEND, clients=(FETCH_SPEC,))
+
+    def written(name: str, member: str) -> Path:
+        body = "".join(
+            f"export class C{i} {{ get() {{ return {{}}; }} go() {{ return fetch('/a', {{ ...this.get() }}); }} }}\n"
+            f"export function w{i}(x, v) {{ x.{member} = v; }}\n"
+            for i in range(1500)
+        )
+        write_tree(tmp_path / name, {"use.js": body})
+        return tmp_path / name
+
+    def scan(repo: Path) -> None:
+        result = route_map.scan_frontend(repo, frontend, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert len(result.calls) == 1500, result.problems[:3]
+
+    # Every write may be on an object of any of the classes, against writes under a name no class has.
+    assert_child_costs_like(written("hard", "get"), written("easy", "other"), scan, max_ratio=2.5)
+
+
+@pytest.mark.scaling
+def test_the_classes_a_mixin_is_handed_are_found_in_one_pass(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    frontend = replace(JS_FRONTEND, clients=(FETCH_SPEC,))
+
+    def written(name: str, member: str) -> Path:
+        body = f"export const mix = (B) => class extends B {{ {member}() {{ return {{}}; }} }};\n" + "".join(
+            f"export class C{i} {{ get() {{ return {{}}; }} go() {{ return fetch('/a', {{ ...this.get() }}); }} }}\n"
+            f"export const m{i} = mix(C{i});\n"
+            for i in range(1500)
+        )
+        write_tree(tmp_path / name, {"use.js": body})
+        return tmp_path / name
+
+    def scan(repo: Path) -> None:
+        result = route_map.scan_frontend(repo, frontend, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert len(result.calls) == 1500, result.problems[:3]
+
+    # The mixin declares the method the classes call, against one they do not.
+    assert_child_costs_like(written("hard", "get"), written("easy", "other"), scan, max_ratio=2.5)
+
+
 # A helper's own default init, as a default of the client's own: (module, methods for a GET, a POST and a PUT caller).
 _DEFAULTING = "const send = (url, options = { method: 'PUT' }) => fetch(url, options);\n"
 _AWAITING_DEFAULT = (
@@ -11661,6 +11709,18 @@ def _assert_method_rows(scan: Scan, rows: list[str]) -> None:
 )
 def test_a_method_passed_on_is_the_callers_up_to_the_bound(scan_tree, body: str, rows: list[str]) -> None:
     _assert_method_rows(scan_tree(*_client_of_kind("call", body)), rows)
+
+
+@pytest.mark.parametrize(
+    "write",
+    ["", "el.json = ['a'];", "Object.assign(el, { json: 'a' });", "el.json = {};"],
+    ids=["no-write", "a-list", "a-text-assigned-on", "an-object"],
+)
+def test_a_client_helper_is_followed_past_a_write_that_gives_no_function(scan_tree, write: str) -> None:
+    body = "    return fetch(url, this.json(init));\n  }\n  json(b) {\n    return { method: 'POST', body: b };\n"
+    files, config = _client_of_kind("method", body)
+    files["other.js"] = f"export const f = (el) => {{ {write} }};\n"
+    _assert_method_rows(scan_tree(files, config), NOT_READ_ROWS)
 
 
 KIND_BODIES = {
