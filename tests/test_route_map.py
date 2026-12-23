@@ -2062,6 +2062,33 @@ def test_what_a_fetch_replacement_requests_itself_is_a_call(patched_fetch: Scan)
     assert [p.message for p in patched_fetch.problems if p.file == "frontend/app/side.ts"] == []
 
 
+# Two clients of one maker, and what else uses the maker: the inner request is quiet only where every use of the maker
+# is a configured client, since it is the only sign of a call of any other.
+_MAKER = "export function make(base) {\n  return (url, init) => fetch(base + url, init);\n}\n"
+MADE_TWICE = {
+    "both-configured": (("users", "orders"), "", []),
+    "one-configured": (("users",), "", ["url_not_static"]),
+    "made-elsewhere": (("users", "orders"), 'import { make } from "./made";\nmake("/x")("/c");\n', ["url_not_static"]),
+    "handed-on": (("users", "orders"), 'import { make } from "./made";\nexport const factories = [make];\n', ["url_not_static"]),
+}
+
+
+@pytest.mark.parametrize("case", MADE_TWICE)
+def test_a_maker_of_more_than_its_configured_clients_keeps_the_inner_diagnostic(scan_tree, case: str) -> None:
+    configured, other, reasons = MADE_TWICE[case]
+    clients = (FETCH_SPEC, *(ClientSpec(kind="call", module="frontend/lib/made.js", export=name, url_arg=0, init_arg=1) for name in configured))
+    tree = {
+        "lib/made.js": _MAKER + 'export const users = make("/users");\nexport const orders = make("/orders");\n',
+        "lib/other.js": other or "export {};\n",
+        "app/use.js": 'import { users, orders } from "../lib/made";\nusers("/a");\norders("/b");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=clients))
+    rows = [render(u) for c in scan.calls if c["file"] == "frontend/app/use.js" for u in c["urls"]]
+    assert rows == [f"/{name}/{'a' if name == 'users' else 'b'}" for name in configured]
+    said = [p.message for p in scan.problems if p.is_diagnostic and p.file == "frontend/lib/made.js"]
+    assert [any(f"({reason})" in message for reason in reasons) for message in said] == [True] * len(reasons), said
+
+
 # axios as ordinary code spells a request with it: a row, a diagnostic, or nothing where nothing is requested.
 AXIOS_USES = {
     'axios.postForm("/api/a", {});': ([("POST", "/api/a")], ""),

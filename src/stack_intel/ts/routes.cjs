@@ -314,7 +314,7 @@ class RoutesAnalyzer {
     this.openClientNames = new Set(); // clientNames that no private method client alone accounts for
     this.forwarders = new Map(); // private method -> its call sites, or null
     this.fieldProofs = new Map(); // field declaration -> provenField result
-    this.valueUseCache = new Map(); // class declaration -> valueUses
+    this.valueUseCache = new Map(); // class or function declaration -> valueUses
     this.topValues = null; // name -> the top-level declarations that give it a value, built on first use
     this.sharedNames = new Map(); // name -> sharedDecls
     this.variableValues = new Map(); // declaration -> variableValue
@@ -682,7 +682,8 @@ class RoutesAnalyzer {
     maker.fn.parameters.forEach((p, i) => {
       if (!spread && i >= call.arguments.length && !p.initializer && !p.dotDotDotToken) args.get(p).unset = true;
     });
-    return { fn: made, args };
+    // A function written where it is called is used there and nowhere else.
+    return { fn: made, args, maker: ts.isFunctionLike(callee) ? null : maker.fn };
   }
 
   clientFunction(decl) {
@@ -3463,9 +3464,7 @@ class RoutesAnalyzer {
       const owner = this.clientByDecl.get(p);
       if (owner) owners.push({ owner, decl: p, params: new Set(this.urlParams(p, owner)) });
       // A client written as a call has its function in its maker.
-      for (const [decl, made] of this.madeClients) {
-        if (made.fn === p && decl !== p) owners.push({ owner: this.clientByDecl.get(decl), decl, params: new Set(this.urlParams(decl, this.clientByDecl.get(decl))) });
-      }
+      for (const decl of await this.madeClientsOf(p)) owners.push({ owner: this.clientByDecl.get(decl), decl, params: new Set(this.urlParams(decl, this.clientByDecl.get(decl))) });
     }
     if (owners.length === 0) return false;
     const url = await this.requestUrl(call, spec, verb);
@@ -3488,6 +3487,30 @@ class RoutesAnalyzer {
       if (await this.sameRequestInit(call, spec, verb, owner, decl, param)) return true;
     }
     return false;
+  }
+
+  // The configured clients written as a call whose function `fn` is, so that what it requests is read where they are
+  // called. A maker that anything else uses also makes what no config names, and then none.
+  async madeClientsOf(fn) {
+    if (!this.ts.isFunctionLike(fn)) return [];
+    const makes = async (call) => this.madeClients.has(parentThroughTransparent(this.ts, call).parent);
+    const found = [];
+    for (const [decl, made] of this.madeClients) {
+      if (made.fn === fn && decl !== fn && (!made.maker || (await this.isOnlyCalled(made.maker, makes)))) found.push(decl);
+    }
+    return found;
+  }
+
+  // Whether the function `fn` is only ever called, and `accepts` each of its calls.
+  async isOnlyCalled(fn, accepts) {
+    const ts = this.ts;
+    const decl = ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) ? parentThroughTransparent(ts, fn).parent : fn;
+    if (!decl.name || !ts.isIdentifier(decl.name)) return false;
+    for (const use of await this.valueUses(decl)) {
+      const { node, parent } = parentThroughTransparent(ts, use);
+      if (!ts.isCallExpression(parent) || parent.expression !== node || !(await accepts(parent))) return false;
+    }
+    return true;
   }
 
   // { param, path, prefix } where `url`, as requestUrl gives it, is a parameter or a property of one after the text
@@ -7085,7 +7108,8 @@ class RoutesAnalyzer {
     return null;
   }
 
-  // The non-test nodes that use the class `cls` as a value, found by its name and the names it is aliased to.
+  // The non-test nodes that use the class or function `cls` declares as a value, found by its name and the names it is
+  // aliased to.
   async valueUses(cls) {
     let uses = this.valueUseCache.get(cls);
     if (uses) return uses;
