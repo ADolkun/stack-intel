@@ -3062,6 +3062,49 @@ def test_a_client_under_that_two_clients_name_has_the_base_path_one_of_them_sets
     assert _asked(scan.problems) == {"api": "/api/admin"}
 
 
+_OVER = 'export const api = (u) => http.get("/v1" + u);\n'
+_BASED = '.create({ baseURL: "/api" });\n'
+# What gives the axios instance `http` under the client `api`.
+INSTANCES_UNDER = {
+    "a default import": {"lib/api.js": f"{_AXIOS}const http = axios{_BASED}"},
+    "a namespace import": {"lib/api.js": f'import * as axios from "axios";\nconst http = axios{_BASED}'},
+    "a namespace's default": {"lib/api.js": f'import * as ns from "axios";\nconst http = ns.default{_BASED}'},
+    "a require": {"lib/api.js": f'const http = require("axios"){_BASED}'},
+    "a require's default": {"lib/api.js": f'const http = require("axios").default{_BASED}'},
+    "a default held in a const": {"lib/api.js": f'const axios = require("axios").default;\nconst http = axios{_BASED}'},
+    "a default destructured": {
+        "lib/api.js": f'const {{ default: axios }} = require("axios");\nconst http = axios{_BASED}'
+    },
+    "one made from it": {
+        "lib/api.js": f"{_AXIOS}const base = axios{_BASED}const http = base.create({{ timeout: 1 }});\n"
+    },
+    "an exports member": {
+        "lib/http.js": f'exports.http = require("axios"){_BASED}',
+        "lib/api.js": 'import { http } from "./http.js";\n',
+    },
+    "a default export": {
+        "lib/http.js": f"{_AXIOS}export default axios{_BASED}",
+        "lib/api.js": 'import http from "./http.js";\n',
+    },
+    "a whole module.exports": {
+        "lib/http.js": f'module.exports = require("axios"){_BASED}',
+        "lib/api.js": 'const http = require("./http.js");\n',
+    },
+}
+
+
+@pytest.mark.parametrize("name", INSTANCES_UNDER)
+def test_the_base_url_of_an_instance_is_read_however_it_was_made(scan_tree, name: str) -> None:
+    files = INSTANCES_UNDER[name]
+    tree = files | {
+        "lib/api.js": files["lib/api.js"] + _OVER,
+        "use.js": 'import { api } from "./lib/api.js";\napi("/a");\n',
+    }
+    tree |= {"package.json": '{"dependencies":{"axios":"1"}}\n'}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, _under_client("api"))))
+    assert _asked(scan.problems) == {"api": "/api/v1"}
+
+
 def test_the_default_frontend_walk_covers_only_git_visible_files(tmp_path: Path, typescript_toolchain) -> None:
     call_in = 'import { apiFetch } from "../lib/api";\nexport const go = () => apiFetch("/x");\n'
     write_tree(tmp_path, base_tree(**{"app/seen.ts": call_in, "generated/hidden.ts": call_in}))
@@ -10592,6 +10635,16 @@ PACKAGE_MADE = {
         {"lib/http.js": 'const axios = require("axios");\nconst api = axios.create();\nmodule.exports = { api };\n'},
     ),
     "exports-member": ("api", {"lib/http.js": 'exports.api = require("axios").create();\n'}),
+    "required-default": ("api", {"lib/http.js": 'exports.api = require("axios").default.create();\n'}),
+    "required-default-held": (
+        "api",
+        {"lib/http.js": 'const axios = require("axios").default;\nexport const api = axios.create();\n'},
+    ),
+    "namespace": ("api", {"lib/http.js": 'import * as axios from "axios";\nexport const api = axios.create();\n'}),
+    "namespace-default": (
+        "api",
+        {"lib/http.js": 'import * as ky from "ky";\nexport const api = ky.default.extend({});\n'},
+    ),
 }
 
 

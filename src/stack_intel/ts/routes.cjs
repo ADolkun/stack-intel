@@ -558,28 +558,18 @@ class RoutesAnalyzer {
     return everyWay(ways) || PATH_NOT_KNOWN;
   }
 
-  // What axios puts before the URL of a request of `expr`, which is axios itself or what its `create` made, also
-  // through the consts and default exports that hold it; null where it is neither.
-  async axiosPath(expr, met = new Set()) {
-    const ts = this.ts;
-    const e = unwrap(ts, expr);
-    if (met.has(e)) return null;
-    met.add(e);
-    if (ts.isIdentifier(e)) {
-      const own = await this.rawDeclOf(e);
-      const taken = own && this.packageTaken(own);
-      if (taken?.from === "axios" && taken.exported === "default") return this.axiosDefaultPath();
-      const d = (await this.declsOf(e))[0];
-      if (!d) return null;
-      if (ts.isExportAssignment(d)) return this.axiosPath(d.expression, met);
-      return this.isConstDeclaration(d) && ts.isIdentifier(d.name) && d.initializer ? this.axiosPath(d.initializer, met) : null;
+  // What axios puts before the URL of a request of `expr`, which is axios itself or what its `create` made; null where
+  // it is neither.
+  async axiosPath(expr) {
+    const origin = await this.instanceOrigin(expr);
+    if (origin?.from !== "axios") return null;
+    let path = this.axiosDefaultPath();
+    for (const call of origin.made) {
+      if (unwrap(this.ts, call.expression).name.text !== "create") return null;
+      const [options] = call.arguments;
+      if (options && (await this.maySetBaseUrl(options))) path = await this.createdPath(options);
     }
-    const callee = ts.isCallExpression(e) ? unwrap(ts, e.expression) : null;
-    if (!callee || !ts.isPropertyAccessExpression(callee) || callee.name.text !== "create") return null;
-    const from = await this.axiosPath(callee.expression, met);
-    if (!from) return null;
-    const [options] = e.arguments;
-    return options && (await this.maySetBaseUrl(options)) ? this.createdPath(options) : from;
+    return path;
   }
 
   // axios, and what `create` makes with no `baseURL`, take the URL as it is, unless the program writes a `baseURL`.
@@ -3820,7 +3810,7 @@ class RoutesAnalyzer {
   async isPackageInstance(spec) {
     if (spec.package !== null) return URL_FIRST_PACKAGES.has(spec.package);
     const decls = [...this.clientByDecl].filter(([, each]) => each === spec).map(([decl]) => decl);
-    for (const decl of decls) if (!(await this.isFromPackage(this.instanceValue(decl)))) return false;
+    for (const decl of decls) if (!URL_FIRST_PACKAGES.has((await this.instanceOrigin(this.instanceValue(decl)))?.from)) return false;
     return decls.length > 0;
   }
 
@@ -3833,22 +3823,33 @@ class RoutesAnalyzer {
     return this.givenAt(decl)?.[1] ?? null;
   }
 
-  async isFromPackage(expr, met = new Set()) {
+  // What made the instance `expr` holds: { from, made }, the package and the `create` and `extend` calls on its
+  // default export, the first one first; null where no package did. Followed through the names that import or require
+  // it and the consts and exports that hold it.
+  async instanceOrigin(expr, met = new Set()) {
     const ts = this.ts;
     const e = expr && unwrap(ts, expr);
-    if (!e || met.has(e)) return false;
+    if (!e || met.has(e)) return null;
     met.add(e);
     if (ts.isCallExpression(e)) {
-      if (this.requiredModule(e) !== null) return URL_FIRST_PACKAGES.has(this.requiredModule(e));
+      const loaded = this.requiredModule(e);
+      if (loaded !== null) return { from: loaded, made: [] };
       const callee = unwrap(ts, e.expression);
-      return ts.isPropertyAccessExpression(callee) && ["create", "extend"].includes(callee.name.text) && (await this.isFromPackage(callee.expression, met));
+      if (!ts.isPropertyAccessExpression(callee) || !["create", "extend"].includes(callee.name.text)) return null;
+      const origin = await this.instanceOrigin(callee.expression, met);
+      return origin && { from: origin.from, made: [...origin.made, e] };
     }
-    if (!ts.isIdentifier(e)) return false;
-    const own = await this.checker.getSymbolAtLocation(e);
-    const imported = own && this.packageTaken((await own.declarationNodes())[0]);
-    if (imported && URL_FIRST_PACKAGES.has(imported.from)) return imported.exported === "default";
+    // `require("m").default`, and the `default` of a namespace
+    if (ts.isPropertyAccessExpression(e) && e.name.text === "default") {
+      const origin = await this.instanceOrigin(e.expression, met);
+      return origin?.made.length === 0 ? origin : null;
+    }
+    if (!ts.isIdentifier(e)) return null;
+    const own = await this.rawDeclOf(e);
+    const taken = own && this.packageTaken(own);
+    if (taken && URL_FIRST_PACKAGES.has(taken.from)) return ["default", "*"].includes(taken.exported) ? { from: taken.from, made: [] } : null;
     const decl = (await this.declsOf(e))[0];
-    return Boolean(decl) && (await this.isFromPackage(this.instanceValue(decl), met));
+    return decl ? this.instanceOrigin(this.instanceValue(decl), met) : null;
   }
 
   // An instance as a `call` client reads it, for that form; its rows stay an instance's.
@@ -4419,14 +4420,15 @@ class RoutesAnalyzer {
     return (taken && this.packageClients.find((spec) => spec.package === taken.from && spec.export === taken.exported)) || null;
   }
 
-  // { from, exported } where a declaration imports or requires a name of a module; else null.
+  // { from, exported } where a declaration imports or requires a name of a module, "*" its namespace; else null.
   packageTaken(decl) {
     const ts = this.ts;
     if (!decl) return null;
-    if (ts.isImportClause(decl) || ts.isImportSpecifier(decl)) {
+    if (ts.isImportClause(decl) || ts.isImportSpecifier(decl) || ts.isNamespaceImport(decl)) {
       let owner = decl.parent;
       while (owner && !ts.isImportDeclaration(owner)) owner = owner.parent;
-      return owner && { from: owner.moduleSpecifier.text, exported: ts.isImportClause(decl) ? "default" : nameText(ts, decl.propertyName || decl.name) };
+      const exported = ts.isImportClause(decl) ? "default" : ts.isNamespaceImport(decl) ? "*" : nameText(ts, decl.propertyName || decl.name);
+      return owner && { from: owner.moduleSpecifier.text, exported };
     }
     const holder = ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) ? decl.parent.parent : decl;
     const init = ts.isVariableDeclaration(holder) && holder.initializer ? unwrap(ts, holder.initializer) : null;
