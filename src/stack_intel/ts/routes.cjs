@@ -7930,15 +7930,17 @@ class RoutesAnalyzer {
       }
       if (!ts.isParameter(decl) || !ts.isIdentifier(decl.name) || !env.has(decl) || (await this.writesOf(decl.name, decl)).length > 0) return null;
       const bound = env.get(decl);
-      if (bound.missing || bound.unset) return "undefined";
-      return bound.expr ? await this.presence(bound.expr, bound.env, depth + 1) : null;
+      const passed = bound.missing || bound.unset ? "undefined" : bound.expr ? await this.presence(bound.expr, bound.env, depth + 1) : null;
+      // An argument that is `undefined` takes the parameter's default.
+      return passed === "undefined" && decl.initializer ? await this.presence(decl.initializer, env, depth + 1) : passed;
     }
     if (!ts.isPropertyAccessExpression(e)) return null;
     if (e.questionDotToken && (await this.presence(e.expression, env, depth + 1)) === "undefined") return "undefined";
     return await this.memberPresence(e.expression, env, e.name.text, null, env, depth + 1);
   }
 
-  // presence of the member `key` of `object`, or of `fallback`, read in `inner`, where the object has none.
+  // presence of the member `key` of `object`, or of `fallback`, read in `inner`, where the object has none or an
+  // `undefined` one.
   async memberPresence(object, env, key, fallback, inner, depth) {
     const ts = this.ts;
     let e = unwrap(ts, object);
@@ -7957,9 +7959,10 @@ class RoutesAnalyzer {
       if (name === null) return null;
       if (name === key) found = prop;
     }
-    if (!found) return fallback ? await this.presence(fallback, inner, depth + 1) : "undefined";
-    if (ts.isPropertyAssignment(found)) return await this.presence(found.initializer, scope, depth + 1);
-    return ts.isShorthandPropertyAssignment(found) ? await this.presence(found.name, scope, depth + 1) : null;
+    const value = !found ? null : ts.isPropertyAssignment(found) ? found.initializer : ts.isShorthandPropertyAssignment(found) ? found.name : undefined;
+    if (value === undefined) return null;
+    const passed = value ? await this.presence(value, scope, depth + 1) : "undefined";
+    return passed === "undefined" && fallback ? await this.presence(fallback, inner, depth + 1) : passed;
   }
 
   // The value at `propPath` of an object, as { expr, env }; { write } where something writes a member on the way, and
