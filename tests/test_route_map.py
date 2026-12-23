@@ -9452,6 +9452,45 @@ def test_a_package_instance_called_with_the_url_first_is_a_row(scan_tree, call: 
     assert not scan.problems
 
 
+# The ways a file holds a `package` client's instance, `{0}` standing for the package: each calls it the same.
+_HELD_CALLS = '{0}.get("/a");\n{0}("/b", {{ method: "PUT" }});\n'
+PACKAGE_HELD = {
+    "a default import": 'import {0} from "{0}";\n' + _HELD_CALLS,
+    "a require": 'const {0} = require("{0}");\n' + _HELD_CALLS,
+    "a require's default": 'const {0} = require("{0}").default;\n' + _HELD_CALLS,
+    "a namespace import": 'import * as {0} from "{0}";\n' + _HELD_CALLS,
+    "a namespace's default": 'import * as ns from "{0}";\n' + _HELD_CALLS.replace("{0}", "ns.default"),
+    "a require where it is called": _HELD_CALLS.replace("{0}", 'require("{0}")'),
+    "a require's default where it is called": _HELD_CALLS.replace("{0}", 'require("{0}").default'),
+    "a default handed on": 'const d = require("{0}").default;\nconst c = d;\n' + _HELD_CALLS.replace("{0}", "c"),
+}
+
+
+@pytest.mark.parametrize("package", ["axios", "ky"])
+@pytest.mark.parametrize("name", PACKAGE_HELD)
+def test_a_package_instance_is_read_however_it_was_taken(scan_tree, name: str, package: str) -> None:
+    spec = ClientSpec(kind="instance", package=package, export="default", base_path="")
+    source = PACKAGE_HELD[name].format(package)
+    scan = scan_tree({"app/use.js": source}, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
+    assert [(c["method"], render(c["urls"][0])) for c in scan.calls] == [("GET", "/a"), ("PUT", "/b")], scan.problems
+    assert not scan.problems
+
+
+def test_a_member_taken_from_a_required_default_is_reported(scan_tree) -> None:
+    spec = ClientSpec(kind="instance", package="axios", export="default", base_path="")
+    source = 'const { post } = require("axios").default;\npost("/a");\n'
+    scan = scan_tree({"app/use.js": source}, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
+    assert not scan.calls
+    assert ["(client_reference_not_called)" in p.message for p in scan.problems] == [True], scan.problems
+
+
+def test_a_namespace_of_a_package_whose_default_is_no_instance_stays_a_namespace(scan_tree) -> None:
+    spec = ClientSpec(kind="instance", package="superagent", export="default", base_path="")
+    source = 'import * as agent from "superagent";\nagent.get("/a");\n'
+    scan = scan_tree({"app/use.js": source}, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
+    assert not scan.calls and not scan.problems
+
+
 # What a client makes of the URL-first call inside it, and the method its caller then gets.
 URL_FIRST_CLIENTS = {
     "ky-forced": ('return ky(url, { ...o, method: "PUT" });', "UNKNOWN"),

@@ -4450,7 +4450,8 @@ class RoutesAnalyzer {
     if (member && !isRequestMember(member.text)) return null;
     const made = await this.madeInstance(e.expression);
     const object = made ? made.object : this.calleeName(e.expression);
-    const spec = made ? made.spec : object && ((await this.clientOf(e.expression)) || (await this.packageClientOf(e.expression)));
+    // A `require()` that the member is read from where it is written has no name.
+    const spec = made ? made.spec : (object && (await this.clientOf(e.expression))) || (await this.packageClientOf(e.expression));
     if (!spec || (spec !== UNRESOLVED && spec.kind !== "instance")) return null;
     const name = await this.requestMember(e);
     if (name === null) return null;
@@ -4507,6 +4508,7 @@ class RoutesAnalyzer {
         const { name, namedBindings } = statement.importClause;
         if (name) names.add(name.text);
         for (const element of (namedBindings && ts.isNamedImports(namedBindings) && namedBindings.elements) || []) names.add(element.name.text);
+        if (namedBindings && ts.isNamespaceImport(namedBindings)) names.add(namedBindings.name.text);
       }
       if (!src.sf.text.includes("require")) continue;
       for (const node of this.fileFacts(src.sf).bindings) {
@@ -4522,7 +4524,11 @@ class RoutesAnalyzer {
   // The configured package instance an identifier holds: an import of it, a `require()` of it, or a const that only
   // hands one on. The package is outside the program, so nothing resolves beyond that.
   async packageClientOf(expr) {
-    const id = unwrap(this.ts, expr);
+    let id = unwrap(this.ts, expr);
+    // The `default` of an instance, a namespace or a `require()` is that instance.
+    if (this.ts.isPropertyAccessExpression(id) && id.name.text === "default") id = unwrap(this.ts, id.expression);
+    const loaded = this.requiredModule(id);
+    if (loaded !== null) return this.packageClients.find((spec) => spec.package === loaded && spec.export === "default") || null;
     if (!this.ts.isIdentifier(id) || !this.packageNames.has(id.text)) return null;
     const sym = await this.checker.getSymbolAtLocation(await this.handedOn(id));
     const decl = sym && (await sym.declarationNodes())[0];
@@ -4532,7 +4538,10 @@ class RoutesAnalyzer {
   // The configured package instance a declaration takes from its package.
   packageSpecOf(decl) {
     const taken = this.packageTaken(decl);
-    return (taken && this.packageClients.find((spec) => spec.package === taken.from && spec.export === taken.exported)) || null;
+    if (!taken) return null;
+    // axios and ky are called and read on a namespace as on their default export; another package's namespace is not.
+    const exported = taken.exported === "*" && URL_FIRST_PACKAGES.has(taken.from) ? "default" : taken.exported;
+    return this.packageClients.find((spec) => spec.package === taken.from && spec.export === exported) || null;
   }
 
   // { from, exported } where a declaration imports or requires a name of a module, "*" its namespace; else null.
@@ -4547,8 +4556,14 @@ class RoutesAnalyzer {
     }
     const holder = ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) ? decl.parent.parent : decl;
     const init = ts.isVariableDeclaration(holder) && holder.initializer ? unwrap(ts, holder.initializer) : null;
-    const from = init && this.requiredModule(init);
+    const from = init && (holder === decl ? this.requiredDefault(init) : this.requiredModule(init));
     return from === null ? null : { from, exported: holder === decl ? "default" : nameText(ts, decl.propertyName || decl.name) };
+  }
+
+  // The module whose default `require("m")` or `require("m").default` gives; null for any other expression.
+  requiredDefault(e) {
+    const ts = this.ts;
+    return this.requiredModule(ts.isPropertyAccessExpression(e) && e.name.text === "default" ? unwrap(ts, e.expression) : e);
   }
 
   // The module `require("m")` loads; null for any other expression.
@@ -7041,7 +7056,7 @@ class RoutesAnalyzer {
       }
       // `const { post } = require("axios")`: no name holds the instance, so no reference to one says it.
       if (packaged && this.ts.isVariableDeclaration(node) && node.initializer && this.ts.isObjectBindingPattern(node.name)) {
-        const from = this.requiredModule(unwrap(this.ts, node.initializer));
+        const from = this.requiredDefault(unwrap(this.ts, node.initializer));
         const spec = this.packageClients.find((each) => each.package === from && each.export === "default");
         if (spec && this.takesRequestMember(node.name)) this.addUnresolved(src, node, spec.label, "client_reference_not_called");
       }
@@ -7072,7 +7087,8 @@ class RoutesAnalyzer {
     for (const statement of src.sf.statements) {
       if (!ts.isImportDeclaration(statement) || !statement.importClause) continue;
       const { name, namedBindings } = statement.importClause;
-      const bindings = [name, ...(namedBindings && ts.isNamedImports(namedBindings) ? namedBindings.elements.map((el) => el.name) : [])];
+      const named = namedBindings && ts.isNamedImports(namedBindings) ? namedBindings.elements.map((el) => el.name) : [];
+      const bindings = [name, namedBindings && ts.isNamespaceImport(namedBindings) ? namedBindings.name : null, ...named];
       for (const binding of bindings) if (binding && (await this.packageClientOf(binding))) names.add(binding.text);
     }
     return names;
