@@ -7482,6 +7482,30 @@ def test_a_client_is_read_through_a_url_first_call(scan_tree, body: str, method:
     assert not scan.kinds("unresolved_frontend_path")
 
 
+# A client that is its module's default export, written as an expression.
+DEFAULT_CLIENTS = {
+    "arrow": "export default (url, o) => fetch(url, { ...o, method: 'PUT' });\n",
+    "function": "export default async function (url, o) {\n  return fetch(url, { ...o, method: 'PUT' });\n}\n",
+    "given": "const memo = (f) => f;\nexport default memo((url, o) => fetch(url, { ...o, method: 'PUT' }));\n",
+    "through-a-barrel": "export { default } from './inner.js';\n",
+}
+
+
+@pytest.mark.parametrize("module", DEFAULT_CLIENTS.values(), ids=DEFAULT_CLIENTS)
+def test_a_default_export_client_is_read(scan_tree, module: str) -> None:
+    tree = {
+        "lib/api.js": module,
+        "lib/inner.js": "export default (url, o) => fetch(url, { ...o, method: 'PUT' });\n",
+        "app/use.js": 'import request from "../lib/api.js";\nrequest("/api/a");\n',
+    }
+    if "inner.js" not in module:
+        del tree["lib/inner.js"]
+    api = ClientSpec(kind="call", module="frontend/lib/api.js", export="default", url_arg=0, init_arg=1)
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, api)))
+    assert _methods_by_path(scan) == {"/api/a": "UNKNOWN"}, scan.problems
+    assert not scan.kinds("unresolved_frontend_path")
+
+
 # The ways an expression is written without changing its value, `{}` standing for it.
 SAME_VALUE = {
     "parentheses": "({})",

@@ -562,9 +562,14 @@ class RoutesAnalyzer {
       this.clientByDecl.set(decl, spec);
       const made = this.functionOfDecl(decl) ? null : await this.madeFunction(decl);
       if (made) this.madeClients.set(decl, made);
-      if (decl.name && this.ts.isIdentifier(decl.name)) {
-        this.clientNames.add(decl.name.text);
-        this.openClientNames.add(decl.name.text);
+      // A default export written as an expression has no name of its own: the names importing it go by are found
+      // from the module's default.
+      const name = decl.name && this.ts.isIdentifier(decl.name) ? decl.name.text : null;
+      const anonymous = !name && (this.ts.isExportAssignment(decl) || this.ts.isFunctionDeclaration(decl));
+      for (const each of [name, anonymous ? this.defaultKey(decl.getSourceFile().fileName) : null]) {
+        if (each === null) continue;
+        this.clientNames.add(each);
+        this.openClientNames.add(each);
       }
     }
   }
@@ -577,6 +582,8 @@ class RoutesAnalyzer {
     if (ts.isExportAssignment(decl)) value = decl.expression;
     else if (ts.isPropertyAssignment(decl) || this.isConstDeclaration(decl)) value = decl.initializer;
     const call = value && unwrap(ts, value);
+    // `export default (url, init) => …`
+    if (call && (ts.isArrowFunction(call) || ts.isFunctionExpression(call))) return call;
     if (!call || !ts.isCallExpression(call)) return null;
     const given = call.arguments.map((a) => unwrap(ts, a)).filter((a) => ts.isArrowFunction(a) || ts.isFunctionExpression(a));
     if (given.length === 1) return given[0];
