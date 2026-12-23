@@ -2073,6 +2073,18 @@ SENT_BY_CALLER: dict[str, tuple[dict[str, str], dict[str, list[str] | str]]] = {
         {"api": _wrapped('  return fetch(o.raw ? url : "/v1" + url);', "url, o = {}")},
         {'api("/a")': ["/v1/a"], 'api("/a", { raw: true })': ["/a"], 'api("/a", {})': ["/v1/a"]},
     ),
+    "by-the-method": (
+        {
+            "api": _wrapped(
+                '  if (o?.method === "POST") return fetch("/write" + url, o);\n  return fetch("/read" + url);', "url, o"
+            )
+        },
+        {
+            'api("/a")': ["/read/a"],
+            'api("/a", { method: "POST" })': ["/write/a"],
+            'api("/a", { headers: {} })': ["/read/a"],
+        },
+    ),
     "by-a-made-client": (
         {
             "api": "function make(base) {\n  return (url, direct) => fetch(direct ? url : base + url);\n}\n"
@@ -2115,7 +2127,7 @@ SENT_BY_CALLER: dict[str, tuple[dict[str, str], dict[str, list[str] | str]]] = {
 @pytest.mark.parametrize("name", SENT_BY_CALLER)
 def test_a_client_without_base_path_is_read_for_each_caller(scan_tree, name: str, reverse: bool) -> None:
     modules, calls = SENT_BY_CALLER[name]
-    init_arg = 1 if name == "a-method-of-the-caller's" else None
+    init_arg = 1 if name in ("a-method-of-the-caller's", "by-the-method") else None
     clients = [_shape_client("call", f"lib/{module}.js", module, url_arg=0, init_arg=init_arg) for module in modules]
     frontend = replace(JS_FRONTEND, clients=tuple(clients[::-1] if reverse else clients))
     imports = "".join(f'import {{ {module} }} from "./lib/{module}.js";\n' for module in modules)

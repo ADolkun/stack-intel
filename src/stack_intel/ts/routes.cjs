@@ -8132,7 +8132,11 @@ class RoutesAnalyzer {
       }
       const nothing = (x) => x.kind === K.NullKeyword || (ts.isIdentifier(x) && x.text === "undefined") || ts.isVoidExpression(x);
       const [value, other] = nothing(right) ? [left, right] : [right, left];
-      if (!nothing(other)) return { holds: null };
+      if (!nothing(other)) {
+        const [asked, written] = ts.isStringLiteralLike(right) ? [left, right] : [right, left];
+        const same = ts.isStringLiteralLike(written) ? await this.isText(asked, written.text, env) : null;
+        return { holds: same === null ? null : same === equal };
+      }
       const presence = await this.presence(value, env, 0);
       const strict = op === K.EqualsEqualsEqualsToken || op === K.ExclamationEqualsEqualsToken;
       let is = null;
@@ -8143,6 +8147,16 @@ class RoutesAnalyzer {
     if (isName(e)) return { holds: state?.every((v) => compress(v.parts).some((part) => part.text)) ? true : null };
     const presence = await this.presence(e, env, 0);
     return { holds: presence === null ? null : presence === "truthy" };
+  }
+
+  // Whether the string the arguments give `expr` is `text`, one they leave out being none; null where not decided.
+  async isText(expr, text, env) {
+    const presence = await this.presence(expr, env, 0);
+    if (presence === "undefined") return false;
+    if (presence === null) return null;
+    const read = await this.evalExpr(expr, env, this.newContext({ propFlow: false, record: false }), 0);
+    const [first] = read.map((v) => compress(v.parts));
+    return read.length === 1 && first.every((part) => part.text !== undefined) ? first.map((part) => part.text).join("") === text : null;
   }
 
   // `url.includes("://")`, `/^https?:/.test(url)`: a question for a scheme that the text of a path alone leaves open.
