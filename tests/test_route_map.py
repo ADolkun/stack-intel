@@ -3923,6 +3923,54 @@ def test_a_wrapper_of_an_instance_verb_takes_its_method_and_base(propose_tree) -
     assert scan.wrappers == (route_map.Wrapper("frontend/lib/http.ts", "apiGet", 0, 1, "GET", "/api", ("api",), 3, 1),)
 
 
+# Wrappers that are a file's default export and have no name: a config names one with `export = "default"`.
+UNNAMED_DEFAULTS = {
+    "an arrow": 'export default (p, i) => fetch("/v1" + p, i);\n',
+    "a function": 'export default function (p, i) {\n  return fetch("/v1" + p, i);\n}\n',
+    "an async function": "export default async function (p, i) {\n  return fetch(`/v1${p}`, i);\n}\n",
+    "a function expression in parentheses": 'export default (function (p, i) {\n  return fetch("/v1" + p, i);\n});\n',
+    "over a named wrapper": ('const send = (p, i) => fetch("/v1" + p, i);\nexport default (p, i) => send(p, i);\n'),
+}
+_USES_DEFAULT = 'import api from "./lib/api.js";\nexport const a = () => api("/a");\nexport const b = () => api("/b", { method: "POST" });\n'
+
+
+@pytest.mark.parametrize("name", UNNAMED_DEFAULTS)
+def test_an_unnamed_default_export_is_proposed_and_read_as_proposed(propose_tree, scan_tree, name: str) -> None:
+    tree = {"lib/api.js": UNNAMED_DEFAULTS[name], "use.js": _USES_DEFAULT}
+    proposed = propose_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC,)))
+    assert proposed.refused_wrappers == ()
+    [wrapper] = [w for w in proposed.wrappers if w.module == "frontend/lib/api.js" and w.export == "default"]
+    assert (wrapper.url_arg, wrapper.init_arg, wrapper.base_path, wrapper.endpoint_calls) == (0, 1, "/v1", 2)
+    written = _shape_client("call", "lib/api.js", "default", url_arg=0, init_arg=1, base_path="/v1")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, written)))
+    rows = [(c["method"], render(u)) for c in scan.calls if c["file"] == "frontend/use.js" for u in c["urls"]]
+    assert rows == [("GET", "/v1/a"), ("POST", "/v1/b")]
+    assert [p.message for p in scan.problems if p.is_diagnostic and p.file != "frontend/lib/api.js"] == []
+    assert _asked(scan.problems) == {}
+
+
+@pytest.mark.parametrize("name", UNNAMED_DEFAULTS)
+def test_an_unnamed_default_export_without_base_path_is_asked_for_it(scan_tree, name: str) -> None:
+    tree = {"lib/api.js": UNNAMED_DEFAULTS[name], "use.js": _USES_DEFAULT}
+    client = _shape_client("call", "lib/api.js", "default", url_arg=0, init_arg=1)
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert _asked(scan.problems) == {"default": "/v1"}
+
+
+def test_a_wrapper_over_an_unnamed_default_export_is_proposed(propose_tree) -> None:
+    tree = {
+        "lib/api.js": 'export default (p, i) => fetch("/v1" + p, i);\n',
+        "lib/items.js": 'import api from "./api.js";\nexport const items = (p) => api("/items" + p);\n',
+        "use.js": 'import { items } from "./lib/items.js";\nexport const a = () => items("/a");\n',
+    }
+    scan = propose_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC,)))
+    assert scan.refused_wrappers == ()
+    assert {w.export: (w.base_path, w.via) for w in scan.wrappers} == {
+        "default": ("/v1", ("fetch",)),
+        "items": ("/v1/items", ("default", "fetch")),
+    }
+
+
 def test_a_literal_path_prefix_becomes_the_base_path(propose_tree) -> None:
     source = 'export function prefixed(path: string) {\n  return fetch(`/api${path}`);\n}\nexport const ping = () => prefixed("/ping");\n'
     scan = propose_tree({"lib/api.ts": source})

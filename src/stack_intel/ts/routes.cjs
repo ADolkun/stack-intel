@@ -7016,7 +7016,8 @@ class RoutesAnalyzer {
     const baseDecls = new Map(this.clientByDecl);
     const baseNames = new Set(this.rootNames.get(this.clientNames));
     const settledNames = this.clientNames;
-    this.baseClientFns = new Set([...baseDecls.keys()].map((d) => this.functionOfDecl(d)).filter(Boolean));
+    const baseMade = new Map(this.madeClients);
+    this.baseClientFns = new Set([...baseDecls.keys()].map((d) => (this.ts.isExportAssignment(d) ? this.clientFunction(d) : this.functionOfDecl(d))).filter(Boolean));
     // A global client written as the fallback of `??` or `||`, a property of its name defaulted by one, or a
     // value assigned or defaulted to a name (`let impl = fetch`, `{ fetch: f = fetch }`) or given to a property
     // (`{ fetch: f } = { fetch }`) may be called under another name; without any of these, no call needs the
@@ -7036,8 +7037,15 @@ class RoutesAnalyzer {
     try {
       for (let depth = 0; depth <= this.req.limits.max_eval_depth && !settled; depth += 1) {
         this.clientByDecl = new Map(baseDecls);
-        for (const w of known.values()) for (const d of w.decls) this.clientByDecl.set(d, w.spec);
-        this.clientNames = await this.aliasNames(new Set([...baseNames, ...[...known.values()].map((w) => w.name)]));
+        this.madeClients = new Map(baseMade);
+        for (const w of known.values()) {
+          for (const d of w.decls) {
+            this.clientByDecl.set(d, w.spec);
+            // `export default (url) => …` declares no function of its own.
+            if (this.ts.isExportAssignment(d)) this.madeClients.set(d, { fn: w.fn, args: new Map() });
+          }
+        }
+        this.clientNames = await this.aliasNames(new Set([...baseNames, ...[...known.values()].map((w) => w.calledAs)]));
         this.initUseCache = new Map();
         round = await this.wrapperRound(refusedSoFar);
         refusedSoFar = round.refused;
@@ -7046,6 +7054,7 @@ class RoutesAnalyzer {
       }
     } finally {
       this.clientByDecl = baseDecls;
+      this.madeClients = baseMade;
       this.clientNames = settledNames;
     }
     const refused = [...round.refused.values()];
@@ -7281,15 +7290,16 @@ class RoutesAnalyzer {
     return this.propFlowTarget(fn) === null;
   }
 
-  // { decl, nameNode } of a top-level function: a named function declaration,
-  // or a module-level `const W =` arrow or function expression. Null for any
-  // other function.
+  // { decl, nameNode } of a top-level function a config can name: a function declaration, a module-level `const W =`
+  // arrow or function expression, or the file's default export, whose `nameNode` is null where it is written without a
+  // name. Null for any other function.
   topLevelFunction(fn) {
     const ts = this.ts;
-    if (ts.isFunctionDeclaration(fn)) return fn.name && ts.isSourceFile(fn.parent) ? { decl: fn, nameNode: fn.name } : null;
+    if (ts.isFunctionDeclaration(fn)) return ts.isSourceFile(fn.parent) ? { decl: fn, nameNode: fn.name || null } : null;
     if (!(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return null;
     const c = parentThroughTransparent(ts, fn);
     const decl = c && c.parent;
+    if (decl && ts.isExportAssignment(decl) && !decl.isExportEquals) return { decl, nameNode: null };
     if (!decl || !ts.isVariableDeclaration(decl) || decl.initializer !== c.node || !this.isConstDeclaration(decl) || !ts.isIdentifier(decl.name)) {
       return null;
     }
@@ -7430,10 +7440,10 @@ class RoutesAnalyzer {
       if (escape) return refuse(first.fwd, `${escape}, so the method of its calls is not known`);
     }
     const { top } = first.fwd;
-    const sym = await this.checker.getSymbolAtLocation(top.nameNode);
+    const sym = top.nameNode && (await this.checker.getSymbolAtLocation(top.nameNode));
     const decls = sym ? await sym.declarationNodes() : [top.decl];
     const own = this.sourceOf(fn);
-    const name = memberNameText(ts, top.nameNode);
+    const name = top.nameNode ? memberNameText(ts, top.nameNode) : "default";
     const cls = top.cls ? top.cls.name.text : null;
     const label = cls ? `${cls}.${name}` : name;
     const { urlArg, initArg, defaultMethod, fixed, basePath, via, constructions } = first.d;
@@ -7441,12 +7451,14 @@ class RoutesAnalyzer {
       fn,
       decls: decls.length ? decls : [top.decl],
       name,
+      // The names that import a default export written without one are found from the module's default.
+      calledAs: top.nameNode ? name : this.defaultKey(fn.getSourceFile().fileName),
       label,
       cls,
       constructions,
       key: first.d.key,
       file: own.path,
-      line: this.location(top.nameNode, own).line,
+      line: this.location(top.nameNode || top.decl, own).line,
       spec: {
         kind: cls ? "method" : "call",
         module: null,
