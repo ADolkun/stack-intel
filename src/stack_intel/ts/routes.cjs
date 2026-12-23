@@ -2968,7 +2968,11 @@ class RoutesAnalyzer {
     const param = hole.param;
     const path = (hole.propPath || []).join(".");
     // A URL parameter the client reassigns may hold another URL by the time of the call.
-    if (!ts.isIdentifier(param.name) || this.assignmentTo(param.parent, new Set([param.name.text]), path || null)) return false;
+    if (!ts.isIdentifier(param.name)) return false;
+    const reassigned = path
+      ? this.assignmentTo(param.parent, new Set([param.name.text]), path)
+      : await this.isReassigned(param.name, () => [[{ hole: "param" }]], url.expr);
+    if (reassigned) return false;
     for (const { owner, decl, params } of owners) {
       if (!params.has(param) || path !== this.urlPath(owner, param)) continue;
       if ((spec.basePath || "") + prefix !== owner.basePath) continue;
@@ -3268,7 +3272,7 @@ class RoutesAnalyzer {
     for (const v of variants.filter((v) => !startsWithPath(v.parts))) {
       const first = v.parts[0];
       let reason = "url_not_path";
-      if (first && first.hole !== undefined) reason = first.write ? "url_written" : "url_not_static";
+      if (first && first.hole !== undefined) reason = !first.write ? "url_not_static" : first.write.assigned ? "url_assigned" : "url_written";
       if (!reasons.has(reason)) reasons.set(reason, first?.write);
     }
     for (const [reason, write] of reasons) this.addUnresolved(src, node, info.unresolvedClient, reason, write);
@@ -6907,11 +6911,14 @@ class RoutesAnalyzer {
       if (!value?.expr) return this.hole(holeNode, value || {});
       const name = this.boundName(param, propPath);
       // `p.a` is read through `p`, whose new value no test of a string reads.
-      const texts = name === param.name && propPath.length > 0
-        ? () => null
-        : async () => (await this.evalExpr(value.expr, value.env, { ...ctx, record: false }, depth + 1)).map((v) => compress(v.parts));
-      if (name && (await this.isReassigned(name, texts, holeNode))) return this.hole(holeNode);
-      return await this.evalExpr(value.expr, value.env, ctx, depth + 1);
+      if (name === param.name && propPath.length > 0) {
+        return (await this.isReassigned(name, () => null, holeNode)) ? this.hole(holeNode) : await this.evalExpr(value.expr, value.env, ctx, depth + 1);
+      }
+      const reaching = name ? await this.writesReaching(name, holeNode) : [];
+      const given = await this.evalExpr(value.expr, value.env, ctx, depth + 1);
+      if (reaching.length === 0) return given;
+      const after = await this.afterWrites(name, reaching, given, env, ctx, depth);
+      return after.write ? this.hole(holeNode, { write: after.write }) : after.variants;
     }
     return this.hole(holeNode, { param, propPath, read: holeNode });
   }
@@ -6926,16 +6933,6 @@ class RoutesAnalyzer {
       if (!name) return null;
     }
     return ts.isIdentifier(name) ? name : null;
-  }
-
-  // Whether a function may give `name`, which a parameter declares, another value than the argument: any assignment
-  // but one the argument leaves unrun, unless `read`, where it is given, runs before them all. `texts` reads the
-  // argument's compressed parts, one list a variant, or null for no string; it is asked only of a function that assigns.
-  async isReassigned(name, texts, read = null) {
-    const writes = await this.writesOf(name, name.parent);
-    if (writes.length === 0 || (read && this.runsBefore(read, name, writes))) return false;
-    const argument = await texts();
-    return !writes.every((write) => this.leavesArgument(write, name.text, argument));
   }
 
   // The identifiers that give the binding `name`, which `decl` declares, another value: assignments of it and `var`
@@ -6957,60 +6954,298 @@ class RoutesAnalyzer {
     return writes;
   }
 
-  // Whether `read` runs before any of `writes`, those of the parameter `name`: all stand in its function, outside any
-  // nested function or class field, and `read` outside its loops and before each of them stores.
-  runsBefore(read, name, writes) {
+  // Whether a function may give `name`, which a parameter declares, a value of another route than the argument: any
+  // assignment that may reach `read` but one that only adds a query to it. `texts` reads the argument's compressed
+  // parts, one list a variant, or null for no string; it is asked only of a function that assigns.
+  async isReassigned(name, texts, read = null) {
+    const reaching = await this.writesReaching(name, read);
+    if (reaching.length === 0) return false;
+    const argument = await texts();
+    const variants = argument && argument.map((parts) => makeVariant(parts, "literal"));
+    const ctx = this.newContext({ propFlow: false, record: false });
+    const after = await this.afterWrites(name, reaching, variants, new Map(), ctx, 0);
+    return Boolean(after.write) || after.moved;
+  }
+
+  // The assignments of `name` that may run before `read` reads it, in the order they stand, each as { write,
+  // certain, repeats, tests }: `certain`, not for one a function inside stands between it and the read; `repeats`,
+  // in a loop or a callback; `tests`, the [condition, whether it holds] it stands under, a null condition for one
+  // nothing decides.
+  async writesReaching(name, read) {
     const ts = this.ts;
     const fn = this.enclosingFunction(name);
-    const stands = (node, loops) => {
-      for (let p = node.parent; p !== fn; p = p.parent) {
-        if (!p || ts.isFunctionLike(p) || ts.isPropertyDeclaration(p) || (!loops && ts.isIterationStatement(p, false))) return false;
-      }
-      return true;
-    };
-    // An assignment stores after its right side is read.
-    const stored = (write) => {
-      const at = write.parent;
-      return (ts.isBinaryExpression(at) && at.left === write) || ts.isVariableDeclaration(at) ? at.end : write.end;
-    };
-    return stands(read, false) && writes.every((write) => stands(write, true) && read.end <= stored(write));
-  }
-
-  // Whether the assignment `write` of parameter `name` leaves this argument: a fallback (`p = p || v`, `if (!p) p = v`)
-  // of one that is not empty, or one that a `name.startsWith("…")` test, negated or not, keeps from changing it: under
-  // that `if` alone, or with the parameter itself as the branch of `? :` every variant takes.
-  leavesArgument(write, name, argument) {
-    const ts = this.ts;
-    if (this.fillOf(write).fill) return !argument?.some((parts) => parts.length === 0);
-    const assignment = write.parent;
-    if (!ts.isBinaryExpression(assignment) || assignment.left !== write || assignment.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return false;
-    const value = unwrap(ts, assignment.right);
-    if (ts.isConditionalExpression(value)) {
-      const taken = this.startsWithTest(value.condition, name, argument);
-      const kept = taken === null ? null : unwrap(ts, taken ? value.whenTrue : value.whenFalse);
-      return kept !== null && ts.isIdentifier(kept) && kept.text === name;
+    // The outermost function or loop between the read and the parameter's function.
+    let inner = null;
+    let looped = false;
+    for (let p = read?.parent; p && p !== fn; p = p.parent) {
+      if (ts.isFunctionLike(p) || ts.isPropertyDeclaration(p)) inner = p;
+      if (ts.isIterationStatement(p, false)) looped = true;
     }
-    let statement = assignment.parent;
-    if (!ts.isExpressionStatement(statement)) return false;
-    if (ts.isBlock(statement.parent) && statement.parent.statements.length === 1) statement = statement.parent;
-    const branch = statement.parent;
-    return ts.isIfStatement(branch) && branch.thenStatement === statement && this.startsWithTest(branch.expression, name, argument) === false;
+    const exits = (s) =>
+      Boolean(s) &&
+      (ts.isReturnStatement(s) || ts.isThrowStatement(s) || ts.isBreakStatement(s) || ts.isContinueStatement(s) ||
+        (ts.isBlock(s) && exits(s.statements.at(-1))) || (ts.isIfStatement(s) && exits(s.thenStatement) && exits(s.elseStatement)));
+    const holds = (node, at) => at && node.pos >= at.pos && node.end <= at.end;
+    const out = [];
+    for (const write of await this.writesOf(name, name.parent)) {
+      const tests = [];
+      let repeats = false;
+      let leaves = false;
+      for (let node = write; node.parent && node !== fn; node = node.parent) {
+        const up = node.parent;
+        if (ts.isIfStatement(up) && node !== up.expression) tests.push([up.expression, node === up.thenStatement]);
+        else if (ts.isConditionalExpression(up) && node !== up.condition) tests.push([up.condition, node === up.whenTrue]);
+        else if (ts.isBinaryExpression(up) && node === up.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken].includes(up.operatorToken.kind)) {
+          tests.push([up.left, up.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken]);
+        } else if ((ts.isBinaryExpression(up) && node === up.right && up.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) || ts.isCaseClause(node) || ts.isDefaultClause(node) || ts.isCatchClause(node)) {
+          tests.push([null, true]);
+        }
+        if (ts.isIterationStatement(up, false) || (ts.isFunctionLike(up) && up !== fn)) repeats = true;
+        if (ts.isBlock(up) || ts.isCaseClause(up)) {
+          for (const before of up.statements) {
+            if (before === node) break;
+            if (ts.isIfStatement(before) && !before.elseStatement && exits(before.thenStatement)) tests.push([before.expression, false]);
+          }
+          // A branch that returns takes what it assigns with it.
+          if (up.parent !== fn && !ts.isIterationStatement(up.parent, false) && exits(up) && read && !holds(read, up)) leaves = true;
+        }
+      }
+      // An assignment stores after its right side is read.
+      const at = write.parent;
+      const stored = (ts.isBinaryExpression(at) && at.left === write) || ts.isVariableDeclaration(at) ? at.end : write.end;
+      let later = Boolean(read) && !inner && !looped && read.end <= stored;
+      for (let p = write.parent; later && p && p !== fn; p = p.parent) if (ts.isFunctionLike(p)) later = false;
+      if (!leaves && !later) out.push({ write, tests, repeats, certain: !repeats && (!inner || write.end <= inner.pos) });
+    }
+    return out.sort((a, b) => a.write.pos - b.write.pos);
   }
 
-  // What `name.startsWith("…")`, negated or not, gives for every variant of the argument; null for any other test and
-  // where the variants do not agree or leave it open.
-  startsWithTest(condition, name, argument) {
+  // What `name` holds after the assignments `reaching` of it, being given `variants` (null: no string): { variants,
+  // moved }, `moved` where one may have added to more than the query; or { write }, the first assignment that may give
+  // a value the old one is no part of.
+  async afterWrites(name, reaching, variants, env, ctx, depth) {
     const ts = this.ts;
-    let test = unwrap(ts, condition);
-    const negated = ts.isPrefixUnaryExpression(test) && test.operator === ts.SyntaxKind.ExclamationToken;
-    if (negated) test = unwrap(ts, test.operand);
-    if (argument === null || !ts.isCallExpression(test) || test.arguments.length !== 1) return null;
-    const callee = unwrap(ts, test.expression);
-    const prefix = unwrap(ts, test.arguments[0]);
-    if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "startsWith" || callee.expression.getText() !== name || !ts.isStringLiteralLike(prefix)) return null;
-    const answers = new Set(argument.map((parts) => startsWithText(parts, prefix.text)));
-    const [answer] = answers;
-    return answers.size === 1 && answer !== null ? answer !== negated : null;
+    let state = variants;
+    let moved = false;
+    for (const { write, tests, repeats, certain } of reaching) {
+      const replaced = { write: this.assignment(name, write) };
+      let runs = certain;
+      let skipped = false;
+      for (const [condition, expected] of tests) {
+        const holds = condition ? (await this.conditionHolds(condition, name.text, state, env)).holds : null;
+        if (holds === null) runs = false;
+        else if (holds !== expected) skipped = true;
+      }
+      if (skipped) continue;
+      const ways = await this.builtAround(write, name.text, state, env);
+      if (ways === null) return replaced;
+      const changes = ways.filter((way) => way.before.length > 0 || way.after.length > 0);
+      if (changes.length === 0) continue;
+      if (state === null || ctx.stack.has(write)) return replaced;
+      ctx.stack.add(write);
+      try {
+        const lists = [];
+        let queryMarked = false;
+        const values = [];
+        for (const way of ways) {
+          const before = await this.itemsValue(way.before, env, ctx, depth);
+          const after = await this.itemsValue(way.after, env, ctx, depth);
+          const query = way.before.length === 0 && after.every((v) => /^($|[?#&])/.test(leadingText(v)));
+          queryMarked ||= after.some((v) => leadingText(v).startsWith("?"));
+          values.push({ way, before, after, query });
+        }
+        for (const { way, before, query, ...value } of values) {
+          let after = value.after;
+          if (!query) {
+            // A prefix that may not run, or runs again and again, is no reading of the value.
+            if (way.before.length > 0 && (repeats || !runs)) return replaced;
+            if (repeats) after = this.hole(write);
+            moved = true;
+          }
+          for (const old of state) {
+            const asked = compress(old.parts).some((part) => part.text?.includes("?"));
+            // `&` is added where the URL holds a `?` already, and `?` where it does not.
+            const added = queryMarked && !asked ? after.filter((v) => !leadingText(v).startsWith("&")) : after;
+            lists.push(this.product([before, [old], added], ctx));
+          }
+        }
+        state = distinct(this.union(runs ? lists : [state, ...lists], ctx, runs ? null : "conditional"));
+      } finally {
+        ctx.stack.delete(write);
+      }
+    }
+    return { variants: state, moved };
+  }
+
+  // The write of parameter `name` by the assignment `write` stands in, as a diagnostic places it.
+  assignment(name, write) {
+    const ts = this.ts;
+    let at = write.parent;
+    while (at.parent && !ts.isBinaryExpression(at) && !ts.isVariableDeclaration(at) && !ts.isStatement(at)) at = at.parent;
+    return { at, object: null, name: name.text, file: at.getSourceFile().fileName, assigned: true };
+  }
+
+  // The ways the assignment `write` of `name` may build the new value around the old one, each { before, after } of
+  // { text } and { expr }; null where the new value may not hold the old one. A fallback (`p = p || v`, `if (!p)
+  // p = v`) leaves a value that is not empty.
+  async builtAround(write, name, state, env) {
+    const ts = this.ts;
+    const kept = [{ before: [], after: [] }];
+    if (this.fillOf(write).fill) return state?.some((v) => compress(v.parts).length === 0) ? null : kept;
+    const at = write.parent;
+    if (ts.isVariableDeclaration(at) && at.name === write) return at.initializer ? await this.around(at.initializer, name, state, env) : kept;
+    if (!ts.isBinaryExpression(at) || at.left !== write) return null;
+    if (at.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken) return [{ before: [], after: [{ expr: at.right }] }];
+    return at.operatorToken.kind === ts.SyntaxKind.EqualsToken ? await this.around(at.right, name, state, env) : null;
+  }
+
+  async around(expr, name, state, env) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    if (ts.isIdentifier(e)) return e.text === name ? [{ before: [], after: [] }] : null;
+    if (ts.isConditionalExpression(e)) {
+      const test = await this.conditionHolds(e.condition, name, state, env);
+      if (test.holds !== null) return await this.around(test.holds ? e.whenTrue : e.whenFalse, name, state, env);
+      const branches = [await this.around(e.whenTrue, name, state, env), await this.around(e.whenFalse, name, state, env)];
+      // A prefix under a test nothing decides is no reading of the value.
+      if (branches.includes(null) || branches.flat().some((way) => way.before.length > 0)) return null;
+      return branches.flat();
+    }
+    let items;
+    if (ts.isTemplateExpression(e)) {
+      items = [{ text: e.head.text }, ...e.templateSpans.flatMap((span) => [{ expr: span.expression }, { text: span.literal.text }])];
+    } else if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      items = [{ expr: e.left }, { expr: e.right }];
+    } else return null;
+    let found = null;
+    for (let i = 0; i < items.length; i += 1) {
+      const ways = items[i].expr ? await this.around(items[i].expr, name, state, env) : null;
+      if (ways === null) continue;
+      if (found) return null;
+      const before = items.slice(0, i).filter((item) => item.text !== "");
+      const after = items.slice(i + 1).filter((item) => item.text !== "");
+      found = ways.map((way) => ({ before: [...before, ...way.before], after: [...way.after, ...after] }));
+    }
+    return found;
+  }
+
+  async itemsValue(items, env, ctx, depth) {
+    const lists = [];
+    for (const item of items) lists.push(item.expr ? await this.evalExpr(item.expr, env, ctx, depth + 1) : [makeVariant([{ text: item.text }], "literal")]);
+    return this.product(lists, ctx);
+  }
+
+  // Whether `condition` holds where `name` holds `state` (null: no string) and the parameters are bound as in `env`:
+  // { holds: null where that does not decide it }.
+  async conditionHolds(condition, name, state, env) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const e = unwrap(ts, condition);
+    if (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) {
+      const { holds } = await this.conditionHolds(e.operand, name, state, env);
+      return { holds: holds === null ? null : !holds };
+    }
+    const isName = (x) => ts.isIdentifier(unwrap(ts, x)) && unwrap(ts, x).text === name;
+    const asked = (method, literal) => {
+      const answers = new Set((state || []).map((v) => textHas(compress(v.parts), method, literal)));
+      const [answer] = answers;
+      return { holds: answers.size === 1 ? answer : null };
+    };
+    const op = ts.isBinaryExpression(e) ? e.operatorToken.kind : null;
+    if (op === K.AmpersandAmpersandToken || op === K.BarBarToken) {
+      const sides = [(await this.conditionHolds(e.left, name, state, env)).holds, (await this.conditionHolds(e.right, name, state, env)).holds];
+      // `&&` fails on either side and `||` holds on either.
+      const decisive = op === K.BarBarToken;
+      if (sides.includes(decisive)) return { holds: decisive };
+      return { holds: sides.includes(null) ? null : !decisive };
+    }
+    const callee = ts.isCallExpression(e) ? unwrap(ts, e.expression) : null;
+    if (callee && ts.isPropertyAccessExpression(callee) && isName(callee.expression) && ["startsWith", "endsWith", "includes"].includes(callee.name.text)) {
+      const literal = e.arguments.length === 1 ? unwrap(ts, e.arguments[0]) : null;
+      return literal && ts.isStringLiteralLike(literal) ? asked(callee.name.text, literal.text) : { holds: null };
+    }
+    const equal = op === K.EqualsEqualsEqualsToken || op === K.EqualsEqualsToken;
+    if (equal || op === K.ExclamationEqualsEqualsToken || op === K.ExclamationEqualsToken) {
+      const [left, right] = [unwrap(ts, e.left), unwrap(ts, e.right)];
+      // `p[0] === "/"` and `p.charAt(0) === "/"`.
+      const first = (x) => {
+        if (ts.isElementAccessExpression(x)) return isName(x.expression) && unwrap(ts, x.argumentExpression).getText() === "0";
+        const call = ts.isCallExpression(x) ? unwrap(ts, x.expression) : null;
+        return Boolean(call) && ts.isPropertyAccessExpression(call) && call.name.text === "charAt" && isName(call.expression) && x.arguments[0]?.getText() === "0";
+      };
+      const [read, literal] = first(left) ? [left, right] : [right, left];
+      if (first(read) && ts.isStringLiteralLike(literal) && literal.text.length === 1) {
+        const { holds } = asked("startsWith", literal.text);
+        return { holds: holds === null ? null : holds === equal };
+      }
+      const nothing = (x) => x.kind === K.NullKeyword || (ts.isIdentifier(x) && x.text === "undefined") || ts.isVoidExpression(x);
+      const [value, other] = nothing(right) ? [left, right] : [right, left];
+      if (!nothing(other)) return { holds: null };
+      const presence = await this.presence(value, env, 0);
+      const strict = op === K.EqualsEqualsEqualsToken || op === K.ExclamationEqualsEqualsToken;
+      let is = null;
+      if (presence === "truthy") is = false;
+      else if (presence === "undefined") is = !strict || other.kind !== K.NullKeyword;
+      return { holds: is === null ? null : is === equal };
+    }
+    if (isName(e)) return { holds: state?.every((v) => compress(v.parts).some((part) => part.text)) ? true : null };
+    const presence = await this.presence(e, env, 0);
+    return { holds: presence === null ? null : presence === "truthy" };
+  }
+
+  // "undefined", "falsy" or "truthy" for what an argument makes of `expr`, a parameter or a member of one, or a value
+  // written out; null where that is not decided.
+  async presence(expr, env, depth) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const e = unwrap(ts, expr);
+    if (depth > this.req.limits.max_eval_depth) return null;
+    if (ts.isStringLiteralLike(e)) return e.text ? "truthy" : "falsy";
+    if (ts.isNumericLiteral(e)) return Number(e.text) ? "truthy" : "falsy";
+    if (e.kind === K.FalseKeyword || e.kind === K.NullKeyword) return "falsy";
+    if (e.kind === K.TrueKeyword || ts.isObjectLiteralExpression(e) || ts.isArrayLiteralExpression(e) || ts.isNewExpression(e) || ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return "truthy";
+    if (ts.isIdentifier(e)) {
+      if (e.text === "undefined") return "undefined";
+      const decl = (await this.declsOf(e))[0];
+      if (!decl) return null;
+      if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) && ts.isParameter(decl.parent.parent)) {
+        const bound = env.get(decl.parent.parent);
+        const key = nameText(ts, decl.propertyName || decl.name);
+        if (!bound?.expr || decl.dotDotDotToken || key === null || (await this.writesOf(decl.name, decl)).length > 0) return null;
+        return await this.memberPresence(bound.expr, bound.env, key, decl.initializer, env, depth + 1);
+      }
+      if (!ts.isParameter(decl) || !ts.isIdentifier(decl.name) || !env.has(decl) || (await this.writesOf(decl.name, decl)).length > 0) return null;
+      const bound = env.get(decl);
+      if (bound.missing || bound.unset) return "undefined";
+      return bound.expr ? await this.presence(bound.expr, bound.env, depth + 1) : null;
+    }
+    if (!ts.isPropertyAccessExpression(e)) return null;
+    if (e.questionDotToken && (await this.presence(e.expression, env, depth + 1)) === "undefined") return "undefined";
+    return await this.memberPresence(e.expression, env, e.name.text, null, env, depth + 1);
+  }
+
+  // presence of the member `key` of `object`, or of `fallback`, read in `inner`, where the object has none.
+  async memberPresence(object, env, key, fallback, inner, depth) {
+    const ts = this.ts;
+    let e = unwrap(ts, object);
+    let scope = env;
+    for (let hops = 0; ts.isIdentifier(e) && hops < MAX_COPY_HOPS; hops += 1) {
+      const decl = (await this.declsOf(e))[0];
+      if (!decl || !ts.isParameter(decl) || !ts.isIdentifier(decl.name) || (await this.writesOf(decl.name, decl)).length > 0) return null;
+      const bound = scope.get(decl);
+      if (!bound?.expr) return null;
+      [e, scope] = [unwrap(ts, bound.expr), bound.env];
+    }
+    if (!ts.isObjectLiteralExpression(e)) return null;
+    let found = null;
+    for (const prop of e.properties) {
+      const name = ts.isSpreadAssignment(prop) ? null : nameText(ts, prop.name);
+      if (name === null) return null;
+      if (name === key) found = prop;
+    }
+    if (!found) return fallback ? await this.presence(fallback, inner, depth + 1) : "undefined";
+    if (ts.isPropertyAssignment(found)) return await this.presence(found.initializer, scope, depth + 1);
+    return ts.isShorthandPropertyAssignment(found) ? await this.presence(found.name, scope, depth + 1) : null;
   }
 
   // The value at `propPath` of an object, as { expr, env }; { write } where something writes a member on the way, and
@@ -7650,7 +7885,7 @@ class RoutesAnalyzer {
         inner.set(param, { expr: null, env });
       } else if (arg) inner.set(param, { expr: arg, env });
       else if (param.initializer) inner.set(param, { expr: param.initializer, env: inner });
-      else inner.set(param, { expr: null, env });
+      else inner.set(param, { expr: null, env, missing: true });
     });
     return inner;
   }
@@ -7732,11 +7967,14 @@ class RoutesAnalyzer {
     const values = await this.propValues(part.param, part.propPath, src, part.read);
     const flagged = replacePart(v, idx, { ...part, propFlowDone: true });
     if (values === null || (values.literals.length === 0 && !values.nonLiteral)) return [flagged];
-    const out = values.literals.map((text) =>
-      withConfidence(withOrigin(replacePart(v, idx, { text }), "prop_flow"), "possible"),
+    const out = values.literals.map((parts) =>
+      withConfidence(withOrigin({ ...v, parts: [...v.parts.slice(0, idx), ...parts, ...v.parts.slice(idx + 1)] }, "prop_flow"), "possible"),
     );
     // Some site passes a value the evaluator cannot read: the hole stays, unproven.
-    if (values.nonLiteral) out.push(withConfidence(withOrigin(flagged, "prop_flow"), "possible"));
+    if (values.nonLiteral) {
+      const unread = values.assigned ? replacePart(flagged, idx, { ...flagged.parts[idx], write: values.assigned }) : flagged;
+      out.push(withConfidence(withOrigin(unread, "prop_flow"), "possible"));
+    }
     return out;
   }
 
@@ -7766,14 +8004,24 @@ class RoutesAnalyzer {
     }
     if (omitted) await this.collectDefault(param, propPath, acc, unreadable);
     const binding = this.boundName(param, propPath);
+    const reaching = binding ? await this.writesReaching(binding, read) : [];
     const literals = [];
-    // A literal the function may replace is not what the URL holds.
-    for (const text of acc.literals) {
-      if (binding && (await this.isReassigned(binding, () => [compress([{ text }])], read))) acc.nonLiteral = true;
-      else literals.push(text);
-    }
+    let assigned = null;
     // Only max_url_variants of them are kept: sorted, the same ones whatever order the sites are read in.
-    return { literals: literals.sort(), nonLiteral: acc.nonLiteral };
+    for (const text of [...acc.literals].sort()) {
+      if (reaching.length === 0) {
+        literals.push([{ text }]);
+        continue;
+      }
+      // What the function adds to a literal, or replaces it with, is what the URL holds.
+      const ctx = this.newContext({ propFlow: false, record: false });
+      const after = await this.afterWrites(binding, reaching, [makeVariant([{ text }], "literal")], new Map(), ctx, 0);
+      if (after.write) {
+        acc.nonLiteral = true;
+        assigned = after.write;
+      } else literals.push(...after.variants.map((v) => v.parts));
+    }
+    return { literals, nonLiteral: acc.nonLiteral, assigned };
   }
 
   // The function's display name and the name its sites are found by, or null
@@ -8119,6 +8367,30 @@ function startsWithText(parts, prefix) {
   const head = parts[0]?.text ?? "";
   if (head.startsWith(prefix)) return true;
   return parts.every((p) => p.text !== undefined) || !prefix.startsWith(head) ? false : null;
+}
+
+// startsWithText for `startsWith`, `endsWith` and `includes`.
+function textHas(parts, method, literal) {
+  if (method === "startsWith") return startsWithText(parts, literal);
+  const written = parts.every((p) => p.text !== undefined);
+  if (method === "includes") {
+    if (parts.some((p) => p.text?.includes(literal))) return true;
+    // A value the URL takes as a path segment holds no query mark.
+    return written || literal === "?" ? false : null;
+  }
+  const tail = parts.at(-1)?.text ?? "";
+  if (tail.endsWith(literal)) return true;
+  return written || !literal.endsWith(tail) ? false : null;
+}
+
+// The text a variant starts with, "" where it starts with a value.
+function leadingText(v) {
+  return compress(v.parts)[0]?.text ?? "";
+}
+
+function distinct(variants) {
+  const found = new Map(variants.map((v) => [JSON.stringify(compress(v.parts).map((p) => p.text ?? [p.expr])), v]));
+  return [...found.values()];
 }
 
 function startsWithPath(parts) {

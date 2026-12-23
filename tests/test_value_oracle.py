@@ -1941,6 +1941,43 @@ KEPT = [
 ]
 
 
+# URL helpers as applications write them: each call keeps the start of its argument.
+URL_HELPERS = {
+    "query": 'function f(path, params) {\n  if (params) {\n    path += "?" + new URLSearchParams(params);\n  }\n  return path;\n}',
+    "id": "function f(path, id) {\n  if (id) path = `${path}/${id}`;\n  return path;\n}",
+    "slash": 'function f(p) {\n  if (p[0] !== "/") p = "/" + p;\n  return p;\n}',
+    "trailing": 'function f(p) {\n  if (!p.endsWith("/")) p += "/";\n  return p;\n}',
+    "early": 'function f(path, id) {\n  if (!id) return path;\n  path += "/" + id;\n  return path;\n}',
+    "option": 'function f(path, { id } = {}) {\n  if (id !== undefined) path += `/${id}`;\n  return path;\n}',
+    "and": 'function f(path, q) {\n  q && (path = path + "/" + q);\n  return path;\n}',
+    "chosen": "function f(path, q) {\n  path = q ? `${path}/${q}` : path;\n  return path;\n}",
+    "prefix": 'function f(p) {\n  p = "/v2" + p;\n  return p;\n}',
+}
+URL_CALLS = {
+    "query": ('"/api/a"', '"/api/a", { q: "1" }'),
+    "id": ('"/api/a"', '"/api/a", "7"'),
+    "slash": ('"/api/b"', '"api/b"'),
+    "trailing": ('"/api/k"', '"/api/k/"'),
+    # Given an `id`, the early return still gives its row, as every return of a function does.
+    "early": ('"/api/f"',),
+    "option": ('"/api/o"', '"/api/o", { id: "2" }'),
+    "and": ('"/api/i"', '"/api/i", "x"'),
+    "chosen": ('"/api/j"', '"/api/j", "x"'),
+    "prefix": ('"/api/l"',),
+}
+
+
+def _url_helpers() -> list[Case]:
+    cases = []
+    for name, helper in URL_HELPERS.items():
+        for number, args in enumerate(URL_CALLS[name]):
+            # The query of a row is not compared, and no literal writes what `URLSearchParams` gives.
+            if name == "query" and number:
+                continue
+            cases.append(kept(f"url {name} {number}", f"{helper}\n/*call*/fetch(f({args}));"))
+    return cases
+
+
 def _before(name: str, body: str) -> Case:
     """A parameter read before the only assignments to it still holds the argument."""
     return replace(use(f"param-read {name}", body), kept=True)
@@ -2181,6 +2218,7 @@ def cases() -> list[Case]:
         *LIMITS,
         *named,
         *KEPT,
+        *_url_helpers(),
     ]
 
 

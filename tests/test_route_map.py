@@ -7708,6 +7708,69 @@ def test_a_written_url_names_the_write(scan_tree, tree: dict[str, str], member: 
     ) in problem.message
 
 
+# A function that assigns its URL parameter and returns it: (its body, its parameters, the arguments, the row's URLs).
+ASSIGNED_URLS = {
+    "query-not-given": ('if (q) p += "?" + q;', "p, q", '"/api/a"', ["/api/a"]),
+    "query-undecided": ('if (window.on) p += "?v=1";', "p", '"/api/a"', ["/api/a", "/api/a?v=1"]),
+    "part-given": ("if (id) p = `${p}/${id}`;", "p, id", '"/api/a", "7"', ["/api/a/7"]),
+    "part-left-out": ("if (id) p = `${p}/${id}`;", "p, id", '"/api/a"', ["/api/a"]),
+    "part-undecided": ('if (window.on) p += "/x";', "p", '"/api/a"', ["/api/a", "/api/a/x"]),
+    "in-a-loop": ('for (const s of window.all) p += "/" + s;', "p", '"/api/a"', ["/api/a", "/api/a{unknown:p}"]),
+    "query-in-a-loop": (
+        'for (const s of window.all) p += `${p.includes("?") ? "&" : "?"}k=${s}`;',
+        "p",
+        '"/api/a"',
+        ["/api/a", "/api/a?k={query:s}"],
+    ),
+    "slash-test-met": ('if (p[0] !== "/") p = "/" + p;', "p", '"/api/a"', ["/api/a"]),
+    "slash-test-not-met": ('if (p.charAt(0) !== "/") p = "/" + p;', "p", '"api/a"', ["/api/a"]),
+    "ends-with": ('if (!p.endsWith("/")) p += "/";', "p", '"/api/a"', ["/api/a/"]),
+    "member-of-an-argument-left-out": ('if (o?.id) p += "/" + o.id;', "p, o", '"/api/a"', ["/api/a"]),
+    "member-of-a-default": ('if (o.q) p += "?" + o.q;', "p, o = {}", '"/api/a"', ["/api/a"]),
+    "destructured-left-out": ('if (id !== undefined) p += "/" + id;', "p, { id } = {}", '"/api/a"', ["/api/a"]),
+    "branch-that-returns": ('if (window.on) { p += "/x"; return p; }', "p", '"/api/a"', ["/api/a", "/api/a/x"]),
+}
+
+
+@pytest.mark.parametrize(("body", "params", "args", "urls"), ASSIGNED_URLS.values(), ids=ASSIGNED_URLS)
+def test_what_a_function_adds_to_its_url_parameter_is_read(
+    scan_tree, body: str, params: str, args: str, urls: list[str]
+) -> None:
+    source = f"function url({params}) {{\n  {body}\n  return p;\n}}\nfetch(url({args}));\n"
+    scan = scan_tree({"app/use.js": source}, JS_FRONTEND)
+    assert not [p for p in scan.problems if p.is_diagnostic]
+    assert sorted(set(scan.paths("app/use.js", 5))) == sorted(urls)
+
+
+UNREAD_ASSIGNMENTS = {
+    "replaced": 'p = p.replace("a", "b");',
+    "prefix-under-an-undecided-test": 'if (window.on) p = "/v2" + p;',
+    "prefix-in-a-loop": 'while (window.on) p = "/v2" + p;',
+    "other-value": "if (q) p = q;",
+}
+
+
+@pytest.mark.parametrize("body", UNREAD_ASSIGNMENTS.values(), ids=UNREAD_ASSIGNMENTS)
+def test_an_assignment_that_gives_another_url_is_named(scan_tree, body: str) -> None:
+    source = f'function url(p, q) {{\n  {body}\n  return p;\n}}\nfetch(url("/api/a", window.q));\n'
+    scan = scan_tree({"app/use.js": source}, JS_FRONTEND)
+    assert not scan.calls
+    [problem] = scan.kinds("unresolved_frontend_path")
+    assert "(url_assigned): fetch(url(" in problem.message
+    assert "written at frontend/app/use.js:2)" in problem.message
+
+
+def test_a_client_that_adds_a_query_to_its_url_makes_its_own_request(scan_tree) -> None:
+    body = '  if (init?.params) url += "?" + new URLSearchParams(init.params);\n  return fetch(url, init);'
+    tree = {
+        "lib/requestJson.js": _client_of(body),
+        "app/use.js": 'const { requestJson } = require("../lib/requestJson.js");\nrequestJson("/api/a");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, _call_client("requestJson"))))
+    assert not scan.problems
+    assert [(c["file"], c["line"]) for c in scan.calls] == [("frontend/app/use.js", 2)]
+
+
 _HTTP = 'import { http } from "../lib/http.js";\n'
 _CJS = 'const { requestJson } = require("../lib/requestJson.js");\n'
 _LOADED = 'const o = require("../lib/api.js");\no.f("/api/x");\n'

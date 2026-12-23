@@ -557,6 +557,7 @@ class RoutesUnresolvedJson(TypedDict):
         "url_not_static",
         "url_not_path",
         "url_written",
+        "url_assigned",
         "client_reference_not_called",
         "spread_arguments",
         "options_not_object",
