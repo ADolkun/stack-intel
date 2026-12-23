@@ -72,7 +72,9 @@ class MemberWrites {
     this.packages = new Map(); // package and member -> the holder standing for them
     this.slots = new Map(); // function -> position -> the holder standing for the argument there
     this.answers = new WeakMap(); // node -> Map of question -> answer
-    this.open = new WeakMap(); // node -> the questions being read about it
+    this.open = new WeakMap(); // node -> Map of question being read about it -> whether it was met again
+    this.unsure = new Map(); // node -> the questions answered "no" on one still being read
+    this.unsureOrder = []; // those [node, question], in the order they were answered
     this.depth = 0;
     this.cuts = 0;
   }
@@ -169,33 +171,60 @@ class MemberWrites {
   }
 
   // The answer of `read`, which asks the evaluator about `node` and so may come back here. A write met again while it
-  // is read is taken to change nothing, and a "no" that rests on that is kept only for the question that began the
-  // reading: every answer is then the least the program supports, whoever asked first and in what order.
+  // is read is taken to change nothing. A "no" that rests on that holds while the question that began the reading is
+  // open, so that no write is read twice for it, unless the one met turns out to say "yes": every "no" given since
+  // then is dropped. Every answer is then the least the program supports, whoever asked first and in what order.
   async evaluated(node, question, read) {
     const known = this.answers.get(node)?.get(question);
     if (known !== undefined) return known;
-    let open = this.open.get(node);
-    if (!open) this.open.set(node, (open = new Set()));
-    if (open.has(question)) {
+    if (this.unsure.get(node)?.has(question)) {
       this.cuts += 1;
       return false;
     }
-    const outermost = this.depth === 0;
+    let open = this.open.get(node);
+    if (!open) this.open.set(node, (open = new Map()));
+    if (open.has(question)) {
+      open.set(question, true);
+      this.cuts += 1;
+      return false;
+    }
     const cuts = this.cuts;
-    open.add(question);
+    const mark = this.unsureOrder.length;
+    open.set(question, false);
     this.depth += 1;
     let answer;
+    let met;
     try {
       answer = await read();
     } finally {
+      met = open.get(question);
       open.delete(question);
       this.depth -= 1;
+      if (answer === undefined) this.forget(0);
     }
-    if (answer || outermost || this.cuts === cuts) {
-      if (!this.answers.has(node)) this.answers.set(node, new Map());
-      this.answers.get(node).set(question, answer);
+    if (answer && met) this.forget(mark);
+    if (answer || this.cuts === cuts) this.answer(node, question, answer);
+    else {
+      if (!this.unsure.has(node)) this.unsure.set(node, new Set());
+      this.unsure.get(node).add(question);
+      this.unsureOrder.push([node, question]);
+    }
+    // With nothing left being read, no "no" rests on an answer still to come.
+    if (this.depth === 0) {
+      for (const [each, asked] of this.unsureOrder) this.answer(each, asked, false);
+      this.forget(0);
     }
     return answer;
+  }
+
+  answer(node, question, value) {
+    if (!this.answers.has(node)) this.answers.set(node, new Map());
+    this.answers.get(node).set(question, value);
+  }
+
+  // Drops the answers given since the `from`th that were not yet certain.
+  forget(from) {
+    for (const [node, question] of this.unsureOrder.splice(from)) this.unsure.get(node).delete(question);
   }
 
   // The sources an `Object.assign` or `defineProperties` copies members from, null for any other write.

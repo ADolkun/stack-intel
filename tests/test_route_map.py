@@ -8312,6 +8312,13 @@ def _members_of_members(n: int) -> str:
     return f"const y0 = c ? {{ k: {{}} }} : {{ k: {{}} }};\n{chain}{written}"
 
 
+def _written_under_keys_of(other: Callable[[int, int], str]) -> str:
+    """Six objects, each with two writes under a key that `other` names the holder of."""
+    names = "".join(f"const q{i} = {{ k: 'a' }};\n" for i in range(6))
+    writes = "".join(f"q{i}[{other(i, step)}.k] = 1;\n" for i in range(6) for step in (1, 2))
+    return f"const z = {{ k: 'a' }};\n{names}{writes}fetch('/q', q0);\n"
+
+
 def _url_added_to(what: str) -> str:
     """A URL helper that appends `what` 18 times, and its call."""
     writes = f"  url += `&k=${{{what}}}`;\n" * 18
@@ -8325,6 +8332,10 @@ GROWING = {
         _values_of_each_other("c ? y : { method: 'GET' }"),
     ),
     "members-reached-along-two-ways": (_members_of_members(24), _members_of_members(2)),
+    "keys-read-through-each-other": (
+        _written_under_keys_of(lambda i, step: f"q{(i + step) % 6}"),
+        _written_under_keys_of(lambda i, step: "z"),
+    ),
     "a-url-added-to-itself": (_url_added_to("url"), _url_added_to("id")),
 }
 
