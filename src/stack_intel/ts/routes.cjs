@@ -399,6 +399,7 @@ class RoutesAnalyzer {
     // perVariable last reset it), `deep` (that was more than it follows), `made` (declaration -> what perVariable kept
     // of it) and `met`, the variables and helpers it came to while their values were being read.
     this.initWalk = null;
+    this.spreading = new Set(); // the variables whose own init is being read
     this.otherInits = new WeakMap(); // declaration of an init -> what mayBeOther and truthyWhenGiven answered
     this.assignments = new WeakMap(); // declaration of a variable -> assignmentsOf
     this.writeIds = new WeakMap(); // declaration of a variable -> writingNames
@@ -4185,7 +4186,7 @@ class RoutesAnalyzer {
   // client reaches it, is one whether or not a config names it, so what a client does with its init does not depend on
   // that. `call` is the node whose arguments the request takes. Only a client is read with this: elsewhere an
   // unconfigured `fetch` is no client.
-  async requestIn(call) {
+  async requestIn(call, passing = new Set()) {
     const ts = this.ts;
     let known = await this.knownClientCall(call);
     const global = this.globalClients.get("fetch") || BUILTIN_FETCH;
@@ -4197,13 +4198,30 @@ class RoutesAnalyzer {
       // `fetch.call(thisArg, url, init)`
       else if (ts.isPropertyAccessExpression(callee) && callee.name.text === "call" && (await this.fetchIn(callee.expression))) {
         known = { spec: this.calledFetch(global), verb: null, nameNode: null };
-      } else return null;
+      } else return this.passedRequest(call, passing);
     }
     // `fetch(new Request(url, init))` requests with what the `Request` is made of.
     const [first, second] = call.arguments;
     const made = known.spec === global && !second && first && (await this.constValue(first));
     const request = made && ts.isNewExpression(made) && ts.isIdentifier(made.expression) && made.expression.text === "Request" && (await this.isUnshadowed(made.expression));
     return { ...known, call: request && made.arguments?.length ? made : call };
+  }
+
+  // requestIn of a call to a helper that returns `fetch(url, init)` with its own parameters as they are, standing where
+  // `fetch` takes them: the call is then that request. `passing`: the helpers being read on the way here.
+  async passedRequest(call, passing) {
+    const ts = this.ts;
+    const helper = await this.oneReturn(call);
+    const inner = helper && !passing.has(helper.fn) && this.unawaited(helper.returned);
+    if (!inner || !ts.isCallExpression(inner)) return null;
+    const known = await this.requestIn(inner, passing.add(helper.fn));
+    if (known?.spec.kind !== "global" || known.call !== inner) return null;
+    for (const at of [known.spec.urlArg, known.spec.initArg]) {
+      const arg = at !== null && inner.arguments[at];
+      const d = arg && ts.isIdentifier(arg) ? (await this.declsOf(arg))[0] : null;
+      if (!d || helper.fn.parameters.indexOf(d) !== at || (await this.assignmentsOf(d)).length > 0) return null;
+    }
+    return { ...known, call };
   }
 
   // `fetch` as `.call` takes it: the URL and the init stand one argument later.
@@ -5693,7 +5711,15 @@ class RoutesAnalyzer {
   // cannot be.
   async localInit(d, k, names, depth) {
     const key = `local ${k.pos} ${k.getSourceFile().fileName} ${names.property} ${names.named}`;
-    return this.perVariable(d, key, new Set(), depth, () => this.readLocalInit(d, k, names, depth));
+    return this.perVariable(d, key, this.spreading, depth, async () => {
+      const outer = this.spreading.has(d);
+      this.spreading.add(d);
+      try {
+        return await this.readLocalInit(d, k, names, depth);
+      } finally {
+        if (!outer) this.spreading.delete(d);
+      }
+    });
   }
 
   async readLocalInit(d, k, names, depth) {
@@ -5906,7 +5932,7 @@ class RoutesAnalyzer {
     if (given !== undefined) {
       // A destructured `method` is read where its pattern stands, and is another value once assigned.
       const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
-      if (d && ts.isBindingElement(d) && (await this.assignmentsOf(d)).length > 0) return null;
+      if (d && (await this.assignmentsOf(d)).some((write) => !write.pattern || ts.isBindingElement(d))) return null;
       const held = await this.methodAt(d && ts.isBindingElement(d) ? d : e, k, property, caller);
       return held === undefined && given ? seen(given) : held;
     }
@@ -5916,7 +5942,7 @@ class RoutesAnalyzer {
     if (taken !== undefined) {
       // A destructured member that is assigned again is another value.
       const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
-      if (d && ts.isBindingElement(d) && (await this.assignmentsOf(d)).length > 0) return null;
+      if (d && (await this.assignmentsOf(d)).some((write) => !write.pattern || ts.isBindingElement(d))) return null;
       if (!(await this.lacksGiven(name, k, caller, e))) return null;
       return taken ? seen(taken) : undefined;
     }
@@ -6821,8 +6847,9 @@ class RoutesAnalyzer {
       }
       const fill = i < own;
       if (item.spread) {
-        const spread = await this.spreadSets(item.at, item.spread, named, k, property, fill);
+        const spread = await this.spreadSets(item.at, item.spread, named, k, property, fill, depth + 1);
         if (spread.keeps) sets = this.overridden(sets);
+        holders.push(...spread.holders);
         sets.push(...spread.sets);
         continue;
       }
@@ -6836,15 +6863,16 @@ class RoutesAnalyzer {
       if (key === named) sets = [];
       sets.push(...(await this.methodSets(item.at, value, k, property, fill)));
     }
-    return { holders, sets: entry || kept ? sets.filter((set) => !set.dropped) : sets };
+    return { holders: [...new Set(holders)], sets: entry || kept ? sets.filter((set) => !set.dropped) : sets };
   }
 
-  // What the spread `expr`, which copies no init, does to the method `named`, read branch by branch where it is a
-  // choice of literals: { sets, keeps }, `keeps` where it gives the caller's method whenever the caller names one.
-  async spreadSets(at, expr, named, k, property, fill, depth = 0) {
+  // What the spread `expr`, which copies no init, does to the method `named`: { sets, keeps, holders }, `keeps` where
+  // it gives the caller's method whenever the caller names one. A literal and a choice of them are read here branch by
+  // branch; a variable, a rest or a helper's object as the request would read it. `links`: the copies followed to here.
+  async spreadSets(at, expr, named, k, property, fill, links, depth = 0) {
     const ts = this.ts;
     const e = unwrap(ts, expr);
-    const out = { sets: [], keeps: false };
+    const out = { sets: [], keeps: false, holders: [] };
     if (this.givesNothing(e)) return out;
     const choices = depth <= MAX_COPY_HOPS && choicesOf(ts, e);
     if (choices) {
@@ -6852,7 +6880,8 @@ class RoutesAnalyzer {
       for (const { value, when, falsy } of choices) {
         const where = await this.givenWhen(when, k, property);
         // What chose against the other side of `&&` has no member to spread.
-        const one = falsy ? { sets: [], keeps: false } : await this.spreadSets(at, value, named, k, property, fill, depth + 1);
+        const one = falsy ? { sets: [], keeps: false, holders: [] } : await this.spreadSets(at, value, named, k, property, fill, links, depth + 1);
+        out.holders.push(...one.holders);
         out.sets.push(...this.within({ holders: [], sets: one.sets }, where).sets.map((set) => ({ ...set, may: true })));
         // A branch only a caller naming no method takes has none to keep.
         out.keeps &&= one.keeps || where.fill;
@@ -6862,9 +6891,10 @@ class RoutesAnalyzer {
     if (ts.isObjectLiteralExpression(e)) {
       for (const item of this.initItems(e)) {
         if (item.spread) {
-          const inner = await this.spreadSets(at, item.spread, named, k, property, fill, depth + 1);
+          const inner = await this.spreadSets(at, item.spread, named, k, property, fill, links, depth + 1);
           if (inner.keeps) out.sets = this.overridden(out.sets);
           out.keeps ||= inner.keeps;
+          out.holders.push(...inner.holders);
           out.sets.push(...inner.sets);
           continue;
         }
@@ -6878,12 +6908,32 @@ class RoutesAnalyzer {
       }
       return out;
     }
+    const made = await this.builtSpread(e, k, { property, named }, links);
+    if (made) {
+      // What names no method adds none to what is spread into.
+      const sets = made.sets.filter((set) => !set.dropped);
+      return { sets: fill ? sets.map((set) => ({ ...set, fill })) : sets, keeps: sets.length === made.sets.length, holders: made.holders };
+    }
     const may = await this.spreadMayDefine(e, named, this.makerArgs, 0);
     if (may) {
       const method = may.write ? null : await this.spreadMethod(e, named);
       out.sets.push({ ...this.setAt(at, method, fill), may: method === null });
     }
     return out;
+  }
+
+  // writtenInit of what a spread names or calls; null where that cannot be read, and for a variable that is being read,
+  // which spreads itself.
+  async builtSpread(e, k, names, links) {
+    const ts = this.ts;
+    const value = this.unawaited(e);
+    if (!ts.isIdentifier(value) && !ts.isCallExpression(value)) return null;
+    const d = ts.isIdentifier(value) ? (await this.declsOf(value))[0] : null;
+    if (d && this.spreading.has(d)) {
+      this.meets(d);
+      return null;
+    }
+    return this.writtenInit(value, k, names, links);
   }
 
   // What the sets named before something that gives the caller's method whenever there is one still do: they are left
@@ -6919,13 +6969,13 @@ class RoutesAnalyzer {
     const given = (x) => this.givenMethod(x, k, property);
     const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
     const variable = d && (ts.isVariableDeclaration(d) || ts.isBindingElement(d)) && ts.isIdentifier(d.name);
-    // A variable one pattern assignment gives the caller's method is read as a destructured one is.
-    const taken = variable && ts.isVariableDeclaration(d) && (await given(e)) !== undefined;
-    const writes = variable && !taken ? await this.assignmentsOf(d) : [];
+    // A variable a pattern assignment gives the caller's method is read as a destructured one is.
+    const taken = variable ? await given(e) : undefined;
+    let writes = variable ? await this.assignmentsOf(d) : [];
+    if (taken !== undefined) writes = writes.filter((write) => !write.pattern);
     if (writes.length > 0) {
       // A destructured `method` starts as the caller's.
       let initial = [this.droppedAt(d)];
-      const taken = ts.isBindingElement(d) ? await given(e) : undefined;
       if (taken !== undefined) initial = taken ? [this.setAt(at, await this.methodText(taken), true)] : [];
       else if (ts.isBindingElement(d)) initial = [this.setAt(at, null, fill)];
       else if (d.initializer) initial = await this.methodSets(at, d.initializer, k, property, fill, depth + 1);
@@ -6993,15 +7043,17 @@ class RoutesAnalyzer {
     return null;
   }
 
-  // The declaration `const { … } = from` that is all the variable `d`, read at `use`, is given: one destructuring
-  // assignment of an object pattern, on every run of the block that declares it, before `use`. { from, key, fallback }
-  // for a property, { holder, takes } as restOf answers for a `...rest`; else null.
+  // The declaration `let { … } = from` that the variable `d`, read at `use`, is first given its value as: one
+  // destructuring assignment of an object pattern, on every run of the block that declares it, before `use` and before
+  // every other write. { from, key, fallback } for a property, which may be assigned again as a declared one may;
+  // { holder, takes } as restOf answers for a `...rest` that nothing assigns again; else null.
   async takenByAssignment(d, use, property = "method") {
     const ts = this.ts;
     if (!ts.isVariableDeclaration(d) || d.initializer) return null;
     const writes = await this.assignmentsOf(d);
-    if (writes.length !== 1 || !writes[0].pattern) return null;
-    const id = writes[0].at;
+    const patterns = writes.filter((w) => w.pattern);
+    if (patterns.length !== 1) return null;
+    const id = patterns[0].at;
     let element = id.parent;
     // `{ a: b = 1 }`
     const fallback = ts.isBinaryExpression(element) && element.left === id ? element.right : null;
@@ -7014,7 +7066,9 @@ class RoutesAnalyzer {
     // A `var` of a block that may not run is read after it too.
     if (!(d.parent.flags & ts.NodeFlags.Let) && !ts.isFunctionLike(statement.parent.parent)) return null;
     const from = unwrap(ts, assignment.right);
+    if (writes.some((w) => w !== patterns[0] && w.at.pos < statement.end)) return null;
     if (ts.isSpreadAssignment(element)) {
+      if (writes.length > 1) return null;
       const takes = pattern.properties.find((x) => x !== element && [null, property].includes(x.name ? nameText(ts, x.name) : null));
       return { holder: { initializer: from }, takes: takes || null };
     }

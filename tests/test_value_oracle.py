@@ -2574,7 +2574,15 @@ process.stdin.on("end", async () => {
   // A case that does not await what it calls.
   process.on("unhandledRejection", (error) => (errors[running] = String(error)));
   Object.defineProperty(globalThis, "localStorage", { value: { getItem: () => "t" }, configurable: true });
+  // As a browser makes one of a path on its own site, which Node's refuses.
+  globalThis.Request = class Request {
+    constructor(input, init) {
+      this.url = String(input);
+      this.method = init?.method;
+    }
+  };
   const stub = async (url, init) => {
+    if (url instanceof Request) [url, init] = [url.url, { method: init?.method ?? url.method }];
     // As `fetch` normalises a method.
     const method = String(init?.method ?? "GET");
     const upper = method.toUpperCase();
