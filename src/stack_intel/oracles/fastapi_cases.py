@@ -3589,8 +3589,8 @@ CASES["g137"] = _case(
 )
 
 # A route decorator on a class registers the class: FastAPI reads its constructor.
-CASES["g138"] = _case(
-    "g138",
+CASES["g139"] = _case(
+    "g139",
     {
         "main.py": """
             from dataclasses import dataclass
@@ -3613,6 +3613,12 @@ CASES["g138"] = _case(
 
             @router.post("/inherited")
             class Inherited(Base): ...
+
+            @router.put("/from-a-decorated-base")
+            class FromDecorated(Top): ...
+
+            @app.get("/depends")
+            def depends(top=Depends(Top), stacked=Depends(Stacked)): ...
 
             @router.get("/data")
             @dataclass

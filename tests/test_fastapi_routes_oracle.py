@@ -12,13 +12,14 @@ kinds listed there, which name what the analysis could not follow.
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
-from stack_intel import include_model
+from stack_intel import di_map, include_model
 from stack_intel.backend_model import BackendModel, Def, Located, Unknown
-from stack_intel.oracles import case_package
+from stack_intel.oracles import case_package, fastapi_cases, fastapi_dependency_cases, fastapi_oracle
 from stack_intel.oracles.fastapi_cases import CASES, IMPORT_ERRORS_ON_NEWER_FASTAPI, INEXACT, INEXACT_LIVE
 from stack_intel.router_graph import build_backend_model
 
@@ -101,6 +102,31 @@ def test_live_routes_match_the_fastapi_runtime(case_id: str, fastapi_oracle_resu
     assert include_model.for_version(results["fastapi_version"], source=None) == fastapi_runtime.include_model
     inexact = INEXACT_LIVE if fastapi_runtime.include_model.kind == "live" else INEXACT
     check_case(case_id, results, fastapi_oracle_results.root, inexact)
+
+
+def test_a_decorated_class_has_the_runtime_s_parameter_dependencies_too(fastapi_oracle_results) -> None:
+    """``check_case`` compares route-level dependencies only; a class endpoint's are its constructor's parameters."""
+    results, root = fastapi_oracle_results.results, fastapi_oracle_results.root
+    case = CASES["g139"]
+    version = include_model.for_version(results["fastapi_version"], source=None)
+    model = build_backend_model(root, case_package("g139"), case.app, root, include_model=version)
+    differences = fastapi_oracle.compare(results["cases"]["g139"], di_map.build_di(model))
+    assert {name: found for name, found in differences.items() if found} == {}
+    assert [p.message for p in model.dependencies.problems] == []
+
+
+def test_no_two_cases_share_an_id() -> None:
+    """A second case under an id replaces the first, on some interpreters only."""
+    ids = [
+        target.slice.value
+        for module in (fastapi_cases, fastapi_dependency_cases)
+        for node in ast.walk(ast.parse(Path(module.__file__).read_text(encoding="utf-8")))
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name)
+        if target.value.id in ("CASES", "DEPENDENCY_CASES") and isinstance(target.slice, ast.Constant)
+    ]
+    assert [case_id for case_id, count in Counter(ids).items() if count > 1] == []
 
 
 def test_every_inexact_case_is_a_case_that_allows_its_limitations() -> None:
