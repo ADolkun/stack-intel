@@ -1758,6 +1758,34 @@ UNSEEN_NAMES = [
 ]
 
 
+# A computed key that reads a member of its own object, which only the runtime's choice keeps from being read. Each
+# entry is how the key is computed, and the statements it needs.
+CIRCLES = {
+    "choice": ("key()", "const key = () => (c ? a : d).name;"),
+    "frozen": ("k.k", 'const k = { k: c ? a.method : "x" };'),
+    "destructured": (
+        "key()",
+        'function key() {\n  if (c) {\n    const { name } = a;\n    return name;\n  }\n  return "x";\n}',
+    ),
+    "parameter": ("key(c ? a : d)", "const key = (o) => o.name;"),
+    "two-objects": ("b.name", 'const b = { [c ? a.name : "y"]: 1, name: "x" };'),
+}
+
+
+def _circles() -> list[Case]:
+    cases = []
+    for name, (key, needs) in CIRCLES.items():
+        for what, members, call in (
+            ("method", f'[{key}]: "GET", method: "PUT", name: "x"', 'fetch("/api/c", a)'),
+            ("method-first", f'method: "PUT", name: "x", [{key}]: "GET"', 'fetch("/api/c", a)'),
+            ("url", f'[{key}]: "/api/x", name: "/api/y"', "fetch(a.name)"),
+        ):
+            make = "Object.freeze" if name == "frozen" else ""
+            body = f'const c = globalThis.unset;\nconst d = {{ name: "x" }};\n{needs}\nconst a = {make}({{ {members} }});\n/*call*/{call};'
+            cases.append(use(f"circle {name} {what}", body))
+    return cases
+
+
 def cases() -> list[Case]:
     named = [*_names(), *(replace(case, kept=True) for case in NAMESAKES), *UNSEEN_NAMES]
     return [
@@ -1769,6 +1797,7 @@ def cases() -> list[Case]:
         *VARIABLES,
         *CHOSEN,
         *SCRIPTS,
+        *_circles(),
         *CLIENT_CALLS,
         *EXPORT_CASES,
         *FROZEN_WRITES,

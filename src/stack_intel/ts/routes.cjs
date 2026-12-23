@@ -321,6 +321,9 @@ class RoutesAnalyzer {
     this.boundNameCache = new WeakMap(); // scope node -> the names it binds
     this.scopeCache = new WeakMap(); // node -> the nearest scope at or above it
     this.memberWrites = new MemberWrites(this);
+    this.openKeys = new Map(); // expression -> constantKey's open reading of it
+    this.keyReads = []; // the open readings, in the order they began
+    this.keyReader = null; // the reading that is evaluating now
     this.initUseCache = new Map(); // client spec -> initUses; holds only for the clients known when it was read
     this.dynamicScopeFiles = new WeakMap(); // source file -> whether it has a direct `eval` or a `with`
     this.defaultClientCache = new WeakMap(); // clientNames set -> whether a module's default is a client
@@ -4431,8 +4434,41 @@ class RoutesAnalyzer {
     return await this.constantKey(name.expression, env);
   }
 
-  // The one string a computed key evaluates to, or UNKNOWN_KEY.
+  // The one string a computed key evaluates to, or UNKNOWN_KEY. Each is read in a context of its own, where neither the
+  // depth limit nor `ctx.stack` sees a key that depends on itself, so this is Tarjan's walk: every key of a circle is
+  // unreadable, whichever of them is asked for first, and none of them is read twice.
   async constantKey(expr, env = new Map()) {
+    const open = this.openKeys.get(expr);
+    if (open) {
+      this.keyReader.low = Math.min(this.keyReader.low, open.index);
+      this.keyReader.circular ||= open === this.keyReader;
+      return UNKNOWN_KEY;
+    }
+    const index = this.keyReads.length;
+    const reading = { expr, index, low: index, circular: false };
+    const reader = this.keyReader;
+    this.openKeys.set(expr, reading);
+    this.keyReads.push(reading);
+    this.keyReader = reading;
+    let key = UNKNOWN_KEY;
+    try {
+      key = await this.evaluateKey(expr, env);
+    } finally {
+      this.keyReader = reader;
+      // The first key of a circle closes it; the others stay open until then, for whoever meets them again.
+      if (reading.low === index) {
+        const circle = this.keyReads.splice(index);
+        for (const each of circle) this.openKeys.delete(each.expr);
+        if (circle.length > 1 || reading.circular) key = UNKNOWN_KEY;
+      } else {
+        reader.low = Math.min(reader.low, reading.low);
+        key = UNKNOWN_KEY;
+      }
+    }
+    return key;
+  }
+
+  async evaluateKey(expr, env) {
     const ctx = this.newContext({ propFlow: false, record: false });
     const texts = new Set();
     for (const v of await this.evalExpr(expr, env, ctx, 0)) {

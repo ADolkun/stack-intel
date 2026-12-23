@@ -91,6 +91,11 @@ MIXED = {
     "writes/write_too.js": 'import { E, opts } from "./values";\nE.a = "/api/g";\nopts.method = "DELETE";\n',
     "writes/read.js": 'import { E, opts, a, b } from "./values";\nfetch(E.a);\nfetch("/api/o", opts);\n'
     'fetch("/api/a", a);\nfetch("/api/b", b);\n',
+    # Computed keys that read each other.
+    "circle/a.js": 'import { b } from "./b";\nexport const a = { [b.name]: "GET", name: "/api/a", method: b.method };\n'
+    "fetch(a.name, a);\n",
+    "circle/b.js": 'import { a } from "./a";\nexport const b = { [a.name]: "GET", name: "/api/b", method: "PUT" };\n'
+    "fetch(b.name, b);\n",
     "union/a.ts": 'export const A = { url: "/api/a" };\n',
     "union/z.ts": 'export const Z = { url: "/api/z" };\n',
     "union/use.ts": 'import { Z } from "./z";\nimport { A } from "./a";\nimport { api } from "../lib/api";\n'
