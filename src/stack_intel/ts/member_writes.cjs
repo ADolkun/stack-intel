@@ -12,6 +12,12 @@ const WHOLE = Symbol("a loaded module");
 const ARGUMENTS = Symbol("an element of arguments");
 const DEFAULT = "default";
 
+// Stands in a list of holders for those a circle of values has beyond what was read of it: any object may be one.
+const UNREAD = Object.freeze({ unread: true });
+// A circle is closed in two or three rounds. A loop that follows a link through nested literals takes two for each
+// level, so this is far above what a person writes.
+const MAX_CIRCLE_ROUNDS = 256;
+
 // Entries filed under the key of a leaf. A leaf is grouped by how it is written, which costs next to nothing, and its
 // scope is looked up only once a key written that way is asked for: a bundle has leaves by the hundred thousand.
 class ByKey {
@@ -44,9 +50,22 @@ function fileUnder(map, key, entry) {
   map.get(key).push(entry);
 }
 
-// One walk of holdersOf: the expressions being read, by their place on its stack, and what each read one gave.
+// One walk of holdersOf: the expressions whose lists are not whole yet, by their place on its stack, what each has so
+// far, and the reads of one that met such a list (`circles`).
 function newWalk() {
-  return { open: new Map(), stack: [], low: 0, circles: 0, done: new Map(), looped: new Set() };
+  return { open: new Map(), stack: [], found: new Map(), low: 0, circles: 0, waiting: new Set() };
+}
+
+// Where a holder is written: its file and position, or the package it stands for.
+function byPlace(x, y) {
+  const at = (h) => (h.getSourceFile ? [h.getSourceFile().fileName, h.pos ?? h.slot.pos, h.position ?? h.end] : [h.package ?? "", 0, 0]);
+  const [a, b] = [at(x), at(y)];
+  return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1] || a[2] - b[2];
+}
+
+// Whether a list of holders may hold `holder`.
+function listHolds(holders, holder) {
+  return holders.includes(holder) || holders.includes(UNREAD);
 }
 
 class MemberWrites {
@@ -55,8 +74,8 @@ class MemberWrites {
     this.ts = analyzer.ts;
     this.sites = null; // member name, or null for a key the syntax does not give -> its writes, outside test files
     this.byName = new Map(); // member name -> Map of holder -> writes
-    this.holderCache = new WeakMap(); // expression -> holdersOf, for a question whose walk met a circle
-    this.settled = new WeakMap(); // expression -> holdersOf, where its walk met none
+    this.settled = new WeakMap(); // expression -> holdersOf, once it is whole
+    this.selfHeld = new Set(); // what takes its other reading (orElse) because a circle left its list empty
     this.handed = new Map(); // holder -> the parameters calls hand it to
     this.imports = null; // source file -> the files that import or load it
     this.args = new Map(); // source file -> ByKey: the arguments of its calls that may pass what a name holds
@@ -117,9 +136,13 @@ class MemberWrites {
         return null;
       };
       let found = null;
+      const unread = holder === UNREAD;
       // No write changes a member of a literal that is frozen where it is made.
-      const frozen = this.isFrozen(holder);
-      for (const w of frozen ? [] : (await this.written(name)).get(holder) || []) {
+      const frozen = !unread && this.isFrozen(holder);
+      const written = await this.written(name);
+      // A write on an object that was not read may be on this one, and any write may be on one that was not read here.
+      const named = unread ? this.sitesNamed(name) : [...(written.get(holder) || []), ...(written.get(UNREAD) || [])];
+      for (const w of frozen ? [] : named) {
         if (spares(w) || (!via && lacks && stated !== null && (await this.lacksOne(await this.a.needsOf(w), holders, lacks, w.at)))) continue;
         if ((every || (await this.differs(w, has && !via, stated))) && (found = await hit(w))) return found;
       }
@@ -132,14 +155,14 @@ class MemberWrites {
         }
         for (const source of sources) if (!(await copy(source, via || w)) && (found = await hit(w))) return found;
       }
-      if (copied) {
+      if (copied && !unread) {
         for (const p of holder.properties) {
           if (ts.isSpreadAssignment(p)) {
             if (!(await copy(p.expression, via)) && (found = await hit(via))) return found;
           } else if (p.name && (await this.evaluated(p.name, name, () => this.a.keyMayBe(p, name))) && (found = await hit(via))) return found;
         }
       }
-      for (const param of frozen ? [] : await this.handedTo(holder)) add(param, via, false);
+      for (const param of frozen || unread ? [] : await this.handedTo(holder)) add(param, via, false);
     }
     return null;
   }
@@ -340,6 +363,7 @@ class MemberWrites {
   // The writes under a key the syntax does not give that are made on `holder`, in the order of their files. Only the
   // objects going by one of the holder's names, where it can be named, are asked about: minified code has thousands.
   async unreadableOn(holder) {
+    if (holder === UNREAD) return this.sitesNamed(null);
     let found = this.unreadableByHolder.get(holder);
     if (found === undefined) {
       found = this.findUnreadable(holder);
@@ -365,7 +389,7 @@ class MemberWrites {
     const unresolved = sites.filter((site) => site.holders === null);
     await this.prefetch(unresolved.map((site) => site.write));
     for (const site of unresolved) site.holders = await this.holdersOf(site.write.object);
-    return sites.filter((site) => site.holders.includes(holder)).map((site) => site.write);
+    return sites.filter((site) => listHolds(site.holders, holder)).map((site) => site.write);
   }
 
   isLiteral(holder) {
@@ -380,49 +404,96 @@ class MemberWrites {
   // The holders an expression may stand for, followed through names, imports, members of literals, destructuring,
   // branches, `this` in an object literal's function and `arguments[n]`.
   //
-  // Each expression is read once in a walk. Values that take their value from each other form a circle, closed as one
-  // group by Tarjan's algorithm: each of its members may hold what any of them does. What was read without meeting a
-  // circle is the same for every question, so it is kept; else only the answer to the question itself is.
+  // Values that take their value from each other form a circle, closed as one group by Tarjan's algorithm and read
+  // again until none of its lists grows. Each member then has its own whole list, which is kept: it is the same
+  // whichever expression is asked about first.
   async holdersOf(expr, walk = null) {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     if (ts.isObjectLiteralExpression(e)) return [e];
-    const known = this.settled.get(e) || (walk === null ? this.holderCache.get(e) : undefined);
+    const known = this.settled.get(e);
     if (known !== undefined) return known;
     if (walk === null) walk = newWalk();
     const at = walk.open.get(e);
     if (at !== undefined) {
       walk.low = Math.min(walk.low, at);
       walk.circles += 1;
-      // Nothing yet where it is still being read, further up.
-      return walk.done.get(e) || [];
-    }
-    if (walk.done.has(e)) {
-      if (walk.looped.has(e)) walk.circles += 1;
-      return walk.done.get(e);
+      // What it has so far; nothing where it is still being read for the first time.
+      return [...(walk.found.get(e) || [])];
     }
     const index = walk.stack.length;
     walk.open.set(e, index);
     walk.stack.push(e);
     const outer = walk.low;
-    walk.low = index;
     const circles = walk.circles;
-    const out = [...new Set(await this.holdersBehind(e, walk))];
-    walk.done.set(e, out);
+    walk.low = index;
+    await this.readHolders(e, walk);
+    if (walk.low === index && walk.circles !== circles) await this.closeCircle(index, walk);
+    const out = [...walk.found.get(e)];
     if (walk.low === index) {
-      const group = walk.stack.splice(index);
-      const looped = walk.circles !== circles;
-      for (const node of group) {
-        walk.open.delete(node);
-        // `e` has what flowed back up to it, which a member read before the circle closed may lack.
-        if (node !== e) walk.done.set(node, [...new Set([...walk.done.get(node), ...out])]);
-        if (looped) walk.looped.add(node);
-      }
-      if (!looped) this.settled.set(e, out);
-      else if (index === 0) this.holderCache.set(e, out);
+      this.keepGroup(index, walk, walk.circles !== circles);
+      // The circle is closed: whoever reads it now reads a whole list.
+      walk.circles = circles;
     }
     walk.low = Math.min(outer, walk.low);
-    return out;
+    return this.settled.get(e) || out;
+  }
+
+  // Adds what `node` gives now to its list; whether that grew.
+  async readHolders(node, walk) {
+    const read = await this.holdersBehind(node, walk);
+    let found = walk.found.get(node);
+    if (!found) walk.found.set(node, (found = new Set()));
+    const size = found.size;
+    for (const holder of read) found.add(holder);
+    return found.size > size;
+  }
+
+  // Reads the circle from `index` on until no list grows, its newest member first and its oldest first in turn; what
+  // that reading finds joins it. Stops where it turns out to be part of a wider circle, which its first member closes.
+  async closeCircle(index, walk) {
+    const outer = walk.waiting;
+    for (let round = 0; walk.low === index; round += 1) {
+      const group = walk.stack.slice(index);
+      if (round === MAX_CIRCLE_ROUNDS) {
+        for (const node of group) walk.found.get(node).add(UNREAD);
+        break;
+      }
+      if (round % 2 === 0) group.reverse();
+      walk.waiting = new Set();
+      let grew = false;
+      for (const node of group) grew = (await this.readHolders(node, walk)) || grew;
+      if (grew || walk.stack.length > index + group.length) continue;
+      if (walk.waiting.size === 0) break;
+      for (const site of walk.waiting) this.selfHeld.add(site);
+    }
+    walk.waiting = outer;
+  }
+
+  // Keeps the lists of the expressions from `index` on. A circle's are in the order their holders are written, not the
+  // order it was read in: a write on the first of them is the one named.
+  keepGroup(index, walk, circle) {
+    const group = walk.stack.splice(index);
+    const order = circle ? [...new Set(group.flatMap((node) => [...walk.found.get(node)]))].sort(byPlace) : null;
+    for (const node of group) {
+      const found = walk.found.get(node);
+      this.settled.set(node, order ? order.filter((holder) => found.has(holder)) : [...found]);
+      walk.found.delete(node);
+      walk.open.delete(node);
+    }
+  }
+
+  // What `read` gives, else `otherwise`. In a circle an empty list may be one not filled yet, so the other reading of
+  // `site` waits until the lists stop growing. It is then taken for good: what it gives goes round the circle, so the
+  // list it was taken for need not stay empty.
+  async orElse(site, walk, read, otherwise) {
+    const circles = walk.circles;
+    const found = await read();
+    if (this.selfHeld.has(site)) return [...found, ...(await otherwise())];
+    if (found.length > 0) return found;
+    if (walk.circles === circles) return otherwise();
+    walk.waiting.add(site);
+    return found;
   }
 
   async holdersBehind(e, walk) {
@@ -494,26 +565,23 @@ class MemberWrites {
 
   async holdersOfDecl(d, walk) {
     const ts = this.ts;
-    // What the holder of an unseen value is when `value` leads to none.
-    const held = async (value) => {
-      const found = value ? await this.holdersOf(value, walk) : [];
-      return found.length > 0 ? found : [d];
-    };
+    // `d` itself holds what is not seen: where reading its value leads to no holder.
+    const held = (read) => this.orElse(d, walk, read, () => [d]);
+    const of = (value) => held(async () => (value ? this.holdersOf(value, walk) : []));
     if (ts.isParameter(d)) return ts.isIdentifier(d.name) ? [d] : [];
     if (ts.isSourceFile(d)) return this.exportsOf(d, walk);
     if (ts.isFunctionDeclaration(d) || ts.isClassDeclaration(d)) return [d];
-    if (ts.isExportAssignment(d)) return held(d.expression);
+    if (ts.isExportAssignment(d)) return of(d.expression);
     if (ts.isPropertyAssignment(d)) return this.holdersOf(d.initializer, walk);
     if (ts.isShorthandPropertyAssignment(d)) return this.holdersOf(d.name, walk);
     if (ts.isBinaryExpression(d)) return this.holdersOf(d.right, walk);
-    if (ts.isVariableDeclaration(d)) return ts.isIdentifier(d.name) ? held(d.initializer) : [];
+    if (ts.isVariableDeclaration(d)) return ts.isIdentifier(d.name) ? of(d.initializer) : [];
     if (ts.isBindingElement(d) && ts.isObjectBindingPattern(d.parent)) {
       if (d.dotDotDotToken) return [d];
       const holder = d.parent.parent;
       const key = d.propertyName || d.name;
       if (!ts.isIdentifier(d.name) || !(ts.isIdentifier(key) || ts.isStringLiteral(key))) return [];
-      const found = ts.isVariableDeclaration(holder) && holder.initializer ? await this.membersOf(holder.initializer, key.text, walk) : [];
-      return found.length > 0 ? found : [d];
+      return held(async () => (ts.isVariableDeclaration(holder) && holder.initializer ? this.membersOf(holder.initializer, key.text, walk) : []));
     }
     return [];
   }
@@ -536,10 +604,11 @@ class MemberWrites {
     }
     const key = this.a.calleeName(e);
     if (!key) return [];
-    const found = await this.membersOf(e.expression, key.text, walk);
-    if (found.length > 0) return found;
-    const [decl] = await this.a.declsOf(key);
-    return decl ? this.holdersOfDecl(decl, walk) : [];
+    const declared = async () => {
+      const [decl] = await this.a.declsOf(key);
+      return decl ? this.holdersOfDecl(decl, walk) : [];
+    };
+    return this.orElse(e, walk, () => this.membersOf(e.expression, key.text, walk), declared);
   }
 
   // What member `key` of `base` holds, in an object literal or as a module's export.
@@ -547,6 +616,7 @@ class MemberWrites {
     const ts = this.ts;
     const out = [];
     for (const holder of await this.holdersOf(base, walk)) {
+      if (holder === UNREAD) out.push(UNREAD);
       if (!ts.isObjectLiteralExpression(holder)) continue;
       for (const p of holder.properties) {
         if (!p.name || !(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) || p.name.text !== key) continue;
@@ -603,17 +673,13 @@ class MemberWrites {
     const keys = this.keysNaming(holder, names);
     const near = keys.flatMap((n) => this.argumentsNamed(n)).filter(({ call }) => within(call));
     await this.a.checker.prefetchSymbols(near.map((x) => x.at).filter(Boolean));
-    for (const x of near) if ((await this.holdersOf(x.value)).includes(holder)) passed.push(x);
+    for (const x of near) if (listHolds(await this.holdersOf(x.value), holder)) passed.push(x);
     for (const x of passed) out.push(...(await this.parametersOf(x)));
     for (const param of keys.flatMap((n) => this.defaultsNamed(n)).filter(within)) {
-      if ((await this.holdersOf(param.initializer)).includes(holder)) out.push(param);
+      if (listHolds(await this.holdersOf(param.initializer), holder)) out.push(param);
     }
     // In the order they stand, not the order the names were met in: a write through one of them is the one named.
-    const at = (x) => [x.getSourceFile().fileName, x.pos ?? x.slot.pos, x.position ?? 0];
-    return out.sort((x, y) => {
-      const [a, b] = [at(x), at(y)];
-      return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1] || a[2] - b[2];
-    });
+    return out.sort(byPlace);
   }
 
   // The keys `holder` is given where it is made, and the arguments and parameter defaults it is written as. A variable

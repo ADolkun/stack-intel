@@ -8853,8 +8853,16 @@ def _url_added_to(what: str) -> str:
     return f"function build(url, id) {{\n{writes}  return url;\n}}\nfetch(build('/p', 1));\nfetch('/q');\n"
 
 
+def _ring(give: str) -> str:
+    """400 names, each a choice between `give` and an object of its own, each written."""
+    values = "".join(f"var x{i} = c ? {give.format((i + 1) % 400)} : {{ u: {i} }};\n" for i in range(400))
+    writes = "".join(f"x{i}.method = 'PUT';\n" for i in range(400))
+    return f"const q = {{ method: 'GET' }};\n{values}{writes}fetch('/q', q);\n"
+
+
 # Source that once took time growing faster than itself, and source of the same size that did not.
 GROWING = {
+    "a-ring-of-values": (_ring("x{}"), _ring("y")),
     "a-value-that-refers-to-itself": (
         _values_of_each_other("c ? x0 : { method: 'GET' }"),
         _values_of_each_other("c ? y : { method: 'GET' }"),
@@ -8884,6 +8892,21 @@ def test_following_a_value_costs_what_the_program_does(
         assert "/q" in [render(url) for call in result.calls for url in call["urls"]]
 
     assert_child_costs_like(written("hard", hard), written("easy", easy), scan, max_ratio=3.0)
+
+
+def _follows_its_link(levels: int) -> str:
+    """A name that takes, of what it holds, the link to the next of `levels` nested objects, with a write on it."""
+    nested = "{}"
+    for _ in range(levels):
+        nested = f"{{ n: {nested} }}"
+    return f"const q = {{ method: 'GET' }};\nvar o = c ? o.n : {nested};\no.method = 'PUT';\nfetch('/q', q);\n"
+
+
+@pytest.mark.parametrize(("levels", "method"), [(60, "GET"), (200, "UNKNOWN")], ids=["read", "too-deep"])
+def test_a_circle_that_is_not_read_to_the_end_states_no_method(scan_tree, levels: int, method: str) -> None:
+    scan = scan_tree({"app.js": _follows_its_link(levels)}, JS_FRONTEND)
+    assert [call["method"] for call in scan.calls] == [method]
+    assert [p.kind for p in scan.problems if p.kind == "analysis_failed"] == []
 
 
 # What a URL helper adds to the URL it is given, and whether the URL it returns is read.
