@@ -2054,7 +2054,15 @@ class RoutesAnalyzer {
     const raw = await this.symbolAt(name);
     const written = raw ? await raw.declarationNodes() : [];
     const variable = written.find((w) => ts.isVariableDeclaration(w) || ts.isParameter(w));
-    if (variable && (written.length > 1 || (await this.isRewritten(variable.name, variable)))) return null;
+    const module = await this.moduleOfDeclared(name, written, variable, depth);
+    // Whether a variable is rewritten is asked only where it would name a module: that reads every write of the name.
+    if (!module || !variable) return module;
+    return written.length > 1 || (await this.isRewritten(variable.name, variable)) ? null : module;
+  }
+
+  // What moduleOfName answers for a name nothing rewrites, declared by `written`.
+  async moduleOfDeclared(name, written, variable, depth) {
+    const ts = this.ts;
     const sym = await this.resolveAlias(await this.checker.getSymbolAtLocation(name));
     const module = await this.asModule(sym);
     if (module) return module;
@@ -2077,8 +2085,9 @@ class RoutesAnalyzer {
       const { module: member, initializer } = await this.memberOfModule(taken.module, taken.name);
       return member || (initializer ? await this.moduleOf(initializer, depth + 1) : null);
     }
-    if (ts.isVariableDeclaration(d) && d.initializer && ts.isIdentifier(d.name) && (this.isConstDeclaration(d) || !(await this.isRewritten(d.name, d)))) {
-      return this.moduleOf(d.initializer, depth + 1);
+    if (ts.isVariableDeclaration(d) && d.initializer && ts.isIdentifier(d.name)) {
+      const held = await this.moduleOf(d.initializer, depth + 1);
+      return !held || this.isConstDeclaration(d) || !(await this.isRewritten(d.name, d)) ? held : null;
     }
     return ts.isParameter(d) ? this.moduleOfThenParameter(d, depth + 1) : null;
   }
