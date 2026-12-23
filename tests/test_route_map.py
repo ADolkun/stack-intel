@@ -6271,6 +6271,26 @@ def test_a_use_of_the_class_as_a_value_refuses_at_the_use(propose_tree) -> None:
         assert (refusal.file, refusal.line) == ("frontend/lib/registry.ts", 2)
 
 
+# A use is looked for by the source text first: an escape spells a name the text does not, and the place of a name after
+# characters of more than one byte must still be found.
+@pytest.mark.parametrize(
+    "use",
+    [
+        r"export const C = \u0049temsClient;",
+        r"export const C = ItemsClien\u0074;",
+        r"export const C = Items\u{43}lient;",
+        'const \u00e9 = "\U0001f600"; export const C = [\u00e9, ItemsClient];',
+        r"export const C = /* \u */ ItemsClient;",
+    ],
+    ids=["escaped-first", "escaped-last", "escaped-braces", "after-wide-characters", "after-a-comment"],
+)
+def test_a_use_of_the_class_is_found_however_its_name_is_written(propose_tree, use: str) -> None:
+    refusal = assert_client_refused(
+        propose_tree, R3, **{"lib/registry.ts": f'import {{ ItemsClient }} from "./items";\n{use}\n'}
+    )
+    assert (refusal.file, refusal.line) == ("frontend/lib/registry.ts", 2)
+
+
 def test_a_type_position_an_instanceof_a_static_member_and_a_reexport_use_the_class_without_refusing(
     propose_tree,
 ) -> None:

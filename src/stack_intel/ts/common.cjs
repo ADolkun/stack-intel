@@ -279,15 +279,46 @@ function containsJsxOutsideNestedFunctions(ts, body) {
 // stack. `visit` returns false to skip a node's children.
 function walkNodes(ts, root, visit) {
   const stack = [root];
+  const push = (child) => {
+    stack.push(child);
+  };
   while (stack.length > 0) {
     const node = stack.pop();
     if (visit(node) === false) continue;
-    const kids = [];
-    ts.forEachChild(node, (child) => {
-      kids.push(child);
-    });
-    for (let i = kids.length - 1; i >= 0; i -= 1) stack.push(kids[i]);
+    // Turned round on the stack, so that the first child is read first: an array for each node costs more than the walk.
+    let first = stack.length;
+    ts.forEachChild(node, push);
+    for (let last = stack.length - 1; first < last; first += 1, last -= 1) {
+      const held = stack[first];
+      stack[first] = stack[last];
+      stack[last] = held;
+    }
   }
+}
+
+// The identifiers of `sf` that read as one of `names`. Reading a node's text decodes it, so one is read only where the
+// source it ends spells a name, or where it is written with a `\u` escape.
+function identifiersNamed(ts, sf, names) {
+  const text = sf.text;
+  const list = [...names];
+  const escapes = text.includes("\\u");
+  if (!escapes && !list.some((name) => text.includes(name))) return [];
+  const out = [];
+  walkNodes(ts, sf, (node) => {
+    const may = node.kind === ts.SyntaxKind.Identifier && (list.some((name) => text.startsWith(name, node.end - name.length)) || (escapes && endsInEscape(text, node)));
+    if (may && names.has(node.text)) out.push(node);
+    return true;
+  });
+  return out;
+}
+
+// Whether a backslash stands among the characters of a name that end `node`.
+function endsInEscape(text, node) {
+  for (let i = node.end - 1; i >= node.pos; i -= 1) {
+    if (text[i] === "\\") return true;
+    if (!/[\w${}\u0080-\uffff]/.test(text[i])) return false;
+  }
+  return false;
 }
 
 // The identifiers `root` is written with, itself included.
@@ -428,6 +459,7 @@ module.exports = {
   lineColumn,
   lineText,
   identifiersIn,
+  identifiersNamed,
   walkNodes,
   walkNodesAsync,
   readSourceText,

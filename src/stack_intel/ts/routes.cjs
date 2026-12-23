@@ -32,6 +32,7 @@ const {
   utf8DecodeError,
   readSourceText,
   identifiersIn,
+  identifiersNamed,
   walkNodes,
   walkNodesAsync,
   wellFormed,
@@ -9442,11 +9443,7 @@ class RoutesAnalyzer {
     };
     const ids = [];
     this.eachSource(this.sourcesByPath, (src) => {
-      if (src.isTest) return;
-      walkNodes(ts, src.sf, (n) => {
-        if (ts.isIdentifier(n) && names.has(n.text) && mayRead(n)) ids.push(n);
-        return true;
-      });
+      if (!src.isTest) for (const id of identifiersNamed(ts, src.sf, names)) if (mayRead(id)) ids.push(id);
     });
     await this.checker.prefetchSymbols(ids);
     uses = [];
