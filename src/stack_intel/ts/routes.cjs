@@ -1215,8 +1215,8 @@ class RoutesAnalyzer {
     return this.req.clients.some((spec) => (spec.kind === "global" ? spec.label === "fetch" : spec.package === null));
   }
 
-  // The one walk of every file for what names follow: its renames and, where `fetch` is followed, what takes a value
-  // from what (heldFetchNames).
+  // What names follow, read from the nodes fileFacts lists as renaming: the renames and, where `fetch` is followed, what
+  // takes a value from what (heldFetchNames).
   async collectRenameEdges() {
     const edges = [];
     const holds = this.followsFetch();
@@ -2810,7 +2810,8 @@ class RoutesAnalyzer {
 
   // One walk of a file: its calls, whether it has module syntax or declares a `require`, its aliases of `require`, its
   // writes of members, those of its own exports, what it assigns to `module.exports`, how often it uses that or
-  // `exports` other than to test it, and the nodes that bind a name to a value.
+  // `exports` other than to test it, the nodes that bind a name to a value, and those that may rename one
+  // (RENAMING_KINDS).
   fileFacts(sf) {
     let facts = this.fileFactCache.get(sf);
     if (facts !== undefined) return facts;
@@ -4167,7 +4168,7 @@ class RoutesAnalyzer {
       to = variable || typeof end === "string" ? [end] : [];
     }
     if (to.length === 0) return pairs;
-    // Walked with a stack: a generated `a || b || …` nests as deep as it is long, and this runs in the walk for renames.
+    // Walked with a stack: a generated `a || b || …` nests as deep as it is long, and this runs while the renames are collected.
     const left = [value];
     while (left.length > 0) {
       // Of `a = b`, `a, b` and `a && b` fetchIn reads only `b`.
@@ -7731,36 +7732,51 @@ class RoutesAnalyzer {
     return stated && thisMember(a.left) && a.left.name.text === e.name.text;
   }
 
-  // Whether `x.#f` gives no member `name` to what it is spread into. Only the text of the class that declares the field
-  // can reach it: one object literal there is all it is given, and otherwise it is spread or has a member read.
+  // Whether `x.#f`, or a member of its literal such as `x.#f.init`, gives no member `name` to what it is spread into.
+  // Only the text of the class that declares the field can reach it: one object literal there is all it is given, and
+  // otherwise it is spread or has a member read, as is what leads to the member.
   privateLacks(e, name) {
     const ts = this.ts;
-    if (!ts.isPropertyAccessExpression(e) || !ts.isPrivateIdentifier(e.name)) return false;
-    const field = (member) => ts.isPropertyDeclaration(member) && member.name.text === e.name.text;
-    let cls = e.parent;
+    const keys = [];
+    let access = e;
+    for (; ts.isPropertyAccessExpression(access) && !ts.isPrivateIdentifier(access.name); access = unwrap(ts, access.expression)) keys.unshift(access.name.text);
+    if (!ts.isPropertyAccessExpression(access) || !ts.isPrivateIdentifier(access.name)) return false;
+    const field = (member) => ts.isPropertyDeclaration(member) && member.name.text === access.name.text;
+    let cls = access.parent;
     while (cls && !(ts.isClassLike(cls) && cls.members.some(field))) cls = cls.parent;
     const declared = cls?.members.find(field);
     if (!declared || declared.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.Decorator)) return false;
+    // Whether the use of `node`, which `depth` of the keys lead to, leaves what it holds and what is under that.
+    const leaves = (node, depth) => {
+      const { node: held, parent: p } = parentThroughTransparent(ts, node);
+      // A copy of an object that leads to the member shares it.
+      if (ts.isSpreadAssignment(p)) return depth === keys.length;
+      if (!(ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) || p.expression !== held || this.isWriteTarget(p)) return false;
+      const key = depth < keys.length ? this.calleeName(p)?.text : undefined;
+      if (depth < keys.length && key === undefined) return false;
+      if (depth < keys.length && key === keys[depth]) return leaves(p, depth + 1);
+      // A call of the member, in parentheses or as a tag too, gives it the object as `this`.
+      const { node: callee, parent: use } = parentThroughTransparent(ts, p);
+      return !(ts.isCallExpression(use) && use.expression === callee) && !(ts.isTaggedTemplateExpression(use) && use.tag === callee);
+    };
     const values = declared.initializer ? [declared.initializer] : [];
     let only = true;
     walkNodes(ts, cls, (node) => {
-      if (!ts.isPropertyAccessExpression(node) || node.name.text !== e.name.text) return;
+      if (!ts.isPropertyAccessExpression(node) || node.name.text !== access.name.text || leaves(node, 0)) return;
       const { node: held, parent: p } = parentThroughTransparent(ts, node);
-      if (ts.isSpreadAssignment(p)) return;
-      if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === held && !this.isWriteTarget(p)) {
-        // A call of the member, in parentheses or as a tag too, gives it the object as `this`.
-        const { node: callee, parent: use } = parentThroughTransparent(ts, p);
-        const called = (ts.isCallExpression(use) && use.expression === callee) || (ts.isTaggedTemplateExpression(use) && use.tag === callee);
-        if (!called) return;
-      }
       const assigned = ts.isBinaryExpression(p) && p.left === held && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && node.expression.kind === ts.SyntaxKind.ThisKeyword;
       if (assigned && ts.isExpressionStatement(p.parent) && ts.isConstructorDeclaration(p.parent.parent.parent)) values.push(p.right);
       else only = false;
     });
-    const literal = only && values.length === 1 && unwrap(ts, values[0]);
     // A getter runs on a read and could write the object; a spread or a computed key would have to be followed.
-    const own = (member) => (ts.isPropertyAssignment(member) || ts.isShorthandPropertyAssignment(member) || ts.isMethodDeclaration(member)) && !ts.isComputedPropertyName(member.name) && member.name.text !== name;
-    return Boolean(literal && ts.isObjectLiteralExpression(literal) && literal.properties.every(own));
+    const plain = (member) => (ts.isPropertyAssignment(member) || ts.isShorthandPropertyAssignment(member) || ts.isMethodDeclaration(member)) && !ts.isComputedPropertyName(member.name);
+    let literal = only && values.length === 1 && unwrap(ts, values[0]);
+    for (const key of keys) {
+      if (!literal || !ts.isObjectLiteralExpression(literal) || !literal.properties.every(plain)) return false;
+      const given = literal.properties.findLast((member) => member.name.text === key);
+      literal = given && ts.isPropertyAssignment(given) && unwrap(ts, given.initializer);
+    }
+    return Boolean(literal && ts.isObjectLiteralExpression(literal) && literal.properties.every((member) => plain(member) && member.name.text !== name));
   }
 
   // The member `a.m` or `a["m"]` reads, else null.

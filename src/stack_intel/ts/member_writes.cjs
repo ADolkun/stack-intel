@@ -422,7 +422,7 @@ class MemberWrites {
     const from = await this.readKey(unwrap(ts, base));
     if (!bases.has(from)) {
       bases.set(from, null);
-      bases.set(from, await this.sourcesOf((await this.keptValue(base)) || base, bases));
+      bases.set(from, await this.sourcesOf(base, bases));
     }
     const all = bases.get(from);
     if (all === null && [...first].every((holder) => this.isLiteral(holder))) return null;
@@ -471,18 +471,6 @@ class MemberWrites {
       out.push(value);
     }
     return out;
-  }
-
-  // The first value of the field `e` reads on `this`, where the field holds nothing else; else null. Nothing writes its
-  // name, and it is `#private`, or its class uses `this` only as `this.name`, so writes none by another key, and has no
-  // subclass that could declare it again.
-  async keptValue(e) {
-    const ts = this.ts;
-    if (!ts.isPropertyAccessExpression(e) || unwrap(ts, e.expression).kind !== ts.SyntaxKind.ThisKeyword || this.sitesNamed(e.name.text).length > 0) return null;
-    const [d] = await this.a.declsOf(e.name);
-    if (!d || !ts.isPropertyDeclaration(d) || !d.initializer) return null;
-    const open = !ts.isPrivateIdentifier(d.name) && (this.a.thisUse(d.parent).escape || (await this.a.classIndex()).subclasses.has(d.parent));
-    return open ? null : d.initializer;
   }
 
   async isInstanceMember(e) {

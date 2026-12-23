@@ -4026,21 +4026,26 @@ def test_a_member_a_constructor_assigns_is_read_through_the_instance(
 
 
 # A class whose own method spreads a member of its field: {F} the field, {I} the member, {D} and {C} other names, each
-# unique in its case. (before the class, the field)
+# unique in its case. Only a ``#private`` field holding an object literal is read; no case may give a silent row.
+# (before the class, the field)
 _FIELD_HOLDERS = {
     "literal": ("", "{F} = { {I}: { credentials: 'include' }, headers: {} };"),
     "constant": ("const {D} = { {I}: { credentials: 'include' }, headers: {} };", "{F} = {D};"),
 }
-# Nothing changes the method: the row stays. (the class's members, what follows ``const x = new Api()``)
+# Nothing writes the field's objects: a ``#private`` literal keeps its row. (the class's members, what follows
+# ``const x = new Api()``)
 _FIELD_KEPT = {
     "as-made": ("", ""),
     "a-token": ("login() { this.{F}.headers.a = 't'; }", "x.login();"),
-    "another-member": ("login() { this.{F}.{I}.credentials = 'omit'; }", "x.login();"),
-    "given-again": ("login() { this.{F}.{I} = { credentials: 'omit' }; }", "x.login();"),
-    "merged": ("login() { this.{F}.{I} = { ...this.{F}.{I}, cache: 'no-store' }; }", "x.login();"),
     "read": ("mode() { return this.{F}.{I}.credentials; }", "x.mode();"),
 }
-# Writes that change it, of the class itself.
+# The method stays, and may not be read: the field's object is written, or a take of it is not followed.
+_FIELD_UNREAD = {
+    "another-member": ("login() { this.{F}.{I}.credentials = 'omit'; }", "x.login();"),
+    "given-again": ("login() { this.{F}.{I} = { credentials: 'omit' }; }", "x.login();"),
+    "aliased": ("mode() { const i = this.{F}.{I}; return i.credentials; }", "x.mode();"),
+}
+# Writes that change the method, of the class itself.
 _FIELD_WRITES = {
     "replaced-member": ("set() { this.{F}.{I} = { method: 'POST' }; }", "x.set();"),
     "replaced-field": ("set() { this.{F} = { {I}: { method: 'POST' } }; }", "x.set();"),
@@ -4050,27 +4055,33 @@ _FIELD_WRITES = {
     "handed-member": ("set() { put(this.{F}.{I}); }", "function put(c) { c.method = 'POST'; }\nx.set();"),
     "assigned-onto": ("set(o) { Object.assign(this.{F}.{I}, o); }", "x.set({ method: 'POST' });"),
     "a-key-of-the-member": ("set(k) { this.{F}.{I}[k] = 'POST'; }", "x.set(['meth', 'od'].join(''));"),
+    "a-copy-of-the-field": ("set() { const c = Object.assign({}, this.{F}); c.{I}.method = 'POST'; }", "x.set();"),
+    "another-instance": ("static patch(s) { s.{F}.{I}.method = 'POST'; }", "Api.patch(x);"),
+    "kept-on-this": ("set() { this.other = this.{F}.{I}; this.other.method = 'POST'; }", "x.set();"),
+    "thrown": ("set() { try { throw this.{F}.{I}; } catch (e) { e.method = 'POST'; } }", "x.set();"),
+    "listed": (
+        "set() { each(this.{F}); }",
+        "function each(o) { for (const c of [o]) c.{I}.method = 'POST'; }\nx.set();",
+    ),
+    "returned": ("get() { return this.{F}.{I}; }", "x.get().method = 'POST';"),
+    "a-getter": ("get cur() { return this.{F}; }", "x.cur.{I}.method = 'POST';"),
+    "an-arrow": ("get = () => this.{F}.{I};", "x.get().method = 'POST';"),
 }
-# Writes that only a field other code can name takes.
+# Those only a field other code can name takes.
 _FIELD_OPEN_WRITES = {
     "outside": ("", "x.{F}.{I}.method = 'POST';"),
     "outside-replaced": ("", "x.{F} = { {I}: { method: 'POST' } };"),
     "by-a-key": ("set(k) { this[k] = { {I}: { method: 'POST' } }; }", "x.set(['{F}'].join(''));"),
     "onto-this": ("set(o) { Object.assign(this, o); }", "x.set({ {F}: { {I}: { method: 'POST' } } });"),
+    "handed-the-instance": ("", "function put(a) { a.{F}.{I}.method = 'POST'; }\nput(x);"),
+    "by-its-values": ("", "Object.values(x)[0].{I}.method = 'POST';"),
 }
-# A first value that is not the object it was written with: the method is POST. (before the class, the field)
-_FIELD_VALUES = {
-    "a-member-replaced": (
-        "const {D} = { {C}: { {I}: {} } };\n{D}.{C} = { {I}: { method: 'POST' } };",
-        "{F} = {D}.{C};",
-    ),
-    "a-let-reassigned": ("let {D} = { {I}: {} };\n{D} = { {I}: { method: 'POST' } };", "{F} = {D};"),
-    "chosen": ("", "{F} = Math.random() > 2 ? { {I}: {} } : { {I}: { method: 'POST' } };"),
-}
-# A subclass gives the field or the member another value.
-_FIELD_SUBCLASSES = {
-    "declared-again": "{F} = { {I}: { method: 'POST' } };",
-    "given-by-a-key": "constructor(k = '{F}') { super(); this[k] = { {I}: { method: 'POST' } }; }",
+# An object a ``#private`` field is given later, written through the field and sent under its own name.
+_FIELD_GIVEN_LATER = {
+    "written": "set() { this.{F} = {D}; this.{F}.method = 'POST'; }",
+    "aliased": "set() { this.{F} = {D}; const o = this.{F}; o.method = 'POST'; }",
+    "handed": "set() { this.{F} = {D}; put(this.{F}); }",
+    "filled": "set() { this.{F} = null; this.{F} ??= {D}; this.{F}.method = 'POST'; }",
 }
 
 
@@ -4078,55 +4089,53 @@ def _field_cases() -> tuple[list[Case], list[ClientSpec]]:
     cases: list[Case] = []
     clients: list[ClientSpec] = []
 
-    def add(name: str, before: str, members: str, after: str, *, private: bool, kept: bool, typed: bool) -> None:
+    def named(text: str, private: bool) -> str:
         number = len(cases)
-        # A configured client whose class is extended is not matched, and says so at the class.
-        for client in (False, True) if "class Sub" not in after else (False,):
-            names = {"{F}": f"#f{number}" if private else f"f{number}", "{I}": f"i{number}"}
-            names |= {"{D}": f"D{number}", "{C}": f"c{number}"}
+        names = {"{F}": f"#f{number}" if private else f"f{number}", "{I}": f"i{number}"}
+        for mark, name in (names | {"{D}": f"D{number}", "{C}": f"c{number}"}).items():
+            text = text.replace(mark, name)
+        return text
+
+    def add(name: str, before: str, members: str, after: str, *, private: bool, kept: bool, typed: bool) -> None:
+        for client in (False, True):
             if client:
                 send = "send(url, o = {}) { return fetch(url, { ...this.{F}.{I}, ...o }); }"
                 last = "/*call*/x.send('/a');"
             else:
                 send = "send() { return /*call*/fetch('/a', { ...this.{F}.{I} }); }"
                 last = "x.send();"
-            body = f"{before}\nexport class Api {{ {members} {send} }}\n"
-            made = "Api"
-            if "class Sub" in after:
-                body, after_sub, made = body + after + "\n", "", "Sub"
-            else:
-                after_sub = after
-            body += f"const x = new {made}();\n{after_sub}\n{last}"
-            for mark, text in names.items():
-                body = body.replace(mark, text)
-            case = replace(use(f"{name} {'client' if client else 'direct'} {len(cases)}", body, ts=typed), kept=kept)
+            body = f"{before}\nexport class Api {{ {members} {send} }}\nconst x = new Api();\n{after}\n{last}"
+            number = len(cases)
+            body = named(body, private)
+            case = replace(use(f"{name} {'client' if client else 'direct'} {number}", body, ts=typed), kept=kept)
             if client:
                 [file] = case.files
-                module = f"frontend/cases/c{len(cases)}/{file}"
+                module = f"frontend/cases/c{number}/{file}"
                 clients.append(
                     ClientSpec(kind="method", module=module, export="Api", member="send", url_arg=0, init_arg=1)
                 )
             cases.append(case)
-            number = len(cases)
 
     for typed, private, (holder, (before, field)) in product((False, True), (False, True), _FIELD_HOLDERS.items()):
         kind = f"{'ts' if typed else 'js'} {'private ' if private else ''}{holder}"
-        tables = [(True, _FIELD_KEPT), (False, _FIELD_WRITES)]
+        read = private and holder == "literal"
+        tables = [(read, _FIELD_KEPT), (False, _FIELD_UNREAD), (False, _FIELD_WRITES)]
         if not private:
             tables.append((False, _FIELD_OPEN_WRITES))
         for kept, table in tables:
             for name, (members, after) in table.items():
                 add(f"{kind} {name}", before, f"{field} {members}", after, private=private, kept=kept, typed=typed)
-    for typed in (False, True):
-        for name, (before, field) in _FIELD_VALUES.items():
-            add(name, before, field, "", private=False, kept=False, typed=typed)
-        for name, members in _FIELD_SUBCLASSES.items():
-            field = _FIELD_HOLDERS["literal"][1]
-            add(name, "", field, f"class Sub extends Api {{ {members} }}", private=False, kept=False, typed=typed)
+    for typed, (name, members) in product((False, True), _FIELD_GIVEN_LATER.items()):
+        number = len(cases)
+        body = (
+            "const {D} = { method: 'GET' };\nfunction put(c) { c.method = 'POST'; }\n"
+            f"class Api {{ {{F}} = {{}}; {members} }}\nnew Api().set();\n/*call*/fetch('/a', {{D}});"
+        )
+        cases.append(use(f"given later, {name} {number}", named(body, True), ts=typed))
     return cases, clients
 
 
-def test_a_member_of_a_field_its_class_reads_keeps_its_row_while_nothing_can_change_it(
+def test_a_member_of_a_field_is_read_only_from_a_private_one_nothing_writes(
     typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
 ) -> None:
     table, clients = _field_cases()
