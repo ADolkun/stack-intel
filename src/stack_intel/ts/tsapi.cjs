@@ -665,7 +665,7 @@ class SymbolView {
   async declarationNodes() {
     if (this.resolved === null) {
       const nodes = await Promise.all(this.symbol.declarations.map((handle) => handle.resolve()));
-      const runs = nodes.find((node) => node.body && node.kind === nodes[0].kind);
+      const runs = nodes.find((node) => node?.body && node.kind === nodes[0]?.kind);
       this.resolved = runs && !nodes[0].body ? [runs, ...nodes.filter((node) => node !== runs)] : nodes;
     }
     return this.resolved;
