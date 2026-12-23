@@ -592,7 +592,13 @@ class RoutesAnalyzer {
     if (maker?.returns.length !== 1) return null;
     const returned = unwrap(ts, maker.returns[0]);
     const made = this.functionOfDecl(ts.isIdentifier(returned) ? (await this.declsOf(returned))[0] : returned);
-    return made && { fn: made, args: this.bindParams(maker.fn, call.arguments, new Map()) };
+    if (!made) return null;
+    const args = this.bindParams(maker.fn, call.arguments, new Map());
+    const spread = call.arguments.some((a) => ts.isSpreadElement(a));
+    maker.fn.parameters.forEach((p, i) => {
+      if (!spread && i >= call.arguments.length && !p.initializer && !p.dotDotDotToken) args.get(p).unset = true;
+    });
+    return { fn: made, args };
   }
 
   clientFunction(decl) {
@@ -4845,6 +4851,9 @@ class RoutesAnalyzer {
     };
     const choices = choicesOf(ts, e);
     if (choices) return any(choices.filter((choice) => !choice.falsy).map((choice) => choice.value));
+    // A parameter the client's maker is not passed spreads nothing.
+    const param = ts.isIdentifier(e) && env.size > 0 ? (await this.declsOf(e))[0] : null;
+    if (param && env.get(param)?.unset && (await this.assignmentsOf(param)).length === 0) return false;
     if (ts.isAwaitExpression(e)) return any([e.expression], env, true);
     if (ts.isCallExpression(e)) {
       if (this.isObjectAssign(e)) return any(e.arguments);

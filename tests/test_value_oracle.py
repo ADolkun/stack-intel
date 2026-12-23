@@ -408,6 +408,7 @@ MADE_CLIENTS = {
             name="NAME", params="defaults = {}", init="{ ...defaults, ...init }", args='{ credentials: "include" }'
         )
         + 'export const forced = createClient({ method: "PUT" });\n',
+        "madeUnset": MAKER.format(name="NAME", params="defaults", init="{ ...defaults, ...init }", args=""),
         "madeNamed": (
             'function createClient() {\n  async function request(url, init) {\n    return fetch(url, { ...init, method: "PUT" });\n'
             "  }\n  return request;\n}\nexport const NAME = createClient();\n"
@@ -1357,7 +1358,7 @@ UNCHANGED |= {
 }
 UNCHANGED |= {
     *product(
-        ("madeCachedPass", "madeIifePass", "madeDefaults", "madeOptions", "madeTwice"),
+        ("madeCachedPass", "madeIifePass", "madeDefaults", "madeOptions", "madeTwice", "madeUnset"),
         ("headers", "method", "none", "body"),
     )
 }
