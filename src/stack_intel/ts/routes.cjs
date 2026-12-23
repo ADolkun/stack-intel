@@ -4309,7 +4309,7 @@ class RoutesAnalyzer {
     for (let i = clauses.indexOf(clause) - 1; i >= 0 && !clauses[i].statements.some(ends); i -= 1) reached.push(clauses[i]);
     const holds = !reached.some((c) => ts.isDefaultClause(c));
     const labels = (holds ? reached : clauses.filter((c) => ts.isCaseClause(c) && !reached.includes(c))).map((c) => unwrap(ts, c.expression));
-    return { on: clause.parent.parent.expression, labels: labels.every((l) => ts.isStringLiteralLike(l)) ? labels.map((l) => l.text) : null, holds, k };
+    return { on: clause.parent.parent.expression, labels, holds, k };
   }
 
   // The caller's method as `expr` gives it for `caller` (callerOf): a text, undefined where `expr` then gives none, or
@@ -4342,6 +4342,10 @@ class RoutesAnalyzer {
       return taken ? seen(taken) : undefined;
     }
     if (ts.isStringLiteralLike(e)) return e.text;
+    if (ts.isPropertyAccessExpression(e)) {
+      const key = await this.constantKey(e);
+      return key === UNKNOWN_KEY ? null : key;
+    }
     if (ts.isConditionalExpression(e)) {
       const holds = await this.decides(e.condition, k, property, caller);
       if (holds !== null) return seen(holds ? e.whenTrue : e.whenFalse);
@@ -4435,10 +4439,9 @@ class RoutesAnalyzer {
         // A method that is there is a string.
         return value === null ? null : ((value === undefined ? "undefined" : "string") === literal.text) === equal;
       }
-      if (literal) {
-        const value = await read(literal === unwrap(ts, e.right) ? e.left : e.right);
-        if (value !== null) return (value === literal.text) === equal;
-      }
+      // Each side a string or nothing: a written one, or a constant that holds one, as `Method.GET`.
+      const sides = [await read(e.left), await read(e.right)];
+      if (!sides.includes(null) && sides.some((side) => typeof side === "string")) return (sides[0] === sides[1]) === equal;
       const there = this.presenceTest(e);
       if (!there || ts.isTypeOfExpression(unwrap(ts, e.left)) || ts.isTypeOfExpression(unwrap(ts, e.right))) return null;
       const value = await read(there.of);
@@ -4487,8 +4490,12 @@ class RoutesAnalyzer {
       const holds = await this.decides(test.condition, test.k, property, caller);
       return holds === null ? null : holds === test.holds;
     }
-    const value = test.labels ? await this.methodSeen(test.on, test.k, property, caller) : null;
-    return value === null ? null : test.labels.includes(value) === test.holds;
+    const read = (x) => this.methodSeen(x, test.k, property, caller);
+    const value = await read(test.on);
+    if (value === null) return null;
+    const labels = [];
+    for (const label of test.labels) labels.push(await read(label));
+    return labels.every((label) => typeof label === "string") ? labels.includes(value) === test.holds : null;
   }
 
   // Whether one of `tests` keeps `caller` from what stands under it.

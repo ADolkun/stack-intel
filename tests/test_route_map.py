@@ -2672,6 +2672,62 @@ def test_a_wrapper_without_base_path_is_listed_and_fails_no_file(scan_tree, name
     assert [[render(u) for u in c["urls"]] for c in scan.calls if c["file"] == "frontend/use.js"] == [["/x"]]
 
 
+# A client keeps the init of a GET and makes anything else a PATCH: what stands before the function, the test of
+# `method`, and whether it is read.
+METHOD_AGAINST_A_CONSTANT = {
+    "a const object": ('const Method = { GET: "GET" };\n', "method === Method.GET", True),
+    "a frozen object": ('const Method = Object.freeze({ GET: "GET" });\n', "method === Method.GET", True),
+    "an enum": ('enum Method {\n  GET = "GET",\n}\n', "method === Method.GET", True),
+    "an imported object": ('import { Method } from "./method";\n', "Method.GET === method", True),
+    "a const": ('const GET = "GET";\n', "method === GET", True),
+    "a const on the left": ('const GET = "GET";\n', "!(GET !== method)", True),
+    "a fallback from a constant": (
+        'const Method = { GET: "GET" };\n',
+        "(init.method || Method.GET) === Method.GET",
+        True,
+    ),
+    "a constant the program writes": (
+        'const Method = { GET: "GET" };\nMethod.GET = "PUT";\n',
+        "method === Method.GET",
+        False,
+    ),
+    "a set": ('const SAFE = new Set(["GET"]);\n', "SAFE.has(method)", False),
+    "a position in a list": ('const SAFE = ["GET"];\n', "SAFE.indexOf(method) >= 0", False),
+    "a pattern": ("", "/^GET$/.test(method)", False),
+    "a helper": ('const isGet = (o) => !o.method || o.method === "GET";\n', "isGet(init)", False),
+}
+
+
+def _method_scan(scan_tree, source: str) -> list[str]:
+    client = _shape_client("call", "lib/api.ts", "api", url_arg=0, init_arg=1)
+    tree = {
+        "lib/api.ts": source,
+        "lib/method.ts": 'export const Method = { GET: "GET" };\n',
+        "use.ts": 'import { api } from "./lib/api";\napi("/a");\napi("/a", { method: "PUT" });\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    return [c["method"] for c in scan.calls if c["file"] == "frontend/use.ts"]
+
+
+@pytest.mark.parametrize("name", METHOD_AGAINST_A_CONSTANT)
+def test_a_method_is_compared_with_a_constant_as_with_the_string_it_holds(scan_tree, name: str) -> None:
+    head, test, read = METHOD_AGAINST_A_CONSTANT[name]
+    source = (
+        f'{head}export function api(url, init = {{}}) {{\n  const method = init.method || "GET";\n'
+        f'  if ({test}) return fetch(url, init);\n  return fetch(url, {{ ...init, method: "PATCH" }});\n}}\n'
+    )
+    assert _method_scan(scan_tree, source) == ["GET" if read else "UNKNOWN", "UNKNOWN"]
+
+
+def test_a_case_that_names_a_constant_is_read(scan_tree) -> None:
+    source = (
+        'const Method = { PUT: "PUT" };\nexport function api(url, init = {}) {\n  switch (init.method) {\n'
+        "    case Method.PUT:\n      return fetch(url, init);\n    default:\n"
+        '      return fetch(url, { ...init, method: "PATCH" });\n  }\n}\n'
+    )
+    assert _method_scan(scan_tree, source) == ["UNKNOWN", "PUT"]
+
+
 # ── CLI ───────────────────────────────────────────────────────────────────
 
 
