@@ -3913,46 +3913,58 @@ def test_what_a_pattern_assigns_in_a_client_is_read_as_a_declaration_is(scan_tre
 _BUILT = "const built = { method: init.method, headers: init.headers, body: init.body }; "
 _TAKE = "const { skipAuth, ...rest } = built; "
 _IF_BODY = "if (rest.body && !rest.method) rest.method = 'POST'; "
-_SEND = "return fetch(url, rest);"
+_SEND_REST = "return fetch(url, rest);"
 _POSTED = ("UNKNOWN", "GET", "GET", "PUT")
 _AS_GIVEN = ("GET", "GET", "GET", "PUT")
 _UNREAD = ("UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN")
 REST_OF_BUILT = {
     "a-write-under-a-test": (
-        _BUILT + _TAKE + "if (!skipAuth) rest.headers = { ...rest.headers, a: '1' }; " + _IF_BODY + _SEND,
+        _BUILT + _TAKE + "if (!skipAuth) rest.headers = { ...rest.headers, a: '1' }; " + _IF_BODY + _SEND_REST,
         _POSTED,
     ),
-    "a-write": (_BUILT + _TAKE + "rest.method = 'POST'; " + _SEND, _UNREAD),
-    "a-logical-assignment": (_BUILT + _TAKE + "rest.method ||= 'POST'; " + _SEND, ("UNKNOWN", "UNKNOWN", "GET", "PUT")),
-    "a-delete": (_BUILT + _TAKE + "delete rest.method; " + _SEND, ("GET", "GET", "GET", "UNKNOWN")),
-    "nothing-written": (_BUILT + _TAKE + _SEND, _AS_GIVEN),
+    "a-write": (_BUILT + _TAKE + "rest.method = 'POST'; " + _SEND_REST, _UNREAD),
+    "a-logical-assignment": (
+        _BUILT + _TAKE + "rest.method ||= 'POST'; " + _SEND_REST,
+        ("UNKNOWN", "UNKNOWN", "GET", "PUT"),
+    ),
+    "a-delete": (_BUILT + _TAKE + "delete rest.method; " + _SEND_REST, ("GET", "GET", "GET", "UNKNOWN")),
+    "nothing-written": (_BUILT + _TAKE + _SEND_REST, _AS_GIVEN),
     "a-rest-of-a-rest": (
-        _BUILT + "const { a, ...one } = built; const { b, ...rest } = one; " + _IF_BODY + _SEND,
+        _BUILT + "const { a, ...one } = built; const { b, ...rest } = one; " + _IF_BODY + _SEND_REST,
         _POSTED,
     ),
-    "a-let-rest": (_BUILT + "let { skipAuth, ...rest } = built; " + _IF_BODY + _SEND, _POSTED),
-    "a-let-rest-of-the-init": ("let { skipAuth, ...rest } = init; " + _IF_BODY + _SEND, _POSTED),
-    "an-assigned-rest": (_BUILT + "let skipAuth, rest; ({ skipAuth, ...rest } = built); " + _IF_BODY + _SEND, _POSTED),
+    "a-let-rest": (_BUILT + "let { skipAuth, ...rest } = built; " + _IF_BODY + _SEND_REST, _POSTED),
+    "a-let-rest-of-the-init": ("let { skipAuth, ...rest } = init; " + _IF_BODY + _SEND_REST, _POSTED),
+    "an-assigned-rest": (
+        _BUILT + "let skipAuth, rest; ({ skipAuth, ...rest } = built); " + _IF_BODY + _SEND_REST,
+        _POSTED,
+    ),
     "members-taken-first": (
-        "const { method, body } = init; const built = { method, body }; " + _TAKE + _IF_BODY + _SEND,
+        "const { method, body } = init; const built = { method, body }; " + _TAKE + _IF_BODY + _SEND_REST,
         _POSTED,
     ),
     "members-assigned-first": (
-        "let method, body; ({ method, body } = init); const built = { method, body }; " + _TAKE + _IF_BODY + _SEND,
+        "let method, body; ({ method, body } = init); const built = { method, body }; " + _TAKE + _IF_BODY + _SEND_REST,
         _POSTED,
     ),
     "a-test-of-the-built-object": (
-        _BUILT + _TAKE + "if (built.body && !built.method) rest.method = 'POST'; " + _SEND,
+        _BUILT + _TAKE + "if (built.body && !built.method) rest.method = 'POST'; " + _SEND_REST,
         _POSTED,
     ),
     "no-rest": (_BUILT + "if (built.body && !built.method) built.method = 'POST'; return fetch(url, built);", _POSTED),
     "the-method-taken-out": (
-        _BUILT + "const { method, ...rest } = built; " + _SEND,
+        _BUILT + "const { method, ...rest } = built; " + _SEND_REST,
         ("GET", "GET", "GET", "UNKNOWN"),
     ),
-    "a-method-of-its-own": ("const { a, ...rest } = { method: 'PUT', a: 1 }; " + _SEND, ("UNKNOWN",) * 3 + ("PUT",)),
+    "a-method-of-its-own": (
+        "const { a, ...rest } = { method: 'PUT', a: 1 }; " + _SEND_REST,
+        ("UNKNOWN",) * 3 + ("PUT",),
+    ),
     # A member that is written is not what the literal gave it.
-    "the-body-written": (_BUILT + _TAKE + "rest.body = 'y'; " + _IF_BODY + _SEND, ("UNKNOWN", "UNKNOWN", "GET", "PUT")),
+    "the-body-written": (
+        _BUILT + _TAKE + "rest.body = 'y'; " + _IF_BODY + _SEND_REST,
+        ("UNKNOWN", "UNKNOWN", "GET", "PUT"),
+    ),
 }
 
 
@@ -3998,6 +4010,263 @@ def test_a_request_with_an_added_query_is_the_clients_own(scan_tree, body: str, 
     tree = {"lib/api.js": f"export function api(url, init = {{}}) {{ {body} }}\n", "app/use.js": use}
     found = _methods_by_path(scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client))))
     assert (found["/a"], found["/b"]) == methods
+
+
+# Wrappers as people write them, each a module that exports its client. A string is the body of `api(url, init = {})`,
+# a `call` client; `(head, body)` puts `head` before it.
+_CONFIG_BUILT = "const config = { method: init.method || 'GET', body: init.body, headers: { a: 't' } };"
+_REFRESHED = (
+    "let res = await fetch(url, config); "
+    "if (res.status === 401) res = await fetch(url, { ...config, headers: { a: 't2' } }); return res;"
+)
+_BUILD_INIT = "function buildInit(o) { return { method: o.method ?? 'GET', body: o.body, headers: { a: 't' } }; }\n"
+_CONFIG_FOR_AXIOS = "const config = { method: init.method || 'get', data: init.body }; "
+_SEND_CONFIG = " return fetch(url, { ...config });"
+_CONFIG_TAKEN = "const config = { method: init.method, body: init.body }; "
+CALL_WRAPPERS = {
+    "pass-through": "return fetch(url, init);",
+    "json-headers": "return fetch(url, { ...init, headers: { 'Content-Type': 'application/json', ...init.headers } });",
+    "auth-headers-object": (
+        "const headers = new Headers(init.headers); headers.set('Authorization', window.token); "
+        "return fetch(url, { ...init, headers });"
+    ),
+    "auth-header-written": "init.headers = { ...init.headers, Authorization: window.token }; return fetch(url, init);",
+    "timeout-controller": (
+        "const c = new AbortController(); const t = setTimeout(() => c.abort(), 5000); "
+        "try { return await fetch(url, { ...init, signal: c.signal }); } finally { clearTimeout(t); }"
+    ),
+    "timeout-taken-out": (
+        "const { timeout = 5000, ...rest } = init; const c = new AbortController(); "
+        "setTimeout(() => c.abort(), timeout); return fetch(url, { ...rest, signal: c.signal });"
+    ),
+    "retry-loop": (
+        "for (let i = 0; i < 3; i++) { const res = await fetch(url, init); if (res.ok) return res; } "
+        "return fetch(url, init);"
+    ),
+    "refresh-after-401": _CONFIG_BUILT + " " + _REFRESHED,
+    "refresh-after-401-of-a-copy": "const config = { ...init, headers: { ...init.headers } }; " + _REFRESHED,
+    "build-init-helper": (_BUILD_INIT, "const config = buildInit(init); return fetch(url, config);"),
+    "build-init-helper-held-and-spread": (
+        _BUILD_INIT,
+        "const config = buildInit(init); return fetch(url, { ...config, credentials: 'include' });",
+    ),
+    "build-init-helper-spread": (_BUILD_INIT, "return fetch(url, { ...buildInit(init), credentials: 'include' });"),
+    "defaults-merged": (
+        "const DEFAULTS = { headers: { a: 'b' } };\n",
+        "const config = { ...DEFAULTS, ...init, headers: { ...DEFAULTS.headers, ...init.headers } }; "
+        "return fetch(url, config);",
+    ),
+    "defaults-merged-then-spread": (
+        "const config = { method: 'GET', ...init }; return fetch(url, { ...config, credentials: 'include' });"
+    ),
+    "object-assign-merged": "const config = Object.assign({ method: 'GET' }, init); return fetch(url, config);",
+    "object-assign-onto-built": (
+        "const base = { method: init.method || 'GET' }; "
+        "return fetch(url, Object.assign({}, base, { body: init.body }));"
+    ),
+    "object-assign-onto-built-held": (
+        "const base = { method: init.method || 'GET' }; "
+        "const config = Object.assign({}, base, { body: init.body }); return fetch(url, config);"
+    ),
+    "body-stringified": (
+        "const config = { method: init.method || 'GET' }; if (init.body) config.body = JSON.stringify(init.body); "
+        "return fetch(url, config);"
+    ),
+    "body-stringified-then-spread": (
+        "const config = { method: init.method || 'GET' }; if (init.body) config.body = JSON.stringify(init.body); "
+        "return fetch(url, { ...config, credentials: 'include' });"
+    ),
+    "form-data-check": (
+        "const config = { method: init.method || 'GET', body: init.body, headers: {} }; "
+        "if (!(init.body instanceof FormData)) config.headers['Content-Type'] = 'application/json';" + _SEND_CONFIG
+    ),
+    "query-parameters-taken-out": (
+        "const { params, ...rest } = init; const query = params ? '?' + new URLSearchParams(params) : ''; "
+        "return fetch(`${url}${query}`, rest);"
+    ),
+    "query-parameters-added": (
+        "if (init.params) url += '?' + new URLSearchParams(init.params); return fetch(url, { ...init });"
+    ),
+    "response-parsed": (
+        "const config = { method: init.method, body: init.body }; const res = await fetch(url, { ...config }); "
+        "if (!res.ok) throw new Error(res.statusText); return res.json();"
+    ),
+    "errors-reported": (
+        _CONFIG_BUILT + " try { return await fetch(url, { ...config }); } "
+        "catch (error) { console.error(error); throw error; }"
+    ),
+    "credentials-beside-built": _CONFIG_TAKEN + "return fetch(url, { ...config, credentials: 'include' });",
+    "new-request": "const request = new Request(url, init); return fetch(request);",
+    "new-request-of-built": _CONFIG_BUILT + " return fetch(new Request(url, { ...config }));",
+    "rest-of-built": (
+        "const config = { method: init.method || 'GET', body: init.body, timeout: 1 }; "
+        "const { timeout, ...rest } = config; return fetch(url, { ...rest, signal: AbortSignal.timeout(timeout) });"
+    ),
+    "members-added-when-given": (
+        "const config = {}; if (init.method) config.method = init.method; if (init.body) config.body = init.body;"
+        + _SEND_CONFIG
+    ),
+    # Each link spreads the one before it twice: what a spread gives must not double with it.
+    "spread-twice-40-links": (
+        "const a0 = { method: init.method };"
+        + "".join(f" const a{i} = {{ ...a{i - 1}, ...a{i - 1} }};" for i in range(1, 40))
+        + " return fetch(url, { ...a39 });"
+    ),
+    "axios-of-built": ("import axios from 'axios';\n", _CONFIG_FOR_AXIOS + "return axios({ url, ...config });"),
+    "axios-request-of-built": (
+        "import axios from 'axios';\n",
+        _CONFIG_FOR_AXIOS + "return axios.request({ url, ...config });",
+    ),
+    "ky-of-built": ("import ky from 'ky';\n", _CONFIG_FOR_AXIOS + "return ky(url, { ...config });"),
+}
+# The other kinds of client: (kind, module).
+OTHER_WRAPPERS = {
+    "options-object": (
+        "options",
+        "export function api({ url, ...options }) { "
+        "const config = { method: options.method || 'GET', body: options.body }; return fetch(url, { ...config }); }",
+    ),
+    "options-object-destructured": (
+        "options",
+        "export function api({ url, method = 'GET', body }) { const config = { method, body }; "
+        "return fetch(url, { ...config, headers: { a: 't' } }); }",
+    ),
+    "class-request": (
+        "method",
+        "export class Api { headers = { a: 't' }; async request(url, init = {}) { "
+        "const config = { method: init.method || 'GET', headers: this.headers }; "
+        "return fetch(url, { ...config }); } }\nexport const client = new Api();",
+    ),
+    "class-request-with-refresh": (
+        "method",
+        "export class Api { async request(url, init = {}) { " + _CONFIG_BUILT + " " + _REFRESHED + " } }\n"
+        "export const client = new Api();",
+    ),
+    "instance-request": (
+        "instance",
+        "export const http = { request({ url, ...o }) { const config = { method: o.method || 'GET', body: o.body }; "
+        "return fetch(url, { ...config }); } };",
+    ),
+}
+# Clients that change what a caller passes through a spread: (body, methods of the three calls).
+_PUT_EXTRA = "return fetch(url, { ...init, ...extra });"
+_ALL_UNREAD = ("UNKNOWN", "UNKNOWN", "UNKNOWN")
+_PUT_STAYS = ("UNKNOWN", "UNKNOWN", "PUT")
+_GET_STAYS = ("GET", "UNKNOWN", "UNKNOWN")
+SPREAD_CHANGES = {
+    "forced-literal": ("const config = { method: 'PUT' }; return fetch(url, { ...init, ...config });", _PUT_STAYS),
+    "default-before": (
+        "const config = { method: 'PUT' }; return fetch(url, { ...config, ...init });",
+        ("UNKNOWN", "POST", "PUT"),
+    ),
+    "written": (_CONFIG_TAKEN + "config.method = 'PUT';" + _SEND_CONFIG, _PUT_STAYS),
+    "written-under-unread": (_CONFIG_TAKEN + "if (window.flag) config.method = 'PUT';" + _SEND_CONFIG, _PUT_STAYS),
+    "written-by-helper": (
+        _CONFIG_TAKEN + "tweak(config); return fetch(url, { ...config }); function tweak(o) { o.method = 'PUT'; }",
+        _PUT_STAYS,
+    ),
+    "written-by-alias": (_CONFIG_TAKEN + "const other = config; other.method = 'PUT';" + _SEND_CONFIG, _PUT_STAYS),
+    "written-after-the-spread": (
+        "const extra = {}; const res = fetch(url, { ...init, ...extra }); extra.method = 'PUT'; return res;",
+        _PUT_STAYS,
+    ),
+    "choice-of-put-or-nothing": (
+        "const extra = window.flag ? { method: 'PUT' } : {}; " + _PUT_EXTRA,
+        _PUT_STAYS,
+    ),
+    "assigned-under-unread": ("let extra; if (window.flag) extra = { method: 'PUT' }; " + _PUT_EXTRA, _PUT_STAYS),
+    "added-under-unread": ("const extra = {}; if (window.flag) extra.method = 'PUT'; " + _PUT_EXTRA, _PUT_STAYS),
+    "spread-of-a-spread": ("const a = { method: 'PUT' }; const extra = { ...a }; " + _PUT_EXTRA, _PUT_STAYS),
+    "of-a-rest": (
+        _CONFIG_TAKEN + "const { a, ...rest } = config; rest.method = 'PUT'; return fetch(url, { ...rest });",
+        _PUT_STAYS,
+    ),
+    "caller-or-nothing": (
+        "const extra = window.flag ? { method: init.method } : {}; return fetch(url, { ...extra });",
+        _GET_STAYS,
+    ),
+    "no-method-passed": ("const config = { body: init.body };" + _SEND_CONFIG, _GET_STAYS),
+    "deleted": (_CONFIG_TAKEN + "delete config.method;" + _SEND_CONFIG, _GET_STAYS),
+    "rest-takes-it": (
+        _CONFIG_TAKEN + "const { method, ...rest } = config; return fetch(url, { ...rest });",
+        _GET_STAYS,
+    ),
+    "a-new-copy-of-itself": (
+        "let config = { method: init.method }; config = { ...config, a: 1 };" + _SEND_CONFIG,
+        _ALL_UNREAD,
+    ),
+    "copies-of-each-other": (
+        "let one = { method: init.method }; let two = { ...one }; one = { ...two }; return fetch(url, { ...one });",
+        _ALL_UNREAD,
+    ),
+    "a-getter": ("const extra = { get method() { return 'PUT'; } }; " + _PUT_EXTRA, _ALL_UNREAD),
+}
+
+_WRAPPER_CALLS = {
+    "call": ("api", "api('/a'); api('/b', { method: 'POST', body: 'x' }); api('/c', { method: 'PUT', body: 'x' });"),
+    "method": (
+        "client",
+        "client.request('/a'); client.request('/b', { method: 'POST', body: 'x' }); "
+        "client.request('/c', { method: 'PUT', body: 'x' });",
+    ),
+    "options": (
+        "api",
+        "api({ url: '/a' }); api({ url: '/b', method: 'POST', body: 'x' }); "
+        "api({ url: '/c', method: 'PUT', body: 'x' });",
+    ),
+    "instance": (
+        "http",
+        "http.request({ url: '/a' }); http.request({ url: '/b', method: 'POST', data: 'x' }); "
+        "http.request({ url: '/c', method: 'PUT', data: 'x' });",
+    ),
+}
+_WRAPPER_CLIENTS = {
+    "call": ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1),
+    "method": ClientSpec(
+        kind="method", module="frontend/lib/api.js", export="Api", member="request", url_arg=0, init_arg=1
+    ),
+    "options": ClientSpec(
+        kind="options",
+        module="frontend/lib/api.js",
+        export="api",
+        options_arg=0,
+        url_property="url",
+        method_property="method",
+    ),
+    "instance": ClientSpec(kind="instance", module="frontend/lib/api.js", export="http"),
+}
+
+
+def _wrapper_methods(scan_tree, kind: str, module: str) -> tuple[str, ...]:
+    # ``combinations`` imports this module.
+    from combinations import LIBRARY
+
+    export, calls = _WRAPPER_CALLS[kind]
+    client = _WRAPPER_CLIENTS[kind]
+    libraries = tuple(ClientSpec(kind="instance", package=name, export="default") for name in ("axios", "ky"))
+    tree = {
+        **LIBRARY,
+        "lib/api.js": module + "\n",
+        "app/use.js": f"import {{ {export} }} from '../lib/api.js';\n{calls}\n",
+    }
+    found = _methods_by_path(scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, *libraries, client))))
+    return tuple(found[path] for path in ("/a", "/b", "/c"))
+
+
+def _wrapper_module(written: str | tuple[str, str]) -> str:
+    head, body = written if isinstance(written, tuple) else ("", written)
+    return f"{head}export async function api(url, init = {{}}) {{ {body} }}"
+
+
+@pytest.mark.parametrize("name", [*CALL_WRAPPERS, *OTHER_WRAPPERS])
+def test_a_wrapper_as_people_write_it_keeps_its_callers_method(scan_tree, name: str) -> None:
+    kind, module = OTHER_WRAPPERS.get(name) or ("call", _wrapper_module(CALL_WRAPPERS[name]))
+    assert _wrapper_methods(scan_tree, kind, module) == ("GET", "POST", "PUT")
+
+
+@pytest.mark.parametrize(("body", "methods"), SPREAD_CHANGES.values(), ids=SPREAD_CHANGES)
+def test_a_spread_that_changes_the_method_is_not_the_callers(scan_tree, body: str, methods) -> None:
+    assert _wrapper_methods(scan_tree, "call", _wrapper_module(body)) == methods
 
 
 METHOD_AGAINST_A_CONSTANT = {

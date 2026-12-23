@@ -399,6 +399,7 @@ class RoutesAnalyzer {
     // perVariable last reset it), `deep` (that was more than it follows), `made` (declaration -> what perVariable kept
     // of it) and `met`, the variables and helpers it came to while their values were being read.
     this.initWalk = null;
+    this.spreading = new Set(); // the variables whose own init is being read
     this.otherInits = new WeakMap(); // declaration of an init -> what mayBeOther and truthyWhenGiven answered
     this.assignments = new WeakMap(); // declaration of a variable -> assignmentsOf
     this.writeIds = new WeakMap(); // declaration of a variable -> writingNames
@@ -5683,7 +5684,15 @@ class RoutesAnalyzer {
   // cannot be.
   async localInit(d, k, names, depth) {
     const key = `local ${k.pos} ${k.getSourceFile().fileName} ${names.property} ${names.named}`;
-    return this.perVariable(d, key, new Set(), depth, () => this.readLocalInit(d, k, names, depth));
+    return this.perVariable(d, key, this.spreading, depth, async () => {
+      const outer = this.spreading.has(d);
+      this.spreading.add(d);
+      try {
+        return await this.readLocalInit(d, k, names, depth);
+      } finally {
+        if (!outer) this.spreading.delete(d);
+      }
+    });
   }
 
   async readLocalInit(d, k, names, depth) {
@@ -6811,8 +6820,9 @@ class RoutesAnalyzer {
       }
       const fill = i < own;
       if (item.spread) {
-        const spread = await this.spreadSets(item.at, item.spread, named, k, property, fill);
+        const spread = await this.spreadSets(item.at, item.spread, named, k, property, fill, depth + 1);
         if (spread.keeps) sets = this.overridden(sets);
+        holders.push(...spread.holders);
         sets.push(...spread.sets);
         continue;
       }
@@ -6826,15 +6836,16 @@ class RoutesAnalyzer {
       if (key === named) sets = [];
       sets.push(...(await this.methodSets(item.at, value, k, property, fill)));
     }
-    return { holders, sets: entry || kept ? sets.filter((set) => !set.dropped) : sets };
+    return { holders: [...new Set(holders)], sets: entry || kept ? sets.filter((set) => !set.dropped) : sets };
   }
 
-  // What the spread `expr`, which copies no init, does to the method `named`, read branch by branch where it is a
-  // choice of literals: { sets, keeps }, `keeps` where it gives the caller's method whenever the caller names one.
-  async spreadSets(at, expr, named, k, property, fill, depth = 0) {
+  // What the spread `expr`, which copies no init, does to the method `named`: { sets, keeps, holders }, `keeps` where
+  // it gives the caller's method whenever the caller names one. A literal and a choice of them are read here branch by
+  // branch; a variable, a rest or a helper's object as the request would read it. `links`: the copies followed to here.
+  async spreadSets(at, expr, named, k, property, fill, links, depth = 0) {
     const ts = this.ts;
     const e = unwrap(ts, expr);
-    const out = { sets: [], keeps: false };
+    const out = { sets: [], keeps: false, holders: [] };
     if (this.givesNothing(e)) return out;
     const choices = depth <= MAX_COPY_HOPS && choicesOf(ts, e);
     if (choices) {
@@ -6842,7 +6853,8 @@ class RoutesAnalyzer {
       for (const { value, when, falsy } of choices) {
         const where = await this.givenWhen(when, k, property);
         // What chose against the other side of `&&` has no member to spread.
-        const one = falsy ? { sets: [], keeps: false } : await this.spreadSets(at, value, named, k, property, fill, depth + 1);
+        const one = falsy ? { sets: [], keeps: false, holders: [] } : await this.spreadSets(at, value, named, k, property, fill, links, depth + 1);
+        out.holders.push(...one.holders);
         out.sets.push(...this.within({ holders: [], sets: one.sets }, where).sets.map((set) => ({ ...set, may: true })));
         // A branch only a caller naming no method takes has none to keep.
         out.keeps &&= one.keeps || where.fill;
@@ -6852,9 +6864,10 @@ class RoutesAnalyzer {
     if (ts.isObjectLiteralExpression(e)) {
       for (const item of this.initItems(e)) {
         if (item.spread) {
-          const inner = await this.spreadSets(at, item.spread, named, k, property, fill, depth + 1);
+          const inner = await this.spreadSets(at, item.spread, named, k, property, fill, links, depth + 1);
           if (inner.keeps) out.sets = this.overridden(out.sets);
           out.keeps ||= inner.keeps;
+          out.holders.push(...inner.holders);
           out.sets.push(...inner.sets);
           continue;
         }
@@ -6868,12 +6881,32 @@ class RoutesAnalyzer {
       }
       return out;
     }
+    const made = await this.builtSpread(e, k, { property, named }, links);
+    if (made) {
+      // What names no method adds none to what is spread into.
+      const sets = made.sets.filter((set) => !set.dropped);
+      return { sets: fill ? sets.map((set) => ({ ...set, fill })) : sets, keeps: sets.length === made.sets.length, holders: made.holders };
+    }
     const may = await this.spreadMayDefine(e, named, this.makerArgs, 0);
     if (may) {
       const method = may.write ? null : await this.spreadMethod(e, named);
       out.sets.push({ ...this.setAt(at, method, fill), may: method === null });
     }
     return out;
+  }
+
+  // writtenInit of what a spread names or calls; null where that cannot be read, and for a variable that is being read,
+  // which spreads itself.
+  async builtSpread(e, k, names, links) {
+    const ts = this.ts;
+    const value = this.unawaited(e);
+    if (!ts.isIdentifier(value) && !ts.isCallExpression(value)) return null;
+    const d = ts.isIdentifier(value) ? (await this.declsOf(value))[0] : null;
+    if (d && this.spreading.has(d)) {
+      this.meets(d);
+      return null;
+    }
+    return this.writtenInit(value, k, names, links);
   }
 
   // What the sets named before something that gives the caller's method whenever there is one still do: they are left
