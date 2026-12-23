@@ -35,7 +35,7 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 - **Replies that change, not CI:** an absolute URL given to a configured `call`, `options`, `instance` or `method` client was an `unresolved_frontend_path` diagnostic. One of another host requests another service, so it now gives neither a row nor a diagnostic; one of `localhost`, `127.0.0.1`, `0.0.0.0` or `[::1]` keeps its diagnostic.
 - `api.interceptors.request.use(…)` is no longer a `client_not_resolved` diagnostic where a client is called `request` or `response`.
 - A value handed on through more than eight names is followed to its end. A client, or `fetch`, called by such a name gave no row and no diagnostic.
-- `init` proposes a wrapper that puts its prefix on the URL by assigning it (`url = "/api" + url; return fetch(url)`) with that `base_path`, and one that is itself named `call` or `apply` and requests with `fetch.call`; it refused both.
+- `init` proposes a wrapper that puts its prefix on the URL by assigning it (`url = "/api" + url; return fetch(url)`) with that `base_path`, and one that is itself named `call` and requests with `fetch.call`; it refused both.
 - A route diagnostic is reported once for a line and message. `http.get = http.get.bind(http)` gave the same `client_reference_not_called` line three times, and the incomplete banner counted three references.
 
 ## 0.3.0rc9 - 2026-12-20
