@@ -403,6 +403,9 @@ class RoutesAnalyzer {
     this.localKeys = new WeakMap(); // scope node -> name -> its nameKey
     this.memberWrites = new MemberWrites(this);
     this.overrides = new Map(); // a class member -> readOverrides of it
+    this.writesByName = new Map(); // a member name -> writesNamed of it
+    this.mixedByName = null; // the members of the classes of an opaque base, by name
+    this.handedNames = null; // readHandedNames
     this.spreadAnswers = new Map(); // a member spread, the name and where it is asked -> whether it may give it
     this.openKeys = new Map(); // expression -> constantKey's open reading of it
     this.writtenKeys = new Map(); // a written computed key -> its constantKey
@@ -6645,51 +6648,221 @@ class RoutesAnalyzer {
 
   async readOverrides(decl) {
     const ts = this.ts;
-    const name = memberNameText(ts, decl.name);
-    if (name === null) return [];
+    const name = await this.classMemberName(decl.name);
+    if (typeof name !== "string") return [];
     const isStatic = (member) => hasModifier(ts, member, ts.SyntaxKind.StaticKeyword);
-    const { subclasses } = await this.classIndex();
+    const { subclasses, unnamed } = await this.classIndex();
     const family = new Set([decl.parent]);
     for (const cls of family) for (const sub of subclasses.get(cls) || []) family.add(sub);
+    const members = [...family].flatMap((cls) => (cls === decl.parent ? [] : [...cls.members]));
+    const writes = await this.writesNamed(name);
+    const mixedIn = unnamed.size > 0 ? await this.mixedMembers(unnamed, name) : [];
+    // A class that extends what a mixin is handed extends each class of the family that is handed on.
+    const mixed = (mixedIn.length > 0 || writes.some((write) => unnamed.has(write.within))) && (await this.isHandedOn(family));
+    if (mixed) members.push(...mixedIn);
     const out = [];
-    for (const cls of family) {
-      for (const member of cls.members) {
-        if (cls === decl.parent || !member.name || isStatic(member) !== isStatic(decl) || memberNameText(ts, member.name) !== name) continue;
-        if (ts.isPropertyDeclaration(member) ? member.initializer : ts.isGetAccessor(member) || (ts.isMethodDeclaration(member) && member.body)) {
-          out.push(ts.isPropertyDeclaration(member) ? member.initializer : member);
-        }
+    for (const member of members) {
+      if (!member.name || isStatic(member) !== isStatic(decl)) continue;
+      const key = await this.classMemberName(member.name);
+      if (key !== name && key !== UNKNOWN_KEY) continue;
+      if (ts.isPropertyDeclaration(member) ? member.initializer : (ts.isGetAccessor(member) || ts.isMethodDeclaration(member)) && member.body) {
+        out.push(ts.isPropertyDeclaration(member) ? member.initializer : member);
       }
     }
-    for (const write of this.memberWrites.sitesNamed(name)) {
-      const value = write.value || write.fill;
-      if (!value || this.givesNothing(value) || !(await this.writesOnOne(write.object, family))) continue;
+    let classes = null;
+    for (const { value, fn, on } of writes) {
       // `this.m = this.m.bind(this)` gives the member itself.
-      if ((await this.functionValue(value)) !== decl) out.push(value);
+      if (fn === decl) continue;
+      if (on === true || (await on((classes ||= mixed ? new Set([...family, ...unnamed]) : family)))) out.push(value);
     }
     return out;
   }
 
-  // Whether `object` may be an instance, or the class itself, of one of `family` or of a class they extend. Read by
-  // declarations alone: holdersOf calls helpers, which asks this again.
-  async writesOnOne(object, family) {
+  // The writes under `name` that may give an object a function, read once per name: every method of that name asks, and
+  // most writes are on an object that may be of any class. Each with the function of the program its value is, `on` as
+  // `writtenOn` has it, and the class it is written `within` when written on `this`.
+  async writesNamed(name) {
+    let found = this.writesByName.get(name);
+    if (found) return found;
+    found = [];
+    for (const write of this.memberWrites.sitesNamed(name)) {
+      if (this.memberWrites.removes(write.at)) continue;
+      const given = write.value || write.fill;
+      for (const value of given ? [given] : this.writtenByCall(write.at, name)) {
+        if (this.givesNothing(value) || this.givesNoFunction(value)) continue;
+        const on = await this.writtenOn(write.object);
+        const object = unwrap(this.ts, write.object);
+        const within = object.kind === this.ts.SyntaxKind.ThisKeyword ? this.thisContainer(object)?.parent : null;
+        if (on) found.push({ value, fn: await this.functionValue(value), on, within });
+      }
+    }
+    this.writesByName.set(name, found);
+    return found;
+  }
+
+  // The members of the classes of an opaque base that may be named `name`: every mixin of a program is asked for every
+  // method that is handed on, so they are grouped once.
+  async mixedMembers(unnamed, name) {
+    const grouped = (this.mixedByName ||= await this.groupByName([...unnamed].flatMap((cls) => [...cls.members])));
+    return [...(grouped.get(name) || []), ...(grouped.get(UNKNOWN_KEY) || [])];
+  }
+
+  async groupByName(members) {
+    const grouped = new Map();
+    for (const member of members) {
+      const key = member.name ? await this.classMemberName(member.name) : null;
+      if (key === null) continue;
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key).push(member);
+    }
+    return grouped;
+  }
+
+  // The name a class member named by `node` has, UNKNOWN_KEY for a computed one that may be any, null for a symbol.
+  async classMemberName(node) {
+    const ts = this.ts;
+    if (!ts.isComputedPropertyName(node)) return memberNameText(ts, node);
+    let key = unwrap(ts, node.expression);
+    const [d] = ts.isIdentifier(key) ? await this.declsOf(key) : [];
+    if (d && ts.isVariableDeclaration(d) && this.isConstDeclaration(d) && d.initializer) key = unwrap(ts, d.initializer);
+    if (ts.isStringLiteralLike(key)) return key.text;
+    let root = ts.isCallExpression(key) ? key.expression : key;
+    while (ts.isPropertyAccessExpression(root)) root = root.expression;
+    return root !== key && ts.isIdentifier(root) && root.text === "Symbol" ? null : UNKNOWN_KEY;
+  }
+
+  // Whether one of `family` may be handed to a mixin, by names alone: finding each use of every such class walks the
+  // whole program once per class, so another value of the same name counts too.
+  async isHandedOn(family) {
+    const handed = (this.handedNames ||= this.readHandedNames());
+    for (const cls of family) {
+      if (!cls.name) return true;
+      for (const name of await this.aliasNames(new Set([cls.name.text]), { copies: false })) if (handed.has(name)) return true;
+    }
+    return false;
+  }
+
+  // The names read as a value that could reach a mixin: other than to make one, extend it or read a member of it.
+  readHandedNames() {
+    const ts = this.ts;
+    const names = new Set();
+    this.eachSource(this.sourcesByPath, (src) => {
+      if (src.isTest) return;
+      walkNodes(ts, src.sf, (id) => {
+        if (id.kind !== ts.SyntaxKind.Identifier || !this.isValueReference(id)) return true;
+        const { node, parent } = parentThroughTransparent(ts, ts.isPropertyAccessExpression(id.parent) && id.parent.name === id ? id.parent : id);
+        const read = (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent) || ts.isNewExpression(parent)) && parent.expression === node;
+        const named = ts.isExportAssignment(parent) || ts.isExpressionWithTypeArguments(parent);
+        const tested = ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && parent.right === node;
+        if (!read && !named && !tested) names.add(id.text);
+        return true;
+      });
+    });
+    return names;
+  }
+
+  // What the call `at`, a write of member `name` that spells no value for it, gives it: the member of a literal it
+  // copies or the value of a descriptor it writes out, else the call, which stands for anything.
+  writtenByCall(at, name) {
+    const ts = this.ts;
+    if (!ts.isCallExpression(at)) return [];
+    const literals = at.arguments.slice(1).map((argument) => unwrap(ts, argument)).filter((argument) => ts.isObjectLiteralExpression(argument));
+    const method = calledMember(ts, at);
+    const key = method === "Object.assign" ? name : "value";
+    if (method !== "Object.assign" && method !== "Object.defineProperty") return [at];
+    const members = literals.flatMap((literal) => literal.properties.filter((p) => p.name && nameText(ts, p.name) === key));
+    const values = members.map((p) => (ts.isPropertyAssignment(p) ? p.initializer : ts.isShorthandPropertyAssignment(p) ? p.name : p));
+    return values.length > 0 ? values : [at];
+  }
+
+  // Whether no function can be what `expr` gives: an array, an object, a text, a number or what an operator makes.
+  givesNoFunction(expr) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const e = unwrap(ts, expr);
+    if (ts.isArrayLiteralExpression(e) || ts.isObjectLiteralExpression(e) || ts.isStringLiteralLike(e) || ts.isTemplateExpression(e)) return true;
+    if (ts.isNumericLiteral(e) || ts.isPrefixUnaryExpression(e) || ts.isTypeOfExpression(e) || ts.isVoidExpression(e)) return true;
+    if (ts.isNewExpression(e)) return ts.isIdentifier(e.expression) && GLOBAL_BASES.has(e.expression.text);
+    if ([K.TrueKeyword, K.FalseKeyword, K.NullKeyword, K.RegularExpressionLiteral, K.BigIntLiteral].includes(e.kind)) return true;
+    if (ts.isConditionalExpression(e)) return this.givesNoFunction(e.whenTrue) && this.givesNoFunction(e.whenFalse);
+    if (!ts.isBinaryExpression(e)) return false;
+    const op = e.operatorToken.kind;
+    if ([K.BarBarToken, K.QuestionQuestionToken, K.BarBarEqualsToken, K.QuestionQuestionEqualsToken].includes(op)) return this.givesNoFunction(e.left) && this.givesNoFunction(e.right);
+    // These give their right side, or a left one that is falsy; every other operator makes a value that is no function.
+    return ![K.AmpersandAmpersandToken, K.AmpersandAmpersandEqualsToken, K.CommaToken, K.EqualsToken].includes(op) || this.givesNoFunction(e.right);
+  }
+
+  // The classes `object` may be an instance of, or be: null for none, true where that cannot be told, else a test of
+  // whether it may be one of a family of classes. Read by declarations alone: holdersOf calls helpers, which asks this.
+  async writtenOn(object) {
     const ts = this.ts;
     const e = unwrap(ts, object);
-    if (e.kind === ts.SyntaxKind.ThisKeyword) {
-      const around = this.thisContainer(e)?.parent;
-      if (!around || !ts.isClassLike(around)) return false;
-      if (family.has(around)) return true;
-      for (const cls of family) {
-        const extended = cls.heritageClauses?.find((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression;
-        if (extended && (await this.memberWrites.classChain(extended))?.includes(around)) return true;
+    // A literal is no object of a class, unless it names a prototype.
+    const isPlain = (literal) => ts.isObjectLiteralExpression(literal) && !this.literalKeys(literal).includes("__proto__");
+    if (isPlain(e)) return null;
+    // Whether an object of class `cls` may be one of them.
+    const related = (cls) => async (family) => {
+      if (family.has(cls)) return true;
+      for (const each of family) {
+        const extended = this.extendedBy(each);
+        if (extended && (await this.memberWrites.classChain(extended))?.includes(cls)) return true;
       }
       return false;
+    };
+    if (e.kind === ts.SyntaxKind.ThisKeyword) {
+      const around = this.thisContainer(e)?.parent;
+      return around && ts.isClassLike(around) ? related(around) : null;
     }
-    const made = await this.memberWrites.madeBy(e);
-    if (made) return ((await this.memberWrites.classChain(made.made.expression)) || []).some((cls) => family.has(cls));
+    const made = ts.isNewExpression(e) ? e : (await this.memberWrites.madeBy(e))?.made;
+    if (made) return (family) => this.mayMake(made.expression, family);
+    if (ts.isPropertyAccessExpression(e) && e.name.text === "prototype") {
+      const name = this.calleeName(e.expression);
+      const [cls] = name ? await this.declsOf(name) : [];
+      if (cls && ts.isClassLike(cls)) return related(cls);
+    }
     const [d] = ts.isIdentifier(e) ? await this.declsOf(e) : [];
-    if (d && ts.isClassLike(d)) return family.has(d);
+    if (d && ts.isClassLike(d)) return async (family) => family.has(d);
     const literal = d && ts.isVariableDeclaration(d) && this.isConstDeclaration(d) && d.initializer;
-    return !(literal && ts.isObjectLiteralExpression(unwrap(ts, literal)));
+    if (literal && isPlain(unwrap(ts, literal))) return null;
+    // A declared class, of the program or a global, says what the object is.
+    const type = d && (ts.isParameter(d) || ts.isVariableDeclaration(d)) && d.type;
+    if (!type || !ts.isTypeReferenceNode(type) || !ts.isIdentifier(type.typeName)) return true;
+    const [declared] = await this.declsOf(type.typeName);
+    if (declared) return ts.isClassDeclaration(declared) ? related(declared) : true;
+    const global = type.typeName.text;
+    if (global === "Object" || !(HTML_ELEMENTS.has(global) || GLOBAL_BASES.has(global))) return true;
+    // A class of the family that extends a global is one of its type.
+    return async (family) => {
+      for (const each of family) {
+        const extended = this.extendedBy(each);
+        if (extended && !(await this.memberWrites.classChain(extended))) return true;
+      }
+      return false;
+    };
+  }
+
+  // Whether `new expr` may give an instance of one of `classes`.
+  async mayMake(expr, classes) {
+    const ts = this.ts;
+    const seen = new Set();
+    for (let e = expr; e; ) {
+      const name = this.calleeName(e);
+      if (!name) return true;
+      const [d] = await this.declsOf(name);
+      const cls = d && this.isConstDeclaration(d) && d.initializer ? unwrap(ts, d.initializer) : d;
+      // A constructor function makes its own; a global or a package makes no class of the program.
+      if (!cls || !ts.isClassLike(cls)) return Boolean(d) && !ts.isFunctionDeclaration(d) && (await this.isOpaqueBase(e, new Set()));
+      if (classes.has(cls)) return true;
+      if (seen.has(cls)) return false;
+      seen.add(cls);
+      e = this.extendedBy(cls);
+    }
+    return false;
+  }
+
+  // The expression after `extends` of the class `cls`, if it has one.
+  extendedBy(cls) {
+    return cls.heritageClauses?.find((clause) => clause.token === this.ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression;
   }
 
   // The function of the program that `value` is, names or binds, else null.
@@ -9637,7 +9810,7 @@ class RoutesAnalyzer {
   // Empty when no non-test class extends such a base.
   async opaqueSubclassUses(cls) {
     const ts = this.ts;
-    if (!(await this.classIndex()).opaque) return [];
+    if ((await this.classIndex()).unnamed.size === 0) return [];
     const risky = [];
     for (const node of await this.valueUses(cls)) {
       const c = parentThroughTransparent(ts, node);
@@ -10764,7 +10937,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const subclasses = new Map();
     const prototypes = new Map();
-    const index = { subclasses, prototypes, opaque: false };
+    const index = { subclasses, prototypes, unnamed: new Set() }; // unnamed: the classes of an opaque base
     // Found first and read after, so that the names of all of them are asked for at once.
     const found = [];
     const names = [];
@@ -10803,7 +10976,7 @@ class RoutesAnalyzer {
       if (clause.token !== ts.SyntaxKind.ExtendsKeyword) continue;
       for (const type of clause.types) {
         await this.baseDecls(type.expression, bases, new Set());
-        index.opaque ||= await this.isOpaqueBase(type.expression, new Set());
+        if (await this.isOpaqueBase(type.expression, new Set())) index.unnamed.add(cls);
       }
     }
     for (const d of bases) subclasses.set(d, [...(subclasses.get(d) || []), cls]);

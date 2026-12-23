@@ -2127,8 +2127,11 @@ class MemberWrites {
         if (made) fns.push(made);
       }
       for (const override of await this.a.overridesAt(callee, d)) {
-        const other = await this.a.functionValue(override);
-        if (other && !ts.isGetAccessor(other)) fns.push(other);
+        // A getter runs what it returns.
+        for (const value of ts.isGetAccessor(override) ? this.a.returnsOf(override) : [override]) {
+          const other = await this.a.functionValue(value);
+          if (other && !ts.isGetAccessor(other)) fns.push(other);
+        }
       }
     }
     if (callee.kind === ts.SyntaxKind.SuperKeyword) {
