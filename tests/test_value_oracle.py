@@ -1862,6 +1862,37 @@ ENTRY_WRITES.append(
     )
 )
 
+# A name given one of two members of an entry is each of them: the second is followed as the first is.
+ENTRY_WRITES += [
+    use(
+        f"entry one-of-two {name}",
+        'const presets = { save: { a: 1, init: {} }, load: {} };\nconst name = ["sa", "ve"].join("");\n'
+        f'const p = presets[name];\n{write}\n/*call*/fetch("/api/x", {{ ...presets.save.init }});',
+    )
+    for name, write in {
+        "or": 'const i = p.fetch || p.init;\ni.method = "PUT";',
+        "and": 'const i = p.a && p.init;\ni.method = "PUT";',
+        "nullish": 'const i = p.fetch ?? p.init;\ni.method = "PUT";',
+        "condition": 'const i = globalThis.unset ? p.a : p.init;\ni.method = "PUT";',
+        "condition-in-a-condition": 'const i = globalThis.unset ? p.a : p.a ? p.init : p.fetch;\ni.method = "PUT";',
+        "for-of": 'for (const i of [p.fetch, p.init]) if (i) i.method = "PUT";',
+        "callback": '[p.fetch, p.init].forEach((i) => {\n  if (i) i.method = "PUT";\n});',
+        "map": '[p.fetch, p.init].map((i) => i && (i.method = "PUT"));',
+        "written-where-chosen": '(p.fetch || p.init).method = "PUT";',
+        "assigned-onto": 'Object.assign(p.fetch || p.init, { method: "PUT" });',
+        "handed": 'function patch(x) {\n  x.method = "PUT";\n}\npatch(p.fetch || p.init);',
+        "two-names": 'const q = p;\nconst i = p.fetch || q.init;\ni.method = "PUT";',
+    }.items()
+]
+# A loop's key that the loop assigns again may be any.
+ENTRY_WRITES += [
+    use(f"entry reassigned-key {name}", f'{_PRESETS}{write}\n/*call*/fetch("/api/x", {{ ...presets.save }});')
+    for name, write in {
+        "loop": 'for (let k of ["load"]) {\n  k = name;\n  presets[k].method = "PUT";\n}',
+        "callback": '["load"].forEach((k) => {\n  k = name;\n  presets[k].method = "PUT";\n});',
+    }.items()
+]
+
 # Followed only through a container or a flow the analysis does not take, so the write goes unseen.
 LIMITS = [
     use(
@@ -1918,6 +1949,7 @@ KEPT = [
             "object": 'const others = { save: {} };\nothers[name].method = "PUT";',
             "read-only": "const p = presets[name];\np.seen = 1;",
             "index": 'const list = [save, {}];\nlist[1].method = "PUT";',
+            "loop-variable": 'for (let k of ["load"]) presets[k].method = "PUT";',
         }.items()
     ),
     # What a function makes is a new object at each call, and only the object gone over takes the loop's write.
@@ -2618,6 +2650,62 @@ def _value_circles() -> list[Case]:
     return cases
 
 
+# Entries that take each other in a loop the runtime walks, written twice as the values above are.
+_ENTRY_VALUES = (
+    *(f"{name}?.[key]" for name in _NAMES),
+    *(f"{name}?.k" for name in _NAMES),
+    "presets[key]",
+    "presets",
+    "{ k: a }",
+    "{}",
+)
+
+
+# The random program where the reply depended on the order of the writes while what was read inside a circle was kept
+# for the next question.
+_KEPT_IN_A_CIRCLE = (
+    "const presets = { save: { save: { k: { save: {} }, save: { k: {} } }, k: { save: {} } }, load: { k: {} } };\n"
+    'const key = ["sa", "ve"].join("");\nconst steps = [{ a: 1, b: 1, d: 1 }, { a: 1, b: 1 }, {}];\n'
+    "for (const s of steps) {\n  var a = (s.a ? presets[key] : y?.save);\n  var b = (s.b ? b?.k : a?.[key]);\n"
+    "  var x = y?.[key];\n  var y = (s.d ? b?.save : b?.save);\n}\n"
+)
+
+
+def _entry_circles() -> list[Case]:
+    pick = random.Random(11)
+    writes = ['(b || {}).method = "PUT";\n', '(y || {}).method = "PUT";\n']
+    cases = [
+        use(
+            f"circle value entry kept{' flipped' if flipped else ''}",
+            _KEPT_IN_A_CIRCLE
+            + "".join(writes[::-1] if flipped else writes)
+            + '/*call*/fetch("/q", { ...presets.save.save.save });',
+        )
+        for flipped in (False, True)
+    ]
+    for number in range(48):
+        steps = ", ".join(
+            "{ " + ", ".join(f"{flag}: 1" for flag in (*_NAMES, "d") if pick.random() < 0.4) + " }" for _ in range(3)
+        )
+        values = []
+        for _ in _NAMES:
+            flag, first, second = pick.choice((*_NAMES, "d")), pick.choice(_ENTRY_VALUES), pick.choice(_ENTRY_VALUES)
+            values.append((flag, first, second) if pick.random() < 0.5 else first)
+        target = pick.choice(_TARGETS)
+        read = pick.choice(("presets.save", "presets.save.k"))
+        for flipped in (False, True):
+            declared = "".join(
+                f"  var {n} = {_written_choice(value, flipped)};\n" for n, value in zip(_NAMES, values, strict=True)
+            )
+            body = (
+                "const presets = { save: { save: { k: {} }, k: {} }, load: { k: {} } };\n"
+                f'const key = ["sa", "ve"].join("");\nconst steps = [{steps}];\nfor (const s of steps) {{\n{declared}}}\n'
+                f'({target} || {{}}).method = "PUT";\n/*call*/fetch("/q", {{ ...{read} }});'
+            )
+            cases.append(use(f"circle value entry {number}{' flipped' if flipped else ''}", body))
+    return cases
+
+
 def cases() -> list[Case]:
     named = [*_names(), *(replace(case, kept=True) for case in NAMESAKES), *UNSEEN_NAMES]
     return [
@@ -2631,6 +2719,7 @@ def cases() -> list[Case]:
         *SCRIPTS,
         *_circles(),
         *_value_circles(),
+        *_entry_circles(),
         *CLIENT_CALLS,
         *EXPORT_CASES,
         *FROZEN_WRITES,
@@ -2663,6 +2752,16 @@ def expected_violations() -> list[tuple[str, str, list[str]]]:
             [case.name for case in LIMITS if case.name not in ("limit eval", "limit replaced-global-fetch")],
         ),
         (FALSE_ROW, "limit: a write by `eval` is not read", ["limit eval"]),
+        (
+            FALSE_ROW,
+            "limit: a name is not taken to hold an entry where what gives it one is declared after it",
+            ["circle value entry 11", "circle value entry 11 flipped"],
+        ),
+        (
+            FALSE_ROW,
+            "limit: a literal chosen among others is not taken to keep an entry",
+            ["circle value entry 32", "circle value entry 32 flipped"],
+        ),
         (
             FALSE_ROW,
             "limit: a write through a computed `import()` or a name published on the global object is not followed",

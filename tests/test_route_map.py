@@ -11789,6 +11789,32 @@ def test_writes_on_entries_picked_by_a_key_cost_what_the_program_does(
     assert_child_costs_like(written("hard", "{}"), written("easy", "0"), scan, max_ratio=1.8)
 
 
+def _picking_chain(source: str, size: int) -> str:
+    """``size`` variables that each pick an entry of the ``source`` of them, and a write on each."""
+    picks = "".join(f"  const p{i} = {source.format(i - 1)}[n];\n  p{i}.method = 'PUT';\n" for i in range(1, size))
+    return (
+        "const table = { a: {} };\nexport function arm(n) {\n  const p0 = table[n];\n"
+        f"{picks}}}\nexport const get = () => fetch('/a', {{ ...table.a }});\n"
+    )
+
+
+@pytest.mark.scaling
+def test_entries_picked_from_entries_are_each_read_once(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    def written(name: str, source: str) -> Path:
+        write_tree(tmp_path / name, {"app.js": _picking_chain(source, 600)})
+        return tmp_path / name
+
+    def scan(repo: Path) -> None:
+        result = route_map.scan_frontend(repo, JS_FRONTEND, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert [call["method"] for call in result.calls] == ["GET"]
+
+    # What each name may be is kept, so a chain of them costs what as many picks from the first do.
+    assert_child_costs_like(written("hard", "p{}"), written("easy", "p0"), scan, max_ratio=5)
+
+
 @pytest.mark.parametrize(
     ("member", "spread", "method"),
     [

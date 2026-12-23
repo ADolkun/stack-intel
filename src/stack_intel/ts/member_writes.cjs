@@ -91,6 +91,7 @@ class MemberWrites {
     this.packages = new Map(); // package and member -> the holder standing for them
     this.slots = new Map(); // function -> position -> the holder standing for the argument there
     this.picks = new Map(); // object or mark -> keys -> the mark standing for an entry of it picked by one of them
+    this.entriesFound = new Map(); // expression -> the marks of the entries it may be, where no circle was met for them
     this.entryMarks = new Map(); // holder -> the marks of the entries it may be
     this.pickedArguments = null; // mark -> the arguments that hand an entry of it to a call
     this.pickedUnreadable = null; // mark -> the writes under an unreadable key on an entry of it
@@ -738,68 +739,88 @@ class MemberWrites {
   }
 
   // The marks of the entries `expr` may be, of objects the program writes out; none where it is not known whose.
-  async entriesOf(expr, seen = new Set()) {
-    const ts = this.ts;
-    const out = [];
-    for (const value of valuesOf(ts, expr)) {
-      const e = unwrap(ts, value);
-      if (seen.has(e)) continue;
-      seen.add(e);
-      if (ts.isElementAccessExpression(e) && !this.a.calleeName(e)) out.push(...(await this.picked(e.expression, await this.keysPicked(e.argumentExpression), seen)));
-      else if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) out.push(...(await this.entriesUnder(e.expression, this.a.calleeName(e).text, seen)));
-      else if (ts.isIdentifier(e)) {
-        let d = await this.a.rawDeclOf(e);
-        if (d && ts.isImportSpecifier(d)) [d] = await this.a.declsOf(e);
-        out.push(...(await this.entriesNamedBy(d, seen)));
-      }
+  // `trail` is what one question has met: each expression with what it gave, null while it is being read.
+  async entriesOf(expr, trail = { met: new Map(), circles: 0 }) {
+    const out = new Set();
+    for (const value of valuesOf(this.ts, expr)) {
+      for (const mark of await this.entriesFrom(unwrap(this.ts, value), trail)) out.add(mark);
     }
-    return out;
+    return [...out];
+  }
+
+  // An expression met again gives what it gave. A list is kept for later questions only where no circle was met for it:
+  // inside one, what is found depends on where the circle was entered.
+  async entriesFrom(e, trail) {
+    const kept = this.entriesFound.get(e);
+    if (kept) return kept;
+    const met = trail.met.get(e);
+    if (met !== undefined) {
+      if (met === null || met.circled) trail.circles += 1;
+      return met ? met.marks : [];
+    }
+    trail.met.set(e, null);
+    const circles = trail.circles;
+    const marks = [...new Set(await this.readEntries(e, trail))];
+    const circled = trail.circles !== circles;
+    trail.met.set(e, { marks, circled });
+    if (!circled) this.entriesFound.set(e, marks);
+    return marks;
+  }
+
+  async readEntries(e, trail) {
+    const ts = this.ts;
+    if (ts.isElementAccessExpression(e) && !this.a.calleeName(e)) return this.picked(e.expression, await this.keysPicked(e.argumentExpression), trail);
+    if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return this.entriesUnder(e.expression, this.a.calleeName(e).text, trail);
+    if (!ts.isIdentifier(e)) return [];
+    let d = await this.a.rawDeclOf(e);
+    if (d && ts.isImportSpecifier(d)) [d] = await this.a.declsOf(e);
+    return this.entriesNamedBy(d, trail);
   }
 
   // The marks of the entries member `name` of `base` may be: a member of an entry, or an entry a literal keeps.
-  async entriesUnder(base, name, seen) {
+  async entriesUnder(base, name, trail) {
     const ts = this.ts;
     const out = [];
-    for (const mark of await this.entriesOf(base, seen)) out.push(await this.mark(mark, [name]));
+    for (const mark of await this.entriesOf(base, trail)) out.push(await this.mark(mark, [name]));
     for (const holder of await this.holdersOf(base)) {
       if (holder.kind !== ts.SyntaxKind.ObjectLiteralExpression) continue;
       for (const p of holder.properties) {
-        if (ts.isPropertyAssignment(p) && nameText(ts, p.name) === name && this.isPicked(p.initializer)) out.push(...(await this.entriesOf(p.initializer, seen)));
+        if (ts.isPropertyAssignment(p) && nameText(ts, p.name) === name && this.isPicked(p.initializer)) out.push(...(await this.entriesOf(p.initializer, trail)));
       }
     }
     return out;
   }
 
-  async entriesNamedBy(d, seen) {
+  async entriesNamedBy(d, trail) {
     const ts = this.ts;
     if (!d) return [];
     if (ts.isBindingElement(d)) {
       const holder = d.parent.parent;
       if (ts.isArrayBindingPattern(d.parent)) {
         const object = this.objectGoneOver(holder);
-        return object?.entries && d.parent.elements[1] === d ? this.picked(object.base, null, seen) : [];
+        return object?.entries && d.parent.elements[1] === d ? this.picked(object.base, null, trail) : [];
       }
       if (!ts.isVariableDeclaration(holder) || !holder.initializer) return [];
       const key = d.propertyName || d.name;
-      if (ts.isComputedPropertyName(key)) return this.picked(holder.initializer, await this.keysPicked(key.expression), seen);
+      if (ts.isComputedPropertyName(key)) return this.picked(holder.initializer, await this.keysPicked(key.expression), trail);
       const name = nameText(ts, key);
-      return name === null ? [] : this.entriesUnder(holder.initializer, name, seen);
+      return name === null ? [] : this.entriesUnder(holder.initializer, name, trail);
     }
     if (!ts.isVariableDeclaration(d) && !ts.isParameter(d)) return [];
     const elements = this.elementsOf(d);
     if (elements.length > 0) {
       const out = [];
-      for (const element of elements) out.push(...(await this.entriesOf(element, seen)));
+      for (const element of elements) out.push(...(await this.entriesOf(element, trail)));
       return out;
     }
     const object = this.objectGoneOver(d);
-    if (object) return object.entries ? [] : this.picked(object.base, null, seen);
-    return ts.isVariableDeclaration(d) && d.initializer ? this.entriesOf(d.initializer, seen) : [];
+    if (object) return object.entries ? [] : this.picked(object.base, null, trail);
+    return ts.isVariableDeclaration(d) && d.initializer ? this.entriesOf(d.initializer, trail) : [];
   }
 
-  async picked(base, keys, seen) {
+  async picked(base, keys, trail) {
     const out = [];
-    for (const holder of [...(await this.holdersOf(base)), ...(this.isPicked(base) ? await this.entriesOf(base, seen) : [])]) out.push(await this.mark(holder, keys));
+    for (const holder of [...(await this.holdersOf(base)), ...(this.isPicked(base) ? await this.entriesOf(base, trail) : [])]) out.push(await this.mark(holder, keys));
     return out;
   }
 
@@ -857,7 +878,7 @@ class MemberWrites {
   }
 
   // The names a key can only be: a constant string or number, or the variable of a loop over strings written out in its
-  // head; null where it may be any.
+  // head and not assigned again; null where it may be any.
   async keysPicked(expr) {
     const ts = this.ts;
     const literal = (e) => (e && (ts.isStringLiteralLike(unwrap(ts, e)) || ts.isNumericLiteral(unwrap(ts, e))) ? unwrap(ts, e).text : null);
@@ -868,7 +889,8 @@ class MemberWrites {
     if (ts.isVariableDeclaration(d) && this.a.isConstDeclaration(d) && literal(d.initializer) !== null) return [literal(d.initializer)];
     const list = this.goneOver(d);
     const array = list && unwrap(ts, list);
-    const names = array && ts.isArrayLiteralExpression(array) ? array.elements.map(literal) : [null];
+    if (!array || !ts.isArrayLiteralExpression(array) || (await this.a.isRewritten(d.name, d))) return null;
+    const names = array.elements.map(literal);
     return names.includes(null) ? null : names;
   }
 
