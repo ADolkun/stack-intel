@@ -1519,6 +1519,8 @@ UNCHANGED |= {*product((*FILLED_CLIENTS, "rwRecased", "rwPassSame"), ("method",)
 UNCHANGED |= {*product(FILLED_CLIENTS, ("patch",))}
 UNCHANGED |= {*product([name for name in REWRITTEN_CLIENTS if name.startswith("rwUnder")], ("headers", "none", "get"))}
 UNCHANGED |= {*product(("rwPassSame",), ("headers", "none"))}
+# It hands the init on only to a caller that passes `again`, and the client it hands it to is the one that writes.
+UNCHANGED |= {*product(("putPing",), ("headers", "method", "none"))}
 UNCHANGED |= {*product([name for name in READ_CLIENTS if not name.startswith("rdPick")], ("headers", "method", "none"))}
 # These send their own method, so a caller's `DELETE` is not what is sent.
 UNCHANGED |= {*product([name for name in READ_CLIENTS if name.startswith("rdPick")], ("headers", "none"))}

@@ -3911,7 +3911,8 @@ class RoutesAnalyzer {
         // Dropping the caller's method sends what the client sends when it is given none.
         if ((set.dropped ? spec.defaultMethod : set.value) !== given.stated) return set;
       }
-      for (const { inner, arg, k } of uses.inner) {
+      for (const { inner, arg, k, where } of uses.inner) {
+        if (await this.passedOver(where, given, uses)) continue;
         // An options object may name the method under another property than this client's init.
         const renamed = inner.kind === "options" && inner.methodProperty !== uses.property;
         let spelled;
@@ -4005,9 +4006,10 @@ class RoutesAnalyzer {
         if (!known || known.spec === UNRESOLVED) continue;
         const made = await this.initUseOfCall(known.call, known, k, spec);
         if (!made || (await this.isPreflight(known.call, made, k, spec))) continue;
-        use(this.within(made, await this.reachedWhen(known.call, fn, k, property)));
+        const where = await this.reachedWhen(known.call, fn, k, property);
+        use(this.within(made, where));
         const passesInit = !known.verb || known.verb === INSTANCE_REQUEST;
-        if (passesInit && known.spec !== spec) uses.inner.push({ inner: known.spec, arg: this.initArgument(known.call, known.spec, known.verb), k });
+        if (passesInit && known.spec !== spec) uses.inner.push({ inner: known.spec, arg: this.initArgument(known.call, known.spec, known.verb), k, where });
       }
     }
     this.makerArgs = outer;
