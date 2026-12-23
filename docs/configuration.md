@@ -273,7 +273,7 @@ A URL, a method and a client are read from what the code writes: a literal, a `c
 - a method is `UNKNOWN`, with an `unresolved_http_method` limitation that names the write;
 - a client gives no row, and possibly a `client_not_resolved` diagnostic, which names the member or binding and the file and line of the write.
 
-**A write** is an assignment, a `delete`, a destructuring or loop target, or a call of `Object.assign`, `Object.defineProperty`, `Object.defineProperties` or their `Reflect` forms. A key that cannot be read counts for every member.
+**A write** is an assignment, a `delete`, a destructuring or loop target, or a call of `Object.assign`, `Object.defineProperty`, `Object.defineProperties` or their `Reflect` forms. A key that cannot be read counts for every member. A key that is the variable of a loop over a list of names written out (`for (const k of ["json", "timeout"]) delete o[k]`, or the list's `forEach`) counts for those names, and a `delete` under `if (o[k] === undefined)`, or after `o[k] === undefined &&`, takes nothing away.
 
 **It counts** under the object's own name and under every other one the analysis follows: a variable declared with it, an import of it (of a package too), a member that holds it (`box.init`), `this` in its own functions, a branch of `? :`, `||`, `??` or `&&`, an `await`, a parameter default, `arguments[n]`, `rest[n]` of a rest parameter, and the parameter of a frontend function that a call hands it to, `f.call(…)` and a function called where it is written included.
 

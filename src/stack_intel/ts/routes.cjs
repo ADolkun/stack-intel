@@ -2079,8 +2079,55 @@ class RoutesAnalyzer {
 
   // Whether the computed key of a write, `o[key] = v` or `Reflect.set(o, key, v)` and its kin, may be `property`.
   async writeMayName(at, property) {
-    const text = await this.constantKey(this.ts.isCallExpression(at) ? at.arguments[1] : at.argumentExpression);
+    const key = this.ts.isCallExpression(at) ? at.arguments[1] : at.argumentExpression;
+    const listed = await this.listedKeys(key);
+    if (listed) return listed.includes(property);
+    const text = await this.constantKey(key);
     return text === UNKNOWN_KEY || text === property;
+  }
+
+  // The names `key` can have as the variable of a loop over a list of them, `for (const k of list)` or
+  // `list.forEach((k) => …)`; null for any other key.
+  async listedKeys(key) {
+    const ts = this.ts;
+    const name = unwrap(ts, key);
+    const d = ts.isIdentifier(name) ? (await this.declsOf(name))[0] : null;
+    if (!d || !ts.isIdentifier(d.name)) return null;
+    let list = null;
+    if (ts.isVariableDeclaration(d) && ts.isForOfStatement(d.parent.parent)) list = d.parent.parent.expression;
+    else if (ts.isParameter(d) && d === d.parent.parameters[0] && ts.isCallExpression(d.parent.parent)) {
+      const callee = unwrap(ts, d.parent.parent.expression);
+      if (ts.isPropertyAccessExpression(callee) && callee.name.text === "forEach") list = callee.expression;
+    }
+    if (!list || (await this.assignmentsOf(d)).length > 0) return null;
+    list = unwrap(ts, list);
+    const held = ts.isIdentifier(list) ? await this.heldValue(list) : list;
+    const array = held && unwrap(ts, held);
+    if (!array || !ts.isArrayLiteralExpression(array) || !array.elements.every((e) => ts.isStringLiteralLike(e))) return null;
+    return array.elements.map((e) => e.text);
+  }
+
+  // Whether `delete` takes away only a member that holds `undefined`, as `o[k] === undefined && delete o[k]` does, so
+  // nothing that reads it can tell.
+  removesNothing(access) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const c = parentThroughTransparent(ts, access);
+    if (!c?.parent || !ts.isDeleteExpression(c.parent)) return false;
+    let node = c.parent;
+    while (ts.isExpressionStatement(node.parent) || (ts.isBlock(node.parent) && node.parent.statements.length === 1)) node = node.parent;
+    const p = node.parent;
+    let test = null;
+    if (ts.isIfStatement(p) && p.thenStatement === node) test = p.expression;
+    else if (ts.isBinaryExpression(p) && p.operatorToken.kind === K.AmpersandAmpersandToken && p.right === node) test = p.left;
+    if (!test) return false;
+    const e = unwrap(ts, test);
+    if (!ts.isBinaryExpression(e)) return false;
+    const other = unwrap(ts, e.right);
+    const none = ts.isIdentifier(other) && other.text === "undefined";
+    const loose = e.operatorToken.kind === K.EqualsEqualsToken && (none || other.kind === K.NullKeyword);
+    const strict = e.operatorToken.kind === K.EqualsEqualsEqualsToken && none;
+    return (loose || strict) && unwrap(ts, e.left).getText() === access.getText();
   }
 
   // The member path of the file's own exports that `read` names (`module.exports.f` is `exports.f`), or null.
@@ -2254,7 +2301,7 @@ class RoutesAnalyzer {
             facts.exportsUses++;
             facts.exportsPassedOn ||= this.passesOn(node);
           }
-          if (this.isWriteTarget(node)) add(node.expression, this.writtenMember(node), node, this.assignedTo(node));
+          if (this.isWriteTarget(node) && !this.removesNothing(node)) add(node.expression, this.writtenMember(node), node, this.assignedTo(node));
           break;
       }
     });

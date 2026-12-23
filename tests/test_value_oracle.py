@@ -207,6 +207,13 @@ BUILT_CLIENTS = {
         '  return fetch(url, Object.assign({ method: "GET" }, Math.random() < 2 ? {} : init));'
     ),
     "passAfterDefault": '  return fetch(url, { method: "GET", ...init });',
+    # Members taken out that cannot be the method.
+    "passDeleteList": '  const o = { ...init };\n  for (const k of ["json", "timeout"]) delete o[k];\n  return fetch(url, o);',
+    "passDeleteEach": '  const o = { ...init };\n  ["json", "timeout"].forEach((k) => delete o[k]);\n  return fetch(url, o);',
+    "passDeleteUnset": (
+        "  const o = { ...init };\n  Object.keys(o).forEach((k) => o[k] === undefined && delete o[k]);\n"
+        "  return fetch(url, o);"
+    ),
     "getVerb": "  return http.get(url);",
     "unlessGiven": "  if (!init) return fetch(url);\n  return fetch(url, init);",
     # `arguments` handed on.
@@ -1076,6 +1083,9 @@ UNCHANGED = {
             "passSpreadOver",
             "passSpreadNested",
             "passAfterDefault",
+            "passDeleteList",
+            "passDeleteEach",
+            "passDeleteUnset",
             "passAsync",
             "passAsyncNamed",
             "passAsyncAgain",
