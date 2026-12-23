@@ -4372,7 +4372,8 @@ class RoutesAnalyzer {
       }
       const key = await this.propertyName(item.prop);
       if (key !== named && key !== UNKNOWN_KEY) continue;
-      entry = true;
+      // An entry before the copy only fills, so a copy that may be left out still loses the caller's method.
+      entry ||= !fill;
       // The last definition of a member wins.
       if (key === named) sets = [];
       sets.push(...(await this.methodSets(item.at, key === named ? this.entryValue(item.prop) : null, k, property, fill)));

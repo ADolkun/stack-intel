@@ -200,6 +200,13 @@ BUILT_CLIENTS = {
     "passAsyncNamed": "  const options = await authed(init);\n  return fetch(url, options);",
     "passAsyncAgain": "  init = await authed(init);\n  return fetch(url, init);",
     "passAsyncMethod": "  return fetch(url, { ...init, method: await picked(init?.method) });",
+    # A default before a copy that may be left out.
+    "dropAfterDefault": '  return fetch(url, { method: "GET", ...(Math.random() < 2 ? {} : init) });',
+    "dropAfterDefaultAnd": '  return fetch(url, { method: "GET", ...(Math.random() > 2 && init) });',
+    "dropAfterDefaultAssigned": (
+        '  return fetch(url, Object.assign({ method: "GET" }, Math.random() < 2 ? {} : init));'
+    ),
+    "passAfterDefault": '  return fetch(url, { method: "GET", ...init });',
     "getVerb": "  return http.get(url);",
     "unlessGiven": "  if (!init) return fetch(url);\n  return fetch(url, init);",
     # `arguments` handed on.
@@ -1068,6 +1075,7 @@ UNCHANGED = {
             "passSpreadChosen",
             "passSpreadOver",
             "passSpreadNested",
+            "passAfterDefault",
             "passAsync",
             "passAsyncNamed",
             "passAsyncAgain",
@@ -1154,6 +1162,9 @@ UNCHANGED |= {*product(("optPass", "optProbe"), ("method", "none", "body"))}
 UNCHANGED |= {("optSame", "body"), ("optNormal", "body"), ("optDrop", "none"), ("optDrop", "body")}
 UNCHANGED |= {("optBody", "method"), ("optBody", "none"), ("http", "method"), ("http", "none")}
 UNCHANGED |= {("verbKept", "method"), ("verbKept", "none")}
+UNCHANGED |= {
+    *product(("dropAfterDefault", "dropAfterDefaultAnd", "dropAfterDefaultAssigned"), ("headers", "none", "body"))
+}
 UNCHANGED |= {*product(("madeCachedPass", "madeIifePass", "madeDefaults"), ("headers", "method", "none", "body"))}
 UNCHANGED |= {*product(("bodyOr", "bodyRestOr", "bodyFilled", "bodyFilledShort"), ("headers", "method", "none"))}
 UNCHANGED |= {
