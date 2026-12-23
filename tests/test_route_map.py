@@ -8312,6 +8312,12 @@ def _members_of_members(n: int) -> str:
     return f"const y0 = c ? {{ k: {{}} }} : {{ k: {{}} }};\n{chain}{written}"
 
 
+def _url_added_to(what: str) -> str:
+    """A URL helper that appends `what` 18 times, and its call."""
+    writes = f"  url += `&k=${{{what}}}`;\n" * 18
+    return f"function build(url, id) {{\n{writes}  return url;\n}}\nfetch(build('/p', 1));\nfetch('/q');\n"
+
+
 # Source that once took time growing faster than itself, and source of the same size that did not.
 GROWING = {
     "a-value-that-refers-to-itself": (
@@ -8319,6 +8325,7 @@ GROWING = {
         _values_of_each_other("c ? y : { method: 'GET' }"),
     ),
     "members-reached-along-two-ways": (_members_of_members(24), _members_of_members(2)),
+    "a-url-added-to-itself": (_url_added_to("url"), _url_added_to("id")),
 }
 
 
@@ -8338,3 +8345,24 @@ def test_following_a_value_costs_what_the_program_does(
         assert "/q" in [render(url) for call in result.calls for url in call["urls"]]
 
     assert_child_costs_like(written("hard", hard), written("easy", easy), scan, max_ratio=3.0)
+
+
+# What a URL helper adds to the URL it is given, and whether the URL it returns is read.
+ADDED = {
+    "itself-a-few-times": ('  url += "&k=" + url;\n' * 3, True),
+    "itself-in-a-template": ("  url += `&k=${url}`;\n" * 3, True),
+    "itself-over-and-over": ('  url += "&k=" + url;\n' * 40, False),
+    "itself-in-a-template-over-and-over": ("  url += `&k=${url}`;\n" * 40, False),
+    "itself-inside-a-call-over-and-over": ('  url += "&k=" + String(url);\n' * 40, True),
+    "another-value": ('  url += "&k=" + id;\n' * 40, True),
+    "a-query-built-elsewhere": ("  let q = '';\n" + '  q += "&a=1";\n' * 100 + '  url += "?x=1" + q;\n', True),
+}
+
+
+@pytest.mark.parametrize(("body", "read"), ADDED.values(), ids=ADDED)
+def test_a_url_that_keeps_adding_itself_is_not_read(scan_tree, body: str, read: bool) -> None:
+    source = f"function build(url, id) {{\n{body}  return url;\n}}\nfetch(build('/p', 1));\n"
+    scan = scan_tree({"app.js": source}, JS_FRONTEND)
+    rows = [render(url) for call in scan.calls for url in call["urls"]]
+    assert [row.startswith("/p") for row in rows] == ([True] if read else [])
+    assert [p.kind for p in scan.problems if p.is_diagnostic] == ([] if read else ["unresolved_frontend_path"])

@@ -55,6 +55,10 @@ const INSTANCE_REQUEST = "request";
 // sends, since every reader takes a member's name for that.
 const UNREAD_MEMBER = "unknown";
 const MENTIONS_FETCH = /\bfetch\b/;
+// How many writes may be applied while reading what one write of a URL adds to it. A query built in another variable
+// has one application for each of its writes; a URL that adds itself applies every earlier write again, so twice as
+// many for each.
+const MAX_NESTED_WRITES = 256;
 // Methods a client may send beside its request, as a preflight.
 const PROBE_METHODS = new Set(["HEAD", "OPTIONS"]);
 const GLOBAL_BASES = new Set([
@@ -7099,7 +7103,7 @@ class RoutesAnalyzer {
   // ── evaluator ──
 
   newContext({ propFlow, record, src = null }) {
-    return { propFlow, record, src, path: null, truncated: false, usedDecls: new Set(), stack: new Set(), nonLiteralSites: [] };
+    return { propFlow, record, src, path: null, truncated: false, usedDecls: new Set(), stack: new Set(), nonLiteralSites: [], adding: 0, nested: 0 };
   }
 
   async finishVariants(variants, ctx, src, node) {
@@ -7389,8 +7393,9 @@ class RoutesAnalyzer {
       if (ways === null) return replaced;
       const changes = ways.filter((way) => way.before.length > 0 || way.after.length > 0);
       if (changes.length === 0) continue;
-      if (state === null || ctx.stack.has(write)) return replaced;
+      if (state === null || ctx.stack.has(write) || (ctx.adding > 0 && ++ctx.nested > MAX_NESTED_WRITES)) return replaced;
       ctx.stack.add(write);
+      ctx.adding += 1;
       try {
         const lists = [];
         let queryMarked = false;
@@ -7402,6 +7407,8 @@ class RoutesAnalyzer {
           queryMarked ||= after.some((v) => leadingText(v).startsWith("?"));
           values.push({ way, before, after, query });
         }
+        // What was added could not be read to the end.
+        if (ctx.nested > MAX_NESTED_WRITES) return replaced;
         for (const { way, before, query, ...value } of values) {
           let after = value.after;
           if (!query) {
@@ -7420,6 +7427,8 @@ class RoutesAnalyzer {
         state = distinct(this.union(runs ? lists : [state, ...lists], ctx, runs ? null : "conditional"));
       } finally {
         ctx.stack.delete(write);
+        ctx.adding -= 1;
+        if (ctx.adding === 0) ctx.nested = 0;
       }
     }
     return { variants: state, moved };
