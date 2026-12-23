@@ -2817,7 +2817,10 @@ class RoutesAnalyzer {
           break;
         case K.CallExpression:
           facts.calls.push(node);
-          for (const key of new Set(this.keysWrittenBy(node))) add(node.arguments[0], key, node, this.givenValue(node, key));
+          {
+            const keys = this.keysWrittenBy(node);
+            if (keys.length > 0) for (const key of new Set(keys)) add(node.arguments[0], key, node, this.givenValue(node, key));
+          }
           break;
         case K.Identifier:
           if (!mayName(node)) break;

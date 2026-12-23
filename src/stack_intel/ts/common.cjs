@@ -277,6 +277,18 @@ function containsJsxOutsideNestedFunctions(ts, body) {
 // Pre-order walk with an explicit stack, children in source order: the parser
 // accepts nesting deeper than a recursive walk could follow on Node's default
 // stack. `visit` returns false to skip a node's children.
+// Puts the children of `node` on the walk's `stack`, the first one last, so that it is read first. `push` is one for
+// the whole walk: an array for each node costs more than the walk.
+function pushChildren(ts, node, stack, push) {
+  let first = stack.length;
+  ts.forEachChild(node, push);
+  for (let last = stack.length - 1; first < last; first += 1, last -= 1) {
+    const held = stack[first];
+    stack[first] = stack[last];
+    stack[last] = held;
+  }
+}
+
 function walkNodes(ts, root, visit) {
   const stack = [root];
   const push = (child) => {
@@ -284,15 +296,7 @@ function walkNodes(ts, root, visit) {
   };
   while (stack.length > 0) {
     const node = stack.pop();
-    if (visit(node) === false) continue;
-    // Turned round on the stack, so that the first child is read first: an array for each node costs more than the walk.
-    let first = stack.length;
-    ts.forEachChild(node, push);
-    for (let last = stack.length - 1; first < last; first += 1, last -= 1) {
-      const held = stack[first];
-      stack[first] = stack[last];
-      stack[last] = held;
-    }
+    if (visit(node) !== false) pushChildren(ts, node, stack, push);
   }
 }
 
@@ -337,16 +341,14 @@ function identifiersIn(ts, root) {
 // that node no trip through the event loop, which matters at a million nodes.
 async function walkNodesAsync(ts, root, visit) {
   const stack = [root];
+  const push = (child) => {
+    stack.push(child);
+  };
   while (stack.length > 0) {
     const node = stack.pop();
     let descend = visit(node);
     if (descend !== undefined && descend !== false && descend !== true) descend = await descend;
-    if (descend === false) continue;
-    const kids = [];
-    ts.forEachChild(node, (child) => {
-      kids.push(child);
-    });
-    for (let i = kids.length - 1; i >= 0; i -= 1) stack.push(kids[i]);
+    if (descend !== false) pushChildren(ts, node, stack, push);
   }
 }
 

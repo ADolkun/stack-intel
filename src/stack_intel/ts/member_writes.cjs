@@ -1442,7 +1442,8 @@ class MemberWrites {
       const facts = this.a.fileFacts(src.sf);
       for (const call of [...facts.calls, ...facts.constructions]) {
         (call.arguments || []).forEach((arg, index) => {
-          if (!this.ts.isSpreadElement(arg)) out.push([arg, { call, index }]);
+          // Told here, so that nothing is made for the arguments that can be no entry, nearly all of them.
+          if (!this.ts.isSpreadElement(arg) && this.isPicked(arg)) out.push([arg, { call, index }]);
         });
       }
     }
