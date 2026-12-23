@@ -28,6 +28,9 @@ READ = [
     "url|none|member|alias|axios.get",
     "url|none|const|alias|call",
     "url|none|nested|direct|options",
+    "method|none|member|via-copy|fetch",
+    "method|none|nested|via-factory|call",
+    "url|none|member|via-pattern|axios.get",
 ]
 
 

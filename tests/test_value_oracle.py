@@ -3136,6 +3136,102 @@ _OTHER_REPLACED = {
 }
 
 
+def _after(statements: str, read: str) -> str:
+    return f"{statements}/*call*/fetch('/a', {{ ...{read}, headers: {{}} }});"
+
+
+def _through_class(before: str, read: str, write: str = "this.options.init = v;") -> str:
+    request = _after(f"{before} ", read)
+    return (
+        f"class Api {{ options = {{ init: {_FIRST} }}; set(v) {{ {write} }} get() {{ {request} }} }}\n"
+        "const api = new Api();\napi.set(V);\napi.get();"
+    )
+
+
+_SECOND_CONFIG = f"const cfg = {{ init: {_FIRST} }};\ncfg.init = V;\n"
+_SECOND_STORE = f"const store = {{ cfg: {{ init: {_FIRST} }} }};\nstore.cfg = {{ init: V }};\n"
+
+
+# A member that is replaced, read through a second name of its object, a copy or a factory: (the program, whether the
+# harmless value's row must stay). V: the value written.
+_SECOND_NAMES = {
+    "an-alias-of-a-field": (_through_class("const o = this.options;", "o.init"), False),
+    "an-alias-of-an-alias": (_through_class("const a = this.options; const o = a;", "o.init"), False),
+    "a-pattern": (_through_class("const { options } = this;", "options.init"), False),
+    "a-renaming-pattern": (_through_class("const { options: o } = this;", "o.init"), False),
+    "an-alias-of-a-field-replaced-whole": (
+        _through_class("const o = this.options;", "o.init", "this.options = { init: v };"),
+        False,
+    ),
+    "a-copy-of-a-field": (_through_class("const c = { ...this.options };", "c.init"), False),
+    "a-copy": (_after(_SECOND_CONFIG + "const c = { ...cfg };\n", "c.init"), False),
+    "a-copy-of-a-copy": (_after(_SECOND_CONFIG + "const b = { ...cfg };\nconst c = { ...b };\n", "c.init"), False),
+    "a-copy-in-a-literal": (_after(_SECOND_CONFIG + "const c = { a: { ...cfg } };\n", "c.a.init"), False),
+    "a-rest": (_after(_SECOND_CONFIG + "const { ...c } = cfg;\n", "c.init"), False),
+    "a-copy-that-writes-the-member-over": (
+        _after(_SECOND_CONFIG + f"const c = {{ ...cfg, init: {_FIRST} }};\n", "c.init"),
+        True,
+    ),
+    "a-copy-the-parameter-may-write-over": (
+        f"const get = (p) => {{ const c = {{ init: {_FIRST}, ...p }}; "
+        + _after("", "c.init")
+        + " };\nget({ init: V });",
+        False,
+    ),
+    "a-factory": (
+        _after(
+            "function make() { const c = { init: {} }; c.init = { ...c.init, ...V }; return c; }\nconst c = make();\n",
+            "c.init",
+        ),
+        False,
+    ),
+    "a-factory-of-a-copy": (
+        _after(_SECOND_CONFIG + "function make() { return { ...cfg }; }\nconst c = make();\n", "c.init"),
+        False,
+    ),
+    "a-factory-result-replaced-where-it-is-kept": (
+        _after(
+            f"function make() {{ return {{ init: {_FIRST} }}; }}\nconst box = {{ cfg: make() }};\n"
+            "box.cfg = { init: V };\nconst c = box.cfg;\n",
+            "c.init",
+        ),
+        False,
+    ),
+    "handed-back-by-a-call": (_after(_SECOND_STORE + "const get = () => store.cfg;\n", "get().init"), False),
+    "held-from-a-call": (_after(_SECOND_STORE + "const get = () => store.cfg;\nconst c = get();\n", "c.init"), False),
+    "a-call-that-hands-back-or-makes": (
+        _after(
+            "const shared = {};\nfunction build(f) { return f ? shared : V; }\nconst cfg = { req: {} };\n"
+            "cfg.req = build(false);\n",
+            "cfg.req",
+        ),
+        False,
+    ),
+    "a-call-that-hands-back-or-makes-an-object": (
+        _after(
+            "const shared = { init: {} };\nfunction build(f) { return f ? shared : { init: V }; }\n"
+            "const c = build(false);\n",
+            "c.init",
+        ),
+        False,
+    ),
+    "a-call-copied-onto-a-member": (
+        _after(
+            "const shared = {};\nfunction build(f) { return f ? shared : V; }\nconst req = { a: {} };\n"
+            "Object.assign(req.a, build(false));\n",
+            "req.a",
+        ),
+        False,
+    ),
+}
+
+
+def _second_name_case(shape: str, value: str) -> Case:
+    body, kept = _SECOND_NAMES[shape]
+    case = use(f"{shape} {value}", re.sub(r"\bV\b", _REPLACEMENTS[value], body))
+    return replace(case, kept=kept and value == "harmless")
+
+
 def _other_replaced_case(shape: str, value: str) -> Case:
     body, read, kept = _OTHER_REPLACED[shape]
     written = f"const req = {{ init: {_FIRST}, a: {{ init: {_FIRST} }} }};\n" + re.sub(
@@ -3168,6 +3264,111 @@ def test_a_member_that_is_replaced_is_read_with_what_replaces_it(
     table = [_replaced_case(*axes)[1] for axes in [*crossed, *urls]]
     table += [_other_replaced_case(shape, value) for shape, value in product(_OTHER_REPLACED, ("harmless", "post"))]
     table += [_exported_let_case(read, value) for read, value in product(("init", "cfg.init"), ("harmless", "post"))]
+    table += [_second_name_case(shape, value) for shape, value in product(_SECOND_NAMES, ("harmless", "post"))]
+    repo = git_init(tmp_path / "repo")
+    write_tree(repo, tree(table))
+    wrappers = tuple(
+        ClientSpec(kind="call", module=f"frontend/cases/c{n}/api.js", export="api", url_arg=0, init_arg=1)
+        for n, case in enumerate(table)
+        if "api.js" in case.files
+    )
+    scan = route_map.scan_frontend(repo, replace(JS_FRONTEND, clients=CLIENTS + wrappers), typescript_toolchain)
+    assert isinstance(scan, route_map.FrontendScan), scan
+    ran = run_cases(tmp_path, repo, table, typescript_toolchain)
+    assert not ran["errors"]
+    result = judge(table, scan.calls, scan.problems, ran)
+    shown = "\n".join(f"{name}: {kind}\n{result.shown[name]}" for name, kind in list(result.violations.items())[:6])
+    wrong = sorted(f"{name}: {kind}" for name, kind in result.violations.items())
+    assert not wrong, "\n".join([str(len(wrong)), *wrong, shown])
+
+
+# A member that starts empty. Each case calls it by its own name, since a read of that name from an object that is not
+# known takes the value away from all of them.
+_EMPTY_STARTS = {"null": "{ M: null }", "undefined": "{ M: undefined }", "void": "{ M: void 0 }", "left-out": "{}"}
+_EMPTY_READS = {"spread": "state.M", "element": "state['M']", "or": "(state.M || {})", "nullish": "(state.M ?? {})"}
+_EMPTY_WRITES = {
+    "harmless": "state.M = { headers: { a: t } };",
+    "built": "state.M = build(t);",
+    "post": "state.M = { method: 'POST' };",
+    "given": "state.M = t;",
+    "merged": "state.M = { ...state.M, ...t };",
+}
+_EMPTY_ARGUMENTS = {"given": "{ method: 'POST' }", "merged": "{ method: 'POST' }"}
+# How a second name of what is written takes a write of its own: the statements after `state.M` is made an object.
+_EMPTY_WRITTEN_THROUGH = {
+    "the-read": "state.M.method = 'POST';",
+    "an-alias": "const a = state.M;\na.method = 'POST';",
+    "an-optional-read": "const a = state?.M;\na.method = 'POST';",
+    "a-default": "const a = state.M || {};\na.method = 'POST';",
+    "a-conditional": "const a = true ? state.M : null;\na.method = 'POST';",
+    "a-compound-assignment": "const a = (state.M ||= {});\na.method = 'POST';",
+    "an-argument": "function patch(o) { o.method = 'POST'; }\npatch(state.M);",
+    "a-getter": "const get = () => state.M;\nget().method = 'POST';",
+    "a-pattern": "const { M } = state;\nM.method = 'POST';",
+    "a-nested-pattern": "const box = { state };\nconst { state: { M } } = box;\nM.method = 'POST';",
+    "an-assigned-pattern": "let a;\n({ M: a } = state);\na.method = 'POST';",
+    "a-parameter-pattern": "const use = ({ M }) => { M.method = 'POST'; };\nuse(state);",
+    "a-rest": "const { ...r } = state;\nr.M.method = 'POST';",
+    "a-rest-parameter": "const use = ({ ...r }) => { r.M.method = 'POST'; };\nuse(state);",
+    "a-copy": "const c = { ...state };\nc.M.method = 'POST';",
+    "a-literal": "const box = { v: state.M };\nbox.v.method = 'POST';",
+    "an-array": "[state.M].forEach((o) => { o.method = 'POST'; });",
+    "an-element": "const all = [state];\nall[0].M.method = 'POST';",
+    "a-map": "const all = new Map([['s', state]]);\nall.get('s').M.method = 'POST';",
+    "a-loop": "const all = [state];\nfor (const s of all) { const a = s.M; a.method = 'POST'; }",
+    "a-find": "const a = [state].find(Boolean).M;\na.method = 'POST';",
+    "a-computed-key": "const k = [...'M'].join('');\nstate[k].method = 'POST';",
+    "object-values": "Object.values(state).forEach((v) => { v.method = 'POST'; });",
+    "object-entries": "for (const [, v] of Object.entries(state)) v.method = 'POST';",
+    "object-assign": "Object.assign(state.M, { method: 'POST' });",
+    "a-method-of-its-own": "state.M = { set() { this.method = 'POST'; } };\nstate.M.set();",
+}
+# Writes that give the member without naming it in a way the scan reads.
+_EMPTY_UNREAD = {
+    "the-object-assigned-onto": "Object.assign(state, { M: { method: 'POST' } });",
+    "the-object-assigned-from-a-parameter": "const set = (o) => Object.assign(state, o);\nset({ M: { method: 'POST' } });",
+    "a-computed-key": "const k = [...'M'].join('');\nstate[k] = { method: 'POST' };",
+}
+
+
+def _empty_cases() -> list[Case]:
+    bodies: list[tuple[str, str, bool]] = []
+    for start, read, write in product(_EMPTY_STARTS, _EMPTY_READS, _EMPTY_WRITES):
+        body = (
+            f"const state = {_EMPTY_STARTS[start]};\nconst build = (t) => ({{ headers: {{ a: t }} }});\n"
+            f"function login(t) {{ {_EMPTY_WRITES[write]} }}\nlogin({_EMPTY_ARGUMENTS.get(write, repr('x'))});\n"
+            f"/*call*/fetch('/a', {{ ...{_EMPTY_READS[read]}, headers: {{}} }});"
+        )
+        bodies.append((f"{start} {read} {write}", body, write in ("harmless", "built")))
+    request = "/*call*/fetch('/a', { ...state.M, headers: {} });"
+    for shape, statements in _EMPTY_WRITTEN_THROUGH.items():
+        body = f"const state = {{ M: null }};\nstate.M = {{}};\n{statements}\n{request}"
+        bodies.append((f"written-through {shape}", body, False))
+    for shape, statements in _EMPTY_UNREAD.items():
+        bodies.append((f"unread {shape}", f"const state = {{ M: null }};\n{statements}\n{request}", False))
+    cases = []
+    for number, (name, body, kept) in enumerate(bodies):
+        case = use(name, re.sub(r"\bM\b", f"m{number}", body))
+        cases.append(replace(case, kept=kept))
+    # A wrapper's callers, as the token store is usually written.
+    api = (
+        "const store = { token: null };\nexport function login(t) { store.token = { headers: { a: t } }; }\n"
+        "export const api = (url, init) => fetch(url, { ...store.token, ...init });"
+    )
+    body = "import { api, login } from './api.js';\nlogin('x');\n/*call*/api('/a');"
+    cases.append(replace(use("a-wrapper", body, others={"api.js": api}), kept=True))
+    typed = (
+        "const kept: { req: RequestInit | null } = { req: null };\nfunction login(t: string) { kept.req = { headers: { a: t } }; }\n"
+        "login('x');\n/*call*/fetch('/a', { ...kept.req });"
+    )
+    cases.append(replace(use("a-typed-store", typed, ts=True), kept=True))
+    return cases
+
+
+def test_a_member_that_starts_empty_is_read_from_what_is_written(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    table = _empty_cases()
     repo = git_init(tmp_path / "repo")
     write_tree(repo, tree(table))
     wrappers = tuple(

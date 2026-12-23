@@ -11231,8 +11231,16 @@ def _copied_onto_itself(source: str) -> str:
     return f"const o = {{ {members}}};\nconst p = {{ {members}}};\n{copies}fetch('/q', {{ ...o.m0 }});\n"
 
 
+def _spread_often(read: str) -> str:
+    """A member given another value 1,500 times over, and as many requests that spread `read`."""
+    writes = "".join(f"o.init = {{ k{i}: 1 }};\n" for i in range(1500))
+    requests = f"fetch('/q', {{ ...{read} }});\n" * 1500
+    return f"const o = {{ init: {{}} }};\nconst p = {{ init: {{}} }};\n{writes}{requests}"
+
+
 # Source that once took time growing faster than itself, and source of the same size that did not.
 GROWING = {
+    "a-member-replaced-and-spread-by-many-requests": (_spread_often("o.init"), _spread_often("p.init")),
     "members-copied-onto-their-own-object": (_copied_onto_itself("o"), _copied_onto_itself("p")),
     "a-member-spread-into-itself": (
         _replaced("init = {{ ...o.init, k{}: 1 }}", "o.init"),

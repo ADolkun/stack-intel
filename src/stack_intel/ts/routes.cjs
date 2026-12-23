@@ -392,6 +392,7 @@ class RoutesAnalyzer {
     this.exportedNameCache = new WeakMap(); // scope node -> the names it declares as exports
     this.localKeys = new WeakMap(); // scope node -> name -> its nameKey
     this.memberWrites = new MemberWrites(this);
+    this.spreadAnswers = new Map(); // a member spread, the name and where it is asked -> whether it may give it
     this.openKeys = new Map(); // expression -> constantKey's open reading of it
     this.writtenKeys = new Map(); // a written computed key -> its constantKey
     this.keyReads = []; // the open readings, in the order they began
@@ -7620,12 +7621,20 @@ class RoutesAnalyzer {
       }
       if (ts.isIdentifier(e)) return member.write ? { write: member.write } : true;
     }
+    // Each request that spreads a member would judge every value written to it: asked with nothing bound and no
+    // question open, the answer is one.
+    const kept = env.size === 0 && typeof read === "string" && this.memberWrites.depth === 0 ? `${name} ${depth} ${awaited} ${read}` : null;
+    if (kept !== null && this.spreadAnswers.has(kept)) return this.spreadAnswers.get(kept);
     const sources = await this.memberWrites.sourcesOf(e);
-    if (sources === null) return !this.privateLacks(e, name);
-    if (read !== null) judged.add(read);
-    const fresh = sources.filter((source) => !judged.has(source));
-    for (const source of fresh) judged.add(source);
-    return any(fresh, env.has(asked) ? env : new Map(env).set(asked, judged));
+    let may = !this.privateLacks(e, name);
+    if (sources !== null) {
+      if (read !== null) judged.add(read);
+      const fresh = sources.filter((source) => !judged.has(source));
+      for (const source of fresh) judged.add(source);
+      may = await any(fresh, env.has(asked) ? env : new Map(env).set(asked, judged));
+    }
+    if (kept !== null) this.spreadAnswers.set(kept, may);
+    return may;
   }
 
   // Whether `x.#f` gives no member `name` to what it is spread into. Only the text of the class that declares the field

@@ -63,6 +63,8 @@ HOLDERS = {
         "store.k", "class Store { k = @V; }\nconst store = new Store();", lvalue=True, container=("store", "k")
     ),
     "this-field": Holder("this.k", "", lvalue=True, container=("this", "k"), wrapper="method"),
+    # An object known only as what a field of ``this`` declares.
+    "options-field": Holder("this.options.k", "", lvalue=True, container=("this.options", "k"), wrapper="options"),
     "parameter": Holder("v", "", True, "v = @N", True, wrapper="parameter"),
     "param-default": Holder("v", "", True, "v = @N", True, wrapper="default"),
     "destructured": Holder("v", "let { k: v } = { k: @V };", True, "v = @N", True),
@@ -234,8 +236,39 @@ REQUESTS = {
 }
 
 
-def read(part: str, how: str, ref: str) -> tuple[str, str, str]:
+# The member read through a second name of the object that holds it, a copy of it, or what a call gives.
+CONTAINER_READS = ("via-alias", "via-alias-before", "via-pattern", "via-copy", "via-factory", "via-factory-copy")
+# The changes that replace the member where its object is named.
+REPLACED = ("replaced", "replaced-if")
+
+
+def read_through(how: str, container: str, key: str, spread: bool) -> tuple[str, str, str]:
+    """As ``read``, for one of ``CONTAINER_READS``; ``spread``: the value is an object, which only its members are
+    read of where it is spread."""
+    listed = key == "0"
+    given = f"held[{key}]" if listed else f"held.{key}"
+    given = f"{{ ...{given} }}" if spread else given
+    copy = f"[...{container}]" if listed else f"{{ ...{container} }}"
+    if how == "via-alias":
+        return "", f"const held = {container};", given
+    if how == "via-alias-before":
+        return f"const held = {container};", "", given
+    if how == "via-pattern":
+        owner, dot, name = container.rpartition(".")
+        pattern = f"const {{ {name}: held }} = {owner};" if dot else f"const {{ b: held }} = {{ b: {container} }};"
+        return "", pattern, given
+    if how == "via-copy":
+        return "", f"const held = {copy};", given
+    made = copy if how == "via-factory-copy" else container
+    return "", f"const make = () => ({made});\nconst held = make();", given
+
+
+def read(part: str, how: str, h: Holder) -> tuple[str, str, str]:
     """(before the change, after it, what the request is given)."""
+    if how in CONTAINER_READS:
+        assert h.container
+        return read_through(how, *h.container, part in OBJECT_PARTS)
+    ref = h.ref
     config = part.startswith("config")
     if how == "direct":
         return "", "", ref
@@ -283,7 +316,7 @@ def render(cell: Cell, number: int) -> Rendered:
         if change == "nullish-assign":
             first = "undefined"
         statements = primitive_changes(new, h)[change]
-    before, after, given = read(part, how, h.ref)
+    before, after, given = read(part, how, h)
     call = REQUESTS[part][request].replace("@Y", given)
     body = "\n".join(line for line in (before, statements, after, f"await {call};") if line)
     imports = []
@@ -311,6 +344,8 @@ def render(cell: Cell, number: int) -> Rendered:
     on = 'const on = Boolean(localStorage.getItem("t"));'
     if h.wrapper == "method":
         code = f"class Store {{\n  k = {first};\n  async run(on) {{\n{body}\n  }}\n}}\n{on}\nawait new Store().run(on);"
+    elif h.wrapper == "options":
+        code = f"class Store {{\n  options = {{ k: {first} }};\n  async run(on) {{\n{body}\n  }}\n}}\n{on}\nawait new Store().run(on);"
     elif h.wrapper == "parameter":
         code = f"async function run(v, on) {{\n{body}\n}}\n{on}\nawait run({first}, on);"
     elif h.wrapper == "default":
@@ -353,6 +388,21 @@ def changes(part: str, holder: str) -> dict[str, str]:
     return {name: text for name, text in out.items() if name != without}
 
 
+def container_cells(changed: Sequence[str] | None = None) -> list[Cell]:
+    """Every part, holder of a member, change in ``changed`` (all by default), way of reading through the object and
+    request."""
+    return [
+        Cell(part, change, holder, how, request)
+        for part in (*OBJECT_PARTS, *PRIMITIVE_PARTS)
+        for holder, h in HOLDERS.items()
+        if h.container
+        for change in changes(part, holder)
+        if changed is None or change in changed
+        for how in CONTAINER_READS
+        for request in REQUESTS[part]
+    ]
+
+
 def cells() -> list[Cell]:
     out = []
     turn = 0
@@ -371,7 +421,11 @@ def cells() -> list[Cell]:
                 out += [
                     Cell(part, change, holder, "direct", next(iter(REQUESTS[part]))) for change in changes(part, holder)
                 ]
-    return out
+    # Each part, holder, change and way of reading through its object once, on each request in turn.
+    turns: dict[tuple[str, str, str, str], list[Cell]] = {}
+    for cell in container_cells(REPLACED):
+        turns.setdefault((cell.part, cell.holder, cell.change, cell.read), []).append(cell)
+    return out + [each[turn % len(each)] for turn, each in enumerate(turns.values())]
 
 
 @dataclass(frozen=True)
