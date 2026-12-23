@@ -4475,6 +4475,8 @@ class RoutesAnalyzer {
     let found = byCaller.get(key);
     if (!found) byCaller.set(key, (found = new WeakMap()));
     if (found.has(caller)) return found.get(caller);
+    // A write whose condition reads, through a `const` declared below it, what the write decides comes back here.
+    found.set(caller, null);
     let held = caller.spelled;
     // The writes that have no place in that order.
     const whenever = [];

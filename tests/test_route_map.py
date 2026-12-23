@@ -2427,6 +2427,17 @@ def test_a_setup_pass_that_fails_for_one_file_names_it_and_keeps_the_rest(tmp_pa
     assert scan.paths("a.js", 2) == ["/a"]
 
 
+def test_a_condition_that_reads_what_it_decides_does_not_fail_a_scan(tmp_path: Path, typescript_toolchain) -> None:
+    client = (
+        'export function api(url, init) {\n  if (put) init.method = "PUT";\n  const put = init.method === "GET";\n'
+        '  if (put) return fetch(url, { method: "POST" });\n  return fetch(url, init);\n}\n'
+    )
+    write_tree(tmp_path, {"lib/api.js": client, "a.js": 'import { api } from "./lib/api.js";\napi("/a", {});\n'})
+    frontend = replace(JS_FRONTEND, clients=(FETCH_SPEC, _shape_client("call", "lib/api.js", "api", url_arg=0, init_arg=1)))
+    scan = Scan(tmp_path, route_map.scan_frontend(tmp_path, frontend, typescript_toolchain))
+    assert [(c["line"], c["method"]) for c in scan.calls if c["file"] == "frontend/a.js"] == [(2, "UNKNOWN")]
+
+
 # ── CLI ───────────────────────────────────────────────────────────────────
 
 
