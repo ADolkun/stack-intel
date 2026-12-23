@@ -335,6 +335,7 @@ class RoutesAnalyzer {
     this.failedFiles = new Set(); // files already reported by perFile
     this.baseClientFns = new Set(); // functions of the configured clients, while wrappers are proposed
     this.shiftedSpecs = new Map(); // global spec -> the spec of its `.call(thisArg, ...)`
+    this.urlFirstSpecs = new Map(); // instance spec -> the spec of its `(url, config)` form
   }
 
   // ── setup ──
@@ -2574,11 +2575,32 @@ class RoutesAnalyzer {
     const global = await this.globalClientOf(node.expression);
     if (global) return { spec: global, verb: null, nameNode: null };
     const member = await this.instanceMemberOf(node.expression);
-    if (member) return { spec: member.spec, verb: member.name, nameNode: member.object };
-    const spec = (await this.clientOf(node.expression)) || (await this.packageClientOf(node.expression));
-    if (!spec) return null;
-    const verb = spec !== UNRESOLVED && spec.kind === "instance" ? INSTANCE_REQUEST : null;
-    return { spec, verb, nameNode: this.calleeName(node.expression) };
+    let known = member && { spec: member.spec, verb: member.name, nameNode: member.object };
+    if (!known) {
+      const spec = (await this.clientOf(node.expression)) || (await this.packageClientOf(node.expression));
+      if (!spec) return null;
+      const verb = spec !== UNRESOLVED && spec.kind === "instance" ? INSTANCE_REQUEST : null;
+      known = { spec, verb, nameNode: this.calleeName(node.expression) };
+    }
+    if (known.verb !== INSTANCE_REQUEST || known.spec === UNRESOLVED || !(await this.takesUrlFirst(node, known.spec))) return known;
+    return { ...known, spec: this.urlFirst(known.spec), verb: null };
+  }
+
+  // Whether a call of an instance, or of its `request`, is `(url, config)`, as `ky` and `axios` also take it, and not
+  // one object that carries the URL. A lone argument is the URL where it is text.
+  async takesUrlFirst(call, spec) {
+    const [first, second] = call.arguments;
+    if (!first || this.ts.isSpreadElement(first) || (await this.objectLiteralOf(first, new Map(), 0))) return false;
+    if (second || spec.package === "ky") return true;
+    const ctx = this.newContext({ propFlow: false, record: false });
+    return (await this.evalExpr(first, new Map(), ctx, 0)).every((v) => compress(v.parts)[0]?.text !== undefined);
+  }
+
+  // An instance as a `call` client reads it, for that form; its rows stay an instance's.
+  urlFirst(spec) {
+    let found = this.urlFirstSpecs.get(spec);
+    if (!found) this.urlFirstSpecs.set(spec, (found = { ...spec, kind: "call", rowKind: spec.kind, urlArg: 0, initArg: 1 }));
+    return found;
   }
 
   // The request a call written in a client makes, as knownClientCall answers: the built-in `fetch`, however the
@@ -3130,7 +3152,7 @@ class RoutesAnalyzer {
     const ctx = this.newContext({ propFlow: true, record: true, src });
     const variants = await this.finishVariants(await this.evalExpr(urlExpr, urlEnv, ctx, 0), ctx, src, site);
     this.emitCall(src, site, (at && at.raw) || urlExpr, variants, {
-      kind: spec.kind,
+      kind: spec.rowKind || spec.kind,
       client: spec.label,
       builder: null,
       method,

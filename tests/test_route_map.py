@@ -7432,6 +7432,56 @@ def test_a_written_init_object_is_unknown_in_a_typescript_file_too(scan_tree) ->
     assert [(c["line"], c["method"]) for c in scan.calls] == [(4, "UNKNOWN"), (7, "GET"), (10, "UNKNOWN")]
 
 
+# `ky` and `axios` take the URL first too: each call, and the row it gives.
+URL_FIRST_CALLS = {
+    'ky("/api/a");': ("GET", "/api/a"),
+    'ky("/api/b", { method: "put" });': ("PUT", "/api/b"),
+    'axios("/api/c");': ("GET", "/api/c"),
+    'axios("/api/d", { method: "post" });': ("POST", "/api/d"),
+    "const id = 1;\naxios(`/api/e/${id}`, { headers: {} });": ("GET", "/api/e/1"),
+    'axios.request("/api/f", { method: "DELETE" });': ("DELETE", "/api/f"),
+    'const URL_G = "/api/g";\naxios(URL_G);': ("GET", "/api/g"),
+    'axios({ url: "/api/h", method: "post" });': ("POST", "/api/h"),
+    'const H = { method: "PATCH" };\nky("/api/i", H);': ("PATCH", "/api/i"),
+}
+PACKAGE_CLIENTS = tuple(
+    ClientSpec(kind="instance", package=name, export="default", base_path="") for name in ("ky", "axios")
+)
+PACKAGE_IMPORTS = 'import ky from "ky";\nimport axios from "axios";\n'
+
+
+@pytest.mark.parametrize(("call", "row"), URL_FIRST_CALLS.items(), ids=range(len(URL_FIRST_CALLS)))
+def test_a_package_instance_called_with_the_url_first_is_a_row(scan_tree, call: str, row: tuple[str, str]) -> None:
+    scan = scan_tree(
+        {"app/use.js": PACKAGE_IMPORTS + call}, replace(JS_FRONTEND, clients=(FETCH_SPEC, *PACKAGE_CLIENTS))
+    )
+    assert [(c["method"], render(c["urls"][0]), c["kind"]) for c in scan.calls] == [(*row, "instance")]
+    assert not scan.problems
+
+
+# What a client makes of the URL-first call inside it, and the method its caller then gets.
+URL_FIRST_CLIENTS = {
+    "ky-forced": ('return ky(url, { ...o, method: "PUT" });', "UNKNOWN"),
+    "axios-forced": ('return axios(url, { ...o, method: "PUT" });', "UNKNOWN"),
+    "ky-dropped": ("return ky(url);", "UNKNOWN"),
+    "ky-passed": ("return ky(url, o);", "POST"),
+    "axios-copied": ("return axios(url, { ...o, headers: {} });", "POST"),
+    "axios-object": ("return axios({ url, ...o });", "POST"),
+}
+
+
+@pytest.mark.parametrize(("body", "method"), URL_FIRST_CLIENTS.values(), ids=URL_FIRST_CLIENTS)
+def test_a_client_is_read_through_a_url_first_call(scan_tree, body: str, method: str) -> None:
+    tree = {
+        "lib/api.js": f"{PACKAGE_IMPORTS}export function api(url, o) {{\n  {body}\n}}\n",
+        "app/use.js": 'import { api } from "../lib/api.js";\napi("/api/a", { method: "POST" });\n',
+    }
+    api = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, api, *PACKAGE_CLIENTS)))
+    assert _methods_by_path(scan) == {"/api/a": method}
+    assert not scan.kinds("unresolved_frontend_path")
+
+
 # The ways an expression is written without changing its value, `{}` standing for it.
 SAME_VALUE = {
     "parentheses": "({})",
