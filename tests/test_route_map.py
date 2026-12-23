@@ -28,7 +28,7 @@ from test_dependency_resolver import FakeResolver, FakeSources
 from stack_intel import cli, include_model, route_map, ts_bridge
 from stack_intel.backend_model import BackendModel, CapturedEndpoint, Library, LiveRoute, Located, RouteKind
 from stack_intel.code_paths import TS_SUFFIXES, iter_source_files
-from stack_intel.config import CLIENTS_FIX, ClientSpec, FrontendConfig, parse_config
+from stack_intel.config import CLIENTS_FIX, ClientKind, ClientSpec, FrontendConfig, parse_config
 from stack_intel.dependency_resolver import DependencyResolver
 from stack_intel.problems import Problem, diagnostic, limitation
 
@@ -2385,7 +2385,7 @@ export const run = () => { anon(); new Anon().send("/from-anon"); arrow(); ns.de
 }
 
 
-def _shape_client(kind: str, module: str, export: str, **extra) -> ClientSpec:
+def _shape_client(kind: ClientKind, module: str, export: str, **extra) -> ClientSpec:
     return ClientSpec(kind=kind, module=f"frontend/{module}", export=export, **extra)
 
 
