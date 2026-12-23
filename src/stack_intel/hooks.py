@@ -181,6 +181,9 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
     # Neither pipe is inheritable, so no git the child starts holds one open.
     done, held = os.pipe()
     lifeline, line = os.pipe()
+    # Held until the parent has its handlers: before that, SIGINT prints a traceback, and SIGTERM or SIGHUP kills
+    # the parent, so the run gets its lifeline's SIGKILL with no grace.
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, _FORWARDED)
     child = os.fork()
     if child == 0:
         try:
@@ -191,7 +194,7 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
             signal.alarm(math.ceil(seconds) + 2)
             # The lifeline thread inherits a mask blocking SIGTERM, so the kernel delivers SIGTERM to the
             # main thread, where `_uninterrupted` can hold it back; on any other thread it would end the run.
-            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+            signal.pthread_sigmask(signal.SIG_SETMASK, before | {signal.SIGTERM})
             threading.Thread(target=_end_with_parent, args=(lifeline,), daemon=True).start()
             signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
             if os.environ.get(DEBUG_ENV) != "1":
@@ -226,6 +229,8 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
     signal.set_wakeup_fd(wake)
     for sig in _FORWARDED:
         signal.signal(sig, forward)
+    # One sent since the fork is delivered here.
+    signal.pthread_sigmask(signal.SIG_SETMASK, before)
     # The pipe reads as closed once the child has exited.
     ready, _, _ = select.select([done, woken], [], [], seconds)
     os.close(done)
@@ -248,7 +253,7 @@ def _end_group(group: int) -> None:
     """SIGTERM lets git remove its lock files; SIGKILL then ends whatever ignored it."""
     end_group(group, GRACE_S)
     # A child the kill has not ended (stuck in I/O) is not waited for past this: this process has a limit to keep,
-    # and its exit closes the child's lifeline.
+    # and the SIGKILL stays pending, ending the child when its call returns.
     deadline = time.monotonic() + KILL_S
     with suppress(ChildProcessError):
         while os.waitpid(group, os.WNOHANG) == (0, 0) and time.monotonic() < deadline:
