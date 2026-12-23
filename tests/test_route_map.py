@@ -2090,6 +2090,15 @@ def test_an_injected_fetch_inside_a_read_client_is_quiet(scan_tree, case: str) -
     assert [p.message for p in scan.problems if p.is_diagnostic] == []
 
 
+# Each helper calls the next one twice with what it was given.
+def test_a_long_chain_of_helpers_that_pass_input_on_is_read(scan_tree, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ts_bridge, "ROUTES_TIMEOUT_S", 60)
+    helpers = "".join(f"function h{n}(u: any): any {{ return u.ok ? h{n + 1}(u) : h{n + 1}(u); }}\n" for n in range(40))
+    patch = f"{_ORIG}{helpers}function h40(u: any) {{ return u; }}\nwindow.fetch = (input: any) => orig(h0(input));\n"
+    scan = scan_tree({"tsconfig.json": TSCONFIG, "app/patch.ts": patch}, replace(FRONTEND, clients=(FETCH_SPEC,)))
+    assert scan.calls == [] and scan.problems == []
+
+
 # A function assigned to the global `fetch`, and what it passes its own arguments to: nothing, since those URLs are
 # read where `fetch` is called.
 _ORIG = "const orig = window.fetch;\n"

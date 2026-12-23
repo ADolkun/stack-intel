@@ -3155,12 +3155,12 @@ class RoutesAnalyzer {
   // Whether `expr` is the caller's input, passed on: a parameter that receives it, a part or a copy of one, one made a
   // string, a `Request` or a `URL`, a variable that holds nothing else, or what a function makes of it in these ways. A
   // prefix or a rewrite is another value.
-  async isPassedOn(expr, input, met = new Set()) {
+  async isPassedOn(expr, input, walk = { met: new Set(), returned: new Map() }) {
     const ts = this.ts;
     const K = ts.SyntaxKind;
     let e = unwrap(ts, expr);
     while (ts.isAwaitExpression(e) || ts.isSpreadElement(e)) e = unwrap(ts, e.expression);
-    const passed = (x) => this.isPassedOn(x, input, met);
+    const passed = (x) => this.isPassedOn(x, input, walk);
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return passed(e.expression);
     if (ts.isConditionalExpression(e)) return (await passed(e.whenTrue)) && (await passed(e.whenFalse));
     if (ts.isBinaryExpression(e)) {
@@ -3176,14 +3176,14 @@ class RoutesAnalyzer {
       if (ts.isPropertyAccessExpression(callee) && ["toString", "clone"].includes(callee.name.text)) return passed(callee.expression);
       const converts = ts.isIdentifier(callee) && (ts.isNewExpression(e) ? ["Request", "URL"] : ["String"]).includes(callee.text);
       if (converts) return e.arguments?.length ? passed(e.arguments[0]) : false;
-      return ts.isCallExpression(e) ? this.returnsInput(e, input, met) : false;
+      return ts.isCallExpression(e) ? this.returnsInput(e, input, walk) : false;
     }
     if (!ts.isIdentifier(e)) return false;
     if (e.text === "arguments" && input.has(this.thisContainer(e))) return true;
     const d = (await this.declsOf(e))[0];
     if (!d) return false;
-    if (met.has(d)) return true;
-    met.add(d);
+    if (walk.met.has(d)) return true;
+    walk.met.add(d);
     // The parameter or variable a binding takes its part of.
     let root = d;
     while (ts.isBindingElement(root)) root = root.parent.parent;
@@ -3200,17 +3200,24 @@ class RoutesAnalyzer {
   }
 
   // Whether a function `call` gives the input to returns nothing else, as `urlOf(input)` does.
-  async returnsInput(call, input, met) {
+  async returnsInput(call, input, walk) {
     const fn = await this.calledFunction(call);
-    if (!fn || met.has(fn)) return false;
+    if (!fn || walk.met.has(fn)) return false;
     const given = await this.inputParams(call, fn, input);
     if (given.length === 0) return false;
     const inner = new Map(input).set(fn, new Set([...(input.get(fn) || []), ...given]));
+    // Each function is read once for the parameters it is given: a chain of helpers that each call the next one twice
+    // would double the work at every step.
+    const key = fn.parameters.map((param) => Number(inner.get(fn).has(param))).join("");
+    if (!walk.returned.has(fn)) walk.returned.set(fn, new Map());
+    const answers = walk.returned.get(fn);
+    if (answers.has(key)) return answers.get(key);
     const returns = this.returnsOf(fn).filter((r) => !this.givesNothing(r));
-    met.add(fn);
+    walk.met.add(fn);
     let all = returns.length > 0;
-    for (const r of returns) all &&= await this.isPassedOn(r, inner, met);
-    met.delete(fn);
+    for (const r of returns) all &&= await this.isPassedOn(r, inner, walk);
+    walk.met.delete(fn);
+    answers.set(key, all);
     return all;
   }
 
