@@ -678,7 +678,7 @@ def _axios_clients(rel: str, text: str, accounted: set[tuple[str, int]]) -> Iter
             base, why = _base_path(arguments)
             for key in _BASE_URL.finditer(arguments):
                 accounted.add((rel, match.end() + key.start()))
-            spec = ClientSpec(kind="instance", module=rel, export=match.group(1), base_path=base or "")
+            spec = ClientSpec(kind="instance", module=rel, export=match.group(1), base_path=base or None)
             yield _Client(what, where, spec if base is not None else None, why)
         for match in re.finditer(rf"(?<![\w$.]){escaped}\s*\.\s*create\s*\(", text):
             if match.end() not in bound_at:
@@ -971,7 +971,7 @@ def _wrapper_spec(wrapper: route_map.Wrapper) -> ClientSpec:
         url_arg=wrapper.url_arg,
         init_arg=wrapper.init_arg,
         default_method=wrapper.default_method,
-        base_path=wrapper.base_path,
+        base_path=wrapper.base_path or None,
     )
 
 
