@@ -392,12 +392,13 @@ class RoutesAnalyzer {
     this.exportedNameCache = new WeakMap(); // scope node -> the names it declares as exports
     this.localKeys = new WeakMap(); // scope node -> name -> its nameKey
     this.memberWrites = new MemberWrites(this);
-    this.memberMentions = new WeakMap(); // source file -> mentionsIn
+    this.memberMentions = new WeakMap(); // source file -> indexed
     this.readMembers = new Map(); // member and name -> readMember
     this.keyed = null; // keyedMembers()
-    this.handed = null; // handedInstances()
+    this.handed = null; // handedFromInside()
+    this.passed = null; // handedAsArguments()
     this.judging = null; // the member whose value writtenDown is reading
-    this.extended = new Set(); // the classes another extends, filled by handedInstances
+    this.extended = new Set(); // the classes another extends, filled by handedFromInside
     this.lineages = new Map(); // class -> lineage
     this.openKeys = new Map(); // expression -> constantKey's open reading of it
     this.writtenKeys = new Map(); // a written computed key -> its constantKey
@@ -7607,21 +7608,32 @@ class RoutesAnalyzer {
     const decls = await this.declsOf(this.calleeName(e));
     const owns = decls.map((decl) => this.classDeclaring(decl));
     if (owns.length === 0 || owns.includes(null)) return false;
+    this.handed ||= await this.handedFromInside();
+    if (await this.anyHanded(this.handed, owns)) return false;
     const key = `${member} ${name}`;
     let read = this.readMembers.get(key);
     if (!read) this.readMembers.set(key, (read = await this.readMember(member, name)));
-    this.handed ||= await this.handedInstances();
     for (const [i, own] of owns.entries()) {
       const lineage = await this.lineage(own);
-      if (this.handed.has(null) || lineage.some((cls) => this.handed.has(cls)) || (lineage.includes(null) && this.handed.size > 0)) return false;
       const sealed = this.isSealed(decls[i], own);
       // One lookup per class of the lineage: every class of a bundle may name its member alike.
       const reaches = ({ any, cast, inside, classes, above }) =>
         (sealed ? cast || inside.has(own) : any) || above.has(own) || above.has(null) || lineage.some((cls) => classes.has(cls)) || (lineage.includes(null) && classes.size > 0);
       if (reaches(read.bad) || !reaches(read.given)) return false;
     }
+    this.passed ||= await this.handedAsArguments();
+    if (await this.anyHanded(this.passed, owns)) return false;
     this.keyed ||= await this.keyedMembers();
     return !this.keyed.has(member);
+  }
+
+  // Whether an instance of one of `owns` is among those of `handed`.
+  async anyHanded(handed, owns) {
+    for (const own of owns) {
+      const lineage = await this.lineage(own);
+      if (handed.has(null) || lineage.some((cls) => handed.has(cls)) || (lineage.includes(null) && handed.size > 0)) return true;
+    }
+    return false;
   }
 
   // Whether only its own class touches the member `decl` declares: a `private` one, or a `protected` one of a class
@@ -7631,29 +7643,26 @@ class RoutesAnalyzer {
     return Boolean(has(this.ts.SyntaxKind.PrivateKeyword) || (has(this.ts.SyntaxKind.ProtectedKeyword) && !this.extended.has(own) && !this.extended.has(null)));
   }
 
-  // The classes whose instances the program gives to what may write any member of them, with the classes they extend;
-  // null for a base that may be any class. Inside a class the text decides; outside it, the type of each argument of a
-  // call that has others. Asked once: a bundle has these by the thousand.
-  async handedInstances() {
-    const ts = this.ts;
-    const classes = [];
-    const extending = [];
-    const passed = [];
+  // The classes that give `this` to what may write any member of them, with the classes they extend; null for a base
+  // that may be any class. Inside a class the text decides.
+  async handedFromInside() {
+    const handing = [];
     for (const src of this.sourcesByPath) {
       if (src.isTest) continue;
-      walkNodes(ts, src.sf, (node) => {
-        if (ts.isClassLike(node)) {
-          if (this.handsThisOn(node)) classes.push(node);
-          if (node.heritageClauses) extending.push(node);
-        }
-        if (!ts.isCallExpression(node) || node.arguments.length < 2) return;
-        for (const argument of node.arguments) {
-          const value = unwrap(ts, argument);
-          if (ts.isIdentifier(value) || ts.isPropertyAccessExpression(value) || ts.isElementAccessExpression(value) || ts.isNewExpression(value)) passed.push(value);
-        }
-      });
+      const { handing: found, extending } = this.indexed(src.sf);
+      handing.push(...found);
+      for (const cls of extending) for (const base of (await this.lineage(cls)).slice(1)) this.extended.add(base);
     }
+    return this.lineagesOf(handing);
+  }
+
+  // As handedFromInside, the classes whose instances stand as arguments of a call that has others: outside a class the
+  // type decides. Asked once: a bundle has these by the thousand.
+  async handedAsArguments() {
+    const ts = this.ts;
+    const passed = this.sourcesByPath.flatMap((src) => (src.isTest ? [] : this.indexed(src.sf).passed));
     const types = passed.length > 0 ? await this.checker.checker.getTypeAtLocation(passed) : [];
+    const classes = [];
     for (const type of new Map(types.filter(Boolean).map((each) => [each.id, each])).values()) {
       for (const each of type.isUnionType() ? await type.getTypes() : [type]) {
         const symbol = each.flags & ts.TypeFlags.Object ? await each.getSymbol() : undefined;
@@ -7663,20 +7672,13 @@ class RoutesAnalyzer {
         }
       }
     }
-    for (const cls of extending) for (const base of (await this.lineage(cls)).slice(1)) this.extended.add(base);
-    const handed = new Set();
-    for (const cls of classes) for (const each of await this.lineage(cls)) handed.add(each);
-    return handed;
+    return this.lineagesOf(classes);
   }
 
-  // Whether `cls` gives its instance to anything, which may then write a member of it under any name.
-  handsThisOn(cls) {
-    const ts = this.ts;
-    let hands = false;
-    walkNodes(ts, cls, (node) => {
-      if (!hands && node.kind === ts.SyntaxKind.ThisKeyword && this.thisContainer(node)?.parent === cls) hands = !this.keepsThis(node, cls);
-    });
-    return hands;
+  async lineagesOf(classes) {
+    const out = new Set();
+    for (const cls of classes) for (const each of await this.lineage(cls)) out.add(each);
+    return out;
   }
 
   // `this.m`, a value read by a key or copied and kept nowhere, `return this`, and a `const` alias used for `alias.m`
@@ -7733,18 +7735,31 @@ class RoutesAnalyzer {
     return container && ts.isClassLike(container.parent) ? container.parent : null;
   }
 
-  // A file's accesses, patterns' entries, fields, accessors and parameter properties by the member they name. Under
-  // null, what takes members by no name: `[node, object]`, the node null where every value of the object is taken.
-  mentionsIn(sf) {
+  // A file in one walk. `members`: its accesses, patterns' entries, fields, accessors and parameter properties by the
+  // member they name, and under null what takes members by no name, `[node, object]`, the node null where every value
+  // of the object is taken. `handing` and `extending`: its classes that give `this` away, and those with a base.
+  // `passed`: what stands as an argument beside others and may be an instance.
+  indexed(sf) {
     let found = this.memberMentions.get(sf);
     if (found) return found;
     const ts = this.ts;
-    this.memberMentions.set(sf, (found = new Map()));
+    this.memberMentions.set(sf, (found = { members: new Map(), handing: new Set(), extending: [], passed: [] }));
     const add = (member, entry) => {
-      if (!found.has(member)) found.set(member, []);
-      found.get(member).push(entry);
+      if (!found.members.has(member)) found.members.set(member, []);
+      found.members.get(member).push(entry);
     };
     walkNodes(ts, sf, (node) => {
+      if (node.kind === ts.SyntaxKind.ThisKeyword) {
+        const cls = this.thisContainer(node)?.parent;
+        if (cls && ts.isClassLike(cls) && !found.handing.has(cls) && !this.keepsThis(node, cls)) found.handing.add(cls);
+      }
+      if (ts.isClassLike(node) && node.heritageClauses) found.extending.push(node);
+      if (ts.isCallExpression(node) && node.arguments.length > 1) {
+        for (const argument of node.arguments) {
+          const value = unwrap(ts, argument);
+          if (ts.isIdentifier(value) || ts.isPropertyAccessExpression(value) || ts.isElementAccessExpression(value) || ts.isNewExpression(value)) found.passed.push(value);
+        }
+      }
       let member = null;
       if (ts.isPropertyAccessExpression(node)) member = this.memberRead(node);
       else if (ts.isElementAccessExpression(node)) {
@@ -7833,7 +7848,7 @@ class RoutesAnalyzer {
       }
     };
     const writes = this.memberWrites.sitesNamed(member).filter((write) => !this.memberWrites.removes(write.at));
-    const mentions = this.sourcesByPath.flatMap((src) => (src.isTest ? [] : this.mentionsIn(src.sf).get(member) || []));
+    const mentions = this.sourcesByPath.flatMap((src) => (src.isTest ? [] : this.indexed(src.sf).members.get(member) || []));
     const accesses = [...writes.map((write) => write.at), ...mentions].filter((node) => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node));
     await this.checker.prefetchSymbols(accesses.flatMap((node) => [this.calleeName(node), unwrap(ts, node.expression)]).filter((node) => node && ts.isIdentifier(node)));
     for (const write of writes) await read(write.at, [this.namedTwice(write.at) ? undefined : write.value]);
@@ -7948,7 +7963,7 @@ class RoutesAnalyzer {
     const targets = made.map((write) => unwrap(this.ts, write.object));
     for (const src of this.sourcesByPath) {
       if (src.isTest) continue;
-      for (const [node, object] of this.mentionsIn(src.sf).get(null) || []) {
+      for (const [node, object] of this.indexed(src.sf).members.get(null) || []) {
         if (!node || !this.onlyReadsOrCopies(node)) targets.push(unwrap(this.ts, object));
       }
     }
