@@ -2587,7 +2587,7 @@ def test_no_declaration_or_pattern_shape_fails_a_scan(
 
 def test_a_setup_pass_that_fails_for_one_file_names_it_and_keeps_the_rest(tmp_path: Path, typescript_toolchain) -> None:
     """A pattern too deep for the walk of every global script's names."""
-    deep = "var " + "[" * 20_000 + "x" + "]" * 20_000 + " = y;\n"
+    deep = "var " + "[" * 40_000 + "x" + "]" * 40_000 + " = y;\n"
     write_tree(tmp_path, {"deep.js": deep, "a.js": 'const u = "/a";\nfetch(u);\n'})
     scan = Scan(tmp_path, route_map.scan_frontend(tmp_path, JS_FRONTEND, typescript_toolchain))
     assert [(p.kind, p.file) for p in scan.problems] == [("analysis_failed", "frontend/deep.js")]
