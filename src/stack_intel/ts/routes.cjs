@@ -2664,7 +2664,7 @@ class RoutesAnalyzer {
     if (e.kind === ts.SyntaxKind.NullKeyword || e.kind === ts.SyntaxKind.FalseKeyword || ts.isVoidExpression(e)) return true;
     if (ts.isNumericLiteral(e)) return Number(e.text) === 0;
     if (ts.isStringLiteralLike(e)) return e.text === "";
-    return this.isUndefined(e);
+    return ts.isIdentifier(e) && e.text === "undefined" && !this.isBound(e);
   }
 
   // The nearest scope at or above `node`, kept for each node passed: every link of `a = b = c` nests one level deeper.
@@ -4634,7 +4634,7 @@ class RoutesAnalyzer {
     }
     const init = this.initArgument(call, spec, verb);
     const bare = init && unwrap(ts, init);
-    const passesInit = Boolean(bare) && !(ts.isIdentifier(bare) && bare.text === "undefined");
+    const passesInit = Boolean(bare) && !isUndefinedValue(ts, bare);
     const m = await this.forwardMethod(call, { spec, verb }, fn, param);
     if (m.refuse) return false;
     if (m.initParam) return m.initParam === ownInit;
@@ -5287,7 +5287,7 @@ class RoutesAnalyzer {
     const fallback = { method: spec.defaultMethod, source: "default" };
     if (!initExpr) return fallback;
     const bare = unwrap(ts, initExpr);
-    if (ts.isIdentifier(bare) && bare.text === "undefined") return fallback;
+    if (isUndefinedValue(ts, bare)) return fallback;
     const why = (reason) => ({ why: reason });
     if (depth > this.req.limits.max_eval_depth) return why("the init is nested too deeply");
     const choices = choicesOf(ts, bare);
@@ -5347,7 +5347,7 @@ class RoutesAnalyzer {
   // whether that names a method (`has`), the method read for it (`stated`) and which members it is made without.
   async callerOf(initExpr, env, found) {
     const bare = initExpr && unwrap(this.ts, initExpr);
-    const given = Boolean(bare) && !(this.ts.isIdentifier(bare) && bare.text === "undefined");
+    const given = Boolean(bare) && !isUndefinedValue(this.ts, bare);
     const has = found.source !== "default" && !found.mayLack;
     let spelled = null;
     if (has) spelled = found.spelled ?? null;
@@ -5419,7 +5419,7 @@ class RoutesAnalyzer {
   async mayGiveNone(expr, k) {
     const e = unwrap(this.ts, expr);
     const choices = choicesOf(this.ts, e);
-    if (!choices) return this.ts.isIdentifier(e) && (e.text === "undefined" || (await this.declsOf(e))[0] === k);
+    if (!choices) return isUndefinedValue(this.ts, e) || (this.ts.isIdentifier(e) && (await this.declsOf(e))[0] === k);
     // The left of `||` and `??` is taken only where it is there.
     const taken = choices.length === 2 && choices[0].when.length === 0 ? choices.slice(1) : choices;
     for (const { value, falsy } of taken) if (falsy || (await this.mayGiveNone(value, k))) return true;
@@ -5612,7 +5612,7 @@ class RoutesAnalyzer {
     // A helper's own default is the init wherever the client gives that helper none.
     const fallback = known.initDefault && (await this.defaultInit(known.initDefault, k, property));
     const names = fallback && fallback.holders.length + fallback.sets.length > 0;
-    const none = !arg || this.isUndefined(arg);
+    const none = !arg || isUndefinedValue(this.ts, unwrap(this.ts, arg));
     const copy = !none && (await this.initCopy(arg, k, property));
     if (copy) {
       if (await this.requestsFixedUrl(call, known.spec, known.verb)) return null;
@@ -5633,12 +5633,23 @@ class RoutesAnalyzer {
   // What a parameter's default puts in the init `k`, as initCopy answers.
   async defaultInit(expr, k, property) {
     const made = await this.initCopy(expr, k, property);
-    return made || { holders: [], sets: [await this.literalMethod(expr, property)].filter(Boolean) };
-  }
-
-  isUndefined(expr) {
-    const e = unwrap(this.ts, expr);
-    return this.ts.isIdentifier(e) && e.text === "undefined" && !this.isBound(e);
+    if (made) return made;
+    const written = await this.literalMethod(expr, property);
+    if (written) return { holders: [], sets: [written] };
+    // A default kept elsewhere, or made by a call or a spread, is asked what a spread of it would be. Of an object
+    // written here only its spreads are. What the client writes on its own init is read where it writes it.
+    const ts = this.ts;
+    const literal = unwrap(ts, expr);
+    const spread = ts.isObjectLiteralExpression(literal) ? literal.properties.filter((p) => ts.isSpreadAssignment(p)).map((p) => p.expression) : [expr];
+    const sets = [];
+    for (const from of spread) {
+      const may = await this.spreadMayDefine(from, property, this.makerArgs, 0);
+      const own = may.write?.at;
+      if (!may || (own && own.getSourceFile() === k.getSourceFile() && own.pos >= k.parent.pos && own.end <= k.parent.end)) continue;
+      const method = may.write ? null : await this.spreadMethod(from, property);
+      sets.push({ ...this.setAt(expr, method, false), may: method === null });
+    }
+    return { holders: [], sets };
   }
 
   // Whether a call requests the URL the client `spec` is given, after its base path or a prefix no text gives, with at
@@ -8734,7 +8745,7 @@ class RoutesAnalyzer {
     }
     const init = args[spec.initArg];
     const bare = init && unwrap(ts, init);
-    if (!bare || (ts.isIdentifier(bare) && bare.text === "undefined")) return { fixed: spec.defaultMethod };
+    if (!bare || isUndefinedValue(ts, bare)) return { fixed: spec.defaultMethod };
     const k = await this.initParam(bare, fn, p);
     if (k) return { initParam: k, method: spec.defaultMethod };
     // `init ?? {}`: the init when the caller passes one, else an object that sets no method.

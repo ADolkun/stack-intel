@@ -4522,6 +4522,90 @@ def test_a_helpers_default_init_counts_as_the_clients_would(scan_tree, module: s
     assert _wrapper_methods(scan_tree, "call", module, fetch) == methods
 
 
+# Defaults that are not written out in place: (what the module declares, the default).
+_DEFAULTS_WITH_A_METHOD = {
+    "a-constant": ("const DEFAULTS = { method: 'PUT' };", "DEFAULTS"),
+    "a-spread-of-one": ("const DEFAULTS = { method: 'PUT' };", "{ ...DEFAULTS }"),
+    "a-call": ("const make = () => ({ method: 'PUT' });", "make()"),
+    "a-member": ("const settings = { init: { method: 'PUT' } };", "settings.init"),
+    "a-choice": ("const flag = window.flag;", "flag ? { method: 'PUT' } : {}"),
+    "an-imported-one": ("import { PUTS } from './defaults.js';", "PUTS"),
+}
+_DEFAULTS_WITHOUT_ONE = {
+    "a-constant": ("const DEFAULTS = { credentials: 'include' };", "DEFAULTS"),
+    "a-spread-of-one": ("const DEFAULTS = { headers: {} };", "{ ...DEFAULTS, cache: 'no-store' }"),
+    "a-call": ("const make = () => ({ headers: {} });", "make()"),
+    "an-imported-one": ("import { PLAIN } from './defaults.js';", "PLAIN"),
+    "a-namespace-member": ("import * as settings from './defaults.js';", "settings.PLAIN"),
+    "a-choice": ("const flag = window.flag;", "flag ? { credentials: 'include' } : {}"),
+}
+_DEFAULT_PLACES = {
+    "of-the-client": "{head}\nexport const api = (url, init = {default}) => fetch(url, init);",
+    "of-a-helper": (
+        "{head}\nconst send = (u, o = {default}) => fetch(u, o);\nexport const api = (url, init) => send(url, init);"
+    ),
+}
+_DEFAULT_FILES = {
+    "lib/defaults.js": "export const PUTS = { method: 'PUT' }; export const PLAIN = { credentials: 'include' };"
+}
+
+
+@pytest.mark.parametrize("place", _DEFAULT_PLACES)
+@pytest.mark.parametrize(
+    ("written", "methods"),
+    [(written, ("UNKNOWN", "POST", "PUT")) for written in _DEFAULTS_WITH_A_METHOD.values()]
+    + [(written, _AS_CALLED) for written in _DEFAULTS_WITHOUT_ONE.values()],
+    ids=[f"with-{name}" for name in _DEFAULTS_WITH_A_METHOD] + [f"without-{name}" for name in _DEFAULTS_WITHOUT_ONE],
+)
+def test_a_default_kept_elsewhere_is_read_as_a_spread_of_it(scan_tree, place: str, written, methods) -> None:
+    head, default = written
+    module = _DEFAULT_PLACES[place].replace("{head}", head).replace("{default}", default)
+    assert _wrapper_methods(scan_tree, "call", module, files=_DEFAULT_FILES) == methods
+
+
+# A client's own writes on its init, over a default without a method: (the writes, methods of /a, /b and /c).
+_WRITES_OVER_A_DEFAULT = {
+    "a-header": ("init.headers = { a: 1 };", _AS_CALLED),
+    "a-method-filled": ("init.method ||= 'GET';", _AS_CALLED),
+    "a-method-recased": ("if (init.method) init.method = init.method.toUpperCase();", _AS_CALLED),
+    "a-method-for-a-body": ("if (init.body) init.method = 'POST';", ("GET", "POST", "UNKNOWN")),
+    "a-method-of-its-own": ("init.method = 'PUT';", _PUT_STAYS),
+}
+
+
+@pytest.mark.parametrize(("writes", "methods"), _WRITES_OVER_A_DEFAULT.values(), ids=_WRITES_OVER_A_DEFAULT)
+@pytest.mark.parametrize("default", ["DEFAULTS", "{}"], ids=["a-constant", "a-literal"])
+def test_a_default_is_read_beside_the_clients_own_writes(scan_tree, default: str, writes: str, methods) -> None:
+    module = (
+        "const DEFAULTS = { credentials: 'include' };\n"
+        f"export const api = (url, init = {default}) => {{ {writes} return fetch(url, init); }};"
+    )
+    assert _wrapper_methods(scan_tree, "call", module) == methods
+
+
+def test_a_method_written_on_a_default_from_outside_is_not_the_callers(scan_tree) -> None:
+    module = (
+        "const DEFAULTS = { credentials: 'include' };\nDEFAULTS.method = 'PUT';\n"
+        "export const api = (url, init = DEFAULTS) => fetch(url, init);"
+    )
+    assert _wrapper_methods(scan_tree, "call", module) == ("UNKNOWN", "POST", "PUT")
+
+
+@pytest.mark.parametrize("nothing", ["undefined", "void 0"])
+@pytest.mark.parametrize(
+    ("module", "methods"),
+    [
+        (_DEFAULTING + "export const api = (url, init) => send(url, {nothing});", _PUT_STAYS),
+        (_DEFAULTING + "export const api = (url, init) => send(url, init || {nothing});", ("UNKNOWN", "POST", "PUT")),
+        ("export const api = (url, init) => fetch(url, {nothing});", ("GET", "UNKNOWN", "UNKNOWN")),
+        ("export const api = (url, init) => fetch(url, init || {nothing});", _AS_CALLED),
+    ],
+    ids=["to-a-helper", "or-to-a-helper", "to-fetch", "or-to-fetch"],
+)
+def test_void_is_no_init_as_undefined_is(scan_tree, nothing: str, module: str, methods) -> None:
+    assert _wrapper_methods(scan_tree, "call", module.replace("{nothing}", nothing)) == methods
+
+
 def _layers_over_a_circle(base: str) -> str:
     """17 helpers, each passing on to the one before, over ``base``."""
     layers = "".join(f"const h{i} = (u, i) => h{i - 1}(u, i);\n" for i in range(1, 18))
