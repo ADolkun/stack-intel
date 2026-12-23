@@ -5,7 +5,7 @@
 // types are not installed; or the place of an argument that no parameter of its function names, which `arguments[n]` or
 // a rest parameter reads.
 
-const { calledMember, givesValue, isFreeze, isTransparent, nameText, unwrapValue: unwrap, valuesOf, walkNodes } = require("./common.cjs");
+const { calledMember, givesValue, isFreeze, isTransparent, memberNameText, nameText, unwrapValue: unwrap, valuesOf, walkNodes } = require("./common.cjs");
 
 // Names besides the program's own: what a load of a module gives, `arguments[n]`, and every default export's.
 const WHOLE = Symbol("a loaded module");
@@ -422,7 +422,7 @@ class MemberWrites {
     const from = await this.readKey(unwrap(ts, base));
     if (!bases.has(from)) {
       bases.set(from, null);
-      bases.set(from, await this.sourcesOf(base, bases));
+      bases.set(from, await this.sourcesOf((await this.keptValue(base)) || base, bases));
     }
     const all = bases.get(from);
     if (all === null && [...first].every((holder) => this.isLiteral(holder))) return null;
@@ -473,6 +473,18 @@ class MemberWrites {
     return out;
   }
 
+  // The first value of the field `e` reads on `this`, where the field holds nothing else; else null. Nothing writes its
+  // name, and it is `#private`, or its class uses `this` only as `this.name`, so writes none by another key, and has no
+  // subclass that could declare it again.
+  async keptValue(e) {
+    const ts = this.ts;
+    if (!ts.isPropertyAccessExpression(e) || unwrap(ts, e.expression).kind !== ts.SyntaxKind.ThisKeyword || this.sitesNamed(e.name.text).length > 0) return null;
+    const [d] = await this.a.declsOf(e.name);
+    if (!d || !ts.isPropertyDeclaration(d) || !d.initializer) return null;
+    const open = !ts.isPrivateIdentifier(d.name) && (this.a.thisUse(d.parent).escape || (await this.a.classIndex()).subclasses.has(d.parent));
+    return open ? null : d.initializer;
+  }
+
   async isInstanceMember(e) {
     return this.ts.isPropertyAccessExpression(e) && (await this.instanceValues(e.expression, e.name.text)) !== null;
   }
@@ -488,7 +500,7 @@ class MemberWrites {
     let holder = null;
     let made = null;
     const seen = new Set();
-    for (let e = unwrap(ts, base); !made; e = unwrap(ts, holder.initializer)) {
+    for (let e = unwrap(ts, base); !made; e = unwrap(ts, made || holder.initializer)) {
       if (ts.isNewExpression(e)) made = e;
       else {
         const id = ts.isPropertyAccessExpression(e) && (await this.isNamespace(e.expression)) ? e.name : e;
@@ -523,16 +535,27 @@ class MemberWrites {
     if (chain === null) return null;
     const { prototypes } = await this.a.classIndex();
     if (chain.some((cls) => prototypes.has(cls) || this.a.thisUse(cls).escape || !this.givesByAssignment(cls, name))) return null;
-    // A write reaches what the member holds only through a read that is followed to it, which a pattern, a loop's
-    // element or a computed key on the instance is not.
-    for (const key of [name, null]) {
-      for (const { from, read } of this.readsTaking(key)) {
-        if (!from || !(await this.targetsOf(from)).some((each) => each === holder || (each.entry !== undefined && each.members.has(holder)))) continue;
-        if (!read || key === null || (await this.holdersOf(read)).length === 0) return null;
-      }
+    // The member is read only where every use of it is understood: each read that takes a member of that name further
+    // gives a known object, and one of the instance keeps it in sight. A computed key or a rest on the instance does
+    // not, and no pattern says which object it reads.
+    const isHolder = (each) => each === holder || (each.entry !== undefined && each.members.has(holder));
+    for (const { from, read } of this.readsTaking(name)) {
+      const object = from && unwrap(ts, from);
+      const around = object?.kind === ts.SyntaxKind.ThisKeyword ? this.a.thisContainer(object)?.parent : null;
+      const cls = around && ts.isClassLike(around) ? around : null;
+      const own = cls !== null && chain.includes(cls);
+      // Another class's `this`, or another `const` holding `new`, is another instance.
+      const other = object && !cls ? await this.madeBy(object) : null;
+      if ((cls && !own) || (other && other.holder !== holder)) continue;
+      if (!read || (await this.holdersOf(read)).length === 0) return null;
+      if (await this.keptInSight(read)) continue;
+      if (own) return null;
+      const targets = await this.targetsOf(from);
+      if (targets.length === 0 || targets.some(isHolder)) return null;
     }
+    for (const { from } of this.readsTaking(null)) if (from && (await this.targetsOf(from)).some(isHolder)) return null;
     // findWrite reads the writes made on the instance by name; those of `this` it does not tie to the instance.
-    const values = chain.flatMap((cls) => cls.members.filter((member) => ts.isPropertyDeclaration(member) && member.initializer && nameText(ts, member.name) === name).map((member) => member.initializer));
+    const values = chain.flatMap((cls) => cls.members.filter((member) => ts.isPropertyDeclaration(member) && member.initializer && memberNameText(ts, member.name) === name).map((member) => member.initializer));
     for (const write of this.sitesNamed(name)) {
       const object = unwrap(ts, write.object);
       const container = object.kind === ts.SyntaxKind.ThisKeyword && this.a.thisContainer(object);
@@ -548,6 +571,51 @@ class MemberWrites {
       values.push(value);
     }
     return values;
+  }
+
+  // Whether `node` only reads or writes a member of the value it gives, which the writes under that member tell.
+  usedInPlace(node) {
+    const ts = this.ts;
+    const { node: value, parent } = this.valueUse(node);
+    if (!(ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) || parent.expression !== value) return false;
+    let used = parent;
+    while (isTransparent(ts, used.parent)) used = used.parent;
+    return !(ts.isCallExpression(used.parent) && used.parent.expression === used);
+  }
+
+  // The outermost expression that gives the value of `node`, and what uses it.
+  valueUse(node) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const assigns = [K.BarBarEqualsToken, K.QuestionQuestionEqualsToken, K.AmpersandAmpersandEqualsToken];
+    while (givesValue(ts, node.parent, node) || (ts.isBinaryExpression(node.parent) && assigns.includes(node.parent.operatorToken.kind))) node = node.parent;
+    return { node, parent: node.parent };
+  }
+
+  // Whether no write through what `read` takes goes unseen: it is used in place, or given to one variable or to a
+  // parameter of a function of the program, each use of which is in place or takes it no further. What that would hand
+  // on again, return or keep is not followed.
+  async keptInSight(read) {
+    if (this.usedInPlace(read)) return true;
+    const ts = this.ts;
+    const { node, parent } = this.valueUse(read);
+    let name = null;
+    let scope = null;
+    if (ts.isVariableDeclaration(parent) && parent.initializer === node && ts.isIdentifier(parent.name) && !this.a.isExportedDeclaration(parent)) {
+      name = parent.name;
+      scope = this.a.bindingScope(parent, name.text);
+    } else if (ts.isCallExpression(parent) && parent.arguments.includes(node)) {
+      scope = await this.a.helperNamed(parent);
+      const param = scope?.parameters[parent.arguments.indexOf(node)];
+      if (param && ts.isIdentifier(param.name) && !param.dotDotDotToken) name = param.name;
+    }
+    if (!name) return false;
+    let kept = true;
+    walkNodes(ts, scope, (n) => {
+      if (kept && n !== name && ts.isIdentifier(n) && n.text === name.text) kept = this.staysPut(n) || this.usedInPlace(n);
+      return kept;
+    });
+    return kept;
   }
 
   // The class `expr` names and those it extends; null where one of them is not a class of the program.
@@ -583,7 +651,7 @@ class MemberWrites {
         return !returns && !member.parameters.some((p) => property(p) && nameText(ts, p.name) === name);
       }
       if (!member.name || has(member, K.StaticKeyword)) return true;
-      const own = ts.isPrivateIdentifier(member.name) ? member.name.text : nameText(ts, member.name);
+      const own = memberNameText(ts, member.name);
       const field = ts.isPropertyDeclaration(member) && !has(member, K.Decorator) && !has(member, K.AccessorKeyword);
       return own === null ? !(ts.isGetAccessor(member) || ts.isSetAccessor(member) || ts.isPropertyDeclaration(member)) : own !== name || field;
     });
@@ -1534,7 +1602,7 @@ class MemberWrites {
   // where one of those is not seen.
   async holdersOfField(d, walk) {
     const ts = this.ts;
-    const name = nameText(ts, d.name);
+    const name = memberNameText(ts, d.name);
     const own = !d.modifiers?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword);
     const values = d.initializer ? [d.initializer] : [];
     for (const write of own && name !== null ? this.sitesNamed(name) : []) {
@@ -1701,12 +1769,13 @@ class MemberWrites {
     }
     for (let c = holder; ; c = c.parent) {
       const p = c.parent;
-      // `o.m = {…}` also names it `m`.
-      const stored = ts.isBinaryExpression(p) && p.operatorToken.kind === K.EqualsToken && p.right === c && !ts.isIdentifier(unwrap(ts, p.left));
+      // `o.m = {…}` also names it `m`, as do `||=`, `??=` and `&&=`.
+      const assigns = [K.EqualsToken, K.BarBarEqualsToken, K.QuestionQuestionEqualsToken, K.AmpersandAmpersandEqualsToken];
+      const stored = ts.isBinaryExpression(p) && assigns.includes(p.operatorToken.kind) && p.right === c && !ts.isIdentifier(unwrap(ts, p.left));
       if (stored) give(this.nameOf(unwrap(ts, p.left)));
       if (givesValue(ts, p, c)) continue;
       if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name)) give(this.keyOf(p.name.text, p));
-      else if (ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p)) give(nameText(ts, p.name));
+      else if (ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p)) give(memberNameText(ts, p.name));
       else if (ts.isExportAssignment(p)) give(p.isExportEquals ? WHOLE : DEFAULT);
       else if (ts.isParameter(p)) {
         born.params.push(p);
@@ -1798,7 +1867,7 @@ class MemberWrites {
     const facts = this.a.fileFacts(sf);
     for (const node of facts.bindings) {
       if (!node.kind) bindValue(node.value, node.name, node.value);
-      else if (ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node)) bindValue(node.initializer, nameText(ts, node.name), node);
+      else if (ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node)) bindValue(node.initializer, memberNameText(ts, node.name), node);
       else if (ts.isShorthandPropertyAssignment(node)) bind(node.name, node.name.text, node);
       else if (ts.isVariableDeclaration(node)) {
         const exported = this.a.isExportedDeclaration(node);

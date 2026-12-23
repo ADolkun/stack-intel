@@ -24,6 +24,7 @@ const {
   valuesOf,
   isFreeze,
   nameText,
+  memberNameText,
   lineColumn,
   callerName,
   callerPlace,
@@ -11499,10 +11500,6 @@ function containsThis(ts, root) {
 }
 
 // A class member's name as a config writes it: `request`, or `#request` for an ECMAScript private one.
-function memberNameText(ts, n) {
-  return n && ts.isPrivateIdentifier(n) ? n.text : nameText(ts, n);
-}
-
 // ── Variants ─────────────────────────────────────────────────────────────
 
 function makeVariant(parts, origin) {

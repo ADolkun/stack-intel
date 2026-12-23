@@ -3913,6 +3913,69 @@ _INSTANCE_KEPT = {
 }
 
 
+# The class shapes each of ``_INSTANCE_TAKEN`` and ``_INSTANCE_SEEN`` is judged with: {X} the class's members.
+# (the classes, typed)
+_INSTANCE_TAKING_SHAPES = {
+    "field": ("class Store { {M} = { k: 1 }; {X} }", False),
+    "made-by-a-function": ("const make = () => ({ k: 1 });\nclass Store { {M} = make(); {X} }", False),
+    "nothing-filled-later": ("class Store { {M} = null; constructor() { this.{M} ??= { k: 1 }; } {X} }", False),
+    "declared": ("class Store { {M}: any; constructor() { this.{M} = { k: 1 }; } {X} }", True),
+    "given-by-the-subclass": ("class Base { {X} }\nclass Store extends Base { {M} = { k: 1 }; }", False),
+    "overridden": ("class Base { {M} = { a: 1 }; {X} }\nclass Store extends Base { {M} = { k: 1 }; }", False),
+    "abstract": ("abstract class Base { abstract {M}: any; {X} }\nclass Store extends Base { {M} = { k: 1 }; }", True),
+    "expression": ("const Store = class { {M} = { k: 1 }; {X} };", False),
+}
+_PATCH = "function patch(o) { o.method = 'POST'; }\n"
+# Writes reached by taking the member somewhere. (the class's members, what follows ``const store = new Store()``)
+_INSTANCE_TAKEN = {
+    "alias": ("set() { const o = this.{M}; o.method = 'POST'; }", "store.set();"),
+    "handed": ("set() { patch(this.{M}); }", _PATCH + "store.set();"),
+    "filled-handed": ("set() { this.{M} ??= {}; patch(this.{M}); }", _PATCH + "store.set();"),
+    "handed-assignment": ("set() { patch(this.{M} ??= {}); }", _PATCH + "store.set();"),
+    "or-assignment-named": ("set() { const o = (this.{M} ||= {}); o.method = 'POST'; }", "store.set();"),
+    "handed-on": ("set() { pass(this.{M}); }", _PATCH + "function pass(o) { patch(o); }\nstore.set();"),
+    "handed-to-a-thrower": (
+        "set() { raise(this.{M}); }",
+        "function raise(o) { try { throw o; } catch (e) { e.method = 'POST'; } }\nstore.set();",
+    ),
+    "handed-and-kept": (
+        "set() { this.keep(this.{M}); this.other.method = 'POST'; } keep(o) { this.other = o; }",
+        "store.set();",
+    ),
+    "alias-kept": ("set() { const o = this.{M}; this.other = o; this.other.method = 'POST'; }", "store.set();"),
+    "kept-on-this": ("set() { this.other = this.{M}; this.other.method = 'POST'; }", "store.set();"),
+    "arrow-field": ("get = () => this.{M};", "store.get().method = 'POST';"),
+    "function-field": ("get = function () { return this.{M}; };", "store.get().method = 'POST';"),
+    "getter": ("get cur() { return this.{M}; } set() { this.cur.method = 'POST'; }", "store.set();"),
+    "returned-and-listed": ("get() { return this.{M}; }", "for (const o of [store.get()]) o.method = 'POST';"),
+    "yielded": ("*get() { yield this.{M}; }", "store.get().next().value.method = 'POST';"),
+    "thrown": ("set() { try { throw this.{M}; } catch (o) { o.method = 'POST'; } }", "store.set();"),
+    "listed": ("set() { [this.{M}].forEach((o) => { o.method = 'POST'; }); }", "store.set();"),
+    "a-copy": ("", "const copy = { ...store };\ncopy.{M}.method = 'POST';"),
+    "a-copy-pattern": ("", "const copy = { ...store };\nconst { {M} } = copy;\n{M}.method = 'POST';"),
+    "an-assigned-copy": ("", "const copy = Object.assign({}, store);\ncopy.{M}.method = 'POST';"),
+    "a-loop-pattern": ("", "for (const { {M} } of [store]) {M}.method = 'POST';"),
+    "a-callback-pattern": ("", "[store].forEach(({ {M} }) => { {M}.method = 'POST'; });"),
+    "a-nested-pattern": ("", "const { store: { {M} } } = { store };\n{M}.method = 'POST';"),
+    "a-returned-member": ("", "const get = () => store.{M};\nget().method = 'POST';"),
+    "on-a-new-one": ("", "new Store().{M}.method = 'POST';"),
+    "read-of-a-new-one": ("", "const n = new Store().{M};"),
+}
+# The member taken where no write can go unseen: its row stays, where the member itself is read.
+_INSTANCE_SEEN = {
+    "aliased": ("", "const d = store.{M};\nconst k = d.k;"),
+    "handed-to-a-merge": ("", "function merge(a, b) { return { ...a, ...(b || {}) }; }\nmerge(store.{M});"),
+}
+_INSTANCE_SEEN_SHAPES = (
+    "field",
+    "nothing-filled-later",
+    "declared",
+    "given-by-the-subclass",
+    "overridden",
+    "expression",
+)
+
+
 def _instance_cases() -> list[Case]:
     cases = []
 
@@ -3931,6 +3994,12 @@ def _instance_cases() -> list[Case]:
         module = f"export {_INSTANCE_GIVEN[cls][0].format(M=member)}\nexport const store = new Store();\n"
         body = f"import * as S from './s.{ext}';\n/*call*/fetch('/a', {{ ...S.store.{member} }});"
         cases.append(replace(use(f"{cls} through a namespace", body, ts=typed, others={f"s.{ext}": module}), kept=True))
+    for kept, table in ((False, _INSTANCE_TAKEN), (True, _INSTANCE_SEEN)):
+        for (shape, (cls, typed)), (name, (members, after)) in product(_INSTANCE_TAKING_SHAPES.items(), table.items()):
+            if kept and shape not in _INSTANCE_SEEN_SHAPES:
+                continue
+            program = f"{cls.replace('{X}', members)}\nconst store = new Store();\n{after}"
+            add(f"{shape} {name}", program, kept=kept, typed=typed)
     for name, (members, after) in _INSTANCE_CLASSES.items():
         add(name, _INSTANCE.format(M="{M}", members=members) + after, kept=False)
     for name, program in _INSTANCE_PROGRAMS.items():
@@ -3947,6 +4016,123 @@ def test_a_member_a_constructor_assigns_is_read_through_the_instance(
     repo = git_init(tmp_path / "repo")
     write_tree(repo, tree(table))
     scan = route_map.scan_frontend(repo, replace(JS_FRONTEND, clients=CLIENTS), typescript_toolchain)
+    assert isinstance(scan, route_map.FrontendScan), scan
+    ran = run_cases(tmp_path, repo, table, typescript_toolchain)
+    assert not ran["errors"]
+    result = judge(table, scan.calls, scan.problems, ran)
+    shown = "\n".join(f"{name}: {kind}\n{result.shown[name]}" for name, kind in list(result.violations.items())[:4])
+    wrong = sorted(f"{name}: {kind}" for name, kind in result.violations.items())
+    assert not wrong, "\n".join([str(len(wrong)), *wrong, shown])
+
+
+# A class whose own method spreads a member of its field: {F} the field, {I} the member, {D} and {C} other names, each
+# unique in its case. (before the class, the field)
+_FIELD_HOLDERS = {
+    "literal": ("", "{F} = { {I}: { credentials: 'include' }, headers: {} };"),
+    "constant": ("const {D} = { {I}: { credentials: 'include' }, headers: {} };", "{F} = {D};"),
+}
+# Nothing changes the method: the row stays. (the class's members, what follows ``const x = new Api()``)
+_FIELD_KEPT = {
+    "as-made": ("", ""),
+    "a-token": ("login() { this.{F}.headers.a = 't'; }", "x.login();"),
+    "another-member": ("login() { this.{F}.{I}.credentials = 'omit'; }", "x.login();"),
+    "given-again": ("login() { this.{F}.{I} = { credentials: 'omit' }; }", "x.login();"),
+    "merged": ("login() { this.{F}.{I} = { ...this.{F}.{I}, cache: 'no-store' }; }", "x.login();"),
+    "read": ("mode() { return this.{F}.{I}.credentials; }", "x.mode();"),
+}
+# Writes that change it, of the class itself.
+_FIELD_WRITES = {
+    "replaced-member": ("set() { this.{F}.{I} = { method: 'POST' }; }", "x.set();"),
+    "replaced-field": ("set() { this.{F} = { {I}: { method: 'POST' } }; }", "x.set();"),
+    "written": ("set() { this.{F}.{I}.method = 'POST'; }", "x.set();"),
+    "a-variable": ("set() { const c = this.{F}; c.{I}.method = 'POST'; }", "x.set();"),
+    "handed": ("set() { put(this.{F}); }", "function put(c) { c.{I}.method = 'POST'; }\nx.set();"),
+    "handed-member": ("set() { put(this.{F}.{I}); }", "function put(c) { c.method = 'POST'; }\nx.set();"),
+    "assigned-onto": ("set(o) { Object.assign(this.{F}.{I}, o); }", "x.set({ method: 'POST' });"),
+    "a-key-of-the-member": ("set(k) { this.{F}.{I}[k] = 'POST'; }", "x.set(['meth', 'od'].join(''));"),
+}
+# Writes that only a field other code can name takes.
+_FIELD_OPEN_WRITES = {
+    "outside": ("", "x.{F}.{I}.method = 'POST';"),
+    "outside-replaced": ("", "x.{F} = { {I}: { method: 'POST' } };"),
+    "by-a-key": ("set(k) { this[k] = { {I}: { method: 'POST' } }; }", "x.set(['{F}'].join(''));"),
+    "onto-this": ("set(o) { Object.assign(this, o); }", "x.set({ {F}: { {I}: { method: 'POST' } } });"),
+}
+# A first value that is not the object it was written with: the method is POST. (before the class, the field)
+_FIELD_VALUES = {
+    "a-member-replaced": (
+        "const {D} = { {C}: { {I}: {} } };\n{D}.{C} = { {I}: { method: 'POST' } };",
+        "{F} = {D}.{C};",
+    ),
+    "a-let-reassigned": ("let {D} = { {I}: {} };\n{D} = { {I}: { method: 'POST' } };", "{F} = {D};"),
+    "chosen": ("", "{F} = Math.random() > 2 ? { {I}: {} } : { {I}: { method: 'POST' } };"),
+}
+# A subclass gives the field or the member another value.
+_FIELD_SUBCLASSES = {
+    "declared-again": "{F} = { {I}: { method: 'POST' } };",
+    "given-by-a-key": "constructor(k = '{F}') { super(); this[k] = { {I}: { method: 'POST' } }; }",
+}
+
+
+def _field_cases() -> tuple[list[Case], list[ClientSpec]]:
+    cases: list[Case] = []
+    clients: list[ClientSpec] = []
+
+    def add(name: str, before: str, members: str, after: str, *, private: bool, kept: bool, typed: bool) -> None:
+        number = len(cases)
+        # A configured client whose class is extended is not matched, and says so at the class.
+        for client in (False, True) if "class Sub" not in after else (False,):
+            names = {"{F}": f"#f{number}" if private else f"f{number}", "{I}": f"i{number}"}
+            names |= {"{D}": f"D{number}", "{C}": f"c{number}"}
+            if client:
+                send = "send(url, o = {}) { return fetch(url, { ...this.{F}.{I}, ...o }); }"
+                last = "/*call*/x.send('/a');"
+            else:
+                send = "send() { return /*call*/fetch('/a', { ...this.{F}.{I} }); }"
+                last = "x.send();"
+            body = f"{before}\nexport class Api {{ {members} {send} }}\n"
+            made = "Api"
+            if "class Sub" in after:
+                body, after_sub, made = body + after + "\n", "", "Sub"
+            else:
+                after_sub = after
+            body += f"const x = new {made}();\n{after_sub}\n{last}"
+            for mark, text in names.items():
+                body = body.replace(mark, text)
+            case = replace(use(f"{name} {'client' if client else 'direct'} {len(cases)}", body, ts=typed), kept=kept)
+            if client:
+                [file] = case.files
+                module = f"frontend/cases/c{len(cases)}/{file}"
+                clients.append(
+                    ClientSpec(kind="method", module=module, export="Api", member="send", url_arg=0, init_arg=1)
+                )
+            cases.append(case)
+            number = len(cases)
+
+    for typed, private, (holder, (before, field)) in product((False, True), (False, True), _FIELD_HOLDERS.items()):
+        kind = f"{'ts' if typed else 'js'} {'private ' if private else ''}{holder}"
+        tables = [(True, _FIELD_KEPT), (False, _FIELD_WRITES)]
+        if not private:
+            tables.append((False, _FIELD_OPEN_WRITES))
+        for kept, table in tables:
+            for name, (members, after) in table.items():
+                add(f"{kind} {name}", before, f"{field} {members}", after, private=private, kept=kept, typed=typed)
+    for typed in (False, True):
+        for name, (before, field) in _FIELD_VALUES.items():
+            add(name, before, field, "", private=False, kept=False, typed=typed)
+        for name, members in _FIELD_SUBCLASSES.items():
+            field = _FIELD_HOLDERS["literal"][1]
+            add(name, "", field, f"class Sub extends Api {{ {members} }}", private=False, kept=False, typed=typed)
+    return cases, clients
+
+
+def test_a_member_of_a_field_its_class_reads_keeps_its_row_while_nothing_can_change_it(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    table, clients = _field_cases()
+    repo = git_init(tmp_path / "repo")
+    write_tree(repo, tree(table))
+    scan = route_map.scan_frontend(repo, replace(JS_FRONTEND, clients=(*CLIENTS, *clients)), typescript_toolchain)
     assert isinstance(scan, route_map.FrontendScan), scan
     ran = run_cases(tmp_path, repo, table, typescript_toolchain)
     assert not ran["errors"]

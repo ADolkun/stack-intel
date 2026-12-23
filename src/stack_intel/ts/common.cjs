@@ -444,6 +444,10 @@ function nameText(ts, n) {
   return n && (ts.isIdentifier(n) || ts.isStringLiteral(n)) ? n.text : null;
 }
 
+function memberNameText(ts, n) {
+  return n && ts.isPrivateIdentifier(n) ? n.text : nameText(ts, n);
+}
+
 module.exports = {
   ProtocolError,
   loadTypeScript,
@@ -475,4 +479,5 @@ module.exports = {
   containsJsxOutsideNestedFunctions,
   truncate,
   nameText,
+  memberNameText,
 };
