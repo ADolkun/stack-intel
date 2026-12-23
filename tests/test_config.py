@@ -241,7 +241,7 @@ def test_a_base_path_that_is_no_text_is_refused(value: str) -> None:
 OPTIONS_CLIENT = '\n[[frontend.clients]]\nkind = "options"\nmodule = "frontend/lib/download.ts"\nexport = "download"\n'
 
 
-# Clients, and the name each one's calls are reported by.
+# Entries, and the name each one has in a list of them.
 _A = ClientSpec(kind="call", module="a.ts", export="default", url_arg=0)
 _GO = ClientSpec(kind="method", module="a.ts", export="A", member="go", url_arg=0)
 _API = ClientSpec(kind="instance", module="a.ts", export="api")
@@ -264,7 +264,7 @@ CLIENT_NAMES = {
 
 
 @pytest.mark.parametrize("name", CLIENT_NAMES)
-def test_clients_of_two_modules_are_not_reported_by_one_name(name: str) -> None:
+def test_a_list_of_clients_tells_entries_of_two_modules_apart(name: str) -> None:
     clients, names = CLIENT_NAMES[name]
     assert config.client_labels(clients) == names
 

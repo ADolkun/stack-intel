@@ -639,6 +639,7 @@ class RoutesResponse(TypedDict):
     unresolved: list[RoutesUnresolvedJson]
     limitations: list[RoutesLimitationJson]
     missing_client_modules: list[str]
+    client_names: list[str]
     files_failed: list[RoutesFileFailedJson | RoutesParseFailedJson]
     config_reads: RoutesConfigReadsJson | None
     timings_ms: dict[str, int]

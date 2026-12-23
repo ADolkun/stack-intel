@@ -10905,3 +10905,87 @@ def test_a_request_member_taken_from_a_required_instance_is_reported(scan_tree, 
     assert not scan.calls
     messages = [p.message for p in scan.problems]
     assert len(messages) == said and all(f"({NOT_CALLED})" in m for m in messages), scan.problems
+
+
+_SEND = "export const api = (u) => fetch(u);\n"
+_BARREL = 'export { api } from "./api.js";\n'
+_API = _shape_client("call", "lib/api.js", "api", url_arg=0)
+_INDEX = replace(_API, module="frontend/lib/index.js")
+_OTHER = replace(_API, module="frontend/lib/other.js")
+_TWO_NAMES = "const send = (u) => fetch(u);\nexport { send as zed, send as api };\n"
+_ZED = replace(_API, export="zed", base_path="/zed")
+_METHOD = _shape_client("method", "lib/api.js", "Api", member="request", url_arg=0)
+_AXIOS_PACKAGE = ClientSpec(kind="instance", package="axios", export="default", base_path="/a")
+_GLOBAL = ClientSpec(kind="global", name="send", url_arg=0)
+# Entries that a config may list in either order: the files, the entries, the calls, and each call's client and URL.
+ENTRIES = {
+    "one function through its module and a barrel": (
+        {"lib/api.js": _SEND, "lib/index.js": _BARREL},
+        (_API, _INDEX),
+        'import { api } from "./lib/index.js";\napi("/a");\n',
+        [("api", "/a")],
+    ),
+    "a base_path on the second of them": (
+        {"lib/api.js": _SEND, "lib/index.js": _BARREL},
+        (_API, replace(_INDEX, base_path="/v1")),
+        'import { api } from "./lib/index.js";\napi("/a");\n',
+        [("api", "/a")],
+    ),
+    "two functions": (
+        {"lib/api.js": _SEND, "lib/other.js": _SEND},
+        (_API, _OTHER),
+        'import { api as a } from "./lib/api.js";\nimport { api as b } from "./lib/other.js";\na("/a");\nb("/b");\n',
+        [("api (frontend/lib/api.js)", "/a"), ("api (frontend/lib/other.js)", "/b")],
+    ),
+    "two functions, one through a barrel too": (
+        {"lib/api.js": _SEND, "lib/index.js": _BARREL, "lib/other.js": _SEND},
+        (_API, _INDEX, _OTHER),
+        'import { api as a } from "./lib/index.js";\nimport { api as b } from "./lib/other.js";\na("/a");\nb("/b");\n',
+        [("api (frontend/lib/api.js)", "/a"), ("api (frontend/lib/other.js)", "/b")],
+    ),
+    "a module that does not declare one": (
+        {"lib/api.js": _SEND, "lib/other.js": "export const b = 1;\n"},
+        (_API, _OTHER),
+        'import { api } from "./lib/api.js";\napi("/a");\n',
+        [("api", "/a")],
+    ),
+    "two names for one function": (
+        {"lib/api.js": _TWO_NAMES},
+        (_ZED, replace(_API, base_path="/api")),
+        'import { zed } from "./lib/api.js";\nzed("/a");\n',
+        [("api", "/api/a")],
+    ),
+    "a method through a barrel": (
+        {
+            "lib/api.js": "export class Api {\n  request(u) {\n    return fetch(u);\n  }\n}\nexport const api = new Api();\n",
+            "lib/index.js": 'export { Api } from "./api.js";\n',
+        },
+        (_METHOD, replace(_METHOD, module="frontend/lib/index.js", base_path="/v1")),
+        'import { api } from "./lib/api.js";\napi.request("/a");\n',
+        [("Api.request", "/a")],
+    ),
+    "a package written twice": (
+        {"package.json": '{"dependencies":{"axios":"1"}}\n'},
+        (replace(_AXIOS_PACKAGE, base_path="/z"), _AXIOS_PACKAGE),
+        'import axios from "axios";\naxios.get("/x");\n',
+        [("axios", "/a/x")],
+    ),
+    "a global written twice": (
+        {},
+        (replace(_GLOBAL, base_path="/z"), replace(_GLOBAL, base_path="/a")),
+        'send("/x");\n',
+        [("send", "/a/x")],
+    ),
+}
+
+
+@pytest.mark.parametrize("name", ENTRIES)
+def test_the_order_of_the_config_decides_nothing(scan_tree, name: str) -> None:
+    files, clients, use, rows = ENTRIES[name]
+    listed, turned = (
+        scan_tree(files | {"use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, *clients[::order])))
+        for order in (1, -1)
+    )
+    assert sorted((c["client"], render(c["urls"][0])) for c in listed.calls if c["file"] == "frontend/use.js") == rows
+    assert turned.calls == listed.calls
+    assert [p.message for p in turned.problems] == [p.message for p in listed.problems]

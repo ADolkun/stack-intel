@@ -138,7 +138,7 @@ class ClientSpec:
 
     @property
     def label(self) -> str:
-        """The name the client's calls are reported by, where no other client has it (``client_labels``)."""
+        """The name the client's calls are reported by, where no other function has it."""
         if self.kind == "global":
             return self.name or ""
         if self.kind == "method":
@@ -174,8 +174,8 @@ class ClientSpec:
 
 
 def client_labels(clients: Sequence[ClientSpec]) -> list[str]:
-    """The name each client's calls are reported by: its ``label``, with its module where a client of another module
-    or of a package has that label too, as two modules' default exports do."""
+    """Each entry's name in a list of clients: its ``label``, with its module where an entry of another module or of a
+    package has that label too. The calls' names are the route scan's, which knows which entries name one function."""
     modules: dict[str, set[str | None]] = {}
     for spec in clients:
         modules.setdefault(spec.label, set()).add(spec.module)

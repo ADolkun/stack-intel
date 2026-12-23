@@ -1046,7 +1046,7 @@ def _refusal_row(
             "its callers' routes unreached"
         )
     specs = [client.spec for client in found if client.spec is not None]
-    labels = dict(zip(specs, client_labels(specs), strict=True))
+    labels = dict(zip(specs, scan.client_names, strict=True))
     lines = []
     for client in found:
         calls = tallies.get(labels[client.spec] if client.spec is not None else "", _Tally()).calls
@@ -1117,11 +1117,6 @@ def _clients_row(
             f"Add every client by hand. See {docs_url('configuration.md#frontendclients')}",
         )
     specs = [client.spec for client in found if client.spec is not None]
-    labels = client_labels(specs)
-    if len(set(labels)) < len(labels):
-        return left_out("two clients share a name, so their calls cannot be told apart")
-    # What a wrapper's `via` names them by, from the scan that proposes it.
-    proposing = dict(zip(specs, labels, strict=True))
     if not toolchain.available:
         problem = ts_bridge.incomplete_toolchain_problem(toolchain)
         return left_out(f"no JavaScript runtime and TypeScript to confirm the calls: {problem.message}")
@@ -1149,6 +1144,8 @@ def _clients_row(
     scan = _scan(survey, frontend, specs, toolchain, propose_wrappers=True)
     if isinstance(scan, str):
         return left_out(scan)
+    # What a wrapper's `via` names them by.
+    proposing = dict(zip(specs, scan.client_names, strict=True))
     if scan.refused_wrappers:
         return _refusal_row(found, scan, _tallies(survey, frontend, model, scan))
     proposed = [_wrapper_client(wrapper) for wrapper in scan.wrappers]
@@ -1156,12 +1153,12 @@ def _clients_row(
     if wrappers:
         found = [*found, *proposed]
         specs = [client.spec for client in found if client.spec is not None]
-        labels = client_labels(specs)
-        if len(set(labels)) < len(labels):
-            return left_out("two clients share a name, so their calls cannot be told apart")
         scan = _scan(survey, frontend, specs, toolchain)
         if isinstance(scan, str):
             return left_out(scan)
+    labels = scan.client_names
+    if len(set(labels)) < len(labels):
+        return left_out("two clients share a name, so their calls cannot be told apart")
     if unread := [p for p in scan.problems if p.category is not None]:
         first = unread[0]
         return left_out(

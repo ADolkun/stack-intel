@@ -177,16 +177,14 @@ function validateClients(raw) {
       package: spec.package === undefined ? null : spec.package,
       export: spec.kind === "global" ? null : spec.export,
       member: spec.kind === "method" ? spec.member : null,
-      // Sent only where another client has the name this kind of client goes by.
       label:
-        spec.label ??
-        (spec.kind === "global"
+        spec.kind === "global"
           ? spec.name
           : spec.kind === "method"
             ? `${spec.export}.${spec.member}`
             : spec.package !== undefined && spec.export === "default"
               ? spec.package
-              : spec.export),
+              : spec.export,
       defaultMethod: spec.default_method.toUpperCase(),
       urlArg: optionalIndex(spec, "url_arg", where),
       initArg: optionalIndex(spec, "init_arg", where),
@@ -302,6 +300,8 @@ async function run(ts, request) {
       unresolved: analyzer.unresolved,
       limitations: analyzer.limitations,
       missing_client_modules: analyzer.missingClientModules,
+      // The name each entry of `clients` goes by, in the request's order.
+      client_names: analyzer.req.clients.map((spec) => spec.label),
       ...(proposal === null ? {} : { wrappers: proposal.wrappers, refused_wrappers: proposal.refused }),
       files_failed: failures,
       config_reads: configReads,
@@ -431,8 +431,7 @@ class RoutesAnalyzer {
   // no one `base_path` fits.
   async reportMissingBasePaths() {
     const said = new Set(); // functions
-    // Two configs may name one function: it is said for the first by name, in whichever order they are listed.
-    for (const [decl, spec] of [...this.configured].sort(byLabel)) {
+    for (const [decl, spec] of this.configured) {
       if ((spec.kind !== "call" && spec.kind !== "method") || spec.baseGiven) continue;
       const fn = this.clientFunction(decl);
       if (!fn || !this.ts.bodyOf(fn) || said.has(fn)) continue;
@@ -451,8 +450,8 @@ class RoutesAnalyzer {
   // The `base_path` set for what the client `spec` names, under any of its names; null where none is.
   setBasePath(spec) {
     const decls = new Set(this.declarationsOf(spec));
-    const set = this.configured.filter(([decl, each]) => decls.has(decl) && each.baseGiven).sort(byLabel);
-    if (set.length > 0) return set[0][1].basePath;
+    const set = this.configured.find(([decl, each]) => decls.has(decl) && each.baseGiven);
+    if (set) return set[1].basePath;
     return spec.baseGiven ? spec.basePath : null;
   }
 
@@ -817,11 +816,32 @@ class RoutesAnalyzer {
     return shared;
   }
 
+  // Wherever two entries could answer, the first by `byEntry` does: the order the config lists them in decides nothing.
   async resolveClients() {
-    for (const spec of this.req.clients) {
-      if (spec.kind === "global") this.globalClients.set(spec.label, spec);
-      else if (spec.package !== null) this.packageClients.push(spec);
+    const entries = [...this.req.clients].sort(byEntry);
+    for (const spec of entries) {
+      if (spec.kind === "global") {
+        if (!this.globalClients.has(spec.label)) this.globalClients.set(spec.label, spec);
+      } else if (spec.package !== null) this.packageClients.push(spec);
       else await this.guardedAt(await this.moduleFile(spec.module), () => this.resolveClient(spec));
+    }
+    this.nameClients(entries);
+  }
+
+  // A client goes by its `label`. Where two different functions have one, each is named with its module, the first of
+  // the modules that configure it; entries for one declaration keep one name.
+  nameClients(entries) {
+    const named = new Map(); // label -> what has it (a declaration, or an entry of no module) -> its module
+    const found = [];
+    for (const spec of entries) {
+      const what = spec.module === null ? spec : this.declarationsOf(spec)[0];
+      if (!what) continue; // its module does not declare it
+      const holders = named.get(spec.label) || named.set(spec.label, new Map()).get(spec.label);
+      if (!holders.has(what)) holders.set(what, spec.module);
+      found.push([spec, what, holders]);
+    }
+    for (const [spec, what, holders] of found) {
+      if (holders.size > 1 && spec.module !== null) spec.label = `${spec.label} (${holders.get(what)})`;
     }
   }
 
@@ -856,7 +876,7 @@ class RoutesAnalyzer {
     this.clientNames.add(spec.export);
     this.openClientNames.add(spec.export);
     for (const decl of await target.declarationNodes()) {
-      this.clientByDecl.set(decl, spec);
+      if (!this.clientByDecl.has(decl)) this.clientByDecl.set(decl, spec);
       this.configured.push([decl, spec]);
       const made = this.functionOfDecl(decl) ? null : await this.madeFunction(decl);
       if (made) this.madeClients.set(decl, made);
@@ -938,7 +958,7 @@ class RoutesAnalyzer {
       this.privateHosts.set(spec.member, [...hosts, ...classes]);
     } else this.openClientNames.add(spec.member);
     for (const m of members) {
-      this.clientByDecl.set(m, spec);
+      if (!this.clientByDecl.has(m)) this.clientByDecl.set(m, spec);
       this.configured.push([m, spec]);
     }
   }
@@ -10422,10 +10442,11 @@ function everyWay(ways) {
   return { adds: ways.every((way) => way.adds), path: !differ && ways.every((way) => way.path === path) ? path : null, differ };
 }
 
-// [declaration, spec] pairs by the spec's name, then its URL argument.
-function byLabel([, a], [, b]) {
-  if (a.label !== b.label) return a.label < b.label ? -1 : 1;
-  return (a.urlArg ?? 0) - (b.urlArg ?? 0);
+// Client entries by name, then module, then whatever else they say.
+function byEntry(a, b) {
+  const [x, y] = [a, b].map((spec) => [spec.label, spec.module ?? "", JSON.stringify(spec)]);
+  const at = x.findIndex((part, i) => part !== y[i]);
+  return at < 0 ? 0 : x[at] < y[at] ? -1 : 1;
 }
 
 // The held values of the branches of one choice: IS_FETCH where each is, MAY_FETCH where one is.

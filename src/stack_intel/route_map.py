@@ -30,14 +30,7 @@ from stack_intel import provision, queries, route_matching, route_strings, ts_br
 from stack_intel.backend_model import BackendModel, LiveRoute
 from stack_intel.cli import Context
 from stack_intel.code_paths import TS_SUFFIXES, SourceFile, is_test_path, iter_source_files, rel_posix
-from stack_intel.config import (
-    CLIENTS_FIX,
-    BackendConfig,
-    Config,
-    FrontendConfig,
-    NotConfigured,
-    client_labels,
-)
+from stack_intel.config import CLIENTS_FIX, BackendConfig, Config, FrontendConfig, NotConfigured
 from stack_intel.file_reads import read_regular_file
 from stack_intel.problems import (
     Problem,
@@ -203,6 +196,8 @@ class FrontendScan:
     files_scanned: int
     typescript_version: str | None
     timings_ms: dict[str, int] = field(default_factory=dict)
+    # The name each configured client goes by in ``calls``, in the config's order.
+    client_names: tuple[str, ...] = ()
     # None when the helper could not record them (no host filesystem API).
     config_reads: ConfigReads | None = None
     # Asked for by ``init`` alone (``propose_wrappers``).
@@ -323,10 +318,7 @@ def routes_request(
         "frontend_root": str(repo_root / frontend.root),
         "tsconfig": None if frontend.tsconfig is None else str(repo_root / frontend.tsconfig),
         "files": [{"path": str(f.path), "is_test": is_test_path(f.rel)} for f in files],
-        "clients": [
-            spec.as_request() | ({} if label == spec.label else {"label": label})
-            for spec, label in zip(frontend.clients, client_labels(frontend.clients), strict=True)
-        ],
+        "clients": [spec.as_request() for spec in frontend.clients],
         "builder_modules": list(builder_modules),
         "packages": list(packages),
         "websocket_marker": WEBSOCKET_MARKER,
@@ -497,6 +489,7 @@ def _scan_from_response(
         calls=calls,
         # A line may read a client several times, each read reporting the same thing.
         problems=list(dict.fromkeys(problems)),
+        client_names=tuple(response.get("client_names", [])),
         files_scanned=len(scanned),
         typescript_version=response.get("typescript_version"),
         timings_ms=dict(response.get("timings_ms") or {}),
