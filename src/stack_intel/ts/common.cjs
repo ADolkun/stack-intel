@@ -444,6 +444,7 @@ function nameText(ts, n) {
   return n && (ts.isIdentifier(n) || ts.isStringLiteral(n)) ? n.text : null;
 }
 
+// A class member's name as a config writes it: `request`, or `#request` for an ECMAScript private one.
 function memberNameText(ts, n) {
   return n && ts.isPrivateIdentifier(n) ? n.text : nameText(ts, n);
 }

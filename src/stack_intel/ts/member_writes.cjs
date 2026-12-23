@@ -113,6 +113,8 @@ class MemberWrites {
     this.unsure = new Map(); // node -> the questions answered "no" on one still being read
     this.unsureOrder = []; // those [node, question], in the order they were answered
     this.collecting = false; // the writes of a member sourcesOf reads are being looked up
+    this.fieldInners = null; // the object literals further inside what class fields hold
+    this.takenOn = new WeakMap(); // a file or function -> takenOnIn of it
     this.marks = new WeakMap(); // holder -> a number that stands for it
     this.marked = 0;
     this.taken = new Map(); // a member's name, or null for one the syntax does not give -> takenThrough of it
@@ -365,6 +367,7 @@ class MemberWrites {
       }
       const held = await this.holdersOf(e);
       if (!held.every((h) => ts.isObjectLiteralExpression(h))) return null;
+      if (held.length > 0 && (await this.insideAField(held))) return null;
       // What a field's holders give is all it holds only where an instance's class is read.
       if ((await this.isField(e)) && !(await this.isInstanceMember(e))) return null;
       // A member that starts empty holds what is written to it, one of an instance what its class gives it, and a call
@@ -471,6 +474,63 @@ class MemberWrites {
       out.push(value);
     }
     return out;
+  }
+
+  // Whether one of `held` is inside what a class field holds. No rule follows every write through the field to it,
+  // under whatever name it is read; a `#private` literal is proven by its text, apart from here.
+  async insideAField(held) {
+    if (this.fieldInners === null) await this.readFieldInners();
+    return held.some((holder) => this.fieldInners.has(holder));
+  }
+
+  async readFieldInners() {
+    const ts = this.ts;
+    this.fieldInners = new Set();
+    const values = [];
+    for (const src of this.a.sourcesByPath) {
+      if (src.isTest) continue;
+      const { bindings, memberWrites } = this.a.fileFacts(src.sf);
+      for (const binding of bindings) if (ts.isPropertyDeclaration(binding)) values.push(binding.initializer);
+      for (const write of memberWrites) {
+        const object = unwrap(ts, write.object);
+        const value = write.value || write.fill;
+        if (value && object.kind === ts.SyntaxKind.ThisKeyword && ts.isClassLike(this.a.thisContainer(object)?.parent)) values.push(value);
+      }
+    }
+    // `inner`: a field holds another object around what `value` gives.
+    const queue = values.map((value) => ({ value, inner: false }));
+    const walked = [new Set(), new Set()]; // what was entered, not inner and inner
+    const enter = (node, inner) => !walked[Number(inner)].has(node) && Boolean(walked[Number(inner)].add(node));
+    const give = (value, inner) => queue.push({ value, inner });
+    for (const { value, inner } of queue) {
+      for (const e of objectSources(ts, unwrap(ts, value))) {
+        if (ts.isArrayLiteralExpression(e)) {
+          for (const element of e.elements) give(ts.isSpreadElement(element) ? element.expression : element, true);
+          continue;
+        }
+        if (ts.isCallExpression(e)) {
+          // `Object.assign` gives its copy the members' own objects, as a spread does.
+          if (this.a.isObjectAssign(e)) for (const argument of e.arguments) give(argument, inner);
+          const helper = await this.a.helperNamed(e);
+          if (helper && enter(helper, inner)) for (const returned of this.a.returnsOf(helper)) give(returned, inner);
+          continue;
+        }
+        if (ts.isIdentifier(e) && enter(e, inner)) {
+          const [d] = await this.a.declsOf(e);
+          if (d && this.a.isConstDeclaration(d) && d.initializer && ts.isIdentifier(d.name)) give(d.initializer, inner);
+        }
+        for (const holder of await this.holdersOf(e)) {
+          if (!this.isLiteral(holder)) continue;
+          if (inner) this.fieldInners.add(holder);
+          if (!enter(holder, inner)) continue;
+          for (const p of holder.properties) {
+            if (ts.isSpreadAssignment(p)) give(p.expression, inner);
+            else if (ts.isPropertyAssignment(p)) give(p.initializer, true);
+            else if (ts.isShorthandPropertyAssignment(p)) give(p.name, true);
+          }
+        }
+      }
+    }
   }
 
   async isInstanceMember(e) {
@@ -593,17 +653,32 @@ class MemberWrites {
       name = parent.name;
       scope = this.a.bindingScope(parent, name.text);
     } else if (ts.isCallExpression(parent) && parent.arguments.includes(node)) {
-      scope = await this.a.helperNamed(parent);
-      const param = scope?.parameters[parent.arguments.indexOf(node)];
+      const at = parent.arguments.indexOf(node);
+      // A spread before it leaves which parameter gets it open.
+      if (parent.arguments.slice(0, at).some((argument) => ts.isSpreadElement(argument))) return false;
+      scope = (await this.a.helperOf(parent))?.fn;
+      const param = scope?.parameters[at];
       if (param && ts.isIdentifier(param.name) && !param.dotDotDotToken) name = param.name;
     }
     if (!name) return false;
-    let kept = true;
+    return (this.takenOnIn(scope).get(name.text) || []).every((use) => use === name);
+  }
+
+  // The identifiers of `scope` that may take their value further, by text, two of each at most: enough to tell whether
+  // any is other than a given one. Read once for all the names asked there.
+  takenOnIn(scope) {
+    const ts = this.ts;
+    let found = this.takenOn.get(scope);
+    if (found) return found;
+    this.takenOn.set(scope, (found = new Map()));
     walkNodes(ts, scope, (n) => {
-      if (kept && n !== name && ts.isIdentifier(n) && n.text === name.text) kept = this.staysPut(n) || this.usedInPlace(n);
-      return kept;
+      if (!ts.isIdentifier(n) || this.staysPut(n) || this.usedInPlace(n)) return true;
+      const uses = found.get(n.text);
+      if (!uses) found.set(n.text, [n]);
+      else if (uses.length < 2) uses.push(n);
+      return true;
     });
-    return kept;
+    return found;
   }
 
   // The class `expr` names and those it extends; null where one of them is not a class of the program.
@@ -1572,6 +1647,8 @@ class MemberWrites {
     if (ts.isSourceFile(d)) return this.exportsOf(d, walk);
     if (ts.isFunctionDeclaration(d) || ts.isClassDeclaration(d)) return [d];
     if (ts.isExportAssignment(d)) return of(d.expression);
+    // A static field has one object, its class, so a read by any name is of what the field holds.
+    if (ts.isPropertyDeclaration(d)) return d.modifiers?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword) ? this.holdersOfField(d, walk) : [];
     if (ts.isPropertyAssignment(d)) return this.holdersOf(d.initializer, walk);
     if (ts.isShorthandPropertyAssignment(d)) return this.holdersOf(d.name, walk);
     if (ts.isBinaryExpression(d)) return this.holdersOf(d.right, walk);
@@ -2042,11 +2119,16 @@ class MemberWrites {
     for (const d of name ? await this.a.declsOf(name) : []) {
       // `exports.f = function (o) {}` and `export default (o) => {}` declare a function too.
       const value = ts.isBinaryExpression(d) ? d.right : ts.isExportAssignment(d) ? d.expression : null;
-      const fn = value ? unwrap(ts, value) : this.a.functionOfDecl(d);
+      const field = ts.isPropertyDeclaration(d) && d.initializer ? unwrap(ts, d.initializer) : null;
+      const fn = value ? unwrap(ts, value) : field || this.a.functionOfDecl(d);
       if (fn && ts.isFunctionLike(fn)) fns.push(fn);
       else {
         const made = await this.constructorOf(value ? fn : d);
         if (made) fns.push(made);
+      }
+      for (const override of await this.a.overridesAt(callee, d)) {
+        const other = await this.a.functionValue(override);
+        if (other && !ts.isGetAccessor(other)) fns.push(other);
       }
     }
     if (callee.kind === ts.SyntaxKind.SuperKeyword) {

@@ -4149,3 +4149,253 @@ def test_a_member_of_a_field_is_read_only_from_a_private_one_nothing_writes(
     shown = "\n".join(f"{name}: {kind}\n{result.shown[name]}" for name, kind in list(result.violations.items())[:4])
     wrong = sorted(f"{name}: {kind}" for name, kind in result.violations.items())
     assert not wrong, "\n".join([str(len(wrong)), *wrong, shown])
+
+
+# An object further inside what a field holds, {H} the way to it, then every way to write its member {I} and to spell
+# the read. No rule follows each write through the field, so the method is never read as the object was made with.
+# (what declares it, the object of the field, what holds the field)
+_INNER_HOLDERS = {
+    "static": ("class {C} {{ static {K} = {value}; }}", "{C}"),
+    "static-constant": ("const {D} = {value};\nclass {C} {{ static {K} = {D}; }}", "{C}"),
+    "static-call": ("function {D}() {{ return {value}; }}\nclass {C} {{ static {K} = {D}(); }}", "{C}"),
+    "static-assigned-copy": ("const {D} = {value};\nclass {C} {{ static {K} = Object.assign({{}}, {D}); }}", "{C}"),
+    "instance": ("class {C} {{ {K} = {value}; }}\nconst {S} = new {C}();", "{S}"),
+    "assigned": ("class {C} {{ constructor() {{ this.{K} = {value}; }} }}\nconst {S} = new {C}();", "{S}"),
+}
+# {R} what holds the field, {O} the object that holds {I}.
+_INNER_WRITES = {
+    "param": "function put(c) {{ c.{I}.method = 'PUT'; }}\nput({O});",
+    "pattern": "const {{ {I}: i }} = {O};\ni.method = 'PUT';",
+    "assigned-onto": "function put(c) {{ Object.assign(c.{I}, {{ method: 'PUT' }}); }}\nput({O});",
+    "values": "Object.values({O})[0].method = 'PUT';",
+    "list": "for (const c of [{O}]) c.{I}.method = 'PUT';",
+    "computed": "const k = ['{I}'].join('');\n{O}[k].method = 'PUT';",
+    "thrown": "try {{ throw {O}; }} catch (e) {{ e.{I}.method = 'PUT'; }}",
+    "root-list": "for (const x of [{R}]) x.{K}{deep}.{I}.method = 'PUT';",
+    "root-key": "const k = ['{K}'].join('');\n{R}[k]{deep}.{I}.method = 'PUT';",
+}
+# (what stands before the request, what it spreads)
+_INNER_READS = {
+    "direct": ("", "{O}.{I}"),
+    "variable": ("const a = {O};", "a.{I}"),
+    "picked": ("const {{ {K}: b }} = {R};\nconst a = b{deep};", "a.{I}"),
+}
+
+
+_CONSTANT_WRITES = {
+    "param": "function put(c) {{ c.method = 'PUT'; }}\nput({F});",
+    "alias": "const a = {F};\na.method = 'PUT';",
+    "direct": "{F}.method = 'PUT';",
+}
+
+
+def _inner_field_cases() -> list[Case]:
+    cases: list[Case] = []
+    depths = {"one": ("{{ {I}: {{}} }}", ""), "two": ("{{ {A}: {{ {I}: {{}} }} }}", ".{A}")}
+    for (holder, (declared, root)), (depth, (value, deep)), (write, written), (read, (before, spread)) in product(
+        _INNER_HOLDERS.items(), depths.items(), _INNER_WRITES.items(), _INNER_READS.items()
+    ):
+        number = len(cases)
+        names = {mark: f"{mark.lower()}{number}" for mark in ("A", "C", "D", "I", "K", "S")}
+        names["deep"] = deep.format(**names)
+        names["R"] = root.format(**names)
+        names["O"] = "{R}.{K}{deep}".format(**names)
+        body = "\n".join(
+            [declared.format(value=value.format(**names), **names), before.format(**names), written.format(**names)]
+        )
+        body += f"\n/*call*/fetch('/a', {{ ...{spread.format(**names)} }});"
+        cases.append(use(f"{holder} {depth} {write} {read}", body))
+    # A constant a static field holds is written through the field as under its own name.
+    for write, written in _CONSTANT_WRITES.items():
+        number = len(cases)
+        body = f"const d{number} = {{}};\nclass c{number} {{ static k{number} = d{number}; }}\n"
+        body += written.format(F=f"c{number}.k{number}") + f"\n/*call*/fetch('/a', {{ ...d{number} }});"
+        cases.append(use(f"a static field's constant {write}", body))
+    return cases
+
+
+_GO = "go() {{ return /*call*/fetch('/y', {{ ...{of} }}); }}"
+_SENDS = "go() {{ this.{I}({D}); return /*call*/fetch('/y', {D}); }}"
+_EXTENDS = "\nclass {K} extends {C} {{ {members} }}\n"
+# A method of a class that something else may stand for when it is called: what it returns, or what it writes on the
+# object it is handed. (the program, typed, whether the row is kept)
+_OVERRIDDEN = {
+    "returned": (
+        "class {C} {{ {I}() {{ return {{}}; }} " + _GO.replace("{of}", "this.{I}()") + " }}"
+        "\nclass {K} extends {C} {{ {I}() {{ return {{ method: 'POST' }}; }} }}\nnew {K}().go();",
+        False,
+        False,
+    ),
+    "returned-to-a-member": (
+        "class {C} {{ constructor() {{ this.{A} = this.{I}(); }} {I}() {{ return {{}}; }} }}"
+        "\nclass {K} extends {C} {{ {I}() {{ return {{ method: 'POST' }}; }} }}\nconst {S} = new {K}();"
+        "\n/*call*/fetch('/y', {{ ...{S}.{A} }});",
+        False,
+        False,
+    ),
+    "returned-by-an-arrow-field": (
+        "class {C} {{ {I}() {{ return {{}}; }} " + _GO.replace("{of}", "this.{I}()") + " }}"
+        "\nclass {K} extends {C} {{ {I} = () => ({{ method: 'POST' }}); }}\nnew {K}().go();",
+        False,
+        False,
+    ),
+    "returned-by-an-assigned-one": (
+        "class {C} {{ {I}() {{ return {{}}; }} " + _GO.replace("{of}", "this.{I}()") + " }}"
+        "\nclass {K} extends {C} {{ constructor() {{ super(); this.{I} = () => ({{ method: 'POST' }}); }} }}"
+        "\nnew {K}().go();",
+        False,
+        False,
+    ),
+    "returned-by-the-instance's": (
+        "class {C} {{ {I}() {{ return {{}}; }} " + _GO.replace("{of}", "this.{I}()") + " }}"
+        "\nconst {S} = new {C}();\n{S}.{I} = () => ({{ method: 'POST' }});\n{S}.go();",
+        False,
+        False,
+    ),
+    "returned-by-a-static": (
+        "class {C} {{ static {I}() {{ return {{}}; }} static " + _GO.replace("{of}", "this.{I}()") + " }}"
+        "\nclass {K} extends {C} {{ static {I}() {{ return {{ method: 'POST' }}; }} }}\n{K}.go();",
+        False,
+        False,
+    ),
+    "returned-abstract": (
+        "abstract class {C} {{ abstract {I}(): object; " + _GO.replace("{of}", "this.{I}()") + " }}"
+        "\nclass {K} extends {C} {{ {I}() {{ return {{ method: 'POST' }}; }} }}\nnew {K}().go();",
+        True,
+        False,
+    ),
+    "hook": (
+        "const {D} = {{}};\nclass {C} {{ {I}(o) {{}} " + _SENDS + " }}"
+        "\nclass {K} extends {C} {{ {I}(o) {{ o.method = 'POST'; }} }}\nnew {K}().go();",
+        False,
+        False,
+    ),
+    "hook-of-a-grandchild": (
+        "const {D} = {{}};\nclass {C} {{ {I}(o) {{}} " + _SENDS + " }}\nclass {A} extends {C} {{}}"
+        "\nclass {K} extends {A} {{ {I}(o) {{ o.method = 'POST'; }} }}\nnew {K}().go();",
+        False,
+        False,
+    ),
+    "hook-on-a-member": (
+        "class {C} {{ constructor() {{ this.{A} = {{}}; this.{I}(this.{A}); }} {I}(o) {{}} "
+        + _GO.replace("{of}", "this.{A}")
+        + " }}\nclass {K} extends {C} {{ {I}(o) {{ o.method = 'POST'; }} }}\nnew {K}().go();",
+        False,
+        False,
+    ),
+    "hook-arrow-field": (
+        "const {D} = {{}};\nclass {C} {{ {I} = (o) => {{}}; " + _SENDS + " }}"
+        "\nclass {K} extends {C} {{ {I} = (o) => {{ o.method = 'POST'; }}; }}\nnew {K}().go();",
+        False,
+        False,
+    ),
+    "hook-arrow-field-alone": (
+        "const {D} = {{}};\nclass {C} {{ {I} = (o) => {{ o.method = 'POST'; }}; " + _SENDS + " }}\nnew {C}().go();",
+        False,
+        False,
+    ),
+    "hook-assigned": (
+        "const {D} = {{}};\nclass {C} {{ {I}(o) {{}} " + _SENDS + " }}\nclass {K} extends {C} {{ "
+        "constructor() {{ super(); this.{I} = (o) => {{ o.method = 'POST'; }}; }} }}\nnew {K}().go();",
+        False,
+        False,
+    ),
+    "hook-of-the-instance": (
+        "class {C} {{ constructor() {{ this.{A} = {{}}; }} {I}(o) {{}} go() {{ this.{I}(this.{A}); "
+        "return /*call*/fetch('/y', {{ ...this.{A} }}); }} }}\nconst {S} = new {C}();"
+        "\n{S}.{I} = (o) => {{ o.method = 'POST'; }};\n{S}.go();",
+        False,
+        False,
+    ),
+    "hook-abstract": (
+        "const {D}: any = {{}};\nabstract class {C} {{ abstract {I}(o: any): void; " + _SENDS + " }}"
+        "\nclass {K} extends {C} {{ {I}(o: any) {{ o.method = 'POST'; }} }}\nnew {K}().go();",
+        True,
+        False,
+    ),
+    "hook-abstract-field": (
+        "const {D}: any = {{}};\nabstract class {C} {{ abstract {I}: (o: any) => void; " + _SENDS + " }}"
+        "\nclass {K} extends {C} {{ {I} = (o: any) => {{ o.method = 'POST'; }}; }}\nnew {K}().go();",
+        True,
+        False,
+    ),
+    "hook-optional": (
+        "const {D}: any = {{}};\nclass {C} {{ {I}?(o: any): void; go() {{ this.{I}?.({D}); "
+        "return /*call*/fetch('/y', {D}); }} }}"
+        "\nclass {K} extends {C} {{ {I}(o: any) {{ o.method = 'POST'; }} }}\nnew {K}().go();",
+        True,
+        False,
+    ),
+    "a-replaced-member-handed": (
+        "function noop(o) {{}}\nfunction patch(o) {{ o.method = 'POST'; }}\nconst {A} = {{ {I}: noop }};"
+        "\n{A}.{I} = patch;\nclass {C} {{ constructor() {{ this.{K} = {{}}; }} }}\nconst {S} = new {C}();"
+        "\n{A}.{I}({S}.{K});\n/*call*/fetch('/y', {{ ...{S}.{K} }});",
+        False,
+        False,
+    ),
+    "handed-after-a-spread": (
+        "class {C} {{ constructor() {{ this.{A} = {{}}; }} }}\nconst {S} = new {C}();"
+        "\nfunction put(x, y, z) {{ z.method = 'POST'; }}\nconst xs = [1, 2];\nput(...xs, {S}.{A});"
+        "\n/*call*/fetch('/y', {{ ...{S}.{A} }});",
+        False,
+        False,
+    ),
+    "another-method-overridden": (
+        "class {C} {{ {I}() {{ return {{}}; }} " + _GO.replace("{of}", "this.{I}()") + " }}"
+        "\nclass {K} extends {C} {{ {A}() {{}} }}\nnew {K}().go();",
+        False,
+        True,
+    ),
+    "super-called": (
+        "class {C} {{ {I}() {{ return {{}}; }} }}\nclass {K} extends {C} {{ {I}() {{ return {{ method: 'POST' }}; }} "
+        "go() {{ return /*call*/fetch('/y', {{ ...super.{I}() }}); }} }}\nnew {K}().go();",
+        False,
+        True,
+    ),
+    "bound-to-itself": (
+        "class {C} {{ constructor() {{ this.{I} = this.{I}.bind(this); }} {I}() {{ return {{}}; }} "
+        + _GO.replace("{of}", "this.{I}()")
+        + " }}\nnew {C}().go();",
+        False,
+        True,
+    ),
+    "only-declared-again": (
+        "class {C} {{ {I}() {{ return {{}}; }} " + _GO.replace("{of}", "this.{I}()") + " }}"
+        "\nclass {K} extends {C} {{ declare {I}: () => object; }}\nnew {K}().go();",
+        True,
+        True,
+    ),
+    "a-hook-the-class-leaves-empty": (
+        "const {D} = {{}};\nclass {C} {{ {I}(o) {{}} " + _SENDS + " }}"
+        "\nclass {K} extends {C} {{ {A}(o) {{ o.method = 'POST'; }} }}\nnew {K}().go();",
+        False,
+        True,
+    ),
+}
+
+
+def _overridden_cases() -> list[Case]:
+    cases = []
+    for number, (name, (program, typed, kept)) in enumerate(_OVERRIDDEN.items()):
+        names = {mark: f"{mark.lower()}{number}" for mark in ("A", "C", "D", "I", "K", "S")}
+        cases.append(replace(use(name, program.format(**names), ts=typed), kept=kept))
+    return cases
+
+
+@pytest.mark.parametrize("table", [_inner_field_cases, _overridden_cases], ids=["inside-a-field", "overridden"])
+def test_a_write_through_a_field_or_an_overriding_method_is_not_missed(
+    table, typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    cases = table()
+    assert len({case.name for case in cases}) == len(cases)
+    repo = git_init(tmp_path / "repo")
+    write_tree(repo, tree(cases))
+    scan = route_map.scan_frontend(repo, replace(JS_FRONTEND, clients=CLIENTS), typescript_toolchain)
+    assert isinstance(scan, route_map.FrontendScan), scan
+    ran = run_cases(tmp_path, repo, cases, typescript_toolchain)
+    assert not ran["errors"]
+    result = judge(cases, scan.calls, scan.problems, ran)
+    assert result.requested == {case.name for case in cases}
+    shown = "\n".join(f"{name}: {kind}\n{result.shown[name]}" for name, kind in list(result.violations.items())[:4])
+    wrong = sorted(f"{name}: {kind}" for name, kind in result.violations.items())
+    assert not wrong, "\n".join([str(len(wrong)), *wrong, shown])

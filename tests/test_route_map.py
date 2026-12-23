@@ -4483,6 +4483,33 @@ def test_each_helper_that_passes_a_request_on_is_read_once(
     assert_child_costs_like(written("hard", "h{}"), written("easy", "fetch"), scan, max_ratio=2.5)
 
 
+@pytest.mark.scaling
+def test_a_file_of_hand_ons_of_an_instance_member_is_read_once(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    frontend = replace(JS_FRONTEND, clients=(FETCH_SPEC,))
+
+    def written(name: str, hand_on: str) -> Path:
+        body = (
+            "class Store { constructor() { this.options = {}; } }\nconst store = new Store();\n"
+            + "".join(hand_on.format(i) for i in range(2500))
+            + "fetch('/y', { ...store.options });\n"
+        )
+        write_tree(tmp_path / name, {"use.js": body})
+        return tmp_path / name
+
+    def scan(repo: Path) -> None:
+        result = route_map.scan_frontend(repo, frontend, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert [c["method"] for c in result.calls] == ["GET"], result.calls
+
+    # Each variable that takes the member is judged by its own scope: the whole file, or a function of its own.
+    hard = written("hard", "const v{0} = store.options;\n")
+    assert_child_costs_like(
+        hard, written("easy", "function f{0}() {{ const v = store.options; }}\n"), scan, max_ratio=2.5
+    )
+
+
 # A helper's own default init, as a default of the client's own: (module, methods for a GET, a POST and a PUT caller).
 _DEFAULTING = "const send = (url, options = { method: 'PUT' }) => fetch(url, options);\n"
 _AWAITING_DEFAULT = (

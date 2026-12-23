@@ -402,6 +402,7 @@ class RoutesAnalyzer {
     this.exportedNameCache = new WeakMap(); // scope node -> the names it declares as exports
     this.localKeys = new WeakMap(); // scope node -> name -> its nameKey
     this.memberWrites = new MemberWrites(this);
+    this.overrides = new Map(); // a class member -> readOverrides of it
     this.spreadAnswers = new Map(); // a member spread, the name and where it is asked -> whether it may give it
     this.openKeys = new Map(); // expression -> constantKey's open reading of it
     this.writtenKeys = new Map(); // a written computed key -> its constantKey
@@ -6619,11 +6620,90 @@ class RoutesAnalyzer {
     return { fn, returns: this.returnsOf(fn) };
   }
 
-  // The function of the program that the name `call` calls is declared as, else null.
+  // The function of the program that the name `call` calls is declared as, else null; null too for a class method that
+  // another value may stand for when the call runs.
   async helperNamed(call) {
-    const name = this.calleeName(unwrap(this.ts, call.expression));
-    const fn = name && this.functionOfDecl((await this.declsOf(name))[0]);
-    return fn && this.ts.bodyOf(fn) && !fn.getSourceFile().isDeclarationFile ? fn : null;
+    const callee = unwrap(this.ts, call.expression);
+    const name = this.calleeName(callee);
+    const decl = name && (await this.declsOf(name))[0];
+    const fn = this.functionOfDecl(decl);
+    if (!fn || !this.ts.bodyOf(fn) || fn.getSourceFile().isDeclarationFile) return null;
+    return (await this.overridesAt(callee, decl)).length > 0 ? null : fn;
+  }
+
+  // The values that may run where `callee` calls the class member `decl`: what a subclass declares by its name, and
+  // what is written under it on an instance. `super.m` runs the member it names.
+  async overridesAt(callee, decl) {
+    const ts = this.ts;
+    const access = ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee);
+    if (access && unwrap(ts, callee.expression).kind === ts.SyntaxKind.SuperKeyword) return [];
+    if (!decl?.parent || !ts.isClassLike(decl.parent) || !decl.name) return [];
+    let found = this.overrides.get(decl);
+    if (!found) this.overrides.set(decl, (found = await this.readOverrides(decl)));
+    return found;
+  }
+
+  async readOverrides(decl) {
+    const ts = this.ts;
+    const name = memberNameText(ts, decl.name);
+    if (name === null) return [];
+    const isStatic = (member) => hasModifier(ts, member, ts.SyntaxKind.StaticKeyword);
+    const { subclasses } = await this.classIndex();
+    const family = new Set([decl.parent]);
+    for (const cls of family) for (const sub of subclasses.get(cls) || []) family.add(sub);
+    const out = [];
+    for (const cls of family) {
+      for (const member of cls.members) {
+        if (cls === decl.parent || !member.name || isStatic(member) !== isStatic(decl) || memberNameText(ts, member.name) !== name) continue;
+        if (ts.isPropertyDeclaration(member) ? member.initializer : ts.isGetAccessor(member) || (ts.isMethodDeclaration(member) && member.body)) {
+          out.push(ts.isPropertyDeclaration(member) ? member.initializer : member);
+        }
+      }
+    }
+    for (const write of this.memberWrites.sitesNamed(name)) {
+      const value = write.value || write.fill;
+      if (!value || this.givesNothing(value) || !(await this.writesOnOne(write.object, family))) continue;
+      // `this.m = this.m.bind(this)` gives the member itself.
+      if ((await this.functionValue(value)) !== decl) out.push(value);
+    }
+    return out;
+  }
+
+  // Whether `object` may be an instance, or the class itself, of one of `family` or of a class they extend. Read by
+  // declarations alone: holdersOf calls helpers, which asks this again.
+  async writesOnOne(object, family) {
+    const ts = this.ts;
+    const e = unwrap(ts, object);
+    if (e.kind === ts.SyntaxKind.ThisKeyword) {
+      const around = this.thisContainer(e)?.parent;
+      if (!around || !ts.isClassLike(around)) return false;
+      if (family.has(around)) return true;
+      for (const cls of family) {
+        const extended = cls.heritageClauses?.find((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression;
+        if (extended && (await this.memberWrites.classChain(extended))?.includes(around)) return true;
+      }
+      return false;
+    }
+    const made = await this.memberWrites.madeBy(e);
+    if (made) return ((await this.memberWrites.classChain(made.made.expression)) || []).some((cls) => family.has(cls));
+    const [d] = ts.isIdentifier(e) ? await this.declsOf(e) : [];
+    if (d && ts.isClassLike(d)) return family.has(d);
+    const literal = d && ts.isVariableDeclaration(d) && this.isConstDeclaration(d) && d.initializer;
+    return !(literal && ts.isObjectLiteralExpression(unwrap(ts, literal)));
+  }
+
+  // The function of the program that `value` is, names or binds, else null.
+  async functionValue(value) {
+    const ts = this.ts;
+    let e = ts.isMethodDeclaration(value) ? value : unwrap(ts, value);
+    if (ts.isCallExpression(e)) {
+      const via = this.functionMethodOf(unwrap(ts, e.expression));
+      if (via?.method !== "bind") return null;
+      e = unwrap(ts, via.target);
+    }
+    if (ts.isArrowFunction(e) || ts.isFunctionExpression(e) || ts.isMethodDeclaration(e)) return e;
+    const name = this.calleeName(e);
+    return name ? this.functionOfDecl((await this.declsOf(name))[0]) : null;
   }
 
   // { fn, returned } of the helper a call makes, when the program has it and it has one return; else null.
@@ -11515,7 +11595,6 @@ function containsThis(ts, root) {
   return hit;
 }
 
-// A class member's name as a config writes it: `request`, or `#request` for an ECMAScript private one.
 // ── Variants ─────────────────────────────────────────────────────────────
 
 function makeVariant(parts, origin) {
