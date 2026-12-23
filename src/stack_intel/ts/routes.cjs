@@ -367,6 +367,8 @@ class RoutesAnalyzer {
     this.privateHosts = new Map(); // private member name -> the classes of the method clients declaring it
     this.globalClients = new Map(); // global function name -> client spec
     this.calledFetches = new Map(); // fetch spec -> the spec of it through `.call`
+    this.helperRequests = new Map(); // helper -> helperRequest
+    this.helperCircles = 0; // how often a helper was met again on the way to its own request
     this.packageClients = []; // instance clients imported from an npm package
     this.packageNames = new Set(); // names that may hold one of them, see heldPackageNames
     this.builderNames = new Set();
@@ -4207,21 +4209,68 @@ class RoutesAnalyzer {
     return { ...known, call: request && made.arguments?.length ? made : call };
   }
 
-  // requestIn of a call to a helper that returns `fetch(url, init)` with its own parameters as they are, standing where
+  // requestIn of a call to a helper that sends `fetch(url, init)` with its own parameters as they are, standing where
   // `fetch` takes them: the call is then that request. `passing`: the helpers being read on the way here.
   async passedRequest(call, passing) {
+    const helper = await this.helperOf(call);
+    const known = helper && (await this.helperRequest(helper, passing));
+    return known && { ...known, call };
+  }
+
+  // The request a helper passes on, or null: that of the call it returns, or else of the only request in it, where the
+  // helper itself makes that whatever it is given. Kept per helper, since many may pass on to one another; not where a
+  // helper on the way here cut the reading short, which another way there may not.
+  async helperRequest({ fn, returns }, passing) {
+    if (passing.has(fn)) {
+      this.helperCircles += 1;
+      return null;
+    }
+    if (this.helperRequests.has(fn)) return this.helperRequests.get(fn);
+    const circles = this.helperCircles;
+    passing.add(fn);
+    const returned = returns.length === 1 ? this.unawaited(returns[0]) : null;
+    const known = (returned && (await this.passedOn(returned, fn, passing))) || (await this.onlyPassedOn(fn, passing));
+    passing.delete(fn);
+    if (circles === this.helperCircles) this.helperRequests.set(fn, known);
+    return known;
+  }
+
+  // requestIn of `inner`, when that is the built-in `fetch` with parameters of `fn` standing where `fetch` takes them.
+  async passedOn(inner, fn, passing) {
     const ts = this.ts;
-    const helper = await this.oneReturn(call);
-    const inner = helper && !passing.has(helper.fn) && this.unawaited(helper.returned);
-    if (!inner || !ts.isCallExpression(inner)) return null;
-    const known = await this.requestIn(inner, passing.add(helper.fn));
+    const named = (at) => {
+      const arg = inner.arguments[at];
+      const param = fn.parameters[at];
+      return Boolean(arg && param && ts.isIdentifier(arg) && ts.isIdentifier(param.name) && param.name.text === arg.text);
+    };
+    // As written, before anything is asked of the compiler: the URL and the init, one later through `fetch.call`.
+    if (!ts.isCallExpression(inner) || !named(1) || !(named(0) || named(2))) return null;
+    const known = await this.requestIn(inner, passing);
     if (known?.spec.kind !== "global" || known.call !== inner) return null;
     for (const at of [known.spec.urlArg, known.spec.initArg]) {
-      const arg = at !== null && inner.arguments[at];
-      const d = arg && ts.isIdentifier(arg) ? (await this.declsOf(arg))[0] : null;
-      if (!d || helper.fn.parameters.indexOf(d) !== at || (await this.assignmentsOf(d)).length > 0) return null;
+      if (at === null || !named(at)) return null;
+      const d = (await this.declsOf(inner.arguments[at]))[0];
+      if (d !== fn.parameters[at] || (await this.assignmentsOf(d)).length > 0) return null;
     }
-    return { ...known, call };
+    return known;
+  }
+
+  async onlyPassedOn(fn, passing) {
+    const ts = this.ts;
+    const calls = [];
+    walkNodes(ts, ts.bodyOf(fn), (n) => {
+      if (ts.isCallExpression(n)) calls.push(n);
+      return true;
+    });
+    for (const inner of calls) {
+      // A guard that leaves before it says when the helper runs, not what it sends.
+      if (this.enclosingFunction(inner) !== fn || this.conditionsAbove(inner, fn, false).length > 0) continue;
+      const known = await this.passedOn(inner, fn, passing);
+      if (!known) continue;
+      for (const other of calls) if (other !== inner && (await this.requestIn(other, passing))) return null;
+      return known;
+    }
+    return null;
   }
 
   // `fetch` as `.call` takes it: the URL and the init stand one argument later.

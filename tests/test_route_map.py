@@ -4334,6 +4334,74 @@ HELPER_SENDS = {
     ),
     "no-init-passed": (_SEND_ON, "return send(url);", ("GET", "UNKNOWN", "UNKNOWN")),
     "a-side-request": (_SEND_ON, "send('/log', { method: 'POST' }); return fetch(url, init);", _AS_CALLED),
+    # The only request of a helper, made on every run of it.
+    "awaited-and-checked": (
+        "async function send(url, options) { const r = await fetch(url, options); if (!r.ok) throw new Error(); "
+        "return r.json(); }\n",
+        "return send(url, { ...init, method: 'PUT' });",
+        _PUT_STAYS,
+    ),
+    "chained-on": (
+        "const send = (url, options) => fetch(url, options).then((r) => r.json());\n",
+        "return send(url, { method: 'PUT' });",
+        _PUT_STAYS,
+    ),
+    "awaited-and-not-returned": (
+        "async function send(url, options) { await fetch(url, options); }\n",
+        "return send(url, { method: 'PUT' });",
+        _PUT_STAYS,
+    ),
+    "beside-a-refresh-and-a-log": (
+        "const refresh = () => fetch('/auth', { method: 'POST' }); const log = (url) => console.log(url);\n"
+        "async function send(url, options) { log(url); await refresh(); const r = await fetch(url, options); "
+        "return r; }\n",
+        "return send(url, { method: 'PUT' });",
+        _PUT_STAYS,
+    ),
+    "after-a-guard-and-in-a-try": (
+        "async function send(url, options) { if (!url) throw new Error(); try { const r = await fetch(url, options); "
+        "return r; } catch (error) { console.log(error); throw error; } }\n",
+        "return send(url, { method: 'PUT' });",
+        _PUT_STAYS,
+    ),
+    "that-calls-itself-again": (
+        "async function send(url, options) { const r = await fetch(url, options); "
+        "if (r.status === 429) return send(url, options); return r; }\n",
+        "return send(url, { method: 'PUT' });",
+        _PUT_STAYS,
+    ),
+    "a-helper-of-an-awaiting-helper": (
+        "async function send(url, options) { const r = await fetch(url, options); return r; }\n"
+        "async function outer(u, o) { const r = await send(u, o); return r.json(); }\n",
+        "return outer(url, { method: 'PUT' });",
+        _PUT_STAYS,
+    ),
+    "an-awaiting-helper-the-init-as-it-is": (
+        "async function send(url, options) { const r = await fetch(url, options); return r.json(); }\n",
+        "const r = await send(url, init); if (r.expired) return send(url, init); return r;",
+        _AS_CALLED,
+    ),
+    "two-requests": (
+        "async function send(url, options) { await fetch('/log', { method: 'POST' }); const r = await fetch(url, options); "
+        "return r; }\n",
+        "return send(url, { method: 'PUT' });",
+        _AS_CALLED,
+    ),
+    "a-request-under-a-condition": (
+        "async function send(url, options) { if (options.method) { await fetch(url, options); } }\n",
+        "return send(url, { method: 'PUT' });",
+        _AS_CALLED,
+    ),
+    "a-request-in-a-callback": (
+        "const send = (url, options) => retry(() => fetch(url, options));\n",
+        "return send(url, { method: 'PUT' });",
+        _AS_CALLED,
+    ),
+    "an-awaiting-helper-that-assigns-its-options": (
+        "async function send(url, options) { options = options || {}; const r = await fetch(url, options); return r; }\n",
+        "return send(url, { method: 'PUT' });",
+        _AS_CALLED,
+    ),
     # Not followed, so the caller's method is stated: a helper that does more, or takes them in another order.
     "a-helper-that-calls-itself": (
         "const send = (url, options) => send(url, options);\n",
@@ -4358,6 +4426,30 @@ HELPER_SENDS = {
 def test_a_helper_that_passes_a_request_on_is_that_request(scan_tree, head, body, methods, fetch: bool) -> None:
     files = {"lib/send.js": "export " + _SEND_ON}
     assert _wrapper_methods(scan_tree, "call", _wrapper_module((head, body)), fetch, files) == methods
+
+
+@pytest.mark.scaling
+def test_each_helper_that_passes_a_request_on_is_read_once(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    frontend = replace(JS_FRONTEND, clients=(FETCH_SPEC, client))
+
+    def written(name: str, inner: str) -> Path:
+        helpers = "const h0 = (u, o) => fetch(u, o);\n" + "".join(
+            f"const h{i} = (u, o) => {inner.format(i - 1)}(u, o);\n" for i in range(1, 800)
+        )
+        body = "".join(f"h{i}(url, init); " for i in range(800))
+        write_tree(tmp_path / name, {"lib/api.js": _wrapper_module((helpers, body)) + "\n"})
+        return tmp_path / name
+
+    def scan(repo: Path) -> None:
+        result = route_map.scan_frontend(repo, frontend, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert not [p for p in result.problems if p.kind == "analysis_failed"]
+
+    # Each helper passes on to the one before, which the client calls too, against each sending the request itself.
+    assert_child_costs_like(written("hard", "h{}"), written("easy", "fetch"), scan, max_ratio=2.5)
 
 
 # A `var` that a pattern fills at the top of a file, or in a block there, has no function around it.
