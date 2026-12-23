@@ -400,6 +400,145 @@ MADE_CLIENTS = {
         ),
     }.items()
 }
+
+
+def _wrapper(name: str, body: str, *, head: str = "", asynchronous: bool = False) -> str:
+    return f"{head}export {'async ' if asynchronous else ''}function {name}(url, init) {{\n{body}\n}}\n"
+
+
+# Wrappers as applications write them. Each gives every caller's method: one that states it, one that states none and
+# one that passes a body.
+TOKEN = 'const token = () => "t";\n'
+AUTH_HEADERS = 'const authHeaders = async () => ({ a: "1" });\n'
+WITH_AUTH = (
+    "async function withAuth(o = {}) {\n  return { ...o, headers: { ...o.headers, ...(await authHeaders()) } };\n}\n"
+)
+ORDINARY = {
+    "ordBearer": _wrapper(
+        "ordBearer",
+        "  return fetch(url, { ...init, headers: { ...init?.headers, Authorization: `Bearer ${token()}` } });",
+        head=TOKEN,
+    ),
+    "ordHeaders": _wrapper(
+        "ordHeaders",
+        '  const headers = new Headers(init?.headers);\n  headers.set("x-a", "1");\n  return fetch(url, { ...init, headers });',
+    ),
+    "ordTimeout": _wrapper(
+        "ordTimeout",
+        "  const controller = new AbortController();\n  const timer = setTimeout(() => controller.abort(), 1);\n"
+        "  return fetch(url, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));",
+    ),
+    "ordRetry": _wrapper(
+        "ordRetry",
+        "  const response = await fetch(url, init);\n"
+        "  if (response?.status === 503) return ordRetry(url, init);\n  return response;",
+        asynchronous=True,
+    ),
+    "ordRefresh": _wrapper(
+        "ordRefresh",
+        "  const response = await fetch(url, init);\n  if (response?.status !== 401) return response;\n"
+        "  const headers = { ...init?.headers, a: await token() };\n  return fetch(url, { ...init, headers });",
+        head=TOKEN,
+        asynchronous=True,
+    ),
+    "ordRest": _wrapper(
+        "ordRest",
+        '  const { method = "GET", body, ...rest } = init || {};\n  return fetch(url, { method, body, ...rest });',
+    ),
+    "ordRestHeaders": _wrapper(
+        "ordRestHeaders",
+        "  const { skipAuth, ...rest } = init || {};\n"
+        '  if (!skipAuth) rest.headers = { ...rest.headers, a: "1" };\n  return fetch(url, rest);',
+    ),
+    "ordDefaults": _wrapper(
+        "ordDefaults",
+        "  return fetch(url, { ...DEFAULTS, ...init, headers: { ...DEFAULTS.headers, ...init?.headers } });",
+        head='const DEFAULTS = { credentials: "include", headers: { a: "1" } };\n',
+    ),
+    "ordAssign": _wrapper("ordAssign", '  return fetch(url, Object.assign({}, { credentials: "include" }, init));'),
+    "ordAssignOnto": _wrapper(
+        "ordAssignOnto", "  const options = Object.assign({ headers: {} }, init);\n  return fetch(url, options);"
+    ),
+    "ordFormData": _wrapper(
+        "ordFormData",
+        "  if (init?.body instanceof FormData) return fetch(url, init);\n"
+        '  return fetch(url, { ...init, headers: { "content-type": "application/json", ...init?.headers } });',
+    ),
+    "ordContentType": _wrapper(
+        "ordContentType",
+        "  const headers = { ...init?.headers };\n"
+        '  if (init?.body) headers["content-type"] = "application/json";\n  return fetch(url, { ...init, headers });',
+    ),
+    "ordStringify": _wrapper(
+        "ordStringify",
+        "  const body = init?.body && JSON.stringify(init.body);\n  return fetch(url, { ...init, body });",
+    ),
+    "ordSpreadFlag": _wrapper(
+        "ordSpreadFlag",
+        '  return fetch(url, { ...init, ...(token() && { credentials: "include" }) });',
+        head=TOKEN,
+    ),
+    "ordSpreadHeaders": _wrapper(
+        "ordSpreadHeaders", "  return fetch(url, { ...init, ...(init?.headers ? { headers: init.headers } : {}) });"
+    ),
+    "ordOwnMethod": _wrapper(
+        "ordOwnMethod", "  return fetch(url, { ...init, ...(init?.method && { method: init.method }) });"
+    ),
+    "ordByBody": _wrapper(
+        "ordByBody",
+        '  const method = init?.method ?? (init?.body ? "POST" : "GET");\n  return fetch(url, { ...init, method });',
+    ),
+    "ordUpper": _wrapper(
+        "ordUpper",
+        '  const method = init?.method?.toUpperCase() ?? "GET";\n  return fetch(url, { ...init, method });',
+    ),
+    "ordAsyncHeaders": _wrapper(
+        "ordAsyncHeaders",
+        "  const headers = await authHeaders();\n"
+        "  return fetch(url, { ...init, headers: { ...headers, ...init?.headers } });",
+        head=AUTH_HEADERS,
+        asynchronous=True,
+    ),
+    "ordAsyncInit": _wrapper(
+        "ordAsyncInit",
+        "  return fetch(url, await withAuth(init));",
+        head=AUTH_HEADERS + WITH_AUTH,
+        asynchronous=True,
+    ),
+    "ordLoopDelete": _wrapper(
+        "ordLoopDelete",
+        '  const options = { ...init };\n  for (const key of ["timeout", "retries"]) delete options[key];\n'
+        "  return fetch(url, options);",
+    ),
+    "ordKy": _wrapper("ordKy", "  return ky(url, init);", head='import ky from "ky";\n'),
+    "ordKyHeaders": _wrapper(
+        "ordKyHeaders",
+        '  return ky(url, { ...init, headers: { ...init?.headers, a: "1" } });',
+        head='import ky from "ky";\n',
+    ),
+    "ordAxios": _wrapper("ordAxios", "  return axios(url, init);", head='import axios from "axios";\n'),
+    "ordAxiosConfig": _wrapper(
+        "ordAxiosConfig", "  return axios({ url, ...init });", head='import axios from "axios";\n'
+    ),
+    "ordAxiosRequest": _wrapper(
+        "ordAxiosRequest", "  return axios.request({ url, ...init });", head='import axios from "axios";\n'
+    ),
+    "ordCached": "const cached = (f) => f;\nexport const ordCached = cached(async (url, init) => fetch(url, init));\n",
+    "ordMaker": (
+        "function createClient(defaults = {}) {\n"
+        "  return (url, init) =>\n"
+        "    fetch(url, { ...defaults, ...init, headers: { ...defaults.headers, ...init?.headers } });\n}\n"
+        'export const ordMaker = createClient({ headers: { a: "1" } });\n'
+    ),
+}
+# The packages the wrappers import, as far as a method goes.
+PACKAGES = {
+    "ky": "export default (url, options) => fetch(url, options);\n",
+    "axios": (
+        'const axios = (first, config) => (typeof first === "string" ? fetch(first, config) : fetch(first.url, first));\n'
+        "axios.request = axios;\naxios.create = () => axios;\nexport default axios;\n"
+    ),
+}
 LIBRARY = {
     "package.json": "{}\n",
     "lib/request-json.js": ALIAS_REQUEST_JSON + "export default requestJson;\n",
@@ -423,7 +562,14 @@ LIBRARY = {
         f"lib/{name}.js": f"export {'async ' if name == 'optProbe' else ''}function {name}(options) {{\n{body}\n}}\n"
         for name, body in (OPTION_CLIENTS | VERB_CLIENTS).items()
     },
-    **{f"lib/{name}.js": module for name, module in MADE_CLIENTS.items()},
+    **{f"lib/{name}.js": module for name, module in (MADE_CLIENTS | ORDINARY).items()},
+    **{f"node_modules/{name}/index.js": module for name, module in PACKAGES.items()},
+    **{f"node_modules/{name}/package.json": '{ "type": "module", "main": "index.js" }\n' for name in PACKAGES},
+    "lib/ordClass.js": (
+        "export class OrdClient {\n  headers = {};\n  request(url, init) {\n"
+        "    return fetch(url, { ...init, headers: { ...init?.headers, ...this.headers } });\n  }\n}\n"
+    ),
+    "lib/ordInstance.js": 'import axios from "axios";\nexport const ordInstance = axios.create({});\n',
 }
 CLIENTS = (
     *ALIAS_CLIENTS,
@@ -448,8 +594,13 @@ CLIENTS = (
             init_arg=1,
             default_method=DECLARED_DEFAULTS.get(name, "GET"),
         )
-        for name in (*CHANGING_CLIENTS, *MADE_CLIENTS)
+        for name in (*CHANGING_CLIENTS, *MADE_CLIENTS, *ORDINARY)
     ),
+    ClientSpec(
+        kind="method", module="frontend/lib/ordClass.js", export="OrdClient", member="request", url_arg=0, init_arg=1
+    ),
+    ClientSpec(kind="instance", module="frontend/lib/ordInstance.js", export="ordInstance", base_path=""),
+    *(ClientSpec(kind="instance", package=name, export="default", base_path="") for name in PACKAGES),
     *(
         ClientSpec(
             kind="options",
@@ -1132,12 +1283,15 @@ def _client_calls() -> list[Case]:
         for caller, init in callers.items():
             args = '"/api/x"' if init is None else f'"/api/x", {init}'
             cases.append(_client_call(name, caller, args, imports=imports, callee=name))
-    for name, (caller, init) in product(
-        MADE_CLIENTS, (CLIENT_CALLERS | {"none": None, "body": '{ body: "{}" }'}).items()
-    ):
+    four = CLIENT_CALLERS | {"none": None, "body": '{ body: "{}" }'}
+    for name, (caller, init) in product((*MADE_CLIENTS, *ORDINARY, "ordInstance"), four.items()):
         imports = f'import {{ {name} }} from "../../lib/{name}.js";'
         args = '"/api/x"' if init is None else f'"/api/x", {init}'
         cases.append(_client_call(name, caller, args, imports=imports, callee=name))
+    for caller, init in four.items():
+        imports = 'import { OrdClient } from "../../lib/ordClass.js";\nconst client = new OrdClient();'
+        args = '"/api/x"' if init is None else f'"/api/x", {init}'
+        cases.append(_client_call("ordClass", caller, args, imports=imports, callee="client.request"))
     options = {"method": '{ url: "/api/x", method: "DELETE" }', "none": '{ url: "/api/x" }'}
     body = {"body": '{ url: "/api/x", body: "{}" }'}
     for name, (caller, args) in product(OPTION_CLIENTS, (options | body).items()):
@@ -1176,6 +1330,9 @@ UNCHANGED |= {
     *product(("dropAfterDefault", "dropAfterDefaultAnd", "dropAfterDefaultAssigned"), ("headers", "none", "body"))
 }
 UNCHANGED |= {*product(("madeCachedPass", "madeIifePass", "madeDefaults"), ("headers", "method", "none", "body"))}
+UNCHANGED |= {*product((*ORDINARY, "ordClass", "ordInstance"), ("headers", "method", "none", "body"))}
+# Its method for a body is `POST`, which no caller's row states.
+UNCHANGED.remove(("ordByBody", "body"))
 UNCHANGED |= {*product(("bodyOr", "bodyRestOr", "bodyFilled", "bodyFilledShort"), ("headers", "method", "none"))}
 UNCHANGED |= {
     *product(("testedIf", "testedNot", "testedSwitch", "testedMethod", "testedList"), ("headers", "method", "none"))

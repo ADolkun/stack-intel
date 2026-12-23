@@ -4419,11 +4419,13 @@ class RoutesAnalyzer {
       }
       const key = await this.propertyName(item.prop);
       if (key !== named && key !== UNKNOWN_KEY) continue;
-      // An entry before the copy only fills, so a copy that may be left out still loses the caller's method.
-      entry ||= !fill;
+      const value = key === named ? this.entryValue(item.prop) : null;
+      // An entry before the copy only fills, so a copy that may be left out still loses the caller's method, unless the
+      // entry is that method.
+      entry ||= !fill || (Boolean(value) && (await this.keptMethod(value, (x) => this.givenMethod(x, k, property))) !== undefined);
       // The last definition of a member wins.
       if (key === named) sets = [];
-      sets.push(...(await this.methodSets(item.at, key === named ? this.entryValue(item.prop) : null, k, property, fill)));
+      sets.push(...(await this.methodSets(item.at, value, k, property, fill)));
     }
     return { holders, sets: entry || kept ? sets.filter((set) => !set.dropped) : sets };
   }
