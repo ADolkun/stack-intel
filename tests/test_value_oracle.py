@@ -1774,6 +1774,19 @@ ARGUMENT_WRITES = [
     ),
 ]
 
+# A write through another name of the object: what a function hands back without making it, and the elements of an
+# array written out where it is gone over.
+OTHER_NAMES = [
+    use(f"other-name {name}", f'const o = {{ method: "PUT" }};\n{write}\n/*call*/fetch("/api/x", o);')
+    for name, write in {
+        "returned-object": 'const get = () => o;\nget().method = "POST";',
+        "returned-object-kept": 'function get() {\n  return o;\n}\nconst g = get();\ng.method = "POST";',
+        "for-of": 'for (const x of [o]) x.method = "POST";',
+        "array-callback": '[o].forEach((x) => {\n  x.method = "POST";\n});',
+        "array-callback-second": 'const spare = {};\n[spare, o].map(function (x) {\n  return (x.method = "POST");\n});',
+    }.items()
+]
+
 # Followed only through a container or a flow the analysis does not take, so the write goes unseen.
 LIMITS = [
     use(
@@ -1781,9 +1794,6 @@ LIMITS = [
         f'const o = {{ method: "PUT" }};\n{write}\n/*call*/fetch("/api/x", o);',
     )
     for name, write in {
-        "returned-object": 'const get = () => o;\nget().method = "POST";',
-        "for-of": 'for (const x of [o]) x.method = "POST";',
-        "array-callback": '[o].forEach((x) => {\n  x.method = "POST";\n});',
         "assigned-later": 'let x;\nx = o;\nx.method = "POST";',
         "constructor": 'class K {\n  constructor(i) {\n    i.method = "POST";\n  }\n}\nnew K(o);',
         "class-field": 'class K {\n  init = o;\n  fix() {\n    this.init.method = "POST";\n  }\n}\nnew K().fix();',
@@ -1824,6 +1834,18 @@ def kept_commonjs(name: str, api: str) -> Case:
 DOWNLOAD = 'import { download } from "../../lib/download.js";\n'
 API = 'import { ApiClient, make } from "../../lib/api-client.ts";\n'
 KEPT = [
+    # What a function makes is a new object at each call, and only the object gone over takes the loop's write.
+    *(
+        kept(f"own-object-{name}", body)
+        for name, body in {
+            "literal": 'const make = () => ({});\nconst a = make();\na.method = "POST";\n/*call*/fetch("/api/x", { ...make() });',
+            "local": 'function make() {\n  const o = {};\n  return o;\n}\nmake().method = "POST";\n'
+            '/*call*/fetch("/api/x", { ...make() });',
+            "another-element": 'const o = {};\nconst spare = {};\nfor (const x of [spare]) x.method = "POST";\n'
+            '/*call*/fetch("/api/x", { ...o });',
+            "strings": 'const o = {};\nfor (const k of ["a"]) o[k] = "1";\n/*call*/fetch("/api/x", { ...o });',
+        }.items()
+    ),
     # A write of another argument, and an argument only read.
     *(
         kept(f"argument-{name}", f'const o = {{ method: "PUT" }};\n{use_}\n/*call*/fetch("/api/x", o);')
@@ -2527,6 +2549,7 @@ def cases() -> list[Case]:
         *EXPORT_CASES,
         *FROZEN_WRITES,
         *ARGUMENT_WRITES,
+        *OTHER_NAMES,
         *LIMITS,
         *named,
         *KEPT,
@@ -3092,6 +3115,13 @@ _OTHER_REPLACED = {
     "an-object-assigned-onto-it": ("const from = { init: V };\nObject.assign(req, from);", "req.init", False),
     "copied-onto-another": ("req.init = V;\nconst t = {};\nObject.assign(t, req.init);", "t", True),
     "a-method-written-on-what-is-written": ("const w = {};\nreq.init = w;\nObject.assign(w, V);", "req.init", True),
+    "on-what-a-call-hands-back": (
+        "const get = () => req;\nget().init = { ...get().init, ...V };",
+        "req.init",
+        True,
+    ),
+    "through-a-loop-over-a-written-out-array": ("for (const o of [req]) o.init = V;", "req.init", True),
+    "through-a-callback-over-a-written-out-array": ("[req].forEach((o) => { o.init = V; });", "req.init", True),
     "the-name-written-on-other-objects": (
         "class B { set(x) { this.init = x; } }\nnew B().set({ method: 'POST' });\n"
         "const other = { init: {} };\nother.init = { method: 'POST' };",

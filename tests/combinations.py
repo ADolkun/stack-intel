@@ -660,7 +660,15 @@ def _signature(message: str) -> str:
 class Trees:
     """The programs of one run, each a part of one oracle tree, scanned whole or in part by one source tree."""
 
-    def __init__(self, root: Path, rendered: Sequence[Rendered], toolchain: ts_bridge.Toolchain) -> None:
+    def __init__(
+        self,
+        root: Path,
+        rendered: Sequence[Rendered],
+        toolchain: ts_bridge.Toolchain,
+        *,
+        shared: tuple | None = None,
+    ) -> None:
+        self.shared = SHARED_CLIENTS if shared is None else shared
         self.root = root
         self.rendered = rendered
         self.toolchain = toolchain
@@ -690,7 +698,7 @@ class Trees:
         repo = self.write(numbers, name)
         request = {
             "repo": str(repo),
-            "clients": [*SHARED_CLIENTS, *[client for n in numbers for client in self.rendered[n].clients]],
+            "clients": [*self.shared, *[client for n in numbers for client in self.rendered[n].clients]],
             "heap_mb": HEAP_MB,
             "timeout_s": SCAN_TIMEOUT_S,
         }

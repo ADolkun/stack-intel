@@ -639,7 +639,12 @@ class MemberWrites {
       const module = await this.a.moduleOf(e, 0);
       if (module) return this.exportsOf((await module.declarationNodes())[0], walk);
       if (this.isLoad(e)) return this.packageOf(this.loadedSpecifier(e), null);
-      return ts.isAwaitExpression(e) ? this.holdersOf(e.expression, walk) : [];
+      if (ts.isAwaitExpression(e)) return this.holdersOf(e.expression, walk);
+      // A call that hands back what its function did not make gives that very object, so a write on the result is one on it.
+      const helper = await this.a.helperNamed(e);
+      const out = [];
+      for (const { value } of helper ? await this.handedBack(helper) : []) out.push(...(await this.holdersOf(value, walk)));
+      return out;
     }
     if (ts.isIdentifier(e)) {
       return e.text === "exports" && this.a.isCommonJsName(e) ? this.exportsOf(e.getSourceFile(), walk) : this.holdersOfName(e, walk);
@@ -655,6 +660,40 @@ class MemberWrites {
     const out = [sf];
     for (const value of facts.wholeExports) out.push(...(await this.holdersOf(value, walk)));
     return out;
+  }
+
+  // The names and members `fn` returns that are not variables of its own, each with whether it is a parameter.
+  async handedBack(fn) {
+    const ts = this.ts;
+    const out = [];
+    for (const value of this.a.returnsOf(fn).flatMap((returned) => valuesOf(ts, returned))) {
+      let root = value;
+      while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) root = unwrap(ts, root.expression);
+      if (root.kind === ts.SyntaxKind.ThisKeyword) out.push({ value, parameter: false });
+      if (!ts.isIdentifier(root)) continue;
+      const d = await this.a.rawDeclOf(root);
+      const own = d && d.getSourceFile() === fn.getSourceFile() && d.pos >= fn.pos && d.end <= fn.end;
+      if (d && (!own || ts.isParameter(d))) out.push({ value, parameter: Boolean(own) });
+    }
+    return out;
+  }
+
+  // The names and members in the array written out that `d` goes over, as the variable of `for…of` or the first
+  // parameter of a `forEach` or `map` callback: it is another name of each.
+  elementsOf(d) {
+    const ts = this.ts;
+    let list = null;
+    if (ts.isVariableDeclaration(d)) {
+      const loop = d.parent.parent;
+      if (loop && ts.isForOfStatement(loop) && loop.initializer === d.parent) list = loop.expression;
+    } else if (ts.isParameter(d) && this.positional(d.parent)[0] === d) {
+      const call = d.parent.parent;
+      const callee = call && ts.isCallExpression(call) && call.arguments[0] === d.parent ? unwrap(ts, call.expression) : null;
+      if (callee && ts.isPropertyAccessExpression(callee) && ["forEach", "map"].includes(callee.name.text)) list = callee.expression;
+    }
+    const array = list && unwrap(ts, list);
+    if (!array || !ts.isArrayLiteralExpression(array) || !ts.isIdentifier(d.name)) return [];
+    return array.elements.map((e) => unwrap(ts, e)).filter((e) => ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e));
   }
 
   async holdersOfName(id, walk) {
@@ -695,6 +734,14 @@ class MemberWrites {
     // `d` itself holds what is not seen: where reading its value leads to no holder.
     const held = (read) => this.orElse(d, walk, read, () => [d]);
     const of = (value) => held(async () => (value ? this.holdersOf(value, walk) : []));
+    const elements = this.elementsOf(d);
+    if (elements.length > 0) {
+      return held(async () => {
+        const out = [];
+        for (const element of elements) out.push(...(await this.holdersOf(element, walk)));
+        return out;
+      });
+    }
     if (ts.isParameter(d)) return ts.isIdentifier(d.name) ? [d] : [];
     if (ts.isSourceFile(d)) return this.exportsOf(d, walk);
     if (ts.isFunctionDeclaration(d) || ts.isClassDeclaration(d)) return [d];
