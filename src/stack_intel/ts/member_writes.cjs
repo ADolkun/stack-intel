@@ -847,16 +847,20 @@ class MemberWrites {
   }
 
   unreadablePicked() {
-    if (this.pickedUnreadable === null) this.pickedUnreadable = this.fileByMark(this.sitesNamed(null).map((write) => [write.object, write]));
+    if (this.pickedUnreadable === null) this.pickedUnreadable = this.fileByMark(this.unreadableSites());
     return this.pickedUnreadable;
   }
 
-  // Each `[expression, item]` under the marks of the entries its expression may be.
+  // The writes under a key that is not read whose object may be an entry: [object, write].
+  unreadableSites() {
+    return this.sitesNamed(null).filter((write) => this.isPicked(write.object)).map((write) => [write.object, write]);
+  }
+
+  // Each `[expression, item]` under the marks of the entries its expression may be, for expressions that may be one.
   async fileByMark(pairs) {
     const out = new Map();
-    const may = pairs.filter(([expr]) => this.isPicked(expr));
-    await this.prefetch(may.map(([object]) => ({ object })));
-    for (const [expr, item] of may) {
+    await this.prefetch(pairs.map(([object]) => ({ object })));
+    for (const [expr, item] of pairs) {
       for (const mark of await this.entriesOf(expr)) {
         if (!out.has(mark)) out.set(mark, []);
         out.get(mark).push(item);

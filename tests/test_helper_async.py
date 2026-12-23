@@ -701,7 +701,7 @@ _PROMISES_KEPT_ON_PURPOSE = {
         ("member_writes.cjs", "this.findUnreadable(holder)"),
         ("member_writes.cjs", "this.findHandedTo(holder)"),
         ("member_writes.cjs", "this.findReach(holder)"),
-        ("member_writes.cjs", "this.fileByMark(this.sitesNamed(null).map((write) => [write.object, write]))"),
+        ("member_writes.cjs", "this.fileByMark(this.unreadableSites())"),
         ("member_writes.cjs", "this.fileByMark(this.allArguments())"),
         ("member_writes.cjs", "this.makeMark(base, keys)"),
         ("nav.cjs", "entry.project.program.getCompilerOptions()"),

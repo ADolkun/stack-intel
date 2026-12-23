@@ -274,9 +274,6 @@ function containsJsxOutsideNestedFunctions(ts, body) {
   return false;
 }
 
-// Pre-order walk with an explicit stack, children in source order: the parser
-// accepts nesting deeper than a recursive walk could follow on Node's default
-// stack. `visit` returns false to skip a node's children.
 // Puts the children of `node` on the walk's `stack`, the first one last, so that it is read first. `push` is one for
 // the whole walk: an array for each node costs more than the walk.
 function pushChildren(ts, node, stack, push) {
@@ -289,6 +286,9 @@ function pushChildren(ts, node, stack, push) {
   }
 }
 
+// Pre-order walk with an explicit stack, children in source order: the parser
+// accepts nesting deeper than a recursive walk could follow on Node's default
+// stack. `visit` returns false to skip a node's children.
 function walkNodes(ts, root, visit) {
   const stack = [root];
   const push = (child) => {
