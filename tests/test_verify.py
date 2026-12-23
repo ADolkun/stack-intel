@@ -8,7 +8,9 @@ import io
 import subprocess
 import sys
 from contextlib import redirect_stdout
+from itertools import product
 from pathlib import Path
+from textwrap import indent
 from types import SimpleNamespace
 from typing import Any
 
@@ -68,7 +70,7 @@ def read_api_line(rel: str, line: int) -> str:
 
 
 def resolves_at(line: int) -> Any:
-    return lambda module, qualname: ("backend/pkg/api.py", SimpleNamespace(lineno=line))
+    return lambda module, qualname: [("backend/pkg/api.py", SimpleNamespace(lineno=line))]
 
 
 def test_a_handler_on_its_def_line_that_resolves_there_passes() -> None:
@@ -83,7 +85,7 @@ def test_a_route_whose_line_is_not_a_def_of_its_handler_is_reported() -> None:
 def test_a_handler_id_that_resolves_elsewhere_is_reported() -> None:
     [row] = verify.handler_location_problems([route()], read_api_line, resolves_at(5))
     assert "handler_id pkg.api:list_items does not resolve to backend/pkg/api.py:2" in row
-    [row] = verify.handler_location_problems([route()], read_api_line, lambda module, qualname: None)
+    [row] = verify.handler_location_problems([route()], read_api_line, lambda module, qualname: [])
     assert "does not resolve" in row
 
 
@@ -96,31 +98,122 @@ def test_a_lambda_endpoint_is_judged_by_the_line_its_id_names() -> None:
     assert "lambda pkg.api:<lambda>@L2 at backend/pkg/api.py:3" in row
 
 
-def test_find_definition_follows_locals_and_instances(tmp_path: Path) -> None:
-    pkg = tmp_path / "backend" / "pkg"
-    pkg.mkdir(parents=True)
-    (pkg / "__init__.py").write_text("")
-    (pkg / "api.py").write_text(
+def definition_lines(tmp_path: Path, source: str, qualname: str) -> list[int]:
+    write(tmp_path / "backend" / "pkg" / "api.py", source)
+    found = verify.find_definitions(tmp_path / "backend", "pkg.api", qualname, tmp_path)
+    assert {file for file, _ in found} <= {"backend/pkg/api.py"}
+    return sorted(node.lineno for _, node in found)
+
+
+def test_find_definitions_follows_locals_and_instances(tmp_path: Path) -> None:
+    source = (
         "class Routes:\n    def handle(self):\n        pass\n\n\ndef make():\n    def inner():\n        pass\n"
-        "    return inner\n",
-        encoding="utf-8",
+        "    return inner\n"
     )
-    backend = tmp_path / "backend"
-    found = verify.find_definition(backend, "pkg.api", "Routes().handle", tmp_path)
-    assert found is not None and found[0] == "backend/pkg/api.py"
-    assert isinstance(found[1], ast.FunctionDef) and found[1].lineno == 2
-    nested = verify.find_definition(backend, "pkg.api", "make.<locals>.inner", tmp_path)
-    assert nested is not None and isinstance(nested[1], ast.FunctionDef) and nested[1].lineno == 7
-    assert verify.find_definition(backend, "pkg.api", "Routes.absent", tmp_path) is None
-    assert verify.find_definition(backend, "pkg.missing", "x", tmp_path) is None
+    assert definition_lines(tmp_path, source, "Routes().handle") == [2]
+    assert definition_lines(tmp_path, source, "make.<locals>.inner") == [7]
+    assert definition_lines(tmp_path, source, "Routes.absent") == []
+    assert verify.find_definitions(tmp_path / "backend", "pkg.missing", "x", tmp_path) == []
+
+
+# `{d4}` and `{d8}` are the definition indented for one block and for two.
+BLOCKS = {
+    "if": "if x:\n{d4}",
+    "elif": "if x:\n    pass\nelif y:\n{d4}",
+    "else": "if x:\n    pass\nelse:\n{d4}",
+    "try": "try:\n{d4}finally:\n    pass\n",
+    "except": "try:\n    pass\nexcept E:\n{d4}",
+    "except-star": "try:\n    pass\nexcept* E:\n{d4}",
+    "try-else": "try:\n    pass\nexcept E:\n    pass\nelse:\n{d4}",
+    "finally": "try:\n    pass\nfinally:\n{d4}",
+    "with": "with x:\n{d4}",
+    "for": "for y in x:\n{d4}",
+    "for-else": "for y in x:\n    pass\nelse:\n{d4}",
+    "while": "while x:\n{d4}",
+    "while-else": "while x:\n    pass\nelse:\n{d4}",
+    "match": "match x:\n    case 1:\n        pass\n    case _:\n{d8}",
+    "nested": "if x:\n    with y:\n{d8}",
+}
+ASYNC_BLOCKS = {"async-with": "async with x:\n{d4}", "async-for": "async for y in x:\n{d4}"}
+# The scope's header line, then the qualname of an `f` in that scope.
+SCOPES = {
+    "module": ("", "f"),
+    "class": ("class C:\n", "C.f"),
+    "function": ("async def make():\n", "make.<locals>.f"),
+}
+
+
+@pytest.mark.parametrize(
+    ("block", "scope"),
+    [*product(BLOCKS, SCOPES), *product(ASYNC_BLOCKS, ["function"])],
+)
+def test_find_definitions_looks_into_the_blocks_of_a_scope(tmp_path: Path, block: str, scope: str) -> None:
+    definition = "def f():\n    pass\n"
+    body = (BLOCKS | ASYNC_BLOCKS)[block].format(d4=indent(definition, " " * 4), d8=indent(definition, " " * 8))
+    header, qualname = SCOPES[scope]
+    source = header + (indent(body, " " * 4) if header else body)
+    line = source.splitlines().index(next(x for x in source.splitlines() if x.lstrip() == "def f():")) + 1
+    assert definition_lines(tmp_path, source, qualname) == [line]
+
+
+@pytest.mark.parametrize(
+    ("source", "qualname", "lines"),
+    [
+        ("if x:\n    class C:\n        def f(self):\n            pass\n", "C.f", [3]),
+        (
+            "if x:\n    class C:\n        def f(self):\n            pass\n"
+            "else:\n    class C:\n        def f(self):\n            pass\n",
+            "C.f",
+            [3, 7],
+        ),
+        ("try:\n    async def f():\n        pass\nfinally:\n    pass\n", "f", [2]),
+        ("def f():\n    pass\n\n\ndef f():\n    pass\n", "f", [1, 5]),
+        ("if x:\n    def g():\n        def f():\n            pass\n", "f", []),
+        ("with x:\n    class C:\n        def f(self):\n            pass\n", "f", []),
+    ],
+    ids=["class-in-block", "class-twice", "async-def", "redefined", "inside-a-function", "inside-a-class"],
+)
+def test_find_definitions_returns_every_definition_of_the_name_in_its_scope(
+    tmp_path: Path, source: str, qualname: str, lines: list[int]
+) -> None:
+    assert definition_lines(tmp_path, source, qualname) == lines
+
+
+TWO_DEFINITIONS = """\
+if DEBUG:
+    def f():
+        pass
+else:
+    def f():
+        pass
+
+
+def g():
+    def f():
+        pass
+"""
+
+
+@pytest.mark.parametrize(("line", "passes"), [(2, True), (5, True), (10, False)], ids=["first", "second", "neither"])
+def test_a_handler_defined_twice_resolves_at_either_definition_and_nowhere_else(
+    tmp_path: Path, line: int, passes: bool
+) -> None:
+    write(tmp_path / "backend" / "pkg" / "api.py", TWO_DEFINITIONS)
+    wrong = verify.handler_location_problems(
+        [route(handler="f", line=line)],
+        lambda rel, at: TWO_DEFINITIONS.splitlines()[at - 1],
+        lambda module, qualname: verify.find_definitions(tmp_path / "backend", module, qualname, tmp_path),
+    )
+    expected = f"GET /items: handler_id pkg.api:f does not resolve to backend/pkg/api.py:{line}"
+    assert wrong == ([] if passes else [expected])
 
 
 TOO_DEEP_TO_PARSE = "X = " + " + ".join(["1"] * 100_000) + "\n"
 
 
-def test_find_definition_skips_a_module_too_deep_to_parse(tmp_path: Path) -> None:
+def test_find_definitions_skips_a_module_too_deep_to_parse(tmp_path: Path) -> None:
     write(tmp_path / "backend" / "pkg" / "gen.py", TOO_DEEP_TO_PARSE)
-    assert verify.find_definition(tmp_path / "backend", "pkg.gen", "f", tmp_path) is None
+    assert verify.find_definitions(tmp_path / "backend", "pkg.gen", "f", tmp_path) == []
 
 
 def test_the_python_index_check_skips_a_module_too_deep_to_parse(tmp_path: Path) -> None:
@@ -779,6 +872,15 @@ def test_the_command_prints_one_line_per_check_and_exits_0(repo: Path) -> None:
     )
     code, text = run_cli(repo, "handler-locations", "call-sites")
     assert code == 0 and text.count("PASS") == 2
+
+
+def test_a_handler_defined_inside_a_block_passes_the_handler_locations_check(repo: Path) -> None:
+    main = repo / "backend" / "service_backend" / "main.py"
+    block = 'if Path("dist").is_dir():\n\n    @app.get("/{path:path}")\n    def frontend(path: str) -> None:\n        pass\n'
+    main.write_text("from pathlib import Path\n" + MAIN + "\n\n" + block, encoding="utf-8")
+    code, text = run_cli(repo, "handler-locations")
+    assert code == 0, text
+    assert "3 routes" in text
 
 
 def test_an_unknown_check_name_is_a_usage_error(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
