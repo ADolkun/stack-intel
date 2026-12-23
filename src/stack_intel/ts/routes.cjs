@@ -76,13 +76,13 @@ const MAX_INIT_STEPS = 20000;
 const ASSIGNS_FETCH = /\bfetch\s*(?:\|\||\?\?)?=(?![=>])/;
 // What an expression holds of the built-in `fetch`: it, so a call of it is a request, or it beside something else.
 const IS_FETCH = "is";
+const MAY_FETCH = "may";
 // What a replacement of `fetch` does to its caller's method, worst last: the two above UNPROVEN are certain.
 const [KEPT, UNPROVEN, FORCED, DROPPED] = [0, 1, 2, 3];
 const SENDS = {
   [FORCED]: "sends the requests of a replaced global `fetch` with another method than its caller gave",
   [DROPPED]: "sends the requests of a replaced global `fetch` without the method its caller gave",
 };
-const MAY_FETCH = "may";
 const WRITES_BASE_URL = /\.baseURL\s*(?:\?\?=|\|\|=|=(?![=>]))/;
 // What a client puts before a URL it is given: `path`, null where not all of it is known, and `adds` where something is
 // certainly put there. OPEN stands for one that is being read.
