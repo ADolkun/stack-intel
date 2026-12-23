@@ -8721,8 +8721,7 @@ class RoutesAnalyzer {
     const written = this.returnsOf(fn);
     if (written.length === 0) return null;
     const reached = [];
-    // Only a parameter's argument can rule a return out.
-    for (const r of written) if (env.size === 0 || !(await this.isRuledOut(r, fn, env))) reached.push(r);
+    for (const r of written) if (!(await this.isRuledOut(r, fn, env))) reached.push(r);
     const returns = reached.length > 0 ? reached : written;
     const lists = [];
     for (const r of returns) lists.push(await this.evalExpr(r, env, ctx, depth + 1));
