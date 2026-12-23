@@ -2872,32 +2872,27 @@ _OTHER_GIVEN = [
 _OWN_THIRD = "export const api = (path, init, { x, ...d } = {}) => fetch(path, { ...d, ...init });"
 
 
-def test_what_a_maker_is_given_and_taken_apart_is_read(
-    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+def _assert_methods_sent(
+    toolchain: ts_bridge.Toolchain, tmp_path: Path, table: list[Case], written: list[tuple[str, str, bool]]
 ) -> None:
-    """No method is stated that the runtime does not send, and a maker given none keeps its caller's."""
-    written = _maker_cases() + [(name, module, True) for name, module in _HELPED.items()] + _OTHER_GIVEN
-    body = "import { api } from './api.js';\napi('/a');\napi('/b', { method: 'DELETE' });"
-    table = [Case(name, {"api.js": esm(module), "use.js": esm(body)}) for name, module, _ in written]
-    third = f"import {{ api }} from './api.js';\napi('/a', undefined, {_FORCING});"
-    written.append(("the client's own third parameter", _OWN_THIRD, False))
-    table.append(Case(written[-1][0], {"api.js": esm(_OWN_THIRD), "use.js": esm(third)}))
+    """Judge each case's ``api`` as a configured client by the methods the runtime sends: a row says the method or
+    ``UNKNOWN`` with its limitation, and ``UNKNOWN`` is allowed only where the case is not marked exact."""
     repo = git_init(tmp_path / "repo")
     write_tree(repo, tree(table))
     clients = tuple(
         ClientSpec(kind="call", module=f"frontend/cases/c{n}/api.js", export="api", url_arg=0, init_arg=1)
         for n in range(len(table))
     )
-    scan = route_map.scan_frontend(repo, replace(JS_FRONTEND, clients=clients), typescript_toolchain)
+    scan = route_map.scan_frontend(repo, replace(JS_FRONTEND, clients=clients), toolchain)
     assert isinstance(scan, route_map.FrontendScan), scan
-    ran = run_cases(tmp_path, repo, table, typescript_toolchain)
+    ran = run_cases(tmp_path, repo, table, toolchain)
     assert not ran["errors"]
     said = {(p.file, p.line) for p in scan.problems if p.kind == "unresolved_http_method"}
     rows: dict[str, list] = {}
     for call in scan.calls:
         rows.setdefault(call["file"], []).extend((url["parts"], call["method"], call["line"]) for url in call["urls"])
     wrong, lost = [], []
-    for n, (name, _, harmless) in enumerate(written):
+    for n, (name, _, exact) in enumerate(written):
         file = f"frontend/cases/c{n}/use.js"
         stated = {
             Row(("", line), method, tuple(parts)).url: (method, line) for parts, method, line in rows.get(file, [])
@@ -2908,8 +2903,90 @@ def test_what_a_maker_is_given_and_taken_apart_is_read(
                 continue
             if answered != "UNKNOWN" or (file, line) not in said:
                 wrong.append(f"{name}: {url} is {answered}, sends {method}")
-            elif harmless:
+            elif exact:
                 lost.append(f"{name}: {url} sends {method}")
     assert not [p for p in scan.problems if p.kind == "analysis_failed"]
     assert not wrong, "\n".join([str(len(wrong)), *wrong[:40]])
     assert not lost, "\n".join([str(len(lost)), *lost[:60]])
+
+
+def test_what_a_maker_is_given_and_taken_apart_is_read(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    """No method is stated that the runtime does not send, and a maker given none keeps its caller's."""
+    written = _maker_cases() + [(name, module, True) for name, module in _HELPED.items()] + _OTHER_GIVEN
+    body = "import { api } from './api.js';\napi('/a');\napi('/b', { method: 'DELETE' });"
+    table = [Case(name, {"api.js": esm(module), "use.js": esm(body)}) for name, module, _ in written]
+    third = f"import {{ api }} from './api.js';\napi('/a', undefined, {_FORCING});"
+    written.append(("the client's own third parameter", _OWN_THIRD, False))
+    table.append(Case(written[-1][0], {"api.js": esm(_OWN_THIRD), "use.js": esm(third)}))
+    _assert_methods_sent(typescript_toolchain, tmp_path, table, written)
+
+
+# What a helper's second parameter defaults to, and what a call passes for it (None: nothing).
+_SECOND_DEFAULTS = ("", " = { method: 'PUT' }", " = { credentials: 'include' }")
+_SECOND_ARGUMENTS = (None, "undefined", "void 0", "null", _HARMLESS, _FORCING)
+# How the helper spreads the two.
+_MERGES = {
+    "second-last": "({{ ...init, ...extra }})",
+    "second-first": "({{ ...extra, ...init }})",
+    "assigned": "Object.assign({{}}, init, extra)",
+    "or-empty": "({{ ...init, ...(extra || {{}}) }})",
+}
+
+_WRITTEN = "(init, extra = {}) => {\n  extra = { method: 'PUT' };\n  return { ...init, ...extra };\n}"
+_MEMBER_WRITTEN = "(init, extra = {}) => {\n  extra.method = 'PUT';\n  return { ...init, ...extra };\n}"
+# (name, the helper, what it is called with, whether the method is stated)
+_OTHER_SECONDS = [
+    *(
+        (name, helper, passed, False)
+        for name, helper in (("written", _WRITTEN), ("with a member written", _MEMBER_WRITTEN))
+        for passed in ("init", "init, {}")
+    ),
+    ("that is a rest", "(init, ...extra) => ({ ...init, ...extra })", "init", True),
+    ("that is a rest given a method", "(init, ...extra) => ({ ...init, ...extra })", f"init, {_FORCING}", True),
+    ("defaulting to the one before", "(init, base = {}, extra = base) => ({ ...init, ...extra })", "init", True),
+    (
+        "defaulting to the one before",
+        "(init, base = {}, extra = base) => ({ ...init, ...extra })",
+        f"init, {_FORCING}",
+        False,
+    ),
+    ("defaulting to the init", "(init, extra = init) => ({ ...extra })", "init", True),
+    ("defaulting to a const", f"(init, extra = D) => ({{ ...init, ...extra }}), D = {_HARMLESS}", "init", True),
+    (
+        "defaulting to a const of a method",
+        f"(init, extra = D) => ({{ ...init, ...extra }}), D = {_FORCING}",
+        "init",
+        False,
+    ),
+    ("filled by a spread argument", "(init, extra = {}) => ({ ...init, ...extra })", f"init, ...[{_FORCING}]", False),
+]
+
+
+def test_an_argument_a_helper_is_not_given_spreads_its_default_or_nothing(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    """A helper that copies the caller's init keeps its method where the second argument names none."""
+    written = []
+    for (merge, returned), default, argument in product(_MERGES.items(), _SECOND_DEFAULTS, _SECOND_ARGUMENTS):
+        passed = "init" if argument is None else f"init, {argument}"
+        module = (
+            f"const withDefaults = (init, extra{default}) => {returned.format()};\n"
+            f"export const api = (path, init) => fetch(path, withDefaults({passed}));"
+        )
+        held = default if argument in (None, "undefined", "void 0") else argument
+        written.append(
+            (f"{merge} {default.strip() or 'no default'} {argument or 'omitted'}", module, "PUT" not in held)
+        )
+    written += [
+        (
+            f"a second parameter {name}, {passed}",
+            f"const withDefaults = {helper};\nexport const api = (path, init) => fetch(path, withDefaults({passed}));",
+            exact,
+        )
+        for name, helper, passed, exact in _OTHER_SECONDS
+    ]
+    body = "import { api } from './api.js';\napi('/a');\napi('/b', { method: 'DELETE' });"
+    table = [Case(name, {"api.js": esm(module), "use.js": esm(body)}) for name, module, _ in written]
+    _assert_methods_sent(typescript_toolchain, tmp_path, table, written)

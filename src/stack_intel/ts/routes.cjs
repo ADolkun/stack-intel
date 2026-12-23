@@ -6916,7 +6916,7 @@ class RoutesAnalyzer {
   }
 
   // initCopy of what a helper returns from its parameter `k`: in a literal or an `Object.assign`, a spread of another
-  // parameter is a spread of the argument `call` passes it.
+  // parameter is a spread of what it holds in `call`.
   async helperCopy(helper, call, k, property, depth, seen) {
     const ts = this.ts;
     const returned = unwrap(ts, helper.returned);
@@ -6924,19 +6924,47 @@ class RoutesAnalyzer {
     if (ts.isObjectLiteralExpression(returned)) items = this.initItems(returned);
     else if (ts.isCallExpression(returned) && this.isObjectAssign(returned)) items = this.assignItems(returned);
     if (!items) return this.initCopy(returned, k, property, depth + 1, seen);
+    const held = [];
     for (const item of items) {
       let name = item.spread && unwrap(ts, item.spread);
       // `...(b || {})` spreads what `...b` does.
       const fallback = name && ts.isBinaryExpression(name) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(name.operatorToken.kind);
       const right = fallback && unwrap(ts, name.right);
       if (right && ts.isObjectLiteralExpression(right) && right.properties.length === 0) name = unwrap(ts, name.left);
-      const d = name && ts.isIdentifier(name) ? (await this.declsOf(name))[0] : null;
-      const at = d && d !== k ? helper.fn.parameters.indexOf(d) : -1;
-      if (at >= 0 && call.arguments[at]) item.spread = call.arguments[at];
+      if (name && ts.isIdentifier(name)) {
+        const value = await this.parameterValue(helper.fn, call, name, k, property);
+        if (!value) continue;
+        if (value !== name) item.spread = value;
+      }
+      held.push(item);
     }
-    const made = await this.copiedInit(items, k, property, depth + 1, seen);
+    const made = await this.copiedInit(held, k, property, depth + 1, seen);
     if (made) made.holders.push(returned);
     return made;
+  }
+
+  // What the identifier `name` holds in `call` of `fn`, for a spread of it: for a parameter other than `k`, the
+  // argument, or where that is left out or `undefined` its default. null where it then spreads no `property`: with no
+  // default, and for a rest, an array. `name`, or the default reached, where nothing more is known.
+  async parameterValue(fn, call, name, k, property) {
+    const ts = this.ts;
+    let value = name;
+    // A default names only parameters before its own.
+    for (let below = fn.parameters.length; ts.isIdentifier(unwrap(ts, value)); ) {
+      const d = (await this.declsOf(unwrap(ts, value)))[0];
+      const at = d && d !== k ? fn.parameters.indexOf(d) : -1;
+      if (at < 0 || at >= below) break;
+      if ((await this.assignmentsOf(d)).length > 0 || (await this.memberWrites.findWrite([d], property))) break;
+      if (d.dotDotDotToken) return null;
+      // A spread argument may fill any parameter from its place on, with what nothing here can read.
+      const spread = call.arguments.slice(0, at + 1).find((a) => ts.isSpreadElement(a));
+      if (spread) return spread;
+      const passed = call.arguments[at];
+      if (passed && !isUndefinedValue(ts, unwrap(ts, passed))) return passed;
+      if (!d.initializer) return null;
+      [value, below] = [d.initializer, at];
+    }
+    return value;
   }
 
   // The entries of an `Object.assign`, its literals' own and its other sources as spreads.
