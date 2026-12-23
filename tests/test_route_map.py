@@ -2269,7 +2269,9 @@ def test_a_maker_of_more_than_its_configured_clients_keeps_the_inner_diagnostic(
     clients = (
         FETCH_SPEC,
         *(
-            ClientSpec(kind="call", module="frontend/lib/made.js", export=name, url_arg=0, init_arg=1)
+            ClientSpec(
+                kind="call", module="frontend/lib/made.js", export=name, url_arg=0, init_arg=1, base_path=f"/{name}"
+            )
             for name in configured
         ),
     )
@@ -2346,7 +2348,7 @@ def axios_uses(request, scan_tree) -> Scan:
         FETCH_SPEC,
         ClientSpec(kind="instance", package="axios", export="default"),
         ClientSpec(kind="call", module="frontend/lib/api.ts", export="request", url_arg=0),
-        ClientSpec(kind="call", module="frontend/lib/made.ts", export="api", url_arg=0),
+        ClientSpec(kind="call", module="frontend/lib/made.ts", export="api", url_arg=0, base_path="/v1"),
     )
     tree = {
         "tsconfig.json": TSCONFIG,
