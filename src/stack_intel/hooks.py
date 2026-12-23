@@ -74,7 +74,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from stack_intel.process_group import end_group
+from stack_intel.process_group import KILL_S, end_group
 
 if TYPE_CHECKING:
     from stack_intel.config import Config
@@ -181,6 +181,9 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
     # Neither pipe is inheritable, so no git the child starts holds one open.
     done, held = os.pipe()
     lifeline, line = os.pipe()
+    # Held until the parent has its handlers: before that, SIGINT prints a traceback, and SIGTERM or SIGHUP kills
+    # the parent, so the run gets its lifeline's SIGKILL with no grace.
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, _FORWARDED)
     child = os.fork()
     if child == 0:
         try:
@@ -191,7 +194,7 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
             signal.alarm(math.ceil(seconds) + 2)
             # The lifeline thread inherits a mask blocking SIGTERM, so the kernel delivers SIGTERM to the
             # main thread, where `_uninterrupted` can hold it back; on any other thread it would end the run.
-            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+            signal.pthread_sigmask(signal.SIG_SETMASK, before | {signal.SIGTERM})
             threading.Thread(target=_end_with_parent, args=(lifeline,), daemon=True).start()
             signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
             if os.environ.get(DEBUG_ENV) != "1":
@@ -219,12 +222,19 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
         _end_group(child)
         os._exit(0)
 
+    # CPython runs a handler between bytecodes: a signal that lands just before `select`'s system call would have
+    # `forward` run only once that wait ends by itself. The C handler writes to `wake` at once, which ends it.
+    woken, wake = os.pipe()
+    os.set_blocking(wake, False)
+    signal.set_wakeup_fd(wake)
     for sig in _FORWARDED:
         signal.signal(sig, forward)
+    # One sent since the fork is delivered here.
+    signal.pthread_sigmask(signal.SIG_SETMASK, before)
     # The pipe reads as closed once the child has exited.
-    ready, _, _ = select.select([done], [], [], seconds)
+    ready, _, _ = select.select([done, woken], [], [], seconds)
     os.close(done)
-    if ready:
+    if done in ready:
         os.waitpid(child, 0)
     else:
         _end_group(child)
@@ -242,10 +252,12 @@ def _end_with_parent(lifeline: int) -> None:
 def _end_group(group: int) -> None:
     """SIGTERM lets git remove its lock files; SIGKILL then ends whatever ignored it."""
     end_group(group, GRACE_S)
-    try:
-        os.waitpid(group, 0)
-    except ChildProcessError:
-        pass
+    # A child the kill has not ended (stuck in I/O) is not waited for past this: this process has a limit to keep,
+    # and the SIGKILL stays pending, ending the child when its call returns.
+    deadline = time.monotonic() + KILL_S
+    with suppress(ChildProcessError):
+        while os.waitpid(group, os.WNOHANG) == (0, 0) and time.monotonic() < deadline:
+            time.sleep(0.001)
 
 
 @contextmanager
