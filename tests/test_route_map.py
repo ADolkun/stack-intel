@@ -2923,15 +2923,33 @@ PATHS_UNDER = {
         'export const base = (u) => fetch(globalThis.MOCK ? "/mock" + u : u);\n'
         'export const api = (u) => base("/admin" + u);',
         ("base", "api"),
-        {"api": "?"},
+        {"api": "differ"},
     ),
     "a helper under it that chooses its path": (
         'const send = (u) => fetch(globalThis.MOCK ? "/mock" + u : u);\nexport const api = (u) => send("/admin" + u);',
         ("api",),
-        {"api": "?"},
+        {"api": "differ"},
     ),
     "a path before both ways": (
         'export const api = (u) => (globalThis.MOCK ? fetch("/mock" + u) : fetch("/v1" + u));',
+        ("api",),
+        {"api": "differ"},
+    ),
+    "two clients under it that add different paths": (
+        'export const admin = (u) => fetch("/admin" + u);\nexport const plain = (u) => fetch("/api" + u);\n'
+        "export const api = (u) => (globalThis.ADMIN ? admin(u) : plain(u));",
+        ("admin", "plain", "api"),
+        {"admin": "/admin", "plain": "/api", "api": "differ"},
+    ),
+    "a path before different paths": (
+        'const send = (u) => (globalThis.ADMIN ? fetch("/admin" + u) : fetch("/api" + u));\n'
+        'export const api = (u) => send("/v1" + u);',
+        ("api",),
+        {"api": "differ"},
+    ),
+    "one path and one that cannot be read": (
+        _AXIOS + "const http = axios.create({ baseURL: globalThis.API });\n"
+        'export const api = (u) => (globalThis.ADMIN ? http.get("/admin" + u) : fetch("/api" + u));',
         ("api",),
         {"api": "?"},
     ),
@@ -2959,17 +2977,26 @@ PATHS_UNDER = {
 }
 
 
+# The end of the message where no one `base_path` fits.
+NONE_FITS = 'give each path a client of its own, or set `base_path = ""` to have the calls read as given'
+
+
 def _asked(problems) -> dict[str, str]:
-    """The ``base_path`` each client is asked for, "?" where the message names no value."""
+    """The ``base_path`` each client is asked for, "?" where the message names no value, "differ" where it says that
+    no one value fits."""
     found = {}
     for problem in problems:
         if "(base_path_missing)" not in problem.message:
             continue
         client = problem.message.split(": ")[1]
+        assert client not in found
+        if problem.message.endswith(f"{NONE_FITS} (base_path_missing)"):
+            assert "puts different paths before its URL, so no one base_path fits" in problem.message
+            found[client] = "differ"
+            continue
         assert problem.message.endswith(f", {OR_STRIPPED}")
         named = re.search(r'add base_path = "([^"]*)", ', problem.message)
         assert named or "add base_path with the whole path, " in problem.message
-        assert client not in found
         found[client] = named.group(1) if named else "?"
     return found
 
@@ -2998,7 +3025,9 @@ def test_a_missing_base_path_names_the_whole_path_or_none(scan_tree, name: str, 
 
 
 @pytest.mark.parametrize("fetch", [True, False], ids=["fetch-configured", "fetch-not"])
-@pytest.mark.parametrize("name", [n for n, case in PATHS_UNDER.items() if "?" not in case[2].values() and case[2]])
+@pytest.mark.parametrize(
+    "name", [n for n, case in PATHS_UNDER.items() if case[2] and not {"?", "differ"} & set(case[2].values())]
+)
 def test_the_base_paths_named_are_the_ones_the_rows_need(scan_tree, name: str, fetch: bool) -> None:
     source, clients, asked = PATHS_UNDER[name]
     specs = [_under_client(c, base_path=asked[c]) if c in asked else _under_client(c) for c in clients]

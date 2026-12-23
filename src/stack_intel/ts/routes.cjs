@@ -427,7 +427,8 @@ class RoutesAnalyzer {
 
   // A `call` or `method` client that puts a path before its URL, and whose config sets no `base_path`, has rows without
   // that path: said once, at the client. The rows stay as the config reads them. The path is named where all of it is
-  // known, what every client and helper under the client adds included.
+  // known, what every client and helper under the client adds included, and where its ways put different paths, that
+  // no one `base_path` fits.
   async reportMissingBasePaths() {
     const said = new Set(); // functions
     // Two configs may name one function: it is said for the first by name, in whichever order they are listed.
@@ -438,7 +439,7 @@ class RoutesAnalyzer {
       const sent = await this.guardedAt(decl, () => this.pathOfClient(spec, new Map()));
       if (!sent?.adds) continue;
       said.add(fn);
-      const named = sent.path === null ? {} : { base_path: sent.path };
+      const named = sent.differ ? { paths_differ: true } : sent.path === null ? {} : { base_path: sent.path };
       this.addUnresolved(this.sourceOf(decl), decl.name || decl, spec.label, "base_path_missing", null, named);
     }
   }
@@ -10398,17 +10399,19 @@ function pathsThrough(under, prefixes) {
   const ways = [];
   for (const prefix of prefixes) {
     if (prefix === null) ways.push(PATH_NOT_KNOWN);
-    else if (under !== OPEN) ways.push({ adds: prefix !== "" || under.adds, path: under.path === null ? null : under.path + prefix });
+    else if (under !== OPEN) ways.push({ adds: prefix !== "" || under.adds, path: under.path === null ? null : under.path + prefix, differ: under.differ });
     else if (prefix !== "") ways.push({ adds: true, path: null });
   }
   return ways;
 }
 
-// One answer for every way a URL is sent: the path where they all put the same one. Null where there is no way.
+// One answer for every way a URL is sent: the path where they all put the same one, and whether two are known to put
+// different ones, here or further on. Null where there is no way.
 function everyWay(ways) {
   if (ways.length === 0) return null;
   const [{ path }] = ways;
-  return { adds: ways.every((way) => way.adds), path: ways.every((way) => way.path === path) ? path : null };
+  const differ = ways.some((way) => way.differ) || new Set(ways.map((way) => way.path).filter((each) => each !== null)).size > 1;
+  return { adds: ways.every((way) => way.adds), path: !differ && ways.every((way) => way.path === path) ? path : null, differ };
 }
 
 // [declaration, spec] pairs by the spec's name, then its URL argument.

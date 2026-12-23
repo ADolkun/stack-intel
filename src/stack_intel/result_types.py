@@ -572,6 +572,7 @@ class RoutesUnresolvedJson(TypedDict):
     text: str
     written: NotRequired[RoutesWriteJson]
     base_path: NotRequired[str]  # base_path_missing: the value to add, where all of it is known
+    paths_differ: NotRequired[bool]  # base_path_missing: the client's ways put different paths, so none fits
 
 
 class RoutesLimitationJson(TypedDict):

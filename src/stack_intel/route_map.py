@@ -131,6 +131,12 @@ def _unresolved_message(rel: str, item: dict, why: str, reason: str) -> str:
     if reason == "client_not_resolved":
         # Not a failure: the callee's name matches a client and nothing proves otherwise.
         return f"{where}: could not resolve callee {item.get('client')}: {why} ({reason}): {text}"
+    if reason == "base_path_missing" and item.get("paths_differ"):
+        return (
+            f"{where}: {item.get('client')}: the client puts different paths before its URL, so no one base_path "
+            "fits, and its calls are listed without them: give each path a client of its own, or set "
+            f'`base_path = ""` to have the calls read as given ({reason})'
+        )
     if reason == "base_path_missing":
         value = item.get("base_path")
         add = f"base_path = {json.dumps(value)}" if value else "base_path with the whole path"
