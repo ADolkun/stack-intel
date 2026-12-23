@@ -11238,8 +11238,18 @@ def _spread_often(read: str) -> str:
     return f"const o = {{ init: {{}} }};\nconst p = {{ init: {{}} }};\n{writes}{requests}"
 
 
+def _handed_often(handed: str) -> str:
+    """`handed` given to 3,000 functions, and as many requests that spread a member of `ctx`, which one other function
+    writes on another object."""
+    functions = "".join(f"function s{i}(c) {{ return c; }}\ns{i}({handed});\n" for i in range(3000))
+    requests = "fetch('/q', { ...ctx.options });\n" * 3000
+    head = "const ctx = { options: {} };\nconst other = { options: {} };\n"
+    return f"{head}function set(c) {{ c.options.method = 'PUT'; }}\nset(other);\n{functions}{requests}"
+
+
 # Source that once took time growing faster than itself, and source of the same size that did not.
 GROWING = {
+    "an-object-handed-to-many-functions": (_handed_often("ctx"), _handed_often("other")),
     "a-member-replaced-and-spread-by-many-requests": (_spread_often("o.init"), _spread_often("p.init")),
     "members-copied-onto-their-own-object": (_copied_onto_itself("o"), _copied_onto_itself("p")),
     "a-member-spread-into-itself": (

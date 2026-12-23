@@ -2511,7 +2511,8 @@ class RoutesAnalyzer {
 
   // The first write of member `name` of an object that gives it, or null.
   async writeOf(object, name) {
-    return this.memberWrites.findWrite(await this.memberWrites.holdersOf(object), name, { has: true });
+    const write = await this.memberWrites.findWrite(await this.memberWrites.holdersOf(object), name, { has: true });
+    return write || (await this.memberWrites.handedWrites(object, name, true))[0] || null;
   }
 
   // What marks the hole left for a member read or called that may be another value than its literal gives: { write },
@@ -2780,7 +2781,7 @@ class RoutesAnalyzer {
     if (facts !== undefined) return facts;
     const ts = this.ts;
     const K = ts.SyntaxKind;
-    facts = { calls: [], isModule: this.hasModuleSyntax(sf), declaresRequire: false, assignsRequire: false, requireAliases: new Set(), memberWrites: [], ownWrites: [], picked: new Map(), wholeExports: [], exportsUses: 0, exportsPassedOn: false, exportsRejoinedAt: Infinity, bindings: [] };
+    facts = { calls: [], isModule: this.hasModuleSyntax(sf), declaresRequire: false, assignsRequire: false, requireAliases: new Set(), constructions: [], memberWrites: [], ownWrites: [], picked: new Map(), wholeExports: [], exportsUses: 0, exportsPassedOn: false, exportsRejoinedAt: Infinity, bindings: [] };
     // Reading a name costs a decode, so names are read only where the text can spell one looked for: at its end, or
     // with an escape.
     const loads = sf.text.includes("require");
@@ -2809,6 +2810,9 @@ class RoutesAnalyzer {
     };
     const collect = (node) => {
       switch (node.kind) {
+        case K.NewExpression:
+          facts.constructions.push(node);
+          break;
         case K.CallExpression:
           facts.calls.push(node);
           for (const key of new Set(this.keysWrittenBy(node))) add(node.arguments[0], key, node, this.givenValue(node, key));
