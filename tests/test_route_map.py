@@ -8551,6 +8551,20 @@ PACKAGE_WRITES = {
         False,
     ),
     "unreadable-key": ({"lib/patch.js": _AXIOS + "axios[window.key] = window.send;\n"}, True),
+    "constant-key": ({"lib/patch.js": _AXIOS + 'const M = "get";\naxios[M] = window.send;\n'}, False),
+    "listed-keys": (
+        {"lib/patch.js": _AXIOS + 'for (const m of ["get", "post"]) {\n  axios[m] = window.send;\n}\n'},
+        False,
+    ),
+    "keys-of-each": (
+        {"lib/patch.js": _AXIOS + '["get"].forEach((m) => {\n  axios[m] = window.send;\n});\n'},
+        False,
+    ),
+    "another-constant-key": ({"lib/patch.js": _AXIOS + 'const M = "post";\naxios[M] = window.send;\n'}, True),
+    "other-listed-keys": (
+        {"lib/patch.js": _AXIOS + 'for (const m of ["post", "put"]) {\n  axios[m] = window.send;\n}\n'},
+        True,
+    ),
     "a-property-of-it": ({"lib/patch.js": _AXIOS + "axios.defaults.timeout = 1;\n"}, True),
     "another-package": ({"lib/patch.js": 'import other from "other";\nother.get = window.send;\n'}, True),
 }

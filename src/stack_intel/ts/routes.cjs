@@ -2207,11 +2207,16 @@ class RoutesAnalyzer {
 
   // Whether the computed key of a write, `o[key] = v` or `Reflect.set(o, key, v)` and its kin, may be `property`.
   async writeMayName(at, property) {
+    return (await this.writeNames(at, property)) !== false;
+  }
+
+  // Whether the write `at`, under a key the syntax does not give, names `property`: null where the key cannot be read.
+  async writeNames(at, property) {
     const key = this.ts.isCallExpression(at) ? at.arguments[1] : at.argumentExpression;
     const listed = await this.listedKeys(key);
     if (listed) return listed.includes(property);
     const text = await this.constantKey(key);
-    return text === UNKNOWN_KEY || text === property;
+    return text === UNKNOWN_KEY ? null : text === property;
   }
 
   // The names `key` can have as the variable of a loop over a list of them, `for (const k of list)` or

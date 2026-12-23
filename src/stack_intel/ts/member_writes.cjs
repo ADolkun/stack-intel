@@ -106,14 +106,17 @@ class MemberWrites {
         if (spares(w) || (!via && lacks && stated !== null && (await this.neverFills(w, holders, lacks)))) continue;
         if (await this.differs(w, has && !via, stated)) return hit(w);
       }
-      // A package's own members are not replaced under a key nothing names: such a write adds one, or wraps.
-      for (const w of frozen || holder.package ? [] : await this.unreadableOn(holder)) {
+      for (const w of frozen ? [] : await this.unreadableOn(holder)) {
         if (spares(w)) continue;
         const sources = this.copiedBy(w.at);
         if (sources === null) {
-          if (await this.evaluated(w.at, name, () => this.a.writeMayName(w.at, name))) return hit(w);
+          // A package's own members are replaced only under a key that is read and names one: any other such write
+          // adds a member, or wraps.
+          const named = await this.evaluated(w.at, name, () => this.a.writeNames(w.at, name));
+          if (named || (named === null && !holder.package)) return hit(w);
           continue;
         }
+        if (holder.package) continue;
         for (const source of sources) if (!(await copy(source, via || w))) return hit(w);
       }
       if (copied) {
