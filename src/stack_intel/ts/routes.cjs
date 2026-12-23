@@ -3635,8 +3635,8 @@ class RoutesAnalyzer {
       if (ts.isBinaryExpression(up) && at === up.right && assignsUnless.includes(up.operatorToken.kind)) return false;
       // A default is evaluated only where nothing is given.
       if ((ts.isParameter(up) || ts.isBindingElement(up)) && at === up.initializer) return false;
-      // `send?.(…)`
-      if (ts.isCallExpression(up) && at !== up.expression && up.questionDotToken) return false;
+      // `send?.(…)` and `x?.y(…)`, whose arguments are passed over with the call.
+      if ((ts.isCallExpression(up) || ts.isElementAccessExpression(up)) && at !== up.expression && up.flags & ts.NodeFlags.OptionalChain) return false;
       const leaving = up.statements && this.firstLeaving(up);
       if (leaving && leaving.pos < at.pos) return false;
     }
@@ -7959,7 +7959,7 @@ class RoutesAnalyzer {
     const patched = (await this.sendsThroughFetch(round.fetches)) ? round : null;
     const changed = patched ? [...round.changed.refused.values()].map((r) => ({ ...r, replaced: true })) : [];
     const refused = [...round.refused.values(), ...changed];
-    const unproven_patches = patched ? [...round.unproven.refused.values()].map(({ file, line }) => ({ file, line })) : [];
+    const unproven_patches = patched ? [...round.unproven.refused.values()].map(({ file, line }) => ({ file, line })).sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line)) : [];
     if (!settled) {
       const first = [...round.wrappers.values()][0];
       if (first) refused.push({

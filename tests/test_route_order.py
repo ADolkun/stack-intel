@@ -182,6 +182,20 @@ def test_the_reply_does_not_depend_on_the_order_of_the_files(
         )
 
 
+def test_the_patches_of_fetch_are_listed_by_path_whatever_order_the_files_are_read_in(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    patch = "window.fetch = (u, i) => window.next(u, i);\n"
+    repo = tmp_path / "repo"
+    write_tree(repo, {"a.js": patch, "z.js": patch, "api.js": 'export const items = () => fetch("/items");\n'})
+    listed = list(iter_source_files(repo / "frontend", TS_SUFFIXES, repo, []))
+    frontend = replace(JS_FRONTEND, clients=(FETCH_SPEC,))
+    for order in (listed, listed[::-1]):
+        scan = route_map.scan_frontend(repo, frontend, typescript_toolchain, order, propose_wrappers=True)
+        assert isinstance(scan, route_map.FrontendScan), scan
+        assert scan.unproven_patches == (("frontend/a.js", 1), ("frontend/z.js", 1))
+
+
 def test_a_builder_call_another_file_reads_keeps_its_row(
     typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
 ) -> None:

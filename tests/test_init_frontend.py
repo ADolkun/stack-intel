@@ -1874,6 +1874,11 @@ UNPROVEN_REPLACEMENTS = {
     "method-made-in-a-template": (
         "window.fetch = (input, init) => orig(input, { ...init, method: `X-${init?.method}` });"
     ),
+    "sent-as-an-argument-of-an-optional-call": ('window.fetch = (u, i) => window.logger?.wrap(orig("/proxy" + u, i));'),
+    "sent-as-an-argument-further-down-an-optional-chain": (
+        'window.fetch = (u, i) => window.logger?.sink.wrap(orig("/proxy" + u, i));'
+    ),
+    "sent-as-the-key-of-an-optional-access": 'window.fetch = (u, i) => window.seen?.[orig("/proxy" + u, i)];',
 }
 _METHOD = "with another method than its caller gave"
 _DROPPED = "without the method its caller gave"
@@ -1987,6 +1992,14 @@ CHANGING_REPLACEMENTS = {
     "host-put-before-and-path-after": (
         _URL,
         'window.fetch = (input, init) => orig("http://localhost:8000" + input + "/json", init);',
+    ),
+    "sent-as-an-argument-of-a-call": (
+        _URL,
+        'window.fetch = (u, i) => window.logger.wrap(orig("/proxy" + u, i));',
+    ),
+    "sent-before-an-optional-chain": (
+        _URL,
+        'window.fetch = (u, i) => orig("/proxy" + u, i)?.then((r) => r);',
     ),
     "also-called": (
         "",
