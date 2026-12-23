@@ -30,7 +30,14 @@ from stack_intel import provision, queries, route_matching, route_strings, ts_br
 from stack_intel.backend_model import BackendModel, LiveRoute
 from stack_intel.cli import Context
 from stack_intel.code_paths import TS_SUFFIXES, SourceFile, is_test_path, iter_source_files, rel_posix
-from stack_intel.config import CLIENTS_FIX, BackendConfig, Config, FrontendConfig, NotConfigured
+from stack_intel.config import (
+    CLIENTS_FIX,
+    BackendConfig,
+    Config,
+    FrontendConfig,
+    NotConfigured,
+    client_labels,
+)
 from stack_intel.file_reads import read_regular_file
 from stack_intel.problems import (
     Problem,
@@ -310,7 +317,10 @@ def routes_request(
         "frontend_root": str(repo_root / frontend.root),
         "tsconfig": None if frontend.tsconfig is None else str(repo_root / frontend.tsconfig),
         "files": [{"path": str(f.path), "is_test": is_test_path(f.rel)} for f in files],
-        "clients": [spec.as_request() for spec in frontend.clients],
+        "clients": [
+            spec.as_request() | ({} if label == spec.label else {"label": label})
+            for spec, label in zip(frontend.clients, client_labels(frontend.clients), strict=True)
+        ],
         "builder_modules": list(builder_modules),
         "packages": list(packages),
         "websocket_marker": WEBSOCKET_MARKER,

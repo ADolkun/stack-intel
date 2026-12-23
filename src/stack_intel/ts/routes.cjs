@@ -177,14 +177,16 @@ function validateClients(raw) {
       package: spec.package === undefined ? null : spec.package,
       export: spec.kind === "global" ? null : spec.export,
       member: spec.kind === "method" ? spec.member : null,
+      // Sent only where another client has the name this kind of client goes by.
       label:
-        spec.kind === "global"
+        spec.label ??
+        (spec.kind === "global"
           ? spec.name
           : spec.kind === "method"
             ? `${spec.export}.${spec.member}`
             : spec.package !== undefined && spec.export === "default"
               ? spec.package
-              : spec.export,
+              : spec.export),
       defaultMethod: spec.default_method.toUpperCase(),
       urlArg: optionalIndex(spec, "url_arg", where),
       initArg: optionalIndex(spec, "init_arg", where),

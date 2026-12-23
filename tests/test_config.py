@@ -9,6 +9,7 @@ import subprocess
 import sys
 import types
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -238,6 +239,34 @@ def test_a_base_path_that_is_no_text_is_refused(value: str) -> None:
 
 
 OPTIONS_CLIENT = '\n[[frontend.clients]]\nkind = "options"\nmodule = "frontend/lib/download.ts"\nexport = "download"\n'
+
+
+# Clients, and the name each one's calls are reported by.
+_A = ClientSpec(kind="call", module="a.ts", export="default", url_arg=0)
+_GO = ClientSpec(kind="method", module="a.ts", export="A", member="go", url_arg=0)
+_API = ClientSpec(kind="instance", module="a.ts", export="api")
+CLIENT_NAMES = {
+    "one default export": ([_A], ["default"]),
+    "two modules' default exports": ([_A, replace(_A, module="b.ts")], ["default (a.ts)", "default (b.ts)"]),
+    "two modules' instances": ([_API, replace(_API, module="b.ts")], ["api (a.ts)", "api (b.ts)"]),
+    "two modules' methods": ([_GO, replace(_GO, module="b.ts")], ["A.go (a.ts)", "A.go (b.ts)"]),
+    "two methods of one class": ([_GO, replace(_GO, member="put")], ["A.go", "A.put"]),
+    "a package and a module": (
+        [ClientSpec(kind="instance", package="axios", export="default"), replace(_A, export="axios")],
+        ["axios", "axios (a.ts)"],
+    ),
+    "a global and a module": (
+        [ClientSpec(kind="global", name="fetch", url_arg=0), replace(_A, export="fetch")],
+        ["fetch", "fetch (a.ts)"],
+    ),
+    "one client written twice": ([_A, _A], ["default", "default"]),
+}
+
+
+@pytest.mark.parametrize("name", CLIENT_NAMES)
+def test_clients_of_two_modules_are_not_reported_by_one_name(name: str) -> None:
+    clients, names = CLIENT_NAMES[name]
+    assert config.client_labels(clients) == names
 
 
 def test_an_options_client_may_name_where_its_method_comes_from() -> None:

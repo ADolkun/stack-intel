@@ -11,7 +11,7 @@ import posixpath
 import re
 import tomllib
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -136,6 +136,17 @@ class ClientSpec:
     same_origin_only: bool = False
     member: str | None = None
 
+    @property
+    def label(self) -> str:
+        """The name the client's calls are reported by, where no other client has it (``client_labels``)."""
+        if self.kind == "global":
+            return self.name or ""
+        if self.kind == "method":
+            return f"{self.export}.{self.member}"
+        if self.package is not None and self.export == "default":
+            return self.package
+        return self.export or ""
+
     def as_request(self) -> dict:
         """The ``clients`` entry of a ``routes`` helper request (unset fields omitted)."""
         out: dict = {"kind": self.kind}
@@ -160,6 +171,18 @@ class ClientSpec:
         if self.same_origin_only:
             out["same_origin_only"] = True
         return out
+
+
+def client_labels(clients: Sequence[ClientSpec]) -> list[str]:
+    """The name each client's calls are reported by: its ``label``, with its module where a client of another module
+    or of a package has that label too, as two modules' default exports do."""
+    modules: dict[str, set[str | None]] = {}
+    for spec in clients:
+        modules.setdefault(spec.label, set()).add(spec.module)
+    return [
+        f"{spec.label} ({spec.module})" if spec.module is not None and len(modules[spec.label]) > 1 else spec.label
+        for spec in clients
+    ]
 
 
 @dataclass(frozen=True)
