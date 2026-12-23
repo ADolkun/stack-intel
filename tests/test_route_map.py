@@ -2645,6 +2645,33 @@ def test_a_method_deleted_before_it_is_defaulted_is_not_the_callers(scan_tree) -
     assert [c["method"] for c in scan.calls if c["file"] == "frontend/use.js"] == ["GET", "UNKNOWN"]
 
 
+# A wrapper that sends with a configured package, or names a member of a store that has a setter in its URL: reading
+# the URL for a client without `base_path` once failed the whole file.
+WRAPPERS_THAT_SEND_AS_USUAL = {
+    "a package instance": 'import ky from "ky";\nexport function api(url, init) {\n  return ky(url, init);\n}\n',
+    "a store with a setter": (
+        "export const store = { org: 1 };\nexport const setOrg = (o) => {\n  store.org = o;\n};\n"
+        "export const api = (url, init) => fetch(`/orgs/${store.org}${url}`, init);\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", WRAPPERS_THAT_SEND_AS_USUAL)
+def test_a_wrapper_without_base_path_is_listed_and_fails_no_file(scan_tree, name: str) -> None:
+    clients = (
+        FETCH_SPEC,
+        ClientSpec(kind="instance", package="ky", export="default"),
+        _shape_client("call", "lib/api.js", "api", url_arg=0, init_arg=1),
+    )
+    tree = {
+        "lib/api.js": WRAPPERS_THAT_SEND_AS_USUAL[name],
+        "use.js": 'import { api } from "./lib/api.js";\napi("/x");\n',
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=clients))
+    assert [p.message for p in scan.problems if p.kind == "analysis_failed"] == []
+    assert [[render(u) for u in c["urls"]] for c in scan.calls if c["file"] == "frontend/use.js"] == [["/x"]]
+
+
 # ── CLI ───────────────────────────────────────────────────────────────────
 
 
