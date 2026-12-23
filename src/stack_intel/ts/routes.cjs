@@ -3869,7 +3869,7 @@ class RoutesAnalyzer {
     const found = await this.objectLiteralOf(expr, env, 0);
     if (!found) return false;
     const prop = await this.literalProperty(found.object, name, found.env);
-    const except = (write) => this.asksFor(write, name);
+    const except = (write) => this.memberWrites.unmade(write, name, [found.object], (need) => this.lacksMember(expr, env, need));
     return prop.value === null && !prop.ambiguous && !(await this.memberWrites.findWrite([found.object], name, { except }));
   }
 
@@ -3914,7 +3914,7 @@ class RoutesAnalyzer {
     const id = arg && unwrap(this.ts, arg);
     const same = Boolean(id) && this.ts.isIdentifier(id) && (await this.declsOf(id))[0] === k && (await this.assignmentsOf(k)).length === 0;
     let lacks = async () => !arg;
-    if (same) lacks = async (name) => (await caller.lacks(name)) && !(await this.memberWrites.findWrite([k], name, { except: (write) => this.asksFor(write, name) }));
+    if (same) lacks = async (name) => (await caller.lacks(name)) && !(await this.memberWrites.findWrite([k], name, { except: (write) => this.memberWrites.unmade(write, name, [k], caller.lacks) }));
     return { given: same ? caller.given : Boolean(arg), has: typeof spelled === "string", spelled, stated: caller.stated, lacks };
   }
 
@@ -3922,7 +3922,7 @@ class RoutesAnalyzer {
   // a member or spells a method that a test there turns away. `holders`: the objects whose writes may give a member.
   async passedOver(where, caller, { holders, property }) {
     if ((where.absent && caller.given) || (where.fill && caller.has)) return true;
-    if (await this.memberWrites.neverFills(where, holders, caller.lacks)) return true;
+    if (await this.memberWrites.lacksOne(where.needs || [], holders, caller.lacks)) return true;
     return Boolean(where.tests) && (await this.ruledOut(where.tests, property, caller));
   }
 
@@ -3943,17 +3943,22 @@ class RoutesAnalyzer {
     return Boolean(own) && (await this.passedOver(await this.reachedWhen(write.at, own.fn, own.k, uses.property), caller, uses));
   }
 
-  // Whether `write` is made only where the member `name` is already there, so it gives the member to no init that
-  // is made without it.
+  // Whether `write` is made only where the member `name` is already there.
   async asksFor(write, name) {
     return this.asking(write.at, `asks ${name}`, false, () => this.readAsksFor(write, name));
   }
 
   async readAsksFor(write, name) {
-    if (write.needs?.includes(name)) return true;
+    return Boolean(write.needs?.includes(name)) || (await this.needsOf(write)).includes(name);
+  }
+
+  // The members that the conditions above `write` ask for: of the object it is made on, and of the init of the client
+  // in whose function it stands.
+  async needsOf(write) {
     this.everyClientInit ||= [...new Set(this.clientByDecl.values())].flatMap((spec) => this.clientInits(spec));
     const own = this.everyClientInit.find(({ fn }) => isWithin(write.at, fn));
-    return Boolean(own) && (await this.reachedWhen(write.at, own.fn, own.k, "method")).needs.includes(name);
+    const reached = own ? (await this.reachedWhen(write.at, own.fn, own.k, "method")).needs : [];
+    return [...(write.needs || []), ...reached];
   }
 
   // The one guard of the questions about an init, which the reads of its writes and of its tests ask in turn: one that
@@ -4347,7 +4352,7 @@ class RoutesAnalyzer {
 
   // Whether the init `k` of `caller` has no member `name`, and the client gives it none.
   async lacksGiven(name, k, caller) {
-    return this.memberWrites.neverFills({ needs: [name] }, [k], caller.lacks);
+    return this.memberWrites.lacksOne([name], [k], caller.lacks);
   }
 
   // The initializer of the const `id` names; null where it names no const variable of its own.

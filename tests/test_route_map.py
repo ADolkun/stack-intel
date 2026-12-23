@@ -2549,6 +2549,42 @@ def test_a_question_that_comes_back_to_itself_is_not_decided(scan_tree, monkeypa
     assert [c["method"] for c in scan.calls if c["file"] == "frontend/use.js"] == [method]
 
 
+# What a client does before it asks `if (c.body) c.method = "POST"` about its copy `c` of the init, and the method of
+# a caller that gives no `json`, as sent with no init and with `{ method: "PUT" }`.
+BODY_MADE_FROM_AN_OPTION = {
+    "on the copy": ("if (c.json) c.body = JSON.stringify(c.json);", ("GET", "PUT")),
+    "tested on the init": ("if (init && init.json) c.body = JSON.stringify(init.json);", ("GET", "PUT")),
+    "destructured": (
+        "const { json } = c;\n  if (json !== undefined) {\n    c.body = JSON.stringify(json);\n  }",
+        ("GET", "PUT"),
+    ),
+    "the option then deleted": (
+        "if (c.json) {\n    c.body = JSON.stringify(c.json);\n    delete c.json;\n  }",
+        ("GET", "PUT"),
+    ),
+    "through another option": (
+        "if (c.data) c.json = c.data;\n  if (c.json) c.body = JSON.stringify(c.json);",
+        ("GET", "PUT"),
+    ),
+    "beside another test": ("if (c.json && !c.body) c.body = JSON.stringify(c.json);", ("GET", "PUT")),
+    "for every caller": ('c.body = "x";', ("UNKNOWN", "UNKNOWN")),
+    "from a value of the client's": ("if (window.json) c.body = window.json;", ("UNKNOWN", "UNKNOWN")),
+}
+
+
+@pytest.mark.parametrize("name", BODY_MADE_FROM_AN_OPTION)
+def test_a_write_counts_only_for_a_caller_that_meets_every_condition_above_it(scan_tree, name: str) -> None:
+    write, methods = BODY_MADE_FROM_AN_OPTION[name]
+    source = (
+        "export const api = (url, init) => {\n  const c = { ...init };\n  "
+        f'{write}\n  if (c.body) c.method = "POST";\n  return fetch(url, c);\n}};\n'
+    )
+    client = _shape_client("call", "lib/api.js", "api", url_arg=0, init_arg=1)
+    use = 'import { api } from "./lib/api.js";\napi("/a");\napi("/a", { method: "PUT" });\n'
+    scan = scan_tree({"lib/api.js": source, "use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/use.js"] == list(methods)
+
+
 # ── CLI ───────────────────────────────────────────────────────────────────
 
 

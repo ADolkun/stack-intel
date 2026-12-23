@@ -111,7 +111,7 @@ class MemberWrites {
       // No write changes a member of a literal that is frozen where it is made.
       const frozen = this.isFrozen(holder);
       for (const w of frozen ? [] : (await this.written(name)).get(holder) || []) {
-        if (spares(w) || (!via && lacks && stated !== null && (await this.neverFills(w, holders, lacks)))) continue;
+        if (spares(w) || (!via && lacks && stated !== null && (await this.lacksOne(await this.a.needsOf(w), holders, lacks)))) continue;
         if ((every || (await this.differs(w, has && !via, stated))) && (found = await hit(w))) return found;
       }
       for (const w of frozen ? [] : await this.unreadableOn(holder)) {
@@ -135,12 +135,20 @@ class MemberWrites {
     return null;
   }
 
-  // Whether the write `w` asks for a member that the object is made without and nothing gives it.
-  async neverFills(w, holders, lacks) {
-    // A write made only where the member is there already gives it to no object made without it.
-    const asking = (need) => (other) => this.a.asksFor(other, need);
-    for (const need of w.needs || []) if ((await lacks(need)) && !(await this.findWrite(holders, need, { except: asking(need) }))) return true;
+  // Whether an object made without one of `needs` stays so: no write that can be made on it gives the member.
+  async lacksOne(needs, holders, lacks) {
+    for (const need of needs) {
+      const except = (write) => this.unmade(write, need, holders, lacks);
+      if ((await lacks(need)) && !(await this.findWrite(holders, need, { except }))) return true;
+    }
     return false;
+  }
+
+  // Whether `write` gives member `name` to no object that is made without it: it takes the member away, or stands
+  // where the member is there already or another one is that such an object never has.
+  async unmade(write, name, holders, lacks) {
+    if (this.removes(write.at) || (await this.a.asksFor(write, name))) return true;
+    return this.a.asking(write.at, "unmade", false, async () => this.lacksOne(await this.a.needsOf(write), holders, lacks));
   }
 
   // Whether the write at `at` only takes a member away.
