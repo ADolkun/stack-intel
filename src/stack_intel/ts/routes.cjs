@@ -2749,6 +2749,7 @@ class RoutesAnalyzer {
       return;
     }
     if (await this.ownRequestOfClient(node, spec, verb)) return;
+    if (await this.passesOnReplacedFetch(node, spec)) return;
     if (await this.readAtForwardedSites(node, spec, verb, src)) return;
     if (spec.kind === "instance") await this.instanceCall(node, spec, verb, src);
     else await this.clientCall(node, spec, src);
@@ -2806,6 +2807,23 @@ class RoutesAnalyzer {
     const holder = d && ts.isBindingElement(d) && !d.initializer && ts.isObjectBindingPattern(d.parent) ? d.parent.parent : null;
     if (!holder || !this.isConstDeclaration(holder) || !holder.initializer) return false;
     return nameText(ts, d.propertyName || d.name) === "fetch" && (await this.isGlobalObject(holder.initializer));
+  }
+
+  // `window.fetch = (input, init) => original(input, init)`: what a replacement of the global `fetch` passes its own
+  // parameter to is the replaced client's own request, whose URLs are read where `fetch` is called.
+  async passesOnReplacedFetch(call, spec) {
+    const ts = this.ts;
+    const global = this.globalClients.get("fetch");
+    if (!global || (spec !== global && spec !== this.calledFetches.get(global))) return false;
+    let url = call.arguments[spec.urlArg];
+    if (url && ts.isSpreadElement(url)) url = url.expression;
+    url = url && unwrap(ts, url);
+    const decl = url && ts.isIdentifier(url) ? (await this.declsOf(url))[0] : null;
+    if (!decl || !ts.isParameter(decl)) return false;
+    const c = parentThroughTransparent(ts, decl.parent);
+    const to = c && ts.isBinaryExpression(c.parent) && c.parent.right === c.node ? unwrap(ts, c.parent.left) : null;
+    if (!to || !(ts.isPropertyAccessExpression(to) || ts.isElementAccessExpression(to))) return false;
+    return this.memberNameNode(to)?.text === "fetch" && (await this.isGlobalObject(to.expression));
   }
 
   // The names that may be `fetch`, by syntax alone, so only a call of one is asked about: what a declaration takes from

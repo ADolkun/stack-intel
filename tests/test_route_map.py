@@ -1875,6 +1875,11 @@ REACHED_FETCH = {
     'const { fetch: send } = window; send("/api/x");': [("GET", "/api/x")],
     'held("/api/x");': [("GET", "/api/x")],
     'window.fetch("https://example.com/x");': [],
+    # A replacement of the global passes its own parameters on; what it requests besides is a call.
+    "const raw = window.fetch; window.fetch = (input: string, init?: object) => raw(input, init);": [],
+    "const raw = fetch; globalThis.fetch = function (input: string) { return raw.call(this, input); };": [],
+    "const raw = fetch; self.fetch = (...args: [string]) => raw(...args);": [],
+    'const raw = fetch; window.fetch = (input: string) => { raw("/api/x"); return raw(input); };': [("GET", "/api/x")],
     'useSWR("/api/x", fetch);': [],
     "createClient({ fetch });": [],
     'const env = { ASSETS: { fetch: (url: string) => url } }; env.ASSETS.fetch("/api/x");': [],
