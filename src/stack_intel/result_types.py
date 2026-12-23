@@ -572,6 +572,7 @@ class RoutesUnresolvedJson(TypedDict):
     text: str
     written: NotRequired[RoutesWriteJson]
     base_path: NotRequired[str]  # base_path_missing: the value to add, where all of it is known
+    paths_differ: NotRequired[bool]  # base_path_missing: the client's ways put different paths, so none fits
 
 
 class RoutesLimitationJson(TypedDict):
@@ -638,6 +639,7 @@ class RoutesResponse(TypedDict):
     unresolved: list[RoutesUnresolvedJson]
     limitations: list[RoutesLimitationJson]
     missing_client_modules: list[str]
+    client_names: list[str]
     files_failed: list[RoutesFileFailedJson | RoutesParseFailedJson]
     config_reads: RoutesConfigReadsJson | None
     timings_ms: dict[str, int]

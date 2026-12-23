@@ -2177,6 +2177,47 @@ def test_init_writes_an_unnamed_default_export_as_the_default_client(
     assert routes["diagnostics"] == []
 
 
+# Two modules' clients that go by one name, and how each is imported and configured.
+SAME_NAMED = {
+    "unnamed-defaults": ("export default ", "default", "import {} from"),
+    "one-export-name": ("export const api = ", "api", "import {{ api as {} }} from"),
+}
+
+
+@pytest.mark.parametrize("files", [("a", "b"), ("b", "a")], ids=["listed", "reversed"])
+@pytest.mark.parametrize("name", SAME_NAMED)
+def test_init_writes_clients_of_two_modules_that_go_by_one_name(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str], name: str, files: tuple[str, str]
+) -> None:
+    export, exported, imports = SAME_NAMED[name]
+    first, second = (f"src/{each}.ts" for each in files)
+    sources = {
+        first: f"{export}(path: string, init?: RequestInit) => fetch(`/api${{path}}`, init);\n",
+        second: f"{export}(path: string) => fetch(`/api${{path}}`);\n",
+        "src/main.ts": (
+            f'{imports.format("items")} "./{files[0]}";\n{imports.format("users")} "./{files[1]}";\n'
+            'export const a = () => items("/items");\nexport const b = () => users("/users");\n'
+        ),
+    }
+    repo = package_backend(with_toolchain / "repo", **frontend_files("frontend", **sources))
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
+    assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
+    text = (repo / CONFIG_REL).read_text(encoding="utf-8")
+    for module in (first, second):
+        assert f'module = "frontend/{module}"\nexport = "{exported}"\nbase_path = "/api"\n' in text
+    out = capsys.readouterr().out
+    assert cli.main(["dump", "routes", "--json", "--repo-root", str(repo)]) == 0
+    routes = json.loads(capsys.readouterr().out)
+    matched = sorted((m["frontend"]["path"], m["frontend"]["client"], m["confidence"]) for m in routes["matches"])
+    assert matched == [
+        ("/api/items", f"{exported} (frontend/{first})", "exact"),
+        ("/api/users", f"{exported} (frontend/{second})", "exact"),
+    ]
+    assert routes["diagnostics"] == []
+    assert f"{exported} (frontend/src/a.ts), {exported} (frontend/src/b.ts)" in flat(out)
+
+
 ITEMS_CLIENT = """\
 export class ItemsClient {
   private readonly fetchImpl: typeof fetch;

@@ -124,6 +124,12 @@ def _unresolved_message(rel: str, item: dict, why: str, reason: str) -> str:
     if reason == "client_not_resolved":
         # Not a failure: the callee's name matches a client and nothing proves otherwise.
         return f"{where}: could not resolve callee {item.get('client')}: {why} ({reason}): {text}"
+    if reason == "base_path_missing" and item.get("paths_differ"):
+        return (
+            f"{where}: {item.get('client')}: the client puts different paths before its URL, so no one base_path "
+            "fits all of its requests, and its calls are listed without them: give each path a client of its own, "
+            f'or set `base_path = ""` to have the calls read as given ({reason})'
+        )
     if reason == "base_path_missing":
         value = item.get("base_path")
         add = f"base_path = {json.dumps(value)}" if value else "base_path with the whole path"
@@ -190,6 +196,8 @@ class FrontendScan:
     files_scanned: int
     typescript_version: str | None
     timings_ms: dict[str, int] = field(default_factory=dict)
+    # The name each configured client goes by in ``calls``, in the config's order.
+    client_names: tuple[str, ...] = ()
     # None when the helper could not record them (no host filesystem API).
     config_reads: ConfigReads | None = None
     # Asked for by ``init`` alone (``propose_wrappers``).
@@ -483,6 +491,7 @@ def _scan_from_response(
         calls=calls,
         # A line may read a client several times, each read reporting the same thing.
         problems=list(dict.fromkeys(problems)),
+        client_names=tuple(response.get("client_names", [])),
         files_scanned=len(scanned),
         typescript_version=response.get("typescript_version"),
         timings_ms=dict(response.get("timings_ms") or {}),

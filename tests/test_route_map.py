@@ -2782,6 +2782,44 @@ def test_only_a_base_path_that_is_not_set_is_asked_for(scan_tree, kind: ClientKi
     assert [f'add base_path = "/v1", {OR_STRIPPED}' in m for m in said] == ([True] if base_path is None else [])
 
 
+_V1_SENDER = '(u) => fetch("/v1" + u)'
+# The ways CommonJS exports a client `api`.
+COMMONJS_CLIENTS = {
+    "exports": f"exports.api = {_V1_SENDER};",
+    "exports-function": 'exports.api = function (u) {\n  return fetch("/v1" + u);\n};',
+    "module-exports-member": f"module.exports.api = {_V1_SENDER};",
+    "exports-twice-named": f"exports.other = exports.api = {_V1_SENDER};",
+    "exports-wrapped": f"const memo = (f) => f;\nexports.api = memo({_V1_SENDER});",
+    "literal": f"module.exports = {{ api: {_V1_SENDER} }};",
+    "literal-method": 'module.exports = {\n  api(u) {\n    return fetch("/v1" + u);\n  },\n};',
+    "literal-shorthand": f"const api = {_V1_SENDER};\nmodule.exports = {{ api }};",
+    "literal-renamed": f"const send = {_V1_SENDER};\nmodule.exports = {{ api: send }};",
+    "literal-wrapped": f"const memo = (f) => f;\nmodule.exports = {{ api: memo({_V1_SENDER}) }};",
+}
+COMMONJS_USES = {
+    "destructured": 'const { api } = require("./lib/api.js");\napi("/a");\n',
+    "member": 'const lib = require("./lib/api.js");\nlib.api("/a");\n',
+    "imported": 'import { api } from "./lib/api.js";\napi("/a");\n',
+}
+
+
+@pytest.mark.parametrize("base_path", [None, "/v1"], ids=["no-base_path", "base_path-set"])
+@pytest.mark.parametrize("use", COMMONJS_USES)
+@pytest.mark.parametrize("name", COMMONJS_CLIENTS)
+def test_a_commonjs_client_is_read_and_asked_for_its_base_path(
+    scan_tree, name: str, use: str, base_path: str | None
+) -> None:
+    client = _shape_client("call", "lib/api.js", "api", url_arg=0, base_path=base_path)
+    tree = {"lib/api.js": COMMONJS_CLIENTS[name] + "\n", "use.js": COMMONJS_USES[use]}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    rows = [render(u) for c in scan.calls if c["file"] == "frontend/use.js" for u in c["urls"]]
+    assert rows == [f"{base_path or ''}/a"], scan.problems
+    assert _asked(scan.problems) == ({} if base_path else {"api": "/v1"})
+    # The request the client makes is read where the client is called, not as a call of its own.
+    if base_path:
+        assert [c["file"] for c in scan.calls] == ["frontend/use.js"]
+
+
 _AXIOS = 'import axios from "axios";\n'
 # What the clients of `lib/api.js` send their URLs through: the clients configured, and the `base_path` each is asked
 # for, "?" where no value is named. A client left out of the second map is asked for nothing.
@@ -2885,15 +2923,33 @@ PATHS_UNDER = {
         'export const base = (u) => fetch(globalThis.MOCK ? "/mock" + u : u);\n'
         'export const api = (u) => base("/admin" + u);',
         ("base", "api"),
-        {"api": "?"},
+        {"api": "differ"},
     ),
     "a helper under it that chooses its path": (
         'const send = (u) => fetch(globalThis.MOCK ? "/mock" + u : u);\nexport const api = (u) => send("/admin" + u);',
         ("api",),
-        {"api": "?"},
+        {"api": "differ"},
     ),
     "a path before both ways": (
         'export const api = (u) => (globalThis.MOCK ? fetch("/mock" + u) : fetch("/v1" + u));',
+        ("api",),
+        {"api": "differ"},
+    ),
+    "two clients under it that add different paths": (
+        'export const admin = (u) => fetch("/admin" + u);\nexport const plain = (u) => fetch("/api" + u);\n'
+        "export const api = (u) => (globalThis.ADMIN ? admin(u) : plain(u));",
+        ("admin", "plain", "api"),
+        {"admin": "/admin", "plain": "/api", "api": "differ"},
+    ),
+    "a path before different paths": (
+        'const send = (u) => (globalThis.ADMIN ? fetch("/admin" + u) : fetch("/api" + u));\n'
+        'export const api = (u) => send("/v1" + u);',
+        ("api",),
+        {"api": "differ"},
+    ),
+    "one path and one that cannot be read": (
+        _AXIOS + "const http = axios.create({ baseURL: globalThis.API });\n"
+        'export const api = (u) => (globalThis.ADMIN ? http.get("/admin" + u) : fetch("/api" + u));',
         ("api",),
         {"api": "?"},
     ),
@@ -2921,17 +2977,28 @@ PATHS_UNDER = {
 }
 
 
+# The end of the message where no one `base_path` fits.
+NONE_FITS = 'give each path a client of its own, or set `base_path = ""` to have the calls read as given'
+
+
 def _asked(problems) -> dict[str, str]:
-    """The ``base_path`` each client is asked for, "?" where the message names no value."""
+    """The ``base_path`` each client is asked for, "?" where the message names no value, "differ" where it says that
+    no one value fits."""
     found = {}
     for problem in problems:
         if "(base_path_missing)" not in problem.message:
             continue
         client = problem.message.split(": ")[1]
+        assert client not in found
+        if problem.message.endswith(f"{NONE_FITS} (base_path_missing)"):
+            assert (
+                "puts different paths before its URL, so no one base_path fits all of its requests" in problem.message
+            )
+            found[client] = "differ"
+            continue
         assert problem.message.endswith(f", {OR_STRIPPED}")
         named = re.search(r'add base_path = "([^"]*)", ', problem.message)
         assert named or "add base_path with the whole path, " in problem.message
-        assert client not in found
         found[client] = named.group(1) if named else "?"
     return found
 
@@ -3049,7 +3116,9 @@ def test_a_held_fetch_is_a_clients_request_whether_or_not_fetch_is_configured(
 
 
 @pytest.mark.parametrize("fetch", [True, False], ids=["fetch-configured", "fetch-not"])
-@pytest.mark.parametrize("name", [n for n, case in PATHS_UNDER.items() if "?" not in case[2].values() and case[2]])
+@pytest.mark.parametrize(
+    "name", [n for n, case in PATHS_UNDER.items() if case[2] and not {"?", "differ"} & set(case[2].values())]
+)
 def test_the_base_paths_named_are_the_ones_the_rows_need(scan_tree, name: str, fetch: bool) -> None:
     source, clients, asked = PATHS_UNDER[name]
     specs = [_under_client(c, base_path=asked[c]) if c in asked else _under_client(c) for c in clients]
@@ -3082,6 +3151,49 @@ def test_a_client_under_that_two_clients_name_has_the_base_path_one_of_them_sets
     under = [_under_client("zed", base_path="/api"), _under_client("base")][::order]
     scan = scan_tree(*_layered(source, [*under, _under_client("api")], True))
     assert _asked(scan.problems) == {"api": "/api/admin"}
+
+
+_OVER = 'export const api = (u) => http.get("/v1" + u);\n'
+_BASED = '.create({ baseURL: "/api" });\n'
+# What gives the axios instance `http` under the client `api`.
+INSTANCES_UNDER = {
+    "a default import": {"lib/api.js": f"{_AXIOS}const http = axios{_BASED}"},
+    "a namespace import": {"lib/api.js": f'import * as axios from "axios";\nconst http = axios{_BASED}'},
+    "a namespace's default": {"lib/api.js": f'import * as ns from "axios";\nconst http = ns.default{_BASED}'},
+    "a require": {"lib/api.js": f'const http = require("axios"){_BASED}'},
+    "a require's default": {"lib/api.js": f'const http = require("axios").default{_BASED}'},
+    "a default held in a const": {"lib/api.js": f'const axios = require("axios").default;\nconst http = axios{_BASED}'},
+    "a default destructured": {
+        "lib/api.js": f'const {{ default: axios }} = require("axios");\nconst http = axios{_BASED}'
+    },
+    "one made from it": {
+        "lib/api.js": f"{_AXIOS}const base = axios{_BASED}const http = base.create({{ timeout: 1 }});\n"
+    },
+    "an exports member": {
+        "lib/http.js": f'exports.http = require("axios"){_BASED}',
+        "lib/api.js": 'import { http } from "./http.js";\n',
+    },
+    "a default export": {
+        "lib/http.js": f"{_AXIOS}export default axios{_BASED}",
+        "lib/api.js": 'import http from "./http.js";\n',
+    },
+    "a whole module.exports": {
+        "lib/http.js": f'module.exports = require("axios"){_BASED}',
+        "lib/api.js": 'const http = require("./http.js");\n',
+    },
+}
+
+
+@pytest.mark.parametrize("name", INSTANCES_UNDER)
+def test_the_base_url_of_an_instance_is_read_however_it_was_made(scan_tree, name: str) -> None:
+    files = INSTANCES_UNDER[name]
+    tree = files | {
+        "lib/api.js": files["lib/api.js"] + _OVER,
+        "use.js": 'import { api } from "./lib/api.js";\napi("/a");\n',
+    }
+    tree |= {"package.json": '{"dependencies":{"axios":"1"}}\n'}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, _under_client("api"))))
+    assert _asked(scan.problems) == {"api": "/api/v1"}
 
 
 def test_the_default_frontend_walk_covers_only_git_visible_files(tmp_path: Path, typescript_toolchain) -> None:
@@ -7706,16 +7818,19 @@ def test_a_function_of_its_own_under_a_clients_name_is_no_client(scan_tree, expo
     assert _rows_and_reported_lines(scan) == ([], [])
 
 
-def test_a_function_written_in_a_clients_own_module_may_be_the_client(scan_tree) -> None:
-    spec = ClientSpec(kind="call", module="frontend/lib/own.js", export="requestJson", url_arg=0)
+@pytest.mark.parametrize(
+    ("export", "reported"), [("requestJson", ([2], [])), ("other", ([], [2]))], ids=["configured", "another-name"]
+)
+def test_a_function_written_in_a_clients_own_module_may_be_the_client(scan_tree, export: str, reported) -> None:
+    spec = ClientSpec(kind="call", module="frontend/lib/own.js", export=export, url_arg=0)
     use = 'const c = require("../lib/own.js");\nexport const f = () => c.requestJson("/api/x");\n'
     tree = {
         "lib/request-json.js": ALIAS_REQUEST_JSON,
-        "lib/own.js": "module.exports = { requestJson: (u) => fetch(u) };\n",
+        "lib/own.js": "module.exports = { requestJson: (u) => fetch(u), other: (u) => fetch(u) };\n",
         "app/use.js": use,
     }
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=(*ALIAS_CLIENTS, spec)))
-    assert _rows_and_reported_lines(scan) == ([], [2])
+    assert _rows_and_reported_lines(scan) == reported
 
 
 def test_a_write_to_a_property_of_the_client_leaves_the_row(scan_tree) -> None:
@@ -10635,6 +10750,16 @@ PACKAGE_MADE = {
         {"lib/http.js": 'const axios = require("axios");\nconst api = axios.create();\nmodule.exports = { api };\n'},
     ),
     "exports-member": ("api", {"lib/http.js": 'exports.api = require("axios").create();\n'}),
+    "required-default": ("api", {"lib/http.js": 'exports.api = require("axios").default.create();\n'}),
+    "required-default-held": (
+        "api",
+        {"lib/http.js": 'const axios = require("axios").default;\nexport const api = axios.create();\n'},
+    ),
+    "namespace": ("api", {"lib/http.js": 'import * as axios from "axios";\nexport const api = axios.create();\n'}),
+    "namespace-default": (
+        "api",
+        {"lib/http.js": 'import * as ky from "ky";\nexport const api = ky.default.extend({});\n'},
+    ),
 }
 
 
@@ -10780,3 +10905,87 @@ def test_a_request_member_taken_from_a_required_instance_is_reported(scan_tree, 
     assert not scan.calls
     messages = [p.message for p in scan.problems]
     assert len(messages) == said and all(f"({NOT_CALLED})" in m for m in messages), scan.problems
+
+
+_SEND = "export const api = (u) => fetch(u);\n"
+_BARREL = 'export { api } from "./api.js";\n'
+_API = _shape_client("call", "lib/api.js", "api", url_arg=0)
+_INDEX = replace(_API, module="frontend/lib/index.js")
+_OTHER = replace(_API, module="frontend/lib/other.js")
+_TWO_NAMES = "const send = (u) => fetch(u);\nexport { send as zed, send as api };\n"
+_ZED = replace(_API, export="zed", base_path="/zed")
+_METHOD = _shape_client("method", "lib/api.js", "Api", member="request", url_arg=0)
+_AXIOS_PACKAGE = ClientSpec(kind="instance", package="axios", export="default", base_path="/a")
+_GLOBAL = ClientSpec(kind="global", name="send", url_arg=0)
+# Entries that a config may list in either order: the files, the entries, the calls, and each call's client and URL.
+ENTRIES = {
+    "one function through its module and a barrel": (
+        {"lib/api.js": _SEND, "lib/index.js": _BARREL},
+        (_API, _INDEX),
+        'import { api } from "./lib/index.js";\napi("/a");\n',
+        [("api", "/a")],
+    ),
+    "a base_path on the second of them": (
+        {"lib/api.js": _SEND, "lib/index.js": _BARREL},
+        (_API, replace(_INDEX, base_path="/v1")),
+        'import { api } from "./lib/index.js";\napi("/a");\n',
+        [("api", "/a")],
+    ),
+    "two functions": (
+        {"lib/api.js": _SEND, "lib/other.js": _SEND},
+        (_API, _OTHER),
+        'import { api as a } from "./lib/api.js";\nimport { api as b } from "./lib/other.js";\na("/a");\nb("/b");\n',
+        [("api (frontend/lib/api.js)", "/a"), ("api (frontend/lib/other.js)", "/b")],
+    ),
+    "two functions, one through a barrel too": (
+        {"lib/api.js": _SEND, "lib/index.js": _BARREL, "lib/other.js": _SEND},
+        (_API, _INDEX, _OTHER),
+        'import { api as a } from "./lib/index.js";\nimport { api as b } from "./lib/other.js";\na("/a");\nb("/b");\n',
+        [("api (frontend/lib/api.js)", "/a"), ("api (frontend/lib/other.js)", "/b")],
+    ),
+    "a module that does not declare one": (
+        {"lib/api.js": _SEND, "lib/other.js": "export const b = 1;\n"},
+        (_API, _OTHER),
+        'import { api } from "./lib/api.js";\napi("/a");\n',
+        [("api", "/a")],
+    ),
+    "two names for one function": (
+        {"lib/api.js": _TWO_NAMES},
+        (_ZED, replace(_API, base_path="/api")),
+        'import { zed } from "./lib/api.js";\nzed("/a");\n',
+        [("api", "/api/a")],
+    ),
+    "a method through a barrel": (
+        {
+            "lib/api.js": "export class Api {\n  request(u) {\n    return fetch(u);\n  }\n}\nexport const api = new Api();\n",
+            "lib/index.js": 'export { Api } from "./api.js";\n',
+        },
+        (_METHOD, replace(_METHOD, module="frontend/lib/index.js", base_path="/v1")),
+        'import { api } from "./lib/api.js";\napi.request("/a");\n',
+        [("Api.request", "/a")],
+    ),
+    "a package written twice": (
+        {"package.json": '{"dependencies":{"axios":"1"}}\n'},
+        (replace(_AXIOS_PACKAGE, base_path="/z"), _AXIOS_PACKAGE),
+        'import axios from "axios";\naxios.get("/x");\n',
+        [("axios", "/a/x")],
+    ),
+    "a global written twice": (
+        {},
+        (replace(_GLOBAL, base_path="/z"), replace(_GLOBAL, base_path="/a")),
+        'send("/x");\n',
+        [("send", "/a/x")],
+    ),
+}
+
+
+@pytest.mark.parametrize("name", ENTRIES)
+def test_the_order_of_the_config_decides_nothing(scan_tree, name: str) -> None:
+    files, clients, use, rows = ENTRIES[name]
+    listed, turned = (
+        scan_tree(files | {"use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, *clients[::order])))
+        for order in (1, -1)
+    )
+    assert sorted((c["client"], render(c["urls"][0])) for c in listed.calls if c["file"] == "frontend/use.js") == rows
+    assert turned.calls == listed.calls
+    assert [p.message for p in turned.problems] == [p.message for p in listed.problems]

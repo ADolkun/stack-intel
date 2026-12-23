@@ -306,6 +306,8 @@ async function run(ts, request) {
       unresolved: analyzer.unresolved,
       limitations: analyzer.limitations,
       missing_client_modules: analyzer.missingClientModules,
+      // The name each entry of `clients` goes by, in the request's order.
+      client_names: analyzer.req.clients.map((spec) => spec.label),
       ...(proposal === null ? {} : { wrappers: proposal.wrappers, refused_wrappers: proposal.refused, unproven_patches: proposal.unproven_patches }),
       files_failed: failures,
       config_reads: configReads,
@@ -431,18 +433,18 @@ class RoutesAnalyzer {
 
   // A `call` or `method` client that puts a path before its URL, and whose config sets no `base_path`, has rows without
   // that path: said once, at the client. The rows stay as the config reads them. The path is named where all of it is
-  // known, what every client and helper under the client adds included.
+  // known, what every client and helper under the client adds included, and where its ways put different paths, that
+  // no one `base_path` fits.
   async reportMissingBasePaths() {
     const said = new Set(); // functions
-    // Two configs may name one function: it is said for the first by name, in whichever order they are listed.
-    for (const [decl, spec] of [...this.configured].sort(byLabel)) {
+    for (const [decl, spec] of this.configured) {
       if ((spec.kind !== "call" && spec.kind !== "method") || spec.baseGiven) continue;
       const fn = this.clientFunction(decl);
       if (!fn || !this.ts.bodyOf(fn) || said.has(fn)) continue;
       const sent = await this.guardedAt(decl, () => this.pathOfClient(spec, new Map()));
       if (!sent?.adds) continue;
       said.add(fn);
-      const named = sent.path === null ? {} : { base_path: sent.path };
+      const named = sent.differ ? { paths_differ: true } : sent.path === null ? {} : { base_path: sent.path };
       this.addUnresolved(this.sourceOf(decl), decl.name || decl, spec.label, "base_path_missing", null, named);
     }
   }
@@ -454,8 +456,8 @@ class RoutesAnalyzer {
   // The `base_path` set for what the client `spec` names, under any of its names; null where none is.
   setBasePath(spec) {
     const decls = new Set(this.declarationsOf(spec));
-    const set = this.configured.filter(([decl, each]) => decls.has(decl) && each.baseGiven).sort(byLabel);
-    if (set.length > 0) return set[0][1].basePath;
+    const set = this.configured.find(([decl, each]) => decls.has(decl) && each.baseGiven);
+    if (set) return set[1].basePath;
     return spec.baseGiven ? spec.basePath : null;
   }
 
@@ -561,28 +563,18 @@ class RoutesAnalyzer {
     return everyWay(ways) || PATH_NOT_KNOWN;
   }
 
-  // What axios puts before the URL of a request of `expr`, which is axios itself or what its `create` made, also
-  // through the consts and default exports that hold it; null where it is neither.
-  async axiosPath(expr, met = new Set()) {
-    const ts = this.ts;
-    const e = unwrap(ts, expr);
-    if (met.has(e)) return null;
-    met.add(e);
-    if (ts.isIdentifier(e)) {
-      const own = await this.rawDeclOf(e);
-      const taken = own && this.packageTaken(own);
-      if (taken?.from === "axios" && taken.exported === "default") return this.axiosDefaultPath();
-      const d = (await this.declsOf(e))[0];
-      if (!d) return null;
-      if (ts.isExportAssignment(d)) return this.axiosPath(d.expression, met);
-      return this.isConstDeclaration(d) && ts.isIdentifier(d.name) && d.initializer ? this.axiosPath(d.initializer, met) : null;
+  // What axios puts before the URL of a request of `expr`, which is axios itself or what its `create` made; null where
+  // it is neither.
+  async axiosPath(expr) {
+    const origin = await this.instanceOrigin(expr);
+    if (origin?.from !== "axios") return null;
+    let path = this.axiosDefaultPath();
+    for (const call of origin.made) {
+      if (unwrap(this.ts, call.expression).name.text !== "create") return null;
+      const [options] = call.arguments;
+      if (options && (await this.maySetBaseUrl(options))) path = await this.createdPath(options);
     }
-    const callee = ts.isCallExpression(e) ? unwrap(ts, e.expression) : null;
-    if (!callee || !ts.isPropertyAccessExpression(callee) || callee.name.text !== "create") return null;
-    const from = await this.axiosPath(callee.expression, met);
-    if (!from) return null;
-    const [options] = e.arguments;
-    return options && (await this.maySetBaseUrl(options)) ? this.createdPath(options) : from;
+    return path;
   }
 
   // axios, and what `create` makes with no `baseURL`, take the URL as it is, unless the program writes a `baseURL`.
@@ -830,11 +822,32 @@ class RoutesAnalyzer {
     return shared;
   }
 
+  // Wherever two entries could answer, the first by `byEntry` does: the order the config lists them in decides nothing.
   async resolveClients() {
-    for (const spec of this.req.clients) {
-      if (spec.kind === "global") this.globalClients.set(spec.label, spec);
-      else if (spec.package !== null) this.packageClients.push(spec);
+    const entries = [...this.req.clients].sort(byEntry);
+    for (const spec of entries) {
+      if (spec.kind === "global") {
+        if (!this.globalClients.has(spec.label)) this.globalClients.set(spec.label, spec);
+      } else if (spec.package !== null) this.packageClients.push(spec);
       else await this.guardedAt(await this.moduleFile(spec.module), () => this.resolveClient(spec));
+    }
+    this.nameClients(entries);
+  }
+
+  // A client goes by its `label`. Where two different functions have one, each is named with its module, the first of
+  // the modules that configure it; entries for one declaration keep one name.
+  nameClients(entries) {
+    const named = new Map(); // label -> what has it (a declaration, or an entry of no module) -> its module
+    const found = [];
+    for (const spec of entries) {
+      const what = spec.module === null ? spec : this.declarationsOf(spec)[0];
+      if (!what) continue; // its module does not declare it
+      const holders = named.get(spec.label) || named.set(spec.label, new Map()).get(spec.label);
+      if (!holders.has(what)) holders.set(what, spec.module);
+      found.push([spec, what, holders]);
+    }
+    for (const [spec, what, holders] of found) {
+      if (holders.size > 1 && spec.module !== null) spec.label = `${spec.label} (${holders.get(what)})`;
     }
   }
 
@@ -869,7 +882,7 @@ class RoutesAnalyzer {
     this.clientNames.add(spec.export);
     this.openClientNames.add(spec.export);
     for (const decl of await target.declarationNodes()) {
-      this.clientByDecl.set(decl, spec);
+      if (!this.clientByDecl.has(decl)) this.clientByDecl.set(decl, spec);
       this.configured.push([decl, spec]);
       const made = this.functionOfDecl(decl) ? null : await this.madeFunction(decl);
       if (made) this.madeClients.set(decl, made);
@@ -889,9 +902,7 @@ class RoutesAnalyzer {
   // or else the one the called function returns, as a maker or a function called where it is written does.
   async madeFunction(decl) {
     const ts = this.ts;
-    let value = null;
-    if (ts.isExportAssignment(decl)) value = decl.expression;
-    else if (ts.isPropertyAssignment(decl) || this.isConstDeclaration(decl)) value = decl.initializer;
+    const value = this.instanceValue(decl);
     const call = value && unwrap(ts, value);
     // `export default (url, init) => …`
     if (call && (ts.isArrowFunction(call) || ts.isFunctionExpression(call))) return { fn: call, args: new Map() };
@@ -953,7 +964,7 @@ class RoutesAnalyzer {
       this.privateHosts.set(spec.member, [...hosts, ...classes]);
     } else this.openClientNames.add(spec.member);
     for (const m of members) {
-      this.clientByDecl.set(m, spec);
+      if (!this.clientByDecl.has(m)) this.clientByDecl.set(m, spec);
       this.configured.push([m, spec]);
     }
   }
@@ -1009,7 +1020,21 @@ class RoutesAnalyzer {
       }
       if (nameNode) return (await this.checker.getSymbolAtLocation(nameNode)) || null;
     }
-    return null;
+    return this.literalExport(sf, name);
+  }
+
+  // The member `name` of the file's `module.exports = {…}`, which the checker lists no export for. One that only names
+  // something is that, as `export { send as api }` is.
+  async literalExport(sf, name) {
+    const ts = this.ts;
+    const literal = this.fileFacts(sf).wholeExports.at(-1);
+    if (!literal || !ts.isObjectLiteralExpression(literal)) return null;
+    const property = literal.properties.findLast((p) => p.name && nameText(ts, p.name) === name);
+    if (!property) return null;
+    const value = ts.isPropertyAssignment(property) ? unwrap(ts, property.initializer) : property;
+    if (ts.isShorthandPropertyAssignment(value)) return this.resolveAlias(await this.checker.getShorthandAssignmentValueSymbol(value));
+    if (ts.isIdentifier(value)) return this.resolveAlias(await this.checker.getSymbolAtLocation(value));
+    return (await this.checker.getSymbolAtLocation(property.name)) || null;
   }
 
   async resolveBuilders() {
@@ -3900,7 +3925,7 @@ class RoutesAnalyzer {
   async isPackageInstance(spec) {
     if (spec.package !== null) return URL_FIRST_PACKAGES.has(spec.package);
     const decls = [...this.clientByDecl].filter(([, each]) => each === spec).map(([decl]) => decl);
-    for (const decl of decls) if (!(await this.isFromPackage(this.instanceValue(decl)))) return false;
+    for (const decl of decls) if (!URL_FIRST_PACKAGES.has((await this.instanceOrigin(this.instanceValue(decl)))?.from)) return false;
     return decls.length > 0;
   }
 
@@ -3913,22 +3938,33 @@ class RoutesAnalyzer {
     return this.givenAt(decl)?.[1] ?? null;
   }
 
-  async isFromPackage(expr, met = new Set()) {
+  // What made the instance `expr` holds: { from, made }, the package and the `create` and `extend` calls on its
+  // default export, the first one first; null where no package did. Followed through the names that import or require
+  // it and the consts and exports that hold it.
+  async instanceOrigin(expr, met = new Set()) {
     const ts = this.ts;
     const e = expr && unwrap(ts, expr);
-    if (!e || met.has(e)) return false;
+    if (!e || met.has(e)) return null;
     met.add(e);
     if (ts.isCallExpression(e)) {
-      if (this.requiredModule(e) !== null) return URL_FIRST_PACKAGES.has(this.requiredModule(e));
+      const loaded = this.requiredModule(e);
+      if (loaded !== null) return { from: loaded, made: [] };
       const callee = unwrap(ts, e.expression);
-      return ts.isPropertyAccessExpression(callee) && ["create", "extend"].includes(callee.name.text) && (await this.isFromPackage(callee.expression, met));
+      if (!ts.isPropertyAccessExpression(callee) || !["create", "extend"].includes(callee.name.text)) return null;
+      const origin = await this.instanceOrigin(callee.expression, met);
+      return origin && { from: origin.from, made: [...origin.made, e] };
     }
-    if (!ts.isIdentifier(e)) return false;
-    const own = await this.checker.getSymbolAtLocation(e);
-    const imported = own && this.packageTaken((await own.declarationNodes())[0]);
-    if (imported && URL_FIRST_PACKAGES.has(imported.from)) return imported.exported === "default";
+    // `require("m").default`, and the `default` of a namespace
+    if (ts.isPropertyAccessExpression(e) && e.name.text === "default") {
+      const origin = await this.instanceOrigin(e.expression, met);
+      return origin?.made.length === 0 ? origin : null;
+    }
+    if (!ts.isIdentifier(e)) return null;
+    const own = await this.rawDeclOf(e);
+    const taken = own && this.packageTaken(own);
+    if (taken && URL_FIRST_PACKAGES.has(taken.from)) return ["default", "*"].includes(taken.exported) ? { from: taken.from, made: [] } : null;
     const decl = (await this.declsOf(e))[0];
-    return Boolean(decl) && (await this.isFromPackage(this.instanceValue(decl), met));
+    return decl ? this.instanceOrigin(this.instanceValue(decl), met) : null;
   }
 
   // An instance as a `call` client reads it, for that form; its rows stay an instance's.
@@ -4499,14 +4535,15 @@ class RoutesAnalyzer {
     return (taken && this.packageClients.find((spec) => spec.package === taken.from && spec.export === taken.exported)) || null;
   }
 
-  // { from, exported } where a declaration imports or requires a name of a module; else null.
+  // { from, exported } where a declaration imports or requires a name of a module, "*" its namespace; else null.
   packageTaken(decl) {
     const ts = this.ts;
     if (!decl) return null;
-    if (ts.isImportClause(decl) || ts.isImportSpecifier(decl)) {
+    if (ts.isImportClause(decl) || ts.isImportSpecifier(decl) || ts.isNamespaceImport(decl)) {
       let owner = decl.parent;
       while (owner && !ts.isImportDeclaration(owner)) owner = owner.parent;
-      return owner && { from: owner.moduleSpecifier.text, exported: ts.isImportClause(decl) ? "default" : nameText(ts, decl.propertyName || decl.name) };
+      const exported = ts.isImportClause(decl) ? "default" : ts.isNamespaceImport(decl) ? "*" : nameText(ts, decl.propertyName || decl.name);
+      return owner && { from: owner.moduleSpecifier.text, exported };
     }
     const holder = ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) ? decl.parent.parent : decl;
     const init = ts.isVariableDeclaration(holder) && holder.initializer ? unwrap(ts, holder.initializer) : null;
@@ -10502,23 +10539,26 @@ function pathsThrough(under, prefixes) {
   const ways = [];
   for (const prefix of prefixes) {
     if (prefix === null) ways.push(PATH_NOT_KNOWN);
-    else if (under !== OPEN) ways.push({ adds: prefix !== "" || under.adds, path: under.path === null ? null : under.path + prefix });
+    else if (under !== OPEN) ways.push({ adds: prefix !== "" || under.adds, path: under.path === null ? null : under.path + prefix, differ: under.differ });
     else if (prefix !== "") ways.push({ adds: true, path: null });
   }
   return ways;
 }
 
-// One answer for every way a URL is sent: the path where they all put the same one. Null where there is no way.
+// One answer for every way a URL is sent: the path where they all put the same one, and whether two are known to put
+// different ones, here or further on. Null where there is no way.
 function everyWay(ways) {
   if (ways.length === 0) return null;
   const [{ path }] = ways;
-  return { adds: ways.every((way) => way.adds), path: ways.every((way) => way.path === path) ? path : null };
+  const differ = ways.some((way) => way.differ) || new Set(ways.map((way) => way.path).filter((each) => each !== null)).size > 1;
+  return { adds: ways.every((way) => way.adds), path: !differ && ways.every((way) => way.path === path) ? path : null, differ };
 }
 
-// [declaration, spec] pairs by the spec's name, then its URL argument.
-function byLabel([, a], [, b]) {
-  if (a.label !== b.label) return a.label < b.label ? -1 : 1;
-  return (a.urlArg ?? 0) - (b.urlArg ?? 0);
+// Client entries by name, then module, then whatever else they say.
+function byEntry(a, b) {
+  const [x, y] = [a, b].map((spec) => [spec.label, spec.module ?? "", JSON.stringify(spec)]);
+  const at = x.findIndex((part, i) => part !== y[i]);
+  return at < 0 ? 0 : x[at] < y[at] ? -1 : 1;
 }
 
 // The held values of the branches of one choice: IS_FETCH where each is, MAY_FETCH where one is.
