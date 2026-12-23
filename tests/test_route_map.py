@@ -3848,6 +3848,158 @@ def test_a_wrapper_without_base_path_is_listed_and_fails_no_file(scan_tree, name
 
 # A client keeps the init of a GET and makes anything else a PATCH: what stands before the function, the test of
 # `method`, and whether it is read.
+# What a destructuring assignment in a client takes: the body of `api(url, o = {})`, and the methods of a call that
+# names none and of one that names `POST`.
+_KEPT, _CHANGED, _DROPPED = ("GET", "POST"), ("UNKNOWN", "UNKNOWN"), ("GET", "UNKNOWN")
+_DEFAULTED = ("UNKNOWN", "POST")
+_PUT = "{ ...o, method: 'PUT' }"
+PATTERN_ASSIGNED = {
+    "shorthand": ("let method, body; ({ method, body } = o); return fetch(url, { method, body });", _KEPT),
+    "renamed": ("let m; ({ method: m } = o); return fetch(url, { method: m });", _KEPT),
+    "quoted-key": ("let m; ({ 'method': m } = o); return fetch(url, { method: m });", _KEPT),
+    "default": ("let method; ({ method = 'PUT' } = o); return fetch(url, { method });", _DEFAULTED),
+    "renamed-default": ("let m; ({ method: m = 'PUT' } = o); return fetch(url, { method: m });", _DEFAULTED),
+    "rest": ("let headers, rest; ({ headers, ...rest } = o); return fetch(url, rest);", _KEPT),
+    "rest-takes-method": ("let method, rest; ({ method, ...rest } = o); return fetch(url, rest);", _DROPPED),
+    "rest-and-method": ("let method, rest; ({ method, ...rest } = o); return fetch(url, { ...rest, method });", _KEPT),
+    "in-a-block": ("{ let method; ({ method } = o); return fetch(url, { method }); }", _KEPT),
+    # Not all the variable is given, or not on every call before it is read.
+    "under-a-condition": ("let method; if (globalThis.x) ({ method } = o); return fetch(url, { method });", _CHANGED),
+    "twice": (
+        "let method; ({ method } = o); ({ method } = { method: 'PUT' }); return fetch(url, { method });",
+        _CHANGED,
+    ),
+    "with-a-value": ("let method = 'PUT'; ({ method } = o); return fetch(url, { method });", _CHANGED),
+    "read-before": ("let method; const r = fetch(url, { method }); ({ method } = o); return r;", _CHANGED),
+    "a-var": ("var method; ({ method } = o); return fetch(url, { method });", _KEPT),
+    "a-var-of-a-branch": (
+        "if (globalThis.x) { var method; ({ method } = o); } return fetch(url, { method });",
+        _CHANGED,
+    ),
+    "nested": ("let method; ({ init: { method } } = { init: o }); return fetch(url, { method });", _CHANGED),
+    "a-written-method": ("let method; [method] = ['PUT']; return fetch(url, { method });", _CHANGED),
+    # A pattern whose source is written out gives each name its value there.
+    "array": ("let init; [init] = [o]; return fetch(url, init);", _KEPT),
+    "array-second": ("let u, init; [u, init] = [url, o]; return fetch(u, init);", _KEPT),
+    "object-member": ("let init; ({ init } = { init: o }); return fetch(url, init);", _KEPT),
+    "array-forced": (f"let init; [init] = [{_PUT}]; return fetch(url, init);", _CHANGED),
+    "array-second-forced": (f"let a, init; [a, init] = [o, {_PUT}]; return fetch(url, init);", _CHANGED),
+    "object-forced": (f"let init; ({{ init }} = {{ init: {_PUT} }}); return fetch(url, init);", _CHANGED),
+    "object-renamed-forced": (f"let i; ({{ init: i }} = {{ init: {_PUT} }}); return fetch(url, i);", _CHANGED),
+    "nested-forced": (f"let init; ({{ a: [init] }} = {{ a: [{_PUT}] }}); return fetch(url, init);", _CHANGED),
+    "parameter-forced": (f"[o] = [{_PUT}]; return fetch(url, o);", _CHANGED),
+    "a-new-init": ("let init; [init] = [{ method: 'PUT' }]; return fetch(url, init);", _CHANGED),
+    "a-new-init-beside-another": (
+        "let a, init; [a, init] = [o, { method: 'PUT' }]; return fetch(url, init);",
+        _CHANGED,
+    ),
+}
+
+
+@pytest.mark.parametrize(("body", "methods"), PATTERN_ASSIGNED.values(), ids=PATTERN_ASSIGNED)
+def test_what_a_pattern_assigns_in_a_client_is_read_as_a_declaration_is(scan_tree, body: str, methods) -> None:
+    tree = {
+        "lib/api.js": f"export function api(url, o = {{}}) {{ {body} }}\n",
+        "app/use.js": "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { method: 'POST' });\n",
+    }
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert _methods_by_path(scan) == dict(zip(("/a", "/b"), methods, strict=True))
+
+
+# A `...rest` of an object the client builds from its init's members holds what that object holds, under the writes made
+# on the rest: the body of `api(url, init = {})`, and the methods of four calls, `{ body }` with no method, no init,
+# `GET` with a body and `PUT`.
+_BUILT = "const built = { method: init.method, headers: init.headers, body: init.body }; "
+_TAKE = "const { skipAuth, ...rest } = built; "
+_IF_BODY = "if (rest.body && !rest.method) rest.method = 'POST'; "
+_SEND = "return fetch(url, rest);"
+_POSTED = ("UNKNOWN", "GET", "GET", "PUT")
+_AS_GIVEN = ("GET", "GET", "GET", "PUT")
+_UNREAD = ("UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN")
+REST_OF_BUILT = {
+    "a-write-under-a-test": (
+        _BUILT + _TAKE + "if (!skipAuth) rest.headers = { ...rest.headers, a: '1' }; " + _IF_BODY + _SEND,
+        _POSTED,
+    ),
+    "a-write": (_BUILT + _TAKE + "rest.method = 'POST'; " + _SEND, _UNREAD),
+    "a-logical-assignment": (_BUILT + _TAKE + "rest.method ||= 'POST'; " + _SEND, ("UNKNOWN", "UNKNOWN", "GET", "PUT")),
+    "a-delete": (_BUILT + _TAKE + "delete rest.method; " + _SEND, ("GET", "GET", "GET", "UNKNOWN")),
+    "nothing-written": (_BUILT + _TAKE + _SEND, _AS_GIVEN),
+    "a-rest-of-a-rest": (
+        _BUILT + "const { a, ...one } = built; const { b, ...rest } = one; " + _IF_BODY + _SEND,
+        _POSTED,
+    ),
+    "a-let-rest": (_BUILT + "let { skipAuth, ...rest } = built; " + _IF_BODY + _SEND, _POSTED),
+    "a-let-rest-of-the-init": ("let { skipAuth, ...rest } = init; " + _IF_BODY + _SEND, _POSTED),
+    "an-assigned-rest": (_BUILT + "let skipAuth, rest; ({ skipAuth, ...rest } = built); " + _IF_BODY + _SEND, _POSTED),
+    "members-taken-first": (
+        "const { method, body } = init; const built = { method, body }; " + _TAKE + _IF_BODY + _SEND,
+        _POSTED,
+    ),
+    "members-assigned-first": (
+        "let method, body; ({ method, body } = init); const built = { method, body }; " + _TAKE + _IF_BODY + _SEND,
+        _POSTED,
+    ),
+    "a-test-of-the-built-object": (
+        _BUILT + _TAKE + "if (built.body && !built.method) rest.method = 'POST'; " + _SEND,
+        _POSTED,
+    ),
+    "no-rest": (_BUILT + "if (built.body && !built.method) built.method = 'POST'; return fetch(url, built);", _POSTED),
+    "the-method-taken-out": (
+        _BUILT + "const { method, ...rest } = built; " + _SEND,
+        ("GET", "GET", "GET", "UNKNOWN"),
+    ),
+    "a-method-of-its-own": ("const { a, ...rest } = { method: 'PUT', a: 1 }; " + _SEND, ("UNKNOWN",) * 3 + ("PUT",)),
+    # A member that is written is not what the literal gave it.
+    "the-body-written": (_BUILT + _TAKE + "rest.body = 'y'; " + _IF_BODY + _SEND, ("UNKNOWN", "UNKNOWN", "GET", "PUT")),
+}
+
+
+@pytest.mark.parametrize(("body", "methods"), REST_OF_BUILT.values(), ids=REST_OF_BUILT)
+def test_a_rest_of_a_built_object_is_read_with_its_writes(scan_tree, body: str, methods) -> None:
+    calls = ("'/body', { body: 'x' }", "'/none'", "'/get', { method: 'GET', body: 'x' }", "'/put', { method: 'PUT' }")
+    use = "import { api } from '../lib/api.js';\n" + "".join(f"api({c});\n" for c in calls)
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    tree = {"lib/api.js": f"export function api(url, init = {{}}) {{ {body} }}\n", "app/use.js": use}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert _methods_by_path(scan) == dict(zip(("/body", "/none", "/get", "/put"), methods, strict=True))
+
+
+# A request with a query added to the client's URL is the client's own, so the init it is made with counts: the body of
+# `api(url, init = {})`, and the methods of `api('/a')` and `api('/b', { method: 'POST' })`.
+_GIVEN = ("GET", "POST")
+_CHANGED = ("UNKNOWN", "UNKNOWN")
+QUERY_ADDED = {
+    "a-concatenation": ("return fetch(url + '?v=1', { method: 'PUT' });", _CHANGED),
+    "a-template": (
+        "const q = new URLSearchParams().toString(); return fetch(`${url}?${q}`, { method: 'PUT' });",
+        _CHANGED,
+    ),
+    "a-const": ("const full = url + '?v=1'; return fetch(full, { method: 'PUT' });", _CHANGED),
+    "a-fragment": ("return fetch(url + '#top', { method: 'PUT' });", _CHANGED),
+    "a-choice-of-the-url-and-a-query": ("return fetch(init.q ? url + '?v=1' : url, { method: 'PUT' });", _CHANGED),
+    "an-object-built-from-the-init": (
+        "const built = { method: init.method }; if (!built.method) built.method = 'PUT'; return fetch(url + '?v', built);",
+        ("UNKNOWN", "POST"),
+    ),
+    "a-head-beside": ("fetch(url + '?v=1', { method: 'HEAD' }); return fetch(url, init);", _GIVEN),
+    # Another path, or one that may be: not the client's URL.
+    "a-segment": ("fetch(url + '/log', { method: 'PUT' }); return fetch(url, init);", _GIVEN),
+    "a-suffix-nobody-reads": ("fetch(url + window.suffix, { method: 'PUT' }); return fetch(url, init);", _GIVEN),
+    "a-choice-of-another-path": ("fetch(init.q ? url : '/log', { method: 'PUT' }); return fetch(url, init);", _GIVEN),
+}
+
+
+@pytest.mark.parametrize(("body", "methods"), QUERY_ADDED.values(), ids=QUERY_ADDED)
+def test_a_request_with_an_added_query_is_the_clients_own(scan_tree, body: str, methods) -> None:
+    use = "import { api } from '../lib/api.js';\napi('/a');\napi('/b', { method: 'POST' });\n"
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    tree = {"lib/api.js": f"export function api(url, init = {{}}) {{ {body} }}\n", "app/use.js": use}
+    found = _methods_by_path(scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client))))
+    assert (found["/a"], found["/b"]) == methods
+
+
 METHOD_AGAINST_A_CONSTANT = {
     "a const object": ('const Method = { GET: "GET" };\n', "method === Method.GET", True),
     "a frozen object": ('const Method = Object.freeze({ GET: "GET" });\n', "method === Method.GET", True),

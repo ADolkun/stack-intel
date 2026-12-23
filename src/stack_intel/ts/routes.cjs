@@ -5532,20 +5532,23 @@ class RoutesAnalyzer {
     return this.newInit(call, known, arg, k, property);
   }
 
-  // Whether a call requests the URL the client `spec` is given, after its base path or a prefix no text gives.
+  // Whether a call requests the URL the client `spec` is given, after its base path or a prefix no text gives, with at
+  // most a query added.
   async requestsOwnUrl(call, known, k, spec) {
     const url = await this.requestUrl(call, known.spec, known.verb);
     if (!url) return false;
     const ctx = this.newContext({ propFlow: false, record: false });
     ctx.destructuredParams = true;
     const variants = await this.evalExpr(url.expr, url.env, ctx, 0);
-    if (variants.length !== 1) return false;
-    const parts = compress(variants[0].parts);
-    const last = parts[parts.length - 1];
     const param = spec.kind === "call" || spec.kind === "method" ? k.parent.parameters[spec.urlArg] : k;
-    if (!last || !last.param || last.param !== param || (last.propPath || []).join(".") !== this.urlPath(spec, param)) return false;
-    const text = parts.slice(0, -1).map((part) => part.text || "").join("");
-    return text === "" || (known.spec.basePath || "") + text === spec.basePath;
+    const own = (variant) => {
+      const parts = compress(variant.parts);
+      const at = parts.findIndex((part) => part.param && part.param === param && (part.propPath || []).join(".") === this.urlPath(spec, param));
+      if (at < 0 || (at < parts.length - 1 && !addsNoPath(parts[at + 1]))) return false;
+      const text = parts.slice(0, at).map((part) => part.text || "").join("");
+      return text === "" || (known.spec.basePath || "") + text === spec.basePath;
+    };
+    return variants.length > 0 && variants.every(own);
   }
 
   // initCopy of a request made with an init that is no copy of `k`: the method it names for every caller, the
@@ -5657,6 +5660,8 @@ class RoutesAnalyzer {
     }
     if (ts.isIdentifier(e)) {
       const d = (await this.declsOf(await this.handedOn(e)))[0];
+      const rest = d && (await this.restTaken(d, e, names.property));
+      if (rest?.holder?.initializer) return this.restInit(d, rest, k, names, depth);
       return d && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) ? this.localInit(d, k, names, depth) : null;
     }
     if (!ts.isCallExpression(e)) return null;
@@ -5671,6 +5676,16 @@ class RoutesAnalyzer {
     return null;
   }
 
+  // writtenInit of the `...rest` `d` of an object that is no copy of the init, `{ holder, takes }` as restOf answers:
+  // what that object holds, less the method the pattern takes, under the writes made on the rest.
+  async restInit(d, { holder, takes }, k, names, depth) {
+    if (this.tooDeep(depth) || this.outOfInitSteps()) return null;
+    const made = await this.writtenInit(holder.initializer, k, names, depth + 1);
+    if (!made) return null;
+    const sets = takes ? [{ ...this.setAt(takes, null, false), dropped: true }] : made.sets;
+    return this.underOwnWrites({ holders: [...made.holders, d], sets }, d, k, names);
+  }
+
   // writtenInit of the variable `d`: its initializer, and the writes of the method made on that object, or, when it is
   // assigned again, any value assigned to it. null when one of them cannot be read, and for a write under a key that
   // cannot be.
@@ -5681,11 +5696,11 @@ class RoutesAnalyzer {
 
   async readLocalInit(d, k, names, depth) {
     const ts = this.ts;
-    const sf = d.getSourceFile();
     const assigned = await this.assignmentsOf(d);
     if (assigned.length > 0) {
       const out = { holders: [], sets: [] };
-      for (const { at, value } of [...(d.initializer ? [{ at: d, value: d.initializer }] : []), ...assigned]) {
+      for (const { at, value: plain, pattern } of [...(d.initializer ? [{ at: d, value: d.initializer }] : []), ...assigned]) {
+        const value = pattern ? this.assignedElement(at) : plain;
         const made = value && (await this.writtenInit(value, k, names, this.handedLinks(value, depth)));
         if (!made) return null;
         const reached = this.within(made, await this.reachedWhen(at, k.parent, k, names.property));
@@ -5698,9 +5713,15 @@ class RoutesAnalyzer {
     const made = await this.writtenInit(d.initializer, k, names, this.handedLinks(d.initializer, depth));
     const literal = unwrap(ts, d.initializer);
     if (!made || !ts.isObjectLiteralExpression(literal)) return made;
+    return this.underOwnWrites(made, literal, k, names);
+  }
+
+  // What `made` of the object `object`, a literal or a rest, becomes under the writes of the method on that object.
+  // null for a write under a key that cannot be read.
+  async underOwnWrites(made, object, k, names) {
     const writes = [];
-    for (const w of this.fileFacts(sf).memberWrites) {
-      if ((w.member !== null && w.member !== names.named) || !(await this.memberWrites.holdersOf(w.object)).includes(literal)) continue;
+    for (const w of this.fileFacts(object.getSourceFile()).memberWrites) {
+      if ((w.member !== null && w.member !== names.named) || !(await this.memberWrites.holdersOf(w.object)).includes(object)) continue;
       if (w.member === null && !(await this.writeMayName(w.at, names.named))) continue;
       // What a key that cannot be read removes is one member or another; what it writes may be anything.
       if (w.member === null && !this.memberWrites.removes(w.at)) return null;
@@ -5708,7 +5729,7 @@ class RoutesAnalyzer {
     }
     // With no write of its own the literal stays a holder, and `findWrite` reads the writes of what it is handed to.
     if (writes.length === 0) return made;
-    made.holders = made.holders.filter((holder) => holder !== literal);
+    made.holders = made.holders.filter((holder) => holder !== object);
     for (const w of writes) w.own = await this.writtenMethodKept(w);
     made.sets = await this.overwritten(made.sets, writes, k, names.property);
     return made;
@@ -5891,11 +5912,14 @@ class RoutesAnalyzer {
     const name = await this.memberReadBy(e);
     const taken = name === null || name === property ? undefined : await this.givenMethod(e, k, name);
     if (taken !== undefined) {
+      // A destructured member that is assigned again is another value.
       const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
-      if (d && (await this.assignmentsOf(d)).length > 0) return null;
+      if (d && ts.isBindingElement(d) && (await this.assignmentsOf(d)).length > 0) return null;
       if (!(await this.lacksGiven(name, k, caller, e))) return null;
       return taken ? seen(taken) : undefined;
     }
+    const copied = ts.isPropertyAccessExpression(e) ? await this.copiedMember(e) : null;
+    if (copied) return seen(copied);
     if (ts.isStringLiteralLike(e)) return e.text;
     if (ts.isPropertyAccessExpression(e)) {
       const key = await this.constantKey(e);
@@ -5922,11 +5946,34 @@ class RoutesAnalyzer {
     return value === null ? null : value[callee.name.text]();
   }
 
+  // What the object `access` reads was made to hold there, as `init.body` for `rest.body`: `access` of a literal that
+  // spells its members, through consts and `...rest`s, where nothing writes that member; else null.
+  async copiedMember(access) {
+    const ts = this.ts;
+    const name = access.name.text;
+    const holders = [];
+    let object = unwrap(ts, access.expression);
+    while (ts.isIdentifier(object) && holders.length < MAX_COPY_HOPS) {
+      const d = (await this.declsOf(object))[0];
+      const rest = d && (await this.restTaken(d, object, name));
+      const from = rest?.holder && !rest.takes ? rest.holder : d && this.isConstDeclaration(d) && ts.isIdentifier(d.name) ? d : null;
+      if (!from?.initializer) return null;
+      holders.push(d);
+      object = unwrap(ts, from.initializer);
+    }
+    // A spread, or a key nobody can read, may give the member again.
+    if (!ts.isObjectLiteralExpression(object) || object.properties.some((p) => !p.name || nameText(ts, p.name) === null)) return null;
+    const prop = object.properties.findLast((p) => nameText(ts, p.name) === name);
+    if (!prop || (await this.memberWrites.findWrite([...holders, object], name))) return null;
+    return ts.isPropertyAssignment(prop) ? prop.initializer : ts.isShorthandPropertyAssignment(prop) ? prop.name : null;
+  }
+
   // The member that `e` reads, as a property access or an element of a binding pattern; null for anything else.
   async memberReadBy(e) {
     const ts = this.ts;
     if (ts.isPropertyAccessExpression(e)) return e.name.text;
     const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
+    if (d && ts.isVariableDeclaration(d)) return (await this.takenByAssignment(d, e))?.key ?? null;
     return d && ts.isBindingElement(d) ? nameText(ts, d.propertyName || d.name) : null;
   }
 
@@ -6364,17 +6411,21 @@ class RoutesAnalyzer {
       const c = parentThroughTransparent(ts, id);
       const n = c && c.parent;
       const assigns = n && ts.isBinaryExpression(n) && n.left === c.node && [K.EqualsToken, K.BarBarEqualsToken, K.QuestionQuestionEqualsToken, K.AmpersandAmpersandEqualsToken].includes(n.operatorToken.kind);
-      if (!assigns) continue;
+      // `[init] = [{ ...o }]` gives it a value as `init = { ...o }` does.
+      const source = assigns ? null : this.patternSource(id);
+      const value = assigns ? n.right : source && this.assignedElement(id);
+      if (!value) continue;
+      const assignment = assigns ? n : source.parent;
       if (this.outOfInitSteps()) break;
-      const links = this.handedLinks(n.right, depth);
-      const made = await this.initCopy(n.right, k, property, links, seen);
-      const sets = (made || (await this.otherInit(n.right, k, property, links, seen))).sets;
+      const links = this.handedLinks(value, depth);
+      const made = await this.initCopy(value, k, property, links, seen);
+      const sets = (made || (await this.otherInit(value, k, property, links, seen))).sets;
       // `init = init || {…}` is what a caller that gives no init gets, as an assignment under `if (!init)` is.
-      const where = this.fillOf(id).fill ? { absent: true, fill: false, needs: [] } : await this.reachedWhen(n, k.parent, k, property);
+      const where = this.fillOf(id).fill ? { absent: true, fill: false, needs: [] } : await this.reachedWhen(assignment, k.parent, k, property);
       out.sets.push(...this.within({ holders: [], sets }, where).sets);
       if (!made) continue;
       out.copies = true;
-      out.always ||= k.parent !== d && (await this.runsWhenGiven(n, d, k));
+      out.always ||= k.parent !== d && (await this.runsWhenGiven(assignment, d, k));
       out.holders.push(...made.holders);
     }
     return out;
@@ -6627,8 +6678,8 @@ class RoutesAnalyzer {
     if (ts.isIdentifier(e)) {
       const d = (await this.declsOf(await this.handedOn(e)))[0];
       if (d === k) return same();
-      const rest = d && this.restOf(d, property);
-      if (rest) {
+      const rest = d && (await this.restTaken(d, e, property));
+      if (rest?.holder) {
         const made = rest.holder === k ? same() : rest.holder.initializer && (await this.initCopy(rest.holder.initializer, k, property, depth + 1, seen));
         if (!made) return null;
         made.holders.push(d);
@@ -6866,7 +6917,9 @@ class RoutesAnalyzer {
     const given = (x) => this.givenMethod(x, k, property);
     const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
     const variable = d && (ts.isVariableDeclaration(d) || ts.isBindingElement(d)) && ts.isIdentifier(d.name);
-    const writes = variable ? await this.assignmentsOf(d) : [];
+    // A variable one pattern assignment gives the caller's method is read as a destructured one is.
+    const taken = variable && ts.isVariableDeclaration(d) && (await given(e)) !== undefined;
+    const writes = variable && !taken ? await this.assignmentsOf(d) : [];
     if (writes.length > 0) {
       // A destructured `method` starts as the caller's.
       let initial = [this.droppedAt(d)];
@@ -6938,6 +6991,57 @@ class RoutesAnalyzer {
     return null;
   }
 
+  // The declaration `const { … } = from` that is all the variable `d`, read at `use`, is given: one destructuring
+  // assignment of an object pattern, on every run of the block that declares it, before `use`. { from, key, fallback }
+  // for a property, { holder, takes } as restOf answers for a `...rest`; else null.
+  async takenByAssignment(d, use, property = "method") {
+    const ts = this.ts;
+    if (!ts.isVariableDeclaration(d) || d.initializer) return null;
+    const writes = await this.assignmentsOf(d);
+    if (writes.length !== 1 || !writes[0].pattern) return null;
+    const id = writes[0].at;
+    let element = id.parent;
+    // `{ a: b = 1 }`
+    const fallback = ts.isBinaryExpression(element) && element.left === id ? element.right : null;
+    if (fallback) element = element.parent;
+    const pattern = element.parent;
+    const assignment = pattern.parent;
+    if (!ts.isObjectLiteralExpression(pattern) || !ts.isBinaryExpression(assignment) || assignment.left !== pattern) return null;
+    const statement = ts.isParenthesizedExpression(assignment.parent) ? assignment.parent.parent : assignment.parent;
+    if (!ts.isExpressionStatement(statement) || statement.parent !== d.parent.parent.parent || use.pos < statement.end) return null;
+    // A `var` of a block that may not run is read after it too.
+    if (!(d.parent.flags & ts.NodeFlags.Let) && !ts.isFunctionLike(statement.parent.parent)) return null;
+    const from = unwrap(ts, assignment.right);
+    if (ts.isSpreadAssignment(element)) {
+      const takes = pattern.properties.find((x) => x !== element && [null, property].includes(x.name ? nameText(ts, x.name) : null));
+      return { holder: { initializer: from }, takes: takes || null };
+    }
+    return { from, key: nameText(ts, element.name), fallback: fallback || element.objectAssignmentInitializer || null };
+  }
+
+  // What a destructuring assignment gives the target `node` where its source is written out, as the `{…}` of
+  // `[a] = [{…}]` and `({ a } = { a: {…} })`; else null.
+  assignedElement(node) {
+    const ts = this.ts;
+    const up = node.parent;
+    const source = (pattern) => {
+      const assignment = pattern.parent;
+      const value = ts.isBinaryExpression(assignment) && assignment.left === pattern ? assignment.right : this.assignedElement(pattern);
+      return value && unwrap(ts, value);
+    };
+    if (ts.isArrayLiteralExpression(up)) {
+      const from = source(up);
+      const at = up.elements.indexOf(node);
+      return from && ts.isArrayLiteralExpression(from) && !from.elements.slice(0, at + 1).some((x) => ts.isSpreadElement(x)) ? from.elements[at] || null : null;
+    }
+    const keyed = (ts.isPropertyAssignment(up) && up.initializer === node) || ts.isShorthandPropertyAssignment(up);
+    const from = keyed ? source(up.parent) : null;
+    if (!from || !ts.isObjectLiteralExpression(from) || from.properties.some((x) => ts.isSpreadAssignment(x))) return null;
+    const held = from.properties.findLast((x) => nameText(ts, x.name) === nameText(ts, up.name));
+    if (!held) return null;
+    return ts.isPropertyAssignment(held) ? held.initializer : ts.isShorthandPropertyAssignment(held) ? held.name : null;
+  }
+
   // What the sets `initial` of a method become under its later `writes` ({ at, value, fill, own }). A write that keeps
   // the caller's method, made whenever the caller names one, leaves `initial` to the callers that name none.
   async overwritten(initial, writes, k, property, depth = 0) {
@@ -6976,13 +7080,20 @@ class RoutesAnalyzer {
 
   // { holder, takes } of a `...rest` element of an object pattern: the parameter or variable the pattern takes apart,
   // and the element that takes `property` out of the rest, or has a key that cannot be read, if any. Else null.
-  restOf(element, property = "method") {
+  restOf(element, property = "method", unassigned = false) {
     const ts = this.ts;
     if (!ts.isBindingElement(element) || !element.dotDotDotToken || !ts.isObjectBindingPattern(element.parent)) return null;
     const holder = element.parent.parent;
-    if (!ts.isParameter(holder) && !(ts.isVariableDeclaration(holder) && this.isConstDeclaration(holder))) return null;
+    if (!ts.isParameter(holder) && !(ts.isVariableDeclaration(holder) && (unassigned || this.isConstDeclaration(holder)))) return null;
     const takes = element.parent.elements.find((x) => x !== element && [null, property].includes(nameText(ts, x.propertyName || x.name)));
     return { holder, takes: takes || null };
+  }
+
+  // restOf the variable `d` that `use` reads, also for a `let` rest that nothing assigns again, and for the rest one
+  // pattern assignment takes.
+  async restTaken(d, use, property) {
+    if (!this.ts.isBindingElement(d)) return this.takenByAssignment(d, use, property);
+    return this.restOf(d, property, (await this.assignmentsOf(d)).length === 0);
   }
 
   // What the init parameter `k` gives `e` as its method: null for `init.method`, the default of the element for a
@@ -6998,6 +7109,10 @@ class RoutesAnalyzer {
       return this.calleeName(e)?.text === property && (await mayHold(e.expression)) ? null : undefined;
     }
     const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
+    if (d && ts.isVariableDeclaration(d)) {
+      const taken = await this.takenByAssignment(d, e);
+      return taken?.key === property && (await mayHold(taken.from)) ? taken.fallback : undefined;
+    }
     if (!d || !ts.isBindingElement(d) || d.dotDotDotToken || !ts.isObjectBindingPattern(d.parent)) return undefined;
     if (nameText(ts, d.propertyName || d.name) !== property) return undefined;
     const from = d.parent.parent;
@@ -11067,6 +11182,11 @@ function distinct(variants) {
 
 function isWithin(node, outer) {
   return node.getSourceFile() === outer.getSourceFile() && node.pos >= outer.pos && node.end <= outer.end;
+}
+
+// Whether a part of a URL that stands after another one only adds a query or a fragment to it.
+function addsNoPath(part) {
+  return /^[?#&]/.test(part?.text ?? "");
 }
 
 function startsWithPath(parts) {
