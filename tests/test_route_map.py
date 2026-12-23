@@ -9089,7 +9089,7 @@ CHANGED_CLIENTS = {
 def test_a_changed_client_says_what_changes_it(scan_tree, tree: dict[str, str], cause: str, where: str) -> None:
     tree = {
         "lib/requestJson.js": _client_of("  return fetch(url, init);"),
-        "lib/http.js": "export const http = {};\n",
+        "lib/http.js": "export const http = { get: (url) => fetch(url) };\n",
     } | tree
     http = ClientSpec(kind="instance", module="frontend/lib/http.js", export="http", base_path="")
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, _call_client("requestJson"), http)))
@@ -9695,3 +9695,84 @@ def test_an_instance_of_the_program_is_not_read_as_url_and_config(scan_tree, mod
     assert not [c for c in scan.calls if c["file"] == "frontend/app/use.js"]
     said = [(p.line, "options_not_object" in p.message) for p in scan.problems if p.file == "frontend/app/use.js"]
     assert said == [(2, True), (3, True)], scan.problems
+
+
+_GET = "(u) => fetch(u)"
+_POST = '(u, b) => fetch(u, { method: "POST", body: b })'
+_BOTH = f"api.get = {_GET};\napi.post = {_POST};\n"
+_LOOP = "api[m] = (u) => fetch(u, { method: m.toUpperCase() });"
+# Members the object is made without and the program writes in one place: that write defines them.
+ASSIGNED_MEMBERS = {
+    "object": f"export const api = {{}};\n{_BOTH}",
+    "beside-a-declared-member": f'export const api = {{ base: "/x" }};\n{_BOTH}',
+    "function": f"export function api() {{}}\n{_BOTH}",
+    "arrow": f"export const api = () => {{}};\n{_BOTH}",
+    "commonjs": f"const api = {{}};\n{_BOTH}module.exports = {{ api }};\n",
+    "exports-member": "exports.api = {};\n" + _BOTH.replace("api.", "exports.api."),
+    "list": f'export const api = {{}};\n["get", "post"].forEach((m) => {{\n  {_LOOP}\n}});\n',
+    "for-of": f'export const api = {{}};\nfor (const m of ["get", "post"]) {_LOOP}\n',
+    "object-assign": f"export const api = {{}};\nObject.assign(api, {{ get: {_GET}, post: {_POST} }});\n",
+    # The member holds what that write gives or nothing, and a call of nothing requests nothing.
+    "under-a-condition": f"export const api = {{}};\nif (window.on) {{\n{_BOTH}}}\n",
+    "in-a-function": f"export const api = {{}};\nexport function install() {{\n{_BOTH}}}\n",
+}
+
+
+@pytest.mark.parametrize("module", ASSIGNED_MEMBERS.values(), ids=ASSIGNED_MEMBERS)
+def test_a_member_one_write_gives_an_instance_is_not_rewritten(scan_tree, module: str) -> None:
+    scan = _instance_scan(scan_tree, "api", {"lib/http.js": module}, 'api.get("/a");\napi.post("/b", {});\n')
+    rows = [(c["method"], render(c["urls"][0])) for c in scan.calls if c["file"] == "frontend/app/use.js"]
+    assert rows == [("GET", "/a"), ("POST", "/b")], scan.problems
+    assert not [p for p in scan.problems if p.file == "frontend/app/use.js"]
+
+
+def test_a_member_one_write_gives_a_required_instance_is_not_rewritten(scan_tree) -> None:
+    tree = {
+        "lib/http.js": f"const api = {{}};\n{_BOTH}module.exports = api;\n",
+        "app/use.js": 'const api = require("../lib/http.js");\napi.get("/a");\napi.post("/b", {});\n',
+    }
+    spec = ClientSpec(kind="instance", module="frontend/lib/http.js", export="api", base_path="")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
+    rows = [(c["method"], render(c["urls"][0])) for c in scan.calls if c["file"] == "frontend/app/use.js"]
+    assert rows == [("GET", "/a"), ("POST", "/b")], scan.problems
+
+
+def test_a_member_one_write_gives_a_cast_instance_is_not_rewritten(scan_tree) -> None:
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        "lib/http.ts": "type Api = { get(u: string): unknown };\nexport const api = {} as Api;\n"
+        "api.get = (u: string) => fetch(u);\n",
+        "app/use.ts": 'import { api } from "../lib/http";\napi.get("/a");\n',
+    }
+    spec = ClientSpec(kind="instance", module="frontend/lib/http.ts", export="api", base_path="")
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC, spec)))
+    assert [(c["method"], render(c["urls"][0])) for c in scan.calls if c["file"] == "frontend/app/use.ts"] == [
+        ("GET", "/a")
+    ], scan.problems
+
+
+_FAKE = "api.get = window.fake;\n"
+# A second write, a write over a member the object is made with or may be, and a removal replace what a call reaches.
+REWRITTEN_MEMBERS = {
+    "written-twice": f"export const api = {{}};\napi.get = {_GET};\n{_FAKE}",
+    "written-then-filled": f"export const api = {{}};\napi.get = {_GET};\napi.get ||= window.fake;\n",
+    "a-loop-and-a-write": f'export const api = {{}};\nfor (const m of ["get"]) {_LOOP}\n{_FAKE}',
+    "declared": f"export const api = {{ get: {_GET} }};\n{_FAKE}",
+    "declared-getter": f"export const api = {{\n  get get() {{\n    return {_GET};\n  }},\n}};\n{_FAKE}",
+    "spread": f"const base = {{ get: {_GET} }};\nexport const api = {{ ...base }};\n{_FAKE}",
+    "computed": f"const key = window.key;\nexport const api = {{ [key]: {_GET} }};\n{_FAKE}",
+    "prototype": f"const base = {{ get: {_GET} }};\nexport const api = {{ __proto__: base }};\n{_FAKE}",
+    "package-instance": _AXIOS + f"export const api = axios.create();\n{_FAKE}",
+    "package": _AXIOS + f"export const api = axios;\n{_FAKE}",
+    "made-by-a-call": f"const make = () => window.client;\nexport const api = make();\n{_FAKE}",
+    "class-instance": f"class Api {{\n  get(u) {{\n    return fetch(u);\n  }}\n}}\nexport const api = new Api();\n{_FAKE}",
+    "removed": "export const api = {};\ndelete api.get;\n",
+}
+
+
+@pytest.mark.parametrize("module", REWRITTEN_MEMBERS.values(), ids=REWRITTEN_MEMBERS)
+def test_a_rewritten_member_of_an_instance_is_no_row(scan_tree, module: str) -> None:
+    scan = _instance_scan(scan_tree, "api", {"lib/http.js": module}, 'api.get("/a");\n')
+    assert not [c for c in scan.calls if c["file"] == "frontend/app/use.js"]
+    said = [p.message for p in scan.problems if p.file == "frontend/app/use.js"]
+    assert len(said) == 1 and "(client_not_resolved)" in said[0], scan.problems

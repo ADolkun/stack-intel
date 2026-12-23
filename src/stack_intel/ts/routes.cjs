@@ -2196,6 +2196,37 @@ class RoutesAnalyzer {
     return Boolean(await this.writeOf(object, name));
   }
 
+  // Whether one write gives the request member `name` to an instance made without it. The member then holds what that
+  // write gives or nothing, whenever and however often the write runs, and a call of nothing requests nothing.
+  async isDefinedByItsWrite(object, name) {
+    const holders = await this.memberWrites.holdersOf(object);
+    if (!holders.every((holder) => this.isMadeWithout(holder, name))) return false;
+    const writes = [];
+    await this.memberWrites.findWrite(holders, name, { every: writes });
+    return new Set(writes.map((write) => write.at)).size === 1 && !this.memberWrites.removes(writes[0].at);
+  }
+
+  // Whether what `holder` stands for is made without the request member `name`: a function, a module that does not
+  // export it, or an object literal that spells all its members and not that one.
+  isMadeWithout(holder, name) {
+    const ts = this.ts;
+    // What stands for a package, an argument or what was not read has no kind.
+    if (holder.kind === undefined) return false;
+    if (ts.isFunctionDeclaration(holder)) return true;
+    if (ts.isSourceFile(holder)) return !this.fileFacts(holder).ownWrites.some((write) => sameMember(write.member, name));
+    if (ts.isVariableDeclaration(holder)) {
+      const value = holder.initializer && unwrap(ts, holder.initializer);
+      return Boolean(value) && (ts.isArrowFunction(value) || ts.isFunctionExpression(value));
+    }
+    return (
+      ts.isObjectLiteralExpression(holder) &&
+      holder.properties.every((p) => {
+        const key = p.name ? nameText(ts, p.name) : null;
+        return key !== null && key !== name && key !== "__proto__";
+      })
+    );
+  }
+
   // The first write of member `name` of an object that gives it, or null.
   async writeOf(object, name) {
     return this.memberWrites.findWrite(await this.memberWrites.holdersOf(object), name, { has: true });
@@ -3874,7 +3905,7 @@ class RoutesAnalyzer {
     const name = await this.requestMember(e);
     if (name === null) return null;
     if (made) return { spec, object, name, based: made.based, memberNode: member };
-    const written = spec !== UNRESOLVED && name !== UNREAD_MEMBER && (await this.isRewrittenMember(e.expression, name));
+    const written = spec !== UNRESOLVED && name !== UNREAD_MEMBER && (await this.isRewrittenMember(e.expression, name)) && !(await this.isDefinedByItsWrite(e.expression, name));
     return { spec: written ? UNRESOLVED : spec, object, name };
   }
 

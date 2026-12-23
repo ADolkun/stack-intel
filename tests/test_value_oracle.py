@@ -717,6 +717,16 @@ LIBRARY = {
         "class OwnClass {\n  request(url, init) {\n"
         '    return fetch(url, { ...init, method: "POST" });\n  }\n}\nexport const ownClass = new OwnClass();\n'
     ),
+    # Instances whose members are given after they are made.
+    "lib/filled-object.js": (
+        "export const filledObject = {};\nfilledObject.get = (url) => fetch(url);\n"
+        'filledObject.post = (url, body) => fetch(url, { method: "POST", body });\n'
+    ),
+    "lib/filled-function.js": "export function filledFunction() {}\nfilledFunction.get = (url) => fetch(url);\n",
+    "lib/filled-loop.js": (
+        'export const filledLoop = {};\n["get", "delete"].forEach((verb) => {\n'
+        "  filledLoop[verb] = (url) => fetch(url, { method: verb.toUpperCase() });\n});\n"
+    ),
     "lib/patched-http.js": "export const patched = { get: (url) => fetch(url) };\n",
     "lib/download.js": "export function download(options) {\n  const { url } = options;\n  return fetch(url);\n}\n",
     "lib/send.js": "export function send(options) {\n  return fetch(options.url, { method: options.method });\n}\n",
@@ -804,6 +814,9 @@ CLIENTS = (
             ("own-post", "ownPost"),
             ("own-call", "ownCall"),
             ("own-class", "ownClass"),
+            ("filled-object", "filledObject"),
+            ("filled-function", "filledFunction"),
+            ("filled-loop", "filledLoop"),
         )
     ),
     ClientSpec(kind="instance", module="frontend/lib/marking.js", export="marking", base_path=""),
@@ -2191,11 +2204,17 @@ def _instance_shapes() -> list[Case]:
         "callable": (imported("ownCall", "own-call"), '/*call*/ownCall("/api/c", { name: "x" });'),
         "class": (imported("ownClass", "own-class"), '/*call*/ownClass.request("/api/c", { headers: {} });'),
     }
+    filled = {
+        "get": (imported("filledObject", "filled-object"), '/*call*/filledObject.get("/api/a");'),
+        "post": (imported("filledObject", "filled-object"), '/*call*/filledObject.post("/api/b", "{}");'),
+        "function": (imported("filledFunction", "filled-function"), '/*call*/filledFunction.get("/api/a");'),
+        "loop": (imported("filledLoop", "filled-loop"), '/*call*/filledLoop.delete("/api/a");'),
+    }
     made = {
         "made-url-first": (imported("ordInstance", "ordInstance"), '/*call*/ordInstance("/api/x", { method: "put" });')
     }
     return [use(f"own-instance {name}", head + body) for name, (head, body) in own.items()] + [
-        kept(f"instance-shape {name}", head + body) for name, (head, body) in made.items()
+        kept(f"instance-shape {name}", head + body) for name, (head, body) in (filled | made).items()
     ]
 
 
