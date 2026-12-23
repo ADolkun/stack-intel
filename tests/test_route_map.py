@@ -7432,6 +7432,45 @@ def test_a_written_init_object_is_unknown_in_a_typescript_file_too(scan_tree) ->
     assert [(c["line"], c["method"]) for c in scan.calls] == [(4, "UNKNOWN"), (7, "GET"), (10, "UNKNOWN")]
 
 
+# The ways an expression is written without changing its value, `{}` standing for it.
+SAME_VALUE = {
+    "parentheses": "({})",
+    "as": "{} as any",
+    "asserted": "<any>{}",
+    "satisfies": "{} satisfies unknown",
+    "non-null": "({})!",
+    "branch": "globalThis.off ? null : {}",
+    "fallback": "null ?? {}",
+    "assigned": "(globalThis.last = {})",
+}
+
+
+@pytest.mark.parametrize("spelled", SAME_VALUE.values(), ids=SAME_VALUE)
+def test_a_value_is_followed_however_it_is_wrapped(scan_tree, spelled: str) -> None:
+    """An object keeps its name, a copy its client's init, and a preflight its return, through any wrapper."""
+
+    def wrap(value: str) -> str:
+        return spelled.format(value)
+
+    force = 'const force = (o: any) => {\n  o.method = "PUT";\n};\n'
+    tree = {
+        "app/named.ts": f'export {{}};\n{force}const E = {wrap('{ method: "GET" }')};\nforce(E);\nfetch("/api/named", E);\n',
+        "lib/copy.ts": f"{force}export async function copy(url: string, init?: any) {{\n"
+        f"  const o = {wrap('{ ...init }')};\n  force(o);\n  return fetch(url, o);\n}}\n",
+        "lib/head.ts": "export async function head(url: string, init?: any) {\n"
+        f"  if (!(globalThis as any).unset) return {wrap('fetch(url, { method: "HEAD" })')};\n"
+        "  return fetch(url, init);\n}\n",
+        "app/use.ts": 'import { copy } from "../lib/copy";\nimport { head } from "../lib/head";\n'
+        'copy("/api/copy");\nhead("/api/head");\n',
+    }
+    clients = [
+        ClientSpec(kind="call", module=f"frontend/lib/{name}.ts", export=name, url_arg=0, init_arg=1)
+        for name in ("copy", "head")
+    ]
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, *clients)))
+    assert _methods_by_path(scan) == {"/api/named": "UNKNOWN", "/api/copy": "UNKNOWN", "/api/head": "UNKNOWN"}
+
+
 @pytest.mark.parametrize(("member", "method"), [("method", "UNKNOWN"), ("headers", "GET")])
 def test_an_instance_request_reads_no_method_from_a_written_config(scan_tree, member: str, method: str) -> None:
     tree = {

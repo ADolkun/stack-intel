@@ -59,6 +59,9 @@ CHANGING_CLIENTS = {
     # Copies and literals spelled another way.
     "putObjCopy": '  return fetch(url, Object.assign({}, init, { method: "PUT" }));',
     "putObjUnder": '  return fetch(url, Object.assign({ method: "PUT" }, init));',
+    "putObjBracket": '  return fetch(url, Object["assign"]({}, init, { method: "PUT" }));',
+    "putObjParens": '  return fetch(url, (Object).assign({}, init, { method: "PUT" }));',
+    "putObjBroken": '  return fetch(url, Object\n    .assign({}, init, { method: "PUT" }));',
     "putLet": '  let o = { ...init, method: "PUT" };\n  return fetch(url, o);',
     "putCopyCallee": "  const o = { ...init };\n  force(o);\n  return fetch(url, o);",
     "putSpread": '  return fetch(url, { ...init, ...{ method: "PUT" } });',
@@ -168,6 +171,21 @@ BUILT_CLIENTS = {
     # A preflight beside the request, and a client that only sends one.
     "probeCopy": '  await fetch(url, { ...init, method: "HEAD" });\n  return fetch(url, init);',
     "probeNew": '  await fetch(url, { method: "HEAD" });\n  return fetch(url, init);',
+    "probeChecked": (
+        '  const probed = await fetch(url, { method: "HEAD" });\n'
+        "  if (probed.ok === false) throw probed;\n  return fetch(url, init);"
+    ),
+    # A `HEAD` request the client returns is one its callers make.
+    "probeHeld": (
+        '  if (!globalThis.unset) {\n    const r = await fetch(url, { ...init, method: "HEAD" });\n    return r;\n  }\n'
+        "  return fetch(url, init);"
+    ),
+    "probeAssigned": (
+        '  let r;\n  if (!globalThis.unset) r = await fetch(url, { method: "HEAD" });\n'
+        "  return globalThis.unset ? null : r;"
+    )
+    + "\n  return fetch(url, init);",
+    "probeChained": '  if (!globalThis.unset) return fetch(url, { method: "HEAD" }).then((r) => r);\n  return fetch(url, init);',
     "headOnly": '  return fetch(url, { ...init, method: "HEAD" });',
 }
 # A spread of what a function or a variable of the program gives, or of nothing the analysis can read, over the caller's
@@ -227,7 +245,7 @@ ASYNC_SPREADS = ("spreadAwaited",)
 CHANGING_CLIENTS |= SPREAD_CLIENTS
 CHANGING_CLIENTS |= BUILT_CLIENTS
 # The requests beside a client's own, which no caller's row states.
-ASIDE = {"probeCopy": frozenset({"HEAD"}), "probeNew": frozenset({"HEAD"}), "optProbe": frozenset({"HEAD"})}
+ASIDE = {name: frozenset({"HEAD"}) for name in ("probeCopy", "probeNew", "probeChecked", "optProbe")}
 FORCE = 'const force = (o) => {\n  o.method = "PUT";\n};\n'
 CLIENT_HEADS = {
     "putCallee": FORCE,
@@ -252,7 +270,7 @@ CLIENT_HEADS = {
     "passRemade": "const same = (o) => ({ method: o?.method, headers: o?.headers });\n",
 }
 CLIENT_HEADS |= dict.fromkeys(SPREAD_CLIENTS, SPREAD_HEAD)
-ASYNC_CLIENTS = ("probeCopy", "probeNew", *ASYNC_SPREADS)
+ASYNC_CLIENTS = ("probeCopy", "probeNew", "probeChecked", "probeHeld", "probeAssigned", *ASYNC_SPREADS)
 CLIENT_PARAMS = {"putParam": 'url, init = { method: "PUT" }', "putParamRest": "url, { skipAuth, ...rest } = {}"}
 DECLARED_DEFAULTS = {"putDeclared": "PUT", "putDeclaredCopy": "PUT"}
 
@@ -939,6 +957,7 @@ UNCHANGED = {
             "fillIf",
             "probeCopy",
             "probeNew",
+            "probeChecked",
         ),
         ("headers", "method", "none", "body"),
     ),

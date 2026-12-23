@@ -17,6 +17,11 @@ const {
   unwrap: unwrapTypes,
   unwrapValue: unwrap,
   wrappedValue,
+  calledMember,
+  choicesOf,
+  givesValue,
+  isTransparent,
+  valuesOf,
   isFreeze,
   nameText,
   lineColumn,
@@ -2238,13 +2243,13 @@ class RoutesAnalyzer {
   // Whether nothing takes the value of `expr`.
   isDiscarded(expr) {
     const ts = this.ts;
-    const K = ts.SyntaxKind;
-    const { node, parent } = parentThroughTransparent(ts, expr);
-    if (ts.isExpressionStatement(parent)) return true;
-    const branch = ts.isConditionalExpression(parent)
-      ? parent.condition !== node
-      : ts.isBinaryExpression(parent) && [K.AmpersandAmpersandToken, K.BarBarToken, K.QuestionQuestionToken, K.CommaToken].includes(parent.operatorToken.kind);
-    return branch && this.isDiscarded(parent);
+    let node = expr;
+    // An assignment takes the value, though it passes it on.
+    const takes = (p) => ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+    while (!takes(node.parent) && givesValue(ts, node.parent, node)) node = node.parent;
+    const parent = node.parent;
+    // Nothing takes what a comma leaves on its left.
+    return ts.isExpressionStatement(parent) || (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.CommaToken && parent.left === node);
   }
 
   // Whether `id` is assigned what `module.exports` holds, leaving the two names one object: `exports = module.exports`
@@ -2311,10 +2316,9 @@ class RoutesAnalyzer {
   // The members one of OBJECT_WRITERS writes on its first argument.
   keysWrittenBy(call) {
     const ts = this.ts;
-    const callee = unwrap(ts, call.expression);
-    if (!(ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) || call.arguments.length < 2) return [];
-    const method = this.calleeName(callee)?.text;
-    if (!OBJECT_WRITERS.has(`${unwrap(ts, callee.expression).text}.${method}`)) return [];
+    const writer = call.arguments.length < 2 ? null : calledMember(ts, call);
+    if (!OBJECT_WRITERS.has(writer)) return [];
+    const method = writer.slice(writer.indexOf(".") + 1);
     if (method === "assign") return call.arguments.slice(1).flatMap((source) => this.literalKeys(source));
     if (method === "defineProperties") return this.literalKeys(call.arguments[1]);
     const key = unwrap(ts, call.arguments[1]);
@@ -2613,7 +2617,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     if (depth > MAX_COPY_HOPS) return false;
-    const values = this.memberWrites.valuesOf(e);
+    const values = valuesOf(ts, e);
     if (values.length > 1 || values[0] !== e) {
       for (const value of values) if (await this.mayBeFetch(value, depth + 1)) return true;
       return false;
@@ -3378,8 +3382,8 @@ class RoutesAnalyzer {
     return { method: "UNKNOWN", source: "unresolved" };
   }
 
-  // { method, source } of an init, or { why } or { write } when it cannot be read. An init that is a conditional, `??` or `||`
-  // is read branch by branch, and counts only when the branches agree.
+  // { method, source } of an init, or { why } or { write } when it cannot be read. An init that is a choice is read
+  // branch by branch, and counts only when the branches agree.
   async readMethod(initExpr, spec, env, depth, property = "method") {
     const ts = this.ts;
     const fallback = { method: spec.defaultMethod, source: "default" };
@@ -3388,11 +3392,12 @@ class RoutesAnalyzer {
     if (ts.isIdentifier(bare) && bare.text === "undefined") return fallback;
     const why = (reason) => ({ why: reason });
     if (depth > this.req.limits.max_eval_depth) return why("the init is nested too deeply");
-    const branches = this.initBranches(bare);
-    if (branches) {
+    const choices = choicesOf(ts, bare);
+    if (choices) {
       const found = [];
-      for (const branch of branches) {
-        const one = await this.readMethod(branch, spec, env, depth + 1, property);
+      for (const { value, falsy } of choices) {
+        // What chose against the other side of `&&` is no init.
+        const one = falsy ? fallback : await this.readMethod(value, spec, env, depth + 1, property);
         if (one.why || one.write) return one;
         found.push(one);
       }
@@ -3406,7 +3411,7 @@ class RoutesAnalyzer {
     if (ts.isIdentifier(bare)) {
       const decl = (await this.declsOf(bare))[0];
       const bound = decl && ts.isParameter(decl) ? env.get(decl) : undefined;
-      const branched = Boolean(decl) && this.isConstDeclaration(decl) && Boolean(decl.initializer) && Boolean(this.initBranches(unwrap(ts, decl.initializer)));
+      const branched = Boolean(decl) && this.isConstDeclaration(decl) && Boolean(decl.initializer) && Boolean(choicesOf(ts, unwrap(ts, decl.initializer)));
       if (bound) {
         return bound.expr ? await this.readMethod(bound.expr, spec, bound.env, depth + 1, property) : why(`init \`${bare.text}\` is not an object literal`);
       }
@@ -3578,7 +3583,7 @@ class RoutesAnalyzer {
       out.holders.push(...made.holders);
       out.sets.push(...made.sets);
     };
-    const choices = this.initChoices(e);
+    const choices = choicesOf(ts, e);
     if (choices) {
       for (const { value, when, falsy } of choices) {
         const made = falsy ? { holders: [], sets: [{ ...this.droppedAt(value, true), may: true }] } : await this.writtenInit(value, k, names, depth + 1);
@@ -3664,7 +3669,7 @@ class RoutesAnalyzer {
   // with its init.
   async isPreflight(call, made, k, spec) {
     const probes = (use) => use.sets.length === 1 && !use.sets[0].fill && PROBE_METHODS.has(use.sets[0].value);
-    if (!probes(made) || this.isReturned(call)) return false;
+    if (!probes(made) || (await this.isReturned(call))) return false;
     const fn = k.parent;
     for (const other of this.fileFacts(fn.getSourceFile()).calls) {
       if (other.pos < fn.pos || other.end > fn.end) continue;
@@ -3676,17 +3681,46 @@ class RoutesAnalyzer {
     return false;
   }
 
-  // Whether what `call` gives, awaited or one of the values of a branch, is what its function returns.
-  isReturned(call) {
+  // Whether what `call` gives is what its function returns: as it is, awaited, chosen, chained on, or through the
+  // variables it is put in.
+  async isReturned(call) {
     const ts = this.ts;
-    let node = call;
-    for (let up = node.parent; up; node = up, up = up.parent) {
-      if (ts.isReturnStatement(up)) return true;
-      if (ts.isArrowFunction(up)) return up.body === node;
-      const passes = ts.isAwaitExpression(up) || ts.isParenthesizedExpression(up) || ts.isAsExpression(up) || ts.isNonNullExpression(up) || ts.isConditionalExpression(up) || ts.isBinaryExpression(up);
-      if (!passes) return false;
+    const fn = this.enclosingFunction(call);
+    const held = new Set(); // the variables it is put in
+    const values = [call];
+    for (const value of values) {
+      for (let node = value, up = node.parent; node !== fn; node = up, up = up.parent) {
+        if (ts.isReturnStatement(up) || (up === fn && ts.isArrowFunction(fn) && fn.body === node)) return true;
+        // `.then(…)` of the response.
+        if (ts.isPropertyAccessExpression(up) && ["then", "catch", "finally"].includes(up.name.text) && ts.isCallExpression(up.parent)) {
+          up = up.parent;
+          continue;
+        }
+        let name = null;
+        if (ts.isVariableDeclaration(up) && up.initializer === node) name = up.name;
+        else if (ts.isBinaryExpression(up) && up.right === node && up.operatorToken.kind === ts.SyntaxKind.EqualsToken) name = unwrap(ts, up.left);
+        const d = name && ts.isIdentifier(name) ? (await this.declsOf(name))[0] : null;
+        if (d && !held.has(d)) {
+          held.add(d);
+          values.push(...(await this.readsOf(d, fn)));
+        }
+        if (!givesValue(ts, up, node)) break;
+      }
     }
     return false;
+  }
+
+  // The identifiers in `fn` that read the variable `d`.
+  async readsOf(d, fn) {
+    const ts = this.ts;
+    const named = [];
+    walkNodes(ts, fn, (n) => {
+      if (ts.isIdentifier(n) && n !== d.name && n.text === d.name.text && !isWriteTarget(ts, n)) named.push(n);
+      return true;
+    });
+    const out = [];
+    for (const id of named) if ((await this.declsOf(id))[0] === d) out.push(id);
+    return out;
   }
 
   // The first use of the `arguments` of `fn` that hands them on whole, other than to forward them: to `apply`, or
@@ -3869,20 +3903,6 @@ class RoutesAnalyzer {
     return (await this.writtenInit(expr, k, { property, named: property }, depth + 1)) || { holders: [], sets: [] };
   }
 
-  // The values an init written as a choice may be, each { value, when: [[condition, whether it holds]] }: `a && b` is
-  // `b`, or the `a` that chose against it, which is `falsy` and so no init where it is not the caller's. Null for any
-  // other expression.
-  initChoices(e) {
-    const ts = this.ts;
-    const K = ts.SyntaxKind;
-    if (ts.isConditionalExpression(e)) return [{ value: e.whenTrue, when: [[e.condition, true]] }, { value: e.whenFalse, when: [[e.condition, false]] }];
-    if (!ts.isBinaryExpression(e)) return null;
-    const op = e.operatorToken.kind;
-    if (op === K.BarBarToken || op === K.QuestionQuestionToken) return [{ value: e.left, when: [] }, { value: e.right, when: [[e.left, false]] }];
-    if (op === K.AmpersandAmpersandToken) return [{ value: e.right, when: [[e.left, true]] }, { value: e.left, when: [[e.left, false]], falsy: true }];
-    return op === K.EqualsToken || op === K.CommaToken ? [{ value: e.right, when: [] }] : null;
-  }
-
   // Whether `expr` is truthy for every caller of the client that gives the init `k`, so that where it is falsy there
   // is none.
   async truthyWhenGiven(expr, k, depth = 0) {
@@ -3936,7 +3956,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     if (depth > MAX_COPY_HOPS) return false;
-    const choices = this.initChoices(e);
+    const choices = choicesOf(ts, e);
     if (choices) {
       for (const { value, when, falsy } of choices) {
         if ((await this.givenWhen(when, k, "method")).absent) continue;
@@ -4019,7 +4039,7 @@ class RoutesAnalyzer {
     const e = unwrap(ts, expr);
     const same = (holders = []) => ({ holders, sets: [] });
     if (depth > MAX_COPY_HOPS) return null;
-    const choices = this.initChoices(e);
+    const choices = choicesOf(ts, e);
     if (choices) {
       const made = [];
       for (const { value } of choices) made.push(await this.initCopy(value, k, property, depth + 1, seen));
@@ -4285,8 +4305,7 @@ class RoutesAnalyzer {
   }
 
   isObjectAssign(call) {
-    const callee = unwrap(this.ts, call.expression);
-    return this.ts.isPropertyAccessExpression(callee) && callee.getText() === "Object.assign";
+    return calledMember(this.ts, call) === "Object.assign";
   }
 
   // { holder, takes } of a `...rest` element of an object pattern: the parameter or variable the pattern takes apart,
@@ -4392,15 +4411,6 @@ class RoutesAnalyzer {
     return `${what}, \`${member}\` at ${this.repoPath(file)}:${line}`;
   }
 
-  // The expressions an init of the form `a ? b : c`, `a ?? b` or `a || b` can be; null for any other init.
-  initBranches(e) {
-    const ts = this.ts;
-    if (ts.isConditionalExpression(e)) return [e.whenTrue, e.whenFalse];
-    if (!ts.isBinaryExpression(e)) return null;
-    const op = e.operatorToken.kind;
-    return op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken ? [e.left, e.right] : null;
-  }
-
   // An expression that evaluates to an object literal: the literal itself or a
   // const (or bound parameter) whose value is one.
   async objectLiteralOf(expr, env, depth) {
@@ -4436,16 +4446,18 @@ class RoutesAnalyzer {
 
   // The one string a computed key evaluates to, or UNKNOWN_KEY. Each is read in a context of its own, where neither the
   // depth limit nor `ctx.stack` sees a key that depends on itself, so this is Tarjan's walk: every key of a circle is
-  // unreadable, whichever of them is asked for first, and none of them is read twice.
+  // unreadable, whichever of them is asked for first, and none of them is read twice. A key met again from a question
+  // about a write is read again, as `memberWrites.evaluated` ends that circle.
   async constantKey(expr, env = new Map()) {
-    const open = this.openKeys.get(expr);
-    if (open) {
-      this.keyReader.low = Math.min(this.keyReader.low, open.index);
-      this.keyReader.circular ||= open === this.keyReader;
+    const depth = this.memberWrites.depth;
+    const outer = this.openKeys.get(expr);
+    if (outer?.depth === depth) {
+      this.keyReader.low = Math.min(this.keyReader.low, outer.index);
+      this.keyReader.circular ||= outer === this.keyReader;
       return UNKNOWN_KEY;
     }
     const index = this.keyReads.length;
-    const reading = { expr, index, low: index, circular: false };
+    const reading = { expr, depth, outer, index, low: index, circular: false };
     const reader = this.keyReader;
     this.openKeys.set(expr, reading);
     this.keyReads.push(reading);
@@ -4458,7 +4470,10 @@ class RoutesAnalyzer {
       // The first key of a circle closes it; the others stay open until then, for whoever meets them again.
       if (reading.low === index) {
         const circle = this.keyReads.splice(index);
-        for (const each of circle) this.openKeys.delete(each.expr);
+        for (const each of circle) {
+          if (each.outer) this.openKeys.set(each.expr, each.outer);
+          else this.openKeys.delete(each.expr);
+        }
         if (circle.length > 1 || reading.circular) key = UNKNOWN_KEY;
       } else {
         reader.low = Math.min(reader.low, reading.low);
@@ -4545,12 +4560,8 @@ class RoutesAnalyzer {
       }
       return false;
     };
-    if (ts.isConditionalExpression(e)) return any([e.whenTrue, e.whenFalse]);
-    if (ts.isBinaryExpression(e)) {
-      const op = e.operatorToken.kind;
-      if (op === ts.SyntaxKind.AmpersandAmpersandToken) return any([e.right]);
-      if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken) return any([e.left, e.right]);
-    }
+    const choices = choicesOf(ts, e);
+    if (choices) return any(choices.filter((choice) => !choice.falsy).map((choice) => choice.value));
     if (ts.isAwaitExpression(e)) return any([e.expression], env, true);
     if (ts.isCallExpression(e)) {
       if (this.isObjectAssign(e)) return any(e.arguments);
@@ -4859,7 +4870,7 @@ class RoutesAnalyzer {
     const moduleSym = await this.moduleOf(node, 0);
     if (!moduleSym || !(await this.listedClient(moduleSym, "default"))) return;
     let c = { node, parent: node.parent };
-    while (c.parent && (ts.isAwaitExpression(c.parent) || ts.isParenthesizedExpression(c.parent) || ts.isAsExpression(c.parent) || ts.isSatisfiesExpression(c.parent) || ts.isNonNullExpression(c.parent))) {
+    while (c.parent && (ts.isAwaitExpression(c.parent) || isTransparent(ts, c.parent))) {
       c = { node: c.parent, parent: c.parent.parent };
     }
     const { node: at, parent } = c;
@@ -6430,7 +6441,7 @@ class RoutesAnalyzer {
   isOutermostString(node) {
     const ts = this.ts;
     let p = node.parent;
-    while (p && (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isNonNullExpression(p))) p = p.parent;
+    while (isTransparent(ts, p)) p = p.parent;
     if (!p) return true;
     if (ts.isTemplateSpan(p)) return false;
     return !(this.isPlus(p) && this.isStringLike(p));
@@ -6783,7 +6794,7 @@ class RoutesAnalyzer {
     const e = unwrapTypes(ts, expr);
     if (isFreeze(ts, e)) way.frozen = true;
     const inner = unwrap(ts, e);
-    const values = this.memberWrites.valuesOf(inner);
+    const values = valuesOf(ts, inner);
     if (values.length > 1 || values[0] !== inner) {
       if (values.length > 1) way.several = true;
       for (const value of values) await this.wayTo(value, seen, way);
@@ -6855,7 +6866,7 @@ class RoutesAnalyzer {
   async objectChoices(expr, env, seen) {
     const ts = this.ts;
     const e = unwrap(ts, expr);
-    const values = this.memberWrites.valuesOf(e);
+    const values = valuesOf(ts, e);
     if (values.length > 1 || values[0] !== e) {
       const out = [];
       for (const value of values) out.push(...(await this.objectChoices(value, env, seen)));
@@ -7214,7 +7225,7 @@ class RoutesAnalyzer {
     for (;;) {
       const p = cur.parent;
       if (!p) return false;
-      if (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isNonNullExpression(p) || ts.isSatisfiesExpression(p) || ts.isTypeAssertionExpression(p)) {
+      if (isTransparent(ts, p)) {
         cur = p;
       } else if (ts.isBinaryExpression(p)) {
         return p.left === cur && p.operatorToken.kind >= kinds.FirstAssignment && p.operatorToken.kind <= kinds.LastAssignment;
@@ -7925,7 +7936,7 @@ function isWriteTarget(ts, id) {
 function parentThroughTransparent(ts, node) {
   let c = node;
   let p = node.parent;
-  while (p && (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isNonNullExpression(p))) {
+  while (isTransparent(ts, p)) {
     c = p;
     p = p.parent;
   }

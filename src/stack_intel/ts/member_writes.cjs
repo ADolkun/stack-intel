@@ -5,7 +5,7 @@
 // types are not installed; or the place of an argument that no parameter of its function names, which `arguments[n]` or
 // a rest parameter reads.
 
-const { isFreeze, isTransparent, nameText, unwrapValue: unwrap } = require("./common.cjs");
+const { calledMember, givesValue, isFreeze, isTransparent, nameText, unwrapValue: unwrap, valuesOf } = require("./common.cjs");
 
 const MAX_HOPS = 8;
 // Names besides the program's own: what a load of a module gives, `arguments[n]`, and every default export's.
@@ -185,9 +185,9 @@ class MemberWrites {
   // The sources an `Object.assign` or `defineProperties` copies members from, null for any other write.
   copiedBy(at) {
     if (!this.ts.isCallExpression(at)) return null;
-    const method = this.a.calleeName(at.expression).text;
-    if (method === "assign") return at.arguments.slice(1);
-    return method === "defineProperties" ? [at.arguments[1]] : null;
+    const method = calledMember(this.ts, at);
+    if (method === "Object.assign") return at.arguments.slice(1);
+    return method === "Object.defineProperties" ? [at.arguments[1]] : null;
   }
 
   // The object literals a copied value may be, none for a value that has no member; null when it may be anything else.
@@ -195,7 +195,7 @@ class MemberWrites {
     const ts = this.ts;
     const e = unwrap(ts, expr);
     if (this.a.givesNothing(e)) return [];
-    const branches = this.valuesOf(e);
+    const branches = valuesOf(this.ts, e);
     if (branches.length > 1 || branches[0] !== e) {
       const out = [];
       for (const branch of branches) {
@@ -211,21 +211,6 @@ class MemberWrites {
     }
     const held = await this.holdersOf(e);
     return held.length > 0 && held.every((h) => ts.isObjectLiteralExpression(h)) ? held : null;
-  }
-
-  // The expressions `expr` takes its value from: the branches of `? :`, `||` and `??`, the right of `&&`, `=` and a
-  // comma; else itself.
-  valuesOf(expr) {
-    const ts = this.ts;
-    const K = ts.SyntaxKind;
-    const e = unwrap(ts, expr);
-    if (ts.isConditionalExpression(e)) return [...this.valuesOf(e.whenTrue), ...this.valuesOf(e.whenFalse)];
-    if (ts.isBinaryExpression(e)) {
-      const op = e.operatorToken.kind;
-      if (op === K.BarBarToken || op === K.QuestionQuestionToken) return [...this.valuesOf(e.left), ...this.valuesOf(e.right)];
-      if (op === K.AmpersandAmpersandToken || op === K.EqualsToken || op === K.CommaToken) return this.valuesOf(e.right);
-    }
-    return [e];
   }
 
   sitesNamed(name) {
@@ -327,7 +312,7 @@ class MemberWrites {
     if (ts.isObjectLiteralExpression(e)) return [e];
     if (depth > MAX_HOPS) return [];
     if (depth === 0 && this.holderCache.has(e)) return this.holderCache.get(e);
-    const branches = this.valuesOf(e);
+    const branches = valuesOf(this.ts, e);
     let out = [];
     if (branches.length > 1 || branches[0] !== e) {
       const all = new Set();
@@ -541,16 +526,11 @@ class MemberWrites {
     }
     for (let c = holder; ; c = c.parent) {
       const p = c.parent;
-      if (
-        ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isNonNullExpression(p) || ts.isAwaitExpression(p) ||
-        (ts.isConditionalExpression(p) && p.condition !== c) ||
-        (ts.isBinaryExpression(p) && [K.BarBarToken, K.QuestionQuestionToken, K.AmpersandAmpersandToken, K.CommaToken].includes(p.operatorToken.kind))
-      ) continue;
-      if (ts.isBinaryExpression(p) && p.operatorToken.kind === K.EqualsToken && p.right === c) {
-        const left = unwrap(ts, p.left);
-        if (ts.isIdentifier(left)) continue;
-        give(this.nameOf(left));
-      } else if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name)) give(this.keyOf(p.name.text, p));
+      // `o.m = {…}` also names it `m`.
+      const stored = ts.isBinaryExpression(p) && p.operatorToken.kind === K.EqualsToken && p.right === c && !ts.isIdentifier(unwrap(ts, p.left));
+      if (stored) give(this.nameOf(unwrap(ts, p.left)));
+      if (givesValue(ts, p, c)) continue;
+      if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name)) give(this.keyOf(p.name.text, p));
       else if (ts.isPropertyAssignment(p)) give(nameText(ts, p.name));
       else if (ts.isExportAssignment(p)) give(p.isExportEquals ? WHOLE : DEFAULT);
       else if (ts.isParameter(p)) {
@@ -683,7 +663,7 @@ class MemberWrites {
 
   // The expressions `expr` takes its value from, through `await` of anything but a load.
   leavesOf(expr) {
-    return this.valuesOf(expr).flatMap((e) => (this.ts.isAwaitExpression(e) && !this.isLoad(e) ? this.leavesOf(e.expression) : [e]));
+    return valuesOf(this.ts, expr).flatMap((e) => (this.ts.isAwaitExpression(e) && !this.isLoad(e) ? this.leavesOf(e.expression) : [e]));
   }
 
   // How the value of a leaf is written: its name, or what stands for one; null when holdersOf follows it from none.

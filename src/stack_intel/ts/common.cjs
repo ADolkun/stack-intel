@@ -42,12 +42,35 @@ function unwrap(ts, expr) {
   return e;
 }
 
+// The `name.member` a call names, as in `Object.assign`, `Object["assign"]` and `(Object).assign`; else null.
+function calledMember(ts, call) {
+  const callee = unwrap(ts, call.expression);
+  let member = null;
+  if (ts.isPropertyAccessExpression(callee)) member = callee.name.text;
+  else if (ts.isElementAccessExpression(callee)) {
+    const key = unwrap(ts, callee.argumentExpression);
+    if (ts.isStringLiteralLike(key)) member = key.text;
+  }
+  const base = member === null ? null : unwrap(ts, callee.expression);
+  return base && ts.isIdentifier(base) ? `${base.text}.${member}` : null;
+}
+
 // `Object.freeze(x)`, which gives `x` itself.
 function isFreeze(ts, node) {
-  if (!node || !ts.isCallExpression(node) || node.arguments.length !== 1) return false;
-  const callee = node.expression;
-  const member = ts.isPropertyAccessExpression(callee) ? callee.name : ts.isElementAccessExpression(callee) && ts.isStringLiteral(callee.argumentExpression) && callee.argumentExpression;
-  return Boolean(member) && member.text === "freeze" && ts.isIdentifier(callee.expression) && callee.expression.text === "Object";
+  return Boolean(node) && ts.isCallExpression(node) && node.arguments.length === 1 && calledMember(ts, node) === "Object.freeze";
+}
+
+// What `e` takes its value from when it is a choice, each { value, when: [[condition, whether it holds]] }: the
+// branches of `? :`, `||` and `??`, the right of `=` and a comma, and either side of `&&`, its left being `falsy`: it is
+// the value only where it chose against the right. Null for any other expression.
+function choicesOf(ts, e) {
+  const K = ts.SyntaxKind;
+  if (ts.isConditionalExpression(e)) return [{ value: e.whenTrue, when: [[e.condition, true]] }, { value: e.whenFalse, when: [[e.condition, false]] }];
+  if (!ts.isBinaryExpression(e)) return null;
+  const op = e.operatorToken.kind;
+  if (op === K.BarBarToken || op === K.QuestionQuestionToken) return [{ value: e.left, when: [] }, { value: e.right, when: [[e.left, false]] }];
+  if (op === K.AmpersandAmpersandToken) return [{ value: e.right, when: [[e.left, true]] }, { value: e.left, when: [[e.left, false]], falsy: true }];
+  return op === K.EqualsToken || op === K.CommaToken ? [{ value: e.right, when: [] }] : null;
 }
 
 // `unwrap` for a reader of values and object literals.
@@ -57,11 +80,26 @@ function unwrapValue(ts, expr) {
   return e;
 }
 
+// The expressions `expr` may take its value from, down through wrappers and choices; else itself.
+function valuesOf(ts, expr) {
+  const e = unwrapValue(ts, expr);
+  const choices = choicesOf(ts, e);
+  return choices ? choices.filter((choice) => !choice.falsy).flatMap((choice) => valuesOf(ts, choice.value)) : [e];
+}
+
 // The outermost expression with the value of `node`: what `unwrapValue` reads back to it.
 function wrappedValue(ts, node) {
   let c = node;
   while (isTransparent(ts, c.parent) || isFreeze(ts, c.parent)) c = c.parent;
   return c;
+}
+
+// Whether `parent` may have the value of its child `node`: what `valuesOf` leads down from, one step, and an `await`,
+// which gives back a value that is no promise.
+function givesValue(ts, parent, node) {
+  if (isTransparent(ts, parent) || ts.isAwaitExpression(parent)) return true;
+  if (isFreeze(ts, parent)) return parent.arguments[0] === node;
+  return Boolean(choicesOf(ts, parent)?.some((choice) => !choice.falsy && choice.value === node));
 }
 
 const SURROGATE_RE = /[\uD800-\uDFFF]/;
@@ -368,9 +406,13 @@ module.exports = {
   loadTypeScript,
   isTransparent,
   unwrap,
+  calledMember,
   isFreeze,
+  choicesOf,
   unwrapValue,
+  valuesOf,
   wrappedValue,
+  givesValue,
   lineStarts,
   lineIndex,
   lineColumn,
