@@ -737,12 +737,10 @@ def test_a_signal_before_the_handlers_are_set_ends_the_run_with_its_grace(sig: s
         f"ended = pathlib.Path({str(ended)!r})\n"
         "ready, at_work = os.pipe()\n"
         "def work(*a, **k):\n"
-        "    def ending(*args):\n"
-        "        ended.touch()\n"
-        "        os._exit(0)\n"
-        "    signal.signal(signal.SIGTERM, ending)\n"
+        "    signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])\n"
         "    os.write(at_work, b'.')\n"
-        "    time.sleep(600)\n"
+        "    signal.sigwait([signal.SIGTERM])\n"
+        "    ended.touch()\n"
         "setpgid = os.setpgid\n"
         "def signalled(pid, group):\n"
         "    setpgid(pid, group)\n"
@@ -760,8 +758,9 @@ def test_a_signal_before_the_handlers_are_set_ends_the_run_with_its_grace(sig: s
         "hooks._serve = work\n"
         "cli.main(['hook', 'session-start'])\n"
     )
-    # The grace lasts until the run has acted on its SIGTERM, so load cannot spend it. The run holds the output open
-    # and sleeps 600 s: returning at all is nothing left running.
+    # The grace lasts until the run has acted on its SIGTERM, so load cannot spend it. The run waits for the signal
+    # instead of handling it, as a handler could miss one that lands as a sleep begins. It holds the output open until
+    # it ends: returning at all is nothing left running.
     proc = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, timeout=BUDGET_S, check=False, start_new_session=True
     )
