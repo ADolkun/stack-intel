@@ -4258,7 +4258,7 @@ class RoutesAnalyzer {
       if (!ts.isShorthandPropertyAssignment(only) && !ts.isPropertyAssignment(only)) return false;
       // The property is that file's first write of the member: a second, or one from elsewhere, may put another class there.
       const again = this.fileFacts(only.getSourceFile()).ownWrites.filter((write) => sameMember(write.member, only.name.text)).length > 1;
-      return !again && !(await this.writeOf(only.parent, only.name.text)) && isClass(ts.isShorthandPropertyAssignment(only) ? only.name : only.initializer, met);
+      return !again && !(await this.writeOf(only.parent, only.name.text)) && (await isClass(ts.isShorthandPropertyAssignment(only) ? only.name : only.initializer, met));
     };
     const isMade = async (expr) => {
       const made = expr && unwrap(ts, expr);
