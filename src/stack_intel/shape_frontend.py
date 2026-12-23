@@ -1150,6 +1150,10 @@ def _clients_row(
         return left_out(scan)
     if scan.refused_wrappers:
         return _refusal_row(found, scan, _tallies(survey, frontend, model, scan))
+    patched = tuple(
+        Item(f"{file}:{line} replaces `fetch` and may change what is sent; calls are read as their callers write them.")
+        for file, line in scan.unproven_patches
+    )
     proposed = [_wrapper_client(wrapper) for wrapper in scan.wrappers]
     wrappers = {client.what: wrapper for client, wrapper in zip(proposed, scan.wrappers, strict=True)}
     if wrappers:
@@ -1253,7 +1257,7 @@ def _clients_row(
         ]
         tail = "".join(f", {part}" for part in rest)
         shown.append(f"{label}{place}: {_calls(tally.calls)}, {tally.exact} match a route{tail}")
-    return Row(CLIENTS_LABEL, Proven(tuple(kept)), _place_clients, tuple(shown), lines=tuple(dropped))
+    return Row(CLIENTS_LABEL, Proven(tuple(kept)), _place_clients, tuple(shown), notes=patched, lines=tuple(dropped))
 
 
 def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
