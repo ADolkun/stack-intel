@@ -1027,30 +1027,39 @@ def _names(names: Iterable[str]) -> str:
 def _refusal_row(
     found: Sequence[_Client], scan: route_map.FrontendScan, tallies: dict[str, _Tally]
 ) -> Row[tuple[ClientSpec, ...]]:
-    """The row for a frontend where a function passes its parameter on to a client init does not prove: why every
-    client is left out, each client and refusal it found, and the TOML to start the list a person writes by hand,
-    the clients init proved and an entry for each refused method that only lacks its ``base_path``."""
+    """The row for a frontend where a function passes its parameter on to a client init does not prove, or replaces
+    ``fetch``: why every client is left out, each client and refusal it found, and the TOML to start the list a person
+    writes by hand, the clients init proved and an entry for each refused method that only lacks its ``base_path``."""
     from stack_intel.repo_shape import LeftOut, Row
 
     refused = scan.refused_wrappers
-    proved = [_wrapper_spec(wrapper) for wrapper in scan.wrappers]
-    entries = [r for r in refused if r.entry is not None]
+    # A client that goes through a replaced `fetch` would be read wrong, so none is offered beside one.
+    replaced = any(r.replaced for r in refused)
+    proved = [] if replaced else [_wrapper_spec(wrapper) for wrapper in scan.wrappers]
+    entries = [] if replaced else [r for r in refused if r.entry is not None]
     ending = "complete the list below" if proved or entries else "write the list by hand"
-    if all(r.hand for r in refused):
-        reason = (
-            f"init cannot prove every client, and a partial list would leave their callers' routes unreached; {ending}"
+    reasons = []
+    if others := [r for r in refused if not r.replaced]:
+        if all(r.hand for r in others):
+            reason = "init cannot prove every client, and a partial list would leave their callers' routes unreached"
+            reasons.append(reason if replaced else f"{reason}; {ending}")
+        else:
+            reasons.append(
+                "a function passes its parameter to a client in a way no client config expresses, so any list leaves "
+                "its callers' routes unreached"
+            )
+    if replaced:
+        reasons.append(
+            "a replacement of the global `fetch` does not send what its callers give it, so their calls would be "
+            "read wrong"
         )
-    else:
-        reason = (
-            "a function passes its parameter to a client in a way no client config expresses, so any list leaves "
-            "its callers' routes unreached"
-        )
+    reason = "; and ".join(reasons)
     specs = [client.spec for client in found if client.spec is not None]
     labels = dict(zip(specs, scan.client_names, strict=True))
     lines = []
     for client in found:
         calls = tallies.get(labels[client.spec] if client.spec is not None else "", _Tally()).calls
-        note = f"{_calls(calls)} of its own; add it too" if calls else "no calls of its own"
+        note = f"{_calls(calls)} of its own{'' if replaced else '; add it too'}" if calls else "no calls of its own"
         lines.append(f"{client.text()}{'; ' if client.why else ', '}{note}")
     lines += (
         f"Found {r.name} in {r.file}:{r.line}, {r.why}"

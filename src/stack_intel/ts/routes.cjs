@@ -7579,7 +7579,8 @@ class RoutesAnalyzer {
       this.clientNames = settledNames;
     }
     const patched = (await this.sendsThroughFetch(round.fetches)) ? round : null;
-    const refused = [...round.refused.values(), ...(patched ? round.changed.refused.values() : [])];
+    const changed = patched ? [...round.changed.refused.values()].map((r) => ({ ...r, replaced: true })) : [];
+    const refused = [...round.refused.values(), ...changed];
     const unproven_patches = patched ? [...round.unproven.refused.values()].map(({ file, line }) => ({ file, line })) : [];
     if (!settled) {
       const first = [...round.wrappers.values()][0];

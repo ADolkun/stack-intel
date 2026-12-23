@@ -176,7 +176,8 @@ class MethodEntry:
 @dataclass(frozen=True)
 class RefusedWrapper:
     """A function that passes a parameter on to a known client, but not in a way init proves. ``hand``: a
-    hand-written client entry can still name it. ``entry``: that entry but for its ``base_path``."""
+    hand-written client entry can still name it. ``entry``: that entry but for its ``base_path``. ``replaced``: it
+    replaces the global ``fetch`` and does not send what its caller gave."""
 
     file: str
     line: int
@@ -184,6 +185,7 @@ class RefusedWrapper:
     why: str
     hand: bool = False
     entry: MethodEntry | None = None
+    replaced: bool = False
 
 
 @dataclass(frozen=True)
@@ -484,6 +486,7 @@ def _scan_from_response(
             r["why"],
             r.get("hand", False),
             MethodEntry(**r["template"]) if "template" in r else None,
+            r.get("replaced", False),
         )
         for r in response.get("refused_wrappers", [])
     )
