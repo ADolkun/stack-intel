@@ -7923,7 +7923,9 @@ class RoutesAnalyzer {
       if (!this.mayWrap(fn)) return;
       const top = this.topLevelFunction(fn) || this.classMethodOf(fn);
       if (!top) {
-        this.refuseWrapper(round, fn, src, call, `passes its URL parameter to ${spec.label}, but is ${this.unnamedKind(fn)}, which a client config cannot name`);
+        const member = this.isExportsMember(fn);
+        const what = member ? "a member of `module.exports`" : `${this.unnamedKind(fn)}, which a client config cannot name`;
+        this.refuseWrapper(round, fn, src, call, `passes its URL parameter to ${spec.label}, but is ${what}`, member);
       } else if (url.options) {
         this.refuseWrapper(round, fn, src, call, `passes its URL parameter to ${spec.label} inside an options object, which a call client does not express`);
       } else if (spec.wrapper && spec.wrapper.fn === fn) {
@@ -8078,6 +8080,14 @@ class RoutesAnalyzer {
     return member && this.thisMemberName(e.expression) ? truncate(e.getText(), 40) : null;
   }
 
+  // Whether a function is written as a member of the file's `module.exports = { … }`, where a config finds it by name.
+  isExportsMember(fn) {
+    const ts = this.ts;
+    const c = parentThroughTransparent(ts, fn);
+    const property = ts.isMethodDeclaration(fn) ? fn : c && ts.isPropertyAssignment(c.parent) ? c.parent : null;
+    return Boolean(property) && property.parent === this.fileFacts(fn.getSourceFile()).wholeExports.at(-1);
+  }
+
   unnamedKind(fn) {
     const ts = this.ts;
     if (ts.isMethodDeclaration(fn) || ts.isGetAccessor(fn) || ts.isSetAccessor(fn) || ts.isConstructorDeclaration(fn)) return "a method";
@@ -8087,6 +8097,8 @@ class RoutesAnalyzer {
     if (ts.isSourceFile(fn.parent) || (holder && ts.isExportAssignment(holder))) return "a function without a name";
     const statement = holder && ts.isVariableDeclaration(holder) ? holder.parent.parent : null;
     if (statement && ts.isVariableStatement(statement) && ts.isSourceFile(statement.parent)) return "bound by let or var, which may be reassigned";
+    const written = holder && ts.isBinaryExpression(holder) && holder.right === c.node && (ts.isPropertyAccessExpression(holder.left) || ts.isElementAccessExpression(holder.left)) ? this.accessPath(holder.left) : null;
+    if (written && this.ownExportPath(written)) return "a CommonJS export written by a key, under a test, more than once or as `default`";
     return "a nested function or a returned closure";
   }
 

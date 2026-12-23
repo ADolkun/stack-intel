@@ -1985,6 +1985,19 @@ def test_a_commonjs_export_no_client_config_names_stops_the_proposal(with_toolch
     row = _exporting_clients(with_toolchain / "repo", api)
     assert isinstance(row.finding, LeftOut), row.finding
     assert any("which a client config cannot name" in line for line in row.lines), row.lines
+    assert not any("nested function" in line for line in row.lines), row.lines
+
+
+@pytest.mark.parametrize(
+    "member", ["api: (url, init) => fetch(url, init)", "api(url, init) { return fetch(url, init); }"]
+)
+def test_a_wrapper_in_module_exports_is_named_as_one_a_hand_written_entry_reads(
+    with_toolchain: Path, member: str
+) -> None:
+    row = _exporting_clients(with_toolchain / "repo", f"module.exports = {{ {member} }};\n")
+    assert isinstance(row.finding, LeftOut), row.finding
+    told = "a member of `module.exports`, which a hand-written entry can name"
+    assert any(told in line for line in row.lines), row.lines
 
 
 def request_json(init: str, *, params: str = "url, options", before: str = "") -> str:
