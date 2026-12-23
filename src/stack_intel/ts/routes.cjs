@@ -44,9 +44,13 @@ const HOOK_NAME_RE = /^use[A-Z0-9]/;
 const MAX_COPY_HOPS = 8;
 const HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"]);
 const CLIENT_KINDS = ["call", "options", "instance", "global", "method"];
-// The members of an `instance` client that make a request: the method is the
-// member name, except `request`, which reads it from its config object.
-const INSTANCE_VERBS = new Set(["get", "post", "put", "patch", "delete", "head", "options"]);
+// The members of an `instance` client that make a request, each to the method it
+// sends; axios's `…Form` ones send a form body. `request` reads its method from
+// its config object and is not listed.
+const INSTANCE_VERBS = new Map([
+  ...["get", "post", "put", "patch", "delete", "head", "options"].map((verb) => [verb, verb.toUpperCase()]),
+  ...["post", "put", "patch"].map((verb) => [`${verb}Form`, verb.toUpperCase()]),
+]);
 // The built-in `fetch`, for a call of it in a client that no config names.
 const BUILTIN_FETCH = Object.freeze({ kind: "global", label: "fetch", urlArg: 0, initArg: 1, basePath: "", defaultMethod: "GET" });
 const GLOBAL_OBJECTS = new Set(["window", "globalThis", "self"]);
@@ -56,6 +60,9 @@ const INSTANCE_REQUEST = "request";
 const UNREAD_MEMBER = "unknown";
 const MENTIONS_FETCH = /\bfetch\b/;
 const ASSIGNS_FETCH = /\bfetch\s*(?:\|\||\?\?)?=(?![=>])/;
+// What an expression holds of the built-in `fetch`: it, so a call of it is a request, or it beside something else.
+const IS_FETCH = "is";
+const MAY_FETCH = "may";
 // Methods a client may send beside its request, as a preflight.
 const PROBE_METHODS = new Set(["HEAD", "OPTIONS"]);
 const GLOBAL_BASES = new Set([
@@ -2757,8 +2764,17 @@ class RoutesAnalyzer {
       if (!this.insideDeclarations(node, this.clientByDecl)) await this.addUnproven(src, node, name, node.expression);
       return;
     }
-    if (await this.ownRequestOfClient(node, spec, verb)) return;
+    // What a client gives `fetch.apply` is not followed, and its own request is read where the client is called.
+    if (known.applied && this.insideDeclarations(node, this.clientByDecl)) return;
+    if (!known.applied && (await this.ownRequestOfClient(node, spec, verb))) return;
     if (await this.passesOnReplacedFetch(node, known)) return;
+    if (known.based) return this.addUnresolved(src, node, spec.label, "instance_base_unknown");
+    const applied = known.applied ? appliedArguments(this.ts, node) : null;
+    if (known.unsure) return this.unsureFetch(node, spec, known.applied ? applied : node.arguments, src);
+    if (known.applied) {
+      if (!applied) return this.addUnresolved(src, node, spec.label, "spread_arguments");
+      return this.clientCall(node, spec, src, { env: new Map(), site: node, args: applied });
+    }
     if (await this.readAtForwardedSites(node, spec, verb, src)) return;
     if (spec.kind === "instance") await this.instanceCall(node, spec, verb, src);
     else await this.clientCall(node, spec, src);
@@ -2772,7 +2788,7 @@ class RoutesAnalyzer {
     const global = await this.globalClientOf(node.expression);
     if (global) return { spec: global, verb: null, nameNode: null };
     const member = await this.instanceMemberOf(node.expression);
-    let known = member && { spec: member.spec, verb: member.name, nameNode: member.object };
+    let known = member && { spec: member.spec, verb: member.name, nameNode: member.object, based: member.based };
     if (!known) {
       const spec = (await this.clientOf(node.expression)) || (await this.packageClientOf(node.expression));
       if (!spec) return this.reachedFetch(node);
@@ -2783,39 +2799,142 @@ class RoutesAnalyzer {
     return { ...known, spec: this.urlFirst(known.spec), verb: null };
   }
 
-  // The configured `fetch` a call reaches other than as `fetch(…)`: as a global object's member, through `.call`, or by
-  // a const that holds it.
+  // The configured `fetch` a call reaches other than as `fetch(…)`: under another name or as a member, through `.call`
+  // or `.apply`. `unsure` where what is called may also be something else; `applied` where the arguments stand in an
+  // array.
   async reachedFetch(call) {
     const ts = this.ts;
     const spec = this.globalClients.get("fetch");
     if (!spec) return null;
     const callee = unwrap(ts, call.expression);
-    const through = ts.isPropertyAccessExpression(callee) && callee.name.text === "call";
-    const target = through ? unwrap(ts, callee.expression) : callee;
+    const via = this.functionMethodOf(callee);
+    const through = via && via.method !== "bind" ? via.method : null;
+    const target = through ? via.target : callee;
     const name = this.calleeName(target);
-    if (!(name ? this.fetchNames.has(name.text) : MENTIONS_FETCH.test(target.getText())) || !(await this.isFetch(target))) return null;
-    return { spec: through ? this.calledFetch(spec) : spec, verb: null, nameNode: null };
+    if (name ? !this.fetchNames.has(name.text) : !MENTIONS_FETCH.test(target.getText())) return null;
+    const held = await this.fetchIn(target);
+    if (!held) return null;
+    return { spec: through === "call" ? this.calledFetch(spec) : spec, verb: null, nameNode: null, reached: target, unsure: held === MAY_FETCH, applied: through === "apply" };
   }
 
-  // Whether `expr` is the built-in `fetch` and nothing else: the global, a global object's member, bound or not, or a
-  // const that holds one. What only may be is mayBeFetch's, and no row outside a client.
-  async isFetch(expr, met = new Set()) {
+  // IS_FETCH where `expr` holds the built-in `fetch` and nothing else, MAY_FETCH where it can hold it, else null. The
+  // one reading of what `fetch` is: under any name, as a member of a global object, an object or a class, bound or
+  // not, or chosen. Undefined for a value that only goes round. `fixed` reads only what nothing can replace: a global
+  // object's member, bound or not, or a const of one.
+  async fetchIn(expr, met = new Map(), fixed = false) {
+    const e = unwrap(this.ts, expr);
+    // Undefined while `e` is being read, and each node is read once.
+    if (met.has(e)) return met.get(e);
+    met.set(e, undefined);
+    const held = await this.fetchInNode(e, met, fixed);
+    met.set(e, held);
+    return held;
+  }
+
+  async fetchInNode(e, met, fixed) {
     const ts = this.ts;
-    const e = await this.constValue(expr);
-    if (met.has(e)) return false;
-    met.add(e);
-    if (ts.isCallExpression(e)) {
-      const callee = unwrap(ts, e.expression);
-      return ts.isPropertyAccessExpression(callee) && callee.name.text === "bind" && (await this.isFetch(callee.expression, met));
+    const K = ts.SyntaxKind;
+    const readFetch = async (x) => (x ? this.fetchIn(x, met, fixed) : null);
+    if (fixed && (ts.isConditionalExpression(e) || ts.isBinaryExpression(e))) return null;
+    if (ts.isConditionalExpression(e)) return eitherFetch([await readFetch(e.whenTrue), await readFetch(e.whenFalse)]);
+    if (ts.isBinaryExpression(e)) {
+      const op = e.operatorToken.kind;
+      if (op === K.EqualsToken || op === K.CommaToken) return readFetch(e.right);
+      // A function is truthy, so what stands after a certain `fetch` is never taken, and `&&` goes past it.
+      const left = await readFetch(e.left);
+      if (op === K.BarBarToken || op === K.QuestionQuestionToken) return left === IS_FETCH ? IS_FETCH : eitherFetch([left, await readFetch(e.right)]);
+      if (op !== K.AmpersandAmpersandToken) return null;
+      const right = await readFetch(e.right);
+      return left === IS_FETCH ? right : right && MAY_FETCH;
     }
-    if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return this.memberNameNode(e)?.text === "fetch" && (await this.isGlobalObject(e.expression));
-    if (!ts.isIdentifier(e)) return false;
-    if (e.text === "fetch" && (await this.isUnshadowed(e))) return true;
-    // `const { fetch: send } = window`
-    const d = (await this.declsOf(e))[0];
-    const holder = d && ts.isBindingElement(d) && !d.initializer && ts.isObjectBindingPattern(d.parent) ? d.parent.parent : null;
-    if (!holder || !this.isConstDeclaration(holder) || !holder.initializer) return false;
-    return nameText(ts, d.propertyName || d.name) === "fetch" && (await this.isGlobalObject(holder.initializer));
+    if (ts.isCallExpression(e)) {
+      const via = this.functionMethodOf(unwrap(ts, e.expression));
+      return via?.method === "bind" ? readFetch(via.target) : null;
+    }
+    if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
+      const name = this.memberNameNode(e);
+      if (!name) return null;
+      if (name.text === "fetch" && (await this.isGlobalObject(e.expression))) return IS_FETCH;
+      // Only a name heldFetchNames met is asked about, so that other member calls cost nothing.
+      const d = fixed || !this.fetchNames.has(name.text) ? null : (await this.declsOf(name))[0] || (await this.exportedDecl(e.expression, name.text));
+      if (!d) return null;
+      const held = await this.fetchHeldBy(d, readFetch);
+      // A member written elsewhere may hold something else by the call.
+      return held === IS_FETCH && (await this.writeOf(e.expression, name.text)) ? MAY_FETCH : held;
+    }
+    if (!ts.isIdentifier(e)) return null;
+    if (e.text === "fetch" && (await this.isUnshadowed(e))) return IS_FETCH;
+    // A name destructured from `require()` is an alias that may resolve to nothing: its own declaration says.
+    const d = (await this.declsOf(e))[0] || (fixed ? null : await this.rawDeclOf(e));
+    if (!d || (fixed && !this.isConstDeclaration(d) && !ts.isBindingElement(d))) return null;
+    return this.fetchHeldBy(d, readFetch);
+  }
+
+  // fetchIn of what the declaration `d` of a name or member holds; `readFetch` reads a value it is given.
+  async fetchHeldBy(d, readFetch) {
+    const ts = this.ts;
+    // A parameter, or a place that is filled later, may hold anything besides what it starts with.
+    const atMost = (held) => held && MAY_FETCH;
+    if (ts.isPropertyAssignment(d)) return readFetch(d.initializer);
+    if (ts.isShorthandPropertyAssignment(d)) return readFetch(d.name);
+    if (ts.isExportAssignment(d)) return readFetch(d.expression);
+    if (ts.isPropertyDeclaration(d) || (ts.isBinaryExpression(d) && d.left.expression?.kind === ts.SyntaxKind.ThisKeyword)) return this.fieldFetch(d, readFetch);
+    // `exports.send = fetch` in a JavaScript file.
+    if (ts.isBinaryExpression(d)) return readFetch(d.right);
+    if (ts.isParameter(d)) {
+      if (!ts.isIdentifier(d.name)) return null;
+      const values = [d.initializer, ...(await this.assignmentsOf(d)).map((write) => write.value)];
+      const held = [];
+      for (const value of values) held.push(await readFetch(value));
+      return atMost(eitherFetch(held));
+    }
+    if (ts.isBindingElement(d)) {
+      if (!ts.isObjectBindingPattern(d.parent) || d.dotDotDotToken) return null;
+      const key = nameText(ts, d.propertyName || d.name);
+      const holder = d.parent.parent;
+      const from = ts.isVariableDeclaration(holder) && holder.initializer ? unwrap(ts, holder.initializer) : null;
+      let held = null;
+      if (key === "fetch" && from && (await this.isGlobalObject(from))) held = IS_FETCH;
+      else if (from) {
+        const literal = await this.constValue(from);
+        const member = ts.isObjectLiteralExpression(literal) ? literal.properties.find((p) => p.name && nameText(ts, p.name) === key) : await this.exportedDecl(from, key);
+        if (member) held = await this.fetchHeldBy(member, readFetch);
+      }
+      return d.initializer ? eitherFetch([held, atMost(await readFetch(d.initializer))]) : held;
+    }
+    if (!ts.isVariableDeclaration(d) || !ts.isIdentifier(d.name)) return null;
+    if (this.isConstDeclaration(d)) return readFetch(d.initializer);
+    const held = [];
+    for (const value of [d.initializer, ...(await this.assignmentsOf(d)).map((write) => write.value)]) {
+      if (value !== undefined) held.push(await readFetch(value));
+    }
+    const found = eitherFetch(held);
+    return d.initializer ? found : atMost(found);
+  }
+
+  // The declaration of export `key` of the module `expr` holds, or null.
+  async exportedDecl(expr, key) {
+    const module = await this.moduleOf(expr, 0);
+    const exported = module && (await this.listedExport(module, key));
+    // `exports.send = fetch` has no alias to resolve: its export is the assignment.
+    const target = exported && ((await this.resolveAlias(exported)) || exported);
+    return (target && (await target.declarationNodes())[0]) || null;
+  }
+
+  // fetchHeldBy of a class field: its initializer, and what `this.f = v` in its class gives it.
+  async fieldFetch(d, readFetch) {
+    const ts = this.ts;
+    let cls = d.parent;
+    while (cls && !ts.isClassLike(cls)) cls = cls.parent;
+    if (!cls) return null;
+    const name = nameText(ts, ts.isBinaryExpression(d) ? this.memberNameNode(d.left) : d.name);
+    const values = ts.isPropertyDeclaration(d) && d.initializer ? [d.initializer] : [];
+    for (const write of this.fileFacts(cls.getSourceFile()).memberWrites) {
+      if (write.member === name && write.object.kind === ts.SyntaxKind.ThisKeyword && write.at.pos >= cls.pos && write.at.end <= cls.end) values.push(write.value);
+    }
+    const held = [];
+    for (const value of values) held.push(await readFetch(value));
+    return eitherFetch(held);
   }
 
   // The functions that replace the global `fetch`: what is assigned to it, by `=`, `Object.assign`, `Reflect.set` or
@@ -2953,6 +3072,19 @@ class RoutesAnalyzer {
     return true;
   }
 
+  // A call of what may be `fetch` or something else: no row, and said unless no request of it could be one.
+  async unsureFetch(call, spec, args, src) {
+    const ts = this.ts;
+    const url = args ? args[spec.urlArg] : call.arguments[1];
+    if (!url) return;
+    if (spec.sameOriginOnly && !ts.isSpreadElement(url)) {
+      const ctx = this.newContext({ propFlow: false, record: false });
+      const variants = await this.evalExpr(url, new Map(), ctx, 0);
+      if (variants.every((v) => isAbsoluteUrl(compress(v.parts)))) return;
+    }
+    this.addUnresolved(src, call, spec.label, "fetch_uncertain");
+  }
+
   // The names that may be `fetch`, by syntax alone, so only a call of one is asked about: what a declaration takes from
   // one, and what that is renamed to. Empty without a configured `fetch`.
   async heldFetchNames() {
@@ -2967,6 +3099,11 @@ class RoutesAnalyzer {
         if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
           if (!ts.isArrowFunction(node.initializer) && !ts.isFunctionExpression(node.initializer)) given.push([node.name.text, node.initializer]);
         } else if (ts.isBindingElement(node) && ts.isIdentifier(node.name) && node.propertyName && nameText(ts, node.propertyName) === "fetch") names.add(node.name.text);
+        for (const [name, leaf] of this.heldAs(node, src.sf)) {
+          // `window["fetch"]` names it by text, which a search for identifiers does not see.
+          if (ts.isStringLiteralLike(leaf) && leaf.text === "fetch") names.add(name);
+          else given.push([name, leaf]);
+        }
       });
     }
     const mentions = (value) => {
@@ -2979,6 +3116,40 @@ class RoutesAnalyzer {
       for (const [name, value] of given) if (!names.has(name) && mentions(value)) names.add(name);
     }
     return this.aliasNames(names);
+  }
+
+  // [name, leaf] where `node` holds, other than by declaring a variable, a value that may be a function held elsewhere:
+  // one pair for each name or member fetchIn would read it from, so that only those are looked for among the names.
+  heldAs(node, sf) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const assigns = [K.EqualsToken, K.BarBarEqualsToken, K.QuestionQuestionEqualsToken];
+    let name = null;
+    let value = null;
+    if (ts.isExportAssignment(node)) value = node.expression;
+    else if (ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node)) {
+      [name, value] = [node.name, node.initializer];
+    } else if (ts.isBinaryExpression(node) && assigns.includes(node.operatorToken.kind)) {
+      const to = unwrap(ts, node.left);
+      name = ts.isIdentifier(to) ? to : ts.isPropertyAccessExpression(to) || ts.isElementAccessExpression(to) ? this.memberNameNode(to) : null;
+      value = node.right;
+    }
+    if (!value) return [];
+    const text = ts.isExportAssignment(node) ? this.defaultKey(sf.fileName) : name && nameText(ts, name);
+    if (typeof text !== "string") return [];
+    const joins = [...assigns, K.BarBarToken, K.QuestionQuestionToken, K.AmpersandAmpersandToken, K.CommaToken];
+    const leaves = (expr) => {
+      const e = unwrap(ts, expr);
+      if (ts.isIdentifier(e)) return [e];
+      if (ts.isPropertyAccessExpression(e)) return [e.name];
+      if (ts.isElementAccessExpression(e)) return [e.argumentExpression];
+      if (ts.isConditionalExpression(e)) return [...leaves(e.whenTrue), ...leaves(e.whenFalse)];
+      if (ts.isBinaryExpression(e)) return joins.includes(e.operatorToken.kind) ? [...leaves(e.left), ...leaves(e.right)] : [];
+      // Of a call fetchIn follows only `.bind`.
+      const via = ts.isCallExpression(e) ? this.functionMethodOf(unwrap(ts, e.expression)) : null;
+      return via?.method === "bind" ? leaves(via.target) : [];
+    };
+    return leaves(value).map((leaf) => [text, leaf]);
   }
 
   // Whether a call of an instance, or of its `request`, is `(url, config)`, as `ky` and `axios` also take it, and not
@@ -3014,11 +3185,13 @@ class RoutesAnalyzer {
     const ts = this.ts;
     let known = await this.knownClientCall(call);
     const global = this.globalClients.get("fetch") || BUILTIN_FETCH;
+    // What a client gives `fetch.apply` is not followed.
+    if (known?.applied) return null;
     if (!known) {
       const callee = unwrap(ts, call.expression);
-      if (await this.mayBeFetch(callee)) known = { spec: global, verb: null, nameNode: null };
+      if (await this.fetchIn(callee)) known = { spec: global, verb: null, nameNode: null };
       // `fetch.call(thisArg, url, init)`
-      else if (ts.isPropertyAccessExpression(callee) && callee.name.text === "call" && (await this.mayBeFetch(callee.expression))) {
+      else if (ts.isPropertyAccessExpression(callee) && callee.name.text === "call" && (await this.fetchIn(callee.expression))) {
         known = { spec: this.calledFetch(global), verb: null, nameNode: null };
       } else return null;
     }
@@ -3036,38 +3209,7 @@ class RoutesAnalyzer {
     return called;
   }
 
-  // Whether `expr` may be the built-in `fetch`: the global or a member of a global object, bound or not, or a name or
-  // a choice that may hold it.
-  async mayBeFetch(expr, met = new Set()) {
-    const ts = this.ts;
-    const e = unwrap(ts, expr);
-    if (met.has(e)) return false;
-    met.add(e);
-    const values = valuesOf(ts, e);
-    if (values.length > 1 || values[0] !== e) {
-      for (const value of values) if (await this.mayBeFetch(value, met)) return true;
-      return false;
-    }
-    if (ts.isCallExpression(e)) {
-      const callee = unwrap(ts, e.expression);
-      return ts.isPropertyAccessExpression(callee) && callee.name.text === "bind" && (await this.mayBeFetch(callee.expression, met));
-    }
-    if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return this.memberNameNode(e)?.text === "fetch" && (await this.isGlobalObject(e.expression));
-    if (!ts.isIdentifier(e)) return false;
-    if (e.text === "fetch" && (await this.isUnshadowed(e))) return true;
-    const d = (await this.declsOf(e))[0];
-    if (!d) return false;
-    if (ts.isBindingElement(d)) {
-      // `const { fetch: send } = window`
-      const from = ts.isObjectBindingPattern(d.parent) && ts.isVariableDeclaration(d.parent.parent) && d.parent.parent.initializer;
-      return Boolean(from) && nameText(ts, d.propertyName || d.name) === "fetch" && (await this.isGlobalObject(from));
-    }
-    if (!(ts.isVariableDeclaration(d) || ts.isParameter(d)) || !ts.isIdentifier(d.name)) return false;
-    const given = [d.initializer, ...(await this.assignmentsOf(d)).map((write) => write.value)];
-    for (const value of given) if (value && (await this.mayBeFetch(value, met))) return true;
-    return false;
-  }
-
+  // `window`, `globalThis` or `self`.
   async isGlobalObject(expr) {
     const e = await this.constValue(expr);
     return this.ts.isIdentifier(e) && GLOBAL_OBJECTS.has(e.text) && (await this.isUnshadowed(e));
@@ -3089,7 +3231,7 @@ class RoutesAnalyzer {
   // Whether a name is the global one: no local binding or import shadows it. The hermetic program has no lib files, so
   // a real global has no declaration at all.
   async isUnshadowed(id) {
-    const sym = await this.checker.getSymbolAtLocation(id);
+    const sym = await this.symbolAt(id);
     if (!sym) return true;
     if (sym.flags & this.ts.SymbolFlags.Alias) return false;
     return (await sym.declarationNodes()).every((d) => d.getSourceFile().isDeclarationFile);
@@ -3464,13 +3606,30 @@ class RoutesAnalyzer {
     if (!(ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e))) return null;
     const member = this.calleeName(e);
     if (member && !isRequestMember(member.text)) return null;
-    const object = this.calleeName(e.expression);
-    const spec = object && ((await this.clientOf(e.expression)) || (await this.packageClientOf(e.expression)));
+    const made = await this.madeInstance(e.expression);
+    const object = made ? made.object : this.calleeName(e.expression);
+    const spec = made ? made.spec : object && ((await this.clientOf(e.expression)) || (await this.packageClientOf(e.expression)));
     if (!spec || (spec !== UNRESOLVED && spec.kind !== "instance")) return null;
     const name = await this.requestMember(e);
     if (name === null) return null;
+    if (made) return { spec, object, name, based: made.based };
     const written = spec !== UNRESOLVED && name !== UNREAD_MEMBER && (await this.isRewrittenMember(e.expression, name));
     return { spec: written ? UNRESOLVED : spec, object, name };
+  }
+
+  // `axios.create(options)` of a configured package instance, written where its request is made: { spec, object,
+  // based }, `based` where the options may give it a baseURL; else null.
+  async madeInstance(expr) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    const callee = ts.isCallExpression(e) ? unwrap(ts, e.expression) : null;
+    if (!callee || !ts.isPropertyAccessExpression(callee) || callee.name.text !== "create") return null;
+    const spec = await this.packageClientOf(callee.expression);
+    if (!spec || spec.package !== "axios") return null;
+    const [options] = e.arguments;
+    const literal = options && unwrap(ts, options);
+    const based = Boolean(literal) && !(ts.isObjectLiteralExpression(literal) && literal.properties.every((p) => !ts.isSpreadAssignment(p) && nameText(ts, p.name) !== null && nameText(ts, p.name) !== "baseURL"));
+    return { spec, object: this.calleeName(callee.expression), based };
   }
 
   // The request member an access of an instance names: a verb or `request`, UNREAD_MEMBER where its key cannot be
@@ -3556,7 +3715,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const env = at ? at.env : new Map();
     const where = at ? at.site : call;
-    const args = call.arguments;
+    const args = at?.args || call.arguments;
     const needed = spec.kind === "options" ? spec.optionsArg : spec.urlArg;
     const spreadAt = args.findIndex((a) => ts.isSpreadElement(a));
     if (spreadAt !== -1 && spreadAt <= Math.max(needed, spec.initArg === null ? -1 : spec.initArg)) {
@@ -3610,7 +3769,7 @@ class RoutesAnalyzer {
     }
     let urlExpr;
     let urlEnv = env;
-    let method = { method: member.toUpperCase(), source: "member" };
+    let method = { method: INSTANCE_VERBS.get(member), source: "member" };
     const unread = member === UNREAD_MEMBER;
     if (unread) {
       this.addLimitation("unresolved_http_method", src, where, `${spec.label} call: HTTP method could not be evaluated (the member it calls is not a string constant); reported as UNKNOWN`);
@@ -4089,7 +4248,7 @@ class RoutesAnalyzer {
     const sends = (method) => ({ holders: [], sets: [this.setAt(call, method, false)] });
     // `api[init.method](url)` sends the caller's method, so the key is read as a method an init names.
     if (verb === UNREAD_MEMBER) return { holders: [], sets: await this.methodSets(call, unwrap(this.ts, call.expression).argumentExpression, k, property) };
-    if (verb && verb !== INSTANCE_REQUEST) return sends(verb.toUpperCase());
+    if (verb && verb !== INSTANCE_REQUEST) return sends(INSTANCE_VERBS.get(verb));
     if (call.arguments.some((a) => this.ts.isSpreadElement(a))) return null;
     if (inner.kind !== "instance" && inner.kind !== "options" && inner.initArg === null) return sends(inner.defaultMethod);
     const named = inner.kind === "options" ? inner.methodProperty : "method";
@@ -5950,6 +6109,7 @@ class RoutesAnalyzer {
         await this.checker.prefetchSymbols(this.clientCallQueries(calls));
         for (const call of calls) {
           let known = await this.knownClientCall(call);
+          if (known?.reached && (known.applied || (await this.fetchIn(known.reached, new Map(), true)) !== IS_FETCH)) known = null;
           if (!known && this.fallbackGlobals.size > 0) known = await this.injectedClientCall(call, src, round);
           if (!known || known.spec === UNRESOLVED) continue;
           if (known.spec.wrapper) {
@@ -6342,7 +6502,7 @@ class RoutesAnalyzer {
     const ts = this.ts;
     const { spec, verb } = inner;
     if (verb === UNREAD_MEMBER) return { refuse: `calls ${spec.label} by a member that cannot be read, so the method of its calls is not known` };
-    if (spec.kind === "instance") return { fixed: verb.toUpperCase() };
+    if (spec.kind === "instance") return { fixed: INSTANCE_VERBS.get(verb) };
     if (spec.kind === "options") return await this.forwardOptionsMethod(call, spec, fn, p);
     if ((spec.wrapper && spec.wrapper.fixed) || spec.initArg === null) return { fixed: spec.defaultMethod };
     const args = call.arguments;
@@ -8724,6 +8884,22 @@ class RoutesAnalyzer {
     if (await this.tieExpr(arg, fn, depth + 1) !== "fn") return "other";
     return passesProps ? "fn" : "untied";
   }
+}
+
+// The held values of the branches of one choice: IS_FETCH where each is, MAY_FETCH where one is.
+function eitherFetch(held) {
+  const read = held.filter((each) => each !== undefined);
+  if (read.length === 0) return undefined;
+  if (read.every((each) => each === IS_FETCH)) return IS_FETCH;
+  return read.some(Boolean) ? MAY_FETCH : null;
+}
+
+// The arguments `f.apply(thisArg, [a, b])` gives `f`; null where they are not written out.
+function appliedArguments(ts, call) {
+  const list = call.arguments[1] && unwrap(ts, call.arguments[1]);
+  if (!list) return [];
+  if (!ts.isArrayLiteralExpression(list) || list.elements.some((e) => ts.isSpreadElement(e) || ts.isOmittedExpression(e))) return null;
+  return [...list.elements];
 }
 
 // The own name of a function or class expression; null for anything else.

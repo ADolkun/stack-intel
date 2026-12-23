@@ -110,7 +110,7 @@ _AXIOS_DEFAULT = re.compile(
     r"""|\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*['"]axios['"]\s*\)"""
 )
 _AXIOS_NAMESPACE = re.compile(r"""\bimport\s+\*\s+as\s+[\w$]+\s+from\s*['"]axios['"]""")
-_INSTANCE_VERBS = "get|post|put|patch|delete|head|options|request"
+_INSTANCE_VERBS = "get|post|put|patch|delete|head|options|request|postForm|putForm|patchForm"
 _BASE_URL = re.compile(r"\bbaseURL\b")
 _LITERAL_PATH = re.compile(r"""(['"`])((?:/[^'"`$\\\n]*)?)\1""")
 _OTHER_CLIENTS = re.compile(

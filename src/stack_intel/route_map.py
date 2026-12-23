@@ -89,6 +89,11 @@ _UNRESOLVED_TEXT = {
         "the URL starts with a parameter that its function assigns a value the analyzer cannot read",
     ),
     "client_reference_not_called": ("read call", "the client is referenced without being called"),
+    "instance_base_unknown": ("read call", "the instance is made here, with options that may set its baseURL"),
+    "fetch_uncertain": (
+        "read call",
+        "what is called may be `fetch` or something else, so whether this is its request is unknown",
+    ),
     "spread_arguments": ("read call", "the URL or init argument comes from a spread"),
     "options_not_object": ("read call", "the options argument is not an object literal with a url property"),
     "client_not_resolved": (
