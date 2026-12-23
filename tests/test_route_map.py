@@ -2181,6 +2181,24 @@ _AXIOS_HEAD = (
 )
 
 
+# The member of an instance made where it is used is no reference to a client that goes by its name.
+@pytest.mark.parametrize("member", ['axios.create().get("/api/a");', 'axios.create().request({ url: "/api/a" });'])
+def test_a_client_named_like_an_instance_member_is_not_referenced_by_it(scan_tree, member: str) -> None:
+    tree = {
+        "package.json": '{ "dependencies": { "axios": "1" } }\n',
+        "lib/api.js": "export const get = (url) => fetch(url);\nexport const request = (url) => fetch(url);\n",
+        "app/use.js": f'import axios from "axios";\n{member}\n',
+    }
+    clients = (
+        FETCH_SPEC,
+        ClientSpec(kind="instance", package="axios", export="default"),
+        *(ClientSpec(kind="call", module="frontend/lib/api.js", export=name, url_arg=0) for name in ("get", "request")),
+    )
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=clients))
+    assert [render(u) for c in scan.calls if c["file"] == "frontend/app/use.js" for u in c["urls"]] == ["/api/a"]
+    assert [p.message for p in scan.problems if p.is_diagnostic] == []
+
+
 @pytest.fixture(
     scope="module", params=['{ "dependencies": { "axios": "1" } }\n', "{}\n"], ids=["declared", "undeclared"]
 )

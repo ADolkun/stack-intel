@@ -2759,6 +2759,8 @@ class RoutesAnalyzer {
     if (!known) return;
     const { spec, verb, nameNode } = known;
     if (nameNode) this.handledRefs.add(nameNode);
+    // `axios.create().get(url)` names `axios` for the client, and `get` is no reference to a client called that.
+    if (known.memberNode) this.handledRefs.add(known.memberNode);
     // A load called where it stands, `require("./api")(url)`, has no name of its own.
     const name = nameNode?.text ?? "require";
     if (spec === UNRESOLVED) {
@@ -2803,7 +2805,7 @@ class RoutesAnalyzer {
       if (reached) return reached;
     }
     const member = await this.instanceMemberOf(node.expression);
-    let known = member && { spec: member.spec, verb: member.name, nameNode: member.object, based: member.based };
+    let known = member && { spec: member.spec, verb: member.name, nameNode: member.object, based: member.based, memberNode: member.memberNode };
     if (!known) {
       const spec = (await this.clientOf(node.expression)) || (await this.packageClientOf(node.expression));
       if (!spec) return this.reachedFetch(node);
@@ -3792,7 +3794,7 @@ class RoutesAnalyzer {
     if (!spec || (spec !== UNRESOLVED && spec.kind !== "instance")) return null;
     const name = await this.requestMember(e);
     if (name === null) return null;
-    if (made) return { spec, object, name, based: made.based };
+    if (made) return { spec, object, name, based: made.based, memberNode: member };
     const written = spec !== UNRESOLVED && name !== UNREAD_MEMBER && (await this.isRewrittenMember(e.expression, name));
     return { spec: written ? UNRESOLVED : spec, object, name };
   }
