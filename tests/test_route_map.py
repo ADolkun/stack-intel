@@ -8957,13 +8957,39 @@ ASSIGNED_INITS = {
 
 
 @pytest.mark.parametrize(("value", "start", "request_", "rows"), ASSIGNED_INITS.values(), ids=ASSIGNED_INITS)
-@pytest.mark.parametrize(("levels", "writes", "read"), [(2, 2, True), (6, 16, False)], ids=["few-paths", "many"])
-def test_an_init_assigned_along_too_many_paths_gives_no_method(
-    scan_tree, value: str, start: str, request_: str, rows: list[str], levels: int, writes: int, read: bool
+@pytest.mark.parametrize(("levels", "writes"), [(2, 2), (3, 5), (3, 14)], ids=["2x2", "3x5", "3x14"])
+def test_an_init_assigned_along_many_paths_is_read(
+    scan_tree, value: str, start: str, request_: str, rows: list[str], levels: int, writes: int
 ) -> None:
     scan = scan_tree(_assigned_along(levels, writes, value, start, request_), API_JS_FRONTEND)
-    found = [f"{call['method']} {render(url)}" for call in scan.calls for url in call["urls"]]
-    assert found == (rows if read else ["UNKNOWN /p", "UNKNOWN /q"])
+    assert [f"{call['method']} {render(url)}" for call in scan.calls for url in call["urls"]] == rows
+
+
+def _assigned_in_a_circle(names: str, writes: int) -> dict[str, str]:
+    """A client whose variables each take a copy of every other, `writes` times."""
+    body = "".join(f"  let {name} = init;\n" for name in names)
+    body += "".join(f"  if (url) {a} = {{ ...{b} }};\n" * writes for a in names for b in names if a != b)
+    client = f"export function api(url, init) {{\n{body}  return fetch(url, {names[-1]});\n}}\n"
+    calls = "import { api } from './lib/api.js';\napi('/p', { method: 'PUT' });\napi('/q');\n"
+    return js_tree(**{"lib/api.js": client, "app.js": calls})
+
+
+# Inits that cannot be read once for each variable: variables that take each other, and methods handed on through many
+# variables, whose number multiplies.
+TOO_MANY_PATHS = {
+    "variables-in-a-circle": _assigned_in_a_circle("abcd", 16),
+    "an-init-of-the-client's": _assigned_along(6, 16, "{}", "{ method: 'GET' }", "{}"),
+    "a-method-name": _assigned_along(6, 16, "{}", "'GET'", "{{ ...init, method: {} }}"),
+}
+
+
+@pytest.mark.parametrize("tree", TOO_MANY_PATHS.values(), ids=TOO_MANY_PATHS)
+def test_an_init_read_along_too_many_paths_gives_no_method(scan_tree, tree: dict[str, str]) -> None:
+    scan = scan_tree(tree, API_JS_FRONTEND)
+    assert [f"{call['method']} {render(url)}" for call in scan.calls for url in call["urls"]] == [
+        "UNKNOWN /p",
+        "UNKNOWN /q",
+    ]
     assert not [p for p in scan.problems if p.kind == "analysis_failed"]
 
 
