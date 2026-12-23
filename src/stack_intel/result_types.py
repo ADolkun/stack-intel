@@ -541,6 +541,13 @@ class RoutesCallJson(TypedDict):
     callee_column: int | None  # 1-based, in code points, on `callee_line`
 
 
+class RoutesWriteJson(TypedDict):
+    member: str
+    file: str
+    line: int
+    how: NotRequired[Literal["unrun", "late"]]
+
+
 class RoutesUnresolvedJson(TypedDict):
     file: str
     line: int
@@ -549,12 +556,23 @@ class RoutesUnresolvedJson(TypedDict):
     reason: Literal[
         "url_not_static",
         "url_not_path",
+        "url_written",
+        "url_assigned",
         "client_reference_not_called",
+        "fetch_uncertain",
+        "instance_base_unknown",
         "spread_arguments",
         "options_not_object",
         "client_not_resolved",
+        "client_ambiguous",
+        "client_subclassed",
+        "dynamic_member",
+        "base_path_missing",
     ]
     text: str
+    written: NotRequired[RoutesWriteJson]
+    base_path: NotRequired[str]  # base_path_missing: the value to add, where all of it is known
+    paths_differ: NotRequired[bool]  # base_path_missing: the client's ways put different paths, so none fits
 
 
 class RoutesLimitationJson(TypedDict):
@@ -621,6 +639,7 @@ class RoutesResponse(TypedDict):
     unresolved: list[RoutesUnresolvedJson]
     limitations: list[RoutesLimitationJson]
     missing_client_modules: list[str]
+    client_names: list[str]
     files_failed: list[RoutesFileFailedJson | RoutesParseFailedJson]
     config_reads: RoutesConfigReadsJson | None
     timings_ms: dict[str, int]

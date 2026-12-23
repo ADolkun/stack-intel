@@ -295,6 +295,11 @@ function makeFacade(version, api, ast, is, serverFS) {
       node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral,
     forEachChild: (node, visit) => node.forEachChild(visit),
   };
+  // A hole in an array pattern, an anonymous function's `name` and the parent of a source file are no node: every kind
+  // test answers false for one, as TypeScript 6's did.
+  for (const [name, guard] of Object.entries(facade)) {
+    if (/^is[A-Z]/.test(name)) facade[name] = (node, ...rest) => Boolean(node) && guard(node, ...rest);
+  }
   facade.bodyOf = (node) => bodyOf(facade, node);
   return facade;
 }
@@ -659,9 +664,13 @@ class SymbolView {
     throw new Error(`SymbolView.declarations of ${this.name}: await declarationNodes() instead`);
   }
 
+  // Of an overloaded function or method the implementation comes first: it is what runs, so it is what a reader
+  // of "the declaration" means.
   async declarationNodes() {
     if (this.resolved === null) {
-      this.resolved = await Promise.all(this.symbol.declarations.map((handle) => handle.resolve()));
+      const nodes = await Promise.all(this.symbol.declarations.map((handle) => handle.resolve()));
+      const runs = nodes.find((node) => node?.body && node.kind === nodes[0]?.kind);
+      this.resolved = runs && !nodes[0].body ? [runs, ...nodes.filter((node) => node !== runs)] : nodes;
     }
     return this.resolved;
   }
@@ -673,6 +682,7 @@ class CheckerView {
     this.checker = checker;
     this.views = new WeakMap();
     this.atLocation = new Map(); // node -> SymbolView or undefined
+    this.aliased = new WeakMap(); // an alias's SymbolView -> its target's
   }
 
   view(symbol) {
@@ -714,7 +724,14 @@ class CheckerView {
 
   // The target of an alias; the checker's unknown symbol has no declarations.
   async getAliasedSymbol(view) {
-    return this.view(await this.checker.getAliasedSymbol(view.symbol));
+    let target = this.aliased.get(view);
+    if (target === undefined) this.aliased.set(view, (target = this.view(await this.checker.getAliasedSymbol(view.symbol))));
+    return target;
+  }
+
+  // One step along an alias. The compiler fails on a symbol with no declarations.
+  async getImmediateAliasedSymbol(view) {
+    return this.view(await this.checker.getImmediateAliasedSymbol(view.symbol));
   }
 
   async getExportsOfModule(view) {

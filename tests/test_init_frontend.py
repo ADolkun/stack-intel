@@ -16,7 +16,7 @@ from bun_shape import write_bun_shape
 from fixture_repo import hermetic_git
 from init_repos import ITEMS, committed_repo, flat, package_backend, scratch_repo, snapshot
 
-from stack_intel import cli, repo_init, repo_shape, shape_frontend, ts_bridge
+from stack_intel import cli, repo_init, repo_shape, route_map, shape_frontend, ts_bridge
 from stack_intel.config import (
     CONFIG_REL,
     BackendConfig,
@@ -520,6 +520,26 @@ def test_fetch_whose_calls_match_routes_is_kept(with_toolchain: Path) -> None:
     assert row.detail == ("fetch: 1 call, 1 match a route",)
 
 
+@pytest.mark.parametrize(
+    "call",
+    [
+        'window.fetch("/items")',
+        'globalThis.fetch("/items")',
+        'self.fetch("/items")',
+        'window?.fetch("/items")',
+        'fetch.call(null, "/items")',
+        'send("/items")',
+    ],
+)
+def test_fetch_reached_another_way_is_counted(with_toolchain: Path, call: str) -> None:
+    held = "const send = window.fetch.bind(window);\n" if call.startswith("send(") else ""
+    source = f"{held}export const items = () => {call};\n"
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
+    row = clients(repo)
+    assert row.finding == Proven((FETCH_CLIENT,))
+    assert row.detail == ("fetch: 1 call, 1 match a route",)
+
+
 def test_an_instance_with_matching_calls_is_kept_and_a_stray_fetch_dropped(with_toolchain: Path) -> None:
     api = (
         'import axios from "axios";\n\nexport const api = axios.create({ baseURL: "/v1/" });\n\n'
@@ -660,6 +680,122 @@ def test_an_instance_whose_calls_all_fail_leaves_every_client_out(with_toolchain
     files = {**backend_files(main), **frontend_files(**{"src/health.ts": health, "src/api.ts": api})}
     reason, _ = left_out_clients(committed_repo(with_toolchain / "repo", files))
     assert reason.startswith("api = axios.create(…): none of its 10 calls matches a route, and an instance")
+
+
+def unread_method(count: int) -> str:
+    return "".join(f'export const list{n} = () => fetch("/items", {{ method: window.name }});\n' for n in range(count))
+
+
+def possible_match(count: int) -> str:
+    return "".join(f"export const get{n} = () => fetch(`/${{window.name}}`);\n" for n in range(count))
+
+
+NO_ROUTE = 'export const gone = () => fetch("/nothing/here");\n'
+PROXY = "a dev proxy or gateway may rewrite the path"
+
+
+@pytest.mark.parametrize(
+    ("source", "said"),
+    [
+        (
+            unread_method(1),
+            "none of its 1 call matches a route for certain "
+            "(init cannot read the method of 1 that reaches a route's path)",
+        ),
+        (
+            unread_method(2),
+            "none of its 2 calls matches a route for certain "
+            "(init cannot read the method of 2 that reach a route's path)",
+        ),
+        (
+            'export const list = () => fetch("/items/", { method: window.name });\n',
+            "none of its 1 call matches a route for certain "
+            "(init cannot read the method of 1 that reaches a route's path)",
+        ),
+    ],
+    ids=["one", "two", "behind-a-trailing-slash-redirect"],
+)
+def test_a_client_dropped_for_an_unknown_method_says_so(with_toolchain: Path, source: str, said: str) -> None:
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
+    reason, notes = left_out_clients(repo)
+    assert reason == "no client's calls match a backend route for certain"
+    assert notes[-1] == f"fetch dropped: {said}"
+
+
+@pytest.mark.parametrize(
+    ("source", "said"),
+    [
+        (possible_match(1), "none of its 1 call matches a route for certain (1 may match)"),
+        (possible_match(2) + NO_ROUTE, "none of its 3 calls matches a route for certain (2 may match)"),
+        (
+            unread_method(1) + possible_match(1) + NO_ROUTE,
+            "none of its 3 calls matches a route for certain "
+            "(init cannot read the method of 1 that reaches a route's path; 1 more may match)",
+        ),
+        (
+            "export const list = () => fetch(`/${window.name}`, { method: window.name });\n",
+            "none of its 1 call matches a route for certain (1 may match)",
+        ),
+        (
+            "export function Items({ path }: { path: string }) {\n  fetch(path, { method: window.name });\n"
+            '  return null;\n}\nexport const Page = () => <Items path="/items" />;\n',
+            "none of its 1 call matches a route for certain (1 may match)",
+        ),
+    ],
+    ids=["one", "two-of-three", "beside-an-unknown-method", "unknown-method-and-a-hole", "unknown-method-and-a-prop"],
+)
+def test_a_client_dropped_for_a_possible_match_says_so(with_toolchain: Path, source: str, said: str) -> None:
+    name = "src/api.tsx" if "<" in source else "src/api.ts"
+    repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{name: source})})
+    reason, notes = left_out_clients(repo)
+    assert reason == "no client's calls match a backend route for certain"
+    assert notes[-1] == f"fetch dropped: {said}"
+
+
+def test_a_wrapper_left_out_for_an_unknown_method_says_so(with_toolchain: Path) -> None:
+    api = "export const apiJson = (path: string, init?: RequestInit) => fetch(path, init);\n"
+    calls = (
+        'import { apiJson } from "./api";\n\nexport const list = () => apiJson("/items", { method: window.name });\n'
+    )
+    files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api, "src/items.ts": calls})}
+    reason, _ = left_out_clients(committed_repo(with_toolchain / "repo", files))
+    assert reason == (
+        "apiJson: none of its 1 call matches a route for certain "
+        "(init cannot read the method of 1 that reaches a route's path), and a wrapper with calls is the "
+        "repository's own API client; dropping it would show the routes it reaches as unreached"
+    )
+
+
+def test_a_known_method_on_a_route_that_takes_any_is_only_a_possible_match(with_toolchain: Path) -> None:
+    main = (
+        "import os\n\nfrom fastapi import FastAPI\n\napp = FastAPI()\n\n\n"
+        'def items():\n    return []\n\n\napp.add_api_route("/items", items, methods=os.environ["VERBS"].split())\n'
+    )
+    files = {**backend_files(main), **frontend_files(**{"src/api.ts": FETCH})}
+    _, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
+    assert notes[-1] == "fetch dropped: none of its 1 call matches a route for certain (1 may match)"
+
+
+def test_a_catch_all_match_beside_a_possible_one_leaves_the_proxy_unnamed(with_toolchain: Path) -> None:
+    main = 'from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get("/{slug}")\ndef page():\n    return {}\n'
+    source = 'export const a = () => fetch("/a");\nexport const b = () => fetch(`/b-${window.name}`);\n'
+    files = {**backend_files(main), **frontend_files(**{"src/api.ts": source})}
+    _, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
+    assert notes[-1] == (
+        "fetch dropped: none of its 2 calls matches a route for certain "
+        "(1 may match; 1 matches only a catch-all or path parameters)"
+    )
+
+
+def test_calls_on_a_catch_all_alone_are_counted_apart(with_toolchain: Path) -> None:
+    main = 'from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get("/{rest:path}")\ndef page():\n    return {}\n'
+    source = 'export const a = () => fetch("/a");\nexport const b = () => fetch("/b");\n'
+    files = {**backend_files(main), **frontend_files(**{"src/api.ts": source})}
+    _, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
+    assert notes[-1] == (
+        "fetch dropped: none of its 2 calls matches a route for certain "
+        f"(2 match only a catch-all or path parameters); {PROXY}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1299,6 +1435,1413 @@ def test_a_refused_wrapper_leaves_every_client_out_with_its_reason(with_toolchai
     )
 
 
+# Replacements of the global `fetch` that send what their caller gave: the URL as it is, and the method with it.
+_PUT = '{ ...init, method: "PUT" }'
+_SEND = "const send = (to, options) => orig(to, options);\n"
+_FORCE = 'const force = (o) => {\n  o.method = "PUT";\n};\n'
+# Ones that send what their caller gave: `init` proposes `fetch` and says nothing.
+KEEPING_REPLACEMENTS = {
+    "plain": "window.fetch = (input, init) => orig(input, init);",
+    "init-over-defaults": 'window.fetch = (input, init) => orig(input, { credentials: "include", ...init });',
+    "get-under-the-init": 'window.fetch = (input, init) => orig(input, { method: "GET", ...init });',
+    "headers-added": 'window.fetch = (input, init) => orig(input, { ...init, headers: { ...init?.headers, a: "1" } });',
+    "header-written": 'window.fetch = (input, init = {}) => {\n  init.headers = { a: "1" };\n  return orig(input, init);\n};',
+    "method-recased": (
+        'window.fetch = (input, init = {}) => orig(input, { ...init, method: (init.method || "GET").toUpperCase() });'
+    ),
+    "method-destructured": (
+        'window.fetch = (input, init = {}) => {\n  const { method = "GET" } = init;\n'
+        "  return orig(input, { ...init, method: method.toUpperCase() });\n};"
+    ),
+    "method-written-recased": (
+        "window.fetch = (input, init = {}) => {\n  init.method = init.method?.toUpperCase();\n  return orig(input, init);\n};"
+    ),
+    "method-written-default": (
+        'window.fetch = (input, init = {}) => {\n  if (!init.method) init.method = "GET";\n  return orig(input, init);\n};'
+    ),
+    "a-default-of-its-own": 'window.fetch = (input, init) => orig(input, { ...init, method: init?.method || "POST" });',
+    "init-defaulted": "window.fetch = (input, init) => {\n  init = init || {};\n  return orig(input, init);\n};",
+    "init-filled": "window.fetch = (input, init) => {\n  init ??= {};\n  return orig(input, init);\n};",
+    "init-or-empty": "window.fetch = (input, init) => orig(input, init ?? {});",
+    "init-when-none": "window.fetch = (input, init) => {\n  if (!init) init = {};\n  return orig(input, init);\n};",
+    "alias": "window.fetch = (input, init) => {\n  const options = init;\n  return orig(input, options);\n};",
+    "init-copied": (
+        "window.fetch = (input, init) => {\n  const options = { ...init, keepalive: true };\n  return orig(input, options);\n};"
+    ),
+    "exported": "export async function patched(input, init) {\n  return orig(input, init);\n}\nwindow.fetch = patched;",
+    "named": "const patched = (input, init) => orig(input, init);\nwindow.fetch = patched;",
+    "every-argument": "window.fetch = (...args) => orig(...args);",
+    "rest-taken-apart": (
+        "window.fetch = async (...args) => {\n  const [resource, config] = args;\n  console.log(resource);\n"
+        "  return orig(resource, config);\n};"
+    ),
+    "element-merged": (
+        "window.fetch = (...args) => {\n  args[1] = { ...args[1], keepalive: true };\n  return orig(...args);\n};"
+    ),
+    "arguments": "window.fetch = function () {\n  return orig.apply(this, arguments);\n};",
+    "arguments-at": "window.fetch = function () {\n  return orig.call(this, arguments[0], arguments[1]);\n};",
+    "applied-list": "window.fetch = function (input, init) {\n  return orig.apply(this, [input, init]);\n};",
+    "applied-spread": "window.fetch = function (...args) {\n  return orig.apply(this, [...args]);\n};",
+    "request": "window.fetch = (input, init) => orig(new Request(input, init));",
+    "request-beside-an-init": 'window.fetch = (input, init) => orig(new Request(input, init), { credentials: "include" });',
+    "request-of-every-argument": "window.fetch = (...args) => orig(new Request(...args));",
+    "inner-function": "window.fetch = (input, init) => {\n  const go = (to) => orig(to, init);\n  return go(input);\n};",
+    "let-taken-apart-spread": (
+        "window.fetch = async (...args) => {\n"
+        "  let [resource, config] = args;\n"
+        '  config = { ...config, credentials: "include" };\n'
+        "  return orig(resource, config);\n"
+        "};"
+    ),
+    "let-taken-apart-only-spread": (
+        "window.fetch = async (...args) => {\n"
+        "  let [resource, config] = args;\n"
+        "  return orig(resource, { ...config });\n"
+        "};"
+    ),
+    "var-taken-apart-spread": (
+        "window.fetch = async (...args) => {\n"
+        "  var [resource, config] = args;\n"
+        '  config = { ...config, credentials: "include" };\n'
+        "  return orig(resource, config);\n"
+        "};"
+    ),
+    "let-taken-apart-with-a-default": (
+        "window.fetch = async (...args) => {\n"
+        "  let [resource, config = {}] = args;\n"
+        "  config = { ...config, keepalive: true };\n"
+        "  return orig(resource, config);\n"
+        "};"
+    ),
+    "assigned-by-an-object-pattern": (
+        "window.fetch = (input, init) => {\n"
+        "  let method;\n"
+        "  ({ method } = init || {});\n"
+        "  return orig(input, { ...init, method });\n"
+        "};"
+    ),
+    "assigned-by-a-renaming-pattern": (
+        "window.fetch = (input, init) => {\n"
+        "  let m;\n"
+        '  ({ method: m = "GET" } = init);\n'
+        "  return orig(input, { ...init, method: m });\n"
+        "};"
+    ),
+    "parameter-assigned-again": (
+        "window.fetch = (input, init) => {\n  init = { ...init, keepalive: true };\n  return orig(input, init);\n};"
+    ),
+    "request-of-a-request": (
+        "window.fetch = (input, init) => {\n"
+        "  const req = new Request(input, init);\n"
+        '  return orig(new Request(req, { headers: { a: "1" } }));\n'
+        "};"
+    ),
+    "init-beside-a-request": (
+        "window.fetch = (input, init) => {\n"
+        "  const req = new Request(input, init);\n"
+        '  return orig(req, { headers: { a: "1" } });\n'
+        "};"
+    ),
+    "query-appended": ('window.fetch = (input, init) => orig(input + "?t=1", init);'),
+    "query-appended-in-a-template": ("window.fetch = (input, init) => orig(`${input}?_=${Date.now()}`, init);"),
+    "query-appended-either-way": (
+        'window.fetch = (input, init) => orig(input + (input.includes("?") ? "&" : "?") + "_=1", init);'
+    ),
+    "method-of-the-caller-as-a-string": (
+        'window.fetch = (input, init) => orig(input, { ...init, method: String(init?.method || "GET").toUpperCase() });'
+    ),
+    "method-of-a-request-or-the-init": (
+        'window.fetch = (input, init) => orig(input, { ...init, method: init?.method ?? input.method ?? "GET" });'
+    ),
+    "method-of-a-let": (
+        "window.fetch = (input, init) => {\n"
+        '  let method = init?.method || "GET";\n'
+        "  method = method.toUpperCase();\n"
+        "  return orig(input, { ...init, method });\n"
+        "};"
+    ),
+    "method-of-the-rest-element": (
+        "window.fetch = (...args) => {\n"
+        "  const [input, init] = args;\n"
+        "  return orig(input, { ...init, method: args[1]?.method });\n"
+        "};"
+    ),
+    "method-of-the-caller-written-on-a-copy": (
+        "window.fetch = (input, init) => {\n"
+        "  const options = { ...init };\n"
+        '  options.method = init?.method || "GET";\n'
+        "  return orig(input, options);\n"
+        "};"
+    ),
+    "host-put-before": ('window.fetch = (input, init) => orig("http://localhost:8000" + input, init);'),
+    "host-put-before-in-a-template": ("window.fetch = (input, init) => orig(`https://api.example.com${input}`, init);"),
+    "host-and-slash-put-before": ('window.fetch = (input, init) => orig("http://localhost:8000/" + input, init);'),
+    "host-put-before-and-query-after": (
+        'window.fetch = (input, init) => orig("http://localhost:8000" + input + "?t=1", init);'
+    ),
+    "method-of-the-caller-in-a-template": (
+        'window.fetch = (input, init) => orig(input, { ...init, method: `${init?.method ?? "GET"}` });'
+    ),
+    "method-of-the-caller-in-a-template-recased": (
+        'window.fetch = (input, init) => orig(input, { ...init, method: `${init?.method || "GET"}`.toUpperCase() });'
+    ),
+}
+# Ones where what is sent is not proven either way: `init` proposes `fetch` and names the replacement.
+UNPROVEN_REPLACEMENTS = {
+    "assigned-to-a-new-object": (
+        'window.fetch = (input, init) => orig(input, Object.assign({}, init, { credentials: "include" }));'
+    ),
+    "filled-after-it-is-made": (
+        "window.fetch = (input, options) => {\n  const opts = {};\n  Object.assign(opts, options);\n"
+        "  return orig(input, opts);\n};"
+    ),
+    "a-choice": (
+        "window.fetch = (input, init) => orig(input, init ? { ...init, keepalive: true } : { keepalive: true });"
+    ),
+    "init-under-a-condition": "window.fetch = (input, init) => orig(input, window.on ? init : {});",
+    "awaited-helper": (
+        "const withAuth = async (o) => ({ ...o });\n"
+        "window.fetch = async (input, init) => orig(input, await withAuth(init));"
+    ),
+    "init-from-a-helper": (
+        'const tagged = (options) => ({ ...options, headers: { a: "1" } });\n'
+        "window.fetch = (input, init) => orig(input, tagged(init));"
+    ),
+    "init-from-a-package": 'import { sign } from "signer";\nwindow.fetch = (input, init) => orig(input, sign(init));',
+    "spread-of-another": (
+        'const forced = () => ({ method: "PUT" });\nwindow.fetch = (input, init) => orig(input, { ...init, ...forced() });'
+    ),
+    "destructured-parameter": (
+        "window.fetch = (input, { headers, ...rest } = {}) => orig(input, { ...rest, headers });"
+    ),
+    "init-held-by-a-let": (
+        "window.fetch = (input, init) => {\n  let options = init || {};\n  return orig(input, options);\n};"
+    ),
+    "sent-by-a-helper": f"{_SEND}window.fetch = (input, init) => send(input, init);",
+    "arguments-handed-on": "window.fetch = (...args) => {\n  console.log(args);\n  return orig(...args);\n};",
+    "arguments-spliced": (
+        'window.fetch = (...args) => {\n  args.splice(1, 1, { method: "PUT" });\n  return orig(...args);\n};'
+    ),
+    "a-helper-writes-the-arguments": (
+        'const force = (a) => {\n  a[1].method = "PUT";\n};\n'
+        "window.fetch = (...args) => {\n  force(args);\n  return orig(...args);\n};"
+    ),
+    "none-where-the-caller-gave-none": (
+        "window.fetch = (input, init) => (init ? orig(input, { ...init, keepalive: true }) : orig(input));"
+    ),
+    "retried-without": (
+        "window.fetch = async (input, init) => {\n  try {\n    return await orig(input, init);\n  } catch {\n"
+        "    return orig(input);\n  }\n};"
+    ),
+    "init-when-undefined": (
+        "window.fetch = (input, init) => {\n  if (init === undefined) init = {};\n  return orig(input, init);\n};"
+    ),
+    "request-kept-in-the-url-parameter": (
+        "window.fetch = (input, init) => {\n  input = new Request(input, init);\n  return orig(input);\n};"
+    ),
+    "method-under-a-test": (
+        "window.fetch = (input, init) => {\n"
+        '  if (init?.method === "GET") return orig(input, { ...init, method: "POST" });\n'
+        "  return orig(input, init);\n"
+        "};"
+    ),
+    "url-rewritten": ('window.fetch = (input, init) => orig(input.replace("/a", "/b"), init);'),
+    "url-chosen": ('window.fetch = (input, init) => orig(input.startsWith("/") ? `/base${input}` : input, init);'),
+    "let-object-rest": (
+        "window.fetch = (input, init) => {\n"
+        "  let { headers, ...rest } = init;\n"
+        "  return orig(input, { ...rest, headers });\n"
+        "};"
+    ),
+    "assigned-by-an-array-pattern": (
+        "window.fetch = async (...args) => {\n"
+        "  let resource, config;\n"
+        "  [resource, config] = args;\n"
+        "  return orig(resource, { ...config });\n"
+        "};"
+    ),
+    "assigned-by-a-rest-pattern": (
+        "window.fetch = (input, init) => {\n"
+        "  let rest, headers;\n"
+        "  ({ headers, ...rest } = init);\n"
+        "  return orig(input, { ...rest, headers });\n"
+        "};"
+    ),
+    "nested-pattern": (
+        "window.fetch = async (...args) => {\n"
+        "  const [resource, { headers, ...rest } = {}] = args;\n"
+        "  return orig(resource, { ...rest, headers });\n"
+        "};"
+    ),
+    "nested-pattern-of-a-let": (
+        "window.fetch = async (...args) => {\n"
+        "  let [resource, { headers, ...rest } = {}] = args;\n"
+        "  return orig(resource, { ...rest, headers });\n"
+        "};"
+    ),
+    "let-assigned-later": (
+        "window.fetch = (input, init) => {\n"
+        "  let options;\n"
+        "  options = { ...init };\n"
+        "  return orig(input, options);\n"
+        "};"
+    ),
+    "let-then-object-assign": (
+        "window.fetch = (input, init) => {\n"
+        "  let options = {};\n"
+        "  Object.assign(options, init);\n"
+        "  return orig(input, options);\n"
+        "};"
+    ),
+    "let-then-for-in": (
+        "window.fetch = (input, init) => {\n"
+        "  let options = {};\n"
+        "  for (const k in init) options[k] = init[k];\n"
+        "  return orig(input, options);\n"
+        "};"
+    ),
+    "spread-of-a-filled-let": (
+        "window.fetch = (input, init) => {\n"
+        "  let extra = {};\n"
+        "  Object.assign(extra, init);\n"
+        "  return orig(input, { ...extra });\n"
+        "};"
+    ),
+    "arguments-copied": (
+        "window.fetch = function () {\n"
+        "  var copy = Array.prototype.slice.call(arguments);\n"
+        "  return orig.apply(this, copy);\n"
+        "};"
+    ),
+    "request-from-a-list": (
+        "window.fetch = (input, init) => {\n"
+        "  const all = [];\n"
+        "  all.push(new Request(input, init));\n"
+        "  return orig(all[0]);\n"
+        "};"
+    ),
+    "request-from-a-function": (
+        "window.fetch = (input, init) => {\n"
+        "  const make = () => new Request(input, init);\n"
+        "  const request = make();\n"
+        "  return orig(request);\n"
+        "};"
+    ),
+    "origin-added": ("window.fetch = (input, init) => orig(location.origin + input, init);"),
+    "method-of-an-unknown": ("window.fetch = (input, init) => orig(input, { ...init, method: window.verb });"),
+    "method-under-an-unknown-spread": (
+        'window.fetch = (input, init) => orig(input, { ...init, method: "PUT", ...window.extra });'
+    ),
+    "method-getter": (
+        "window.fetch = (input, init) => orig(input, { ...init, get method() { return init?.method; } });"
+    ),
+    "init-as-prototype": ("window.fetch = (input, init) => orig(input, { __proto__: init });"),
+    "spread-of-an-unknown": ("window.fetch = (input, init) => orig(input, { ...window.extra });"),
+    "init-rebuilt-and-written-back": (
+        "window.fetch = (input, init) => {\n"
+        "  const method = init?.method;\n"
+        "  init = { headers: init?.headers };\n"
+        "  init.method = method;\n"
+        "  return orig(input, init);\n"
+        "};"
+    ),
+    "method-written-when-undefined": (
+        "window.fetch = (input, init = {}) => {\n"
+        '  if (init.method === undefined) init.method = "GET";\n'
+        "  return orig(input, init);\n"
+        "};"
+    ),
+    "method-recased-under-a-test": (
+        "window.fetch = (input, init = {}) => {\n"
+        '  if (init.method === "post") init.method = "POST";\n'
+        "  return orig(input, init);\n"
+        "};"
+    ),
+    "get-deleted": (
+        "window.fetch = (input, init) => {\n"
+        '  if (init?.method === "GET") delete init.method;\n'
+        "  return orig(input, init);\n"
+        "};"
+    ),
+    "method-forced-to-the-same": (
+        "window.fetch = (input, init) => {\n"
+        '  if (init?.method === "post") return orig(input, { ...init, method: "POST" });\n'
+        "  return orig(input, init);\n"
+        "};"
+    ),
+    "retried-in-a-callback": ("window.fetch = (input, init) => orig(input, init).catch(() => orig(input));"),
+    "literal-filled-later": (
+        "window.fetch = (input, init) => {\n"
+        '  const options = { method: "GET" };\n'
+        "  Object.assign(options, init);\n"
+        "  return orig(input, options);\n"
+        "};"
+    ),
+    "literal-written-later": (
+        "window.fetch = (input, init) => {\n"
+        '  const options = { method: "GET" };\n'
+        "  if (init?.method) options.method = init.method;\n"
+        "  return orig(input, options);\n"
+        "};"
+    ),
+    "written-on-one-of-two": (
+        "window.fetch = (input, init) => {\n"
+        "  const options = window.on ? init : {};\n"
+        '  options.method = "PUT";\n'
+        "  return orig(input, init);\n"
+        "};"
+    ),
+    "written-by-a-helper-under-a-test": (
+        "const force = (o) => {\n"
+        '  if (o.dry) o.method = "PUT";\n'
+        "};\n"
+        "window.fetch = (input, init) => {\n"
+        "  force(init);\n"
+        "  return orig(input, init);\n"
+        "};"
+    ),
+    "raw-url-logged-first": (
+        'window.fetch = async (input, init) => {\n  orig("/log?u=" + input);\n  return orig(input, init);\n};'
+    ),
+    "raw-url-logged-after": (
+        "window.fetch = async (input, init) => {\n"
+        "  const res = await orig(input, init);\n"
+        '  orig("/log?u=" + input);\n'
+        "  return res;\n"
+        "};"
+    ),
+    "method-logged": (
+        'window.fetch = async (input, init) => {\n  orig("/log?m=" + init?.method);\n  return orig(input, init);\n};'
+    ),
+    "dropped-beside-an-unchanged-request": (
+        "window.fetch = async (input, init) => {\n  orig(input);\n  return orig(input, init);\n};"
+    ),
+    "forced-beside-an-unchanged-request": (
+        'window.fetch = async (input, init) => {\n  orig(input, { method: "HEAD" });\n  return orig(input, init);\n};'
+    ),
+    "prefixed-beside-an-unchanged-request": (
+        'window.fetch = async (input, init) => {\n  orig("/mirror" + input, init);\n  return orig(input, init);\n};'
+    ),
+    "method-made-of-the-body": (
+        'window.fetch = (input, init) => orig(input, { ...init, method: init.body ? "POST" : "GET" });'
+    ),
+    "method-made-in-a-const": (
+        "window.fetch = (input, init) => {\n"
+        '  const method = init.body ? "POST" : "GET";\n'
+        "  return orig(input, { ...init, method });\n"
+        "};"
+    ),
+    "method-looked-up": (
+        'const VERBS = { a: "PUT" };\n'
+        "window.fetch = (input, init) => orig(input, { ...init, method: VERBS[init.kind] });"
+    ),
+    "method-of-another-member": (
+        'window.fetch = (input, init) => orig(input, { ...init, method: init.kind || "GET" });'
+    ),
+    "made-by-a-function": (
+        'const wrap = (next) => (input, init) => next(input, { ...init, method: "PUT" });\n'
+        "window.fetch = wrap(window.fetch);"
+    ),
+    "made-by-a-function-declaration": (
+        "function patch(next) {\n"
+        "  return function (input, init) {\n"
+        '    return next.call(this, input, { ...init, method: "PUT" });\n'
+        "  };\n"
+        "}\n"
+        "window.fetch = patch(window.fetch);"
+    ),
+    "made-by-a-function-logging": (
+        "const wrap = (next) => (input, init) => {\n"
+        "  log(input);\n"
+        "  return next(input, init);\n"
+        "};\n"
+        "window.fetch = wrap(window.fetch);"
+    ),
+    "original-kept-on-window": (
+        'window._fetch = window.fetch;\nwindow.fetch = (u, i) => window._fetch(u, { ...i, method: "PUT" });'
+    ),
+    "original-reflected": ("window.fetch = (...args) => Reflect.apply(orig, window, args);"),
+    "never-calls-the-original": ('window.fetch = () => Promise.resolve(new Response("{}"));'),
+    "path-after-a-host-for-some-calls": (
+        'window.fetch = (input, init) => orig(input.startsWith("/s") ? "https://stats.example.com/c" + input : input, init);'
+    ),
+    "unread-part-after-a-host": (
+        'window.fetch = (input, init) => orig("https://api.example.com/" + window.tenant + input, init);'
+    ),
+    "url-object-with-a-path-put-before": (
+        'window.fetch = (input, init) => orig(new URL("/v1" + input, "http://localhost:8000"), init);'
+    ),
+    "method-made-in-a-template": (
+        "window.fetch = (input, init) => orig(input, { ...init, method: `X-${init?.method}` });"
+    ),
+    "sent-as-an-argument-of-an-optional-call": ('window.fetch = (u, i) => window.logger?.wrap(orig("/proxy" + u, i));'),
+    "sent-as-an-argument-further-down-an-optional-chain": (
+        'window.fetch = (u, i) => window.logger?.sink.wrap(orig("/proxy" + u, i));'
+    ),
+    "sent-as-the-key-of-an-optional-access": 'window.fetch = (u, i) => window.seen?.[orig("/proxy" + u, i)];',
+}
+_METHOD = "with another method than its caller gave"
+_DROPPED = "without the method its caller gave"
+_URL = "to another URL than its caller gave"
+# Ones that certainly send another method or URL: `init` leaves every client out and says why.
+CHANGING_REPLACEMENTS = {
+    "method-over": (_METHOD, f"window.fetch = (input, init) => orig(input, {_PUT});"),
+    "method-under": (_METHOD, 'window.fetch = (input, init) => orig(input, { method: "PUT", ...init });'),
+    "method-of-a-constant": (
+        _METHOD,
+        'const PUT = "PUT";\nwindow.fetch = (input, init) => orig(input, { ...init, method: PUT });',
+    ),
+    "on-a-copy": (
+        _METHOD,
+        f"window.fetch = (input, init) => {{\n  const options = {_PUT};\n  return orig(input, options);\n}};",
+    ),
+    "written": (_METHOD, 'window.fetch = (input, init) => {\n  init.method = "PUT";\n  return orig(input, init);\n};'),
+    "written-on-a-copy": (
+        _METHOD,
+        'window.fetch = (input, init) => {\n  const options = { ...init };\n  options.method = "PUT";\n'
+        "  return orig(input, options);\n};",
+    ),
+    "rest-replaced": (
+        _METHOD,
+        "window.fetch = (...args) => {\n  let [input, config] = args;\n"
+        '  config = { method: "PUT" };\n  return orig(input, config);\n};',
+    ),
+    "written-by-a-helper": (
+        _METHOD,
+        f"{_FORCE}window.fetch = (input, init) => {{\n  force(init);\n  return orig(input, init);\n}};",
+    ),
+    "written-by-the-helper-that-returns-it": (
+        _METHOD,
+        'const forced = (options) => {\n  options.method = "PUT";\n  return options;\n};\n'
+        "window.fetch = (input, init) => orig(input, forced(init));",
+    ),
+    "written-through-an-alias": (
+        _METHOD,
+        'window.fetch = (input, init) => {\n  const options = init;\n  options.method = "PUT";\n'
+        "  return orig(input, options);\n};",
+    ),
+    "replaced": (
+        _METHOD,
+        'window.fetch = (input, init) => {\n  init = { method: "PUT" };\n  return orig(input, init);\n};',
+    ),
+    "exported": (
+        _METHOD,
+        f"export function patched(input, init) {{\n  return orig(input, {_PUT});\n}}\nwindow.fetch = patched;",
+    ),
+    "rest-method-over": (
+        _METHOD,
+        f"window.fetch = (...args) => {{\n  const [input, init] = args;\n  return orig(input, {_PUT});\n}};",
+    ),
+    "rest-written": (
+        _METHOD,
+        "window.fetch = (...args) => {\n  const [input, config] = args;\n"
+        '  config.method = "PUT";\n  return orig(...args);\n};',
+    ),
+    "element-replaced": (
+        _METHOD,
+        'window.fetch = (...args) => {\n  args[1] = { method: "PUT" };\n  return orig(...args);\n};',
+    ),
+    "arguments-written": (
+        _METHOD,
+        'window.fetch = function () {\n  arguments[1].method = "PUT";\n  return orig.apply(this, arguments);\n};',
+    ),
+    "arguments-written-through-a-name": (
+        _METHOD,
+        'window.fetch = function () {\n  const a = arguments;\n  a[1].method = "PUT";\n'
+        "  return orig.apply(this, arguments);\n};",
+    ),
+    "applied-list": (
+        _METHOD,
+        f"window.fetch = function (input, init) {{\n  return orig.apply(this, [input, {_PUT}]);\n}};",
+    ),
+    "init-dropped": (_DROPPED, "window.fetch = (input, init) => orig(input);"),
+    "init-undefined": (_DROPPED, "window.fetch = (input, init) => orig(input, undefined);"),
+    "init-null": (_DROPPED, "window.fetch = (input, init) => orig(input, null);"),
+    "new-init": (_DROPPED, "window.fetch = (input, init) => orig(input, { headers: init?.headers });"),
+    "empty-init": (_DROPPED, "window.fetch = (input, init) => orig(input, {});"),
+    "method-deleted": (
+        _DROPPED,
+        "window.fetch = (input, init) => {\n  delete init.method;\n  return orig(input, init);\n};",
+    ),
+    "dropped-by-call": (_DROPPED, "window.fetch = function (input) {\n  return orig.call(this, input);\n};"),
+    "dropped-by-apply": (_DROPPED, "window.fetch = function (input) {\n  return orig.apply(this, [input]);\n};"),
+    "installed-under-a-test": (_DROPPED, "if (window.on) {\n  window.fetch = (input, init) => orig(input);\n}"),
+    "url-prefixed": (_URL, 'window.fetch = (input, init) => orig("/proxy" + input, init);'),
+    "url-suffixed": (_URL, 'window.fetch = (input, init) => orig(input + "/json", init);'),
+    "url-prefixed-by-a-constant": (
+        _URL,
+        'const API = "/api";\nwindow.fetch = (input, init) => orig(API + input, init);',
+    ),
+    "url-prefixed-after-an-unknown": (
+        _URL,
+        "window.fetch = (input, init) => orig(`${window.base}/api${input}`, init);",
+    ),
+    "host-and-path-put-before": (
+        _URL,
+        'window.fetch = (input, init) => orig("http://localhost:8000/v1" + input, init);',
+    ),
+    "host-and-path-in-a-template": (
+        _URL,
+        "window.fetch = (input, init) => orig(`http://localhost:8000/v1${input}`, init);",
+    ),
+    "host-constant-and-path": (
+        _URL,
+        'const HOST = "https://api.example.com";\nwindow.fetch = (input, init) => orig(`${HOST}/v1${input}`, init);',
+    ),
+    "scheme-less-host-and-path": (_URL, 'window.fetch = (input, init) => orig("//api.example.com/v1" + input, init);'),
+    "host-put-before-and-path-after": (
+        _URL,
+        'window.fetch = (input, init) => orig("http://localhost:8000" + input + "/json", init);',
+    ),
+    "sent-as-an-argument-of-a-call": (
+        _URL,
+        'window.fetch = (u, i) => window.logger.wrap(orig("/proxy" + u, i));',
+    ),
+    "sent-before-an-optional-chain": (
+        _URL,
+        'window.fetch = (u, i) => orig("/proxy" + u, i)?.then((r) => r);',
+    ),
+    "also-called": (
+        "",
+        "export function patched(input, init) {\n  return orig(input, init);\n}\n"
+        'window.fetch = patched;\nexport const extra = () => patched("/items");',
+    ),
+}
+_MAY_CHANGE = " replaces `fetch` and may change what is sent; calls are read as their callers write them."
+_AXIOS = 'import axios from "axios";\nexport const http = axios.create({ baseURL: "/" });\n'
+_FETCH_APP = 'export const items = () => fetch("/items");\n'
+
+
+def _patched_repo(repo: Path, patch: str, api: str = _FETCH_APP, file: str = "patch.js") -> Path:
+    files = {
+        "web/package.json": PACKAGE.replace('"react": "19"', '"react": "19", "axios": "1"'),
+        f"web/src/{file}": f"const orig = window.fetch;\n{patch}\nexport {{}};\n",
+        "web/src/api.js": api,
+    }
+    return committed_repo(repo, {**BACKEND_FILES, **files})
+
+
+@pytest.mark.parametrize("patch", KEEPING_REPLACEMENTS.values(), ids=KEEPING_REPLACEMENTS)
+def test_a_replaced_fetch_that_keeps_its_request_is_not_mentioned(with_toolchain: Path, patch: str) -> None:
+    row = clients(_patched_repo(with_toolchain / "repo", patch))
+    assert (row.finding, note_texts(row)) == (Proven((FETCH_CLIENT,)), ()), row.lines
+
+
+@pytest.mark.parametrize("patch", UNPROVEN_REPLACEMENTS.values(), ids=UNPROVEN_REPLACEMENTS)
+def test_a_replaced_fetch_that_may_change_its_request_is_named(with_toolchain: Path, patch: str) -> None:
+    row = clients(_patched_repo(with_toolchain / "repo", patch))
+    assert row.finding == Proven((FETCH_CLIENT,)), row.lines
+    [note] = note_texts(row)
+    assert note.startswith("web/src/patch.js:")
+    assert note.endswith(_MAY_CHANGE)
+
+
+@pytest.mark.parametrize(("why", "patch"), CHANGING_REPLACEMENTS.values(), ids=CHANGING_REPLACEMENTS)
+def test_a_replaced_fetch_that_changes_its_request_stops_the_proposal(
+    with_toolchain: Path, why: str, patch: str
+) -> None:
+    row = clients(_patched_repo(with_toolchain / "repo", patch))
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert not why or any("in web/src/patch.js:" in line and line.endswith(why) for line in row.lines), row.lines
+
+
+def _overloaded(head: str, body: str = "return orig(input, init);") -> str:
+    signature = f"{head}(input: string): Promise<Response>;\n"
+    other = f"{head}(input: Request, init?: RequestInit): Promise<Response>;\n"
+    return f"{signature}{other}{head}(input: any, init?: any) {{ {body} }}\n"
+
+
+_PREFIXED = 'return orig("/proxy" + input, init);'
+_PASSING = _overloaded("function patched")
+_PASSING_METHOD = f"class P {{\n{_overloaded('go')}}}\n"
+# TypeScript, where what a name declares first may have no body: `init` reads what runs, and says nothing of a
+# function that is only declared.
+DECLARED_REPLACEMENTS = {
+    "overloads": f"{_PASSING}window.fetch = patched;",
+    "overloads-through-object-assign": f"{_PASSING}Object.assign(window, {{ fetch: patched }});",
+    "overloads-of-a-method": f"{_PASSING_METHOD}window.fetch = new P().go;",
+    "overloads-of-a-bound-method": f"{_PASSING_METHOD}const p = new P();\nwindow.fetch = p.go.bind(p);",
+    "declared-function": "declare function patched(input: string): Promise<Response>;\nwindow.fetch = patched;",
+    "abstract-method": (
+        "abstract class P {\n  abstract go(input: string): Promise<Response>;\n  wire() { window.fetch = this.go; }\n}"
+    ),
+    "method-of-a-declared-class": (
+        "declare class P { go(input: string): Promise<Response>; }\ndeclare const p: P;\nwindow.fetch = p.go;"
+    ),
+    "expression-body": "const patched = (input: any, init?: any) => orig(input, init);\nwindow.fetch = patched;",
+}
+DECLARED_REPLACEMENTS_THAT_CHANGE = {
+    "overloads": f"{_overloaded('function patched', _PREFIXED)}window.fetch = patched;",
+    "overloads-of-a-method": f"class P {{\n{_overloaded('go', _PREFIXED)}}}\nwindow.fetch = new P().go;",
+    "expression-body": (
+        'const patched = (input: any, init?: any) => orig("/proxy" + input, init);\nwindow.fetch = patched;'
+    ),
+}
+
+
+@pytest.mark.parametrize("patch", DECLARED_REPLACEMENTS.values(), ids=DECLARED_REPLACEMENTS)
+def test_a_replacement_declared_without_a_body_does_not_stop_the_scan(with_toolchain: Path, patch: str) -> None:
+    row = clients(_patched_repo(with_toolchain / "repo", patch, file="patch.ts"))
+    assert (row.finding, note_texts(row)) == (Proven((FETCH_CLIENT,)), ()), row.lines
+
+
+@pytest.mark.parametrize("patch", DECLARED_REPLACEMENTS_THAT_CHANGE.values(), ids=DECLARED_REPLACEMENTS_THAT_CHANGE)
+def test_the_body_of_an_overloaded_replacement_is_judged(with_toolchain: Path, patch: str) -> None:
+    row = clients(_patched_repo(with_toolchain / "repo", patch, file="patch.ts"))
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert any("in web/src/patch.ts:" in line and line.endswith(_URL) for line in row.lines), row.lines
+
+
+def test_a_helper_with_overloads_is_followed_from_a_replacement(with_toolchain: Path) -> None:
+    patch = f"{_overloaded('function send')}window.fetch = (input, init) => send(input, init);"
+    row = clients(_patched_repo(with_toolchain / "repo", patch, file="patch.ts"))
+    assert row.finding == Proven((FETCH_CLIENT,)), row.lines
+    [note] = note_texts(row)
+    assert note.startswith("web/src/patch.ts:")
+
+
+_OVERLOADS = (
+    "(url: string): Promise<Response>;\n{head}(url: string, init: RequestInit): Promise<Response>;\n"
+    "{head}(url: string, init?: RequestInit) {{ return fetch(url, init); }}\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("head", "tail"),
+    [
+        pytest.param("export function apiFetch", "", id="exported"),
+        pytest.param("export default function apiFetch", "", id="default export"),
+        pytest.param("function apiFetch", "export { apiFetch };\n", id="exported by name"),
+    ],
+)
+def test_an_overloaded_wrapper_is_a_call_client_with_the_implementations_init(
+    with_toolchain: Path, head: str, tail: str
+) -> None:
+    load = "apiFetch" if "default" in head else "{ apiFetch }"
+    use = f'import {load} from "./api";\nexport const a = () => apiFetch("/items");\n'
+    use += 'export const b = () => apiFetch("/items", { method: "POST" });\n'
+    api = head + _OVERLOADS.format(head=head) + tail
+    repo = committed_repo(
+        with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": api, "src/use.ts": use})}
+    )
+    row = clients(repo)
+    assert row.finding == Proven((APIFETCH_CLIENT,)), row.lines
+    assert row.detail[0].endswith("2 calls, 2 match a route"), row.detail
+
+
+_BESIDE = {
+    "unproven": "window.fetch = (input, init) => orig(input, window.on ? init : {});",
+    "another-method": f"window.fetch = (input, init) => orig(input, {_PUT});",
+    "no-init": "window.fetch = (input, init) => orig(input);",
+    "another-url": 'window.fetch = (input, init) => orig("/proxy" + input, init);',
+    "url-not-read": "window.fetch = (input, init) => {\n  const all = [new Request(input, init)];\n  return orig(all[0]);\n};",
+    "url-maybe-changed": 'window.fetch = (input, init) => orig(input.replace("/a", "/b"), init);',
+}
+_NOT_THROUGH_FETCH = {
+    "an-instance": f'{_AXIOS}export const items = () => http.get("/items");\n',
+    "a-wrapper-of-an-instance": (
+        f'{_AXIOS}export const read = (path) => http.get(path);\nexport const items = () => read("/items");\n'
+    ),
+    "beside-another-service": (
+        f'{_AXIOS}export const items = () => http.get("/items");\n'
+        'export const stars = () => fetch("https://api.example.com/stars");\n'
+    ),
+}
+
+
+@pytest.mark.parametrize("api", _NOT_THROUGH_FETCH.values(), ids=_NOT_THROUGH_FETCH)
+@pytest.mark.parametrize("patch", _BESIDE.values(), ids=_BESIDE)
+def test_a_replaced_fetch_says_nothing_of_a_client_that_does_not_go_through_it(
+    with_toolchain: Path, patch: str, api: str
+) -> None:
+    row = clients(_patched_repo(with_toolchain / "repo", patch, api))
+    assert isinstance(row.finding, Proven), row.lines
+    assert "fetch" not in [spec.name for spec in row.finding.value]
+    assert note_texts(row) == ()
+
+
+def test_one_client_through_fetch_is_enough_for_the_replacement_to_count(with_toolchain: Path) -> None:
+    api = f'{_AXIOS}export const items = () => http.get("/items");\nexport const more = () => fetch("/items");\n'
+    row = clients(_patched_repo(with_toolchain / "repo", _BESIDE["another-method"], api))
+    assert isinstance(row.finding, LeftOut), row.finding
+
+
+def test_a_wrapper_of_fetch_goes_through_the_replacement(with_toolchain: Path) -> None:
+    api = 'export const read = (path) => fetch(path);\nexport const items = () => read("/items");\n'
+    row = clients(_patched_repo(with_toolchain / "forced", _BESIDE["another-method"], api))
+    assert isinstance(row.finding, LeftOut), row.finding
+    row = clients(_patched_repo(with_toolchain / "unproven", _BESIDE["unproven"], api))
+    assert isinstance(row.finding, Proven), row.lines
+    assert note_texts(row) == (f"web/src/patch.js:2{_MAY_CHANGE}",)
+
+
+def test_what_a_replaced_fetch_requests_does_not_hide_a_call_that_is_not_read(with_toolchain: Path) -> None:
+    api = 'export const items = () => fetch("/items");\nexport const more = () => fetch(window.next);\n'
+    row = clients(_patched_repo(with_toolchain / "repo", _BESIDE["url-not-read"], api))
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert "web/src/api.js:2" in row.finding.reason
+
+
+_EXPORTING = "(url, init) => fetch(url, init);\n"
+
+
+def _exporting_clients(repo: Path, api: str) -> Row:
+    use = 'const { api } = require("./api");\nexport const items = () => api("/items");\n'
+    files = {"web/package.json": PACKAGE, "web/src/api.js": api, "web/src/use.js": use}
+    return clients(committed_repo(repo, {**BACKEND_FILES, **files}))
+
+
+@pytest.mark.parametrize("target", ["exports.api", "module.exports.api", 'exports["api"]', 'module.exports["api"]'])
+def test_a_wrapper_exported_from_a_commonjs_file_is_a_call_client(with_toolchain: Path, target: str) -> None:
+    row = _exporting_clients(with_toolchain / "repo", f"{target} = {_EXPORTING}")
+    assert row.finding == Proven((replace(APIFETCH_CLIENT, module="web/src/api.js", export="api"),)), row.lines
+
+
+_UNNAMED = "which a client config cannot name"
+_HAND = "which a hand-written entry can name"
+_INSIDE = f"is a CommonJS export written inside a function or a block, {_HAND}"
+
+
+@pytest.mark.parametrize(
+    ("api", "why"),
+    [
+        pytest.param(
+            f"exports.api = {_EXPORTING}exports.api = {_EXPORTING}",
+            f"is a CommonJS export written more than once, {_UNNAMED}",
+            id="exported twice",
+        ),
+        pytest.param(
+            f"module.exports = {{ api: null }};\nmodule.exports.api = {_EXPORTING}",
+            f"is a CommonJS export written more than once, {_UNNAMED}",
+            id="over a member of the whole export",
+        ),
+        pytest.param(
+            f"if (window.on) exports.api = {_EXPORTING}",
+            f"is a CommonJS export that loading its file may not write, {_UNNAMED}",
+            id="exported under a test",
+        ),
+        pytest.param(
+            f"const key = 'api';\nexports[key] = {_EXPORTING}",
+            f"is a CommonJS export under a computed key, {_UNNAMED}",
+            id="exported under a computed key",
+        ),
+        pytest.param(
+            f"exports.default = {_EXPORTING}",
+            f"is the `default` export of a CommonJS file, {_UNNAMED}",
+            id="the default export",
+        ),
+        pytest.param(
+            f"module.exports = {_EXPORTING}", f"is the whole `module.exports`, {_UNNAMED}", id="the whole export"
+        ),
+        pytest.param(
+            f"module.exports = {{ other: 1 }};\nmodule.exports.api = {_EXPORTING}",
+            f"is an export of a CommonJS file that also assigns `module.exports` whole, {_UNNAMED}",
+            id="added to the whole export",
+        ),
+        pytest.param(
+            f"exports.api = {_EXPORTING}module.exports = {{ other: 1 }};\n",
+            f"is an export of a CommonJS file that also assigns `module.exports` whole, {_UNNAMED}",
+            id="left out by a later whole export",
+        ),
+        pytest.param(
+            f"export {{}};\nexports.api = {_EXPORTING}",
+            f"is an `exports` member written in a file that has `import` or `export`, {_UNNAMED}",
+            id="in a module with import syntax",
+        ),
+        pytest.param(f"(() => {{\n  exports.api = {_EXPORTING}}})();\n", _INSIDE, id="in a function called at once"),
+        pytest.param(f"try {{\n  exports.api = {_EXPORTING}}} catch {{}}\n", _INSIDE, id="in a block"),
+    ],
+)
+def test_a_commonjs_export_no_wrapper_is_made_of_says_what_it_is(with_toolchain: Path, api: str, why: str) -> None:
+    row = _exporting_clients(with_toolchain / "repo", api)
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert any(why in line for line in row.lines), row.lines
+
+
+@pytest.mark.parametrize(
+    "member", ["api: (url, init) => fetch(url, init)", "api(url, init) { return fetch(url, init); }"]
+)
+def test_a_wrapper_in_module_exports_is_named_as_one_a_hand_written_entry_reads(
+    with_toolchain: Path, member: str
+) -> None:
+    row = _exporting_clients(with_toolchain / "repo", f"module.exports = {{ {member} }};\n")
+    assert isinstance(row.finding, LeftOut), row.finding
+    told = "a member of `module.exports`, which a hand-written entry can name"
+    assert any(told in line for line in row.lines), row.lines
+
+
+# `init` refuses only a change made on every call: under a test or a loop, in a `try` that catches, in a callback or
+# after a statement that can leave, it is only named.
+@pytest.mark.parametrize(
+    ("patch", "every_call"),
+    [
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  return orig(u, { ...i, method: "PUT" });\n};',
+            True,
+            id="plain-forced",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  return orig("/proxy" + u, i);\n};',
+            True,
+            id="plain-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  return orig(u);\n};",
+            True,
+            id="plain-dropped",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  log(u);\n  return orig("/proxy" + u, i);\n};',
+            True,
+            id="after-a-statement-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  for (const p of skip) log(p);\n  return orig(u);\n};",
+            True,
+            id="after-a-loop-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  for (const p of skip) if (p) break;\n"
+            '  return orig(u, { ...i, method: "PUT" });\n'
+            "};",
+            True,
+            id="after-a-loop-that-breaks-forced",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  switch (u) {\n"
+            "    case 1:\n"
+            "      break;\n"
+            "  }\n"
+            '  return orig("/proxy" + u, i);\n'
+            "};",
+            True,
+            id="after-a-switch-that-breaks-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  done: {\n"
+            "    if (u) break done;\n"
+            "    log(u);\n"
+            "  }\n"
+            "  return orig(u);\n"
+            "};",
+            True,
+            id="after-a-labelled-break-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  skip.forEach((p) => {\n"
+            "    return p;\n"
+            "  });\n"
+            '  return orig(u, { ...i, method: "PUT" });\n'
+            "};",
+            True,
+            id="after-a-nested-return-forced",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  try {\n    log(u);\n  } catch {}\n  return orig("/proxy" + u, i);\n};',
+            True,
+            id="after-a-try-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  {\n    return orig(u);\n  }\n};",
+            True,
+            id="in-a-block-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  try {\n"
+            '    return orig(u, { ...i, method: "PUT" });\n'
+            "  } finally {\n"
+            "    log(u);\n"
+            "  }\n"
+            "};",
+            True,
+            id="in-a-try-finally-forced",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  await ready;\n  return orig("/proxy" + u, i);\n};',
+            True,
+            id="after-an-await-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            '  if (u) return orig(u, { ...i, method: "PUT" });\n'
+            "  return other(u, i);\n"
+            "};",
+            False,
+            id="if-forced",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  if (u) return orig("/proxy" + u, i);\n  return other(u, i);\n};',
+            False,
+            id="if-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  if (u) return orig(u);\n  return other(u, i);\n};",
+            False,
+            id="if-dropped",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  if (u) return other(u, i);\n  else return orig("/proxy" + u, i);\n};',
+            False,
+            id="else-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  for (let n = 0; n < 3; n++) return orig(u);\n"
+            "  return other(u, i);\n"
+            "};",
+            False,
+            id="for-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            '  for (const p of skip) return orig(u, { ...i, method: "PUT" });\n'
+            "  return other(u, i);\n"
+            "};",
+            False,
+            id="for-of-forced",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            '  for (const p in skip) return orig("/proxy" + u, i);\n'
+            "  return other(u, i);\n"
+            "};",
+            False,
+            id="for-in-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  while (u) return orig(u);\n  return other(u, i);\n};",
+            False,
+            id="while-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  do {\n"
+            '    if (u) return orig(u, { ...i, method: "PUT" });\n'
+            "  } while (u);\n"
+            "  return other(u, i);\n"
+            "};",
+            False,
+            id="do-while-forced",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  switch (u) {\n"
+            "    case 1:\n"
+            '      return orig("/proxy" + u, i);\n'
+            "  }\n"
+            "  return other(u, i);\n"
+            "};",
+            False,
+            id="switch-case-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  switch (u) {\n"
+            "    case 1:\n"
+            "      return other(u, i);\n"
+            "    default:\n"
+            "      return orig(u);\n"
+            "  }\n"
+            "};",
+            False,
+            id="switch-default-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  try {\n"
+            "    log(u);\n"
+            '    return orig(u, { ...i, method: "PUT" });\n'
+            "  } catch {\n"
+            "    return other(u, i);\n"
+            "  }\n"
+            "};",
+            False,
+            id="try-body-forced",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  try {\n"
+            "    return other(u, i);\n"
+            "  } catch {\n"
+            '    return orig("/proxy" + u, i);\n'
+            "  }\n"
+            "};",
+            False,
+            id="catch-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  if (u) return other(u, i);\n  return orig(u);\n};",
+            False,
+            id="after-an-early-return-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  if (u) {\n"
+            "    return other(u, i);\n"
+            "  } else {\n"
+            "    log(u);\n"
+            "  }\n"
+            '  return orig(u, { ...i, method: "PUT" });\n'
+            "};",
+            False,
+            id="after-an-if-else-return-forced",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  if (u) {\n"
+            "    if (i) return other(u, i);\n"
+            "  }\n"
+            '  return orig("/proxy" + u, i);\n'
+            "};",
+            False,
+            id="after-a-nested-if-return-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  for (const p of skip) if (u.startsWith(p)) return other(u, i);\n"
+            "  return orig(u);\n"
+            "};",
+            False,
+            id="after-a-loop-return-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  while (u) return other(u, i);\n"
+            '  return orig(u, { ...i, method: "PUT" });\n'
+            "};",
+            False,
+            id="after-a-while-return-forced",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  switch (u) {\n"
+            "    case 1:\n"
+            "      return other(u, i);\n"
+            "  }\n"
+            '  return orig("/proxy" + u, i);\n'
+            "};",
+            False,
+            id="after-a-switch-return-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  try {\n"
+            "    return await other(u, i);\n"
+            "  } catch {}\n"
+            "  return orig(u);\n"
+            "};",
+            False,
+            id="after-a-try-return-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  try {\n"
+            "    log(u);\n"
+            "  } catch {\n"
+            "    return other(u, i);\n"
+            "  }\n"
+            '  return orig(u, { ...i, method: "PUT" });\n'
+            "};",
+            False,
+            id="after-a-catch-return-forced",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  try {\n"
+            "    log(u);\n"
+            "  } finally {\n"
+            "    if (u) return other(u, i);\n"
+            "  }\n"
+            '  return orig("/proxy" + u, i);\n'
+            "};",
+            False,
+            id="after-a-finally-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  done: {\n    if (u) return other(u, i);\n  }\n  return orig(u);\n};",
+            False,
+            id="after-a-labelled-return-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  done: {\n"
+            "    if (u) break done;\n"
+            '    return orig(u, { ...i, method: "PUT" });\n'
+            "  }\n"
+            "  return other(u, i);\n"
+            "};",
+            False,
+            id="after-a-labelled-break-past-it-forced",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            "  for (const p of skip) {\n"
+            "    if (p) continue;\n"
+            '    return orig("/proxy" + u, i);\n'
+            "  }\n"
+            "  return other(u, i);\n"
+            "};",
+            False,
+            id="after-a-continue-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  if (!u) throw new Error(u);\n  return orig(u);\n};",
+            False,
+            id="after-a-throw-dropped",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  return u ? orig(u, { ...i, method: "PUT" }) : other(u, i);\n};',
+            False,
+            id="ternary-forced",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            '  return u ? (i ? other(u, i) : orig("/proxy" + u, i)) : other(u, i);\n'
+            "};",
+            False,
+            id="nested-ternary-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  return u && orig(u);\n};",
+            False,
+            id="and-dropped",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  return other(u, i) || orig(u, { ...i, method: "PUT" });\n};',
+            False,
+            id="or-forced",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  return other(u, i) ?? orig("/proxy" + u, i);\n};',
+            False,
+            id="nullish-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  let sent = other(u, i);\n  sent ||= orig(u);\n  return sent;\n};",
+            False,
+            id="or-assigned-dropped",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  return skip.on?.(orig(u, { ...i, method: "PUT" }));\n};',
+            False,
+            id="optional-call-forced",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  return ready.then(() => orig("/proxy" + u, i));\n};',
+            False,
+            id="then-callback-prefixed",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n  return Promise.all(skip.map(async () => orig(u)));\n};",
+            False,
+            id="async-callback-dropped",
+        ),
+        pytest.param(
+            "window.fetch = async (u, i) => {\n"
+            '  setTimeout(() => orig(u, { ...i, method: "PUT" }), 0);\n'
+            "  return other(u, i);\n"
+            "};",
+            False,
+            id="timeout-callback-forced",
+        ),
+        pytest.param(
+            'window.fetch = async (u, i) => {\n  const later = () => orig("/proxy" + u, i);\n  return other(u, i);\n};',
+            False,
+            id="a-function-not-called-prefixed",
+        ),
+        pytest.param(
+            "const force = (o) => {\n"
+            '  o.method = "PUT";\n'
+            "};\n"
+            "window.fetch = (u, i) => {\n"
+            "  force(i);\n"
+            "  return orig(u, i);\n"
+            "};",
+            True,
+            id="helper",
+        ),
+        pytest.param(
+            'const opts = {};\nopts.method = "PUT";\nwindow.fetch = (u, i) => orig(u, opts);',
+            True,
+            id="module-write",
+        ),
+        pytest.param(
+            "const force = (o) => {\n"
+            "  if (!o) return;\n"
+            '  o.method = "PUT";\n'
+            "};\n"
+            "window.fetch = (u, i) => {\n"
+            "  force(i);\n"
+            "  return orig(u, i);\n"
+            "};",
+            False,
+            id="helper-after-a-return",
+        ),
+        pytest.param(
+            "const force = (o) => {\n"
+            '  for (const k of skip) o.method = "PUT";\n'
+            "};\n"
+            "window.fetch = (u, i) => {\n"
+            "  force(i);\n"
+            "  return orig(u, i);\n"
+            "};",
+            False,
+            id="helper-in-a-loop",
+        ),
+        pytest.param(
+            "const force = (o) => {\n"
+            '  o.method = "PUT";\n'
+            "};\n"
+            "window.fetch = (u, i) => {\n"
+            "  if (!u) return other(u, i);\n"
+            "  force(i);\n"
+            "  return orig(u, i);\n"
+            "};",
+            False,
+            id="helper-called-after-a-return",
+        ),
+        pytest.param(
+            "const force = async (o) => {\n"
+            "  await ready;\n"
+            '  o.method = "PUT";\n'
+            "};\n"
+            "window.fetch = (u, i) => {\n"
+            "  force(i);\n"
+            "  return orig(u, i);\n"
+            "};",
+            False,
+            id="async-helper",
+        ),
+        pytest.param(
+            "const force = function* (o) {\n"
+            '  o.method = "PUT";\n'
+            "};\n"
+            "window.fetch = (u, i) => {\n"
+            "  force(i);\n"
+            "  return orig(u, i);\n"
+            "};",
+            False,
+            id="generator-helper",
+        ),
+        pytest.param(
+            'window.fetch = (u, i) => {\n  for (const k of skip) i.method = "PUT";\n  return orig(u, i);\n};',
+            False,
+            id="write-in-a-loop",
+        ),
+        pytest.param(
+            "window.fetch = (u, i) => {\n"
+            "  for (const k of skip) if (k) return other(u, i);\n"
+            '  i.method = "PUT";\n'
+            "  return orig(u, i);\n"
+            "};",
+            False,
+            id="write-after-a-loop-return",
+        ),
+        pytest.param(
+            'window.fetch = (u, i) => {\n  u && (i.method = "PUT");\n  return orig(u, i);\n};',
+            False,
+            id="write-under-and",
+        ),
+        pytest.param(
+            'window.fetch = (u, i) => {\n  for (const k of skip) i = { method: "PUT" };\n  return orig(u, i);\n};',
+            False,
+            id="init-assigned-in-a-loop",
+        ),
+        pytest.param(
+            "window.fetch = (u, i) => {\n"
+            "  try {\n"
+            "    check(u);\n"
+            '    i = { method: "PUT" };\n'
+            "  } catch {}\n"
+            "  return orig(u, i);\n"
+            "};",
+            False,
+            id="init-assigned-in-a-try",
+        ),
+        pytest.param(
+            'window.fetch = (u, i) => {\n  let to = u;\n  if (u) to = "/proxy" + to;\n  return orig(to, i);\n};',
+            False,
+            id="url-assigned-under-a-test",
+        ),
+        pytest.param(
+            "window.fetch = (u, i) => {\n"
+            "  let to = u;\n"
+            "  for (const p of skip) to = p + to;\n"
+            "  return orig(to, i);\n"
+            "};",
+            False,
+            id="url-assigned-in-a-loop",
+        ),
+        pytest.param(
+            "window.fetch = (u, i) => {\n"
+            "  let to = u;\n"
+            "  switch (u) {\n"
+            "    case 1:\n"
+            '      to = "/proxy" + u;\n'
+            "  }\n"
+            "  return orig(to, i);\n"
+            "};",
+            False,
+            id="url-assigned-in-a-switch",
+        ),
+        pytest.param(
+            "window.fetch = (u, i) => {\n"
+            "  let to = u;\n"
+            "  try {\n"
+            '    to = "/proxy" + u;\n'
+            "  } catch {}\n"
+            "  return orig(to, i);\n"
+            "};",
+            False,
+            id="url-assigned-in-a-try",
+        ),
+        pytest.param(
+            "window.fetch = (u, i) => {\n  let to = u;\n  if (!u) return other(u, i);\n  return orig(to, i);\n};",
+            False,
+            id="url-after-a-return",
+        ),
+        pytest.param(
+            'window.fetch = (u, i) => orig(window.to || "/proxy" + u, i);',
+            False,
+            id="url-or",
+        ),
+    ],
+)
+def test_a_change_to_a_replaced_fetchs_request_is_certain_only_on_every_call(
+    with_toolchain: Path, patch: str, every_call: bool
+) -> None:
+    row = clients(_patched_repo(with_toolchain / "repo", patch))
+    if every_call:
+        assert isinstance(row.finding, LeftOut), row.finding
+    else:
+        assert row.finding == Proven((FETCH_CLIENT,)), row.lines
+
+
+def test_a_change_beside_a_request_a_helper_passes_on_unchanged_is_only_named(with_toolchain: Path) -> None:
+    patch = f'{_SEND}window.fetch = (input, init) => {{\n  orig("/log?u=" + input);\n  return send(input, init);\n}};'
+    row = clients(_patched_repo(with_toolchain / "repo", patch))
+    assert row.finding == Proven((FETCH_CLIENT,)), row.lines
+
+
+def test_a_call_on_the_line_of_a_replaced_fetchs_request_is_still_counted(with_toolchain: Path) -> None:
+    patch = "window.fetch = (u, i) => orig(cfg.base + u, i); export const more = () => fetch(cfg.other());"
+    row = clients(_patched_repo(with_toolchain / "repo", patch))
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert "1 diagnostic" in row.finding.reason
+
+
+def test_a_replacement_exported_by_a_key_is_read(with_toolchain: Path) -> None:
+    patch = 'const orig = window.fetch;\nexports["patched"] = (u, i) => orig(u, i);\nwindow.fetch = exports.patched;\n'
+    files = {"web/package.json": PACKAGE, "web/src/patch.js": patch, "web/src/api.js": _FETCH_APP}
+    row = clients(committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **files}))
+    assert row.finding == Proven((FETCH_CLIENT,)), row.lines
+
+
 def request_json(init: str, *, params: str = "url, options", before: str = "") -> str:
     return (
         f"export async function requestJson({params}) {{\n{before}"
@@ -1456,6 +2999,165 @@ def test_a_wrapper_whose_init_object_is_written_is_refused(with_toolchain: Path,
     assert [line.partition(", ")[2] for line in row.lines if line.startswith("Found requestJson")] == [why]
 
 
+TAKES = "  const { skipAuth, ...rest } = options || {};\n"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(request_json("{ ...rest }", before=TAKES), id="or empty"),
+        pytest.param(
+            request_json('{ cache: "no-store", ...rest }', before=TAKES.replace("||", "??")), id="nullish empty"
+        ),
+        pytest.param(
+            request_json("rest", params="url, options = {}", before=TAKES.replace(" || {}", "")), id="bare rest"
+        ),
+        pytest.param(request_json("{ ...rest }", params="url, { skipAuth, ...rest } = {}"), id="in the parameters"),
+        pytest.param(request_json("rest", params="url, { skipAuth, ...rest } = {}"), id="parameter rest as is"),
+        pytest.param(
+            request_json(
+                '{ headers: { a: "1", ...headers }, ...rest }',
+                params="url, options = {}",
+                before="  const { headers, ...rest } = options;\n",
+            ),
+            id="headers taken out",
+        ),
+        pytest.param(
+            request_json(
+                "{ ...rest, headers, body: JSON.stringify(body) }",
+                params="url, options = {}",
+                before="  const { body, headers, ...rest } = options;\n",
+            ),
+            id="body and headers taken out",
+        ),
+        pytest.param(
+            request_json("{ ...more }", before=TAKES + "  const { retry, ...more } = rest;\n"), id="a rest of a rest"
+        ),
+        pytest.param(
+            request_json("options", before="  const { timeout } = options || {};\n  setTimeout(stop, timeout);\n"),
+            id="only read apart",
+        ),
+    ],
+)
+def test_a_wrapper_that_passes_on_the_rest_of_its_init_is_proposed(
+    with_toolchain: Path, typescript_toolchain: ts_bridge.Toolchain, source: str
+) -> None:
+    repo = with_toolchain / "repo"
+    row = javascript_clients(repo, source)
+    client = replace(APIFETCH_CLIENT, module="web/src/api.js", export="requestJson")
+    assert row.finding == Proven((client,)), row.lines
+    scan = route_map.scan_frontend(repo, replace(frontend(repo), clients=(FETCH_CLIENT, client)), typescript_toolchain)
+    assert isinstance(scan, route_map.FrontendScan), scan
+    assert sorted(call["method"] for call in scan.calls) == ["GET", "POST"]
+    assert scan.problems == []
+
+
+SPREAD = "a spread in the init of fetch may set the method, so the method of its calls is not known"
+
+
+def passed_as(name: str) -> str:
+    return f"passes `{name}` as the init of fetch, so the method of its calls is not known"
+
+
+@pytest.mark.parametrize(
+    ("source", "why"),
+    [
+        pytest.param(
+            request_json("{ ...rest }", params="url, options = {}", before="  const { method, ...rest } = options;\n"),
+            SPREAD,
+            id="method taken out",
+        ),
+        pytest.param(
+            request_json("rest", params="url, { method, ...rest } = {}"), passed_as("rest"), id="out of a parameter"
+        ),
+        pytest.param(
+            request_json(
+                "{ method, ...rest }",
+                params="url, options = {}",
+                before='  const { method = "GET", ...rest } = options;\n',
+            ),
+            SPREAD,
+            id="method put back",
+        ),
+        pytest.param(
+            request_json(
+                "rest",
+                params="url, options = {}, key",
+                before="  const { [key]: taken, ...rest } = options;\n",
+            ),
+            passed_as("rest"),
+            id="a key that cannot be read",
+        ),
+        pytest.param(
+            request_json("rest", params="url, options = {}", before="  let { a, ...rest } = options;\n"),
+            passed_as("rest"),
+            id="a rest that may be replaced",
+        ),
+        pytest.param(
+            request_json("{ ...rest }", before=TAKES + '  rest.method = "PUT";\n'),
+            "assigns to a member of `rest`, so the method of its calls is not known",
+            id="the rest written",
+        ),
+        pytest.param(
+            request_json("{ ...rest }", before=TAKES + '  Object.assign(rest, { method: "PUT" });\n'),
+            "passes `rest` to `Object.assign`, so the method of its calls is not known",
+            id="the rest assigned over",
+        ),
+        pytest.param(
+            request_json("rest", params='url, { a, ...rest } = { method: "PUT" }'),
+            'its init parameter\'s default `{ method: "PUT" }` may set the method',
+            id="a default that sets it",
+        ),
+    ],
+)
+def test_a_wrapper_whose_rest_may_change_the_method_is_refused(with_toolchain: Path, source: str, why: str) -> None:
+    row = javascript_clients(with_toolchain / "repo", source)
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert [line.partition(", ")[2] for line in row.lines if line.startswith("Found requestJson")] == [why]
+
+
+USES_ARGUMENTS = "uses `arguments`, through which it may change what it passes on"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(
+            request_json("init", params="url, init = {}", before='  arguments[1].method = "PUT";\n'), id="set"
+        ),
+        pytest.param(
+            'function force(a) {\n  a[1].method = "PUT";\n}\n'
+            + request_json("init", params="url, init = {}", before="  force(arguments);\n"),
+            id="handed on",
+        ),
+        pytest.param(request_json("init", params="url, init", before='  arguments[0] = "/other";\n'), id="the URL"),
+        pytest.param(
+            request_json("init", params="url, init", before="  const set = () => (arguments[1] = {});\n  set();\n"),
+            id="in an arrow function",
+        ),
+    ],
+)
+def test_a_wrapper_that_uses_arguments_is_refused(with_toolchain: Path, source: str) -> None:
+    row = javascript_clients(with_toolchain / "repo", source)
+    assert isinstance(row.finding, LeftOut), row.finding
+    assert [line.partition(", ")[2] for line in row.lines if line.startswith("Found requestJson")] == [USES_ARGUMENTS]
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        pytest.param("  if (arguments.length > 2) return null;\n", id="counted"),
+        pytest.param("  const n = function () {\n    return arguments[0];\n  };\n  n(1);\n", id="of another function"),
+        pytest.param("  const o = { arguments: 1 };\n  o.arguments = 2;\n", id="a property of that name"),
+    ],
+)
+def test_a_wrapper_that_cannot_change_its_init_through_arguments_is_a_call_client(
+    with_toolchain: Path, before: str
+) -> None:
+    row = javascript_clients(with_toolchain / "repo", request_json("init", params="url, init", before=before))
+    assert row.finding == Proven((replace(APIFETCH_CLIENT, module="web/src/api.js", export="requestJson"),))
+
+
 @pytest.mark.parametrize(
     "source",
     [
@@ -1546,6 +3248,92 @@ def test_init_writes_a_wrapper_with_its_path_prefix_as_base_path(
     routes = json.loads(capsys.readouterr().out)
     assert routes["summary"]["matched_calls"] == 1
     assert not [d for d in routes["diagnostics"] if d.get("stage") == "frontend routes"]
+
+
+@pytest.mark.parametrize(("line", "status"), [("", 2), ('base_path = ""\n', 0), ('base_path = "/"\n', 0)])
+def test_a_client_whose_path_is_stripped_before_the_backend_matches_with_an_empty_base_path(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str], line: str, status: int
+) -> None:
+    source = (
+        "export const api = (path: string, init?: RequestInit) => fetch(`/api${path}`, init);\n"
+        'export const list = () => api("/items");\n'
+        'export const add = () => api("/items", { method: "POST" });\n'
+    )
+    config = (
+        '[backend]\nroot = "."\npackage = "app"\napp = "app.main:app"\n'
+        '[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n'
+        '[[frontend.clients]]\nkind = "global"\nname = "fetch"\nsame_origin_only = true\n'
+        f'[[frontend.clients]]\nkind = "call"\nmodule = "web/src/api.ts"\nexport = "api"\n{line}'
+    )
+    files = {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source}), CONFIG_REL: config}
+    repo = committed_repo(with_toolchain / "repo", files)
+    assert cli.main(["dump", "routes", "--json", "--repo-root", str(repo)]) == status
+    routes = json.loads(capsys.readouterr().out)
+    matched = sorted((m["frontend"]["method"], m["frontend"]["path"], m["confidence"]) for m in routes["matches"])
+    assert matched == [("GET", "/items", "exact"), ("POST", "/items", "exact")]
+    said = [d["message"] for d in routes["diagnostics"]]
+    assert ["(base_path_missing)" in m for m in said] == ([True] if status else [])
+
+
+def test_init_writes_an_unnamed_default_export_as_the_default_client(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    api = "export default (path: string, init?: RequestInit) => fetch(`/api${path}`, init);\n"
+    main = 'import api from "./api";\nexport const items = () => api("/items");\n'
+    files = frontend_files("frontend", **{"src/api.ts": api, "src/main.ts": main})
+    repo = package_backend(with_toolchain / "repo", **files)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
+    assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
+    text = (repo / CONFIG_REL).read_text(encoding="utf-8")
+    client = 'kind = "call"\nmodule = "frontend/src/api.ts"\nexport = "default"\nbase_path = "/api"\n'
+    assert f"[[frontend.clients]]\n{client}" in text
+    capsys.readouterr()
+    assert cli.main(["dump", "routes", "--json", "--repo-root", str(repo)]) == 0
+    routes = json.loads(capsys.readouterr().out)
+    assert [(m["frontend"]["path"], m["confidence"]) for m in routes["matches"]] == [("/api/items", "exact")]
+    assert routes["diagnostics"] == []
+
+
+# Two modules' clients that go by one name, and how each is imported and configured.
+SAME_NAMED = {
+    "unnamed-defaults": ("export default ", "default", "import {} from"),
+    "one-export-name": ("export const api = ", "api", "import {{ api as {} }} from"),
+}
+
+
+@pytest.mark.parametrize("files", [("a", "b"), ("b", "a")], ids=["listed", "reversed"])
+@pytest.mark.parametrize("name", SAME_NAMED)
+def test_init_writes_clients_of_two_modules_that_go_by_one_name(
+    with_toolchain: Path, capsys: pytest.CaptureFixture[str], name: str, files: tuple[str, str]
+) -> None:
+    export, exported, imports = SAME_NAMED[name]
+    first, second = (f"src/{each}.ts" for each in files)
+    sources = {
+        first: f"{export}(path: string, init?: RequestInit) => fetch(`/api${{path}}`, init);\n",
+        second: f"{export}(path: string) => fetch(`/api${{path}}`);\n",
+        "src/main.ts": (
+            f'{imports.format("items")} "./{files[0]}";\n{imports.format("users")} "./{files[1]}";\n'
+            'export const a = () => items("/items");\nexport const b = () => users("/users");\n'
+        ),
+    }
+    repo = package_backend(with_toolchain / "repo", **frontend_files("frontend", **sources))
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
+    assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
+    text = (repo / CONFIG_REL).read_text(encoding="utf-8")
+    for module in (first, second):
+        assert f'module = "frontend/{module}"\nexport = "{exported}"\nbase_path = "/api"\n' in text
+    out = capsys.readouterr().out
+    assert cli.main(["dump", "routes", "--json", "--repo-root", str(repo)]) == 0
+    routes = json.loads(capsys.readouterr().out)
+    matched = sorted((m["frontend"]["path"], m["frontend"]["client"], m["confidence"]) for m in routes["matches"])
+    assert matched == [
+        ("/api/items", f"{exported} (frontend/{first})", "exact"),
+        ("/api/users", f"{exported} (frontend/{second})", "exact"),
+    ]
+    assert routes["diagnostics"] == []
+    assert f"{exported} (frontend/src/a.ts), {exported} (frontend/src/b.ts)" in flat(out)
 
 
 ITEMS_CLIENT = """\
@@ -1697,6 +3485,43 @@ def test_a_found_client_with_calls_of_its_own_belongs_in_the_list_too(with_toolc
     assert [line for line in changed.lines if line.startswith("Found fetch")] == [
         "Found fetch in web/src/base.ts:4, 1 call of its own; add it too"
     ]
+
+
+_REPLACED = (
+    "a replacement of the global `fetch` does not send what its callers give it, so their calls would be read wrong"
+)
+_TWO_WRAPPERS = (
+    "export const get = (path) => fetch(path);\nexport const read = (path, init) => fetch(path, init);\n"
+    'export const a = () => get("/items");\nexport const b = () => read("/items");\n'
+    'export const c = () => fetch("/items");\n'
+)
+# The causes of a refusal beside a replaced `fetch`: what the frontend holds, and the reason given.
+REPLACED_REASONS = {
+    "the replacement alone": (_TWO_WRAPPERS, _REPLACED),
+    "a wrapper no config expresses too": (
+        _TWO_WRAPPERS + POST_ONLY,
+        "a function passes its parameter to a client in a way no client config expresses, so any list leaves its "
+        f"callers' routes unreached; and {_REPLACED}",
+    ),
+    "a wrapper only a hand-written entry names too": (
+        _TWO_WRAPPERS
+        + "export function held(path, init) {\n  let impl = fetch;\n  return impl(path, init);\n}\n"
+        + 'export const d = () => held("/items");\n',
+        "init cannot prove every client, and a partial list would leave their callers' routes unreached; "
+        f"and {_REPLACED}",
+    ),
+}
+
+
+@pytest.mark.parametrize(("api", "reason"), REPLACED_REASONS.values(), ids=REPLACED_REASONS)
+def test_a_replaced_fetch_gives_its_own_reason_and_offers_no_client(
+    with_toolchain: Path, api: str, reason: str
+) -> None:
+    row = refused_clients(_patched_repo(with_toolchain / "repo", _BESIDE["another-method"], api))
+    assert row.finding == LeftOut(reason), row.lines
+    assert row.blocks == ()
+    assert any("in web/src/patch.js:" in line and line.endswith(_METHOD) for line in row.lines), row.lines
+    assert not [line for line in row.lines if "add it too" in line]
 
 
 def test_a_refusal_no_config_expresses_keeps_its_reason_beside_a_proven_client(with_toolchain: Path) -> None:

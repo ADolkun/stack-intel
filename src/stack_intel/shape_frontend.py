@@ -47,7 +47,15 @@ from stack_intel import app_routes, code_paths, config_text, provision, queries,
 from stack_intel.agent_json import strip_jsonc
 from stack_intel.app_runs import NOT_RUN_DIRS
 from stack_intel.backend_model import BackendModel
-from stack_intel.config import CONFIG_REL, BackendConfig, ClientSpec, Config, FrontendConfig, PagesConfig
+from stack_intel.config import (
+    CONFIG_REL,
+    BackendConfig,
+    ClientSpec,
+    Config,
+    FrontendConfig,
+    PagesConfig,
+    client_labels,
+)
 from stack_intel.doc_rules import next_app_dir
 from stack_intel.file_reads import read_regular_file
 from stack_intel.init_text import Item, docs_url
@@ -99,17 +107,18 @@ _BUILT_DIRS = frozenset(
 )
 _MINIFIED = re.compile(r"\.min\.[mc]?js$")
 
-_FETCH = re.compile(r"(?<![\w$.])fetch\s*\(")
+# The global fetch, by its name or as a global object's member, called directly or through `.call`.
+_GLOBAL = r"(?:(?:window|globalThis|self)\s*\??\.\s*)?"
+_FETCH = re.compile(rf"(?<![\w$.]){_GLOBAL}fetch\s*(?:\(|\??\.\s*call\s*\()")
 # The global fetch as the fallback of an injected one (`deps?.fetch ?? fetch`) or a value given to a name
 # (`let impl = fetch`) or a property (`{ fetch }`): a fetch the frontend may call under another name.
-_FETCH_FALLBACK = re.compile(r"(?:\?\?|\|\||(?<![=!<>])=)\s*fetch(?![\w$])|[{,:]\s*fetch\s*[,}]")
-_MEMBER_FETCH = re.compile(r"\b(?:window|globalThis|self)\s*\.\s*fetch\s*\(")
+_FETCH_FALLBACK = re.compile(rf"(?:\?\?|\|\||(?<![=!<>])=)\s*{_GLOBAL}fetch(?![\w$])|[{{,:]\s*fetch\s*[,}}]")
 _AXIOS_DEFAULT = re.compile(
     r"""\bimport\s+([A-Za-z_$][\w$]*)\s*(?:,\s*\{[^}]*\}\s*)?from\s*['"]axios['"]"""
     r"""|\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*['"]axios['"]\s*\)"""
 )
 _AXIOS_NAMESPACE = re.compile(r"""\bimport\s+\*\s+as\s+[\w$]+\s+from\s*['"]axios['"]""")
-_INSTANCE_VERBS = "get|post|put|patch|delete|head|options|request"
+_INSTANCE_VERBS = "get|post|put|patch|delete|head|options|request|postForm|putForm|patchForm"
 _BASE_URL = re.compile(r"\bbaseURL\b")
 _LITERAL_PATH = re.compile(r"""(['"`])((?:/[^'"`$\\\n]*)?)\1""")
 _OTHER_CLIENTS = re.compile(
@@ -677,7 +686,7 @@ def _axios_clients(rel: str, text: str, accounted: set[tuple[str, int]]) -> Iter
             base, why = _base_path(arguments)
             for key in _BASE_URL.finditer(arguments):
                 accounted.add((rel, match.end() + key.start()))
-            spec = ClientSpec(kind="instance", module=rel, export=match.group(1), base_path=base or "")
+            spec = ClientSpec(kind="instance", module=rel, export=match.group(1), base_path=base or None)
             yield _Client(what, where, spec if base is not None else None, why)
         for match in re.finditer(rf"(?<![\w$.]){escaped}\s*\.\s*create\s*\(", text):
             if match.end() not in bound_at:
@@ -836,12 +845,6 @@ def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
                     ClientSpec(kind="global", name="fetch", url_arg=0, init_arg=1, same_origin_only=True),
                 )
             )
-        if match := _MEMBER_FETCH.search(text):
-            add(
-                _Client(
-                    "window.fetch", f"{rel}:{_line(text, match.start())}", None, "only a bare fetch( is a global client"
-                )
-            )
         for client in _axios_clients(rel, text, accounted):
             add(client)
         for match in _OTHER_CLIENTS.finditer(text):
@@ -865,17 +868,6 @@ def _found_clients(survey: Survey, frontend: FrontendConfig) -> list[_Client]:
     return list(found.values())
 
 
-def _label(spec: ClientSpec) -> str:
-    """The name the route helper reports a call's client by."""
-    if spec.kind == "global":
-        return spec.name or ""
-    if spec.kind == "method":
-        return f"{spec.export}.{spec.member}"
-    if spec.package is not None and spec.export == "default":
-        return spec.package
-    return spec.export or ""
-
-
 def _place_clients(config: Config, clients: tuple[ClientSpec, ...]) -> Config:
     assert config.frontend is not None
     return replace(config, frontend=replace(config.frontend, clients=clients))
@@ -886,7 +878,9 @@ class _Tally:
     """One client's calls in tracked files, by what the route tools would say of each: a route proves it
     (``exact``), it fetches a public file, it ``possible``-ly matches, it has no route but a gap in the
     analysis keeps that unconfirmed, or a claim that may be wrong (a match through a catch-all or path
-    parameters alone, or a confirmed call to nothing)."""
+    parameters alone, or a confirmed call to nothing). Two of these are counted again: ``unknown_method`` among the
+    ``possible``, whose path is known in full but whose method the analysis cannot read, and ``broad`` among the
+    ``wrong``, which reach a catch-all or path parameters."""
 
     calls: int = 0
     exact: int = 0
@@ -894,6 +888,8 @@ class _Tally:
     possible: int = 0
     unconfirmed: int = 0
     wrong: int = 0
+    unknown_method: int = 0
+    broad: int = 0
 
 
 def _proves(match: MatchRow) -> bool:
@@ -916,7 +912,7 @@ def _tallies(
         side = match["frontend"]
         matches.setdefault((side["file"], side["line"], side["method"], side["path"]), []).append(match)
     public = frontend.pages.public_dir
-    counts: dict[str, dict[str, int]] = {}
+    counts: dict[str, Counter[str]] = {}
     for row in result["frontend_calls"]:
         if row["file"] not in tracked:
             continue
@@ -933,9 +929,13 @@ def _tallies(
         else:
             confirmed = gaps.narrowed({"frontend_only": [path]}, {}).confirmed("frontend_only", 1)
             kind = "wrong" if confirmed else "unconfirmed"
-        tally = counts.setdefault(row["client"] or "", {"calls": 0})
-        tally["calls"] += 1
-        tally[kind] = tally.get(kind, 0) + 1
+        tally = counts.setdefault(row["client"] or "", Counter())
+        tally.update(("calls", kind))
+        # A hole or a prop value leaves open whether the path reaches the route at all.
+        if kind == "possible" and row["method"] == "UNKNOWN" and row["confidence"] == "exact" and "{" not in path:
+            tally["unknown_method"] += 1
+        elif kind == "wrong" and found:
+            tally["broad"] += 1
     return {label: _Tally(**tally) for label, tally in counts.items()}
 
 
@@ -949,7 +949,11 @@ def _scan(
 ) -> route_map.FrontendScan | str:
     """The route helper's scan with ``specs`` as the clients, or why it did not run or a client is wrong."""
     scan = route_map.scan_frontend(
-        survey.root, replace(frontend, clients=tuple(specs)), toolchain, propose_wrappers=propose_wrappers
+        survey.root,
+        replace(frontend, clients=tuple(specs)),
+        toolchain,
+        propose_wrappers=propose_wrappers,
+        set_aside_replaced=True,
     )
     if isinstance(scan, route_map.FrontendUnavailable):
         return f"the frontend scan did not run: {scan.message}"
@@ -968,13 +972,13 @@ def _wrapper_spec(wrapper: route_map.Wrapper) -> ClientSpec:
         url_arg=wrapper.url_arg,
         init_arg=wrapper.init_arg,
         default_method=wrapper.default_method,
-        base_path=wrapper.base_path,
+        base_path=wrapper.base_path or None,
     )
 
 
 def _wrapper_client(wrapper: route_map.Wrapper) -> _Client:
     spec = _wrapper_spec(wrapper)
-    return _Client(_label(spec), f"{wrapper.module}:{wrapper.line}", spec)
+    return _Client(spec.label, f"{wrapper.module}:{wrapper.line}", spec)
 
 
 def describe(config: Config) -> str | None:
@@ -992,7 +996,7 @@ def describe(config: Config) -> str | None:
 def describe_clients(config: Config) -> str | None:
     if config.frontend is None:
         return None
-    return ", ".join(_label(spec) for spec in config.frontend.clients) or None
+    return ", ".join(client_labels(config.frontend.clients)) or None
 
 
 def _place(spec: ClientSpec, wrapper: route_map.Wrapper | None) -> str:
@@ -1005,6 +1009,20 @@ def _place(spec: ClientSpec, wrapper: route_map.Wrapper | None) -> str:
     return f" ({', '.join(parts)})"
 
 
+def _reached(tally: _Tally) -> str:
+    """What to say of the calls that reach a route's path when none is proven, or ``""`` when no call does."""
+    said = []
+    if tally.unknown_method:
+        verb = "reaches" if tally.unknown_method == 1 else "reach"
+        said.append(f"init cannot read the method of {tally.unknown_method} that {verb} a route's path")
+    if maybe := tally.possible - tally.unknown_method:
+        said.append(f"{maybe}{' more' if tally.unknown_method else ''} may match")
+    if tally.broad:
+        verb = "matches" if tally.broad == 1 else "match"
+        said.append(f"{tally.broad} {verb} only a catch-all or path parameters")
+    return "; ".join(said)
+
+
 def _names(names: Iterable[str]) -> str:
     listed = list(names)
     return f"{', '.join(listed[:-1])} and {listed[-1]}" if len(listed) > 1 else listed[0]
@@ -1013,28 +1031,39 @@ def _names(names: Iterable[str]) -> str:
 def _refusal_row(
     found: Sequence[_Client], scan: route_map.FrontendScan, tallies: dict[str, _Tally]
 ) -> Row[tuple[ClientSpec, ...]]:
-    """The row for a frontend where a function passes its parameter on to a client init does not prove: why every
-    client is left out, each client and refusal it found, and the TOML to start the list a person writes by hand,
-    the clients init proved and an entry for each refused method that only lacks its ``base_path``."""
+    """The row for a frontend where a function passes its parameter on to a client init does not prove, or replaces
+    ``fetch``: why every client is left out, each client and refusal it found, and the TOML to start the list a person
+    writes by hand, the clients init proved and an entry for each refused method that only lacks its ``base_path``."""
     from stack_intel.repo_shape import LeftOut, Row
 
     refused = scan.refused_wrappers
-    proved = [_wrapper_spec(wrapper) for wrapper in scan.wrappers]
-    entries = [r for r in refused if r.entry is not None]
+    # A client that goes through a replaced `fetch` would be read wrong, so none is offered beside one.
+    replaced = any(r.replaced for r in refused)
+    proved = [] if replaced else [_wrapper_spec(wrapper) for wrapper in scan.wrappers]
+    entries = [] if replaced else [r for r in refused if r.entry is not None]
     ending = "complete the list below" if proved or entries else "write the list by hand"
-    if all(r.hand for r in refused):
-        reason = (
-            f"init cannot prove every client, and a partial list would leave their callers' routes unreached; {ending}"
+    reasons = []
+    if others := [r for r in refused if not r.replaced]:
+        if all(r.hand for r in others):
+            reason = "init cannot prove every client, and a partial list would leave their callers' routes unreached"
+            reasons.append(reason if replaced else f"{reason}; {ending}")
+        else:
+            reasons.append(
+                "a function passes its parameter to a client in a way no client config expresses, so any list leaves "
+                "its callers' routes unreached"
+            )
+    if replaced:
+        reasons.append(
+            "a replacement of the global `fetch` does not send what its callers give it, so their calls would be "
+            "read wrong"
         )
-    else:
-        reason = (
-            "a function passes its parameter to a client in a way no client config expresses, so any list leaves "
-            "its callers' routes unreached"
-        )
+    reason = "; and ".join(reasons)
+    specs = [client.spec for client in found if client.spec is not None]
+    labels = dict(zip(specs, scan.client_names, strict=True))
     lines = []
     for client in found:
-        calls = tallies.get(_label(client.spec) if client.spec is not None else "", _Tally()).calls
-        note = f"{_calls(calls)} of its own; add it too" if calls else "no calls of its own"
+        calls = tallies.get(labels[client.spec] if client.spec is not None else "", _Tally()).calls
+        note = f"{_calls(calls)} of its own{'' if replaced else '; add it too'}" if calls else "no calls of its own"
         lines.append(f"{client.text()}{'; ' if client.why else ', '}{note}")
     lines += (
         f"Found {r.name} in {r.file}:{r.line}, {r.why}"
@@ -1062,7 +1091,7 @@ def _refusal_row(
             else config_text.render_clients([spec]).splitlines()
         )
         toml.append(f"base_path = <the prefix {r.entry.field} holds>")
-    proved_names = _names(_label(spec) for spec in proved) if proved else ""
+    proved_names = _names(client_labels(proved)) if proved else ""
     entry_names = _names(r.name for r in entries) if entries else ""
     if proved and entries:
         text = f"Add these clients; init proved {proved_names}, and {entry_names} needs its base_path:"
@@ -1101,9 +1130,6 @@ def _clients_row(
             f"Add every client by hand. See {docs_url('configuration.md#frontendclients')}",
         )
     specs = [client.spec for client in found if client.spec is not None]
-    labels = [_label(spec) for spec in specs]
-    if len(set(labels)) < len(labels):
-        return left_out("two clients share a name, so their calls cannot be told apart")
     if not toolchain.available:
         problem = ts_bridge.incomplete_toolchain_problem(toolchain)
         return left_out(f"no JavaScript runtime and TypeScript to confirm the calls: {problem.message}")
@@ -1131,19 +1157,25 @@ def _clients_row(
     scan = _scan(survey, frontend, specs, toolchain, propose_wrappers=True)
     if isinstance(scan, str):
         return left_out(scan)
+    # What a wrapper's `via` names them by.
+    proposing = dict(zip(specs, scan.client_names, strict=True))
     if scan.refused_wrappers:
         return _refusal_row(found, scan, _tallies(survey, frontend, model, scan))
+    patched = tuple(
+        Item(f"{file}:{line} replaces `fetch` and may change what is sent; calls are read as their callers write them.")
+        for file, line in scan.unproven_patches
+    )
     proposed = [_wrapper_client(wrapper) for wrapper in scan.wrappers]
-    wrappers = {client.what: wrapper for client, wrapper in zip(proposed, scan.wrappers, strict=True)}
+    wrappers = {client.spec: wrapper for client, wrapper in zip(proposed, scan.wrappers, strict=True)}
     if wrappers:
         found = [*found, *proposed]
         specs = [client.spec for client in found if client.spec is not None]
-        labels = [_label(spec) for spec in specs]
-        if len(set(labels)) < len(labels):
-            return left_out("two clients share a name, so their calls cannot be told apart")
         scan = _scan(survey, frontend, specs, toolchain)
         if isinstance(scan, str):
             return left_out(scan)
+    labels = scan.client_names
+    if len(set(labels)) < len(labels):
+        return left_out("two clients share a name, so their calls cannot be told apart")
     if unread := [p for p in scan.problems if p.category is not None]:
         first = unread[0]
         return left_out(
@@ -1164,65 +1196,69 @@ def _clients_row(
     dropped: list[str] = []
     # A wrapper with no call of its own is kept only beside the client it passes the URL to, so that client's
     # call inside it reads as the wrapper's own request rather than a URL the analysis cannot read.
-    links: list[tuple[_Client, ClientSpec, route_map.Wrapper]] = []
+    links: list[tuple[str, ClientSpec, route_map.Wrapper]] = []
     for client, spec, label in zip(found, specs, labels, strict=True):
         tally = tallies.get(label, _Tally())
-        wrapper = wrappers.get(label) if spec.kind in ("call", "method") else None
+        wrapper = wrappers.get(spec)
+        # Where two clients share a name, what was found does not tell them apart and the label does.
+        what = client.what if label == spec.label else label
         if wrapper is not None and not tally.calls:
-            links.append((client, spec, wrapper))
+            links.append((what, spec, wrapper))
             continue
         if spec.base_path and (without := stripped.get(label, _Tally()).exact) and without >= tally.exact:
             return left_out(
-                f"{client.what}: without its base_path {spec.base_path}, {without} of its calls match a route, "
+                f"{what}: without its base_path {spec.base_path}, {without} of its calls match a route, "
                 f"against {tally.exact} with it; a proxy that strips the base is not something a client expresses"
             )
         if not tally.calls:
-            dropped.append(f"{client.what}: no call of it found in tracked files, so init does not propose it")
-        elif not tally.exact and (spec.module is not None or spec.base_path):
-            own = "a wrapper" if wrapper is not None else "an instance"
-            return left_out(
-                f"{client.what}: none of its {_calls(tally.calls)} matches a route, and {own} with calls is "
-                "the repository's own API client; dropping it would show the routes it reaches as unreached",
-                *dropped,
-            )
+            dropped.append(f"{what}: no call of it found in tracked files, so init does not propose it")
         elif not tally.exact:
-            under = f" under base_path {spec.base_path}" if spec.base_path else ""
-            dropped.append(
-                f"{client.what} dropped: none of its {_calls(tally.calls)} matches a route{under}; {_PROXY_NOTE}"
-            )
+            unmatched = f"none of its {_calls(tally.calls)} matches a route"
+            if reached := _reached(tally):
+                unmatched += f" for certain ({reached})"
+            if spec.module is not None or spec.base_path:
+                own = "a wrapper" if wrapper is not None else "an instance"
+                return left_out(
+                    f"{what}: {unmatched}, and {own} with calls is the repository's own API client; "
+                    "dropping it would show the routes it reaches as unreached",
+                    *dropped,
+                )
+            # A catch-all that serves the single-page app takes a rewritten path too.
+            dropped.append(f"{what} dropped: {unmatched}" + ("" if tally.possible else f"; {_PROXY_NOTE}"))
         elif tally.wrong:
             return left_out(
-                f"{client.what}: {tally.wrong} of its {_calls(tally.calls)} would be reported as calls to nothing "
+                f"{what}: {tally.wrong} of its {_calls(tally.calls)} would be reported as calls to nothing "
                 "or matched only through a catch-all or path parameters; dropping it would show the routes its "
                 "other calls reach as unreached",
                 *dropped,
             )
         elif tally.exact < _EXACT_SHARE * (api := tally.calls - tally.assets):
             return left_out(
-                f"{client.what}: only {tally.exact} of its {api} API call{'' if api == 1 else 's'} match a route "
+                f"{what}: only {tally.exact} of its {api} API call{'' if api == 1 else 's'} match a route "
                 f"exactly, under the {_EXACT_SHARE:.0%} init requires",
                 *dropped,
             )
         else:
             kept.append(spec)
-    kept_labels = {_label(spec) for spec in kept}
-    linked = [spec for _client, spec, wrapper in links if wrapper.via[-1] in kept_labels]
+    kept_names = {proposing[spec] for spec in kept if spec in proposing}
+    linked = [spec for _what, spec, wrapper in links if wrapper.via[-1] in kept_names]
     dropped.extend(
-        f"{client.what}: no call of it found in tracked files, so init does not propose it"
-        for client, spec, wrapper in links
+        f"{what}: no call of it found in tracked files, so init does not propose it"
+        for what, spec, wrapper in links
         if spec not in linked and wrapper.endpoint_calls
     )
     kept = [spec for spec in specs if spec in kept or spec in linked]
     if not kept:
-        return left_out("no client's calls match a backend route", *dropped)
+        certain = " for certain" if any(tally.possible for tally in tallies.values()) else ""
+        return left_out(f"no client's calls match a backend route{certain}", *dropped)
     shown = []
+    by_spec = dict(zip(specs, labels, strict=True))
     for spec in kept:
-        label = _label(spec)
-        place = _place(spec, wrappers.get(label) if spec.kind in ("call", "method") else None)
+        name = f"{spec.label}{_place(spec, wrappers.get(spec))}"
         if spec in linked:
-            shown.append(f"{label}{place}: no calls of its own; the clients that wrap it make them")
+            shown.append(f"{name}: no calls of its own; the clients that wrap it make them")
             continue
-        tally = tallies[label]
+        tally = tallies[by_spec[spec]]
         rest = [
             f"{count} {words}"
             for count, words in (
@@ -1233,8 +1269,8 @@ def _clients_row(
             if count
         ]
         tail = "".join(f", {part}" for part in rest)
-        shown.append(f"{label}{place}: {_calls(tally.calls)}, {tally.exact} match a route{tail}")
-    return Row(CLIENTS_LABEL, Proven(tuple(kept)), _place_clients, tuple(shown), lines=tuple(dropped))
+        shown.append(f"{name}: {_calls(tally.calls)}, {tally.exact} match a route{tail}")
+    return Row(CLIENTS_LABEL, Proven(tuple(kept)), _place_clients, tuple(shown), notes=patched, lines=tuple(dropped))
 
 
 def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:

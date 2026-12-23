@@ -67,7 +67,7 @@ MAX_EVAL_DEPTH = 32
 
 # Unresolved reasons about the URL value (unresolved_frontend_path); the rest
 # are about the call's shape (unparsed_frontend_callsite).
-_URL_REASONS = frozenset({"url_not_static", "url_not_path"})
+_URL_REASONS = frozenset({"url_not_static", "url_not_path", "url_written", "url_assigned", "base_path_missing"})
 # Helper `files_failed` steps -> diagnostic kind; an entry's own `kind`
 # (parse_failed: the parser threw and the file was left out) wins.
 _FAILED_STEP_KINDS = {
@@ -83,12 +83,23 @@ _UNRESOLVED_TEXT = {
         "the URL does not evaluate to a path (it starts with a value the analyzer cannot read)",
     ),
     "url_not_path": ("evaluate url", "the URL evaluates to text that does not start with /"),
+    "url_written": ("read written url", "the URL reads a member that the program writes elsewhere"),
+    "url_assigned": (
+        "evaluate url",
+        "the URL starts with a parameter that its function assigns again, so what it starts with is not known",
+    ),
+    "base_path_missing": ("read base_path", "the client puts a path before its URL, which its config does not name"),
     "client_reference_not_called": ("read call", "the client is referenced without being called"),
+    "instance_base_unknown": ("read call", "the instance is made here, with options that may set its baseURL"),
+    "fetch_uncertain": (
+        "read call",
+        "what is called may be `fetch` or something else, so whether this is its request is unknown",
+    ),
     "spread_arguments": ("read call", "the URL or init argument comes from a spread"),
     "options_not_object": ("read call", "the options argument is not an object literal with a url property"),
     "client_not_resolved": (
         "resolve client",
-        "no declaration was found for it, so whether it is an API client is unknown",
+        "the type checker cannot tell what value it holds, so whether it is an API client is unknown",
     ),
     "client_ambiguous": ("resolve client", "the class declares both a static and an instance member with that name"),
     "client_subclassed": (
@@ -99,12 +110,31 @@ _UNRESOLVED_TEXT = {
 }
 
 
+# What the helper found that left a client unproven, by `written.how`.
+_UNPROVEN_CLIENT = {
+    "written": ("the program writes it elsewhere", "written at"),
+    "unrun": ("loading its file may not run the export", "exported at"),
+    "late": ("it is read before the line that exports it runs", "exported at"),
+}
+
+
 def _unresolved_message(rel: str, item: dict, why: str, reason: str) -> str:
     where = f"{rel}:{item.get('line')}"
     text = item.get("text", "")
     if reason == "client_not_resolved":
         # Not a failure: the callee's name matches a client and nothing proves otherwise.
         return f"{where}: could not resolve callee {item.get('client')}: {why} ({reason}): {text}"
+    if reason == "base_path_missing" and item.get("paths_differ"):
+        return (
+            f"{where}: {item.get('client')}: the client puts different paths before its URL, so no one base_path "
+            "fits all of its requests, and its calls are listed without them: give each path a client of its own, "
+            f'or set `base_path = ""` to have the calls read as given ({reason})'
+        )
+    if reason == "base_path_missing":
+        value = item.get("base_path")
+        add = f"base_path = {json.dumps(value)}" if value else "base_path with the whole path"
+        stripped = 'or `base_path = ""` where something strips that path before the backend'
+        return f"{where}: {item.get('client')}: {why}, so its calls are listed without it: add {add}, {stripped} ({reason})"
     return f"{where}: {item.get('client')} call not matched: {why} ({reason}): {text}"
 
 
@@ -146,7 +176,8 @@ class MethodEntry:
 @dataclass(frozen=True)
 class RefusedWrapper:
     """A function that passes a parameter on to a known client, but not in a way init proves. ``hand``: a
-    hand-written client entry can still name it. ``entry``: that entry but for its ``base_path``."""
+    hand-written client entry can still name it. ``entry``: that entry but for its ``base_path``. ``replaced``: it
+    replaces the global ``fetch`` and does not send what its caller gave."""
 
     file: str
     line: int
@@ -154,6 +185,7 @@ class RefusedWrapper:
     why: str
     hand: bool = False
     entry: MethodEntry | None = None
+    replaced: bool = False
 
 
 @dataclass(frozen=True)
@@ -166,11 +198,15 @@ class FrontendScan:
     files_scanned: int
     typescript_version: str | None
     timings_ms: dict[str, int] = field(default_factory=dict)
+    # The name each configured client goes by in ``calls``, in the config's order.
+    client_names: tuple[str, ...] = ()
     # None when the helper could not record them (no host filesystem API).
     config_reads: ConfigReads | None = None
     # Asked for by ``init`` alone (``propose_wrappers``).
     wrappers: tuple[Wrapper, ...] = ()
     refused_wrappers: tuple[RefusedWrapper, ...] = ()
+    # ``(file, line)`` of each replacement of ``fetch`` that may change what is sent, which refuses nothing.
+    unproven_patches: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -270,16 +306,19 @@ def routes_request(
     *,
     packages: Sequence[str] = (),
     propose_wrappers: bool = False,
+    set_aside_replaced: bool = False,
 ) -> dict:
     """The ``routes`` helper request for these files (``protocol`` and the TS dir are added by ``run_helper``).
 
     URL builders are looked for in the modules of the configured clients: a
     client module exports the functions that name the paths its clients call.
     With ``propose_wrappers`` the helper also answers the functions that wrap a
-    configured client (``init``'s proposal).
+    configured client (``init``'s proposal). With ``set_aside_replaced`` what a
+    replaced ``fetch`` requests for its caller gives no call and no diagnostic.
     """
     builder_modules = dict.fromkeys(spec.module for spec in frontend.clients if spec.module is not None)
-    extra = {"propose_wrappers": True} if propose_wrappers else {}
+    flags = {"propose_wrappers": propose_wrappers, "set_aside_replaced": set_aside_replaced}
+    extra = {name: True for name, asked in flags.items() if asked}
     return {
         **extra,
         "repo_root": str(repo_root),
@@ -302,6 +341,7 @@ def scan_frontend(
     *,
     run_helper: Callable[..., dict] = ts_bridge.run_helper,
     propose_wrappers: bool = False,
+    set_aside_replaced: bool = False,
 ) -> FrontendScan | FrontendUnavailable:
     """Run the ``routes`` helper over the frontend.
 
@@ -342,6 +382,7 @@ def scan_frontend(
                 files,
                 packages=declared_packages(repo_root, frontend.root, visible),
                 propose_wrappers=propose_wrappers,
+                set_aside_replaced=set_aside_replaced,
             ),
             timeout_s=ts_bridge.ROUTES_TIMEOUT_S,
         )
@@ -397,6 +438,13 @@ def _scan_from_response(
         rel = _rel(item["file"], repo_root)
         reason = item.get("reason", "url_not_static")
         step, why = _UNRESOLVED_TEXT.get(reason, ("read call", reason))
+        if written := item.get("written"):
+            at = f"{_rel(written['file'], repo_root)}:{written['line']}"
+            placed = "written at"
+            if reason == "client_not_resolved":
+                cause, placed = _UNPROVEN_CLIENT[written.get("how", "written")]
+                why = f"{cause}, so whether it is an API client is unknown"
+            why = f"{why} (`{written['member']}`, {placed} {at})"
         kind = "unresolved_frontend_path" if reason in _URL_REASONS else "unparsed_frontend_callsite"
         problems.append(
             diagnostic(
@@ -443,18 +491,22 @@ def _scan_from_response(
             r["why"],
             r.get("hand", False),
             MethodEntry(**r["template"]) if "template" in r else None,
+            r.get("replaced", False),
         )
         for r in response.get("refused_wrappers", [])
     )
     return FrontendScan(
         calls=calls,
-        problems=problems,
+        # A line may read a client several times, each read reporting the same thing.
+        problems=list(dict.fromkeys(problems)),
+        client_names=tuple(response.get("client_names", [])),
         files_scanned=len(scanned),
         typescript_version=response.get("typescript_version"),
         timings_ms=dict(response.get("timings_ms") or {}),
         config_reads=ConfigReads.from_response(response.get("config_reads")),
         wrappers=wrappers,
         refused_wrappers=refused,
+        unproven_patches=tuple((_rel(p["file"], repo_root), p["line"]) for p in response.get("unproven_patches", [])),
     )
 
 

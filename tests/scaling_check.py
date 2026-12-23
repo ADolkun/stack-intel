@@ -21,11 +21,13 @@ Samples are timed in the calling thread's CPU time (`time.thread_time`), not
 wall-clock time, so a sibling worker's burst of load, which stretches wall time
 by whatever factor it likes, barely moves them. That is only valid when the
 measured work runs single-threaded in this process: work done in another
-thread or process, or time spent waiting, is not counted. Every user of this
-module qualifies (the analyzers' pure-Python passes over in-memory sources and
-files in a temporary directory), and a side whose samples used almost no CPU
-time while the wall clock ran fails loudly instead of passing on a ratio of
-near zeros.
+thread or process, or time spent waiting, is not counted. The analyzers'
+pure-Python passes over in-memory sources and files in a temporary directory
+qualify, and a side whose samples used almost no CPU time while the wall clock
+ran fails loudly instead of passing on a ratio of near zeros.
+
+Work done in child processes, such as the Node helper's, goes through
+`assert_child_costs_like`, which compares the CPU time those processes used.
 """
 
 from __future__ import annotations
@@ -201,6 +203,29 @@ def assert_costs_like[T](hard: T, easy: T, run: Callable[[T], object], max_ratio
     _require_scaling_marker()
     ratios = _ratios(lambda rounds: best_ratio(run, hard, easy, rounds), max_ratio)
     assert ratios[-1] < max_ratio, f"the adversarial input took {', then '.join(f'{r:.2f}x' for r in ratios)} as long"
+
+
+def assert_child_costs_like[T](hard: T, easy: T, run: Callable[[T], object], max_ratio: float) -> None:
+    """`assert_costs_like` for work done in child processes, such as the Node helper: timed in the CPU time the
+    ones that ran and were waited for used, which includes their startup."""
+    _require_scaling_marker()
+
+    def ratio(rounds: int) -> float:
+        pairs = [(_child_time(run, hard), _child_time(run, easy)) for _ in range(rounds)]
+        return min(h for h, _ in pairs) / min(e for _, e in pairs)
+
+    ratios = _ratios(ratio, max_ratio)
+    assert ratios[-1] < max_ratio, f"the adversarial input took {', then '.join(f'{r:.2f}x' for r in ratios)} as long"
+
+
+def _child_time[T](run: Callable[[T], object], arg: T) -> float:
+    # Unix only, so not imported where the module loads.
+    import resource
+
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    run(arg)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
 
 
 def _require_scaling_marker() -> None:

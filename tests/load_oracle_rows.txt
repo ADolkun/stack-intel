@@ -1,4 +1,39 @@
+and-guard import destructured
+and-guard import member
+and-guard require destructured
+and-guard require member
+async-before-await import destructured
+async-before-await import member
+async-before-await require destructured
+async-before-await require member
 bare-function import-default call
+chain-exports-first-added import send-destructured
+chain-exports-first-added import send-member
+chain-exports-first-added require send-destructured
+chain-exports-first-added require send-member
+chain-module-first import destructured
+chain-module-first import member
+chain-module-first require destructured
+chain-module-first require member
+chain-module-first-added import send-destructured
+chain-module-first-added import send-member
+chain-module-first-added require send-destructured
+chain-module-first-added require send-member
+define-getter import destructured
+define-getter import held
+define-getter import member
+define-getter import-named call
+define-getter namespace destructured
+define-getter namespace held
+define-getter namespace holder
+define-getter namespace member
+define-getter require default
+define-getter require destructured
+define-getter require destructured-default
+define-getter require held
+define-getter require held-default
+define-getter require holder
+define-getter require member
 esm create default
 esm create destructured
 esm create destructured define-unrelated
@@ -61,6 +96,26 @@ esm-default namespace held-default
 esm-default require default
 esm-default require destructured-default
 esm-default require held-default
+esm-default-namespace import namespace-by-name
+esm-default-namespace import namespace-member
+esm-default-namespace import-users default
+esm-default-namespace require namespace-by-name
+esm-default-namespace require namespace-member
+exports-chain import destructured
+exports-chain import held
+exports-chain import member
+exports-chain import-named call
+exports-chain namespace destructured
+exports-chain namespace held
+exports-chain namespace holder
+exports-chain namespace member
+exports-chain require default
+exports-chain require destructured
+exports-chain require destructured-default
+exports-chain require held
+exports-chain require held-default
+exports-chain require holder
+exports-chain require member
 exports-members create destructured assign-unrelated
 exports-members create destructured assigned-unrelated
 exports-members create destructured define-unrelated
@@ -79,6 +134,10 @@ exports-members import held
 exports-members import member
 exports-members import member property-of-client
 exports-members import member prototype
+exports-members import-default default
+exports-members import-default destructured-default
+exports-members import-default held-default
+exports-members import-default member
 exports-members import-named call
 exports-members namespace destructured
 exports-members namespace held
@@ -102,12 +161,38 @@ exports-members require member assigned-unrelated
 exports-members require member define-unrelated
 exports-members require member property-of-client
 exports-members require member prototype
+function-added import send-destructured
+function-added import send-member
+function-added require send-destructured
+function-added require send-member
+getter import destructured
+getter import held
+getter import member
+getter import-named call
+getter namespace destructured
+getter namespace held
+getter namespace holder
+getter namespace member
+getter require default
+getter require destructured
+getter require destructured-default
+getter require held
+getter require held-default
+getter require holder
+getter require member
+iife import destructured
+iife import held
+iife import member
 iife import-named call
+iife namespace destructured
 iife namespace held
 iife namespace holder
 iife namespace member
+iife require default
 iife require destructured
+iife require destructured-default
 iife require held
+iife require held-default
 iife require holder
 iife require member
 instance-esm import instance-default
@@ -120,7 +205,11 @@ instance-esm namespace instance-member
 instance-esm require instance-default
 instance-esm require instance-destructured-default
 instance-esm require instance-member
+instance-literal import instance-member
+instance-literal import-default instance-default
 instance-literal namespace instance-member
+instance-literal require instance-default
+instance-literal require instance-destructured-default
 instance-literal require instance-member
 instance-members import instance-member
 instance-members import-default instance-default
@@ -128,22 +217,56 @@ instance-members namespace instance-member
 instance-members require instance-default
 instance-members require instance-destructured-default
 instance-members require instance-member
+instance-whole import-default instance-direct
+literal create default
 literal create destructured
+literal create destructured assign-unrelated
+literal create destructured assigned-unrelated
+literal create destructured define-unrelated
+literal create destructured property-of-client
+literal create destructured prototype
+literal create destructured-default
 literal create held
+literal create held-default
+literal create member
 literal create member assign-closure-unrelated
 literal create member assign-unrelated
 literal create member assigned-unrelated
 literal create member define-unrelated
 literal create member property-of-client
 literal create member prototype
+literal create-renamed default
 literal create-renamed destructured
+literal create-renamed destructured-default
 literal create-renamed held
+literal create-renamed held-default
+literal create-renamed member
+literal import destructured
+literal import destructured property-of-client
+literal import destructured prototype
+literal import held
+literal import member
+literal import member property-of-client
+literal import member prototype
+literal import-default default
+literal import-default destructured-default
+literal import-default held-default
+literal import-default member
 literal import-named call
+literal namespace destructured
 literal namespace held
 literal namespace holder
 literal namespace member
+literal require default
 literal require destructured
+literal require destructured assign-unrelated
+literal require destructured assigned-unrelated
+literal require destructured define-unrelated
+literal require destructured property-of-client
+literal require destructured prototype
+literal require destructured-default
 literal require held
+literal require held-default
 literal require holder
 literal require member
 literal require member assign-closure-unrelated
@@ -152,18 +275,61 @@ literal require member assigned-unrelated
 literal require member define-unrelated
 literal require member property-of-client
 literal require member prototype
+literal-added import send-destructured
+literal-added import send-member
+literal-added require send-destructured
+literal-added require send-member
+module-guard import destructured
+module-guard import held
+module-guard import member
+module-guard import-named call
+module-guard namespace destructured
+module-guard namespace held
+module-guard namespace holder
+module-guard namespace member
+module-guard require default
+module-guard require destructured
+module-guard require destructured-default
+module-guard require held
+module-guard require held-default
+module-guard require holder
+module-guard require member
+placeholder-before-whole import destructured
+placeholder-before-whole import member
+placeholder-before-whole require destructured
+placeholder-before-whole require member
 reexport-member import destructured
 reexport-member import held
 reexport-member import member
+reexport-member import-named call
 reexport-member namespace destructured
 reexport-member namespace held
+reexport-member namespace holder
 reexport-member namespace member
 reexport-member require default
 reexport-member require destructured
 reexport-member require destructured-default
 reexport-member require held
 reexport-member require held-default
+reexport-member require holder
 reexport-member require member
+rejoined-added import send-destructured
+rejoined-added import send-member
+rejoined-added require send-destructured
+rejoined-added require send-member
+renamed import send-destructured
+renamed import send-held
+renamed import send-member
+renamed import-send call
+renamed namespace send-destructured
+renamed namespace send-held
+renamed namespace send-member
+renamed require send-destructured
+renamed require send-held
+renamed require send-member
+renamed-whole import-default call
+renamed-whole require whole-held
+renamed-whole require whole-inline
 self-crossed alias member
 self-crossed import member
 self-crossed require member
@@ -192,6 +358,10 @@ spread-beside require destructured
 spread-beside require held
 spread-beside require holder
 spread-beside require member
+ternary-guard import destructured
+ternary-guard import member
+ternary-guard require destructured
+ternary-guard require member
 whole create destructured
 whole create held
 whole create member define-unrelated
@@ -199,6 +369,7 @@ whole create member property-of-client
 whole create member prototype
 whole create-renamed destructured
 whole create-renamed held
+whole import-default member
 whole import-named call
 whole namespace held
 whole namespace holder
@@ -211,3 +382,20 @@ whole require member assigned-unrelated
 whole require member define-unrelated
 whole require member property-of-client
 whole require member prototype
+whole-default-chain import-default call
+whole-default-chain require whole-held
+whole-default-chain require whole-inline
+whole-from-default require whole-inline
+whole-itself-as-default import-default call
+whole-itself-as-default require destructured-default
+whole-itself-as-default require whole-held
+whole-itself-as-default require whole-inline
+whole-other-default import-default call
+whole-other-default require whole-held
+whole-other-default require whole-inline
+whole-own-default import-default call
+whole-own-default require default
+whole-own-default require destructured-default
+whole-own-default require held-default
+whole-own-default require whole-held
+whole-own-default require whole-inline

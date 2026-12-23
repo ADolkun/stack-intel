@@ -42,6 +42,66 @@ function unwrap(ts, expr) {
   return e;
 }
 
+// The `name.member` a call names, as in `Object.assign`, `Object["assign"]` and `(Object).assign`; else null.
+function calledMember(ts, call) {
+  const callee = unwrap(ts, call.expression);
+  let member = null;
+  if (ts.isPropertyAccessExpression(callee)) member = callee.name.text;
+  else if (ts.isElementAccessExpression(callee)) {
+    const key = unwrap(ts, callee.argumentExpression);
+    if (ts.isStringLiteralLike(key)) member = key.text;
+  }
+  const base = member === null ? null : unwrap(ts, callee.expression);
+  return base && ts.isIdentifier(base) ? `${base.text}.${member}` : null;
+}
+
+// `Object.freeze(x)`, which gives `x` itself.
+function isFreeze(ts, node) {
+  return Boolean(node) && ts.isCallExpression(node) && node.arguments.length === 1 && calledMember(ts, node) === "Object.freeze";
+}
+
+// What `e` takes its value from when it is a choice, each { value, when: [[condition, whether it holds]] }: the
+// branches of `? :`, `||` and `??`, the right of `=` and a comma, and either side of `&&`, its left being `falsy`: it is
+// the value only where it chose against the right. Null for any other expression.
+function choicesOf(ts, e) {
+  const K = ts.SyntaxKind;
+  if (ts.isConditionalExpression(e)) return [{ value: e.whenTrue, when: [[e.condition, true]] }, { value: e.whenFalse, when: [[e.condition, false]] }];
+  if (!ts.isBinaryExpression(e)) return null;
+  const op = e.operatorToken.kind;
+  if (op === K.BarBarToken || op === K.QuestionQuestionToken) return [{ value: e.left, when: [] }, { value: e.right, when: [[e.left, false]] }];
+  if (op === K.AmpersandAmpersandToken) return [{ value: e.right, when: [[e.left, true]] }, { value: e.left, when: [[e.left, false]], falsy: true }];
+  return op === K.EqualsToken || op === K.CommaToken ? [{ value: e.right, when: [] }] : null;
+}
+
+// `unwrap` for a reader of values and object literals.
+function unwrapValue(ts, expr) {
+  let e = unwrap(ts, expr);
+  while (isFreeze(ts, e)) e = unwrap(ts, e.arguments[0]);
+  return e;
+}
+
+// The expressions `expr` may take its value from, down through wrappers and choices; else itself.
+function valuesOf(ts, expr) {
+  const e = unwrapValue(ts, expr);
+  const choices = choicesOf(ts, e);
+  return choices ? choices.filter((choice) => !choice.falsy).flatMap((choice) => valuesOf(ts, choice.value)) : [e];
+}
+
+// The outermost expression with the value of `node`: what `unwrapValue` reads back to it.
+function wrappedValue(ts, node) {
+  let c = node;
+  while (isTransparent(ts, c.parent) || isFreeze(ts, c.parent)) c = c.parent;
+  return c;
+}
+
+// Whether `parent` may have the value of its child `node`: what `valuesOf` leads down from, one step, and an `await`,
+// which gives back a value that is no promise.
+function givesValue(ts, parent, node) {
+  if (isTransparent(ts, parent) || ts.isAwaitExpression(parent)) return true;
+  if (isFreeze(ts, parent)) return parent.arguments[0] === node;
+  return Boolean(choicesOf(ts, parent)?.some((choice) => !choice.falsy && choice.value === node));
+}
+
 const SURROGATE_RE = /[\uD800-\uDFFF]/;
 const LF = 10;
 const CR = 13;
@@ -214,20 +274,65 @@ function containsJsxOutsideNestedFunctions(ts, body) {
   return false;
 }
 
+// Puts the children of `node` on the walk's `stack`, the first one last, so that it is read first. `push` is one for
+// the whole walk: an array for each node costs more than the walk.
+function pushChildren(ts, node, stack, push) {
+  let first = stack.length;
+  ts.forEachChild(node, push);
+  for (let last = stack.length - 1; first < last; first += 1, last -= 1) {
+    const held = stack[first];
+    stack[first] = stack[last];
+    stack[last] = held;
+  }
+}
+
 // Pre-order walk with an explicit stack, children in source order: the parser
 // accepts nesting deeper than a recursive walk could follow on Node's default
 // stack. `visit` returns false to skip a node's children.
 function walkNodes(ts, root, visit) {
   const stack = [root];
+  const push = (child) => {
+    stack.push(child);
+  };
   while (stack.length > 0) {
     const node = stack.pop();
-    if (visit(node) === false) continue;
-    const kids = [];
-    ts.forEachChild(node, (child) => {
-      kids.push(child);
-    });
-    for (let i = kids.length - 1; i >= 0; i -= 1) stack.push(kids[i]);
+    if (visit(node) !== false) pushChildren(ts, node, stack, push);
   }
+}
+
+// The identifiers of `sf` that read as one of `names`. Reading a node's text decodes it, so one is read only where the
+// source it ends spells a name, or where it is written with a `\u` escape.
+function identifiersNamed(ts, sf, names) {
+  const text = sf.text;
+  const list = [...names];
+  const escapes = text.includes("\\u");
+  if (!escapes && !list.some((name) => text.includes(name))) return [];
+  const out = [];
+  walkNodes(ts, sf, (node) => {
+    const may = node.kind === ts.SyntaxKind.Identifier && (list.some((name) => text.startsWith(name, node.end - name.length)) || (escapes && endsInEscape(text, node)));
+    if (may && names.has(node.text)) out.push(node);
+    return true;
+  });
+  return out;
+}
+
+// Whether a backslash stands among the characters of a name that end `node`.
+function endsInEscape(text, node) {
+  for (let i = node.end - 1; i >= node.pos; i -= 1) {
+    if (text[i] === "\\") return true;
+    if (!/[\w${}\u0080-\uffff]/.test(text[i])) return false;
+  }
+  return false;
+}
+
+// The identifiers `root` is written with, itself included.
+function identifiersIn(ts, root) {
+  const out = [];
+  walkNodes(ts, root, (node) => {
+    if (ts.isIdentifier(node)) out.push(node);
+    return true;
+  });
+  return out;
 }
 
 // walkNodes for a `visit` that may ask the compiler: a promise it returns is
@@ -236,16 +341,14 @@ function walkNodes(ts, root, visit) {
 // that node no trip through the event loop, which matters at a million nodes.
 async function walkNodesAsync(ts, root, visit) {
   const stack = [root];
+  const push = (child) => {
+    stack.push(child);
+  };
   while (stack.length > 0) {
     const node = stack.pop();
     let descend = visit(node);
     if (descend !== undefined && descend !== false && descend !== true) descend = await descend;
-    if (descend === false) continue;
-    const kids = [];
-    ts.forEachChild(node, (child) => {
-      kids.push(child);
-    });
-    for (let i = kids.length - 1; i >= 0; i -= 1) stack.push(kids[i]);
+    if (descend !== false) pushChildren(ts, node, stack, push);
   }
 }
 
@@ -336,15 +439,34 @@ function truncate(s, n) {
   return points.length <= n ? s : points.slice(0, n).join("");
 }
 
+// An identifier's or string literal's text; null for anything else.
+function nameText(ts, n) {
+  return n && (ts.isIdentifier(n) || ts.isStringLiteral(n)) ? n.text : null;
+}
+
+// A class member's name as a config writes it: `request`, or `#request` for an ECMAScript private one.
+function memberNameText(ts, n) {
+  return n && ts.isPrivateIdentifier(n) ? n.text : nameText(ts, n);
+}
+
 module.exports = {
   ProtocolError,
   loadTypeScript,
   isTransparent,
   unwrap,
+  calledMember,
+  isFreeze,
+  choicesOf,
+  unwrapValue,
+  valuesOf,
+  wrappedValue,
+  givesValue,
   lineStarts,
   lineIndex,
   lineColumn,
   lineText,
+  identifiersIn,
+  identifiersNamed,
   walkNodes,
   walkNodesAsync,
   readSourceText,
@@ -357,4 +479,6 @@ module.exports = {
   isComponentName,
   containsJsxOutsideNestedFunctions,
   truncate,
+  nameText,
+  memberNameText,
 };

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import types
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -174,7 +175,7 @@ def test_client_defaults_by_kind() -> None:
     )
     fetch, instance, call = parse(text).require_frontend().clients
     assert (fetch.url_arg, fetch.init_arg, fetch.same_origin_only, fetch.default_method) == (0, 1, False, "GET")
-    assert instance.base_path == "" and instance.default_method == "GET"
+    assert instance.base_path is None and instance.default_method == "GET"
     assert (call.url_arg, call.init_arg, call.base_path) == (0, 1, "/api")
 
 
@@ -184,7 +185,7 @@ METHOD_CLIENT = '\n[[frontend.clients]]\nkind = "method"\nmodule = "frontend/lib
 def test_method_client_defaults_and_required_member() -> None:
     [client] = parse(MINIMAL_CONFIG + METHOD_CLIENT + 'member = "request"\n').require_frontend().clients
     assert (client.export, client.member) == ("ItemsClient", "request")
-    assert (client.url_arg, client.init_arg, client.default_method, client.base_path) == (0, 1, "GET", "")
+    assert (client.url_arg, client.init_arg, client.default_method, client.base_path) == (0, 1, "GET", None)
     assert (
         error_of(MINIMAL_CONFIG + METHOD_CLIENT) == "cfg.toml: missing required key 'member' in [[frontend.clients]] #1"
     )
@@ -208,7 +209,64 @@ def test_a_method_client_survives_render_and_parse() -> None:
     assert 'member = "#request"' in rendered
 
 
+# The `base_path` a client's table holds, and the one the config reads.
+BASE_PATHS = {"not set": ("", None), "empty": ('base_path = ""\n', ""), "a slash": ('base_path = "/"\n', "/")}
+BASE_PATH_CLIENTS = {
+    "call": 'kind = "call"\nmodule = "m.ts"\nexport = "a"\n',
+    "method": 'kind = "method"\nmodule = "m.ts"\nexport = "A"\nmember = "request"\n',
+    "a module instance": 'kind = "instance"\nmodule = "m.ts"\nexport = "a"\n',
+    "a package instance": 'kind = "instance"\npackage = "axios"\n',
+}
+
+
+@pytest.mark.parametrize("name", BASE_PATHS)
+@pytest.mark.parametrize("kind", BASE_PATH_CLIENTS)
+def test_an_empty_base_path_is_not_an_unset_one(kind: str, name: str) -> None:
+    line, read = BASE_PATHS[name]
+    parsed = parse(MINIMAL_CONFIG + "\n[[frontend.clients]]\n" + BASE_PATH_CLIENTS[kind] + line)
+    [client] = parsed.require_frontend().clients
+    assert client.base_path == read
+    assert client.as_request().get("base_path") == read
+    rendered = config_text.render(parsed)
+    assert parse(rendered) == parsed
+    assert ("base_path" in rendered) == (read is not None)
+
+
+@pytest.mark.parametrize("value", ['" "', "1"])
+def test_a_base_path_that_is_no_text_is_refused(value: str) -> None:
+    text = MINIMAL_CONFIG + "\n[[frontend.clients]]\n" + BASE_PATH_CLIENTS["call"] + f"base_path = {value}\n"
+    assert "'base_path' in [[frontend.clients]] #1 must be a non-empty string" in error_of(text)
+
+
 OPTIONS_CLIENT = '\n[[frontend.clients]]\nkind = "options"\nmodule = "frontend/lib/download.ts"\nexport = "download"\n'
+
+
+# Entries, and the name each one has in a list of them.
+_A = ClientSpec(kind="call", module="a.ts", export="default", url_arg=0)
+_GO = ClientSpec(kind="method", module="a.ts", export="A", member="go", url_arg=0)
+_API = ClientSpec(kind="instance", module="a.ts", export="api")
+CLIENT_NAMES = {
+    "one default export": ([_A], ["default"]),
+    "two modules' default exports": ([_A, replace(_A, module="b.ts")], ["default (a.ts)", "default (b.ts)"]),
+    "two modules' instances": ([_API, replace(_API, module="b.ts")], ["api (a.ts)", "api (b.ts)"]),
+    "two modules' methods": ([_GO, replace(_GO, module="b.ts")], ["A.go (a.ts)", "A.go (b.ts)"]),
+    "two methods of one class": ([_GO, replace(_GO, member="put")], ["A.go", "A.put"]),
+    "a package and a module": (
+        [ClientSpec(kind="instance", package="axios", export="default"), replace(_A, export="axios")],
+        ["axios", "axios (a.ts)"],
+    ),
+    "a global and a module": (
+        [ClientSpec(kind="global", name="fetch", url_arg=0), replace(_A, export="fetch")],
+        ["fetch", "fetch (a.ts)"],
+    ),
+    "one client written twice": ([_A, _A], ["default", "default"]),
+}
+
+
+@pytest.mark.parametrize("name", CLIENT_NAMES)
+def test_a_list_of_clients_tells_entries_of_two_modules_apart(name: str) -> None:
+    clients, names = CLIENT_NAMES[name]
+    assert config.client_labels(clients) == names
 
 
 def test_an_options_client_may_name_where_its_method_comes_from() -> None:
@@ -263,7 +321,7 @@ def test_an_instance_client_can_be_an_npm_package_export() -> None:
         + '\n[[frontend.clients]]\nkind = "instance"\npackage = "ky"\nexport = "ky"\nbase_path = "/api"\n'
     )
     default, named = parse(text).require_frontend().clients
-    assert (default.package, default.module, default.export, default.base_path) == ("axios", None, "default", "")
+    assert (default.package, default.module, default.export, default.base_path) == ("axios", None, "default", None)
     assert (named.package, named.module, named.export, named.base_path) == ("ky", None, "ky", "/api")
     assert default.as_request() == {
         "kind": "instance",

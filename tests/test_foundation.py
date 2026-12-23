@@ -11,7 +11,7 @@ import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args, get_type_hints
 
 import pytest
 
@@ -649,6 +649,16 @@ def test_incomplete_banner_groups_by_step_and_category() -> None:
     assert problems.incomplete_banner([resolver]) == (
         "⚠ INCOMPLETE — 1 API client reference could not be read; results may be imprecise."
     )
+    written = problems.diagnostic(
+        "unresolved_frontend_path", stage="routes", step="read written url", file="f.ts", message="m"
+    )
+    other = problems.diagnostic(
+        "unresolved_frontend_path", stage="routes", step="evaluate url", file="f.ts", message="m"
+    )
+    assert problems.incomplete_banner([written, other, written]) == (
+        "⚠ INCOMPLETE — 2 frontend URLs read values written elsewhere, 1 frontend URL is not a path; "
+        "results may be imprecise."
+    )
     # JSON dicts work as well as Problem objects.
     assert problems.incomplete_banner([read("a").as_dict()]).startswith("⚠ INCOMPLETE — 1 file could not be read;")
 
@@ -659,6 +669,8 @@ _KIND_PHRASED_STEPS = {
     "resolve client": "frontend_client_module_missing",
     "resolve app": "unresolved_app",
     "evaluate url": "unresolved_frontend_path",
+    "read written url": "unresolved_frontend_path",
+    "read base_path": "unresolved_frontend_path",
     "read call": "unparsed_frontend_callsite",
     "read route capture": "routes_capture_absent",
 }
@@ -681,6 +693,17 @@ def test_every_emitted_diagnostic_step_has_a_banner_phrase() -> None:
     unphrased = sorted(s for s in steps if s not in problems._STEP_PHRASES and s not in _KIND_PHRASED_STEPS)
     assert unphrased == []
     assert all(kind in problems._KIND_PHRASES for kind in _KIND_PHRASED_STEPS.values())
+
+
+def test_the_routes_reply_type_lists_every_reason_the_scan_gives() -> None:
+    route_map = pytest.importorskip("stack_intel.route_map")
+    listed = set(get_args(get_type_hints(result_types.RoutesUnresolvedJson)["reason"]))
+    assert listed == set(route_map._UNRESOLVED_TEXT)
+    helper = (Path(problems.__file__).resolve().parent / "ts" / "routes.cjs").read_text(encoding="utf-8")
+    calls = re.findall(r"\baddUnresolved\(.*\);", helper)
+    calls += re.findall(r"\blet reason = .*\n.*reason = .*;", helper)
+    given = {reason for call in calls for reason in re.findall(r'"([a-z]+(?:_[a-z]+)+)"', call)}
+    assert {"url_assigned", "base_path_missing", "client_subclassed"} <= given <= listed
 
 
 def test_limitations_banner_lists_each_with_location() -> None:
