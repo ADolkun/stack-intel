@@ -7692,7 +7692,8 @@ def test_two_clients_that_call_each_other_read_the_same_whichever_is_asked_first
     }
     clients = (FETCH_SPEC, _call_client("ping"), _call_client("pong"))
     scan = scan_tree(tree, replace(JS_FRONTEND, clients=clients))
-    assert sorted((c["client"], c["method"]) for c in scan.calls) == [("ping", "UNKNOWN"), ("pong", "UNKNOWN")]
+    # Neither init has `again`, so `ping` requests with its own.
+    assert sorted((c["client"], c["method"]) for c in scan.calls) == [("ping", "GET"), ("pong", "UNKNOWN")]
 
 
 # What a configured client does with its init, and the method it sends for each init a wrapper over it may give: None
