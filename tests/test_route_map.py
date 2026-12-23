@@ -1913,266 +1913,39 @@ def test_fetch_reached_another_way_is_a_row_outside_a_client(reached_fetch: Scan
     assert [p.message for p in reached_fetch.problems if p.file == file] == []
 
 
-# A `call` client whose config sets no `base_path`: the URL of the row of `api("/a")`, which has the path the client
-# puts before it for that argument. Where none can be told, the row stays as written.
-SENT_PREFIX = {
-    'export const api = (url: string) => fetch("/v1" + url);': "/v1/a",
-    "export const api = (url: string) => fetch(`/v1${url}`);": "/v1/a",
-    'const BASE = "/v1";\nexport const api = (url: string) => fetch(BASE + url);': "/v1/a",
-    'export const api = (url: string) => {\n  url = "/v1" + url;\n  return fetch(url);\n};': "/v1/a",
-    "export const api = (url: string) => {\n  const full = `/v1${url}`;\n  return fetch(full);\n};": "/v1/a",
-    'function make(base: string) {\n  return (url: string) => fetch(base + url);\n}\nexport const api = make("/v1");': "/v1/a",
-    'function make(base = "/v1") {\n  return (url: string) => fetch(`${base}${url}`);\n}\nexport const api = make();': "/v1/a",
-    'import { send } from "./send";\nexport const api = (url: string) => send(url);': "/api/a",
-    "export const api = (url: string) => fetch(url);": "/a",
-    'export const api = (url: string) => (url.startsWith("/x") ? fetch(url) : fetch("/v1" + url));': "/v1/a",
-    'export const api = (url: string, v2?: boolean) => {\n  if (v2) url = "/v2" + url;\n  return fetch(url);\n};': "/a",
-    'export const api = (url: string) => {\n  fetch("/log?of=" + url);\n  return fetch("/v1" + url);\n};': "/v1/a",
-    'export const api = (url: string) => fetch("/v1" + url + "?x=1");': "/v1/a",
-    'export const api = (url: string, q?: string) => fetch("/v1" + url + (q ? "?" + q : ""));': "/v1/a",
-    'function make(base: string) {\n  return (url: string) => {\n    url = base + url;\n    return fetch(url);\n  };\n}\nexport const api = make("/v1");': "/v1/a",
-    "function make(base: string) {\n  return (url: string) => fetch(base + url);\n}\nexport const api = make(window.base);": "/a",
-    # What only an absolute URL reaches says nothing of the prefix a path gets.
-    'export const api = (url: string) => (url.startsWith("http") ? fetch(url) : fetch("/v1" + url));': "/v1/a",
-    'export const api = (url: string) => fetch(url.startsWith("http") ? url : "/v1" + url);': "/v1/a",
-    'export const api = (url: string) => fetch(url.includes("://") ? url : "/v1" + url);': "/v1/a",
-    'export const api = (url: string) => fetch(url.match(/^http/) ? url : "/v1" + url);': "/v1/a",
-    'export const api = (url: string) => fetch(/^https?:\\/\\//.test(url) ? url : "/v1" + url);': "/v1/a",
-    'export const api = (url: string) => fetch(/^(https?:)?\\/\\//i.test(url) ? url : "/v1" + url);': "/v1/a",
-    'export const api = (url: string) => {\n  const full = url.startsWith("/") ? `/v1${url}` : url;\n  return fetch(full);\n};': "/v1/a",
-    'export const api = (url: string) => {\n  if (!url.startsWith("http")) url = "/v1" + url;\n  return fetch(url);\n};': "/v1/a",
-    'export const api = (url: string) => {\n  url = url.startsWith("http") ? url : "/v1" + url;\n  return fetch(url);\n};': "/v1/a",
-    'export const api = (url: string) => {\n  if (url.startsWith("http")) {\n    return fetch(url);\n  }\n  return fetch("/v1" + url);\n};': "/v1/a",
-    'export const api = (url: string, direct?: boolean) => fetch(direct ? url : "/v1" + url);': "/v1/a",
-    'export const api = (url: string) => fetch(url.startsWith("/api") ? url : "/v1" + url);': "/v1/a",
-}
-
-
-@pytest.mark.parametrize("source", SENT_PREFIX)
-def test_a_prefix_a_client_certainly_sends_is_read_without_base_path(scan_tree, source: str) -> None:
-    config = (
-        MINIMAL_CONFIG
-        + '[[frontend.clients]]\nkind = "call"\nmodule = "frontend/lib/api.ts"\nexport = "api"\n'
-        + '[[frontend.clients]]\nkind = "call"\nmodule = "frontend/lib/send.ts"\nexport = "send"\nbase_path = "/api"\n'
-    )
-    tree = {
-        "tsconfig.json": TSCONFIG,
-        "lib/api.ts": source + "\n",
-        "lib/send.ts": "export const send = (url: string) => fetch(`/api${url}`);\n",
-        "app/use.ts": 'import { api } from "../lib/api";\napi("/a");\n',
-    }
-    scan = scan_tree(tree, parse_config(config).require_frontend())
-    assert [render(u) for c in scan.calls if c["file"] == "frontend/app/use.ts" for u in c["urls"]] == [
-        SENT_PREFIX[source]
-    ]
-
-
-def _wrapped(body: str, params: str = "url", head: str = "") -> str:
-    return f"{head}export function api({params}) {{\n{body}\n}}\n"
-
-
-def _inner(name: str, body: str, *, imports: str = "", params: str = "url") -> str:
-    head = f'import {{ {imports} }} from "./{imports}.js";\n' if imports else ""
-    return f"{head}export function {name}({params}) {{\n{body}\n}}\n"
-
-
-# Clients with no `base_path`, each named like its module: the rows of each call, or the reason of its diagnostic.
-_RETRY = (
-    'export async function api(url, o, retry = true) {\n  const r = await fetch("/v1" + url, o);\n'
-    "  if (r.status === 401 && retry) return api(url, o, false);\n  return r;\n}\n"
-)
-_UNREAD = (
-    'export async function api(url, o) {{\n  const r = await {call};\n  fetch("/log" + url, {{ method: "POST" }});\n'
-    "  return r;\n}}\n"
-)
-SENT_BY_CALLER: dict[str, tuple[dict[str, str], dict[str, list[str] | str]]] = {
-    "layered": (
-        {
-            "apiFetch": _inner("apiFetch", "  return fetch(`/api${url}`);"),
-            "adminFetch": _inner("adminFetch", "  return apiFetch(`/admin${url}`);", imports="apiFetch"),
-        },
-        {'adminFetch("/users")': ["/api/admin/users"], 'apiFetch("/x")': ["/api/x"]},
+# `call` clients with no `base_path` whose own requests add to the URL they are given: `api("/a")` is listed with "/a".
+URL_AS_GIVEN = {
+    "a path before": 'export const api = (url) => fetch("/v1" + url);',
+    "an unread text after": 'import qs from "qs";\nexport const api = (url, params) => fetch(url + qs.stringify(params));',
+    "a path from a written member": (
+        "const store = { org: 1 };\nexport const setOrg = (o) => { store.org = o; };\n"
+        "export const api = (url) => fetch(`/orgs/${store.org}${url}`);"
     ),
-    "three-layers": (
-        {
-            "a": _inner("a", '  return fetch("/a" + url);'),
-            "b": _inner("b", '  return a("/b" + url);', imports="a"),
-            "c": _inner("c", '  return b("/c" + url);', imports="b"),
-        },
-        {'c("/x")': ["/a/b/c/x"], 'b("/x")': ["/a/b/x"], 'a("/x")': ["/a/x"]},
+    "one path for one run and none for another": (
+        'export const api = (url) => {\n  if (globalThis.MOCK) return fetch("/mock" + url);\n  return fetch(url);\n};'
     ),
-    "each-calls-the-other": (
-        {
-            "a": _inner("a", '  return globalThis.n ? b(url) : fetch("/v1" + url);', imports="b"),
-            "b": _inner("b", "  return a(url);", imports="a"),
-        },
-        {'a("/x")': ["/v1/x"], 'b("/y")': ["/v1/y"]},
+    "a side request beside a helper": (
+        "const send = (url) => fetch(url);\n"
+        'export const api = (url) => {\n  if (globalThis.MOCK) return fetch("/mock" + url);\n  return send(url);\n};'
     ),
-    "retry": ({"api": _RETRY}, {'api("/x")': ["/v1/x"]}),
-    "beside-axios": (
-        {"api": 'import axios from "axios";\n' + _UNREAD.format(call="axios(url, o)")},
-        {'api("/x")': ["/x"]},
+    "a side request beside a chosen path": (
+        'export const api = (url) => {\n  fetch("/log" + url);\n'
+        '  return fetch(globalThis.MOCK ? "/mock" + url : url);\n};'
     ),
-    "beside-ky": ({"api": 'import ky from "ky";\n' + _UNREAD.format(call="ky.get(url)")}, {'api("/x")': ["/x"]}),
-    "beside-an-instance": (
-        {"api": 'import axios from "axios";\nconst http = axios.create();\n' + _UNREAD.format(call="http({ url })")},
-        {'api("/x")': ["/x"]},
-    ),
-    "beside-xhr": (
-        {
-            "api": _wrapped(
-                '  const x = new XMLHttpRequest();\n  x.open("GET", url);\n  x.send();\n  fetch("/log" + url);'
-            )
-        },
-        {'api("/x")': ["/x"]},
-    ),
-    "beside-a-logger": (
-        {
-            "api": _wrapped(
-                '  log.debug(url);\n  console.log(url);\n  return fetch("/v1" + url);',
-                head='import log from "loglevel";\n',
-            )
-        },
-        {'api("/x")': ["/v1/x"]},
-    ),
-    "a-copy": (
-        {"api": _wrapped('  let t = url;\n  if (!t.startsWith("http")) t = "/v1" + t;\n  return fetch(t);')},
-        {'api("/a")': ["/v1/a"]},
-    ),
-    "a-copy-added-to": (
-        {"api": _wrapped('  let t = url;\n  t = "/v1" + t;\n  return fetch(t);')},
-        {'api("/a")': ["/v1/a"]},
-    ),
-    "by-the-url": (
-        {"api": _wrapped('  return fetch(url.startsWith("/api") ? url : "/v1" + url);')},
-        {'api("/a")': ["/v1/a"], 'api("/api/b")': ["/api/b"], "api(globalThis.u)": "url_not_static"},
-    ),
-    "by-a-flag": (
-        {"api": _wrapped('  return fetch(direct ? url : "/v1" + url);', "url, direct")},
-        {
-            'api("/a")': ["/v1/a"],
-            'api("/a", true)': ["/a"],
-            'api("/a", false)': ["/v1/a"],
-            'api("/a", globalThis.d)': "url_prefix_varies",
-            "api(globalThis.u)": ["/v1{unknown:globalThis.u}"],
-        },
-    ),
-    "a-method-of-the-caller's": (
-        {"api": _wrapped('  return fetch(url.startsWith("/api") ? url : "/v1" + url, o);', "url, o")},
-        {'api("/a", { method: "POST" })': ["/v1/a"], "api(`/a/${globalThis.id}`)": ["/v1/a/{param:globalThis.id}"]},
-    ),
-    "by-a-flag-that-returns": (
-        {"api": _wrapped('  if (direct) return fetch(url);\n  return fetch("/v1" + url);', "url, direct")},
-        {'api("/a")': ["/v1/a"], 'api("/a", true)': ["/a"], 'api("/a", globalThis.d)': "url_prefix_varies"},
-    ),
-    "by-a-flag-that-assigns": (
-        {"api": _wrapped('  if (v2) url = "/v2" + url;\n  return fetch(url);', "url, v2")},
-        {'api("/a")': ["/a"], 'api("/a", true)': ["/v2/a"], 'api("/a", globalThis.d)': "url_assigned"},
-    ),
-    "by-an-option": (
-        {"api": _wrapped('  return fetch(o.raw ? url : "/v1" + url);', "url, o = {}")},
-        {'api("/a")': ["/v1/a"], 'api("/a", { raw: true })': ["/a"], 'api("/a", {})': ["/v1/a"]},
-    ),
-    "by-the-method": (
-        {
-            "api": _wrapped(
-                '  if (o?.method === "POST") return fetch("/write" + url, o);\n  return fetch("/read" + url);', "url, o"
-            )
-        },
-        {
-            'api("/a")': ["/read/a"],
-            'api("/a", { method: "POST" })': ["/write/a"],
-            'api("/a", { headers: {} })': ["/read/a"],
-        },
-    ),
-    "by-a-made-client": (
-        {
-            "api": "function make(base) {\n  return (url, direct) => fetch(direct ? url : base + url);\n}\n"
-            'export const api = make("/v1");\n'
-        },
-        {'api("/a")': ["/v1/a"], 'api("/a", true)': ["/a"]},
-    ),
-    "by-an-unknown-test": (
-        {"api": _wrapped('  if (globalThis.on) return fetch("/v2" + url);\n  return fetch("/v1" + url);')},
-        {'api("/a")': "url_prefix_varies"},
-    ),
-    "by-a-helper's-test": (
-        {
-            "api": _wrapped(
-                '  return fetch(isAbs(url) ? url : "/v1" + url);', head="const isAbs = (u) => /^http/.test(u);\n"
-            )
-        },
-        {'api("/a")': "url_prefix_varies"},
-    ),
-    "under-another": (
-        {
-            "a": _inner("a", '  return fetch(url.startsWith("/api") ? url : "/api" + url);'),
-            "b": _inner("b", '  return a("/b" + url);', imports="a"),
-        },
-        {'b("/x")': ["/api/b/x"], 'a("/y")': ["/api/y"]},
-    ),
-    "a-leading-slash-added": (
-        {"api": _wrapped('  if (!url.startsWith("/")) url = "/" + url;\n  return fetch("/api" + url);')},
-        {'api("/a")': ["/api/a"], 'api("users")': ["/api/users"]},
-    ),
-    "a-suffix": ({"api": _wrapped("  return fetch(`/v1${url}/`);")}, {'api("/a")': ["/v1/a/"]}),
-    "a-slash-before": (
-        {"api": _wrapped("  return fetch(`/v1/${url}`);")},
-        {'api("/y")': ["/v1//y"], 'api("y")': ["/v1/y"]},
+    "a flag held in a const": (
+        "export const api = (url, init = {}) => {\n  const admin = !!init.admin;\n"
+        '  return fetch(admin ? "/admin" + url : url, init);\n};'
     ),
 }
 
 
-@pytest.mark.parametrize("reverse", [False, True], ids=["as-configured", "reversed"])
-@pytest.mark.parametrize("name", SENT_BY_CALLER)
-def test_a_client_without_base_path_is_read_for_each_caller(scan_tree, name: str, reverse: bool) -> None:
-    modules, calls = SENT_BY_CALLER[name]
-    init_arg = 1 if name in ("a-method-of-the-caller's", "by-the-method") else None
-    clients = [_shape_client("call", f"lib/{module}.js", module, url_arg=0, init_arg=init_arg) for module in modules]
-    frontend = replace(JS_FRONTEND, clients=tuple(clients[::-1] if reverse else clients))
-    imports = "".join(f'import {{ {module} }} from "./lib/{module}.js";\n' for module in modules)
-    use = imports + "".join(f"export const c{i} = () => {call};\n" for i, call in enumerate(calls))
-    tree = {f"lib/{module}.js": source for module, source in modules.items()}
-    tree |= {"use.js": use, "package.json": '{"dependencies":{"axios":"1","ky":"1","loglevel":"1"}}\n'}
-    scan = scan_tree(tree, frontend)
-    for line, (call, expected) in enumerate(calls.items(), len(modules) + 1):
-        rows = [
-            render(u) for c in scan.calls if c["file"] == "frontend/use.js" and c["line"] == line for u in c["urls"]
-        ]
-        said = [p.message for p in scan.problems if p.file == "frontend/use.js" and p.line == line]
-        if isinstance(expected, str):
-            assert rows == [] and len(said) == 1 and f"({expected}): " in said[0], (call, rows, said)
-        else:
-            assert (rows, said) == (expected, []), call
-
-
-# What a client does to the member `mode` of its second argument before it chooses a path by it, and whether that
-# leaves the argument of `api("/a", {})` deciding the path.
-WRITTEN_BEFORE_THE_TEST = {
-    'o.mode = "w";': False,
-    'o.mode ??= "w";': False,
-    'o.mode ||= "w";': False,
-    'Object.assign(o, { mode: "w" });': False,
-    'const c = o;\n  c.mode = "w";': False,
-    "fill(o);": False,
-    "": True,
-    "o.headers = {};": True,
-}
-
-
-@pytest.mark.parametrize("write", WRITTEN_BEFORE_THE_TEST)
-def test_a_written_member_does_not_decide_the_path_a_client_sends(scan_tree, write: str) -> None:
-    body = f'  {write}\n  if (o.mode === "w") return fetch("/write" + url);\n  return fetch("/read" + url);'
-    module = _wrapped(body, "url, o", head='const fill = (x) => { x.mode = "w"; };\n')
-    use = 'import { api } from "./lib/api.js";\napi("/a", {});\n'
-    client = _shape_client("call", "lib/api.js", "api", url_arg=0, init_arg=1)
-    scan = scan_tree({"lib/api.js": module, "use.js": use}, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
-    rows = [render(u) for c in scan.calls if c["file"] == "frontend/use.js" for u in c["urls"]]
-    said = [p.message for p in scan.problems if p.file == "frontend/use.js" and p.kind == "unresolved_frontend_path"]
-    if WRITTEN_BEFORE_THE_TEST[write]:
-        assert (rows, said) == (["/read/a"], [])
-    else:
-        assert rows == [] and len(said) == 1 and "(url_prefix_varies): " in said[0], (rows, said)
+@pytest.mark.parametrize("source", URL_AS_GIVEN.values(), ids=URL_AS_GIVEN)
+def test_a_client_without_base_path_is_listed_with_the_url_it_is_given(scan_tree, source: str) -> None:
+    client = _shape_client("call", "lib/api.js", "api", url_arg=0)
+    tree = {"lib/api.js": source + "\n", "use.js": 'import { api } from "./lib/api.js";\napi("/a");\n'}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert [render(u) for c in scan.calls if c["file"] == "frontend/use.js" for u in c["urls"]] == ["/a"]
+    assert [p.message for p in scan.problems if p.file == "frontend/use.js"] == []
 
 
 def test_the_default_frontend_walk_covers_only_git_visible_files(tmp_path: Path, typescript_toolchain) -> None:
