@@ -55,7 +55,7 @@ class MemberWrites {
     this.imports = null; // source file -> the files that import or load it
     this.args = new Map(); // source file -> ByKey: the arguments of its calls that may pass what a name holds
     this.defaults = new Map(); // source file -> ByKey: its parameters that default to what a name holds
-    this.order = null; // the source files outside tests, in the order they are read
+    this.order = null; // the source files outside tests, by path
     this.bindings = new ByKey(this); // key -> what gives the value going by it another key
     this.indexed = new Set(); // the source files whose bindings are in it
     this.locals = new Map(); // scope -> name -> the key of the variable it declares
@@ -470,7 +470,7 @@ class MemberWrites {
     if (param && !param.dotDotDotToken) return param;
     let places = this.slots.get(fn);
     if (!places) this.slots.set(fn, (places = new Map()));
-    if (!places.has(position)) places.set(position, { slot: fn, getSourceFile: () => fn.getSourceFile() });
+    if (!places.has(position)) places.set(position, { slot: fn, position, getSourceFile: () => fn.getSourceFile() });
     return places.get(position);
   }
 
@@ -504,7 +504,12 @@ class MemberWrites {
     for (const param of keys.flatMap((n) => this.defaultsNamed(n)).filter(within)) {
       if ((await this.holdersOf(param.initializer)).includes(holder)) out.push(param);
     }
-    return out;
+    // In the order they stand, not the order the names were met in: a write through one of them is the one named.
+    const at = (x) => [x.getSourceFile().fileName, x.pos ?? x.slot.pos, x.position ?? 0];
+    return out.sort((x, y) => {
+      const [a, b] = [at(x), at(y)];
+      return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1] || a[2] - b[2];
+    });
   }
 
   // The keys `holder` is given where it is made, and the arguments and parameter defaults it is written as. A variable
@@ -726,7 +731,7 @@ class MemberWrites {
       this.imports = (async () => {
         const ts = this.ts;
         const specifiers = [];
-        for (const src of this.a.sources) {
+        for (const src of this.a.sourcesByPath) {
           if (src.isTest) continue;
           const add = (specifier, load) => specifier && ts.isStringLiteralLike(specifier) && specifiers.push({ sf: src.sf, specifier, load });
           for (const s of src.sf.statements) if (ts.isImportDeclaration(s) || ts.isExportDeclaration(s)) add(s.moduleSpecifier, false);
@@ -782,7 +787,7 @@ class MemberWrites {
   // What `indexes` files under `name`, in the order of the files. A file is indexed once a name asked for can be read
   // in it, which for a variable and a literal is their own file only: a bundle has calls by the hundred thousand.
   entriesNamed(indexes, name, index) {
-    this.order ||= new Set(this.a.sources.filter((src) => !src.isTest).map((src) => src.sf));
+    this.order ||= new Set(this.a.sourcesByPath.filter((src) => !src.isTest).map((src) => src.sf));
     const own = typeof name === "object" ? (name.kind === undefined ? name.scope : name).getSourceFile() : null;
     const out = [];
     for (const sf of own ? [own] : this.order) {

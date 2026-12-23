@@ -91,6 +91,15 @@ MIXED = {
     "writes/write_too.js": 'import { E, opts } from "./values";\nE.a = "/api/g";\nopts.method = "DELETE";\n',
     "writes/read.js": 'import { E, opts, a, b } from "./values";\nfetch(E.a);\nfetch("/api/o", opts);\n'
     'fetch("/api/a", a);\nfetch("/api/b", b);\n',
+    # One object handed to functions of several files, each of which writes its method, by name and as an argument of
+    # a function that another file hands on.
+    "handed/a.js": 'export const o = { url: "/api/h" };\nexport const fa = (p) => {\n  p.method = "PUT";\n};\n'
+    "export const second = { method: \"GET\" };\n",
+    "handed/b.js": 'import { o, second } from "./a.js";\nimport { fz } from "./z.js";\n'
+    'const fb = (p) => {\n  p.method = "POST";\n};\nfb(o);\nfz(second);\n',
+    "handed/c.js": 'import { o, fa, second } from "./a.js";\nimport { fz } from "./z.js";\nfa(o);\nfa(second);\n'
+    'fetch("/api/x", o);\nfetch("/api/y", second);\n',
+    "handed/z.js": 'export function fz(p) {\n  p.method = "DELETE";\n}\n',
     # Computed keys that read each other.
     "circle/a.js": 'import { b } from "./b";\nexport const a = { [b.name]: "GET", name: "/api/a", method: b.method };\n'
     "fetch(a.name, a);\n",
