@@ -365,6 +365,49 @@ class RoutesAnalyzer {
     await this.perFile((src) => this.walkClientReferences(src));
     await this.perFile((src) => this.walkBuilderCalls(src));
     if (this.req.marker) await this.walkWebSockets();
+    await this.reportMissingBasePaths();
+  }
+
+  // A `call` or `method` client that `init` would write with a `base_path`, and whose config sets none, has rows without
+  // that path: said once, at the client. The rows stay as the config reads them.
+  async reportMissingBasePaths() {
+    const unbased = new Map();
+    for (const [decl, spec] of this.clientByDecl) {
+      if ((spec.kind !== "call" && spec.kind !== "method") || spec.basePath !== "") continue;
+      if (await this.guardedAt(decl, () => this.addsPath(decl, spec))) unbased.set(decl, spec);
+    }
+    if (unbased.size === 0) return;
+    const configured = this.clientByDecl;
+    // `init` proposes a wrapper of what is not configured, so it is asked without these.
+    this.clientByDecl = new Map([...configured].filter(([decl]) => !unbased.has(decl)));
+    const [first] = unbased.keys();
+    const proposal = await this.guardedAt(first, () => this.proposeWrappers());
+    this.clientByDecl = configured;
+    this.initUseCache = new Map();
+    const said = new Set();
+    for (const [decl, spec] of unbased) {
+      const found = proposal?.proven.get(this.clientFunction(decl));
+      if (!found?.basePath || found.urlArg !== spec.urlArg || said.has(spec)) continue;
+      said.add(spec);
+      this.addUnresolved(this.sourceOf(decl), decl.name || decl, spec.label, "base_path_missing", null, { base_path: found.basePath });
+    }
+  }
+
+  // Whether a call of a client in the function of the client `spec` sends a path before the URL parameter. Only such a
+  // client is asked about, so that a frontend without one pays for no reading of its wrappers.
+  async addsPath(decl, spec) {
+    const fn = this.clientFunction(decl);
+    if (!fn?.parameters[spec.urlArg]) return false;
+    for (const call of this.fileFacts(fn.getSourceFile()).calls) {
+      if (call.pos < fn.pos || call.end > fn.end) continue;
+      const known = await this.knownClientCall(call);
+      const url = known && known.spec !== UNRESOLVED && (await this.requestUrl(call, known.spec, known.verb));
+      if (!url) continue;
+      const ctx = this.newContext({ propFlow: false, record: false });
+      const shape = this.forwardShape((await this.evalExpr(url.expr, url.env, ctx, 0)).map((v) => compress(v.parts)));
+      if (shape && (known.spec.basePath || shape.prefix || (await this.assignedPrefix(url.expr, shape.param)))) return true;
+    }
+    return false;
   }
 
   // The files and their syntax errors are fetched together and read in request
@@ -2658,11 +2701,11 @@ class RoutesAnalyzer {
   }
 
   // Test files are never matched, so their unreadable calls lose nothing.
-  addUnresolved(src, node, client, reason, write = null) {
+  addUnresolved(src, node, client, reason, write = null, detail = {}) {
     if (src.isTest) return;
     const loc = this.location(node, src);
     const written = write && { ...this.writtenAt(write), ...(write.how && write.how !== "written" ? { how: write.how } : {}) };
-    this.unresolved.push({ ...loc, client, reason, text: this.rawText(node), ...(written ? { written } : {}) });
+    this.unresolved.push({ ...loc, client, reason, text: this.rawText(node), ...(written ? { written } : {}), ...detail });
   }
 
   // A `client_not_resolved` diagnostic at `node`, with what left the client unproven where that is found: `expr` is
@@ -6078,7 +6121,7 @@ class RoutesAnalyzer {
         name: first.label,
         why: `is part of a chain of wrappers deeper than ${this.req.limits.max_eval_depth}`,
       });
-      return { wrappers: [], refused };
+      return { wrappers: [], refused, proven: new Map() };
     }
     // A wrapper some check below refuses, and the wrappers in a chain with it, are not proven.
     const unproven = new Set();
@@ -6155,22 +6198,21 @@ class RoutesAnalyzer {
         }
       }
     }
-    const wrappers = [...round.wrappers.values()]
-      .filter((w) => !unproven.has(w.fn))
-      .map((w) => ({
-        kind: w.spec.kind,
-        export: w.cls || w.name,
-        member: w.cls ? w.name : null,
-        url_arg: w.spec.urlArg,
-        init_arg: w.spec.initArg,
-        default_method: w.spec.defaultMethod,
-        base_path: w.spec.basePath,
-        via: w.spec.wrapper.via,
-        file: w.file,
-        line: w.line,
-        endpoint_calls: endpointCalls(w).length,
-      }));
-    return { wrappers, refused };
+    const proven = [...round.wrappers.values()].filter((w) => !unproven.has(w.fn));
+    const wrappers = proven.map((w) => ({
+      kind: w.spec.kind,
+      export: w.cls || w.name,
+      member: w.cls ? w.name : null,
+      url_arg: w.spec.urlArg,
+      init_arg: w.spec.initArg,
+      default_method: w.spec.defaultMethod,
+      base_path: w.spec.basePath,
+      via: w.spec.wrapper.via,
+      file: w.file,
+      line: w.line,
+      endpoint_calls: endpointCalls(w).length,
+    }));
+    return { wrappers, refused, proven: new Map(proven.map((w) => [w.fn, w.spec])) };
   }
 
   async wrapperRound(refused) {

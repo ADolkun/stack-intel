@@ -543,7 +543,7 @@ A reply that found no route and has a relevant limitation that can hide one name
 | `frontend_unavailable` | content_lost | the frontend could not be analyzed (missing frontend root, JavaScript runtime or TypeScript, or a crashed helper); `problem` names the cause with the codes above |
 | `frontend_client_module_missing` | content_lost | a configured API client module does not exist, or no longer declares the export, so its calls were not found |
 | `unparsed_frontend_callsite` | resolver | a reference to an API client is not a call the analyzer can read (`const f = client` used indirectly, a spread argument), or a callee named like a client whose declaration cannot be found (`client_not_resolved`); for a `method` client, a class that is extended (`client_subclassed`), that reads `this` with a computed key (`dynamic_member`) or that declares the member both static and instance (`client_ambiguous`) |
-| `unresolved_frontend_path` | resolver | a frontend API call's URL does not evaluate to a path starting with `/`, or reads a member that the program writes elsewhere (`url_written`) or a parameter that its function assigns again (`url_assigned`) |
+| `unresolved_frontend_path` | resolver | a frontend API call's URL does not evaluate to a path starting with `/`, or reads a member that the program writes elsewhere (`url_written`) or a parameter that its function assigns again (`url_assigned`); also a client that puts a path before its URL and sets no `base_path` (`base_path_missing`) |
 
 ### Limitation kinds
 

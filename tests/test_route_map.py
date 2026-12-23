@@ -1948,6 +1948,80 @@ def test_a_client_without_base_path_is_listed_with_the_url_it_is_given(scan_tree
     assert [p.message for p in scan.problems if p.file == "frontend/use.js"] == []
 
 
+def _exported(body: str) -> str:
+    return f"export const api = (url) => {{\n{body}\n}};"
+
+
+# `call` and `method` clients as `lib/api.js` declares them: the `base_path` the scan asks for, or None.
+BASE_PATH_ASKED = {
+    "a string before": ('export const api = (url) => fetch("/v1" + url);', "/v1"),
+    "a template": ("export function api(url) {\n  return fetch(`/v1${url}`);\n}", "/v1"),
+    "a constant": ('const BASE = "/v1";\nexport const api = (url) => fetch(BASE + url);', "/v1"),
+    "a local value": (_exported("  const full = `/v1${url}`;\n  return fetch(full);"), "/v1"),
+    "an init passed on": (
+        'export async function api(url, init = {}) {\n  return fetch("/v1" + url, { ...init, credentials: "include" });\n}',
+        "/v1",
+    ),
+    "an instance": ('import http from "axios";\nexport const api = (url) => http.get("/v1" + url);', "/v1"),
+    "a client with a base_path": ('import { send } from "./send.js";\nexport const api = (url) => send(url);', "/api"),
+    "a class method": (
+        'export class Api {\n  request(url) {\n    return fetch("/v1" + url);\n  }\n}\nexport const api = new Api();',
+        "/v1",
+    ),
+    "the URL as it is": ("export const api = (url) => fetch(url);", None),
+    "a query after": ('export const api = (url) => fetch(url + "?x=1");', None),
+    "a segment": ("export const api = (url) => fetch(`/v1/${url}`);", None),
+    "another service": ('export const api = (url) => fetch("https://x.test" + url);', None),
+    # What `init` refuses as a wrapper.
+    "one of two paths": (
+        _exported('  if (globalThis.MOCK) return fetch("/mock" + url);\n  return fetch(url);'),
+        None,
+    ),
+    "a helper beside it": (
+        "const send = (url) => fetch(url);\n"
+        + _exported('  if (globalThis.MOCK) return fetch("/mock" + url);\n  return send(url);'),
+        None,
+    ),
+    "a retry of itself": (
+        "export function api(url, retry = true) {\n"
+        '  return fetch("/v1" + url).then((r) => (r.status === 401 && retry ? api(url, false) : r));\n}',
+        None,
+    ),
+    "a made client": (
+        'function make(base) {\n  return (url) => fetch(base + url);\n}\nexport const api = make("/v1");',
+        None,
+    ),
+}
+
+
+@pytest.mark.parametrize("based", [False, True], ids=["no-base_path", "base_path-set"])
+@pytest.mark.parametrize("name", BASE_PATH_ASKED)
+def test_a_client_that_lacks_its_base_path_is_named_once(scan_tree, name: str, based: bool) -> None:
+    source, asked = BASE_PATH_ASKED[name]
+    if based and asked is None:
+        pytest.skip("no base_path to set")
+    method = name == "a class method"
+    extra = {"url_arg": 0, **({"base_path": asked} if based else {}), **({"member": "request"} if method else {})}
+    client = _shape_client("method" if method else "call", "lib/api.js", "Api" if method else "api", **extra)
+    others = (
+        ClientSpec(kind="instance", package="axios", export="default"),
+        _shape_client("call", "lib/send.js", "send", url_arg=0, base_path="/api"),
+    )
+    call = f'import {{ api }} from "./lib/api.js";\napi{".request" if method else ""}("/a");\n'
+    tree = {"lib/api.js": source + "\n", "lib/send.js": "export const send = (url) => fetch(`/api${url}`);\n"}
+    tree |= {"use.js": call, "package.json": '{"dependencies":{"axios":"1"}}\n'}
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client, *others)))
+    said = [p for p in scan.problems if "(base_path_missing)" in p.message]
+    url = f"{asked}/a" if based else "/a"
+    assert [render(u) for c in scan.calls if c["file"] == "frontend/use.js" for u in c["urls"]] == [url]
+    if asked is None or based:
+        assert said == []
+    else:
+        [problem] = said
+        assert (problem.file, problem.kind) == ("frontend/lib/api.js", "unresolved_frontend_path")
+        assert f'so its calls are listed without it: add base_path = "{asked}" (base_path_missing)' in problem.message
+
+
 def test_the_default_frontend_walk_covers_only_git_visible_files(tmp_path: Path, typescript_toolchain) -> None:
     call_in = 'import { apiFetch } from "../lib/api";\nexport const go = () => apiFetch("/x");\n'
     write_tree(tmp_path, base_tree(**{"app/seen.ts": call_in, "generated/hidden.ts": call_in}))

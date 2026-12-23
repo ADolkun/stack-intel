@@ -513,6 +513,7 @@ _KIND_PHRASES: Mapping[str, tuple[str, str]] = {
 
 # (kind, step) -> (singular, plural), for a step its kind's phrase does not describe.
 _KIND_STEP_PHRASES: Mapping[tuple[str, str], tuple[str, str]] = {
+    ("unresolved_frontend_path", "read base_path"): ("API client sets no base_path", "API clients set no base_path"),
     ("unresolved_frontend_path", "read written url"): (
         "frontend URL reads a value written elsewhere",
         "frontend URLs read values written elsewhere",

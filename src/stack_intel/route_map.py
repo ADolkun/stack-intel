@@ -67,7 +67,7 @@ MAX_EVAL_DEPTH = 32
 
 # Unresolved reasons about the URL value (unresolved_frontend_path); the rest
 # are about the call's shape (unparsed_frontend_callsite).
-_URL_REASONS = frozenset({"url_not_static", "url_not_path", "url_written", "url_assigned"})
+_URL_REASONS = frozenset({"url_not_static", "url_not_path", "url_written", "url_assigned", "base_path_missing"})
 # Helper `files_failed` steps -> diagnostic kind; an entry's own `kind`
 # (parse_failed: the parser threw and the file was left out) wins.
 _FAILED_STEP_KINDS = {
@@ -88,6 +88,7 @@ _UNRESOLVED_TEXT = {
         "evaluate url",
         "the URL starts with a parameter that its function assigns a value the analyzer cannot read",
     ),
+    "base_path_missing": ("read base_path", "the client puts a path before its URL, which its config does not name"),
     "client_reference_not_called": ("read call", "the client is referenced without being called"),
     "spread_arguments": ("read call", "the URL or init argument comes from a spread"),
     "options_not_object": ("read call", "the options argument is not an object literal with a url property"),
@@ -118,6 +119,9 @@ def _unresolved_message(rel: str, item: dict, why: str, reason: str) -> str:
     if reason == "client_not_resolved":
         # Not a failure: the callee's name matches a client and nothing proves otherwise.
         return f"{where}: could not resolve callee {item.get('client')}: {why} ({reason}): {text}"
+    if reason == "base_path_missing":
+        line = f"base_path = {json.dumps(item.get('base_path'))}"
+        return f"{where}: {item.get('client')}: {why}, so its calls are listed without it: add {line} ({reason})"
     return f"{where}: {item.get('client')} call not matched: {why} ({reason}): {text}"
 
 
