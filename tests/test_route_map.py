@@ -1968,6 +1968,11 @@ BASE_PATH_ASKED = {
         'export class Api {\n  request(url) {\n    return fetch("/v1" + url);\n  }\n}\nexport const api = new Api();',
         "/v1",
     ),
+    "through a helper": (
+        "const send = (url, options) => fetch(url, options);\n"
+        "export function api(url, init) {\n  const path = `/v1${url}`;\n  return send(path, init);\n}",
+        "/v1",
+    ),
     "the URL as it is": ("export const api = (url) => fetch(url);", None),
     "a query after": ('export const api = (url) => fetch(url + "?x=1");', None),
     "a segment": ("export const api = (url) => fetch(`/v1/${url}`);", None),

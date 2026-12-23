@@ -394,19 +394,22 @@ class RoutesAnalyzer {
     }
   }
 
-  // Whether a call of a client in the function of the client `spec` sends a path before the URL parameter. Only such a
-  // client is asked about, so that a frontend without one pays for no reading of its wrappers.
+  // Whether a call of a client, or of a function of the program, in the function of the client `spec` sends a path
+  // before the URL parameter. Only such a client is asked about, so that a frontend without one pays for no reading of
+  // its wrappers.
   async addsPath(decl, spec) {
     const fn = this.clientFunction(decl);
     if (!fn?.parameters[spec.urlArg]) return false;
     for (const call of this.fileFacts(fn.getSourceFile()).calls) {
       if (call.pos < fn.pos || call.end > fn.end) continue;
       const known = await this.knownClientCall(call);
-      const url = known && known.spec !== UNRESOLVED && (await this.requestUrl(call, known.spec, known.verb));
+      const client = known && known.spec !== UNRESOLVED ? known : null;
+      let url = client && (await this.requestUrl(call, client.spec, client.verb));
+      if (!client && call.arguments.length > 0 && (await this.helperOf(call))) url = { expr: call.arguments[0], env: new Map() };
       if (!url) continue;
       const ctx = this.newContext({ propFlow: false, record: false });
       const shape = this.forwardShape((await this.evalExpr(url.expr, url.env, ctx, 0)).map((v) => compress(v.parts)));
-      if (shape && (known.spec.basePath || shape.prefix || (await this.assignedPrefix(url.expr, shape.param)))) return true;
+      if (shape && (client?.spec.basePath || shape.prefix || (await this.assignedPrefix(url.expr, shape.param)))) return true;
     }
     return false;
   }
