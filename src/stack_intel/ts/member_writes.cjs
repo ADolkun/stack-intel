@@ -154,7 +154,7 @@ class MemberWrites {
       const frozen = !unread && this.isFrozen(holder);
       const written = await this.written(name);
       // A write on an object that was not read may be on this one, and any write may be on one that was not read here.
-      const named = unread ? this.sitesNamed(name) : [holder, UNREAD, ...(this.entryMarks.get(holder) || [])].flatMap((h) => written.get(h) || []);
+      const named = unread ? this.sitesNamed(name) : [...(written.get(holder) || []), ...(written.get(UNREAD) || []), ...this.markedWrites(holder, written)];
       for (const w of frozen ? [] : named) {
         if (spares(w) || (!via && lacks && stated !== null && (await this.lacksOne(await this.a.needsOf(w), holders, lacks, w.at)))) continue;
         if ((every || (await this.differs(w, has && !via, stated))) && (found = await hit(w))) return found;
@@ -825,7 +825,15 @@ class MemberWrites {
     for (const site of unresolved) site.holders = await this.holdersOf(site.write.object);
     const found = sites.filter((site) => listHolds(site.holders, holder)).map((site) => site.write);
     const picked = await this.unreadablePicked();
-    return [...found, ...(this.entryMarks.get(holder) || []).flatMap((mark) => picked.get(mark) || [])];
+    return [...found, ...this.markedWrites(holder, picked)];
+  }
+
+  // The writes `filed` under the marks of `holder`, by place: its marks are listed in the order they were made, which is
+  // that of the questions asked.
+  markedWrites(holder, filed) {
+    const marks = this.entryMarks.get(holder);
+    if (!marks) return [];
+    return [...new Set(marks.flatMap((mark) => filed.get(mark) || []))].sort((x, y) => byPlace(x.at, y.at));
   }
 
   // The holders a write on `object` may be on: what holdersOf finds, and the marks of the entries `object` may be. A read

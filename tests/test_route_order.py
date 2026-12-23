@@ -130,6 +130,16 @@ MIXED = {
 }
 
 
+# One object that two writes of two files reach only as an entry picked by a key: which write a message names.
+ENTRIES = {
+    "cfg.js": "export const s = {};\nexport const t = { a: s, b: {} };\n"
+    "export const u = { a: t.b, g: { a: {}, b: s }, ...{} };\nexport const l = [s, {}];\nexport const kept = u[m][n];\n",
+    "m1.js": 'import { kept, l, t } from "./cfg.js";\npatch(kept);\nfor (const k of ["a"]) t[k].method = "PUT";\n'
+    "export const m1f = (url, z) => fetch(url, { ...l[0], ...z });\n",
+    "u.js": 'import { kept, t } from "./cfg.js";\nkept.method = 1;\nfetch("/u0", { ...t.a });\n',
+}
+
+
 def _chain() -> dict[str, str]:
     """A chain of wrappers deeper than the limit, one a file."""
     return {
@@ -142,6 +152,7 @@ def _chain() -> dict[str, str]:
 TREES: dict[str, Callable[[], tuple[dict[str, str], tuple[ClientSpec, ...]]]] = {
     "mixed": lambda: (MIXED, MIXED_CLIENTS),
     "deep-chain": lambda: (_chain(), (FETCH_SPEC,)),
+    "entries": lambda: (ENTRIES, (FETCH_SPEC,)),
     "value-oracle": lambda: (test_value_oracle.tree(test_value_oracle.cases()), test_value_oracle.CLIENTS),
     "load-oracle": lambda: (test_load_oracle.tree(test_load_oracle.cases()), test_load_oracle.CLIENTS),
 }
