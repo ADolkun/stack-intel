@@ -31,6 +31,7 @@ const {
   containsJsxOutsideNestedFunctions,
   utf8DecodeError,
   readSourceText,
+  identifiersIn,
   walkNodes,
   walkNodesAsync,
   wellFormed,
@@ -7163,7 +7164,9 @@ class RoutesAnalyzer {
     let ids = this.writeIds.get(d);
     if (!ids) {
       ids = [];
-      for (const id of this.writeTargets(d.getSourceFile()).get(d.name.text) || []) if ((await this.declsOf(id))[0] === d) ids.push(id);
+      const targets = this.writeTargets(d.getSourceFile()).get(d.name.text) || [];
+      await this.checker.prefetchSymbols(targets);
+      for (const id of targets) if ((await this.declsOf(id))[0] === d) ids.push(id);
       this.writeIds.set(d, ids);
     }
     return ids;
@@ -10588,17 +10591,30 @@ class RoutesAnalyzer {
     const subclasses = new Map();
     const prototypes = new Map();
     const index = { subclasses, prototypes, opaque: false };
+    // Found first and read after, so that the names of all of them are asked for at once.
+    const found = [];
+    const names = [];
     for (const src of this.sourcesByPath) {
       if (src.isTest) continue;
-      await this.guarded(src, () => walkNodesAsync(ts, src.sf, (node) => {
-        if (node.heritageClauses && ts.isClassLike(node)) return this.indexSubclasses(node, subclasses, index);
+      await this.guarded(src, () => walkNodes(ts, src.sf, (node) => {
+        if (node.heritageClauses && ts.isClassLike(node)) {
+          found.push({ src, cls: node });
+          for (const clause of node.heritageClauses) for (const type of clause.types) names.push(...identifiersIn(ts, type.expression));
+        }
         if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
           const key = this.memberNameNode(node);
-          if (key && key.text === "prototype") return this.indexPrototype(node, prototypes);
+          if (key && key.text === "prototype") {
+            found.push({ src, access: node });
+            const object = unwrap(ts, node.expression);
+            const named = ts.isPropertyAccessExpression(object) ? object.name : object;
+            if (ts.isIdentifier(named)) names.push(named);
+          }
         }
         return true;
       }));
     }
+    await this.checker.prefetchSymbols(names);
+    for (const { src, cls, access } of found) await this.guarded(src, () => (cls ? this.indexSubclasses(cls, subclasses, index) : this.indexPrototype(access, prototypes)));
     this.classIndexValue = index;
     return index;
   }
@@ -10673,11 +10689,8 @@ class RoutesAnalyzer {
   // those in its initializer (`const Base = K`, `const Mixed = mixin(K)`), so an alias of a class is a base of it.
   async baseDecls(expr, out, seen) {
     const ts = this.ts;
-    const ids = [];
-    walkNodes(ts, expr, (n) => {
-      if (ts.isIdentifier(n)) ids.push(n);
-      return true;
-    });
+    const ids = identifiersIn(ts, expr);
+    await this.checker.prefetchSymbols(ids);
     for (const id of ids) {
       for (const d of await this.declsOf(id)) {
         out.add(d);

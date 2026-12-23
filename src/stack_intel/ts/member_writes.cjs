@@ -95,6 +95,7 @@ class MemberWrites {
     this.entryMarks = new Map(); // holder -> the marks of the entries it may be
     this.pickedArguments = null; // mark -> the arguments that hand an entry of it to a call
     this.pickedUnreadable = null; // mark -> the writes under an unreadable key on an entry of it
+    this.pickedKeys = []; // the keys of the picks that names are declared to hold, not yet asked about
     this.answers = new WeakMap(); // node -> Map of question -> answer
     this.stillLacked = new WeakMap(); // an object's `lacks` -> write -> whether it gives no such object what it lacks
     this.open = new WeakMap(); // node -> Map of question being read about it -> whether it was met again
@@ -782,10 +783,12 @@ class MemberWrites {
 
   // Every name the writes' objects are reached through, asked for together.
   async prefetch(sites) {
-    const names = [];
+    const names = this.pickedKeys.splice(0);
     for (const { object } of sites) {
       for (let e = unwrap(this.ts, object); e; e = unwrap(this.ts, e.expression)) {
         const access = this.ts.isPropertyAccessExpression(e) || this.ts.isElementAccessExpression(e);
+        // A pick's key is asked about with the object it picks from.
+        if (this.ts.isElementAccessExpression(e) && this.ts.isIdentifier(e.argumentExpression)) names.push(e.argumentExpression);
         const name = access ? this.a.calleeName(e) : this.ts.isIdentifier(e) ? e : null;
         if (name && this.ts.isIdentifier(name)) names.push(name);
         if (!access) break;
@@ -892,6 +895,8 @@ class MemberWrites {
     if (declared.length === 0) return;
     let scope = node.parent;
     while (!ts.isFunctionLike(scope) && !ts.isSourceFile(scope)) scope = scope.parent;
+    const from = ts.isVariableDeclaration(node) && node.initializer && unwrap(ts, node.initializer);
+    if (from && ts.isElementAccessExpression(from) && ts.isIdentifier(from.argumentExpression)) this.pickedKeys.push(from.argumentExpression);
     for (const name of declared) {
       if (!names.has(name)) names.set(name, new Set());
       names.get(name).add(scope);

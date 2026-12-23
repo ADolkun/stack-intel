@@ -290,6 +290,16 @@ function walkNodes(ts, root, visit) {
   }
 }
 
+// The identifiers `root` is written with, itself included.
+function identifiersIn(ts, root) {
+  const out = [];
+  walkNodes(ts, root, (node) => {
+    if (ts.isIdentifier(node)) out.push(node);
+    return true;
+  });
+  return out;
+}
+
 // walkNodes for a `visit` that may ask the compiler: a promise it returns is
 // awaited before the walk goes on, so nodes are still visited one at a time
 // and in the same order. A visitor that returns no promise for a node costs
@@ -417,6 +427,7 @@ module.exports = {
   lineIndex,
   lineColumn,
   lineText,
+  identifiersIn,
   walkNodes,
   walkNodesAsync,
   readSourceText,
