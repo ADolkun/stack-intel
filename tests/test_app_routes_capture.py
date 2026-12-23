@@ -432,6 +432,104 @@ def create_app():
 """
 
 
+ODD_ENDPOINTS = """\
+import functools
+import operator
+
+import fakehost
+from starlette.routing import Route
+
+
+def page(q: str = "", limit: int = 1):
+    return q
+
+
+@functools.singledispatch
+def spread(value: str = ""):
+    return value
+
+
+class Answer:
+    def __call__(self):
+        return 1
+
+
+class Inherited(Answer):
+    pass
+
+
+class Report:
+    def build(self):
+        return 1
+
+
+def add(app):
+    app.add_api_route("/object", Answer())
+    app.add_api_route("/inherited", Inherited())
+    app.add_api_route("/partial", functools.partial(page, q="x"))
+    app.add_api_route("/nested", functools.partial(functools.partial(page, q="x"), limit=2))
+    app.add_api_route("/partial-object", functools.partial(Answer()))
+    app.add_api_route("/partial-installed", functools.partial(fakehost.list_jobs))
+    app.add_api_route("/singledispatch", spread)
+    app.add_api_route("/class", Report)
+    app.add_api_route("/c-function", len)
+    app.add_api_route("/c-method", "x".upper)
+    app.add_api_route("/c-object", operator.itemgetter("a"))
+    app.router.routes.append(Route("/plain-object", Answer(), methods=["GET"]))
+    app.router.routes.append(Route("/plain-partial", functools.partial(page), methods=["GET"]))
+"""
+
+ODD_SERVER = """\
+import fakehost
+
+from pkg import odd
+from pkg.api import router
+
+
+def create_app():
+    app = fakehost.AppHost([router]).build_app()
+    odd.add(app)
+    return app
+"""
+
+# path, name, handler, then the text on the handler's line: in odd.py, in installed code, or nowhere to be found.
+ODD_ROUTES = [
+    ("/object", "Answer", "pkg.odd:Answer.__call__", "def __call__"),
+    ("/inherited", "Inherited", "pkg.odd:Answer.__call__", "def __call__"),
+    ("/partial", "page", "pkg.odd:page", "def page("),
+    ("/nested", "page", "pkg.odd:page", "def page("),
+    ("/partial-object", "Answer", "pkg.odd:Answer.__call__", "def __call__"),
+    ("/partial-installed", "list_jobs", "fakehost:list_jobs", "installed"),
+    ("/singledispatch", "spread", "pkg.odd:spread", "def spread("),
+    ("/class", "Report", "pkg.odd:Report", "class Report"),
+    ("/c-function", "len", "builtins:len", None),
+    ("/c-method", "upper", "builtins:str.upper", None),
+    ("/c-object", "itemgetter", "operator:itemgetter", None),
+    ("/plain-object", "Answer", "pkg.odd:Answer.__call__", "def __call__"),
+    ("/plain-partial", "page", "pkg.odd:page", "def page("),
+]
+
+
+def test_an_endpoint_with_no_name_of_its_own_is_captured_by_what_it_runs(repo: Path) -> None:
+    write(repo, "backend/pkg/odd.py", ODD_ENDPOINTS)
+    write(repo, "backend/pkg/server.py", ODD_SERVER)
+    test_verify.git(repo, "add", "-A")
+    capture_and_commit(repo)
+    routes = {r["path"]: r for r in captured(repo)["routes"]}
+    lines = ODD_ENDPOINTS.splitlines()
+    for path, name, handler, on_line in ODD_ROUTES:
+        route = routes[path]
+        where = (route["file"], route["line"])
+        assert (route["name"], route["handler"]) == (name, handler), path
+        if on_line in (None, "installed"):
+            assert where == (None, None), path
+            assert ("library" in route) == (on_line == "installed"), path
+        else:
+            file, line = where
+            assert file == "backend/pkg/odd.py" and line is not None and on_line in lines[line - 1], path
+    assert run_capture(repo, "--check")[0] == 0
+
+
 def test_plain_routes_websockets_and_mounts_keep_their_dispatch_order(repo: Path) -> None:
     write(repo, "backend/pkg/server.py", MIXED_SERVER)
     capture_and_commit(repo)
