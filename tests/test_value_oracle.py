@@ -2774,3 +2774,142 @@ def test_rows_agree_with_the_runtime(
         f"{len(gone)} expected but gone, take them off the list: {gone}\n"
         f"{len(new)} new violations: {sorted(new)}\n{shown}"
     )
+
+
+# A maker that takes apart what it is given: (the maker's parameters and body around the client, the key under which
+# the pattern takes the defaults; None: the rest, so they are given beside the other options).
+_TAKEN_APART = {
+    "named": ("({ baseUrl, defaults }D) => CLIENT", "defaults"),
+    "renamed": ("({ baseUrl, init: defaults }D) => CLIENT", "init"),
+    "named-with-its-own-default": ("({ baseUrl, defaults = {} }D) => CLIENT", "defaults"),
+    "rest": ("({ baseUrl, ...defaults }D) => CLIENT", None),
+    "named-in-the-body": ("(options D) => { const { baseUrl, init: defaults } = options; return CLIENT; }", "init"),
+    "defaulted-in-the-body": (
+        "(options D) => { const { baseUrl, init: defaults = {} } = options; return CLIENT; }",
+        "init",
+    ),
+    "rest-in-the-body": ("(options D) => { const { baseUrl, ...defaults } = options; return CLIENT; }", None),
+}
+_SPREADS = {
+    "first": "(path, init) => fetch(path, { ...defaults, ...init })",
+    "last": "(path, init) => fetch(path, { ...init, ...defaults })",
+    "as-a-default": "(path, init = defaults) => fetch(path, init)",
+}
+_HARMLESS = "{ credentials: 'include' }"
+_FORCING = "{ method: 'PUT' }"
+
+
+def _given(key: str | None, init: str | None) -> str:
+    """The argument a maker is called with, to give ``init`` to a pattern that takes it under ``key``."""
+    if init is None:
+        return "{ baseUrl: '' }"
+    return f"{{ baseUrl: '', {key}: {init} }}" if key else f"{{ baseUrl: '', {init[1:-1]} }}"
+
+
+def _maker_cases() -> list[tuple[str, str, bool]]:
+    """(name, the client module, whether nothing it is given names a method)."""
+    out = []
+    for (pattern, (maker, key)), default, (order, client) in product(
+        _TAKEN_APART.items(), ("", " = {}"), _SPREADS.items()
+    ):
+        written = maker.replace(" D", default).replace("D", default).replace("CLIENT", client)
+        arguments = {
+            "harmless": ("", _given(key, _HARMLESS)),
+            "put": ("", _given(key, _FORCING)),
+            "missing": ("", _given(key, None)),
+            "a-harmless-const": (f"const given = {_given(key, _HARMLESS)};\n", "given"),
+            "a-put-const": (f"const given = {_given(key, _FORCING)};\n", "given"),
+        }
+        if default:
+            arguments["nothing"] = ("", "")
+        for argument, (head, passed) in arguments.items():
+            name = f"{pattern} {default.strip() or 'no default'} {order} {argument}"
+            module = f"{head}const createClient = {written};\nexport const api = createClient({passed});"
+            out.append((name, module, "put" not in argument))
+    return out
+
+
+_HELPED = {
+    "an-optional-argument-left-out": (
+        "const mk = (extra) => ({ credentials: 'include', ...extra });\n"
+        "export const api = (path, init) => fetch(path, { ...mk(), ...init });"
+    ),
+    "a-second-object-left-out": (
+        "const merge = (a, b) => ({ ...a, ...b });\n"
+        "export const api = (path, init) => fetch(path, { ...merge({ credentials: 'include' }), ...init });"
+    ),
+    "a-default-made-without-it": (
+        "const mk = (extra) => ({ credentials: 'include', ...extra });\n"
+        "export const api = (path, init = mk()) => fetch(path, init);"
+    ),
+}
+
+
+_REST_OF_GIVEN = "const c = ({ ...d } = {}) => (path, init) => fetch(path, { ...d, ...init });\n"
+# (name, client module, whether nothing names a method)
+_OTHER_GIVEN = [
+    (
+        "a const written after it is made",
+        f"const given = {{}};\ngiven.method = 'PUT';\n{_REST_OF_GIVEN}export const api = c(given);",
+        False,
+    ),
+    ("a spread argument", f"const given = {_FORCING};\n{_REST_OF_GIVEN}export const api = c({{ ...given }});", False),
+    (
+        "one of two makers",
+        f"{_REST_OF_GIVEN}export const api = c({_FORCING});\nexport const other = c({_HARMLESS});",
+        False,
+    ),
+] + [
+    (
+        f"a helper's rest of {given}",
+        f"const cfg = {{ o: {_HARMLESS} }};\nconst strip = ({{ token, ...rest }} = {{}}) => rest;\n"
+        f"export const api = (path, init) => fetch(path, {{ ...strip({given}), ...init }});",
+        True,
+    )
+    for given in (_HARMLESS, "cfg.o")
+]
+# A rest of the client's own third parameter holds what a caller passes there, which its default does not say.
+_OWN_THIRD = "export const api = (path, init, { x, ...d } = {}) => fetch(path, { ...d, ...init });"
+
+
+def test_what_a_maker_is_given_and_taken_apart_is_read(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    """No method is stated that the runtime does not send, and a maker given none keeps its caller's."""
+    written = _maker_cases() + [(name, module, True) for name, module in _HELPED.items()] + _OTHER_GIVEN
+    body = "import { api } from './api.js';\napi('/a');\napi('/b', { method: 'DELETE' });"
+    table = [Case(name, {"api.js": esm(module), "use.js": esm(body)}) for name, module, _ in written]
+    third = f"import {{ api }} from './api.js';\napi('/a', undefined, {_FORCING});"
+    written.append(("the client's own third parameter", _OWN_THIRD, False))
+    table.append(Case(written[-1][0], {"api.js": esm(_OWN_THIRD), "use.js": esm(third)}))
+    repo = git_init(tmp_path / "repo")
+    write_tree(repo, tree(table))
+    clients = tuple(
+        ClientSpec(kind="call", module=f"frontend/cases/c{n}/api.js", export="api", url_arg=0, init_arg=1)
+        for n in range(len(table))
+    )
+    scan = route_map.scan_frontend(repo, replace(JS_FRONTEND, clients=clients), typescript_toolchain)
+    assert isinstance(scan, route_map.FrontendScan), scan
+    ran = run_cases(tmp_path, repo, table, typescript_toolchain)
+    assert not ran["errors"]
+    said = {(p.file, p.line) for p in scan.problems if p.kind == "unresolved_http_method"}
+    rows: dict[str, list] = {}
+    for call in scan.calls:
+        rows.setdefault(call["file"], []).extend((url["parts"], call["method"], call["line"]) for url in call["urls"])
+    wrong, lost = [], []
+    for n, (name, _, harmless) in enumerate(written):
+        file = f"frontend/cases/c{n}/use.js"
+        stated = {
+            Row(("", line), method, tuple(parts)).url: (method, line) for parts, method, line in rows.get(file, [])
+        }
+        for method, url in ran["requests"][f"c{n}"]:
+            answered, line = stated.get(url, ("no row", 0))
+            if answered == method:
+                continue
+            if answered != "UNKNOWN" or (file, line) not in said:
+                wrong.append(f"{name}: {url} is {answered}, sends {method}")
+            elif harmless:
+                lost.append(f"{name}: {url} sends {method}")
+    assert not [p for p in scan.problems if p.kind == "analysis_failed"]
+    assert not wrong, "\n".join([str(len(wrong)), *wrong[:40]])
+    assert not lost, "\n".join([str(len(lost)), *lost[:60]])

@@ -5781,7 +5781,8 @@ class RoutesAnalyzer {
     if (ts.isIdentifier(e)) {
       const d = (await this.declsOf(await this.handedOn(e)))[0];
       const rest = d && (await this.restTaken(d, e, names.property));
-      if (rest?.holder?.initializer) return this.restInit(d, rest, k, names, depth);
+      const from = rest?.holder && (await this.givenTo(rest.holder));
+      if (from) return this.restInit(d, from, rest.takes, k, names, depth);
       return d && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) ? this.localInit(d, k, names, depth) : null;
     }
     if (!ts.isCallExpression(e)) return null;
@@ -5796,11 +5797,26 @@ class RoutesAnalyzer {
     return null;
   }
 
-  // writtenInit of the `...rest` `d` of an object that is no copy of the init, `{ holder, takes }` as restOf answers:
+  // What the object a pattern takes apart is, as it is written: a variable's initializer, and for a parameter, or a
+  // variable made of one, what the client's maker is given. A parameter's default says nothing of what it is given, so
+  // null for any other parameter.
+  async givenTo(holder) {
+    const ts = this.ts;
+    let param = holder;
+    if (!ts.isParameter(holder)) {
+      const from = holder.initializer && unwrap(ts, holder.initializer);
+      param = from && ts.isIdentifier(from) ? (await this.declsOf(from))[0] : null;
+      if (!this.makerArgs.has(param)) return holder.initializer || null;
+    }
+    if ((await this.assignmentsOf(param)).length > 0) return null;
+    return this.makerArgs.get(param)?.expr || null;
+  }
+
+  // writtenInit of the `...rest` `d` of the object `from`, which is no copy of the init, `takes` as restOf answers:
   // what that object holds, less the method the pattern takes, under the writes made on the rest.
-  async restInit(d, { holder, takes }, k, names, depth) {
+  async restInit(d, from, takes, k, names, depth) {
     if (this.tooDeep(depth) || this.outOfInitSteps()) return null;
-    const made = await this.writtenInit(holder.initializer, k, names, depth + 1);
+    const made = await this.writtenInit(from, k, names, depth + 1);
     if (!made) return null;
     const sets = takes ? [{ ...this.setAt(takes, null, false), dropped: true }] : made.sets;
     return this.underOwnWrites({ holders: [...made.holders, d], sets }, d, k, names);
@@ -7521,9 +7537,9 @@ class RoutesAnalyzer {
     };
     const choices = choicesOf(ts, e);
     if (choices) return any(choices.filter((choice) => !choice.falsy).map((choice) => choice.value));
-    // A parameter the client's maker is not passed spreads nothing.
+    // A parameter the client's maker, or a helper's call, passes nothing for spreads nothing.
     const param = ts.isIdentifier(e) && env.size > 0 ? (await this.declsOf(e))[0] : null;
-    if (param && env.get(param)?.unset && (await this.assignmentsOf(param)).length === 0) return false;
+    if (param && env.get(param)?.missing && (await this.assignmentsOf(param)).length === 0) return false;
     if (ts.isAwaitExpression(e)) return any([e.expression], env, true);
     if (ts.isCallExpression(e)) {
       if (this.isObjectAssign(e)) return any(e.arguments);
@@ -7543,16 +7559,49 @@ class RoutesAnalyzer {
     }
     const decl = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
     if (decl && this.isConstDeclaration(decl) && ts.isIdentifier(decl.name) && decl.initializer) return any([decl.initializer]);
-    // `...options.init`, a member of what a parameter is given.
-    const base = ts.isPropertyAccessExpression(e) ? unwrap(ts, e.expression) : null;
-    const owner = base && ts.isIdentifier(base) ? (await this.declsOf(base))[0] : null;
-    const given = owner && env.has(owner) ? await this.objectLiteralOf(base, env, depth + 1) : null;
-    if (given) {
-      const member = await this.propertyValue(given.object, e.name.text, given.env, depth + 1);
-      if (!member.ambiguous) return member.value === null ? false : await any([member.value], given.env);
+    // `...options.init`, a member of what a parameter is given, or a name or a rest a pattern takes from one.
+    const taken = await this.takenFrom(e, name, env, depth);
+    if (taken?.whole) return any([taken.whole], taken.env);
+    if (taken) {
+      const member = await this.propertyValue(taken.object, taken.name, taken.env, depth + 1);
+      if (!member.ambiguous) {
+        // A member that is left out, or `undefined`, takes the pattern's default.
+        if (member.value && !isUndefinedValue(ts, unwrap(ts, member.value))) return any([member.value], taken.env);
+        return taken.fallback ? any([taken.fallback]) : false;
+      }
+      if (ts.isIdentifier(e)) return member.write ? { write: member.write } : true;
     }
     const sources = await this.memberWrites.sourcesOf(e);
     return sources === null ? true : any(sources);
+  }
+
+  // What `e` reads of what a parameter bound in `env` is given: { object, env, name, fallback } of the member it is,
+  // for `p.name` and for a name an object pattern takes from `p`, with the pattern's default; { whole, env } for the
+  // pattern's rest, which has `property` as what is given does, unless the pattern takes that. null for anything else.
+  async takenFrom(e, property, env, depth) {
+    const ts = this.ts;
+    let from = null;
+    let name = null;
+    let fallback = null;
+    let rest = false;
+    if (ts.isPropertyAccessExpression(e)) [from, name] = [unwrap(ts, e.expression), e.name.text];
+    else if (ts.isIdentifier(e)) {
+      const d = (await this.declsOf(e))[0];
+      if (!d || !ts.isBindingElement(d) || !ts.isObjectBindingPattern(d.parent) || (await this.assignmentsOf(d)).length > 0) return null;
+      const holder = d.parent.parent;
+      if (ts.isParameter(holder)) from = holder;
+      else if (ts.isVariableDeclaration(holder) && holder.initializer) from = unwrap(ts, holder.initializer);
+      rest = Boolean(d.dotDotDotToken);
+      if (!rest) [name, fallback] = [nameText(ts, d.propertyName || d.name), d.initializer || null];
+      else if (d.parent.elements.some((x) => x !== d && [null, property].includes(nameText(ts, x.propertyName || x.name)))) return null;
+    }
+    if (!from || (!rest && name === null)) return null;
+    const param = ts.isParameter(from) ? from : ts.isIdentifier(from) ? (await this.declsOf(from))[0] : null;
+    const bound = param && env.get(param);
+    if (!bound?.expr || (await this.assignmentsOf(param)).length > 0) return null;
+    if (rest) return { whole: bound.expr, env: bound.env };
+    const given = await this.objectLiteralOf(bound.expr, bound.env, depth + 1);
+    return given && { ...given, name, fallback };
   }
 
   // ── uncalled client references ──
