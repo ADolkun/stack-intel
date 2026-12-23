@@ -5786,8 +5786,7 @@ class RoutesAnalyzer {
       const made = await this.writtenInit(helper.returned, param, names, depth + 1);
       return made && { holders: [param, ...given.holders, ...made.holders], sets: [...given.sets, ...made.sets] };
     }
-    // What a helper builds from what is no copy: its literal, with the arguments in place of the parameters it spreads.
-    return helper ? this.helperCopy(helper, e, k, names.property, depth, new Set(), fresh) : null;
+    return null;
   }
 
   // writtenInit of the `...rest` `d` of an object that is no copy of the init, `{ holder, takes }` as restOf answers:
@@ -6891,7 +6890,7 @@ class RoutesAnalyzer {
 
   // initCopy of what a helper returns from its parameter `k`: in a literal or an `Object.assign`, a spread of another
   // parameter is a spread of the argument `call` passes it.
-  async helperCopy(helper, call, k, property, depth, seen, fresh = null) {
+  async helperCopy(helper, call, k, property, depth, seen) {
     const ts = this.ts;
     const returned = unwrap(ts, helper.returned);
     let items = null;
@@ -6908,7 +6907,7 @@ class RoutesAnalyzer {
       const at = d && d !== k ? helper.fn.parameters.indexOf(d) : -1;
       if (at >= 0 && call.arguments[at]) item.spread = call.arguments[at];
     }
-    const made = await this.copiedInit(items, k, property, depth + 1, seen, fresh);
+    const made = await this.copiedInit(items, k, property, depth + 1, seen);
     if (made) made.holders.push(returned);
     return made;
   }
@@ -7573,13 +7572,13 @@ class RoutesAnalyzer {
     if (!own) return false;
     const key = `${member} ${name}`;
     let read = this.readMembers.get(key);
-    if (!read) this.readMembers.set(key, (read = this.readMember(member, name)));
-    const { bad, given } = await read;
+    if (!read) this.readMembers.set(key, (read = await this.readMember(member, name)));
+    const { bad, given } = read;
     // What is read of a class that extends nothing concerns that class alone.
     const reaches = (classes) => classes.has(null) || classes.has(own) || (this.extendsAnother(own) && classes.size > 0);
     if (reaches(bad) || !reaches(given)) return false;
-    this.assigned ||= this.assignedMembers();
-    return !(await this.assigned).has(member);
+    this.assigned ||= await this.assignedMembers();
+    return !this.assigned.has(member);
   }
 
   extendsAnother(cls) {
@@ -7616,6 +7615,15 @@ class RoutesAnalyzer {
     return found;
   }
 
+  // The declaration of the member an access or a pattern's entry reads, where the checker gives one.
+  async memberDeclaration(node, member) {
+    const ts = this.ts;
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) return (await this.declsOf(this.calleeName(node)))[0];
+    if (!ts.isBindingElement(node)) return undefined;
+    const property = await (await this.checker.getTypeAtLocation(node.parent)).getProperty(member);
+    return property && (await property.declarationNodes())[0];
+  }
+
   // Where the program gives `member` a value written down without `name`, and where it may hold one with it or is
   // touched otherwise: the classes, null standing for a class that extends another and for an object that is not known.
   async readMember(member, name) {
@@ -7627,7 +7635,7 @@ class RoutesAnalyzer {
       for (const value of values) {
         if (bad.has(null)) return;
         const classes = value && (await this.writtenDown(value, name)) ? given : bad;
-        const [decl] = ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) ? await this.declsOf(this.calleeName(node)) : [];
+        const decl = await this.memberDeclaration(node, member);
         const cls = (decl && this.classDeclaring(decl)) || this.classDeclaring(node);
         classes.add(cls && !this.extendsAnother(cls) ? cls : null);
       }
@@ -7661,7 +7669,7 @@ class RoutesAnalyzer {
     if (this.givesNothing(e)) return true;
     const kind = ts.isBinaryExpression(e) && e.operatorToken.kind;
     if (kind === ts.SyntaxKind.BarBarToken || kind === ts.SyntaxKind.QuestionQuestionToken) {
-      return (await this.writtenDown(e.left, name)) && this.writtenDown(e.right, name);
+      return (await this.writtenDown(e.left, name)) && (await this.writtenDown(e.right, name));
     }
     if (!ts.isObjectLiteralExpression(e)) return false;
     const outer = this.judgingValue;

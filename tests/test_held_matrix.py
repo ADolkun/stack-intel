@@ -277,6 +277,11 @@ UNWRITTEN = {
         "send(url, o = {})", "send(url: string, o: RequestInit = {})"
     ),
     "a getter of a private field": _class('#d = { credentials: "include" }; get defaults() { return this.#d; }'),
+    "another class's member destructured and written": _class(
+        _FIELD,
+        head='class Other { defaults = { mode: "cors" }; }\n'
+        'const { defaults } = new Other();\ndefaults.method = "PATCH";\n',
+    ),
 }
 # Of ``UNWRITTEN``, what is not read: the object is no class member, or what it holds is not written down.
 UNREAD = {
@@ -284,6 +289,7 @@ UNREAD = {
     "field never given a value",
     "let with no value",
     "extra of an inner send",
+    "init built by a helper",
     "a method the object lacks",
     "a getter of a private field",
 }
