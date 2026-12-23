@@ -407,6 +407,12 @@ MADE_CLIENTS = {
         "madeOptionsPut": MAKER.format(
             name="NAME", params="options", init="{ ...init, ...options.init }", args='{ init: { method: "PUT" } }'
         ),
+        # A thunk, as `useMemo` takes: the function it returns is the client.
+        "madeThunkPass": "const memo = (make) => make();\nexport const NAME = memo(() => (url, init) => fetch(url, init), []);\n",
+        "madeThunkPut": (
+            "const memo = (make) => make();\n"
+            'export const NAME = memo(() => (url, init) => fetch(url, { ...init, method: "PUT" }), []);\n'
+        ),
         # Two clients of one maker, each read with what it is made with.
         "madeTwice": MAKER.format(
             name="NAME", params="defaults = {}", init="{ ...defaults, ...init }", args='{ credentials: "include" }'

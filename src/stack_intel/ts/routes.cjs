@@ -648,7 +648,13 @@ class RoutesAnalyzer {
     if (call && (ts.isArrowFunction(call) || ts.isFunctionExpression(call))) return { fn: call, args: new Map() };
     if (!call || !ts.isCallExpression(call)) return null;
     const given = call.arguments.map((a) => unwrap(ts, a)).filter((a) => ts.isArrowFunction(a) || ts.isFunctionExpression(a));
-    if (given.length === 1) return { fn: given[0], args: new Map() };
+    if (given.length === 1) {
+      // `useMemo(() => (url, init) => …, [])`: a function of nothing that returns a function only makes the client.
+      const [fn] = given;
+      const returns = fn.parameters.length === 0 ? this.returnsOf(fn) : [];
+      const made = returns.length === 1 ? this.functionOfDecl(unwrap(ts, returns[0])) : null;
+      return { fn: made || fn, args: new Map() };
+    }
     const callee = unwrap(ts, call.expression);
     const maker = ts.isArrowFunction(callee) || ts.isFunctionExpression(callee) ? { fn: callee, returns: this.returnsOf(callee) } : await this.helperOf(call);
     if (maker?.returns.length !== 1) return null;
