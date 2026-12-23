@@ -67,7 +67,7 @@ MAX_EVAL_DEPTH = 32
 
 # Unresolved reasons about the URL value (unresolved_frontend_path); the rest
 # are about the call's shape (unparsed_frontend_callsite).
-_URL_REASONS = frozenset({"url_not_static", "url_not_path", "url_written", "url_assigned"})
+_URL_REASONS = frozenset({"url_not_static", "url_not_path", "url_written", "url_assigned", "url_prefix_varies"})
 # Helper `files_failed` steps -> diagnostic kind; an entry's own `kind`
 # (parse_failed: the parser threw and the file was left out) wins.
 _FAILED_STEP_KINDS = {
@@ -87,6 +87,10 @@ _UNRESOLVED_TEXT = {
     "url_assigned": (
         "evaluate url",
         "the URL starts with a parameter that its function assigns a value the analyzer cannot read",
+    ),
+    "url_prefix_varies": (
+        "evaluate url",
+        "the path the client puts around the URL depends on what it is called with, and this call leaves it open",
     ),
     "client_reference_not_called": ("read call", "the client is referenced without being called"),
     "spread_arguments": ("read call", "the URL or init argument comes from a spread"),

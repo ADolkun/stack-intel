@@ -51,6 +51,8 @@ const INSTANCE_VERBS = new Set(["get", "post", "put", "patch", "delete", "head",
 const BUILTIN_FETCH = Object.freeze({ kind: "global", label: "fetch", urlArg: 0, initArg: 1, basePath: "", defaultMethod: "GET" });
 const GLOBAL_OBJECTS = new Set(["window", "globalThis", "self"]);
 const INSTANCE_REQUEST = "request";
+// Packages that request over HTTP: a call of one that is no configured client is a request nobody reads.
+const HTTP_PACKAGES = new Set(["axios", "ky", "ofetch", "got", "superagent", "wretch", "cross-fetch", "node-fetch", "isomorphic-fetch", "undici", "redaxios"]);
 // The member of an instance that a call names by a key nobody can read: `api[method](url)`. Written as the method it
 // sends, since every reader takes a member's name for that.
 const UNREAD_MEMBER = "unknown";
@@ -88,6 +90,9 @@ const ORIGIN_RANK = ["prop_flow", "builder", "conditional", "const", "literal"];
 // Wrappers whose first argument is the component itself.
 const COMPONENT_WRAPPERS = new Set(["memo", "forwardRef"]);
 const OBJECT_WRITERS = new Set(["Object.assign", "Object.defineProperty", "Object.defineProperties", "Reflect.set", "Reflect.defineProperty", "Reflect.deleteProperty"]);
+// The base path of a client that puts another path around its URL for one caller than for another.
+const PER_CALLER = Symbol("prefix per caller");
+
 // A callee whose name may denote a client but whose declaration the checker
 // cannot find: reported, never silently skipped.
 const UNRESOLVED = Symbol("unresolved client");
@@ -340,6 +345,8 @@ class RoutesAnalyzer {
     this.writtenKeys = new Map(); // a written computed key -> its constantKey
     this.keyReads = []; // the open readings, in the order they began
     this.keyReader = null; // the reading that is evaluating now
+    this.prefixes = new Map(); // client spec -> prefixOf, where it was read around no circle
+    this.perCallerBodies = new Map();
     this.initUseCache = new Map(); // client spec -> initUses; holds only for the clients known when it was read
     this.methodsAt = new WeakMap(); // node -> init, property and caller's spelling -> methodAt
     this.initWriteCache = new WeakMap(); // init parameter -> property -> initWrites
@@ -371,63 +378,253 @@ class RoutesAnalyzer {
     if (this.req.marker) await this.walkWebSockets();
   }
 
-  // A `call` or `method` client with no `base_path` that puts one path before the URL it is given, in every request it
-  // makes of it, sends that path: it is read as its base_path, or each row of its callers would be a path that nothing
-  // requests. A client may send through one that gains a prefix here, so this runs until none is added.
+  // Reads what each `call` and `method` client that has no base_path puts around its URL, before anything reads a
+  // client's URL. One that always puts the same path before it has that as its base path; one whose arguments decide it
+  // is read through for each caller.
   async readPrefixes() {
-    for (let grew = true; grew; ) {
-      grew = false;
-      for (const spec of new Set(this.clientByDecl.values())) {
-        if (spec.basePath !== "" || (spec.kind !== "call" && spec.kind !== "method")) continue;
-        const [decl] = [...this.clientByDecl].find(([, each]) => each === spec);
-        const prefix = await this.guardedAt(decl, () => this.sentPrefix(spec));
-        if (!prefix) continue;
-        spec.basePath = prefix;
-        grew = true;
-      }
+    const found = new Map();
+    for (const spec of new Set(this.clientByDecl.values())) found.set(spec, await this.prefixOf(spec, { on: new Set(), circles: 0 }));
+    for (const [spec, prefix] of found) {
+      if (prefix === PER_CALLER) spec.perCaller = true;
+      else if (prefix) spec.basePath = prefix;
     }
   }
 
-  // The path that every request of the URL of the client `spec` puts before it; null where they differ or one puts
-  // something else around it, and where the client makes none.
-  async sentPrefix(spec) {
+  // What the client `spec` puts before its URL: its base_path; the path every request of it puts there; PER_CALLER; ""
+  // where none can be told; or null where no request says anything. `walk.on`: the clients being read, which a request
+  // back to one of them says nothing of.
+  async prefixOf(spec, walk) {
+    if (spec.basePath !== "" || (spec.kind !== "call" && spec.kind !== "method")) return spec.basePath;
+    if (this.prefixes.has(spec)) return this.prefixes.get(spec);
+    const circles = walk.circles;
+    walk.on.add(spec);
+    const [decl] = [...this.clientByDecl].find(([, each]) => each === spec);
+    const found = await this.guardedAt(decl, () => this.sentPrefix(spec, walk));
+    walk.on.delete(spec);
+    // What was read around a circle depends on where the walk entered it.
+    if (walk.circles === circles) this.prefixes.set(spec, found);
+    return found;
+  }
+
+  // Each declaration of the client `spec` as { decl, fn, param, made }: the parameter its URL arrives in, and what its
+  // maker is given.
+  clientBodies(spec) {
     const ts = this.ts;
-    let found = null;
-    for (const [decl, each] of this.clientByDecl) {
-      if (each !== spec) continue;
-      const fn = this.clientFunction(decl);
-      const param = fn && ts.bodyOf(fn) ? fn.parameters[spec.urlArg] : null;
-      if (!param || !ts.isIdentifier(param.name)) return null;
-      const made = this.madeClients.get(decl)?.args || new Map();
+    return [...this.clientByDecl]
+      .filter(([, each]) => each === spec)
+      .map(([decl]) => {
+        const fn = this.clientFunction(decl);
+        const param = fn && ts.bodyOf(fn) ? fn.parameters[spec.urlArg] : null;
+        return { decl, fn, param: param && ts.isIdentifier(param.name) ? param : null, made: this.madeClients.get(decl)?.args || new Map() };
+      });
+  }
+
+  // The requests in `fn` of the URL that `param` gives, each { call, known, url }; null where the URL is also the URL
+  // of a request nobody reads, which may be the one the callers get.
+  async clientRequests(fn, param) {
+    const out = [];
+    for (const call of this.fileFacts(fn.getSourceFile()).calls) {
+      if (call.pos < fn.pos || call.end > fn.end) continue;
+      const known = await this.requestIn(call);
+      if (!known || known.spec === UNRESOLVED) {
+        if (await this.requestsUnread(call, known, param)) return null;
+        continue;
+      }
+      const url = await this.requestUrl(known.call, known.spec, known.verb);
+      if (url && ((await this.urlName(url.expr, param)) || (await this.mentionedParams(url.expr, new Set([param]))).size > 0)) out.push({ call, known, url });
+    }
+    return out;
+  }
+
+  // Whether `call`, which is read as no request, requests the URL `param` gives: through an HTTP package, `$fetch`,
+  // `$.ajax`, an `XMLHttpRequest`, or a name that may be a client.
+  async requestsUnread(call, known, param) {
+    const ts = this.ts;
+    const callee = unwrap(ts, call.expression);
+    let url = call.arguments[0];
+    const member = ts.isPropertyAccessExpression(callee) ? callee.name.text : null;
+    if (member === "open" && (await this.isXhr(callee.expression))) url = call.arguments[1];
+    else if (!known && !(await this.ofHttpPackage(callee)) && !["$fetch", "$.ajax", "jQuery.ajax"].includes(callee.getText())) return false;
+    const options = url && (await this.objectLiteralOf(url, new Map(), 0));
+    if (options) url = (await this.literalProperty(options.object, "url", options.env)).value;
+    return Boolean(url) && (await this.mentionedParams(url, new Set([param]))).size > 0;
+  }
+
+  async isXhr(expr) {
+    const ts = this.ts;
+    const id = unwrap(ts, expr);
+    const d = ts.isIdentifier(id) ? (await this.declsOf(id))[0] : null;
+    const made = d && ts.isVariableDeclaration(d) && d.initializer ? unwrap(ts, d.initializer) : null;
+    return Boolean(made) && ts.isNewExpression(made) && made.expression.getText() === "XMLHttpRequest";
+  }
+
+  // Whether `expr` is a member or a call of an HTTP package's export, or of what one of those made.
+  async ofHttpPackage(expr, depth = 0) {
+    const ts = this.ts;
+    const base = this.accessRoot(expr);
+    if (!ts.isIdentifier(base) || depth > MAX_COPY_HOPS) return false;
+    const symbol = await this.checker.getSymbolAtLocation(base);
+    const raw = symbol && (await symbol.declarationNodes())[0];
+    for (let owner = raw; owner; owner = owner.parent) {
+      if (ts.isImportDeclaration(owner)) return ts.isStringLiteral(owner.moduleSpecifier) && HTTP_PACKAGES.has(owner.moduleSpecifier.text);
+    }
+    const made = raw && ts.isVariableDeclaration(raw) && raw.initializer ? unwrap(ts, raw.initializer) : null;
+    if (!made || !ts.isCallExpression(made)) return false;
+    if (this.memberWrites.isLoad(made)) return HTTP_PACKAGES.has(this.memberWrites.loadedSpecifier(made).text);
+    return this.ofHttpPackage(made.expression, depth + 1);
+  }
+
+  // The name `expr` reads the URL parameter `param` by, as { name, initial }: the parameter, or a `let` or `var` that
+  // starts as it. null for any other expression.
+  async urlName(expr, param) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
+    if (d === param) return { name: param.name, initial: e };
+    if (!d || !ts.isVariableDeclaration(d) || this.isConstDeclaration(d) || !ts.isIdentifier(d.name) || !d.initializer) return null;
+    const from = unwrap(ts, d.initializer);
+    const copies = ts.isIdentifier(from) && (await this.declsOf(from))[0] === param && (await this.writesOf(param.name, param)).length === 0;
+    return copies ? { name: d.name, initial: from } : null;
+  }
+
+  // What a client's request reads where its URL is `expr`: { variants }, after the assignments of the URL parameter or
+  // its copy that reach it; { write } where one of them gives a value the old one is no part of; null where the client
+  // assigns the parameter and `expr` reads it no other way. `ctx.path` is the parameter's state.
+  async requestValue(expr, param, env, ctx) {
+    const read = await this.urlName(expr, param);
+    // A bound parameter is evaluated with its assignments.
+    if (!read && !env.has(param) && (await this.isReassigned(param.name, () => [[{ hole: "param" }]], expr))) return null;
+    if (!read || (read.name === param.name && env.has(param))) return { variants: await this.evalExpr(expr, env, ctx, 0) };
+    ctx.path = { name: read.name.text, state: ctx.path.state };
+    const reaching = await this.writesReaching(read.name, unwrap(this.ts, expr));
+    const initial = await this.evalExpr(read.initial, env, ctx, 0);
+    return reaching.length === 0 ? { variants: initial } : this.afterWrites(read.name, reaching, initial, env, ctx, 0);
+  }
+
+  // Whether the client puts a path of its own before the URL that it requests with `expr`, in the expression or by an
+  // assignment of the parameter or its copy.
+  async prefixesUrl(expr, param, env, ctx) {
+    const written = (await this.evalExpr(expr, env, ctx, 0)).some((v) => {
+      const shape = textAround(compress(v.parts), param);
+      return Boolean(shape) && shape.before !== "";
+    });
+    if (written) return true;
+    const read = (await this.urlName(expr, param)) || { name: param.name };
+    for (const { write } of await this.writesReaching(read.name, unwrap(this.ts, expr))) {
+      for (const way of (await this.builtAround(write, read.name.text, null, env)) || []) {
+        if ((await this.itemsValue(way.before, env, ctx, 0)).some((v) => compress(v.parts)[0]?.text)) return true;
+      }
+    }
+    return false;
+  }
+
+  // prefixOf, read from the requests of the client's body.
+  async sentPrefix(spec, walk) {
+    const sent = []; // { before, after, conditional } of each path a request sends
+    for (const { fn, param, made } of this.clientBodies(spec)) {
+      if (!param) return "";
       // The callers' URLs that a prefix is for are paths: what only an absolute URL reaches says nothing of it.
-      const path = { name: param.name.text, state: [{ ...makeVariant([{ text: "/" }, { hole: "param", expr: param.name.text }], "literal"), path: true }] };
-      for (const call of this.fileFacts(fn.getSourceFile()).calls) {
-        if (call.pos < fn.pos || call.end > fn.end || (await this.turnsAwayPaths(call, fn, path, made))) continue;
-        const known = await this.requestIn(call);
-        if (!known || known.spec === UNRESOLVED) continue;
-        const url = await this.requestUrl(known.call, known.spec, known.verb);
-        if (!url || (await this.mentionedParams(url.expr, new Set([param]))).size === 0) continue;
+      const path = pathState(param);
+      const requests = await this.clientRequests(fn, param);
+      if (!requests) return "";
+      for (const { call, known, url } of requests) {
+        const reached = await this.reaches(call, fn, path, made);
+        if (reached === false) continue;
+        const circle = walk.on.has(known.spec);
+        if (circle) walk.circles += 1;
+        const circles = walk.circles;
+        const inner = circle ? "" : await this.prefixOf(known.spec, walk);
+        if (inner === PER_CALLER) return PER_CALLER;
+        // A client that only leads back here says nothing either.
+        if (inner === null && walk.circles > circles) continue;
         const ctx = this.newContext({ propFlow: false, record: false });
         ctx.destructuredParams = true;
         ctx.path = path;
-        const variants = await this.evalExpr(url.expr, new Map([...made, ...url.env]), ctx, 0);
+        const env = new Map([...made, ...url.env]);
+        const value = await this.requestValue(url.expr, param, env, ctx);
+        if (!value || value.write) return (await this.prefixesUrl(url.expr, param, env, ctx)) ? PER_CALLER : "";
         // A query says nothing of the path, and one that only carries the URL is no request of it.
-        const paths = variants.map((v) => beforeQuery(compress(v.parts))).filter((parts) => parts.some((part) => part.param === param));
-        if (paths.length === 0) continue;
-        const shapes = paths.map((parts) => this.forwardShape([parts]));
-        const [shape] = shapes;
-        if (shapes.some((each) => !each || each.param !== param || each.prefix !== shape.prefix)) return null;
-        let prefix = (known.spec.basePath || "") + shape.prefix;
-        if (await this.isReassigned(param.name, () => [[{ hole: "param" }]], url.expr)) {
-          const assigned = await this.assignedPrefix(url.expr, param, made, path);
-          if (assigned === null) return null;
-          prefix += assigned;
+        const paths = pathsOf(value.variants, param);
+        for (const parts of paths) {
+          const shape = textAround(parts, param);
+          // Text the client puts around the URL with a value of its own is read for each caller; where the path starts
+          // with such a value, the rows stay as the callers write them.
+          if (!shape) return parts[0].text !== undefined || parts[0].param === param ? PER_CALLER : "";
+          const before = isAbsoluteUrl([{ text: shape.before }]) ? shape.before : (inner || "") + shape.before;
+          if (before !== "" && (!before.startsWith("/") || isAbsoluteUrl([{ text: before }]))) return "";
+          // A retry that passes the URL on as it is says nothing of it.
+          if (circle && (shape.before !== "" || shape.after !== "")) return "";
+          if (!circle) sent.push({ before, after: shape.after, conditional: reached === null || paths.length > 1 || this.testsAbove(call, fn).length > 0 });
         }
-        if (found !== null && found !== prefix) return null;
-        found = prefix;
       }
     }
-    return found;
+    const [first] = sent;
+    if (!first) return null;
+    if (sent.some((each) => each.before !== first.before || each.after !== first.after)) return sent.some((each) => each.conditional) ? PER_CALLER : "";
+    return first.after === "" && !first.before.endsWith("/") ? first.before : PER_CALLER;
+  }
+
+  // Each body of a client read per caller, with the requests of its own that it makes of its URL.
+  async ownRequests(spec) {
+    if (this.perCallerBodies.has(spec)) return this.perCallerBodies.get(spec);
+    const bodies = [];
+    for (const { decl, fn, param, made } of this.clientBodies(spec)) {
+      if (!param) continue;
+      const requests = [];
+      for (const request of (await this.clientRequests(fn, param)) || []) {
+        const { known, url } = request;
+        if (!(await this.sameRequestInit(known.call, known.spec, known.verb, spec, decl, param))) continue;
+        const ctx = this.newContext({ propFlow: false, record: false });
+        ctx.path = pathState(param);
+        const any = await this.requestValue(url.expr, param, new Map([...made, ...url.env]), ctx);
+        if (!any?.variants || pathsOf(any.variants, param).length > 0) requests.push(request);
+      }
+      bodies.push({ fn, param, made, requests });
+    }
+    this.perCallerBodies.set(spec, bodies);
+    return bodies;
+  }
+
+  // The URLs that a client read per caller requests for the call arguments `args`: those of its own requests
+  // that certainly run for them and put one path before the URL. { variants }, { write } as requestValue
+  // answers, or null where no request is certain.
+  async sentFor(spec, args, env, ctx, open = new Set()) {
+    const given = await this.evalExpr(args[spec.urlArg], env, ctx, 0);
+    const sent = [];
+    open.add(spec);
+    for (const { fn, param, made, requests } of await this.ownRequests(spec)) {
+      const bound = this.bindParams(fn, args, new Map([...made, ...env]));
+      // The URL stays a hole while the client's part is read, and the caller's goes into it after.
+      const scope = new Map(bound);
+      scope.delete(param);
+      const path = { name: param.name.text, state: given };
+      for (const { call, known, url } of requests) {
+        if (open.has(known.spec) || (await this.reaches(call, fn, path, bound)) !== true) continue;
+        if (known.spec.perCaller) {
+          const inner = await this.sentFor(known.spec, known.call.arguments, bound, ctx, open);
+          if (inner?.write) return inner;
+          sent.push(...(inner?.variants || []));
+          continue;
+        }
+        ctx.path = path;
+        const value = await this.requestValue(url.expr, param, new Map([...scope, ...url.env]), ctx);
+        ctx.path = undefined;
+        if (value?.write) return value;
+        // Where the client assigns the parameter and reads it through more than its name, its value is read whole.
+        const variants = value ? value.variants : await this.evalExpr(url.expr, new Map([...bound, ...url.env]), ctx, 0);
+        const around = variants.map((v) => ({ v, at: v.parts.findIndex((part) => part.param === param) }));
+        const before = new Set(around.filter(({ at }) => at !== -1).map(({ v, at }) => JSON.stringify(compress(v.parts.slice(0, at)))));
+        if (before.size > 1) continue;
+        for (const { v, at } of around) {
+          const whole = at === -1 ? [v] : this.product([[{ ...v, parts: v.parts.slice(0, at) }], given, [makeVariant(v.parts.slice(at + 1), "literal")]], ctx);
+          sent.push(...whole.map((each) => (known.spec.basePath ? withBasePath(each, known.spec.basePath) : each)));
+        }
+      }
+    }
+    open.delete(spec);
+    if (sent.length > 0) return { variants: distinct(sent) };
+    // A URL that is no path by itself says why on its own.
+    return given.length > 0 && given.every((v) => !startsWithPath(v.parts)) ? { variants: given } : null;
   }
 
   // The files and their syntax errors are fetched together and read in request
@@ -3185,7 +3382,24 @@ class RoutesAnalyzer {
     }
     const ctx = this.newContext({ propFlow: false, record: false });
     ctx.destructuredParams = true;
-    const variants = (await this.evalExpr(url.expr, url.env, ctx, 0)).map((v) => compress(v.parts));
+    let read = await this.evalExpr(url.expr, url.env, ctx, 0);
+    for (const param of owners.flatMap((o) => [...o.params])) {
+      // A `let` copy of the URL parameter reads as the parameter.
+      const copy = this.ts.isIdentifier(param.name) ? await this.urlName(url.expr, param) : null;
+      if (!copy || copy.name === param.name) continue;
+      ctx.path = pathState(param);
+      const value = await this.requestValue(url.expr, param, url.env, ctx);
+      if (value?.variants) read = distinct(value.variants);
+    }
+    const variants = read.map((v) => compress(v.parts));
+    // A client read per caller reads its URL as it is where it is called; what it puts a path before stays a request here.
+    for (const { owner, decl, params } of owners) {
+      if (!owner.perCaller) continue;
+      for (const param of params) {
+        const bare = variants.some((parts) => parts.length === 1 && parts[0].param === param);
+        if (bare && (await this.sameRequestInit(call, spec, verb, owner, decl, param))) return true;
+      }
+    }
     if (variants.length !== 1) return false;
     const parts = variants[0];
     let prefix = "";
@@ -3221,13 +3435,12 @@ class RoutesAnalyzer {
 
   // The path the assignments of the URL parameter `param` put before it, where `expr` reads the parameter itself; null
   // where they give anything else.
-  async assignedPrefix(expr, param, env = new Map(), path = null) {
+  async assignedPrefix(expr, param) {
     const e = unwrap(this.ts, expr);
     if (!this.ts.isIdentifier(e) || (await this.declsOf(e))[0] !== param) return null;
     const ctx = this.newContext({ propFlow: false, record: false });
-    ctx.path = path;
     const reaching = await this.writesReaching(param.name, e);
-    const after = await this.afterWrites(param.name, reaching, await this.evalExpr(e, env, ctx, 0), env, ctx, 0);
+    const after = await this.afterWrites(param.name, reaching, await this.evalExpr(e, new Map(), ctx, 0), new Map(), ctx, 0);
     if (after.write || after.variants.length !== 1) return null;
     const shape = this.forwardShape([compress(after.variants[0].parts)]);
     return shape?.param === param ? shape.prefix : null;
@@ -3547,7 +3760,16 @@ class RoutesAnalyzer {
   async emitClientCall(call, spec, urlExpr, urlEnv, method, src, at = null) {
     const site = at ? at.site : call;
     const ctx = this.newContext({ propFlow: true, record: true, src });
-    const variants = await this.finishVariants(await this.evalExpr(urlExpr, urlEnv, ctx, 0), ctx, src, site);
+    let read;
+    if (spec.perCaller) {
+      const sent = await this.sentFor(spec, call.arguments, urlEnv, ctx);
+      if (!sent || sent.write) {
+        this.addUnresolved(src, site, spec.label, sent ? "url_assigned" : "url_prefix_varies", sent?.write);
+        return;
+      }
+      read = sent.variants;
+    } else read = await this.evalExpr(urlExpr, urlEnv, ctx, 0);
+    const variants = await this.finishVariants(read, ctx, src, site);
     this.emitCall(src, site, (at && at.raw) || urlExpr, variants, {
       kind: spec.rowKind || spec.kind,
       client: spec.label,
@@ -7744,13 +7966,16 @@ class RoutesAnalyzer {
     return this.conditionsAbove(node, fn).map((test) => [test.condition, test.holds]);
   }
 
-  // Whether no URL that is a path reaches `node` in `fn`.
-  async turnsAwayPaths(node, fn, path, env) {
+  // Whether `node` of `fn` is reached where the URL parameter `path.name` holds `path.state`: false where a test above it
+  // says no, null where one is not decided.
+  async reaches(node, fn, path, env) {
+    let out = true;
     for (const [condition, expected] of this.testsAbove(node, fn)) {
       const holds = condition ? (await this.conditionHolds(condition, path.name, path.state, env)).holds : null;
-      if (holds !== null && holds !== expected) return true;
+      if (holds === null) out = null;
+      else if (holds !== expected) return false;
     }
-    return false;
+    return out;
   }
 
   // What `name` holds after the assignments `reaching` of it, being given `variants` (null: no string): { variants,
@@ -9126,6 +9351,25 @@ function textHas(parts, method, literal) {
 // The text a variant starts with, "" where it starts with a value.
 function leadingText(v) {
   return compress(v.parts)[0]?.text ?? "";
+}
+
+// The literal text around the hole of the parameter `param` in compressed parts, as { before, after }; null where the
+// hole is not the whole argument or another hole stands with it.
+function textAround(parts, param) {
+  const at = parts.findIndex((p) => p.param === param && !p.propPath?.length);
+  if (at === -1 || parts.some((p, i) => i !== at && p.text === undefined)) return null;
+  const text = (some) => some.map((p) => p.text).join("");
+  return { before: text(parts.slice(0, at)), after: text(parts.slice(at + 1)) };
+}
+
+// `ctx.path` of a URL parameter that holds a path.
+function pathState(param) {
+  return { name: param.name.text, state: [{ ...makeVariant([{ text: "/" }, { hole: "param", expr: param.name.text }], "literal"), path: true }] };
+}
+
+// The paths of the URLs `variants` that hold the URL parameter `param`.
+function pathsOf(variants, param) {
+  return variants.map((v) => beforeQuery(compress(v.parts))).filter((parts) => parts.some((part) => part.param === param));
 }
 
 function distinct(variants) {

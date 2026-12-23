@@ -1913,8 +1913,8 @@ def test_fetch_reached_another_way_is_a_row_outside_a_client(reached_fetch: Scan
     assert [p.message for p in reached_fetch.problems if p.file == file] == []
 
 
-# A `call` client that puts a path before its URL in every request, and whose config sets no `base_path`: the URL of the
-# row of `api("/a")`. None of these prefixes is certain in the last ones, whose rows stay as written.
+# A `call` client whose config sets no `base_path`: the URL of the row of `api("/a")`, which has the path the client
+# puts before it for that argument. Where none can be told, the row stays as written.
 SENT_PREFIX = {
     'export const api = (url: string) => fetch("/v1" + url);': "/v1/a",
     "export const api = (url: string) => fetch(`/v1${url}`);": "/v1/a",
@@ -1925,7 +1925,7 @@ SENT_PREFIX = {
     'function make(base = "/v1") {\n  return (url: string) => fetch(`${base}${url}`);\n}\nexport const api = make();': "/v1/a",
     'import { send } from "./send";\nexport const api = (url: string) => send(url);': "/api/a",
     "export const api = (url: string) => fetch(url);": "/a",
-    'export const api = (url: string) => (url.startsWith("/x") ? fetch(url) : fetch("/v1" + url));': "/a",
+    'export const api = (url: string) => (url.startsWith("/x") ? fetch(url) : fetch("/v1" + url));': "/v1/a",
     'export const api = (url: string, v2?: boolean) => {\n  if (v2) url = "/v2" + url;\n  return fetch(url);\n};': "/a",
     'export const api = (url: string) => {\n  fetch("/log?of=" + url);\n  return fetch("/v1" + url);\n};': "/v1/a",
     'export const api = (url: string) => fetch("/v1" + url + "?x=1");': "/v1/a",
@@ -1943,8 +1943,8 @@ SENT_PREFIX = {
     'export const api = (url: string) => {\n  if (!url.startsWith("http")) url = "/v1" + url;\n  return fetch(url);\n};': "/v1/a",
     'export const api = (url: string) => {\n  url = url.startsWith("http") ? url : "/v1" + url;\n  return fetch(url);\n};': "/v1/a",
     'export const api = (url: string) => {\n  if (url.startsWith("http")) {\n    return fetch(url);\n  }\n  return fetch("/v1" + url);\n};': "/v1/a",
-    'export const api = (url: string, direct?: boolean) => fetch(direct ? url : "/v1" + url);': "/a",
-    'export const api = (url: string) => fetch(url.startsWith("/api") ? url : "/v1" + url);': "/a",
+    'export const api = (url: string, direct?: boolean) => fetch(direct ? url : "/v1" + url);': "/v1/a",
+    'export const api = (url: string) => fetch(url.startsWith("/api") ? url : "/v1" + url);': "/v1/a",
 }
 
 
@@ -1965,6 +1965,173 @@ def test_a_prefix_a_client_certainly_sends_is_read_without_base_path(scan_tree, 
     assert [render(u) for c in scan.calls if c["file"] == "frontend/app/use.ts" for u in c["urls"]] == [
         SENT_PREFIX[source]
     ]
+
+
+def _wrapped(body: str, params: str = "url", head: str = "") -> str:
+    return f"{head}export function api({params}) {{\n{body}\n}}\n"
+
+
+def _inner(name: str, body: str, *, imports: str = "", params: str = "url") -> str:
+    head = f'import {{ {imports} }} from "./{imports}.js";\n' if imports else ""
+    return f"{head}export function {name}({params}) {{\n{body}\n}}\n"
+
+
+# Clients with no `base_path`, each named like its module: the rows of each call, or the reason of its diagnostic.
+_RETRY = (
+    'export async function api(url, o, retry = true) {\n  const r = await fetch("/v1" + url, o);\n'
+    "  if (r.status === 401 && retry) return api(url, o, false);\n  return r;\n}\n"
+)
+_UNREAD = (
+    'export async function api(url, o) {{\n  const r = await {call};\n  fetch("/log" + url, {{ method: "POST" }});\n'
+    "  return r;\n}}\n"
+)
+SENT_BY_CALLER: dict[str, tuple[dict[str, str], dict[str, list[str] | str]]] = {
+    "layered": (
+        {
+            "apiFetch": _inner("apiFetch", "  return fetch(`/api${url}`);"),
+            "adminFetch": _inner("adminFetch", "  return apiFetch(`/admin${url}`);", imports="apiFetch"),
+        },
+        {'adminFetch("/users")': ["/api/admin/users"], 'apiFetch("/x")': ["/api/x"]},
+    ),
+    "three-layers": (
+        {
+            "a": _inner("a", '  return fetch("/a" + url);'),
+            "b": _inner("b", '  return a("/b" + url);', imports="a"),
+            "c": _inner("c", '  return b("/c" + url);', imports="b"),
+        },
+        {'c("/x")': ["/a/b/c/x"], 'b("/x")': ["/a/b/x"], 'a("/x")': ["/a/x"]},
+    ),
+    "each-calls-the-other": (
+        {
+            "a": _inner("a", '  return globalThis.n ? b(url) : fetch("/v1" + url);', imports="b"),
+            "b": _inner("b", "  return a(url);", imports="a"),
+        },
+        {'a("/x")': ["/v1/x"], 'b("/y")': ["/v1/y"]},
+    ),
+    "retry": ({"api": _RETRY}, {'api("/x")': ["/v1/x"]}),
+    "beside-axios": (
+        {"api": 'import axios from "axios";\n' + _UNREAD.format(call="axios(url, o)")},
+        {'api("/x")': ["/x"]},
+    ),
+    "beside-ky": ({"api": 'import ky from "ky";\n' + _UNREAD.format(call="ky.get(url)")}, {'api("/x")': ["/x"]}),
+    "beside-an-instance": (
+        {"api": 'import axios from "axios";\nconst http = axios.create();\n' + _UNREAD.format(call="http({ url })")},
+        {'api("/x")': ["/x"]},
+    ),
+    "beside-xhr": (
+        {
+            "api": _wrapped(
+                '  const x = new XMLHttpRequest();\n  x.open("GET", url);\n  x.send();\n  fetch("/log" + url);'
+            )
+        },
+        {'api("/x")': ["/x"]},
+    ),
+    "beside-a-logger": (
+        {
+            "api": _wrapped(
+                '  log.debug(url);\n  console.log(url);\n  return fetch("/v1" + url);',
+                head='import log from "loglevel";\n',
+            )
+        },
+        {'api("/x")': ["/v1/x"]},
+    ),
+    "a-copy": (
+        {"api": _wrapped('  let t = url;\n  if (!t.startsWith("http")) t = "/v1" + t;\n  return fetch(t);')},
+        {'api("/a")': ["/v1/a"]},
+    ),
+    "a-copy-added-to": (
+        {"api": _wrapped('  let t = url;\n  t = "/v1" + t;\n  return fetch(t);')},
+        {'api("/a")': ["/v1/a"]},
+    ),
+    "by-the-url": (
+        {"api": _wrapped('  return fetch(url.startsWith("/api") ? url : "/v1" + url);')},
+        {'api("/a")': ["/v1/a"], 'api("/api/b")': ["/api/b"], "api(globalThis.u)": "url_not_static"},
+    ),
+    "by-a-flag": (
+        {"api": _wrapped('  return fetch(direct ? url : "/v1" + url);', "url, direct")},
+        {
+            'api("/a")': ["/v1/a"],
+            'api("/a", true)': ["/a"],
+            'api("/a", false)': ["/v1/a"],
+            'api("/a", globalThis.d)': "url_prefix_varies",
+            "api(globalThis.u)": ["/v1{unknown:globalThis.u}"],
+        },
+    ),
+    "a-method-of-the-caller's": (
+        {"api": _wrapped('  return fetch(url.startsWith("/api") ? url : "/v1" + url, o);', "url, o")},
+        {'api("/a", { method: "POST" })': ["/v1/a"], "api(`/a/${globalThis.id}`)": ["/v1/a/{param:globalThis.id}"]},
+    ),
+    "by-a-flag-that-returns": (
+        {"api": _wrapped('  if (direct) return fetch(url);\n  return fetch("/v1" + url);', "url, direct")},
+        {'api("/a")': ["/v1/a"], 'api("/a", true)': ["/a"], 'api("/a", globalThis.d)': "url_prefix_varies"},
+    ),
+    "by-a-flag-that-assigns": (
+        {"api": _wrapped('  if (v2) url = "/v2" + url;\n  return fetch(url);', "url, v2")},
+        {'api("/a")': ["/a"], 'api("/a", true)': ["/v2/a"], 'api("/a", globalThis.d)': "url_assigned"},
+    ),
+    "by-an-option": (
+        {"api": _wrapped('  return fetch(o.raw ? url : "/v1" + url);', "url, o = {}")},
+        {'api("/a")': ["/v1/a"], 'api("/a", { raw: true })': ["/a"], 'api("/a", {})': ["/v1/a"]},
+    ),
+    "by-a-made-client": (
+        {
+            "api": "function make(base) {\n  return (url, direct) => fetch(direct ? url : base + url);\n}\n"
+            'export const api = make("/v1");\n'
+        },
+        {'api("/a")': ["/v1/a"], 'api("/a", true)': ["/a"]},
+    ),
+    "by-an-unknown-test": (
+        {"api": _wrapped('  if (globalThis.on) return fetch("/v2" + url);\n  return fetch("/v1" + url);')},
+        {'api("/a")': "url_prefix_varies"},
+    ),
+    "by-a-helper's-test": (
+        {
+            "api": _wrapped(
+                '  return fetch(isAbs(url) ? url : "/v1" + url);', head="const isAbs = (u) => /^http/.test(u);\n"
+            )
+        },
+        {'api("/a")': "url_prefix_varies"},
+    ),
+    "under-another": (
+        {
+            "a": _inner("a", '  return fetch(url.startsWith("/api") ? url : "/api" + url);'),
+            "b": _inner("b", '  return a("/b" + url);', imports="a"),
+        },
+        {'b("/x")': ["/api/b/x"], 'a("/y")': ["/api/y"]},
+    ),
+    "a-leading-slash-added": (
+        {"api": _wrapped('  if (!url.startsWith("/")) url = "/" + url;\n  return fetch("/api" + url);')},
+        {'api("/a")': ["/api/a"], 'api("users")': ["/api/users"]},
+    ),
+    "a-suffix": ({"api": _wrapped("  return fetch(`/v1${url}/`);")}, {'api("/a")': ["/v1/a/"]}),
+    "a-slash-before": (
+        {"api": _wrapped("  return fetch(`/v1/${url}`);")},
+        {'api("/y")': ["/v1//y"], 'api("y")': ["/v1/y"]},
+    ),
+}
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["as-configured", "reversed"])
+@pytest.mark.parametrize("name", SENT_BY_CALLER)
+def test_a_client_without_base_path_is_read_for_each_caller(scan_tree, name: str, reverse: bool) -> None:
+    modules, calls = SENT_BY_CALLER[name]
+    init_arg = 1 if name == "a-method-of-the-caller's" else None
+    clients = [_shape_client("call", f"lib/{module}.js", module, url_arg=0, init_arg=init_arg) for module in modules]
+    frontend = replace(JS_FRONTEND, clients=tuple(clients[::-1] if reverse else clients))
+    imports = "".join(f'import {{ {module} }} from "./lib/{module}.js";\n' for module in modules)
+    use = imports + "".join(f"export const c{i} = () => {call};\n" for i, call in enumerate(calls))
+    tree = {f"lib/{module}.js": source for module, source in modules.items()}
+    tree |= {"use.js": use, "package.json": '{"dependencies":{"axios":"1","ky":"1","loglevel":"1"}}\n'}
+    scan = scan_tree(tree, frontend)
+    for line, (call, expected) in enumerate(calls.items(), len(modules) + 1):
+        rows = [
+            render(u) for c in scan.calls if c["file"] == "frontend/use.js" and c["line"] == line for u in c["urls"]
+        ]
+        said = [p.message for p in scan.problems if p.file == "frontend/use.js" and p.line == line]
+        if isinstance(expected, str):
+            assert rows == [] and len(said) == 1 and f"({expected}): " in said[0], (call, rows, said)
+        else:
+            assert (rows, said) == (expected, []), call
 
 
 def test_the_default_frontend_walk_covers_only_git_visible_files(tmp_path: Path, typescript_toolchain) -> None:
