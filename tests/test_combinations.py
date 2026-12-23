@@ -18,7 +18,8 @@ from stack_intel import ts_bridge
 pytestmark = pytest.mark.usefixtures("module_git")
 
 SOURCE = Path(__file__).resolve().parent.parent / "src"
-SEED, COUNT = 2, 1500
+SEED, COUNT = 1, 1500
+PARTS = 4
 
 
 def test_every_piece_is_a_program_that_runs(typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path) -> None:
@@ -42,16 +43,16 @@ def test_every_piece_is_a_program_that_runs(typescript_toolchain: ts_bridge.Tool
     assert all(ran["requests"].values())
 
 
+@pytest.mark.parametrize("part", range(PARTS))
 def test_combined_wrappers_neither_crash_the_scan_nor_give_false_rows(
-    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, part: int
 ) -> None:
-    programs = combined.generate(SEED, COUNT)
+    programs = combined.generate(SEED, COUNT)[part::PARTS]
     verdicts, together = combined.evaluate(programs, typescript_toolchain, SOURCE, work=tmp_path)
     assert not together
     stopped = [f"{p}: {v.error}" for p, v in zip(programs, verdicts, strict=True) if not v.runs]
-    assert len(stopped) <= COUNT // 100, stopped[:5]
+    assert len(stopped) <= len(programs) // 100, stopped[:5]
     failing = [(p, v) for p, v in zip(programs, verdicts, strict=True) if v.failed]
-    failing, _ = combined.beyond_limits(failing, typescript_toolchain, SOURCE, work=tmp_path)
     ways: dict[tuple[str, str], list] = {}
     for program, verdict in failing:
         for way in verdict.failed.items():
@@ -63,4 +64,4 @@ def test_combined_wrappers_neither_crash_the_scan_nor_give_false_rows(
         for program, verdict in [min(found, key=lambda item: len(item[0].pieces))]
     )
     shrink = f"uv run python scripts/combine-wrappers.py --seed {SEED} --count {COUNT}"
-    assert not failing, f"{len(failing)} of {COUNT} programs of seed {SEED} fail (shrunk: {shrink}):\n{report}"
+    assert not failing, f"{len(failing)} programs of seed {SEED} fail (shrunk: {shrink}):\n{report}"

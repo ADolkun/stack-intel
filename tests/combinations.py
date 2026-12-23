@@ -1,9 +1,14 @@
 """Request wrappers combined at random from ``PIECES``, judged by the runtime oracle of ``test_value_oracle``.
 
 A program is one wrapper module, built from a few pieces, and one caller of it. The runtime runs the caller and
-records its requests; the frontend analysis reads the same files. A program fails as ``CRASH`` (the scan fails, or
-a file gives ``analysis_failed``), ``FALSE`` (a row for a request that does not happen, or a request with neither a
-row nor a diagnostic at the call) or ``LOST`` (a base revision states a true row and this one does not).
+records its requests; the frontend analysis reads the same files, with the wrapper configured as a client. A program
+fails as ``CRASH`` (the scan fails, or a file gives ``analysis_failed``), ``FALSE`` (a row for a request that does
+not happen, or a request with neither a row nor a diagnostic at the call) or ``LOST`` (a base revision states a true
+row and this one does not).
+
+A client gets the ``base_path`` its wrapper puts before every URL. Where no ``base_path`` can be right, its URL is
+read as it is given (docs/configuration.md, "Clients without `base_path`"): the row must then name the caller's URL,
+with the method the runtime sends.
 
 Rows inside the wrapper module are not judged, as the oracle does not judge its library: a call there that no
 caller reaches is still listed. So a piece's own requests go to ``/side/``, which no caller's row may name.
@@ -21,7 +26,7 @@ import tempfile
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
 
@@ -35,6 +40,8 @@ CRASH, FALSE, LOST = "CRASH", "FALSE", "LOST"
 CLASSES = (CRASH, FALSE, LOST)
 # How a ``FALSE`` fails.
 FALSE_URL, FALSE_METHOD, SILENT = "a row with a URL not requested", "a row with a method not sent", "a silent request"
+# The ``LOST`` that is an accepted limit: the row says UNKNOWN, with its limitation.
+ACCEPTED = "UNKNOWN in a client that rewrites its init twice or more, an accepted limit"
 # Programs in one scanned tree.
 CHUNK = 120
 HEAP_MB = 512
@@ -65,6 +72,18 @@ class Piece:
     # A test and an init: ``if (test) return <send with that init>``.
     early: tuple[str, str] = ("", "")
     async_: bool = False
+    # The fixed path it puts before the URL.
+    prefix: str = ""
+    # It puts a path before the URL that no config can name.
+    varies: bool = False
+    # The axios instance that ``head`` exports, which a config names as a client of its own.
+    instance: str = ""
+
+    @property
+    def rewrites(self) -> int:
+        """How many times it writes or rebuilds the init."""
+        writes = r"@[ON](?:\.\w+|\[[^]]*\])+ *(?:\?\?=|\|\|=|=(?!=))|@O *=(?!=)|delete @O|Object\.assign\(@O"
+        return len(re.findall(writes, self.code)) + self.new.startswith("o:")
 
 
 # A piece is in a program once, and no two declare one name.
@@ -89,12 +108,22 @@ _HOOK_EFFECT = (
 
 PIECES = (
     # The URL.
-    Piece("base-assign", "@U = BASE + @U;", head='const BASE = "/api";\n', sets="u", phase=2),
-    Piece("base-const", "@D @N = `${BASE}${@U}`;", head='const BASE = "/api";\n', new="u:full", phase=2),
-    Piece("template-url", "@D @N = `/v1${@U}`;", new="u:path", phase=2),
-    Piece("env-base", '@D @N = (process.env.NODE_ENV === "test" ? "/test" : "") + @U;', new="u:target", phase=2),
-    Piece("meta-env-base", '@D @N = (import.meta.env?.VITE_API ?? "/api") + @U;', new="u:endpoint", phase=2),
-    Piece("absolute-check", '@D @N = @U.startsWith("http") ? @U : "/api" + @U;', new="u:resolved", phase=2),
+    Piece("base-assign", "@U = BASE + @U;", head='const BASE = "/api";\n', sets="u", phase=2, prefix="/api"),
+    Piece("base-const", "@D @N = `${BASE}${@U}`;", head='const BASE = "/api";\n', new="u:full", phase=2, prefix="/api"),
+    Piece("template-url", "@D @N = `/v1${@U}`;", new="u:path", phase=2, prefix="/v1"),
+    Piece(
+        "env-base",
+        '@D @N = (process.env.NODE_ENV === "test" ? "/test" : "") + @U;',
+        new="u:target",
+        phase=2,
+        varies=True,
+    ),
+    Piece(
+        "meta-env-base", '@D @N = (import.meta.env?.VITE_API ?? "/api") + @U;', new="u:endpoint", phase=2, varies=True
+    ),
+    Piece(
+        "absolute-check", '@D @N = @U.startsWith("http") ? @U : "/api" + @U;', new="u:resolved", phase=2, prefix="/api"
+    ),
     Piece("slash", '@D @N = @U.startsWith("/") ? @U : `/${@U}`;', new="u:rooted", phase=2),
     Piece("trim-slash", r'@D @N = @U.replace(/\/+$/, "");', new="u:clean", phase=2),
     Piece("params-helper", "@D @N = withParams(@U, { page: 1 });", head=_PARAMS, new="u:paged", phase=3),
@@ -111,7 +140,7 @@ PIECES = (
         object=True,
         phase=3,
     ),
-    Piece("store-org", "@D @N = `/o/${store.org}${@U}`;", head=_STORE, new="u:scoped", phase=2, weight=3),
+    Piece("store-org", "@D @N = `/o/${store.org}${@U}`;", head=_STORE, new="u:scoped", phase=2, weight=3, varies=True),
     Piece(
         "admin-section",
         'const [, section] = @U.split("/");\nif (section === "admin") @O.credentials = "include";',
@@ -123,6 +152,7 @@ PIECES = (
         imports='import { API_URL } from "./config@ID.js";\n',
         new="u:address",
         phase=2,
+        prefix="/api",
     ),
     # Copies of the init.
     Piece("spread-copy", "@D @N = { ...@O };", new="o:copy", phase=1, weight=5),
@@ -292,7 +322,8 @@ PIECES = (
         "http(@U, @O)",
         kind="send",
         imports='import axios from "axios";\n',
-        head="const http = axios.create({ timeout: 1000 });\n",
+        head="export const http = axios.create({ timeout: 1000 });\n",
+        instance="http",
     ),
     Piece("axios-config", "axios({ url: @U, ...@O })", kind="send", imports='import axios from "axios";\n'),
     Piece(
@@ -300,14 +331,16 @@ PIECES = (
         "http.request({ url: @U, ...@O })",
         kind="send",
         imports='import axios from "axios";\n',
-        head="const http = axios.create({});\n",
+        head="export const http = axios.create({});\n",
+        instance="http",
     ),
     Piece(
         "axios-by-method",
         'http[(@O?.method ?? "get").toLowerCase()](@U, @O)',
         kind="send",
         imports='import axios from "axios";\n',
-        head="const http = axios.create({});\n",
+        head="export const http = axios.create({});\n",
+        instance="http",
     ),
     # What it does with the request.
     Piece(
@@ -417,7 +450,24 @@ def generate(seed: int, count: int) -> list[Program]:
 class Rendered:
     case: Case
     files: dict[str, str]  # the modules of the library, ``lib/...``
-    client: dict  # ``ClientSpec`` arguments
+    clients: tuple[dict, ...]  # ``ClientSpec`` arguments: the wrapper, then any instance it sends through
+    given: str  # the URL the caller passes
+    as_given: bool  # no ``base_path`` is right for the client, so a row names ``given``
+
+
+def _base_path(statements: Sequence[Piece], shape: str) -> str | None:
+    """The one path the wrapper puts before every URL, or None where no ``base_path`` is right: an options client has
+    none, a value the program decides is no config's to name, and two sends may put different paths."""
+    if shape == "options-object":
+        return None
+    path, sent = "", set()
+    for piece in statements:
+        if piece.varies:
+            return None
+        if piece.early[0]:
+            sent.add(path)
+        path = piece.prefix + path
+    return path if sent <= {path} else None
 
 
 def _statements(pieces: Sequence[Piece], send: str) -> tuple[list[str], str, str]:
@@ -511,7 +561,12 @@ def render(program: Program, number: int) -> Rendered:
     else:
         given = f"{caller_url}{', ' + caller_init if caller_init else ''}"
     use = f'import {{ {imported} }} from "../../lib/c{number}.js";\n{setup}{CALL}{callee}({given});\n'
-    return Rendered(Case(f"c{number}", {"use.js": use}), files, client)
+    path = _base_path([p for p in pieces if p.kind == "statement"], shape)
+    if path:
+        client["base_path"] = path
+    given = caller_url.strip('"`').replace("${ID}", "7")
+    instances = [{"kind": "instance", "module": module, "export": p.instance} for p in pieces if p.instance]
+    return Rendered(Case(f"c{number}", {"use.js": use}), files, (client, *instances), given, path is None)
 
 
 # ── Scanning ─────────────────────────────────────────────────────────────
@@ -621,7 +676,7 @@ class Trees:
         repo = self.write(numbers, name)
         request = {
             "repo": str(repo),
-            "clients": [*SHARED_CLIENTS, *[self.rendered[n].client for n in numbers]],
+            "clients": [*SHARED_CLIENTS, *[client for n in numbers for client in self.rendered[n].clients]],
             "heap_mb": HEAP_MB,
             "timeout_s": SCAN_TIMEOUT_S,
         }
@@ -672,6 +727,8 @@ class Verdict:
     # class -> what failed: the crash, the oracle's violation, or the lost requests
     failed: dict[str, str] = field(default_factory=dict)
     shown: str = ""
+    # The request goes to another URL than the row can name, since no ``base_path`` is right.
+    read_as_given: bool = False
 
 
 def _by_case(calls: Iterable[dict]) -> dict[str, list[dict]]:
@@ -685,25 +742,6 @@ def _by_case(calls: Iterable[dict]) -> dict[str, list[dict]]:
 
 def _rows(call: dict) -> list[Row]:
     return [Row((call["file"], call["line"]), call["method"], tuple(url["parts"])) for url in call["urls"]]
-
-
-def _narrowed(calls: Iterable[dict], requests: dict[str, list]) -> list[dict]:
-    """``calls`` with one variant per branch narrowed to those the run took: a URL chosen by a test that is not
-    decided lists each branch, by design."""
-    out = []
-    for call in calls:
-        parts = call["file"].split("/")
-        urls = call["urls"]
-        if parts[1] == "cases" and len(urls) > 1:
-            made = [url for _, url in requests[parts[2]]]
-            taken = [
-                variant
-                for variant, row in zip(urls, _rows(call), strict=True)
-                if variant.get("origin") != "conditional" or any(row.may_be(url) for url in made)
-            ]
-            call = {**call, "urls": taken or urls}
-        out.append(call)
-    return out
 
 
 def _path(parts: Sequence[dict]) -> list[dict]:
@@ -730,6 +768,10 @@ def _show(rendered: Rendered, requests: list, sides: Sequence[tuple[str, Scanned
     lines = [f"--- {name}\n{text}" for name, text in {**rendered.files, **rendered.case.files}.items()]
     truth = ", ".join(f"{method} {url}" for method, url in requests) or "none"
     lines.append(f"truth: {truth}{f' then {error}' if error else ''}\n")
+    if rendered.as_given:
+        lines.append(f"config: no base_path is right, so a row names {rendered.given}\n")
+    elif base_path := rendered.clients[0].get("base_path"):
+        lines.append(f"config: base_path = {base_path}\n")
     for label, scanned in sides:
         # A file that fails its analysis leaves the other files' rows; a failed scan leaves none.
         said = [f"  crashed: {scanned.crashed[number]}"] if number in scanned.crashed else []
@@ -770,7 +812,12 @@ def evaluate(
             key: [(method, url) for method, url in made if not url.startswith("/side/")]
             for key, made in ran["requests"].items()
         }
-        requests = {key: [(method, url.split("?")[0]) for method, url in each] for key, each in made.items()}
+        requests = {
+            f"c{number}": [
+                (method, item.given if item.as_given else url.split("?")[0]) for method, url in made[f"c{number}"]
+            ]
+            for number, item in enumerate(rendered)
+        }
         ran = {**ran, "requests": requests}
         sources = {"branch": source} | ({"main": base} if base else {})
         with ThreadPoolExecutor(len(sources)) as pool:
@@ -778,7 +825,7 @@ def evaluate(
         scanned = {label: scan.result() for label, scan in running.items()}
         head = scanned["branch"]
         together += head.together
-        head_paths = _narrowed(_paths(head.calls), requests)
+        head_paths = _paths(head.calls)
         result = judge(trees.table, head_paths, head.problems, ran)
         head_calls = _by_case(head_paths)
         base_calls = _by_case(_paths(scanned["main"].calls)) if base else {}
@@ -786,6 +833,9 @@ def evaluate(
             key = f"c{number}"
             error = result.errors.get(key, "")
             verdict = Verdict(not error, error)
+            verdict.read_as_given = rendered[number].as_given and any(
+                url.split("?")[0] != rendered[number].given for _, url in made[key]
+            )
             if number in head.crashed:
                 verdict.failed[CRASH] = head.crashed[number]
             elif not error:
@@ -804,74 +854,15 @@ def evaluate(
                 if lost:
                     said = any(p.is_diagnostic for p in head.problems if _owner(p.file) == number)
                     unknown = any(c["method"] == "UNKNOWN" for c in head_calls.get(key, []))
-                    verdict.failed[LOST] = "UNKNOWN" if unknown else "diagnostic" if said else "nothing"
+                    detail = "UNKNOWN" if unknown else "diagnostic" if said else "nothing"
+                    if unknown and sum(BY_NAME[n].rewrites for n in chunk[number].pieces) >= 2:
+                        detail = ACCEPTED
+                    verdict.failed[LOST] = detail
             if verdict.failed:
                 sides = [("main", scanned["main"]), ("branch", head)] if base else [("branch", head)]
                 verdict.shown = _show(rendered[number], made[key], sides, number, error)
             verdicts.append(verdict)
     return verdicts, together
-
-
-# Pieces that write what docs/configuration.md says is not read, each with the failure that reading it that way gives.
-_UNREAD_PATH = (
-    FALSE_URL,
-    "no path is read where the client's path starts with a value the analyzer cannot read "
-    "(`import.meta.env.VITE_API + url`), and the rows stay as the callers write them",
-)
-_HELPER_METHOD = (
-    FALSE_METHOD,
-    "callers are still read with the method they pass where a helper that is not a configured client requests",
-)
-DOCUMENTED = {
-    "meta-env-base": _UNREAD_PATH,
-    "trim-slash": (
-        FALSE_METHOD,
-        "callers are still read with the method they pass where a new init goes with a URL that cannot be traced to "
-        "the client's URL parameter",
-    ),
-    **dict.fromkeys(
-        ("send-helper", "send-imported", "axios-instance", "axios-request", "axios-by-method"), _HELPER_METHOD
-    ),
-}
-
-
-def beyond_limits(
-    failing: Sequence[tuple[Program, Verdict]],
-    toolchain: ts_bridge.Toolchain,
-    source: Path,
-    base: Path | None = None,
-    *,
-    work: Path,
-) -> tuple[list[tuple[Program, Verdict]], int]:
-    """``failing`` without what a documented limit explains, and how many programs one does.
-
-    A ``FALSE`` that goes away without a limit's pieces is that limit's. One that stays is held by the program
-    without them, so that shrinking does not come back to the limit and hide the other defect. That program may
-    fail in another way that is a limit of its own, so it is asked again."""
-    out: list[tuple[Program, Verdict]] = []
-    pending = list(failing)
-    documented = 0
-    while pending:
-        limited = []
-        for program, verdict in pending:
-            kept = tuple(n for n in program.pieces if DOCUMENTED.get(n, ("",))[0] != verdict.failed.get(FALSE))
-            if kept == program.pieces:
-                out.append((program, verdict))
-                continue
-            other = {kind: detail for kind, detail in verdict.failed.items() if kind != FALSE}
-            if other:
-                out.append((program, replace(verdict, failed=other)))
-            limited.append(Program(kept, program.caller))
-        reduced = list(dict.fromkeys(limited))
-        verdicts = dict(zip(reduced, evaluate(reduced, toolchain, source, base, work=work)[0], strict=True))
-        pending = []
-        for program in limited:
-            false = verdicts[program].failed.get(FALSE)
-            if false:
-                pending.append((program, replace(verdicts[program], failed={FALSE: false})))
-            else:
-                documented += 1
-    return out, documented
 
 
 @dataclass(frozen=True)

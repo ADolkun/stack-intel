@@ -7,7 +7,8 @@ Each program of ``tests/combinations.py`` fails as ``CRASH``, ``FALSE`` or, with
 with its sources. The report counts each class and prints each failing program shrunk to the fewest statements that
 still fail. It runs in the project's environment, after ``uv run stack-intel setup``.
 
-Exit status: 1 when a program fails, outside a documented limit, 2 when the run itself could not be made, 0 otherwise.
+Exit status: 1 when a program fails, other than as the accepted limit of ``LOST``, 2 when the run itself could not be
+made, 0 otherwise.
 """
 
 from __future__ import annotations
@@ -63,8 +64,6 @@ def main() -> int:
         programs = combined.generate(args.seed, args.count)
         verdicts, together = combined.evaluate(programs, toolchain, source, base, work=work)
         failing = [(p, v) for p, v in zip(programs, verdicts, strict=True) if v.failed]
-        failing, documented = combined.beyond_limits(failing, toolchain, source, base, work=work)
-
         stopped = sum(not v.runs for v in verdicts)
         print(f"seed {args.seed}: {len(programs)} programs, {stopped} that the runtime does not finish")
         counts = Counter(kind for _, v in failing for kind in v.failed)
@@ -75,7 +74,8 @@ def main() -> int:
                 continue
             detail = ", ".join(f"{d}: {n}" for (k, d), n in sorted(ways.items()) if k == kind)
             print(f"{kind}: {counts[kind]}" + (f" ({detail})" if detail else ""))
-        print(f"{documented} more give a false row that a documented limit explains")
+        as_given = sum(v.read_as_given for v in verdicts)
+        print(f"{as_given} programs are read as given, since no base_path is right for them")
         for group in together:
             print(f"fails a scan only together: {group}")
 
@@ -84,7 +84,8 @@ def main() -> int:
                 plural = "s" if failure.count != 1 else ""
                 print(f"\n== {failure.kind} ({failure.detail}), {failure.count} program{plural}: {failure.program}")
                 print(failure.shown)
-    return 1 if failing or together else 0
+    refused = any(way != (combined.LOST, combined.ACCEPTED) for _, v in failing for way in v.failed.items())
+    return 1 if refused or together else 0
 
 
 if __name__ == "__main__":
