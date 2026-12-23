@@ -74,7 +74,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from stack_intel.process_group import end_group
+from stack_intel.process_group import KILL_S, end_group
 
 if TYPE_CHECKING:
     from stack_intel.config import Config
@@ -219,12 +219,17 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
         _end_group(child)
         os._exit(0)
 
+    # CPython runs a handler between bytecodes: a signal that lands just before `select`'s system call would have
+    # `forward` run only once that wait ends by itself. The C handler writes to `wake` at once, which ends it.
+    woken, wake = os.pipe()
+    os.set_blocking(wake, False)
+    signal.set_wakeup_fd(wake)
     for sig in _FORWARDED:
         signal.signal(sig, forward)
     # The pipe reads as closed once the child has exited.
-    ready, _, _ = select.select([done], [], [], seconds)
+    ready, _, _ = select.select([done, woken], [], [], seconds)
     os.close(done)
-    if ready:
+    if done in ready:
         os.waitpid(child, 0)
     else:
         _end_group(child)
@@ -242,10 +247,12 @@ def _end_with_parent(lifeline: int) -> None:
 def _end_group(group: int) -> None:
     """SIGTERM lets git remove its lock files; SIGKILL then ends whatever ignored it."""
     end_group(group, GRACE_S)
-    try:
-        os.waitpid(group, 0)
-    except ChildProcessError:
-        pass
+    # A child the kill has not ended (stuck in I/O) is not waited for past this: this process has a limit to keep,
+    # and its exit closes the child's lifeline.
+    deadline = time.monotonic() + KILL_S
+    with suppress(ChildProcessError):
+        while os.waitpid(group, os.WNOHANG) == (0, 0) and time.monotonic() < deadline:
+            time.sleep(0.001)
 
 
 @contextmanager

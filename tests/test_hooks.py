@@ -683,6 +683,48 @@ def test_a_run_waits_its_events_limit_then_gives_its_group_the_grace(event: str)
     assert json.loads(proc.stdout) == [hooks.GIVE_UP_S[event], hooks.GRACE_S]
 
 
+# CPython runs a signal handler only between bytecodes: a signal that lands after its last check and before
+# `select`'s system call leaves that wait to end by itself. Two calls made from C, with no bytecode between, put
+# the signal there; `os.kill` would not do, as it runs the handler before it returns.
+@pytest.mark.skipif(os.name == "nt", reason="process groups")
+@pytest.mark.parametrize("sig", ["SIGTERM", "SIGHUP", "SIGINT"])
+def test_a_signal_that_lands_as_the_wait_begins_ends_the_run(sig: str) -> None:
+    script = (
+        "import functools, operator, os, select, signal, time\n"
+        "from stack_intel import cli, hooks\n"
+        "wait = select.select\n"
+        "def signalled(*args):\n"
+        f"    calls = [functools.partial(os.killpg, os.getpgrp(), signal.{sig}), functools.partial(wait, *args)]\n"
+        "    return list(map(operator.call, calls))[1]\n"
+        "select.select = signalled\n"
+        "hooks.GIVE_UP_S['session-start'] = 600\n"
+        "hooks._serve = lambda *a, **k: time.sleep(600)\n"
+        "cli.main(['hook', 'session-start'])\n"
+    )
+    # The run and its limit last 600 s: returning at all is the signal ending it. The run has a process group of
+    # its own, so the signal reaches nothing else.
+    proc = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, timeout=BUDGET_S, check=False, start_new_session=True
+    )
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups")
+def test_a_run_does_not_wait_without_end_for_a_child_its_kill_did_not_end() -> None:
+    script = (
+        "import select, time\n"
+        "from stack_intel import cli, hooks\n"
+        "select.select = lambda *args: ([], [], [])\n"
+        "hooks.end_group = lambda *args: None\n"
+        "hooks.GIVE_UP_S['session-start'] = 600\n"
+        "hooks._serve = lambda *a, **k: time.sleep(600)\n"
+        "cli.main(['hook', 'session-start'])\n"
+    )
+    # The child sleeps 600 s and holds the output; the run's own end closes its lifeline, which ends it.
+    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, timeout=BUDGET_S, check=False)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
+
+
 def _status(repo: Path) -> str:
     return _git(repo, "status", "--porcelain", "--ignored")
 
