@@ -2991,7 +2991,9 @@ def _asked(problems) -> dict[str, str]:
         client = problem.message.split(": ")[1]
         assert client not in found
         if problem.message.endswith(f"{NONE_FITS} (base_path_missing)"):
-            assert "puts different paths before its URL, so no one base_path fits" in problem.message
+            assert (
+                "puts different paths before its URL, so no one base_path fits all of its requests" in problem.message
+            )
             found[client] = "differ"
             continue
         assert problem.message.endswith(f", {OR_STRIPPED}")

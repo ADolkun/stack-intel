@@ -134,8 +134,8 @@ def _unresolved_message(rel: str, item: dict, why: str, reason: str) -> str:
     if reason == "base_path_missing" and item.get("paths_differ"):
         return (
             f"{where}: {item.get('client')}: the client puts different paths before its URL, so no one base_path "
-            "fits, and its calls are listed without them: give each path a client of its own, or set "
-            f'`base_path = ""` to have the calls read as given ({reason})'
+            "fits all of its requests, and its calls are listed without them: give each path a client of its own, "
+            f'or set `base_path = ""` to have the calls read as given ({reason})'
         )
     if reason == "base_path_missing":
         value = item.get("base_path")
