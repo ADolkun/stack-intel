@@ -316,8 +316,8 @@ class RoutesAnalyzer {
     this.clientModules = new Set(); // the file names of the configured clients' modules
     this.builderByDecl = new Map(); // declaration node -> exported builder name
     this.clientNames = new Set();
-    this.fetchNames = new Set(); // keys of what may hold `fetch`, see heldFetchNames
-    this.takers = new Map(); // a key of heldFetchNames -> the keys given what it holds
+    this.fetchNames = new Map(); // name -> the nameKeys under it that may hold `fetch`, see heldFetchNames
+    this.takers = new Map(); // name -> [from, to] ends where `to` takes what `from`, of that name, holds
     this.replacedInput = null; // replacementInput(), found on first use
     this.fetchAnswers = new Map(); // expression -> fetchIn
     this.returnTests = new Map(); // return value -> testsAbove it in its function
@@ -2486,10 +2486,10 @@ class RoutesAnalyzer {
     return key;
   }
 
-  // Whether what the callee name `node` denotes may hold `fetch`, by heldFetchNames.
+  // Whether what the callee or member name `node` denotes may hold `fetch`, by heldFetchNames.
   mayHoldFetch(node) {
-    if (this.fetchNames.size === 0) return false;
-    return this.fetchNames.has(this.ts.isIdentifier(node) && !this.isMemberAccess(node) ? this.nameKey(node) : node.text);
+    const keys = this.fetchNames.get(node.text);
+    return Boolean(keys) && keys.has(this.ts.isIdentifier(node) && !this.isMemberAccess(node) ? this.nameKey(node) : node.text);
   }
 
   // One walk of a file: its calls, whether it has module syntax or declares a `require`, its aliases of `require`, its
@@ -3020,7 +3020,7 @@ class RoutesAnalyzer {
       if (!name) return null;
       if (name.text === "fetch" && (await this.isGlobalObject(e.expression))) return IS_FETCH;
       // Only a name heldFetchNames met is asked about, so that other member calls cost nothing.
-      if (this.fetchNames.has(name.text)) d = await this.memberDecl(e.expression, name.text, name);
+      if (this.mayHoldFetch(name)) d = await this.memberDecl(e.expression, name.text, name);
     } else if (ts.isIdentifier(e)) {
       if (e.text === "fetch" && (await this.isUnshadowed(e))) return IS_FETCH;
       // A name destructured from `require()` is an alias that may resolve to nothing: its own declaration says.
@@ -3363,29 +3363,49 @@ class RoutesAnalyzer {
   }
 
   // What may hold `fetch`, by syntax alone, so only a call of it is asked about: what a declaration takes from what
-  // holds it, and what that is renamed to. A variable is kept by the scope that declares it (nameKey), a member by its
-  // text, since its object is not known without the checker. Empty without a configured `fetch`.
+  // holds it, and what that is renamed to. An end of a link is the identifier of a variable, kept by the scope that
+  // declares it (nameKey), or the text of a member, whose object is not known without the checker. Empty without a
+  // configured `fetch`.
   async heldFetchNames() {
-    const held = new Set();
+    const held = new Map();
     if (!this.globalClients.has("fetch")) return held;
-    held.add("fetch");
     this.renameEdges ??= await this.collectRenameEdges();
-    for (const { wrapper, ends } of this.renameEdges) {
-      if (wrapper) continue;
-      const [from, to] = ends.map((end) => (typeof end === "string" ? end : this.nameKey(end)));
-      this.addTaker(from, to);
-    }
-    // A set being walked also gives what is added to it.
-    for (const key of held) for (const to of this.takers.get(key) || []) held.add(to);
+    for (const { wrapper, ends } of this.renameEdges) if (!wrapper) this.addTaker(...ends);
+    const keyOf = (end) => (typeof end === "string" ? end : this.nameKey(end));
+    // A variable's scope is looked for only once its name is reached: most names never are.
+    const byName = new Map(); // name -> key -> the ends that take from it
+    const takersOf = (name, key) => {
+      let keys = byName.get(name);
+      if (!keys) {
+        byName.set(name, (keys = new Map()));
+        for (const [from, to] of this.takers.get(name) || []) {
+          const taken = keyOf(from);
+          if (!keys.has(taken)) keys.set(taken, []);
+          keys.get(taken).push(to);
+        }
+      }
+      return keys.get(key) || [];
+    };
+    const queue = [];
+    const hold = (name, key) => {
+      if (!held.has(name)) held.set(name, new Set());
+      if (held.get(name).has(key)) return;
+      held.get(name).add(key);
+      queue.push([name, key]);
+    };
+    hold("fetch", "fetch");
+    // The queue being walked also gives what is added to it.
+    for (const [name, key] of queue) for (const to of takersOf(name, key)) hold(to.text ?? to, keyOf(to));
     return held;
   }
 
   addTaker(from, to) {
-    if (!this.takers.has(from)) this.takers.set(from, []);
-    this.takers.get(from).push(to);
+    const name = from.text ?? from;
+    if (!this.takers.has(name)) this.takers.set(name, []);
+    this.takers.get(name).push([from, to]);
   }
 
-  // [to, from] keys of heldFetchNames where `node` lets `to` hold what `from` holds other than by a rename: one pair for
+  // [to, from] ends (heldFetchNames) where `node` lets `to` hold what `from` holds other than by a rename: one pair for
   // each name or member fetchIn would read it from.
   heldAs(node, sf) {
     const ts = this.ts;
@@ -3393,13 +3413,13 @@ class RoutesAnalyzer {
     // `import send = N.send`
     if (ts.isImportEqualsDeclaration(node) && !ts.isExternalModuleReference(node.moduleReference)) {
       const { right } = node.moduleReference;
-      return [[this.nameKey(node.name), right ? right.text : this.nameKey(node.moduleReference)]];
+      return [[node.name, right ? right.text : node.moduleReference]];
     }
     const pairs = [];
     // `constructor(private f) {}` declares the member `f`, which holds what the parameter is given.
-    if (ts.isParameter(node) && ts.isIdentifier(node.name) && isParameterProperty(ts, node)) pairs.push([node.name.text, this.nameKey(node.name)]);
+    if (ts.isParameter(node) && ts.isIdentifier(node.name) && isParameterProperty(ts, node)) pairs.push([node.name.text, node.name]);
     // Of `{ default: d } = x` the rename edge takes only a module's default.
-    if (ts.isBindingElement(node) && ts.isIdentifier(node.name) && node.propertyName?.text === "default") pairs.push([this.nameKey(node.name), "default"]);
+    if (ts.isBindingElement(node) && ts.isIdentifier(node.name) && node.propertyName?.text === "default") pairs.push([node.name, "default"]);
     const written = this.givenAt(node);
     if (!written?.[1]) return pairs;
     const [name, value] = written;
@@ -3409,8 +3429,8 @@ class RoutesAnalyzer {
       to = [this.defaultKey(sf.fileName), ...(node.isExportEquals ? [this.wholeKey(sf.fileName)] : [])];
     } else {
       const variable = name && ts.isIdentifier(name) && !(ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node) || ts.isShorthandPropertyAssignment(node) || this.isMemberAccess(name));
-      const key = variable ? this.nameKey(name) : name && memberNameText(ts, name);
-      to = typeof key === "string" || variable ? [key] : [];
+      const end = variable ? name : name && memberNameText(ts, name);
+      to = variable || typeof end === "string" ? [end] : [];
     }
     if (to.length === 0) return pairs;
     // Walked with a stack: a generated `a || b || …` nests as deep as it is long, and this runs in the walk for renames.
@@ -3419,7 +3439,7 @@ class RoutesAnalyzer {
       // Of `a = b`, `a, b` and `a && b` fetchIn reads only `b`.
       const e = assignedValue(ts, left.pop());
       let from = null;
-      if (ts.isIdentifier(e)) from = this.nameKey(e);
+      if (ts.isIdentifier(e)) from = e;
       else if (ts.isPropertyAccessExpression(e)) from = e.name.text;
       // Of an element access fetchIn follows only a key that is written.
       else if (ts.isElementAccessExpression(e)) from = this.memberNameNode(e)?.text ?? null;
