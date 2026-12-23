@@ -3286,6 +3286,12 @@ class RoutesAnalyzer {
       }
       return copied;
     }
+    // `withToken(init)`: a helper of the program, every return of it.
+    if (ts.isCallExpression(e)) {
+      const returns = (await this.helperOf(e))?.returns ?? [];
+      for (const value of returns) if (!(await this.isCallersInit(value, met))) return false;
+      return returns.length > 0;
+    }
     const place = await this.argumentPlace(e);
     if (!place) {
       const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;

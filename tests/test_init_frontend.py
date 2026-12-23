@@ -1460,6 +1460,10 @@ PASSING_REPLACEMENTS = {
     "applied-list": "window.fetch = function (input, init) {\n  return orig.apply(this, [input, init]);\n};",
     "request": "window.fetch = (input, init) => orig(new Request(input, init));",
     "helper": "const send = (to, options) => orig(to, options);\nwindow.fetch = (input, init) => send(input, init);",
+    "init-from-a-helper": (
+        'const tagged = (options) => ({ ...options, headers: { a: "1" } });\n'
+        "window.fetch = (input, init) => orig(input, tagged(init));"
+    ),
     "inner-function": "window.fetch = (input, init) => {\n  const go = (to) => orig(to, init);\n  return go(input);\n};",
 }
 _PUT = '{ ...init, method: "PUT" }'
@@ -1502,6 +1506,15 @@ CHANGING_REPLACEMENTS = {
     "helper-given-another": (
         f"const send = (to, options) => orig(to, options);\nwindow.fetch = (input, init) => send(input, {_PUT});"
     ),
+    "helper-returns-another": (
+        'const forced = (options) => ({ ...options, method: "PUT" });\n'
+        "window.fetch = (input, init) => orig(input, forced(init));"
+    ),
+    "helper-writes-what-it-returns": (
+        'const forced = (options) => {\n  options.method = "PUT";\n  return options;\n};\n'
+        "window.fetch = (input, init) => orig(input, forced(init));"
+    ),
+    "init-from-a-package": 'import { sign } from "signer";\nwindow.fetch = (input, init) => orig(input, sign(init));',
     "helper-given-none": "const send = (to, options) => orig(to, options);\nwindow.fetch = (input, init) => send(input);",
     "url-prefixed": 'window.fetch = (input, init) => orig("/proxy" + input, init);',
     "url-rewritten": 'window.fetch = (input, init) => orig(input.replace("/a", "/b"), init);',
