@@ -3809,9 +3809,19 @@ class RoutesAnalyzer {
     const spec = await this.packageClientOf(callee.expression);
     if (!spec || spec.package !== "axios") return null;
     const [options] = e.arguments;
-    const literal = options && unwrap(ts, options);
-    const based = Boolean(literal) && !(ts.isObjectLiteralExpression(literal) && literal.properties.every((p) => !ts.isSpreadAssignment(p) && nameText(ts, p.name) !== null && nameText(ts, p.name) !== "baseURL"));
-    return { spec, object: this.calleeName(callee.expression), based };
+    return { spec, object: this.calleeName(callee.expression), based: Boolean(options) && (await this.maySetBaseUrl(options)) };
+  }
+
+  // Whether the options `expr` of a new instance may give it a baseURL. An empty one, like none, is no base.
+  async maySetBaseUrl(expr) {
+    const ts = this.ts;
+    const options = await this.constValue(expr);
+    if (this.givesNothing(options)) return false;
+    if (!ts.isObjectLiteralExpression(options) || (await this.writeOf(expr, "baseURL"))) return true;
+    return !options.properties.every((p) => {
+      const key = ts.isSpreadAssignment(p) ? null : nameText(ts, p.name);
+      return key !== null && (key !== "baseURL" || (ts.isPropertyAssignment(p) && this.givesNothing(p.initializer)));
+    });
   }
 
   // The request member an access of an instance names: a verb or `request`, UNREAD_MEMBER where its key cannot be
