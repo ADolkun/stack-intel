@@ -146,7 +146,7 @@ BUILT_CLIENTS = {
     "passLater": "  let options;\n  options = { method: init?.method };\n  return fetch(url, options);",
     "putLaterNew": '  let options = { headers: {} };\n  options = { method: "PUT" };\n  return fetch(url, options);',
     # A spread that gives the caller's method back, or only sometimes.
-    "passSpreadAnd": '  return fetch(url, { ...(init?.method && { method: init.method }), headers: init?.headers });',
+    "passSpreadAnd": "  return fetch(url, { ...(init?.method && { method: init.method }), headers: init?.headers });",
     "passSpreadChosen": (
         "  const { method } = init || {};\n  return fetch(url, { headers: {}, ...(method ? { method } : {}) });"
     ),
@@ -158,6 +158,40 @@ BUILT_CLIENTS = {
     ),
     "dropSpread": "  return fetch(url, { ...(globalThis.unset ? { method: init?.method } : {}) });",
     "bodySpread": '  return fetch(url, { ...init, ...(init?.body && { method: "POST" }) });',
+    # A method chosen by the body, or by the method itself.
+    "bodyOr": '  return fetch(url, { ...init, method: init?.method || (init?.body ? "POST" : "GET") });',
+    "bodyRestOr": (
+        "  const { body, ...rest } = init || {};\n"
+        '  return fetch(url, { method: body ? "POST" : "GET", ...rest, body });'
+    ),
+    "bodyFilled": '  init = init || {};\n  if (init.body) init.method = init.method || "POST";\n  return fetch(url, init);',
+    "bodyFilledShort": '  init = init || {};\n  if (init.body) init.method ||= "POST";\n  return fetch(url, init);',
+    "lowered": '  return fetch(url, { ...init, method: (init?.method || "get").toLowerCase() });',
+    "testedIf": (
+        '  if (init?.method === "POST") return fetch(url, { method: "POST", body: init.body });\n'
+        "  return fetch(url, init);"
+    ),
+    "testedNot": (
+        '  if (init?.method !== "DELETE") return fetch(url, init);\n  return fetch(url, { method: "DELETE" });'
+    ),
+    "testedSwitch": (
+        '  switch (init?.method) {\n    case "POST":\n      return fetch(url, { method: "POST", body: init.body });\n'
+        '    case "PUT":\n    case "PATCH":\n      return fetch(url, { ...init });\n'
+        "    default:\n      return fetch(url, init);\n  }"
+    ),
+    "testedMethod": (
+        '  const method = (init?.method || "GET").toUpperCase();\n'
+        '  if (method === "GET") return fetch(url, { headers: init?.headers });\n  return fetch(url, { ...init, method });'
+    ),
+    "testedList": (
+        '  if (["POST", "PUT"].includes(init?.method)) return fetch(url, { ...init, method: init.method });\n'
+        '  return fetch(url, { method: init?.method ?? "GET" });'
+    ),
+    "testedBoth": (
+        '  if (init?.method && init.method.toUpperCase() !== "GET") return fetch(url, { ...init, headers: {} });\n'
+        "  return fetch(url, { headers: init?.headers });"
+    ),
+    "testedForced": '  if (init?.method === "DELETE") return fetch(url, { method: "PUT" });\n  return fetch(url, init);',
     "getVerb": "  return http.get(url);",
     "unlessGiven": "  if (!init) return fetch(url);\n  return fetch(url, init);",
     # `arguments` handed on.
@@ -986,6 +1020,7 @@ UNCHANGED = {
             "passSpreadChosen",
             "passSpreadOver",
             "passSpreadNested",
+            "lowered",
             "fillEither",
             "fillIf",
             "probeCopy",
@@ -1052,6 +1087,12 @@ UNCHANGED |= {*product(("optPass", "optProbe"), ("method", "none", "body"))}
 UNCHANGED |= {("optSame", "body"), ("optNormal", "body"), ("optDrop", "none"), ("optDrop", "body")}
 UNCHANGED |= {("optBody", "method"), ("optBody", "none"), ("http", "method"), ("http", "none")}
 UNCHANGED |= {("verbKept", "method"), ("verbKept", "none")}
+UNCHANGED |= {*product(("bodyOr", "bodyRestOr", "bodyFilled", "bodyFilledShort"), ("headers", "method", "none"))}
+UNCHANGED |= {
+    *product(("testedIf", "testedNot", "testedSwitch", "testedMethod", "testedList"), ("headers", "method", "none"))
+}
+UNCHANGED |= {*product(("testedBoth",), ("headers", "method", "none"))}
+UNCHANGED |= {*product(("testedForced",), ("headers", "none"))}
 CLIENT_CALLS = _client_calls()
 
 # `api.js` exports the client in a way that loading it may not leave in place.
@@ -1900,7 +1941,10 @@ process.stdin.on("end", async () => {
   const errors = {};
   let made;
   const stub = async (url, init) => {
-    made.push([init?.method ?? "GET", String(url)]);
+    // As `fetch` normalises a method.
+    const method = String(init?.method ?? "GET");
+    const upper = method.toUpperCase();
+    made.push([["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"].includes(upper) ? upper : method, String(url)]);
     return { json: async () => ({}) };
   };
   for (const [id, file] of JSON.parse(input)) {

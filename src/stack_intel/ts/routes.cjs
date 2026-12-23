@@ -2290,27 +2290,27 @@ class RoutesAnalyzer {
     const a = c && c.parent;
     if (!a || !ts.isBinaryExpression(a) || a.left !== c.node) return filled(null);
     const op = a.operatorToken.kind;
-    if (op === K.BarBarEqualsToken || op === K.QuestionQuestionEqualsToken) return filled(a.right);
-    if (op !== K.EqualsToken) return filled(null);
-    const right = unwrap(ts, a.right);
-    const isSameMember = (e) => unwrap(ts, e).getText() === at.getText();
-    if (ts.isCallExpression(right)) {
-      const bind = unwrap(ts, right.expression);
-      if (ts.isPropertyAccessExpression(bind) && this.calleeName(bind).text === "bind" && isSameMember(bind.expression)) return filled(a.right);
-    }
-    const orElse = ts.isBinaryExpression(right) && [K.BarBarToken, K.QuestionQuestionToken].includes(right.operatorToken.kind);
-    if (orElse && isSameMember(right.left)) return filled(right.right);
-    const statement = ts.isBlock(a.parent.parent) && a.parent.parent.statements.length === 1 ? a.parent.parent : a.parent;
-    if (!ts.isIfStatement(statement.parent) || statement.parent.thenStatement !== statement) return filled(null);
     const conjuncts = (condition) => {
       const e = unwrap(ts, condition);
       if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.AmpersandAmpersandToken) return [...conjuncts(e.left), ...conjuncts(e.right)];
       return [e];
     };
-    const asked = conjuncts(statement.parent.expression);
+    const statement = ts.isBlock(a.parent.parent) && a.parent.parent.statements.length === 1 ? a.parent.parent : a.parent;
+    const asked = ts.isIfStatement(statement.parent) && statement.parent.thenStatement === statement ? conjuncts(statement.parent.expression) : [];
+    const sibling = (e) => ts.isPropertyAccessExpression(e) && at.expression && e.expression.getText() === at.expression.getText() && e.getText() !== at.getText();
+    const needs = asked.filter(sibling).map((e) => e.name.text);
+    if (op === K.BarBarEqualsToken || op === K.QuestionQuestionEqualsToken) return filled(a.right, needs);
+    if (op !== K.EqualsToken) return filled(null);
+    const right = unwrap(ts, a.right);
+    const isSameMember = (e) => unwrap(ts, e).getText() === at.getText();
+    if (ts.isCallExpression(right)) {
+      const bind = unwrap(ts, right.expression);
+      if (ts.isPropertyAccessExpression(bind) && this.calleeName(bind).text === "bind" && isSameMember(bind.expression)) return filled(a.right, needs);
+    }
+    const orElse = ts.isBinaryExpression(right) && [K.BarBarToken, K.QuestionQuestionToken].includes(right.operatorToken.kind);
+    if (orElse && isSameMember(right.left)) return filled(right.right, needs);
     const fill = asked.some((e) => ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken && isSameMember(e.operand));
-    const sibling = (e) => ts.isPropertyAccessExpression(e) && at.expression && e.expression.getText() === at.expression.getText();
-    return filled(fill ? a.right : null, asked.filter(sibling).map((e) => e.name.text));
+    return filled(fill ? a.right : null, needs);
   }
 
   // The members one of OBJECT_WRITERS writes on its first argument.
@@ -3406,7 +3406,9 @@ class RoutesAnalyzer {
       }
       // `mayLack`: a branch names no method, so the init may not either.
       const mayLack = found.some((f) => f.source === "default" || f.mayLack);
-      return found.every((f) => f.source === found[0].source) ? found[0] : { method: found[0].method, source: "init", mayLack };
+      const spelled = found.every((f) => f.spelled === found[0].spelled) ? found[0].spelled : null;
+      if (found.every((f) => f.source === found[0].source)) return { ...found[0], spelled };
+      return { method: found[0].method, source: "init", mayLack };
     }
     if (ts.isIdentifier(bare)) {
       const decl = (await this.declsOf(bare))[0];
@@ -3437,8 +3439,9 @@ class RoutesAnalyzer {
     }
     if (texts.size !== 1) return why(`method \`${truncate(prop.value.getText(), 60)}\` has several values`);
     const value = [...texts][0];
+    const spelled = new Set(variants.map((parts) => parts[0].text));
     if (!HTTP_METHODS.has(value)) return why(`method ${JSON.stringify(value)} is not an HTTP method`);
-    return { method: value, source: "init" };
+    return { method: value, source: "init", spelled: spelled.size === 1 ? [...spelled][0] : null };
   }
 
   // What a caller's init says of its method, for what a client does to it: whether it gives an init (`given`),
@@ -3446,9 +3449,15 @@ class RoutesAnalyzer {
   async callerOf(initExpr, env, found) {
     const bare = initExpr && unwrap(this.ts, initExpr);
     const given = Boolean(bare) && !(this.ts.isIdentifier(bare) && bare.text === "undefined");
+    const has = found.source !== "default" && !found.mayLack;
+    let spelled = null;
+    if (has) spelled = found.spelled ?? null;
+    else if (!found.mayLack) spelled = undefined;
     return {
       given,
-      has: found.source !== "default" && !found.mayLack,
+      has,
+      // As the caller writes it: undefined where it names none, null where that is not known.
+      spelled,
       stated: found.method,
       lacks: (name) => this.lacksMember(given ? initExpr : null, env, name),
     };
@@ -3476,6 +3485,7 @@ class RoutesAnalyzer {
         if (set.absent && caller.given) continue;
         if (set.fill && caller.has) continue;
         if (await this.memberWrites.neverFills(set, uses.holders, caller.lacks)) continue;
+        if (set.tests && (await this.ruledOut(set.tests, uses.property, caller.spelled))) continue;
         // Dropping the caller's method sends what the client sends when it is given none.
         if ((set.dropped ? spec.defaultMethod : set.value) !== caller.stated) return set;
       }
@@ -3749,6 +3759,7 @@ class RoutesAnalyzer {
   async reachedWhen(node, fn, k, property) {
     const ts = this.ts;
     const conditions = [];
+    const switches = [];
     for (let p = node; p !== fn && p.parent; p = p.parent) {
       const up = p.parent;
       if (ts.isIfStatement(up) && p !== up.expression) conditions.push([up.expression, p === up.thenStatement]);
@@ -3758,16 +3769,110 @@ class RoutesAnalyzer {
           if (before === p) break;
           if (ts.isIfStatement(before) && !before.elseStatement && this.leaves(before.thenStatement)) conditions.push([before.expression, false]);
         }
+      } else if (ts.isCaseOrDefaultClause(up)) switches.push(this.clauseTest(up, k));
+    }
+    const out = await this.givenWhen(conditions, k, property);
+    out.tests.push(...switches);
+    return out;
+  }
+
+  // What the value a `switch` is on must be for `clause` to run: one of its own labels or of those that run on into it
+  // (`holds`), or, for the `default`, none of the other labels.
+  clauseTest(clause, k) {
+    const ts = this.ts;
+    const { clauses } = clause.parent;
+    const ends = (statement) => ts.isBreakStatement(statement) || this.leaves(statement) || (ts.isBlock(statement) && statement.statements.some(ends));
+    const reached = [clause];
+    for (let i = clauses.indexOf(clause) - 1; i >= 0 && !clauses[i].statements.some(ends); i -= 1) reached.push(clauses[i]);
+    const holds = !reached.some((c) => ts.isDefaultClause(c));
+    const labels = (holds ? reached : clauses.filter((c) => ts.isCaseClause(c) && !reached.includes(c))).map((c) => unwrap(ts, c.expression));
+    return { on: clause.parent.parent.expression, labels: labels.every((l) => ts.isStringLiteralLike(l)) ? labels.map((l) => l.text) : null, holds, k };
+  }
+
+  // The caller's method as `expr` gives it for a caller that spells it `spelled` (undefined: it names none): that text,
+  // undefined where `expr` then gives none, or null where `expr` is not known to be read from the method.
+  async methodSeen(expr, k, property, spelled, depth = 0) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    if (depth > MAX_COPY_HOPS) return null;
+    const e = unwrap(ts, expr);
+    const seen = (x) => this.methodSeen(x, k, property, spelled, depth + 1);
+    const given = await this.givenMethod(e, k, property);
+    if (given !== undefined) return spelled === undefined && given ? seen(given) : spelled;
+    if (ts.isStringLiteralLike(e)) return e.text;
+    if (ts.isBinaryExpression(e) && [K.BarBarToken, K.QuestionQuestionToken].includes(e.operatorToken.kind)) {
+      const left = await seen(e.left);
+      return left === null || left ? left : seen(e.right);
+    }
+    if (ts.isIdentifier(e)) {
+      const d = (await this.declsOf(e))[0];
+      return d && this.isConstDeclaration(d) && ts.isIdentifier(d.name) && d.initializer ? seen(d.initializer) : null;
+    }
+    const callee = ts.isCallExpression(e) && e.arguments.length === 0 ? unwrap(ts, e.expression) : null;
+    if (!callee || !ts.isPropertyAccessExpression(callee) || !["toUpperCase", "toLowerCase"].includes(callee.name.text)) return null;
+    const value = await seen(callee.expression);
+    if (value === undefined) return callee.questionDotToken ? undefined : null;
+    return value === null ? null : value[callee.name.text]();
+  }
+
+  // Whether `condition` holds for a caller that spells its method `spelled`; null where that does not decide it.
+  async decides(condition, k, property, spelled) {
+    const ts = this.ts;
+    const K = ts.SyntaxKind;
+    const e = unwrap(ts, condition);
+    const holds = (x) => this.decides(x, k, property, spelled);
+    if (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) {
+      const inner = await holds(e.operand);
+      return inner === null ? null : !inner;
+    }
+    const callee = ts.isCallExpression(e) ? unwrap(ts, e.expression) : null;
+    if (callee && e.arguments.length === 1 && ts.isPropertyAccessExpression(callee) && callee.name.text === "includes") {
+      const list = unwrap(ts, callee.expression);
+      const held = ts.isIdentifier(list) ? await this.heldValue(list) : list;
+      const array = held && unwrap(ts, held);
+      if (!array || !ts.isArrayLiteralExpression(array) || !array.elements.every((x) => ts.isStringLiteralLike(x))) return null;
+      const value = await this.methodSeen(e.arguments[0], k, property, spelled);
+      return value === null ? null : array.elements.some((x) => x.text === value);
+    }
+    const op = ts.isBinaryExpression(e) ? e.operatorToken.kind : null;
+    if (op === K.AmpersandAmpersandToken || op === K.BarBarToken) {
+      const sides = [await holds(e.left), await holds(e.right)];
+      // `&&` fails on either side and `||` holds on either.
+      const decisive = op === K.BarBarToken;
+      if (sides.includes(decisive)) return decisive;
+      return sides.includes(null) ? null : !decisive;
+    }
+    const equal = op === K.EqualsEqualsEqualsToken || op === K.EqualsEqualsToken;
+    if (!equal && op !== K.ExclamationEqualsEqualsToken && op !== K.ExclamationEqualsToken) {
+      // `if (init.method)`, and `method` under any other test of its truth.
+      const value = await this.methodSeen(e, k, property, spelled);
+      return value === null ? null : Boolean(value);
+    }
+    const literal = [e.right, e.left].map((x) => unwrap(ts, x)).find((x) => ts.isStringLiteralLike(x));
+    if (!literal) return null;
+    const value = await this.methodSeen(literal === unwrap(ts, e.right) ? e.left : e.right, k, property, spelled);
+    return value === null ? null : (value === literal.text) === equal;
+  }
+
+  // Whether one of `tests` keeps a caller that spells its method `spelled` from what stands under it.
+  async ruledOut(tests, property, spelled) {
+    for (const test of tests) {
+      if (test.condition) {
+        const holds = await this.decides(test.condition, test.k, property, spelled);
+        if (holds !== null && holds !== test.holds) return true;
+      } else if (test.labels) {
+        const value = await this.methodSeen(test.on, test.k, property, spelled);
+        if (value !== null && test.labels.includes(value) !== test.holds) return true;
       }
     }
-    return this.givenWhen(conditions, k, property);
+    return false;
   }
 
   // reachedWhen of `[condition, whether it holds]` pairs.
   async givenWhen(conditions, k, property) {
     const ts = this.ts;
     const K = ts.SyntaxKind;
-    const out = { absent: false, fill: false, needs: [] };
+    const out = { absent: false, fill: false, needs: [], tests: [] };
     const queue = [...conditions];
     for (const [condition, holds] of queue) {
       const e = unwrap(ts, condition);
@@ -3787,8 +3892,8 @@ class RoutesAnalyzer {
           const d = (await this.declsOf(e))[0];
           if (d && ts.isBindingElement(d)) name = nameText(ts, d.propertyName || d.name);
         }
-        if (name === null || (await this.givenMethod(e, k, name)) === undefined) continue;
-        if (name === property) out.fill ||= !holds;
+        if (name === null || (await this.givenMethod(e, k, name)) === undefined) out.tests.push({ condition: e, holds, k });
+        else if (name === property) out.fill ||= !holds;
         else if (holds) out.needs.push(name);
       }
     }
@@ -3818,7 +3923,7 @@ class RoutesAnalyzer {
 
   // initCopy's answer for what is reached only `where` reachedWhen says.
   within(made, where) {
-    const sets = made.sets.map((set) => ({ ...set, absent: set.absent || where.absent, fill: set.fill || where.fill, needs: [...(set.needs || []), ...where.needs] }));
+    const sets = made.sets.map((set) => ({ ...set, absent: set.absent || where.absent, fill: set.fill || where.fill, needs: [...(set.needs || []), ...where.needs], tests: [...(set.tests || []), ...(where.tests || [])] }));
     return { holders: made.holders, sets };
   }
 
@@ -4305,7 +4410,7 @@ class RoutesAnalyzer {
       return this.overwritten(initial, writes, k, property, depth);
     }
     const kept = await this.keptMethod(e, given);
-    if (kept !== undefined) return kept ? [this.setAt(at, await this.methodText(kept), true)] : [];
+    if (kept !== undefined) return kept ? this.methodSets(at, kept, k, property, true, depth + 1) : [];
     if (!ts.isConditionalExpression(e)) return [this.setAt(at, await this.methodText(e), fill)];
     const out = [];
     for (const [branch, holds] of [[e.whenTrue, true], [e.whenFalse, false]]) {
@@ -4432,7 +4537,8 @@ class RoutesAnalyzer {
     }
     if (!ts.isCallExpression(e)) return undefined;
     const callee = unwrap(ts, e.expression);
-    if (ts.isPropertyAccessExpression(callee) && callee.name.text === "toUpperCase") return kept(callee.expression);
+    // `fetch` upper-cases the methods it knows, and the analysis reads a method in capitals.
+    if (ts.isPropertyAccessExpression(callee) && ["toUpperCase", "toLowerCase"].includes(callee.name.text)) return kept(callee.expression);
     // A helper of the program with one return: it is passed the method and returns it recased.
     if (e.arguments.length !== 1) return undefined;
     const passed = await kept(e.arguments[0]);
