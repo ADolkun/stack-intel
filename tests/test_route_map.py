@@ -3878,6 +3878,33 @@ PATTERN_ASSIGNED = {
     ),
     "nested": ("let method; ({ init: { method } } = { init: o }); return fetch(url, { method });", _CHANGED),
     "a-written-method": ("let method; [method] = ['PUT']; return fetch(url, { method });", _CHANGED),
+    # Assigned again after the pattern, it is read as a declared `method` that is assigned again.
+    "then-defaulted": (
+        "let method; ({ method } = o); method = method || 'GET'; return fetch(url, { method });",
+        _KEPT,
+    ),
+    "then-recased": (
+        "let method; ({ method } = o); method = method?.toUpperCase(); return fetch(url, { method });",
+        _KEPT,
+    ),
+    "then-defaulted-to-another": (
+        "let method; ({ method } = o); method ||= 'PUT'; return fetch(url, { method });",
+        _DEFAULTED,
+    ),
+    "then-forced": ("let method; ({ method } = o); method = 'PUT'; return fetch(url, { method });", _CHANGED),
+    "then-forced-and-defaulted": (
+        "let method; ({ method } = o); method = 'PUT'; method = method || 'GET'; return fetch(url, { method });",
+        _CHANGED,
+    ),
+    "then-forced-by-a-test": (
+        "let method; ({ method } = o); method ||= 'GET'; if (method === 'POST') method = 'PATCH'; "
+        "return fetch(url, { method });",
+        _CHANGED,
+    ),
+    "assigned-before-the-pattern": (
+        "let method; method = 'PUT'; ({ method } = o); method = method || 'GET'; return fetch(url, { method });",
+        _CHANGED,
+    ),
     # A pattern whose source is written out gives each name its value there.
     "array": ("let init; [init] = [o]; return fetch(url, init);", _KEPT),
     "array-second": ("let u, init; [u, init] = [url, o]; return fetch(u, init);", _KEPT),

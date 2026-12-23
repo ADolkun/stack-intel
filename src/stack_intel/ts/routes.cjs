@@ -5922,7 +5922,7 @@ class RoutesAnalyzer {
     if (given !== undefined) {
       // A destructured `method` is read where its pattern stands, and is another value once assigned.
       const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
-      if (d && ts.isBindingElement(d) && (await this.assignmentsOf(d)).length > 0) return null;
+      if (d && (await this.assignmentsOf(d)).some((write) => !write.pattern || ts.isBindingElement(d))) return null;
       const held = await this.methodAt(d && ts.isBindingElement(d) ? d : e, k, property, caller);
       return held === undefined && given ? seen(given) : held;
     }
@@ -5932,7 +5932,7 @@ class RoutesAnalyzer {
     if (taken !== undefined) {
       // A destructured member that is assigned again is another value.
       const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
-      if (d && ts.isBindingElement(d) && (await this.assignmentsOf(d)).length > 0) return null;
+      if (d && (await this.assignmentsOf(d)).some((write) => !write.pattern || ts.isBindingElement(d))) return null;
       if (!(await this.lacksGiven(name, k, caller, e))) return null;
       return taken ? seen(taken) : undefined;
     }
@@ -6959,13 +6959,13 @@ class RoutesAnalyzer {
     const given = (x) => this.givenMethod(x, k, property);
     const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
     const variable = d && (ts.isVariableDeclaration(d) || ts.isBindingElement(d)) && ts.isIdentifier(d.name);
-    // A variable one pattern assignment gives the caller's method is read as a destructured one is.
-    const taken = variable && ts.isVariableDeclaration(d) && (await given(e)) !== undefined;
-    const writes = variable && !taken ? await this.assignmentsOf(d) : [];
+    // A variable a pattern assignment gives the caller's method is read as a destructured one is.
+    const taken = variable ? await given(e) : undefined;
+    let writes = variable ? await this.assignmentsOf(d) : [];
+    if (taken !== undefined) writes = writes.filter((write) => !write.pattern);
     if (writes.length > 0) {
       // A destructured `method` starts as the caller's.
       let initial = [this.droppedAt(d)];
-      const taken = ts.isBindingElement(d) ? await given(e) : undefined;
       if (taken !== undefined) initial = taken ? [this.setAt(at, await this.methodText(taken), true)] : [];
       else if (ts.isBindingElement(d)) initial = [this.setAt(at, null, fill)];
       else if (d.initializer) initial = await this.methodSets(at, d.initializer, k, property, fill, depth + 1);
@@ -7033,15 +7033,17 @@ class RoutesAnalyzer {
     return null;
   }
 
-  // The declaration `const { … } = from` that is all the variable `d`, read at `use`, is given: one destructuring
-  // assignment of an object pattern, on every run of the block that declares it, before `use`. { from, key, fallback }
-  // for a property, { holder, takes } as restOf answers for a `...rest`; else null.
+  // The declaration `let { … } = from` that the variable `d`, read at `use`, is first given its value as: one
+  // destructuring assignment of an object pattern, on every run of the block that declares it, before `use` and before
+  // every other write. { from, key, fallback } for a property, which may be assigned again as a declared one may;
+  // { holder, takes } as restOf answers for a `...rest` that nothing assigns again; else null.
   async takenByAssignment(d, use, property = "method") {
     const ts = this.ts;
     if (!ts.isVariableDeclaration(d) || d.initializer) return null;
     const writes = await this.assignmentsOf(d);
-    if (writes.length !== 1 || !writes[0].pattern) return null;
-    const id = writes[0].at;
+    const patterns = writes.filter((w) => w.pattern);
+    if (patterns.length !== 1) return null;
+    const id = patterns[0].at;
     let element = id.parent;
     // `{ a: b = 1 }`
     const fallback = ts.isBinaryExpression(element) && element.left === id ? element.right : null;
@@ -7054,7 +7056,9 @@ class RoutesAnalyzer {
     // A `var` of a block that may not run is read after it too.
     if (!(d.parent.flags & ts.NodeFlags.Let) && !ts.isFunctionLike(statement.parent.parent)) return null;
     const from = unwrap(ts, assignment.right);
+    if (writes.some((w) => w !== patterns[0] && w.at.pos < statement.end)) return null;
     if (ts.isSpreadAssignment(element)) {
+      if (writes.length > 1) return null;
       const takes = pattern.properties.find((x) => x !== element && [null, property].includes(x.name ? nameText(ts, x.name) : null));
       return { holder: { initializer: from }, takes: takes || null };
     }
