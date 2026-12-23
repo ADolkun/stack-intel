@@ -1932,6 +1932,19 @@ SENT_PREFIX = {
     'export const api = (url: string, q?: string) => fetch("/v1" + url + (q ? "?" + q : ""));': "/v1/a",
     'function make(base: string) {\n  return (url: string) => {\n    url = base + url;\n    return fetch(url);\n  };\n}\nexport const api = make("/v1");': "/v1/a",
     "function make(base: string) {\n  return (url: string) => fetch(base + url);\n}\nexport const api = make(window.base);": "/a",
+    # What only an absolute URL reaches says nothing of the prefix a path gets.
+    'export const api = (url: string) => (url.startsWith("http") ? fetch(url) : fetch("/v1" + url));': "/v1/a",
+    'export const api = (url: string) => fetch(url.startsWith("http") ? url : "/v1" + url);': "/v1/a",
+    'export const api = (url: string) => fetch(url.includes("://") ? url : "/v1" + url);': "/v1/a",
+    'export const api = (url: string) => fetch(url.match(/^http/) ? url : "/v1" + url);': "/v1/a",
+    'export const api = (url: string) => fetch(/^https?:\\/\\//.test(url) ? url : "/v1" + url);': "/v1/a",
+    'export const api = (url: string) => fetch(/^(https?:)?\\/\\//i.test(url) ? url : "/v1" + url);': "/v1/a",
+    'export const api = (url: string) => {\n  const full = url.startsWith("/") ? `/v1${url}` : url;\n  return fetch(full);\n};': "/v1/a",
+    'export const api = (url: string) => {\n  if (!url.startsWith("http")) url = "/v1" + url;\n  return fetch(url);\n};': "/v1/a",
+    'export const api = (url: string) => {\n  url = url.startsWith("http") ? url : "/v1" + url;\n  return fetch(url);\n};': "/v1/a",
+    'export const api = (url: string) => {\n  if (url.startsWith("http")) {\n    return fetch(url);\n  }\n  return fetch("/v1" + url);\n};': "/v1/a",
+    'export const api = (url: string, direct?: boolean) => fetch(direct ? url : "/v1" + url);': "/a",
+    'export const api = (url: string) => fetch(url.startsWith("/api") ? url : "/v1" + url);': "/a",
 }
 
 

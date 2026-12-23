@@ -395,14 +395,17 @@ class RoutesAnalyzer {
       const param = fn && ts.bodyOf(fn) ? fn.parameters[spec.urlArg] : null;
       if (!param || !ts.isIdentifier(param.name)) return null;
       const made = this.madeClients.get(decl)?.args || new Map();
+      // The callers' URLs that a prefix is for are paths: what only an absolute URL reaches says nothing of it.
+      const path = { name: param.name.text, state: [{ ...makeVariant([{ text: "/" }, { hole: "param", expr: param.name.text }], "literal"), path: true }] };
       for (const call of this.fileFacts(fn.getSourceFile()).calls) {
-        if (call.pos < fn.pos || call.end > fn.end) continue;
+        if (call.pos < fn.pos || call.end > fn.end || (await this.turnsAwayPaths(call, fn, path, made))) continue;
         const known = await this.requestIn(call);
         if (!known || known.spec === UNRESOLVED) continue;
         const url = await this.requestUrl(known.call, known.spec, known.verb);
         if (!url || (await this.mentionedParams(url.expr, new Set([param]))).size === 0) continue;
         const ctx = this.newContext({ propFlow: false, record: false });
         ctx.destructuredParams = true;
+        ctx.path = path;
         const variants = await this.evalExpr(url.expr, new Map([...made, ...url.env]), ctx, 0);
         // A query says nothing of the path, and one that only carries the URL is no request of it.
         const paths = variants.map((v) => beforeQuery(compress(v.parts))).filter((parts) => parts.some((part) => part.param === param));
@@ -412,7 +415,7 @@ class RoutesAnalyzer {
         if (shapes.some((each) => !each || each.param !== param || each.prefix !== shape.prefix)) return null;
         let prefix = (known.spec.basePath || "") + shape.prefix;
         if (await this.isReassigned(param.name, () => [[{ hole: "param" }]], url.expr)) {
-          const assigned = await this.assignedPrefix(url.expr, param, made);
+          const assigned = await this.assignedPrefix(url.expr, param, made, path);
           if (assigned === null) return null;
           prefix += assigned;
         }
@@ -3179,10 +3182,11 @@ class RoutesAnalyzer {
 
   // The path the assignments of the URL parameter `param` put before it, where `expr` reads the parameter itself; null
   // where they give anything else.
-  async assignedPrefix(expr, param, env = new Map()) {
+  async assignedPrefix(expr, param, env = new Map(), path = null) {
     const e = unwrap(this.ts, expr);
     if (!this.ts.isIdentifier(e) || (await this.declsOf(e))[0] !== param) return null;
     const ctx = this.newContext({ propFlow: false, record: false });
+    ctx.path = path;
     const reaching = await this.writesReaching(param.name, e);
     const after = await this.afterWrites(param.name, reaching, await this.evalExpr(e, env, ctx, 0), env, ctx, 0);
     if (after.write || after.variants.length !== 1) return null;
@@ -7067,7 +7071,7 @@ class RoutesAnalyzer {
   // ── evaluator ──
 
   newContext({ propFlow, record, src = null }) {
-    return { propFlow, record, src, truncated: false, usedDecls: new Set(), stack: new Set(), nonLiteralSites: [] };
+    return { propFlow, record, src, path: null, truncated: false, usedDecls: new Set(), stack: new Set(), nonLiteralSites: [] };
   }
 
   async finishVariants(variants, ctx, src, node) {
@@ -7137,6 +7141,8 @@ class RoutesAnalyzer {
     if (ts.isTemplateExpression(e)) return await this.evalTemplate(e, env, ctx, depth);
     if (ts.isBinaryExpression(e)) return await this.evalBinary(e, env, ctx, depth);
     if (ts.isConditionalExpression(e)) {
+      const holds = ctx.path ? (await this.conditionHolds(e.condition, ctx.path.name, ctx.path.state, env)).holds : null;
+      if (holds !== null) return await this.evalExpr(holds ? e.whenTrue : e.whenFalse, env, ctx, depth + 1);
       return this.union([await this.evalExpr(e.whenTrue, env, ctx, depth + 1), await this.evalExpr(e.whenFalse, env, ctx, depth + 1)], ctx, "conditional");
     }
     if (ts.isIdentifier(e)) return await this.evalIdentifier(e, env, ctx, depth);
@@ -7275,33 +7281,18 @@ class RoutesAnalyzer {
       if (ts.isFunctionLike(p) || ts.isPropertyDeclaration(p)) inner = p;
       if (ts.isIterationStatement(p, false)) looped = true;
     }
-    const exits = (s) =>
-      Boolean(s) &&
-      (ts.isReturnStatement(s) || ts.isThrowStatement(s) || ts.isBreakStatement(s) || ts.isContinueStatement(s) ||
-        (ts.isBlock(s) && exits(s.statements.at(-1))) || (ts.isIfStatement(s) && exits(s.thenStatement) && exits(s.elseStatement)));
     const holds = (node, at) => at && node.pos >= at.pos && node.end <= at.end;
     const out = [];
     for (const write of await this.writesOf(name, name.parent)) {
-      const tests = [];
+      const tests = this.testsAbove(write, fn);
       let repeats = false;
       let leaves = false;
       for (let node = write; node.parent && node !== fn; node = node.parent) {
         const up = node.parent;
-        if (ts.isIfStatement(up) && node !== up.expression) tests.push([up.expression, node === up.thenStatement]);
-        else if (ts.isConditionalExpression(up) && node !== up.condition) tests.push([up.condition, node === up.whenTrue]);
-        else if (ts.isBinaryExpression(up) && node === up.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken].includes(up.operatorToken.kind)) {
-          tests.push([up.left, up.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken]);
-        } else if ((ts.isBinaryExpression(up) && node === up.right && up.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) || ts.isCaseClause(node) || ts.isDefaultClause(node) || ts.isCatchClause(node)) {
-          tests.push([null, true]);
-        }
         if (ts.isIterationStatement(up, false) || (ts.isFunctionLike(up) && up !== fn)) repeats = true;
-        if (ts.isBlock(up) || ts.isCaseClause(up)) {
-          for (const before of up.statements) {
-            if (before === node) break;
-            if (ts.isIfStatement(before) && !before.elseStatement && exits(before.thenStatement)) tests.push([before.expression, false]);
-          }
-          // A branch that returns takes what it assigns with it.
-          if (up.parent !== fn && !ts.isIterationStatement(up.parent, false) && exits(up) && read && !holds(read, up)) leaves = true;
+        // A branch that returns takes what it assigns with it.
+        if ((ts.isBlock(up) || ts.isCaseClause(up)) && up.parent !== fn && !ts.isIterationStatement(up.parent, false) && exitsAlways(ts, up) && read && !holds(read, up)) {
+          leaves = true;
         }
       }
       // An assignment stores after its right side is read.
@@ -7312,6 +7303,39 @@ class RoutesAnalyzer {
       if (!leaves && !later) out.push({ write, tests, repeats, certain: !repeats && (!inner || write.end <= inner.pos) });
     }
     return out.sort((a, b) => a.write.pos - b.write.pos);
+  }
+
+  // The conditions `node` runs under in `fn`, each [condition, what it holds] (null: one that no reading decides): of
+  // the `if`s, ternaries and `&&`s around it, and of the `if`s before it that leave.
+  testsAbove(node, fn) {
+    const ts = this.ts;
+    const tests = [];
+    for (let at = node; at.parent && at !== fn; at = at.parent) {
+      const up = at.parent;
+      if (ts.isIfStatement(up) && at !== up.expression) tests.push([up.expression, at === up.thenStatement]);
+      else if (ts.isConditionalExpression(up) && at !== up.condition) tests.push([up.condition, at === up.whenTrue]);
+      else if (ts.isBinaryExpression(up) && at === up.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken].includes(up.operatorToken.kind)) {
+        tests.push([up.left, up.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken]);
+      } else if ((ts.isBinaryExpression(up) && at === up.right && up.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) || ts.isCaseClause(at) || ts.isDefaultClause(at) || ts.isCatchClause(at)) {
+        tests.push([null, true]);
+      }
+      if (ts.isBlock(up) || ts.isCaseClause(up)) {
+        for (const before of up.statements) {
+          if (before === at) break;
+          if (ts.isIfStatement(before) && !before.elseStatement && exitsAlways(ts, before.thenStatement)) tests.push([before.expression, false]);
+        }
+      }
+    }
+    return tests;
+  }
+
+  // Whether no URL that is a path reaches `node` in `fn`.
+  async turnsAwayPaths(node, fn, path, env) {
+    for (const [condition, expected] of this.testsAbove(node, fn)) {
+      const holds = condition ? (await this.conditionHolds(condition, path.name, path.state, env)).holds : null;
+      if (holds !== null && holds !== expected) return true;
+    }
+    return false;
   }
 
   // What `name` holds after the assignments `reaching` of it, being given `variants` (null: no string): { variants,
@@ -7325,13 +7349,15 @@ class RoutesAnalyzer {
       const replaced = { write: this.assignment(name, write) };
       let runs = certain;
       let skipped = false;
+      // Until something is added to it, a URL being read for a client's prefix is known to be a path.
+      const known = ctx.path?.name === name.text && !moved ? ctx.path.state : state;
       for (const [condition, expected] of tests) {
-        const holds = condition ? (await this.conditionHolds(condition, name.text, state, env)).holds : null;
+        const holds = condition ? (await this.conditionHolds(condition, name.text, known, env)).holds : null;
         if (holds === null) runs = false;
         else if (holds !== expected) skipped = true;
       }
       if (skipped) continue;
-      const ways = await this.builtAround(write, name.text, state, env);
+      const ways = await this.builtAround(write, name.text, known, env);
       if (ways === null) return replaced;
       const changes = ways.filter((way) => way.before.length > 0 || way.after.length > 0);
       if (changes.length === 0) continue;
@@ -7454,6 +7480,7 @@ class RoutesAnalyzer {
       return { holds: sides.includes(null) ? null : !decisive };
     }
     const callee = ts.isCallExpression(e) ? unwrap(ts, e.expression) : null;
+    if (state?.[0]?.path && callee && this.asksScheme(e, isName)) return { holds: false };
     if (callee && ts.isPropertyAccessExpression(callee) && isName(callee.expression) && ["startsWith", "endsWith", "includes"].includes(callee.name.text)) {
       const literal = e.arguments.length === 1 ? unwrap(ts, e.arguments[0]) : null;
       return literal && ts.isStringLiteralLike(literal) ? asked(callee.name.text, literal.text) : { holds: null };
@@ -7485,6 +7512,19 @@ class RoutesAnalyzer {
     if (isName(e)) return { holds: state?.every((v) => compress(v.parts).some((part) => part.text)) ? true : null };
     const presence = await this.presence(e, env, 0);
     return { holds: presence === null ? null : presence === "truthy" };
+  }
+
+  // `url.includes("://")`, `/^https?:/.test(url)`: a question for a scheme that the text of a path alone leaves open.
+  asksScheme(call, isName) {
+    const ts = this.ts;
+    const callee = unwrap(ts, call.expression);
+    if (!ts.isPropertyAccessExpression(callee) || call.arguments.length !== 1) return false;
+    const given = unwrap(ts, call.arguments[0]);
+    const method = callee.name.text;
+    if (method === "includes") return isName(callee.expression) && ts.isStringLiteralLike(given) && given.text === "://";
+    if (method !== "test" && method !== "match") return false;
+    const [pattern, subject] = method === "test" ? [unwrap(ts, callee.expression), given] : [given, callee.expression];
+    return isName(subject) && ts.isRegularExpressionLiteral(pattern) && SCHEME_PATTERN.test(pattern.text);
   }
 
   // "undefined", "falsy" or "truthy" for what an argument makes of `expr`, a parameter or a member of one, or a value
@@ -8687,6 +8727,14 @@ function distinct(variants) {
   return [...found.values()];
 }
 
+// Whether the statement `s` leaves on every way through it.
+function exitsAlways(ts, s) {
+  if (!s) return false;
+  if (ts.isReturnStatement(s) || ts.isThrowStatement(s) || ts.isBreakStatement(s) || ts.isContinueStatement(s)) return true;
+  if (ts.isBlock(s)) return exitsAlways(ts, s.statements.at(-1));
+  return ts.isIfStatement(s) && exitsAlways(ts, s.thenStatement) && exitsAlways(ts, s.elseStatement);
+}
+
 // The parts of a URL up to its query or fragment.
 function beforeQuery(parts) {
   const at = parts.findIndex((p) => p.text !== undefined && /[?#]/.test(p.text));
@@ -8694,6 +8742,9 @@ function beforeQuery(parts) {
   const text = parts[at].text.slice(0, parts[at].text.search(/[?#]/));
   return [...parts.slice(0, at), ...(text ? [{ text }] : [])];
 }
+
+// The text of a regular expression literal that is anchored on a scheme.
+const SCHEME_PATTERN = /^\/\^\(?(\?:)?(http|\[a-z|\\w\+:)/i;
 
 function startsWithPath(parts) {
   return parts.length > 0 && parts[0].text !== undefined && parts[0].text.startsWith("/");
