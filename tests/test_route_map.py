@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, MINIMAL_CONFIG, git_init, make_repo
 from no_clients_repo import NO_CLIENTS, no_clients_repo
+from scaling_check import assert_child_costs_like
 from test_dependency_resolver import FakeResolver, FakeSources
 
 from stack_intel import cli, include_model, route_map, ts_bridge
@@ -8784,3 +8785,224 @@ def test_a_client_that_global_scripts_each_declare_keeps_every_call(scan_tree, f
         "/api/a",
         "/api/b",
     ]
+
+
+_PACKAGE = 'import axios from "axios";\n'
+# What holds the package instance, by every name it can be given: the files, and the one that requests.
+PACKAGE_NAMES = {
+    "the-import": {"app/use.js": _PACKAGE + 'axios.get("/api/a");\n'},
+    "another-local-name": {"app/use.js": 'import http from "axios";\nhttp.get("/api/a");\n'},
+    "the-default-by-name": {"app/use.js": 'import { default as http } from "axios";\nhttp.get("/api/a");\n'},
+    "required": {"app/use.js": 'const http = require("axios");\nhttp.get("/api/a");\n'},
+    "required-in-a-function": {
+        "app/use.js": 'export function f() {\n  const http = require("axios");\n  return http.get("/api/a");\n}\n'
+    },
+    "required-by-its-default": {"app/use.js": 'const { default: http } = require("axios");\nhttp.get("/api/a");\n'},
+    "handed-on-twice": {"app/use.js": _PACKAGE + 'const a = axios;\nconst b = a;\nb.get("/api/a");\n'},
+    "handed-on-and-exported": {
+        "lib/http.js": _PACKAGE + "export const http = axios;\n",
+        "app/use.js": 'import { http } from "../lib/http.js";\nhttp.get("/api/a");\n',
+    },
+    "exported-under-another-name": {
+        "lib/http.js": _PACKAGE + "const http = axios;\nexport { http as api };\n",
+        "app/use.js": 'import { api as server } from "../lib/http.js";\nserver.get("/api/a");\n',
+    },
+    "re-exported": {
+        "lib/http.js": _PACKAGE + "export const http = axios;\n",
+        "lib/index.js": 'export { http as api } from "./http.js";\n',
+        "app/use.js": 'import { api } from "../lib/index.js";\napi.get("/api/a");\n',
+    },
+    "a-commonjs-export": {
+        "lib/http.js": 'const axios = require("axios");\nconst http = axios;\nexports.api = http;\n',
+        "app/use.js": 'import { api } from "../lib/http.js";\napi.get("/api/a");\n',
+    },
+}
+
+
+@pytest.mark.parametrize("files", PACKAGE_NAMES.values(), ids=PACKAGE_NAMES)
+def test_a_package_instance_is_read_under_every_name_it_is_given(scan_tree, files: dict[str, str]) -> None:
+    tree = {"package.json": '{"dependencies": {"axios": "1.0.0"}}', **files}
+    axios = ClientSpec(kind="instance", package="axios", export="default", base_path="")
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(axios,)))
+    assert _methods_by_path(scan) == {"/api/a": "GET"}
+
+
+def _values_of_each_other(first: str) -> str:
+    """20 names, each a choice between two readings of the one before, the first as `first` writes it."""
+    chain = "".join(f"const x{i} = c ? x{i - 1} : x{i - 1};\n" for i in range(1, 21))
+    return f"const q = {{ method: 'GET' }};\nfetch('/q', q);\nlet x0 = {first};\n{chain}x20.method = 'PUT';\n"
+
+
+def _members_of_members(n: int) -> str:
+    """Each of `n` objects holds, in either of two literals, the member of the one before."""
+    chain = "".join(f"const y{i} = c ? {{ k: y{i - 1}.k }} : {{ k: y{i - 1}.k }};\n" for i in range(1, n + 1))
+    written = f"y{n}.k.method = 'PUT';\nconst q = {{ method: 'GET' }};\nfetch('/q', q);\n"
+    return f"const y0 = c ? {{ k: {{}} }} : {{ k: {{}} }};\n{chain}{written}"
+
+
+def _written_under_keys_of(other: Callable[[int, int], str]) -> str:
+    """Six objects, each with two writes under a key that `other` names the holder of."""
+    names = "".join(f"const q{i} = {{ k: 'a' }};\n" for i in range(6))
+    writes = "".join(f"q{i}[{other(i, step)}.k] = 1;\n" for i in range(6) for step in (1, 2))
+    return f"const z = {{ k: 'a' }};\n{names}{writes}fetch('/q', q0);\n"
+
+
+def _url_added_to(what: str) -> str:
+    """A URL helper that appends `what` 18 times, and its call."""
+    writes = f"  url += `&k=${{{what}}}`;\n" * 18
+    return f"function build(url, id) {{\n{writes}  return url;\n}}\nfetch(build('/p', 1));\nfetch('/q');\n"
+
+
+# Source that once took time growing faster than itself, and source of the same size that did not.
+GROWING = {
+    "a-value-that-refers-to-itself": (
+        _values_of_each_other("c ? x0 : { method: 'GET' }"),
+        _values_of_each_other("c ? y : { method: 'GET' }"),
+    ),
+    "members-reached-along-two-ways": (_members_of_members(24), _members_of_members(2)),
+    "keys-read-through-each-other": (
+        _written_under_keys_of(lambda i, step: f"q{(i + step) % 6}"),
+        _written_under_keys_of(lambda i, step: "z"),
+    ),
+    "a-url-added-to-itself": (_url_added_to("url"), _url_added_to("id")),
+}
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize(("hard", "easy"), GROWING.values(), ids=GROWING)
+def test_following_a_value_costs_what_the_program_does(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, hard: str, easy: str
+) -> None:
+    def written(name: str, source: str) -> Path:
+        write_tree(tmp_path / name, {"app.js": source})
+        return tmp_path / name
+
+    def scan(repo: Path) -> None:
+        result = route_map.scan_frontend(repo, JS_FRONTEND, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert not [p for p in result.problems if p.kind == "analysis_failed"]
+        assert "/q" in [render(url) for call in result.calls for url in call["urls"]]
+
+    assert_child_costs_like(written("hard", hard), written("easy", easy), scan, max_ratio=3.0)
+
+
+# What a URL helper adds to the URL it is given, and whether the URL it returns is read.
+ADDED = {
+    "itself-a-few-times": ('  url += "&k=" + url;\n' * 3, True),
+    "itself-in-a-template": ("  url += `&k=${url}`;\n" * 3, True),
+    "itself-over-and-over": ('  url += "&k=" + url;\n' * 40, False),
+    "itself-in-a-template-over-and-over": ("  url += `&k=${url}`;\n" * 40, False),
+    "itself-inside-a-call-over-and-over": ('  url += "&k=" + String(url);\n' * 40, True),
+    "another-value": ('  url += "&k=" + id;\n' * 40, True),
+    "a-query-built-elsewhere": ("  let q = '';\n" + '  q += "&a=1";\n' * 100 + '  url += "?x=1" + q;\n', True),
+}
+
+
+@pytest.mark.parametrize(("body", "read"), ADDED.values(), ids=ADDED)
+def test_a_url_that_keeps_adding_itself_is_not_read(scan_tree, body: str, read: bool) -> None:
+    source = f"function build(url, id) {{\n{body}  return url;\n}}\nfetch(build('/p', 1));\n"
+    scan = scan_tree({"app.js": source}, JS_FRONTEND)
+    rows = [render(url) for call in scan.calls for url in call["urls"]]
+    assert [row.startswith("/p") for row in rows] == ([True] if read else [])
+    assert [p.kind for p in scan.problems if p.is_diagnostic] == ([] if read else ["unresolved_frontend_path"])
+
+
+# A client, `value` of the variable before, whose init reaches its request through `levels` variables, each declared
+# and then assigned `writes` times more.
+def _assigned_along(levels: int, writes: int, value: str, start: str, request: str) -> dict[str, str]:
+    body, before = "", start
+    for i in range(1, levels + 1):
+        given = value.format(before)
+        body += f"  let v{i} = {given};\n" + f"  if (url) v{i} = {given};\n" * writes
+        before = f"v{i}"
+    client = f"export function api(url, init) {{\n{body}  return fetch(url, {request.format(before)});\n}}\n"
+    calls = "import { api } from './lib/api.js';\napi('/p', { method: 'PUT' });\napi('/q');\n"
+    return js_tree(**{"lib/api.js": client, "app.js": calls})
+
+
+API_JS_SPEC = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+API_JS_FRONTEND = replace(JS_FRONTEND, clients=(FETCH_SPEC, API_JS_SPEC))
+
+# What each variable is given of the one before, the first one's start, what the request is made with, and the rows
+# where every path to the request is read.
+ASSIGNED_INITS = {
+    "the-init": ("{}", "init", "{}", ["PUT /p", "GET /q"]),
+    "a-copy-of-the-init": ("{{ ...{} }}", "init", "{}", ["PUT /p", "GET /q"]),
+    "an-init-of-the-client's": ("{}", "{ method: 'GET' }", "{}", ["UNKNOWN /p", "GET /q"]),
+    "a-method-name": ("{}", "'GET'", "{{ ...init, method: {} }}", ["UNKNOWN /p", "GET /q"]),
+}
+
+
+@pytest.mark.parametrize(("value", "start", "request_", "rows"), ASSIGNED_INITS.values(), ids=ASSIGNED_INITS)
+@pytest.mark.parametrize(("levels", "writes", "read"), [(2, 2, True), (6, 16, False)], ids=["few-paths", "many"])
+def test_an_init_assigned_along_too_many_paths_gives_no_method(
+    scan_tree, value: str, start: str, request_: str, rows: list[str], levels: int, writes: int, read: bool
+) -> None:
+    scan = scan_tree(_assigned_along(levels, writes, value, start, request_), API_JS_FRONTEND)
+    found = [f"{call['method']} {render(url)}" for call in scan.calls for url in call["urls"]]
+    assert found == (rows if read else ["UNKNOWN /p", "UNKNOWN /q"])
+    assert not [p for p in scan.problems if p.kind == "analysis_failed"]
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize("value", ["{}", "{{ ...{} }}"], ids=["the-init", "a-copy-of-the-init"])
+def test_following_an_init_costs_what_the_client_does(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, value: str
+) -> None:
+    def written(name: str, given: str) -> Path:
+        write_tree(tmp_path / name, _assigned_along(5, 16, given, "init", "{}"))
+        return tmp_path / name
+
+    def scan(repo: Path) -> None:
+        result = route_map.scan_frontend(repo, API_JS_FRONTEND, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert not [p for p in result.problems if p.kind == "analysis_failed"]
+        assert "/q" in [render(url) for call in result.calls for url in call["urls"]]
+
+    # The easy client gives every variable the init itself, so there is one path to each.
+    assert_child_costs_like(written("hard", value), written("easy", value.replace("{}", "init")), scan, max_ratio=3.0)
+
+
+def _chain_to_fetch(order: range) -> str:
+    """4000 names, each a copy of the next and the last `fetch`, declared in `order`."""
+    lines = "".join(f"const a{i} = {'fetch' if i == 3999 else f'a{i + 1}'};\n" for i in order)
+    return f"{lines}fetch('/q');\n"
+
+
+@pytest.mark.scaling
+def test_finding_the_names_of_fetch_costs_what_the_program_does(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    def written(name: str, order: range) -> Path:
+        write_tree(tmp_path / name, {"app.js": _chain_to_fetch(order)})
+        return tmp_path / name
+
+    def scan(repo: Path) -> None:
+        result = route_map.scan_frontend(repo, JS_FRONTEND, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert "/q" in [render(url) for call in result.calls for url in call["urls"]]
+
+    # Declared from the last one on, each name is known when the next is read.
+    hard, easy = written("hard", range(4000)), written("easy", range(3999, -1, -1))
+    assert_child_costs_like(hard, easy, scan, max_ratio=3.0)
+
+
+# Declarations that make `send` the built-in `fetch`, and one that only takes what a call of it gives.
+NAMES_OF_FETCH = {
+    "the-name": ("const send = fetch;", True),
+    "a-member-of-the-global": ("const send = window.fetch;", True),
+    "a-keyed-member-of-the-global": ("const send = globalThis['fetch'];", True),
+    "bound": ("const send = window.fetch.bind(window);", True),
+    "bound-twice": ("const send = fetch.bind(null).bind(null);", True),
+    "in-parentheses": ("const send = (fetch);", True),
+    "a-copy-declared-later": ("const send = first;\nconst first = window.fetch;", True),
+    "taken-from-the-global": ("const { fetch: send } = window;", True),
+    "what-a-call-gives": ("const send = await fetch('/q');", False),
+}
+
+
+@pytest.mark.parametrize(("declared", "held"), NAMES_OF_FETCH.values(), ids=NAMES_OF_FETCH)
+def test_a_call_of_a_name_that_holds_fetch_is_a_request(scan_tree, declared: str, held: bool) -> None:
+    scan = scan_tree({"app.js": f"{declared}\nsend('/x');\n"}, JS_FRONTEND)
+    rows = [render(url) for call in scan.calls for url in call["urls"]]
+    assert ("/x" in rows) is held

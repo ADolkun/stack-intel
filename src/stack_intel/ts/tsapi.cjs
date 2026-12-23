@@ -674,6 +674,7 @@ class CheckerView {
     this.checker = checker;
     this.views = new WeakMap();
     this.atLocation = new Map(); // node -> SymbolView or undefined
+    this.aliased = new WeakMap(); // an alias's SymbolView -> its target's
   }
 
   view(symbol) {
@@ -715,7 +716,9 @@ class CheckerView {
 
   // The target of an alias; the checker's unknown symbol has no declarations.
   async getAliasedSymbol(view) {
-    return this.view(await this.checker.getAliasedSymbol(view.symbol));
+    let target = this.aliased.get(view);
+    if (target === undefined) this.aliased.set(view, (target = this.view(await this.checker.getAliasedSymbol(view.symbol))));
+    return target;
   }
 
   // One step along an alias. The compiler fails on a symbol with no declarations.

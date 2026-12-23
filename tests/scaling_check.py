@@ -203,6 +203,29 @@ def assert_costs_like[T](hard: T, easy: T, run: Callable[[T], object], max_ratio
     assert ratios[-1] < max_ratio, f"the adversarial input took {', then '.join(f'{r:.2f}x' for r in ratios)} as long"
 
 
+def assert_child_costs_like[T](hard: T, easy: T, run: Callable[[T], object], max_ratio: float) -> None:
+    """`assert_costs_like` for work done in child processes, such as the Node helper: timed in the CPU time the
+    ones that ran and were waited for used, which includes their startup."""
+    _require_scaling_marker()
+
+    def ratio(rounds: int) -> float:
+        pairs = [(_child_time(run, hard), _child_time(run, easy)) for _ in range(rounds)]
+        return min(h for h, _ in pairs) / min(e for _, e in pairs)
+
+    ratios = _ratios(ratio, max_ratio)
+    assert ratios[-1] < max_ratio, f"the adversarial input took {', then '.join(f'{r:.2f}x' for r in ratios)} as long"
+
+
+def _child_time[T](run: Callable[[T], object], arg: T) -> float:
+    # Unix only, so not imported where the module loads.
+    import resource
+
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    run(arg)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
+
+
 def _require_scaling_marker() -> None:
     assert running_a_scaling_test, (
         "mark the test `@pytest.mark.scaling`, so CI runs it alone: next to parallel workers its timings flake"
