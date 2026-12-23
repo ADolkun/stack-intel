@@ -3344,10 +3344,13 @@ class RoutesAnalyzer {
   }
 
   // `window`, `globalThis`, `self` or Node's `global`, also as a member of one (`globalThis.window`).
-  async isGlobalObject(expr) {
+  async isGlobalObject(expr, met = new Set()) {
     const ts = this.ts;
     const e = await this.constValue(expr);
-    if (ts.isPropertyAccessExpression(e)) return GLOBAL_OBJECTS.has(e.name.text) && (await this.isGlobalObject(e.expression));
+    // `const w = w.window` goes round.
+    if (met.has(e)) return false;
+    met.add(e);
+    if (ts.isPropertyAccessExpression(e)) return GLOBAL_OBJECTS.has(e.name.text) && (await this.isGlobalObject(e.expression, met));
     return ts.isIdentifier(e) && GLOBAL_OBJECTS.has(e.text) && (await this.isUnshadowed(e));
   }
 

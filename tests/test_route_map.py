@@ -2025,6 +2025,24 @@ def test_a_commonjs_export_of_fetch_is_said(scan_tree) -> None:
     assert [p.message.count("(fetch_uncertain)") for p in scan.problems] == [1, 1, 1]
 
 
+# `const w = w.window`, here or through two files, ends the reading of what a global object is.
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"app/w.ts": 'const w: any = w.window;\nw.fetch("/x");\n'},
+        {
+            "app/a.ts": 'import { b } from "./b";\nexport const a: any = b.window;\na.fetch("/x");\n',
+            "app/b.ts": 'import { a } from "./a";\nexport const b: any = a.window;\nb.fetch("/y");\n',
+        },
+    ],
+    ids=["one-file", "two-files"],
+)
+def test_a_const_that_is_a_member_of_itself_loses_no_row(scan_tree, files: dict[str, str]) -> None:
+    tree = {"tsconfig.json": TSCONFIG, **files, "app/use.ts": 'fetch("/api/x");\n'}
+    scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC,)))
+    assert [render(u) for c in scan.calls for u in c["urls"]] == ["/api/x"]
+
+
 # Clients that send through an injected fetch: (config, client module, call). The URL is not the client's parameter
 # alone, so the request inside is not the client's own by its URL.
 _SENDS = "declare const base: string;\n"
