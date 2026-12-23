@@ -313,7 +313,7 @@ class RoutesAnalyzer {
     this.clientNames = new Set();
     this.fetchNames = new Set(); // names that may hold `fetch`, see heldFetchNames
     this.replacedInput = null; // replacementInput(), found on first use
-    this.fetchAnswers = { any: new Map(), fixed: new Map() }; // expression -> fetchIn
+    this.fetchAnswers = new Map(); // expression -> fetchIn
     this.returnTests = new Map(); // return value -> testsAbove it in its function
     this.inputAt = new Map(); // a request a replacement makes, of whose URL only part is passed on -> the parameters that hold the input
     this.openClientNames = new Set(); // clientNames that no private method client alone accounts for
@@ -2830,82 +2830,79 @@ class RoutesAnalyzer {
     const through = via && via.method !== "bind" ? via.method : null;
     const target = through ? via.target : callee;
     const name = this.calleeName(target);
-    if (name ? !this.fetchNames.has(name.text) : !MENTIONS_FETCH.test(target.getText())) return null;
+    // `(native ?? nodeFetch)(url)` writes no `fetch` where it calls it.
+    const choice = ts.isBinaryExpression(target) || ts.isConditionalExpression(target);
+    if (name ? !this.fetchNames.has(name.text) : !choice && !MENTIONS_FETCH.test(target.getText())) return null;
     const held = await this.fetchIn(target);
     if (!held) return null;
     return { spec: through === "call" ? this.calledFetch(spec) : spec, verb: null, nameNode: null, reached: target, unsure: held === MAY_FETCH, applied: through === "apply" };
   }
 
-  // IS_FETCH where `expr` holds the built-in `fetch` and nothing else, MAY_FETCH where it can hold it, else null. The
-  // one reading of what `fetch` is: under any name, as a member of a global object, an object or a class, bound or
-  // not, or chosen. Undefined for a value that only goes round. `fixed` reads only what nothing can replace: a global
-  // object's member, bound or not, or a const of one.
-  async fetchIn(expr, met = null, fixed = false) {
+  // IS_FETCH where `expr` is certainly the built-in `fetch`, or an `a` that cannot be called: `fetch`, a global object's
+  // own, `.bind` of one, and a `const` or a default export of one. MAY_FETCH where anything else may hold it, else null.
+  // The one reading of what `fetch` is. Undefined for a value that only goes round.
+  async fetchIn(expr, met = null) {
     const e = unwrap(this.ts, expr);
     // A call is asked about by every walk and wrapper round, so what a whole expression holds is read once.
     if (met === null) {
-      const answers = this.fetchAnswers[fixed ? "fixed" : "any"];
-      if (!answers.has(e)) answers.set(e, await this.fetchIn(e, new Map(), fixed));
-      return answers.get(e);
+      if (!this.fetchAnswers.has(e)) this.fetchAnswers.set(e, await this.fetchIn(e, new Map()));
+      return this.fetchAnswers.get(e);
     }
     // Undefined while `e` is being read, and each node is read once.
     if (met.has(e)) return met.get(e);
     met.set(e, undefined);
-    const held = await this.fetchInNode(e, met, fixed);
+    const held = await this.fetchInNode(e, met);
     met.set(e, held);
     return held;
   }
 
-  async fetchInNode(e, met, fixed) {
+  async fetchInNode(e, met) {
     const ts = this.ts;
     const K = ts.SyntaxKind;
-    const readFetch = async (x) => (x ? this.fetchIn(x, met, fixed) : null);
+    const readFetch = async (x) => (x ? this.fetchIn(x, met) : null);
     // What cannot be called adds nothing to a choice: `ready ? window.fetch : undefined` is fetch wherever it is called.
     if (this.givesNothing(e)) return undefined;
-    if (fixed && (ts.isConditionalExpression(e) || ts.isBinaryExpression(e))) return null;
     if (ts.isConditionalExpression(e)) return eitherFetch([await readFetch(e.whenTrue), await readFetch(e.whenFalse)]);
     if (ts.isBinaryExpression(e)) {
       const op = e.operatorToken.kind;
-      if (op === K.EqualsToken || op === K.CommaToken) return readFetch(e.right);
       // `a && b` is `b`, or an `a` that is falsy and so cannot be called.
-      if (op === K.AmpersandAmpersandToken) return readFetch(e.right);
-      // A function is truthy, so what stands after a certain `fetch` is never taken.
-      const left = await readFetch(e.left);
-      if (op === K.BarBarToken || op === K.QuestionQuestionToken) return left === IS_FETCH ? IS_FETCH : eitherFetch([left, await readFetch(e.right)]);
+      if (op === K.EqualsToken || op === K.CommaToken || op === K.AmpersandAmpersandToken) return readFetch(e.right);
+      if (op === K.BarBarToken || op === K.QuestionQuestionToken) return eitherFetch([await readFetch(e.left), await readFetch(e.right)]);
       return null;
     }
     if (ts.isCallExpression(e)) {
       const via = this.functionMethodOf(unwrap(ts, e.expression));
       return via?.method === "bind" ? readFetch(via.target) : null;
     }
+    let d = null;
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
       const name = this.memberNameNode(e);
       if (!name) return null;
       if (name.text === "fetch" && (await this.isGlobalObject(e.expression))) return IS_FETCH;
       // Only a name heldFetchNames met is asked about, so that other member calls cost nothing.
-      const d = fixed || !this.fetchNames.has(name.text) ? null : await this.memberDecl(e.expression, name.text, name);
-      if (!d) return null;
-      const held = await this.fetchHeldBy(d, readFetch);
-      // A member written elsewhere may hold something else by the call, and so may what a caller passes in.
-      return held === IS_FETCH && ((await this.writeOf(e.expression, name.text)) || (await this.isFromParameter(e.expression))) ? MAY_FETCH : held;
+      if (this.fetchNames.has(name.text)) d = await this.memberDecl(e.expression, name.text, name);
+    } else if (ts.isIdentifier(e)) {
+      if (e.text === "fetch" && (await this.isUnshadowed(e))) return IS_FETCH;
+      // A name destructured from `require()` is an alias that may resolve to nothing: its own declaration says.
+      d = (await this.declsOf(e))[0] || (await this.rawDeclOf(e));
     }
-    if (!ts.isIdentifier(e)) return null;
-    if (e.text === "fetch" && (await this.isUnshadowed(e))) return IS_FETCH;
-    // A name destructured from `require()` is an alias that may resolve to nothing: its own declaration says.
-    const d = (await this.declsOf(e))[0] || (fixed ? null : await this.rawDeclOf(e));
-    if (!d || (fixed && !this.isConstDeclaration(d) && !ts.isBindingElement(d))) return null;
-    return this.fetchHeldBy(d, readFetch);
+    return d ? this.fetchHeldBy(d, readFetch) : null;
   }
 
   // fetchIn of what the declaration `d` of a name or member holds; `readFetch` reads a value it is given.
   async fetchHeldBy(d, readFetch) {
-    const { values, open, builtin } = await this.valuesHeld(d);
+    const ts = this.ts;
+    const holder = ts.isBindingElement(d) && ts.isObjectBindingPattern(d.parent) && !d.dotDotDotToken ? d.parent.parent : null;
+    // `const { fetch } = window` takes the global object's own.
+    const taken = Boolean(holder) && ts.isVariableDeclaration(holder) && Boolean(holder.initializer) && nameText(ts, d.propertyName || d.name) === "fetch" && (await this.isGlobalObject(holder.initializer));
+    const values = await this.valuesHeld(d);
     // What declares no value, as a signature or a `declare const`, holds something else.
-    if (values.length === 0 && !builtin) return null;
-    const held = builtin ? [IS_FETCH] : [];
+    if (!taken && values.length === 0) return null;
+    const held = taken ? [IS_FETCH] : [];
     for (const value of values) held.push(await readFetch(value));
     const found = eitherFetch(held);
-    return open ? found && MAY_FETCH : found;
+    const certain = ts.isExportAssignment(d) || (taken ? this.isConstDeclaration(holder) : this.isConstDeclaration(d) && ts.isIdentifier(d.name));
+    return certain ? found : found && MAY_FETCH;
   }
 
   // [name, value] where `node` declares or assigns a name or member, as written: no name for a default export, no
@@ -2925,61 +2922,33 @@ class RoutesAnalyzer {
     return [ts.isIdentifier(to) ? to : member ? this.memberNameNode(to) : null, node.right];
   }
 
-  // What the declaration `d` of a name or member holds: { values, open, builtin }. `values` are the expressions, or the
-  // function, it is given; `open` where it may also hold something that is not written there; `builtin` where it is a
-  // global object's own `fetch`, taken by destructuring.
+  // What the declaration `d` of a name or member is given: the expressions, or the function it is.
   async valuesHeld(d, met = new Set()) {
     const ts = this.ts;
-    const held = (values, open = false) => ({ values: values.filter(Boolean), open, builtin: false });
-    if (met.has(d)) return held([]);
+    if (met.has(d)) return [];
     met.add(d);
-    if (ts.isFunctionDeclaration(d) || ts.isMethodDeclaration(d)) return held([d]);
-    if (ts.isBindingElement(d)) return this.valuesBound(d, met);
-    if (ts.isPropertyDeclaration(d) || (ts.isBinaryExpression(d) && d.left.expression?.kind === ts.SyntaxKind.ThisKeyword)) return this.valuesOfField(d);
-    const value = this.givenAt(d)?.[1];
-    if (ts.isPropertyAssignment(d) || ts.isShorthandPropertyAssignment(d)) return held([value], this.mayBeOverwritten(d));
-    if (!ts.isVariableDeclaration(d) && !ts.isParameter(d)) return held([value]);
-    if (!ts.isIdentifier(d.name)) return held([]);
-    if (this.isConstDeclaration(d)) return held([value]);
-    const writes = await this.assignmentsOf(d);
-    // A parameter may hold anything besides what it starts with; a variable, what a write that cannot be read gives it.
-    const open = ts.isParameter(d) || writes.some((write) => !write.value);
-    return held([value, ...writes.map((write) => write.value)], open);
-  }
-
-  // Whether a spread, or a key that cannot be read, after the property may give its literal another value for it.
-  mayBeOverwritten(prop) {
-    const ts = this.ts;
-    const later = prop.parent.properties.slice(prop.parent.properties.indexOf(prop) + 1);
-    return later.some((p) => ts.isSpreadAssignment(p) || nameText(ts, p.name) === null);
-  }
-
-  // valuesHeld of a name that a pattern takes: the member it names, and its default.
-  async valuesBound(d, met) {
-    const ts = this.ts;
-    const none = { values: [], open: false, builtin: false };
-    if (!ts.isObjectBindingPattern(d.parent) || d.dotDotDotToken) return none;
-    const key = nameText(ts, d.propertyName || d.name);
-    const holder = d.parent.parent;
-    const from = ts.isVariableDeclaration(holder) && holder.initializer ? unwrap(ts, holder.initializer) : null;
-    const builtin = Boolean(from) && key === "fetch" && (await this.isGlobalObject(from));
-    const member = from && !builtin ? await this.memberDecl(from, key) : null;
-    const inner = member ? await this.valuesHeld(member, met) : none;
-    return {
-      values: [...inner.values, ...(d.initializer ? [d.initializer] : [])],
-      open: member ? inner.open : !builtin,
-      builtin: builtin || inner.builtin,
-    };
-  }
-
-  // Whether the object `expr` reads is a parameter, or a member or a part of one: `deps` in `(deps = { fetch }) => …`.
-  async isFromParameter(expr) {
-    const ts = this.ts;
-    let e = unwrap(ts, expr);
-    while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) e = unwrap(ts, e.expression);
-    let d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
-    while (d && ts.isBindingElement(d)) d = d.parent.parent;
-    return Boolean(d) && ts.isParameter(d);
+    if (ts.isFunctionDeclaration(d) || ts.isMethodDeclaration(d)) return [d];
+    const values = [this.givenAt(d)?.[1]];
+    if (ts.isBindingElement(d)) {
+      // The member the pattern takes, beside its default.
+      const holder = d.parent.parent;
+      const key = ts.isObjectBindingPattern(d.parent) && !d.dotDotDotToken ? nameText(ts, d.propertyName || d.name) : null;
+      const from = key !== null && ts.isVariableDeclaration(holder) && holder.initializer ? unwrap(ts, holder.initializer) : null;
+      const member = from && (await this.memberDecl(from, key));
+      if (member) values.push(...(await this.valuesHeld(member, met)));
+    } else if (ts.isPropertyDeclaration(d) || (ts.isBinaryExpression(d) && d.left.expression?.kind === ts.SyntaxKind.ThisKeyword)) {
+      // A class field also holds what `this.f = v` in its class gives it.
+      let cls = d.parent;
+      while (cls && !ts.isClassLike(cls)) cls = cls.parent;
+      const name = nameText(ts, ts.isBinaryExpression(d) ? this.memberNameNode(d.left) : d.name);
+      for (const write of cls ? this.fileFacts(cls.getSourceFile()).memberWrites : []) {
+        if (write.member === name && write.object.kind === ts.SyntaxKind.ThisKeyword && write.at.pos >= cls.pos && write.at.end <= cls.end) values.push(write.value);
+      }
+    } else if (ts.isVariableDeclaration(d) || ts.isParameter(d)) {
+      if (!ts.isIdentifier(d.name)) return [];
+      if (!this.isConstDeclaration(d)) values.push(...(await this.assignmentsOf(d)).map((write) => write.value));
+    }
+    return values.filter(Boolean);
   }
 
   // The declaration of the member `key` of what `holder` holds: the property of the literal a const holds, whatever
@@ -3067,7 +3036,7 @@ class RoutesAnalyzer {
       }
       const name = ts.isIdentifier(e) ? e : ts.isPropertyAccessExpression(e) ? e.name : null;
       const d = name && (await this.declsOf(name))[0];
-      if (d) for (const given of (await this.valuesHeld(d)).values) await takeFunctions(given);
+      if (d) for (const given of await this.valuesHeld(d)) await takeFunctions(given);
     };
     // The value a property descriptor gives, or what its getter returns.
     const takeDescribed = async (descriptor) => {
@@ -6318,7 +6287,7 @@ class RoutesAnalyzer {
         await this.checker.prefetchSymbols(this.clientCallQueries(calls));
         for (const call of calls) {
           let known = await this.knownClientCall(call);
-          if (known?.reached && (known.applied || (await this.fetchIn(known.reached, null, true)) !== IS_FETCH)) known = null;
+          if (known?.reached && (known.applied || (await this.fetchIn(known.reached)) !== IS_FETCH)) known = null;
           if (!known && this.fallbackGlobals.size > 0) known = await this.injectedClientCall(call, src, round);
           if (!known || known.spec === UNRESOLVED) continue;
           if (known.spec.wrapper) {
@@ -9117,12 +9086,6 @@ class RoutesAnalyzer {
     if (await this.tieExpr(arg, fn, depth + 1) !== "fn") return "other";
     return passesProps ? "fn" : "untied";
   }
-}
-
-function enclosingClass(ts, node) {
-  let cls = node.parent;
-  while (cls && !ts.isClassLike(cls)) cls = cls.parent;
-  return cls || null;
 }
 
 // Whether a function that `scopes` maps stands around `node`.

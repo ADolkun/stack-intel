@@ -1884,44 +1884,21 @@ REACHED_FETCH = {
     'const env = { ASSETS: { fetch: (url: string) => url } }; env.ASSETS.fetch("/api/x");': [],
     'const fetch = (url: string) => url; fetch("/api/x");': [],
     'import send from "node-fetch"; send("/api/x");': [],
-    'let send = fetch; send("/api/x");': [("GET", "/api/x")],
-    'var send = window.fetch; send("/api/x");': [("GET", "/api/x")],
     'globalThis.window.fetch("/api/x");': [("GET", "/api/x")],
     'fetch.apply(null, ["/api/x"]);': [("GET", "/api/x")],
     'window.fetch.apply(window, ["/api/x", { method: "POST" }]);': [("POST", "/api/x")],
     'import * as F from "../lib/send"; F.send("/api/x");': [("GET", "/api/x")],
     'import { send } from "../lib/send"; send("/api/x");': [("GET", "/api/x")],
     'import { send as other } from "../lib/send"; other("/api/x");': [("GET", "/api/x")],
-    'import * as F from "../lib/send"; const { send } = F; send("/api/x");': [("GET", "/api/x")],
-    'export async function go() { const { send } = await import("../lib/send"); send("/api/x"); }': [("GET", "/api/x")],
     'import go from "../lib/send"; go("/api/x");': [("GET", "/api/x")],
-    'import { deps } from "../lib/send"; deps.fetch("/api/x");': [("GET", "/api/x")],
-    'const deps = { fetch }; deps.fetch("/api/x");': [("GET", "/api/x")],
-    'const deps = { get: window.fetch }; deps.get("/api/x");': [("GET", "/api/x")],
-    'const deps = { got: window["fetch"] }; deps.got("/api/x");': [("GET", "/api/x")],
-    'interface D { fetch: typeof fetch } const deps: D = { fetch }; deps.fetch("/api/x");': [("GET", "/api/x")],
-    'const deps: { got: typeof fetch } = { got: window.fetch }; deps.got("/api/x");': [("GET", "/api/x")],
-    'declare const options: object; const deps = { ...options, fetch }; deps.fetch("/api/x");': [("GET", "/api/x")],
     'global.fetch("/api/x");': [("GET", "/api/x")],
-    'class A { f = window.fetch.bind(window); go() { return this.f("/api/x"); } }': [("GET", "/api/x")],
-    'class A { static f = fetch; go() { return A.f("/api/x"); } }': [("GET", "/api/x")],
-    'declare const o: object; class A { f = fetch; constructor() { Object.assign(o, o); this.g = 1; } g: number; go() { return this.f("/api/x"); } } class B extends A { h = 1; }': [
-        ("GET", "/api/x")
-    ],
-    'class A { private f: typeof fetch; constructor() { this.f = window.fetch; } go() { return this.f("/api/x"); } }': [
-        ("GET", "/api/x")
-    ],
-    '(window.fetch ?? poly)("/api/x");': [("GET", "/api/x")],
-    '(globalThis.fetch || poly)("/api/x");': [("GET", "/api/x")],
+    '(window.fetch ?? fetch)("/api/x");': [("GET", "/api/x")],
     'const f = window.fetch && window.fetch.bind(window); f("/api/x");': [("GET", "/api/x")],
     'declare const flag: boolean; (flag ? window.fetch : fetch)("/api/x");': [("GET", "/api/x")],
     'const f = typeof window !== "undefined" ? window.fetch : undefined; f?.("/api/x");': [("GET", "/api/x")],
     'const f = typeof window !== "undefined" ? window.fetch : null; f!("/api/x");': [("GET", "/api/x")],
     'declare const on: boolean; const f = on && window.fetch; if (f) f("/api/x");': [("GET", "/api/x")],
     'declare const on: boolean; (on && window.fetch.bind(window) || undefined)?.("/api/x");': [("GET", "/api/x")],
-    'let f: typeof fetch; if (typeof window !== "undefined") f = window.fetch.bind(window); f!("/api/x");': [
-        ("GET", "/api/x")
-    ],
     'declare const on: boolean; const f: any = on ? undefined : null; f?.("/api/x");': [],
     # Code that never requests, or not with `fetch`.
     'function f(ctx: any) { return ctx.fetch("/api/x"); }': [],
@@ -1932,6 +1909,11 @@ REACHED_FETCH = {
     'const app = new Hono(); app.fetch(new Request("/api/x"));': [],
     'class A { fetch = (url: string) => url; go() { return this.fetch("/api/x"); } }': [],
     'function local(send: (url: string) => void) { send("/api/x"); }': [],
+    # Holders the docs list as not followed.
+    'const get = () => fetch; get()("/api/x");': [],
+    '[fetch][0]("/api/x");': [],
+    'const o = { get f() { return fetch; } }; o.f("/api/x");': [],
+    'const g = typeof window !== "undefined" ? window : globalThis; g.fetch("/api/x");': [],
     'fetch.apply(null, ["https://example.com/x"]);': [],
     'const f = pick() ? fetch : other; f("https://example.com/x");': [],
 }
@@ -1957,6 +1939,44 @@ UNSURE_FETCH = {
     'class A { f = fetch; go() { return this.f("/api/x"); } } const a = new A(); a.f = pick();': "fetch_uncertain",
     'class A { f = fetch; go() { return this.f("/api/x"); } } class B extends A { f = pick(); }': "fetch_uncertain",
     'class A { f = fetch; go() { return this.f("/api/x"); } } class B extends A {} class C extends B { constructor() { super(); this.f = pick(); } }': "fetch_uncertain",
+    'let send = fetch; send("/api/x");': "fetch_uncertain",
+    'var send = window.fetch; send("/api/x");': "fetch_uncertain",
+    'import * as F from "../lib/send"; const { send } = F; send("/api/x");': "fetch_uncertain",
+    'export async function go() { const { send } = await import("../lib/send"); send("/api/x"); }': "fetch_uncertain",
+    'import { deps } from "../lib/send"; deps.fetch("/api/x");': "fetch_uncertain",
+    'const deps = { fetch }; deps.fetch("/api/x");': "fetch_uncertain",
+    'const deps = { get: window.fetch }; deps.get("/api/x");': "fetch_uncertain",
+    'const deps = { got: window["fetch"] }; deps.got("/api/x");': "fetch_uncertain",
+    'interface D { fetch: typeof fetch } const deps: D = { fetch }; deps.fetch("/api/x");': "fetch_uncertain",
+    'const deps: { got: typeof fetch } = { got: window.fetch }; deps.got("/api/x");': "fetch_uncertain",
+    'declare const options: object; const deps = { ...options, fetch }; deps.fetch("/api/x");': "fetch_uncertain",
+    'class A { f = window.fetch.bind(window); go() { return this.f("/api/x"); } }': "fetch_uncertain",
+    'class A { static f = fetch; go() { return A.f("/api/x"); } }': "fetch_uncertain",
+    'declare const o: object; class A { f = fetch; constructor() { Object.assign(o, o); this.g = 1; } g: number; go() { return this.f("/api/x"); } } class B extends A { h = 1; }': "fetch_uncertain",
+    'class A { private f: typeof fetch; constructor() { this.f = window.fetch; } go() { return this.f("/api/x"); } }': "fetch_uncertain",
+    '(window.fetch ?? poly)("/api/x");': "fetch_uncertain",
+    '(globalThis.fetch || poly)("/api/x");': "fetch_uncertain",
+    'let f: typeof fetch; if (typeof window !== "undefined") f = window.fetch.bind(window); f!("/api/x");': "fetch_uncertain",
+    # What holds `fetch` without being a const of it.
+    'let { fetch: f } = window; f("/api/x");': "fetch_uncertain",
+    'const { fetch: f = pick() } = window; f("/api/x");': "fetch_uncertain",
+    'const box = { deps: { fetch } }; box.deps.fetch("/api/x");': "fetch_uncertain",
+    'let deps = { fetch }; function configure(d: any) { deps = d; } deps.fetch("/api/x");': "fetch_uncertain",
+    'declare function createContext<T>(v: T): { v: T }; declare function useContext<T>(c: { v: T }): T; const api = useContext(createContext({ fetch })); api.fetch("/api/x");': "fetch_uncertain",
+    'const deps = { fetch }; deps.fetch = pick(); const { fetch: f } = deps; f("/api/x");': "fetch_uncertain",
+    'const go = (d = { fetch }) => { const x = d; return x.fetch("/api/x"); };': "fetch_uncertain",
+    'declare function merge<T>(a: T, b: any): T; merge({ fetch }, pick()).fetch("/api/x");': "fetch_uncertain",
+    'function make(d = { fetch }) { return d; } make({ fetch: pick() }).fetch("/api/x");': "fetch_uncertain",
+    'class A { f = fetch; go() { return this.f("/api/x"); } } const a = new A(); (a as any).f = pick();': "fetch_uncertain",
+    'class Api { private deps = { fetch }; constructor(o: any) { this.deps = o; } load() { return this.deps.fetch("/api/x"); } }': "fetch_uncertain",
+    'class Api { constructor(private deps = { fetch }) {} load() { return this.deps.fetch("/api/x"); } }': "fetch_uncertain",
+    # A guard with something else to call after it.
+    'declare const other: any; const native = typeof window !== "undefined" ? window.fetch : undefined; const f = native ?? other; f("/api/x");': "fetch_uncertain",
+    'declare const other: any; ((typeof window !== "undefined" ? window.fetch : undefined) ?? other)("/api/x");': "fetch_uncertain",
+    'declare const other: any, on: boolean; (on && fetch || other)("/api/x");': "fetch_uncertain",
+    'declare const other: any, on: boolean; const deps = { fetch: on ? fetch : null }; (deps.fetch || other)("/api/x");': "fetch_uncertain",
+    # Nothing where it is called writes `fetch`.
+    'declare const other: any; const native = typeof window !== "undefined" ? window.fetch : undefined; (native ?? other)("/api/x");': "fetch_uncertain",
     "declare const a: [string]; fetch.apply(null, a);": "spread_arguments",
 }
 
@@ -1993,7 +2013,7 @@ def test_a_call_of_what_may_be_fetch_is_said(reached_fetch: Scan, line: str) -> 
     assert f"({UNSURE_FETCH[line]})" in problem.message
 
 
-def test_a_commonjs_export_of_fetch_is_read(scan_tree) -> None:
+def test_a_commonjs_export_of_fetch_is_said(scan_tree) -> None:
     tree = {
         "lib/added.js": "exports.send = fetch;\n",
         "lib/whole.js": "module.exports = { send: window.fetch.bind(window) };\n",
@@ -2001,8 +2021,8 @@ def test_a_commonjs_export_of_fetch_is_read(scan_tree) -> None:
         'const { send } = require("../lib/added");\nsend("/b");\nrequire("../lib/whole").send("/c");\n',
     }
     scan = scan_tree(tree, replace(FRONTEND, tsconfig=None, clients=(FETCH_SPEC,)))
-    assert [render(u) for c in scan.calls for u in c["urls"]] == ["/a", "/b", "/c"]
-    assert not scan.problems
+    assert scan.calls == []
+    assert [p.message.count("(fetch_uncertain)") for p in scan.problems] == [1, 1, 1]
 
 
 # Clients that send through an injected fetch: (config, client module, call). The URL is not the client's parameter
