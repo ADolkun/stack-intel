@@ -166,3 +166,45 @@ def test_a_repositorys_own_clients_are_the_ones_scanned(monkeypatch, tmp_path, t
     )
     assert run["rows"] == [["main.js", 2, "http", "GET", "/a"]]
     assert [client["export"] for client in run["clients"]] == ["http"]
+
+
+# A revision in which a client with no `base_path` holds "", which says "set to nothing" in this one.
+WITHOUT_UNSET = """\
+import dataclasses
+from stack_intel import config
+config.ClientSpec.__dataclass_fields__["base_path"].default = ""
+read = config.load_config
+def load_config(repo):
+    found = read(repo)
+    clients = tuple(dataclasses.replace(c, base_path=c.base_path or "") for c in found.frontend.clients)
+    return dataclasses.replace(found, frontend=dataclasses.replace(found.frontend, clients=clients))
+config.load_config = load_config
+"""
+
+
+@pytest.mark.usefixtures("module_git")
+def test_a_base_path_no_config_sets_is_unset_on_both_sides(monkeypatch, tmp_path, two_sides):
+    write_tree(
+        tmp_path,
+        {
+            ".stack-intel/config.toml": '[frontend]\nroot = "."\n\n[[frontend.clients]]\nkind = "call"\n'
+            'module = "api.js"\nexport = "api"\nurl_arg = 0\n',
+            "api.js": 'export const api = (url) => fetch("/v1" + url);\n',
+            "main.js": 'import { api } from "./api.js";\napi("/a");\n',
+        },
+    )
+    clone = git_init(tmp_path / "frontend")
+    monkeypatch.setattr(audit.verdicts, "prepare_clone", lambda entry, repos_dir: (clone, "abc"))
+    older = tmp_path / "python"
+    (tmp_path / "older.py").write_text(WITHOUT_UNSET, encoding="utf-8")
+    older.write_text(
+        f'#!/bin/sh\nold=$(cat "{tmp_path / "older.py"}")\nexec "{sys.executable}" "$1" "$2" "$old\n$3" "$4" "$5"\n',
+        encoding="utf-8",
+    )
+    older.chmod(0o755)
+    base = audit.verdicts.Side("base", ".", SCRIPT.parent.parent, str(older))
+    result = audit.audit_repo(ENTRY, [base, two_sides[1]], tmp_path)
+    assert result.error is None, result.error
+    assert [run["clients"][0]["base_path"] for run in result.runs.values()] == [None, None]
+    (new,) = audit.compare(result.runs["base"], result.runs["head"]).new
+    assert "base_path_missing" in new
