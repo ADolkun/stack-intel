@@ -1927,7 +1927,9 @@ SENT_PREFIX = {
     "export const api = (url: string) => fetch(url);": "/a",
     'export const api = (url: string) => (url.startsWith("/x") ? fetch(url) : fetch("/v1" + url));': "/a",
     'export const api = (url: string, v2?: boolean) => {\n  if (v2) url = "/v2" + url;\n  return fetch(url);\n};': "/a",
-    'export const api = (url: string) => {\n  fetch("/log?of=" + url);\n  return fetch("/v1" + url);\n};': "/a",
+    'export const api = (url: string) => {\n  fetch("/log?of=" + url);\n  return fetch("/v1" + url);\n};': "/v1/a",
+    'export const api = (url: string) => fetch("/v1" + url + "?x=1");': "/v1/a",
+    'export const api = (url: string, q?: string) => fetch("/v1" + url + (q ? "?" + q : ""));': "/v1/a",
     'function make(base: string) {\n  return (url: string) => {\n    url = base + url;\n    return fetch(url);\n  };\n}\nexport const api = make("/v1");': "/v1/a",
     "function make(base: string) {\n  return (url: string) => fetch(base + url);\n}\nexport const api = make(window.base);": "/a",
 }

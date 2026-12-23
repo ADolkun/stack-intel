@@ -404,8 +404,12 @@ class RoutesAnalyzer {
         const ctx = this.newContext({ propFlow: false, record: false });
         ctx.destructuredParams = true;
         const variants = await this.evalExpr(url.expr, new Map([...made, ...url.env]), ctx, 0);
-        const shape = this.forwardShape(variants.map((v) => compress(v.parts)));
-        if (!shape || shape.param !== param) return null;
+        // A query says nothing of the path, and one that only carries the URL is no request of it.
+        const paths = variants.map((v) => beforeQuery(compress(v.parts))).filter((parts) => parts.some((part) => part.param === param));
+        if (paths.length === 0) continue;
+        const shapes = paths.map((parts) => this.forwardShape([parts]));
+        const [shape] = shapes;
+        if (shapes.some((each) => !each || each.param !== param || each.prefix !== shape.prefix)) return null;
         let prefix = (known.spec.basePath || "") + shape.prefix;
         if (await this.isReassigned(param.name, () => [[{ hole: "param" }]], url.expr)) {
           const assigned = await this.assignedPrefix(url.expr, param, made);
@@ -8681,6 +8685,14 @@ function leadingText(v) {
 function distinct(variants) {
   const found = new Map(variants.map((v) => [JSON.stringify(compress(v.parts).map((p) => p.text ?? [p.expr])), v]));
   return [...found.values()];
+}
+
+// The parts of a URL up to its query or fragment.
+function beforeQuery(parts) {
+  const at = parts.findIndex((p) => p.text !== undefined && /[?#]/.test(p.text));
+  if (at === -1) return parts;
+  const text = parts[at].text.slice(0, parts[at].text.search(/[?#]/));
+  return [...parts.slice(0, at), ...(text ? [{ text }] : [])];
 }
 
 function startsWithPath(parts) {
