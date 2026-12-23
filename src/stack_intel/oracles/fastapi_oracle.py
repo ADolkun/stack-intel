@@ -227,14 +227,38 @@ def callable_id(call) -> str:
     return f"{cls.__module__}:{_instance_qualname(cls.__qualname__, member=False)}"
 
 
+def _unwrapped(endpoint):
+    """``endpoint`` without its wrappers and ``functools.partial``s."""
+    target = inspect.unwrap(endpoint)
+    while isinstance(target, functools.partial):
+        target = inspect.unwrap(target.func)
+    return target
+
+
+def _code_of(endpoint):
+    """What ``endpoint`` is identified and located by: the function or class it runs, a callable object's
+    ``__call__``, or, where that is not Python code, the object's type."""
+    target = _unwrapped(endpoint)
+    if hasattr(target, "__qualname__"):
+        return target
+    call = type(target).__call__
+    return call if inspect.isfunction(call) else type(target)
+
+
+def _endpoint_name(endpoint) -> str:
+    target = _unwrapped(endpoint)
+    return getattr(endpoint, "__name__", None) or getattr(target, "__name__", None) or type(target).__name__
+
+
 def endpoint_id(func) -> str:
     """``module:qualname`` of a route handler, ``<locals>`` kept: handlers are not
     merged like closures. A lambda is ``<lambda>@L<line>``, as two lambdas share a name."""
-    target = inspect.unwrap(func)
+    target = _code_of(func)
     qualname = target.__qualname__
     if getattr(target, "__name__", "") == "<lambda>" and qualname.endswith("<lambda>"):
         qualname = f"{qualname}@L{target.__code__.co_firstlineno}"
-    return f"{target.__module__}:{qualname}"
+    # A method of a built-in type has no ``__module__``.
+    return f"{getattr(target, '__module__', None) or 'builtins'}:{qualname}"
 
 
 def _rel(path: str | None, repo_root: Path | None) -> str | None:
@@ -251,18 +275,17 @@ def _rel(path: str | None, repo_root: Path | None) -> str | None:
 
 def def_location(func, repo_root: Path | None) -> tuple[str | None, int | None]:
     """(file, line of the ``def``) for a function, skipping its decorators."""
-    target = inspect.unwrap(func)
+    target = _code_of(func)
     try:
         path = inspect.getsourcefile(target)
         lines, start = inspect.getsourcelines(target)
     except _SOURCE_ERRORS:
         return None, None
     line = start
-    if getattr(target, "__name__", "") != "<lambda>":
-        for offset, text in enumerate(lines):
-            if _DEF_RE.match(text):
-                line = start + offset
-                break
+    if inspect.isclass(target):
+        line += next((k for k, text in enumerate(lines) if text.lstrip().startswith("class ")), 0)
+    elif getattr(target, "__name__", "") != "<lambda>":
+        line += next((k for k, text in enumerate(lines) if _DEF_RE.match(text)), 0)
     return _rel(path, repo_root), line
 
 
@@ -427,7 +450,7 @@ def _api_route_rows(
     row: dict[str, Any] = {
         "path": prefix + route.path,
         "kind": "websocket" if is_ws else "http",
-        "handler": getattr(endpoint, "__name__", "?"),
+        "handler": _endpoint_name(endpoint),
         "handler_id": endpoint_id(endpoint),
         "file": file,
         "line": line,
@@ -496,7 +519,7 @@ def _plain_route_row(route, prefix: str, repo_root: Path | None) -> dict | None:
     if module.startswith("fastapi."):
         return None
     file, line = def_location(route.endpoint, repo_root)
-    return {
+    row = {
         "path": prefix + route.path,
         "kind": type(route).__name__,
         "methods": sorted(getattr(route, "methods", None) or ()),
@@ -504,6 +527,10 @@ def _plain_route_row(route, prefix: str, repo_root: Path | None) -> dict | None:
         "file": file,
         "line": line,
     }
+    # Without a name of its own, the id's last segment (``__call__``) would pass for the route's name.
+    if not hasattr(route.endpoint, "__qualname__"):
+        row["handler"] = _endpoint_name(route.endpoint)
+    return row
 
 
 def load_app(spec: str):
@@ -645,15 +672,7 @@ def _definition(call) -> tuple[str | None, int | None]:
         return _definition(call.func)
     if inspect.ismethod(call):
         return _definition(call.__func__)
-    if inspect.isclass(call):
-        try:
-            lines, start = inspect.getsourcelines(call)
-            file = inspect.getsourcefile(call)
-        except _SOURCE_ERRORS:
-            return None, None
-        offset = next((k for k, text in enumerate(lines) if text.lstrip().startswith("class ")), 0)
-        return file, start + offset
-    if inspect.isroutine(call):
+    if inspect.isclass(call) or inspect.isroutine(call):
         return def_location(call, None)
     return def_location(type(call).__call__, None)
 

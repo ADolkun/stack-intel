@@ -212,7 +212,7 @@ def handler_location_problems(
     definitions: Callable[[str, str], Iterable[Located]],
     registrations: Callable[[str], Mapping[int, Sequence[str | None]]],
 ) -> list[str]:
-    """A named handler's line holds its ``def`` and its id resolves there (to one of
+    """A named handler's line holds its ``def`` (a class's ``class``) and its id resolves there (to one of
     its definitions, where it has several); a lambda endpoint has no ``def``, so
     its line is the one its id names and holds the ``lambda``; an endpoint the
     analysis reads to no ``def`` (``unresolved:``, as a callable object) is
@@ -238,7 +238,7 @@ def handler_location_problems(
             if int(lambda_id.group(1)) != route["line"] or not re.search(r"\blambda\b", line):
                 wrong.append(f"{where}: lambda {route['handler_id']} at {route['file']}:{route['line']}")
             continue
-        if not re.match(rf"\s*(?:async\s+)?def\s+{re.escape(route['handler'])}\b", line):
+        if not re.match(rf"\s*(?:(?:async\s+)?def|class)\s+{re.escape(route['handler'])}\b", line):
             wrong.append(f"{where}: {route['file']}:{route['line']} is {line.strip()!r}")
             continue
         if (route["file"], route["line"]) not in {(file, node.lineno) for file, node in definitions(module, qualname)}:
