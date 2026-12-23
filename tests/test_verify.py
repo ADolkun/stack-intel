@@ -304,6 +304,59 @@ REGISTRATIONS = [
 ]
 
 
+DECORATED_CLASSES = """\
+from dataclasses import dataclass
+
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/plain")
+class Plain:
+    pass
+
+
+@app.websocket("/socket")
+class Socket:
+    pass
+
+
+@app.post("/data")
+@dataclass
+class Data:
+    key: str = ""
+
+
+def build() -> None:
+    @app.put("/made")
+    class Made:
+        pass
+
+
+build()
+"""
+
+
+def test_a_route_decorator_on_a_class_registers_the_class(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    write(root / ".stack-intel" / "config.toml", BACKEND_ONLY_CONFIG)
+    write(root / "backend" / "service_backend" / "__init__.py", "")
+    write(root / "backend" / "service_backend" / "main.py", DECORATED_CLASSES)
+    subject = verify.Subject(AnalysisRuntime(root, ConfigFile.locate(root), []))
+
+    lines = DECORATED_CLASSES.splitlines()
+    assert [(r.path, r.handler, r.handler_id, lines[r.line - 1]) for r in subject.model.routes] == [
+        ("/plain", "Plain", "service_backend.main:Plain", "class Plain:"),
+        ("/socket", "Socket", "service_backend.main:Socket", "class Socket:"),
+        ("/data", "Data", "service_backend.main:Data", "class Data:"),
+        ("/made", "Made", "service_backend.main:build.<locals>.Made", "    class Made:"),
+    ]
+    assert subject.model.limitations == ()
+    assert verify.check_handler_locations(subject).rows == []
+
+
 def test_a_route_passes_only_where_its_endpoint_is_defined_or_registered(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

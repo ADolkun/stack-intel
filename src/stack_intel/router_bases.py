@@ -1032,7 +1032,7 @@ class RouterBases:
             if owner is not None:
                 self.events.append(RouterEscape(owner, stmt, item, self._context(scope), self._next_seq()))
 
-    def _decorators(self, stmt: ast.FunctionDef | ast.AsyncFunctionDef, scope: _Scope) -> None:
+    def _decorators(self, stmt: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, scope: _Scope) -> None:
         """Route decorators register when applied, bottom-up."""
         endpoint = self._located(stmt, scope)
         for dec in reversed(stmt.decorator_list):
@@ -1345,6 +1345,7 @@ class RouterBases:
         inner = _Scope("class", scope, stmt.body, stmt, qualname)
         self._bind_type_params(stmt, inner)
         self._run_block(stmt.body, inner)
+        self._decorators(stmt, scope)
         self._bind(stmt.name, _OTHER, scope)
 
     def _run_import(self, stmt: ast.Import | ast.ImportFrom, scope: _Scope) -> None:

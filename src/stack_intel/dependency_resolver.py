@@ -342,6 +342,9 @@ class DependencyResolver:
         node = endpoint.node
         if isinstance(node, FunctionNode):
             return self._param_uses(_Params(endpoint.module, node, skip_first=False))
+        if isinstance(node, ast.ClassDef):
+            cls = Def(endpoint.module, node.name, node)
+            return [use for params in self._class_params(cls) for use in self._param_uses(params)]
         callable_ = self._classify(endpoint.module, node, node, alias=None, depth=0)
         if isinstance(callable_, str):
             self._limit(
