@@ -3000,9 +3000,7 @@ class RoutesAnalyzer {
       let cls = d.parent;
       while (cls && !ts.isClassLike(cls)) cls = cls.parent;
       const name = nameText(ts, ts.isBinaryExpression(d) ? this.memberNameNode(d.left) : d.name);
-      for (const write of cls ? this.fileFacts(cls.getSourceFile()).memberWrites : []) {
-        if (write.member === name && write.object.kind === ts.SyntaxKind.ThisKeyword && write.at.pos >= cls.pos && write.at.end <= cls.end) values.push(write.value);
-      }
+      for (const write of cls ? this.thisWrites(cls) : []) if (write.member === name) values.push(write.value);
     } else if (ts.isVariableDeclaration(d) || ts.isParameter(d)) {
       if (!ts.isIdentifier(d.name)) return [];
       if (!this.isConstDeclaration(d)) values.push(...(await this.assignmentsOf(d)).map((write) => write.value));
@@ -3032,22 +3030,6 @@ class RoutesAnalyzer {
   thisWrites(cls) {
     const { memberWrites } = this.fileFacts(cls.getSourceFile());
     return memberWrites.filter((w) => w.object.kind === this.ts.SyntaxKind.ThisKeyword && w.at.pos >= cls.pos && w.at.end <= cls.end);
-  }
-
-  // Whether `a.f = v` on an instance, or a class that extends `cls`, may give the field `d` another value.
-  async isReplacedFromOutside(d, cls, name) {
-    const ts = this.ts;
-    for (const { object, at } of this.memberWrites.sitesNamed(name)) {
-      if (object.kind === ts.SyntaxKind.ThisKeyword || !(ts.isPropertyAccessExpression(at) || ts.isElementAccessExpression(at))) continue;
-      if ((await this.declsOf(this.memberNameNode(at))).includes(d)) return true;
-    }
-    const { subclasses } = await this.classIndex();
-    const queue = [...(subclasses.get(cls) || [])];
-    for (const sub of queue) {
-      if (sub.members.some((m) => m.name && memberNameText(ts, m.name) === name) || this.thisWrites(sub).some((w) => w.member === name)) return true;
-      queue.push(...(subclasses.get(sub) || []).filter((each) => !queue.includes(each)));
-    }
-    return false;
   }
 
   // The functions that replace the global `fetch`: what is assigned to it, by `=`, `Object.assign`, `Reflect.set` or
