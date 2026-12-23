@@ -289,6 +289,8 @@ class RoutesAnalyzer {
     this.limitations = [];
     this.missingClientModules = [];
     this.clientByDecl = new Map(); // declaration node -> client spec
+    this.madeClients = new Map(); // declaration of a client written as a call -> the function that call makes
+    this.makerArgs = new Map(); // parameter of a function that makes a client -> what that client is made with
     this.clientModules = new Set(); // the file names of the configured clients' modules
     this.builderByDecl = new Map(); // declaration node -> exported builder name
     this.clientNames = new Set();
@@ -558,11 +560,41 @@ class RoutesAnalyzer {
     this.openClientNames.add(spec.export);
     for (const decl of await target.declarationNodes()) {
       this.clientByDecl.set(decl, spec);
+      const made = this.functionOfDecl(decl) ? null : await this.madeFunction(decl);
+      if (made) this.madeClients.set(decl, made);
       if (decl.name && this.ts.isIdentifier(decl.name)) {
         this.clientNames.add(decl.name.text);
         this.openClientNames.add(decl.name.text);
       }
     }
+  }
+
+  // The function of a client declared as what a call gives: the one function written in that call, as in `cache(fn)`,
+  // or else the one the called function returns, as a maker or a function called where it is written does.
+  async madeFunction(decl) {
+    const ts = this.ts;
+    let value = null;
+    if (ts.isExportAssignment(decl)) value = decl.expression;
+    else if (ts.isPropertyAssignment(decl) || this.isConstDeclaration(decl)) value = decl.initializer;
+    const call = value && unwrap(ts, value);
+    if (!call || !ts.isCallExpression(call)) return null;
+    const given = call.arguments.map((a) => unwrap(ts, a)).filter((a) => ts.isArrowFunction(a) || ts.isFunctionExpression(a));
+    if (given.length === 1) return given[0];
+    const callee = unwrap(ts, call.expression);
+    const maker = ts.isArrowFunction(callee) || ts.isFunctionExpression(callee) ? { fn: callee, returns: this.returnsOf(callee) } : await this.helperOf(call);
+    if (maker?.returns.length !== 1) return null;
+    const returned = unwrap(ts, maker.returns[0]);
+    const made = this.functionOfDecl(ts.isIdentifier(returned) ? (await this.declsOf(returned))[0] : returned);
+    if (!made) return null;
+    for (const [param, bound] of this.bindParams(maker.fn, call.arguments, new Map())) {
+      // Two clients of one maker are made with different values.
+      this.makerArgs.set(param, this.makerArgs.has(param) ? { expr: null, env: new Map() } : bound);
+    }
+    return made;
+  }
+
+  clientFunction(decl) {
+    return this.functionOfDecl(decl) || this.madeClients.get(decl) || null;
   }
 
   // A `method` client is the member of a class, not the class: only the
@@ -2893,7 +2925,7 @@ class RoutesAnalyzer {
   async sameRequestInit(call, spec, verb, owner, decl, param) {
     const ts = this.ts;
     const fn = param.parent;
-    const ownFn = this.functionOfDecl(decl);
+    const ownFn = this.clientFunction(decl);
     const ownInit = (owner.kind === "call" || owner.kind === "method") && ownFn === fn && owner.initArg !== null ? fn.parameters[owner.initArg] || null : null;
     let own = ownInit;
     if (owner.kind === "options" && ownFn === fn && owner.methodProperty !== null) own = param;
@@ -2927,7 +2959,7 @@ class RoutesAnalyzer {
   // member (`get`, `post`, ..., `request`) of an instance written as an object.
   urlParams(decl, spec) {
     const ts = this.ts;
-    const fn = this.functionOfDecl(decl);
+    const fn = this.clientFunction(decl);
     const index = spec.kind === "options" ? spec.optionsArg : spec.urlArg;
     if (fn && index !== null && (spec.kind === "call" || spec.kind === "options" || spec.kind === "method")) {
       return fn.parameters[index] ? [fn.parameters[index]] : [];
@@ -4000,7 +4032,7 @@ class RoutesAnalyzer {
     if (at === null) return out;
     for (const [decl, each] of this.clientByDecl) {
       if (each !== spec) continue;
-      const fns = spec.kind === "instance" ? this.instanceMembers(decl).filter((m) => m.name === INSTANCE_REQUEST).map((m) => m.fn) : [this.functionOfDecl(decl)];
+      const fns = spec.kind === "instance" ? this.instanceMembers(decl).filter((m) => m.name === INSTANCE_REQUEST).map((m) => m.fn) : [this.clientFunction(decl)];
       for (const fn of fns) if (fn && ts.bodyOf(fn) && fn.parameters[at]) out.push({ fn, k: fn.parameters[at] });
     }
     return out;
@@ -4387,7 +4419,7 @@ class RoutesAnalyzer {
       }
       return out;
     }
-    const may = await this.spreadMayDefine(e, named, new Map(), 0);
+    const may = await this.spreadMayDefine(e, named, this.makerArgs, 0);
     if (may) {
       const method = may.write ? null : await this.spreadMethod(e, named);
       out.sets.push({ ...this.setAt(at, method, fill), may: method === null });

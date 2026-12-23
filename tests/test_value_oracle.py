@@ -361,6 +361,31 @@ VERB_CLIENTS = {
     "verbDrop": "  const { verb, ...rest } = options;\n  return fetch(rest.url, rest);",
     "verbKept": "  const { method, ...rest } = options;\n  return fetch(rest.url, { ...rest, method: rest.verb });",
 }
+# `call` clients written as what a call gives, so each is a whole module.
+CACHED = "const cached = (f) => f;\nexport const {name} = cached(async (url, init) => fetch(url, {init}));\n"
+MAKER = (
+    "function createClient({params}) {{\n  return (url, init) => fetch(url, {init});\n}}\n"
+    "export const {name} = createClient({args});\n"
+)
+MADE_CLIENTS = {
+    name: template.replace("NAME", name)
+    for name, template in {
+        "madeCachedPass": CACHED.format(name="NAME", init="init"),
+        "madeCachedPut": CACHED.format(name="NAME", init='{ ...init, method: "PUT" }'),
+        "madeIifePass": "export const NAME = (() => (url, init) => fetch(url, { ...init, headers: {} }))();\n",
+        "madeIifePut": 'export const NAME = (() => (url, init) => fetch(url, { ...init, method: "PUT" }))();\n',
+        "madeDefaults": MAKER.format(
+            name="NAME", params="defaults", init="{ ...defaults, ...init }", args='{ headers: { a: "1" } }'
+        ),
+        "madeDefaultsPut": MAKER.format(
+            name="NAME", params="defaults", init="{ ...init, ...defaults }", args='{ method: "PUT" }'
+        ),
+        "madeNamed": (
+            'function createClient() {\n  async function request(url, init) {\n    return fetch(url, { ...init, method: "PUT" });\n'
+            "  }\n  return request;\n}\nexport const NAME = createClient();\n"
+        ),
+    }.items()
+}
 LIBRARY = {
     "package.json": "{}\n",
     "lib/request-json.js": ALIAS_REQUEST_JSON + "export default requestJson;\n",
@@ -384,6 +409,7 @@ LIBRARY = {
         f"lib/{name}.js": f"export {'async ' if name == 'optProbe' else ''}function {name}(options) {{\n{body}\n}}\n"
         for name, body in (OPTION_CLIENTS | VERB_CLIENTS).items()
     },
+    **{f"lib/{name}.js": module for name, module in MADE_CLIENTS.items()},
 }
 CLIENTS = (
     *ALIAS_CLIENTS,
@@ -408,7 +434,7 @@ CLIENTS = (
             init_arg=1,
             default_method=DECLARED_DEFAULTS.get(name, "GET"),
         )
-        for name in CHANGING_CLIENTS
+        for name in (*CHANGING_CLIENTS, *MADE_CLIENTS)
     ),
     *(
         ClientSpec(
@@ -1088,6 +1114,12 @@ def _client_calls() -> list[Case]:
         for caller, init in callers.items():
             args = '"/api/x"' if init is None else f'"/api/x", {init}'
             cases.append(_client_call(name, caller, args, imports=imports, callee=name))
+    for name, (caller, init) in product(
+        MADE_CLIENTS, (CLIENT_CALLERS | {"none": None, "body": '{ body: "{}" }'}).items()
+    ):
+        imports = f'import {{ {name} }} from "../../lib/{name}.js";'
+        args = '"/api/x"' if init is None else f'"/api/x", {init}'
+        cases.append(_client_call(name, caller, args, imports=imports, callee=name))
     options = {"method": '{ url: "/api/x", method: "DELETE" }', "none": '{ url: "/api/x" }'}
     body = {"body": '{ url: "/api/x", body: "{}" }'}
     for name, (caller, args) in product(OPTION_CLIENTS, (options | body).items()):
@@ -1122,6 +1154,7 @@ UNCHANGED |= {*product(("optPass", "optProbe"), ("method", "none", "body"))}
 UNCHANGED |= {("optSame", "body"), ("optNormal", "body"), ("optDrop", "none"), ("optDrop", "body")}
 UNCHANGED |= {("optBody", "method"), ("optBody", "none"), ("http", "method"), ("http", "none")}
 UNCHANGED |= {("verbKept", "method"), ("verbKept", "none")}
+UNCHANGED |= {*product(("madeCachedPass", "madeIifePass", "madeDefaults"), ("headers", "method", "none", "body"))}
 UNCHANGED |= {*product(("bodyOr", "bodyRestOr", "bodyFilled", "bodyFilledShort"), ("headers", "method", "none"))}
 UNCHANGED |= {
     *product(("testedIf", "testedNot", "testedSwitch", "testedMethod", "testedList"), ("headers", "method", "none"))
