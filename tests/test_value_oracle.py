@@ -394,6 +394,15 @@ MADE_CLIENTS = {
         "madeDefaultsPut": MAKER.format(
             name="NAME", params="defaults", init="{ ...init, ...defaults }", args='{ method: "PUT" }'
         ),
+        "madeOptions": MAKER.format(
+            name="NAME",
+            params="options",
+            init="{ ...options.init, ...init }",
+            args='{ init: { credentials: "include" } }',
+        ),
+        "madeOptionsPut": MAKER.format(
+            name="NAME", params="options", init="{ ...init, ...options.init }", args='{ init: { method: "PUT" } }'
+        ),
         "madeNamed": (
             'function createClient() {\n  async function request(url, init) {\n    return fetch(url, { ...init, method: "PUT" });\n'
             "  }\n  return request;\n}\nexport const NAME = createClient();\n"
@@ -522,6 +531,18 @@ ORDINARY = {
     ),
     "ordAxiosRequest": _wrapper(
         "ordAxiosRequest", "  return axios.request({ url, ...init });", head='import axios from "axios";\n'
+    ),
+    "ordAsyncBuilt": _wrapper(
+        "ordAsyncBuilt",
+        "  const request = await withAuth(init);\n  return fetch(url, request);",
+        head=AUTH_HEADERS + WITH_AUTH,
+        asynchronous=True,
+    ),
+    "ordOptions": (
+        "export function ordOptions(url, options = {}) {\n"
+        "  const { headers = {}, timeout = 1, ...rest } = options;\n"
+        "  const config = { ...rest, headers: { ...headers } };\n"
+        '  if (timeout) config.headers["x-timeout"] = timeout;\n  return fetch(url, config);\n}\n'
     ),
     "ordCached": "const cached = (f) => f;\nexport const ordCached = cached(async (url, init) => fetch(url, init));\n",
     "ordMaker": (
@@ -1329,7 +1350,9 @@ UNCHANGED |= {("verbKept", "method"), ("verbKept", "none")}
 UNCHANGED |= {
     *product(("dropAfterDefault", "dropAfterDefaultAnd", "dropAfterDefaultAssigned"), ("headers", "none", "body"))
 }
-UNCHANGED |= {*product(("madeCachedPass", "madeIifePass", "madeDefaults"), ("headers", "method", "none", "body"))}
+UNCHANGED |= {
+    *product(("madeCachedPass", "madeIifePass", "madeDefaults", "madeOptions"), ("headers", "method", "none", "body"))
+}
 UNCHANGED |= {*product((*ORDINARY, "ordClass", "ordInstance"), ("headers", "method", "none", "body"))}
 # Its method for a body is `POST`, which no caller's row states.
 UNCHANGED.remove(("ordByBody", "body"))

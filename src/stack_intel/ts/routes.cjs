@@ -4858,6 +4858,14 @@ class RoutesAnalyzer {
     }
     const decl = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
     if (decl && this.isConstDeclaration(decl) && ts.isIdentifier(decl.name) && decl.initializer) return any([decl.initializer]);
+    // `...options.init`, a member of what a parameter is given.
+    const base = ts.isPropertyAccessExpression(e) ? unwrap(ts, e.expression) : null;
+    const owner = base && ts.isIdentifier(base) ? (await this.declsOf(base))[0] : null;
+    const given = owner && env.has(owner) ? await this.objectLiteralOf(base, env, depth + 1) : null;
+    if (given) {
+      const member = await this.propertyValue(given.object, e.name.text, given.env, depth + 1);
+      if (!member.ambiguous) return member.value === null ? false : await any([member.value], given.env);
+    }
     const sources = await this.memberWrites.sourcesOf(e);
     return sources === null ? true : any(sources);
   }
