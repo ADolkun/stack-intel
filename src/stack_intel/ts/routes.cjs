@@ -48,6 +48,8 @@ const MAX_COPY_HOPS = 8;
 const MAX_COPY_LINKS = 64;
 const HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"]);
 const CLIENT_KINDS = ["call", "options", "instance", "global", "method"];
+// The packages whose instances take a request as `(url, config)` as well as one object.
+const URL_FIRST_PACKAGES = new Set(["axios", "ky"]);
 // The members of an `instance` client that make a request, each to the method it
 // sends; axios's `…Form` ones send a form body. `request` reads its method from
 // its config object and is not listed.
@@ -75,6 +77,11 @@ const ASSIGNS_FETCH = /\bfetch\s*(?:\|\||\?\?)?=(?![=>])/;
 // What an expression holds of the built-in `fetch`: it, so a call of it is a request, or it beside something else.
 const IS_FETCH = "is";
 const MAY_FETCH = "may";
+const WRITES_BASE_URL = /\.baseURL\s*(?:\?\?=|\|\|=|=(?![=>]))/;
+// What a client puts before a URL it is given: `path`, null where not all of it is known, and `adds` where something is
+// certainly put there. OPEN stands for one that is being read.
+const PATH_NOT_KNOWN = Object.freeze({ adds: false, path: null });
+const OPEN = Symbol("open");
 // Methods a client may send beside its request, as a preflight.
 const PROBE_METHODS = new Set(["HEAD", "OPTIONS"]);
 const GLOBAL_BASES = new Set([
@@ -185,6 +192,8 @@ function validateClients(raw) {
       urlProperty: typeof spec.url_property === "string" ? spec.url_property : null,
       methodProperty: typeof spec.method_property === "string" ? spec.method_property : null,
       basePath: basePath.replace(/\/+$/, ""),
+      // `base_path = ""` is set: the backend gets the URL as the client is given it.
+      baseGiven: spec.base_path !== undefined,
       sameOriginOnly: spec.same_origin_only === true,
     };
     if ((out.kind === "call" || out.kind === "global" || out.kind === "method") && out.urlArg === null) {
@@ -315,6 +324,7 @@ class RoutesAnalyzer {
     this.limitations = [];
     this.missingClientModules = [];
     this.clientByDecl = new Map(); // declaration node -> client spec
+    this.configured = []; // [declaration node, spec] of every configured client: two may name one declaration
     this.madeClients = new Map(); // declaration of a client written as a call -> { fn, args }: the function that call makes, and its maker's parameters
     this.makerArgs = new Map(); // what initUses reads now: parameter of the client's maker -> what the client is made with
     this.clientModules = new Set(); // the file names of the configured clients' modules
@@ -322,6 +332,7 @@ class RoutesAnalyzer {
     this.clientNames = new Set();
     this.fetchNames = new Set(); // names that may hold `fetch`, see heldFetchNames
     this.replacedInput = null; // replacementInput(), found on first use
+    this.replacements = null; // fetchReplacements(), set with it
     this.fetchAnswers = new Map(); // expression -> fetchIn
     this.returnTests = new Map(); // return value -> testsAbove it in its function
     this.leavingIfCache = new WeakMap(); // block or `switch` clause -> leavingIfs
@@ -386,6 +397,7 @@ class RoutesAnalyzer {
     this.baseClientFns = new Set(); // functions of the configured clients, while wrappers are proposed
     this.shiftedSpecs = new Map(); // global spec -> the spec of its `.call(thisArg, ...)`
     this.urlFirstSpecs = new Map(); // instance spec -> the spec of its `(url, config)` form
+    this.baseUrlWritten = null; // whether the program writes a `baseURL`, once asked
   }
 
   // ── setup ──
@@ -408,49 +420,208 @@ class RoutesAnalyzer {
     await this.reportMissingBasePaths();
   }
 
-  // A `call` or `method` client that `init` would write with a `base_path`, and whose config sets none, has rows without
-  // that path: said once, at the client. The rows stay as the config reads them.
+  // A `call` or `method` client that puts a path before its URL, and whose config sets no `base_path`, has rows without
+  // that path: said once, at the client. The rows stay as the config reads them. The path is named where all of it is
+  // known, what every client and helper under the client adds included.
   async reportMissingBasePaths() {
-    const unbased = new Map();
-    for (const [decl, spec] of this.clientByDecl) {
-      if ((spec.kind !== "call" && spec.kind !== "method") || spec.basePath !== "") continue;
-      if (await this.guardedAt(decl, () => this.addsPath(decl, spec))) unbased.set(decl, spec);
-    }
-    if (unbased.size === 0) return;
-    const configured = this.clientByDecl;
-    // `init` proposes a wrapper of what is not configured, so it is asked without these.
-    this.clientByDecl = new Map([...configured].filter(([decl]) => !unbased.has(decl)));
-    const [first] = unbased.keys();
-    const proposal = await this.guardedAt(first, () => this.proposeWrappers());
-    this.clientByDecl = configured;
-    this.initUseCache = new Map();
-    const said = new Set();
-    for (const [decl, spec] of unbased) {
-      const found = proposal?.proven.get(this.clientFunction(decl));
-      if (!found?.basePath || found.urlArg !== spec.urlArg || said.has(spec)) continue;
-      said.add(spec);
-      this.addUnresolved(this.sourceOf(decl), decl.name || decl, spec.label, "base_path_missing", null, { base_path: found.basePath });
+    const said = new Set(); // functions
+    // Two configs may name one function: it is said for the first by name, in whichever order they are listed.
+    for (const [decl, spec] of [...this.configured].sort(byLabel)) {
+      if ((spec.kind !== "call" && spec.kind !== "method") || spec.baseGiven) continue;
+      const fn = this.clientFunction(decl);
+      if (!fn || !this.ts.bodyOf(fn) || said.has(fn)) continue;
+      const sent = await this.guardedAt(decl, () => this.pathOfClient(spec, new Map()));
+      if (!sent?.adds) continue;
+      said.add(fn);
+      const named = sent.path === null ? {} : { base_path: sent.path };
+      this.addUnresolved(this.sourceOf(decl), decl.name || decl, spec.label, "base_path_missing", null, named);
     }
   }
 
-  // Whether a call of a client, or of a function of the program, in the function of the client `spec` sends a path
-  // before the URL parameter. Only such a client is asked about, so that a frontend without one pays for no reading of
-  // its wrappers.
-  async addsPath(decl, spec) {
-    const fn = this.clientFunction(decl);
-    if (!fn?.parameters[spec.urlArg]) return false;
-    for (const call of this.fileFacts(fn.getSourceFile()).calls) {
-      if (call.pos < fn.pos || call.end > fn.end) continue;
-      const known = await this.knownClientCall(call);
-      const client = known && known.spec !== UNRESOLVED ? known : null;
-      let url = client && (await this.requestUrl(call, client.spec, client.verb));
-      if (!client && call.arguments.length > 0 && (await this.helperOf(call))) url = { expr: call.arguments[0], env: new Map() };
-      if (!url) continue;
-      const ctx = this.newContext({ propFlow: false, record: false });
-      const shape = this.forwardShape((await this.evalExpr(url.expr, url.env, ctx, 0)).map((v) => compress(v.parts)));
-      if (shape && (client?.spec.basePath || shape.prefix || (await this.assignedPrefix(url.expr, shape.param)))) return true;
+  declarationsOf(spec) {
+    return this.configured.filter(([, each]) => each === spec).map(([decl]) => decl);
+  }
+
+  // The `base_path` set for what the client `spec` names, under any of its names; null where none is.
+  setBasePath(spec) {
+    const decls = new Set(this.declarationsOf(spec));
+    const set = this.configured.filter(([decl, each]) => decls.has(decl) && each.baseGiven).sort(byLabel);
+    if (set.length > 0) return set[0][1].basePath;
+    return spec.baseGiven ? spec.basePath : null;
+  }
+
+  // pathBefore of every declaration of the client `spec`, for its URL parameter.
+  async pathOfClient(spec, seen) {
+    const ways = [];
+    let open = false;
+    for (const decl of this.declarationsOf(spec)) {
+      const sent = await this.pathBefore(this.clientFunction(decl), spec.urlArg, seen);
+      if (sent === OPEN) open = true;
+      else if (sent) ways.push(sent);
     }
-    return false;
+    return everyWay(ways) || (open ? OPEN : null);
+  }
+
+  // What `fn` puts before its parameter `index` on the way to a request, through every client and helper it hands it
+  // to: null where no request carries it, OPEN where it is being read already. `seen`: each parameter's answer.
+  async pathBefore(fn, index, seen) {
+    const param = fn?.parameters[index];
+    if (!param || !this.ts.isIdentifier(param.name) || !this.ts.bodyOf(fn)) return null;
+    if (seen.has(param)) return seen.get(param);
+    seen.set(param, OPEN);
+    const ways = [];
+    for (const call of this.fileFacts(fn.getSourceFile()).calls) {
+      if (call.pos >= fn.pos && call.end <= fn.end) ways.push(...(await this.waysSent(call, param, seen)));
+    }
+    const sent = everyWay(ways);
+    seen.set(param, sent);
+    return sent;
+  }
+
+  // The ways `call` sends the parameter `param` to a request, each as the path put before it from there on.
+  async waysSent(call, param, seen) {
+    const request = await this.requestFrom(call);
+    if (request) {
+      const carried = request.url ? await this.carried(request.url, param) : [];
+      return carried.length === 0 ? [] : pathsThrough(await this.pathUnder(request, seen), carried);
+    }
+    const helper = await this.helperOf(call);
+    if (!helper) return [];
+    const ways = [];
+    for (const [index, arg] of call.arguments.entries()) {
+      if (this.ts.isSpreadElement(arg)) break;
+      const carried = await this.carried({ expr: arg, env: new Map() }, param);
+      if (carried.length === 0) continue;
+      const under = await this.pathBefore(helper.fn, index, seen);
+      // A helper that sends none of it, as a logger, is no way to a request.
+      if (under) ways.push(...pathsThrough(under, carried));
+    }
+    return ways;
+  }
+
+  // The request `call` makes: { url, known, receiver } of a client, the built-in `fetch` whether or not a config names
+  // it, or { url, under } of an axios instance that no config names, `under` what it puts before its URL. Null for any
+  // other call.
+  async requestFrom(call) {
+    const ts = this.ts;
+    const callee = unwrap(ts, call.expression);
+    const member = ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee);
+    const receiver = member ? callee.expression : callee;
+    const known = await this.requestIn(call);
+    if (known) {
+      if (known.spec === UNRESOLVED) return null;
+      return { url: await this.requestUrl(known.call, known.spec, known.verb), known, receiver };
+    }
+    const verb = member ? await this.requestMember(callee) : INSTANCE_REQUEST;
+    const under = verb && call.arguments[0] && (await this.axiosPath(receiver));
+    if (!under) return null;
+    // `axios(url, config)` and `axios({ url })`
+    const whole = await this.objectLiteralOf(call.arguments[0], new Map(), 0);
+    return { url: await this.requestUrl(call, { kind: "instance" }, whole ? INSTANCE_REQUEST : "get"), under };
+  }
+
+  // What the client a request goes to puts before the URL it is given.
+  async pathUnder({ under, known, receiver }, seen) {
+    if (under) return under;
+    const { spec } = known;
+    if (spec.kind === "global") return pathAdded("");
+    const set = this.setBasePath(spec.of || spec);
+    if (set !== null) return pathAdded(set);
+    const kind = spec.rowKind || spec.kind;
+    if (kind === "instance") return this.instancePath(known, receiver, seen);
+    if (kind === "options") return PATH_NOT_KNOWN;
+    return (await this.pathOfClient(spec, seen)) || PATH_NOT_KNOWN;
+  }
+
+  // What an instance without a `base_path` puts before its URL: the `baseURL` of axios or of what `create` made, or
+  // what the request member adds where the instance is written as an object.
+  async instancePath({ spec, verb }, receiver, seen) {
+    const instance = spec.of || spec;
+    if (instance.package !== null) {
+      return (await this.axiosPath(receiver)) || (instance.package === "axios" ? this.axiosDefaultPath() : pathAdded(""));
+    }
+    const ways = [];
+    for (const decl of this.declarationsOf(instance)) {
+      const value = this.ts.isExportAssignment(decl) ? decl.expression : decl.initializer;
+      const made = value && (await this.axiosPath(value));
+      const member = made ? null : this.instanceMembers(decl).find((m) => m.name === (verb || INSTANCE_REQUEST));
+      const sent = made || (member ? await this.pathBefore(member.fn, 0, seen) : null);
+      if (sent === OPEN) return OPEN;
+      ways.push(sent || PATH_NOT_KNOWN);
+    }
+    return everyWay(ways) || PATH_NOT_KNOWN;
+  }
+
+  // What axios puts before the URL of a request of `expr`, which is axios itself or what its `create` made, also
+  // through the consts and default exports that hold it; null where it is neither.
+  async axiosPath(expr, met = new Set()) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    if (met.has(e)) return null;
+    met.add(e);
+    if (ts.isIdentifier(e)) {
+      const own = await this.rawDeclOf(e);
+      const taken = own && this.packageTaken(own);
+      if (taken?.from === "axios" && taken.exported === "default") return this.axiosDefaultPath();
+      const d = (await this.declsOf(e))[0];
+      if (!d) return null;
+      if (ts.isExportAssignment(d)) return this.axiosPath(d.expression, met);
+      return this.isConstDeclaration(d) && ts.isIdentifier(d.name) && d.initializer ? this.axiosPath(d.initializer, met) : null;
+    }
+    const callee = ts.isCallExpression(e) ? unwrap(ts, e.expression) : null;
+    if (!callee || !ts.isPropertyAccessExpression(callee) || callee.name.text !== "create") return null;
+    const from = await this.axiosPath(callee.expression, met);
+    if (!from) return null;
+    const [options] = e.arguments;
+    return options && (await this.maySetBaseUrl(options)) ? this.createdPath(options) : from;
+  }
+
+  // axios, and what `create` makes with no `baseURL`, take the URL as it is, unless the program writes a `baseURL`.
+  axiosDefaultPath() {
+    return this.writesBaseUrl() ? PATH_NOT_KNOWN : pathAdded("");
+  }
+
+  // Whether the program writes a `baseURL`, as `axios.defaults.baseURL = …` or an interceptor does: which requests take
+  // it is not followed.
+  writesBaseUrl() {
+    this.baseUrlWritten ??= this.sources.some((src) => !src.isTest && WRITES_BASE_URL.test(src.sf.text));
+    return this.baseUrlWritten;
+  }
+
+  // The path that the `baseURL` in these options of `axios.create` puts before a URL, where they write one.
+  async createdPath(options) {
+    const ts = this.ts;
+    const object = await this.constValue(options);
+    if (this.writesBaseUrl() || !ts.isObjectLiteralExpression(object) || (await this.writeOf(options, "baseURL"))) return PATH_NOT_KNOWN;
+    if (!object.properties.every((p) => !ts.isSpreadAssignment(p) && nameText(ts, p.name) !== null)) return PATH_NOT_KNOWN;
+    const property = object.properties.find((p) => nameText(ts, p.name) === "baseURL");
+    let value = null;
+    if (property && ts.isPropertyAssignment(property)) value = property.initializer;
+    else if (property && ts.isShorthandPropertyAssignment(property)) value = property.name;
+    const texts = value && (await this.literalTexts({ expr: value, env: new Map() }));
+    const [text] = texts?.length === 1 ? texts : [];
+    // Another host's, or a path relative to the page's, is no path to name.
+    if (text === undefined || (text !== "" && (!text.startsWith("/") || text.startsWith("//")))) return PATH_NOT_KNOWN;
+    return pathAdded(text.replace(/\/+$/, ""));
+  }
+
+  // The ways the URL `url` carries the parameter `param`: the path put before it for each way that can be read, null
+  // for one that starts with the parameter, or with what is made of it, and cannot be.
+  async carried(url, param) {
+    const ctx = this.newContext({ propFlow: false, record: false });
+    const variants = (await this.evalExpr(url.expr, url.env, ctx, 0)).map((v) => compress(v.parts));
+    const found = [];
+    for (const parts of variants) {
+      const shape = this.forwardShape([parts]);
+      const [head] = parts;
+      if (shape?.param === param) found.push(shape.prefix);
+      else if (head?.hole !== undefined && (head.param ? head.param === param : (await this.mentionedParams(url.expr, new Set([param]))).size > 0)) {
+        found.push(null);
+      }
+    }
+    if (found.length === 0 || !this.assignmentTo(param.parent, new Set([param.name.text]))) return found;
+    const assigned = await this.assignedPrefix(url.expr, param);
+    return assigned === null ? [null] : found.map((prefix) => (prefix === null ? null : assigned + prefix));
   }
 
   // The files and their syntax errors are fetched together and read in request
@@ -684,6 +855,7 @@ class RoutesAnalyzer {
     this.openClientNames.add(spec.export);
     for (const decl of await target.declarationNodes()) {
       this.clientByDecl.set(decl, spec);
+      this.configured.push([decl, spec]);
       const made = this.functionOfDecl(decl) ? null : await this.madeFunction(decl);
       if (made) this.madeClients.set(decl, made);
       // A default export written as an expression has no name of its own: the names importing it go by are found
@@ -765,7 +937,10 @@ class RoutesAnalyzer {
       const hosts = this.privateHosts.get(spec.member) || [];
       this.privateHosts.set(spec.member, [...hosts, ...classes]);
     } else this.openClientNames.add(spec.member);
-    for (const m of members) this.clientByDecl.set(m, spec);
+    for (const m of members) {
+      this.clientByDecl.set(m, spec);
+      this.configured.push([m, spec]);
+    }
   }
 
   // A subclass may override the member, so a subclassed client's calls are
@@ -2200,6 +2375,37 @@ class RoutesAnalyzer {
     return Boolean(await this.writeOf(object, name));
   }
 
+  // Whether one write gives the request member `name` to an instance made without it. The member then holds what that
+  // write gives or nothing, whenever and however often the write runs, and a call of nothing requests nothing.
+  async isDefinedByItsWrite(object, name) {
+    const holders = await this.memberWrites.holdersOf(object);
+    if (!holders.every((holder) => this.isMadeWithout(holder, name))) return false;
+    const writes = [];
+    await this.memberWrites.findWrite(holders, name, { every: writes });
+    return new Set(writes.map((write) => write.at)).size === 1 && !this.memberWrites.removes(writes[0].at);
+  }
+
+  // Whether what `holder` stands for is made without the request member `name`: a function, a module that does not
+  // export it, or an object literal that spells all its members and not that one.
+  isMadeWithout(holder, name) {
+    const ts = this.ts;
+    // What stands for a package, an argument or what was not read has no kind.
+    if (holder.kind === undefined) return false;
+    if (ts.isFunctionDeclaration(holder)) return true;
+    if (ts.isSourceFile(holder)) return !this.fileFacts(holder).ownWrites.some((write) => sameMember(write.member, name));
+    if (ts.isVariableDeclaration(holder)) {
+      const value = holder.initializer && unwrap(ts, holder.initializer);
+      return Boolean(value) && (ts.isArrowFunction(value) || ts.isFunctionExpression(value));
+    }
+    return (
+      ts.isObjectLiteralExpression(holder) &&
+      holder.properties.every((p) => {
+        const key = p.name ? nameText(ts, p.name) : null;
+        return key !== null && key !== name && key !== "__proto__";
+      })
+    );
+  }
+
   // The first write of member `name` of an object that gives it, or null.
   async writeOf(object, name) {
     return this.memberWrites.findWrite(await this.memberWrites.holdersOf(object), name, { has: true });
@@ -3131,7 +3337,7 @@ class RoutesAnalyzer {
   // Where the caller's input arrives: each function that replaces the global `fetch`, with its parameters, and each
   // function that only they hand it to, with the parameters that receive it.
   async replacementInput() {
-    const replacements = await this.fetchReplacements();
+    const replacements = (this.replacements = await this.fetchReplacements());
     const input = new Map([...replacements].map((fn) => [fn, new Set(fn.parameters)]));
     const queue = [...replacements];
     for (const fn of queue) {
@@ -3163,6 +3369,136 @@ class RoutesAnalyzer {
       }
     }
     return input;
+  }
+
+  // Whether the request `call`, which a replacement of `fetch` makes with the URL its caller gave, has the caller's
+  // method too: it gets all the arguments, or the init the caller gave, and nothing writes a method on them.
+  async sendsCallersMethod(call, known) {
+    const ts = this.ts;
+    const args = call.arguments;
+    const { urlArg, initArg } = known.spec;
+    let init = args[initArg];
+    if (known.applied) {
+      const list = args[1] && unwrap(ts, args[1]);
+      if (!list) return false;
+      if (!ts.isArrayLiteralExpression(list)) return this.passesAllArguments(list);
+      init = list.elements[1];
+    } else if (args[urlArg] && ts.isSpreadElement(args[urlArg])) {
+      return args.length === urlArg + 1 && (await this.passesAllArguments(args[urlArg].expression));
+    } else if (!init && args[urlArg]) {
+      // `fetch(new Request(input, init))`
+      const made = await this.constValue(args[urlArg]);
+      if (ts.isNewExpression(made) && ts.isIdentifier(made.expression) && made.expression.text === "Request") init = made.arguments?.[1];
+    }
+    return Boolean(init) && (await this.isCallersInit(init));
+  }
+
+  async passesAllArguments(expr) {
+    const fn = await this.allArgumentsOf(expr);
+    return this.replacements.has(fn) && !(await this.writesCallersInit(fn));
+  }
+
+  // The function whose arguments, all of them, `expr` is: `arguments`, or a rest parameter that comes first and is not
+  // assigned again; else null.
+  async allArgumentsOf(expr) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    if (!ts.isIdentifier(e)) return null;
+    if (e.text === "arguments") return this.thisContainer(e);
+    const d = (await this.declsOf(e))[0];
+    const all = d && ts.isParameter(d) && d.dotDotDotToken && d.parent.parameters[0] === d && (await this.assignmentsOf(d)).length === 0;
+    return all ? d.parent : null;
+  }
+
+  // { fn, index, decl } where `expr` is the argument `fn` takes at `index`: a parameter, `args[1]`, or a name that
+  // `const [a, b] = args` binds, `decl` being what declares it; else null.
+  async argumentPlace(expr) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    if (ts.isElementAccessExpression(e)) {
+      const at = unwrap(ts, e.argumentExpression);
+      const fn = ts.isNumericLiteral(at) ? await this.allArgumentsOf(e.expression) : null;
+      return fn && { fn, index: Number(at.text), decl: null };
+    }
+    const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
+    if (!d || d.dotDotDotToken || !d.name || !ts.isIdentifier(d.name)) return null;
+    if (ts.isParameter(d)) return { fn: d.parent, index: this.memberWrites.positional(d.parent).indexOf(d), decl: d };
+    if (!ts.isBindingElement(d) || !ts.isArrayBindingPattern(d.parent)) return null;
+    const holder = d.parent.parent;
+    const fn = ts.isVariableDeclaration(holder) && holder.initializer ? await this.allArgumentsOf(holder.initializer) : null;
+    return fn && { fn, index: d.parent.elements.indexOf(d), decl: d };
+  }
+
+  // Whether `expr` is the init the caller of a replacement gave, or a copy of it that names no method: the second
+  // argument, also in a function the replacement hands it to.
+  async isCallersInit(expr, met = new Set()) {
+    const ts = this.ts;
+    let e = unwrap(ts, expr);
+    // `init || {}`, `init ?? {}`
+    e = unwrap(ts, this.leftOfOrEmpty(e) || e);
+    if (ts.isObjectLiteralExpression(e)) {
+      let copied = false;
+      for (const p of e.properties) {
+        if (!ts.isSpreadAssignment(p)) {
+          if ([null, "method"].includes(nameText(ts, p.name))) return false;
+        } else if (await this.isCallersInit(p.expression, met)) copied = true;
+        else if (await this.spreadMayDefine(p.expression, "method", new Map(), 0)) return false;
+      }
+      return copied;
+    }
+    // `withToken(init)`: a helper of the program, every return of it.
+    if (ts.isCallExpression(e)) {
+      const returns = (await this.helperOf(e))?.returns ?? [];
+      for (const value of returns) if (!(await this.isCallersInit(value, met))) return false;
+      return returns.length > 0;
+    }
+    const place = await this.argumentPlace(e);
+    if (!place) {
+      const d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
+      if (!d || !this.isConstDeclaration(d) || !ts.isIdentifier(d.name) || !d.initializer || met.has(d)) return false;
+      met.add(d);
+      return !(await this.memberWrites.findWrite(await this.memberWrites.holdersOf(e), "method")) && (await this.isCallersInit(d.initializer, met));
+    }
+    const { fn, index, decl } = place;
+    if (decl) {
+      if (met.has(decl)) return true;
+      met.add(decl);
+      if (decl.initializer && !(await this.methodlessLiteral(decl.initializer))) return false;
+      for (const { value, fill } of await this.assignmentsOf(decl)) {
+        // `init ??= {}` gives an init only to a caller that passed none.
+        if (!value || !((fill && (await this.methodlessLiteral(value))) || (await this.isCallersInit(value, met)))) return false;
+      }
+    }
+    if (this.replacements.has(fn)) return index === 1 && !(await this.writesCallersInit(fn));
+    const given = async (call) => Boolean(call.arguments[index]) && (await this.isCallersInit(call.arguments[index], met));
+    return (await this.isOnlyCalled(fn, given)) && !(await this.memberWrites.findWrite([this.memberWrites.argumentAt(fn, index)], "method"));
+  }
+
+  // Whether something writes the method of the init the caller of the replacement `fn` gave, there or in a function the
+  // init is handed to, or puts another value in place of one of its arguments.
+  async writesCallersInit(fn) {
+    for (const { object, member, at } of this.fileFacts(fn.getSourceFile()).memberWrites) {
+      if (!isWithin(at, fn)) continue;
+      // `args[1] = …`, `arguments[1] = …`
+      if ((await this.allArgumentsOf(object)) === fn) return true;
+      if (member !== null && member !== "method") continue;
+      const place = await this.argumentPlace(object);
+      if (place?.fn === fn && place.index === 1) return true;
+    }
+    return Boolean(await this.memberWrites.findWrite([this.memberWrites.argumentAt(fn, 1)], "method"));
+  }
+
+  // Whether a replacement of `fetch` around `call` is also called by its own name, so it is a client of those calls.
+  async replacementIsCalled(call) {
+    const ts = this.ts;
+    for (let p = call.parent; p; p = p.parent) {
+      const named = this.replacements.has(p) ? this.topLevelFunction(p) : null;
+      for (const use of named ? await this.valueUses(named.decl) : []) {
+        const { node, parent } = parentThroughTransparent(ts, use);
+        if (ts.isCallExpression(parent) && parent.expression === node) return true;
+      }
+    }
+    return false;
   }
 
   // The function of the program that `call` calls, by name or written there; else null.
@@ -3322,7 +3658,7 @@ class RoutesAnalyzer {
   // one object that carries the URL. A lone argument is the URL where it is text, or the URL an enclosing client is given.
   async takesUrlFirst(call, spec) {
     const [first, second] = call.arguments;
-    if (!first || this.ts.isSpreadElement(first) || (await this.objectLiteralOf(first, new Map(), 0))) return false;
+    if (!first || this.ts.isSpreadElement(first) || !(await this.isPackageInstance(spec)) || (await this.objectLiteralOf(first, new Map(), 0))) return false;
     if (second || spec.package === "ky") return true;
     const given = new Set();
     for (let p = call.parent; p; p = p.parent) {
@@ -3336,10 +3672,46 @@ class RoutesAnalyzer {
     });
   }
 
+  // Whether the `instance` client `spec` is what `axios` or `ky` gives: the package's own, or one `create` or `extend`
+  // makes of it. An instance the program writes reads its arguments its own way.
+  async isPackageInstance(spec) {
+    if (spec.package !== null) return URL_FIRST_PACKAGES.has(spec.package);
+    const decls = [...this.clientByDecl].filter(([, each]) => each === spec).map(([decl]) => decl);
+    for (const decl of decls) if (!(await this.isFromPackage(this.instanceValue(decl)))) return false;
+    return decls.length > 0;
+  }
+
+  // What the declaration of an exported instance is given, where it cannot be given another.
+  instanceValue(decl) {
+    const ts = this.ts;
+    if (ts.isVariableDeclaration(decl)) return this.isConstDeclaration(decl) ? decl.initializer : null;
+    // `exports.api = …`, which the checker declares by its left side.
+    if (ts.isPropertyAccessExpression(decl)) return ts.isBinaryExpression(decl.parent) && decl.parent.left === decl ? decl.parent.right : null;
+    return this.givenAt(decl)?.[1] ?? null;
+  }
+
+  async isFromPackage(expr, met = new Set()) {
+    const ts = this.ts;
+    const e = expr && unwrap(ts, expr);
+    if (!e || met.has(e)) return false;
+    met.add(e);
+    if (ts.isCallExpression(e)) {
+      if (this.requiredModule(e) !== null) return URL_FIRST_PACKAGES.has(this.requiredModule(e));
+      const callee = unwrap(ts, e.expression);
+      return ts.isPropertyAccessExpression(callee) && ["create", "extend"].includes(callee.name.text) && (await this.isFromPackage(callee.expression, met));
+    }
+    if (!ts.isIdentifier(e)) return false;
+    const own = await this.checker.getSymbolAtLocation(e);
+    const imported = own && this.packageTaken((await own.declarationNodes())[0]);
+    if (imported && URL_FIRST_PACKAGES.has(imported.from)) return imported.exported === "default";
+    const decl = (await this.declsOf(e))[0];
+    return Boolean(decl) && (await this.isFromPackage(this.instanceValue(decl), met));
+  }
+
   // An instance as a `call` client reads it, for that form; its rows stay an instance's.
   urlFirst(spec) {
     let found = this.urlFirstSpecs.get(spec);
-    if (!found) this.urlFirstSpecs.set(spec, (found = { ...spec, kind: "call", rowKind: spec.kind, urlArg: 0, initArg: 1 }));
+    if (!found) this.urlFirstSpecs.set(spec, (found = { ...spec, kind: "call", rowKind: spec.kind, of: spec, urlArg: 0, initArg: 1 }));
     return found;
   }
 
@@ -3824,7 +4196,7 @@ class RoutesAnalyzer {
     const name = await this.requestMember(e);
     if (name === null) return null;
     if (made) return { spec, object, name, based: made.based, memberNode: member };
-    const written = spec !== UNRESOLVED && name !== UNREAD_MEMBER && (await this.isRewrittenMember(e.expression, name));
+    const written = spec !== UNRESOLVED && name !== UNREAD_MEMBER && (await this.isRewrittenMember(e.expression, name)) && !(await this.isDefinedByItsWrite(e.expression, name));
     return { spec: written ? UNRESOLVED : spec, object, name };
   }
 
@@ -3900,21 +4272,31 @@ class RoutesAnalyzer {
 
   // The configured package instance a declaration takes from its package.
   packageSpecOf(decl) {
+    const taken = this.packageTaken(decl);
+    return (taken && this.packageClients.find((spec) => spec.package === taken.from && spec.export === taken.exported)) || null;
+  }
+
+  // { from, exported } where a declaration imports or requires a name of a module; else null.
+  packageTaken(decl) {
     const ts = this.ts;
-    let from = null;
-    let exported;
+    if (!decl) return null;
     if (ts.isImportClause(decl) || ts.isImportSpecifier(decl)) {
-      exported = ts.isImportClause(decl) ? "default" : nameText(ts, decl.propertyName || decl.name);
-      for (let owner = decl.parent; owner && from === null; owner = owner.parent) if (ts.isImportDeclaration(owner)) from = owner.moduleSpecifier.text;
-    } else {
-      const holder = ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) ? decl.parent.parent : decl;
-      const init = ts.isVariableDeclaration(holder) && holder.initializer ? unwrap(ts, holder.initializer) : null;
-      if (!init || !ts.isCallExpression(init) || !ts.isIdentifier(init.expression) || init.expression.text !== "require") return null;
-      const arg = init.arguments[0];
-      from = arg && ts.isStringLiteralLike(arg) ? arg.text : null;
-      exported = holder === decl ? "default" : nameText(ts, decl.propertyName || decl.name);
+      let owner = decl.parent;
+      while (owner && !ts.isImportDeclaration(owner)) owner = owner.parent;
+      return owner && { from: owner.moduleSpecifier.text, exported: ts.isImportClause(decl) ? "default" : nameText(ts, decl.propertyName || decl.name) };
     }
-    return this.packageClients.find((spec) => spec.package === from && spec.export === exported) || null;
+    const holder = ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) ? decl.parent.parent : decl;
+    const init = ts.isVariableDeclaration(holder) && holder.initializer ? unwrap(ts, holder.initializer) : null;
+    const from = init && this.requiredModule(init);
+    return from === null ? null : { from, exported: holder === decl ? "default" : nameText(ts, decl.propertyName || decl.name) };
+  }
+
+  // The module `require("m")` loads; null for any other expression.
+  requiredModule(e) {
+    const ts = this.ts;
+    if (!ts.isCallExpression(e) || !ts.isIdentifier(e.expression) || e.expression.text !== "require") return null;
+    const [arg] = e.arguments;
+    return arg && ts.isStringLiteralLike(arg) ? arg.text : null;
   }
 
   // How a reference to an instance is used: "request" for a request member read from it (`api.get`, `api[key]`,
@@ -3925,17 +4307,22 @@ class RoutesAnalyzer {
     const access = c && c.parent;
     if (!access) return null;
     if (ts.isVariableDeclaration(access) && access.initializer === c.node && ts.isObjectBindingPattern(access.name)) {
-      const takes = (element) => {
-        const key = element.dotDotDotToken ? null : nameText(ts, element.propertyName || element.name);
-        return key === null || isRequestMember(key);
-      };
-      return access.name.elements.some(takes) ? "request" : "setup";
+      return this.takesRequestMember(access.name) ? "request" : "setup";
     }
     if (!(ts.isPropertyAccessExpression(access) || ts.isElementAccessExpression(access)) || access.expression !== c.node) {
       return null;
     }
     const name = await this.requestMember(access);
     return name === null || (name === UNREAD_MEMBER && this.isSetupAccess(access)) ? "setup" : "request";
+  }
+
+  // Whether an object pattern takes a request member, or may: by the rest of the object or a key that cannot be read.
+  takesRequestMember(pattern) {
+    const ts = this.ts;
+    return pattern.elements.some((element) => {
+      const key = element.dotDotDotToken ? null : nameText(ts, element.propertyName || element.name);
+      return key === null || isRequestMember(key);
+    });
   }
 
   // Whether the member an unreadable key names is only set up: written, deleted, or read into what is written to the
@@ -6392,6 +6779,12 @@ class RoutesAnalyzer {
         const from = node.initializer && unwrap(this.ts, node.initializer);
         if (this.packageSpecOf(node) || (from && this.ts.isIdentifier(from) && packaged.has(from.text))) packaged.add(node.name.text);
       }
+      // `const { post } = require("axios")`: no name holds the instance, so no reference to one says it.
+      if (packaged && this.ts.isVariableDeclaration(node) && node.initializer && this.ts.isObjectBindingPattern(node.name)) {
+        const from = this.requiredModule(unwrap(this.ts, node.initializer));
+        const spec = this.packageClients.find((each) => each.package === from && each.export === "default");
+        if (spec && this.takesRequestMember(node.name)) this.addUnresolved(src, node, spec.label, "client_reference_not_called");
+      }
       const name = this.referenceName(node);
       if (name === null || this.handledRefs.has(name) || !this.isValueReference(node)) return;
       if (packaged && name === node && !this.isMemberAccess(node) && packaged.has(name.text)) {
@@ -6884,7 +7277,8 @@ class RoutesAnalyzer {
     const baseDecls = new Map(this.clientByDecl);
     const baseNames = new Set(this.rootNames.get(this.clientNames));
     const settledNames = this.clientNames;
-    this.baseClientFns = new Set([...baseDecls.keys()].map((d) => this.functionOfDecl(d)).filter(Boolean));
+    const baseMade = new Map(this.madeClients);
+    this.baseClientFns = new Set([...baseDecls.keys()].map((d) => (this.ts.isExportAssignment(d) ? this.clientFunction(d) : this.functionOfDecl(d))).filter(Boolean));
     // A global client written as the fallback of `??` or `||`, a property of its name defaulted by one, or a
     // value assigned or defaulted to a name (`let impl = fetch`, `{ fetch: f = fetch }`) or given to a property
     // (`{ fetch: f } = { fetch }`) may be called under another name; without any of these, no call needs the
@@ -6904,8 +7298,15 @@ class RoutesAnalyzer {
     try {
       for (let depth = 0; depth <= this.req.limits.max_eval_depth && !settled; depth += 1) {
         this.clientByDecl = new Map(baseDecls);
-        for (const w of known.values()) for (const d of w.decls) this.clientByDecl.set(d, w.spec);
-        this.clientNames = await this.aliasNames(new Set([...baseNames, ...[...known.values()].map((w) => w.name)]));
+        this.madeClients = new Map(baseMade);
+        for (const w of known.values()) {
+          for (const d of w.decls) {
+            this.clientByDecl.set(d, w.spec);
+            // `export default (url) => …` declares no function of its own.
+            if (this.ts.isExportAssignment(d)) this.madeClients.set(d, { fn: w.fn, args: new Map() });
+          }
+        }
+        this.clientNames = await this.aliasNames(new Set([...baseNames, ...[...known.values()].map((w) => w.calledAs)]));
         this.initUseCache = new Map();
         round = await this.wrapperRound(refusedSoFar);
         refusedSoFar = round.refused;
@@ -6914,6 +7315,7 @@ class RoutesAnalyzer {
       }
     } finally {
       this.clientByDecl = baseDecls;
+      this.madeClients = baseMade;
       this.clientNames = settledNames;
     }
     const refused = [...round.refused.values()];
@@ -7028,6 +7430,15 @@ class RoutesAnalyzer {
         await this.checker.prefetchSymbols(this.clientCallQueries(calls));
         for (const call of calls) {
           let known = await this.knownClientCall(call);
+          // What a replacement of `fetch` passes its caller's URL to is the replaced `fetch`, as the route scan reads
+          // it: it makes no wrapper, and only a changed method stands in the way of one.
+          if (known && known.spec !== UNRESOLVED && (await this.passesOnReplacedFetch(call, known)) && !(await this.replacementIsCalled(call))) {
+            if (!(await this.sendsCallersMethod(call, known))) {
+              const why = "sends the requests of a replaced global `fetch`, and may send another method than its caller gave";
+              this.refuseWrapper(round, this.enclosingFunction(call) || src.sf, src, call, why);
+            }
+            continue;
+          }
           if (known?.reached && (known.applied || (await this.fetchIn(known.reached)) !== IS_FETCH)) known = null;
           if (!known && this.fallbackGlobals.size > 0) known = await this.injectedClientCall(call, src, round);
           if (!known || known.spec === UNRESOLVED) continue;
@@ -7149,15 +7560,16 @@ class RoutesAnalyzer {
     return this.propFlowTarget(fn) === null;
   }
 
-  // { decl, nameNode } of a top-level function: a named function declaration,
-  // or a module-level `const W =` arrow or function expression. Null for any
-  // other function.
+  // { decl, nameNode } of a top-level function a config can name: a function declaration, a module-level `const W =`
+  // arrow or function expression, or the file's default export, whose `nameNode` is null where it is written without a
+  // name. Null for any other function.
   topLevelFunction(fn) {
     const ts = this.ts;
-    if (ts.isFunctionDeclaration(fn)) return fn.name && ts.isSourceFile(fn.parent) ? { decl: fn, nameNode: fn.name } : null;
+    if (ts.isFunctionDeclaration(fn)) return ts.isSourceFile(fn.parent) ? { decl: fn, nameNode: fn.name || null } : null;
     if (!(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return null;
     const c = parentThroughTransparent(ts, fn);
     const decl = c && c.parent;
+    if (decl && ts.isExportAssignment(decl) && !decl.isExportEquals) return { decl, nameNode: null };
     if (!decl || !ts.isVariableDeclaration(decl) || decl.initializer !== c.node || !this.isConstDeclaration(decl) || !ts.isIdentifier(decl.name)) {
       return null;
     }
@@ -7298,10 +7710,10 @@ class RoutesAnalyzer {
       if (escape) return refuse(first.fwd, `${escape}, so the method of its calls is not known`);
     }
     const { top } = first.fwd;
-    const sym = await this.checker.getSymbolAtLocation(top.nameNode);
+    const sym = top.nameNode && (await this.checker.getSymbolAtLocation(top.nameNode));
     const decls = sym ? await sym.declarationNodes() : [top.decl];
     const own = this.sourceOf(fn);
-    const name = memberNameText(ts, top.nameNode);
+    const name = top.nameNode ? memberNameText(ts, top.nameNode) : "default";
     const cls = top.cls ? top.cls.name.text : null;
     const label = cls ? `${cls}.${name}` : name;
     const { urlArg, initArg, defaultMethod, fixed, basePath, via, constructions } = first.d;
@@ -7309,12 +7721,14 @@ class RoutesAnalyzer {
       fn,
       decls: decls.length ? decls : [top.decl],
       name,
+      // The names that import a default export written without one are found from the module's default.
+      calledAs: top.nameNode ? name : this.defaultKey(fn.getSourceFile().fileName),
       label,
       cls,
       constructions,
       key: first.d.key,
       file: own.path,
-      line: this.location(top.nameNode, own).line,
+      line: this.location(top.nameNode || top.decl, own).line,
       spec: {
         kind: cls ? "method" : "call",
         module: null,
@@ -9819,6 +10233,35 @@ function callsInside(ts, fn) {
     return true;
   });
   return calls;
+}
+
+function pathAdded(path) {
+  return { adds: path !== "", path };
+}
+
+// The paths of the ways that put each of `prefixes` (null: one that cannot be read) on a URL before what takes it puts
+// `under` before that. A call that comes back to itself (`under` is OPEN) adds no way unless it adds to the URL.
+function pathsThrough(under, prefixes) {
+  const ways = [];
+  for (const prefix of prefixes) {
+    if (prefix === null) ways.push(PATH_NOT_KNOWN);
+    else if (under !== OPEN) ways.push({ adds: prefix !== "" || under.adds, path: under.path === null ? null : under.path + prefix });
+    else if (prefix !== "") ways.push({ adds: true, path: null });
+  }
+  return ways;
+}
+
+// One answer for every way a URL is sent: the path where they all put the same one. Null where there is no way.
+function everyWay(ways) {
+  if (ways.length === 0) return null;
+  const [{ path }] = ways;
+  return { adds: ways.every((way) => way.adds), path: ways.every((way) => way.path === path) ? path : null };
+}
+
+// [declaration, spec] pairs by the spec's name, then its URL argument.
+function byLabel([, a], [, b]) {
+  if (a.label !== b.label) return a.label < b.label ? -1 : 1;
+  return (a.urlArg ?? 0) - (b.urlArg ?? 0);
 }
 
 // The held values of the branches of one choice: IS_FETCH where each is, MAY_FETCH where one is.

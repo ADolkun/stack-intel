@@ -174,7 +174,7 @@ def test_client_defaults_by_kind() -> None:
     )
     fetch, instance, call = parse(text).require_frontend().clients
     assert (fetch.url_arg, fetch.init_arg, fetch.same_origin_only, fetch.default_method) == (0, 1, False, "GET")
-    assert instance.base_path == "" and instance.default_method == "GET"
+    assert instance.base_path is None and instance.default_method == "GET"
     assert (call.url_arg, call.init_arg, call.base_path) == (0, 1, "/api")
 
 
@@ -184,7 +184,7 @@ METHOD_CLIENT = '\n[[frontend.clients]]\nkind = "method"\nmodule = "frontend/lib
 def test_method_client_defaults_and_required_member() -> None:
     [client] = parse(MINIMAL_CONFIG + METHOD_CLIENT + 'member = "request"\n').require_frontend().clients
     assert (client.export, client.member) == ("ItemsClient", "request")
-    assert (client.url_arg, client.init_arg, client.default_method, client.base_path) == (0, 1, "GET", "")
+    assert (client.url_arg, client.init_arg, client.default_method, client.base_path) == (0, 1, "GET", None)
     assert (
         error_of(MINIMAL_CONFIG + METHOD_CLIENT) == "cfg.toml: missing required key 'member' in [[frontend.clients]] #1"
     )
@@ -206,6 +206,35 @@ def test_a_method_client_survives_render_and_parse() -> None:
     rendered = config_text.render(parsed)
     assert parse(rendered) == parsed
     assert 'member = "#request"' in rendered
+
+
+# The `base_path` a client's table holds, and the one the config reads.
+BASE_PATHS = {"not set": ("", None), "empty": ('base_path = ""\n', ""), "a slash": ('base_path = "/"\n', "/")}
+BASE_PATH_CLIENTS = {
+    "call": 'kind = "call"\nmodule = "m.ts"\nexport = "a"\n',
+    "method": 'kind = "method"\nmodule = "m.ts"\nexport = "A"\nmember = "request"\n',
+    "a module instance": 'kind = "instance"\nmodule = "m.ts"\nexport = "a"\n',
+    "a package instance": 'kind = "instance"\npackage = "axios"\n',
+}
+
+
+@pytest.mark.parametrize("name", BASE_PATHS)
+@pytest.mark.parametrize("kind", BASE_PATH_CLIENTS)
+def test_an_empty_base_path_is_not_an_unset_one(kind: str, name: str) -> None:
+    line, read = BASE_PATHS[name]
+    parsed = parse(MINIMAL_CONFIG + "\n[[frontend.clients]]\n" + BASE_PATH_CLIENTS[kind] + line)
+    [client] = parsed.require_frontend().clients
+    assert client.base_path == read
+    assert client.as_request().get("base_path") == read
+    rendered = config_text.render(parsed)
+    assert parse(rendered) == parsed
+    assert ("base_path" in rendered) == (read is not None)
+
+
+@pytest.mark.parametrize("value", ['" "', "1"])
+def test_a_base_path_that_is_no_text_is_refused(value: str) -> None:
+    text = MINIMAL_CONFIG + "\n[[frontend.clients]]\n" + BASE_PATH_CLIENTS["call"] + f"base_path = {value}\n"
+    assert "'base_path' in [[frontend.clients]] #1 must be a non-empty string" in error_of(text)
 
 
 OPTIONS_CLIENT = '\n[[frontend.clients]]\nkind = "options"\nmodule = "frontend/lib/download.ts"\nexport = "download"\n'
@@ -263,7 +292,7 @@ def test_an_instance_client_can_be_an_npm_package_export() -> None:
         + '\n[[frontend.clients]]\nkind = "instance"\npackage = "ky"\nexport = "ky"\nbase_path = "/api"\n'
     )
     default, named = parse(text).require_frontend().clients
-    assert (default.package, default.module, default.export, default.base_path) == ("axios", None, "default", "")
+    assert (default.package, default.module, default.export, default.base_path) == ("axios", None, "default", None)
     assert (named.package, named.module, named.export, named.base_path) == ("ky", None, "ky", "/api")
     assert default.as_request() == {
         "kind": "instance",

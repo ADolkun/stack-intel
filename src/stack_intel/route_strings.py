@@ -499,7 +499,7 @@ def base_paths(config: Config) -> list[str]:
     """The prefixes a route path may be written without: client base paths and ``[docs] route_prefixes``."""
     clients = [c.base_path for c in config.frontend.clients] if config.frontend else []
     docs = list(config.docs.route_prefixes) if config.docs else []
-    return [p.rstrip("/") for p in dict.fromkeys([*clients, *docs]) if p.strip("/")]
+    return [p.rstrip("/") for p in dict.fromkeys([*clients, *docs]) if p and p.strip("/")]
 
 
 def search_files(files: Iterable[str], roots: Iterable[str]) -> tuple[list[str], list[str]]:

@@ -564,9 +564,14 @@ class RoutesUnresolvedJson(TypedDict):
         "spread_arguments",
         "options_not_object",
         "client_not_resolved",
+        "client_ambiguous",
+        "client_subclassed",
+        "dynamic_member",
+        "base_path_missing",
     ]
     text: str
     written: NotRequired[RoutesWriteJson]
+    base_path: NotRequired[str]  # base_path_missing: the value to add, where all of it is known
 
 
 class RoutesLimitationJson(TypedDict):

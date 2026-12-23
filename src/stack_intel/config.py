@@ -117,7 +117,8 @@ class ClientSpec:
       the class ``export`` in ``module``; ``url_arg``, ``init_arg`` and ``base_path``
       are read as for ``call``.
 
-    ``module`` is repository-relative.
+    ``module`` is repository-relative. A ``base_path`` of None is one the config
+    does not set; ``""`` says the backend gets the URL as the client is given it.
     """
 
     kind: ClientKind
@@ -131,7 +132,7 @@ class ClientSpec:
     options_arg: int | None = None
     url_property: str | None = None
     method_property: str | None = None
-    base_path: str = ""
+    base_path: str | None = None
     same_origin_only: bool = False
     member: str | None = None
 
@@ -154,7 +155,7 @@ class ClientSpec:
             if value is not None:
                 out[key] = value
         out["default_method"] = self.default_method
-        if self.base_path:
+        if self.base_path is not None:
             out["base_path"] = self.base_path
         if self.same_origin_only:
             out["same_origin_only"] = True
@@ -381,11 +382,12 @@ class _Table:
     def text(self, key: str) -> str:
         return self._text(key, self._required(key))
 
-    def opt_text(self, key: str, default: str | None = None) -> str | None:
-        return self._text(key, self._data.pop(key)) if key in self._data else default
+    def opt_text(self, key: str, default: str | None = None, *, empty: bool = False) -> str | None:
+        """``empty``: ``""`` is a value too."""
+        return self._text(key, self._data.pop(key), empty=empty) if key in self._data else default
 
-    def _text(self, key: str, value: object) -> str:
-        if not isinstance(value, str) or not value.strip():
+    def _text(self, key: str, value: object, *, empty: bool = False) -> str:
+        if not isinstance(value, str) or not (value.strip() or (empty and not value)):
             raise self._bad(key, "a non-empty string")
         return value
 
@@ -555,7 +557,7 @@ def _parse_client(table: _Table) -> ClientSpec:
     if extra := table.unknown_keys(allowed):
         raise table.fail(f"unknown key {extra[0]!r} in {table.where} (kind {kind!r} takes {', '.join(allowed)})")
     method = table.opt_choice("default_method", HTTP_METHODS, "GET")
-    base_path = table.opt_text("base_path", "") or ""
+    base_path = table.opt_text("base_path", empty=True)
     if base_path and not base_path.startswith("/"):
         raise table.fail(f"'base_path' in {table.where} must start with '/'")
     match kind:
