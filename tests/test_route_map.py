@@ -1899,6 +1899,10 @@ REACHED_FETCH = {
     'const deps = { fetch }; deps.fetch("/api/x");': [("GET", "/api/x")],
     'const deps = { get: window.fetch }; deps.get("/api/x");': [("GET", "/api/x")],
     'const deps = { got: window["fetch"] }; deps.got("/api/x");': [("GET", "/api/x")],
+    'interface D { fetch: typeof fetch } const deps: D = { fetch }; deps.fetch("/api/x");': [("GET", "/api/x")],
+    'const deps: { got: typeof fetch } = { got: window.fetch }; deps.got("/api/x");': [("GET", "/api/x")],
+    'declare const options: object; const deps = { ...options, fetch }; deps.fetch("/api/x");': [("GET", "/api/x")],
+    'global.fetch("/api/x");': [("GET", "/api/x")],
     'class A { f = window.fetch.bind(window); go() { return this.f("/api/x"); } }': [("GET", "/api/x")],
     'class A { static f = fetch; go() { return A.f("/api/x"); } }': [("GET", "/api/x")],
     'class A { private f: typeof fetch; constructor() { this.f = window.fetch; } go() { return this.f("/api/x"); } }': [

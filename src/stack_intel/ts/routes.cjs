@@ -53,7 +53,7 @@ const INSTANCE_VERBS = new Map([
 ]);
 // The built-in `fetch`, for a call of it in a client that no config names.
 const BUILTIN_FETCH = Object.freeze({ kind: "global", label: "fetch", urlArg: 0, initArg: 1, basePath: "", defaultMethod: "GET" });
-const GLOBAL_OBJECTS = new Set(["window", "globalThis", "self"]);
+const GLOBAL_OBJECTS = new Set(["window", "globalThis", "self", "global"]);
 const INSTANCE_REQUEST = "request";
 // The member of an instance that a call names by a key nobody can read: `api[method](url)`. Written as the method it
 // sends, since every reader takes a member's name for that.
@@ -2861,7 +2861,7 @@ class RoutesAnalyzer {
       if (!name) return null;
       if (name.text === "fetch" && (await this.isGlobalObject(e.expression))) return IS_FETCH;
       // Only a name heldFetchNames met is asked about, so that other member calls cost nothing.
-      const d = fixed || !this.fetchNames.has(name.text) ? null : (await this.declsOf(name))[0] || (await this.exportedDecl(e.expression, name.text));
+      const d = fixed || !this.fetchNames.has(name.text) ? null : await this.memberDecl(e.expression, name.text, name);
       if (!d) return null;
       const held = await this.fetchHeldBy(d, readFetch);
       // A member written elsewhere may hold something else by the call.
@@ -2933,17 +2933,22 @@ class RoutesAnalyzer {
     const holder = d.parent.parent;
     const from = ts.isVariableDeclaration(holder) && holder.initializer ? unwrap(ts, holder.initializer) : null;
     const builtin = Boolean(from) && key === "fetch" && (await this.isGlobalObject(from));
-    let member = null;
-    if (from && !builtin) {
-      const literal = await this.constValue(from);
-      member = ts.isObjectLiteralExpression(literal) ? literal.properties.find((p) => p.name && nameText(ts, p.name) === key) : await this.exportedDecl(from, key);
-    }
+    const member = from && !builtin ? await this.memberDecl(from, key) : null;
     const inner = member ? await this.valuesHeld(member, met) : none;
     return {
       values: [...inner.values, ...(d.initializer ? [d.initializer] : [])],
       open: member ? inner.open : !builtin,
       builtin: builtin || inner.builtin,
     };
+  }
+
+  // The declaration of the member `key` of what `holder` holds: the property of the literal a const holds, whatever
+  // type it is declared as, else what the checker gives the name `use`, else what a module exports as `key`.
+  async memberDecl(holder, key, use = null) {
+    const ts = this.ts;
+    const literal = await this.constValue(holder);
+    const own = ts.isObjectLiteralExpression(literal) ? literal.properties.findLast((p) => p.name && nameText(ts, p.name) === key) : null;
+    return own || (use && (await this.declsOf(use))[0]) || (await this.exportedDecl(holder, key));
   }
 
   // The declaration of export `key` of the module `expr` holds, or null.
@@ -3019,9 +3024,7 @@ class RoutesAnalyzer {
     for (const src of this.sources) {
       if (src.isTest || !MENTIONS_FETCH.test(src.sf.text)) continue;
       for (const write of this.fileFacts(src.sf).memberWrites) {
-        const node = unwrap(ts, write.object);
-        const global = ts.isIdentifier(node) && node.text === "global" && (await this.isUnshadowed(node));
-        if (write.member !== "fetch" || !(global || (await this.isGlobalObject(write.object)))) continue;
+        if (write.member !== "fetch" || !(await this.isGlobalObject(write.object))) continue;
         const { at } = write;
         const method = ts.isCallExpression(at) ? calledMember(ts, at)?.split(".")[1] : null;
         if (method === "defineProperty") await takeDescribed(at.arguments[2]);
@@ -3229,7 +3232,7 @@ class RoutesAnalyzer {
     return called;
   }
 
-  // `window`, `globalThis` or `self`, also as a member of one (`globalThis.window`).
+  // `window`, `globalThis`, `self` or Node's `global`, also as a member of one (`globalThis.window`).
   async isGlobalObject(expr) {
     const ts = this.ts;
     const e = await this.constValue(expr);
