@@ -313,6 +313,8 @@ class RoutesAnalyzer {
     this.clientNames = new Set();
     this.fetchNames = new Set(); // names that may hold `fetch`, see heldFetchNames
     this.replacedInput = null; // replacementInput(), found on first use
+    this.fetchAnswers = { any: new Map(), fixed: new Map() }; // expression -> fetchIn
+    this.returnTests = new Map(); // return value -> testsAbove it in its function
     this.inputAt = new Map(); // a request a replacement makes -> replacedInput, where only part of its URL is passed on
     this.openClientNames = new Set(); // clientNames that no private method client alone accounts for
     this.forwarders = new Map(); // private method -> its call sites, or null
@@ -2838,8 +2840,14 @@ class RoutesAnalyzer {
   // one reading of what `fetch` is: under any name, as a member of a global object, an object or a class, bound or
   // not, or chosen. Undefined for a value that only goes round. `fixed` reads only what nothing can replace: a global
   // object's member, bound or not, or a const of one.
-  async fetchIn(expr, met = new Map(), fixed = false) {
+  async fetchIn(expr, met = null, fixed = false) {
     const e = unwrap(this.ts, expr);
+    // A call is asked about by every walk and wrapper round, so what a whole expression holds is read once.
+    if (met === null) {
+      const answers = this.fetchAnswers[fixed ? "fixed" : "any"];
+      if (!answers.has(e)) answers.set(e, await this.fetchIn(e, new Map(), fixed));
+      return answers.get(e);
+    }
     // Undefined while `e` is being read, and each node is read once.
     if (met.has(e)) return met.get(e);
     met.set(e, undefined);
@@ -6303,7 +6311,7 @@ class RoutesAnalyzer {
         await this.checker.prefetchSymbols(this.clientCallQueries(calls));
         for (const call of calls) {
           let known = await this.knownClientCall(call);
-          if (known?.reached && (known.applied || (await this.fetchIn(known.reached, new Map(), true)) !== IS_FETCH)) known = null;
+          if (known?.reached && (known.applied || (await this.fetchIn(known.reached, null, true)) !== IS_FETCH)) known = null;
           if (!known && this.fallbackGlobals.size > 0) known = await this.injectedClientCall(call, src, round);
           if (!known || known.spec === UNRESOLVED) continue;
           if (known.spec.wrapper) {
@@ -7829,7 +7837,8 @@ class RoutesAnalyzer {
 
   // Whether the arguments bound in `env` keep `node` from running in `fn`.
   async isRuledOut(node, fn, env) {
-    for (const [condition, expected] of this.testsAbove(node, fn)) {
+    if (!this.returnTests.has(node)) this.returnTests.set(node, this.testsAbove(node, fn));
+    for (const [condition, expected] of this.returnTests.get(node)) {
       const holds = condition ? (await this.conditionHolds(condition, null, null, env)).holds : null;
       if (holds !== null && holds !== expected) return true;
     }
@@ -8712,7 +8721,8 @@ class RoutesAnalyzer {
     const written = this.returnsOf(fn);
     if (written.length === 0) return null;
     const reached = [];
-    for (const r of written) if (!(await this.isRuledOut(r, fn, env))) reached.push(r);
+    // Only a parameter's argument can rule a return out.
+    for (const r of written) if (env.size === 0 || !(await this.isRuledOut(r, fn, env))) reached.push(r);
     const returns = reached.length > 0 ? reached : written;
     const lists = [];
     for (const r of returns) lists.push(await this.evalExpr(r, env, ctx, depth + 1));
