@@ -3908,6 +3908,18 @@ class RoutesAnalyzer {
     return null;
   }
 
+  // Whether `expr` may give no object to a caller of the client of the init `k` that gives none, so that a default
+  // takes its place: it can read as that init, as `undefined` or as what chose against an `&&`.
+  async mayGiveNone(expr, k) {
+    const e = unwrap(this.ts, expr);
+    const choices = choicesOf(this.ts, e);
+    if (!choices) return this.ts.isIdentifier(e) && (e.text === "undefined" || (await this.declsOf(e))[0] === k);
+    // The left of `||` and `??` is taken only where it is there.
+    const taken = choices.length === 2 && choices[0].when.length === 0 ? choices.slice(1) : choices;
+    for (const { value, falsy } of taken) if (falsy || (await this.mayGiveNone(value, k))) return true;
+    return false;
+  }
+
   // `caller` as an inner client has it, handed `arg` by the client of the init `k`: the method that one names, and no
   // member it lacks but where it hands the init on as it is.
   async callerPassed(arg, k, caller, spelled) {
@@ -3915,7 +3927,8 @@ class RoutesAnalyzer {
     const same = Boolean(id) && this.ts.isIdentifier(id) && (await this.declsOf(id))[0] === k && (await this.assignmentsOf(k)).length === 0;
     let lacks = async () => !arg;
     if (same) lacks = async (name) => (await caller.lacks(name)) && !(await this.memberWrites.findWrite([k], name, { except: (write) => this.memberWrites.unmade(write, name, [k], caller.lacks) }));
-    return { given: same ? caller.given : Boolean(arg), has: typeof spelled === "string", spelled, stated: caller.stated, lacks };
+    const given = same ? caller.given : Boolean(arg) && (caller.given || !(await this.mayGiveNone(arg, k)));
+    return { given, has: typeof spelled === "string", spelled, stated: caller.stated, lacks };
   }
 
   // Whether `caller` never gets what is reached only `where` reachedWhen says: it gives an init, names a method, lacks

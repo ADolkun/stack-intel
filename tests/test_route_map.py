@@ -2585,6 +2585,31 @@ def test_a_write_counts_only_for_a_caller_that_meets_every_condition_above_it(sc
     assert [c["method"] for c in scan.calls if c["file"] == "frontend/use.js"] == list(methods)
 
 
+# What a client hands an inner client whose default init names POST, and the method of its call with no init.
+HANDED_TO_AN_INNER_DEFAULT = {
+    "init && a copy": ("init && { ...init, x: 1 }", "UNKNOWN"),
+    "init && itself": ("init && init", "UNKNOWN"),
+    "a copy when there is one": ("init ? { ...init } : undefined", "UNKNOWN"),
+    "init || undefined": ("init || undefined", "UNKNOWN"),
+    "init ?? undefined": ("init ?? undefined", "UNKNOWN"),
+    "the init itself": ("init", "UNKNOWN"),
+    "a copy": ("{ ...init }", "GET"),
+}
+
+
+@pytest.mark.parametrize("name", HANDED_TO_AN_INNER_DEFAULT)
+def test_an_inner_default_applies_where_no_object_may_be_handed_on(scan_tree, name: str) -> None:
+    handed, method = HANDED_TO_AN_INNER_DEFAULT[name]
+    tree = {
+        "lib/inner.js": 'export const inner = (url, init = { method: "POST" }) => fetch(url, init);\n',
+        "lib/api.js": f'import {{ inner }} from "./inner.js";\nexport const api = (url, init) => inner(url, {handed});\n',
+        "use.js": 'import { api } from "./lib/api.js";\napi("/a");\napi("/a", {});\napi("/a", { method: "PUT" });\n',
+    }
+    clients = [_shape_client("call", f"lib/{at}.js", at, url_arg=0, init_arg=1) for at in ("api", "inner")]
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, *clients)))
+    assert [c["method"] for c in scan.calls if c["file"] == "frontend/use.js"] == [method, "GET", "PUT"]
+
+
 # ── CLI ───────────────────────────────────────────────────────────────────
 
 
