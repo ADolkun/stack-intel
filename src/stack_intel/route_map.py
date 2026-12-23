@@ -86,7 +86,7 @@ _UNRESOLVED_TEXT = {
     "url_written": ("read written url", "the URL reads a member that the program writes elsewhere"),
     "url_assigned": (
         "evaluate url",
-        "the URL starts with a parameter that its function assigns a value the analyzer cannot read",
+        "the URL starts with a parameter that its function assigns again, so what it starts with is not known",
     ),
     "client_reference_not_called": ("read call", "the client is referenced without being called"),
     "instance_base_unknown": ("read call", "the instance is made here, with options that may set its baseURL"),

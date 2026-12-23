@@ -255,9 +255,8 @@ BUILT_CLIENTS = {
     ),
     "probeAssigned": (
         '  let r;\n  if (!globalThis.unset) r = await fetch(url, { method: "HEAD" });\n'
-        "  return globalThis.unset ? null : r;"
-    )
-    + "\n  return fetch(url, init);",
+        "  if (r) return r;\n  return fetch(url, init);"
+    ),
     "probeChained": '  if (!globalThis.unset) return fetch(url, { method: "HEAD" }).then((r) => r);\n  return fetch(url, init);',
     "headOnly": '  return fetch(url, { ...init, method: "HEAD" });',
 }

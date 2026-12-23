@@ -1886,6 +1886,7 @@ REACHED_FETCH = {
     'import send from "node-fetch"; send("/api/x");': [],
     'let send = fetch; send("/api/x");': [("GET", "/api/x")],
     'var send = window.fetch; send("/api/x");': [("GET", "/api/x")],
+    'globalThis.window.fetch("/api/x");': [("GET", "/api/x")],
     'fetch.apply(null, ["/api/x"]);': [("GET", "/api/x")],
     'window.fetch.apply(window, ["/api/x", { method: "POST" }]);': [("POST", "/api/x")],
     'import * as F from "../lib/send"; F.send("/api/x");': [("GET", "/api/x")],
@@ -2836,6 +2837,34 @@ def test_a_fetch_wrapper_called_by_per_endpoint_functions_is_proposed(propose_tr
     scan = propose_tree({"lib/api.ts": EXAMPLE_ONE})
     assert scan.refused_wrappers == ()
     assert scan.wrappers == (route_map.Wrapper("frontend/lib/api.ts", "apiFetch", 0, 1, "GET", "", ("fetch",), 1, 3),)
+
+
+# Wrappers `init` proposes: the URL prefixed by an assignment, and a wrapper named after the method it calls `fetch` by.
+PREFIXING_WRAPPERS = {
+    'export function send(url: string) {\n  url = "/api" + url;\n  return fetch(url);\n}\n': ("send", "/api"),
+    "export function send(url: string) {\n  url = `/api${url}`;\n  return fetch(url);\n}\n": ("send", "/api"),
+    'export function send(url: string) {\n  url = "/v1" + url;\n  url = "/api" + url;\n  return fetch(url);\n}\n': (
+        "send",
+        "/api/v1",
+    ),
+    "export function call(url: string, init?: RequestInit) {\n  return fetch.call(window, url, init);\n}\n": (
+        "call",
+        "",
+    ),
+    "export function apply(url: string, init?: RequestInit) {\n  return window.fetch.call(window, url, init);\n}\n": (
+        "apply",
+        "",
+    ),
+}
+
+
+@pytest.mark.parametrize("source", PREFIXING_WRAPPERS)
+def test_a_wrapper_that_prefixes_by_assignment_or_shares_a_method_name_is_proposed(propose_tree, source: str) -> None:
+    export, base_path = PREFIXING_WRAPPERS[source]
+    call = f'import {{ {export} }} from "../lib/api";\nexport const go = () => {export}("/a");\n'
+    scan = propose_tree({"lib/api.ts": source, "app/use.ts": call})
+    assert scan.refused_wrappers == ()
+    assert [(w.export, w.base_path) for w in scan.wrappers] == [(export, base_path)]
 
 
 def test_an_array_pattern_hole_does_not_lose_the_file_the_wrapper_search_reads(propose_tree) -> None:
@@ -8131,6 +8160,36 @@ def test_an_assignment_that_gives_another_url_is_named(scan_tree, body: str) -> 
     [problem] = scan.kinds("unresolved_frontend_path")
     assert "(url_assigned): fetch(url(" in problem.message
     assert "written at frontend/app/use.js:2)" in problem.message
+
+
+# The assignment may be read and only its test undecided, so the message claims no value is unreadable.
+@pytest.mark.parametrize("body", ['if (window.x) p = "/api" + p;', 'p = "/other";'])
+def test_an_assigned_url_is_not_said_to_be_unreadable(scan_tree, body: str) -> None:
+    source = f'function u(p) {{\n  {body}\n  return p;\n}}\nfetch(u("/b"));\n'
+    [problem] = scan_tree({"app/use.js": source}, JS_FRONTEND).kinds("unresolved_frontend_path")
+    assert "assigns again, so what it starts with is not known" in problem.message
+
+
+# Each URL helper and the URLs its calls send.
+URL_HELPERS = {
+    'function u(p, id) {\n  if (id) { p += "/" + id; return p; }\n  return p;\n}\nfetch(u("/b", 7));\nfetch(u("/c"));\n': [
+        "/b/7",
+        "/c",
+    ],
+    'function u(p, id) {\n  if (!id) { return p; }\n  return p + "/" + id;\n}\nfetch(u("/b", 7));\nfetch(u("/c"));\n': [
+        "/b/7",
+        "/c",
+    ],
+    'function u(p) {\n  p += (p.includes("?") ? "&" : "?") + "a=1";\n  p += (p.includes("?") ? "&" : "?") + "b=2";\n  return p;\n}\n'
+    'fetch(u("/b"));\n': ["/b?a=1&b=2"],
+}
+
+
+@pytest.mark.parametrize("source", URL_HELPERS)
+def test_a_url_helper_gives_no_url_it_cannot_send(scan_tree, source: str) -> None:
+    scan = scan_tree({"app/use.js": source}, JS_FRONTEND)
+    assert [render(u) for c in scan.calls for u in c["urls"]] == URL_HELPERS[source]
+    assert not scan.problems
 
 
 def test_a_client_that_adds_a_query_to_its_url_makes_its_own_request(scan_tree) -> None:

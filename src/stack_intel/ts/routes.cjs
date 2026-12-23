@@ -1584,7 +1584,6 @@ class RoutesAnalyzer {
     return d && this.exportWritten(d) && !(this.ts.isBinaryExpression(d) && d.getSourceFile().text.includes("__esModule")) ? UNRESOLVED : spec;
   }
 
-  // Whether `expr` holds what `import * as` or `import()` gave, not what `require()` did.
   // The name at the end of the constants that only hand one on (`const b = a;`): `id` itself where it is none.
   async handedOn(id) {
     const ts = this.ts;
@@ -1600,6 +1599,7 @@ class RoutesAnalyzer {
     }
   }
 
+  // Whether `expr` holds what `import * as` or `import()` gave, not what `require()` did.
   async isImported(expr, depth = 0) {
     const ts = this.ts;
     let e = unwrap(ts, expr);
@@ -2787,6 +2787,11 @@ class RoutesAnalyzer {
   async knownClientCall(node) {
     const global = await this.globalClientOf(node.expression);
     if (global) return { spec: global, verb: null, nameNode: null };
+    const via = this.functionMethodOf(unwrap(this.ts, node.expression));
+    if (via && via.method !== "bind") {
+      const reached = await this.reachedFetch(node);
+      if (reached) return reached;
+    }
     const member = await this.instanceMemberOf(node.expression);
     let known = member && { spec: member.spec, verb: member.name, nameNode: member.object, based: member.based };
     if (!known) {
@@ -3209,10 +3214,12 @@ class RoutesAnalyzer {
     return called;
   }
 
-  // `window`, `globalThis` or `self`.
+  // `window`, `globalThis` or `self`, also as a member of one (`globalThis.window`).
   async isGlobalObject(expr) {
+    const ts = this.ts;
     const e = await this.constValue(expr);
-    return this.ts.isIdentifier(e) && GLOBAL_OBJECTS.has(e.text) && (await this.isUnshadowed(e));
+    if (ts.isPropertyAccessExpression(e)) return GLOBAL_OBJECTS.has(e.name.text) && (await this.isGlobalObject(e.expression));
+    return ts.isIdentifier(e) && GLOBAL_OBJECTS.has(e.text) && (await this.isUnshadowed(e));
   }
 
   // What `expr` is written as, through the consts that hold it.
@@ -6174,7 +6181,10 @@ class RoutesAnalyzer {
         this.refuseWrapper(round, fn, src, call, `calls ${name}, which another function's parameter may replace`);
       } else {
         const list = round.forwards.get(fn) || [];
-        list.push({ call, src, inner: known, prefix: shape.prefix, param: shape.param, top });
+        // `url = "/api" + url; fetch(url)` passes on what the assignments give.
+        const assigned = await this.assignedPrefix(url.expr, shape.param);
+        const prefix = assigned ? assigned + shape.prefix : shape.prefix;
+        list.push({ call, src, inner: known, prefix, assigned: Boolean(assigned), param: shape.param, top });
         round.forwards.set(fn, list);
         round.forwardOf.set(call, fn);
       }
@@ -6354,6 +6364,8 @@ class RoutesAnalyzer {
     const names = new Set([first.fwd.param.name.text]);
     if (first.d.initParam) for (const name of this.initBindings(first.d.initParam)) names.add(name.text);
     for (const { index } of first.d.provisions) names.add(fn.parameters[index].name.text);
+    // The assignments that only prefix the URL are read into each forward's base path.
+    if (described.every(({ fwd }) => fwd.assigned)) names.delete(first.fwd.param.name.text);
     const assigned = this.assignmentTo(fn, names);
     if (assigned) return refuse(first.fwd, `assigns to its parameter \`${assigned}\` before passing it on`);
     const provisionParams = [...new Set(first.d.provisions.map(({ index }) => fn.parameters[index]))];
@@ -7627,6 +7639,15 @@ class RoutesAnalyzer {
     return tests;
   }
 
+  // Whether the arguments bound in `env` keep `node` from running in `fn`.
+  async isRuledOut(node, fn, env) {
+    for (const [condition, expected] of this.testsAbove(node, fn)) {
+      const holds = condition ? (await this.conditionHolds(condition, null, null, env)).holds : null;
+      if (holds !== null && holds !== expected) return true;
+    }
+    return false;
+  }
+
   // Whether no URL that is a path reaches `node` in `fn`.
   async turnsAwayPaths(node, fn, path, env) {
     for (const [condition, expected] of this.testsAbove(node, fn)) {
@@ -7683,7 +7704,9 @@ class RoutesAnalyzer {
           for (const old of state) {
             const asked = compress(old.parts).some((part) => part.text?.includes("?"));
             // `&` is added where the URL holds a `?` already, and `?` where it does not.
-            const added = queryMarked && !asked ? after.filter((v) => !leadingText(v).startsWith("&")) : after;
+            const fitting = queryMarked ? after.filter((v) => !leadingText(v).startsWith(asked ? "?" : "&")) : after;
+            // A second `?` written whatever the URL holds is still sent.
+            const added = asked && fitting.length === 0 ? after : fitting;
             lists.push(this.product([before, [old], added], ctx));
           }
         }
@@ -8495,8 +8518,11 @@ class RoutesAnalyzer {
   }
 
   async evalReturns(fn, env, ctx, depth) {
-    const returns = this.returnsOf(fn);
-    if (returns.length === 0) return null;
+    const written = this.returnsOf(fn);
+    if (written.length === 0) return null;
+    const reached = [];
+    for (const r of written) if (!(await this.isRuledOut(r, fn, env))) reached.push(r);
+    const returns = reached.length > 0 ? reached : written;
     const lists = [];
     for (const r of returns) lists.push(await this.evalExpr(r, env, ctx, depth + 1));
     return this.union(lists, ctx, returns.length > 1 ? "conditional" : null);
