@@ -353,7 +353,9 @@ class RoutesAnalyzer {
     this.methodsAt = new WeakMap(); // node -> init, property and caller's spelling -> methodAt
     this.initWriteCache = new WeakMap(); // init parameter -> property -> initWrites
     this.everyClientInit = null; // clientInits of every client, for asksFor
-    this.openQuestions = new WeakMap(); // node -> the questions `asking` is answering about it
+    this.openQuestions = new WeakMap(); // node -> question `asking` is answering about it -> its place among those
+    this.openCount = 0;
+    this.firstMet = Infinity; // the earliest place of a question met again
     this.askedAgain = 0; // how often `asking` met a question it was answering
     this.dynamicScopeFiles = new WeakMap(); // source file -> whether it has a direct `eval` or a `with`
     this.defaultClientCache = new WeakMap(); // clientNames set -> whether a module's default is a client
@@ -4057,21 +4059,37 @@ class RoutesAnalyzer {
     return [...(write.needs || []), ...reached];
   }
 
-  // The one guard of the questions about an init, which the reads of its writes and of its tests ask in turn: one that
-  // is asked again while it is being answered is not decided.
+  // The one guard of the questions about an init, which the reads of its writes, of its tests and of what it may be
+  // ask in turn: one that is asked again while it is being answered gets `undecided`.
   async asking(node, question, undecided, read) {
     let open = this.openQuestions.get(node);
-    if (!open) this.openQuestions.set(node, (open = new Set()));
-    if (open.has(question)) {
+    if (!open) this.openQuestions.set(node, (open = new Map()));
+    const at = open.get(question);
+    if (at !== undefined) {
       this.askedAgain += 1;
+      this.firstMet = Math.min(this.firstMet, at);
       return undecided;
     }
-    open.add(question);
+    open.set(question, this.openCount);
+    this.openCount += 1;
     try {
       return await read();
     } finally {
       open.delete(question);
+      this.openCount -= 1;
     }
+  }
+
+  // [what `read` answers, whether it came back to a question that was open before it began]: such an answer holds only
+  // for that question, and is not kept.
+  async restingOnOpen(read) {
+    const outer = this.firstMet;
+    const before = this.openCount;
+    this.firstMet = Infinity;
+    const answer = await read();
+    const rests = this.firstMet < before;
+    this.firstMet = Math.min(outer, this.firstMet);
+    return [answer, rests];
   }
 
   // How the client `spec` reads the init it is given: `holders`, the objects whose writes change it; `sets`, what
@@ -4989,20 +5007,23 @@ class RoutesAnalyzer {
   // Whether `expr` is truthy for every caller of the client that gives the init `k`, so that where it is falsy there
   // is none.
   async truthyWhenGiven(expr, k, depth = 0) {
-    return this.onceForInit("truthy", expr, k, depth, () => this.readTruthyWhenGiven(expr, k, depth));
+    return this.onceForInit("truthy", expr, k, depth, false, () => this.readTruthyWhenGiven(expr, k, depth));
   }
 
-  // The answer of `read` about a variable's value, read once: a variable assigned many times from another is otherwise
-  // read once for every path to it.
-  async onceForInit(question, expr, k, depth, read) {
+  // The answer of `read` about a value, under the guard of the questions about an init: a variable that is assigned or
+  // tested by what it holds asks the question again, which gets `undecided`. Kept for a variable, which assigned many
+  // times from another is otherwise read once for every path to it.
+  async onceForInit(question, expr, k, depth, undecided, read) {
     const e = unwrap(this.ts, expr);
     const d = this.ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
-    if (!d) return read();
+    const asked = `${question} ${k.pos} ${k.getSourceFile().fileName}`;
+    if (!d) return this.asking(e, asked, undecided, read);
     let answers = this.otherInits.get(d);
     if (!answers) this.otherInits.set(d, (answers = new Map()));
-    const key = `${question} ${depth} ${k.pos} ${k.getSourceFile().fileName}`;
-    let answer = answers.get(key);
-    if (answer === undefined) answers.set(key, (answer = await read()));
+    const key = `${asked} ${depth}`;
+    if (answers.has(key)) return answers.get(key);
+    const [answer, rests] = await this.restingOnOpen(() => this.asking(d, asked, undecided, read));
+    if (!rests) answers.set(key, answer);
     return answer;
   }
 
@@ -5054,7 +5075,7 @@ class RoutesAnalyzer {
   // Whether `expr`, which may hold the init `k`, may be something else for a caller that gives one, as `flag && init`
   // may.
   async mayBeOther(expr, k, depth = 0) {
-    return this.onceForInit("other", expr, k, depth, () => this.readMayBeOther(expr, k, depth));
+    return this.onceForInit("other", expr, k, depth, true, () => this.readMayBeOther(expr, k, depth));
   }
 
   async readMayBeOther(expr, k, depth) {

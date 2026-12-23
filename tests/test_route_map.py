@@ -8967,6 +8967,28 @@ def test_an_init_assigned_along_too_many_paths_gives_no_method(
     assert not [p for p in scan.problems if p.kind == "analysis_failed"]
 
 
+# What a client gives a variable that it tests for what it holds, which asks whether the variable is the init.
+TESTS_WHAT_IT_GIVES = {
+    "a-body-made-again": "opts.json ? { ...opts, body: JSON.stringify(opts.json) } : opts",
+    "the-init-again": "opts.x ? { ...init, a: 1 } : init",
+    "the-variable-again": "opts && opts.x ? { ...opts, a: 1 } : opts",
+}
+
+
+@pytest.mark.parametrize("given", TESTS_WHAT_IT_GIVES.values(), ids=TESTS_WHAT_IT_GIVES)
+def test_a_client_that_tests_the_variable_it_assigns_is_read(scan_tree, monkeypatch, given: str) -> None:
+    neutral = ts_bridge.neutral_environment
+    monkeypatch.setattr(
+        ts_bridge, "neutral_environment", lambda: {**neutral(), "NODE_OPTIONS": "--max-old-space-size=512"}
+    )
+    client = (
+        f"export function api(url, init) {{\n  let opts = init;\n  opts = {given};\n  return fetch(url, opts);\n}}\n"
+    )
+    calls = "import { api } from './lib/api.js';\napi('/p', { method: 'PUT' });\napi('/q');\n"
+    scan = scan_tree(js_tree(**{"lib/api.js": client, "app.js": calls}), API_JS_FRONTEND)
+    assert [f"{call['method']} {render(url)}" for call in scan.calls for url in call["urls"]] == ["PUT /p", "GET /q"]
+
+
 @pytest.mark.scaling
 @pytest.mark.parametrize("value", ["{}", "{{ ...{} }}"], ids=["the-init", "a-copy-of-the-init"])
 def test_following_an_init_costs_what_the_client_does(
