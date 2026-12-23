@@ -550,6 +550,8 @@ ORDINARY = {
         "  const config = { ...rest, headers: { ...headers } };\n"
         '  if (timeout) config.headers["x-timeout"] = timeout;\n  return fetch(url, config);\n}\n'
     ),
+    "ordGlobal": _wrapper("ordGlobal", "  return globalThis.fetch(url, init);"),
+    "ordHeld": _wrapper("ordHeld", "  const send = fetch;\n  return send(url, init);"),
     "ordAxiosKey": _wrapper(
         "ordAxiosKey",
         '  return axios[(init?.method ?? "get").toLowerCase()](url, init);',
@@ -2028,6 +2030,16 @@ def _instance_calls() -> list[Case]:
     ]
 
 
+# `fetch` reached other than by its name, outside any client.
+REACHED_FETCH = {
+    "member": '/*call*/globalThis.fetch("/api/x", { method: "POST" });',
+    "call": '/*call*/fetch.call(null, "/api/x", { method: "PUT" });',
+    "held": 'const send = fetch;\n/*call*/send("/api/x");',
+    "bound": 'const send = globalThis.fetch.bind(globalThis);\n/*call*/send("/api/x", { method: "DELETE" });',
+    "taken": 'const { fetch: send } = globalThis;\n/*call*/send("/api/x");',
+}
+
+
 def _before(name: str, body: str) -> Case:
     """A parameter read before the only assignments to it still holds the argument."""
     return replace(use(f"param-read {name}", body), kept=True)
@@ -2270,6 +2282,7 @@ def cases() -> list[Case]:
         *KEPT,
         *_url_helpers(),
         *_instance_calls(),
+        *[kept(f"reached-fetch {name}", body) for name, body in REACHED_FETCH.items()],
     ]
 
 

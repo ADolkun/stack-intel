@@ -1908,6 +1908,45 @@ def test_fetch_reached_another_way_is_a_row_outside_a_client(reached_fetch: Scan
     assert [p.message for p in reached_fetch.problems if p.file == file] == []
 
 
+# A `call` client that puts a path before its URL in every request, and whose config sets no `base_path`: the URL of the
+# row of `api("/a")`. None of these prefixes is certain in the last ones, whose rows stay as written.
+SENT_PREFIX = {
+    'export const api = (url: string) => fetch("/v1" + url);': "/v1/a",
+    "export const api = (url: string) => fetch(`/v1${url}`);": "/v1/a",
+    'const BASE = "/v1";\nexport const api = (url: string) => fetch(BASE + url);': "/v1/a",
+    'export const api = (url: string) => {\n  url = "/v1" + url;\n  return fetch(url);\n};': "/v1/a",
+    "export const api = (url: string) => {\n  const full = `/v1${url}`;\n  return fetch(full);\n};": "/v1/a",
+    'function make(base: string) {\n  return (url: string) => fetch(base + url);\n}\nexport const api = make("/v1");': "/v1/a",
+    'function make(base = "/v1") {\n  return (url: string) => fetch(`${base}${url}`);\n}\nexport const api = make();': "/v1/a",
+    'import { send } from "./send";\nexport const api = (url: string) => send(url);': "/api/a",
+    "export const api = (url: string) => fetch(url);": "/a",
+    'export const api = (url: string) => (url.startsWith("/x") ? fetch(url) : fetch("/v1" + url));': "/a",
+    'export const api = (url: string, v2?: boolean) => {\n  if (v2) url = "/v2" + url;\n  return fetch(url);\n};': "/a",
+    'export const api = (url: string) => {\n  fetch("/log?of=" + url);\n  return fetch("/v1" + url);\n};': "/a",
+    'function make(base: string) {\n  return (url: string) => {\n    url = base + url;\n    return fetch(url);\n  };\n}\nexport const api = make("/v1");': "/v1/a",
+    "function make(base: string) {\n  return (url: string) => fetch(base + url);\n}\nexport const api = make(window.base);": "/a",
+}
+
+
+@pytest.mark.parametrize("source", SENT_PREFIX)
+def test_a_prefix_a_client_certainly_sends_is_read_without_base_path(scan_tree, source: str) -> None:
+    config = (
+        MINIMAL_CONFIG
+        + '[[frontend.clients]]\nkind = "call"\nmodule = "frontend/lib/api.ts"\nexport = "api"\n'
+        + '[[frontend.clients]]\nkind = "call"\nmodule = "frontend/lib/send.ts"\nexport = "send"\nbase_path = "/api"\n'
+    )
+    tree = {
+        "tsconfig.json": TSCONFIG,
+        "lib/api.ts": source + "\n",
+        "lib/send.ts": "export const send = (url: string) => fetch(`/api${url}`);\n",
+        "app/use.ts": 'import { api } from "../lib/api";\napi("/a");\n',
+    }
+    scan = scan_tree(tree, parse_config(config).require_frontend())
+    assert [render(u) for c in scan.calls if c["file"] == "frontend/app/use.ts" for u in c["urls"]] == [
+        SENT_PREFIX[source]
+    ]
+
+
 def test_the_default_frontend_walk_covers_only_git_visible_files(tmp_path: Path, typescript_toolchain) -> None:
     call_in = 'import { apiFetch } from "../lib/api";\nexport const go = () => apiFetch("/x");\n'
     write_tree(tmp_path, base_tree(**{"app/seen.ts": call_in, "generated/hidden.ts": call_in}))

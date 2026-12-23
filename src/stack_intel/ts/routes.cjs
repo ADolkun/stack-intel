@@ -212,6 +212,8 @@ function validate(request) {
   }
   const propose = request.propose_wrappers === undefined ? false : request.propose_wrappers;
   if (typeof propose !== "boolean") throw new ProtocolError("propose_wrappers must be a boolean");
+  const readPrefixes = request.read_prefixes === undefined ? true : request.read_prefixes;
+  if (typeof readPrefixes !== "boolean") throw new ProtocolError("read_prefixes must be a boolean");
   return {
     repoRoot: path.resolve(requireString(request, "repo_root")),
     frontendRoot: path.resolve(requireString(request, "frontend_root")),
@@ -223,6 +225,7 @@ function validate(request) {
     marker: marker || null,
     limits: validateLimits(request.limits),
     proposeWrappers: propose,
+    readPrefixes,
   };
 }
 
@@ -358,10 +361,62 @@ class RoutesAnalyzer {
     this.fetchNames = await this.heldFetchNames();
     this.openClientNames = await this.aliasNames(this.openClientNames);
     this.builderNames = await this.aliasNames(this.builderNames);
+    if (this.req.readPrefixes) await this.readPrefixes();
     await this.perFile((src) => this.walkClientCalls(src));
     await this.perFile((src) => this.walkClientReferences(src));
     await this.perFile((src) => this.walkBuilderCalls(src));
     if (this.req.marker) await this.walkWebSockets();
+  }
+
+  // A `call` or `method` client with no `base_path` that puts one path before the URL it is given, in every request it
+  // makes of it, sends that path: it is read as its base_path, or each row of its callers would be a path that nothing
+  // requests. A client may send through one that gains a prefix here, so this runs until none is added.
+  async readPrefixes() {
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const spec of new Set(this.clientByDecl.values())) {
+        if (spec.basePath !== "" || (spec.kind !== "call" && spec.kind !== "method")) continue;
+        const prefix = await this.sentPrefix(spec);
+        if (!prefix) continue;
+        spec.basePath = prefix;
+        grew = true;
+      }
+    }
+  }
+
+  // The path that every request of the URL of the client `spec` puts before it; null where they differ or one puts
+  // something else around it, and where the client makes none.
+  async sentPrefix(spec) {
+    const ts = this.ts;
+    let found = null;
+    for (const [decl, each] of this.clientByDecl) {
+      if (each !== spec) continue;
+      const fn = this.clientFunction(decl);
+      const param = fn && ts.bodyOf(fn) ? fn.parameters[spec.urlArg] : null;
+      if (!param || !ts.isIdentifier(param.name)) return null;
+      const made = this.madeClients.get(decl)?.args || new Map();
+      for (const call of this.fileFacts(fn.getSourceFile()).calls) {
+        if (call.pos < fn.pos || call.end > fn.end) continue;
+        const known = await this.requestIn(call);
+        if (!known || known.spec === UNRESOLVED) continue;
+        const url = await this.requestUrl(known.call, known.spec, known.verb);
+        if (!url || (await this.mentionedParams(url.expr, new Set([param]))).size === 0) continue;
+        const ctx = this.newContext({ propFlow: false, record: false });
+        ctx.destructuredParams = true;
+        const variants = await this.evalExpr(url.expr, new Map([...made, ...url.env]), ctx, 0);
+        const shape = this.forwardShape(variants.map((v) => compress(v.parts)));
+        if (!shape || shape.param !== param) return null;
+        let prefix = (known.spec.basePath || "") + shape.prefix;
+        if (await this.isReassigned(param.name, () => [[{ hole: "param" }]], url.expr)) {
+          const assigned = await this.assignedPrefix(url.expr, param, made);
+          if (assigned === null) return null;
+          prefix += assigned;
+        }
+        if (found !== null && found !== prefix) return null;
+        found = prefix;
+      }
+    }
+    return found;
   }
 
   // The files and their syntax errors are fetched together and read in request
@@ -3077,7 +3132,12 @@ class RoutesAnalyzer {
     const reassigned = path
       ? this.assignmentTo(param.parent, new Set([param.name.text]), path)
       : await this.isReassigned(param.name, () => [[{ hole: "param" }]], url.expr);
-    if (reassigned) return false;
+    if (reassigned) {
+      // `url = "/api" + url; fetch(url)` requests with what the assignments give.
+      const assigned = path ? null : await this.assignedPrefix(url.expr, param);
+      if (assigned === null) return false;
+      prefix += assigned;
+    }
     for (const { owner, decl, params } of owners) {
       if (!params.has(param) || path !== this.urlPath(owner, param)) continue;
       if ((spec.basePath || "") + prefix !== owner.basePath) continue;
@@ -3087,6 +3147,19 @@ class RoutesAnalyzer {
       if (await this.sameRequestInit(call, spec, verb, owner, decl, param)) return true;
     }
     return false;
+  }
+
+  // The path the assignments of the URL parameter `param` put before it, where `expr` reads the parameter itself; null
+  // where they give anything else.
+  async assignedPrefix(expr, param, env = new Map()) {
+    const e = unwrap(this.ts, expr);
+    if (!this.ts.isIdentifier(e) || (await this.declsOf(e))[0] !== param) return null;
+    const ctx = this.newContext({ propFlow: false, record: false });
+    const reaching = await this.writesReaching(param.name, e);
+    const after = await this.afterWrites(param.name, reaching, await this.evalExpr(e, env, ctx, 0), env, ctx, 0);
+    if (after.write || after.variants.length !== 1) return null;
+    const shape = this.forwardShape([compress(after.variants[0].parts)]);
+    return shape?.param === param ? shape.prefix : null;
   }
 
   // Whether an inner call makes the enclosing client's request rather than
