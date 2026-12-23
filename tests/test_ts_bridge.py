@@ -805,6 +805,38 @@ def test_helper_rejects_bad_facts_fields(typescript_toolchain) -> None:
         assert reason in json.loads(proc.stdout)["protocol_error"]
 
 
+_MISSING_NODE_PROBE = r"""
+const path = require("path");
+const { loadTypeScript } = require(path.join(path.dirname(process.argv[3]), "tsapi.cjs"));
+(async () => {
+const ts = await loadTypeScript(process.argv[2]);
+const names = Object.keys(ts).filter((name) => /^is[A-Z]/.test(name));
+const wrong = [];
+for (const name of names) {
+  for (const missing of [undefined, null]) {
+    try {
+      if (ts[name](missing) !== false) wrong.push(`${name}(${missing}) is not false`);
+    } catch (error) {
+      wrong.push(`${name}(${missing}): ${error.message}`);
+    }
+  }
+}
+process.stdout.write(JSON.stringify({ count: names.length, wrong }));
+})();
+"""
+
+
+def test_every_kind_test_answers_false_for_a_missing_node(typescript_toolchain, tmp_path: Path) -> None:
+    """As TypeScript 6's did: a hole in a pattern, a missing name and the parent of a source file are asked about."""
+    probe = _write(tmp_path / "probe.cjs", _MISSING_NODE_PROBE)
+    argv = [str(probe), str(typescript_toolchain.typescript_dir), str(ts_bridge.HELPER_DIR / "common.cjs")]
+    proc = subprocess.run([*typescript_toolchain.runtime_argv(), *argv], capture_output=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr.decode()
+    out = json.loads(proc.stdout)
+    assert out["count"] > 200
+    assert out["wrong"] == []
+
+
 _COMMON_PROBE = r"""
 const path = require("path");
 const c = require(process.argv[3]);

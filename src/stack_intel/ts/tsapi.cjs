@@ -283,19 +283,23 @@ function makeFacade(version, api, ast, is, serverFS) {
     ScriptKind: ast.ScriptKind,
     SymbolFlags: api.SymbolFlags,
     TypeFlags: api.TypeFlags,
-    // A hole in an array pattern, and an anonymous default function or class, have no `name` to ask about.
-    ...Object.fromEntries(Object.entries(is).map(([name, guard]) => [name, name.startsWith("is") ? (node, ...rest) => Boolean(node) && guard(node, ...rest) : guard])),
+    ...is,
     // TypeScript 6 names for guards TypeScript 7 spells differently.
-    isParameter: (node) => Boolean(node) && is.isParameterDeclaration(node),
-    isGetAccessor: (node) => Boolean(node) && is.isGetAccessorDeclaration(node),
-    isSetAccessor: (node) => Boolean(node) && is.isSetAccessorDeclaration(node),
-    isTypeAssertionExpression: (node) => Boolean(node) && is.isTypeAssertion(node),
+    isParameter: is.isParameterDeclaration,
+    isGetAccessor: is.isGetAccessorDeclaration,
+    isSetAccessor: is.isSetAccessorDeclaration,
+    isTypeAssertionExpression: is.isTypeAssertion,
     isFunctionLike: (node) => functionLike.has(node.kind),
     isClassLike: (node) => node.kind === SyntaxKind.ClassDeclaration || node.kind === SyntaxKind.ClassExpression,
     isStringLiteralLike: (node) =>
       node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral,
     forEachChild: (node, visit) => node.forEachChild(visit),
   };
+  // A hole in an array pattern, an anonymous function's `name` and the parent of a source file are no node: every kind
+  // test answers false for one, as TypeScript 6's did.
+  for (const [name, guard] of Object.entries(facade)) {
+    if (/^is[A-Z]/.test(name)) facade[name] = (node, ...rest) => Boolean(node) && guard(node, ...rest);
+  }
   facade.bodyOf = (node) => bodyOf(facade, node);
   return facade;
 }

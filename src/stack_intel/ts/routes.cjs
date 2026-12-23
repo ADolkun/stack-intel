@@ -7064,7 +7064,7 @@ class RoutesAnalyzer {
     const statement = ts.isParenthesizedExpression(assignment.parent) ? assignment.parent.parent : assignment.parent;
     if (!ts.isExpressionStatement(statement) || statement.parent !== d.parent.parent.parent || use.pos < statement.end) return null;
     // A `var` of a block that may not run is read after it too.
-    if (!(d.parent.flags & ts.NodeFlags.Let) && !ts.isFunctionLike(statement.parent.parent)) return null;
+    if (!(d.parent.flags & ts.NodeFlags.Let) && !ts.isSourceFile(statement.parent) && !ts.isFunctionLike(statement.parent.parent)) return null;
     const from = unwrap(ts, assignment.right);
     if (writes.some((w) => w !== patterns[0] && w.at.pos < statement.end)) return null;
     if (ts.isSpreadAssignment(element)) {

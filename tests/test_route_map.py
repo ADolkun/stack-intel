@@ -4360,6 +4360,34 @@ def test_a_helper_that_passes_a_request_on_is_that_request(scan_tree, head, body
     assert _wrapper_methods(scan_tree, "call", _wrapper_module((head, body)), fetch, files) == methods
 
 
+# A `var` that a pattern fills at the top of a file, or in a block there, has no function around it.
+_FILLED = {
+    "property": "var method;\n({ method } = window.app);\n",
+    "rest": "var a, rest;\n({ a, ...rest } = window.app);\n",
+}
+_USED = {"property": "fetch(u, { method, ...i })", "rest": "fetch(u, { ...rest, ...i })"}
+_IMPORTED = "import { api } from '../lib/api.js';\n"
+_FILLING_FILES = {
+    "at-the-top": ("{filled}export const api = (u, i) => {used};\n", _IMPORTED),
+    "in-a-block": ("{{\n{filled}}}\nexport const api = (u, i) => {used};\n", _IMPORTED),
+    "commonjs": ("{filled}exports.api = (u, i) => {used};\n", "const { api } = require('../lib/api.js');\n"),
+}
+
+
+@pytest.mark.parametrize("form", _FILLING_FILES)
+@pytest.mark.parametrize("taken", _FILLED)
+def test_a_var_a_pattern_fills_at_the_top_of_a_file_is_read(scan_tree, taken: str, form: str) -> None:
+    module, imported = _FILLING_FILES[form]
+    client = ClientSpec(kind="call", module="frontend/lib/api.js", export="api", url_arg=0, init_arg=1)
+    tree = {
+        "lib/api.js": module.format(filled=_FILLED[taken], used=_USED[taken]),
+        "app/use.js": imported + "api('/a');\nfetch('/plain');\n",
+    }
+    scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, client)))
+    assert not scan.kinds("analysis_failed")
+    assert _methods_by_path(scan) == {"/a": "UNKNOWN", "/plain": "GET"}
+
+
 METHOD_AGAINST_A_CONSTANT = {
     "a const object": ('const Method = { GET: "GET" };\n', "method === Method.GET", True),
     "a frozen object": ('const Method = Object.freeze({ GET: "GET" });\n', "method === Method.GET", True),
