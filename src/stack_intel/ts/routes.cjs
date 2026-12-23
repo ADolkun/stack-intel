@@ -2864,8 +2864,8 @@ class RoutesAnalyzer {
       const d = fixed || !this.fetchNames.has(name.text) ? null : await this.memberDecl(e.expression, name.text, name);
       if (!d) return null;
       const held = await this.fetchHeldBy(d, readFetch);
-      // A member written elsewhere may hold something else by the call.
-      return held === IS_FETCH && (await this.writeOf(e.expression, name.text)) ? MAY_FETCH : held;
+      // A member written elsewhere may hold something else by the call, and so may what a caller passes in.
+      return held === IS_FETCH && ((await this.writeOf(e.expression, name.text)) || (await this.isFromParameter(e.expression))) ? MAY_FETCH : held;
     }
     if (!ts.isIdentifier(e)) return null;
     if (e.text === "fetch" && (await this.isUnshadowed(e))) return IS_FETCH;
@@ -2915,6 +2915,7 @@ class RoutesAnalyzer {
     if (ts.isBindingElement(d)) return this.valuesBound(d, met);
     if (ts.isPropertyDeclaration(d) || (ts.isBinaryExpression(d) && d.left.expression?.kind === ts.SyntaxKind.ThisKeyword)) return this.valuesOfField(d);
     const value = this.givenAt(d)?.[1];
+    if (ts.isPropertyAssignment(d) || ts.isShorthandPropertyAssignment(d)) return held([value], this.mayBeOverwritten(d));
     if (!ts.isVariableDeclaration(d) && !ts.isParameter(d)) return held([value]);
     if (!ts.isIdentifier(d.name)) return held([]);
     if (this.isConstDeclaration(d)) return held([value]);
@@ -2922,6 +2923,13 @@ class RoutesAnalyzer {
     // A parameter, or a place that is filled later, may hold anything besides what it starts with.
     const open = ts.isParameter(d) || !value || writes.some((write) => !write.value);
     return held([value, ...writes.map((write) => write.value)], open);
+  }
+
+  // Whether a spread, or a key that cannot be read, after the property may give its literal another value for it.
+  mayBeOverwritten(prop) {
+    const ts = this.ts;
+    const later = prop.parent.properties.slice(prop.parent.properties.indexOf(prop) + 1);
+    return later.some((p) => ts.isSpreadAssignment(p) || nameText(ts, p.name) === null);
   }
 
   // valuesHeld of a name that a pattern takes: the member it names, and its default.
@@ -2942,6 +2950,16 @@ class RoutesAnalyzer {
     };
   }
 
+  // Whether the object `expr` reads is a parameter, or a member or a part of one: `deps` in `(deps = { fetch }) => …`.
+  async isFromParameter(expr) {
+    const ts = this.ts;
+    let e = unwrap(ts, expr);
+    while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) e = unwrap(ts, e.expression);
+    let d = ts.isIdentifier(e) ? (await this.declsOf(e))[0] : null;
+    while (d && ts.isBindingElement(d)) d = d.parent.parent;
+    return Boolean(d) && ts.isParameter(d);
+  }
+
   // The declaration of the member `key` of what `holder` holds: the property of the literal a const holds, whatever
   // type it is declared as, else what the checker gives the name `use`, else what a module exports as `key`.
   async memberDecl(holder, key, use = null) {
@@ -2960,21 +2978,42 @@ class RoutesAnalyzer {
     return (target && (await target.declarationNodes())[0]) || null;
   }
 
-  // valuesHeld of a class field: its initializer, and what `this.f = v` in its class gives it.
+  // valuesHeld of a class field: its initializer, and what `this.f = v` in its class gives it. `open` also where the
+  // class writes `this` under a key that cannot be read, or something outside the class may replace the field.
   async valuesOfField(d) {
     const ts = this.ts;
-    let cls = d.parent;
-    while (cls && !ts.isClassLike(cls)) cls = cls.parent;
+    const cls = enclosingClass(ts, d);
     if (!cls) return { values: [], open: false, builtin: false };
     const name = nameText(ts, ts.isBinaryExpression(d) ? this.memberNameNode(d.left) : d.name);
     const values = ts.isPropertyDeclaration(d) && d.initializer ? [d.initializer] : [];
     let open = false;
-    for (const write of this.fileFacts(cls.getSourceFile()).memberWrites) {
-      if (write.member !== name || write.object.kind !== ts.SyntaxKind.ThisKeyword || write.at.pos < cls.pos || write.at.end > cls.end) continue;
-      if (write.value) values.push(write.value);
-      else open = true;
+    for (const write of this.thisWrites(cls)) {
+      if (write.member === name && write.value) values.push(write.value);
+      else if (write.member === name || write.member === null) open = true;
     }
-    return { values, open, builtin: false };
+    return { values, open: open || (await this.isReplacedFromOutside(d, cls, name)), builtin: false };
+  }
+
+  // The writes made on `this` inside the class `cls`.
+  thisWrites(cls) {
+    const { memberWrites } = this.fileFacts(cls.getSourceFile());
+    return memberWrites.filter((w) => w.object.kind === this.ts.SyntaxKind.ThisKeyword && w.at.pos >= cls.pos && w.at.end <= cls.end);
+  }
+
+  // Whether `a.f = v` on an instance, or a class that extends `cls`, may give the field `d` another value.
+  async isReplacedFromOutside(d, cls, name) {
+    const ts = this.ts;
+    for (const { object, at } of this.memberWrites.sitesNamed(name)) {
+      if (object.kind === ts.SyntaxKind.ThisKeyword || !(ts.isPropertyAccessExpression(at) || ts.isElementAccessExpression(at))) continue;
+      if ((await this.declsOf(this.memberNameNode(at))).includes(d)) return true;
+    }
+    const { subclasses } = await this.classIndex();
+    const queue = [...(subclasses.get(cls) || [])];
+    for (const sub of queue) {
+      if (sub.members.some((m) => m.name && memberNameText(ts, m.name) === name) || this.thisWrites(sub).some((w) => w.member === name)) return true;
+      queue.push(...(subclasses.get(sub) || []).filter((each) => !queue.includes(each)));
+    }
+    return false;
   }
 
   // The functions that replace the global `fetch`: what is assigned to it, by `=`, `Object.assign`, `Reflect.set` or
@@ -8928,6 +8967,12 @@ class RoutesAnalyzer {
     if (await this.tieExpr(arg, fn, depth + 1) !== "fn") return "other";
     return passesProps ? "fn" : "untied";
   }
+}
+
+function enclosingClass(ts, node) {
+  let cls = node.parent;
+  while (cls && !ts.isClassLike(cls)) cls = cls.parent;
+  return cls || null;
 }
 
 // The held values of the branches of one choice: IS_FETCH where each is, MAY_FETCH where one is.

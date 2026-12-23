@@ -1905,6 +1905,7 @@ REACHED_FETCH = {
     'global.fetch("/api/x");': [("GET", "/api/x")],
     'class A { f = window.fetch.bind(window); go() { return this.f("/api/x"); } }': [("GET", "/api/x")],
     'class A { static f = fetch; go() { return A.f("/api/x"); } }': [("GET", "/api/x")],
+    'declare const o: object; class A { f = fetch; constructor() { Object.assign(o, o); this.g = 1; } g: number; go() { return this.f("/api/x"); } } class B extends A { h = 1; }': [("GET", "/api/x")],
     'class A { private f: typeof fetch; constructor() { this.f = window.fetch; } go() { return this.f("/api/x"); } }': [
         ("GET", "/api/x")
     ],
@@ -1936,6 +1937,16 @@ UNSURE_FETCH = {
     'const { fetch: f = fetch } = pick(); f("/api/x");': "fetch_uncertain",
     'const deps = { fetch }; deps.fetch = pick(); deps.fetch("/api/x");': "fetch_uncertain",
     'class A { constructor(private f = fetch) {} go() { return this.f("/api/x"); } }': "fetch_uncertain",
+    'function go(deps = { fetch }) { return deps.fetch("/api/x"); }': "fetch_uncertain",
+    'function go({ deps = { fetch } }) { return deps.fetch("/api/x"); }': "fetch_uncertain",
+    'declare const o: object; const { fetch: f } = { fetch: globalThis.fetch, ...o }; f("/api/x");': "fetch_uncertain",
+    'declare const o: object; const deps = { fetch, ...o }; deps.fetch("/api/x");': "fetch_uncertain",
+    'declare const k: string; const deps = { fetch, [k]: 1 }; deps.fetch("/api/x");': "fetch_uncertain",
+    'class A { f = fetch; constructor(o: object) { Object.assign(this, o); } go() { return this.f("/api/x"); } }': "fetch_uncertain",
+    'class A { [k: string]: any; f = fetch; constructor(o: any) { for (const k in o) this[k] = o[k]; } go() { return this.f("/api/x"); } }': "fetch_uncertain",
+    'class A { f = fetch; go() { return this.f("/api/x"); } } const a = new A(); a.f = pick();': "fetch_uncertain",
+    'class A { f = fetch; go() { return this.f("/api/x"); } } class B extends A { f = pick(); }': "fetch_uncertain",
+    'class A { f = fetch; go() { return this.f("/api/x"); } } class B extends A {} class C extends B { constructor() { super(); this.f = pick(); } }': "fetch_uncertain",
     "declare const a: [string]; fetch.apply(null, a);": "spread_arguments",
 }
 
