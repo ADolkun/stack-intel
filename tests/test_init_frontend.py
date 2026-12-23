@@ -2369,6 +2369,43 @@ def test_a_found_client_with_calls_of_its_own_belongs_in_the_list_too(with_toolc
     ]
 
 
+_REPLACED = (
+    "a replacement of the global `fetch` does not send what its callers give it, so their calls would be read wrong"
+)
+_TWO_WRAPPERS = (
+    "export const get = (path) => fetch(path);\nexport const read = (path, init) => fetch(path, init);\n"
+    'export const a = () => get("/items");\nexport const b = () => read("/items");\n'
+    'export const c = () => fetch("/items");\n'
+)
+# The causes of a refusal beside a replaced `fetch`: what the frontend holds, and the reason given.
+REPLACED_REASONS = {
+    "the replacement alone": (_TWO_WRAPPERS, _REPLACED),
+    "a wrapper no config expresses too": (
+        _TWO_WRAPPERS + POST_ONLY,
+        "a function passes its parameter to a client in a way no client config expresses, so any list leaves its "
+        f"callers' routes unreached; and {_REPLACED}",
+    ),
+    "a wrapper only a hand-written entry names too": (
+        _TWO_WRAPPERS
+        + "export function held(path, init) {\n  let impl = fetch;\n  return impl(path, init);\n}\n"
+        + 'export const d = () => held("/items");\n',
+        "init cannot prove every client, and a partial list would leave their callers' routes unreached; "
+        f"and {_REPLACED}",
+    ),
+}
+
+
+@pytest.mark.parametrize(("api", "reason"), REPLACED_REASONS.values(), ids=REPLACED_REASONS)
+def test_a_replaced_fetch_gives_its_own_reason_and_offers_no_client(
+    with_toolchain: Path, api: str, reason: str
+) -> None:
+    row = refused_clients(_patched_repo(with_toolchain / "repo", _BESIDE["another-method"], api))
+    assert row.finding == LeftOut(reason), row.lines
+    assert row.blocks == ()
+    assert any("in web/src/patch.js:" in line and line.endswith(_METHOD) for line in row.lines), row.lines
+    assert not [line for line in row.lines if "add it too" in line]
+
+
 def test_a_refusal_no_config_expresses_keeps_its_reason_beside_a_proven_client(with_toolchain: Path) -> None:
     sources = {"src/items.ts": ITEMS_CLIENT}
     control = refused_clients(

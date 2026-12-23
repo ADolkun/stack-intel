@@ -9542,6 +9542,45 @@ def test_a_package_instance_called_with_the_url_first_is_a_row(scan_tree, call: 
     assert not scan.problems
 
 
+# The ways a file holds a `package` client's instance, `{0}` standing for the package: each calls it the same.
+_HELD_CALLS = '{0}.get("/a");\n{0}("/b", {{ method: "PUT" }});\n'
+PACKAGE_HELD = {
+    "a default import": 'import {0} from "{0}";\n' + _HELD_CALLS,
+    "a require": 'const {0} = require("{0}");\n' + _HELD_CALLS,
+    "a require's default": 'const {0} = require("{0}").default;\n' + _HELD_CALLS,
+    "a namespace import": 'import * as {0} from "{0}";\n' + _HELD_CALLS,
+    "a namespace's default": 'import * as ns from "{0}";\n' + _HELD_CALLS.replace("{0}", "ns.default"),
+    "a require where it is called": _HELD_CALLS.replace("{0}", 'require("{0}")'),
+    "a require's default where it is called": _HELD_CALLS.replace("{0}", 'require("{0}").default'),
+    "a default handed on": 'const d = require("{0}").default;\nconst c = d;\n' + _HELD_CALLS.replace("{0}", "c"),
+}
+
+
+@pytest.mark.parametrize("package", ["axios", "ky"])
+@pytest.mark.parametrize("name", PACKAGE_HELD)
+def test_a_package_instance_is_read_however_it_was_taken(scan_tree, name: str, package: str) -> None:
+    spec = ClientSpec(kind="instance", package=package, export="default", base_path="")
+    source = PACKAGE_HELD[name].format(package)
+    scan = scan_tree({"app/use.js": source}, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
+    assert [(c["method"], render(c["urls"][0])) for c in scan.calls] == [("GET", "/a"), ("PUT", "/b")], scan.problems
+    assert not scan.problems
+
+
+def test_a_member_taken_from_a_required_default_is_reported(scan_tree) -> None:
+    spec = ClientSpec(kind="instance", package="axios", export="default", base_path="")
+    source = 'const { post } = require("axios").default;\npost("/a");\n'
+    scan = scan_tree({"app/use.js": source}, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
+    assert not scan.calls
+    assert ["(client_reference_not_called)" in p.message for p in scan.problems] == [True], scan.problems
+
+
+def test_a_namespace_of_a_package_whose_default_is_no_instance_stays_a_namespace(scan_tree) -> None:
+    spec = ClientSpec(kind="instance", package="superagent", export="default", base_path="")
+    source = 'import * as agent from "superagent";\nagent.get("/a");\n'
+    scan = scan_tree({"app/use.js": source}, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
+    assert not scan.calls and not scan.problems
+
+
 # What a client makes of the URL-first call inside it, and the method its caller then gets.
 URL_FIRST_CLIENTS = {
     "ky-forced": ('return ky(url, { ...o, method: "PUT" });', "UNKNOWN"),
@@ -11019,7 +11058,7 @@ ENTRIES = {
         {"lib/api.js": _SEND, "lib/index.js": _BARREL},
         (_API, replace(_INDEX, base_path="/v1")),
         'import { api } from "./lib/index.js";\napi("/a");\n',
-        [("api", "/a")],
+        [("api", "/v1/a")],
     ),
     "two functions": (
         {"lib/api.js": _SEND, "lib/other.js": _SEND},
@@ -11052,7 +11091,7 @@ ENTRIES = {
         },
         (_METHOD, replace(_METHOD, module="frontend/lib/index.js", base_path="/v1")),
         'import { api } from "./lib/api.js";\napi.request("/a");\n',
-        [("Api.request", "/a")],
+        [("Api.request", "/v1/a")],
     ),
     "a package written twice": (
         {"package.json": '{"dependencies":{"axios":"1"}}\n'},
@@ -11079,3 +11118,65 @@ def test_the_order_of_the_config_decides_nothing(scan_tree, name: str) -> None:
     assert sorted((c["client"], render(c["urls"][0])) for c in listed.calls if c["file"] == "frontend/use.js") == rows
     assert turned.calls == listed.calls
     assert [p.message for p in turned.problems] == [p.message for p in listed.problems]
+
+
+_PREFIXING = 'export const api = (u) => fetch("/v1" + u);\n'
+_BY_OBJECT = "export const api = (o) => window.request(o);\n"
+_OPTIONS = ClientSpec(kind="options", module="frontend/lib/api.js", export="api", options_arg=0, url_property="url")
+_OPTIONS_INDEX = replace(_OPTIONS, module="frontend/lib/index.js")
+# Two entries for one function, one of them alone setting an option, or both: the module, the entries, the call, and the
+# method and URL it then has.
+JOINED_ENTRIES = {
+    "a base_path on the barrel": (_PREFIXING, (_API, replace(_INDEX, base_path="/v1")), 'api("/a")', ("GET", "/v1/a")),
+    "a base_path on the module": (_PREFIXING, (replace(_API, base_path="/v1"), _INDEX), 'api("/a")', ("GET", "/v1/a")),
+    "an empty base_path": (_PREFIXING, (_API, replace(_INDEX, base_path="")), 'api("/a")', ("GET", "/a")),
+    "a different base_path on each": (
+        _PREFIXING,
+        (replace(_API, base_path="/m"), replace(_INDEX, base_path="/i")),
+        'api("/a")',
+        ("GET", "/m/a"),
+    ),
+    "a default_method": (
+        'export const api = (u) => fetch(u, { method: "PUT" });\n',
+        (_API, replace(_INDEX, default_method="PUT")),
+        'api("/a")',
+        ("PUT", "/a"),
+    ),
+    "a url_arg and an init_arg": (
+        "export const api = (key, u, init) => fetch(u, init);\n",
+        (_API, replace(_INDEX, url_arg=1, init_arg=2)),
+        'api("k", "/a", { method: "PUT" })',
+        ("PUT", "/a"),
+    ),
+    "a method_property": (
+        _BY_OBJECT,
+        (_OPTIONS, replace(_OPTIONS_INDEX, method_property="verb")),
+        'api({ url: "/a", verb: "PUT" })',
+        ("PUT", "/a"),
+    ),
+    "a url_property": (
+        _BY_OBJECT,
+        (_OPTIONS, replace(_OPTIONS_INDEX, url_property="path")),
+        'api({ path: "/a" })',
+        ("GET", "/a"),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", JOINED_ENTRIES)
+def test_an_option_one_entry_sets_holds_for_the_function(scan_tree, name: str) -> None:
+    module, clients, call, row = JOINED_ENTRIES[name]
+    use = f'import {{ api }} from "./lib/index.js";\n{call};\n'
+    tree = {"lib/api.js": module, "lib/index.js": _BARREL, "use.js": use}
+    for order in (1, -1):
+        scan = scan_tree(tree, replace(JS_FRONTEND, clients=(FETCH_SPEC, *clients[::order])))
+        assert [(c["method"], render(c["urls"][0])) for c in scan.calls if c["file"] == "frontend/use.js"] == [row]
+        assert not [p.message for p in scan.problems if p.is_diagnostic]
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["listed", "reversed"])
+def test_a_same_origin_only_one_global_entry_sets_holds_for_the_global(scan_tree, order: int) -> None:
+    clients = (_GLOBAL, replace(_GLOBAL, same_origin_only=True))[::order]
+    scan = scan_tree({"use.js": 'send("https://x.test/a");\nsend("/b");\n'}, replace(JS_FRONTEND, clients=clients))
+    assert [render(c["urls"][0]) for c in scan.calls] == ["/b"]
+    assert not scan.problems
