@@ -15,7 +15,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from itertools import product
 from pathlib import Path
@@ -2440,7 +2440,7 @@ BASE_PATH_ASKED = {
     "a query after": ('export const api = (url) => fetch(url + "?x=1");', None),
     "a segment": ("export const api = (url) => fetch(`/v1/${url}`);", None),
     "another service": ('export const api = (url) => fetch("https://x.test" + url);', None),
-    # What `init` refuses as a wrapper.
+    # One way it is sent adds nothing, or what it adds cannot be told from the parameter.
     "one of two paths": (
         _exported('  if (globalThis.MOCK) return fetch("/mock" + url);\n  return fetch(url);'),
         None,
@@ -2453,7 +2453,7 @@ BASE_PATH_ASKED = {
     "a retry of itself": (
         "export function api(url, retry = true) {\n"
         '  return fetch("/v1" + url).then((r) => (r.status === 401 && retry ? api(url, false) : r));\n}',
-        None,
+        "/v1",
     ),
     "a made client": (
         'function make(base) {\n  return (url) => fetch(base + url);\n}\nexport const api = make("/v1");',
@@ -2492,7 +2492,7 @@ def test_a_client_that_lacks_its_base_path_is_named_once(scan_tree, name: str, b
 
 @pytest.mark.parametrize("base_path", [None, "", "/"], ids=["not-set", "empty", "a-slash"])
 @pytest.mark.parametrize("kind", ["call", "method"])
-def test_only_a_base_path_that_is_not_set_is_asked_for(scan_tree, kind: str, base_path: str | None) -> None:
+def test_only_a_base_path_that_is_not_set_is_asked_for(scan_tree, kind: ClientKind, base_path: str | None) -> None:
     source = {
         "call": 'export const api = (url) => fetch("/v1" + url);',
         "method": 'export class Api {\n  request(url) {\n    return fetch("/v1" + url);\n  }\n}\nexport const api = new Api();',
@@ -2506,6 +2506,201 @@ def test_only_a_base_path_that_is_not_set_is_asked_for(scan_tree, kind: str, bas
     assert [render(u) for c in scan.calls if c["file"] == "frontend/use.js" for u in c["urls"]] == ["/a"]
     said = [p.message for p in scan.problems if "(base_path_missing)" in p.message]
     assert [f'add base_path = "/v1", {OR_STRIPPED}' in m for m in said] == ([True] if base_path is None else [])
+
+
+_AXIOS = 'import axios from "axios";\n'
+# What the clients of `lib/api.js` send their URLs through: the clients configured, and the `base_path` each is asked
+# for, "?" where no value is named. A client left out of the second map is asked for nothing.
+PATHS_UNDER = {
+    "two layers": (
+        'export const base = (u) => fetch("/api" + u);\nexport const api = (u) => base("/admin" + u);',
+        ("base", "api"),
+        {"base": "/api", "api": "/api/admin"},
+    ),
+    "three layers": (
+        'export const base = (u) => fetch("/api" + u);\nexport const mid = (u) => base("/v1" + u);\n'
+        'export const api = (u) => mid("/admin" + u);',
+        ("base", "mid", "api"),
+        {"base": "/api", "mid": "/api/v1", "api": "/api/v1/admin"},
+    ),
+    "a layer that adds nothing": (
+        'export const base = (u) => fetch("/api" + u);\nexport const api = (u) => base(u);',
+        ("base", "api"),
+        {"base": "/api", "api": "/api"},
+    ),
+    "only the outer client configured": (
+        'export const base = (u) => fetch("/api" + u);\nexport const api = (u) => base("/admin" + u);',
+        ("api",),
+        {"api": "/api/admin"},
+    ),
+    "a helper": (
+        'const send = (u) => fetch("/api" + u);\nexport const api = (u) => send("/admin" + u);',
+        ("api",),
+        {"api": "/api/admin"},
+    ),
+    "a helper that takes the URL second": (
+        'const send = (method, u) => fetch("/api" + u, { method });\nexport const api = (u) => send("GET", u);',
+        ("api",),
+        {"api": "/api"},
+    ),
+    "a `.call` of fetch": (
+        'export const api = (u) => fetch.call(globalThis, "/api" + u);',
+        ("api",),
+        {"api": "/api"},
+    ),
+    "a Request": (
+        'export const api = (u) => fetch(new Request("/api" + u));',
+        ("api",),
+        {"api": "/api"},
+    ),
+    "axios.create with a baseURL": (
+        _AXIOS + 'const http = axios.create({ baseURL: "/api/" });\nexport const api = (u) => http.get("/v1" + u);',
+        ("api",),
+        {"api": "/api/v1"},
+    ),
+    "a baseURL held in a const": (
+        _AXIOS + 'const BASE = "/api";\nconst http = axios.create({ baseURL: BASE });\n'
+        "export const api = (u) => http.get(u);",
+        ("api",),
+        {"api": "/api"},
+    ),
+    "an instance made where it is used": (
+        _AXIOS + 'export const api = (u) => axios.create({ baseURL: "/api" }).get("/v1" + u);',
+        ("api",),
+        {"api": "/api/v1"},
+    ),
+    "a configured instance with a baseURL": (
+        _AXIOS
+        + 'export const http = axios.create({ baseURL: "/api" });\nexport const api = (u) => http.get("/v1" + u);',
+        ("http", "api"),
+        {"api": "/api/v1"},
+    ),
+    "an instance with no baseURL": (
+        _AXIOS + 'const http = axios.create({ timeout: 1 });\nexport const api = (u) => http.get("/v1" + u);',
+        ("api",),
+        {"api": "/v1"},
+    ),
+    "a baseURL that cannot be read": (
+        _AXIOS
+        + 'const http = axios.create({ baseURL: globalThis.API });\nexport const api = (u) => http.get("/v1" + u);',
+        ("api",),
+        {"api": "?"},
+    ),
+    "a baseURL that cannot be read and no path of its own": (
+        _AXIOS + "const http = axios.create({ baseURL: globalThis.API });\nexport const api = (u) => http.get(u);",
+        ("api",),
+        {},
+    ),
+    "a baseURL of another host": (
+        _AXIOS
+        + 'const http = axios.create({ baseURL: "https://x.test" });\nexport const api = (u) => http.get("/v1" + u);',
+        ("api",),
+        {"api": "?"},
+    ),
+    "a baseURL written later": (
+        _AXIOS + 'axios.defaults.baseURL = "/api";\nexport const api = (u) => axios.get("/v1" + u);',
+        ("api",),
+        {"api": "?"},
+    ),
+    "a configured instance written as an object": (
+        'export const http = { get: (u) => fetch("/api" + u) };\nexport const api = (u) => http.get("/admin" + u);',
+        ("http", "api"),
+        {"api": "/api/admin"},
+    ),
+    "a client under it that chooses its path": (
+        'export const base = (u) => fetch(globalThis.MOCK ? "/mock" + u : u);\n'
+        'export const api = (u) => base("/admin" + u);',
+        ("base", "api"),
+        {"api": "?"},
+    ),
+    "a helper under it that chooses its path": (
+        'const send = (u) => fetch(globalThis.MOCK ? "/mock" + u : u);\nexport const api = (u) => send("/admin" + u);',
+        ("api",),
+        {"api": "?"},
+    ),
+    "a path before both ways": (
+        'export const api = (u) => (globalThis.MOCK ? fetch("/mock" + u) : fetch("/v1" + u));',
+        ("api",),
+        {"api": "?"},
+    ),
+    "a call of itself that adds a path": (
+        'export const api = (u, n) => (n ? api("/x" + u, n - 1) : fetch("/v1" + u));',
+        ("api",),
+        {"api": "?"},
+    ),
+    "helpers that call each other": (
+        'const a = (u, n) => (n ? b(u, n - 1) : fetch("/v1" + u));\nconst b = (u, n) => a(u, n);\n'
+        "export const api = (u) => b(u, 1);",
+        ("api",),
+        {"api": "/v1"},
+    ),
+    "a package's function": (
+        'import { send } from "some-lib";\nexport const api = (u) => send("/admin" + u);',
+        ("api",),
+        {},
+    ),
+    "a helper that makes no request": (
+        'const log = (u) => console.log(u);\nexport const api = (u) => {\n  log("/admin" + u);\n  return fetch(u);\n};',
+        ("api",),
+        {},
+    ),
+}
+
+
+def _asked(problems) -> dict[str, str]:
+    """The ``base_path`` each client is asked for, "?" where the message names no value."""
+    found = {}
+    for problem in problems:
+        if "(base_path_missing)" not in problem.message:
+            continue
+        client = problem.message.split(": ")[1]
+        assert problem.message.endswith(f", {OR_STRIPPED}")
+        named = re.search(r'add base_path = "([^"]*)", ', problem.message)
+        assert named or "add base_path with the whole path, " in problem.message
+        assert client not in found
+        found[client] = named.group(1) if named else "?"
+    return found
+
+
+def _layered(source: str, clients: Iterable[ClientSpec], fetch: bool) -> tuple[dict[str, str], FrontendConfig]:
+    tree = {"lib/api.js": source + "\n", "package.json": '{"dependencies":{"axios":"1","some-lib":"1"}}\n'}
+    use = 'import { api } from "./lib/api.js";\napi("/a");\n'
+    configured = (FETCH_SPEC, *clients) if fetch else tuple(clients)
+    return {**tree, "use.js": use}, replace(JS_FRONTEND, clients=configured)
+
+
+def _under_client(name: str, **extra) -> ClientSpec:
+    if name == "http":
+        return _shape_client("instance", "lib/api.js", name, **extra)
+    return _shape_client("call", "lib/api.js", name, url_arg=0, **extra)
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["listed", "reversed"])
+@pytest.mark.parametrize("fetch", [True, False], ids=["fetch-configured", "fetch-not"])
+@pytest.mark.parametrize("name", PATHS_UNDER)
+def test_a_missing_base_path_names_the_whole_path_or_none(scan_tree, name: str, fetch: bool, order: int) -> None:
+    source, clients, asked = PATHS_UNDER[name]
+    scan = scan_tree(*_layered(source, [_under_client(c) for c in clients][::order], fetch))
+    assert _asked(scan.problems) == asked
+    assert [render(u) for c in scan.calls if c["file"] == "frontend/use.js" for u in c["urls"]] == ["/a"]
+
+
+@pytest.mark.parametrize("fetch", [True, False], ids=["fetch-configured", "fetch-not"])
+@pytest.mark.parametrize("name", [n for n, case in PATHS_UNDER.items() if "?" not in case[2].values() and case[2]])
+def test_the_base_paths_named_are_the_ones_the_rows_need(scan_tree, name: str, fetch: bool) -> None:
+    source, clients, asked = PATHS_UNDER[name]
+    specs = [_under_client(c, base_path=asked[c]) if c in asked else _under_client(c) for c in clients]
+    scan = scan_tree(*_layered(source, specs, fetch))
+    assert _asked(scan.problems) == {}
+    rows = [render(u) for c in scan.calls if c["file"] == "frontend/use.js" for u in c["urls"]]
+    assert rows == [asked["api"] + "/a"]
+
+
+@pytest.mark.parametrize(("under", "asked"), [("/api", "/api/admin"), ("", "/admin")], ids=["a-path", "empty"])
+def test_the_base_path_of_a_client_under_is_part_of_the_one_asked_for(scan_tree, under: str, asked: str) -> None:
+    source = 'export const base = (u) => fetch(u);\nexport const api = (u) => base("/admin" + u);'
+    scan = scan_tree(*_layered(source, [_under_client("base", base_path=under), _under_client("api")], True))
+    assert _asked(scan.problems) == {"api": asked}
 
 
 def test_the_default_frontend_walk_covers_only_git_visible_files(tmp_path: Path, typescript_toolchain) -> None:

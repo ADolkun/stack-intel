@@ -71,6 +71,11 @@ const ASSIGNS_FETCH = /\bfetch\s*(?:\|\||\?\?)?=(?![=>])/;
 // What an expression holds of the built-in `fetch`: it, so a call of it is a request, or it beside something else.
 const IS_FETCH = "is";
 const MAY_FETCH = "may";
+const WRITES_BASE_URL = /\.baseURL\s*(?:\?\?=|\|\|=|=(?![=>]))/;
+// What a client puts before a URL it is given: `path`, null where not all of it is known, and `adds` where something is
+// certainly put there. OPEN stands for one that is being read.
+const PATH_NOT_KNOWN = Object.freeze({ adds: false, path: null });
+const OPEN = Symbol("open");
 // Methods a client may send beside its request, as a preflight.
 const PROBE_METHODS = new Set(["HEAD", "OPTIONS"]);
 const GLOBAL_BASES = new Set([
@@ -382,6 +387,7 @@ class RoutesAnalyzer {
     this.baseClientFns = new Set(); // functions of the configured clients, while wrappers are proposed
     this.shiftedSpecs = new Map(); // global spec -> the spec of its `.call(thisArg, ...)`
     this.urlFirstSpecs = new Map(); // instance spec -> the spec of its `(url, config)` form
+    this.baseUrlWritten = null; // whether the program writes a `baseURL`, once asked
   }
 
   // ── setup ──
@@ -404,49 +410,194 @@ class RoutesAnalyzer {
     await this.reportMissingBasePaths();
   }
 
-  // A `call` or `method` client that `init` would write with a `base_path`, and whose config sets none, has rows without
-  // that path: said once, at the client. The rows stay as the config reads them.
+  // A `call` or `method` client that puts a path before its URL, and whose config sets no `base_path`, has rows without
+  // that path: said once, at the client. The rows stay as the config reads them. The path is named where all of it is
+  // known, what every client and helper under the client adds included.
   async reportMissingBasePaths() {
-    const unbased = new Map();
-    for (const [decl, spec] of this.clientByDecl) {
+    for (const spec of new Set(this.clientByDecl.values())) {
       if ((spec.kind !== "call" && spec.kind !== "method") || spec.baseGiven) continue;
-      if (await this.guardedAt(decl, () => this.addsPath(decl, spec))) unbased.set(decl, spec);
-    }
-    if (unbased.size === 0) return;
-    const configured = this.clientByDecl;
-    // `init` proposes a wrapper of what is not configured, so it is asked without these.
-    this.clientByDecl = new Map([...configured].filter(([decl]) => !unbased.has(decl)));
-    const [first] = unbased.keys();
-    const proposal = await this.guardedAt(first, () => this.proposeWrappers());
-    this.clientByDecl = configured;
-    this.initUseCache = new Map();
-    const said = new Set();
-    for (const [decl, spec] of unbased) {
-      const found = proposal?.proven.get(this.clientFunction(decl));
-      if (!found?.basePath || found.urlArg !== spec.urlArg || said.has(spec)) continue;
-      said.add(spec);
-      this.addUnresolved(this.sourceOf(decl), decl.name || decl, spec.label, "base_path_missing", null, { base_path: found.basePath });
+      const [decl] = [...this.clientByDecl].find(([d, each]) => each === spec && this.clientFunction(d)) || [];
+      if (!decl) continue;
+      const sent = await this.guardedAt(decl, () => this.pathOfClient(spec, new Map()));
+      if (!sent || sent === OPEN || !sent.adds) continue;
+      const named = sent.path === null ? {} : { base_path: sent.path };
+      this.addUnresolved(this.sourceOf(decl), decl.name || decl, spec.label, "base_path_missing", null, named);
     }
   }
 
-  // Whether a call of a client, or of a function of the program, in the function of the client `spec` sends a path
-  // before the URL parameter. Only such a client is asked about, so that a frontend without one pays for no reading of
-  // its wrappers.
-  async addsPath(decl, spec) {
-    const fn = this.clientFunction(decl);
-    if (!fn?.parameters[spec.urlArg]) return false;
-    for (const call of this.fileFacts(fn.getSourceFile()).calls) {
-      if (call.pos < fn.pos || call.end > fn.end) continue;
-      const known = await this.knownClientCall(call);
-      const client = known && known.spec !== UNRESOLVED ? known : null;
-      let url = client && (await this.requestUrl(call, client.spec, client.verb));
-      if (!client && call.arguments.length > 0 && (await this.helperOf(call))) url = { expr: call.arguments[0], env: new Map() };
-      if (!url) continue;
-      const ctx = this.newContext({ propFlow: false, record: false });
-      const shape = this.forwardShape((await this.evalExpr(url.expr, url.env, ctx, 0)).map((v) => compress(v.parts)));
-      if (shape && (client?.spec.basePath || shape.prefix || (await this.assignedPrefix(url.expr, shape.param)))) return true;
+  // pathBefore of every declaration of the client `spec`, for its URL parameter.
+  async pathOfClient(spec, seen) {
+    const ways = [];
+    let open = false;
+    for (const [decl, each] of this.clientByDecl) {
+      if (each !== spec) continue;
+      const sent = await this.pathBefore(this.clientFunction(decl), spec.urlArg, seen);
+      if (sent === OPEN) open = true;
+      else if (sent) ways.push(sent);
     }
-    return false;
+    return everyWay(ways) || (open ? OPEN : null);
+  }
+
+  // What `fn` puts before its parameter `index` on the way to a request, through every client and helper it hands it
+  // to: null where no request carries it, OPEN where it is being read already. `seen`: each parameter's answer.
+  async pathBefore(fn, index, seen) {
+    const param = fn?.parameters[index];
+    if (!param || !this.ts.isIdentifier(param.name) || !this.ts.bodyOf(fn)) return null;
+    if (seen.has(param)) return seen.get(param);
+    seen.set(param, OPEN);
+    const ways = [];
+    for (const call of this.fileFacts(fn.getSourceFile()).calls) {
+      if (call.pos >= fn.pos && call.end <= fn.end) ways.push(...(await this.waysSent(call, param, seen)));
+    }
+    const sent = everyWay(ways);
+    seen.set(param, sent);
+    return sent;
+  }
+
+  // The ways `call` sends the parameter `param` to a request, each as the path put before it from there on.
+  async waysSent(call, param, seen) {
+    const request = await this.requestFrom(call);
+    if (request) {
+      const carried = request.url ? await this.carried(request.url, param) : [];
+      return carried.length === 0 ? [] : pathsThrough(await this.pathUnder(request, seen), carried);
+    }
+    const helper = await this.helperOf(call);
+    if (!helper) return [];
+    const ways = [];
+    for (const [index, arg] of call.arguments.entries()) {
+      if (this.ts.isSpreadElement(arg)) break;
+      const carried = await this.carried({ expr: arg, env: new Map() }, param);
+      if (carried.length === 0) continue;
+      const under = await this.pathBefore(helper.fn, index, seen);
+      // A helper that sends none of it, as a logger, is no way to a request.
+      if (under) ways.push(...pathsThrough(under, carried));
+    }
+    return ways;
+  }
+
+  // The request `call` makes: { url, known, receiver } of a client, the built-in `fetch` whether or not a config names
+  // it, or { url, under } of an axios instance that no config names, `under` what it puts before its URL. Null for any
+  // other call.
+  async requestFrom(call) {
+    const ts = this.ts;
+    const callee = unwrap(ts, call.expression);
+    const member = ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee);
+    const receiver = member ? callee.expression : callee;
+    const known = await this.requestIn(call);
+    if (known) {
+      if (known.spec === UNRESOLVED) return null;
+      return { url: await this.requestUrl(known.call, known.spec, known.verb), known, receiver };
+    }
+    const verb = member ? await this.requestMember(callee) : INSTANCE_REQUEST;
+    const under = verb && call.arguments[0] && (await this.axiosPath(receiver));
+    if (!under) return null;
+    // `axios(url, config)` and `axios({ url })`
+    const whole = await this.objectLiteralOf(call.arguments[0], new Map(), 0);
+    return { url: await this.requestUrl(call, { kind: "instance" }, whole ? INSTANCE_REQUEST : "get"), under };
+  }
+
+  // What the client a request goes to puts before the URL it is given.
+  async pathUnder({ under, known, receiver }, seen) {
+    if (under) return under;
+    const { spec } = known;
+    if (spec.kind === "global") return pathAdded("");
+    if (spec.baseGiven) return pathAdded(spec.basePath);
+    const kind = spec.rowKind || spec.kind;
+    if (kind === "instance") return this.instancePath(known, receiver, seen);
+    if (kind === "options") return PATH_NOT_KNOWN;
+    return (await this.pathOfClient(spec, seen)) || PATH_NOT_KNOWN;
+  }
+
+  // What an instance without a `base_path` puts before its URL: the `baseURL` of axios or of what `create` made, or
+  // what the request member adds where the instance is written as an object.
+  async instancePath({ spec, verb }, receiver, seen) {
+    const instance = spec.of || spec;
+    if (instance.package !== null) {
+      return (await this.axiosPath(receiver)) || (instance.package === "axios" ? this.axiosDefaultPath() : pathAdded(""));
+    }
+    const ways = [];
+    for (const [decl, each] of this.clientByDecl) {
+      if (each !== instance) continue;
+      const value = this.ts.isExportAssignment(decl) ? decl.expression : decl.initializer;
+      const made = value && (await this.axiosPath(value));
+      const member = made ? null : this.instanceMembers(decl).find((m) => m.name === (verb || INSTANCE_REQUEST));
+      const sent = made || (member ? await this.pathBefore(member.fn, 0, seen) : null);
+      if (sent === OPEN) return OPEN;
+      ways.push(sent || PATH_NOT_KNOWN);
+    }
+    return everyWay(ways) || PATH_NOT_KNOWN;
+  }
+
+  // What axios puts before the URL of a request of `expr`, which is axios itself or what its `create` made, also
+  // through the consts and default exports that hold it; null where it is neither.
+  async axiosPath(expr, met = new Set()) {
+    const ts = this.ts;
+    const e = unwrap(ts, expr);
+    if (met.has(e)) return null;
+    met.add(e);
+    if (ts.isIdentifier(e)) {
+      const own = await this.rawDeclOf(e);
+      const taken = own && this.packageImport(own);
+      if (taken?.from === "axios" && taken.exported === "default") return this.axiosDefaultPath();
+      const d = (await this.declsOf(e))[0];
+      if (!d) return null;
+      if (ts.isExportAssignment(d)) return this.axiosPath(d.expression, met);
+      return this.isConstDeclaration(d) && ts.isIdentifier(d.name) && d.initializer ? this.axiosPath(d.initializer, met) : null;
+    }
+    const callee = ts.isCallExpression(e) ? unwrap(ts, e.expression) : null;
+    if (!callee || !ts.isPropertyAccessExpression(callee) || callee.name.text !== "create") return null;
+    const from = await this.axiosPath(callee.expression, met);
+    if (!from) return null;
+    const [options] = e.arguments;
+    return options && (await this.maySetBaseUrl(options)) ? this.createdPath(options) : from;
+  }
+
+  // axios, and what `create` makes with no `baseURL`, take the URL as it is, unless the program writes a `baseURL`.
+  axiosDefaultPath() {
+    return this.writesBaseUrl() ? PATH_NOT_KNOWN : pathAdded("");
+  }
+
+  // Whether the program writes a `baseURL`, as `axios.defaults.baseURL = …` or an interceptor does: which requests take
+  // it is not followed.
+  writesBaseUrl() {
+    this.baseUrlWritten ??= this.sources.some((src) => !src.isTest && WRITES_BASE_URL.test(src.sf.text));
+    return this.baseUrlWritten;
+  }
+
+  // The path that the `baseURL` in these options of `axios.create` puts before a URL, where they write one.
+  async createdPath(options) {
+    const ts = this.ts;
+    const object = await this.constValue(options);
+    if (this.writesBaseUrl() || !ts.isObjectLiteralExpression(object) || (await this.writeOf(options, "baseURL"))) return PATH_NOT_KNOWN;
+    if (!object.properties.every((p) => !ts.isSpreadAssignment(p) && nameText(ts, p.name) !== null)) return PATH_NOT_KNOWN;
+    const property = object.properties.find((p) => nameText(ts, p.name) === "baseURL");
+    let value = null;
+    if (property && ts.isPropertyAssignment(property)) value = property.initializer;
+    else if (property && ts.isShorthandPropertyAssignment(property)) value = property.name;
+    const texts = value && (await this.literalTexts({ expr: value, env: new Map() }));
+    const [text] = texts?.length === 1 ? texts : [];
+    // Another host's, or a path relative to the page's, is no path to name.
+    if (text === undefined || (text !== "" && (!text.startsWith("/") || text.startsWith("//")))) return PATH_NOT_KNOWN;
+    return pathAdded(text.replace(/\/+$/, ""));
+  }
+
+  // The ways the URL `url` carries the parameter `param`: the path put before it for each way that can be read, null
+  // for one that starts with the parameter, or with what is made of it, and cannot be.
+  async carried(url, param) {
+    const ctx = this.newContext({ propFlow: false, record: false });
+    const variants = (await this.evalExpr(url.expr, url.env, ctx, 0)).map((v) => compress(v.parts));
+    const found = [];
+    for (const parts of variants) {
+      const shape = this.forwardShape([parts]);
+      const [head] = parts;
+      if (shape?.param === param) found.push(shape.prefix);
+      else if (head?.hole !== undefined && (head.param ? head.param === param : (await this.mentionedParams(url.expr, new Set([param]))).size > 0)) {
+        found.push(null);
+      }
+    }
+    if (found.length === 0 || !this.assignmentTo(param.parent, new Set([param.name.text]))) return found;
+    const assigned = await this.assignedPrefix(url.expr, param);
+    return assigned === null ? [null] : found.map((prefix) => (prefix === null ? null : assigned + prefix));
   }
 
   // The files and their syntax errors are fetched together and read in request
@@ -3353,7 +3504,7 @@ class RoutesAnalyzer {
   // An instance as a `call` client reads it, for that form; its rows stay an instance's.
   urlFirst(spec) {
     let found = this.urlFirstSpecs.get(spec);
-    if (!found) this.urlFirstSpecs.set(spec, (found = { ...spec, kind: "call", rowKind: spec.kind, urlArg: 0, initArg: 1 }));
+    if (!found) this.urlFirstSpecs.set(spec, (found = { ...spec, kind: "call", rowKind: spec.kind, of: spec, urlArg: 0, initArg: 1 }));
     return found;
   }
 
@@ -3914,6 +4065,12 @@ class RoutesAnalyzer {
 
   // The configured package instance a declaration takes from its package.
   packageSpecOf(decl) {
+    const taken = this.packageImport(decl);
+    return (taken && this.packageClients.find((spec) => spec.package === taken.from && spec.export === taken.exported)) || null;
+  }
+
+  // { from, exported }: what a declaration that imports or `require`s takes from a module; else null.
+  packageImport(decl) {
     const ts = this.ts;
     let from = null;
     let exported;
@@ -3928,7 +4085,7 @@ class RoutesAnalyzer {
       from = arg && ts.isStringLiteralLike(arg) ? arg.text : null;
       exported = holder === decl ? "default" : nameText(ts, decl.propertyName || decl.name);
     }
-    return this.packageClients.find((spec) => spec.package === from && spec.export === exported) || null;
+    return { from, exported };
   }
 
   // How a reference to an instance is used: "request" for a request member read from it (`api.get`, `api[key]`,
@@ -9768,6 +9925,29 @@ function callsInside(ts, fn) {
     return true;
   });
   return calls;
+}
+
+function pathAdded(path) {
+  return { adds: path !== "", path };
+}
+
+// The paths of the ways that put each of `prefixes` (null: one that cannot be read) on a URL before what takes it puts
+// `under` before that. A call that comes back to itself (`under` is OPEN) adds no way unless it adds to the URL.
+function pathsThrough(under, prefixes) {
+  const ways = [];
+  for (const prefix of prefixes) {
+    if (prefix === null) ways.push(PATH_NOT_KNOWN);
+    else if (under !== OPEN) ways.push({ adds: prefix !== "" || under.adds, path: under.path === null ? null : under.path + prefix });
+    else if (prefix !== "") ways.push({ adds: true, path: null });
+  }
+  return ways;
+}
+
+// One answer for every way a URL is sent: the path where they all put the same one. Null where there is no way.
+function everyWay(ways) {
+  if (ways.length === 0) return null;
+  const [{ path }] = ways;
+  return { adds: ways.every((way) => way.adds), path: ways.every((way) => way.path === path) ? path : null };
 }
 
 // The held values of the branches of one choice: IS_FETCH where each is, MAY_FETCH where one is.
