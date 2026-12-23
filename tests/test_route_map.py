@@ -2703,6 +2703,24 @@ def test_the_base_path_of_a_client_under_is_part_of_the_one_asked_for(scan_tree,
     assert _asked(scan.problems) == {"api": asked}
 
 
+@pytest.mark.parametrize("order", [1, -1], ids=["listed", "reversed"])
+def test_a_function_two_clients_name_is_asked_for_once_by_the_first_name(scan_tree, order: int) -> None:
+    source = 'const send = (u) => fetch("/v1" + u);\nexport { send as zed, send as api };'
+    scan = scan_tree(*_layered(source, [_under_client("zed"), _under_client("api")][::order], True))
+    assert _asked(scan.problems) == {"api": "/v1"}
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["listed", "reversed"])
+def test_a_client_under_that_two_clients_name_has_the_base_path_one_of_them_sets(scan_tree, order: int) -> None:
+    source = (
+        "const send = (u) => fetch(u);\nexport { send as zed, send as base };\n"
+        'export const api = (u) => send("/admin" + u);'
+    )
+    under = [_under_client("zed", base_path="/api"), _under_client("base")][::order]
+    scan = scan_tree(*_layered(source, [*under, _under_client("api")], True))
+    assert _asked(scan.problems) == {"api": "/api/admin"}
+
+
 def test_the_default_frontend_walk_covers_only_git_visible_files(tmp_path: Path, typescript_toolchain) -> None:
     call_in = 'import { apiFetch } from "../lib/api";\nexport const go = () => apiFetch("/x");\n'
     write_tree(tmp_path, base_tree(**{"app/seen.ts": call_in, "generated/hidden.ts": call_in}))

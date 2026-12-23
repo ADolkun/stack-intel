@@ -318,6 +318,7 @@ class RoutesAnalyzer {
     this.limitations = [];
     this.missingClientModules = [];
     this.clientByDecl = new Map(); // declaration node -> client spec
+    this.configured = []; // [declaration node, spec] of every configured client: two may name one declaration
     this.madeClients = new Map(); // declaration of a client written as a call -> { fn, args }: the function that call makes, and its maker's parameters
     this.makerArgs = new Map(); // what initUses reads now: parameter of the client's maker -> what the client is made with
     this.clientModules = new Set(); // the file names of the configured clients' modules
@@ -414,23 +415,37 @@ class RoutesAnalyzer {
   // that path: said once, at the client. The rows stay as the config reads them. The path is named where all of it is
   // known, what every client and helper under the client adds included.
   async reportMissingBasePaths() {
-    for (const spec of new Set(this.clientByDecl.values())) {
+    const said = new Set(); // functions
+    // Two configs may name one function: it is said for the first by name, in whichever order they are listed.
+    for (const [decl, spec] of [...this.configured].sort(byLabel)) {
       if ((spec.kind !== "call" && spec.kind !== "method") || spec.baseGiven) continue;
-      const [decl] = [...this.clientByDecl].find(([d, each]) => each === spec && this.clientFunction(d)) || [];
-      if (!decl) continue;
+      const fn = this.clientFunction(decl);
+      if (!fn || !this.ts.bodyOf(fn) || said.has(fn)) continue;
       const sent = await this.guardedAt(decl, () => this.pathOfClient(spec, new Map()));
-      if (!sent || sent === OPEN || !sent.adds) continue;
+      if (!sent?.adds) continue;
+      said.add(fn);
       const named = sent.path === null ? {} : { base_path: sent.path };
       this.addUnresolved(this.sourceOf(decl), decl.name || decl, spec.label, "base_path_missing", null, named);
     }
+  }
+
+  declarationsOf(spec) {
+    return this.configured.filter(([, each]) => each === spec).map(([decl]) => decl);
+  }
+
+  // The `base_path` set for what the client `spec` names, under any of its names; null where none is.
+  setBasePath(spec) {
+    const decls = new Set(this.declarationsOf(spec));
+    const set = this.configured.filter(([decl, each]) => decls.has(decl) && each.baseGiven).sort(byLabel);
+    if (set.length > 0) return set[0][1].basePath;
+    return spec.baseGiven ? spec.basePath : null;
   }
 
   // pathBefore of every declaration of the client `spec`, for its URL parameter.
   async pathOfClient(spec, seen) {
     const ways = [];
     let open = false;
-    for (const [decl, each] of this.clientByDecl) {
-      if (each !== spec) continue;
+    for (const decl of this.declarationsOf(spec)) {
       const sent = await this.pathBefore(this.clientFunction(decl), spec.urlArg, seen);
       if (sent === OPEN) open = true;
       else if (sent) ways.push(sent);
@@ -501,7 +516,8 @@ class RoutesAnalyzer {
     if (under) return under;
     const { spec } = known;
     if (spec.kind === "global") return pathAdded("");
-    if (spec.baseGiven) return pathAdded(spec.basePath);
+    const set = this.setBasePath(spec.of || spec);
+    if (set !== null) return pathAdded(set);
     const kind = spec.rowKind || spec.kind;
     if (kind === "instance") return this.instancePath(known, receiver, seen);
     if (kind === "options") return PATH_NOT_KNOWN;
@@ -516,8 +532,7 @@ class RoutesAnalyzer {
       return (await this.axiosPath(receiver)) || (instance.package === "axios" ? this.axiosDefaultPath() : pathAdded(""));
     }
     const ways = [];
-    for (const [decl, each] of this.clientByDecl) {
-      if (each !== instance) continue;
+    for (const decl of this.declarationsOf(instance)) {
       const value = this.ts.isExportAssignment(decl) ? decl.expression : decl.initializer;
       const made = value && (await this.axiosPath(value));
       const member = made ? null : this.instanceMembers(decl).find((m) => m.name === (verb || INSTANCE_REQUEST));
@@ -831,6 +846,7 @@ class RoutesAnalyzer {
     this.openClientNames.add(spec.export);
     for (const decl of await target.declarationNodes()) {
       this.clientByDecl.set(decl, spec);
+      this.configured.push([decl, spec]);
       const made = this.functionOfDecl(decl) ? null : await this.madeFunction(decl);
       if (made) this.madeClients.set(decl, made);
       // A default export written as an expression has no name of its own: the names importing it go by are found
@@ -912,7 +928,10 @@ class RoutesAnalyzer {
       const hosts = this.privateHosts.get(spec.member) || [];
       this.privateHosts.set(spec.member, [...hosts, ...classes]);
     } else this.openClientNames.add(spec.member);
-    for (const m of members) this.clientByDecl.set(m, spec);
+    for (const m of members) {
+      this.clientByDecl.set(m, spec);
+      this.configured.push([m, spec]);
+    }
   }
 
   // A subclass may override the member, so a subclassed client's calls are
@@ -9960,6 +9979,12 @@ function everyWay(ways) {
   if (ways.length === 0) return null;
   const [{ path }] = ways;
   return { adds: ways.every((way) => way.adds), path: ways.every((way) => way.path === path) ? path : null };
+}
+
+// [declaration, spec] pairs by the spec's name, then its URL argument.
+function byLabel([, a], [, b]) {
+  if (a.label !== b.label) return a.label < b.label ? -1 : 1;
+  return (a.urlArg ?? 0) - (b.urlArg ?? 0);
 }
 
 // The held values of the branches of one choice: IS_FETCH where each is, MAY_FETCH where one is.
