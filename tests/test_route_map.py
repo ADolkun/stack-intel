@@ -998,7 +998,7 @@ def test_a_client_name_whose_declaration_cannot_be_found_is_a_diagnostic(resolut
     assert (problem.line, problem.step) == (2, "resolve client")
     # The message says what could not be resolved; nothing failed.
     assert problem.message == (
-        "frontend/app/unresolved.ts:2: could not resolve callee apiJson: no declaration was found for it, "
+        "frontend/app/unresolved.ts:2: could not resolve callee apiJson: the type checker cannot tell what value it holds, "
         'so whether it is an API client is unknown (client_not_resolved): api.apiJson("/u/items")'
     )
     # A client-named prop of an untyped parameter may be the client.

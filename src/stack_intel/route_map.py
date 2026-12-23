@@ -89,7 +89,7 @@ _UNRESOLVED_TEXT = {
     "options_not_object": ("read call", "the options argument is not an object literal with a url property"),
     "client_not_resolved": (
         "resolve client",
-        "no declaration was found for it, so whether it is an API client is unknown",
+        "the type checker cannot tell what value it holds, so whether it is an API client is unknown",
     ),
     "client_ambiguous": ("resolve client", "the class declares both a static and an instance member with that name"),
     "client_subclassed": (
