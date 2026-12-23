@@ -683,6 +683,119 @@ def test_a_run_waits_its_events_limit_then_gives_its_group_the_grace(event: str)
     assert json.loads(proc.stdout) == [hooks.GIVE_UP_S[event], hooks.GRACE_S]
 
 
+# CPython runs a signal handler only between bytecodes: a signal that lands after its last check and before
+# `select`'s system call leaves that wait to end by itself. Two calls made from C, with no bytecode between, put
+# the signal there; `os.kill` would not do, as it runs the handler before it returns.
+@pytest.mark.skipif(os.name == "nt", reason="process groups")
+@pytest.mark.parametrize("sig", ["SIGTERM", "SIGHUP", "SIGINT"])
+def test_a_signal_that_lands_as_the_wait_begins_ends_the_run(sig: str) -> None:
+    script = (
+        "import functools, operator, os, select, signal, time\n"
+        "from stack_intel import cli, hooks\n"
+        "wait = select.select\n"
+        "def signalled(*args):\n"
+        f"    calls = [functools.partial(os.killpg, os.getpgrp(), signal.{sig}), functools.partial(wait, *args)]\n"
+        "    return list(map(operator.call, calls))[1]\n"
+        "select.select = signalled\n"
+        "hooks.GIVE_UP_S['session-start'] = 600\n"
+        "hooks._serve = lambda *a, **k: time.sleep(600)\n"
+        "cli.main(['hook', 'session-start'])\n"
+    )
+    # The run and its limit last 600 s: returning at all is the signal ending it. The run has a process group of
+    # its own, so the signal reaches nothing else.
+    proc = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, timeout=BUDGET_S, check=False, start_new_session=True
+    )
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups")
+def test_a_run_does_not_wait_without_end_for_a_child_its_kill_did_not_end() -> None:
+    script = (
+        "import select, time\n"
+        "from stack_intel import cli, hooks\n"
+        "select.select = lambda *args: ([], [], [])\n"
+        "hooks.end_group = lambda *args: None\n"
+        "hooks.GIVE_UP_S['session-start'] = 600\n"
+        "hooks._serve = lambda *a, **k: time.sleep(600)\n"
+        "cli.main(['hook', 'session-start'])\n"
+    )
+    # The child sleeps 600 s and holds the output; the run's own end closes its lifeline, which ends it.
+    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, timeout=BUDGET_S, check=False)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups")
+@pytest.mark.parametrize("sig", ["SIGTERM", "SIGHUP", "SIGINT"])
+def test_a_signal_before_the_handlers_are_set_ends_the_run_with_its_grace(sig: str, tmp_path: Path) -> None:
+    ended = tmp_path / "ended"
+    # The parent's first step after the fork is `setpgid`: there it waits for the run to be at work, then is
+    # signalled, long before it has a handler.
+    script = (
+        "import os, pathlib, signal, time\n"
+        "from stack_intel import cli, hooks\n"
+        f"ended = pathlib.Path({str(ended)!r})\n"
+        "ready, at_work = os.pipe()\n"
+        "def work(*a, **k):\n"
+        "    signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])\n"
+        "    os.write(at_work, b'.')\n"
+        "    signal.sigwait([signal.SIGTERM])\n"
+        "    ended.touch()\n"
+        "setpgid = os.setpgid\n"
+        "def signalled(pid, group):\n"
+        "    setpgid(pid, group)\n"
+        "    if pid:\n"
+        "        os.read(ready, 1)\n"
+        f"        os.killpg(os.getpgrp(), signal.{sig})\n"
+        "os.setpgid = signalled\n"
+        "sleep = time.sleep\n"
+        "def grace(seconds):\n"
+        "    while seconds == hooks.GRACE_S and not ended.exists():\n"
+        "        sleep(0.01)\n"
+        "    sleep(seconds)\n"
+        "time.sleep = grace\n"
+        "hooks.GIVE_UP_S['session-start'] = 600\n"
+        "hooks._serve = work\n"
+        "cli.main(['hook', 'session-start'])\n"
+    )
+    # The grace lasts until the run has acted on its SIGTERM, so load cannot spend it. The run waits for the signal
+    # instead of handling it, as a handler could miss one that lands as a sleep begins. It holds the output open until
+    # it ends: returning at all is nothing left running.
+    proc = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, timeout=BUDGET_S, check=False, start_new_session=True
+    )
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
+    # The run had its SIGTERM, not only the SIGKILL of its lifeline.
+    assert ended.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups")
+@pytest.mark.parametrize("blocked", [[], ["SIGHUP"], ["SIGINT", "SIGUSR1"]], ids=["none", "SIGHUP", "SIGINT-SIGUSR1"])
+def test_a_run_and_what_it_starts_block_only_the_signals_the_hook_was_started_with(
+    blocked: list[str], tmp_path: Path
+) -> None:
+    out = tmp_path / "masks"
+    mask = "sorted(s.name for s in signal.pthread_sigmask(signal.SIG_BLOCK, []))"
+    child = f"import signal; print({mask})"
+    # The masks of the run's main thread, of a thread it starts (git runs on one), and of a process it starts.
+    script = (
+        "import signal, subprocess, sys, threading\n"
+        "from stack_intel import hooks\n"
+        f"signal.pthread_sigmask(signal.SIG_BLOCK, [getattr(signal, name) for name in {blocked!r}])\n"
+        "def work():\n"
+        f"    masks = [{mask}]\n"
+        f"    thread = threading.Thread(target=lambda: masks.append({mask}))\n"
+        "    thread.start()\n"
+        "    thread.join()\n"
+        f"    started = subprocess.run([sys.executable, '-c', {child!r}], capture_output=True, text=True)\n"
+        "    with open(sys.argv[1], 'w') as f:\n"
+        "        f.write(f'{masks[0]}\\n{masks[1]}\\n{started.stdout}')\n"
+        "hooks._watch(600, work)\n"
+    )
+    subprocess.run([sys.executable, "-c", script, str(out)], check=True, timeout=BUDGET_S)
+    assert out.read_text(encoding="utf-8").splitlines() == [str(sorted(blocked))] * 3
+
+
 def _status(repo: Path) -> str:
     return _git(repo, "status", "--porcelain", "--ignored")
 
