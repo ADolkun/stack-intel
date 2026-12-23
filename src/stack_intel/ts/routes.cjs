@@ -393,7 +393,8 @@ class RoutesAnalyzer {
     this.localKeys = new WeakMap(); // scope node -> name -> its nameKey
     this.memberWrites = new MemberWrites(this);
     this.memberMentions = new WeakMap(); // source file -> mentionsIn
-    this.keptMembers = new Map(); // class, member and name -> memberKept
+    this.readMembers = new Map(); // member and name -> readMember
+    this.assigned = null; // assignedMembers()
     this.judgingValue = false; // set while writtenDown reads a literal
     this.openKeys = new Map(); // expression -> constantKey's open reading of it
     this.writtenKeys = new Map(); // a written computed key -> its constantKey
@@ -7534,7 +7535,7 @@ class RoutesAnalyzer {
     const write = access ? await this.writeOf(e, name) : null;
     if (write) return { write };
     // A member a value being judged spreads is not followed.
-    if (this.memberRead(e) !== null && (this.judgingValue || (await this.holderReplaced(e, true)))) return true;
+    if (this.memberRead(e) !== null && (this.judgingValue || (await this.keyReplaces(e)))) return true;
     const found = await this.objectLiteralOf(e, env, depth + 1);
     if (found) {
       const prop = await this.propertyValue(found.object, name, found.env, depth + 1);
@@ -7570,10 +7571,19 @@ class RoutesAnalyzer {
     const [decl] = await this.declsOf(this.calleeName(e));
     const own = decl && this.classDeclaring(decl);
     if (!own) return false;
-    const key = `${own.pos} ${own.getSourceFile().fileName} ${member} ${name}`;
-    let kept = this.keptMembers.get(key);
-    if (kept === undefined) this.keptMembers.set(key, (kept = await this.memberKept(member, name, own)));
-    return kept && !(await this.holderReplaced(e, false));
+    const key = `${member} ${name}`;
+    let read = this.readMembers.get(key);
+    if (!read) this.readMembers.set(key, (read = this.readMember(member, name)));
+    const { bad, given } = await read;
+    // What is read of a class that extends nothing concerns that class alone.
+    const reaches = (classes) => classes.has(null) || classes.has(own) || (this.extendsAnother(own) && classes.size > 0);
+    if (reaches(bad) || !reaches(given)) return false;
+    this.assigned ||= this.assignedMembers();
+    return !(await this.assigned).has(member);
+  }
+
+  extendsAnother(cls) {
+    return Boolean(cls.heritageClauses?.some((clause) => clause.token === this.ts.SyntaxKind.ExtendsKeyword));
   }
 
   // The class `decl` declares a member of: a field, an accessor, a parameter property or a `this.m =`.
@@ -7586,15 +7596,6 @@ class RoutesAnalyzer {
     if (!receiver || receiver.kind !== ts.SyntaxKind.ThisKeyword) return null;
     const container = this.thisContainer(receiver);
     return container && ts.isClassLike(container.parent) ? container.parent : null;
-  }
-
-  // Whether `node` is certainly on no object of `own`'s: on another class, where neither extends anything.
-  async apartFrom(node, own) {
-    const ts = this.ts;
-    const [decl] = ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) ? await this.declsOf(this.calleeName(node)) : [];
-    const other = (decl && this.classDeclaring(decl)) || this.classDeclaring(node);
-    const extends_ = (cls) => cls.heritageClauses?.some((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword);
-    return Boolean(other) && other !== own && !extends_(own) && !extends_(other);
   }
 
   // A file's accesses, patterns' entries, fields, accessors and parameter properties by the member they name.
@@ -7615,41 +7616,41 @@ class RoutesAnalyzer {
     return found;
   }
 
-  // Whether every value written for `member` on an object of `own` is written down without `name`, at least one is, and
-  // every other mention only reads or copies what it holds. The checker is asked whose object it is only where that
-  // does not hold.
-  async memberKept(member, name, own) {
+  // Where the program gives `member` a value written down without `name`, and where it may hold one with it or is
+  // touched otherwise: the classes, null standing for a class that extends another and for an object that is not known.
+  async readMember(member, name) {
     const ts = this.ts;
-    let given = false;
+    const bad = new Set();
+    const given = new Set();
     // `values`: what a write or declaration gives the member, undefined for one that is not seen.
-    const harmless = async (node, values) => {
+    const read = async (node, values) => {
       for (const value of values) {
-        if (!(value && (await this.writtenDown(value, name)))) return this.apartFrom(node, own);
-        given ||= !(await this.apartFrom(node, own));
+        if (bad.has(null)) return;
+        const classes = value && (await this.writtenDown(value, name)) ? given : bad;
+        const [decl] = ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) ? await this.declsOf(this.calleeName(node)) : [];
+        const cls = (decl && this.classDeclaring(decl)) || this.classDeclaring(node);
+        classes.add(cls && !this.extendsAnother(cls) ? cls : null);
       }
-      return true;
     };
     for (const write of this.memberWrites.sitesNamed(member)) {
-      if (!this.memberWrites.removes(write.at) && !(await harmless(write.at, [write.value]))) return false;
+      if (!this.memberWrites.removes(write.at)) await read(write.at, [write.value]);
     }
     for (const src of this.sourcesByPath) {
       if (src.isTest) continue;
       for (const node of this.mentionsIn(src.sf).get(member) || []) {
-        let kept = true;
         if (ts.isPropertyDeclaration(node)) {
           // A `declare`d or abstract field gets its value from what is not seen.
           const unseen = (node.modifiers || []).some((m) => m.kind === ts.SyntaxKind.DeclareKeyword || m.kind === ts.SyntaxKind.AbstractKeyword);
-          if (node.initializer || unseen) kept = await harmless(node, [node.initializer]);
+          if (node.initializer || unseen) await read(node, [node.initializer]);
         } else if (ts.isGetAccessorDeclaration(node)) {
           const returns = this.returnsOf(node);
-          kept = await harmless(node, returns.length === 1 ? returns : [undefined]);
+          await read(node, returns.length === 1 ? returns : [undefined]);
         } else if (ts.isParameter(node) || ts.isBindingElement(node) || !this.onlyReadsOrCopies(node)) {
-          kept = await this.apartFrom(node, own);
+          await read(node, [undefined]);
         }
-        if (!kept) return false;
       }
     }
-    return given;
+    return { bad, given };
   }
 
   // Whether `value` is written down without `name`: an object literal as a spread of it reads, or a `||` or `??` of
@@ -7692,19 +7693,29 @@ class RoutesAnalyzer {
     return [K.SpreadAssignment, K.SpreadElement, K.DeleteExpression, K.TypeOfExpression, K.IfStatement].includes(p.kind);
   }
 
-  // Whether a write under a key that cannot be read (`o[k] = v`), or an `Object.assign` unless `keyed`, is made on an
-  // object that may hold the member `e` reads: one written as that holder is, or typed to have the member.
-  async holderReplaced(e, keyed) {
-    const ts = this.ts;
-    const spelled = (x) => (ts.isIdentifier(x) ? x.text : this.memberRead(x));
-    const holder = spelled(unwrap(ts, e.expression));
-    for (const write of this.memberWrites.sitesNamed(null)) {
-      if ((keyed && this.memberWrites.copiedBy(write.at)) || this.memberWrites.removes(write.at)) continue;
-      const target = unwrap(ts, write.object);
-      if (holder !== null && spelled(target) === holder) return true;
-      if (await (await this.checker.checker.getTypeAtLocation(target)).getProperty(this.memberRead(e))) return true;
+  // Whether a write under a key that cannot be read (`o[k] = v`) may replace the member `e` reads on an object the
+  // program writes out.
+  async keyReplaces(e) {
+    for (const holder of await this.memberWrites.holdersOf(e.expression)) {
+      for (const write of await this.memberWrites.unreadableOn(holder)) {
+        if (this.memberWrites.copiedBy(write.at) || this.memberWrites.removes(write.at)) continue;
+        if ((await this.writeNames(write.at, this.memberRead(e))) !== false) return true;
+      }
     }
     return false;
+  }
+
+  // Every member of the types written under a key that cannot be read, or copied onto by `Object.assign`: a class's
+  // instance is no holder, so these writes are found by its type. Asked once: a bundle has them by the thousand.
+  async assignedMembers() {
+    const made = this.memberWrites.sitesNamed(null).filter((write) => !this.memberWrites.removes(write.at));
+    const targets = made.map((write) => unwrap(this.ts, write.object));
+    const types = targets.length > 0 ? await this.checker.checker.getTypeAtLocation(targets) : [];
+    const members = new Set();
+    for (const type of new Map(types.map((each) => [each.id, each])).values()) {
+      for (const property of await type.getProperties()) members.add(property.name);
+    }
+    return members;
   }
 
   // ── uncalled client references ──

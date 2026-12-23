@@ -270,7 +270,7 @@ def reads_unknown(cell: Cell, call: str) -> bool:
     over = cell.join in ("over", "both", "helper-or")
     if cell.content == "package":
         return cell.join != "members" and (call == "none" or over)
-    return cell.content in ("get", "put") and over and call != "none"
+    return cell.content == "get" and over and call != "none"
 
 
 @dataclass(frozen=True)

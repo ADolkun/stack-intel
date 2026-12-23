@@ -11646,6 +11646,35 @@ def test_a_helper_named_like_a_bundles_variables_costs_nothing_in_them(
     assert_child_costs_like(written("hard", "e"), written("easy", "send"), scan, max_ratio=1.5)
 
 
+def _classes_bundle(member: Callable[[int], str], functions: int) -> str:
+    """``functions`` classes that each spread a member of their own into a request, beside one that writes it and one
+    that reads it, and writes under a key that cannot be read."""
+    return "".join(
+        f"export class C{i} {{ {member(i)} = {{ credentials: 'include' }};"
+        f" reset() {{ this.{member(i)} = {{ cache: 'no-store' }}; }}"
+        f" mode(o) {{ return o.{member(i)}.mode; }} set(t, n) {{ t[n] = n; }}"
+        f" get() {{ return fetch('/a', {{ ...this.{member(i)} }}); }} }}\n"
+        for i in range(functions)
+    )
+
+
+@pytest.mark.scaling
+def test_the_defaults_of_a_bundles_classes_cost_what_the_program_does(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
+    def written(name: str, member: Callable[[int], str]) -> Path:
+        write_tree(tmp_path / name, {"app.js": _classes_bundle(member, 1500)})
+        return tmp_path / name
+
+    def scan(repo: Path) -> None:
+        result = route_map.scan_frontend(repo, JS_FRONTEND, typescript_toolchain)
+        assert isinstance(result, route_map.FrontendScan), result
+        assert [call["method"] for call in result.calls] == ["GET"] * 1500 and not result.problems
+
+    # One name that every class uses is read once, as 1500 names of their own are.
+    assert_child_costs_like(written("hard", lambda _: "e"), written("easy", "e{}".format), scan, max_ratio=1.5)
+
+
 # Declarations that make `send` the built-in `fetch`, and one that only takes what a call of it gives.
 NAMES_OF_FETCH = {
     "the-name": ("const send = fetch;", True),
