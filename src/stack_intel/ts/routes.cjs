@@ -49,7 +49,8 @@ const MAX_COPY_HOPS = 8;
 // round the walk's recursion, so it bounds the stack too.
 const MAX_COPY_LINKS = 64;
 const HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"]);
-// Every kind of node that renameEdgesOf or heldAs answers for: they are shown no other.
+// Every kind of node that renameEdgesOf or heldAs answers for: they are shown no other. tests/test_rename_kinds.py
+// fails on an edge from a kind left out.
 const RENAMING_KINDS = [
   "ImportSpecifier", "ExportSpecifier", "ImportClause", "ExportAssignment", "ImportEqualsDeclaration", "BinaryExpression",
   "CallExpression", "PropertyAssignment", "ShorthandPropertyAssignment", "PropertyDeclaration", "GetAccessor",
@@ -11748,4 +11749,5 @@ function parentThroughTransparent(ts, node) {
   return p ? { node: c, parent: p } : null;
 }
 
-module.exports = { run };
+// RoutesAnalyzer: for tests/rename_kinds_check.cjs.
+module.exports = { run, RoutesAnalyzer };
