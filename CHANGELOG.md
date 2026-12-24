@@ -6,7 +6,6 @@ Releases up to 0.2.3 were published as `code-intel`, installed from git; the nam
 
 ## Unreleased
 
-- The pre-push doc check `init` writes for lefthook now runs on every push: lefthook skipped it when the current branch had nothing to push, so pushing another branch or a tag went unchecked. Run `uvx stack-intel@latest init` once in each repository to rewrite `.stack-intel/lefthook.yml` ([#249](https://github.com/ADolkun/stack-intel/issues/249)).
 - `pydantic` is now a declared dependency (`>=2.12.0`, the floor `mcp` already asks for): the server imports it, and it arrived only through `mcp`.
 
 ## 0.3.0rc10 - 2026-12-23

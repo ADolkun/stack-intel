@@ -37,9 +37,6 @@ from stack_intel.wiring_plan import CURRENT_TEMPLATE, Change, Setup, appended
 
 LEFTHOOK_REL = ".stack-intel/lefthook.yml"
 LEFTHOOK_MAIN = "lefthook.yml"
-# Spelled so that a user's `exclude` patterns (`*.yml`, `.*/**`) miss it: lefthook filters the text as written, then
-# cleans the path to see that the file is there.
-_NAMED_FILE = f"doc-check/../{LEFTHOOK_REL}/."
 PRE_COMMIT_REL = ".pre-commit-config.yaml"
 PRE_COMMIT_KIND = "pre-commit"
 WORKFLOW_REL = ".github/workflows/stack-intel.yml"
@@ -101,12 +98,8 @@ def hooks_text(value: Launcher) -> str:
         "pre-push:\n"
         "  commands:\n"
         "    stack-intel-doc-check:\n"
-        # lefthook skips a pre-push `run:` when the current branch has nothing to push, whatever else is pushed,
-        # unless the command names files.
-        f"      files: echo {_NAMED_FILE}\n"
         "      run: |\n"
         f"        {value.git_hook(CHECK_ARGS, quiet=True)}\n"
-        "        # {files}\n"
     )
 
 
