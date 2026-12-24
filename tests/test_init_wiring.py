@@ -940,7 +940,7 @@ def test_a_hand_edited_entry_has_its_launcher_moved_and_keeps_its_shape(
 @pytest.mark.parametrize(
     "layout",
     [
-        lambda value: json.dumps(value),
+        json.dumps,
         lambda value: json.dumps(value, indent="\t"),
         lambda value: json.dumps(value, indent=3, sort_keys=True),
     ],

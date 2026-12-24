@@ -444,8 +444,8 @@ def _codec(tp: object) -> tuple[_Encode, _Decode]:  # noqa: C901, PLR0911 -- one
     if isinstance(tp, typing.TypeAliasType):
         # Looked up at use, so an alias that refers to itself is built once.
         return (
-            lambda value, nodes: _codec(tp.__value__)[0](value, nodes),
-            lambda data, nodes: _codec(tp.__value__)[1](data, nodes),
+            lambda value, nodes: _codec(tp.__value__)[0](value, nodes),  # noqa: PLW0108 -- inlining recurses on such an alias
+            lambda data, nodes: _codec(tp.__value__)[1](data, nodes),  # noqa: PLW0108 -- inlining recurses on such an alias
         )
     origin, args = typing.get_origin(tp), typing.get_args(tp)
     if origin is Literal:

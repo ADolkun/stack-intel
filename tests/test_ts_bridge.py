@@ -1152,7 +1152,7 @@ def test_a_wrapper_set_in_stack_intel_node_is_what_runs_the_helper(
 
 
 def _on_path(**found: str) -> Callable[[str], str | None]:
-    return lambda name: found.get(name)
+    return found.get
 
 
 def _items(*items: object) -> bytes:

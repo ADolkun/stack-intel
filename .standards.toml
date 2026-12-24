@@ -25,7 +25,7 @@ reason = "A test that reads a key that is not there fails, which is what it is f
 may_miss = [
     "A002",
     "D301", "D400", "D403", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003", "N802",
-    "N806", "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714", "PLW0108", "PLW0603", "PLW2901",
+    "N806", "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714", "PLW0603", "PLW2901",
     "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108", "PTH109", "PTH113", "PTH114",
     "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123", "PTH208", "PTH211", "PYI034", "RET504",
     "RUF007", "RUF009", "RUF017", "RUF024", "RUF043", "S102", "S104", "S105", "S302", "S310",

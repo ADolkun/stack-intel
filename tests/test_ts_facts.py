@@ -836,14 +836,12 @@ def test_facts_cache_sends_the_attribute_tags_and_reads_attributes_and_ancestors
         return {**_entry(path), "elements": [{**row, "attributes": {"path": "/"}, "ancestor": None}, inner]}
 
     helper = FakeHelper(entry)
-    cache = ts_facts.FactsCache(
-        repo, lambda: _toolchain(), run_helper=helper, attribute_tags=("Route", "Link", "Route")
-    )
+    cache = ts_facts.FactsCache(repo, _toolchain, run_helper=helper, attribute_tags=("Route", "Link", "Route"))
     outer, inner = cache.facts_for(_walk(repo / "frontend", repo))["frontend/a.tsx"].elements
     assert helper.attribute_tags == [["Link", "Route"]]
     assert (outer.attributes, outer.ancestor) == ({"path": "/"}, None)
     assert (inner.attributes, inner.ancestor) == ({"path": "assets"}, (3, 5))
-    plain = ts_facts.FactsCache(repo, lambda: _toolchain(), run_helper=helper)
+    plain = ts_facts.FactsCache(repo, _toolchain, run_helper=helper)
     plain.facts_for(_walk(repo / "frontend", repo))
     assert helper.attribute_tags[-1] == []
 
