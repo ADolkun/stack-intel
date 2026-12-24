@@ -1212,7 +1212,8 @@ class MemberWrites {
       while (ts.isPropertyAccessExpression(e) || (ts.isElementAccessExpression(e) && this.a.calleeName(e))) e = unwrap(ts, e.expression);
       if (ts.isElementAccessExpression(e)) return true;
       const scopes = ts.isIdentifier(e) && names.get(e.text);
-      for (let n = e.parent; scopes && n; n = n.parent) if (scopes.has(n)) return true;
+      if (!scopes) return false;
+      for (let n = e.parent; n; n = n.parent) if (scopes.has(n)) return true;
       return false;
     });
   }

@@ -1017,7 +1017,6 @@ class RoutesAnalyzer {
   // A subclass may override the member, so a subclassed client's calls are
   // not read; a `this[key]` the analyzer cannot name may call the client.
   async refuseMethodClasses() {
-    const ts = this.ts;
     const subclasses = (await this.classIndex()).subclasses;
     for (const { spec, classes } of this.methodClasses) {
       for (const cls of classes) {
@@ -2076,7 +2075,6 @@ class RoutesAnalyzer {
   // What `ns.inner` names where the module `ns` exports `inner`: a module (`export * as inner from "./m"` or
   // `export { inner }`), or the initializer of its const.
   async namespaceMember(access, depth) {
-    const ts = this.ts;
     const nameNode = this.calleeName(access);
     if (!nameNode || !this.moduleNames().names.has(nameNode.text)) return {};
     return this.memberOfModule(await this.moduleOf(access.expression, depth + 1), nameNode.text);
@@ -2470,8 +2468,10 @@ class RoutesAnalyzer {
     if (await this.isUnprovenLoad(root)) return true;
     // Nor is a member a load where `require` is rebound and the load was assigned to it.
     const { assignsRequire, memberWrites } = this.fileFacts(nameNode.getSourceFile());
-    for (let e = nameNode.parent.expression; assignsRequire && this.ts.isPropertyAccessExpression(e); e = e.expression) {
-      for (const write of memberWrites) if (write.value && write.member === e.name.text && (await this.isUnprovenLoad(write.value))) return true;
+    if (assignsRequire) {
+      for (let e = nameNode.parent.expression; this.ts.isPropertyAccessExpression(e); e = e.expression) {
+        for (const write of memberWrites) if (write.value && write.member === e.name.text && (await this.isUnprovenLoad(write.value))) return true;
+      }
     }
     const sym = this.ts.isIdentifier(root) ? await this.symbolAt(root) : null;
     const decls = sym ? await sym.declarationNodes() : [];
@@ -4598,7 +4598,6 @@ class RoutesAnalyzer {
   // own. Arguments spread on (`(...args) => apiFetch(...args)`) cannot be
   // read, so such a call of a non-global client stays skipped.
   async ownRequestOfClient(call, spec, verb) {
-    const ts = this.ts;
     const owners = await this.clientsAround(call);
     if (owners.length === 0) return false;
     const url = await this.requestUrl(call, spec, verb);
@@ -4755,7 +4754,6 @@ class RoutesAnalyzer {
   // parameter of a function client, or the first parameter of each request
   // member (`get`, `post`, ..., `request`) of an instance written as an object.
   urlParams(decl, spec) {
-    const ts = this.ts;
     const fn = this.clientFunction(decl);
     const index = spec.kind === "options" ? spec.optionsArg : spec.urlArg;
     if (fn && index !== null && (spec.kind === "call" || spec.kind === "options" || spec.kind === "method")) {
@@ -7366,7 +7364,6 @@ class RoutesAnalyzer {
   // caller's. With `fresh` ({ named, at }), entries that spread no `k` make a new init, whose method is the member
   // `named`.
   async copiedInit(items, k, property, depth, seen, fresh = null) {
-    const ts = this.ts;
     const copies = [];
     for (const item of items) copies.push(item.spread && (await this.initCopy(item.spread, k, property, depth + 1, seen)));
     const own = copies.findIndex(Boolean);
@@ -8868,7 +8865,8 @@ class RoutesAnalyzer {
       for (const call of callsInside(this.ts, fn)) if (hosts.has(await this.calledFunction(call))) return true;
       return false;
     };
-    for (const [host, entry] of [...round.changed.refused]) {
+    // A snapshot: the loop moves entries out of the map.
+    for (const [host, entry] of Array.from(round.changed.refused)) {
       await this.guardedAt(host, async () => {
         const fn = this.replacements.has(host) ? host : this.replacementAround(host);
         if (!fn || !(await among(fn, round.passing))) return;
@@ -10436,7 +10434,6 @@ class RoutesAnalyzer {
   // moved }, `moved` where one may have added to more than the query; or { write }, the first assignment that may give
   // a value the old one is no part of.
   async afterWrites(name, reaching, variants, env, ctx, depth) {
-    const ts = this.ts;
     let state = variants;
     let moved = false;
     for (const { write, tests, repeats, certain } of reaching) {

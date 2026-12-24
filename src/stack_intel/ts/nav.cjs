@@ -585,20 +585,6 @@ function objectHolder(ts, object, { property = false } = {}) {
   return null;
 }
 
-// The name written before a member: `accounts` in `accounts.list` and in `accounts: { list() {} }`.
-function qualifierOf(ts, t, node) {
-  const parent = node.parent;
-  if (ts.isPropertyAccessExpression(parent) && parent.name === node) {
-    const receiver = parent.expression;
-    if (ts.isIdentifier(receiver)) return receiver.text;
-    return ts.isPropertyAccessExpression(receiver) ? receiver.name.text : null;
-  }
-  if (t.literalMembers.has(parent.kind) && parent.name === node && ts.isObjectLiteralExpression(parent.parent)) {
-    return objectHolder(ts, parent.parent);
-  }
-  return null;
-}
-
 function headerOf(sf, declaration) {
   const from = declaration.getStart(sf);
   const first = sf.text.slice(from, Math.min(declaration.end, from + HEADER_MAX * 2)).split(/\r\n|\r|\n/, 1)[0];

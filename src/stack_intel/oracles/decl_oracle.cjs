@@ -165,9 +165,9 @@ async function main() {
   }
 
   function scriptKind(f) {
-    if (/\.tsx$/.test(f)) return ts.ScriptKind.TSX;
+    if (f.endsWith(".tsx")) return ts.ScriptKind.TSX;
     if (/\.(ts|mts|cts)$/.test(f)) return ts.ScriptKind.TS;
-    if (/\.jsx$/.test(f)) return ts.ScriptKind.JSX;
+    if (f.endsWith(".jsx")) return ts.ScriptKind.JSX;
     return ts.ScriptKind.JS;
   }
 
@@ -243,9 +243,9 @@ async function main() {
   function nsName(m) {
     const names = [];
     for (let n = m; n && (n.kind === K.ModuleDeclaration || n.kind === K.ModuleBlock); n = n.parent) {
-      if (n.kind === K.ModuleDeclaration) names.push(n.name.text);
+      if (n.kind === K.ModuleDeclaration) names.unshift(n.name.text);
     }
-    return names.reverse().join(".");
+    return names.join(".");
   }
 
   const LOCAL_BOUNDARY = (p) =>
