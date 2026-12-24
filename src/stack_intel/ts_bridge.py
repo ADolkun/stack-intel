@@ -15,6 +15,7 @@ API (``typescript/async``), the one that runs under Node and Bun alike.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import json
 import os
@@ -902,31 +903,23 @@ def _find_runtime(
     return [os.path.abspath(found)], "env", None
 
 
-_digest_lock = threading.Lock()
-_digest_cache: tuple[tuple[tuple[str, FileStamp], ...], str] | None = None
-
-
 def helper_files() -> list[Path]:
     """The helper's ``ts/*.cjs`` files, sorted, for code watching and cache stamps."""
     return sorted(HELPER_DIR.glob("*.cjs"))
 
 
+@functools.lru_cache(maxsize=1)
+def _digest_of(stamped: tuple[tuple[Path, FileStamp], ...]) -> str:
+    digest = hashlib.sha256(usedforsecurity=False)
+    for f, _stamp in stamped:
+        digest.update(f.name.encode("utf-8") + b"\0" + f.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
 def helper_digest() -> str:
     """SHA-256 over the helper files' names and bytes, recomputed only when their stats change."""
-    global _digest_cache
-    files = helper_files()
     # The stamp has ctime, so a script rewritten with its mtime set back still misses.
-    signature = tuple((f.name, FileStamp.from_stat(f.stat())) for f in files)
-    with _digest_lock:
-        if _digest_cache is not None and _digest_cache[0] == signature:
-            return _digest_cache[1]
-    digest = hashlib.sha256(usedforsecurity=False)
-    for f in files:
-        digest.update(f.name.encode("utf-8") + b"\0" + f.read_bytes() + b"\0")
-    value = digest.hexdigest()
-    with _digest_lock:
-        _digest_cache = (signature, value)
-    return value
+    return _digest_of(tuple((f, FileStamp.from_stat(f.stat())) for f in helper_files()))
 
 
 def neutral_environment(env: Mapping[str, str] = os.environ) -> dict[str, str]:
