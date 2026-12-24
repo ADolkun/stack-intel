@@ -156,6 +156,37 @@ def test_a_yaml_config_with_its_own_output_gets_only_the_extends_lines(
     assert set(dumped["pre-push"]["commands"]) == {"stack-intel-doc-check"}
 
 
+@pytest.mark.parametrize(("template", "runs"), [(True, True), (False, False)])
+def test_the_pre_push_check_runs_when_only_another_branch_is_pushed(tmp_path: Path, template: bool, runs: bool) -> None:
+    lefthook = real_lefthook()
+    data = yaml.safe_load(wiring_git.hooks_text(L))
+    command = data["pre-push"]["commands"]["stack-intel-doc-check"]
+    check, *rest = command["run"].splitlines()
+    assert "doc-check" in check
+    command["run"] = "\n".join(["echo RAN-DOC-CHECK", *rest])
+    if not template:
+        del command["files"]
+        command["run"] = "echo RAN-DOC-CHECK"
+    upstream = tmp_path / "upstream.git"
+    repo = committed_repo(tmp_path / "repo", {wiring_git.LEFTHOOK_REL: yaml.safe_dump(data), "lefthook.yml": EXTENDS})
+    for args in (
+        ["init", "-q", "--bare", str(upstream)],
+        ["remote", "add", "origin", str(upstream)],
+        ["push", "-q", "-u", "origin", "HEAD"],
+    ):
+        subprocess.run(["git", *args], cwd=repo, check=True)
+    done = subprocess.run(
+        [lefthook, "run", "pre-push", "--no-auto-install"],
+        cwd=repo,
+        input="",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert ("RAN-DOC-CHECK" in done.stdout) is runs, done.stdout
+
+
 @pytest.mark.parametrize("rel", [".config/lefthook.yml", ".lefthook.yaml"])
 def test_another_yaml_name_is_extended_and_no_lefthook_yml_appears(machine: Machine, tmp_path: Path, rel: str) -> None:
     own = "pre-commit:\n  commands:\n    lint:\n      run: echo lint\n"

@@ -98,8 +98,12 @@ def hooks_text(value: Launcher) -> str:
         "pre-push:\n"
         "  commands:\n"
         "    stack-intel-doc-check:\n"
+        # lefthook skips a pre-push `run:` when the current branch has nothing to push, whatever else is pushed,
+        # unless the command names files.
+        f"      files: echo {LEFTHOOK_REL}\n"
         "      run: |\n"
         f"        {value.git_hook(CHECK_ARGS, quiet=True)}\n"
+        "        # {files}\n"
     )
 
 

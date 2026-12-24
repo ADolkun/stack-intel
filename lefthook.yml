@@ -89,8 +89,8 @@ pre-commit:
         tools/oxlint/node_modules/.bin/oxlint --deny-warnings {staged_files}
 
 pre-push:
-  # A script, because lefthook skips every command here when a push only deletes files, or when the branch stood on
-  # equals its upstream though another branch or a tag is pushed. It runs scripts then.
+  # A script, because lefthook skips a `run:` command here, but not a script, when the push only deletes files, or when
+  # the current branch equals its upstream and another branch or a tag is being pushed.
   jobs:
     - name: check
       script: ../../.standards/pre-push.sh
