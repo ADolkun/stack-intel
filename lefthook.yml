@@ -4,6 +4,9 @@ output: [failure, execution_out]
 # of a clone shares.
 assert_lefthook_installed: true
 no_auto_install: true
+# How an installed hook starts lefthook. Without it the hook can fall back to a plain `uv run`, which rewrites a stale
+# uv.lock before any job reads it.
+lefthook: uv run --locked lefthook
 
 # The one list of checks: pre-push and CI's `lint` job run it, and no job writes a file.
 check:
@@ -32,7 +35,7 @@ check:
 
 pre-commit:
   parallel: true
-  # Their staged files were checked on their own branch.
+  # A merge's or a rebase's staged files were checked on their own branch.
   skip: [merge, rebase]
   commands:
     stack-intel-doc-impact:

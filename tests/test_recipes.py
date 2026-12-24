@@ -138,6 +138,8 @@ def test_ci_lint_job_runs_the_template_steps() -> None:
     assert own_impact == impact
     assert _step(actual, "lefthook run check")["run"] == "uv run --locked lefthook run check"
     assert _check_jobs()["docs"].endswith(f" {REPO_LAUNCHER} doc-check")
+    # `init` reads a workflow's text for this, and adds its own workflow to a repository where none says it.
+    assert "stack-intel doc-check" in WORKFLOW.read_text(encoding="utf-8")
     assert _step(template, "doc-check")["run"] == shown.ci("doc-check") + "\n"
     for steps in (actual, template):
         checkout = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
@@ -151,6 +153,7 @@ def _check_jobs() -> dict[str, str]:
 def test_one_list_of_checks_runs_before_a_push_and_in_ci() -> None:
     config = yaml.safe_load(LEFTHOOK.read_text())
     assert (config["assert_lefthook_installed"], config["no_auto_install"]) == (True, True)
+    assert config["lefthook"] == "uv run --locked lefthook"
     assert config["pre-push"]["scripts"] == {PUSH_SCRIPT.name: {"runner": "sh"}}
     assert PUSH_SCRIPT.read_text().splitlines()[-1] == "exec uv run --locked lefthook run check --no-auto-install"
     # A job that narrows itself to some files, or skips, would leave a check out of a push or of CI.
@@ -168,7 +171,8 @@ def test_the_checks_run_before_a_push_that_only_deletes_files(tmp_path: Path, mo
     def git(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
 
-    (repo / "lefthook.yml").write_text(LEFTHOOK.read_text())
+    # The repository here has no uv project to start lefthook from.
+    (repo / "lefthook.yml").write_text(LEFTHOOK.read_text().replace("\nlefthook: uv run --locked lefthook\n", "\n"))
     script = repo / PUSH_SCRIPT.relative_to(ROOT)
     script.parent.mkdir(parents=True)
     script.write_text("echo the checks ran\nexit 1\n")
