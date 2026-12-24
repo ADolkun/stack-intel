@@ -24,7 +24,8 @@ def cell_count(row: str) -> int:
 
 
 def uneven_rows(text: str) -> list[int]:
-    lines = text.splitlines()
+    # markdown-it numbers lines by newlines alone, and `splitlines` also breaks at a form feed.
+    lines = text.split("\n")
     uneven: list[int] = []
     width = 0
     in_head = False
@@ -52,6 +53,7 @@ def uneven_rows(text: str) -> list[int]:
         pytest.param("- item\n\n  | a |\n  | - |\n  | 1 | 2 |\n", [5], id="in-list"),
         pytest.param("- | a | b |\n  | - | - |\n  | 1 | 2 |\n", [], id="opens-list-item"),
         pytest.param("1. | a | b |\n   | - | - |\n   | 1 | 2 | 3 |\n", [3], id="opens-numbered-item"),
+        pytest.param("x\x0c\n\n| a |\n| - |\n| 1 | 2 |\n", [5], id="form-feed"),
         pytest.param("a | b\n--- | ---\n1 | 2 | 3\n", [3], id="no-outer-pipes"),
         pytest.param("```\n| a |\n| - |\n| 1 | 2 |\n```\n", [], id="fenced"),
     ],
