@@ -366,8 +366,7 @@ class SettingsClasses:
             module = alias.name if alias.asname else alias.name.split(".")[0]
             return self._module_ref(where, 0, module)
         if isinstance(node, ast.ImportFrom) and alias is not None:
-            found_ref = self._member(self._module_ref(where, node.level, node.module), alias.name, depth)
-            return found_ref
+            return self._member(self._module_ref(where, node.level, node.module), alias.name, depth)
         if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
             return self._expr(where, scopes, node.value, depth + 1)
         return _unknown(f"{name} is not a class, an import or a plain assignment in {where.rel}")
