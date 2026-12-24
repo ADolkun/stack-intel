@@ -634,7 +634,9 @@ def navigate(
         missing = ts_bridge.incomplete_toolchain_problem(toolchain)
         return failed(EngineProblem("engine_unavailable", missing.message, missing.fix))
 
-    absolute = lambda rel: str(root / rel)  # noqa: E731
+    def absolute(rel: str) -> str:
+        return str(root / rel)
+
     request: dict[str, Any] = {
         "frontendRoot": absolute(frontend_root),
         "repoRoot": str(root),
@@ -786,7 +788,10 @@ def navigate_many(
     answers: dict[int, nav.NavAnswer] = {}
     asked: list[int] = []
     items: list[dict[str, Any]] = []
-    absolute = lambda rel: str(root / rel)  # noqa: E731
+
+    def absolute(rel: str) -> str:
+        return str(root / rel)
+
     for i, (wanted, started) in enumerate(zip(definitions, begun, strict=True)):
         if started.scanned.stopped_after is not None:
             detail = f"the {deadline.seconds:g} s ran out while reading the files that spell `{started.leaf}`"
@@ -1055,7 +1060,10 @@ def _prove(
 
     if mentions:
         groups[("not_proven", "string")] = mentions
-    order = lambda site: (site.file, site.line, site.column)  # noqa: E731
+
+    def order(site: nav.Site) -> tuple[str, int, int]:
+        return site.file, site.line, site.column
+
     residuals = tuple(
         nav.Residual(
             key[0], key[1], tuple(sorted(groups[key], key=order)), tuple(owners.get(key[1], Counter()).most_common())

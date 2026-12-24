@@ -34,7 +34,7 @@ import functools
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.tools.base import Tool
@@ -82,6 +82,7 @@ class _StrictServer(MCPServer):
         """Replace the instructions the client receives (``agent_card.render_instructions``)."""
         self._lowlevel_server.instructions = text
 
+    @override
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:

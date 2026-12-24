@@ -22,9 +22,9 @@ def checkout_report(
     monkeypatch: pytest.MonkeyPatch,
     files: Mapping[str, str],
     *,
-    symlinks: Mapping[str, str] = {},  # noqa: B006
+    symlinks: Mapping[str, str] = {},
     forced: tuple[str, ...] = (),
-    untracked: Mapping[str, str] = {},  # noqa: B006
+    untracked: Mapping[str, str] = {},
 ) -> DocReport:
     """The docs check of a git checkout of ``files``, with ``symlinks`` (path to target) tracked
     too, ``forced`` added although ignored, and ``untracked`` written but not added."""

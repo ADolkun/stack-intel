@@ -29,6 +29,7 @@ import zipfile
 from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import override
 
 import pytest
 from fixture_repo import git_init, write
@@ -421,6 +422,7 @@ def _standin_release(directory: Path, version: str, pin: str = "1.0", refuses: b
 
 
 class _Index(http.server.SimpleHTTPRequestHandler):
+    @override
     def log_message(self, format: str, *args: object) -> None:
         pass
 

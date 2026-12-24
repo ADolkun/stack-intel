@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import Literal, NamedTuple, override
 from urllib.parse import unquote
 
 from markdown_it import MarkdownIt
@@ -602,6 +602,7 @@ class _HtmlScan(HTMLParser):
         self.headings: list[str] = []
         self._heading: list[str] | None = None
 
+    @override
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in _HTML_HEADINGS:
             self._heading = []
@@ -615,11 +616,13 @@ class _HtmlScan(HTMLParser):
             if name in _HTML_ANCHOR_ATTRS and value:
                 self.anchors.append(value)
 
+    @override
     def handle_endtag(self, tag: str) -> None:
         if tag in _HTML_HEADINGS and self._heading is not None:
             self.headings.append("".join(self._heading))
             self._heading = None
 
+    @override
     def handle_data(self, data: str) -> None:
         if self._heading is not None:
             self._heading.append(data)

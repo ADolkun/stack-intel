@@ -25,9 +25,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
 
-import combinations as combined  # noqa: E402
+import combinations as combined  # noqa: E402 - tests/ is put on the path above
 
-from stack_intel import ts_bridge  # noqa: E402
+from stack_intel import ts_bridge  # noqa: E402 - follows the import above, which needs the path
 
 
 def sources(value: str, work: Path) -> Path:

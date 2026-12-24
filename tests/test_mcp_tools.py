@@ -410,13 +410,31 @@ def test_schema_refusals_list_the_allowed_values_and_missing_arguments(server: S
 @pytest.mark.parametrize(
     ("call", "argument"),
     [
-        (lambda: mcp_server.route_match(path="/x", match=cast(Any, "bogus"), output_format="json"), "match"),
-        (lambda: mcp_server.di_deps(match=cast(Any, "bogus"), output_format="json"), "match"),
-        (lambda: mcp_server.route_unmatched(side=cast(Any, "sideways"), output_format="json"), "side"),
-        (lambda: mcp_server.symbol_resolve("X", side=cast(Any, "sideways"), output_format="json"), "side"),
+        pytest.param(
+            lambda: mcp_server.route_match(path="/x", match=cast(Any, "bogus"), output_format="json"),
+            "match",
+            id="route_match-match",
+        ),
+        pytest.param(
+            lambda: mcp_server.di_deps(match=cast(Any, "bogus"), output_format="json"), "match", id="di_deps-match"
+        ),
+        pytest.param(
+            lambda: mcp_server.route_unmatched(side=cast(Any, "sideways"), output_format="json"),
+            "side",
+            id="route_unmatched-side",
+        ),
+        pytest.param(
+            lambda: mcp_server.symbol_resolve("X", side=cast(Any, "sideways"), output_format="json"),
+            "side",
+            id="symbol_resolve-side",
+        ),
         (lambda: mcp_server.symbol_resolve("X", kind=cast(Any, "struct"), output_format="json"), "kind"),
-        (lambda: mcp_server.di_reverse("get_db", limit=-1, output_format="json"), "limit"),
-        (lambda: mcp_server.jsx_usage("Widget", limit=-1, output_format="json"), "limit"),
+        pytest.param(
+            lambda: mcp_server.di_reverse("get_db", limit=-1, output_format="json"), "limit", id="di_reverse-limit"
+        ),
+        pytest.param(
+            lambda: mcp_server.jsx_usage("Widget", limit=-1, output_format="json"), "limit", id="jsx_usage-limit"
+        ),
         (lambda: mcp_server.di_deps(handler="h", method=cast(Any, "get"), output_format="json"), "method"),
         (lambda: mcp_server.di_reverse("   ", output_format="json"), "dep_function"),
         (lambda: mcp_server.jsx_usage("", output_format="json"), "component_name"),

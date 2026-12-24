@@ -623,7 +623,10 @@ def _match_rows(compiled: route_matching.CompiledRoutes, rows: list[_CallRow]) -
             out.orders.add(m.route.order)
             out.matches.append((m.route.order, _match_row(m, row)))
         out.earlier.extend((m.route.order, _match_row(m, row)) for m in earlier)
-    order = lambda item: (item[0], item[1]["frontend"]["file"], item[1]["frontend"]["line"])  # noqa: E731
+
+    def order(item: tuple[int, MatchRow]) -> tuple[int, str, int]:
+        return item[0], item[1]["frontend"]["file"], item[1]["frontend"]["line"]
+
     out.matches.sort(key=order)
     out.earlier.sort(key=order)
     return out

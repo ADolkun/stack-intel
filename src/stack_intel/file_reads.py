@@ -23,6 +23,7 @@ import stat
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import override
 
 # Far above any source, doc, lock or capture file stack-intel reads; a file
 # past it is generated data, not something to analyze.
@@ -67,6 +68,7 @@ def _real_root(root: Path) -> str:
 class RefusedFile(OSError):
     """The file was not read; ``str()`` is the reason alone."""
 
+    @override
     def __str__(self) -> str:
         return self.strerror or ""
 

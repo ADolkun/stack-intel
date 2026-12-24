@@ -1414,7 +1414,9 @@ def test_a_file_opened_through_a_link_in_an_excluded_directory_is_not_an_input(
     assert other_reads(repo) == []
 
 
-def test_a_read_on_another_thread_while_one_is_recorded_is_recorded(tmp_path: Path) -> None:
+def test_a_read_on_another_thread_while_one_is_recorded_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import threading
 
     from stack_intel.oracles import fastapi_oracle
@@ -1433,7 +1435,7 @@ def test_a_read_on_another_thread_while_one_is_recorded_is_recorded(tmp_path: Pa
             other.join()
         record(path)
 
-    reads._add_file = while_recording
+    monkeypatch.setattr(reads, "_add_file", while_recording)
     reads._hook("open", (str(first), "r", os.O_RDONLY))
     assert sorted(real for real, _ in reads.files.values()) == [str(first.resolve()), str(second.resolve())]
 

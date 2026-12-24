@@ -80,6 +80,7 @@ source-exclude = ["node_modules"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+strict = true
 pythonpath = ["tests"]
 addopts = "-ra"
 # A test still running after 5 minutes prints every thread's stack and goes on; the slowest take under a minute locally.
@@ -94,12 +95,45 @@ target-version = "py314"
 "src/stack_intel/oracles/fastapi_oracle.py" = "py310"
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "I", "B", "UP", "PLE"]
+select = [
+    "E4", "E7", "E9", "F", "I", "B", "UP", "PLE",
+    "ASYNC", "DTZ", "T10", "LOG", "G", "ICN", "INT", "PGH", "Q", "RSE", "TID", "YTT", "FA", "TD", "FIX",
+    "RUF100",
+]
+# Families whose `noqa` comments the code already carries and `select` does not: without this, RUF100 calls each
+# one unused.
+external = ["BLE"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["stack_intel"]
 
 [tool.pyrefly]
+preset = "strict"
 python-version = "3.14"
 project-includes = ["src", "tests"]
 search-path = ["src", "tests"]
+# Empty on purpose, stricter than `["pyrefly"]`: the tree holds no suppression to honor, so no comment hides an error,
+# pyrefly's own included, and tests/test_suppressions.py refuses each kind.
+enabled-ignores = []
+
+[tool.pyrefly.errors]
+# The preset's kinds for a missing annotation or type argument, not met yet.
+implicit-any-parameter = false
+implicit-any-type-argument = false
+implicit-any-empty-container = false
+implicit-any-lambda = false
+# "error", not `true`: `true` keeps a kind's own level, and `unreachable`'s is a hint, which fails nothing.
+redundant-cast = "error"
+unreachable = "error"
+# `not-required-key-access` is off: 55 findings, not fixed yet.
+
+# The oracle runs in the analyzed app's interpreter, down to Python 3.10, which has no `typing.override`. It also
+# records an app's routes by replacing `APIRouter`'s methods, with `*args, **kwargs` wrappers that strict callable
+# subtyping refuses.
+[[tool.pyrefly.sub-config]]
+matches = "src/stack_intel/oracles/fastapi_oracle.py"
+strict-callable-subtyping = false
+
+[tool.pyrefly.sub-config.errors]
+missing-override-decorator = false
+method-assign = false

@@ -33,7 +33,7 @@ import traceback
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NoReturn, overload
+from typing import TYPE_CHECKING, Any, NoReturn, overload, override
 
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, GIT_TIMEOUT_S, git_environment
 from stack_intel.config import CONFIG_REL, INIT_COMMAND, Config, ConfigError, ConfigFile, load_config
@@ -148,6 +148,7 @@ class _CommandParser(argparse.ArgumentParser):
     def parse_known_args[N](self, args: Iterable[str] | None, namespace: N) -> tuple[N, list[str]]: ...
     @overload
     def parse_known_args[N](self, *, namespace: N) -> tuple[N, list[str]]: ...
+    @override
     def parse_known_args(self, args=None, namespace=None):
         if self._module is not None:
             importlib.import_module(f"stack_intel.{self._module}").add_arguments(self)

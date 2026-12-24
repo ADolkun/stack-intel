@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import override
 
 import yaml
 
@@ -51,12 +52,18 @@ class _Loader(yaml.SafeLoader):
     nodes in all: a few lines of nested aliases hold billions of nodes, and a
     self-alias holds infinitely many."""
 
+    yaml_implicit_resolvers = {
+        first: [(tag, regex) for tag, regex in resolvers if tag not in (_BOOL, _TIMESTAMP)]
+        for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+    }
+
     def __init__(self, stream: str) -> None:
         super().__init__(stream)
         self._open: set[str] = set()
         self._sizes: dict[yaml.Node, int] = {}
         self._alias_nodes = 0
 
+    @override
     def compose_node(self, parent: yaml.Node | None, index: int) -> yaml.Node | None:
         event = self.peek_event()
         anchor = event.anchor
@@ -86,10 +93,6 @@ def _children(node: yaml.Node) -> list[yaml.Node]:
     return []
 
 
-_Loader.yaml_implicit_resolvers = {
-    first: [(tag, regex) for tag, regex in resolvers if tag not in (_BOOL, _TIMESTAMP)]
-    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
-}
 _Loader.add_implicit_resolver(_BOOL, re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF"))
 
 
