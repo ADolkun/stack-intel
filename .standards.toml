@@ -1,0 +1,11 @@
+# What the run on added lines (.standards/new_lines.py) leaves off here, beyond .standards/rules.toml.
+
+[[off]]
+rules = ["bad-assignment", "method-assign"]
+paths = ["src/stack_intel/oracles/fastapi_oracle.py"]
+reason = "The oracle replaces FastAPI's methods on purpose, to record an app's routes."
+
+[[off]]
+rules = ["implicit-any-lambda"]
+paths = ["tests/**"]
+reason = "A lambda's parameter cannot be annotated, and pytest.param and a module loaded by path give it no type."

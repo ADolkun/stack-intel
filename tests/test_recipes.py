@@ -24,7 +24,7 @@ from stack_intel.launcher import Launcher
 ROOT = Path(__file__).resolve().parent.parent
 AGENTS_DOC = ROOT / "docs" / "agents.md"
 LEFTHOOK = ROOT / "lefthook.yml"
-PUSH_SCRIPT = ROOT / ".lefthook" / "pre-push" / "check.sh"
+PUSH_SCRIPT = ROOT / ".standards" / "pre-push.sh"
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 
 REPO_LAUNCHER = "uv run --locked stack-intel"
@@ -156,30 +156,37 @@ def test_one_list_of_checks_runs_before_a_push_and_in_ci() -> None:
     config = yaml.safe_load(LEFTHOOK.read_text())
     assert (config["assert_lefthook_installed"], config["no_auto_install"]) == (True, True)
     assert config["lefthook"] == "uv run --locked lefthook"
-    assert config["pre-push"]["scripts"] == {PUSH_SCRIPT.name: {"runner": "sh"}}
-    assert PUSH_SCRIPT.read_text().splitlines()[-1] == "exec uv run --locked lefthook run check --no-auto-install"
+    # lefthook looks for a script under `.lefthook/pre-push/`, hence the path.
+    script = f"../../{PUSH_SCRIPT.relative_to(ROOT).as_posix()}"
+    assert config["pre-push"]["jobs"] == [{"name": "check", "script": script, "runner": "sh", "use_stdin": True}]
     # A job that narrows itself to some files, or skips, would leave a check out of a push or of CI.
     assert set(config["check"]) == {"parallel", "fail_on_changes", "jobs"}
     assert config["check"]["fail_on_changes"] == "always"
-    assert all(set(job) == {"name", "run"} for job in config["check"]["jobs"])
+    assert all(set(job) == {"name", "run", "fail_text"} for job in config["check"]["jobs"])
 
 
 def test_the_push_script_drops_what_could_narrow_the_checks(tmp_path: Path) -> None:
     variables = ("LEFTHOOK", "LEFTHOOK_EXCLUDE", "LEFTHOOK_CONFIG")
     uv = tmp_path / "uv"
-    uv.write_text("#!/bin/sh\n" + "".join(f'echo "{name}=${{{name}-unset}}"\n' for name in variables))
+    lines = "".join(f'echo "{name}=${{{name}-unset}}"\n' for name in variables)
+    uv.write_text(f'#!/bin/sh\necho "$*"\n{lines}')
     uv.chmod(0o755)
     env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"} | dict.fromkeys(variables, "lint")
 
-    out = subprocess.run(["sh", str(PUSH_SCRIPT)], env=env, capture_output=True, text=True, check=True).stdout
+    command = ["sh", str(PUSH_SCRIPT)]
+    done = subprocess.run(command, cwd=ROOT, env=env, input="", capture_output=True, text=True, check=True)
 
-    assert out.splitlines() == [f"{name}=unset" for name in variables]
+    ran = "run --locked lefthook run check --no-auto-install"
+    assert done.stdout.splitlines() == [ran, *(f"{name}=unset" for name in variables)]
 
 
 # lefthook skips every pre-push command in both: a push that only deletes files, and one made while the branch stood on
 # equals its upstream.
-@pytest.mark.parametrize("pushed", ["a-deletion", "another-branch"])
-def test_the_checks_run_before_a_push(pushed: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("pushed", "said"),
+    [("a-deletion", "the checks ran"), ("another-branch", "the checks read what is checked out here")],
+)
+def test_the_checks_run_before_a_push(pushed: str, said: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     lefthook = shutil.which("lefthook")
     if lefthook is None:
         unavailable("lefthook is not on PATH")
@@ -187,14 +194,19 @@ def test_the_checks_run_before_a_push(pushed: str, tmp_path: Path, monkeypatch: 
     repo = git_init(tmp_path / "repo")
 
     def git(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
+        return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=False)
 
     # The repository here has no uv project to start lefthook from.
     (repo / "lefthook.yml").write_text(LEFTHOOK.read_text().replace("\nlefthook: uv run --locked lefthook\n", "\n"))
     script = repo / PUSH_SCRIPT.relative_to(ROOT)
     script.parent.mkdir(parents=True)
-    script.write_text("echo the checks ran\nexit 1\n")
-    script.chmod(0o755)
+    shutil.copy(PUSH_SCRIPT, script)
+    # Stands in for the run of the checks, which the script starts through uv.
+    uv = tmp_path / "bin" / "uv"
+    uv.parent.mkdir()
+    uv.write_text("#!/bin/sh\necho the checks ran\nexit 1\n")
+    uv.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{uv.parent}{os.pathsep}{os.environ['PATH']}")
     (repo / "gone.txt").write_text("gone\n")
     subprocess.run(["git", "init", "-q", "--bare", str(tmp_path / "remote.git")], check=True)
     for args in (
@@ -219,7 +231,7 @@ def test_the_checks_run_before_a_push(pushed: str, tmp_path: Path, monkeypatch: 
     push = git("push", "origin", "other" if pushed == "another-branch" else "HEAD")
 
     assert push.returncode != 0
-    assert "the checks ran" in push.stdout + push.stderr
+    assert said in push.stdout + push.stderr
 
 
 def test_no_hook_or_check_can_rewrite_a_stale_lock() -> None:
