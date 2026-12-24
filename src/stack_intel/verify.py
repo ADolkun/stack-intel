@@ -9,8 +9,9 @@ Checks:
 
 - the backend model, the routes scan and the docs report lose no content;
 - every live route's ``file:line`` holds its handler's ``def`` and its id
-  resolves there; for a route installed code defines it holds the
-  ``include_router`` call that mounts it;
+  resolves there; for an endpoint read to no ``def`` it holds the registration,
+  and for a route installed code defines the ``include_router`` call that
+  mounts it;
 - the library capture file equals what ``stack-intel capture`` records now (it
   starts the app, like ``capture`` and ``runtime-check``);
 - the dependency map and the routes scan list the same routes;
@@ -46,7 +47,7 @@ import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
-from functools import cached_property
+from functools import cache, cached_property
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -58,6 +59,7 @@ from stack_intel.config import Config, ConfigFile, NotConfigured, table_names
 from stack_intel.doc_commands import continues
 from stack_intel.file_reads import read_regular_file, read_regular_text
 from stack_intel.oracles import compare_facts
+from stack_intel.router_bases import REGISTRATION_CALLS, call_argument, is_route_decorator
 from stack_intel.terminal import printable_lines
 from stack_intel.ts_bridge import (
     NEUTRAL_DIR,
@@ -135,19 +137,22 @@ Definition = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
 Located = tuple[str, ast.stmt]
 
 
+def _read_python(path: Path, repo_root: Path) -> tuple[str, ast.Module] | None:
+    try:
+        source = code_paths.decode_python(read_regular_file(path, repo_root))
+        return source, code_paths.parse_python(source)
+    except (OSError, LookupError, *code_paths.PARSE_ERRORS):
+        return None
+
+
 def find_definitions(backend_dir: Path, module: str, qualname: str, repo_root: Path) -> list[Located]:
     """``(file, node)`` for each definition of ``module:qualname`` under ``backend_dir``;
     ``<locals>`` steps into a function body and ``Class()`` (an instance) names the class."""
     base = backend_dir / Path(*module.split("."))
     path = base / "__init__.py" if base.is_dir() else base.with_suffix(".py")
-    if not path.is_file():
+    if not path.is_file() or (read := _read_python(path, repo_root)) is None:
         return []
-    try:
-        body: list[ast.stmt] = code_paths.parse_python(
-            code_paths.decode_python(read_regular_file(path, repo_root))
-        ).body
-    except (OSError, LookupError, *code_paths.PARSE_ERRORS):
-        return []
+    body = read[1].body
     found: list[Definition] = []
     for part in qualname.split("."):
         if part == "<locals>":
@@ -171,22 +176,60 @@ def _definitions(body: list[ast.stmt], name: str) -> list[Definition]:
     return found
 
 
+def find_registrations(path: Path, repo_root: Path) -> dict[int, list[str | None]]:
+    """By the line a route registration in ``path`` starts on, the endpoint it passes, as written: of
+    ``add_api_route(path, endpoint)`` or of a route decorator applied by hand (``app.get(path)(endpoint)``).
+    None where the call names no endpoint."""
+    if (read := _read_python(path, repo_root)) is None:
+        return {}
+    source, tree = read
+    found: dict[int, list[str | None]] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if is_route_decorator(node.func):
+            call, endpoint = node.func, node.args[0] if node.args else None
+        elif isinstance(node.func, ast.Attribute) and node.func.attr in REGISTRATION_CALLS:
+            call, endpoint = node, call_argument(node, 1, "endpoint")
+        else:
+            continue
+        written = None if endpoint is None else ast.get_source_segment(source, endpoint)
+        found.setdefault(call.lineno, []).append(None if written is None else " ".join(written.split()))
+    return found
+
+
+def _is_written(handler: str, endpoint: str | None) -> bool:
+    """Whether the route map's ``handler`` for an endpoint it reads to no ``def`` is ``endpoint``:
+    cut short with ``…`` where it is long, ``?`` where there is none."""
+    if endpoint is None:
+        return handler == "?"
+    return endpoint.startswith(handler[:-1]) if handler.endswith("…") else endpoint == handler
+
+
 def handler_location_problems(
     routes: Iterable[Mapping[str, Any]],
     read_line: Callable[[str, int], str],
     definitions: Callable[[str, str], Iterable[Located]],
+    registrations: Callable[[str], Mapping[int, Sequence[str | None]]],
 ) -> list[str]:
-    """A named handler's line holds its ``def`` and its id resolves there (to one of
+    """A named handler's line holds its ``def`` (a class's ``class``) and its id resolves there (to one of
     its definitions, where it has several); a lambda endpoint has no ``def``, so
-    its line is the one its id names and holds the ``lambda``; a route installed
-    code defines has no ``def`` in the repository, so its line holds the
-    ``include_router`` call that mounts it."""
+    its line is the one its id names and holds the ``lambda``; an endpoint the
+    analysis reads to no ``def`` (``unresolved:``, as a callable object) is
+    registered by a call that starts on its line; a route installed code defines
+    has no ``def`` in the repository, so its line holds the ``include_router``
+    call that mounts it."""
     wrong: list[str] = []
     for route in routes:
         where = f"{route['method']} {route['path']}"
         if route.get("library"):
             if not _holds_include(route["file"], route["line"], read_line):
                 wrong.append(f"{where}: {route['file']}:{route['line']} is not an include_router call")
+            continue
+        if route["handler_id"].startswith("unresolved:"):
+            passed = registrations(route["file"]).get(route["line"], ())
+            if not any(_is_written(route["handler"], endpoint) for endpoint in passed):
+                wrong.append(f"{where}: {route['file']}:{route['line']} does not register {route['handler']}")
             continue
         line = read_line(route["file"], route["line"])
         module, _, qualname = route["handler_id"].partition(":")
@@ -195,7 +238,7 @@ def handler_location_problems(
             if int(lambda_id.group(1)) != route["line"] or not re.search(r"\blambda\b", line):
                 wrong.append(f"{where}: lambda {route['handler_id']} at {route['file']}:{route['line']}")
             continue
-        if not re.match(rf"\s*(?:async\s+)?def\s+{re.escape(route['handler'])}\b", line):
+        if not re.match(rf"\s*(?:(?:async\s+)?def|class)\s+{re.escape(route['handler'])}\b", line):
             wrong.append(f"{where}: {route['file']}:{route['line']} is {line.strip()!r}")
             continue
         if (route["file"], route["line"]) not in {(file, node.lineno) for file, node in definitions(module, qualname)}:
@@ -656,6 +699,7 @@ def check_handler_locations(s: Subject) -> Verdict:
         rows,
         s.read_line,
         lambda module, qualname: find_definitions(s.backend_dir, module, qualname, s.repo_root),
+        cache(lambda rel: find_registrations(s.repo_root / rel, s.repo_root)),
     )
     return Verdict(f"{len(rows)} routes", wrong)
 

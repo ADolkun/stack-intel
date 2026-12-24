@@ -3588,6 +3588,57 @@ CASES["g137"] = _case(
     allow=frozenset({"conditional_router_mount", "conditional_import"}),
 )
 
+# A route decorator on a class registers the class: FastAPI reads its constructor.
+CASES["g139"] = _case(
+    "g139",
+    {
+        "main.py": """
+            from dataclasses import dataclass
+            from fastapi import APIRouter, Depends, FastAPI
+            from .deps import audit, get_db, verify_key
+            app = FastAPI()
+            router = APIRouter(prefix="/r", dependencies=[Depends(audit)])
+
+            @app.get("/top")
+            class Top:
+                def __init__(self, db=Depends(get_db)): ...
+
+            @router.get("/first", dependencies=[Depends(verify_key)])
+            @router.api_route("/second", methods=["PUT", "PATCH"])
+            class Stacked:
+                def answer(self): ...
+
+            class Base:
+                def __init__(self, db=Depends(get_db)): ...
+
+            @router.post("/inherited")
+            class Inherited(Base): ...
+
+            @router.put("/from-a-decorated-base")
+            class FromDecorated(Top): ...
+
+            @app.get("/depends")
+            def depends(top=Depends(Top), stacked=Depends(Stacked)): ...
+
+            @router.get("/data")
+            @dataclass
+            class Data:
+                key: str = Depends(verify_key)
+
+            def build():
+                @router.delete("/made")
+                class Made: ...
+
+            class Holder:
+                @router.get("/held")
+                class Held: ...
+
+            build()
+            app.include_router(router)
+            """,
+    },
+)
+
 # Lazy imports (PEP 810) need Python 3.15: the ``lazy`` keyword is a syntax
 # error before it, and older interpreters ignore ``__lazy_modules__``.
 _LAZY_INEXACT: dict[str, frozenset[str]] = {}

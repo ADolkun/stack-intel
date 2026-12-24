@@ -21,9 +21,9 @@ from pathlib import Path
 
 import pytest
 from fixture_repo import git_init
-from test_route_map import ALIAS_CLIENTS, ALIAS_REQUEST_JSON, JS_FRONTEND, ClientSpec, Scan, write_tree
+from test_route_map import ALIAS_CLIENTS, ALIAS_REQUEST_JSON, JS_FRONTEND, ClientSpec, Scan, lines_of, write_tree
 
-from stack_intel import route_map, ts_bridge
+from stack_intel import route_map, ts_bridge, verify
 
 pytestmark = pytest.mark.usefixtures("module_git")
 
@@ -573,6 +573,7 @@ def run_oracle(root: Path, toolchain: ts_bridge.Toolchain) -> Result:
     repo = git_init(root / "repo")
     write_tree(repo, tree(table))
     scan = Scan(repo, route_map.scan_frontend(repo, replace(JS_FRONTEND, clients=CLIENTS), toolchain))
+    assert not verify.call_site_problems(scan.calls, lines_of(repo))
 
     driver = root / "driver.cjs"
     driver.write_text(DRIVER, encoding="utf-8")

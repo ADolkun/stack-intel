@@ -602,8 +602,8 @@ def test_handler_locations_check_that_a_library_row_sits_on_an_include_call() ->
         "file": "backend/app/main.py",
         "library": {"dist": "lib", "version": "1", "file": "lib.py", "line": 3},
     }
-    assert verify.handler_location_problems([{**row, "line": 2}], read, lambda *_: []) == []
-    [wrong] = verify.handler_location_problems([{**row, "line": 1}], read, lambda *_: [])
+    assert verify.handler_location_problems([{**row, "line": 2}], read, lambda *_: [], lambda rel: {}) == []
+    [wrong] = verify.handler_location_problems([{**row, "line": 1}], read, lambda *_: [], lambda rel: {})
     assert "backend/app/main.py:1 is not an include_router call" in wrong
 
 

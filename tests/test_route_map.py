@@ -17,6 +17,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
+from functools import cache
 from itertools import product
 from pathlib import Path
 
@@ -26,9 +27,9 @@ from no_clients_repo import NO_CLIENTS, no_clients_repo
 from scaling_check import assert_child_costs_like
 from test_dependency_resolver import FakeResolver, FakeSources
 
-from stack_intel import cli, include_model, route_map, ts_bridge
+from stack_intel import cli, include_model, route_map, ts_bridge, verify
 from stack_intel.backend_model import BackendModel, CapturedEndpoint, Library, LiveRoute, Located, RouteKind
-from stack_intel.code_paths import TS_SUFFIXES, iter_source_files
+from stack_intel.code_paths import TS_SUFFIXES, iter_source_files, split_source_lines
 from stack_intel.config import CLIENTS_FIX, ClientKind, ClientSpec, FrontendConfig, parse_config
 from stack_intel.dependency_resolver import DependencyResolver
 from stack_intel.problems import Problem, diagnostic, limitation
@@ -971,6 +972,80 @@ def test_client_calls_through_default_exports_destructuring_element_access_and_d
     line = RESOLUTION_FILES[rel].split("\n")[call["callee_line"] - 1]
     assert call["callee"] == callee
     assert line[call["callee_column"] - 1 :].startswith(callee)
+
+
+def lines_of(repo: Path) -> Callable[[str, int], str]:
+    """The ``read_line`` of ``verify``'s checks, for the files of ``repo``."""
+    lines = cache(lambda rel: split_source_lines((repo / rel).read_text(encoding="utf-8-sig")))
+    return lambda rel, line: lines(rel)[line - 1]
+
+
+# A call with `@` before what its row names as the callee: the name the call is made by, else the first one in it.
+_CALLEES = {
+    '@axios[m]("/users")': "axios",
+    '@axios?.[m]?.("/users")': "axios",
+    '@axios["g" + "et"]("/users")': "axios",
+    '(@axios as any)[m]("/users")': "axios",
+    '@axios\n  [m]("/users")': "axios",
+    '@axios.create()[m]("/users")': "axios",
+    '@axios.create<string>()[m]("/users")': "axios",
+    '@axios[m]<string>("/users")': "axios",
+    '@require("axios")[m]("/users")': "require",
+    '@require("axios").default[m]("/users")': "require",
+    'axios[@`get`]("/users")': "`get`",
+    'axios.create().@get("/users")': "get",
+    '@axios({ url: "/users" })': "axios",
+    '(typeof @window !== "undefined" ? window.fetch : undefined)!("/users")': "window",
+    '(@flag ? fetch : window.fetch)("/users")': "flag",
+    '(@flag ? fetch : undefined)?.("/users")': "flag",
+    '(@this.flag ? fetch : window.fetch)("/users")': "this",
+    '(@window.fetch ?? undefined)("/users")': "window",
+    '(@window && window.fetch)("/users")': "window",
+    '(@window.fetch || fetch)("/users")': "window",
+    '(<typeof fetch>@window.fetch ?? undefined)("/users")': "window",
+    '((@window as any).fetch ?? undefined)("/users")': "window",
+    '([] as any, @fetch)("/users")': "fetch",
+    '(@x = fetch)("/users")': "x",
+    '@fetch.bind(window)("/users")': "fetch",
+    '@fetch\n.bind(window)("/users")': "fetch",
+    'fetch.bind(window).@call(null, "/users")': "call",
+    'fetch.@call(window, "/users")': "call",
+    'fetch.@apply(window, ["/users"])': "apply",
+    '(0, @fetch)("/users")': "fetch",
+    '(\n  0,\n  @fetch\n)("/users")': "fetch",
+    '(@fetch)("/users")': "fetch",
+    '@fetch!("/users")': "fetch",
+    '@fetch?.("/users")': "fetch",
+    '(@fetch as Fetcher)("/users")': "fetch",
+    '(<Fetcher>@fetch)("/users")': "fetch",
+    '(@fetch satisfies Fetcher)("/users")': "fetch",
+    'window?.@fetch?.("/users")': "fetch",
+    '(self.@fetch)("/users")': "fetch",
+    'globalThis[@`fetch`]("/users")': "`fetch`",
+    'new Api().@request("/users")': "request",
+}
+
+
+def test_every_client_row_carries_a_callee_that_verify_accepts(scan_tree) -> None:
+    head = (
+        'import axios from "axios";\nimport { Api } from "../lib/api";\nconst m = "get";\nlet x;\n'
+        "export async function go(flag: boolean) {\n  return "
+    )
+    files = {"lib/api.ts": "export class Api {\n  request(url: string) {\n    return fetch(url);\n  }\n}\n"}
+    files |= {f"forms/f{i}.ts": f"{head}{form.replace('@', '')};\n}}\n" for i, form in enumerate(_CALLEES)}
+    method = ClientSpec(kind="method", module="frontend/lib/api.ts", export="Api", member="request", url_arg=0)
+    axios = ClientSpec(kind="instance", package="axios", export="default", base_path="")
+    scan = scan_tree(files, replace(JS_FRONTEND, clients=(FETCH_SPEC, axios, method)))
+    found = {}
+    for i, form in enumerate(_CALLEES):
+        rows = [c for c in scan.calls if c["file"] == f"frontend/forms/f{i}.ts"]
+        found[form] = [(c["callee"], c["callee_line"], c["callee_column"]) for c in rows]
+    expected = {}
+    for form, callee in _CALLEES.items():
+        before = (head + form).split("@")[0].split("\n")
+        expected[form] = [(callee, len(before), len(before[-1]) + 1)]
+    assert found == expected
+    assert not verify.call_site_problems(scan.calls, lines_of(scan.repo))
 
 
 def test_aliased_client_rows_carry_the_callee_for_route_map_rows(resolution: Scan) -> None:

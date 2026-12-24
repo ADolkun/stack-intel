@@ -124,6 +124,14 @@ def test_only_a_route_the_oracle_attributes_to_a_distribution_counts_as_installe
     assert classified([runtime_route("/a", library=INSTALLED)], di)[0][1] is not None
 
 
+def test_a_handler_the_analysis_reports_as_unresolved_is_not_a_handler_or_location_difference() -> None:
+    unread = analyzer_route(handler_id="unresolved:pkg.api:Answer()", line=30)
+    assert [(cls, reason is not None) for cls, reason in classified([runtime_route()], di_with([unread]))] == [
+        ("handler_mismatch", True),
+        ("location_mismatch", True),
+    ]
+
+
 def test_an_extra_route_a_changed_handler_and_a_moved_def_are_never_explained() -> None:
     di = di_with([analyzer_route("/x"), analyzer_route(handler_id="pkg.api:other", line=9)], limitations=[gap()])
     assert classified([runtime_route()], di) == [
@@ -438,6 +446,52 @@ def test_a_route_the_analysis_cannot_see_is_an_unexplained_difference(repo: Path
     assert code == 1
     assert "route_missing: 1" in out and "  ! GET /hidden" in out
     assert out.splitlines()[-1] == "runtime-check: 1 differences, 0 explained, 1 unexplained"
+
+
+ENDPOINTS_WITH_NO_DEF = """\
+import functools
+
+from fastapi import Depends
+
+
+def session() -> str:
+    return ""
+
+
+class Answer:
+    def __call__(self, db: str = Depends(session)) -> None:
+        return None
+
+
+def search(q: str, db: str = Depends(session)) -> None:
+    return None
+
+
+class Report:
+    def __init__(self, db: str = Depends(session)) -> None:
+        self.db = db
+
+
+def make():
+    return search
+
+
+endpoint = make()
+app.add_api_route("/object", Answer())
+app.add_api_route("/partial", functools.partial(search, q="x"))
+app.add_api_route("/class", Report)
+app.add_api_route("/variable", endpoint)
+"""
+
+
+def test_an_endpoint_the_analysis_reads_to_no_def_is_not_a_difference_by_itself(repo: Path) -> None:
+    main = repo / "backend" / "service_backend" / "main.py"
+    main.write_text(f"{MAIN}\n\n{ENDPOINTS_WITH_NO_DEF}", encoding="utf-8")
+    git(repo, "add", "-A")
+    code, out, err = run_cli(repo)
+    assert code == 0, out + err
+    assert "handler_mismatch: 4 (4 explained)" in out and "location_mismatch: 4 (4 explained)" in out
+    assert out.splitlines()[-1] == "runtime-check: 8 differences, 8 explained, 0 unexplained"
 
 
 def test_set_and_env_file_reach_the_app_before_it_is_imported(repo: Path, tmp_path: Path) -> None:

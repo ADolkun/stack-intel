@@ -2096,6 +2096,8 @@ class _Builder:
         """Add one event, as run by ``frame``, to every router it acts on."""
         owners, rest = self.nodes_of(self._event_owners(module, event, frame))
         if isinstance(event, RouteReg):
+            if owners and event.decorator:
+                self.dependencies.route_decorators.add(id(event.call))
             self._route_reg_problems(module, event, frame, owners, rest)
         elif isinstance(event, IncludeCall) and not owners:
             self._unresolved_parent(module, event, frame, rest)
@@ -2209,7 +2211,8 @@ class _Builder:
         func = call.func
         name = f"{router_bases.dotted_label(func.value)}.{func.attr}(...)" if isinstance(func, ast.Attribute) else "?"
         endpoint = event.endpoint
-        if isinstance(endpoint, Located) and isinstance(endpoint.node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        definitions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        if isinstance(endpoint, Located) and isinstance(endpoint.node, definitions):
             return f"@{name} on {endpoint.node.name}()"
         return name
 
@@ -3120,7 +3123,7 @@ class _Emitter:
         if not isinstance(endpoint, Located):
             return "?", f"unresolved:{module}:{endpoint.text}", file, event.call.lineno, Located(module, event.call)
         node = endpoint.node
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             applied = node.decorator_list
             if event.decorator:
                 # Decorators below the route decorator wrap the function before it registers.
@@ -3169,7 +3172,11 @@ class _Emitter:
         return defs[0] if len(defs) == 1 and not _rebinds(info.node, node.id) else None
 
     def _check_decorators(
-        self, module: str, fn: ast.FunctionDef | ast.AsyncFunctionDef, decorators: list[ast.expr], file: str
+        self,
+        module: str,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+        decorators: list[ast.expr],
+        file: str,
     ) -> None:
         b = self.b
         at = b._at(module, fn)

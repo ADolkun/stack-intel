@@ -19,6 +19,10 @@ as explained, each with its reason, and do not fail the check:
   its handler to a distribution), when the analysis reported a limitation that
   can hide routes (an ``unresolved_include``, an ``opaque_router_call``, a
   ``library_capture_stale``, ...): the analysis could not see inside that call;
+- the handler and ``def`` location of a route whose endpoint the analysis
+  reads to no function or class (``unresolved:``, as a callable object or a
+  ``partial``): it names the endpoint as written, at the registering call. The
+  route's dependencies must still agree;
 - a dependency difference located at a dependency the analysis cannot see
   into (``external``: a module-level name bound to a call result such as
   ``fastapi_users.current_user(...)``; ``unresolved``) and the library capture
@@ -58,6 +62,7 @@ SHOWN_EXPLAINED = 5
 CLIP = 200
 OPAQUE_KINDS = frozenset({"external", "unresolved"})
 DEPENDENCY_CLASSES = ("route_deps_mismatch", "param_deps_mismatch", "closure_mismatch")
+HANDLER_CLASSES = ("handler_mismatch", "location_mismatch")
 
 Node = Mapping[str, Any]
 
@@ -219,6 +224,13 @@ def missing_route_reason(row: Node, di: Mapping[str, Any]) -> str | None:
     return f"the handler is defined in installed code and the analysis reported {where}"
 
 
+def handler_reason(analyzer_row: Node) -> str | None:
+    """Why a handler or location difference of one route is explained, or None."""
+    if not str(analyzer_row.get("handler_id")).startswith("unresolved:"):
+        return None
+    return "the analysis reads the endpoint to no function or class (unresolved:), so it has no def to compare"
+
+
 def classify(runtime: Mapping[str, Any], di: Mapping[str, Any]) -> list[Classified]:
     """Every difference between the runtime dump and the DI JSON, each with its explanation if it has one."""
     runtime_rows = fastapi_oracle.keyed(runtime["routes"])
@@ -229,6 +241,8 @@ def classify(runtime: Mapping[str, Any], di: Mapping[str, Any]) -> list[Classifi
         reason: str | None = None
         if key is not None and difference.cls == "route_missing":
             reason = missing_route_reason(runtime_rows[key], di)
+        elif key is not None and difference.cls in HANDLER_CLASSES:
+            reason = handler_reason(analyzer_rows[key])
         elif key is not None and difference.cls in DEPENDENCY_CLASSES:
             reason = dependency_reason(difference.cls, runtime_rows[key], analyzer_rows[key], di)
         out.append(Classified(difference, reason))

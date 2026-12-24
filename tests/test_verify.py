@@ -73,28 +73,35 @@ def resolves_at(line: int) -> Any:
     return lambda module, qualname: [("backend/pkg/api.py", SimpleNamespace(lineno=line))]
 
 
+def no_registrations(rel: str) -> dict[int, list[str | None]]:
+    return {}
+
+
 def test_a_handler_on_its_def_line_that_resolves_there_passes() -> None:
-    assert verify.handler_location_problems([route()], read_api_line, resolves_at(2)) == []
+    assert verify.handler_location_problems([route()], read_api_line, resolves_at(2), no_registrations) == []
 
 
 def test_a_route_whose_line_is_not_a_def_of_its_handler_is_reported() -> None:
-    wrong = verify.handler_location_problems([route(line=3)], read_api_line, resolves_at(3))
+    wrong = verify.handler_location_problems([route(line=3)], read_api_line, resolves_at(3), no_registrations)
     assert wrong == ["GET /items: backend/pkg/api.py:3 is 'pass'"]
 
 
 def test_a_handler_id_that_resolves_elsewhere_is_reported() -> None:
-    [row] = verify.handler_location_problems([route()], read_api_line, resolves_at(5))
+    [row] = verify.handler_location_problems([route()], read_api_line, resolves_at(5), no_registrations)
     assert "handler_id pkg.api:list_items does not resolve to backend/pkg/api.py:2" in row
-    [row] = verify.handler_location_problems([route()], read_api_line, lambda module, qualname: [])
+    [row] = verify.handler_location_problems([route()], read_api_line, lambda module, qualname: [], no_registrations)
     assert "does not resolve" in row
 
 
 def test_a_lambda_endpoint_is_judged_by_the_line_its_id_names() -> None:
     lines = ["", 'app.add_api_route("/p", lambda: 1)', "x = 1"]
     ok = route(handler="<lambda>", handler_id="pkg.api:<lambda>@L2", line=2)
-    assert verify.handler_location_problems([ok], lambda rel, line: lines[line - 1], resolves_at(0)) == []
+    assert (
+        verify.handler_location_problems([ok], lambda rel, line: lines[line - 1], resolves_at(0), no_registrations)
+        == []
+    )
     off = route(handler="<lambda>", handler_id="pkg.api:<lambda>@L2", line=3)
-    [row] = verify.handler_location_problems([off], lambda rel, line: lines[line - 1], resolves_at(0))
+    [row] = verify.handler_location_problems([off], lambda rel, line: lines[line - 1], resolves_at(0), no_registrations)
     assert "lambda pkg.api:<lambda>@L2 at backend/pkg/api.py:3" in row
 
 
@@ -203,9 +210,193 @@ def test_a_handler_defined_twice_resolves_at_either_definition_and_nowhere_else(
         [route(handler="f", line=line)],
         lambda rel, at: TWO_DEFINITIONS.splitlines()[at - 1],
         lambda module, qualname: verify.find_definitions(tmp_path / "backend", module, qualname, tmp_path),
+        no_registrations,
     )
     expected = f"GET /items: handler_id pkg.api:f does not resolve to backend/pkg/api.py:{line}"
     assert wrong == ([] if passes else [expected])
+
+
+OTHER_MODULE = """\
+def imported():
+    return 1
+
+
+class Held:
+    def __call__(self):
+        return 1
+
+
+instance = Held()
+"""
+
+ENDPOINT_PRELUDE = """\
+import functools
+
+from fastapi import FastAPI
+
+from service_backend import other
+
+app = FastAPI()
+
+
+def wrapping(fn):
+    @functools.wraps(fn)
+    def wrapper():
+        return fn()
+
+    return wrapper
+
+
+class K:
+    def __call__(self):
+        return 1
+
+    def method(self):
+        return 1
+
+
+class Plain:
+    pass
+
+
+def base(q: int = 0):
+    return q
+
+
+@wrapping
+def decorated():
+    return 1
+
+
+k = K()
+held = functools.partial(base, q=1)
+"""
+
+# Endpoints the route map reads to no `def`: it reports them where they are registered.
+UNREAD = [
+    "k",
+    "K()",
+    "held",
+    "functools.partial(base, q=2)",
+    "functools.partial(base, q=10000000000000000000000000000000000000)",
+    "other.instance",
+    "Plain",
+]
+# Endpoints it reads to a `def`, by the file and the line of it.
+READ = {
+    "k.method": ("main.py", "    def method(self):"),
+    "K().method": ("main.py", "    def method(self):"),
+    "k.__call__": ("main.py", "    def __call__(self):"),
+    "other.imported": ("other.py", "def imported():"),
+    "decorated": ("main.py", "def decorated():"),
+}
+WAYS = ['app.add_api_route("/add{n}", {e})', 'app.get("/get{n}")({e})']
+# Other ways to write a registration, by the endpoint the route map names.
+REGISTRATIONS = [
+    ("k", 'app.add_api_route("/keyword", endpoint=k)'),
+    ("k", 'app.add_api_websocket_route("/ws", k)'),
+    ("k", 'app.get(\n    "/split-factory"\n)(k)'),
+    (
+        "functools.partial( base, q=3, )",
+        'app.add_api_route(\n    "/split",\n    functools.partial(\n        base,\n        q=3,\n    ),\n)',
+    ),
+    ("?", 'app.add_api_route("/spread", **{"endpoint": k})'),
+]
+
+
+DECORATED_CLASSES = """\
+from dataclasses import dataclass
+
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/plain")
+class Plain:
+    pass
+
+
+@app.websocket("/socket")
+class Socket:
+    pass
+
+
+@app.post("/data")
+@dataclass
+class Data:
+    key: str = ""
+
+
+def build() -> None:
+    @app.put("/made")
+    class Made:
+        pass
+
+
+build()
+"""
+
+
+def test_a_route_decorator_on_a_class_registers_the_class(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    write(root / ".stack-intel" / "config.toml", BACKEND_ONLY_CONFIG)
+    write(root / "backend" / "service_backend" / "__init__.py", "")
+    write(root / "backend" / "service_backend" / "main.py", DECORATED_CLASSES)
+    subject = verify.Subject(AnalysisRuntime(root, ConfigFile.locate(root), []))
+
+    lines = DECORATED_CLASSES.splitlines()
+    assert [(r.path, r.handler, r.handler_id, lines[r.line - 1]) for r in subject.model.routes] == [
+        ("/plain", "Plain", "service_backend.main:Plain", "class Plain:"),
+        ("/socket", "Socket", "service_backend.main:Socket", "class Socket:"),
+        ("/data", "Data", "service_backend.main:Data", "class Data:"),
+        ("/made", "Made", "service_backend.main:build.<locals>.Made", "    class Made:"),
+    ]
+    assert subject.model.limitations == ()
+    assert verify.check_handler_locations(subject).rows == []
+
+
+def test_a_route_passes_only_where_its_endpoint_is_defined_or_registered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermetic_git(monkeypatch, tmp_path / "home")
+    root = git_init(tmp_path / "repo")
+    registered = [(e, way.format(n=n, e=e)) for n, e in enumerate([*UNREAD, *READ]) for way in WAYS] + REGISTRATIONS
+    source = ENDPOINT_PRELUDE
+    lines: dict[str, set[int]] = {}
+    for endpoint, registration in registered:
+        lines.setdefault(endpoint, set()).add(source.count("\n") + 1)
+        source += registration + "\n"
+    texts = {"main.py": source.splitlines(), "other.py": OTHER_MODULE.splitlines()}
+    write(root / ".stack-intel" / "config.toml", BACKEND_ONLY_CONFIG)
+    write(root / "backend" / "service_backend" / "__init__.py", "")
+    write(root / "backend" / "service_backend" / "other.py", OTHER_MODULE)
+    write(root / "backend" / "service_backend" / "main.py", source)
+    subject = verify.Subject(AnalysisRuntime(root, ConfigFile.locate(root), []))
+
+    assert verify.check_handler_locations(subject).rows == []
+    assert len(subject.model.routes) == len(registered)
+    fields = ("method", "path", "handler", "handler_id", "file", "line", "library")
+    for live in subject.model.routes:
+        row = {name: getattr(live, name) for name in fields}
+        name = Path(live.file).name
+        accepted = {
+            line
+            for line in range(1, len(texts[name]) + 1)
+            if not verify.handler_location_problems(
+                [{**row, "line": line}],
+                subject.read_line,
+                lambda module, qualname: verify.find_definitions(subject.backend_dir, module, qualname, root),
+                lambda rel: verify.find_registrations(root / rel, root),
+            )
+        }
+        if live.handler_id.startswith("unresolved:"):
+            written = next(e for e in lines if live.handler in (e, e[: len(live.handler) - 1] + "…"))
+            assert accepted == lines[written], live.path
+        else:
+            assert (name, texts[name][live.line - 1]) in READ.values(), live.path
+            assert accepted == {live.line}, live.path
 
 
 TOO_DEEP_TO_PARSE = "X = " + " + ".join(["1"] * 100_000) + "\n"
@@ -872,6 +1063,33 @@ def test_the_command_prints_one_line_per_check_and_exits_0(repo: Path) -> None:
     )
     code, text = run_cli(repo, "handler-locations", "call-sites")
     assert code == 0 and text.count("PASS") == 2
+
+
+# Calls whose callee has no name of its own: their rows point at the first name in it.
+UNNAMED_CALLEES_TS = """\
+import { api } from "./http";
+
+export async function load(m: "get", flag: boolean) {
+  await api[m]("/items");
+  await (typeof window !== "undefined" ? window.fetch : undefined)!("/api/items");
+  await fetch.bind(window)("/api/items");
+  await (0, fetch)("/api/items");
+  await (window.fetch ?? undefined)("/api/items");
+  await (window && window.fetch)("/api/items");
+  await (flag ? fetch : window.fetch)("/api/items");
+}
+"""
+
+
+def test_calls_whose_callee_has_no_name_pass_the_call_sites_check(repo: Path) -> None:
+    (repo / "frontend" / "lib" / "unnamed.ts").write_text(UNNAMED_CALLEES_TS, encoding="utf-8")
+    (repo / ".stack-intel" / "config.toml").write_text(
+        CONFIG + '\n[[frontend.clients]]\nkind = "global"\nname = "fetch"\n', encoding="utf-8"
+    )
+    git(repo, "add", "-A")
+    code, text = run_cli(repo, "call-sites")
+    assert code == 0, text
+    assert "8 frontend calls" in text
 
 
 def test_a_handler_defined_inside_a_block_passes_the_handler_locations_check(repo: Path) -> None:

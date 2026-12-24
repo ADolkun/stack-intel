@@ -1542,6 +1542,20 @@ class RoutesAnalyzer {
     return null;
   }
 
+  // Where the row of a callee with no name of its own points, as in `axios[method]` or `(0, fetch)`: the first name or
+  // `this` written in it, types aside, or the callee itself where it holds none.
+  firstName(callee) {
+    const ts = this.ts;
+    let first = null;
+    walkNodes(ts, callee, (n) => {
+      // `axios<T>` is a type node to the compiler, and names the value.
+      if (ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n)) return false;
+      if ((ts.isIdentifier(n) || n.kind === ts.SyntaxKind.ThisKeyword) && (!first || n.pos < first.pos)) first = n;
+      return true;
+    });
+    return first ?? callee;
+  }
+
   // The node naming what a callee denotes: `f`, the `f` of `a.f`, or the
   // string literal of `a["f"]`.
   calleeName(callee) {
@@ -5114,7 +5128,6 @@ class RoutesAnalyzer {
       builder: null,
       method,
       unresolvedClient: spec.label,
-      callee: this.calleeName(site.expression),
       basePath: spec.basePath,
       sameOriginOnly: spec.sameOriginOnly,
     });
@@ -5141,14 +5154,14 @@ class RoutesAnalyzer {
     if (paths.length === 0) return;
     const caller = this.enclosingCaller(node, src.sf);
     const loc = this.location(node, src);
-    const callee = info.callee || null;
+    const callee = this.calleeName(node.expression) || this.firstName(node.expression);
     // A member call can put its callee on a later line than the call starts.
-    const at = callee === null ? null : this.location(callee, src);
+    const at = this.location(callee, src);
     this.calls.push({
       ...loc,
-      callee: callee === null ? null : this.rawText(callee),
-      callee_line: at === null ? null : at.line,
-      callee_column: at === null ? null : at.column,
+      callee: this.rawText(callee),
+      callee_line: at.line,
+      callee_column: at.column,
       is_test: src.isTest,
       kind: info.kind,
       client: info.client,
@@ -6687,8 +6700,7 @@ class RoutesAnalyzer {
     found = [];
     for (const write of this.memberWrites.sitesNamed(name)) {
       if (this.memberWrites.removes(write.at)) continue;
-      const given = write.value || write.fill;
-      for (const value of given ? [given] : this.writtenByCall(write.at, name)) {
+      for (const value of this.writtenValues(write, name)) {
         if (this.givesNothing(value) || this.givesNoFunction(value)) continue;
         const on = await this.writtenOn(write.object);
         const object = unwrap(this.ts, write.object);
@@ -6736,10 +6748,24 @@ class RoutesAnalyzer {
   async isHandedOn(family) {
     const handed = (this.handedNames ||= this.readHandedNames());
     for (const cls of family) {
-      if (!cls.name) return true;
-      for (const name of await this.aliasNames(new Set([cls.name.text]), { copies: false })) if (handed.has(name)) return true;
+      const bound = this.ts.isClassExpression(cls) ? this.classBinding(cls) : cls.name?.text;
+      // Handed on where it is written, or under no name at all.
+      if (!bound) return true;
+      const names = new Set(cls.name ? [bound, cls.name.text] : [bound]);
+      for (const name of await this.aliasNames(names, { copies: false })) if (handed.has(name)) return true;
     }
     return false;
+  }
+
+  // The name the class expression `cls` is bound to, null where it is used as it is written.
+  classBinding(cls) {
+    const ts = this.ts;
+    const { node, parent } = parentThroughTransparent(ts, cls);
+    if ((ts.isVariableDeclaration(parent) || ts.isPropertyAssignment(parent) || ts.isPropertyDeclaration(parent)) && parent.initializer === node) return nameText(ts, parent.name);
+    const assigned = ts.isBinaryExpression(parent) && parent.right === node && parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+    const to = assigned && unwrap(ts, parent.left);
+    // `module.exports` is read under whatever name `require` gives it.
+    return to && !isModuleExports(ts, to) ? this.calleeName(to)?.text ?? null : null;
   }
 
   // The names read as a value that could reach a mixin: other than to make one, extend it or read a member of it.
@@ -6761,18 +6787,31 @@ class RoutesAnalyzer {
     return names;
   }
 
-  // What the call `at`, a write of member `name` that spells no value for it, gives it: the member of a literal it
-  // copies or the value of a descriptor it writes out, else the call, which stands for anything.
-  writtenByCall(at, name) {
+  // What `write`, of member `name`, may give it. For a call that copies literals or a descriptor: each value spelled
+  // for it, and the call itself, which stands for anything, where none is or a later spread or source may win.
+  writtenValues(write, name) {
     const ts = this.ts;
-    if (!ts.isCallExpression(at)) return [];
-    const literals = at.arguments.slice(1).map((argument) => unwrap(ts, argument)).filter((argument) => ts.isObjectLiteralExpression(argument));
-    const method = calledMember(ts, at);
-    const key = method === "Object.assign" ? name : "value";
-    if (method !== "Object.assign" && method !== "Object.defineProperty") return [at];
-    const members = literals.flatMap((literal) => literal.properties.filter((p) => p.name && nameText(ts, p.name) === key));
-    const values = members.map((p) => (ts.isPropertyAssignment(p) ? p.initializer : ts.isShorthandPropertyAssignment(p) ? p.name : p));
-    return values.length > 0 ? values : [at];
+    const { at } = write;
+    const method = ts.isCallExpression(at) ? calledMember(ts, at) : null;
+    if (method !== "Object.assign" && method !== "Object.defineProperty") {
+      const given = write.value || write.fill;
+      if (given) return [given];
+      if (method) return [at];
+      // `o.m &&= v` replaces the function `o.m` is, where `||=` and `??=` would leave it.
+      const { node, parent } = parentThroughTransparent(ts, at);
+      return ts.isBinaryExpression(parent) && parent.left === node && parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandEqualsToken ? [parent.right] : [];
+    }
+    const assign = method === "Object.assign";
+    const key = assign ? name : "value";
+    // null stands for a source the call does not write out.
+    const entries = at.arguments.slice(assign ? 1 : 2).flatMap((source) => {
+      const e = unwrap(ts, source);
+      return ts.isObjectLiteralExpression(e) ? [...e.properties] : [null];
+    });
+    const named = (p) => Boolean(p?.name) && nameText(ts, p.name) === key;
+    const values = entries.filter(named).map((p) => (ts.isPropertyAssignment(p) ? p.initializer : ts.isShorthandPropertyAssignment(p) ? p.name : p));
+    const overridden = entries.slice(entries.findLastIndex(named) + 1).some((p) => !p || ts.isSpreadAssignment(p));
+    return values.length === 0 || overridden ? [...values, at] : values;
   }
 
   // Whether no function can be what `expr` gives: an array, an object, a text, a number or what an operator makes.
@@ -6810,7 +6849,16 @@ class RoutesAnalyzer {
       return false;
     };
     if (e.kind === ts.SyntaxKind.ThisKeyword) {
-      const around = this.thisContainer(e)?.parent;
+      const container = this.thisContainer(e);
+      let around = container?.parent;
+      // `K.prototype.m = function () {}` runs on what `K.prototype` is.
+      if (container && ts.isFunctionExpression(container)) {
+        const { node, parent } = parentThroughTransparent(ts, container);
+        const to = ts.isBinaryExpression(parent) && parent.right === node ? unwrap(ts, parent.left) : null;
+        const on = to && ts.isPropertyAccessExpression(to) ? unwrap(ts, to.expression) : null;
+        const owner = on && ts.isPropertyAccessExpression(on) && on.name.text === "prototype" ? this.calleeName(on.expression) : null;
+        if (owner) around = (await this.declsOf(owner))[0];
+      }
       return around && ts.isClassLike(around) ? related(around) : null;
     }
     const made = ts.isNewExpression(e) ? e : (await this.memberWrites.madeBy(e))?.made;
@@ -6850,8 +6898,10 @@ class RoutesAnalyzer {
       if (!name) return true;
       const [d] = await this.declsOf(name);
       const cls = d && this.isConstDeclaration(d) && d.initializer ? unwrap(ts, d.initializer) : d;
-      // A constructor function makes its own; a global or a package makes no class of the program.
-      if (!cls || !ts.isClassLike(cls)) return Boolean(d) && !ts.isFunctionDeclaration(d) && (await this.isOpaqueBase(e, new Set()));
+      // A constructor function makes its own object unless it returns another; a global or a package makes no class of
+      // the program.
+      if (d && ts.isFunctionDeclaration(d)) return Boolean(d.body) && this.returnsOf(d).length > 0;
+      if (!cls || !ts.isClassLike(cls)) return Boolean(d) && (await this.isOpaqueBase(e, new Set()));
       if (classes.has(cls)) return true;
       if (seen.has(cls)) return false;
       seen.add(cls);
@@ -8576,7 +8626,6 @@ class RoutesAnalyzer {
         builder: builder.name,
         method: { method: "GET", source: "default" },
         unresolvedClient: builder.name,
-        callee: this.calleeName(node.expression),
       });
     }
   }

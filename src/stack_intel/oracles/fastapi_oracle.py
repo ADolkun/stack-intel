@@ -96,7 +96,7 @@ import traceback
 import types
 import typing
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn
 
@@ -227,14 +227,38 @@ def callable_id(call) -> str:
     return f"{cls.__module__}:{_instance_qualname(cls.__qualname__, member=False)}"
 
 
+def _unwrapped(endpoint):
+    """``endpoint`` without its wrappers and ``functools.partial``s."""
+    target = inspect.unwrap(endpoint)
+    while isinstance(target, functools.partial):
+        target = inspect.unwrap(target.func)
+    return target
+
+
+def _code_of(endpoint):
+    """What ``endpoint`` is identified and located by: the function or class it runs, a callable object's
+    ``__call__``, or, where that is not Python code, the object's type."""
+    target = _unwrapped(endpoint)
+    if hasattr(target, "__qualname__"):
+        return target
+    call = inspect.unwrap(type(target).__call__)
+    return call if inspect.isfunction(call) else type(target)
+
+
+def _endpoint_name(endpoint) -> str:
+    target = _unwrapped(endpoint)
+    return getattr(endpoint, "__name__", None) or getattr(target, "__name__", None) or type(target).__name__
+
+
 def endpoint_id(func) -> str:
     """``module:qualname`` of a route handler, ``<locals>`` kept: handlers are not
     merged like closures. A lambda is ``<lambda>@L<line>``, as two lambdas share a name."""
-    target = inspect.unwrap(func)
+    target = _code_of(func)
     qualname = target.__qualname__
     if getattr(target, "__name__", "") == "<lambda>" and qualname.endswith("<lambda>"):
         qualname = f"{qualname}@L{target.__code__.co_firstlineno}"
-    return f"{target.__module__}:{qualname}"
+    # A method of a built-in type has no ``__module__``.
+    return f"{getattr(target, '__module__', None) or 'builtins'}:{qualname}"
 
 
 def _rel(path: str | None, repo_root: Path | None) -> str | None:
@@ -251,18 +275,17 @@ def _rel(path: str | None, repo_root: Path | None) -> str | None:
 
 def def_location(func, repo_root: Path | None) -> tuple[str | None, int | None]:
     """(file, line of the ``def``) for a function, skipping its decorators."""
-    target = inspect.unwrap(func)
+    target = _code_of(func)
     try:
         path = inspect.getsourcefile(target)
         lines, start = inspect.getsourcelines(target)
     except _SOURCE_ERRORS:
         return None, None
     line = start
-    if getattr(target, "__name__", "") != "<lambda>":
-        for offset, text in enumerate(lines):
-            if _DEF_RE.match(text):
-                line = start + offset
-                break
+    if inspect.isclass(target):
+        line += next((k for k, text in enumerate(lines) if text.lstrip().startswith("class ")), 0)
+    elif getattr(target, "__name__", "") != "<lambda>":
+        line += next((k for k, text in enumerate(lines) if _DEF_RE.match(text)), 0)
     return _rel(path, repo_root), line
 
 
@@ -427,7 +450,7 @@ def _api_route_rows(
     row: dict[str, Any] = {
         "path": prefix + route.path,
         "kind": "websocket" if is_ws else "http",
-        "handler": getattr(endpoint, "__name__", "?"),
+        "handler": _endpoint_name(endpoint),
         "handler_id": endpoint_id(endpoint),
         "file": file,
         "line": line,
@@ -496,7 +519,7 @@ def _plain_route_row(route, prefix: str, repo_root: Path | None) -> dict | None:
     if module.startswith("fastapi."):
         return None
     file, line = def_location(route.endpoint, repo_root)
-    return {
+    row = {
         "path": prefix + route.path,
         "kind": type(route).__name__,
         "methods": sorted(getattr(route, "methods", None) or ()),
@@ -504,6 +527,10 @@ def _plain_route_row(route, prefix: str, repo_root: Path | None) -> dict | None:
         "file": file,
         "line": line,
     }
+    # Without a name of its own, the id's last segment (``__call__``) would pass for the route's name.
+    if not hasattr(route.endpoint, "__qualname__"):
+        row["handler"] = _endpoint_name(route.endpoint)
+    return row
 
 
 def load_app(spec: str):
@@ -555,7 +582,7 @@ class _IncludeSites:
             return
         try:
             file = Path(frame.f_code.co_filename).resolve().relative_to(self.repo_root).as_posix()
-        except OSError, ValueError:
+        except (OSError, ValueError):
             return
         for index, span in enumerate(self.spans):
             if span["file"] == file and span["start"] <= frame.f_lineno <= span["end"]:
@@ -564,6 +591,23 @@ class _IncludeSites:
 
 def _normalized(dist: str) -> str:
     return re.sub(r"[-_.]+", "-", dist).lower()
+
+
+def _top_level_owners(distributions: Iterable[Any]) -> dict[str, list[str]]:
+    """The distributions that hold each top-level name, as ``packages_distributions`` of later Pythons gives
+    them. 3.10's reads ``top_level.txt`` alone, which hatchling, flit, pdm and uv's build backend do not write."""
+    owners: dict[str, list[str]] = defaultdict(list)
+    for dist in distributions:
+        names = (dist.read_text("top_level.txt") or "").split()
+        if not names:
+            inferred = {
+                path.parts[0] if len(path.parts) > 1 else inspect.getmodulename(path) or str(path)
+                for path in dist.files or ()
+            }
+            names = [name for name in inferred if "." not in name]
+        for name in names:
+            owners[name].append(dist.metadata["Name"])
+    return owners
 
 
 class _Installed:
@@ -576,7 +620,10 @@ class _Installed:
         self.package = package
         self.import_root = import_root.resolve()
         self.metadata = importlib.metadata
-        self.owners = importlib.metadata.packages_distributions()
+        if sys.version_info >= (3, 11):
+            self.owners = importlib.metadata.packages_distributions()
+        else:
+            self.owners = _top_level_owners(importlib.metadata.distributions())
         roots = {Path(entry).resolve() for entry in sys.path if entry and Path(entry).is_dir()}
         self.roots = sorted(roots, key=lambda root: len(root.parts), reverse=True)
         self.versions: dict[str, str] = {"fastapi": importlib.metadata.version("fastapi")}
@@ -645,15 +692,7 @@ def _definition(call) -> tuple[str | None, int | None]:
         return _definition(call.func)
     if inspect.ismethod(call):
         return _definition(call.__func__)
-    if inspect.isclass(call):
-        try:
-            lines, start = inspect.getsourcelines(call)
-            file = inspect.getsourcefile(call)
-        except _SOURCE_ERRORS:
-            return None, None
-        offset = next((k for k, text in enumerate(lines) if text.lstrip().startswith("class ")), 0)
-        return file, start + offset
-    if inspect.isroutine(call):
+    if inspect.isclass(call) or inspect.isroutine(call):
         return def_location(call, None)
     return def_location(type(call).__call__, None)
 
@@ -889,7 +928,11 @@ class _Reads:
         if Path(real).is_relative_to(self.repo_root):
             try:
                 with open(real, "rb") as stream:
-                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                    # hashlib.file_digest is 3.11's.
+                    sha256 = hashlib.sha256()
+                    while chunk := stream.read(1 << 18):
+                        sha256.update(chunk)
+                    digest = sha256.hexdigest()
             except OSError:
                 pass
         self.files[opened] = (real, digest)
@@ -942,7 +985,7 @@ class _Reads:
             elif info.name.endswith(".dist-info"):
                 try:
                     url = json.loads((info / "direct_url.json").read_text(encoding="utf-8"))["url"]
-                except OSError, ValueError, KeyError, TypeError:
+                except (OSError, ValueError, KeyError, TypeError):
                     continue
                 if isinstance(url, str) and url.startswith("file://"):
                     project = url2pathname(urlsplit(url).path)
@@ -983,7 +1026,8 @@ def _counted(
             if not entry.endswith((".dist-info", ".egg-info")) or not info.is_dir():
                 continue
             dist = importlib.metadata.PathDistribution(info)
-            raw_name, version = dist.metadata.get("Name"), dist.metadata.get("Version")
+            fields = dist.metadata
+            raw_name, version = (fields[key] if key in fields else None for key in ("Name", "Version"))
             if not isinstance(raw_name, str) or not isinstance(version, str):
                 continue
             name = _normalized(raw_name)
@@ -1026,7 +1070,7 @@ def _counted(
 def _entry_points_text(info: Path) -> str | None:
     try:
         return (info / "entry_points.txt").read_text(encoding="utf-8")
-    except OSError, UnicodeDecodeError:
+    except (OSError, UnicodeDecodeError):
         return None
 
 

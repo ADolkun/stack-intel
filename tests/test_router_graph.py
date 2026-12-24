@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from stack_intel import include_model, router_bases, router_graph
+from stack_intel import di_map, include_model, router_bases, router_graph
 from stack_intel.backend_model import Located, Unknown
 from stack_intel.oracles.fastapi_cases import CASES
 from stack_intel.py_sources import PySources
@@ -267,6 +267,108 @@ def test_stacked_decorators_register_bottom_up(tmp_path: Path) -> None:
     )
     assert [(r.method, r.path) for r in model.routes] == [("POST", "/bottom"), ("GET", "/top")]
     assert {r.line for r in model.routes} == {5}
+
+
+CLASS_APP = """
+from dataclasses import dataclass
+from functools import cache
+
+from fastapi import APIRouter, Depends, FastAPI
+from third_party import store
+
+app = FastAPI()
+router = APIRouter()
+
+
+def make_router():
+    return APIRouter()
+
+
+made = make_router()
+
+
+class Registry:
+    def get(self, name): return lambda cls: cls
+
+
+registry = Registry()
+
+
+def other(cls): return cls
+
+
+def dep(): ...
+"""
+
+# A decorator that registers a route, and returns the class as it is.
+ROUTE_DECORATORS_ON_A_CLASS = [
+    '@app.get("/q")',
+    '@router.post("/q")',
+    '@made.put("/q")',
+    '@app.api_route("/q", methods=["PATCH"])',
+    '@app.websocket("/q")',
+    '@app.get("/q")\n@router.delete("/q")',
+]
+# Any other one may replace the constructor, a route decorator's name on something that is no router included.
+OTHER_DECORATORS_ON_A_CLASS = ["@other", '@registry.get("q")', '@store.get("q")', "@cache"]
+# Where the decorated class's constructor is read; ``{}`` is the decorator.
+DECORATED_CLASS_PLACES = {
+    "the endpoint, constructor inherited": """
+class Base:
+    def __init__(self, x=Depends(dep)): ...
+{}
+class Q(Base): ...
+app.add_api_route("/use", Q)
+""",
+    "the endpoint, a dataclass below": """
+{}
+@dataclass
+class Q:
+    x: str = Depends(dep)
+app.add_api_route("/use", Q)
+""",
+    "a base of the dependency": """
+{}
+@dataclass
+class Base:
+    x: str = Depends(dep)
+class Q(Base): ...
+app.add_api_route("/use", Q)
+""",
+    "a dataclass base of a dataclass": """
+{}
+@dataclass
+class Base:
+    x: str = Depends(dep)
+@dataclass
+class Q(Base): ...
+app.add_api_route("/use", Q)
+""",
+    "a router parameter": """
+class Base:
+    def __init__(self, x=Depends(dep)): ...
+def register(target):
+    @target.get("/inner")
+    {}
+    class Q(Base): ...
+    target.add_api_route("/use", Q)
+register(app)
+""",
+}
+
+
+@pytest.mark.parametrize("place", sorted(DECORATED_CLASS_PLACES))
+def test_only_a_decorator_that_registers_no_route_hides_a_class_constructor(tmp_path: Path, place: str) -> None:
+    template = DECORATED_CLASS_PLACES[place]
+    indent = "    " if place == "a router parameter" else ""
+    for number, decorator in enumerate([*ROUTE_DECORATORS_ON_A_CLASS, *OTHER_DECORATORS_ON_A_CLASS]):
+        source = CLASS_APP + template.format(decorator.replace("\n", f"\n{indent}"))
+        model = build(tmp_path / str(number), {"pkg/main.py": source})
+        di = di_map.build_di(model)
+        [use] = [route for route in di["routes"] if route["path"] == "/use"]
+        hidden = [p.message for p in model.dependencies.problems if "may change its constructor" in p.message]
+        read = [d["id"] for d in use["deps"]] == ["pkg.main:dep"] and hidden == []
+        assert read == (decorator in ROUTE_DECORATORS_ON_A_CLASS), (decorator, use["deps"], hidden)
 
 
 # ── Factories, aliases, programmatic registration ────────────────────────

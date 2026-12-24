@@ -304,9 +304,11 @@ class FrontendCallRow(TypedDict):
     confidence: Confidence
     origin: UrlOrigin
     is_test: bool
-    # The callee as written (`rawFetch`, `api.apiJson`'s `apiJson`, `"apiJson"`)
-    # and where it starts: a member call split over lines puts it below `line`.
-    # None for WebSocket strings, whose `column` is the URL expression's start.
+    # The name the call is made by, as written (`rawFetch`, `api.apiJson`'s
+    # `apiJson`, `"apiJson"`), else the first name in the callee (`axios` of
+    # `axios[method]`), and where it starts: a member call split over lines puts
+    # it below `line`. None for WebSocket strings, whose `column` is the URL
+    # expression's start.
     callee: str | None
     callee_line: int | None
     callee_column: int | None  # 1-based, in code points, on `callee_line`
