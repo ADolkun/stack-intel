@@ -476,12 +476,13 @@ class FactStore:
                 db.execute("BEGIN IMMEDIATE")
                 try:
                     db.executemany(
-                        "INSERT OR REPLACE INTO facts (extractor, code, python, content, value, checksum, used)"
+                        "INSERT OR REPLACE INTO facts (extractor, code, python, content, value, checksum, used)"  # noqa: S608 -- `today` is an int made here
                         f" VALUES (?, ?, ?, ?, ?, ?, {today})",
                         rows,
                     )
                     db.executemany(
-                        f"UPDATE facts SET used = {today} WHERE extractor = ? AND code = ? AND python = ? AND content = ?",
+                        f"UPDATE facts SET used = {today}"  # noqa: S608 -- `today` is an int made here
+                        " WHERE extractor = ? AND code = ? AND python = ? AND content = ?",
                         [(extractor, code, self.python, content) for extractor, content in self._touched],
                     )
                     db.execute("COMMIT")

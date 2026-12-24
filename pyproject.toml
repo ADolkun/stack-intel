@@ -56,6 +56,7 @@ dev = [
     "lefthook>=2.3.3",
     "import-linter>=2.18",
     "deptry>=0.25.1",
+    "ast-grep-cli>=0.51",
 ]
 # The oracle tests run the locked FastAPI of the repository under analysis; its
 # include_router model depends on the version (live from 0.137, copy before).
@@ -92,6 +93,8 @@ faulthandler_timeout = 300
 [tool.ruff]
 line-length = 120
 target-version = "py314"
+# A copy from elsewhere, which its hash file holds as it is.
+extend-exclude = [".standards"]
 
 # Run by the analyzed app's interpreter, which may be older than the tool's: FastAPI ran on 3.10 up to 0.162.
 [tool.ruff.per-file-target-version]
@@ -101,11 +104,16 @@ target-version = "py314"
 select = [
     "E4", "E7", "E9", "F", "I", "B", "UP", "PLE",
     "ASYNC", "DTZ", "T10", "LOG", "G", "ICN", "INT", "PGH", "Q", "RSE", "TID", "YTT", "FA", "TD", "FIX",
-    "RUF100",
+    "S602", "S608", "RUF100",
 ]
-# Families whose `noqa` comments the code already carries and `select` does not: without this, RUF100 calls each
-# one unused.
-external = ["BLE"]
+# Families that only the run on added lines checks (.standards/new_lines.py): without this, RUF100 calls a `noqa`
+# for one of them unused.
+external = [
+    "A0", "AIR", "ANN", "ARG", "BLE", "C4", "C90", "COM", "D1", "D2", "D3", "D4", "DJ", "DOC", "EM", "E1", "E2", "E3", "E5", "ERA",
+    "EXE", "FAST", "FBT", "FLY", "FURB", "INP", "ISC", "N", "NPY", "PD", "PERF", "PIE", "PLC", "PLR", "PLW", "PT", "PYI",
+    "RET", "RUF0", "RUF2", "S1", "S2", "S3", "S4", "S5", "S601", "S603", "S604", "S605", "S606", "S607", "S609", "S61",
+    "S7", "SIM", "SLF", "SLOT", "T20", "TC", "TRY", "W",
+]
 
 [tool.ruff.lint.isort]
 known-first-party = ["stack_intel"]
@@ -113,7 +121,7 @@ known-first-party = ["stack_intel"]
 [tool.pyrefly]
 preset = "strict"
 python-version = "3.14"
-project-includes = ["src", "tests"]
+project-includes = ["src", "tests", "scripts"]
 search-path = ["src", "tests"]
 # Empty on purpose, stricter than `["pyrefly"]`: the tree holds no suppression to honor, so no comment hides an error,
 # pyrefly's own included, and tests/test_suppressions.py refuses each kind.
@@ -188,4 +196,4 @@ known_first_party = ["stack_intel", "combinations"]
 # The oracle runs in the analyzed app's interpreter and imports that app's FastAPI and Starlette, not the tool's.
 # readme-demo.py declares its own dependencies in its header, which deptry does not read.
 # tests/ stays out by deptry's default: it would report every test tool of the dev group as misplaced.
-extend_exclude = ["src/stack_intel/oracles/fastapi_oracle\\.py", "scripts/readme-demo\\.py"]
+extend_exclude = ["src/stack_intel/oracles/fastapi_oracle\\.py", "scripts/readme-demo\\.py", "\\.standards/"]

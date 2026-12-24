@@ -15,28 +15,38 @@ check:
   jobs:
     - name: workflows
       run: uv run --locked zizmor --quiet .github
+      fail_text: "Fix each workflow finding it names."
     - name: lint
       run: uv run --locked ruff check --no-fix
+      fail_text: "Fix each line it names; `uv run ruff check --fix` fixes some."
     - name: format
       run: uv run --locked ruff format --check
+      fail_text: "Run `uv run ruff format`."
     - name: types
       run: uv run --locked pyrefly check --min-severity warn
+      fail_text: "Fix each type error it names."
     # The file an analyzed app's interpreter runs: no library name newer than its oldest Python.
     - name: oracle-types
       run: uv run --locked pyrefly check --min-severity warn --python-version 3.10 src/stack_intel/oracles/fastapi_oracle.py
+      fail_text: "Use no library name that Python 3.10 lacks in the oracle."
     - name: imports
       run: uv run --locked lint-imports --no-cache
+      fail_text: "Move the import it names; [tool.importlinter] in pyproject.toml states each boundary."
     - name: dependencies
       run: uv run --locked deptry .
+      fail_text: "Declare the dependency it names in pyproject.toml, or remove it."
     - name: lock
       run: uv lock --check
+      fail_text: "Run `uv lock` and commit uv.lock."
     # Rules only a test can check, in this list so that they are refused before a push and not only in CI.
     - name: rule-tests
       run: >-
         env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE uv run --locked pytest -q -p no:cacheprovider
         tests/test_suppressions.py tests/test_server_start.py tests/test_doc_tables.py
+      fail_text: "Fix what the failing test names."
     - name: docs
       run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE uv run --locked stack-intel doc-check
+      fail_text: "Fix the doc or the code each finding names."
     # oxlint passes some files Node.js cannot load (a top-level `const exports`, JSX), so `node --check` stays beside it.
     # `npm ci` installs what tools/oxlint's lock holds, and fails when its package.json asks for something else. An empty
     # list fails too: this repository has JavaScript, so none means git could not list it.
@@ -46,6 +56,13 @@ check:
         files=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git ls-files '*.cjs') && [ -n "$files" ] &&
         printf '%s\n' "$files" | xargs -n1 node --check &&
         printf '%s\n' "$files" | xargs tools/oxlint/node_modules/.bin/oxlint --deny-warnings
+      fail_text: "Fix each line it names; after a change to tools/oxlint/package.json, update its lock."
+    - name: new-lines
+      run: uv run --locked python .standards/new_lines.py
+      fail_text: "Fix each line it names. Only a ruff finding can stay with `# noqa: CODE -- why`; others need an [[off]] in .standards.toml."
+    - name: shared-copy
+      run: cd .standards && shasum -a 256 -c --quiet SHA256
+      fail_text: "Do not edit .standards/: change the source and sync it."
 
 pre-commit:
   parallel: true
@@ -53,14 +70,18 @@ pre-commit:
   skip: [merge, rebase]
   commands:
     stack-intel-doc-impact:
+      fail_text: "Fix each broken reference it names."
       run: uv run --locked stack-intel doc-impact --staged --fail-on-broken
     ruff-check:
+      fail_text: "Fix each line it names; `uv run ruff check --fix` fixes some."
       glob: "*.{py,pyi}"
       run: uv run --locked ruff check --no-fix --force-exclude {staged_files}
     ruff-format:
+      fail_text: "Run `uv run ruff format`."
       glob: "*.{py,pyi}"
       run: uv run --locked ruff format --check --force-exclude {staged_files}
     javascript:
+      fail_text: "Fix each line it names."
       glob: "*.cjs"
       run: >-
         for f in {staged_files}; do node --check "$f" || exit 1; done &&
@@ -70,9 +91,11 @@ pre-commit:
 pre-push:
   # A script, because lefthook skips every command here when a push only deletes files, or when the branch stood on
   # equals its upstream though another branch or a tag is pushed. It runs scripts then.
-  scripts:
-    check.sh:
+  jobs:
+    - name: check
+      script: ../../.standards/pre-push.sh
       runner: sh
+      use_stdin: true
   commands:
     stack-intel-doc-check:
       run: out=$(uv run --locked stack-intel doc-check 2>&1) || { printf '%s\n' "$out"; exit 1; }

@@ -411,20 +411,20 @@ def test_schema_refusals_list_the_allowed_values_and_missing_arguments(server: S
     ("call", "argument"),
     [
         pytest.param(
-            lambda: mcp_server.route_match(path="/x", match=cast(Any, "bogus"), output_format="json"),
+            lambda: mcp_server.route_match(path="/x", match=cast("Any", "bogus"), output_format="json"),
             "match",
             id="route_match-match",
         ),
         pytest.param(
-            lambda: mcp_server.di_deps(match=cast(Any, "bogus"), output_format="json"), "match", id="di_deps-match"
+            lambda: mcp_server.di_deps(match=cast("Any", "bogus"), output_format="json"), "match", id="di_deps-match"
         ),
         pytest.param(
-            lambda: mcp_server.route_unmatched(side=cast(Any, "sideways"), output_format="json"),
+            lambda: mcp_server.route_unmatched(side=cast("Any", "sideways"), output_format="json"),
             "side",
             id="route_unmatched-side",
         ),
         pytest.param(
-            lambda: mcp_server.symbol_resolve("X", side=cast(Any, "sideways"), output_format="json"),
+            lambda: mcp_server.symbol_resolve("X", side=cast("Any", "sideways"), output_format="json"),
             "side",
             id="symbol_resolve-side",
         ),

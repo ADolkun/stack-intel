@@ -145,7 +145,7 @@ def store_rows(where: str = "1") -> list[tuple[str, str]]:
     fact_store.close_shared()
     db = sqlite3.connect(fact_store.default_path())
     try:
-        return db.execute(f"SELECT extractor, content FROM facts WHERE {where} ORDER BY extractor").fetchall()
+        return db.execute(f"SELECT extractor, content FROM facts WHERE {where} ORDER BY extractor").fetchall()  # noqa: S608 -- the tests write `where`
     finally:
         db.close()
 

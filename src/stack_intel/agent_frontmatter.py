@@ -52,7 +52,7 @@ class _Loader(yaml.SafeLoader):
     nodes in all: a few lines of nested aliases hold billions of nodes, and a
     self-alias holds infinitely many."""
 
-    yaml_implicit_resolvers = {
+    yaml_implicit_resolvers = {  # noqa: RUF012 -- PyYAML declares it on instances, so ClassVar does not type-check
         first: [(tag, regex) for tag, regex in resolvers if tag not in (_BOOL, _TIMESTAMP)]
         for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
     }

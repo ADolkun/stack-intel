@@ -173,7 +173,10 @@ def render(lines: list[str]) -> str:
 
 def finish(svg: str) -> str:
     svg = svg.replace('stroke="rgba(255,255,255,0.35)" stroke-width="1"', 'stroke="#30363d" stroke-width="2"')
-    width, height = (float(value) for value in re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg).groups())
+    box = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg)
+    if box is None:
+        raise SystemExit("the exported SVG has no viewBox")
+    width, height = (float(value) for value in box.groups())
     return svg.replace("<svg ", f'<svg width="{DISPLAY_WIDTH}" height="{round(DISPLAY_WIDTH * height / width)}" ', 1)
 
 
