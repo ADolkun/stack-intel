@@ -107,5 +107,5 @@ reason = "The old-code cleanup moves old lines before it reaches their arguments
 [old_lines]
 may_miss = [
     "A002", "FBT001", "FBT002", "FBT003", "N806", "PERF401", "PLC0206", "PLC0415", "PLR1714", "PT011", "PYI034",
-    "RET504", "SIM108", "SLOT000",
+    "RET504", "SLOT000",
 ]

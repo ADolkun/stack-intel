@@ -271,10 +271,7 @@ def _readings(alternative: str) -> list[str]:
     bare = _REPEATED_GLOBSTAR.sub("**/", alternative.strip())
     while bare.startswith("./"):
         bare = bare[2:]
-    if bare.startswith("/"):
-        forms = [bare.lstrip("/")]
-    else:
-        forms = [bare] if bare.startswith("**/") else [bare, "**/" + bare]
+    forms = [bare.lstrip("/")] if bare.startswith("/") else [bare] if bare.startswith("**/") else [bare, "**/" + bare]
     out: list[str] = []
     for form in forms:
         out.append(form)

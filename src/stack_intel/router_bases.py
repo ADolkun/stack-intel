@@ -668,10 +668,7 @@ class RouterBases:
         if verdict is None:
             verdict = _UNRESOLVED  # Not bound yet, or only later.
         if (s is self._module and name in self._rebound) or (s.node_id, name) in self._nonlocal_written:
-            if now and verdict[0] == "router":
-                verdict = ("router_rebound", verdict[1])
-            else:
-                verdict = _join(verdict, _UNRESOLVED)
+            verdict = ("router_rebound", verdict[1]) if now and verdict[0] == "router" else _join(verdict, _UNRESOLVED)
         return verdict
 
     def _reachable(self, scope: _Scope, name: str, seq: int, at_def: dict[str, _Verdict | None]) -> _Verdict | None:
