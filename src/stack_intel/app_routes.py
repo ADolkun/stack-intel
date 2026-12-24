@@ -523,7 +523,7 @@ class Snapshot:
         """The content of each of ``rels`` this snapshot holds. Raises ``InputsUnknown``."""
         raise NotImplementedError
 
-    def untracked(self, rels: Sequence[str]) -> frozenset[str]:
+    def untracked(self, rels: Sequence[str]) -> frozenset[str]:  # noqa: ARG002 -- the overrides read them
         """Which of ``rels`` git does not track."""
         return frozenset()
 

@@ -733,7 +733,7 @@ class HooksPiece:
             edit.added.append(f"{len(added)} agent hook{'' if len(added) == 1 else 's'}")
         return edit.change()
 
-    def finish(self, setup: Setup) -> Sequence[str]:
+    def finish(self, setup: Setup) -> Sequence[str]:  # noqa: ARG002 -- Piece's signature
         return []
 
 

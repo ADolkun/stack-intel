@@ -20,7 +20,7 @@ import textwrap
 
 from stack_intel.oracles import Case, case_package
 
-APP_TOKEN = "APP_PKG"
+APP_TOKEN = "APP_PKG"  # noqa: S105 -- stands for the app's package name
 
 _COMMON = {
     "__init__.py": "",

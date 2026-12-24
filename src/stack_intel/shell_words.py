@@ -52,7 +52,7 @@ def command_items(tokens: Sequence[str]) -> list[list[str] | str]:
     """``tokens`` as simple commands (lists of words) and the separators between them."""
     items: list[list[str] | str] = []
     for token in tokens:
-        if token in SEPARATORS or token == ";;":
+        if token in SEPARATORS or token == ";;":  # noqa: S105 -- a shell word
             items.append(token)
         elif items and isinstance(items[-1], list):
             items[-1].append(token)

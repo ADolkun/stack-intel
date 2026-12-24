@@ -124,9 +124,10 @@ def _project(files: Mapping[str, str], *, untracked: frozenset[str] = frozenset(
     texts = {rel: textwrap.dedent(text).encode() for rel, text in files.items()}
     dirs: set[str] = set()
     for rel in texts:
-        while "/" in rel:
-            rel = rel.rsplit("/", 1)[0]
-            dirs.add(rel)
+        directory = rel
+        while "/" in directory:
+            directory = directory.rsplit("/", 1)[0]
+            dirs.add(directory)
     return TaskProject(texts, frozenset(texts) - untracked, dirs, lambda rel: task_file_from_bytes(rel, texts[rel]))
 
 

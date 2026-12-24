@@ -1023,7 +1023,7 @@ class Registries:
             if "__new__" in own:
                 return _note(f"{node.name}'s parameters come from its __new__")
             if any(d.resolved in _TRANSFORMS for d in shape.decorators):
-                return self._fields(rec, lineage, transform=True)
+                return self._fields(lineage, transform=True)
             if shape.dataclass:
                 options = _dataclass_options(class_node, shape)
                 if options.get("init") is False:
@@ -1032,9 +1032,9 @@ class Registries:
                     return _note(f"{node.name}'s dataclass options are not literals")
                 if ancestry.outside:
                     return _note(f"{rec.name}'s fields may come from {ancestry.outside[0].name}")
-                return self._fields(rec, lineage)
+                return self._fields(lineage)
             if shape.namedtuple and any(_last_name(base) == "NamedTuple" for base in class_node.bases):
-                return self._fields(node, (node,))
+                return self._fields((node,))
         return _Params(frozenset(), (), {})
 
     def _init_params(self, owner: ClassRec, init: ast.FunctionDef | ast.AsyncFunctionDef) -> _Params:
@@ -1057,7 +1057,7 @@ class Registries:
             positional_only=frozenset(a.arg for a in args.posonlyargs[1:]),
         )
 
-    def _fields(self, rec: ClassRec, lineage: Iterable[ClassRec | Outside], *, transform: bool = False) -> _Params:
+    def _fields(self, lineage: Iterable[ClassRec | Outside], *, transform: bool = False) -> _Params:
         """The ``__init__`` parameters a dataclass-like class gets: the annotated class attributes of its
         lineage, base first, each keyword-only as its own class decides (``kw_only=``, ``KW_ONLY``,
         ``field(kw_only=)``); a ``field(init=False)`` is none. Keyword-only fields come after the others,

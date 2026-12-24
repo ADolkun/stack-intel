@@ -246,9 +246,7 @@ def evaluate(runtime: AnalysisRuntime, files: Sequence[str] | None = None) -> Ch
         return Checked(result, skipped)
     except analysis_runtime.AnalysisFailed as exc:
         return CannotRun(exc.message)
-    except Exception as exc:
-        # Anything else is a bug in the check, not drift in the docs: name the
-        # crash frame so it can be fixed, and fail rather than pass.
+    except Exception as exc:  # noqa: BLE001 -- a bug in the check, not drift: fail and name it
         return CannotRun(f"internal error: {type(exc).__name__}: {exc}", exc)
 
 

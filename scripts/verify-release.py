@@ -30,8 +30,8 @@ WORKFLOW = "release.yml"
 
 
 def fetch(url: str, accept: str | None = None) -> bytes:
-    request = urllib.request.Request(url, headers={"Accept": accept} if accept else {})
-    with urllib.request.urlopen(request, timeout=60) as response:
+    request = urllib.request.Request(url, headers={"Accept": accept} if accept else {})  # noqa: S310 -- the https URLs of PyPI and its files
+    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 -- the request built above
         return response.read()
 
 

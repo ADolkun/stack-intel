@@ -265,7 +265,7 @@ def _run(runtime: str, body: bytes, pid_file: Path | None = None) -> subprocess.
     """Runs the helper; one that has not exited after EXIT_WITHIN_S fails the test with TimeoutExpired."""
     env = {**os.environ, PIDS_ENV: str(pid_file)} if pid_file is not None else None
     return subprocess.run(
-        [runtime, str(ts_bridge.HELPER)], input=body, capture_output=True, timeout=EXIT_WITHIN_S, env=env
+        [runtime, str(ts_bridge.HELPER)], input=body, capture_output=True, timeout=EXIT_WITHIN_S, env=env, check=False
     )
 
 
@@ -302,6 +302,7 @@ def _facts_with_one_fatal_file(runtime: str, fake: Path, root: Path, position: i
         input=_request("facts", fake, files=[str(f) for f in files]),
         capture_output=True,
         timeout=60,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr.decode()
     entries = json.loads(proc.stdout)["files"]
@@ -615,6 +616,7 @@ def test_a_helper_whose_starter_is_already_gone_does_no_work(
         capture_output=True,
         timeout=EXIT_WITHIN_S,
         env={**os.environ, ts_bridge.PARENT_PID_ENV: str(gone.pid)},
+        check=False,
     )
     assert (result.returncode, result.stdout) == (1, b"")
 
@@ -629,6 +631,7 @@ def test_facts_come_back_in_request_order_when_answers_do_not(
         input=_request("facts", fake, files=[str(f) for f in files]),
         capture_output=True,
         timeout=60,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr.decode()
     entries = json.loads(proc.stdout)["files"]
@@ -668,6 +671,7 @@ def test_a_compiler_that_cannot_start_fails_the_request_once(
         capture_output=True,
         timeout=EXIT_WITHIN_S,
         env={**os.environ, ATTEMPTS_ENV: str(attempts)},
+        check=False,
     )
     assert (proc.returncode, proc.stdout) == (1, b""), proc.stderr.decode()
     assert proc.stderr.decode().startswith("helper: request failed: Error: no compiler for this platform\n")
@@ -702,6 +706,7 @@ def _lost_promises(toolchain: ts_bridge.Toolchain, files: list[Path]) -> list[di
         ],
         capture_output=True,
         timeout=60,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr.decode()
     return json.loads(proc.stdout)

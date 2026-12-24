@@ -221,7 +221,7 @@ A reference that already failed at the base is never `broken`, so it is not list
 | Kind | Meaning |
 | --- | --- |
 | `history_unavailable` | git has no commit for the base (a shallow clone, an unknown revision), or the base holds a file, changed since, that a partial clone has not downloaded (or git could not check). Nothing is listed; exit 0. |
-| `definitions_not_read` | A changed code file could not be read or parsed, so what it removed is unknown. |
+| `definitions_not_read` | A changed code file could not be read or parsed, or a changed Makefile, `package.json` or mise config could not be read, so what it removed is unknown. |
 | `frontend_unavailable` | TypeScript is not installed, so removed frontend definitions are unknown. |
 | `analysis_unavailable` | The docs analysis could not run; the cause is in the message. Nothing is listed. Only what the docs the change touches read is analyzed: the routes when one of them names a route, the symbol index when one names a symbol or the change removed a definition. A failure in a part they do not read is not this limitation, and the impacts are listed. |
 | `base_routes_unavailable` | The routes at the base could not be analyzed (git could not read the base, the app did not build, the base tree names a path outside its directory, such as a `..` entry, which is never written, or the app is a [captured one](configuration.md#captured-route-table), whose table is not read at the base), so a failing route mention is `broken` only as new text. |

@@ -418,7 +418,6 @@ def _plans(
     config: Config,
     generated: Generated,
     docs: list[str],
-    err: TextIO,
     config_path: Path | None = None,
     *,
     check: bool = False,
@@ -533,7 +532,8 @@ def _normalize_docs(root: Path, docs: list[str]) -> list[str]:
     """Repository-relative POSIX paths; a path outside the repository is refused later by name."""
     resolved = os.path.realpath(root)
     out: list[str] = []
-    for doc in docs:
+    for given in docs:
+        doc = given
         path = Path(doc)
         if path.is_absolute() and Path(os.path.realpath(path.parent)).is_relative_to(resolved):
             doc = (Path(os.path.realpath(path.parent)) / path.name).relative_to(resolved).as_posix()
@@ -576,7 +576,7 @@ def sync(
         python = has_python(root)
         generated = agent_card.generated(config, python=python)
         try:
-            planned = _plans(root, config, generated, _normalize_docs(root, docs), err, config_path, check=check)
+            planned = _plans(root, config, generated, _normalize_docs(root, docs), config_path, check=check)
         except RepoFilesError as exc:
             print(f"{PROG}: {exc}", file=err)
             return EXIT_REFUSED

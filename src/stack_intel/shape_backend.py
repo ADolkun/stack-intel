@@ -1035,7 +1035,7 @@ def _catch_all(model: BackendModel, prefix: str) -> str | None:
 
 
 def _unproven(
-    survey: Survey, files: _Files, reading: _Reading, attribute: str, refs: Sequence[RunRef], stray: bool
+    survey: Survey, files: _Files, reading: _Reading, refs: Sequence[RunRef], *, stray: bool
 ) -> tuple[str, tuple[str, ...]] | None:
     """Why the one accepted reading is still not proven, and the row lines that explain it; None when every
     check holds.
@@ -1156,7 +1156,7 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
             survey.files.uninitialized_submodules,
             frozenset(survey.files.symlinks),
         )
-        unproven = _unproven(survey, files, top[0], attribute, refs, bool(stray))
+        unproven = _unproven(survey, files, top[0], refs, stray=bool(stray))
         reason = unproven[0] if unproven is not None else None
         if unproven is not None:
             lines.extend(unproven[1])

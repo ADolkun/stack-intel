@@ -422,7 +422,7 @@ class AgentsPiece:
     name: str = "agents"
     launched: bool = False
 
-    def applies(self, setup: Setup) -> Item | None:
+    def applies(self, setup: Setup) -> Item | None:  # noqa: ARG002 -- Piece's signature
         return None
 
     def present(self, setup: Setup) -> bool:
@@ -432,7 +432,7 @@ class AgentsPiece:
         config = _agents_config(setup)
         return [*config, *_generated(setup, config, _agents_marked(setup))]
 
-    def finish(self, setup: Setup) -> Sequence[str]:
+    def finish(self, setup: Setup) -> Sequence[str]:  # noqa: ARG002 -- Piece's signature
         return []
 
 

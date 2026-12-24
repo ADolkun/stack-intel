@@ -625,7 +625,7 @@ def test_jsx_queries_walk_their_own_root_every_call(repo: Path, fakes: FakeAnaly
 def test_jsx_returns_problems_and_needs_the_toolchain(repo: Path, fakes: FakeAnalyzers) -> None:
     fakes.jsx_problems = [read_failed("frontend/a.tsx")]
     assert make_runtime(repo, fakes).get_jsx_usage("W", repo / "frontend").problems == fakes.jsx_problems
-    with pytest.raises(ts_bridge.ToolchainUnavailable, match="package.json not found"):
+    with pytest.raises(ts_bridge.ToolchainUnavailable, match=r"package\.json not found"):
         make_runtime(repo, FakeAnalyzers(), toolchain_available=False).get_jsx_usage("W", repo / "frontend")
 
 

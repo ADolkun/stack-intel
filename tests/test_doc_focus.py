@@ -176,7 +176,7 @@ LOADS = [
 ]
 
 
-@pytest.mark.parametrize(("doc", "line", "holds", "routes", "symbols"), LOADS, ids=lambda value: str(value))
+@pytest.mark.parametrize(("doc", "line", "holds", "routes", "symbols"), LOADS, ids=str)
 def test_a_line_loads_the_routes_and_the_symbols_only_when_a_reference_on_it_reads_them(
     corpus: Checkout, doc: str, line: int, holds: str, routes: bool, symbols: bool
 ) -> None:
@@ -242,7 +242,7 @@ READS = [
 ]
 
 
-@pytest.mark.parametrize(("doc", "line", "table"), READS, ids=lambda value: str(value))
+@pytest.mark.parametrize(("doc", "line", "table"), READS, ids=str)
 def test_a_reference_that_reads_a_table_the_report_was_not_given_fails_the_report(
     corpus: Checkout, monkeypatch: pytest.MonkeyPatch, doc: str, line: int, table: str | None
 ) -> None:

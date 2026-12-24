@@ -1912,11 +1912,11 @@ class PySources:
     def readings(self, dotted: str) -> Iterator[str]:
         yield dotted
 
-    def full_names(self, module: str) -> Iterator[str]:
+    def full_names(self, module: str) -> Iterator[str]:  # noqa: ARG002 -- ModuleHost's signature
         """None: Python imports a module under another dotted name as another module object."""
         return iter(())
 
-    def opaque_spellers(self, word: str) -> list[str]:
+    def opaque_spellers(self, word: str) -> list[str]:  # noqa: ARG002 -- ModuleHost's signature
         """None: a file that does not parse is no module, and an oversized one is reported on its own."""
         return []
 

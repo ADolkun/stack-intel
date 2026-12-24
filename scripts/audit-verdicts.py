@@ -366,7 +366,7 @@ def audit_repo(entry: CorpusEntry, sides: Sequence[Side], work: Path, default_co
             raise AuditError(f"the check changed files of the clone: {', '.join(changed[:10])}")
     except AuditError as exc:
         result.error = str(exc)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- one repository's failure is its result; the others still run
         result.error = "".join(traceback.format_exception(exc)).strip()
     return result
 
@@ -502,7 +502,7 @@ def report(results: Sequence[RepoResult], sides: Sequence[Side], seconds: float)
 def main(argv: Sequence[str] | None = None) -> int:
     try:
         return _audit(argv)
-    except Exception:
+    except Exception:  # noqa: BLE001 -- exit 2, not the 1 an uncaught exception gives
         traceback.print_exc()
         return 2
 

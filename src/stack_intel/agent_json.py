@@ -614,11 +614,13 @@ def _project_tokens(command: str, *, argument: bool) -> list[tuple[str, str | No
             found.setdefault(token, reason)
             continue
         if token in made and made[token] <= start:
-            reason = "the command makes it before it runs"
+            why = "the command makes it before it runs"
         elif token in guarded:
-            reason = "the command tests that it exists first"
+            why = "the command tests that it exists first"
+        else:
+            why = reason
         if found.get(token, _COMMENT) in (_COMMENT, None):
-            found[token] = reason
+            found[token] = why
     return list(found.items())
 
 
