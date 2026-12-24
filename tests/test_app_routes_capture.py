@@ -79,6 +79,16 @@ class AppHost:
         for extra in self.routers:
             app.include_router(extra)
         return app
+
+
+def logged(function):
+    from functools import wraps
+
+    @wraps(function)
+    def wrapper(*args, **kwargs):
+        return function(*args, **kwargs)
+
+    return wrapper
 """
 
 API = """\
@@ -439,6 +449,8 @@ import operator
 import fakehost
 from starlette.routing import Route
 
+from pkg.wrapping import logged
+
 
 def page(q: str = "", limit: int = 1):
     return q
@@ -463,9 +475,23 @@ class Report:
         return 1
 
 
+class Logged:
+    @logged
+    def __call__(self):
+        return 1
+
+
+class LoggedByInstalled:
+    @fakehost.logged
+    def __call__(self):
+        return 1
+
+
 def add(app):
     app.add_api_route("/object", Answer())
     app.add_api_route("/inherited", Inherited())
+    app.add_api_route("/wrapped-call", Logged())
+    app.add_api_route("/wrapped-call-installed", LoggedByInstalled())
     app.add_api_route("/partial", functools.partial(page, q="x"))
     app.add_api_route("/nested", functools.partial(functools.partial(page, q="x"), limit=2))
     app.add_api_route("/partial-object", functools.partial(Answer()))
@@ -477,6 +503,18 @@ def add(app):
     app.add_api_route("/c-object", operator.itemgetter("a"))
     app.router.routes.append(Route("/plain-object", Answer(), methods=["GET"]))
     app.router.routes.append(Route("/plain-partial", functools.partial(page), methods=["GET"]))
+"""
+
+WRAPPING = """\
+import functools
+
+
+def logged(function):
+    @functools.wraps(function)
+    def wrapper(*args, **kwargs):
+        return function(*args, **kwargs)
+
+    return wrapper
 """
 
 ODD_SERVER = """\
@@ -496,6 +534,8 @@ def create_app():
 ODD_ROUTES = [
     ("/object", "Answer", "pkg.odd:Answer.__call__", "def __call__"),
     ("/inherited", "Inherited", "pkg.odd:Answer.__call__", "def __call__"),
+    ("/wrapped-call", "Logged", "pkg.odd:Logged.__call__", "def __call__"),
+    ("/wrapped-call-installed", "LoggedByInstalled", "pkg.odd:LoggedByInstalled.__call__", "def __call__"),
     ("/partial", "page", "pkg.odd:page", "def page("),
     ("/nested", "page", "pkg.odd:page", "def page("),
     ("/partial-object", "Answer", "pkg.odd:Answer.__call__", "def __call__"),
@@ -512,6 +552,7 @@ ODD_ROUTES = [
 
 def test_an_endpoint_with_no_name_of_its_own_is_captured_by_what_it_runs(repo: Path) -> None:
     write(repo, "backend/pkg/odd.py", ODD_ENDPOINTS)
+    write(repo, "backend/pkg/wrapping.py", WRAPPING)
     write(repo, "backend/pkg/server.py", ODD_SERVER)
     test_verify.git(repo, "add", "-A")
     capture_and_commit(repo)

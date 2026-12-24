@@ -88,6 +88,10 @@ faulthandler_timeout = 300
 line-length = 120
 target-version = "py314"
 
+# Run by the analyzed app's interpreter, which may be older than the tool's: FastAPI ran on 3.10 up to 0.162.
+[tool.ruff.per-file-target-version]
+"src/stack_intel/oracles/fastapi_oracle.py" = "py310"
+
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "B", "UP", "PLE"]
 
