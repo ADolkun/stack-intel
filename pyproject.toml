@@ -111,26 +111,28 @@ ignore = [
     "EM101", "EM102", "TRY003",  # An error carries its message at the raise site.
     "RUF001", "RUF002", "RUF003",  # Text in other scripts is data.
     "S603",  # Subprocess calls pass an argv list; S602 and S604 still refuse shell=True.
-    "TC001", "TC002", "TC003",  # Annotations are read at run time, so imports stay real.
+    # An import a type alone needs may sit inside `TYPE_CHECKING` or not: only the hints of the classes `fact_store`
+    # stores and of the functions in `TOOLS` are read at run time, and what those name stays a real import.
+    "TC001", "TC002", "TC003",
     # Dropped from the shared set: none is about what the code does.
     "D205", "D401", "FURB157", "PLR2004", "SIM905",
+    "N818",  # An exception's name is public: a user catches it by that name.
     # Limits on size hold on new lines only: splitting an old function changes its logic.
     "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917",
     # Not met by the old code yet; the strict run (.standards/new_lines.py) checks them on new lines.
-    "A002", "D301", "D400", "D403", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003", "N802", "N806", "N818", "PERF203",
-    "PERF401", "PLC0206", "PLC0415", "PLR1714", "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105",
-    "PTH108", "PTH109", "PTH113", "PTH114", "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123",
-    "PTH208", "PTH211", "PYI034", "RET504", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000",
-    "T201",
+    "A002", "D301", "D400", "D403", "EXE001", "FBT001", "FBT002", "FBT003", "N802", "N806", "PERF401", "PLC0206",
+    "PLC0415", "PLR1714", "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108", "PTH109",
+    "PTH113", "PTH114", "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123", "PTH208", "PTH211",
+    "PYI034", "RET504", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000", "T201",
 ]
 # The rules that only the strict run checks (.standards/new_lines.py): without this, RUF100 calls a `noqa` for one of
 # them unused.
 external = [
-    "C90", "PLR09", "A002", "D301", "D400", "D403", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003", "N802", "N806",
-    "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714", "PT011", "PT018", "PTH100", "PTH101", "PTH103",
-    "PTH104", "PTH105", "PTH108", "PTH109", "PTH113", "PTH114", "PTH115", "PTH116", "PTH117", "PTH118", "PTH120",
-    "PTH121", "PTH123", "PTH208", "PTH211", "PYI034", "RET504", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117",
-    "SLF001", "SLOT000", "T201",
+    "C90", "PLR09",
+    "A002", "D301", "D400", "D403", "EXE001", "FBT001", "FBT002", "FBT003", "N802", "N806", "PERF401", "PLC0206",
+    "PLC0415", "PLR1714", "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108", "PTH109",
+    "PTH113", "PTH114", "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123", "PTH208", "PTH211",
+    "PYI034", "RET504", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000", "T201",
 ]
 
 [tool.ruff.lint.per-file-ignores]
