@@ -69,7 +69,7 @@ from stack_intel.doc_commands import (
 )
 from stack_intel.doc_context import other_repository, relatively_imported, removal_cue, span_doubt
 from stack_intel.doc_history import history_context, is_adr
-from stack_intel.doc_report import Reference, RouteRow, SymbolRow
+from stack_intel.doc_report import Reference, RouteRow
 from stack_intel.doc_rules import (
     BROKEN_STATUSES,
     CATCH,
@@ -161,6 +161,7 @@ from stack_intel.package_manifest import Workspaces
 from stack_intel.platform_names import JS_GLOBALS, NODE_MODULES, OPEN_NAMESPACES
 from stack_intel.problems import gap_text, hidden_under
 from stack_intel.repo_files import RepoFiles, Unfollowed
+from stack_intel.symbol_row import SymbolRow
 from stack_intel.task_tasks import TASK_LOWER_NAMES, TaskProject, TaskReader
 from stack_intel.task_tasks import Unsettled as TaskUnsettled
 from stack_intel.tracked_ignores import TrackedIgnores

@@ -94,8 +94,8 @@ from stack_intel.ts_bridge import HelperError, ToolchainProblem, frontend_not_fo
 from stack_intel.ts_facts import FactsCache, FileFacts, ToolchainUnavailable, TsDecl, facts_problems
 
 if TYPE_CHECKING:
-    from stack_intel.doc_report import SymbolRow
     from stack_intel.doc_universe import PlainWords
+    from stack_intel.symbol_row import SymbolRow
 
 Language = Literal["python", "typescript"]
 SymbolKind = Literal[

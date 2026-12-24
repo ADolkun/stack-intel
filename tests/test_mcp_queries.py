@@ -29,7 +29,7 @@ from mcp_fixtures import (
 )
 
 from stack_intel import doc_presenters, doc_queries, problems, queries
-from stack_intel.doc_report import SymbolRow
+from stack_intel.symbol_row import SymbolRow
 
 GET_DB = "service_backend.core.database:get_db"
 PERM = "service_backend.core.auth:require_any_permission"

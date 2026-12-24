@@ -18,6 +18,7 @@ from stack_intel.doc_rules import BROKEN_STATUSES, NO_BINDINGS, DocRefsConfig, b
 from stack_intel.markdown_facts import Heading
 from stack_intel.problems import Problem, partition
 from stack_intel.result_types import library_text
+from stack_intel.symbol_row import SymbolRow
 
 # ── Results ──────────────────────────────────────────────────────────────
 
@@ -125,21 +126,6 @@ class RouteRow:
         whose catch-all follows a configured prefix is found with
         ``is_root_catch_all(segments, prefixes)``."""
         return is_root_catch_all(self.segments)
-
-
-@dataclass(frozen=True)
-class SymbolRow:
-    name: str
-    kind: str
-    container: str | None
-    file: str
-    line: int
-    language: str
-    scope: str = "module"
-
-    @property
-    def location(self) -> str:
-        return f"{self.file}:{self.line}"
 
 
 NO_BODIES: Mapping[tuple[str, str, tuple[str, ...], int], str | Unavailable] = MappingProxyType({})

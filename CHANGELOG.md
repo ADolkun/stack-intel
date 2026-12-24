@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 Releases up to 0.2.3 were published as `code-intel`, installed from git; the names below are the ones each release used.
 
+## Unreleased
+
+- `pydantic` is now a declared dependency (`>=2.12.0`, the floor `mcp` already asks for): the server imports it, and it arrived only through `mcp`.
+
 ## 0.3.0rc10 - 2026-12-23
 
 0.3.0rc10 follows 0.3.0rc9. The route tools (`dump routes`, the MCP route tools) now aim to give a row only for a request the code really makes, and a diagnostic where they cannot tell. `requires-python` stays `>=3.14`, the capture schema (`app_routes.SCHEMA`) is unchanged and no file moved.

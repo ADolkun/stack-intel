@@ -14,7 +14,7 @@ from pathlib import Path
 from stack_intel import agent_skills
 from stack_intel.agent_files import AGENTS_DIR, COMMANDS_DIR, COPILOT_AGENTS_DIR, PROMPTS_DIR, PROMPTS_SUFFIX
 from stack_intel.agent_frontmatter import parse_frontmatter, read_text
-from stack_intel.doc_report import SymbolRow
+from stack_intel.symbol_row import SymbolRow
 
 
 @dataclass(frozen=True)

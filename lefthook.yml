@@ -24,11 +24,17 @@ check:
     # The file an analyzed app's interpreter runs: no library name newer than its oldest Python.
     - name: oracle-types
       run: uv run --locked pyrefly check --min-severity warn --python-version 3.10 src/stack_intel/oracles/fastapi_oracle.py
+    - name: imports
+      run: uv run --locked lint-imports --no-cache
+    - name: dependencies
+      run: uv run --locked deptry .
     - name: lock
       run: uv lock --check
-    # A test by form, and in this list so that a suppression is refused before a push, not only in CI.
-    - name: suppressions
-      run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE uv run --locked pytest -q -p no:cacheprovider tests/test_suppressions.py
+    # Rules only a test can check, in this list so that they are refused before a push and not only in CI.
+    - name: rule-tests
+      run: >-
+        env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE uv run --locked pytest -q -p no:cacheprovider
+        tests/test_suppressions.py tests/test_server_start.py
     - name: docs
       run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE uv run --locked stack-intel doc-check
     # An empty list fails too: this repository has JavaScript, so none means git could not list it.
