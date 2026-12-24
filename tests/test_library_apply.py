@@ -1,6 +1,7 @@
 """The library capture applied by the analysis: library routers in the router graph,
 library dependencies in the resolver, the staleness rules, and the oracle cases that
-compare the result with the running app."""
+compare the result with the running app.
+"""
 
 from __future__ import annotations
 
@@ -133,7 +134,8 @@ def test_the_library_routers_are_router_nodes_with_the_include_as_their_place(ca
 
 def test_no_unresolved_include_is_reported_for_a_captured_router_and_the_mixed_one_stays(captured: Path) -> None:
     messages = limitations(di_of(captured), "unresolved_include")
-    assert len(messages) == 1 and "make_mixed_router" in messages[0]
+    assert len(messages) == 1
+    assert "make_mixed_router" in messages[0]
     assert "(the capture could not fill it; stack-intel capture prints why)" in messages[0]
     assert "run stack-intel capture" not in messages[0]
 
@@ -181,7 +183,8 @@ def test_without_the_file_every_gap_names_the_missing_capture(repo: Path) -> Non
     assert len(messages) == 4
     assert all("(not in .stack-intel/library-capture.json; run stack-intel capture)" in m for m in messages)
     unresolved = limitations(di, "unresolved_dependency")
-    assert unresolved and all("run stack-intel capture" in m for m in unresolved)
+    assert unresolved
+    assert all("run stack-intel capture" in m for m in unresolved)
     assert limitations(di, "library_capture_stale") == []
 
 
@@ -225,7 +228,8 @@ def test_include_sites_number_equal_router_texts_in_source_order() -> None:
     call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and n.lineno == 3 and n.args)
     assert isinstance(call, ast.Call)
     site = library_capture.include_site_of(tree, call)
-    assert site is not None and (site.line, site.occurrence) == (3, 2)
+    assert site is not None
+    assert (site.line, site.occurrence) == (3, 2)
 
 
 # ── The dependency resolver ──────────────────────────────────────────────
@@ -248,7 +252,9 @@ def test_a_captured_binding_keeps_its_id_and_gets_the_runtime_id_and_the_capture
 def test_a_library_callable_named_in_the_package_becomes_a_library_target(captured: Path) -> None:
     di = di_of(captured)
     settings = di["dependency_functions"]["extlib:Settings"]
-    assert settings["kind"] == "library" and settings["file"] is None and settings["line"] is None
+    assert settings["kind"] == "library"
+    assert settings["file"] is None
+    assert settings["line"] is None
     assert settings["library"]["file"] == "extlib/__init__.py"
     assert settings["sub_deps"] == ["extlib:audit"]
     assert limitations(di, "unresolved_dependency") == []
@@ -265,7 +271,8 @@ def test_a_callable_of_the_package_in_a_captured_tree_is_read_from_source(repo: 
     assert run_capture(repo)[0] == 0
     di = di_of(repo)
     manager = di["dependency_functions"]["pkg.deps:get_manager"]
-    assert manager["kind"] == "function" and manager["sub_deps"] == ["pkg.deps:get_session"]
+    assert manager["kind"] == "function"
+    assert manager["sub_deps"] == ["pkg.deps:get_session"]
     assert "pkg.deps:get_session" in route(di, "GET", "/users/me")["all_deps"]
     assert route(di, "GET", "/users/me")["all_deps"].count("pkg.deps:get_session") == 1
 
@@ -280,7 +287,8 @@ def test_two_captured_subtrees_for_one_library_id_that_differ_are_reported_once(
 
     edit_capture(captured, change)
     shared = limitations(di_of(captured), "shared_dependency_id")
-    assert len(shared) == 1 and "extlib:Settings" in shared[0]
+    assert len(shared) == 1
+    assert "extlib:Settings" in shared[0]
 
 
 # ── Staleness ────────────────────────────────────────────────────────────
@@ -346,7 +354,8 @@ def test_an_include_entry_that_names_a_callable_the_package_lacks_is_not_applied
     assert "it names pkg.deps:get_manager, which the analysis cannot find in the package" in message
     assert not [r for r in di["routes"] if r["path"].startswith("/users")]
     gap = [m for m in limitations(di, "unresolved_include") if "users.get_router" in m]
-    assert gap and "run stack-intel capture" not in gap[0]
+    assert gap
+    assert "run stack-intel capture" not in gap[0]
 
 
 def test_a_dependency_entry_naming_a_callable_the_package_lacks_is_not_applied(captured: Path) -> None:
@@ -370,9 +379,12 @@ def test_a_binding_rebound_to_another_expression_is_not_applied_and_is_reported_
     di = di_of(captured)
     [message] = [m for m in limitations(di, "library_capture_stale") if "dependency pkg.main:current" in m]
     assert "is not applied" in message
-    assert "users.current(active=True)" in message and "users.current(active=False)" in message
+    assert "users.current(active=True)" in message
+    assert "users.current(active=False)" in message
     entry = di["dependency_functions"]["pkg.main:current"]
-    assert entry["kind"] == "external" and "runtime_id" not in entry and entry["sub_deps"] == []
+    assert entry["kind"] == "external"
+    assert "runtime_id" not in entry
+    assert entry["sub_deps"] == []
     assert any("Depends(current)" in m and "not in" not in m for m in limitations(di, "unresolved_dependency"))
 
 
@@ -410,7 +422,8 @@ def test_a_malformed_file_is_a_parse_failed_diagnostic_on_the_file(captured: Pat
         "read library capture",
         CAPTURE_FILE,
     )
-    assert "is 2; this stack-intel reads format 1" in found["message"] and "run stack-intel capture" in found["message"]
+    assert "is 2; this stack-intel reads format 1" in found["message"]
+    assert "run stack-intel capture" in found["message"]
     assert di["complete"] is False
 
 
@@ -422,24 +435,29 @@ def test_a_route_located_in_a_distribution_the_capture_does_not_list_is_a_parse_
 
     edit_capture(captured, change)
     [found] = di_of(captured)["diagnostics"]
-    assert found["kind"] == "parse_failed" and "no version for 'extlib-userz'" in found["message"]
+    assert found["kind"] == "parse_failed"
+    assert "no version for 'extlib-userz'" in found["message"]
 
 
 def test_a_file_that_is_not_json_is_a_parse_failed_diagnostic(captured: Path) -> None:
     (captured / CAPTURE_FILE).write_text("{", encoding="utf-8")
     [found] = di_of(captured)["diagnostics"]
-    assert found["kind"] == "parse_failed" and "not valid JSON" in found["message"]
+    assert found["kind"] == "parse_failed"
+    assert "not valid JSON" in found["message"]
 
 
 def test_the_view_reads_what_static_checks_can_and_applies_nothing_it_cannot(captured: Path) -> None:
     config = config_of(captured).require_backend()
     view = library_view.read(captured, CAPTURE_FILE, app=config.app, lock=config.lock)
-    assert view.capture is not None and view.problems == ()
+    assert view.capture is not None
+    assert view.problems == ()
     assert view.include("backend/pkg/main.py", "extlib.make_status_router()", 1) is not None
     assert view.include("backend/pkg/main.py", "extlib.make_status_router()", 2) is None
-    assert view.binding("pkg.main:current") is not None and view.external("extlib.signed") is not None
+    assert view.binding("pkg.main:current") is not None
+    assert view.external("extlib.signed") is not None
     missing = library_view.read(captured, "nowhere.json", app=config.app, lock=config.lock)
-    assert missing.capture is None and missing.problems == ()
+    assert missing.capture is None
+    assert missing.problems == ()
     assert missing.include("backend/pkg/main.py", "extlib.make_status_router()", 1) is None
 
 
@@ -489,7 +507,8 @@ def test_a_library_case_agrees_with_the_running_app_on_every_route(repo: Path, c
     assert "not captured" not in err
     assert differences(repo) == {name: [] for name in fastapi_oracle.CLASSES}
     di = di_of(repo)
-    assert limitations(di, "unresolved_include") == [] and limitations(di, "unresolved_dependency") == []
+    assert limitations(di, "unresolved_include") == []
+    assert limitations(di, "unresolved_dependency") == []
     assert limitations(di, "library_capture_stale") == []
 
 
@@ -499,7 +518,8 @@ def test_a_router_the_capture_cannot_fill_stays_a_gap_that_explains_only_its_ins
 ) -> None:
     write_case(repo, GAPS[case_id])
     code, _, err = run_capture(repo)
-    assert code == 0 and "not captured" in err
+    assert code == 0
+    assert "not captured" in err
     di = di_of(repo)
     assert len(limitations(di, "unresolved_include")) == 1
     found = {c.difference.text: c.reason for c in runtime_check.classify(runtime_of(repo), di)}
@@ -526,7 +546,8 @@ def test_runtime_rows_attribute_installed_handlers_to_their_distribution(capture
 def test_the_capture_is_unchanged_by_applying_it_and_check_still_passes(captured: Path) -> None:
     di_of(captured)
     code, out, _ = run_capture(captured, "--check")
-    assert code == 0 and "is up to date" in out
+    assert code == 0
+    assert "is up to date" in out
 
 
 # ── verify ───────────────────────────────────────────────────────────────
@@ -641,7 +662,9 @@ def test_status_reports_the_capture_file_what_was_applied_and_why_it_is_stale(ve
     assert block is not None
     assert (block["file"], block["present"], block["app"]) == (CAPTURE_FILE, True, "pkg.main:app")
     assert block["entries"] == {"includes": 3, "routes": 5, "dependencies": 3}
-    assert block["applied"] is None and block["problems"] == [] and block["stale"] == []
+    assert block["applied"] is None
+    assert block["problems"] == []
+    assert block["stale"] == []
     assert set(block["distributions"]) == {"extlib", "fastapi"}
     runtime.get_di()
     applied = runtime.status().library_capture
@@ -655,7 +678,8 @@ def test_status_lists_the_stale_findings_of_the_loaded_analysis(verified: Path) 
     runtime.get_di()
     block = runtime.status().library_capture
     assert block is not None
-    assert len(block["stale"]) == 1 and "locks 1.2.4" in block["stale"][0]
+    assert len(block["stale"]) == 1
+    assert "locks 1.2.4" in block["stale"][0]
 
 
 def test_status_has_no_capture_block_without_the_table(verified: Path) -> None:
@@ -672,7 +696,8 @@ def fixes(di: Any) -> list[str | None]:
 
 def test_an_unresolved_include_names_the_capture_as_its_fix_until_the_capture_has_tried_it(repo: Path) -> None:
     before = fixes(di_of(repo))
-    assert before and set(before) == {library_view.FIX}
+    assert before
+    assert set(before) == {library_view.FIX}
     code, _, err = run_capture(repo)
     assert code == 0, err
     assert fixes(di_of(repo)) == [None], "the capture could not fill the mixed router, so capturing again does not help"

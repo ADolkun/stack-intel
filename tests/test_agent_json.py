@@ -178,7 +178,8 @@ def test_the_servers_under_vscode_servers_in_an_mcp_json_get_only_the_rules_ever
     tmp_path: Path,
 ) -> None:
     """Claude Code loads none of them, so its own rule for a typeless url ("reads it as a stdio server and
-    skips it") would describe a reading that does not happen."""
+    skips it") would describe a reading that does not happen.
+    """
     write(
         tmp_path / ".mcp.json",
         '{\n  "servers": {\n    "a": {"command": "x", "args": "run"},\n    "b": {"url": "https://example.com/mcp"},\n'
@@ -350,7 +351,8 @@ def test_a_copilot_mcp_json_beside_an_mcp_json_is_one_finding_that_copilot_ignor
     tmp_path: Path, text: str
 ) -> None:
     """Copilot CLI 1.0.129 reads ``.mcp.json``, else ``.github/mcp.json``, per directory: with both at the
-    root it lists only the servers of ``.mcp.json``, so no rule about this file's content applies."""
+    root it lists only the servers of ``.mcp.json``, so no rule about this file's content applies.
+    """
     write(tmp_path / ".mcp.json", CLAUDE_OK)
     write(tmp_path / ".github/mcp.json", text)
     assert lines(tmp_path) == [IGNORED]
@@ -370,7 +372,8 @@ def test_a_copilot_mcp_json_beside_an_mcp_json_is_one_finding_that_copilot_ignor
 )
 def test_any_mcp_json_hides_the_copilot_mcp_json(tmp_path: Path, claude: str, claude_findings: list[str]) -> None:
     """Copilot CLI 1.0.129 skips a blank, malformed or ``servers``-keyed ``.mcp.json`` with a warning and
-    still ignores ``.github/mcp.json``: the file's existence decides."""
+    still ignores ``.github/mcp.json``: the file's existence decides.
+    """
     write(tmp_path / ".mcp.json", claude)
     write(tmp_path / ".github/mcp.json", '{"mcpServers": {"a": {"command": "uv"}}}')
     assert lines(tmp_path) == [IGNORED, *claude_findings]
@@ -390,14 +393,17 @@ def test_a_copilot_mcp_json_alone_still_gets_its_copilot_findings(tmp_path: Path
 def test_an_mcp_json_alone_still_gets_its_findings(tmp_path: Path) -> None:
     write(tmp_path / ".mcp.json", '{"mcpServers": {"a": {"url": "https://example.com/mcp"}}}')
     assert lines(tmp_path) == [
-        ".mcp.json:1: MCP server 'a' has a url but no type; Claude Code reads it as a stdio server and skips it"
-        ' (add "type": "http")'
+        (
+            ".mcp.json:1: MCP server 'a' has a url but no type; Claude Code reads it as a stdio server and skips it"
+            ' (add "type": "http")'
+        )
     ]
 
 
 def test_an_mcp_json_in_a_subdirectory_does_not_hide_the_root_copilot_mcp_json(tmp_path: Path) -> None:
     """Copilot CLI looks per directory: started in ``sub/`` it loads ``sub/.mcp.json`` and the root's
-    ``.github/mcp.json`` both."""
+    ``.github/mcp.json`` both.
+    """
     write(tmp_path / "sub/.mcp.json", CLAUDE_OK)
     write(tmp_path / ".github/mcp.json", '{"servers": {"a": {"command": "uv"}}}')
     assert lines(tmp_path) == [f".github/mcp.json:1: Copilot CLI loads {VSCODE_KEYED}"]
@@ -426,7 +432,8 @@ def test_a_git_ignored_mcp_json_does_not_hide_the_copilot_mcp_json(
 def test_an_mcp_json_linked_with_the_copilot_mcp_json_does_not_hide_it(tmp_path: Path, link: str, target: str) -> None:
     """Copilot CLI 1.0.129 loads the one content through ``.mcp.json`` either way: deleting the
     ``.github/mcp.json`` side would break the link or the servers, so the Copilot CLI rules apply as for
-    the file alone."""
+    the file alone.
+    """
     real = ".mcp.json" if link == ".github/mcp.json" else ".github/mcp.json"
     write(tmp_path / real, '{"servers": {"a": {"command": "uv"}}}')
     (tmp_path / link).parent.mkdir(parents=True, exist_ok=True)
@@ -442,7 +449,8 @@ def test_an_mcp_json_link_to_no_file_in_the_checkout_does_not_hide_the_copilot_m
     tmp_path: Path, target: str
 ) -> None:
     """Copilot CLI 1.0.129 reads ``.github/mcp.json`` beside a dangling ``.mcp.json``, and a clone lacks a
-    target outside the checkout."""
+    target outside the checkout.
+    """
     root = tmp_path / "repo"
     write(tmp_path / "outside.json", CLAUDE_OK)
     write(root / ".github/mcp.json", '{"servers": {"a": {"command": "uv"}}}')

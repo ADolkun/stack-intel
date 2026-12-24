@@ -1,6 +1,7 @@
 """Shell command lines read as words, shared by the run references of ``app_runs`` and the Dockerfile stages
 of ``docker_stages``: splitting a line into words and simple commands, the words that may change the shell's
-directory, and repository paths joined from a directory."""
+directory, and repository paths joined from a directory.
+"""
 
 from __future__ import annotations
 
@@ -23,7 +24,8 @@ _OPERATOR = re.compile(r"&&|\|\||;;|&>>?|[<>]+&?|[();|&]")
 
 def repo_join(base: str | None, rel: str) -> str | None:
     """``rel`` under the repository directory ``base``; None for an absolute path, a variable or one above
-    the repository."""
+    the repository.
+    """
     if base is None or not rel or rel.startswith("/") or "$" in rel or "~" in rel or "*" in rel:
         return None
     joined = posixpath.normpath(posixpath.join(base, rel)) if base else posixpath.normpath(rel)
@@ -60,7 +62,8 @@ def command_items(tokens: Sequence[str]) -> list[list[str] | str]:
 
 def changes_directory(words: Sequence[str]) -> bool:
     """Whether a simple command may change the shell's directory: ``cd``, ``pushd``, ``popd``, ``builtin cd``,
-    ``eval``, or a ``source`` or ``.`` of anything but a virtualenv's ``bin/activate``."""
+    ``eval``, or a ``source`` or ``.`` of anything but a virtualenv's ``bin/activate``.
+    """
     head = words[0] if words else ""
     if head in ("cd", "pushd", "popd", "eval") or (head in ("builtin", "command") and words[1:2] == ["cd"]):
         return True
@@ -94,7 +97,8 @@ def option_table(flags: str, valued: str) -> dict[str, int]:
 
 def read_options(words: Sequence[str], at: int, table: dict[str, int], *, ends: bool = False) -> tuple[int, str | None]:
     """Where the options from ``words[at]`` on end, reading each with ``table``, and the first option it does
-    not hold (None when every one is held). With ``ends``, a ``--`` ends them."""
+    not hold (None when every one is held). With ``ends``, a ``--`` ends them.
+    """
     while at < len(words) and words[at].startswith("-"):
         if ends and words[at] == "--":
             return at + 1, None

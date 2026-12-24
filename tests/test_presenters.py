@@ -101,7 +101,8 @@ _UNCONFIRMED = [{"file": "src/stack_intel/queries.py", "reason": "modified withi
 @pytest.mark.parametrize("body", [presenters.Body("BODY", {}), presenters.error_body("invalid_root", "BODY", root="x")])
 def test_envelope_reports_unconfirmed_code_as_unknown_not_stale(body: presenters.Body) -> None:
     """A file that cannot be compared is an explicit uncertainty naming the
-    file and why, never the stale warning."""
+    file and why, never the stale warning.
+    """
     text = presenters.envelope(body, "text", stale=False, unconfirmed=_UNCONFIRMED)
     assert text == (
         "⚠ Cannot confirm that the analyzer code this server loaded matches the files on disk; restart the "
@@ -163,7 +164,7 @@ def test_incomplete_banner_groups_diagnostics_by_step() -> None:
     ],
 )
 def test_error_body_shape_per_code(code: str, fields: dict) -> None:
-    body = presenters.error_body(cast(Any, code), "what failed", **fields)
+    body = presenters.error_body(cast("Any", code), "what failed", **fields)
     assert body.text == "what failed"
     assert body.payload == {"schema_version": 3, "error": code, "message": "what failed", **fields}
     text = presenters.envelope(body, "text", stale=True)
@@ -175,7 +176,7 @@ def test_error_body_shape_per_code(code: str, fields: dict) -> None:
 
 def test_error_body_rejects_unknown_codes_and_fields() -> None:
     with pytest.raises(ValueError, match="bogus"):
-        presenters.error_body(cast(Any, "bogus"), "m")
+        presenters.error_body(cast("Any", "bogus"), "m")
     with pytest.raises(ValueError, match="unexpected fields"):
         presenters.error_body("invalid_root", "m", root="x", extra=1)
     with pytest.raises(ValueError, match="missing fields"):
@@ -453,20 +454,20 @@ def test_symbol_text_reports_a_missing_frontend() -> None:
 
 
 def _snapshot(**overrides) -> StatusSnapshot:
-    base = dict(
-        repo_root="/repo",
-        tool_dir="/repo/src/stack_intel",
-        git_sha="abc",
-        complete=None,
-        code_stale=False,
-        python="3.14.3",
-        executable="/py",
-        runtime_compatible=True,
-        python_running="3.14",
-        python_required="3.14",
-        diagnostics=[],
-        limitations=[],
-        analyzers={
+    base = {
+        "repo_root": "/repo",
+        "tool_dir": "/repo/src/stack_intel",
+        "git_sha": "abc",
+        "complete": None,
+        "code_stale": False,
+        "python": "3.14.3",
+        "executable": "/py",
+        "runtime_compatible": True,
+        "python_running": "3.14",
+        "python_required": "3.14",
+        "diagnostics": list[dict[str, str]](),
+        "limitations": list[dict[str, str]](),
+        "analyzers": {
             "di_map": {
                 "state": "not_run",
                 "last_step": None,
@@ -482,12 +483,12 @@ def _snapshot(**overrides) -> StatusSnapshot:
                 "last_error": None,
             },
         },
-        cache={
+        "cache": {
             "backend_model": {"loaded": False},
             "di": {"loaded": False, "fresh": False},
             "routes": {"loaded": False, "fresh": False},
         },
-        toolchain={
+        "toolchain": {
             "state": "ok",
             "runtime": {"kind": "node", "path": "/usr/bin/node", "version": "24.21.0", "source": "path"},
             "typescript": {
@@ -502,8 +503,8 @@ def _snapshot(**overrides) -> StatusSnapshot:
             "warnings": [],
             "facts_cache": None,
         },
-        counts=None,
-    )
+        "counts": None,
+    }
     base.update(overrides)
     return StatusSnapshot(**base)
 
@@ -672,7 +673,8 @@ def test_no_match_text_names_only_the_arguments_given() -> None:
 
 def test_route_summary_marks_counts_a_frontend_gap_cannot_confirm() -> None:
     """Truncated URL variants keep the result complete, so coverage is a number,
-    but a missed caller could only raise it."""
+    but a missed caller could only raise it.
+    """
     gaps = [
         {"kind": "url_variants_truncated", "file": f"frontend/lib/f{i}.ts", "line": 1, "message": "m"} for i in range(7)
     ]
@@ -709,7 +711,8 @@ def test_route_summary_marks_counts_a_frontend_gap_cannot_confirm() -> None:
 
 def test_route_summary_bounds_nothing_a_missing_backend_route_can_move() -> None:
     """A route the analysis missed is in no figure: it adds to the routes and
-    may be backend-only, and joins the coverage denominator matched or not."""
+    may be backend-only, and joins the coverage denominator matched or not.
+    """
     gap = {"kind": "unsupported_route_registration", "file": "backend/m.py", "line": 9, "message": "m"}
     data = routes_result(
         [pair("/a", "a", "fa")],
@@ -851,7 +854,8 @@ def test_doc_refs_doc_text_has_links_references_and_inbound_blocks(doc_report) -
     ]
     assert "  docs/a.md:9  link  nope.md  missing (docs/nope.md does not exist)" not in lines, "limited to 1"
     assert any(line.startswith("  … 2 more links; pass limit=3 (or null) to see all") for line in lines)
-    assert "References (9):" in lines and "Linked from (3):" in lines
+    assert "References (9):" in lines
+    assert "Linked from (3):" in lines
     assert lines[-1].startswith("  … 2 more links; pass limit=3 (or null) to see all")
     assert lines[-2] == "  docs/README.md:3"
     plan = _doc_refs(doc_report, doc="docs/plans/p.md").text
@@ -892,7 +896,9 @@ def test_doc_refs_payload_keys_are_the_same_for_every_query_kind(doc_report) -> 
         "defined_in",
         "ambiguous",
     }
-    assert doc["omitted"] == 0 and route["omitted"] == 0 and symbol["omitted"] == 0
+    assert doc["omitted"] == 0
+    assert route["omitted"] == 0
+    assert symbol["omitted"] == 0
     limited = _doc_refs(doc_report, limit=1, doc="docs/a.md").payload
     assert (limited["link_omitted"], limited["reference_omitted"], limited["inbound_omitted"]) == (2, 8, 2)
     assert limited["omitted"] == 12
@@ -900,7 +906,8 @@ def test_doc_refs_payload_keys_are_the_same_for_every_query_kind(doc_report) -> 
 
 def test_a_doc_reply_points_its_limitations_at_the_json_only(tmp_path: Path) -> None:
     """The docs check's own limitations are not in status, so a doc
-    reply does not send the reader there; other replies still do."""
+    reply does not send the reader there; other replies still do.
+    """
     report = doc_lookup_report(tmp_path / "repo", route_limitations=[limitation()])
     result = doc_queries.doc_refs_lookup(report, route="/items/{id}/checkout", limit=None)
     many = [
@@ -958,7 +965,8 @@ def test_the_route_summary_counts_library_routes_apart_and_only_when_there_are_s
         queries.route_match(data, path=None, handler=None, frontend_func=None, match="exact", limit=None)
     ).text
     assert "  Library routes:  1 (1 matched)" in text
-    assert "  Backend routes:  1" in text and "  Coverage:        100.0%" in text
+    assert "  Backend routes:  1" in text
+    assert "  Coverage:        100.0%" in text
     plain = presenters.route_match(
         queries.route_match(
             routes_result([pair("/a", "a", "fa")]),
@@ -1077,7 +1085,8 @@ def test_status_text_names_the_library_capture_its_applied_counts_and_why_it_is_
         "fastapi 0.162.0, fastapi-users 15.0.5; stale: 1 (run stack-intel capture)"
     ) in text
     unbuilt = presenters.status(_snapshot(library_capture={**block, "applied": None, "stale": []})).text
-    assert ": 3 includes (8 routes), 3 dependencies; fastapi 0.162.0" in unbuilt and "stale" not in unbuilt
+    assert ": 3 includes (8 routes), 3 dependencies; fastapi 0.162.0" in unbuilt
+    assert "stale" not in unbuilt
     missing = presenters.status(_snapshot(library_capture={**block, "present": False})).text
     assert "does not exist; run stack-intel capture" in missing
     payload = presenters.status(_snapshot(library_capture=block)).payload
@@ -1159,7 +1168,7 @@ def test_status_text_says_what_is_not_configured() -> None:
 
 
 @pytest.mark.parametrize(
-    "runtime,shown",
+    ("runtime", "shown"),
     [
         (
             {"kind": "node", "path": "/usr/bin/node", "version": "26.14.0", "source": "path"},
@@ -1185,7 +1194,8 @@ def test_status_text_says_what_is_not_configured() -> None:
 )
 def test_status_text_says_which_runtime_runs_the_helper_and_why(runtime: dict, shown: str) -> None:
     """Bun from PATH is the fallback, so the line says node was not there; a
-    ``node`` on PATH that is Bun was found as node."""
+    ``node`` on PATH that is Bun was found as node.
+    """
     text = presenters.status(_snapshot(toolchain={**_snapshot().toolchain, "runtime": runtime})).text
     line = next(line for line in text.splitlines() if "Frontend toolchain:" in line)
     assert line == f"  Frontend toolchain: {shown}, typescript 7.1.2 (ts-cache/node_modules/typescript): ok"

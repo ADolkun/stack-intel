@@ -1,5 +1,6 @@
 """The capability registry and the texts rendered from it: the AGENTS.md block,
-the two agent cards and the MCP server instructions."""
+the two agent cards and the MCP server instructions.
+"""
 
 from __future__ import annotations
 
@@ -172,7 +173,8 @@ def test_a_docs_only_repository_gets_no_route_di_or_navigation_lines() -> None:
 
 def test_a_backend_only_repository_names_python_and_no_route_match() -> None:
     block = agent_card.render_routing(config("backend-only"))
-    assert "`di_deps`" in block and "route_match" not in block
+    assert "`di_deps`" in block
+    assert "route_match" not in block
     assert (
         "Definitions, references and callers of a Python name in repository files: "
         "stack-intel `symbol_resolve`, `symbol_refs`. Rename impact, types of expressions" in block
@@ -187,7 +189,9 @@ def test_a_frontend_without_clients_gets_no_route_match_anywhere() -> None:
     texts = [agent_card.render_routing(cfg), agent_card.render_instructions(cfg)]
     texts += [agent_card.render_card(cfg, form) for form in ("session", "subagent")]
     for text in texts:
-        assert "route_match" not in text and "route_unmatched" not in text and "`di_deps`" in text
+        assert "route_match" not in text
+        assert "route_unmatched" not in text
+        assert "`di_deps`" in text
         assert "orphan" not in text
     assert "orphan" in agent_card.render_instructions(FULL)
     route_row = (
@@ -231,13 +235,15 @@ def test_a_registries_entry_gets_the_registry_row_everywhere() -> None:
 def test_a_backend_table_in_a_repository_without_python_files_gets_no_python_row() -> None:
     cfg = config("backend-only")
     for text in (agent_card.render_routing(cfg, python=False), agent_card.render_instructions(cfg, python=False)):
-        assert "protocol_implementers" not in text and "symbol_resolve" not in text
+        assert "protocol_implementers" not in text
+        assert "symbol_resolve" not in text
         assert "`di_deps`" in text
 
 
 def test_a_frontend_only_repository_names_typescript_and_no_di() -> None:
     block = agent_card.render_routing(config("frontend-only"))
-    assert "di_deps" not in block and "route_match" not in block
+    assert "di_deps" not in block
+    assert "route_match" not in block
     assert (
         "Definitions, references and callers of a TypeScript name in repository files: "
         "stack-intel `symbol_resolve`, `symbol_refs`. Rename impact, types of expressions" in block
@@ -254,8 +260,13 @@ def test_the_routing_block_stays_within_its_budget(shape: str) -> None:
 
 def test_the_routing_block_is_spaced_the_way_a_formatter_leaves_it() -> None:
     lines = agent_card.render_routing(FULL).split("\n")
-    assert lines[1] == "" and lines[2].startswith("## ") and lines[3] == "" and lines[4].startswith("- ")
-    assert lines[-3] == "" and lines[-2].startswith("<!-- stack-intel:end") and lines[-1] == ""
+    assert lines[1] == ""
+    assert lines[2].startswith("## ")
+    assert lines[3] == ""
+    assert lines[4].startswith("- ")
+    assert lines[-3] == ""
+    assert lines[-2].startswith("<!-- stack-intel:end")
+    assert lines[-1] == ""
 
 
 def test_a_region_without_the_blank_lines_is_still_current() -> None:
@@ -283,7 +294,8 @@ def test_every_text_fits_its_budget_in_every_flip_state_with_a_realistic_launche
     cfg = config(shape, f'\n[agents]\nlauncher = "{launcher}"\n')
     provides = FLIP_STATES[state]
     block = agent_card.render_routing(cfg, provides)
-    assert len(block) <= ROUTING_MAX_CHARS and agent_card.content_lines(block) <= ROUTING_MAX_LINES
+    assert len(block) <= ROUTING_MAX_CHARS
+    assert agent_card.content_lines(block) <= ROUTING_MAX_LINES
     for form in ("session", "subagent"):
         assert len(agent_card.card_text(cfg, form, provides)) <= CARD_MAX_CHARS[form], form
     text = agent_card.render_instructions(cfg, provides)
@@ -294,7 +306,8 @@ def test_every_text_fits_its_budget_in_every_flip_state_with_a_realistic_launche
 
 def test_the_session_card_is_markdown_under_a_heading() -> None:
     text = agent_card.render_card(FULL, "session")
-    assert text.startswith("## Which tool answers what\n\n- ") and text.endswith("\n")
+    assert text.startswith("## Which tool answers what\n\n- ")
+    assert text.endswith("\n")
     assert "- Frontend call to handler, orphan routes: `route_match`, `route_unmatched`." in text
     assert (
         "- Definitions, references, callers (Python or TypeScript, repository files): `symbol_resolve`, "
@@ -380,9 +393,11 @@ def test_the_texts_are_byte_for_byte_the_same_on_every_run(shape: str) -> None:
 def test_the_texts_hold_no_run_dependent_value(shape: str) -> None:
     generated = agent_card.generated(config(shape))
     for text in (body for _, body in generated.regions + generated.files):
-        assert "\r" not in text and "\t" not in text
+        assert "\r" not in text
+        assert "\t" not in text
         assert not any(line != line.rstrip() for line in text.splitlines())
-        assert "/Users/" not in text and "/tmp/" not in text
+        assert "/Users/" not in text
+        assert "/tmp/" not in text
 
 
 def test_generated_holds_the_agents_region_and_both_card_files() -> None:
@@ -390,7 +405,8 @@ def test_generated_holds_the_agents_region_and_both_card_files() -> None:
     assert generated.body("agents") == agent_card.routing_body(FULL)
     assert generated.file(agent_card.CARD_SESSION) == agent_card.render_card(FULL, "session")
     assert generated.file(agent_card.CARD_SUBAGENT) == agent_card.render_card(FULL, "subagent")
-    assert generated.body("routes") is None and generated.file("elsewhere.md") is None
+    assert generated.body("routes") is None
+    assert generated.file("elsewhere.md") is None
 
 
 # ── The navigation contract ──────────────────────────────────────────────
@@ -439,7 +455,8 @@ def test_python_and_typescript_render_on_separate_lines_between_the_two_flips() 
     changed = flipped("nav.references", "nav.callers", "nav.rename_impact")
     block = agent_card.render_routing(FULL, changed)
     python = next(line for line in block.splitlines() if "Python name" in line)
-    assert "symbol_refs" in python and "TypeScript" not in python
+    assert "symbol_refs" in python
+    assert "TypeScript" not in python
     assert "Every other language and installed packages: LSP." in block
     assert (
         "TypeScript name in repository files: stack-intel `symbol_resolve`. For a TypeScript name, references" in block
@@ -454,9 +471,11 @@ def test_when_both_languages_move_the_navigation_is_one_line_with_both_tools() -
     block = agent_card.render_routing(FULL, both)
     navigation = [line for line in block.splitlines() if "symbol_refs" in line]
     assert navigation == [
-        "- Definitions, references, callers and rename impact of a Python or TypeScript name in repository files: "
-        "stack-intel `symbol_resolve`, `symbol_refs`. Types of expressions, errors while editing, "
-        "every other language and installed packages: LSP."
+        (
+            "- Definitions, references, callers and rename impact of a Python or TypeScript name in repository files: "
+            "stack-intel `symbol_resolve`, `symbol_refs`. Types of expressions, errors while editing, "
+            "every other language and installed packages: LSP."
+        )
     ]
     assert "symbol_refs" in agent_card.tool_names(FULL, both)
 
@@ -466,7 +485,8 @@ def test_when_both_languages_move_the_navigation_is_one_line_with_both_tools() -
 
 def test_the_launcher_is_the_command_prefix_every_text_shows() -> None:
     cfg = config("backend-and-frontend", '\n[agents]\nlauncher = "uv run stack-intel"\n')
-    assert cfg.agents is not None and cfg.agents.launcher == "uv run stack-intel"
+    assert cfg.agents is not None
+    assert cfg.agents.launcher == "uv run stack-intel"
     for text in (
         agent_card.render_routing(cfg),
         agent_card.card_text(cfg, "session"),
@@ -477,7 +497,8 @@ def test_the_launcher_is_the_command_prefix_every_text_shows() -> None:
         assert "`stack-intel doc-check`" not in text
     subagent = agent_card.card_text(cfg, "subagent")
     assert subagent.startswith("Use stack-intel MCP tools; commands: `uv run stack-intel <command>`:\n")
-    assert "`doc-check`" in subagent and "`doc-impact`" in subagent
+    assert "`doc-check`" in subagent
+    assert "`doc-impact`" in subagent
     assert "`route_match`" in agent_card.render_routing(cfg)
 
 
@@ -496,7 +517,8 @@ def test_the_stale_fix_of_a_launcher_at_another_release_runs_init(monkeypatch: p
 def test_the_launcher_defaults_to_stack_intel() -> None:
     assert agent_card.launcher_of(FULL) == agent_card.launcher_of(None) == "stack-intel"
     agents = config("docs-only", "\n[agents]\nstrict = true\n").agents
-    assert agents is not None and agents.launcher == "stack-intel"
+    assert agents is not None
+    assert agents.launcher == "stack-intel"
 
 
 @pytest.mark.parametrize("launcher", ["", "  ", " stack-intel", "stack`intel", "stack\\nintel"])
@@ -517,7 +539,9 @@ def test_no_text_routes_a_rename_edit_or_promises_a_partial_first_answer(state: 
         *(agent_card.card_text(FULL, form, provides) for form in ("session", "subagent")),
     ]
     for text in texts:
-        assert "rename edit" not in text.lower() and "retry once" not in text and "partial" not in text
+        assert "rename edit" not in text.lower()
+        assert "retry once" not in text
+        assert "partial" not in text
 
 
 def test_the_routing_block_says_how_to_confirm_a_no_references_answer() -> None:
@@ -620,7 +644,8 @@ def test_the_cli_cards_state_the_launcher_once_and_name_commands_without_argumen
     assert subagent.startswith("Use stack-intel, as `uv run stack-intel <command>`:\n- ")
     for text in (session, subagent):
         assert text.count("uv run stack-intel") == 1
-        assert "_" not in text and "<path>" not in text
+        assert "_" not in text
+        assert "<path>" not in text
 
 
 # Python's navigation moved alone, with TypeScript's references back at LSP, is no state the registry can reach
@@ -636,7 +661,8 @@ def test_every_cli_text_fits_its_budget(shape: str, state: str, launcher: str) -
     cfg = config(shape, f'\n[agents]\nlauncher = "{launcher}"\ntools = "cli"\n')
     provides = FLIP_STATES[state]
     block = agent_card.render_routing(cfg, provides)
-    assert len(block) <= ROUTING_MAX_CHARS and agent_card.content_lines(block) <= ROUTING_MAX_LINES
+    assert len(block) <= ROUTING_MAX_CHARS
+    assert agent_card.content_lines(block) <= ROUTING_MAX_LINES
     for form in ("session", "subagent"):
         assert len(agent_card.card_text(cfg, form, provides)) <= CARD_MAX_CHARS[form], form
 
@@ -747,7 +773,8 @@ def test_the_v1_inputs_of_four_configs(shape: str, agents: str, expected: str) -
 
 class _Reads:
     """A config stand-in that logs every attribute a renderer reads (``agents.launcher``), and the arguments
-    of ``missing``."""
+    of ``missing``.
+    """
 
     def __init__(self, target: object, log: set[str], prefix: str = "") -> None:
         self._target, self._log, self._prefix = target, log, prefix
@@ -767,12 +794,12 @@ class _Reads:
 def test_the_routing_block_and_the_cards_read_only_what_the_v1_inputs_cover(shape: str, tools: str) -> None:
     cfg = config(shape, f'\n[agents]\nlauncher = "uv run stack-intel"\ntools = "{tools}"\n')
     rendered: set[str] = set()
-    stand_in = cast(Config, _Reads(cfg, rendered))
+    stand_in = cast("Config", _Reads(cfg, rendered))
     agent_card.routing_body(stand_in)
     for form in ("session", "subagent"):
         agent_card.render_card(stand_in, form)
     covered: set[str] = set()
-    agent_card.inputs(cast(Config, _Reads(cfg, covered)))
+    agent_card.inputs(cast("Config", _Reads(cfg, covered)))
     assert rendered <= covered, f"the texts read {sorted(rendered - covered)}, which the v1 inputs do not cover"
     assert covered - {"agents.given"} == {
         "tables",

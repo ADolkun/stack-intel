@@ -60,7 +60,8 @@ class LibraryView:
 
     def absent(self, attempted: bool) -> str:
         """What a gap's message adds when the capture has no entry for it. A gap the capture
-        recorded as unfilled is not helped by capturing again."""
+        recorded as unfilled is not helped by capturing again.
+        """
         if attempted:
             return " (the capture could not fill it; stack-intel capture prints why)"
         return f" (not in {self.file}; {FIX})"

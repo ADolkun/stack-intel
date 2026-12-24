@@ -62,7 +62,8 @@ class ModuleSummary:
     """What the prefilter and the import walk read of a module, so a module the
     graph never evaluates is never parsed: ``body`` is the number of top-level
     statements; the import runs are kept for both values of ``lazy_modules``,
-    which the Python version file decides at each build."""
+    which the Python version file decides at each build.
+    """
 
     prefilter: PrefilterFacts
     body: int
@@ -100,7 +101,8 @@ _Key = tuple[str, bool, str]
 class ModuleRecord:
     """One module's text under its name and package flag, and what is derived
     from those alone. It holds no path and no stamp: every load of the same
-    bytes shares it, wherever the file is."""
+    bytes shares it, wherever the file is.
+    """
 
     def __init__(
         self, cache: ModuleCache, key: _Key, text: str, tree: ast.Module | None, summary: ModuleSummary | None
@@ -146,7 +148,8 @@ class ModuleRecord:
 
     def summary(self, mod: CachedModule) -> ModuleSummary | None:
         """The stored summary, else one worked out on the first call and stored.
-        One that cannot be worked out is None: its readers then ask the module."""
+        One that cannot be worked out is None: its readers then ask the module.
+        """
         if self._summarized:
             return self._summary
         with self._lock:
@@ -165,7 +168,8 @@ class ModuleRecord:
 
 class CachedModule(PyModule):
     """A ``PyModule`` at one path whose text and tree are its record's, the tree
-    parsed on its first read."""
+    parsed on its first read.
+    """
 
     record: ModuleRecord
 
@@ -205,7 +209,8 @@ class ModuleCache:
     """A builder's module records by (name, package flag, digest of the bytes),
     with their stored facts read from and written to ``store``. Cleared with
     the builder. ``failures`` counts parses that failed after the module was
-    loaded without one."""
+    loaded without one.
+    """
 
     def __init__(self, store: fact_store.FactStore) -> None:
         self.store = store
@@ -251,7 +256,8 @@ class ModuleCache:
     def analysis(self, mod: CachedModule) -> ModuleAnalysis:
         """The module's router analysis: kept in memory by content, else read from
         the store, else computed and stored. One with problems names the module's
-        file, so it is neither kept nor stored."""
+        file, so it is neither kept nor stored.
+        """
         record = mod.record
         if record.analysis is not None:
             return record.analysis
@@ -328,7 +334,8 @@ _ANALYSIS = tuple[ModuleRouterFacts, dict[int, ast.expr], dict[str, FunctionScop
 
 class _Nodes:
     """One module's tree, and the path of each of its nodes from the root. With
-    no tree, for a value that holds no node, every node is out of place."""
+    no tree, for a value that holds no node, every node is out of place.
+    """
 
     def __init__(self, tree: ast.Module | None) -> None:
         self.tree = tree
@@ -429,7 +436,8 @@ def _decode_problem(_data: Any, _nodes: _Nodes) -> Any:
 @functools.cache
 def _codec(tp: Any) -> tuple[_Encode, _Decode]:
     """The encoder and decoder of a ``tp``, each checking every value it meets
-    against the type declared for it. Raises ``TypeError`` for a type without one."""
+    against the type declared for it. Raises ``TypeError`` for a type without one.
+    """
     if isinstance(tp, type) and issubclass(tp, ast.AST):
         return _node_codec((tp,))
     if tp is None or tp is type(None):

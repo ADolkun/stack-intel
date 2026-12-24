@@ -1,6 +1,7 @@
 """``stack-intel summary``: every section renders over a real git checkout, a
 section that crashes or cannot run becomes a row in its place, and the
-exit code says whether any section failed."""
+exit code says whether any section failed.
+"""
 
 from __future__ import annotations
 
@@ -86,7 +87,9 @@ def test_a_section_that_cannot_render_becomes_one_row(
 
 def test_a_crashed_helper_is_unavailable_with_its_fix(runtime: AnalysisRuntime) -> None:
     [(name, value)] = summary.section_rows(runtime, "ts_facts", crashing(HelperError("facts", "exit", "boom")))
-    assert name == "Unavailable" and "boom" in str(value) and "run the helper by hand" in str(value)
+    assert name == "Unavailable"
+    assert "boom" in str(value)
+    assert "run the helper by hand" in str(value)
 
 
 def test_problem_kinds_counts_each_kind() -> None:
@@ -122,7 +125,8 @@ def test_every_section_renders_over_a_real_checkout_without_a_failed_row(repo: P
     assert not failed, text
     for title, *_ in summary.SECTIONS:
         assert f"### {title}" in text
-    assert "| Failed |" not in text and "| Unavailable |" not in text
+    assert "| Failed |" not in text
+    assert "| Unavailable |" not in text
     assert "| App | service_backend.main:app (FastAPI unknown, include model unknown) |" in text
     assert "| Routes | 2 (2 HTTP, 0 WebSocket) |" in text
     assert "| Frontend calls | 1 (instance 1) |" in text

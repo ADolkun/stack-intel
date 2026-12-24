@@ -6,7 +6,8 @@ Scenario tests put one module next to an app that includes nothing, so its
 routers are unmounted and their routes come back in ``model.unmounted_routes``
 with the prefix the module itself gives them. A base the analysis cannot pin
 to one router is reported as ``unresolved_route_router`` and its route is not
-counted, because no live path can be given for it."""
+counted, because no live path can be given for it.
+"""
 
 from __future__ import annotations
 
@@ -45,7 +46,8 @@ def write(root: Path, files: dict[str, str]) -> None:
 
 def scan(tmp_path: Path, source: str, extra: dict[str, str] | None = None):
     """Unmounted ``(method, path, handler)`` rows and ``(kind, line)`` limitations
-    (other than ``unmounted_router``) for ``pkg/r.py``."""
+    (other than ``unmounted_router``) for ``pkg/r.py``.
+    """
     write(tmp_path, {"pkg/__init__.py": "", "pkg/main.py": APP, "pkg/r.py": source, **(extra or {})})
     model = build_backend_model(tmp_path, "pkg", "pkg.main:app", tmp_path)
     assert model.diagnostics == (), [d.message for d in model.diagnostics]
@@ -93,7 +95,8 @@ def events(tmp_path: Path, source: str) -> list:
 def test_route_decorators_register_only_on_routers(tmp_path: Path) -> None:
     """``@not_a_router.get("/x")`` registered a route. Only a base bound to
     ``APIRouter(...)``/``FastAPI(...)`` counts; an import the analysis cannot
-    follow is reported."""
+    follow is reported.
+    """
     rows, limits, _ = scan(
         tmp_path,
         """
@@ -155,8 +158,10 @@ def test_an_imported_router_takes_its_own_modules_prefix(tmp_path: Path) -> None
             False,
         ),
         (
-            "def build():\n    router = APIRouter(prefix='/in')\n    @router.get('/i')\n    def inner(): ...\n"
-            "    return router\nrouter = build()\n",
+            (
+                "def build():\n    router = APIRouter(prefix='/in')\n    @router.get('/i')\n    def inner(): ...\n"
+                "    return router\nrouter = build()\n"
+            ),
             [("GET", "/in/i", "inner")],
             False,
         ),
@@ -200,7 +205,8 @@ def test_route_decorators_resolve_scopes_aliases_and_factories(
     """Routes vanished with no limitation when the base was not a literal
     module-level ``APIRouter(...)``. Each shape now resolves to its router, with
     its prefix, or is reported; only a provable non-router drops silently.
-    ``ifexp`` gives ``/a/x`` or ``/b/x`` at runtime, never ``/x``."""
+    ``ifexp`` gives ``/a/x`` or ``/b/x`` at runtime, never ``/x``.
+    """
     rows, limits, _ = scan(tmp_path, "from fastapi import APIRouter\n" + body)
     assert rows == expected
     assert [kind for kind, _ in limits] == (["unresolved_route_router"] if limited else [])
@@ -208,7 +214,8 @@ def test_route_decorators_resolve_scopes_aliases_and_factories(
 
 def test_router_merges_keep_prefix_and_guards_only_when_they_agree(tmp_path: Path) -> None:
     """Two branches binding a router merged to a bare verdict, dropping prefix
-    and guards. Identical configurations keep them; different ones are reported."""
+    and guards. Identical configurations keep them; different ones are reported.
+    """
     rows, limits, model = scan(
         tmp_path,
         """
@@ -236,7 +243,8 @@ def test_router_merges_keep_prefix_and_guards_only_when_they_agree(tmp_path: Pat
 def test_global_router_costs_the_prefix_only_when_assigned(tmp_path: Path) -> None:
     """Any ``global router`` in the file made every ``@router`` base unresolved.
     Only a function that assigns the name rebinds it; the import-time decorator
-    keeps the import-time router and gets a limitation."""
+    keeps the import-time router and gets a limitation.
+    """
     rows, limits, model = scan(
         tmp_path,
         """
@@ -317,7 +325,8 @@ def test_type_checking_blocks_register_no_routes(tmp_path: Path) -> None:
 
 def test_type_checking_is_only_the_typing_flag(tmp_path: Path) -> None:
     """Only ``typing``/``typing_extensions``' flag, through any alias and never
-    rebound, is never true, also under ``not``, ``and`` and ``or``."""
+    rebound, is never true, also under ``not``, ``and`` and ``or``.
+    """
     rows, limits, _ = scan(
         tmp_path,
         """
@@ -369,7 +378,8 @@ def test_type_checking_is_only_the_typing_flag(tmp_path: Path) -> None:
 
 def test_nested_decorator_sees_only_the_bindings_that_reach_it(tmp_path: Path) -> None:
     """A decorator in a function body joined every binding of the router name.
-    Only the binding live at the ``def`` and later ones can reach it."""
+    Only the binding live at the ``def`` and later ones can reach it.
+    """
     rows, limits, model = scan(
         tmp_path,
         """
@@ -408,7 +418,8 @@ def test_nested_decorator_sees_only_the_bindings_that_reach_it(tmp_path: Path) -
 
 def test_elif_walrus_binds_only_from_its_own_test(tmp_path: Path) -> None:
     """The walrus of every ``elif`` test was bound before any branch ran. A
-    test's walrus binds for its own block and the ones after it."""
+    test's walrus binds for its own block and the ones after it.
+    """
     rows, limits, _ = scan(
         tmp_path,
         """
@@ -437,7 +448,8 @@ def test_elif_walrus_binds_only_from_its_own_test(tmp_path: Path) -> None:
 
 def test_except_handler_starts_from_values_the_try_body_gave(tmp_path: Path) -> None:
     """A handler started from the state before the ``try``; it now starts from
-    the join of that state and every value the body gave."""
+    the join of that state and every value the body gave.
+    """
     rows, limits, _ = scan(
         tmp_path,
         """
@@ -465,7 +477,8 @@ def test_except_handler_starts_from_values_the_try_body_gave(tmp_path: Path) -> 
 
 def test_global_in_a_class_body_rebinds_the_module_router(tmp_path: Path) -> None:
     """``global router`` in a class body runs at import, so the route lands on
-    the ``/q`` router. Inside a function the write is deferred and reported."""
+    the ``/q`` router. Inside a function the write is deferred and reported.
+    """
     rows, limits, _ = scan(
         tmp_path,
         """
@@ -495,7 +508,8 @@ def test_global_in_a_class_body_rebinds_the_module_router(tmp_path: Path) -> Non
 
 def test_nonlocal_writer_flags_routes_that_read_the_name(tmp_path: Path) -> None:
     """A nested function rebinding the router through ``nonlocal`` may run
-    before the reader, so the route's router is not known."""
+    before the reader, so the route's router is not known.
+    """
     rows, limits, _ = scan(
         tmp_path,
         """
@@ -521,7 +535,8 @@ def test_nonlocal_writer_flags_routes_that_read_the_name(tmp_path: Path) -> None
 
 def test_parameter_shadowing_a_router_registers_nothing_known(tmp_path: Path) -> None:
     """A parameter named like the module router may be any router. With no
-    caller passing one, the decorator never registers on the module router."""
+    caller passing one, the decorator never registers on the module router.
+    """
     rows, limits, _ = scan(
         tmp_path,
         """
@@ -542,7 +557,8 @@ def test_parameter_shadowing_a_router_registers_nothing_known(tmp_path: Path) ->
 
 def test_api_route_registers_one_route_per_method(tmp_path: Path) -> None:
     """``api_route`` defaults ``methods`` to GET and upper-cases the rest;
-    ``dependencies=`` guards every method; non-literal methods are reported."""
+    ``dependencies=`` guards every method; non-literal methods are reported.
+    """
     rows, limits, model = scan(
         tmp_path,
         """
@@ -613,7 +629,8 @@ def test_long_elif_chains_do_not_crash_the_replay(tmp_path: Path) -> None:
 
 def test_deeply_nested_expressions_are_a_parse_diagnostic(tmp_path: Path) -> None:
     """``ast.parse`` raises RecursionError on ``X = 1 + 1 + …`` (200,000 terms);
-    that file is a diagnostic and the rest of the package is still analyzed."""
+    that file is a diagnostic and the rest of the package is still analyzed.
+    """
     write(
         tmp_path,
         {
@@ -680,7 +697,8 @@ def test_router_replay_branches_stay_linear(make: Callable[[int], str], n: int) 
 
 def test_events_carry_their_execution_context(tmp_path: Path) -> None:
     """Includes record whether they run at import, under a branch, in a
-    function body or lazily, which the graph turns into mount states."""
+    function body or lazily, which the graph turns into mount states.
+    """
     found = events(
         tmp_path,
         """
@@ -748,7 +766,8 @@ def test_events_name_routes_mounts_and_escapes(tmp_path: Path) -> None:
 
 def test_a_router_method_used_without_a_call_is_an_escape(tmp_path: Path) -> None:
     """``get = router.get`` or ``include = app.include_router`` registers or
-    includes through a name the replay cannot follow."""
+    includes through a name the replay cannot follow.
+    """
     found = events(
         tmp_path,
         """
@@ -766,7 +785,8 @@ def test_a_router_method_used_without_a_call_is_an_escape(tmp_path: Path) -> Non
 
 def test_a_routers_list_bound_to_a_name_or_passed_on_is_an_escape(tmp_path: Path) -> None:
     """``deps = router.dependencies`` then ``deps.append(...)`` changes the
-    router through a name the replay does not follow; reading the list is fine."""
+    router through a name the replay does not follow; reading the list is fine.
+    """
     found = events(
         tmp_path,
         """
@@ -793,7 +813,8 @@ def test_a_routers_list_bound_to_a_name_or_passed_on_is_an_escape(tmp_path: Path
 
 def test_methods_names_are_left_for_the_graph_and_calls_are_recorded(tmp_path: Path) -> None:
     """A ``methods=`` name is evaluated where the registration runs (it may be
-    rebound later); every call with a named callee is recorded with its context."""
+    rebound later); every call with a named callee is recorded with its context.
+    """
     bases = RouterBases(
         module_of(
             tmp_path,
@@ -814,7 +835,9 @@ def test_methods_names_are_left_for_the_graph_and_calls_are_recorded(tmp_path: P
         )
     )
     (reg,) = [e for e in bases.events if isinstance(e, RouteReg)]
-    assert isinstance(reg.methods, Located) and ast.unparse(reg.methods.node) == "M" and reg.methods.at == 3
+    assert isinstance(reg.methods, Located)
+    assert ast.unparse(reg.methods.node) == "M"
+    assert reg.methods.at == 3
     calls = {(c.name, c.context.deferred_in, c.context.conditional, c.at) for c in bases.calls}
     assert ("setup", None, True, 6) in calls
     assert ("register_all", "setup", False, None) in calls
@@ -857,7 +880,8 @@ def test_the_prefilter_keeps_every_module_that_can_touch_a_router(tmp_path: Path
 
 def test_the_prefilter_keeps_modules_that_use_a_known_router_name(tmp_path: Path) -> None:
     """A module that only passes an imported router to a helper must be kept
-    once that router is known, so its escape is seen."""
+    once that router is known, so its escape is seen.
+    """
     mod = module_of(tmp_path, "from pkg.routes import router\nregister(router)\n")
     assert not module_may_touch_routers(mod)
     assert module_may_touch_routers(mod, frozenset({("pkg.routes", "router")}))

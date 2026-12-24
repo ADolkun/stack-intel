@@ -29,6 +29,5 @@ def split_segments(path: str) -> list[str]:
     segment (``/a/`` gives ``["a", ""]``) and ``/`` gives ``[""]``.
     """
     bare = _strip_query(path)
-    if bare.startswith("/"):
-        bare = bare[1:]
+    bare = bare.removeprefix("/")
     return bare.split("/")

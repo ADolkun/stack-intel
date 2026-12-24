@@ -100,7 +100,7 @@ def _client(client: ClientSpec) -> Iterator[str]:
     yield _line("kind", client.kind)
     for key in _CLIENT_KEYS[client.kind]:
         value = getattr(client, key)
-        if value is None or _CLIENT_DEFAULTS.get(key, None) == value:
+        if value is None or _CLIENT_DEFAULTS.get(key) == value:
             continue
         if key == "export" and client.package is not None and value == "default":
             continue
@@ -202,7 +202,8 @@ def render_clients(clients: Sequence[ClientSpec]) -> str:
 
 def render(config: Config) -> str:
     """The config as TOML: each table in the order the docs list them, a blank line between tables.
-    A config with no table is the empty string."""
+    A config with no table is the empty string.
+    """
     tables: list[Iterator[str]] = []
     if config.backend is not None:
         tables.append(_backend(config.backend))

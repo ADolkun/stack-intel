@@ -2,7 +2,8 @@
 dependency guards and where its sites are, the routes a handler handles, the routes a frontend
 function calls), and `route_match consumers=true` follows each matched call's function through one
 `nav` helper request. Every line joins two answers that are each proven; a side that is not
-available is named as not checked, and the other lines stay."""
+available is named as not checked, and the other lines stay.
+"""
 
 from __future__ import annotations
 
@@ -563,7 +564,8 @@ def test_a_captured_app_has_no_framework_lines_and_no_note(repo: Path, monkeypat
 
     monkeypatch.setattr(tool_answers.current_runtime(), "get_di", captured)
     text = refs("current_space")
-    assert "FastAPI" not in text and "not checked" not in text
+    assert "FastAPI" not in text
+    assert "not checked" not in text
     assert "5 references in 2 files" in text
 
 
@@ -586,7 +588,8 @@ def test_a_frontend_function_whose_routes_cannot_be_read_says_so(repo: Path, mon
 
     monkeypatch.setattr(tool_answers.current_runtime(), "get_routes", broken)
     text = refs("loadAll")
-    assert "not checked: route lines:" in text and "boom" in text
+    assert "not checked: route lines:" in text
+    assert "boom" in text
     assert "calls GET" not in text
     assert "2 references in 1 file" in text
 
@@ -817,13 +820,15 @@ def test_a_used_by_line_names_fewer_callers_rather_than_pass_its_length() -> Non
             return wrapper
 
     line, left_out = presenters._used_by({}, Holding(answers={wrapper: answer}))
-    assert line is not None and not left_out
+    assert line is not None
+    assert not left_out
     assert len(line) <= 200
     assert line.startswith("  Used by:  4 sites in 4 files: caller0() ")
     assert ", … 3 more callers; 1 more site not proven (symbol_refs" in line
     failed = SimpleNamespace(status="not_proven", cause="engine_failed", detail="d" * 200, fix="f" * 400)
     line, _ = presenters._used_by({}, Holding(answers={wrapper: failed}))
-    assert line is not None and len(line) == 200
+    assert line is not None
+    assert len(line) == 200
 
 
 def test_only_the_functions_of_the_matches_that_fit_are_followed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

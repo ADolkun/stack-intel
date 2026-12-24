@@ -68,8 +68,10 @@ NODE_PROBE = node_probe()
 BUN_PROBE = bun_probe()
 PROBE_ARGS = [
     "--print",
-    "JSON.stringify([process.versions.node, process.versions.bun || null, "
-    "process.execPath, process.platform, process.arch])",
+    (
+        "JSON.stringify([process.versions.node, process.versions.bun || null, "
+        "process.execPath, process.platform, process.arch])"
+    ),
 ]
 
 
@@ -81,7 +83,8 @@ def _fake_run(
 
 class _ShimRun:
     """A ``run`` whose runtimes answer the probe as Bun only in ``works_in`` (a version manager's
-    shim with no global version), or anywhere for a path in ``working``; ``calls`` as ``_FakeRun``."""
+    shim with no global version), or anywhere for a path in ``working``; ``calls`` as ``_FakeRun``.
+    """
 
     def __init__(self, works_in: set[Path], working: frozenset[str] = frozenset()) -> None:
         self.calls: list[dict] = []
@@ -103,7 +106,8 @@ def test_find_toolchain_ok(tmp_path: Path) -> None:
     repo = _fake_repo(tmp_path)
     run = _fake_run()
     tc = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_which(), run=run)
-    assert tc.available and tc.problem is None
+    assert tc.available
+    assert tc.problem is None
     assert (tc.runtime, tc.runtime_kind, tc.runtime_version, tc.runtime_source) == (
         "/usr/local/bin/node",
         "node",
@@ -122,13 +126,16 @@ def test_find_toolchain_ok(tmp_path: Path) -> None:
     stamp = tc.stamp()
     assert stamp[:3] == ("node", "24.21.0", "/usr/local/bin/node")
     # No "./async" export: the compiler is stamped by its package.json.
-    assert tc.compiler_stamp is not None and tc.compiler_stamp
-    assert stamp[4:7] == (str(tc.typescript_dir), "7.1.2", tc.compiler_stamp) and len(stamp[7]) == 64
+    assert tc.compiler_stamp is not None
+    assert tc.compiler_stamp
+    assert stamp[4:7] == (str(tc.typescript_dir), "7.1.2", tc.compiler_stamp)
+    assert len(stamp[7]) == 64
 
 
 def test_a_node_replaced_in_place_changes_the_stamp(tmp_path: Path) -> None:
     """A reinstall or an upgrade behind the same path, even one that reports
-    the same version, changes every cache keyed on the toolchain."""
+    the same version, changes every cache keyed on the toolchain.
+    """
     repo = _fake_repo(tmp_path)
     node = tmp_path / "bin" / "node"
     _write(node, "old\n")
@@ -136,8 +143,10 @@ def test_a_node_replaced_in_place_changes_the_stamp(tmp_path: Path) -> None:
     node.unlink()
     _write(node, "new build\n")
     after = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_which(str(node)), run=_fake_run())
-    assert before.runtime == after.runtime and before.runtime_version == after.runtime_version
-    assert before.runtime_stamp is not None and before.stamp() != after.stamp()
+    assert before.runtime == after.runtime
+    assert before.runtime_version == after.runtime_version
+    assert before.runtime_stamp is not None
+    assert before.stamp() != after.stamp()
     identity = ts_bridge.runtime_identity(repo, env=_env(tmp_path), which=_which(str(node)))
     assert identity[0] == ((str(node), after.runtime_stamp),)
     node.unlink()
@@ -146,7 +155,8 @@ def test_a_node_replaced_in_place_changes_the_stamp(tmp_path: Path) -> None:
 
 def test_a_same_version_compiler_replacement_changes_the_stamp(tmp_path: Path) -> None:
     """A reinstall or a patch keeps package.json's version, but the compiler
-    entry the helper loads changes, and so must every cache keyed on it."""
+    entry the helper loads changes, and so must every cache keyed on it.
+    """
     repo = _fake_repo(tmp_path)
     ts_dir = _cached_typescript(tmp_path)
     _write(
@@ -161,7 +171,8 @@ def test_a_same_version_compiler_replacement_changes_the_stamp(tmp_path: Path) -
     after = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_which(), run=_fake_run())
     assert ts_bridge.typescript_entry(ts_dir) == entry
     assert before.typescript_version == after.typescript_version == "7.1.2"
-    assert before.compiler_stamp is not None and before.stamp() != after.stamp()
+    assert before.compiler_stamp is not None
+    assert before.stamp() != after.stamp()
 
 
 def test_a_package_without_an_async_export_is_stamped_by_its_package_json(tmp_path: Path) -> None:
@@ -178,7 +189,8 @@ def test_a_typescript_without_the_stable_api_is_unsupported_and_says_how_to_fix_
     repo = _fake_repo(tmp_path, ts_version=version)
     tc = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_which(), run=_fake_run())
     shown = (_cached_typescript(tmp_path) / "package.json").as_posix()
-    assert not tc.available and tc.typescript_dir is None
+    assert not tc.available
+    assert tc.typescript_dir is None
     assert tc.problem == ts_bridge.ToolchainProblem(
         "typescript_unsupported",
         f"{shown}: typescript {version} has no compiler API the helper can use; it needs 7.1 or newer",
@@ -190,7 +202,8 @@ def test_a_typescript_without_the_stable_api_is_unsupported_and_says_how_to_fix_
     via_env = ts_bridge.find_toolchain(
         repo, env=_env(tmp_path, {ts_bridge.TS_DIR_ENV: str(other)}), which=_which(), run=_fake_run()
     )
-    assert via_env.problem is not None and via_env.problem.code == "typescript_unsupported"
+    assert via_env.problem is not None
+    assert via_env.problem.code == "typescript_unsupported"
     assert via_env.problem.fix == f"set {ts_bridge.TS_DIR_ENV} to a directory holding TypeScript 7.1 or newer"
 
 
@@ -198,13 +211,15 @@ def test_a_typescript_without_the_stable_api_is_unsupported_and_says_how_to_fix_
 def test_typescript_7_1_and_newer_is_supported(tmp_path: Path, version: str) -> None:
     repo = _fake_repo(tmp_path, ts_version=version)
     tc = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_which(), run=_fake_run())
-    assert tc.available and tc.typescript_version == version
+    assert tc.available
+    assert tc.typescript_version == version
 
 
 def test_a_missing_typescript_install_says_to_run_setup(tmp_path: Path) -> None:
     repo = _fake_repo(tmp_path, ts_version=None)
     problem = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_which(), run=_fake_run()).problem
-    assert problem is not None and problem.fix.startswith('run "stack-intel setup"')
+    assert problem is not None
+    assert problem.fix.startswith('run "stack-intel setup"')
     incomplete = ts_bridge.Toolchain("/usr/bin/node", "node", "24.0.0", "path", None, None, None, None, None, ())
     assert 'run "stack-intel setup"' in ts_bridge.incomplete_toolchain_problem(incomplete).fix
 
@@ -233,26 +248,31 @@ def test_find_toolchain_node_problems(tmp_path: Path) -> None:
     old = ts_bridge.find_toolchain(
         repo, env=_env(tmp_path), which=_which(), run=_fake_run(stdout=node_probe("16.20.0"))
     )
-    assert old.problem is not None and old.problem.code == "runtime_too_old"
+    assert old.problem is not None
+    assert old.problem.code == "runtime_too_old"
     assert old.problem.message == "node 16.20.0 at /usr/local/bin/node is older than the 18 the helper needs"
     assert (old.runtime_kind, old.runtime_version) == ("node", "16.20.0")
 
     failed = ts_bridge.find_toolchain(
         repo, env=_env(tmp_path), which=_which(), run=_fake_run(returncode=3, stderr=b"boom\n")
     )
-    assert failed.problem is not None and failed.problem.code == "runtime_failed"
+    assert failed.problem is not None
+    assert failed.problem.code == "runtime_failed"
     assert f"run in {repo}: it exited with code 3: boom)" in failed.problem.message
     assert failed.problem.fix == ts_bridge.RUNTIME_FAILED_FIX
 
     crashed = ts_bridge.find_toolchain(
         repo, env=_env(tmp_path), which=_which(), run=_fake_run(raises=PermissionError("denied"))
     )
-    assert crashed.problem is not None and crashed.problem.code == "runtime_failed"
+    assert crashed.problem is not None
+    assert crashed.problem.code == "runtime_failed"
     assert ": it could not be run: PermissionError: denied)" in crashed.problem.message
 
     garbage = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_which(), run=_fake_run(stdout=b"hello\n"))
-    assert garbage.problem is not None and garbage.problem.code == "runtime_failed"
-    assert garbage.runtime_kind is None and not garbage.available
+    assert garbage.problem is not None
+    assert garbage.problem.code == "runtime_failed"
+    assert garbage.runtime_kind is None
+    assert not garbage.available
 
 
 @pytest.mark.parametrize("version", ["20.0.0-invalid", "v24.21.0", "24.21", "24.21.0 extra"])
@@ -262,7 +282,8 @@ def test_find_toolchain_needs_the_whole_runtime_version_to_be_a_release_version(
     printed = node_probe(version)
     tc = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_which(), run=_fake_run(stdout=printed))
     assert not tc.available
-    assert tc.problem is not None and tc.problem.code == "runtime_failed"
+    assert tc.problem is not None
+    assert tc.problem.code == "runtime_failed"
     assert tc.problem.message == (
         f"/usr/local/bin/node: node reports version {version!r}, and the minimum is only checked against "
         "a release version, exactly MAJOR.MINOR.PATCH"
@@ -275,7 +296,8 @@ def test_find_toolchain_accepts_a_release_node_version_with_surrounding_whitespa
     tc = ts_bridge.find_toolchain(
         repo, env=_env(tmp_path), which=_which(), run=_fake_run(stdout=b"  " + node_probe("22.11.0").strip() + b"\r\n")
     )
-    assert tc.available and tc.problem is None
+    assert tc.available
+    assert tc.problem is None
     assert tc.runtime_version == "22.11.0"
 
 
@@ -290,7 +312,8 @@ def test_find_toolchain_typescript_not_found_names_path_and_fix(tmp_path: Path) 
         shown,
         ts_bridge.FRONTEND_TS_FIX,
     )
-    assert tc.typescript_dir is None and tc.runtime_version == "24.21.0"
+    assert tc.typescript_dir is None
+    assert tc.runtime_version == "24.21.0"
 
 
 def test_find_toolchain_env_override(tmp_path: Path) -> None:
@@ -302,14 +325,16 @@ def test_find_toolchain_env_override(tmp_path: Path) -> None:
     )
     assert tc.available
     assert (tc.typescript_dir, tc.typescript_source, tc.typescript_version) == (other, "env", "7.1.1")
-    assert len(tc.warnings) == 1 and "differs from the packaged lockfile (7.1.2)" in tc.warnings[0]
+    assert len(tc.warnings) == 1
+    assert "differs from the packaged lockfile (7.1.2)" in tc.warnings[0]
 
     impostor = tmp_path / "impostor"
     _write(impostor / "package.json", json.dumps({"name": "not-typescript", "version": "1.0.0"}))
     bad = ts_bridge.find_toolchain(
         repo, env=_env(tmp_path, {ts_bridge.TS_DIR_ENV: str(impostor)}), which=_which(), run=_fake_run()
     )
-    assert bad.problem is not None and bad.problem.code == "typescript_unreadable"
+    assert bad.problem is not None
+    assert bad.problem.code == "typescript_unreadable"
     assert "package name is 'not-typescript', expected 'typescript'" in bad.problem.message
 
     empty_dir = tmp_path / "empty"
@@ -318,7 +343,8 @@ def test_find_toolchain_env_override(tmp_path: Path) -> None:
         repo, env=_env(tmp_path, {ts_bridge.TS_DIR_ENV: str(empty_dir)}), which=_which(), run=_fake_run()
     )
     # A missing package is typescript_not_found wherever the directory came from.
-    assert none.problem is not None and none.problem.code == "typescript_not_found"
+    assert none.problem is not None
+    assert none.problem.code == "typescript_not_found"
     assert none.problem.missing == (empty_dir / "package.json").as_posix()
     assert none.problem.message.startswith(f"{ts_bridge.TS_DIR_ENV}={empty_dir}: ")
 
@@ -326,7 +352,8 @@ def test_find_toolchain_env_override(tmp_path: Path) -> None:
     rel = ts_bridge.find_toolchain(
         repo, env=_env(tmp_path, {ts_bridge.TS_DIR_ENV: "vendor/ts"}), which=_which(), run=_fake_run()
     )
-    assert rel.problem is not None and rel.problem.code == "typescript_not_found"
+    assert rel.problem is not None
+    assert rel.problem.code == "typescript_not_found"
     assert rel.problem.message == (
         f"{ts_bridge.TS_DIR_ENV}=vendor/ts ({repo / 'vendor' / 'ts'}): vendor/ts/package.json not found"
     )
@@ -334,13 +361,15 @@ def test_find_toolchain_env_override(tmp_path: Path) -> None:
     found = ts_bridge.find_toolchain(
         repo, env=_env(tmp_path, {ts_bridge.TS_DIR_ENV: "vendor/ts"}), which=_which(), run=_fake_run()
     )
-    assert found.available and found.typescript_dir == repo / "vendor" / "ts"
+    assert found.available
+    assert found.typescript_dir == repo / "vendor" / "ts"
 
     # An empty value counts as unset.
     unset = ts_bridge.find_toolchain(
         repo, env=_env(tmp_path, {ts_bridge.TS_DIR_ENV: ""}), which=_which(), run=_fake_run()
     )
-    assert unset.problem is not None and unset.problem.code == "typescript_not_found"
+    assert unset.problem is not None
+    assert unset.problem.code == "typescript_not_found"
 
 
 def test_find_toolchain_node_override(tmp_path: Path) -> None:
@@ -353,7 +382,8 @@ def test_find_toolchain_node_override(tmp_path: Path) -> None:
         return None
 
     tc = ts_bridge.find_toolchain(repo, env=_env(tmp_path, {ts_bridge.NODE_ENV: str(node)}), which=never, run=run)
-    assert tc.available and (tc.runtime, tc.runtime_source) == (str(node), "env")
+    assert tc.available
+    assert (tc.runtime, tc.runtime_source) == (str(node), "env")
     assert run.calls[0]["cmd"] == [str(node), *PROBE_ARGS]
 
     # A relative path is taken relative to the repo root, not the working
@@ -363,7 +393,8 @@ def test_find_toolchain_node_override(tmp_path: Path) -> None:
     relative = ts_bridge.find_toolchain(
         repo, env=_env(tmp_path, {ts_bridge.NODE_ENV: "bin/node"}), which=never, run=_fake_run()
     )
-    assert relative.available and relative.runtime == str(local.resolve())
+    assert relative.available
+    assert relative.runtime == str(local.resolve())
     missing_rel = ts_bridge.find_toolchain(
         repo, env=_env(tmp_path, {ts_bridge.NODE_ENV: "bin/nope"}), which=never, run=_fake_run()
     )
@@ -382,16 +413,19 @@ def test_find_toolchain_node_override(tmp_path: Path) -> None:
     gone = ts_bridge.find_toolchain(
         repo, env=_env(tmp_path, {ts_bridge.NODE_ENV: str(tmp_path / "nope")}), which=_which(), run=run
     )
-    assert gone.problem is not None and gone.problem.code == "runtime_not_found"
+    assert gone.problem is not None
+    assert gone.problem.code == "runtime_not_found"
     assert gone.problem.message == f"{ts_bridge.NODE_ENV}={tmp_path / 'nope'}: no such file"
-    assert gone.problem.fix == ts_bridge.RUNTIME_ENV_FIX and gone.runtime is None
+    assert gone.problem.fix == ts_bridge.RUNTIME_ENV_FIX
+    assert gone.runtime is None
 
     plain = _write(tmp_path / "bin" / "plain", "x")
     plain.chmod(0o644)
     blocked = ts_bridge.find_toolchain(
         repo, env=_env(tmp_path, {ts_bridge.NODE_ENV: str(plain)}), which=_which(), run=run
     )
-    assert blocked.problem is not None and blocked.problem.message.endswith(": file is not executable")
+    assert blocked.problem is not None
+    assert blocked.problem.message.endswith(": file is not executable")
 
     missing_cmd = ts_bridge.find_toolchain(
         repo, env=_env(tmp_path, {ts_bridge.NODE_ENV: "nodez"}), which=never, run=run
@@ -405,7 +439,8 @@ def test_find_toolchain_node_override(tmp_path: Path) -> None:
         which=never,
         run=_fake_run(stdout=node_probe("16.20.0")),
     )
-    assert old.problem is not None and old.problem.code == "runtime_too_old"
+    assert old.problem is not None
+    assert old.problem.code == "runtime_too_old"
     assert old.problem.message.startswith(f"node 16.20.0 at {ts_bridge.NODE_ENV}={node} is older than ")
     old_rel = ts_bridge.find_toolchain(
         repo,
@@ -435,7 +470,9 @@ def test_an_incomplete_toolchain_names_the_missing_piece() -> None:
 def test_a_helper_failure_becomes_a_named_problem() -> None:
     exc = ts_bridge.HelperError("routes", "exit", "node exited with code 1: boom")
     problem = exc.problem()
-    assert problem.code == "helper_failed" and problem.missing is None and problem.fix == ts_bridge.HELPER_FIX
+    assert problem.code == "helper_failed"
+    assert problem.missing is None
+    assert problem.fix == ts_bridge.HELPER_FIX
     assert problem.message == (
         f"{ts_bridge.HELPER.as_posix()}: typescript helper (routes mode) failed at step 'exit': "
         "node exited with code 1: boom"
@@ -445,7 +482,8 @@ def test_a_helper_failure_becomes_a_named_problem() -> None:
 def test_find_toolchain_reports_the_runtime_before_typescript(tmp_path: Path) -> None:
     repo = _fake_repo(tmp_path, ts_version=None)
     tc = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_which(None), run=_fake_run())
-    assert tc.problem is not None and tc.problem.code == "runtime_not_found"
+    assert tc.problem is not None
+    assert tc.problem.code == "runtime_not_found"
 
 
 def test_helper_files_and_digest() -> None:
@@ -486,7 +524,8 @@ def test_run_helper_sends_request_over_stdin(tmp_path: Path) -> None:
     assert out == {"protocol": 1, "mode": "facts", "files": []}
     [call] = run.calls
     assert call["cmd"] == ["/usr/local/bin/node", str(ts_bridge.HELPER)]
-    assert call["timeout"] == 7 and call["cwd"] == str(ts_bridge.NEUTRAL_DIR)
+    assert call["timeout"] == 7
+    assert call["cwd"] == str(ts_bridge.NEUTRAL_DIR)
     assert json.loads(call["input"]) == {
         "files": ["/x.tsx"],
         "protocol": 1,
@@ -505,7 +544,7 @@ def test_run_helper_uses_create_no_window_on_windows(tmp_path: Path, monkeypatch
 
 
 @pytest.mark.parametrize(
-    "run,step,detail",
+    ("run", "step", "detail"),
     [
         (_fake_run(raises=FileNotFoundError(2, "No such file")), "start", "FileNotFoundError"),
         (_fake_run(raises=subprocess.TimeoutExpired(["node"], 3)), "timeout", "no response within 3 s"),
@@ -539,21 +578,25 @@ def _report(**fields: object) -> bytes:
 
 
 @pytest.mark.parametrize(
-    "stdout,stderr,stopped",
+    ("stdout", "stderr", "stopped"),
     [
         (b"", b"", "before it had read its request"),
         (b"", _report(), "while opening the projects (for 9.8 s)"),
         (
             b"",
             _report(asked="createSnapshot", asked_at=300, pinged_at=400),
-            "while opening the projects (for 9.8 s); "
-            "the compiler had not answered createSnapshot for 9.6 s, nor a ping for 9.5 s",
+            (
+                "while opening the projects (for 9.8 s); "
+                "the compiler had not answered createSnapshot for 9.6 s, nor a ping for 9.5 s"
+            ),
         ),
         (
             b"",
             _report(asked="createSnapshot", asked_at=900, pinged_at=9_850, ponged_at=9_800),
-            "while opening the projects (for 9.8 s); the compiler had not answered createSnapshot for 9.0 s, "
-            "but answered pings",
+            (
+                "while opening the projects (for 9.8 s); the compiler had not answered createSnapshot for 9.0 s, "
+                "but answered pings"
+            ),
         ),
         (
             b"",
@@ -697,7 +740,8 @@ def test_helper_answers_a_facts_request(facts_helper, typescript_toolchain) -> N
         ],
     }
     broken = run.by_rel["lib/broken.ts"]
-    assert broken["status"] == "ok" and broken["syntax_errors"] >= 1
+    assert broken["status"] == "ok"
+    assert broken["syntax_errors"] >= 1
     assert broken["first_syntax_error"]["line"] == 1
     assert broken["first_syntax_error"]["column"] == 11
     assert broken["first_syntax_error"]["message"]
@@ -721,7 +765,7 @@ def test_helper_reports_unreadable_files_per_file(typescript_toolchain, tmp_path
 
 
 @pytest.mark.parametrize(
-    "body,reason",
+    ("body", "reason"),
     [
         (b"{not json", "request is not valid JSON"),
         (b"[]", "request must be a JSON object"),
@@ -770,12 +814,17 @@ def test_a_typescript_package_that_will_not_load_is_named_in_one_line(typescript
     body = json.dumps({"protocol": 1, "mode": "facts", "typescript_dir": str(broken), "files": []}).encode()
     proc = _node_raw(typescript_toolchain, body)
     reason = json.loads(proc.stdout)["protocol_error"]
-    assert proc.returncode == 2 and "does not export typescript/async" in reason and "7.1 or newer" in reason
-    assert "\n" not in reason and "Require stack" not in reason
+    assert proc.returncode == 2
+    assert "does not export typescript/async" in reason
+    assert "7.1 or newer" in reason
+    assert "\n" not in reason
+    assert "Require stack" not in reason
     _write(broken / "package.json", json.dumps({"name": "typescript", "exports": {"./async": "./missing.js"}}))
     proc = _node_raw(typescript_toolchain, body)
     reason = json.loads(proc.stdout)["protocol_error"]
-    assert proc.returncode == 2 and "has no compiler API the helper can use" in reason and "\n" not in reason
+    assert proc.returncode == 2
+    assert "has no compiler API the helper can use" in reason
+    assert "\n" not in reason
 
 
 def test_the_helper_names_a_typescript_older_than_7_1_in_one_line(typescript_toolchain, tmp_path: Path) -> None:
@@ -784,8 +833,10 @@ def test_the_helper_names_a_typescript_older_than_7_1_in_one_line(typescript_too
     body = json.dumps({"protocol": 1, "mode": "facts", "typescript_dir": str(old), "files": []}).encode()
     proc = _node_raw(typescript_toolchain, body)
     reason = json.loads(proc.stdout)["protocol_error"]
-    assert proc.returncode == 2 and "typescript 6.0.3 has no compiler API the helper can use" in reason
-    assert "it needs typescript 7.1 or newer" in reason and "\n" not in reason
+    assert proc.returncode == 2
+    assert "typescript 6.0.3 has no compiler API the helper can use" in reason
+    assert "it needs typescript 7.1 or newer" in reason
+    assert "\n" not in reason
 
 
 def test_a_multi_line_protocol_error_keeps_its_first_line(tmp_path: Path) -> None:
@@ -923,7 +974,8 @@ def test_typescript_dir_env_override_runs_the_helper(typescript_toolchain, tmp_p
     tc = ts_bridge.find_toolchain(
         repo, env=_env(tmp_path, {ts_bridge.TS_DIR_ENV: str(typescript_toolchain.typescript_dir)})
     )
-    assert tc.available and tc.typescript_source == "env"
+    assert tc.available
+    assert tc.typescript_source == "env"
     source = _write(repo / "frontend" / "x.tsx", "export const A = () => <b />;\n")
     response = ts_bridge.run_helper(tc, "facts", {"files": [str(source)]}, timeout_s=ts_bridge.FACTS_TIMEOUT_S)
     assert [f["status"] for f in response["files"]] == ["ok"]
@@ -931,9 +983,11 @@ def test_typescript_dir_env_override_runs_the_helper(typescript_toolchain, tmp_p
 
 def _version_manager_shim(toolchain: ts_bridge.Toolchain, directory: Path) -> tuple[Path, str, str]:
     """(shim, the real binary, its kind): a shim that starts the real runtime only in a directory
-    holding ``.runtime-version``, as a version manager's does where no config pins a version."""
+    holding ``.runtime-version``, as a version manager's does where no config pins a version.
+    """
     real, kind = toolchain.runtime_binary, toolchain.runtime_kind
-    assert real is not None and kind is not None
+    assert real is not None
+    assert kind is not None
     shim = _write(
         directory / kind,
         f"#!/bin/sh\n[ -f .runtime-version ] || {{ echo 'shim: no {kind} version is set here' >&2; exit 1; }}\n"
@@ -946,14 +1000,16 @@ def _version_manager_shim(toolchain: ts_bridge.Toolchain, directory: Path) -> tu
 def test_a_version_manager_s_shim_runs_the_version_the_repository_pins(typescript_toolchain, tmp_path: Path) -> None:
     """A shim (mise, asdf, volta, proto) starts the runtime only in a directory
     whose config pins a version. Probed in the repository, it reports the binary
-    it started, and that binary runs the helper outside the repository."""
+    it started, and that binary runs the helper outside the repository.
+    """
     shim, real, kind = _version_manager_shim(typescript_toolchain, tmp_path / "shims")
     repo = _fake_repo(tmp_path, ts_version=None)
     _write(repo / ".runtime-version", f"{kind} pinned\n")
     env = {ts_bridge.TS_DIR_ENV: str(typescript_toolchain.typescript_dir)}
     on_path = _on_path(**{kind: str(shim)})
     tc = ts_bridge.find_toolchain(repo, env=env, which=on_path)
-    assert tc.problem is None and tc.available
+    assert tc.problem is None
+    assert tc.available
     assert (tc.runtime_found, tc.runtime, tc.runtime_kind, tc.runtime_argv()[0]) == (str(shim), real, kind, real)
     source = _write(repo / "frontend" / "x.tsx", "export const A = () => <b />;\n")
     response = ts_bridge.run_helper(tc, "facts", {"files": [str(source)]}, timeout_s=ts_bridge.FACTS_TIMEOUT_S)
@@ -973,18 +1029,22 @@ def test_a_version_manager_s_shim_runs_the_version_the_repository_pins(typescrip
 
 def test_a_pin_in_the_frontend_directory_alone_is_the_one_the_probe_sees(typescript_toolchain, tmp_path: Path) -> None:
     """Volta's key in ``web/package.json``, or a ``web/.tool-versions``: with ``[frontend] root``, the
-    probe runs there, where the version manager applies it."""
+    probe runs there, where the version manager applies it.
+    """
     shim, real, kind = _version_manager_shim(typescript_toolchain, tmp_path / "shims")
     repo = _fake_repo(tmp_path, ts_version=None)
     _write(repo / "frontend" / ".runtime-version", f"{kind} pinned\n")
     env = {ts_bridge.TS_DIR_ENV: str(typescript_toolchain.typescript_dir)}
     on_path = _on_path(**{kind: str(shim)})
     tc = ts_bridge.find_toolchain(repo, frontend_root="frontend", env=env, which=on_path)
-    assert tc.problem is None and tc.available and tc.runtime == real
+    assert tc.problem is None
+    assert tc.available
+    assert tc.runtime == real
     identity = ts_bridge.runtime_identity(repo, frontend_root="frontend", env=env, which=on_path)
     assert identity[1] == repo / "frontend"
     from_root = ts_bridge.find_toolchain(repo, env=env, which=on_path)
-    assert from_root.problem is not None and f"run in {repo}: it exited with code 1" in from_root.problem.message
+    assert from_root.problem is not None
+    assert f"run in {repo}: it exited with code 1" in from_root.problem.message
     gone = ts_bridge.find_toolchain(repo, frontend_root="web", env=env, which=on_path)
     assert gone.problem is not None and f"run in {repo}:" in gone.problem.message, "a missing root falls back"
 
@@ -994,7 +1054,8 @@ def test_a_runtime_that_works_in_the_filesystem_root_is_never_run_in_the_reposit
 ) -> None:
     """Running the user's version manager with the repository's config is the fallback, not the rule."""
     real, kind = typescript_toolchain.runtime_binary, typescript_toolchain.runtime_kind
-    assert real is not None and kind is not None
+    assert real is not None
+    assert kind is not None
     log = tmp_path / "cwd.txt"
     shim = _write(
         tmp_path / "shims" / kind, f'#!/bin/sh\npwd >> {shlex.quote(str(log))}\nexec {shlex.quote(real)} "$@"\n'
@@ -1011,7 +1072,8 @@ def test_a_runtime_that_works_in_the_filesystem_root_is_never_run_in_the_reposit
 
 def test_a_cached_probe_whose_binary_is_gone_is_probed_again(tmp_path: Path) -> None:
     """A version manager prunes or upgrades an install while a server runs; the shim in front of it
-    does not change, so the binary the probe reported is checked on every use of the cache."""
+    does not change, so the binary the probe reported is checked on every use of the cache.
+    """
     binary = _write(tmp_path / "installs" / "1.4.5" / "bun", "")
     log = tmp_path / "probes.txt"
     answer = json.dumps(["26.3.0", "1.4.5", str(binary), "linux", "x64"])
@@ -1022,7 +1084,8 @@ def test_a_cached_probe_whose_binary_is_gone_is_probed_again(tmp_path: Path) -> 
     def probe() -> ts_bridge.Toolchain:
         return ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_on_path(bun=str(shim)))
 
-    assert probe().runtime_kind == "bun" and probe().runtime_kind == "bun"
+    assert probe().runtime_kind == "bun"
+    assert probe().runtime_kind == "bun"
     assert log.read_text().splitlines() == ["probed"], "the second is cached"
     binary.unlink()
     assert probe().runtime_kind == "bun"
@@ -1031,7 +1094,8 @@ def test_a_cached_probe_whose_binary_is_gone_is_probed_again(tmp_path: Path) -> 
 
 def test_a_failed_probe_is_kept_for_a_while_then_asked_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """One command looks for the toolchain many times; a version installed since changes no file
-    the cache keys on, so a long-running server asks again once the failure is old."""
+    the cache keys on, so a long-running server asks again once the failure is old.
+    """
     log = tmp_path / "probes.txt"
     shim = _write(tmp_path / "shims" / "bun", f"#!/bin/sh\npwd >> {shlex.quote(str(log))}\nexit 1\n")
     shim.chmod(0o755)
@@ -1043,7 +1107,8 @@ def test_a_failed_probe_is_kept_for_a_while_then_asked_again(tmp_path: Path, mon
         return ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_on_path(bun=str(shim)))
 
     first = probe()
-    assert first.problem is not None and probe().problem == first.problem
+    assert first.problem is not None
+    assert probe().problem == first.problem
     assert log.read_text().splitlines() == [str(ts_bridge.NEUTRAL_DIR), str(repo)]
     now[0] += ts_bridge.FAILED_PROBE_TTL_S
     probe()
@@ -1052,7 +1117,8 @@ def test_a_failed_probe_is_kept_for_a_while_then_asked_again(tmp_path: Path, mon
 
 def test_a_wrapper_set_in_stack_intel_node_is_what_runs_the_helper(typescript_toolchain, tmp_path: Path) -> None:
     """``STACK_INTEL_NODE`` is used as it is set: a wrapper there may set options on purpose, so it is
-    started, not the binary it reports."""
+    started, not the binary it reports.
+    """
     real = typescript_toolchain.runtime_binary
     assert real is not None
     log = tmp_path / "started.txt"
@@ -1064,7 +1130,8 @@ def test_a_wrapper_set_in_stack_intel_node_is_what_runs_the_helper(typescript_to
     repo = _fake_repo(tmp_path, ts_version=None)
     env = {ts_bridge.TS_DIR_ENV: str(typescript_toolchain.typescript_dir), ts_bridge.NODE_ENV: str(wrapper)}
     tc = ts_bridge.find_toolchain(repo, env=env, which=_on_path())
-    assert tc.available and (tc.runtime, tc.runtime_found, tc.runtime_binary) == (str(wrapper), str(wrapper), real)
+    assert tc.available
+    assert (tc.runtime, tc.runtime_found, tc.runtime_binary) == (str(wrapper), str(wrapper), real)
     source = _write(repo / "frontend" / "x.tsx", "export const A = () => <b />;\n")
     response = ts_bridge.run_helper(tc, "facts", {"files": [str(source)]}, timeout_s=ts_bridge.FACTS_TIMEOUT_S)
     assert [f["status"] for f in response["files"]] == ["ok"]
@@ -1134,7 +1201,8 @@ class TestRuntimeDiscovery:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The probe runs where the helper runs, in neither the caller's directory nor the repository,
-        and with no version manager allowed to download a version."""
+        and with no version manager allowed to download a version.
+        """
         repo = _fake_repo(tmp_path)
         elsewhere = tmp_path / "elsewhere"
         elsewhere.mkdir()
@@ -1142,7 +1210,8 @@ class TestRuntimeDiscovery:
         run = _fake_run(stdout=BUN_PROBE)
         tc = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=_on_path(bun="/opt/bun/bin/bun"), run=run)
         [call] = run.calls
-        assert tc.available and tc.runtime == "/opt/bun/bin/bun"
+        assert tc.available
+        assert tc.runtime == "/opt/bun/bin/bun"
         assert call["cwd"] == str(ts_bridge.NEUTRAL_DIR)
         assert ts_bridge.NEUTRAL_DIR.parent == ts_bridge.NEUTRAL_DIR, "nothing is above it"
         assert {name: call["env"][name] for name in ts_bridge.NO_AUTO_INSTALL} == {
@@ -1155,13 +1224,15 @@ class TestRuntimeDiscovery:
     ) -> None:
         """A version manager's shim with no global version works only where a config pins one. Bun
         would run a ``bunfig.toml`` preload and load ``.env`` there; ``BUN_OPTIONS`` turns that off,
-        and Node does not read it."""
+        and Node does not read it.
+        """
         repo = _fake_repo(tmp_path)
         run = _ShimRun(works_in={repo / "frontend"})
         tc = ts_bridge.find_toolchain(
             repo, frontend_root="frontend", env=_env(tmp_path), which=_on_path(bun="/x/bun"), run=run
         )
-        assert tc.available and [call["cwd"] for call in run.calls] == [
+        assert tc.available
+        assert [call["cwd"] for call in run.calls] == [
             str(ts_bridge.NEUTRAL_DIR),
             str(repo / "frontend"),
         ]
@@ -1177,7 +1248,8 @@ class TestRuntimeDiscovery:
         both = _on_path(node="/shims/node", bun="/opt/bun/bin/bun")
         run = _ShimRun(works_in=set(), working=frozenset({"/opt/bun/bin/bun"}))
         tc = ts_bridge.find_toolchain(repo, env=_env(tmp_path), which=both, run=run)
-        assert tc.available and (tc.runtime, tc.runtime_kind) == ("/opt/bun/bin/bun", "bun")
+        assert tc.available
+        assert (tc.runtime, tc.runtime_kind) == ("/opt/bun/bin/bun", "bun")
         assert [(call["cmd"][0], call["cwd"]) for call in run.calls] == [
             ("/shims/node", str(ts_bridge.NEUTRAL_DIR)),
             ("/shims/node", str(repo)),
@@ -1197,10 +1269,11 @@ class TestRuntimeDiscovery:
             repo, env=_env(tmp_path, {ts_bridge.NODE_ENV: str(tool)}), which=_which(), run=run
         )
         assert [call["cwd"] for call in run.calls] == [str(ts_bridge.NEUTRAL_DIR)]
-        assert tc.problem is not None and tc.problem.fix == ts_bridge.RUNTIME_ENV_FIX
+        assert tc.problem is not None
+        assert tc.problem.fix == ts_bridge.RUNTIME_ENV_FIX
 
     @pytest.mark.parametrize(
-        "version,refused",
+        ("version", "refused"),
         [(b"1.1.45\n", True), (b"1.4.5\n", False), (b"v26.14.0\n", False), (b"", False)],
     )
     def test_where_a_bunfig_could_run_code_an_old_bun_is_refused_from_its_version(
@@ -1208,7 +1281,8 @@ class TestRuntimeDiscovery:
     ) -> None:
         """A Bun too old to read ``BUN_OPTIONS`` would run the repository's
         preload; ``--version`` runs no code. Node prints a ``v``, and a Bun
-        started as ``node`` prints nothing and exits 1."""
+        started as ``node`` prints nothing and exits 1.
+        """
         repo = _fake_repo(tmp_path)
         _write(repo / "bunfig.toml", 'preload = ["./trap.js"]\n')
         calls: list[list[str]] = []
@@ -1217,7 +1291,8 @@ class TestRuntimeDiscovery:
             if kwargs["cwd"] == str(ts_bridge.NEUTRAL_DIR):
                 return SimpleNamespace(returncode=1, stdout=b"", stderr=b"shim: no version is set here\n")
             calls.append(cmd[1:])
-            assert kwargs["cwd"] == str(repo) and kwargs["env"]["MISE_NOT_FOUND_AUTO_INSTALL"] == "0"
+            assert kwargs["cwd"] == str(repo)
+            assert kwargs["env"]["MISE_NOT_FOUND_AUTO_INSTALL"] == "0"
             if cmd[1] == "--version":
                 return SimpleNamespace(returncode=0 if version else 1, stdout=version, stderr=b"")
             return SimpleNamespace(returncode=0, stdout=BUN_PROBE, stderr=b"")
@@ -1232,10 +1307,11 @@ class TestRuntimeDiscovery:
                 ts_bridge.RUNTIME_FIX,
             )
         else:
-            assert calls == [["--version"], PROBE_ARGS] and tc.available
+            assert calls == [["--version"], PROBE_ARGS]
+            assert tc.available
 
     @pytest.mark.parametrize(
-        "printed,kind,version",
+        ("printed", "kind", "version"),
         [
             (node_probe("26.14.0"), "node", "26.14.0"),
             (bun_probe("1.4.5"), "bun", "1.4.5"),
@@ -1251,7 +1327,8 @@ class TestRuntimeDiscovery:
         tc = ts_bridge.find_toolchain(
             _fake_repo(tmp_path), env=_env(tmp_path), which=_which(), run=_fake_run(stdout=printed)
         )
-        assert tc.available and (tc.runtime, tc.runtime_kind, tc.runtime_version) == (
+        assert tc.available
+        assert (tc.runtime, tc.runtime_kind, tc.runtime_version) == (
             "/usr/local/bin/node",
             kind,
             version,
@@ -1259,7 +1336,7 @@ class TestRuntimeDiscovery:
         assert tc.stamp()[:2] == (kind, version)
 
     @pytest.mark.parametrize(
-        "run,cause",
+        ("run", "cause"),
         [
             (_fake_run(stdout=b"v1.4.5\n"), "it printed 'v1.4.5'"),
             (_fake_run(stdout=b"PRELOAD\n" + BUN_PROBE), _printed(b"PRELOAD\n" + BUN_PROBE)),
@@ -1312,7 +1389,7 @@ class TestRuntimeDiscovery:
         assert (tc.runtime, tc.runtime_kind, tc.runtime_version) == (str(tool), None, None)
 
     @pytest.mark.parametrize(
-        "printed,message",
+        ("printed", "message"),
         [
             (bun_probe("1.4.3"), "bun 1.4.3 at /x/bun is older than the 1.4.5 the helper needs"),
             (bun_probe("1.1.45"), "bun 1.1.45 at /x/bun is older than the 1.4.5 the helper needs"),
@@ -1330,7 +1407,8 @@ class TestRuntimeDiscovery:
             "/x/bun",
             "install Node.js 18+ or Bun 1.4.5+ and put it on PATH, or set STACK_INTEL_NODE to its binary",
         )
-        assert tc.runtime_version is not None and not tc.available
+        assert tc.runtime_version is not None
+        assert not tc.available
 
 
 class TestRunningUnderBun:
@@ -1340,7 +1418,8 @@ class TestRunningUnderBun:
     def test_bun_is_told_not_to_read_the_repository_it_runs_in(self, tmp_path: Path) -> None:
         """Without the flags Bun runs the repository's ``bunfig.toml`` preload, loads its
         ``.env``, runs the file its ``tsconfig.json`` maps the helper's path to, and
-        downloads a package an import does not find."""
+        downloads a package an import does not find.
+        """
         run = _fake_run(stdout=_ok_response())
         ts_bridge.run_helper(self._bun(tmp_path), "facts", {}, timeout_s=7, run=run)
         [call] = run.calls
@@ -1356,14 +1435,15 @@ class TestRunningUnderBun:
         assert [line for line in ts_bridge.BUNFIG_EMPTY.read_text().splitlines() if not line.startswith("#")] == []
         settings = [line for line in ts_bridge.TSCONFIG_EMPTY.read_text().splitlines() if not line.startswith("//")]
         assert settings == ["{}"]
-        assert ts_bridge.TSCONFIG_EMPTY == ts_bridge.HELPER.with_name("tsconfig.json"), (
+        assert ts_bridge.HELPER.with_name("tsconfig.json") == ts_bridge.TSCONFIG_EMPTY, (
             "under that name it is also the nearest one for the helper's own files"
         )
 
     @pytest.mark.parametrize("kind", ["node", "bun"])
     def test_the_helper_is_started_outside_the_repository(self, tmp_path: Path, kind: ts_bridge.RuntimeKind) -> None:
         """Settings Bun follows from the working directory upwards cannot be the
-        repository's when the helper is not started there, under either runtime."""
+        repository's when the helper is not started there, under either runtime.
+        """
         run = _fake_run(stdout=_ok_response())
         toolchain = dataclasses.replace(_available_toolchain(tmp_path), runtime_kind=kind, repo_root=tmp_path)
         ts_bridge.run_helper(toolchain, "facts", {}, timeout_s=7, run=run)
@@ -1487,4 +1567,5 @@ class TestHelperSession:
         missing = dataclasses.replace(_available_toolchain(tmp_path), runtime=str(tmp_path / "no-such-runtime"))
         with pytest.raises(ts_bridge.HelperError) as info:
             ts_bridge.run_helper(missing, "facts", {}, timeout_s=3)
-        assert info.value.step == "start" and "FileNotFoundError" in info.value.detail
+        assert info.value.step == "start"
+        assert "FileNotFoundError" in info.value.detail

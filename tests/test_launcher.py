@@ -1,5 +1,6 @@
 """The launcher ``init`` writes and the version it records: the lines, how they move, when ``init`` writes
-none, and the record that makes a later run one that adds nothing."""
+none, and the record that makes a later run one that adds nothing.
+"""
 
 from __future__ import annotations
 
@@ -120,9 +121,11 @@ def test_the_lines_per_site_kind() -> None:
     )
     assert L.mcp() == [
         "-c",
-        "command -v uvx >/dev/null 2>&1 || { echo 'stack-intel: uv is not installed (https://docs.astral.sh/uv/)' "
-        f'>&2; exit 1; }}; {RECORD}; {ready} && {{ {L.refresh}; {NOTE}; exec "$@" mcp; }}; '
-        f"{{ {why.format(end='')}; }} >&2; exit 1",
+        (
+            "command -v uvx >/dev/null 2>&1 || { echo 'stack-intel: uv is not installed (https://docs.astral.sh/uv/)' "
+            f'>&2; exit 1; }}; {RECORD}; {ready} && {{ {L.refresh}; {NOTE}; exec "$@" mcp; }}; '
+            f"{{ {why.format(end='')}; }} >&2; exit 1"
+        ),
     ]
     assert L.git_hook("doc-impact").startswith(
         "command -v uvx >/dev/null 2>&1 || { echo 'stack-intel: uv is not installed (https://docs.astral.sh/uv/); "
@@ -412,17 +415,20 @@ def sh(line: str, bin_dir: Path, tmp_path: Path, **env: str) -> subprocess.Compl
 
 def test_every_line_starts_when_path_holds_only_an_older_python(tmp_path: Path) -> None:
     """Without ``-p``, uvx resolves the tool with the first ``python3`` on PATH, and one older than the
-    release's requires-python leaves it unsatisfiable; ``-p`` makes uv fetch a managed one instead."""
+    release's requires-python leaves it unsatisfiable; ``-p`` makes uv fetch a managed one instead.
+    """
     bin_dir = tmp_path / "bin"
     for name, body in (
         ("python3", "#!/bin/sh\necho Python 3.12.1\n"),
         ("uv", "#!/bin/sh\necho stack-intel==1.0.0\n"),
         (
             "uvx",
-            '#!/bin/sh\ncase " $* " in *" -p 3.14 "*" --version "*) echo "stack-intel 1.0.0"; exit 0;; '
-            '*" -p 3.14 "*) echo "ran $*"; exit 0;; esac\n'
-            'echo "error: stack-intel==1.0.0 requires Python >=3.14 and $(python3 --version) is installed" >&2\n'
-            "exit 1\n",
+            (
+                '#!/bin/sh\ncase " $* " in *" -p 3.14 "*" --version "*) echo "stack-intel 1.0.0"; exit 0;; '
+                '*" -p 3.14 "*) echo "ran $*"; exit 0;; esac\n'
+                'echo "error: stack-intel==1.0.0 requires Python >=3.14 and $(python3 --version) is installed" >&2\n'
+                "exit 1\n"
+            ),
         ),
     ):
         write(bin_dir / name, body).chmod(0o755)
@@ -439,7 +445,8 @@ def test_every_line_starts_when_path_holds_only_an_older_python(tmp_path: Path) 
         assert out.stdout.startswith("ran ") and "-p 3.14" in out.stdout, (name, out)
         assert "requires Python" not in out.stderr, name
     old = sh(Launcher(None).ci("doc-check"), bin_dir, tmp_path)
-    assert old.returncode != 0 and "requires Python >=3.14" in old.stderr
+    assert old.returncode != 0
+    assert "requires Python >=3.14" in old.stderr
 
 
 def test_without_uv_a_hook_is_silent(tmp_path: Path) -> None:
@@ -458,7 +465,8 @@ def test_before_the_first_record_a_hook_is_silent_and_runs_no_cached_release(
     fake_uvx: Path, tmp_path: Path, cached: tuple[str, ...]
 ) -> None:
     """uv's cache can hold any older release, which wrote no record (0.3.0rc6 and earlier), so a hook runs
-    nothing; SessionStart only fetches, in the background."""
+    nothing; SessionStart only fetches, in the background.
+    """
     log, record = tmp_path / "uvx.log", tmp_path / "cache" / "latest-3.14"
     fake_uvx_script.cache(log, *cached)
     edit = sh(L.hook("hook post-edit"), fake_uvx, tmp_path)
@@ -472,7 +480,8 @@ def test_before_the_first_record_a_hook_is_silent_and_runs_no_cached_release(
 
 def test_when_uvs_cache_no_longer_holds_the_recorded_release(fake_uvx: Path, tmp_path: Path) -> None:
     """A cleaned uv cache: a hook runs the recorded version, which uv cannot start offline, so it prints
-    nothing and exits 0; the git hooks and the MCP server fetch it again in the foreground and run it."""
+    nothing and exits 0; the git hooks and the MCP server fetch it again in the foreground and run it.
+    """
     record = write(tmp_path / "cache" / "latest-3.14", "1.0.1 locked\n")
     edit = sh(L.hook("hook post-edit"), fake_uvx, tmp_path)
     assert (edit.returncode, edit.stdout) == (0, "")
@@ -546,7 +555,8 @@ def test_the_offline_lines_run_what_the_last_refresh_found_never_an_older_cached
 
 def replaced(path: Path, inode: int) -> None:
     """``path`` replaced since it had ``inode``: a fetch renames a new record into place, even when it holds
-    the same text, so a late one cannot overwrite a later fetch's record."""
+    the same text, so a late one cannot overwrite a later fetch's record.
+    """
     for _ in range(200):
         if path.exists() and path.stat().st_ino != inode:
             return
@@ -579,7 +589,8 @@ def test_a_fetch_refreshes_the_index_page_only_when_it_lacks_the_version(
     fake_uvx: Path, tmp_path: Path, env: dict[str, str], recorded: str, refreshes: int
 ) -> None:
     """A refused pin never refreshes (every fetch meets it, and a refresh can fail an offline start beside it),
-    and a refresh never turns a refused pin into ``locked``."""
+    and a refresh never turns a refused pin into ``locked``.
+    """
     assert sh(f"{L.record}; {L.fetch}", fake_uvx, tmp_path, **env).returncode == 0
     assert (tmp_path / "cache" / "latest-3.14").read_text() == f"{recorded}\n"
     assert fake_uvx_script.calls(tmp_path / "uvx.log").count(REFRESHED) == refreshes
@@ -614,7 +625,8 @@ def test_a_fetch_or_ci_that_reads_no_version_changes_nothing(fake_uvx: Path, tmp
     assert sh(f"{L.record}; {L.fetch}", bin_dir, tmp_path).returncode != 0
     assert record.read_text() == "1.0.0 locked\n"
     ci = sh(L.ci("doc-check"), bin_dir, tmp_path)
-    assert ci.returncode == 1 and ci.stdout.startswith("::error::stack-intel: could not learn the newest version")
+    assert ci.returncode == 1
+    assert ci.stdout.startswith("::error::stack-intel: could not learn the newest version")
     assert fake_uvx_script.calls(tmp_path / "uvx.log") == [fake_uvx_script.learn_call()] * 2
 
 
@@ -627,7 +639,8 @@ def test_a_no_solution_uv_puts_down_to_a_disabled_network_leaves_the_record_as_i
     fake_uvx: Path, tmp_path: Path
 ) -> None:
     """``offline = true`` in ``uv.toml``: the locked set resolved against the cached index finds no solution,
-    and uv's hint says why."""
+    and uv's hint says why.
+    """
     record = write(tmp_path / "cache" / "latest-3.14", "1.0.0 locked\n")
     disabled = (
         "error: No solution found when resolving tool dependencies:\n"
@@ -637,7 +650,8 @@ def test_a_no_solution_uv_puts_down_to_a_disabled_network_leaves_the_record_as_i
     assert out.returncode != 0
     assert record.read_text() == "1.0.0 locked\n"
     ci = sh(L.ci("doc-check"), fake_uvx, tmp_path, LOCKED_FAILS="1", LOCKED_MESSAGE=disabled)
-    assert ci.returncode == 1 and "ran unlocked" not in ci.stdout
+    assert ci.returncode == 1
+    assert "ran unlocked" not in ci.stdout
     assert not any("--refresh-package" in call for call in fake_uvx_script.calls(tmp_path / "uvx.log")), "no retry"
 
 
@@ -693,7 +707,8 @@ def test_when_nothing_starts_or_fetches_the_server_exits_and_the_git_hook_skips_
     fake_uvx: Path, tmp_path: Path, recorded: bool, failure: dict[str, str]
 ) -> None:
     """One attempt, no fallback: offline, ``@latest`` would run what uv's cached index lists, which may be an
-    older release, and with an unreachable index it waits on uv's retries again and fails."""
+    older release, and with an unreachable index it waits on uv's retries again and fails.
+    """
     fake_uvx_script.cache(tmp_path / "uvx.log", "locked-1.0.0")
     if recorded:
         write(tmp_path / "cache" / "latest-3.14", "1.0.1 locked\n")
@@ -731,7 +746,8 @@ def test_when_the_record_cannot_be_written_the_fetched_release_runs_and_says_so(
 
 def test_a_git_hook_tells_uv_failing_to_start_the_check_from_the_checks_findings(tmp_path: Path) -> None:
     """A fetch beside the hook can refresh uv's cached index page between the probe and the check, and the
-    offline start then fails with uv's error and exit 1, the code of a finding."""
+    offline start then fails with uv's error and exit 1, the code of a finding.
+    """
     bin_dir = tmp_path / "bin"
     write(
         bin_dir / "uvx",
@@ -866,8 +882,10 @@ class TestAGitHookWhenTheRecordedReleaseRefusesTheConfig:
             "invalid TOML: Expected '=' after a key in a key/value pair (at line 3, column 5)",
             "the config is not UTF-8 ('utf-8' codec can't decode byte 0xff in position 0: invalid start byte)",
             "cannot read the config (PermissionError: [Errno 13] Permission denied)",
-            "there is none in this repository; run uvx stack-intel@latest init to set it up "
-            "(--dry-run shows what it would write)",
+            (
+                "there is none in this repository; run uvx stack-intel@latest init to set it up "
+                "(--dry-run shows what it would write)"
+            ),
         ],
         ids=["toml", "utf8", "unreadable", "none"],
     )
@@ -928,7 +946,8 @@ def proof_lines(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], value: Launcher
 ) -> tuple[launcher.Proof, str, list[str]]:
     """``prove``'s proof, what it had printed on standard error when ``FETCH`` started, and every line it
-    printed there. Standard output stays empty."""
+    printed there. Standard output stays empty.
+    """
     run = subprocess.run
     before: list[str] = []
 
@@ -989,7 +1008,8 @@ def test_choose_gives_one_reason_whose_block_is_the_evidence(tmp_path: Path, mon
     hermetic_git(monkeypatch, tmp_path / "home")
     repo = committed_repo(tmp_path / "repo", {"README.md": "# Shop\n", "requirements.txt": "stack-intel>=0.2\n"})
     choice = launcher.choose(repo, list_repo_files(repo), None)
-    assert choice.launcher is None and choice.notes == ()
+    assert choice.launcher is None
+    assert choice.notes == ()
     assert choice.reason == Item(
         "this repository already runs stack-intel its own way, so init sets up nothing that starts it:",
         block=("requirements.txt: a requirement on stack-intel",),
@@ -1042,7 +1062,8 @@ def test_without_uvx_the_proof_says_so(tmp_path: Path, monkeypatch: pytest.Monke
 
 def test_requires_python_admits_base() -> None:
     """Every line asks for ``-p BASE`` and ``@latest`` never falls back to an older release that fits, so a
-    release that excludes ``BASE`` would stop every line in every repository."""
+    release that excludes ``BASE`` would stop every line in every repository.
+    """
     pyproject = tomllib.loads((Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8"))
     assert SpecifierSet(pyproject["project"]["requires-python"]).contains(f"{launcher.BASE}.0")
 
@@ -1069,7 +1090,8 @@ def test_a_launcher_an_earlier_release_wrote_without_p_is_inits_and_moves_to_one
         assert moved == line.replace(OLD_OFFLINE, L.offline).replace(OLD_LOCKED, L.text).replace(
             OLD_UNLOCKED, L.unlocked
         )
-        assert "-p 3.14" in moved and "0.9.0" not in moved
+        assert "-p 3.14" in moved
+        assert "0.9.0" not in moved
 
 
 @pytest.mark.parametrize(
@@ -1167,7 +1189,8 @@ def test_an_unlocked_launcher_naming_no_release_is_inits_on_a_line_of_its_own() 
 
 def test_a_pin_on_the_same_line_as_inits_entry_in_a_json_file_is_not_moved() -> None:
     moved = launcher.move(ONE_LINE, P)
-    assert "uvx stack-intel@0.3.0 mcp" in moved and "-p 3.14" not in moved
+    assert "uvx stack-intel@0.3.0 mcp" in moved
+    assert "-p 3.14" not in moved
     assert "--offline -p 3.15" in moved
     assert "uvx stack-intel@0.3.0 mcp" in launcher.without_launchers(ONE_LINE)
 
@@ -1366,7 +1389,8 @@ def later_run_after_deleting(repo: Path, capsys: pytest.CaptureFixture[str], *de
 def test_skip_agents_still_records_setup(release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = repo_with_readme(tmp_path)
     assert init(repo, "--yes", "--skip", "agents") == 0
-    assert recorded(repo) == "1.0.0" and not (repo / "AGENTS.md").exists()
+    assert recorded(repo) == "1.0.0"
+    assert not (repo / "AGENTS.md").exists()
     out = later_run_after_deleting(repo, capsys, ".mcp.json")
     assert (
         "Not set up routing block, MCP server not set up by stack-intel here. To add them, run: "
@@ -1385,7 +1409,8 @@ def test_a_repository_with_its_own_launcher_still_records_setup(
     ) in flat(out)
     assert ".stack-intel/requirements.txt: a requirements file that pins stack-intel" in flat(out)
     assert not (repo / ".mcp.json").exists() and not (tmp_path / "uvx.log").exists(), "nothing proved"
-    assert recorded(repo) == "1.0.0" and (repo / "AGENTS.md").exists()
+    assert recorded(repo) == "1.0.0"
+    assert (repo / "AGENTS.md").exists()
     assert (
         "Not set up routing block, MCP server not set up by stack-intel here. To add them, run: "
         "uvx stack-intel@latest init --add agents,mcp"
@@ -1396,7 +1421,8 @@ def test_a_build_from_a_checkout_writes_the_launched_pieces(
     release: Release, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The lines run PyPI's latest release, not the build that ran ``init``, so how that build was installed
-    does not matter."""
+    does not matter.
+    """
     info = write(
         tmp_path / "stack_intel-1.0.0.dist-info" / "METADATA",
         "Metadata-Version: 2.4\nName: stack-intel\nVersion: 1.0.0\n",

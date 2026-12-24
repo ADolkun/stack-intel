@@ -356,11 +356,13 @@ def test_a_pycache_prefix_holds_the_pyc_and_nothing_goes_beside_the_source(
     assert load_in_child(path, PYTHONPYCACHEPREFIX=str(prefix)) == "ran"
     monkeypatch.setattr(sys, "pycache_prefix", str(prefix))
     pyc = pyc_of(path)
-    assert pyc.is_relative_to(prefix) and flags_and_hash(pyc)[1] == HASH_CHECKED
+    assert pyc.is_relative_to(prefix)
+    assert flags_and_hash(pyc)[1] == HASH_CHECKED
     assert not (path.parent / "__pycache__").exists()
     pyc.write_bytes(pyc.read_bytes()[:20])
     assert load_in_child(path, PYTHONPYCACHEPREFIX=str(prefix)) == "ran"
-    assert flags_and_hash(pyc)[1] == HASH_CHECKED and len(pyc.read_bytes()) > 20
+    assert flags_and_hash(pyc)[1] == HASH_CHECKED
+    assert len(pyc.read_bytes()) > 20
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs symlinks")

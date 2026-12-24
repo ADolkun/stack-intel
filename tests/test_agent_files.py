@@ -1,6 +1,7 @@
 """The agent-file checks: discovery at every Claude Code and Copilot location,
 rules, subagents, Copilot instructions and agents, ``strict`` and the
-instruction map, each failure with its exact ``path:line: message`` line."""
+instruction map, each failure with its exact ``path:line: message`` line.
+"""
 
 from __future__ import annotations
 
@@ -133,8 +134,10 @@ def test_every_conventional_location_is_found_without_configuration(tmp_path: Pa
     assert [(f.file, f.message) for f in report.findings] == [
         (
             ".github/mcp.json",
-            "Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and"
-            " Copilot CLI both read (move its servers into .mcp.json and delete this file)",
+            (
+                "Copilot CLI ignores this file, since the repository root has a .mcp.json, which Claude Code and"
+                " Copilot CLI both read (move its servers into .mcp.json and delete this file)"
+            ),
         )
     ]
     assert report.files == tuple(sorted(files))
@@ -178,13 +181,17 @@ def test_a_file_git_does_not_see_is_not_checked(repo: Path) -> None:
     [
         (
             "---\npaths:\n  - src/api/**\n",
-            ".claude/rules/api.md:1: YAML frontmatter is not closed by a --- line; "
-            "Claude Code ignores the frontmatter and loads the rule for every file",
+            (
+                ".claude/rules/api.md:1: YAML frontmatter is not closed by a --- line; "
+                "Claude Code ignores the frontmatter and loads the rule for every file"
+            ),
         ),
         (
             "---\npaths:\n  - **/*.py\n---\n",
-            ".claude/rules/api.md:3: invalid YAML frontmatter: expected alphabetic or numeric character, "
-            "but found '*'; Claude Code ignores the frontmatter and loads the rule for every file",
+            (
+                ".claude/rules/api.md:3: invalid YAML frontmatter: expected alphabetic or numeric character, "
+                "but found '*'; Claude Code ignores the frontmatter and loads the rule for every file"
+            ),
         ),
         (
             '---\npaths:\n  - "src/api/**"\n  - "src/renamed/**"\n---\n',
@@ -311,10 +318,12 @@ def test_a_bracket_value_the_retry_quotes_is_reported_when_no_piece_matches(tmp_
         "---\ndescription: API rules: keep handlers thin\npaths: [src/api/**, {lib]\n---\n",
     )
     assert lines(tmp_path, DEFAULT) == [
-        ".claude/rules/api.md:3: Claude Code reads 'paths' as the single string '[src/api/**, {lib]', which "
-        "matches no git-visible file: the unquoted ': ' in 'description' (line 2) makes the frontmatter invalid "
-        "YAML, and Claude Code's recovery then quotes 'paths' as text. Quote the description "
-        "(\"API rules: keep handlers thin\") and write 'paths' as a valid list."
+        (
+            ".claude/rules/api.md:3: Claude Code reads 'paths' as the single string '[src/api/**, {lib]', which "
+            "matches no git-visible file: the unquoted ': ' in 'description' (line 2) makes the frontmatter invalid "
+            "YAML, and Claude Code's recovery then quotes 'paths' as text. Quote the description "
+            "(\"API rules: keep handlers thin\") and write 'paths' as a valid list."
+        )
     ]
 
 
@@ -399,8 +408,10 @@ def test_a_mixed_paths_list_is_reported_only_under_strict(repo: Path) -> None:
 def test_dashes_inside_a_value_before_paths_are_reported(repo: Path) -> None:
     put(repo, ".claude/rules/api.md", '---\ndescription: Backend --- API layer\npaths: ["src/api/**"]\n---\n')
     assert lines(repo, DEFAULT) == [
-        ".claude/rules/api.md:2: Claude Code ends the frontmatter at the '---' inside 'description', drops "
-        "'paths' after it and loads the rule for every file; quote the value or avoid '---' in it"
+        (
+            ".claude/rules/api.md:2: Claude Code ends the frontmatter at the '---' inside 'description', drops "
+            "'paths' after it and loads the rule for every file; quote the value or avoid '---' in it"
+        )
     ]
 
 
@@ -526,8 +537,10 @@ def test_strict_accepts_a_comma_string(repo: Path) -> None:
         ),
         (
             "---\nname: review\ndescription: x\ntools:\n  - **\n---\n",
-            ".claude/agents/review.md:5: invalid YAML frontmatter: expected alphabetic or numeric character, "
-            "but found '*'; Claude Code skips the subagent",
+            (
+                ".claude/agents/review.md:5: invalid YAML frontmatter: expected alphabetic or numeric character, "
+                "but found '*'; Claude Code skips the subagent"
+            ),
         ),
         (
             "---\nname: review\n",
@@ -545,8 +558,10 @@ def test_a_subagent_name_used_twice_is_reported_at_the_second(tmp_path: Path) ->
     put(tmp_path, ".claude/agents/a/review.md", "---\nname: review\ndescription: x\n---\n")
     put(tmp_path, ".claude/agents/review.md", "---\nname: review\ndescription: y\n---\n")
     assert lines(tmp_path, DEFAULT) == [
-        ".claude/agents/review.md:2: subagent name 'review' is also used by .claude/agents/a/review.md; "
-        "Claude Code loads only one of them"
+        (
+            ".claude/agents/review.md:2: subagent name 'review' is also used by .claude/agents/a/review.md; "
+            "Claude Code loads only one of them"
+        )
     ]
 
 
@@ -694,8 +709,10 @@ def test_instruction_type_problems_are_reported_only_under_strict(repo: Path) ->
         (
             ".github/agents/my agent.agent.md",
             "---\ndescription: x\n---\n",
-            ".github/agents/my agent.agent.md:1: custom agent file name 'my agent.agent.md' may use only "
-            "ASCII letters, digits, '.', '-' and '_' (Copilot)",
+            (
+                ".github/agents/my agent.agent.md:1: custom agent file name 'my agent.agent.md' may use only "
+                "ASCII letters, digits, '.', '-' and '_' (Copilot)"
+            ),
         ),
         (
             ".github/agents/helper.agent.md",
@@ -757,13 +774,17 @@ def test_a_map_entry_without_a_rule_is_reported_at_its_line(repo: Path) -> None:
 def test_the_map_must_list_a_rules_paths_exactly(repo: Path) -> None:
     put(repo, MAP_FILE, MAP.replace("- `api`: `src/api/**`", "- `api`: `src/api/**`, `src/extra/**`"))
     assert lines(repo) == [
-        "AGENTS.md:9: instruction map globs for 'api' differ from the paths in .claude/rules/api.md "
-        "(only in the map: src/extra/**; only in the rule: none)"
+        (
+            "AGENTS.md:9: instruction map globs for 'api' differ from the paths in .claude/rules/api.md "
+            "(only in the map: src/extra/**; only in the rule: none)"
+        )
     ]
     put(repo, MAP_FILE, MAP.replace("- `api`: `src/api/**`", "- `api`: `src/other/**`"))
     assert lines(repo) == [
-        "AGENTS.md:9: instruction map globs for 'api' differ from the paths in .claude/rules/api.md "
-        "(only in the map: src/other/**; only in the rule: src/api/**)"
+        (
+            "AGENTS.md:9: instruction map globs for 'api' differ from the paths in .claude/rules/api.md "
+            "(only in the map: src/other/**; only in the rule: src/api/**)"
+        )
     ]
 
 
@@ -1027,8 +1048,10 @@ def test_dates_are_read_as_strings(tmp_path: Path) -> None:
     put(tmp_path, ".claude/agents/a.md", "---\nname: 2024-01-02\ndescription: x\n---\n")
     put(tmp_path, ".claude/agents/b.md", "---\nname: 2024-01-02\ndescription: y\n---\n")
     assert lines(tmp_path, DEFAULT) == [
-        ".claude/agents/b.md:2: subagent name '2024-01-02' is also used by .claude/agents/a.md; "
-        "Claude Code loads only one of them"
+        (
+            ".claude/agents/b.md:2: subagent name '2024-01-02' is also used by .claude/agents/a.md; "
+            "Claude Code loads only one of them"
+        )
     ]
 
 

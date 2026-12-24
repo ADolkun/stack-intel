@@ -114,7 +114,8 @@ NO_GIT_TIMEOUT = "from stack_intel import git_history; git_history._GIT_TIMEOUT_
 
 def _deadline_after(path: Path, words: int) -> str:
     """Script lines that start the run's deadline once ``path`` holds ``words`` words, so load cannot spend it
-    before the run gets there: the run's wait for its child is held back until then, or until the child ends."""
+    before the run gets there: the run's wait for its child is held back until then, or until the child ends.
+    """
     return (
         "import pathlib, select, time\n"
         "wait = select.select\n"
@@ -211,7 +212,8 @@ def test_a_code_edit_that_cannot_break_a_route_reads_no_routes(repo: Path, monke
     start(repo)
     _remove_render_page(repo)
     text = _context(edit(repo, "backend/svc/models.py"))
-    assert "docs/api.md:4" in text and "render_page" in text
+    assert "docs/api.md:4" in text
+    assert "render_page" in text
     assert reads == []
     stop(repo)
     assert len(reads) == 1
@@ -248,7 +250,8 @@ def test_a_backend_that_does_not_build_silences_only_an_edit_that_can_break_a_ro
     start(repo)
     _remove_render_page(repo)
     text = _context(edit(repo, "backend/svc/models.py"))
-    assert "docs/api.md:4" in text and "render_page" in text
+    assert "docs/api.md:4" in text
+    assert "render_page" in text
     _put(repo, "backend/svc/main.py", MAIN.replace('"/api/printers"', '"/api/devices"'))
     assert edit(repo, "backend/svc/main.py") is None
 
@@ -282,7 +285,8 @@ def _copilot_edit(
 
 
 def _top_level(out: dict[str, Any] | None) -> str:
-    assert out is not None and set(out) == {"additionalContext"}
+    assert out is not None
+    assert set(out) == {"additionalContext"}
     return out["additionalContext"]
 
 
@@ -352,7 +356,8 @@ def test_a_doc_moved_through_bash_blocks_the_stop(repo: Path) -> None:
     start(repo)
     _git(repo, "mv", "docs/api.md", "docs/reference.md")
     out = stop(repo)
-    assert out is not None and out["decision"] == "block"
+    assert out is not None
+    assert out["decision"] == "block"
     assert "AGENTS.md:3" in out["reason"]
     assert "docs/reference.md" in out["reason"]
     assert len(out["reason"]) <= hooks.STOP_CHARS
@@ -364,7 +369,8 @@ def test_a_committed_removal_blocks_the_stop(repo: Path) -> None:
     _remove_render_page(repo)
     _commit(repo, "remove render_page")
     out = stop(repo)
-    assert out is not None and out["decision"] == "block"
+    assert out is not None
+    assert out["decision"] == "block"
     assert "render_page" in out["reason"]
 
 
@@ -372,10 +378,12 @@ def test_a_second_edit_to_a_modified_file_is_checked_again(repo: Path) -> None:
     start(repo)
     _remove_render_page(repo)
     first = stop(repo)
-    assert first is not None and "render_list" not in first["reason"]
+    assert first is not None
+    assert "render_list" not in first["reason"]
     _put(repo, "backend/svc/models.py", "class Printer:\n    def save(self, force: bool = False):\n        return 1\n")
     second = stop(repo, active=True)
-    assert second is not None and second["decision"] == "block"
+    assert second is not None
+    assert second["decision"] == "block"
     assert "render_list" in second["reason"]
 
 
@@ -420,7 +428,8 @@ def test_a_changed_signature_only_tells_the_user(repo: Path) -> None:
     assert "decision" not in out
     message = out["systemMessage"]
     assert "docs/api.md:3" in message
-    assert "\n" not in message and len(message) <= hooks.MESSAGE_CHARS
+    assert "\n" not in message
+    assert len(message) <= hooks.MESSAGE_CHARS
 
 
 def test_the_changed_message_runs_doc_impact_through_the_launcher(repo: Path) -> None:
@@ -442,9 +451,12 @@ def test_a_launcher_with_braces_keeps_the_hooks_speaking(repo: Path) -> None:
     start(repo)
     _put(repo, "backend/svc/models.py", "class Printer:\n    def save(self, force: bool = False):\n        return 1\n")
     context = _context(edit(repo, "backend/svc/models.py"))
-    assert "render_page" in context and "render_list" in context
+    assert "render_page" in context
+    assert "render_list" in context
     out = stop(repo, active=True)
-    assert out is not None and "render_page" in out["reason"] and "render_list" in out["reason"]
+    assert out is not None
+    assert "render_page" in out["reason"]
+    assert "render_list" in out["reason"]
 
 
 def test_a_long_launcher_keeps_the_changed_message_in_its_budget(repo: Path) -> None:
@@ -458,8 +470,10 @@ def test_a_long_launcher_keeps_the_changed_message_in_its_budget(repo: Path) -> 
     out = stop(repo)
     assert out is not None
     message = out["systemMessage"]
-    assert len(message) <= hooks.MESSAGE_CHARS and "docs/api.md:3" in message
-    assert message.endswith("` through [agents] launcher)") and "doc-impact --base" in message
+    assert len(message) <= hooks.MESSAGE_CHARS
+    assert "docs/api.md:3" in message
+    assert message.endswith("` through [agents] launcher)")
+    assert "doc-impact --base" in message
 
 
 def test_the_more_line_names_the_command_as_given() -> None:
@@ -486,7 +500,9 @@ def test_without_a_start_the_first_hook_takes_one_and_says_nothing(repo: Path) -
     assert edit(repo, "backend/svc/models.py") is None
     _put(repo, "backend/svc/models.py", "class Printer:\n    def save(self, force: bool = False):\n        return 1\n")
     out = stop(repo)
-    assert out is not None and "render_list" in out["reason"] and "render_page" not in out["reason"]
+    assert out is not None
+    assert "render_list" in out["reason"]
+    assert "render_page" not in out["reason"]
 
 
 def test_a_stop_in_another_repository_with_uncommitted_work_is_silent(repo: Path, tmp_path: Path) -> None:
@@ -517,7 +533,8 @@ def test_the_analysis_root_is_the_worktree_the_hook_runs_in(
     start(worktree)
     _remove_render_page(worktree)
     out = stop(worktree)
-    assert out is not None and out["decision"] == "block"
+    assert out is not None
+    assert out["decision"] == "block"
     assert stop(repo) is None
 
 
@@ -529,7 +546,8 @@ def test_a_baseline_is_kept_through_resume(repo: Path) -> None:
     _remove_render_page(repo)
     hooks.respond("session-start", _payload(repo, "SessionStart", source="resume"))
     out = stop(repo)
-    assert out is not None and out["decision"] == "block"
+    assert out is not None
+    assert out["decision"] == "block"
 
 
 def test_concurrent_writers_lose_no_event(repo: Path, tmp_path: Path) -> None:
@@ -561,7 +579,8 @@ def test_unreadable_events_count_as_none(repo: Path) -> None:
     (_session(repo).folder / "events.jsonl").write_bytes(b"\xff{not json\n")
     _remove_render_page(repo)
     out = stop(repo)
-    assert out is not None and out["decision"] == "block"
+    assert out is not None
+    assert out["decision"] == "block"
 
 
 def test_an_unreadable_start_is_taken_again_silently(repo: Path) -> None:
@@ -597,7 +616,8 @@ def test_an_error_in_any_entry_point_exits_zero_with_no_output(
         monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin)))
         assert cli.main(["hook", event]) == 0
         captured = capsys.readouterr()
-        assert captured.out == "" and captured.err == ""
+        assert captured.out == ""
+        assert captured.err == ""
 
 
 def test_debug_prints_the_error_to_stderr(
@@ -664,7 +684,8 @@ def test_a_hung_git_that_ignores_sigterm_is_killed_with_everything_it_started(re
 @pytest.mark.parametrize("event", sorted(hooks.GIVE_UP_S))
 def test_a_run_waits_its_events_limit_then_gives_its_group_the_grace(event: str) -> None:
     """The two waits of a run that gives up, read as the numbers it passes: a wall clock on a loaded machine cannot
-    tell a limit from a much longer one. The wait for the child is reported as over at once."""
+    tell a limit from a much longer one. The wait for the child is reported as over at once.
+    """
     script = (
         "import json, select, sys\n"
         "from stack_intel import cli, hooks\n"
@@ -834,7 +855,8 @@ def test_hooks_with_no_cache_directory_outside_the_repository_do_nothing(
     assert [edit(repo, "backend/svc/models.py"), stop(repo)] == [None, None]
     _remove_render_page(repo)
     assert [edit(repo, "backend/svc/models.py"), stop(repo)] == [None, None]
-    assert not (repo / ".stack-cache").exists() and not (repo / ".cache").exists()
+    assert not (repo / ".stack-cache").exists()
+    assert not (repo / ".cache").exists()
     assert [line for line in _status(repo).splitlines() if "models.py" not in line] == before.splitlines()
 
 
@@ -930,7 +952,8 @@ def _gone(pid: int) -> bool:
 
 def _assert_gone(pids: list[int]) -> None:
     """Each of ``pids`` ends. A killed orphan stays until launchd or init reaps it, which load can delay; wait
-    for that far less than the 300 s an unkilled one sleeps."""
+    for that far less than the 300 s an unkilled one sleeps.
+    """
     deadline = time.monotonic() + BUDGET_S
     while not all(_gone(pid) for pid in pids) and time.monotonic() < deadline:
         time.sleep(0.05)
@@ -945,7 +968,8 @@ def _recorded(pids: Path) -> list[int]:
 def _hook_run(script: str, env: dict[str, str] | None, pids: Path) -> Generator[subprocess.Popen[bytes]]:
     """``script`` run as the documented command runs a hook, whose `exit 0` hides the SIGKILL a run ends with, in a
     process group of its own, as Claude Code signals it. On the way out that group and every pid in ``pids`` are
-    killed, so a test that fails leaves nothing running."""
+    killed, so a test that fails leaves nothing running.
+    """
     with subprocess.Popen(
         ["sh", "-c", f'"{sys.executable}" -c "{script}"; exit 0'],
         stdin=subprocess.PIPE,
@@ -966,7 +990,8 @@ def _hook_run(script: str, env: dict[str, str] | None, pids: Path) -> Generator[
 
 def _wait_for_git(guard: subprocess.Popen[bytes], pids: Path, count: int) -> None:
     """Wait for the fake git to have recorded ``count`` pids. A hook that gave up or failed before it reached git
-    fails here with what it printed, instead of looking like a git that was only slow."""
+    fails here with what it printed, instead of looking like a git that was only slow.
+    """
     deadline = time.monotonic() + BUDGET_S
     while len(_recorded(pids)) < count:
         if guard.poll() is not None:
@@ -1034,10 +1059,12 @@ def test_a_stop_that_gives_up_before_replying_records_nothing(repo: Path, tmp_pa
         assert (guard.returncode, out, err) == (0, b"", b"")
         assert _recorded(hung)
     session = _session(repo)
-    assert session.events("blocked") == [] and session.events("stop_digest") == []
+    assert session.events("blocked") == []
+    assert session.events("stop_digest") == []
     _put(repo, "docs/other.md", "# Other\n\nA later edit.\n")
     out = stop(repo)
-    assert out is not None and out["decision"] == "block"
+    assert out is not None
+    assert out["decision"] == "block"
 
 
 # ── route-context ───────────────────────────────────────────────────────
@@ -1123,9 +1150,12 @@ def test_a_users_removal_in_a_file_the_agent_edits_is_not_the_agents(repo: Path)
     start(repo)
     _put(repo, "backend/svc/models.py", "class Printer:\n    def save(self, force: bool = False):\n        return 1\n")
     text = _context(edit(repo, "backend/svc/models.py"))
-    assert "render_list" in text and "render_page" not in text
+    assert "render_list" in text
+    assert "render_page" not in text
     out = stop(repo)
-    assert out is not None and "render_list" in out["reason"] and "render_page" not in out["reason"]
+    assert out is not None
+    assert "render_list" in out["reason"]
+    assert "render_page" not in out["reason"]
 
 
 def test_a_changed_file_past_the_snapshot_is_never_reported(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1155,7 +1185,9 @@ def test_big_untracked_binaries_are_not_copied_and_a_doc_break_beside_them_is_re
     assert "docs/api.md:6" in _context(edit(repo, "docs/api.md"))
     out = stop(repo)
     assert time.monotonic() - started < hooks.GIVE_UP_S["post-edit"]
-    assert out is not None and out["decision"] == "block" and "docs/api.md:6" in out["reason"]
+    assert out is not None
+    assert out["decision"] == "block"
+    assert "docs/api.md:6" in out["reason"]
     folder = tmp_path / "cache" / "hooks" / "s1"
     assert sum(path.stat().st_size for path in folder.rglob("*") if path.is_file()) < 1 << 20
 
@@ -1218,7 +1250,8 @@ def test_an_amend_of_the_commit_the_session_started_on_is_the_sessions(repo: Pat
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "--amend", "--no-edit")
     out = stop(repo)
-    assert out is not None and out["decision"] == "block"
+    assert out is not None
+    assert out["decision"] == "block"
     assert "render_page" in out["reason"]
 
 
@@ -1230,7 +1263,8 @@ def test_an_amend_of_the_sessions_own_commit_is_the_sessions(repo: Path) -> None
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "--amend", "--no-edit")
     out = stop(repo)
-    assert out is not None and out["decision"] == "block"
+    assert out is not None
+    assert out["decision"] == "block"
 
 
 def test_a_pull_that_rebases_onto_a_teammates_commit_is_not_the_sessions(repo: Path, tmp_path: Path) -> None:
@@ -1283,7 +1317,8 @@ def test_a_stop_that_ran_out_of_time_is_not_run_again_on_the_same_changes(
     assert calls == []
     _put(repo, "docs/other.md", "# Other\n\nA later edit.\n")
     out = stop(repo)
-    assert out is not None and out["decision"] == "block"
+    assert out is not None
+    assert out["decision"] == "block"
     assert len(calls) == 1
 
 
@@ -1297,7 +1332,8 @@ def test_a_block_that_was_never_printed_is_not_recorded(repo: Path) -> None:
         hooks.respond("stop", _payload(repo, "Stop"), emit=broken_pipe)
     _put(repo, "docs/other.md", "# Other\n\nA later edit.\n")
     out = stop(repo)
-    assert out is not None and out["decision"] == "block"
+    assert out is not None
+    assert out["decision"] == "block"
 
 
 def test_the_hooks_never_write_the_index(repo: Path) -> None:
@@ -1322,13 +1358,15 @@ def test_an_untracked_file_outside_a_sparse_checkout_leaves_the_hooks_working(re
     _put(repo, "docs/api.md", DOC + BROKEN_LINE)
     assert "docs/api.md:6" in _context(edit(repo, "docs/api.md"))
     out = stop(repo)
-    assert out is not None and out["decision"] == "block"
+    assert out is not None
+    assert out["decision"] == "block"
 
 
 def _fake_git(monkeypatch: pytest.MonkeyPatch, outcomes: dict[str, Any]) -> list[str]:
     """Make ``git_bytes`` answer the subcommands in ``outcomes`` instead of running them: an exception is
     raised, a float is the seconds to sleep before answering ``(0, b"")``, and anything else is the
-    ``(code, output)`` pair to return. Returns the subcommands answered, in the order they ended."""
+    ``(code, output)`` pair to return. Returns the subcommands answered, in the order they ended.
+    """
     from stack_intel import git_history
 
     ended: list[str] = []
@@ -1419,7 +1457,8 @@ def test_a_worktree_call_that_raises_in_its_worker_ends_the_hook_silently_with_e
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin.encode())))
     assert cli.main(["hook", event]) == 0
     captured = capsys.readouterr()
-    assert captured.out == "" and captured.err.rstrip().endswith("RuntimeError: boom")
+    assert captured.out == ""
+    assert captured.err.rstrip().endswith("RuntimeError: boom")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="process groups")
@@ -1508,7 +1547,8 @@ def test_removing_a_documented_name_from_a_large_module_parses_it_once_per_reade
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The edit's base and work-tree text are each parsed once for the code delta, whatever it reads
-    from them, and the work-tree text once more for the symbol index."""
+    from them, and the work-tree text once more for the symbol index.
+    """
     module = "from __future__ import annotations\n" + "".join(LARGE_BLOCK.format(i=i) for i in range(360))
     assert module.count("\n") >= 5000
     _put(repo, "backend/svc/ledgers.py", module)
@@ -1536,13 +1576,15 @@ def test_a_doc_edit_is_checked_without_what_only_its_unchanged_lines_read(
     repo: Path, analysis_fails: Callable[..., None]
 ) -> None:
     """The doc names symbols on the lines the edit leaves alone, and the edit writes a path: neither
-    the symbol index nor the backend model is built, so neither can fail the check."""
+    the symbol index nor the backend model is built, so neither can fail the check.
+    """
     analysis_fails("_doc_symbols", "_doc_di")
     start(repo)
     _put(repo, "docs/api.md", DOC + BROKEN_LINE)
     assert "backend/svc/settings.py" in _context(edit(repo, "docs/api.md"))
     out = stop(repo)
-    assert out is not None and "backend/svc/settings.py" in out["reason"]
+    assert out is not None
+    assert "backend/svc/settings.py" in out["reason"]
 
 
 @pytest.mark.parametrize("part", [None, "_doc_symbols", "_doc_di"])

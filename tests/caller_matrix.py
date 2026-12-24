@@ -279,7 +279,8 @@ MEMBER_CHANGES = (
 
 def read_through(how: str, container: str, key: str, spread: bool) -> tuple[str, str, str]:
     """As ``read``, for one of ``CONTAINER_READS``; ``spread``: the value is an object, which only its members are
-    read of where it is spread."""
+    read of where it is spread.
+    """
     listed = key == "0"
     given = f"held[{key}]" if listed else f"held.{key}"
     given = f"{{ ...{given} }}" if spread else given
@@ -425,7 +426,8 @@ def changes(part: str, holder: str) -> dict[str, str]:
 
 def container_cells(changed: Sequence[str] | None = None) -> list[Cell]:
     """Every part, holder of a member, change in ``changed`` (all by default), way of reading through the object and
-    request."""
+    request.
+    """
     return [
         Cell(part, change, holder, how, request)
         for part in (*OBJECT_PARTS, *PRIMITIVE_PARTS)

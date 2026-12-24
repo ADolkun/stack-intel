@@ -1,5 +1,6 @@
 """Run references: where a shell command line runs its app, and the task runners a ``pyproject.toml``
-declares."""
+declares.
+"""
 
 from __future__ import annotations
 
@@ -298,28 +299,38 @@ HATCH = {
     "ignored-exit": (f'[tool.hatch.envs.dev.extra-scripts]\nserve = ["- cd {{root}} && {UVICORN}"]\n', "backend"),
     "cd-absolute": (f'[tool.hatch.envs.default.scripts]\ndev = "cd /srv && {UVICORN}"\n', None),
     "env-vars": (
-        f'[tool.hatch.envs.dev.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev.scripts]\n'
-        f'serve = "cd {{root}} && {UVICORN}"\n',
+        (
+            f'[tool.hatch.envs.dev.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev.scripts]\n'
+            f'serve = "cd {{root}} && {UVICORN}"\n'
+        ),
         None,
     ),
     "env-vars-of-the-template": (
-        f'[tool.hatch.envs.default.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev.scripts]\n'
-        f'serve = "cd {{root}} && {UVICORN}"\n',
+        (
+            f'[tool.hatch.envs.default.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev.scripts]\n'
+            f'serve = "cd {{root}} && {UVICORN}"\n'
+        ),
         None,
     ),
     "env-vars-of-an-env-inheriting-it": (
-        f'[tool.hatch.envs.default.scripts]\nserve = "cd {{root}} && {UVICORN}"\n\n'
-        '[tool.hatch.envs.prod]\nenv-vars = { PYTHONPATH = "src" }\n',
+        (
+            f'[tool.hatch.envs.default.scripts]\nserve = "cd {{root}} && {UVICORN}"\n\n'
+            '[tool.hatch.envs.prod]\nenv-vars = { PYTHONPATH = "src" }\n'
+        ),
         None,
     ),
     "overrides": (
-        f'[tool.hatch.envs.dev]\noverrides = {{ env.CI.env-vars = "PYTHONPATH=src" }}\n\n'
-        f'[tool.hatch.envs.dev.scripts]\nserve = "cd {{root}} && {UVICORN}"\n',
+        (
+            f'[tool.hatch.envs.dev]\noverrides = {{ env.CI.env-vars = "PYTHONPATH=src" }}\n\n'
+            f'[tool.hatch.envs.dev.scripts]\nserve = "cd {{root}} && {UVICORN}"\n'
+        ),
         None,
     ),
     "detached-from-the-default-env-vars": (
-        f'[tool.hatch.envs.default.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev]\ndetached = true\n\n'
-        f'[tool.hatch.envs.dev.scripts]\nserve = "cd {{root}} && {UVICORN}"\n',
+        (
+            f'[tool.hatch.envs.default.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev]\ndetached = true\n\n'
+            f'[tool.hatch.envs.dev.scripts]\nserve = "cd {{root}} && {UVICORN}"\n'
+        ),
         "backend",
     ),
 }
@@ -401,7 +412,8 @@ def test_a_runner_from_a_project_directory_gives_its_installed_root(
 ) -> None:
     (ref,) = refs_of(tmp_path, {**SRC_PROJECT, "Makefile": f"api:\n\t{command}\n"})
     assert (ref.installed, ref.anchor) == (installed, anchor)
-    assert (ref.not_installed is None) == (why is None) and (why is None or why in (ref.not_installed or ""))
+    assert (ref.not_installed is None) == (why is None)
+    assert why is None or why in (ref.not_installed or "")
 
 
 @pytest.mark.parametrize(
@@ -577,7 +589,8 @@ LINK = "is a symbolic link to a directory or to a path init cannot resolve to a 
 
 def symlinked_image(root: Path, copy: str, *, on_disk: bool) -> list[RunRef]:
     """An image that copies ``conf``, a symbolic link to the ``svc`` directory, in the work tree or only in
-    git (a checkout that writes links as plain files)."""
+    git (a checkout that writes links as plain files).
+    """
     files = {**IMAGE_FILES, "Dockerfile": f"FROM python\nWORKDIR /app\n{copy}{SERVE}"}
     for rel, text in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -658,10 +671,16 @@ def test_a_dockerignore_git_ignores_still_counts(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("head", "archive"),
-    [(b"\x1f\x8b\x08\x00", True), (b"BZh91AY", True), (b"\xfd7zXZ\x00", True), (b"\x28\xb5\x2f\xfd", True)]
-    + [(b"\x50\x2a\x4d\x18", True), (b"plain text\n", False)]
-    + [(b"version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 9\n", True)]
-    + [(b"a" * 21 + b"'" + b"\x00" * 126 + b"4434\x007  " + b"\x00" * 356, True)],
+    [
+        (b"\x1f\x8b\x08\x00", True),
+        (b"BZh91AY", True),
+        (b"\xfd7zXZ\x00", True),
+        (b"(\xb5/\xfd", True),
+        (b"P*M\x18", True),
+        (b"plain text\n", False),
+        (b"version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 9\n", True),
+        (b"a" * 21 + b"'" + b"\x00" * 126 + b"4434\x007  " + b"\x00" * 356, True),
+    ],
     ids=["gzip", "bzip2", "xz", "zstd", "zstd-skippable-frame", "text", "lfs-pointer", "tar-checksum-ended-by-a-nul"],
 )
 def test_an_add_may_unpack_a_file_whose_content_is_an_archive_whatever_its_name(

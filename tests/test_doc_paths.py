@@ -3,7 +3,8 @@ the reader's own project (a config fence, a sentence cue, a path git never had u
 never had, a path named after the tool), a placeholder, a conditional, generated or removed file,
 and paths written with a space, a git ref or a glob character class. Each rule has a control that
 keeps a true finding failing. The checkouts are real git repositories, since several rules read
-the history."""
+the history.
+"""
 
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ def checkout(
     hermetic_git(monkeypatch, tmp_path / "home")
     root = tmp_path / "git"
     gone = list(removed)
-    for rel, text in {**{rel: "x\n" for rel in gone}, **files}.items():
+    for rel, text in {**dict.fromkeys(gone, "x\n"), **files}.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(text, encoding="utf-8")
     _git(root, "init", "-q")
@@ -703,8 +704,11 @@ def test_the_history_answers_each_path_without_reading_all_of_it() -> None:
     import scaling_check
 
     history, _ = _history_and_questions(10)
-    assert history.had("pkg3/mod3") and history.ended("mod3/file3.py") and history.matched("pkg3/mod3/*.py")
-    assert not history.had("mod3") and not history.ended("od3/file3.py")
+    assert history.had("pkg3/mod3")
+    assert history.ended("mod3/file3.py")
+    assert history.matched("pkg3/mod3/*.py")
+    assert not history.had("mod3")
+    assert not history.ended("od3/file3.py")
     scaling_check.assert_scales_linearly(_history_and_questions, _ask, 4000)
 
 

@@ -21,7 +21,8 @@ class Target:
     """One command a definition file defines. The ordered readers (``ordered_targets``,
     ``ordered_tasks``, ``ordered_scripts``) list them in the order the file defines them.
     ``description`` is the definition's own text, None when it has none; ``private`` says
-    the definition keeps it out of listings."""
+    the definition keeps it out of listings.
+    """
 
     name: str
     description: str | None = None
@@ -64,7 +65,8 @@ def toml_from_bytes(rel: str, data: bytes) -> dict[str, Any] | Unreadable:
 
 def is_definition_file(path: str) -> bool:
     """A file that defines commands docs run: a package.json, a makefile, a mise config, a
-    Cargo or Go module file, a justfile or a Taskfile."""
+    Cargo or Go module file, a justfile or a Taskfile.
+    """
     from stack_intel.cargo_manifest import is_cargo_file
     from stack_intel.go_modules import is_go_file
     from stack_intel.just_recipes import is_just_file

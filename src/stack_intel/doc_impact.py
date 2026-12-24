@@ -139,7 +139,8 @@ class Head(Protocol):
     ``lines`` only what `AnalysisRuntime.get_doc_report` resolves of them for
     those lines, and without ``route_refs`` no route mention or routes region.
     Its settings are those of the whole report, and with ``symbols`` so are its
-    symbol rows and frontend problems; without, they may be empty."""
+    symbol rows and frontend problems; without, they may be empty.
+    """
 
     def report(
         self,
@@ -160,7 +161,8 @@ class Head(Protocol):
 class RuntimeHead:
     """The head report from ``AnalysisRuntime``, imported and built when the first question needs it.
     ``whole_reads``: a report focused on lines still reads the routes and symbols its docs' whole report
-    reads, so an analysis that fails or a stale captured table gives the limitations it gives unfocused."""
+    reads, so an analysis that fails or a stale captured table gives the limitations it gives unfocused.
+    """
 
     def __init__(self, repo_root: Path, config_arg: Path | None, *, whole_reads: bool = False) -> None:
         self._repo_root = repo_root
@@ -281,7 +283,8 @@ def run(args: argparse.Namespace, context: Context) -> int:
 def unstaged_changes(repo_root: Path, config: Config) -> bool:
     """Whether the work tree holds a change under the docs or the code roots that the index lacks, or (for a
     captured app) to the lock, which can make the captured table stale: so ``--staged --fail-on-broken``
-    does not fail while the lock has an unstaged edit."""
+    does not fail while the lock has an unstaged edit.
+    """
     changes = git_history.changed_files(repo_root, Scope("unstaged"))
     relevance = Relevance(config)
     return any(relevance.relevant(change) for change in changes or ())
@@ -333,7 +336,8 @@ def resolve_scope(repo_root: Path, kind: str, rev: str) -> tuple[Scope | None, d
 
 def _head_scope(repo_root: Path, kind: str) -> tuple[Scope | None, dict[str, Any] | None, list[FileChange] | None]:
     """The scope against ``HEAD`` (the base of an unqualified run and of ``--staged``), with its changes, read
-    while ``HEAD`` itself is resolved: the changes name ``HEAD`` and need not wait for its commit."""
+    while ``HEAD`` itself is resolved: the changes name ``HEAD`` and need not wait for its commit.
+    """
     with ThreadPoolExecutor(max_workers=1) as pool:
         job = pool.submit(git_history.changed_files, repo_root, Scope("staged" if kind == "staged" else "base", "HEAD"))
         scope, missing = resolve_scope(repo_root, kind, "HEAD")
@@ -361,7 +365,8 @@ def analyze(
     from ``HEAD`` (a session's start, which no branch contains). With ``focus``
     a change of docs alone resolves only the references it can touch (``_Analysis._focus``):
     the impacts stay the same, and so do the limitations with a ``RuntimeHead`` that has
-    ``whole_reads``; without it a limitation of a reference left out is not listed."""
+    ``whole_reads``; without it a limitation of a reference left out is not listed.
+    """
     if base_commit is not None:
         scope, missing, listed = Scope("base", base_commit), None, None
     elif changes is None and (kind == "staged" or rev == "HEAD"):
@@ -404,7 +409,8 @@ def _identifier_words(delta: CodeDelta, changed: Iterable[Definition]) -> set[st
 
 def _namespace_parts(mention: Any) -> tuple[str, ...]:
     """The parts of a namespaced just or task name: ``a::b`` or ``a:b`` and the module words before a
-    just recipe each name a declaration of their own file."""
+    just recipe each name a declaration of their own file.
+    """
     separator = "::" if mention.runner == "just" else ":"
     return (*mention.args, *mention.name.split(separator))
 
@@ -478,7 +484,8 @@ class _Analysis:
         else, None for any other change. With no code or definition file changed and no path deleted or
         renamed, nothing was removed, moved or redeclared, so a reference is an impact in two ways only:
         it fails on a line the change wrote (``_on_changed_line``), or it is a link whose anchor an edited
-        doc lost (``_through_target``). The head report need resolve only those lines and the links."""
+        doc lost (``_through_target``). The head report need resolve only those lines and the links.
+        """
         if source or any(change.status in ("D", "R") for change in self.changes):
             return None
         return {change.path: lines.get(change.path, ()) for change in docs}
@@ -498,7 +505,8 @@ class _Analysis:
         self, delta: CodeDelta, changed: Iterable[Definition], changes: Iterable[FileChange]
     ) -> tuple[set[str], set[str]]:
         """``(identifiers, literals)`` a doc that is touched by the change would hold. A changed
-        definition's name only makes a reference ``changed``; its route paths can make one ``broken``."""
+        definition's name only makes a reference ``changed``; its route paths can make one ``broken``.
+        """
         words = _identifier_words(delta, () if self.broken_only else changed)
         literals = _route_terms(delta.fragments)
         for definition in changed:
@@ -591,7 +599,8 @@ class _Analysis:
         impacts alone needs the routes. A failing route mention is broken in three ways only: a route path
         the change removed fits it (``_removal``, from ``delta.fragments``), its line is one the change wrote
         (``_on_changed_line``), or the decorators of a definition that serves it changed (``_through_target``).
-        When none can hold, leaving the route references out of the head report lists the same impacts."""
+        When none can hold, leaving the route references out of the head report lists the same impacts.
+        """
         if delta.fragments or any(lines.get(doc) for doc in candidates):
             return True
         for file, definitions in delta.head.items():
@@ -604,7 +613,8 @@ class _Analysis:
 
     def _captured_stale(self) -> str | None:
         """Why a captured app's table is stale, when the change edits the lock and no analysis ran to say:
-        the lock is no input of ``is_input``, since a lock change makes the table stale or leaves it fresh."""
+        the lock is no input of ``is_input``, since a lock change makes the table stale or leaves it fresh.
+        """
         backend = self.config.backend
         if backend is None or backend.source != "capture" or backend.lock is None:
             return None
@@ -621,7 +631,8 @@ class _Analysis:
 
     def _note_captured_routes(self, stale: str | None) -> None:
         """A captured app's routes are a committed table, not the code: say so whenever the table is
-        stale or the change edits what it was captured from, so no route impact is ever implied absent."""
+        stale or the change edits what it was captured from, so no route impact is ever implied absent.
+        """
         backend = self.config.backend
         if backend is None or backend.source != "capture" or backend.capture is None:
             return
@@ -645,7 +656,8 @@ class _Analysis:
 @dataclass(frozen=True)
 class _Cause:
     """Why the change touches a reference. ``proof`` says whether the reference resolved at the base;
-    when it did not or cannot tell, a failing reference is broken only as new text."""
+    when it did not or cannot tell, a failing reference is broken only as new text.
+    """
 
     text: str
     fix: str | None
@@ -661,7 +673,8 @@ def _go_subcommand(text: str) -> str | None:
 def _names_dir(written: str, directory: str) -> bool:
     """Whether a go package path as a doc writes it (``./cmd/x``, ``./...``, ``../a/b/...``, ``x.go``)
     may name ``directory``, read from any directory: its path ends that directory, or for a
-    ``/...`` pattern, a directory above it."""
+    ``/...`` pattern, a directory above it.
+    """
     path = written.removesuffix("...").rstrip("/") if written.endswith("...") else written
     if path.endswith(".go"):
         path = posixpath.dirname(path)
@@ -680,7 +693,8 @@ def _settled(value: bool) -> Callable[[], bool]:
 class _Classifier:
     """Every way a reference becomes ``broken`` proves one of the two cases the rule allows: the
     reference resolved at the base (each ``_Cause.proof``, and ``_through_target``), or the change wrote
-    its text and no doc or agent file held that text at the base (``_new_text``)."""
+    its text and no doc or agent file held that text at the base (``_new_text``).
+    """
 
     analysis: _Analysis
     result: DocReportResult
@@ -748,7 +762,8 @@ class _Classifier:
         """Removed definitions to match against references. The symbol index at the work tree confirms an
         indexed one: it has none with that name and container; a TypeScript one needs the frontend
         indexed. A definition of a file the index does not cover (a Python file under a dot or skipped
-        directory) is matched only by a reference that fails, which already proves the name is defined nowhere."""
+        directory) is matched only by a reference that fails, which already proves the name is defined nowhere.
+        """
         config = self.analysis.config
         typescript_indexed = config.frontend is not None and not self.result.frontend_problems
         out = []
@@ -840,7 +855,8 @@ class _Classifier:
     def _new_text(self, pending: Sequence[Impact]) -> list[Impact]:
         """The impacts whose text the change wrote: their line holds the text as written (a link written
         percent-encoded is not, so it is dropped), and no doc or agent file held it at the base, wherever
-        it sits now (a paragraph moved or copied between docs keeps its old failures)."""
+        it sits now (a paragraph moved or copied between docs keeps its old failures).
+        """
         written = [impact for impact in pending if impact.text in (self._line_of(impact.doc, impact.line) or "")]
         if not written:
             return []
@@ -935,7 +951,8 @@ class _Classifier:
 
     def _link_of_moved_doc(self, ref: Any) -> _Cause | None:
         """A relative link that resolved from the doc's old directory at the base and no longer
-        resolves from its new one: moving the doc broke it."""
+        resolves from its new one: moving the doc broke it.
+        """
         old_doc = self.moved_docs.get(ref.doc)
         if old_doc is None or ref.kind != "link" or not ref.broken or ref.text.startswith(("/", "#")):
             return None
@@ -956,7 +973,8 @@ class _Classifier:
         it up, which finds a definition in any file of the runner (``ok``, or ``not_checked`` when it is
         not where the doc runs it), so the mention resolved at the base. Not proven: a mise task run in a
         named directory (a monorepo looks only in the nearest config root), and a make target whose
-        directory had a makefile make reads first."""
+        directory had a makefile make reads first.
+        """
         if ref.kind != "command" or not self.delta.commands:
             return None
         from stack_intel.doc_commands import PACKAGE_RUNNERS, command_mentions
@@ -1008,7 +1026,8 @@ class _Classifier:
     def _touched(self, mention: Any) -> _Cause | None:
         """A cargo, go, just or task command whose package, target, alias, recipe, task or directory the
         change touched. Nothing is proven (cargo and go may find what the files do not show, and the
-        justfile and Taskfile readers are not proven exact), so it is listed as changed, a removal too."""
+        justfile and Taskfile readers are not proven exact), so it is listed as changed, a removal too.
+        """
         for command in self.delta.commands:
             if command.runner == "cargo" and mention.runner == "cargo" and command.name == mention.name:
                 what = f"`{command.name}`"
@@ -1054,7 +1073,8 @@ class _Classifier:
     def _link_at_base(self, ref: Any) -> bool:
         """Whether a link resolved at the base, read as the docs check reads it from where its doc was:
         the path existed, and a fragment into a Markdown file named a heading or id there. A fragment
-        into a directory or a ``?plain=1`` line link is not proven."""
+        into a directory or a ``?plain=1`` line link is not proven.
+        """
         from stack_intel.doc_rules import is_markdown
 
         doc = self._doc_at_base(ref.doc)
@@ -1095,7 +1115,8 @@ class _Classifier:
         unless the doc moved, which changes the directories it tries; a path written from the repository
         root or a code root is tried there wherever the doc is. A path only ``target``'s ending matches
         was found when the docs check takes any path with that ending: its first directory was a
-        top-level entry, or none under a code root (so no code root claimed the path)."""
+        top-level entry, or none under a code root (so no code root claimed the path).
+        """
         from stack_intel.doc_rules import ALL_EXTENSIONS, ALL_FILE_NAMES, split_path_token
 
         doc = self._doc_at_base(ref.doc)
@@ -1120,7 +1141,8 @@ class _Classifier:
 
     def _base_route_table(self) -> tuple[tuple[str, tuple[str, ...], str], ...]:
         """The routes the app served at the base, as ``(method, segments, path)``, root catch-alls left out
-        as the docs check leaves them out of its matching; empty with a limitation when they cannot be read."""
+        as the docs check leaves them out of its matching; empty with a limitation when they cannot be read.
+        """
         from stack_intel.doc_impact_facts import base_routes
         from stack_intel.doc_rules import backend_route_segments, is_root_catch_all
 
@@ -1150,7 +1172,8 @@ class _Classifier:
     def _served_at_base(self, ref: Any) -> bool:
         """Whether a route mention resolved at the base: a base route with a method it allows fits its
         whole path (as written, or with a configured prefix left out or added), or, for a ``.../tail``,
-        the routes it ends are one path."""
+        the routes it ends are one path.
+        """
         from stack_intel.doc_rules import (
             match_segments,
             match_suffix,
@@ -1173,7 +1196,8 @@ class _Classifier:
         """A failing reference on a line the change did not write: broken only when it resolved at the
         base and the change edited what it points at, which is proven for an anchor (the base file had
         the heading) and a route (a base route served the mention, and the declaration that serves its
-        path now changed). Other failures were there before the change."""
+        path now changed). Other failures were there before the change.
+        """
         if ref.kind == "link" and ref.status == "anchor_missing" and ref.target in self.touched_files:
             fragment = ref.text.partition("#")[2]
             if ref.target not in self.gone and self._link_at_base(ref):
@@ -1201,7 +1225,8 @@ class _Classifier:
     @staticmethod
     def _served(definition: Definition, route: tuple[str | None, str]) -> bool:
         """Whether a route decorator of ``definition`` served ``route``: the same method, and its path
-        ends the mention's path (a router prefix may come before it)."""
+        ends the mention's path (a router prefix may come before it).
+        """
         from stack_intel.doc_rules import PARAM, backend_route_segments, mention_segments, route_tail
 
         method, path = route

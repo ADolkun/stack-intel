@@ -196,7 +196,8 @@ def test_several_names_are_found_in_one_git_pass(repo: Path, monkeypatch: pytest
 
 def _alone_and_together(repo: Path, tmp_path: Path, *names: str) -> tuple[dict, dict]:
     """Each name searched by itself, and all of them in one search; every search has its own empty cache,
-    so it reads every change, and must answer as the pass that git limits to the names (no cache)."""
+    so it reads every change, and must answer as the pass that git limits to the names (no cache).
+    """
     caches = iter(tmp_path / f"cache-{n}" for n in range(len(names) + 1))
     alone = {name: _removed(repo, name, cache_dir=next(caches)).get(name) for name in names}
     together = _removed(repo, *names, cache_dir=next(caches))
@@ -258,7 +259,8 @@ def test_a_changed_line_holds_a_name_exactly_when_git_finds_the_name_alone_there
     repo: Path, tmp_path: Path, line: bytes, name: str, held: bool
 ) -> None:
     """``b.js`` is printed for ``other_name`` in every search that has it; its added definition is
-    ``name``'s only when ``line`` holds ``name``, and then git prints the file for ``name`` alone too."""
+    ``name``'s only when ``line`` holds ``name``, and then git prints the file for ``name`` alone too.
+    """
     _put(repo, "a.js", f"function {name}() {{}}\n")
     _put(repo, "b.js", "use(other_name);\n")
     _put(repo, "c.js", "function other_name() {}\n")
@@ -277,7 +279,8 @@ def test_the_printed_lines_are_the_lines_git_matched_whatever_diff_algorithm_is_
     repo: Path, tmp_path: Path
 ) -> None:
     """Histogram reads this edit of ``b.py`` as its ``old_helper`` lines moving, Myers (which ``-G`` always
-    uses) as its ``other_name`` line moving: alone, git does not print ``b.py`` for ``old_helper``."""
+    uses) as its ``other_name`` line moving: alone, git does not print ``b.py`` for ``old_helper``.
+    """
     uses, other = "use(old_helper)\n", "use(other_name)\n"
     _put(repo, "a.py", "def old_helper():\n    return 1\n")
     _put(repo, "b.py", uses + uses + other + uses)
@@ -346,8 +349,10 @@ def test_the_answer_is_kept_and_only_new_commits_are_read_again(
 
     monkeypatch.setattr(git_history.subprocess, "Popen", spy)
     first = _removed(repo, "early", "later", cache_dir=cache)
-    assert set(first) == {"early"} and first["early"].sha == early
-    assert len(runs) == 1 and not any(".." in arg for arg in runs[0])
+    assert set(first) == {"early"}
+    assert first["early"].sha == early
+    assert len(runs) == 1
+    assert not any(".." in arg for arg in runs[0])
 
     _put(repo, "a.py", "")
     later = _commit(repo, "drop later")
@@ -385,7 +390,8 @@ def test_a_name_history_never_removed_a_definition_of_is_answered_without_git(
     sha = _commit(repo, "drop")
     runs = _passes(monkeypatch)
     assert _removed(repo, "gone", "never_there", cache_dir=cache)["gone"].sha == sha
-    assert len(runs) == 1 and "-G" not in runs[0]
+    assert len(runs) == 1
+    assert "-G" not in runs[0]
     runs.clear()
     assert _removed(repo, "first_seen", "second_seen", cache_dir=cache) == {}
     assert runs == []
@@ -396,7 +402,8 @@ def test_a_name_added_and_removed_after_its_negative_answer_was_kept_is_found(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``searched`` has a negative answer of its own kept; ``unsearched``, never searched, is one of the
-    names the first pass kept no removal of. Both are defined and removed again in commits after it."""
+    names the first pass kept no removal of. Both are defined and removed again in commits after it.
+    """
     cache = tmp_path / "cache"
     _put(repo, "a.py", "def gone():\n    pass\n")
     _commit(repo)
@@ -446,7 +453,8 @@ def test_a_removal_on_a_side_branch_a_merge_took_nothing_from_stays_in_the_kept_
 ) -> None:
     """``side`` removes ``gone`` in X; ``main`` merges it with ``-s ours`` (K), where the names are kept,
     then merges a later ``side`` commit with ``-X theirs``, which drops ``gone``. Git's simplified walk
-    from K skips X, and ``K..HEAD`` holds no commit that removed ``gone``."""
+    from K skips X, and ``K..HEAD`` holds no commit that removed ``gone``.
+    """
     cache = tmp_path / "cache"
     _put(repo, "a.py", "def gone():\n    pass\n\n\ndef keep():\n    pass\n")
     _commit(repo)
@@ -504,7 +512,8 @@ def test_a_removal_on_gits_walk_wins_over_a_newer_one_on_a_side_branch_a_merge_t
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``main`` removes ``name`` in M; ``side`` removes it a day later in S, and ``main`` merges ``side``
-    with ``-s ours``, so HEAD took nothing from S. The answer is M, whatever pass finds it."""
+    with ``-s ours``, so HEAD took nothing from S. The answer is M, whatever pass finds it.
+    """
 
     def at(day: int) -> None:
         for variable in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
@@ -546,12 +555,14 @@ def test_a_history_that_removed_more_names_than_the_list_keeps_greps_for_each_na
     alone = _removed(repo, "two")
     runs.clear()
     assert _removed(repo, "two", "never_there", cache_dir=cache) == alone
-    assert len(runs) == 1 and "-G" in runs[0]
+    assert len(runs) == 1
+    assert "-G" in runs[0]
     _put(repo, "a.py", "# next\n")
     _commit(repo, "next")
     runs.clear()
     assert _removed(repo, "three", cache_dir=cache)["three"].sha == sha
-    assert len(runs) == 1 and "-G" in runs[0]
+    assert len(runs) == 1
+    assert "-G" in runs[0]
 
 
 def test_a_cache_from_another_history_is_searched_again(repo: Path, tmp_path: Path) -> None:
@@ -607,7 +618,8 @@ def test_a_partial_clone_is_its_own_history_state(repo: Path, tmp_path: Path) ->
     _put(repo, "a.py", "")
     _commit(repo, "drop")
     partial = partial_clone(repo, tmp_path / "partial")
-    assert git_history.partial_clone(partial) and not git_history.partial_clone(repo)
+    assert git_history.partial_clone(partial)
+    assert not git_history.partial_clone(repo)
     assert git_history.history_state(partial) == "partial"
     reader = git_history.HistoryReader(partial)
     assert reader.renamed_path("a.py") is None
@@ -620,7 +632,8 @@ def test_a_partial_clone_is_its_own_history_state(repo: Path, tmp_path: Path) ->
     assert git_history.history_state(partial) == "full"
     both = tmp_path / "both"
     _git(tmp_path, "clone", "-q", "--filter=blob:none", "--depth", "1", "--no-local", f"file://{repo}", str(both))
-    assert git_history.history_state(both) == "shallow" and git_history.partial_clone(both)
+    assert git_history.history_state(both) == "shallow"
+    assert git_history.partial_clone(both)
 
 
 @pytest.mark.parametrize(
@@ -663,7 +676,8 @@ def test_a_shallow_clone_cannot_read_a_path_history_even_when_it_keeps_trees(rep
     _commit(repo)
     both = tmp_path / "both"
     _git(tmp_path, "clone", "-q", "--filter=blob:none", "--depth", "1", "--no-local", f"file://{repo}", str(both))
-    assert git_history.keeps_trees(both) and not git_history.path_history_readable(both)
+    assert git_history.keeps_trees(both)
+    assert not git_history.path_history_readable(both)
 
 
 def test_removed_paths_lists_every_deleted_and_renamed_away_path_in_one_scan(repo: Path, tmp_path: Path) -> None:
@@ -1111,7 +1125,8 @@ def test_a_commit_the_budget_cut_short_is_no_removal(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The commit moves ``moved`` from a.py to z.py, and git is killed between the two files: what it
-    printed by then is a removal, which must be neither answered nor kept as the name's answer."""
+    printed by then is a removal, which must be neither answered nor kept as the name's answer.
+    """
     _put(repo, "a.py", "def moved():\n    pass\n")
     _commit(repo)
     _put(repo, "a.py", "")
@@ -1124,7 +1139,9 @@ def test_a_commit_the_budget_cut_short_is_no_removal(
         if _history_pass(argv):
             whole, _ = real(argv, stdout=subprocess.PIPE, env=kwargs.get("env")).communicate()
             before, removal, after = whole.partition(b"-def moved():\n")
-            assert removal and b"+def moved():" in after and b"+def moved():" not in before
+            assert removal
+            assert b"+def moved():" in after
+            assert b"+def moved():" not in before
             printed_by_then.write_bytes(before + removal)
             argv = [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed_by_then)]
         return real(argv, *args, **kwargs)
@@ -1238,7 +1255,8 @@ def test_one_ancestry_check_serves_every_name_cached_at_the_same_commit(
 def _rename_history(repo: Path) -> list[str]:
     """A rename, a deletion, a rename then a deletion, a path deleted then added again and renamed, one
     renamed then added again and deleted, and a deletion inside a merge; the paths to ask, one of them
-    never present."""
+    never present.
+    """
     _put(repo, "a.md", GUIDE)
     _put(repo, "old.md", "old\n" * 5)
     _put(repo, "c.md", GUIDE.replace("line", "row"))
@@ -1410,7 +1428,8 @@ def test_a_kept_rename_is_abbreviated_as_a_fresh_lookup_would(repo: Path, tmp_pa
     answers = _answers(repo, paths, cache)
     assert answers == _alone(repo, paths)
     renamed = answers["a.md"]
-    assert renamed is not None and len(renamed.sha) == 12
+    assert renamed is not None
+    assert len(renamed.sha) == 12
 
 
 @pytest.mark.parametrize("damage", ["garbage", "truncated", "wrong shape"])
@@ -1523,7 +1542,8 @@ def test_the_git_calls_of_the_rename_hints_do_not_grow_with_the_stale_paths(
 
 def _renamed_on_both_sides(repo: Path, monkeypatch: pytest.MonkeyPatch, *, side_renames: bool) -> None:
     """X.md renamed to Y.md on the mainline (day 2); on a side branch deleted (day 3), or first renamed to
-    Z.md (day 3) and Z.md deleted (day 4); the side branch merged, keeping the mainline's tree."""
+    Z.md (day 3) and Z.md deleted (day 4); the side branch merged, keeping the mainline's tree.
+    """
     _on(monkeypatch, 1)
     _put(repo, "X.md", GUIDE)
     _put(repo, "keep.md", "keep\n")
@@ -1552,7 +1572,8 @@ def test_a_rename_chain_through_a_side_branch_keeps_the_mainline_rename(
 ) -> None:
     _renamed_on_both_sides(repo, monkeypatch, side_renames=True)
     expected = _alone(repo, ["X.md", "Z.md"])
-    assert expected["X.md"] is not None and expected["X.md"].new == "Y.md"
+    assert expected["X.md"] is not None
+    assert expected["X.md"].new == "Y.md"
     assert git_history.renames(repo).complete
     assert _answers(repo, ["X.md", "Z.md"], tmp_path / "cache") == expected
 

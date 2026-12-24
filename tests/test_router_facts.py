@@ -9,7 +9,8 @@ and compares B with a fresh build of B; and the reverse, from an empty store:
 - ``in_place``: the same builder after the files changed, as a long-running process does.
 
 The signature covers routes, unmounted routes, routers, edges, diagnostics,
-limitations, files scanned, the include model and the whole DI result."""
+limitations, files scanned, the include model and the whole DI result.
+"""
 
 from __future__ import annotations
 
@@ -226,7 +227,8 @@ def _case_app(app: str) -> App:
 @pytest.mark.parametrize(("index", "case_id"), list(enumerate(sorted(CORPUS))))
 def test_a_corpus_case_from_stored_facts_equals_a_fresh_build(tmp_path: Path, index: int, case_id: str) -> None:
     """Every case warm, and one edit of it in one mode, both rotating with the
-    case's index; the hand-written scenarios below run every mode."""
+    case's index; the hand-written scenarios below run every mode.
+    """
     case = CORPUS[case_id]
     app = _case_app(case.app)
     stats = warm_equals_fresh(tmp_path, app, case.files)
@@ -460,7 +462,8 @@ def test_a_changed_app_spec_from_stored_facts_equals_a_fresh_build(tmp_path: Pat
 
 def test_an_import_root_moved_shares_the_modules_and_gives_each_its_new_path(tmp_path: Path) -> None:
     """The same modules, names and bytes under another import root: only their
-    paths change, and a builder that has them in memory reports the new ones."""
+    paths change, and a builder that has them in memory reports the new ones.
+    """
     moved = {rel.replace("backend/", "server/", 1): text for rel, text in BASE.items()}
     moved["backend/uv.lock"] = BASE["backend/uv.lock"]
     server = dataclasses.replace(BACKEND, root="server")
@@ -476,7 +479,8 @@ def test_an_import_root_moved_shares_the_modules_and_gives_each_its_new_path(tmp
         "server/service_backend/api/shared.py",
         "server/service_backend/api/extra.py",
     }
-    assert builder._modules is not None and builder._modules.stats.shared == len(got.sources.modules)
+    assert builder._modules is not None
+    assert builder._modules.stats.shared == len(got.sources.modules)
 
 
 # ── Lazy imports ─────────────────────────────────────────────────────────
@@ -552,7 +556,8 @@ def _lazy_source(text: str, lines: set[int]) -> str:
 
 def _build_lazy_through_the_store(tmp_path: Path, files: dict[str, str], lazy: dict[str, set[int]], **kwargs: Any):
     """``test_router_graph.build_lazy`` with the ``lazy`` keyword written into the source, built
-    cold and warm through the store; both equal a fresh build, and the warm one is returned."""
+    cold and warm through the store; both equal a fresh build, and the warm one is returned.
+    """
     files = {"pkg/__init__.py": "", **files}
     for name, lines in lazy.items():
         path = name.replace(".", "/")
@@ -571,7 +576,8 @@ def _build_lazy_through_the_store(tmp_path: Path, files: dict[str, str], lazy: d
     )
     warm = builder.build()
     assert signature(warm) == expected, "warm"
-    assert builder._modules is not None and builder._modules.stats.summaries_loaded == len(warm.sources.modules)
+    assert builder._modules is not None
+    assert builder._modules.stats.summaries_loaded == len(warm.sources.modules)
     fact_store.close_shared()
     return warm
 
@@ -626,7 +632,8 @@ def test_rows_are_keyed_by_reader_module_and_flag_and_hold_no_path(tmp_path: Pat
     db = sqlite3.connect(fact_store.default_path())
     values = [value for (value,) in db.execute("SELECT value FROM facts")]
     db.close()
-    assert values and not any(str(tmp_path) in value or "backend/" in value for value in values)
+    assert values
+    assert not any(str(tmp_path) in value or "backend/" in value for value in values)
 
 
 def test_a_module_with_a_problem_is_never_stored_and_is_analyzed_again(
@@ -676,7 +683,8 @@ def test_a_store_that_is_off_takes_the_path_without_it(tmp_path: Path, monkeypat
     builder = BACKEND.builder(root, fact_store.NO_STORE)
     model = builder.build()
     assert signature(model) == expected
-    assert summarize == [] and not any(isinstance(m, router_facts.CachedModule) for m in model.sources.modules.values())
+    assert summarize == []
+    assert not any(isinstance(m, router_facts.CachedModule) for m in model.sources.modules.values())
 
 
 def test_a_store_inside_the_repository_is_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -717,9 +725,11 @@ def test_one_row_kind_evicted(tmp_path: Path, reader: str) -> None:
     got, stats = _warm(root)
     assert got == expected
     if reader == router_facts.SUMMARY:
-        assert stats.summaries_loaded == 0 and stats.analyses_loaded > 0
+        assert stats.summaries_loaded == 0
+        assert stats.analyses_loaded > 0
     else:
-        assert stats.summaries_loaded > 0 and stats.analyses_loaded == 0
+        assert stats.summaries_loaded > 0
+        assert stats.analyses_loaded == 0
 
 
 def _rewrite(reader: str, module: str, change: Callable[[Any], Any]) -> None:
@@ -824,7 +834,8 @@ def test_a_summary_that_fails_leaves_its_module_to_the_path_without_one(
 
 def test_the_summary_of_a_relative_import_above_the_package_is_stored(tmp_path: Path) -> None:
     """Its import has no module (None) beside a from-import that has one, and the
-    two still sort into one row."""
+    two still sort into one row.
+    """
     files = {**BASE, API + "odd.py": "from ... import above\nfrom service_backend.deps import get_db\n"}
     stats = warm_equals_fresh(tmp_path, BACKEND, files)
     assert stats.summaries_loaded == sum(rel.endswith(".py") and rel.startswith("backend/") for rel in files)
@@ -914,7 +925,8 @@ def test_one_tree_per_module_whatever_reads_it_first(tmp_path: Path, monkeypatch
         builder = BACKEND.builder(root, fact_store.shared(root))
         sources = builder.sources.load(None, builder._modules)
         mods = [m for m in sources.modules.values() if isinstance(m, router_facts.CachedModule)]
-        assert mods and not any(m.record.parsed for m in mods)
+        assert mods
+        assert not any(m.record.parsed for m in mods)
         barrier = threading.Barrier(8)
         seen: list[list[int]] = []
         errors: list[BaseException] = []
@@ -942,7 +954,8 @@ def test_one_tree_per_module_whatever_reads_it_first(tmp_path: Path, monkeypatch
         assert len(seen) == 8
         assert len({tuple(row) for row in seen}) == 1
         assert seen[0][: len(mods)] == seen[0][len(mods) :]
-        assert builder._modules is not None and builder._modules.stats.parsed_lazily == len(mods)
+        assert builder._modules is not None
+        assert builder._modules.stats.parsed_lazily == len(mods)
         fact_store.close_shared()
 
 
@@ -1039,7 +1052,8 @@ def test_two_writers_at_once(tmp_path: Path) -> None:
     finally:
         _reap(*children)
     got, stats = _warm(root)
-    assert digest_of(got) == expected and stats.summaries_loaded > 0
+    assert digest_of(got) == expected
+    assert stats.summaries_loaded > 0
 
 
 # ── Through the runtime: the docs check, the base build and a reset ─────
@@ -1100,7 +1114,8 @@ def _impacts(report: doc_impact.ImpactReport) -> list[tuple]:
 
 def test_a_stop_after_a_route_edit_analyzes_the_edited_module_once(checkout: Checkout, analyzed: list[str]) -> None:
     """The head builds the edited module; the base finds every module, the edited one's old
-    bytes included, in the store, and the rest in the head builder's memory."""
+    bytes included, in the store, and the rest in the head builder's memory.
+    """
     base = _commit(checkout.root)
     checkout.check()
     checkout.write(EXTRA_FILE, EXTRA.replace('"/ping"', '"/pong"'))
@@ -1119,7 +1134,8 @@ def test_a_store_inside_the_repository_never_reaches_the_base_build(
     checkout: Checkout, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A row planted where the store would be inside the checkout, which would drop a router from
-    the base, is never read: that store is off for the base build as for the head."""
+    the base, is never read: that store is off for the base build as for the head.
+    """
     planted = checkout.root / ".cache" / fact_store.FILE_NAME
     trivial = write_tree(
         tmp_path / "trivial",
@@ -1157,7 +1173,8 @@ def test_a_reset_empties_the_backend_builder(checkout: Checkout) -> None:
         runtime.analyzers = dataclasses.replace(runtime.analyzers, build_backend_model=builds)
         runtime.reset()
         runtime.get_backend_model()
-        assert isinstance(builds, analysis_runtime._BackendBuilds) and builds._builders
+        assert isinstance(builds, analysis_runtime._BackendBuilds)
+        assert builds._builders
         runtime.reset()
         assert not builds._builders
 
@@ -1259,7 +1276,8 @@ def test_a_fresh_static_check_stores_the_route_rows_the_docs_check_reads(
     empty_store()
     from_check, built = _doc_check(root, monkeypatch)
     assert (from_check, built) == (uncached, 1)
-    assert _route_rows() and _doc_check(root, monkeypatch) == (uncached, 0)
+    assert _route_rows()
+    assert _doc_check(root, monkeypatch) == (uncached, 0)
 
 
 @pytest.mark.usefixtures("ctime_follows_mtime")
@@ -1300,7 +1318,8 @@ def test_no_route_rows_when_a_source_changes_while_the_check_builds(
     capture_repo: Path, monkeypatch: pytest.MonkeyPatch, undone: bool
 ) -> None:
     """An edit the build reads, and one put back to the same bytes long enough
-    ago not to be racy: neither leaves rows under the digest taken before."""
+    ago not to be racy: neither leaves rows under the digest taken before.
+    """
     from stack_intel.config import load_config
 
     root = capture_repo

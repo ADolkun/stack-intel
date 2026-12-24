@@ -1,7 +1,8 @@
 """A git checkout analyzed by the real analyzers, for the tests of what the
 fact store may and may not change: each ``Checkout.check`` is one process's
 ``doc-check --json`` (a new runtime), and ``Counts`` says what that run had to
-compute."""
+compute.
+"""
 
 from __future__ import annotations
 

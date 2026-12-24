@@ -66,7 +66,8 @@ class Definition:
     ``paths``: the URL paths its header names. ``indexed``: the symbol index lists
     definitions of its file, so a doc's name for it is resolved against them.
     ``decorators``: the source of its decorators; ``routes``: the ``(method or None,
-    path)`` its route decorators declare."""
+    path)`` its route decorators declare.
+    """
 
     name: str
     container: str | None
@@ -95,7 +96,8 @@ class RemovedCommand:
     (``runner``: ``script`` for package.json, ``make`` or ``mise``), or what a cargo, go, just or task
     command may run differently after the change (``cargo``, ``go``, ``go main``, ``go module``,
     ``just``, ``just removed``, ``just unread``, ``task``, ``task removed``, ``task unread``: see
-    ``touched_commands``). ``directory``: where the file is."""
+    ``touched_commands``). ``directory``: where the file is.
+    """
 
     runner: str
     name: str
@@ -111,7 +113,8 @@ class CodeDelta:
     """``base`` and ``head``: the definitions each parsed changed file had and has now,
     by its current path. ``removed``: base definitions that no changed file defines now. ``fragments``: route path
     strings (from non-test files) the base text held more of than the work tree.
-    ``commands``: the removed command definitions. ``limitations``: what could not be read."""
+    ``commands``: the removed command definitions. ``limitations``: what could not be read.
+    """
 
     base: dict[str, tuple[Definition, ...]] = field(default_factory=dict)
     head: dict[str, tuple[Definition, ...]] = field(default_factory=dict)
@@ -151,7 +154,8 @@ def _decorator_routes(node: ast.AST) -> tuple[tuple[str | None, str], ...]:
 
 def _call_route(call: ast.Call) -> str | None:
     """The URL path a call declares: ``add_api_route``'s, or a router prefix (``APIRouter(prefix=...)``,
-    ``include_router(..., prefix=...)``)."""
+    ``include_router(..., prefix=...)``).
+    """
     name = call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", "")
     path = (
         _string_argument(call, "prefix")
@@ -174,7 +178,8 @@ def _decode_python(data: bytes) -> str | None:
 @dataclass(frozen=True)
 class PythonFile:
     """What a Python source holds for a delta: its module- and class-level definitions (None when it
-    does not parse) and the URL paths it declares as routes and router prefixes."""
+    does not parse) and the URL paths it declares as routes and router prefixes.
+    """
 
     definitions: list[Definition] | None
     routes: Counter[str]
@@ -238,7 +243,8 @@ def typescript_definitions(
 ) -> tuple[dict[str, list[Definition]], dict[str, list[Definition]], list[str]]:
     """``(head, base, unread)``: the definitions of the work-tree files ``head`` and
     of the base contents ``base`` (by path), and the paths the helper could not
-    read, in one helper run. Raises what ``FactsCache.facts_for`` raises."""
+    read, in one helper run. Raises what ``FactsCache.facts_for`` raises.
+    """
     with tempfile.TemporaryDirectory(prefix="stack-intel-base-") as scratch:
         sources: list[SourceFile] = []
         for path in head:
@@ -281,7 +287,8 @@ def typescript_definitions(
 
 def _language(change: FileChange, config: Config) -> str | None:
     """``python`` for any Python file; ``typescript`` for a script under ``frontend.root``,
-    the only place the TypeScript helper reads."""
+    the only place the TypeScript helper reads.
+    """
     for path in change.paths:
         if path.endswith(PY_SUFFIXES):
             return "python"
@@ -296,7 +303,9 @@ def limit(kind: str, message: str, file: str | None = None) -> dict[str, Any]:
 
 class BaseBlobs:
     """What each changed path held at ``base``, read once: ``base`` is a commit, or the index, which
-    nothing writes while a delta is built, so the bytes cannot change. None for an added path and for one git cannot read."""
+    nothing writes while a delta is built, so the bytes cannot change. None for an added path and for one git cannot
+    read.
+    """
 
     def __init__(self, repo_root: Path, base: str) -> None:
         self._repo_root = repo_root
@@ -349,7 +358,8 @@ def code_delta(
 ) -> CodeDelta:
     """The delta of the changed Python files, the changed TypeScript files under
     ``frontend.root`` and the changed command definition files. ``facts_cache``
-    is called only when a TypeScript file changed."""
+    is called only when a TypeScript file changed.
+    """
     delta = CodeDelta()
     blobs = BaseBlobs(repo_root, base)
     python = _PythonFiles()
@@ -369,7 +379,8 @@ def code_delta(
 
 class _PythonFiles:
     """Each changed Python file's base and work-tree contents read once, for both its definitions and its
-    route paths: a large module costs one parse a side."""
+    route paths: a large module costs one parse a side.
+    """
 
     def __init__(self) -> None:
         self._read: dict[tuple[str, bytes], PythonFile] = {}
@@ -397,7 +408,8 @@ def _compare_python(delta: CodeDelta, python: _PythonFiles, contents: _Contents)
 
 def python_indexed(rel: str) -> bool:
     """Whether the symbol index reads a tracked Python file: it walks every one, ``[backend]`` or not,
-    except under ``SKIP_DIRS`` and dot directories (``iter_source_files``)."""
+    except under ``SKIP_DIRS`` and dot directories (``iter_source_files``).
+    """
     return not any(part in SKIP_DIRS or part.startswith(".") for part in rel.split("/")[:-1])
 
 
@@ -432,7 +444,8 @@ def _compare_typescript(
 
 def _settle_removed(delta: CodeDelta, changes: Iterable[FileChange]) -> None:
     """A base definition is removed when its file defines nothing of that name and
-    container now and no other changed file does (a move is not a removal)."""
+    container now and no other changed file does (a move is not a removal).
+    """
     now_anywhere = {d.key for defs in delta.head.values() for d in defs}
     for change in changes:
         old = delta.base.get(change.path)
@@ -468,7 +481,8 @@ def _removed_fragments(
 def _definition_names(name: str, data: bytes) -> tuple[frozenset[tuple[str, str]], bool] | None:
     """``(names, complete)`` a command definition file defines, each name with its runner (``script``,
     ``make`` or ``mise``), None for any other file. ``complete`` is False when the file may define more
-    than the reader sees."""
+    than the reader sees.
+    """
     from stack_intel.definition_files import Unreadable
     from stack_intel.make_targets import MAKEFILE_NAMES, make_targets_from_bytes
     from stack_intel.mise_tasks import config_file, mise_file_from_bytes
@@ -513,7 +527,8 @@ def _toml(rel: str, data: bytes | None) -> dict[str, Any]:
 def _declarations(rel: str, data: bytes | None) -> dict[tuple[str, str], Any]:
     """What a ``Cargo.toml`` or ``.cargo`` config declares, keyed by (kind, name): each target with its
     ``path``, the package's name, each alias with its expansion, and the workspace's ``members``,
-    ``exclude`` and ``default-members`` patterns."""
+    ``exclude`` and ``default-members`` patterns.
+    """
     table = _toml(rel, data)
     out: dict[tuple[str, str], Any] = {}
     if posixpath.basename(rel) != "Cargo.toml":
@@ -560,7 +575,8 @@ class _CargoTouched:
 
     def target_file(self, rel: str) -> None:
         """An added or deleted ``.rs`` file: the target its place makes, the package's own bin for
-        ``src/main.rs``, and any target a manifest above it declares at its path."""
+        ``src/main.rs``, and any target a manifest above it declares at its path.
+        """
         if (found := _CARGO_TARGET_RE.fullmatch(rel)) is not None:
             self.add(found["name"], rel)
         directory = posixpath.dirname(rel)
@@ -640,7 +656,8 @@ def touched_commands(repo_root: Path, blobs: BaseBlobs, changes: Iterable[FileCh
     module, task or include name whose declaration a justfile, ``.just`` file or Taskfile added or
     changed, ``just removed`` and ``task removed`` with each it removed, and ``just unread`` and
     ``task unread`` with each name of a file the reader cannot read after the change. Nothing is
-    proven: a doc mention that names one is listed as changed."""
+    proven: a doc mention that names one is listed as changed.
+    """
     from stack_intel.cargo_manifest import is_cargo_file
     from stack_intel.go_modules import is_go_file
     from stack_intel.just_recipes import is_just_file
@@ -679,7 +696,8 @@ def touched_commands(repo_root: Path, blobs: BaseBlobs, changes: Iterable[FileCh
 
 def _changed_declarations(rel: str, before: bytes | None, after: bytes | None) -> dict[str, str]:
     """The names whose declaration differs between two versions of a justfile or Taskfile, each with
-    ``removed``, ``changed``, or ``unread`` when the reader cannot read the version after it."""
+    ``removed``, ``changed``, or ``unread`` when the reader cannot read the version after it.
+    """
     old, new = _runner_declarations(rel, before), _runner_declarations(rel, after)
     if new is None:
         return dict.fromkeys(old or {}, "unread")
@@ -734,7 +752,8 @@ def removed_commands(
 ) -> list[RemovedCommand]:
     """The commands each changed definition file defined at the base and defines no more.
     A file that may define more than the reader sees (an include, a pattern rule)
-    proves nothing missing, so it removes nothing."""
+    proves nothing missing, so it removes nothing.
+    """
     out: list[RemovedCommand] = []
     for change in changes:
         if not is_definition_file(change.path):
@@ -762,7 +781,8 @@ def removed_commands(
 def write_inside(root: Path, rel: str, data: bytes) -> Path | None:
     """Write ``data`` to a new file at ``root/rel``, never outside ``root`` (a resolved directory) and
     never through a symlink; None, writing nothing, when ``rel`` is not a ``safe_path``, a directory on
-    the way is a symlink or not a directory, or the file exists."""
+    the way is a symlink or not a directory, or the file exists.
+    """
     if not git_history.safe_path(rel):
         return None
     *parents, name = rel.split("/")
@@ -792,7 +812,8 @@ def base_routes(
     """The ``(method, path)`` of every route the app mounted at ``base``: the backend package, its
     lock, Python version file and library capture are written from the base to a scratch directory
     and analyzed as the work tree is, by ``build_at`` when given (the work tree's builder), else with
-    the fact store of ``repo_root``. None when the base cannot be read or analyzed."""
+    the fact store of ``repo_root``. None when the base cannot be read or analyzed.
+    """
     from stack_intel import fact_store, router_graph
 
     package_dir = posixpath.normpath(backend.source_dir)

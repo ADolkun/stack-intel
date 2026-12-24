@@ -10,7 +10,8 @@ from contextlib import suppress
 
 def outlived(group: int, child: int) -> bool:
     """Whether ``child`` of the oracle's process ``group`` is still running 5 s on; if so, the group is
-    killed, but only while ``child`` is still in it: a pid that was freed may be an unrelated process's."""
+    killed, but only while ``child`` is still in it: a pid that was freed may be an unrelated process's.
+    """
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         try:

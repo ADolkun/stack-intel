@@ -1,6 +1,7 @@
 """The Protocol matcher on a repository: listing threshold, answer order, confidence, ``via``, Protocols
 extending one, cycles, the cached class table, and the cost of a query. What ty decides for each rule is
-pinned by the oracle (``tests/test_protocol_oracle.py``)."""
+pinned by the oracle (``tests/test_protocol_oracle.py``).
+"""
 
 from __future__ import annotations
 
@@ -365,7 +366,8 @@ def test_the_class_table_is_kept_until_an_entry_changes(repo) -> None:
     assert second.by_id("pkg.impls:Late") is not None
     (repo.repo_root / "tests/test_fakes.py").unlink()
     third = repo.class_table(problems)
-    assert third is not second and third.by_id("test_fakes:FakeRunner") is None
+    assert third is not second
+    assert third.by_id("test_fakes:FakeRunner") is None
     assert problems == []
 
 

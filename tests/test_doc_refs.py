@@ -1,6 +1,7 @@
 """Docs-vs-code references (``doc_refs``, ``doc_rules``, ``doc_report``):
 links, anchors, paths, routes, symbols, scope rules, config, ignore entries,
-orphans and the per-file caches, over fixture repositories in tmp dirs."""
+orphans and the per-file caches, over fixture repositories in tmp dirs.
+"""
 
 from __future__ import annotations
 
@@ -1312,7 +1313,8 @@ def test_javascript_platform_names_are_never_missing(tmp_path: Path, span: str, 
     symbol = one(build(tmp_path, {"docs/a.md": f"`{span}`\n"}), "symbol")
     assert symbol.status == status
     if status == "unresolved":
-        assert symbol.detail is not None and symbol.detail.startswith("a JavaScript, Web or Node.js global")
+        assert symbol.detail is not None
+        assert symbol.detail.startswith("a JavaScript, Web or Node.js global")
 
 
 def test_platform_names_count_only_where_the_repository_has_javascript(tmp_path: Path) -> None:
@@ -1785,7 +1787,7 @@ def test_camel_case_humps() -> None:
 
 
 def _manifest(*scripts: str) -> str:
-    return json.dumps({"name": "pkg", "scripts": {name: "true" for name in scripts}})
+    return json.dumps({"name": "pkg", "scripts": dict.fromkeys(scripts, "true")})
 
 
 FRONTEND_MANIFEST = {"frontend/package.json": _manifest("build", "lint:fix", "test", "start")}
@@ -2767,20 +2769,24 @@ def test_path_roots_follow_the_backend_and_frontend_layout() -> None:
     ("layout", "roots"),
     [
         (
-            '[backend]\nroot = "."\npackage = "pkg"\napp = "pkg.main:app"\n'
-            '[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n',
+            (
+                '[backend]\nroot = "."\npackage = "pkg"\napp = "pkg.main:app"\n'
+                '[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n'
+            ),
             [("web/", "frontend-rel"), ("pkg/", "pkg-rel")],
         ),
         (
-            '[backend]\nroot = "srv"\npackage = "a.b"\napp = "a.b.main:app"\n'
-            '[frontend]\nroot = "."\ntsconfig = "tsconfig.json"\n',
+            (
+                '[backend]\nroot = "srv"\npackage = "a.b"\napp = "a.b.main:app"\n'
+                '[frontend]\nroot = "."\ntsconfig = "tsconfig.json"\n'
+            ),
             [("srv/", "backend-rel"), ("srv/a/b/", "pkg-rel")],
         ),
     ],
 )
 def test_path_roots_leave_out_the_repository_root(layout: str, roots: list[tuple[str, str]]) -> None:
     config = parse_config(layout + '[docs]\nscope = ["docs/**/*.md"]\n')
-    cfg = DocRefsConfig.from_config(config, Path("."))
+    cfg = DocRefsConfig.from_config(config, Path())
     assert [(r.prefix, r.name) for r in cfg.path_roots] == roots
 
 
@@ -2986,7 +2992,8 @@ def test_an_app_entry_that_is_a_symlink_or_submodule_leaves_the_pages_unread() -
     assert [(p.kind, p.file) for p in found.problems] == [("next_app_unread", "web/app")]
     tracked = frozenset({"web/src/app/dashboard/page.tsx"})
     found = NextAppPages("web").pages(tracked, frozenset({"web/app"}))
-    assert not found.available and [p.kind for p in found.problems] == ["next_app_unread"]
+    assert not found.available
+    assert [p.kind for p in found.problems] == ["next_app_unread"]
 
 
 def test_a_provider_without_a_public_dir_serves_no_public_files() -> None:
@@ -3351,8 +3358,10 @@ def test_a_backend_file_over_the_parse_limit_leaves_a_route_it_could_serve_not_c
     [ref] = refs(report, kind="route")
     assert (ref.status, ref.detail) == (
         "not_checked",
-        "a route the analysis cannot see may serve it (oversized_code_file); "
-        '`[backend] source = "capture"` in .stack-intel/config.toml reads the routes from the running app',
+        (
+            "a route the analysis cannot see may serve it (oversized_code_file); "
+            '`[backend] source = "capture"` in .stack-intel/config.toml reads the routes from the running app'
+        ),
     )
 
 
@@ -3745,7 +3754,7 @@ def test_output_a_command_writes_after_a_cd_is_skipped(tmp_path: Path, monkeypat
     report = _checkout_report(tmp_path, monkeypatch, files)
     outside = "its first directory is not in the directory the command runs in"
     got = [(r.text, r.status, r.detail) for r in refs(report, "docs/guide.md", "path")]
-    assert [row for row in got if row[0] not in ("services/api",)] == [
+    assert [row for row in got if row[0] != "services/api"] == [
         ("out/data.json", "skipped", outside),
         ("results/run.csv", "skipped", outside),
         ("build/app.js", "skipped", outside),
@@ -3896,7 +3905,8 @@ def test_doc_facts_and_words_are_cached_until_a_file_changes(tmp_path: Path, mon
     index = DocIndex(repo.repo_root, clock=lambda: 2**62)
     index.report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
     first_docs, first_words = len(doc_calls), len(word_calls)
-    assert "docs/a.md" in doc_calls and "backend/app.py" in word_calls
+    assert "docs/a.md" in doc_calls
+    assert "backend/app.py" in word_calls
     index.report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
     assert (len(doc_calls), len(word_calls)) == (first_docs, first_words)
     (repo.repo_root / "docs/a.md").write_text("`_used_private()` and more\n", encoding="utf-8")
@@ -4035,8 +4045,10 @@ def test_without_a_frontend_a_bare_path_under_a_backend_root_can_be_missing(tmp_
         "/articles/7": "ok",
     }
     assert not_configured_notes(report) == [
-        "no [frontend] table: frontend pages and TypeScript definitions are not "
-        "indexed; frontend names still resolve through tracked code"
+        (
+            "no [frontend] table: frontend pages and TypeScript definitions are not "
+            "indexed; frontend names still resolve through tracked code"
+        )
     ]
     assert "frontend_definitions_unavailable" not in {p.kind for p in report.limitations}
 
@@ -4083,7 +4095,8 @@ def test_without_a_frontend_a_script_defined_only_in_another_package_is_not_chec
     assert results["npm run nope"][0] == "missing"
     status, reason = results["npm run build"]
     assert status == "not_checked"
-    assert reason is not None and reason.startswith("defined only in web/package.json")
+    assert reason is not None
+    assert reason.startswith("defined only in web/package.json")
 
 
 def test_a_path_with_too_many_brace_alternatives_is_skipped(tmp_path: Path) -> None:
@@ -4209,7 +4222,7 @@ def test_a_path_in_a_sentence_that_places_it_in_another_repository_is_not_checke
 )
 def test_other_sentences_keep_checking_the_path(tmp_path: Path, markdown: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(doc_refs, "remote_slugs", lambda root: frozenset({"github.com/me/this"}))
-    status, detail = other_repository_status(tmp_path, markdown)
+    status, _detail = other_repository_status(tmp_path, markdown)
     assert status == "missing"
 
 
@@ -4465,7 +4478,7 @@ def test_a_root_catch_all_is_the_last_resort_for_a_route_mention(
 ) -> None:
     found = catch_all_route(tmp_path, mention)
     assert (found.status, found.target, found.detail) == (status, target, detail)
-    assert found.checked is (status not in ("not_checked",))
+    assert found.checked is (status != "not_checked")
 
 
 @pytest.mark.parametrize(

@@ -187,7 +187,8 @@ def empty(app: str) -> LibraryCapture:
 @dataclass(frozen=True)
 class IncludeSite:
     """One ``include_router`` call: its line span, its router argument's text and
-    its 1-based ``occurrence`` among the calls of the file with that text, in source order."""
+    its 1-based ``occurrence`` among the calls of the file with that text, in source order.
+    """
 
     line: int
     end_line: int
@@ -583,7 +584,8 @@ def loads(text: str) -> LibraryCapture:
 def read(path: Path, root: Path | None = None) -> LibraryCapture:
     """The capture in ``path``, a file of the repository ``root``
     (``file_reads.read_regular_file``). Raises ``CaptureFormatError``, or
-    ``OSError`` or ``UnicodeDecodeError`` when it cannot be read."""
+    ``OSError`` or ``UnicodeDecodeError`` when it cannot be read.
+    """
     return loads(read_regular_text(path, root))
 
 

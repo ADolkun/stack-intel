@@ -2,7 +2,8 @@
 call them: ``.claude/agents`` and ``.github/agents`` files, skills under every
 skill root, ``.claude/commands`` and ``.github/prompts``. What the repository
 does not define (a user-level or built-in agent, a plugin's command) is absent,
-so a name that is not here proves nothing."""
+so a name that is not here proves nothing.
+"""
 
 from __future__ import annotations
 
@@ -27,13 +28,15 @@ class AgentNames:
 
     def find(self, name: str, kinds: Iterable[str]) -> tuple[str, str] | None:
         """``(kind, defining file)`` of the first of ``kinds`` (``subagent``,
-        ``skill``, ``command``) that has ``name``."""
+        ``skill``, ``command``) that has ``name``.
+        """
         tables = {"subagent": self.subagents, "skill": self.skills, "command": self.commands}
         return next(((kind, tables[kind][name]) for kind in kinds if name in tables[kind]), None)
 
     def symbol_rows(self) -> tuple[SymbolRow, ...]:
         """Each name as a definition on line 1 of its file, where the docs
-        check places a mention that resolves to it."""
+        check places a mention that resolves to it.
+        """
         tables = (("subagent", self.subagents), ("skill", self.skills), ("command", self.commands))
         return tuple(
             SymbolRow(name, kind, None, rel, 1, "markdown") for kind, table in tables for name, rel in table.items()

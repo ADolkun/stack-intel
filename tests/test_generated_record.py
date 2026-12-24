@@ -1,7 +1,8 @@
 """Generated text that another stack-intel release wrote for the same config is a note, not a finding.
 
 Another release is stood in for by patching the generator's wording: a text it wrote, recorded in
-``.stack-intel/generated.toml``, differs from what the real generator writes only by that wording."""
+``.stack-intel/generated.toml``, differs from what the real generator writes only by that wording.
+"""
 
 from __future__ import annotations
 
@@ -127,7 +128,7 @@ def test_cards_another_release_wrote_are_notes_too(tmp_path: Path, capsys: pytes
         sync(root)
     code, out, err = doc_check(root, capsys)
     assert (code, out) == (0, "")
-    assert notes(err) == sorted(f"{rel}:1: {NOTE}" for rel in agent_card.CARD_FILES) + [f"AGENTS.md:3: {NOTE}"]
+    assert notes(err) == [*sorted(f"{rel}:1: {NOTE}" for rel in agent_card.CARD_FILES), f"AGENTS.md:3: {NOTE}"]
     code, out, err = sync(root, check=True)
     assert (code, out) == (0, "")
     assert sorted(err.splitlines()) == sorted(
@@ -161,7 +162,8 @@ def test_another_release_s_text_is_stale_once_the_config_changed(tmp_path: Path,
         sync(root)
     set_config(root, config)
     code, out, _ = sync(root, check=True)
-    assert code == 1 and "AGENTS.md:3: stale generated agents region. Fix: " in out
+    assert code == 1
+    assert "AGENTS.md:3: stale generated agents region. Fix: " in out
 
 
 @pytest.mark.parametrize(
@@ -175,7 +177,8 @@ def test_the_docs_check_fails_another_release_s_text_once_the_agents_table_chang
         sync(root)
     set_config(root, config)
     code, out, _ = doc_check(root, capsys)
-    assert code == 1 and f"AGENTS.md:3: {STALE}" in out
+    assert code == 1
+    assert f"AGENTS.md:3: {STALE}" in out
 
 
 def test_a_hand_edit_of_another_release_s_text_is_stale(
@@ -187,7 +190,8 @@ def test_a_hand_edit_of_another_release_s_text_is_stale(
     agents = root / "AGENTS.md"
     agents.write_text(agents.read_text().replace("given a path", "with a path, always"))
     code, out, _ = doc_check(root, capsys)
-    assert code == 1 and f"AGENTS.md:3: {STALE}" in out
+    assert code == 1
+    assert f"AGENTS.md:3: {STALE}" in out
     assert sync(root, check=True)[0] == 1
 
 
@@ -197,7 +201,8 @@ def test_a_hand_edit_under_the_same_wording_is_stale(tmp_path: Path, capsys: pyt
     agents = root / "AGENTS.md"
     agents.write_text(agents.read_text().replace("`rg` with a path", "grep"))
     code, out, _ = doc_check(root, capsys)
-    assert code == 1 and f"AGENTS.md:3: {STALE}" in out
+    assert code == 1
+    assert f"AGENTS.md:3: {STALE}" in out
 
 
 @pytest.mark.parametrize("record", ["none", "other-inputs", "v2"])
@@ -219,7 +224,8 @@ def test_without_a_matching_entry_another_release_s_text_is_stale(
         assert entries(root)[AGENTS_KEY] == entry
         (root / RECORD).write_text(generated_record.render({AGENTS_KEY: "v2:" + entry.removeprefix("v1:")}))
     code, out, _ = doc_check(root, capsys)
-    assert code == 1 and f"AGENTS.md:3: {STALE}" in out
+    assert code == 1
+    assert f"AGENTS.md:3: {STALE}" in out
     assert sync(root, check=True)[0] == 1
 
 
@@ -233,7 +239,8 @@ def test_of_two_copies_of_the_region_only_the_edited_one_is_stale(
     claude.write_text(claude.read_text().replace("given a path", "with a path, always"))
     code, out, err = doc_check(root, capsys)
     assert code == 1
-    assert f"CLAUDE.md:3: {STALE}" in out and "AGENTS.md" not in out
+    assert f"CLAUDE.md:3: {STALE}" in out
+    assert "AGENTS.md" not in out
     assert notes(err) == [f"AGENTS.md:3: {NOTE}"]
 
 
@@ -300,7 +307,9 @@ def test_doc_sync_rewrites_another_release_s_text(tmp_path: Path, capsys: pytest
     with patched(cards=True):
         sync(root)
     code, out, _ = sync(root)
-    assert code == 0 and "AGENTS.md: updated agents region" in out and f"{RECORD}: updated record" in out
+    assert code == 0
+    assert "AGENTS.md: updated agents region" in out
+    assert f"{RECORD}: updated record" in out
     assert doc_check(root, capsys)[:2] == (0, "")
     assert sync(root, check=True) == (0, "", "")
 
@@ -325,12 +334,15 @@ def test_a_record_git_ignores_is_read_by_neither_command_and_doc_sync_says_so(
     root = make_repo(tmp_path, {".gitignore": f"{RECORD}\n"})
     with patched():
         code, _, err = sync(root)
-    assert code == 0 and generated_record.ignored_note(FIX) in err
+    assert code == 0
+    assert generated_record.ignored_note(FIX) in err
     assert (root / RECORD).is_file()
     code, out, _ = doc_check(root, capsys)
-    assert code == 1 and f"AGENTS.md:3: {STALE}" in out
+    assert code == 1
+    assert f"AGENTS.md:3: {STALE}" in out
     code, out, err = sync(root, check=True)
-    assert code == 1 and "AGENTS.md:3: stale generated agents region. Fix: " in out
+    assert code == 1
+    assert "AGENTS.md:3: stale generated agents region. Fix: " in out
     assert generated_record.ignored_note(FIX) in err
 
 
@@ -389,8 +401,10 @@ OLDER_FIX = "move [agents] launcher from stack-intel 0.2.0 to 0.3.0rc7, then run
         ("uvx stack-intel==0.2.0", OLDER_FIX, OLDER_FIX),
         (
             "uvx stack-intel==0.4.0",
-            "run uvx stack-intel==0.4.0 doc-check: this release (0.3.0rc7) is older than the stack-intel 0.4.0 "
-            "[agents] launcher runs",
+            (
+                "run uvx stack-intel==0.4.0 doc-check: this release (0.3.0rc7) is older than the stack-intel 0.4.0 "
+                "[agents] launcher runs"
+            ),
             "run uvx stack-intel==0.4.0 doc-sync",
         ),
     ],

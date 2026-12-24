@@ -247,7 +247,8 @@ def _instance_qualname(qualname: str, *, member: bool) -> str:
     """The id qualname of an instance (``C()``) or of a method bound to one
     (``C().m``). FastAPI reads ``__call__`` of an instance but ``__init__`` of
     its class, and a bound method without its first parameter, so these forms
-    need ids of their own."""
+    need ids of their own.
+    """
     owner, dot, attr = qualname.rpartition(".")
     marked = f"{owner}().{attr}" if member and dot else f"{qualname}()"
     return _id_qualname(marked)
@@ -388,7 +389,8 @@ class DependencyResolver:
 
     def forms(self, uses: Iterable[DepUse]) -> list[DepTarget]:
         """Every target reachable from ``uses``, one per callable FastAPI reads
-        (so an id shared by a partial and its function appears twice), in first-seen order."""
+        (so an id shared by a partial and its function appears twice), in first-seen order.
+        """
         out: list[DepTarget] = []
         expanded: set[tuple] = set()
 
@@ -443,7 +445,8 @@ class DependencyResolver:
         default_at: tuple[str, ast.AST] | None = None,
     ) -> DepUse | None:
         """The dependency parameter ``arg`` declares, if any. ``default_at`` is
-        where a default bound by ``functools.partial`` resolves."""
+        where a default bound by ``functools.partial`` resolves.
+        """
         annotation = self._annotation(module, arg.annotation, arg, depth=0, top=True)
         if annotation.problem is not None:
             self._limit(
@@ -558,7 +561,8 @@ class DependencyResolver:
         limitation that reports it (None when the library capture fills it or it is
         an instance of a FastAPI security class, a known leaf). ``read``
         is the expression that names the callable, with the module and scope it is
-        written in."""
+        written in.
+        """
         view = self._library
         expr_module, expr, ctx = read
         leaf = self._security_leaf(expr_module, expr, ctx)
@@ -595,7 +599,8 @@ class DependencyResolver:
 
     def _security_leaf(self, module: str, expr: ast.expr | None, ctx: ast.AST, depth: int = 0) -> str | None:
         """The id FastAPI reports for ``expr`` when it is, directly or through the
-        names it is bound to, a call of one of ``SECURITY_LEAVES``."""
+        names it is bound to, a call of one of ``SECURITY_LEAVES``.
+        """
         if depth > MAX_DEPTH:
             return None
         if isinstance(expr, ast.Call):
@@ -622,7 +627,8 @@ class DependencyResolver:
     def _external_binding(self, module: str, expr: ast.expr | None, ctx: ast.AST, depth: int = 0) -> DepTarget | None:
         """The target for a name that resolves, through imports and aliases, to a
         module-level ``name = <expression>`` the analysis cannot see into: every
-        importer of the name gets the one id of that binding."""
+        importer of the name gets the one id of that binding.
+        """
         if depth > MAX_DEPTH or not isinstance(expr, (ast.Name, ast.Attribute)):
             return None
         targets = _distinct(self._targets(module, expr, ctx, depth=depth))
@@ -659,7 +665,8 @@ class DependencyResolver:
 
     def _filled_binding(self, binding: DepTarget) -> DepTarget | None:
         """``binding`` with the sub-dependencies the capture records for it, or None
-        when there is no usable entry."""
+        when there is no usable entry.
+        """
         if binding.id in self._filled:
             return self._filled[binding.id]
         view = self._library
@@ -783,7 +790,8 @@ class DependencyResolver:
         """The target a callable of the backend package has as ``module:qualname`` (a
         function, a class, ``C()`` an instance, ``C().m`` and ``C.m`` methods), read from
         source; None when the package has no such callable, or when its id is shared with
-        a closure the analysis could not tell apart."""
+        a closure the analysis could not tell apart.
+        """
         if leaf_id not in self._leaves:
             self._leaves[leaf_id] = self._find_leaf(leaf_id)
         return self._leaves[leaf_id]
@@ -818,7 +826,8 @@ class DependencyResolver:
 
     def _makes_closure(self, node: ast.AST) -> bool:
         """Whether a function returns a function or lambda it defines: FastAPI identifies that
-        closure by this function, but reads the closure's parameters."""
+        closure by this function, but reads the closure's parameters.
+        """
         if not isinstance(node, _FUNCTION_NODES):
             return False
         nested = {n.name for n in ast.walk(node) if isinstance(n, _FUNCTION_NODES) and n is not node}
@@ -975,7 +984,8 @@ class DependencyResolver:
         """``functools.partial(f, ...)``: the runtime identifies it as ``f``, and
         FastAPI reads ``f``'s signature without the leading positional parameters
         it binds, with the keyword values it binds as defaults. Other uses of
-        ``f`` keep ``f``'s own parameters."""
+        ``f`` keep ``f``'s own parameters.
+        """
         if not call.args or isinstance(call.args[0], ast.Starred):
             return f"{_text(call)} has no callable argument"
         if any(isinstance(a, ast.Starred) for a in call.args) or any(kw.arg is None for kw in call.keywords):
@@ -1060,7 +1070,8 @@ class DependencyResolver:
 
     def _class_params(self, cls: Def) -> tuple[_Params, ...]:
         """What FastAPI reads from a class: its ``__init__``, or the one a
-        ``@dataclass`` decorator generates."""
+        ``@dataclass`` decorator generates.
+        """
         params = self._constructor(cls, set())
         if isinstance(params, str):
             self._limit(
@@ -1076,7 +1087,8 @@ class DependencyResolver:
         """The ``__init__`` of ``cls`` or its nearest in-package base (depth-first,
         left to right), where a class's own ``__init__`` comes before the one its
         ``@dataclass`` generates, which comes before a base's; None when none is
-        in the package, the reason when the analysis cannot tell."""
+        in the package, the reason when the analysis cannot tell.
+        """
         key = (cls.module, cls.qualname)
         if key in seen or not isinstance(cls.node, ast.ClassDef):
             return None
@@ -1103,7 +1115,8 @@ class DependencyResolver:
 
     def _generates_init(self, cls: Def) -> bool | str:
         """Whether the dataclass decorator on ``cls`` generates ``__init__``;
-        pydantic's always does, the standard library's unless ``init=False``."""
+        pydantic's always does, the standard library's unless ``init=False``.
+        """
         assert isinstance(cls.node, ast.ClassDef)
         for dec in cls.node.decorator_list:
             if not (isinstance(dec, ast.Call) and self._is_external(cls.module, dec.func, dec, STDLIB_DATACLASS)):
@@ -1122,7 +1135,8 @@ class DependencyResolver:
         by the factory, an instance by its class, a module function by itself,
         and a wrapper made with ``functools.wraps(fn)`` by the ``fn`` the call
         passes (whose parameters it then reads); otherwise the parameters are
-        the returned callable's."""
+        the returned callable's.
+        """
         own = self._target(factory.module, factory.qualname, "factory_result", factory.node)
         display = call_display(own.name, call)
         wrapped = self._wrapped_argument(factory, call, call_module, depth)
@@ -1203,7 +1217,8 @@ class DependencyResolver:
         self, factory: Def, call: ast.Call, call_module: str, depth: int
     ) -> tuple[_Callable, ast.expr] | None:
         """``(callable passed as fn, returned value)`` when the factory returns a
-        nested function decorated with ``functools.wraps(fn)`` for its parameter ``fn``."""
+        nested function decorated with ``functools.wraps(fn)`` for its parameter ``fn``.
+        """
         fn = factory.node
         if not isinstance(fn, _FUNCTION_NODES):
             return None
@@ -1241,7 +1256,8 @@ class DependencyResolver:
 
     def _register_factory(self, dep: DepTarget, params: tuple[_Params, ...], factory: Def) -> _Callable:
         """Register a factory result; one id reached with different parameters
-        (a wrapper factory applied to different functions) keeps all of them."""
+        (a wrapper factory applied to different functions) keeps all of them.
+        """
         key = _key(dep)
         known = self._callables.get(key)
         if known is None:
@@ -1266,7 +1282,8 @@ class DependencyResolver:
         fields, base classes' first), one ``_Params`` per run of fields written
         in the same module, as names in a field resolve where it is written;
         None for an undecorated class, the reason for a class decorator the
-        analysis cannot read."""
+        analysis cannot read.
+        """
         node = cls.node
         assert isinstance(node, ast.ClassDef)
         decorators = [dec for dec in node.decorator_list if id(dec) not in self.route_decorators]
@@ -1312,7 +1329,8 @@ class DependencyResolver:
     def _field(self, module: str, stmt: ast.AnnAssign) -> tuple[str, ast.expr | None]:
         """``("classvar", None)`` for a ``ClassVar``, ``("not_init", None)`` for
         ``field(init=False)``, else ``("field", default)`` with the default
-        ``__init__`` gets (a ``default_factory`` counts as some default)."""
+        ``__init__`` gets (a ``default_factory`` counts as some default).
+        """
         annotation = stmt.annotation
         annotated = annotation.value if isinstance(annotation, ast.Subscript) else annotation
         if self._is_external(module, annotated, stmt, CLASS_VARS):
@@ -1331,7 +1349,8 @@ class DependencyResolver:
         self, module: str, fields: dict[str, tuple[ast.AnnAssign, ast.expr | None, str]]
     ) -> tuple[_Params, ...]:
         """Keyword-only parameters for ``fields``, one ``_Params`` per run of
-        fields written in the same module."""
+        fields written in the same module.
+        """
         index = self._module_index(module)
         runs: list[tuple[str, list[ast.arg], list[ast.expr | None]]] = []
         for name, (stmt, default, written_in) in fields.items():
@@ -1389,14 +1408,15 @@ class DependencyResolver:
             if isinstance(node, _ScopeNode):
                 continue
             for child in ast.iter_child_nodes(node):
-                if isinstance(child, ast.stmt) or isinstance(child, (ast.excepthandler, ast.match_case)):
+                if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case)):
                     stack.append(child)
         out.sort(key=lambda n: (getattr(n, "lineno", 0), getattr(n, "col_offset", 0)))
         return out
 
     def _lambda(self, module: str, node: ast.Lambda) -> _Callable:
         """A lambda is ``<lambda>@L<line>``, or, inside a function, that function
-        (FastAPI identifies a closure by the function that made it)."""
+        (FastAPI identifies a closure by the function that made it).
+        """
         qualname = f"<lambda>@L{node.lineno}"
         index = self._module_index(module)
         if index is not None:
@@ -1410,7 +1430,8 @@ class DependencyResolver:
 
     def _target(self, module: str, qualname: str, kind: DepKind, node: ast.AST, *, bound: bool = False) -> DepTarget:
         """``bound``: the callable is an instance of the class ``qualname``, or,
-        for a method, that method bound to an instance."""
+        for a method, that method bound to an instance.
+        """
         qual = _id_qualname(qualname)
         id_qual = _instance_qualname(qualname, member=kind == "method") if bound else qual
         owner, dot, attr = qualname.rpartition(".")
@@ -1683,14 +1704,16 @@ class DependencyResolver:
 
 def _key(target: DepTarget) -> tuple[str, str, str, str | None, int | None, str]:
     """What FastAPI reads parameters from: one id can name several such callables
-    (a redefined function, a local class and its instance, partials)."""
+    (a redefined function, a local class and its instance, partials).
+    """
     return (target.id, target.kind, target.variant, target.file, target.line, target.form)
 
 
 def _read_parameters(params: _Params) -> list[tuple[ast.arg, ast.expr | None]]:
     """``(parameter, default)`` for each parameter FastAPI reads: without a bound
     ``self``/``cls`` or the leading positional ones a partial fills. A parameter
-    a partial binds by keyword becomes keyword-only, so positional binding skips it."""
+    a partial binds by keyword becomes keyword-only, so positional binding skips it.
+    """
     args = params.fn.args
     positional = [*args.posonlyargs, *args.args]
     defaults: list[ast.expr | None] = [None] * (len(positional) - len(args.defaults)) + list(args.defaults)

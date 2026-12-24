@@ -1,6 +1,7 @@
 """just and task commands in docs, end to end: what a command line mentions, the verdict of every
 form on ``polyglot_fixtures.just_task_repo()`` (each ``ok`` and ``missing`` one the real just and
-task agree with: ``tests/command_oracle.py`` runs them), the layouts, fixes and doc-impact."""
+task agree with: ``tests/command_oracle.py`` runs them), the layouts, fixes and doc-impact.
+"""
 
 from __future__ import annotations
 

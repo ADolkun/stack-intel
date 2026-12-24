@@ -153,7 +153,8 @@ class _Files:
         name, or ``*`` when it may be a module: not a plain name, or a name an import binds in its file.
         The name is the literal, or ``*`` when it is not one. A computed name written through an alias of a
         class (``inst = Paths``, a parameter, ``type.__setattr__``) is not traced to the class: a known miss,
-        recorded with the other residuals in the plan, kept so a ``setattr`` on an instance does not count."""
+        recorded with the other residuals in the plan, kept so a ``setattr`` on an instance does not count.
+        """
         written: set[str] = set()
         writes: set[tuple[str, str]] = set()
         for rel in self.python:
@@ -220,7 +221,8 @@ class _Registration:
     """A route, include or mount registered at ``rel``:``line`` on a receiver: the ``APIRouter(``/``FastAPI(``
     call that built it (``ctor``: file, line, kind, module-level name), the module attribute it was imported as
     (``imported``: module, name), the parameter of a function (``param``: qualname, name), or none of these
-    when the analysis cannot tell what it is (a library-built app)."""
+    when the analysis cannot tell what it is (a library-built app).
+    """
 
     rel: str
     line: int
@@ -234,7 +236,8 @@ class _Sites:
     """``apps``: every non-test ``FastAPI(...)`` call (file, line); ``registrations``: every non-test route,
     include and mount registration; ``candidates``: the module-level names bound to an app; ``factories``:
     the names of the functions that build one; ``unreadable``: the files that call ``FastAPI(`` but cannot be
-    read as Python."""
+    read as Python.
+    """
 
     apps: list[tuple[str, int]]
     registrations: list[_Registration]
@@ -248,7 +251,8 @@ _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.
 
 def _scope_nodes(nodes: Iterable[ast.AST]) -> Iterator[ast.AST]:
     """The nodes of one scope: ``nodes`` and what they hold, not the bodies of nested functions, classes or
-    comprehensions (each nested definition itself is yielded, since it binds its name here)."""
+    comprehensions (each nested definition itself is yielded, since it binds its name here).
+    """
     stack = list(nodes)
     while stack:
         node = stack.pop()
@@ -313,7 +317,8 @@ _DYNAMIC_SCOPE_CALLS = frozenset({"globals", "vars", "locals", "exec", "eval"})
 
 def _dynamic_module(tree: ast.Module) -> bool:
     """Whether a module may bind names the analysis cannot list: a star import, or a call that writes a
-    namespace (``globals()``, ``exec``). A ``setattr`` is `_Files.attribute_writes`'s."""
+    namespace (``globals()``, ``exec``). A ``setattr`` is `_Files.attribute_writes`'s.
+    """
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names):
             return True
@@ -324,7 +329,8 @@ def _dynamic_module(tree: ast.Module) -> bool:
 
 def _module_constant(files: _Files, rel: str, name: str, follow: bool = True) -> tuple[str, ast.AST] | None:
     """The statement that binds ``name`` in ``rel``'s module scope, when it is the only binding there (and,
-    for a ``from ... import``, the only binding of the imported name in its module)."""
+    for a ``from ... import``, the only binding of the imported name in its module).
+    """
     facts = files.facts(rel)
     written, writes = files.attribute_writes()
     # Written from outside (`paths.ORDERS = ...`, or a setattr on what may be a module), it has no one value.
@@ -353,7 +359,8 @@ _ENUM_BASES = frozenset({"Enum", "StrEnum", "IntEnum", "Flag", "IntFlag", "ReprE
 
 def _class_def(files: _Files, rel: str, name: str) -> tuple[str, ast.ClassDef] | None:
     """The class ``name`` is in ``rel``'s module scope, defined there or imported from a module of the
-    repository, when it is bound once."""
+    repository, when it is bound once.
+    """
     facts = files.facts(rel)
     node = _only_binding(_scope_nodes(facts.tree.body), name) if facts is not None else None
     if isinstance(node, ast.ClassDef):
@@ -366,7 +373,8 @@ def _class_def(files: _Files, rel: str, name: str) -> tuple[str, ast.ClassDef] |
 
 def _is_enum(files: _Files, rel: str, cls: ast.ClassDef, depth: int = 0) -> bool:
     """Whether ``cls`` derives from one of the standard library's enum classes, whose members nothing
-    rebinds."""
+    rebinds.
+    """
     facts = files.facts(rel)
     enum_names = {
         alias.asname or alias.name
@@ -390,7 +398,8 @@ def _is_enum(files: _Files, rel: str, cls: ast.ClassDef, depth: int = 0) -> bool
 
 def _string_value(files: _Files, rel: str, expr: ast.expr, line: int | None = None) -> str | None:
     """The string a path argument holds when it is a literal, or a name or class attribute that holds one
-    whatever runs: a module constant bound once, not shadowed at ``line`` by a parameter or local."""
+    whatever runs: a module constant bound once, not shadowed at ``line`` by a parameter or local.
+    """
     if isinstance(expr, ast.Constant):
         return expr.value if isinstance(expr.value, str) else None
     facts = files.facts(rel)
@@ -494,7 +503,8 @@ def _imported_from(files: _Files, rel: str, node: ast.ImportFrom) -> str | None:
 
 def _bound_router(files: _Files, rel: str, name: str) -> set[tuple[str, str]]:
     """The routers (file, module-level name) that ``name`` in ``rel``'s module scope holds: its own binding,
-    or the name it imports."""
+    or the name it imports.
+    """
     found = {(rel, name)}
     facts = files.facts(rel)
     for node in facts.tree.body if facts is not None else ():
@@ -507,7 +517,8 @@ def _bound_router(files: _Files, rel: str, name: str) -> set[tuple[str, str]]:
 
 def _include_reaches(files: _Files, include: OpenInclude) -> set[tuple[str, str]]:
     """The routers (file, module-level name) the unresolved include at ``include`` can be shown to include:
-    a name of its own module scope, or, for ``x.attr``, a router a class binds to ``attr``."""
+    a name of its own module scope, or, for ``x.attr``, a router a class binds to ``attr``.
+    """
     facts = files.facts(include.file)
     nodes = ast.walk(facts.tree) if facts is not None else iter(())
     call = next(
@@ -552,7 +563,8 @@ def _stray(files: _Files, registrations: Sequence[_Registration], model: Backend
     mention without the prefix is ``not_checked`` too, unless a live route holds its root: then a bare or
     wildcard mention that starts a live route passes as ``prefix``, and one with a method stays ``route not
     mounted``. The docs check reads any router mounted nowhere the same way when an unresolved include
-    exists, which is the recall cost its changelog entry names."""
+    exists, which is the recall cost its changelog entry names.
+    """
     served = {node.id for node in model.routers if node.served}
     # A served router or app by the name it is bound to and the file that binds it.
     served_files = {(node.id.rpartition(":")[2], node.file) for node in model.routers if node.served}
@@ -631,7 +643,8 @@ def _module_name(rel: str, root: str) -> str:
 
 def _layouts(files: _Files, rel: str) -> tuple[list[tuple[str, str | None]], str | None]:
     """The ``(root, package)`` readings for an app in ``rel``, or none and why (section 5, step 2). An import
-    of a name the standard library or the lock also provides says nothing about the import root."""
+    of a name the standard library or the lock also provides says nothing about the import root.
+    """
     directory = _parent(rel)
     top = directory.split("/")[0] if directory else ""
     installed = importable_elsewhere(files.root, files.all, directory)
@@ -644,7 +657,7 @@ def _layouts(files: _Files, rel: str) -> tuple[list[tuple[str, str | None]], str
     names = {name for name in names if normalized_name(name.split(".")[0]) not in installed}
     supported = [root for root in _upward(directory) if any(files.has_module(root, name) for name in names)]
     layouts: list[tuple[str, str | None]] = [
-        (root, None) if root == directory else (root, rel[len(root) + 1 if root else 0 :].split("/")[0])
+        (root, None) if root == directory else (root, rel[len(root) + 1 if root else 0 :].split("/", maxsplit=1)[0])
         for root in supported
     ]
     siblings = [other for other in files.python if _parent(other) == directory]
@@ -806,7 +819,8 @@ def _readings(
     files: _Files, candidates: Sequence[_Candidate]
 ) -> tuple[list[_Reading], list[str], tuple[str, Item] | None]:
     """Each candidate's readings, built; notes on candidates with none; the reason, and the ``uvx -p`` note,
-    when a backend's ``.python-version`` names a Python newer than the one init runs on."""
+    when a backend's ``.python-version`` names a Python newer than the one init runs on.
+    """
     readings: dict[BackendConfig, _Reading] = {}
     notes: list[str] = []
     for candidate in candidates:
@@ -852,7 +866,8 @@ def _outermost(accepted: Sequence[_Reading]) -> list[_Reading]:
 
 def _mounted_into(files: _Files, attribute: str) -> str | None:
     """``file:line`` of a ``.mount(path, X)`` or ``Mount(path, app=X)`` call whose app is named ``attribute``:
-    the app is served inside another application, which the analysis of this one does not see."""
+    the app is served inside another application, which the analysis of this one does not see.
+    """
     for rel in files.python:
         facts = files.facts(rel)
         if facts is None or "ount(" not in facts.text:
@@ -881,7 +896,8 @@ def _root_dir(config: BackendConfig) -> str:
 
 def _runs(ref: RunRef, reading: _Reading, refs: Sequence[RunRef]) -> bool:
     """Whether ``ref`` names exactly this reading's module and app, resolved where it runs: from its
-    directory, or from the ``src`` of a project its environment installs."""
+    directory, or from the ``src`` of a project its environment installs.
+    """
     root = _root_dir(reading.config)
     module, _, attribute = reading.config.app.partition(":")
     if not ref.evidence or ref.attribute != attribute or (ref.anchor is None and ref.installed is None):
@@ -903,7 +919,8 @@ def _runs(ref: RunRef, reading: _Reading, refs: Sequence[RunRef]) -> bool:
 
 def _names(ref: RunRef, reading: _Reading) -> bool:
     """Whether ``ref`` names this reading's app, wherever it runs from: its module or file, or for ``fastapi
-    run`` with no path, the entrypoint or file it serves."""
+    run`` with no path, the entrypoint or file it serves.
+    """
     attribute = reading.config.app.partition(":")[2]
     if ref.kind == "fastapi-default":
         return ref.serves in (reading.config.app, f"{reading.file}:{attribute}")
@@ -926,8 +943,9 @@ def _contradicts(ref: RunRef, reading: _Reading, refs: Sequence[RunRef], files: 
     """Whether ``ref`` may run something other than this reading. Only a reference that runs it, a console
     script (a function to call, not an app to serve), ``uvicorn.run(app)`` in the app's own file, and a
     reference whose directory cannot be told but whose spec names its app and can name no other module of the
-    repository do not."""
-    module, _, attribute = reading.config.app.partition(":")
+    repository do not.
+    """
+    _module, _, attribute = reading.config.app.partition(":")
     if ref.kind == "script" or _runs(ref, reading, refs):
         return False
     if ref.kind == "object":
@@ -947,7 +965,8 @@ def _contradicts(ref: RunRef, reading: _Reading, refs: Sequence[RunRef], files: 
 
 def _not_the_backend(survey: Survey, rel: str) -> str | None:
     """Why an app in ``rel`` is not taken for the repository's backend: it is an example, a script, a tool,
-    a test or another repository's code."""
+    a test or another repository's code.
+    """
     if code_paths.is_test_path(rel):
         return "a test file"
     if any(rel.startswith(f"{path}/") for path in survey.files.submodules):
@@ -960,7 +979,8 @@ def _not_the_backend(survey: Survey, rel: str) -> str | None:
 
 def _doc_disagreement(survey: Survey, config: BackendConfig, prefixes: tuple[str, ...]) -> str | None:
     """Why the docs in scope disagree with ``config``: a route they name that it does not serve. None when
-    they name no route or none fails; a mention that only names the start of its routes (``/api/*``) agrees."""
+    they name no route or none fails; a mention that only names the start of its routes (``/api/*``) agrees.
+    """
     from stack_intel import doc_check
     from stack_intel.analysis_runtime import AnalysisRuntime
     from stack_intel.repo_shape import Proven, empty_config
@@ -994,7 +1014,8 @@ def _doc_disagreement(survey: Survey, config: BackendConfig, prefixes: tuple[str
 
 def _applied_prefix(model: BackendModel) -> str | None:
     """The longest whole-segment prefix that the includes and router prefixes on the way to every live route
-    give it, when the analysis knows each; None when a route is reached through a mount or the app itself."""
+    give it, when the analysis knows each; None when a route is reached through a mount or the app itself.
+    """
     nodes = {node.id: node for node in model.routers}
     edges: dict[tuple[str, str], list[str | object]] = {}
     for edge in model.edges:
@@ -1038,7 +1059,8 @@ def _unproven(
     survey: Survey, files: _Files, reading: _Reading, attribute: str, refs: Sequence[RunRef], stray: bool
 ) -> tuple[str, tuple[str, ...]] | None:
     """Why the one accepted reading is still not proven, and the row lines that explain it; None when every
-    check holds."""
+    check holds.
+    """
     if (where := _not_the_backend(survey, reading.file)) is not None:
         return f"{reading.file} is {where}, which init does not take for the repository's backend", ()
     if stray:
@@ -1187,7 +1209,8 @@ def _lock_holds(survey: Survey, lock: str) -> bool:
 
 def detect_backend(survey: Survey) -> Iterable[Row[Any]]:
     """``[backend]``, and with it proven and ``[docs]`` proven, the ``route_prefixes`` the analysis applies to
-    every route."""
+    every route.
+    """
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
     row, proven = _backend_finding(survey)

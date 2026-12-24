@@ -187,7 +187,8 @@ class _Run:
     def new_config_text(self) -> str:
         """The config file to create: the proposal, then each left-out reading as a comment.
         Empty when there is a config already or nothing is proven. ``Stop`` when the text does not
-        read back as the proposal."""
+        read back as the proposal.
+        """
         if self.existing is not None:
             return ""
         proposal = repo_shape.proposal(self.rows, self.base)
@@ -271,7 +272,8 @@ def _questions(state: _Run, verbose: bool) -> None:
     """A question for each left-out row with candidates, detector by detector. A pick is proven from then on, and
     the detectors after its own run again against it, so what they prove only beside it (a frontend client
     beside the backend) is in the same run. Each pick is followed by the row it made and the later rows it
-    changed."""
+    changed.
+    """
     stage = 0
     while stage < len(state.stages):
         rows = list(state.stages[stage])
@@ -323,14 +325,16 @@ def _record(state: _Run, setup: repo_wiring.Setup) -> None:
 
 def _kept(piece: repo_wiring.Piece, setup: repo_wiring.Setup, add: set[str]) -> bool:
     """Whether the run sets ``piece`` up or brings it up to date: every piece on a first run; on a later run
-    the ones present and the ones ``--add`` names."""
+    the ones present and the ones ``--add`` names.
+    """
     return setup.first_run or piece.name in add or piece.present(setup)
 
 
 @contextmanager
 def _watch(state: _Run, setup: repo_wiring.Setup, piece: repo_wiring.Piece) -> Generator[None]:
     """Remember ``piece`` when the block adds a step or a note: it is not set up while it still has something
-    to say."""
+    to say.
+    """
     before = len(setup.next_steps), len(setup.notes)
     yield
     if (len(setup.next_steps), len(setup.notes)) != before:
@@ -400,7 +404,8 @@ def _has_candidates(row: Row[Any]) -> bool:
 
 def _left_out_step(state: _Run, row: Row[Any], written: bool) -> Item:
     """What a table left out of the config costs and how it comes back: the config holds its candidates as
-    comments, and a later run proves what depends on it against the config's table."""
+    comments, and a later run proves what depends on it against the config's table.
+    """
     assert isinstance(row.finding, LeftOut)
     count = len(row.finding.candidates)
     clients = any(
@@ -455,7 +460,8 @@ def _runs(setup: repo_wiring.Setup, verb: str) -> list[str]:
 
 def _present(piece: repo_wiring.Piece, setup: repo_wiring.Setup) -> bool:
     """``piece.present``, except that hooks only in ``.claude/settings.local.json`` are one person's, and git
-    hooks count only once this clone has them installed."""
+    hooks count only once this clone has them installed.
+    """
     if piece.name == "hooks":
         return wiring_json.shared_hooks(setup)
     if piece.name == "git-hooks":
@@ -477,7 +483,8 @@ class _Check:
     """The docs check of a run: None when none ran. ``launcher``: how to run the whole check, None when it cannot
     be run yet (a dry run). ``proposed``: it read the config the run would write, from the file ``scratch`` names.
     ``missing``: configured paths the checkout does not have. ``unread``: the files a dry run plans that the
-    check reads once written, each with ``(new)`` or ``(changed)``."""
+    check reads once written, each with ``(new)`` or ``(changed)``.
+    """
 
     checked: doc_check.Checked | doc_check.CannotRun | None = None
     launcher: str | None = None
@@ -497,7 +504,8 @@ def _first_check(root: Path, file: ConfigFile) -> doc_check.Checked | doc_check.
 
 def _unread(setup: repo_wiring.Setup, plans: Sequence[doc_sync.Plan]) -> tuple[str, ...]:
     """The planned files the check reads once they are written: a dry run checks the repository as it is, so
-    their counts differ from the written run's."""
+    their counts differ from the written run's.
+    """
     config = setup.config
     if config is None:
         return ()
@@ -516,7 +524,8 @@ def _unread(setup: repo_wiring.Setup, plans: Sequence[doc_sync.Plan]) -> tuple[s
 
 def _preview_check(setup: repo_wiring.Setup, plans: Sequence[doc_sync.Plan]) -> _Check:
     """The check of a dry run, against the config the plan leaves: the file itself when the plan does not change
-    it, else the planned text written outside the repository."""
+    it, else the planned text written outside the repository.
+    """
     unread = _unread(setup, plans)
     if CONFIG_REL not in setup.pending:
         if setup.text(CONFIG_REL) is None:

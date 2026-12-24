@@ -1,5 +1,6 @@
 """A route mention that no route matches is `not_checked`, not `missing`, when a route the static
-analysis cannot see (an unresolved include, an opaque mount) could serve its path."""
+analysis cannot see (an unresolved include, an opaque mount) could serve its path.
+"""
 
 from __future__ import annotations
 
@@ -85,8 +86,11 @@ def verdict(
 
 def not_checked(found: Reference, *named: str) -> None:
     assert (found.status, found.checked) == ("not_checked", False), found
-    assert found.target is None and found.defined_in == ()
-    assert found.detail is not None and FIX in found.detail and ".stack-intel/config.toml" in found.detail
+    assert found.target is None
+    assert found.defined_in == ()
+    assert found.detail is not None
+    assert FIX in found.detail
+    assert ".stack-intel/config.toml" in found.detail
     for text in named:
         assert text in found.detail
 
@@ -351,9 +355,11 @@ def test_another_gap_covers_a_mention_before_a_static_files_mount_does(tmp_path:
 def test_a_catch_all_route_and_a_stale_capture_decide_before_a_static_files_mount(tmp_path: Path) -> None:
     routes = [*ROUTES, CATCH_ALL]
     served = verdict(tmp_path / "all", "GET /zzz", static(""), routes=routes)
-    assert served.detail is not None and served.detail.startswith("served only by the catch-all GET")
+    assert served.detail is not None
+    assert served.detail.startswith("served only by the catch-all GET")
     word = verdict(tmp_path / "word", "GET /articles/camo-types", static(""), routes=routes)
-    assert word.detail is not None and word.detail.startswith("served by the catch-all GET")
+    assert word.detail is not None
+    assert word.detail.startswith("served by the catch-all GET")
     stale = gap(
         ROUTES_CAPTURE_STALE, stage=app_routes.STAGE, file=None, line=None, message="the table is old: recapture"
     )

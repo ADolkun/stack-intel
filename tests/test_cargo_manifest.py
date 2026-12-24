@@ -1,5 +1,6 @@
 """Cargo's files as ``cargo_manifest`` reads them (cargo 1.100): one file's
-reading, and a repository's files put together from a working directory."""
+reading, and a repository's files put together from a working directory.
+"""
 
 from __future__ import annotations
 

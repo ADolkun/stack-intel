@@ -13,7 +13,8 @@ SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "audit-routes.py"
 
 def _load():
     spec = importlib.util.spec_from_file_location("audit_routes", SCRIPT)
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -24,8 +25,8 @@ audit = _load()
 
 ENTRY = audit.verdicts.CorpusEntry("https://github.com/o/r", "abc", "o-r")
 SIDES = [
-    audit.verdicts.Side("base", "main", Path("."), sha="1"),
-    audit.verdicts.Side("head", "topic", Path("."), sha="2"),
+    audit.verdicts.Side("base", "main", Path(), sha="1"),
+    audit.verdicts.Side("head", "topic", Path(), sha="2"),
 ]
 
 GET = ["a.js", 1, "fetch", "GET", "/a"]
@@ -98,7 +99,9 @@ def test_report_exit_status_and_listing():
     failed = audit.RepoResult(ENTRY, error="clone failed")
 
     payload, text, status = audit.report([same], SIDES, 1.0)
-    assert status == 0 and "rows lost: 0" in text and "o-r@abc  0.5 -> 0.5" in text
+    assert status == 0
+    assert "rows lost: 0" in text
+    assert "o-r@abc  0.5 -> 0.5" in text
     assert payload["repos"][0]["lost"] == []
 
     payload, text, status = audit.report([worse, failed], SIDES, 1.0)

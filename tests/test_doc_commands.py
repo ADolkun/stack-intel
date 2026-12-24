@@ -4,7 +4,8 @@ runner form of the plan's runner appendix, with the verdict it gives.
 ``check`` resolves to ok or missing; ``unproven`` is ok when the name is
 defined and not_checked otherwise; ``unchecked`` is not_checked without a
 lookup; ``skipped`` is a placeholder or a wildcard. A form that runs nothing
-the repository defines gives no mention."""
+the repository defines gives no mention.
+"""
 
 from __future__ import annotations
 
@@ -460,7 +461,8 @@ def test_command_mentions(text: str, expected: list[Row]) -> None:
 
 def test_a_command_cut_short_after_any_word_still_parses() -> None:
     """Prose cuts commands short, as in "check it with `bun -e`": an option
-    that takes a value can be the last word."""
+    that takes a value can be the last word.
+    """
     for text, _ in [*NPM, *PNPM, *YARN_BUN, *BUN, *NODE, *UV, *MAKE, *MISE, *JUST, *TASK, *LINES]:
         words = text.split(" ")
         for end in range(1, len(words)):

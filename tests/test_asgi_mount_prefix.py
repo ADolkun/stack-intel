@@ -1,5 +1,6 @@
 """An ``asgi_mount`` limitation names the path the application is mounted at, so a
-reader can tell a mount elsewhere from one over the routes it is about."""
+reader can tell a mount elsewhere from one over the routes it is about.
+"""
 
 from __future__ import annotations
 
@@ -230,7 +231,8 @@ def test_the_static_flag_is_in_the_row_only_when_it_is_true(tmp_path: Path) -> N
     app.mount("/b", other())
     """
     rows = {row["prefix"]: row for row in mounts(tmp_path, source)}
-    assert rows["/a"]["static_files"] is True and "static_files" not in rows["/b"]
+    assert rows["/a"].get("static_files") is True
+    assert "static_files" not in rows["/b"]
 
 
 STATIC_CLASSES = """\
@@ -266,7 +268,8 @@ def route_verdicts(
     package: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """The verdicts on ``mentions`` with ``main`` as ``pkg/main.py`` and ``package`` as its other modules,
-    in static mode."""
+    in static mode.
+    """
     hermetic_git(monkeypatch, tmp_path / "home")
     root = tmp_path / "repo"
     files = {
@@ -307,14 +310,18 @@ HANDLER = "async def handle(self, path, scope):\n    return None\n"
     [
         ("class G(StaticFiles):\n    pass\nG.get_response = handle\napp.mount('/files', G(directory='x'))\n", None),
         (
-            "class G(StaticFiles):\n    pass\nsetattr(G, 'get_response', handle)\n"
-            "app.mount('/files', G(directory='x'))\n",
+            (
+                "class G(StaticFiles):\n    pass\nsetattr(G, 'get_response', handle)\n"
+                "app.mount('/files', G(directory='x'))\n"
+            ),
             None,
         ),
         ("files = StaticFiles(directory='x')\nfiles.get_response = handle\napp.mount('/files', files)\n", None),
         (
-            "class G(StaticFiles):\n    from pkg.impl import handle as get_response\n"
-            "app.mount('/files', G(directory='x'))\n",
+            (
+                "class G(StaticFiles):\n    from pkg.impl import handle as get_response\n"
+                "app.mount('/files', G(directory='x'))\n"
+            ),
             HANDLER,
         ),
     ],
@@ -408,10 +415,14 @@ SPA_MENTIONS = ("DELETE /api/nope", "POST /api/items")
 @pytest.mark.parametrize(
     "mount",
     [
-        "def install(self):\n    self.get_response = answer\n\n\nfiles = StaticFiles(directory='public')\n"
-        "install(files)\napp.mount('/', files)\n",
-        "def _init(self, **kw):\n    StaticFiles.__init__(self, **kw)\n    self.get_response = answer\n\n\n"
-        "class G(StaticFiles):\n    __init__ = _init\n\n\napp.mount('/', G(directory='public'))\n",
+        (
+            "def install(self):\n    self.get_response = answer\n\n\nfiles = StaticFiles(directory='public')\n"
+            "install(files)\napp.mount('/', files)\n"
+        ),
+        (
+            "def _init(self, **kw):\n    StaticFiles.__init__(self, **kw)\n    self.get_response = answer\n\n\n"
+            "class G(StaticFiles):\n    __init__ = _init\n\n\napp.mount('/', G(directory='public'))\n"
+        ),
     ],
     ids=["function-called-on-an-instance", "function-bound-as-a-method"],
 )

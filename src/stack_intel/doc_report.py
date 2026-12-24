@@ -67,7 +67,8 @@ class DocEntry:
     """One scope doc: the checks its rule allows, its headings and references.
     ``default_rule``: the rule is one of the built-in ``DEFAULT_RULES``.
     ``agent``: an agent instruction file, or a JSON file an agent reads
-    (its references are the scripts and commands it names)."""
+    (its references are the scripts and commands it names).
+    """
 
     doc: str
     checks: tuple[str, ...]
@@ -124,7 +125,8 @@ class RouteRow:
         """The route starts with a catch-all (``/{full_path:path}``, or a
         parameter then catch-alls), so it serves almost any path. A route
         whose catch-all follows a configured prefix is found with
-        ``is_root_catch_all(segments, prefixes)``."""
+        ``is_root_catch_all(segments, prefixes)``.
+        """
         return is_root_catch_all(self.segments)
 
 
@@ -208,7 +210,8 @@ class DocReport:
 
     def findings(self) -> list[Finding]:
         """Every failure as ``(file, line, kind, status, text, message, fix)``,
-        sorted by file, line, kind and text."""
+        sorted by file, line, kind and text.
+        """
         out = [
             Finding(ref.doc, ref.line, ref.kind, ref.status, ref.text, reference_message(ref), ref.fix)
             for ref in self.references()
@@ -283,7 +286,8 @@ def symbol_rows(symbols: Iterable[Any]) -> tuple[SymbolRow, ...]:
     mappings and the ``(rel, PySymbol)`` / ``(rel, TsDecl)`` pairs that
     ``SymbolIndex.python_symbols`` and ``typescript_decls`` return. Each
     attribute a class's methods assign on ``self`` is a row of its own: a doc
-    names ``Class.attr`` for it as for a class variable."""
+    names ``Class.attr`` for it as for a class variable.
+    """
     out: list[SymbolRow] = []
     for item in symbols:
         if type(item) is SymbolRow:

@@ -96,7 +96,8 @@ WordsReader = Callable[[], CodeWords]
 
 def _close(word: str, pool: Iterable[str], *, count: int, cutoff: float) -> list[str]:
     """The ``count`` names of ``pool`` closest to ``word``; a name whose length
-    differs too much cannot reach the cutoff, so it is not compared."""
+    differs too much cannot reach the cutoff, so it is not compared.
+    """
     window = max(2, len(word) // 3)
     near = [name for name in pool if abs(len(name) - len(word)) <= window and name != word]
     return difflib.get_close_matches(word, near, n=count, cutoff=cutoff)
@@ -118,7 +119,8 @@ class ClosePool:
     pool, so a later run over the same pool compares nothing. A changed pool starts an empty file.
 
     ``get_close_matches`` ranks by score, then by name, so reading the window by length instead of in the
-    pool's order gives the same answer."""
+    pool's order gives the same answer.
+    """
 
     def __init__(self, names: Iterable[str], cache_file: Path | None, *, count: int, cutoff: float) -> None:
         self._by_length: dict[int, list[str]] = {}
@@ -183,7 +185,8 @@ class FixBuilder:
     """Sets ``Draft.fix`` on the failing drafts of one report, and a removal
     hint on the names that pass (``apply``). ``routes`` and ``commands`` are
     the report's own resolvers, so a fix reads the sets the verdict was
-    reached with."""
+    reached with.
+    """
 
     def __init__(
         self,
@@ -226,7 +229,8 @@ class FixBuilder:
         ``_HINT_SECONDS`` of what the budget leaves: an ``unresolved`` single
         name in the fix, a ``historical`` one in the detail. ``hints=False``
         leaves that second search out, for a caller that shows no detail or fix
-        of a reference that passes."""
+        of a reference that passes.
+        """
         drafts = list(drafts)
         broken = [draft for draft in drafts if draft.status in BROKEN_STATUSES]
         symbols = [draft for draft in broken if (draft.kind, draft.status) == ("symbol", "missing")]
@@ -264,7 +268,8 @@ class FixBuilder:
 
     def _pool(self, kind: str, names: Callable[[], Iterable[str]]) -> ClosePool:
         """The close-name pool of ``kind``, built on first use: the vocabulary is read only when the
-        symbol index has no close name."""
+        symbol index has no close name.
+        """
         if kind not in self._pools:
             root = self.ctx.repo.repo_root
             cache = hints_cache_dir(root)
@@ -300,7 +305,7 @@ class FixBuilder:
     def _renamed_candidates(self, draft: Draft) -> list[str]:
         """The paths ``_gone`` asks git the rename of."""
         path = draft.target
-        if not path or has_glob(path) or draft.kind == "link" and self._linked(draft, path) is not None:
+        if not path or has_glob(path) or (draft.kind == "link" and self._linked(draft, path) is not None):
             return []
         return self._candidates(draft, path)
 
@@ -332,7 +337,8 @@ class FixBuilder:
 
     def _linked(self, draft: Draft, path: str) -> str | None:
         """The link to the file a tracked directory symlink leads to, its query and fragment kept:
-        GitHub serves no page through a directory symlink."""
+        GitHub serves no page through a directory symlink.
+        """
         written = draft.raw_text or draft.text
         directory = written.split("#", 1)[0].split("?", 1)[0].endswith("/")
         linked = through_directory_link(self.ctx.repo, path, directory)
@@ -345,7 +351,8 @@ class FixBuilder:
 
     def _candidates(self, draft: Draft, path: str) -> list[str]:
         """``path``, and for a ``./`` path every directory the check read it
-        from (the doc's own, then the repository root)."""
+        from (the doc's own, then the repository root).
+        """
         parsed = split_path_token(draft.text, ALL_EXTENSIONS, ALL_FILE_NAMES) if draft.kind == "path" else None
         if parsed is None or not draft.text.lstrip("\"'`([").startswith("./"):
             return [path]
@@ -360,7 +367,8 @@ class FixBuilder:
 
     def _follow(self, path: str) -> Rename | None:
         """Where ``path`` went, following a chain of renames to a file that
-        exists; the chain is only as certain as its weakest step."""
+        exists; the chain is only as certain as its weakest step.
+        """
         similarity = IDENTICAL
         seen = {path}
         current = path
@@ -388,14 +396,16 @@ class FixBuilder:
     @staticmethod
     def _under_alias(draft: Draft, path: str) -> str:
         """``path`` under the ``~/`` key a home path was read through, when it lies under that key's
-        directory; else as it is."""
+        directory; else as it is.
+        """
         return path if draft.home is None else under_home_key(draft.home, path)
 
     @classmethod
     def _written_path(cls, draft: Draft, path: str) -> str:
         """``path`` as the mention would write it: a link is relative to its doc
         (or to the repository root when it started with ``/``) and encoded as the
-        link was."""
+        link was.
+        """
         if draft.kind != "link":
             return cls._under_alias(draft, path)
         written = draft.raw_text or draft.text
@@ -480,7 +490,8 @@ class FixBuilder:
     @staticmethod
     def _filled_parameter(mention_path: str, route_path: str, route: Sequence[str]) -> str | None:
         """The route's parameter (as the route writes it) that the mention
-        fills with a word, matching the two from their ends."""
+        fills with a word, matching the two from their ends.
+        """
         tail = route_tail(mention_path)
         mention = mention_segments(mention_path if tail is None else tail)
         raw = route_path.split("/")[1:]

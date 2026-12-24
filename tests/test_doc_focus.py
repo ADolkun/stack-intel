@@ -1,5 +1,6 @@
 """The focused doc report (``get_doc_report(docs, lines=...)``): of each doc the links and the references on
-the given lines, each as the full report resolves it, over the real analyzers."""
+the given lines, each as the full report resolves it, over the real analyzers.
+"""
 
 from __future__ import annotations
 
@@ -33,7 +34,8 @@ def _held(entry: Any, lines: list[range]) -> Any:
 
 def _docs(full: Any, lines: dict[str, list[range]]) -> dict[str, Any]:
     """The entries a report focused on ``lines`` holds. An agent JSON file is a doc of a report only
-    when the report holds a reference of it."""
+    when the report holds a reference of it.
+    """
     held = {doc: _held(full.docs[doc], spans) for doc, spans in lines.items()}
     return {doc: entry for doc, entry in held.items() if entry.references or not doc.endswith(".json")}
 
@@ -179,7 +181,8 @@ def test_a_line_loads_the_routes_and_the_symbols_only_when_a_reference_on_it_rea
     corpus: Checkout, doc: str, line: int, holds: str, routes: bool, symbols: bool
 ) -> None:
     full = report(corpus, hints=False)
-    assert full.routes and full.symbols
+    assert full.routes
+    assert full.symbols
     focused = report(corpus, [doc], hints=False, lines={doc: _line(line)})
     assert (bool(focused.routes), bool(focused.symbols)) == (routes, symbols), holds
     assert focused.docs == _docs(full, {doc: _line(line)})

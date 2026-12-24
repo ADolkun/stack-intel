@@ -1,5 +1,6 @@
 """The route analysis against clients that join an object of their own with their caller's init (``held_matrix``), and
-against writes of such an object, both judged by the runtime."""
+against writes of such an object, both judged by the runtime.
+"""
 
 from __future__ import annotations
 
@@ -21,7 +22,8 @@ PARTS = 4
 
 def _programs() -> list[matrix.Cell]:
     """Every holder with every content and join, and every holder with every way of sending and kind of client. The
-    full product takes some minutes."""
+    full product takes some minutes.
+    """
     joined = matrix.cells(send=["direct"], kind=["call", "method"])
     sent = matrix.cells(content=["none", "get"], join=["under"])
     return list(dict.fromkeys([*joined, *sent]))

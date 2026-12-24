@@ -91,7 +91,8 @@ def _toolchain(
 ) -> ts_bridge.Toolchain:
     """The toolchain as ``setup`` would leave it: the cache install, whatever
     ``STACK_INTEL_TYPESCRIPT_DIR`` says, with the runtime probed as for ``root``
-    (``ts_bridge.probe_directory``)."""
+    (``ts_bridge.probe_directory``).
+    """
     return ts_bridge.find_toolchain(
         root, frontend_root=frontend_root, env={**env, ts_bridge.TS_DIR_ENV: ""}, which=which, run=run
     )
@@ -156,7 +157,8 @@ def _named_bun(runtime: str, binary: str | None) -> str | None:
     Bun takes its role from the name it is started by: as ``node``, a link or
     a wrapper script, it acts as Node for every argument, so ``install`` is a
     script to run and ``--version`` is an error. ``binary`` is the executable
-    the runtime says it is, which is the Bun behind such a name."""
+    the runtime says it is, which is the Bun behind such a name.
+    """
     candidates = [runtime, *([binary, os.path.realpath(binary)] if binary else [])]
     return next((path for path in candidates if Path(path).stem == "bun"), None)
 
@@ -187,7 +189,8 @@ def _bun_command(installer: _Installer, stage: Path) -> tuple[list[str], dict[st
     a lockfile whose hashes do not match the packages would install all the
     same. The cache is named twice, by the environment variable (which a
     bunfig ``[install.cache]`` does not override) and by the flag, so no user
-    setting brings the shared cache back."""
+    setting brings the shared cache back.
+    """
     cache = stage / BUN_CACHE
     cache.mkdir()
     env = {**(installer.env or os.environ), "BUN_INSTALL_CACHE_DIR": str(cache)}
@@ -211,7 +214,8 @@ def _check_bun_install(stage: Path, platform: str) -> None:
     what landed is compared with the lockfile: no lockfile of Bun's own, the
     ``typescript`` package and every compiler package at the locked versions,
     the compiler of the runtime's ``platform`` among them, and none a link,
-    since a link would point into the cache deleted next."""
+    since a link would point into the cache deleted next.
+    """
     for name in BUN_LOCKFILES:
         if (stage / name).exists():
             raise SetupError(f"{name}: bun install wrote its own lockfile, so it did not install from {LOCKFILE}")
@@ -241,7 +245,8 @@ def _check_bun_install(stage: Path, platform: str) -> None:
 
 def _build(target: Path, installer: _Installer, platform: str, run: Callable[..., Any]) -> None:
     """Install in a staging directory, then rename it to ``target``. ``platform``
-    is the runtime's, whose compiler the install must hold."""
+    is the runtime's, whose compiler the install must hold.
+    """
     target.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=".stage-", dir=target.parent))
     try:
@@ -332,7 +337,8 @@ def install(
 
 def _frontend_root(repo_root: Path | None) -> str | None:
     """The config's ``[frontend] root``, or None without one. Setup needs no config, so one it
-    cannot read leaves the runtime probed in the repository root rather than failing setup."""
+    cannot read leaves the runtime probed in the repository root rather than failing setup.
+    """
     if repo_root is None:
         return None
     try:

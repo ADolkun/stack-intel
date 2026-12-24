@@ -1,6 +1,7 @@
 """Pinned tool versions read from lockfiles: the consumer's ``uv.lock`` (the
 FastAPI that decides the include model) and the TypeScript helper's own
-``ts/package-lock.json``."""
+``ts/package-lock.json``.
+"""
 
 from __future__ import annotations
 
@@ -26,7 +27,8 @@ def backend_pins(lock_path: Path) -> dict[str, str]:
 
 def locked_versions(lock_path: Path, names: tuple[str, ...], root: Path | None = None) -> dict[str, str]:
     """The one version a ``uv.lock`` locks for each of ``names``; ``root`` is the
-    repository the lock belongs to (``file_reads.read_regular_file``)."""
+    repository the lock belongs to (``file_reads.read_regular_file``).
+    """
     try:
         lock = tomllib.loads(read_regular_file(lock_path, root).decode("utf-8"))
     except RecursionError as exc:
@@ -57,7 +59,8 @@ def normalized_name(name: str) -> str:
 
 def lock_packages(data: bytes, where: str) -> dict[str, list[dict]]:
     """Every ``[[package]]`` table of a ``uv.lock``'s bytes, by normalized name, in lock order: a forked
-    lock holds several of one name. ``where`` names the lock in a ``PinError``."""
+    lock holds several of one name. ``where`` names the lock in a ``PinError``.
+    """
     try:
         lock = tomllib.loads(data.decode("utf-8"))
     except RecursionError as exc:

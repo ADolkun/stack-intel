@@ -51,7 +51,8 @@ needs_wheel = pytest.mark.skipif(not WHEEL_DIR, reason=f"{WHEEL_DIR_ENV} does no
 
 def _uv_env() -> dict[str, str]:
     """The environment the lines run in: none of the caller's uv settings except where its Pythons are installed
-    (setup-uv moves them), and only uvx's directory and the system's on ``PATH``."""
+    (setup-uv moves them), and only uvx's directory and the system's on ``PATH``.
+    """
     uvx = shutil.which("uvx")
     env = {key: value for key, value in os.environ.items() if not key.startswith("UV_")}
     if installed := os.environ.get("UV_PYTHON_INSTALL_DIR"):
@@ -126,7 +127,8 @@ class Uv:
     def ran(self, event: str, session: str, file: str | None = None) -> subprocess.CompletedProcess[str]:
         """The hook line's result, after asserting that it exited 0 and, for SessionStart, recorded the start.
         A hook that reaches its own limit gives up silently, so a failure says how long the line took against
-        that limit, whether the start is recorded and what the hook wrote to standard error."""
+        that limit, whether the start is recorded and what the hook wrote to standard error.
+        """
         hook = next(hook for hook in wiring_json.HOOKS if hook.event == event)
         assert hook.args is not None
         limit = hooks.GIVE_UP_S[hook.args.split()[-1]]
@@ -173,12 +175,13 @@ class Warmed:
 
 
 @pytest.fixture(scope="module")
-def warmed(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Warmed]:
+def warmed(tmp_path_factory: pytest.TempPathFactory) -> Warmed:
     """A cold cache warmed by the SessionStart line alone: it returns at once and fetches in the background,
     which ends by writing the record. Then one more SessionStart, unchecked, so that no checked hook is the
     first to run: on a macOS runner in its first minutes (load average above 100) the first one makes the
     first call to ``/usr/bin/git``, Xcode's shim (0.85 s), and compiles the release and the standard library,
-    which took it to 1.84 s of its 2.0 s limit."""
+    which took it to 1.84 s of its 2.0 s limit.
+    """
     uv = _uv(tmp_path_factory.mktemp("warm"))
     record = Path(uv.env["STACK_INTEL_CACHE_DIR"]) / f"latest-{uv.at.python}"
     start = time.monotonic()
@@ -198,7 +201,7 @@ def warmed(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Warmed]:
     inode = record.stat().st_ino
     uv.hook("SessionStart", "first-run")
     _settled(record, inode)
-    yield Warmed(uv, took, out)
+    return Warmed(uv, took, out)
 
 
 @needs_wheel
@@ -219,7 +222,8 @@ def test_the_session_start_line_returns_and_leaves_the_cache_warm(warmed: Warmed
 @contextlib.contextmanager
 def _broken_guide(uv: Uv, session: str) -> Generator[None]:
     """A session started on the intact guide, which then links a missing page; the guide is intact again
-    after, whatever the test asserted, so the next session starts where this one did."""
+    after, whatever the test asserted, so the next session starts where this one did.
+    """
     uv.ran("SessionStart", session)
     try:
         (uv.repo / DOC).write_text(BROKEN_GUIDE, encoding="utf-8")
@@ -241,7 +245,8 @@ def test_the_warm_lines_run_the_hooks(warmed: Warmed) -> None:
 @needs_wheel
 def test_the_offline_line_still_runs_after_uv_sees_newer_dependencies(warmed: Warmed) -> None:
     """A metadata-only resolve elsewhere in the same cache moves what uv knows of uvicorn; the locked line
-    keeps its own set and still starts offline."""
+    keeps its own set and still starts offline.
+    """
     uv = warmed.uv
     compiled = uv.sh("echo uvicorn | uv pip compile - --quiet --python-version 3.14")
     assert compiled.returncode == 0, compiled.stderr
@@ -275,7 +280,8 @@ def _initialize(uv: Uv, **extra: str) -> dict[str, object]:
         text=True,
     )
     try:
-        assert server.stdin is not None and server.stdout is not None
+        assert server.stdin is not None
+        assert server.stdout is not None
         server.stdin.write(json.dumps(INITIALIZE) + "\n")
         server.stdin.flush()
         ready, _, _ = select.select([server.stdout], [], [], WARM_S)
@@ -290,7 +296,8 @@ def _initialize(uv: Uv, **extra: str) -> dict[str, object]:
 def test_the_mcp_line_answers_initialize(warmed: Warmed) -> None:
     answer = _initialize(warmed.uv)
     result = answer["result"]
-    assert isinstance(result, dict) and result["serverInfo"]["name"] == "stack-intel"
+    assert isinstance(result, dict)
+    assert result["serverInfo"]["name"] == "stack-intel"
 
 
 def _lines(at: Launcher, args: str) -> dict[str, str]:
@@ -310,7 +317,8 @@ _REFRESHING = frozenset({"session-start", "mcp", "git-hook"})
 
 def _settled(record: Path, inode: int) -> None:
     """Until ``record`` is replaced since it had ``inode``: the fetch a line started has finished, so the next
-    line runs alone, as each line does unless a test is about lines that overlap."""
+    line runs alone, as each line does unless a test is about lines that overlap.
+    """
     deadline = time.monotonic() + WARM_S
     while not (record.exists() and record.stat().st_ino != inode):
         assert time.monotonic() < deadline, f"{record} was never replaced"
@@ -344,7 +352,8 @@ def test_when_the_locked_set_cannot_be_installed_every_line_runs_the_newest_rele
     would backtrack ``'stack-intel[locked]@latest'`` to an older release whose set does. Every line runs the
     newest release unlocked instead, with a note, from the first refresh on. (A ``UV_EXCLUDE_NEWER`` date does
     not show this for releases so far: each pins ``ty`` exactly in both forms, so a date that refuses a locked
-    pin usually refuses the unlocked release too.)"""
+    pin usually refuses the unlocked release too.)
+    """
     uv = warmed.uv
     version = _wheel().name.split("-")[1]
     idna = _pin(_wheel(), "idna")
@@ -368,7 +377,8 @@ def test_when_the_locked_set_cannot_be_installed_every_line_runs_the_newest_rele
                 _settled(marker, inode)
         answer = _initialize(uv, **refuse)
         result = answer["result"]
-        assert isinstance(result, dict) and result["serverInfo"]["name"] == "stack-intel"
+        assert isinstance(result, dict)
+        assert result["serverInfo"]["name"] == "stack-intel"
     finally:
         _wait_for(marker, f"{version} unlocked\n")
         marker.unlink()
@@ -401,7 +411,8 @@ def _standin_wheel(directory: Path, name: str, version: str, files: dict[str, st
 def _standin_release(directory: Path, version: str, pin: str = "1.0", refuses: bool = False) -> Path:
     """A ``stack-intel`` whose command prints its version, needing ``depa``, with a ``locked`` extra that pins
     it to ``pin``. With ``refuses``, any command but ``--version`` prints the line the releases in the field
-    print for a config they cannot read, and exits 2."""
+    print for a config they cannot read, and exits 2.
+    """
     refusal = (
         "def main():\n"
         "    import sys\n"
@@ -485,7 +496,8 @@ def _refused_newest(index: _StandIn, constraint: Path) -> None:
 @needs_uv
 def test_the_offline_line_runs_the_cached_release_while_the_index_lists_an_uncached_one(stand_in: _StandIn) -> None:
     """A ``REFRESH`` that read the index and died before the download leaves uv's cached index naming a release
-    whose locked set is not in the cache. The offline line names no version, so it still runs the cached one."""
+    whose locked set is not in the cache. The offline line names no version, so it still runs the cached one.
+    """
     files = stand_in.root / "files"
     first = _standin_release(files, "1.0.0").name
     _list(stand_in.root, "depa", [_standin_wheel(files, "depa", "1.0", {"depa/__init__.py": ""}).name])
@@ -526,7 +538,8 @@ def test_the_offline_lines_start_while_fetches_run_beside_them(stand_in: _StandI
     """Fetches from other sessions and hooks run at any time. Learning the newest version with
     ``uvx stack-intel@latest`` dropped uv's cached index entry for stack-intel and fetched it again, and an
     offline start that read the entry in between found nothing (about 1 in 40 here); the lines now learn it
-    without uv's cache, and the downloads they make name the version, which uv revalidates in place."""
+    without uv's cache, and the downloads they make name the version, which uv revalidates in place.
+    """
     _refused_newest(stand_in, tmp_path / "constraints.txt")
     at = Launcher()
     record = tmp_path / "cache" / "latest-3.14"
@@ -605,7 +618,8 @@ def test_a_projects_uv_settings_do_not_make_learning_differ_from_what_uvx_runs(
     stand_in: _StandIn, tmp_path: Path, settings: str
 ) -> None:
     """A project's uv settings reach ``uv pip compile`` but not ``uvx``, which the lines run from the
-    repository; the learning step runs from ``/``, so it learns what uvx would run."""
+    repository; the learning step runs from ``/``, so it learns what uvx would run.
+    """
     _three_releases(stand_in)
     del stand_in.env["UV_NO_CONFIG"]
     stand_in.env["XDG_CONFIG_HOME"] = str(tmp_path / "no-user-config")
@@ -627,7 +641,8 @@ def _older_release_cached(index: _StandIn) -> None:
     """1.0.0 in uv's cache with its locked set, as a release that wrote no record (0.3.0rc6 and earlier) leaves
     it, and 1.0.1 newer on the index; no line has fetched, so there is no record. The index lists 1.0.1 before
     uv caches its page: a download of a version that page does not list finds no solution while uv holds the
-    page fresh, as it does PyPI's for 10 minutes."""
+    page fresh, as it does PyPI's for 10 minutes.
+    """
     files = index.root / "files"
     _list(index.root, "depa", [_standin_wheel(files, "depa", "1.0", {"depa/__init__.py": ""}).name])
     releases = [_standin_release(files, version).name for version in ("1.0.0", "1.0.1")]
@@ -645,7 +660,8 @@ def _without_record(index: _StandIn, root: Path) -> None:
 def test_without_a_record_no_line_runs_the_older_release_in_uvs_cache(stand_in: _StandIn, tmp_path: Path) -> None:
     """The git hooks and the MCP server fetch the newest release in the foreground and run it, also two at
     once, which race to write the record; the agent hooks print nothing and run nothing, and SessionStart
-    fetches in the background."""
+    fetches in the background.
+    """
     _older_release_cached(stand_in)
     at = Launcher()
     _without_record(stand_in, tmp_path / "edit")
@@ -672,7 +688,8 @@ def test_a_release_published_after_uv_cached_the_index_page_is_fetched(
 ) -> None:
     """uv caches the index page that lists 1.0.0 and holds it fresh (PyPI's for 10 minutes); then 1.0.1 is
     published. The lookup, which reads no cache, learns 1.0.1, and the download, reading the cached page, finds
-    no solution; the retry refreshes the page. A locked pin that is refused for real still ends unlocked."""
+    no solution; the retry refreshes the page. A locked pin that is refused for real still ends unlocked.
+    """
     files = stand_in.root / "files"
     _list(
         stand_in.root, "depa", [_standin_wheel(files, "depa", v, {"depa/__init__.py": ""}).name for v in ("1.0", "1.1")]
@@ -714,7 +731,8 @@ def test_with_no_record_and_no_index_no_line_runs_the_older_cached_release(
 ) -> None:
     """A machine where only an older release ran: uv's cache holds 1.0.0 and its cached index page lists only
     1.0.0, so an offline ``@latest`` would run it. With no record and no index, the agent hooks print nothing,
-    the git hooks pass with a note, the MCP server exits 1 saying why, and none of them runs 1.0.0."""
+    the git hooks pass with a note, the MCP server exits 1 saying why, and none of them runs 1.0.0.
+    """
     files = stand_in.root / "files"
     _list(stand_in.root, "depa", [_standin_wheel(files, "depa", "1.0", {"depa/__init__.py": ""}).name])
     _list(stand_in.root, "stack-intel", [_standin_release(files, "1.0.0").name])
@@ -747,7 +765,8 @@ def test_the_agents_locked_launcher_fails_rather_than_run_an_older_release(stand
     final release before it resolves the extra, so a refused locked pin fails the command; it never falls back
     to 1.0.0 (the bare ``'stack-intel[locked]'`` does). The agent then runs the unlocked fallback the docs give.
     (While an index holds only pre-releases, as PyPI did up to 0.3.0rc6, uv 0.13.15 does not pin ``@latest``
-    and does fall back.)"""
+    and does fall back.)
+    """
     _refused_newest(stand_in, tmp_path / "constraints.txt")
     out = stand_in.run(f"{Launcher().text} --version")
     assert out.returncode != 0 and "1.0.0" not in out.stdout, out.stdout

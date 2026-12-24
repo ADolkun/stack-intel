@@ -76,7 +76,8 @@ class _StrictServer(MCPServer):
     an unknown enum value, a missing required argument) with a bare validation
     message before the tool runs, which a caller asking for JSON cannot parse.
     The raw arguments are only visible here, before that model runs, so both
-    become the documented `invalid_argument` body."""
+    become the documented `invalid_argument` body.
+    """
 
     def set_instructions(self, text: str) -> None:
         """Replace the instructions the client receives (``agent_card.render_instructions``)."""
@@ -100,7 +101,8 @@ class _StrictServer(MCPServer):
 
 def _schema_refusal(tool: Tool, arguments: dict[str, Any]) -> presenters.Body | None:
     """The first argument the tool's schema refuses, as an `invalid_argument`
-    body, validated exactly as the SDK is about to (JSON strings pre-parsed)."""
+    body, validated exactly as the SDK is about to (JSON strings pre-parsed).
+    """
     try:
         tool.fn_metadata.validate_arguments(arguments)
     except ValidationError as exc:
@@ -113,7 +115,8 @@ def _schema_refusal(tool: Tool, arguments: dict[str, Any]) -> presenters.Body | 
 
 def _schema_choices(schema: dict[str, Any]) -> tuple[str, ...]:
     """The fixed values an argument's schema accepts (a Literal, optional or
-    not), or none for a free-form argument."""
+    not), or none for a free-form argument.
+    """
     for option in (schema, *schema.get("anyOf", ())):
         if "enum" in option:
             return tuple(option["enum"])
@@ -132,7 +135,8 @@ mcp = _StrictServer("stack-intel", instructions=agent_card.render_instructions(N
 
 def configure(repo_root: Path, config_file: ConfigFile, prefix: Path = Path(sys.prefix)) -> AnalysisRuntime:
     """The runtime the tools answer from, for ``repo_root`` and its config, started
-    from the virtual environment ``prefix`` (where its pin is watched)."""
+    from the virtual environment ``prefix`` (where its pin is watched).
+    """
     tool_answers.runtime = AnalysisRuntime(
         repo_root,
         config_file,
@@ -151,7 +155,8 @@ def configure(repo_root: Path, config_file: ConfigFile, prefix: Path = Path(sys.
 def _tool(fn: Callable[..., str]) -> None:
     """Register ``fn`` as a text-only MCP tool whose error bodies reach the
     client with ``isError=True``; direct callers of ``fn`` get the text whether
-    it is an error or not."""
+    it is an error or not.
+    """
 
     @functools.wraps(fn)
     def registered(*args: Any, **kwargs: Any) -> str | CallToolResult:

@@ -1,5 +1,6 @@
 """``stack-intel doc-sync``: what it writes, what it never touches, and how it
-refuses an unsafe target."""
+refuses an unsafe target.
+"""
 
 from __future__ import annotations
 
@@ -100,7 +101,8 @@ def test_check_reports_each_stale_part_with_the_fix_and_writes_nothing(tmp_path:
     root = make_repo(tmp_path, {"AGENTS.md": f"# Agents\n\n{STALE}", agent_card.CARD_SESSION: "hand written\n"})
     before = snapshot(root)
     code, out, err = run(root, check=True)
-    assert code == 1 and err == ""
+    assert code == 1
+    assert err == ""
     assert out.splitlines() == [
         f"{agent_card.CARD_SESSION}:1: stale generated file. Fix: {FIX}",
         f"AGENTS.md:3: stale generated agents region. Fix: {FIX}",
@@ -147,7 +149,8 @@ def test_check_reports_a_directory_at_a_card_path_as_the_write_would_refuse_it(t
     root = make_repo(tmp_path)
     (root / agent_card.CARD_SESSION).mkdir(parents=True)
     code, _, err = run(root, check=True)
-    assert code == 2 and err.startswith(f"{agent_card.CARD_SESSION}:")
+    assert code == 2
+    assert err.startswith(f"{agent_card.CARD_SESSION}:")
     assert run(root)[0] == 2
 
 
@@ -164,7 +167,8 @@ def test_only_the_regions_that_differ_change_when_a_doc_holds_two(tmp_path: Path
     text = f"# A\n\n{block()}\nBetween.\n\n{STALE}\nEnd.\n"
     root = make_repo(tmp_path, {"AGENTS.md": text})
     code, out, _ = run(root, "AGENTS.md")
-    assert code == 0 and out == f"AGENTS.md: updated agents region\n{UPDATED_RECORD}\n"
+    assert code == 0
+    assert out == f"AGENTS.md: updated agents region\n{UPDATED_RECORD}\n"
     assert (root / "AGENTS.md").read_text() == f"# A\n\n{block()}\nBetween.\n\n{block()}\nEnd.\n"
 
 
@@ -293,7 +297,8 @@ def test_a_symlinked_claude_md_updates_agents_md_once_and_stays_a_link(tmp_path:
     code, out, err = run(root)
     assert (code, err) == (0, "")
     assert [line for line in out.splitlines() if "region" in line] == ["AGENTS.md: updated agents region"]
-    assert (root / "CLAUDE.md").is_symlink() and os.readlink(root / "CLAUDE.md") == "AGENTS.md"
+    assert (root / "CLAUDE.md").is_symlink()
+    assert str((root / "CLAUDE.md").readlink()) == "AGENTS.md"
     assert (root / "AGENTS.md").read_text() == block()
     assert run(root, "CLAUDE.md", check=True)[0] == 0
 
@@ -305,7 +310,8 @@ def test_a_file_that_is_not_utf8_is_refused_and_left_alone(tmp_path: Path) -> No
     raw = BEGIN.encode() + b"\nold \xff\xfe\n" + END.encode() + b"\n"
     root = make_repo(tmp_path, {"AGENTS.md": raw})
     code, out, err = run(root, "AGENTS.md")
-    assert code == 2 and out == ""
+    assert code == 2
+    assert out == ""
     assert (
         err
         == "AGENTS.md:2: is not UTF-8 text, so doc-sync does not touch it. Fix: save it as UTF-8, or keep generated regions out of it\n"
@@ -317,7 +323,8 @@ def test_a_file_with_bare_cr_line_ends_is_refused(tmp_path: Path) -> None:
     raw = f"{BEGIN}\rold\r{END}\r".encode()
     root = make_repo(tmp_path, {"AGENTS.md": raw})
     code, _, err = run(root, "AGENTS.md")
-    assert code == 2 and "has line ends other than LF and CRLF" in err
+    assert code == 2
+    assert "has line ends other than LF and CRLF" in err
     assert (root / "AGENTS.md").read_bytes() == raw
 
 
@@ -340,7 +347,8 @@ def test_a_symlink_that_leaves_the_repository_is_refused_and_the_target_is_untou
     root = make_repo(tmp_path)
     (root / "AGENTS.md").symlink_to(outside)
     code, _, err = run(root, "AGENTS.md")
-    assert code == 2 and "AGENTS.md:1: is a symlink that points outside the repository" in err
+    assert code == 2
+    assert "AGENTS.md:1: is a symlink that points outside the repository" in err
     assert outside.read_text() == STALE
 
 
@@ -350,20 +358,23 @@ def test_a_path_outside_the_repository_is_refused(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     for named in (str(outside), "../outside.md"):
         code, _, err = run(root, named)
-        assert code == 2 and "is outside the repository" in err
+        assert code == 2
+        assert "is outside the repository" in err
     assert outside.read_text() == STALE
 
 
 def test_a_missing_doc_is_refused(tmp_path: Path) -> None:
     code, _, err = run(make_repo(tmp_path), "nope.md")
-    assert code == 2 and err == "nope.md:1: does not exist. Fix: name an existing file\n"
+    assert code == 2
+    assert err == "nope.md:1: does not exist. Fix: name an existing file\n"
 
 
 def test_a_fifo_is_refused_without_blocking(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     os.mkfifo(root / "AGENTS.md")
     code, _, err = run(root, "AGENTS.md")
-    assert code == 2 and "is a FIFO" in err
+    assert code == 2
+    assert "is a FIFO" in err
     assert run(root)[0] == 0
 
 
@@ -376,7 +387,8 @@ def test_a_card_directory_that_leads_outside_the_repository_is_refused(tmp_path:
     (root / ".stack-intel").symlink_to(outside)
     config = parse_config(CONFIG_TEXT, CONFIG_REL)
     code, _, err = run(root, config=config)
-    assert code == 2 and "leads outside the repository" in err
+    assert code == 2
+    assert "leads outside the repository" in err
     assert list(outside.iterdir()) == []
 
 
@@ -448,7 +460,8 @@ def test_the_stale_fix_of_a_launcher_at_another_release_moves_it(
     rc6 = "uvx -p 3.14 'stack-intel[locked]@0.3.0rc6'"
     config = parse_config(f'{CONFIG_TEXT}[agents]\nlauncher = "{rc6}"\n', CONFIG_REL)
     code, out, _ = run(root, check=True, config=config)
-    assert code == 1 and out
+    assert code == 1
+    assert out
     assert all(
         line.endswith(f"Fix: run {INIT_COMMAND} (it moves [agents] launcher off stack-intel 0.3.0rc6)")
         for line in out.splitlines()

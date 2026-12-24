@@ -158,7 +158,8 @@ _REQUIREMENTS_FILE = re.compile(r"(?:^|/)requirements[^/]*\.txt$")
 
 def _download(locked: str, no_solution: str) -> str:
     """Download ``locked`` and set ``_si_how=locked``; when uv finds no solution for it, run ``no_solution``. A "no
-    solution" that uv puts down to a disabled network, or any other failure, fails, printing uv's error."""
+    solution" that uv puts down to a disabled network, or any other failure, fails, printing uv's error.
+    """
     return (
         f"{{ _si_e=$({locked} --version 2>&1 >/dev/null) && _si_how=locked || "
         f'case $_si_e in *"network was disabled"*) false;; *"No solution found"*) {no_solution};; '
@@ -182,7 +183,8 @@ class Launcher:
     The record is per ``-p``, not per uv configuration: two repositories on the same Python whose uv
     configurations differ (a constraint in one) can flip it between locked and unlocked. Each line still runs
     the newest version, and the MCP server and the git hooks fetch again when the recorded form does not
-    start."""
+    start.
+    """
 
     python: str | None = BASE
 
@@ -204,7 +206,8 @@ class Launcher:
 
     def learned(self, *, offline: bool = False, locked: bool = True, refresh: bool = False, own: str = _OWN) -> str:
         """The version a line learned, in ``$_si_v`` (``$v`` with ``own`` empty), locked or unlocked; ``refresh``
-        revalidates uv's cached index page for stack-intel first."""
+        revalidates uv's cached index page for stack-intel first.
+        """
         package = f"'{PACKAGE}[{EXTRA}]=='\"${own}v\"" if locked else f'{PACKAGE}=="${own}v"'
         return " ".join(["uvx", *self._options(offline, refresh), package])
 
@@ -217,7 +220,8 @@ class Launcher:
     def offline(self) -> str:
         """``L_off``: the newest release whose locked set is in uv's cache; it never downloads. No line ``init``
         writes runs it, since that release can be older than the newest; ``move`` gives it to an offline launcher
-        someone wrote into a line of their own, which reads no record."""
+        someone wrote into a line of their own, which reads no record.
+        """
         return self.spelled(offline=True)
 
     @property
@@ -255,7 +259,8 @@ class Launcher:
         ``--refresh-package``, which reads the page again; a locked set uv finds no solution for otherwise (a
         refused pin) goes straight to the unlocked form. Each refresh fetches again the page that offline starts
         read at the same moment, and some of them then fail, so a refused pin, which every fetch meets, must not
-        refresh."""
+        refresh.
+        """
         return self._fetch("$_si_m.$$")
 
     def _fetch(self, temp: str) -> str:
@@ -273,7 +278,8 @@ class Launcher:
         """``FETCH`` in the foreground, writing the record through ``temp``: ``$_si_v`` and ``$_si_how`` are
         cleared first, so afterwards ``$_si_v`` is the version learned (empty when it could not be) and
         ``$_si_how`` is set only when it was downloaded. A release that runs but cannot be recorded is named
-        on standard error."""
+        on standard error.
+        """
         unwritten = 'echo "stack-intel: could not write $_si_m; running stack-intel $_si_v without recording it" >&2'
         return f'_si_v= _si_how=; {{ {self._fetch(temp)}; }} >/dev/null || [ -z "$_si_how" ] || {unwritten}'
 
@@ -285,7 +291,8 @@ class Launcher:
     @property
     def use(self) -> str:
         """The offline launcher of version ``$_si_v`` in the form ``$_si_how``, in ``"$@"``; fails, clearing ``$_si_v``,
-        when ``$_si_how`` is neither form."""
+        when ``$_si_how`` is neither form.
+        """
         return (
             "case $_si_how in "
             f"locked) set -- {self.learned(offline=True)};; "
@@ -303,7 +310,8 @@ class Launcher:
         """``WARM``: succeeds when the offline launcher starts: the recorded release from the cache, else the
         release one ``FETCH`` in the foreground downloads. ``$_si_r`` keeps the recorded version that did not start.
         When the fetch downloads a release but cannot write the record, the release still runs, and a line on
-        standard error names the record's path. uv's errors show on standard error."""
+        standard error names the record's path. uv's errors show on standard error.
+        """
         probe = '"$@" --version >/dev/null 2>&1'
         return f"_si_r=; {self.pick} && {probe} || {{ _si_r=$_si_v; {self._fetch_now()}; {self.use} && {probe}; }}"
 
@@ -311,7 +319,8 @@ class Launcher:
     def _cannot_start(end: str) -> str:
         """Says why ``ready`` failed: the fetch downloaded ``$_si_v`` (``$_si_how`` is set) but it does not start from uv's
         cache; or no fetch succeeded and the recorded release ``$_si_r`` does not start from the cache, or nothing
-        is recorded. Never a release found in the cache without a record, which may be older than the newest."""
+        is recorded. Never a release found in the cache without a record, which may be older than the newest.
+        """
         return (
             f'if [ -n "$_si_how" ]; then echo "stack-intel: $_si_v was fetched but does not start from uv\'s cache{end}"; '
             'elif [ -n "$_si_r" ]; then echo "stack-intel: $_si_r, the recorded release, does not start from uv\'s cache '
@@ -322,7 +331,8 @@ class Launcher:
 
     def hook(self, args: str) -> str:
         """An edit-time hook (PostToolUse, Stop): silent and exit 0 without uv or before the first record;
-        it never goes online."""
+        it never goes online.
+        """
         return (
             f'command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick} || exit 0; {_NOTE}; "$@" {args}; '
             "exit 0"
@@ -330,7 +340,8 @@ class Launcher:
 
     def session_start(self, args: str) -> str:
         """The SessionStart hook: as ``hook``, then ``REFRESH`` on every start, also before the first record,
-        so the session's later hooks and the next session run the latest release."""
+        so the session's later hooks and the next session run the latest release.
+        """
         return (
             f"command -v uvx >/dev/null 2>&1 || exit 0; {self.record}; {self.pick} && {{ {_NOTE}; "
             f'"$@" {args}; }}; {self.refresh}; exit 0'
@@ -342,12 +353,16 @@ class Launcher:
         the reason on standard error: no other attempt could run the newest release where the fetch could not
         (offline, ``uv @latest`` serves what uv's cached index lists, which may be older; with an unreachable
         index it waits on uv's retries a second time and fails). ``exec`` makes the server the process the
-        client holds."""
+        client holds.
+        """
         return [
             "-c",
-            "command -v uvx >/dev/null 2>&1 || { echo 'stack-intel: uv is not installed (https://docs.astral.sh/uv/)' >&2; "
-            f'exit 1; }}; {self.record}; {self.ready} && {{ {self.refresh}; {_NOTE}; exec "$@" {args}; }}; '
-            f"{{ {self._cannot_start('')}; }} >&2; exit 1",
+            (
+                "command -v uvx >/dev/null 2>&1 || { echo 'stack-intel: uv is not installed "
+                "(https://docs.astral.sh/uv/)' >&2; "
+                f'exit 1; }}; {self.record}; {self.ready} && {{ {self.refresh}; {_NOTE}; exec "$@" {args}; }}; '
+                f"{{ {self._cannot_start('')}; }} >&2; exit 1"
+            ),
         ]
 
     def git_hook(self, args: str, *, quiet: bool = False) -> str:
@@ -363,7 +378,8 @@ class Launcher:
         with that line anywhere in the output (the newer-release note can precede it), the newest release
         decides: the check runs again with it when it is newer; the error stands when the lookup names the
         recorded release; when the newest cannot be learned or downloaded the hook skips. The errors in
-        ``_UNCHANGEABLE`` never fetch."""
+        ``_UNCHANGEABLE`` never fetch.
+        """
         first = "$(printf '%s\\n' \"$_si_out\" | sed -n '/^warning:/d; /^[[:space:]]*$/d; p; q')"
         shown = "printf '%s\\n' \"$_si_out\"; "
         run = f'_si_out=$("$@" {args} 2>&1); _si_rc=$?; '
@@ -395,7 +411,8 @@ class Launcher:
         set is probed with ``--version``. A "no solution" because the index page has no such version is first
         retried with ``--refresh-package``, as in ``fetch``: a restored uv cache can hold a page older than the
         version just learned. No MCP client reads it, and a workflow someone copied it into is moved a line at a
-        time, so it names its variables without ``_OWN``."""
+        time, so it names its variables without ``_OWN``.
+        """
         return (
             'command -v uv >/dev/null 2>&1 || { echo "::error::stack-intel: uv is not on PATH"; exit 1; }\n'
             f'{self.learn(own="")} || {{ echo "::error::stack-intel: could not learn the newest version from the index"; exit 1; }}\n'
@@ -424,7 +441,8 @@ def parse(text: str) -> Launcher | None:
 @dataclass(frozen=True)
 class OtherRelease:
     """The stack-intel a launcher names when the running release is not it: ``named`` as a text gives it
-    (``stack-intel 0.2.0``, ``stack-intel==0.2.*``), and whether it is newer than the running release."""
+    (``stack-intel 0.2.0``, ``stack-intel==0.2.*``), and whether it is newer than the running release.
+    """
 
     named: str
     newer: bool
@@ -433,7 +451,8 @@ class OtherRelease:
 def other_release(text: str) -> OtherRelease | None:
     """What the launcher ``text`` names of stack-intel when that excludes the running release (``@X``, ``==X``,
     a range or wildcard without it), a local version label aside; None when it names none (``@latest``, a path,
-    a venv's binary), includes the running release, or the running release is unknown."""
+    a venv's binary), includes the running release, or the running release is unknown.
+    """
     match = _PINNED.search(text)
     if match is None:
         return None
@@ -464,7 +483,8 @@ def other_release(text: str) -> OtherRelease | None:
 
 def _above(specifier: Specifier, running: Version) -> bool:
     """Whether ``specifier`` admits only releases newer than ``running``: its floor is above it, or ``>``
-    starts at it."""
+    starts at it.
+    """
     if specifier.operator not in ("==", "===", ">", ">=", "~="):
         return False
     try:
@@ -477,7 +497,8 @@ def _above(specifier: Specifier, running: Version) -> bool:
 def current(text: str) -> str:
     """How a next step runs stack-intel, given ``[agents] launcher`` ``text``: the launcher, except ``init``'s
     naming another release, whose commands are that release's: then the launcher ``init`` moves it to. A
-    launcher of the repository's own is its choice and stays."""
+    launcher of the repository's own is its choice and stays.
+    """
     at = parse(text)
     return at.text if at is not None and other_release(text) is not None else text
 
@@ -486,7 +507,8 @@ def sync_fix(text: str) -> str:
     """The fix for stale generated text, given ``[agents] launcher`` ``text``, as an imperative a note can
     hold. Through a launcher that runs another release, ``doc-sync`` writes that release's text, which stays
     stale here: ``init`` moves its own launcher (only ever up) and writes the text; a launcher of the
-    repository's own is moved by hand when it is older, and is the one to check with when it is newer."""
+    repository's own is moved by hand when it is older, and is the one to check with when it is newer.
+    """
     other = other_release(text)
     if other is None:
         return f"run {text} doc-sync"
@@ -501,7 +523,8 @@ def sync_fix(text: str) -> str:
 def record_fix(text: str) -> str:
     """The fix for a record of the generated text that is missing or git ignores, given ``[agents] launcher``
     ``text``: as ``sync_fix``, except that a newer release a launcher of the repository's own runs writes the
-    text and the record, so its ``doc-sync`` is the fix."""
+    text and the record, so its ``doc-sync`` is the fix.
+    """
     other = other_release(text)
     if other is not None and other.newer and parse(text) is None:
         return f"run {text} doc-sync"
@@ -511,7 +534,8 @@ def record_fix(text: str) -> str:
 def move(text: str, new: Launcher) -> str:
     """``text`` with every launcher in it moved to ``new``'s spelling: each keeps its ``--offline``, its
     ``--refresh-package`` and its locked or unlocked form, and takes ``new``'s ``-p``. A version an earlier
-    release wrote goes."""
+    release wrote goes.
+    """
 
     def respelled(match: re.Match[str]) -> str:
         offline, locked, refresh = bool(match["offline"]), match["locked"] is not None, bool(match["refresh"])
@@ -541,7 +565,8 @@ def _current(kind: str, args: str, at: Launcher) -> str:
 
 def _unbraced(unit: str, at: Launcher) -> str:
     """``unit`` with each of its lines that equals, but for its indentation, one in ``BRACED_LINES`` at any
-    ``-p`` replaced by the line ``at`` writes now."""
+    ``-p`` replaced by the line ``at`` writes now.
+    """
     pythons = set(_PYTHON_OPTION.findall(unit))
     if not pythons:
         return unit
@@ -557,7 +582,8 @@ def _unbraced(unit: str, at: Launcher) -> str:
 
 def without_launchers(text: str) -> str:
     """``text`` with every launcher ``init`` writes taken out, so what is left names stack-intel only when
-    something else runs it."""
+    something else runs it.
+    """
     return _on_inits_lines(text, lambda m: "", "")
 
 
@@ -571,7 +597,8 @@ def _on_inits_lines(
     own, would read as someone else's pin, and would not move. In a JSON
     file a unit is one value, so a pin of the user's on the same physical line as ``init``'s entry (a one-line
     file) stays theirs, and a launcher is read and written unescaped (the lines hold double quotes). In those
-    units a record file's ``-p`` becomes ``python``, after ``first`` has replaced what it replaces."""
+    units a record file's ``-p`` becomes ``python``, after ``first`` has replaced what it replaces.
+    """
 
     def replaced(unit: str) -> str:
         return _PYTHONS.sub(python, _PATTERN.sub(replacement, first(unit)))
@@ -594,7 +621,8 @@ def _on_inits_lines(
 
 def _units(text: str) -> tuple[list[tuple[int, int]], bool]:
     """The spans the launchers of ``text`` are judged in, and whether they are JSON string literals: its
-    string literals when it is JSON or JSONC, else its lines."""
+    string literals when it is JSON or JSONC, else its lines.
+    """
     if text.lstrip("\ufeff \t\r\n")[:1] in ("{", "["):
         stripped = agent_json.strip_jsonc(text)
         try:
@@ -631,7 +659,8 @@ def record_text(version: str) -> str:
 
 def read_record(root: Path) -> str | None:
     """The release ``init`` recorded for the repository at ``root``; None when there is no record.
-    Raises ``RecordError``."""
+    Raises ``RecordError``.
+    """
     try:
         data = read_regular_file(root / RECORD_REL, root)
     except FileNotFoundError:
@@ -659,7 +688,8 @@ def running_version() -> str:
 
 def python_for(root: Path, config: Config | None) -> str:
     """``N.M`` for ``-p``: the backend's ``.python-version`` when it names a Python newer than ``BASE_PYTHON``,
-    else ``BASE_PYTHON``."""
+    else ``BASE_PYTHON``.
+    """
     backend = config.backend if config is not None else None
     if backend is None or backend.python_version_file is None:
         return BASE
@@ -679,7 +709,8 @@ def prove(launcher: Launcher) -> Proof:
     """Run ``FETCH`` once, which also fills uv's cache, so the hooks work from the first edit; the proof says
     whether it starts unlocked, else uv's first error line. A cold run downloads the release and its locked set,
     which can take a minute, so it shows one progress line on standard error while it runs; the error itself is
-    ``init``'s to print, once, on standard output."""
+    ``init``'s to print, once, on standard output.
+    """
     if shutil.which("uvx") is None or shutil.which("uv") is None:
         return Proof(error="uv or uvx is not on PATH (install uv: https://docs.astral.sh/uv/)")
     if os.environ.get("UV_OFFLINE", "").lower() in _TRUE_VALUES:
@@ -690,8 +721,10 @@ def prove(launcher: Launcher) -> Proof:
                 [
                     "sh",
                     "-c",
-                    f'{launcher.record}; _si_how=; {launcher.fetch} && printf \'%s %s\\n\' "$_si_v" "$_si_how" || '
-                    '{ [ -z "$_si_how" ] || echo "could not write $_si_m" >&2; false; }',
+                    (
+                        f'{launcher.record}; _si_how=; {launcher.fetch} && printf \'%s %s\\n\' "$_si_v" "$_si_how" || '
+                        '{ [ -z "$_si_how" ] || echo "could not write $_si_m" >&2; false; }'
+                    ),
                 ],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -712,7 +745,8 @@ def prove(launcher: Launcher) -> Proof:
 
 def _first_error(output: str) -> str:
     """uv's first error line, past its ``warning:`` lines; one that ends with a colon (``No solution found
-    when resolving tool dependencies:``) is joined with the line that says why."""
+    when resolving tool dependencies:``) is joined with the line that says why.
+    """
     lines = [line.strip(" ×╰─▶│") for line in output.splitlines()]
     lines = [line for line in lines if line and not line.startswith("warning:")]
     if not lines:
@@ -746,7 +780,8 @@ def _names_package(requirement: str) -> bool:
 
 def _requirement_lines(text: str) -> Iterator[str]:
     """Each requirement of a requirements file, without the options, hashes, comment and line
-    continuation a lock tool writes after it."""
+    continuation a lock tool writes after it.
+    """
     for line in text.splitlines():
         line = re.split(r"\s#|\s--|\\$", line, maxsplit=1)[0].strip()
         if line and not line.startswith(("#", "-")):
@@ -784,7 +819,8 @@ def evidence(root: Path, files: RepoFiles, config: Config | None) -> list[Eviden
     file, a uv project for it, a mise entry, a dependency on it, an ``[agents] launcher`` not in ``init``'s
     form, an MCP server or Claude Code hook that runs stack-intel without ``init``'s launcher, or a tracked
     text file outside the docs and tests that names a release outside ``init``'s own lines (a Makefile
-    variable, a script, an MCP entry, a hook, a workflow)."""
+    variable, a script, an MCP entry, a hook, a workflow).
+    """
     # Imported here: wiring_json builds its lines from this module's Launcher.
     from stack_intel import wiring_json
 
@@ -848,7 +884,8 @@ class Choice:
 def choose(root: Path, files: RepoFiles, config: Config | None) -> Choice:
     """The launcher for this repository, proved to start; or None with the reason, when the repository
     runs stack-intel its own way or the launcher does not start. Any build of stack-intel may ask: the lines
-    run PyPI's latest release, not the build that ran ``init``."""
+    run PyPI's latest release, not the build that ran ``init``.
+    """
     if found := evidence(root, files, config):
         reason = Item(
             "this repository already runs stack-intel its own way, so init sets up nothing that starts it:",

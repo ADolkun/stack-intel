@@ -58,7 +58,8 @@ def printable_lines(lines: Iterable[str]) -> str:
 @contextmanager
 def progress(text: str) -> Generator[None]:
     """Show one progress line on standard error while the block runs: erased when it ends on a terminal, else
-    printed once at the start."""
+    printed once at the start.
+    """
     sys.stdout.flush()
     if sys.stderr.isatty():
         stream = sys.stderr.raw if isinstance(sys.stderr, EscapingStream) else sys.stderr

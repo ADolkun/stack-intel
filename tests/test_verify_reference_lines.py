@@ -1,5 +1,6 @@
 """Where doc-check reports a generated region and a command of a shell fence,
-and what ``verify``'s reference-line check accepts of them."""
+and what ``verify``'s reference-line check accepts of them.
+"""
 
 from __future__ import annotations
 

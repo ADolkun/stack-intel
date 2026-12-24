@@ -622,7 +622,8 @@ def test_class_and_instance_dependencies(analyze) -> None:
 
 def test_methods_lambdas_and_generators(analyze) -> None:
     """c04: bound, static and class methods skip exactly the bound parameter; a
-    method bound to an instance is ``C().m``."""
+    method bound to an instance is ``C().m``.
+    """
     a = analyze(
         {
             "pkg/a.py": """
@@ -670,7 +671,8 @@ def test_methods_lambdas_and_generators(analyze) -> None:
 def test_a_class_its_instances_and_its_bound_methods_have_their_own_ids(analyze) -> None:
     """``Depends(C)`` reads ``__init__`` and ``Depends(C())`` reads ``__call__``;
     ``Depends(C.m)`` reads every parameter of ``m`` and ``Depends(C().m)`` skips
-    the first. One id each, so neither form takes the other's sub-dependencies."""
+    the first. One id each, so neither form takes the other's sub-dependencies.
+    """
     a = analyze(
         {
             "pkg/a.py": """
@@ -698,7 +700,8 @@ def test_a_class_its_instances_and_its_bound_methods_have_their_own_ids(analyze)
 def test_a_factory_returning_forms_with_other_parameters_under_one_id_is_reported(analyze) -> None:
     """Which form ``make(flag)`` returns depends on ``flag`` at runtime: both
     share the id ``pkg.a:make``, so every call gets the sub-dependencies of
-    both, and the factory is reported."""
+    both, and the factory is reported.
+    """
     a = analyze(
         {
             "pkg/a.py": """
@@ -787,7 +790,8 @@ def test_factory_results_take_their_deps_from_the_returned_callable_only(analyze
     assert a.resolver.sub_deps(unknown.target) == []
     ((kind, file, line, message),) = a.problems()
     assert (kind, file, line) == ("unresolved_dependency", "backend/pkg/factories.py", 22)
-    assert "opaque" in message and "returned callable" in message
+    assert "opaque" in message
+    assert "returned callable" in message
 
 
 def test_names_resolve_in_their_own_scope_and_position(analyze) -> None:
@@ -984,7 +988,8 @@ def test_a_local_class_named_like_a_security_class_is_read_from_source(analyze) 
 
 def test_a_subclass_of_a_security_class_is_read_like_any_class(analyze) -> None:
     """A subclass may define a ``__call__`` with dependencies of its own; one that
-    does not inherits a ``__call__`` from outside the package, which is not read."""
+    does not inherits a ``__call__`` from outside the package, which is not read.
+    """
     a = analyze(
         {
             "pkg/a.py": """
@@ -1182,7 +1187,8 @@ def test_wrapper_aliases_are_identified_by_their_binding_instead_of_making_the_w
 
 def test_an_external_object_has_one_id_however_it_is_imported(analyze) -> None:
     """`guard = make_guard(...)` is built by a library the analysis cannot see into; every
-    module that imports it, under any name, depends on the one object bound in `pkg.auth`."""
+    module that imports it, under any name, depends on the one object bound in `pkg.auth`.
+    """
     a = analyze(
         {
             "pkg/auth.py": """
@@ -1240,7 +1246,8 @@ def test_an_external_object_has_one_id_however_it_is_imported(analyze) -> None:
 
 def test_a_factory_result_is_identified_as_what_it_returns(analyze) -> None:
     """A closure keeps the factory's id, a module function its own, an
-    instance its class's with ``()``; a lambda made in a function is that function."""
+    instance its class's with ``()``; a lambda made in a function is that function.
+    """
     a = analyze(
         {
             "pkg/a.py": """
@@ -1309,7 +1316,8 @@ def test_a_wraps_factory_takes_the_wrapped_functions_parameters(analyze) -> None
 def test_a_partial_is_its_function_without_the_parameters_it_binds(analyze) -> None:
     """FastAPI reads a partial's signature: leading positional parameters it
     fills are gone, and keyword values it binds become defaults. Other uses of
-    the function keep its own parameters."""
+    the function keep its own parameters.
+    """
     a = analyze(
         {
             "pkg/a.py": """
@@ -1540,6 +1548,7 @@ def test_a_callable_of_the_package_is_found_by_the_id_the_runtime_reports(analyz
 def test_an_id_the_package_cannot_be_matched_to_is_not_found(analyze, leaf_id: str) -> None:
     """A name the package lacks, an instance of a class without ``__call__``, and a
     factory whose closure FastAPI identifies by the factory (so the closure's parameters
-    are unknown) all stay unresolved."""
+    are unknown) all stay unresolved.
+    """
     a = analyze({"pkg/things.py": THINGS})
     assert a.resolver.leaf(leaf_id) is None

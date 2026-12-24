@@ -174,7 +174,8 @@ def _just_task(base: Path, config: Any, env: Mapping[str, str], failures: list[s
     """Each ``ok`` and ``unresolved`` just and task reference of ``just_task_repo()``, run from the
     doc's directory and the repository root: an ``ok`` one must run without the missing-name error
     naming it from one of them, an ``unresolved`` one must fail with it from both. None may be
-    ``missing``."""
+    ``missing``.
+    """
     files = just_task_repo()
     analysed, ran = base / "analysed", base / "ran"
     _write(analysed, files)
@@ -211,7 +212,7 @@ def _just_task(base: Path, config: Any, env: Mapping[str, str], failures: list[s
 
 def _names(found: str, name: str) -> bool:
     """The name in the tool's error is the mention's: just writes a module path ``db nope`` or ``db::nope``."""
-    return found == name or found.split()[-1] == name
+    return found == name or found.rsplit(maxsplit=1)[-1] == name
 
 
 def _layouts(base: Path, layouts: tuple[Layout, ...], config: Any, env: Mapping[str, str], failures: list[str]) -> int:

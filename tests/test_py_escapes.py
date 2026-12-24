@@ -1,5 +1,6 @@
 """Where a module-level container may be changed in place (``py_escapes``), and
-how the value evaluator and router graph treat it."""
+how the value evaluator and router graph treat it.
+"""
 
 from __future__ import annotations
 
@@ -147,8 +148,19 @@ def test_a_function_local_name_hides_the_module_one() -> None:
 
 @pytest.mark.parametrize(
     ("value", "mutable"),
-    [("[1]", True), ("{1: 2}", True), ("list(X)", True), ("make()", True), ("A + B", True)]
-    + [("'/x'", False), ("f'{A}'", False), ("(1, 2)", False), ("tuple(X)", False), ("OTHER", False), ("m.X", False)],
+    [
+        ("[1]", True),
+        ("{1: 2}", True),
+        ("list(X)", True),
+        ("make()", True),
+        ("A + B", True),
+        ("'/x'", False),
+        ("f'{A}'", False),
+        ("(1, 2)", False),
+        ("tuple(X)", False),
+        ("OTHER", False),
+        ("m.X", False),
+    ],
 )
 def test_which_values_may_be_containers(value: str, mutable: bool) -> None:
     assert mutable_value(ast.parse(value, mode="eval").body) is mutable
@@ -212,12 +224,14 @@ def test_a_local_list_the_function_changes_has_no_value(tmp_path: Path) -> None:
     )
     model = build_backend_model(tmp_path, "pkg", "pkg.main:app", tmp_path)
     reasons = [p.message for p in model.limitations if p.kind == "unresolved_dependencies"]
-    assert len(reasons) == 2 and all(ESCAPED_REASON in r for r in reasons)
+    assert len(reasons) == 2
+    assert all(ESCAPED_REASON in r for r in reasons)
 
 
 def test_the_real_backends_patterns_stay_exact(tmp_path: Path) -> None:
     """Module-level guard lists and response maps used the ways a production
-    backend uses them are only read, so they keep their value."""
+    backend uses them are only read, so they keep their value.
+    """
     write(
         tmp_path,
         {

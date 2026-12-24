@@ -1,6 +1,7 @@
 """A backend-only route is a confirmed orphan only when no call reaches it under
 any reading of its holes and no string names it (the real analyzers behind
-`route_unmatched` and `route_match`)."""
+`route_unmatched` and `route_match`).
+"""
 
 from __future__ import annotations
 

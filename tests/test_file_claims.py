@@ -1,7 +1,8 @@
 """File claims: a doc saying a name is in a file. Only a node id (``path::name``) and "lives in" /
 "defined in" / "declared in" can fail, and only on a proof read from the repository; every other
 wording, every sentence that may not state where a name is now, and every file that is not exactly
-one readable tracked source file is ``not_checked``."""
+one readable tracked source file is ``not_checked``.
+"""
 
 from __future__ import annotations
 
@@ -351,7 +352,8 @@ def test_a_claim_in_an_accepted_structured_adr_is_not_checked_whatever_its_statu
     result = report(tmp_path, {"notes/0001-workspaces.md": doc, **SOURCES})
     (ref,) = [r for r in result.docs["notes/0001-workspaces.md"].references if r.kind == "file_claim"]
     assert ref.status == "not_checked"
-    assert ref.detail is not None and ref.detail.startswith("an ADR")
+    assert ref.detail is not None
+    assert ref.detail.startswith("an ADR")
 
 
 PAST_HEADINGS = [

@@ -1,7 +1,8 @@
 """The mise reader (``mise_tasks``): which files configure a directory, the
 names file tasks answer to, what a config defines and what makes it
 unprovable; and, through the docs check, how mise references resolve,
-monorepo references included."""
+monorepo references included.
+"""
 
 from __future__ import annotations
 
@@ -197,7 +198,8 @@ TOML_1_1_TASKS = b'[tasks]\nbuild = {\n  run = "echo b",\n  description = "x",\n
 def test_a_toml_1_1_config_is_read_as_far_as_tomllib_reads_it() -> None:
     parsed = mise_file_from_bytes("mise.toml", TOML_1_1_TASKS)
     if TOMLLIB_READS_TOML_1_1:
-        assert isinstance(parsed, MiseFile) and "build" in parsed.tasks
+        assert isinstance(parsed, MiseFile)
+        assert "build" in parsed.tasks
     else:
         assert parsed == Unreadable(
             "mise.toml", "Invalid initial character for a key part (at line 2, column 10)" + TOML_1_1_HINT
@@ -214,7 +216,8 @@ def test_a_toml_1_1_config_failing_on_an_older_python_says_to_run_python_3_15() 
 @pytest.mark.skipif(not TOMLLIB_READS_TOML_1_1, reason="Python 3.14's tomllib does not read TOML 1.1")
 def test_a_config_failing_on_python_3_15_does_not_suggest_python_3_15() -> None:
     parsed = mise_file_from_bytes("mise.toml", b"[tasks\n")
-    assert isinstance(parsed, Unreadable) and "Python 3.15" not in parsed.reason
+    assert isinstance(parsed, Unreadable)
+    assert "Python 3.15" not in parsed.reason
 
 
 def test_a_file_task_header_nested_too_deeply_is_unreadable() -> None:
@@ -287,7 +290,7 @@ def _results(tmp_path: Path, doc: str, text: str, files: Mapping[str, str] = MON
     ],
 )
 def test_monorepo_references(tmp_path: Path, doc: str, command: str, status: str, detail: str) -> None:
-    assert _results(tmp_path, doc, f"`{command}`\n") == [(command.split("&& ")[-1], status, detail)]
+    assert _results(tmp_path, doc, f"`{command}`\n") == [(command.rsplit("&& ", maxsplit=1)[-1], status, detail)]
 
 
 def test_without_config_roots_every_config_directory_counts(tmp_path: Path) -> None:
@@ -343,8 +346,10 @@ def test_includes_define_tasks_from_toml_files_directories_and_globs(tmp_path: P
     [
         (
             '[task_config]\nincludes = ["git::https://example.com/t.git//a.toml"]\n',
-            "mise.toml includes the remote tasks 'git::https://example.com/t.git//a.toml', "
-            "so its tasks are not all known",
+            (
+                "mise.toml includes the remote tasks 'git::https://example.com/t.git//a.toml', "
+                "so its tasks are not all known"
+            ),
         ),
         ('[tasks.a]\nextends = "b"\n', "task 'a' in mise.toml extends another task, so its tasks are not all known"),
         ('[task_templates.t]\nrun = "x"\n', "mise.toml defines task templates, so its tasks are not all known"),

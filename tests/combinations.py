@@ -51,7 +51,8 @@ SCAN_TIMEOUT_S = 60
 @dataclass(frozen=True)
 class Piece:
     """One thing a wrapper does. In ``code`` and ``head``, ``@U`` and ``@O`` are the current URL and init variables,
-    ``@N`` the variable that ``new`` declares (``@D``: with ``const``, or ``let`` where a later piece assigns it)."""
+    ``@N`` the variable that ``new`` declares (``@D``: with ``const``, or ``let`` where a later piece assigns it).
+    """
 
     name: str
     code: str = ""
@@ -468,7 +469,8 @@ class Rendered:
 
 def _base_path(statements: Sequence[Piece], shape: str) -> str | None:
     """The one path the wrapper puts before every URL, or None where no ``base_path`` is right: an options client has
-    none, a value the program decides is no config's to name, and two sends may put different paths."""
+    none, a value the program decides is no config's to name, and two sends may put different paths.
+    """
     if shape == "options-object":
         return None
     path, sent = "", set()

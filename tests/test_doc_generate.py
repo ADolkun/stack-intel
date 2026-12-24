@@ -1,6 +1,7 @@
 """The generators of the ``routes``, ``commands``, ``settings`` and ``env`` region
 kinds: what each writes, what it refuses to write because its inputs are not
-complete, and that the bytes are stable and escaped."""
+complete, and that the bytes are stable and escaped.
+"""
 
 from __future__ import annotations
 
@@ -39,7 +40,7 @@ def sources(
 
 
 def route(method: str, path: str, handler: str = "mod:handler") -> RouteRow:
-    return RouteRow(method, path, "route", handler.split(":")[-1], "mod.py", 1, handler_id=handler)
+    return RouteRow(method, path, "route", handler.rsplit(":", maxsplit=1)[-1], "mod.py", 1, handler_id=handler)
 
 
 def lines(text: str | Unavailable) -> list[str]:
@@ -72,7 +73,9 @@ def test_routes_are_a_table_sorted_by_path_then_method_then_handler(tmp_path: Pa
         "| `GET` | `/b` | `m:two` |",
         "| `POST` | `/b` | `m:two` |",
     ]
-    assert isinstance(body, str) and body.startswith("\n") and body.endswith("\n")
+    assert isinstance(body, str)
+    assert body.startswith("\n")
+    assert body.endswith("\n")
 
 
 def test_the_prefix_keeps_the_routes_at_or_below_it(tmp_path: Path) -> None:
@@ -540,7 +543,8 @@ def test_a_read_the_scan_cannot_name_makes_the_table_unavailable(
 ) -> None:
     files = {name: text, "ok.py": 'import os\nos.getenv("OK")\n'}
     found = reason(env(tmp_path, files))
-    assert why in found and "narrow the region with under=" in found
+    assert why in found
+    assert "narrow the region with under=" in found
 
 
 def test_a_file_that_never_reads_the_environment_is_never_parsed(tmp_path: Path) -> None:
@@ -896,9 +900,12 @@ def test_a_problem_that_names_no_page_still_blocks_a_prefixed_frontend_table(tmp
 
 def test_a_route_analysis_that_raised_is_a_failure_not_an_incomplete_input(tmp_path: Path) -> None:
     found = generate(region("routes"), sources(tmp_path, routes_error="bad root"))
-    assert isinstance(found, Unavailable) and found.failed and "the route analysis failed: bad root" in found.reason
+    assert isinstance(found, Unavailable)
+    assert found.failed
+    assert "the route analysis failed: bad root" in found.reason
     other = generate(region("routes"), sources(tmp_path / "o", route_gaps=({"kind": "opaque_router_call"},)))
-    assert isinstance(other, Unavailable) and not other.failed
+    assert isinstance(other, Unavailable)
+    assert not other.failed
 
 
 # ── env: settings classes, other readers, other languages ────────────────
@@ -934,7 +941,8 @@ def test_a_settings_subclass_in_another_file_is_found_through_its_base(tmp_path:
         "app/prod.py": "from .base import Settings\n\n\nclass Prod(Settings):\n    token: str = 'x'\n",
     }
     found = lines(env(tmp_path, files))[2:]
-    assert "| `APP_TOKEN` | `app/prod.py` |" in found and "| `APP_URL` | `app/base.py`, `app/prod.py` |" in found
+    assert "| `APP_TOKEN` | `app/prod.py` |" in found
+    assert "| `APP_URL` | `app/base.py`, `app/prod.py` |" in found
 
 
 def test_a_settings_class_the_reader_cannot_read_blocks_the_table(tmp_path: Path) -> None:
@@ -942,7 +950,8 @@ def test_a_settings_class_the_reader_cannot_read_blocks_the_table(tmp_path: Path
     found = reason(
         env(tmp_path, {"app/__init__.py": "", "app/config.py": source, "ok.py": 'import os\nos.getenv("A")\n'})
     )
-    assert "app/config.py" in found and "env_nested_delimiter" in found
+    assert "app/config.py" in found
+    assert "env_nested_delimiter" in found
 
 
 def test_a_class_that_is_not_a_settings_class_is_not_read(tmp_path: Path) -> None:
@@ -1000,7 +1009,8 @@ def test_a_settings_class_that_no_module_class_names_blocks_the_table_with_its_l
     tmp_path: Path, source: str
 ) -> None:
     found = reason(env(tmp_path, {"app/__init__.py": "", "app/nested.py": source, "ok.py": PLAIN}))
-    assert "app/nested.py:" in found and "is not at the top of its module" in found
+    assert "app/nested.py:" in found
+    assert "is not at the top of its module" in found
 
 
 @pytest.mark.parametrize(
@@ -1030,7 +1040,8 @@ def test_a_settings_class_that_no_module_class_names_blocks_the_table_with_its_l
 )
 def test_a_base_that_cannot_be_followed_blocks_the_table_with_its_line(tmp_path: Path, source: str, why: str) -> None:
     found = reason(env(tmp_path, {"app/__init__.py": "", "app/m.py": source, "ok.py": PLAIN}))
-    assert "app/m.py:" in found and why in found
+    assert "app/m.py:" in found
+    assert why in found
 
 
 def test_a_tracked_class_that_is_not_settings_is_followed_and_blocks_when_its_own_base_cannot_be_resolved(
@@ -1046,7 +1057,8 @@ def test_a_tracked_class_that_is_not_settings_is_followed_and_blocks_when_its_ow
     assert lines(env(tmp_path, files, "under=app"))[2:] == ["| `OK` | `app/ok.py` |"]
     files["app/m.py"] = "from lib.plain import Broken\n\n\nclass Child(Broken):\n    a: int = 1\n"
     found = reason(env(tmp_path, files, "under=app"))
-    assert "lib/plain.py:5" in found and "Missing is not bound" in found
+    assert "lib/plain.py:5" in found
+    assert "Missing is not bound" in found
 
 
 @pytest.mark.parametrize(
@@ -1091,7 +1103,8 @@ def test_a_name_in_a_class_body_is_not_visible_to_a_method(tmp_path: Path) -> No
         "        class Inner(BaseSettings):\n            token: str\n"
     )
     found = reason(env(tmp_path, {"app/__init__.py": "", "app/m.py": source, "ok.py": PLAIN}))
-    assert "app/m.py:8" in found and "is not at the top of its module" in found
+    assert "app/m.py:8" in found
+    assert "is not at the top of its module" in found
 
 
 def test_a_class_passed_to_an_external_call_decides_whether_the_base_is_settings(tmp_path: Path) -> None:
@@ -1138,7 +1151,8 @@ def test_every_other_way_to_read_the_environment_in_scope_blocks_the_table(
     tmp_path: Path, name: str, text: str, why: str
 ) -> None:
     found = reason(env(tmp_path, {name: text, "ok.py": 'import os\nos.getenv("OK")\n'}))
-    assert why in found and "narrow the region with under=" in found
+    assert why in found
+    assert "narrow the region with under=" in found
 
 
 def test_a_blocking_file_outside_under_does_not_block(tmp_path: Path) -> None:

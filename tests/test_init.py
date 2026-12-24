@@ -1,5 +1,6 @@
 """Tests for the ``init`` core: ``[docs]`` detection, the config it writes, when it writes nothing, and how it
-runs a piece (a stand-in; the real pieces have their own tests)."""
+runs a piece (a stand-in; the real pieces have their own tests).
+"""
 
 from __future__ import annotations
 
@@ -83,10 +84,10 @@ CONFIG_SHAPES = {
     + '[[docs.ignore]]\nfile = "a.md"\nkind = "command"\ntext = "make deploy"\nreason = "r"\n',
     "docs-tuning-only": '[docs]\n[[docs.rules]]\npaths = ["a.md"]\nchecks = ["links"]\nreason = "r"\n',
     "agents-every-key": '[agents]\nskill_dirs = ["skills/", "./more/skills"]\nstrict = true\n'
-    + 'launcher = "uvx -p 3.14 \'stack-intel[locked]@0.3.0\'"\ntools = "cli"\n'
-    + '[agents.instruction_map]\nfile = "AGENTS.md"\nheading = "Map"\n',
+    'launcher = "uvx -p 3.14 \'stack-intel[locked]@0.3.0\'"\ntools = "cli"\n'
+    '[agents.instruction_map]\nfile = "AGENTS.md"\nheading = "Map"\n',
     "strings-to-escape": '[docs]\nscope = ["a.md"]\n[[docs.ignore]]\nfile = "a.md"\nkind = "route"\n'
-    + 'text = "say \\"hi\\" \\\\ there\\ttab\\u007f\\u0001 é ✓"\nreason = "line one\\nline two"\n',
+    'text = "say \\"hi\\" \\\\ there\\ttab\\u007f\\u0001 é ✓"\nreason = "line one\\nline two"\n',
 }
 
 
@@ -191,7 +192,8 @@ def test_a_repository_without_markdown_gets_only_the_agents_piece(
     repo = no_markdown(isolated / "repo")
     assert init(repo, "--yes") == 0
     assert config_of(repo) == AGENTS_TABLE.lstrip("\n")
-    assert (repo / "AGENTS.md").is_file() and not (repo / "CLAUDE.md").exists()
+    assert (repo / "AGENTS.md").is_file()
+    assert not (repo / "CLAUDE.md").exists()
     out = capsys.readouterr().out
     assert "\nDetected\n  docs      no README.md, docs/ or docs site, so only the agent files are checked\n" in out
 
@@ -248,7 +250,8 @@ def test_an_invalid_existing_config_stops_init(
     assert init(repo, "--yes") == 2
     assert snapshot(repo) == before
     err = capsys.readouterr().err
-    assert err.startswith(f"stack-intel init: {CONFIG_REL}: ") and message in err
+    assert err.startswith(f"stack-intel init: {CONFIG_REL}: ")
+    assert message in err
 
 
 def test_a_config_under_the_old_name_stops_init_with_the_rename(
@@ -330,7 +333,8 @@ def test_a_dry_run_with_every_real_piece_plans_them_and_writes_nothing(
     assert snapshot(repo) == before
     assert "  .mcp.json              new, with the stack-intel MCP server\n" in out
     assert "  .claude/settings.json  new, with 4 agent hooks\n" in out
-    assert "generated.toml, lefthook.yml\n" in out and "  lefthook.yml           new\n" in out
+    assert "generated.toml, lefthook.yml\n" in out
+    assert "  lefthook.yml           new\n" in out
     assert "  CI workflow  not a GitHub repository" in out
     assert "Copilot" not in out
     assert init(repo, "--yes", "--skip", "bogus") == 2
@@ -514,7 +518,8 @@ def test_no_answer_at_proceed_writes_nothing(
     assert init(repo) == code
     assert snapshot(repo) == before
     err = capsys.readouterr().err
-    assert "nothing was written" in err and "Traceback" not in err
+    assert "nothing was written" in err
+    assert "Traceback" not in err
 
 
 def test_a_target_changed_after_the_plan_is_left_as_it_is(isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -537,10 +542,8 @@ def test_a_dry_run_over_an_existing_config_checks_it(isolated: Path, capsys: pyt
     assert init(repo, "--dry-run") == 0
     assert snapshot(repo) == before
     out = capsys.readouterr().out
-    assert (
-        "\nUsing .stack-intel/config.toml\n  docs      README.md\n" in out
-        and "  README.md:3: broken link: gone.md" in out
-    )
+    assert "\nUsing .stack-intel/config.toml\n  docs      README.md\n" in out
+    assert "  README.md:3: broken link: gone.md" in out
 
 
 # ── Pieces: a stand-in that edits the config, adds notes and steps, and can refuse ──
@@ -591,14 +594,16 @@ def test_a_dry_run_checks_the_config_as_the_pieces_leave_it(
     repo = piece_repo(isolated / "repo")
     before = snapshot(repo)
     assert init(repo, "--dry-run") == 0
-    assert snapshot(repo) == before and piece.finished == []
+    assert snapshot(repo) == before
+    assert piece.finished == []
     out = capsys.readouterr().out
     assert "Would write 2 files\n  .stack-intel/  init.toml, config.toml (docs)\n" in out
     assert "Docs check, against the config init would write: 1 problem (1 doc, 0 agent files)\n" in out
     assert "  README.md:3: broken link: gone.md" in out
     assert "Worth a look\n  a note\n    with a line of its own\n" in out
     assert "Next\n  1. To use what init found, add it to .stack-intel/config.toml, then run:\n" in out
-    assert "  2. Fix each problem in its doc.\n" in out and "  3. Approve the server\n" in out
+    assert "  2. Fix each problem in its doc.\n" in out
+    assert "  3. Approve the server\n" in out
 
 
 def test_pieces_finish_after_writing_and_when_nothing_is_written(
@@ -631,7 +636,8 @@ def test_setup_text_keeps_a_byte_order_mark(isolated: Path) -> None:
     text = setup.text("AGENTS.md")
     assert text == "\ufeff# Agents\n"
     plan = doc_sync.plan_card(repo, "AGENTS.md", text + "more\n")
-    assert plan is not None and plan.after == b"\xef\xbb\xbf# Agents\nmore\n"
+    assert plan is not None
+    assert plan.after == b"\xef\xbb\xbf# Agents\nmore\n"
 
 
 # ── Moving a repository 0.3.0rc6 set up ──────────────────────────────────
@@ -666,7 +672,8 @@ def as_rc6_wrote_it(text: str) -> str:
 def rc6_repository(isolated: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> Path:
     """A repository as ``init`` 0.3.0rc6 left it: its entries and workflow from rc6's snapshot (the VS Code
     server edited by hand), its ``lefthook.yml``, the routing block and cards naming its launcher, no
-    ``generated.toml``, and its record."""
+    ``generated.toml``, and its record.
+    """
     repo = readme_only(isolated / "repo")
     write(repo / ".vscode" / "mcp.json", "{}\n")
     write(repo / ".github" / "workflows" / "build.yml", "on: push\njobs: {}\n")
@@ -730,7 +737,8 @@ def test_a_repository_rc6_set_up_moves_in_one_run(
     assert (repo / wiring_git.WORKFLOW_REL).read_text() == wiring_git.workflow_text(current, None)
     assert (repo / wiring_git.LEFTHOOK_REL).read_text() == wiring_git.hooks_text(current)
     config = parse_config((repo / CONFIG_REL).read_text())
-    assert config.agents is not None and config.agents.launcher == current.text
+    assert config.agents is not None
+    assert config.agents.launcher == current.text
     assert current.text in (repo / "AGENTS.md").read_text()
     assert (repo / generated_record.RECORD_REL).is_file()
     assert launcher.read_record(repo) == "1.0.0"
@@ -799,7 +807,8 @@ def test_a_later_run_brings_every_generated_region_up_to_date_and_lists_each_fil
     assert wrote == planned
     assert wrote["AGENTS.md"] == "the routing block updated"
     assert wrote["docs/guide.md"] == "commands region updated"
-    assert out.count("\n  AGENTS.md ") == 1 and out.count("\n  docs/guide.md ") == 1
+    assert out.count("\n  AGENTS.md ") == 1
+    assert out.count("\n  docs/guide.md ") == 1
     assert "Docs check: no problems" in out
     assert "make test" in (repo / "docs" / "guide.md").read_text(encoding="utf-8")
     assert cli.main(["doc-sync", "--check", "--repo-root", str(repo)]) == 0

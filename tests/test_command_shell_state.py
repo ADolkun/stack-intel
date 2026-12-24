@@ -1,6 +1,7 @@
 """What an earlier command of a fence or doc changes for the commands after it: a directory change
 the reader cannot follow leaves them where it cannot tell, and a command that may write a definition
-file leaves the names its runner reads there unproven, so neither gives a false ``missing``."""
+file leaves the names its runner reads there unproven, so neither gives a false ``missing``.
+"""
 
 from __future__ import annotations
 
@@ -328,36 +329,11 @@ def _command_statuses(root: Path, files: dict[str, str]) -> list[tuple[str, str]
 
 
 def test_the_reproductions_end_not_checked_and_plain_forms_still_resolve(tmp_path: Path) -> None:
-    readme = "\n".join(
-        [
-            "Styles live in `./src/css/custom.css`.",
-            "",
-            "```sh",
-            "npm run gone",
-            "```",
-            "",
-            "```sh",
-            "./lint.sh",
-            "make gone",
-            "```",
-            "",
-            "```sh",
-            "./setup.sh",
-            "make newr",
-            "npm run gone",
-            "```",
-            "",
-            "```sh",
-            "if [ -d local ]; then cd local && make y; fi",
-            "make build",
-            "make gone",
-            "```",
-            "",
-            "```sh",
-            "\\cd local && make y",
-            "```",
-            "",
-        ]
+    readme = (
+        "Styles live in `./src/css/custom.css`.\n\n```sh\nnpm run gone\n```\n\n```sh\n./lint.sh\nmake gone\n```\n"
+        "\n```sh\n./setup.sh\nmake newr\nnpm run gone\n```\n\n```sh\n"
+        "if [ -d local ]; then cd local && make y; fi\nmake build\nmake gone\n```\n\n```sh\n\\cd local && make y\n"
+        "```\n"
     )
     files = {"README.md": readme, "lint.sh": "ruff check .\n", "setup.sh": "cp ../x/Makefile .\n"}
     assert _command_statuses(tmp_path, files) == [
@@ -608,47 +584,11 @@ def test_a_program_span_counts_until_its_section_ends() -> None:
 
 
 def test_a_one_word_span_naming_a_writer_covers_its_section_and_no_other_span_does(tmp_path: Path) -> None:
-    readme = "\n".join(
-        [
-            "# Tool",
-            "",
-            "## Setup",
-            "",
-            "Run `./bootstrap.sh` first, then `make one`.",
-            "",
-            "### Details",
-            "",
-            "```sh",
-            "make two",
-            "npm run gone",
-            "```",
-            "",
-            "## Unpack",
-            "",
-            "Run `./unpack.sh`, `./lint.sh` and `sh ./bootstrap.sh`.",
-            "",
-            "```sh",
-            "make three",
-            "npm run gone",
-            "```",
-            "",
-            "## Lint",
-            "",
-            "Run `./lint.sh` or `sh ./bootstrap.sh` first.",
-            "",
-            "```sh",
-            "make four",
-            "```",
-            "",
-            "## Notes",
-            "",
-            "See `./bootstrap.sh` for what it writes.",
-            "",
-            "```sh",
-            "make five",
-            "```",
-            "",
-        ]
+    readme = (
+        "# Tool\n\n## Setup\n\nRun `./bootstrap.sh` first, then `make one`.\n\n### Details\n\n```sh\nmake two\n"
+        "npm run gone\n```\n\n## Unpack\n\nRun `./unpack.sh`, `./lint.sh` and `sh ./bootstrap.sh`.\n\n```sh\n"
+        "make three\nnpm run gone\n```\n\n## Lint\n\nRun `./lint.sh` or `sh ./bootstrap.sh` first.\n\n```sh\n"
+        "make four\n```\n\n## Notes\n\nSee `./bootstrap.sh` for what it writes.\n\n```sh\nmake five\n```\n"
     )
     files = {
         "README.md": readme,
@@ -668,19 +608,7 @@ def test_a_one_word_span_naming_a_writer_covers_its_section_and_no_other_span_do
 
 
 def test_each_inventory_writer_form_before_a_make_goal_ends_not_missing(tmp_path: Path) -> None:
-    readme = "\n".join(
-        [
-            "```sh",
-            "./copy.sh",
-            "make y",
-            "```",
-            "",
-            "```sh",
-            "./autogen.sh && ./configure && make y",
-            "```",
-            "",
-        ]
-    )
+    readme = "```sh\n./copy.sh\nmake y\n```\n\n```sh\n./autogen.sh && ./configure && make y\n```\n"
     files = {"README.md": readme, "copy.sh": "cp ../skel/* .\n", "autogen.sh": "autoreconf -i\n"}
     assert _command_statuses(tmp_path, files) == [("make y", "not_checked"), ("make y", "not_checked")]
     files = {"README.md": "```sh\n./copy.sh\nmake y\n```\n", "copy.sh": "cp ../skel/* build/\n"}
@@ -768,7 +696,8 @@ def test_a_failure_after_many_fences_that_moved_is_resolved_from_each(
 
 def _many_moves(root: Path, n: int, *, back: bool = False) -> Path:
     """A doc of ``n`` fences that each end in another directory (``back``: where they started), then
-    ``n`` failing commands."""
+    ``n`` failing commands.
+    """
     moves = [f"cd d{index}" + (" && cd .." if back else "") for index in range(n)]
     fences = [moves[0], *(move.replace("cd ", "cd ../", not back) for move in moves[1:])]
     fences += [f"npm run gone{index}" for index in range(n)]
@@ -789,7 +718,8 @@ def test_a_doc_checks_its_failures_from_a_bounded_number_of_carried_directories(
 
 def test_a_report_focused_on_one_line_spends_the_carry_budget_of_the_lines_before_it(tmp_path: Path) -> None:
     """The budget runs out over the commands before the last one, which the whole report leaves
-    ``not_checked``; a report focused on the last line must give it the same verdict."""
+    ``not_checked``; a report focused on the last line must give it the same verdict.
+    """
     from stack_intel.doc_refs import DocIndex
 
     root = _many_moves(tmp_path, 100)

@@ -237,7 +237,8 @@ def _unwrapped(endpoint):
 
 def _code_of(endpoint):
     """What ``endpoint`` is identified and located by: the function or class it runs, a callable object's
-    ``__call__``, or, where that is not Python code, the object's type."""
+    ``__call__``, or, where that is not Python code, the object's type.
+    """
     target = _unwrapped(endpoint)
     if hasattr(target, "__qualname__"):
         return target
@@ -252,7 +253,8 @@ def _endpoint_name(endpoint) -> str:
 
 def endpoint_id(func) -> str:
     """``module:qualname`` of a route handler, ``<locals>`` kept: handlers are not
-    merged like closures. A lambda is ``<lambda>@L<line>``, as two lambdas share a name."""
+    merged like closures. A lambda is ``<lambda>@L<line>``, as two lambdas share a name.
+    """
     target = _code_of(func)
     qualname = target.__qualname__
     if getattr(target, "__name__", "") == "<lambda>" and qualname.endswith("<lambda>"):
@@ -337,7 +339,8 @@ def _served_routes(route_list):
     ``fastapi.routing.iter_route_contexts`` (0.137.2+) gives each route as
     served: the full path and the include's dependencies. An API route is then
     its route context, which reads like an ``APIRoute``; other routes are the
-    Starlette route FastAPI builds for them."""
+    Starlette route FastAPI builds for them.
+    """
     import fastapi
     from fastapi import routing
 
@@ -367,7 +370,8 @@ def _served_routes(route_list):
 def walk_app(app, repo_root: Path | None, installed: _Installed | None = None, *, dependencies: bool = True) -> dict:
     """Every route of ``app`` in dispatch order, entering mounted applications.
     ``installed`` attributes a handler of installed code to its distribution.
-    Without ``dependencies`` the rows have no dependency keys (``--routes-only``)."""
+    Without ``dependencies`` the rows have no dependency keys (``--routes-only``).
+    """
     from fastapi import FastAPI, routing
     from starlette.routing import Mount, Route, WebSocketRoute
 
@@ -423,7 +427,8 @@ def walk_app(app, repo_root: Path | None, installed: _Installed | None = None, *
 
 def _keeps_static_files_dispatch(app) -> bool:
     """Whether ``app`` is Starlette's StaticFiles with its ``__call__`` and ``get_response``, which answer
-    405 to every method but GET and HEAD, whatever its class is named."""
+    405 to every method but GET and HEAD, whatever its class is named.
+    """
     static = getattr(sys.modules.get("starlette.staticfiles"), "StaticFiles", None)
     return (
         static is not None
@@ -477,7 +482,8 @@ def _library_of(endpoint, installed: _Installed | None) -> dict | None:
 def _layered_dependants(route, endpoint, n_app: int, is_ws: bool) -> list[tuple[Any, str]]:
     """The route's dependants with the layer each comes from: ``app``, ``router``,
     ``route decorator`` (``unknown`` when stacked decorators leave it ambiguous)
-    for the route-level ones, ``direct`` for those of the handler's parameters."""
+    for the route-level ones, ``direct`` for those of the handler's parameters.
+    """
     n_route = len(route.dependencies)
     n_decorator = REGISTRATIONS.decorator_count(
         endpoint, route.path, None if is_ws else getattr(route, "methods", None)
@@ -500,7 +506,8 @@ def _layered_dependants(route, endpoint, n_app: int, is_ws: bool) -> list[tuple[
 
 def _route_dependencies(route, endpoint, n_app: int, is_ws: bool) -> tuple[list[dict], list[dict]]:
     """The route's dependency layers (app, router, decorator) and its parameters'
-    dependencies, each a tree, in FastAPI's order."""
+    dependencies, each a tree, in FastAPI's order.
+    """
     route_deps: list[dict] = []
     param_deps: list[dict] = []
     for dependant, layer in _layered_dependants(route, endpoint, n_app, is_ws):
@@ -514,7 +521,8 @@ def _route_dependencies(route, endpoint, n_app: int, is_ws: bool) -> tuple[list[
 
 def _plain_route_row(route, prefix: str, repo_root: Path | None) -> dict | None:
     """A Starlette ``Route`` or ``WebSocketRoute``; None for FastAPI's own
-    ``/docs``, ``/redoc`` and ``/openapi.json``."""
+    ``/docs``, ``/redoc`` and ``/openapi.json``.
+    """
     module = getattr(route.endpoint, "__module__", "") or ""
     if module.startswith("fastapi."):
         return None
@@ -595,7 +603,8 @@ def _normalized(dist: str) -> str:
 
 def _top_level_owners(distributions: Iterable[Any]) -> dict[str, list[str]]:
     """The distributions that hold each top-level name, as ``packages_distributions`` of later Pythons gives
-    them. 3.10's reads ``top_level.txt`` alone, which hatchling, flit, pdm and uv's build backend do not write."""
+    them. 3.10's reads ``top_level.txt`` alone, which hatchling, flit, pdm and uv's build backend do not write.
+    """
     owners: dict[str, list[str]] = defaultdict(list)
     for dist in distributions:
         names = (dist.read_text("top_level.txt") or "").split()
@@ -612,7 +621,8 @@ def _top_level_owners(distributions: Iterable[Any]) -> dict[str, list[str]]:
 
 class _Installed:
     """Which installed distribution defines a callable, and the versions of those named. The backend is
-    ``package``, or with None every module the import loaded from ``import_root`` itself."""
+    ``package``, or with None every module the import loaded from ``import_root`` itself.
+    """
 
     def __init__(self, package: str | None, import_root: Path) -> None:
         import importlib.metadata
@@ -687,7 +697,8 @@ def _outer_function(call):
 
 def _definition(call) -> tuple[str | None, int | None]:
     """Where FastAPI reads ``call``: a function's ``def``, a class's ``class``
-    line, an instance's class's ``__call__``."""
+    line, an instance's class's ``__call__``.
+    """
     if isinstance(call, functools.partial):
         return _definition(call.func)
     if inspect.ismethod(call):
@@ -836,7 +847,8 @@ class _Reads:
     ``pkgutil.iter_modules`` go through). Each is kept as opened (made absolute) and as its realpath.
     A file inside ``repo_root`` is hashed when first opened, so an edit while the app is imported is
     seen. The oracle's own files are left out. A bytecode cache read (in ``__pycache__`` or under
-    ``sys.pycache_prefix``) counts as its source, or as itself when it has none."""
+    ``sys.pycache_prefix``) counts as its source, or as itself when it has none.
+    """
 
     # The import system lists sys.path entries to find modules and distributions: the modules it finds
     # are recorded as files, and distribution metadata is what the lock pins.
@@ -944,7 +956,8 @@ class _Reads:
         (``interpreters``), so one inside the repository is known; and ``projects``, the directories
         that the ``direct_url.json`` of a distribution whose metadata the import read points at, or that
         hold an ``.egg-info`` it read, each with the ``entry_points.txt`` of that metadata (None
-        without one); and ``distributions``, those whose lock entries count (``_counted``)."""
+        without one); and ``distributions``, those whose lock entries count (``_counted``).
+        """
         self.active = False
         for module in list(sys.modules.values()):
             file = getattr(module, "__file__", None)
@@ -1003,7 +1016,8 @@ def _counted(
     ``.pth`` file (every interpreter start runs it), or that holds a file in or below a directory under
     them that the import listed itself (the import system's own search is not recorded). A read counts
     as opened and as its realpath, against each form of the directory, so a venv whose files link
-    elsewhere (uv's symlink mode) still matches. A file no ``RECORD`` lists counts for nobody."""
+    elsewhere (uv's symlink mode) still matches. A file no ``RECORD`` lists counts for nobody.
+    """
     import bisect
     import csv
     import importlib.metadata
@@ -1027,7 +1041,7 @@ def _counted(
                 continue
             dist = importlib.metadata.PathDistribution(info)
             fields = dist.metadata
-            raw_name, version = (fields[key] if key in fields else None for key in ("Name", "Version"))
+            raw_name, version = (fields[key] if key in fields else None for key in ("Name", "Version"))  # noqa: SIM401 -- PackageMetadata has no get on 3.10
             if not isinstance(raw_name, str) or not isinstance(version, str):
                 continue
             name = _normalized(raw_name)
@@ -1092,8 +1106,7 @@ def load_env_file(path: Path) -> int:
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
-        if line.startswith("export "):
-            line = line[len("export ") :]
+        line = line.removeprefix("export ")
         key, _, value = line.partition("=")
         key = key.strip()
         value = value.strip()
@@ -1216,7 +1229,8 @@ def _where(row: Mapping) -> tuple:
 
 def _compare_route(key: tuple[str, str, int], row: dict, got: dict, runtime_ids: Mapping[str, str]) -> list[Difference]:
     """One route both sides have: its handler, location and dependencies. An analyzer
-    dependency the library capture filled is read as the id FastAPI reports for it (``runtime_ids``)."""
+    dependency the library capture filled is read as the id FastAPI reports for it (``runtime_ids``).
+    """
 
     def known(dep_id: str) -> str:
         return runtime_ids.get(dep_id, dep_id)
@@ -1371,7 +1385,8 @@ def write_atomically(path: Path, text: str) -> None:
 def exit_without_joining_threads(run: Callable[[], int]) -> NoReturn:
     """Exits with ``run``'s status the way ``raise SystemExit(run())`` would, but through ``os._exit``:
     a normal exit joins non-daemon threads, so one the app started at import would keep the process
-    alive after the result is written. Exit handlers do not run."""
+    alive after the result is written. Exit handlers do not run.
+    """
     try:
         code = run()
     except SystemExit as exc:

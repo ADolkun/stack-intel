@@ -75,7 +75,8 @@ _GIT_COMMANDS: dict[str, tuple[str, ...]] = {
 
 class RepoFilesError(RuntimeError):
     """git could not list the repository. ``stderr`` is git's own explanation
-    (not a repository, dubious ownership, git missing); ``fix`` says what to do."""
+    (not a repository, dubious ownership, git missing); ``fix`` says what to do.
+    """
 
     fix = _FIX
 
@@ -89,7 +90,8 @@ class RepoFilesError(RuntimeError):
 
 def _run_git(cwd: Path, command: str, stdin: bytes | None = None, ok: tuple[int, ...] = (0,)) -> bytes:
     """Run the ``_GIT_COMMANDS`` entry ``command`` in ``cwd`` (the repository
-    root or an initialized submodule's)."""
+    root or an initialized submodule's).
+    """
     argv = _GIT_COMMANDS[command]
     try:
         out = subprocess.run(
@@ -145,7 +147,8 @@ class ProbeLog:
     and what it answered: whether git ignores a path, and whether a path is
     on disk. Neither shows in the listing or in any listed file's stamp, so a
     result kept for later is still good only while each question gets the
-    same answer (``still_hold``)."""
+    same answer (``still_hold``).
+    """
 
     ignored: dict[str, bool] = field(default_factory=dict)
     on_disk: dict[str, bool] = field(default_factory=dict)
@@ -155,7 +158,8 @@ class ProbeLog:
 
     def still_hold(self, files: RepoFiles) -> bool:
         """Whether ``files`` (another listing of the same checkout) answers every question the same way.
-        Raises ``RepoFilesError``."""
+        Raises ``RepoFilesError``.
+        """
         asked = dataclasses.replace(files, probes=None)
         if any(asked.on_disk(path) != answer for path, answer in self.on_disk.items()):
             return False
@@ -196,13 +200,15 @@ class RepoFiles:
     @property
     def has_python(self) -> bool:
         """A tracked ``.py`` file of the repository itself: an untracked one, or one of a submodule, is not in
-        a clean checkout of it, so texts generated from it would be stale there."""
+        a clean checkout of it, so texts generated from it would be stale there.
+        """
         prefixes = tuple(f"{path}/" for path in self.submodules)
         return any(rel.endswith(".py") and not rel.startswith(prefixes) for rel in self.tracked)
 
     def on_disk(self, path: str) -> bool:
         """Something is at ``path`` in the work tree, whether git lists it or not. Raises ``OSError`` or ``ValueError``
-        as ``Path.exists`` does."""
+        as ``Path.exists`` does.
+        """
         found = (self.repo_root / path).exists()
         if self.probes is not None:
             self.probes.on_disk[path] = found
@@ -210,7 +216,8 @@ class RepoFiles:
 
     def named_in(self, directory: str, names: frozenset[str]) -> tuple[str, ...]:
         """The entries of ``directory`` in the work tree whose lowercase name is one of ``names``, whether
-        git lists them or not (a file it ignores, a letter-case variant), sorted; () when it cannot be read."""
+        git lists them or not (a file it ignores, a letter-case variant), sorted; () when it cannot be read.
+        """
         try:
             found = tuple(sorted(n for n in os.listdir(self.repo_root / directory) if n.lower() in names))
         except OSError, ValueError:
@@ -281,7 +288,8 @@ class RepoFiles:
         into (as ``_symlink_in`` reads "looks into"), None when it looks into none. A symlink is
         followed only to a path inside the repository that looks into no tracked symlink itself,
         so a chain or a cycle is ``Unfollowed``, as is one that leaves the repository or cannot be
-        read. A trailing ``/`` stays."""
+        read. A trailing ``/`` stays.
+        """
         link = self.tracked_symlink_in(path)
         if link is None:
             return None
@@ -318,7 +326,8 @@ class RepoFiles:
 
     def _query_for(self, path: str) -> str:
         """What git is asked about ``path``: its normalized form (still naming a
-        directory when ``path`` did), or the symlink that form looks into."""
+        directory when ``path`` did), or the symlink that form looks into.
+        """
         normalized = posixpath.normpath(path)
         if path.endswith(("/", "/.", "/..")):
             normalized += "/"
@@ -354,7 +363,8 @@ class RepoFiles:
     def submodule_limitations(self, stage: str = STAGE) -> list[Problem]:
         """One ``submodule_missing`` limitation per uninitialized submodule:
         references into it cannot be checked here, but the result stays usable
-        (CI checks out submodules and does check them)."""
+        (CI checks out submodules and does check them).
+        """
         return [
             limitation(
                 "submodule_missing",
@@ -373,7 +383,8 @@ class RepoFiles:
 def _initialized_submodules(repo_root: Path, top: list[tuple[str, str]], recursive: list[tuple[str, str]]) -> list[str]:
     """Every submodule the recursive listing expanded, nested ones included,
     parents first. A nested gitlink is only named by the listing of the
-    submodule that holds it, so each initialized one is listed in turn."""
+    submodule that holds it, so each initialized one is listed in turn.
+    """
     expanded = {parent for _, path in recursive for parent in _parents(path)}
     queue = deque(sorted(path for mode, path in top if mode == _GITLINK_MODE and path in expanded))
     found: list[str] = []
@@ -390,7 +401,8 @@ def _initialized_submodules(repo_root: Path, top: list[tuple[str, str]], recursi
 def _staged_by_hand(directory: Path, prefix: str = "") -> list[tuple[str, str]]:
     """``ls-files -s --recurse-submodules`` for a git that refuses it. A submodule
     without its own ``.git`` is not initialized and stays a gitlink entry (git run
-    inside it would list the superproject)."""
+    inside it would list the superproject).
+    """
     entries: list[tuple[str, str]] = []
     for mode, path in _staged(_run_git(directory, "ls_tracked_top")):
         if mode == _GITLINK_MODE and (directory / path / ".git").exists():
@@ -430,7 +442,8 @@ def one_listing() -> Generator[None]:
     (``file_reads.one_root_resolution``). It holds for the block's own call chain only (a
     context variable): another thread's calls list for themselves, and a
     worker thread shares the listing when it is started with a copy of the
-    context. Blocks nest; the listing ends with the outermost one."""
+    context. Blocks nest; the listing ends with the outermost one.
+    """
     if _one_listing.get() is not None:
         yield
         return
@@ -467,7 +480,8 @@ def _list_repo_files(repo_root: Path) -> RepoFiles:
     """The untracked and deleted listings run beside the tracked ones. All of them finish before
     any error is raised, and the error raised is the first in the order the listings ran in
     one after another: tracked, recursive, untracked, deleted. So a listing that fails at once
-    (not a repository) still waits for three git processes."""
+    (not a repository) still waits for three git processes.
+    """
     with ThreadPoolExecutor(max_workers=2) as pool:
         untracked_run = pool.submit(_run_git, repo_root, "ls_untracked")
         deleted_run = pool.submit(_run_git, repo_root, "ls_deleted")
@@ -508,7 +522,8 @@ def _list_repo_files(repo_root: Path) -> RepoFiles:
 
 def _link_target(path: Path) -> str | None:
     """A symlink's target; with ``core.symlinks=false`` (Git for Windows' default) git checks one
-    out as a plain file holding the target."""
+    out as a plain file holding the target.
+    """
     try:
         return os.readlink(path)
     except OSError:

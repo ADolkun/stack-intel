@@ -95,7 +95,8 @@ class JsxRootError(ValueError):
 
 def resolve_root(root: Path, repo_root: Path) -> Path:
     """``root`` resolved (relative roots are taken from ``repo_root``), checked to
-    be a directory inside the repo."""
+    be a directory inside the repo.
+    """
     base = repo_root.resolve()
     scan_root = (root if root.is_absolute() else base / root).resolve()
     if not scan_root.is_relative_to(base):

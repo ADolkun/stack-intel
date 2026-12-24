@@ -250,7 +250,8 @@ def entry() -> NoReturn:
     measured commands rose by 4% at most. When ``main`` returns, the run skips
     interpreter teardown after flushing the fact store and the streams. Every
     exception, ``SystemExit`` included, leaves through Python's normal exit, so
-    its status and output are unchanged."""
+    its status and output are unchanged.
+    """
     args = build_parser().parse_args()
     if args.command not in ("hook", "mcp"):
         _note_a_newer_release()
@@ -269,7 +270,8 @@ def entry() -> NoReturn:
 
 def _note_a_newer_release() -> None:
     """One line on standard error when uvx started this release from its cache and the lines ``init`` writes
-    have recorded a newer one. Not for a hook or the server: their lines run the recorded release."""
+    have recorded a newer one. Not for a hook or the server: their lines run the recorded release.
+    """
     from stack_intel import newest_release
 
     line = newest_release.for_this_run(Path(sys.prefix))

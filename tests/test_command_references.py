@@ -1,6 +1,7 @@
 """Command references end to end, one case per form whose verdict real npm,
 pnpm, GNU make or mise settles: a repository on disk, every Markdown file in
-scope, and the status (and where it matters, the reason) of each reference."""
+scope, and the status (and where it matters, the reason) of each reference.
+"""
 
 from __future__ import annotations
 
@@ -468,7 +469,7 @@ def test_a_package_json_nested_too_deeply_to_parse_is_unreadable(monkeypatch: py
 
 
 def _manifest(name: str | None, *scripts: str, workspaces: object = None) -> str:
-    body: dict[str, object] = {"scripts": {script: "true" for script in scripts}}
+    body: dict[str, object] = {"scripts": dict.fromkeys(scripts, "true")}
     if name is not None:
         body["name"] = name
     if workspaces is not None:
@@ -833,8 +834,10 @@ def test_a_filter_that_only_another_directory_selects_is_not_checked(tmp_path: P
             [
                 (
                     "not_checked",
-                    "bun runs a script, then a source file (also X.ts or X/index.ts), then a package "
-                    "binary, then (for bun run) a system command",
+                    (
+                        "bun runs a script, then a source file (also X.ts or X/index.ts), then a package "
+                        "binary, then (for bun run) a system command"
+                    ),
                 ),
                 ("ok", "defined in package.json"),
             ],
@@ -1298,7 +1301,7 @@ def test_a_named_directory_file_nothing_earlier_creates_is_missing(tmp_path: Pat
     [("bun", "touch gone.ts"), ("uv run", "touch gone.py"), ("node", "touch gone.js")],
 )
 def test_each_runner_honours_an_earlier_creation(tmp_path: Path, runner: str, creator: str) -> None:
-    file = creator.split()[-1]
+    file = creator.rsplit(maxsplit=1)[-1]
     text = f"```sh\n{creator}\ncd server && {runner} {file}\n```"
     assert _command_statuses(tmp_path, SERVER, text)[-1][1] == "not_checked"
 

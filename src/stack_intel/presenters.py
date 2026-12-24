@@ -99,7 +99,8 @@ def invalid_argument(argument: str, value: Any, allowed: Sequence[str], reason: 
 
 def unknown_arguments(tool: str, unknown: Sequence[str], value: Any, allowed: Sequence[str]) -> Body:
     """An argument name the tool does not declare; ``argument`` and ``value``
-    are the first unknown one."""
+    are the first unknown one.
+    """
     names = ", ".join(repr(name) for name in unknown)
     noun = "argument" if len(unknown) == 1 else "arguments"
     text = f"Unknown {noun} {names} for {tool}. Allowed: {', '.join(repr(a) for a in allowed)}."
@@ -118,7 +119,8 @@ def runtime_refusal(running: str, required: str) -> Body:
 
 def frontend_unavailable(message: str, missing: str | None, fix: str, problem: str) -> Body:
     """``problem`` is the cause code: a toolchain probe code, ``helper_failed``,
-    ``frontend_not_found`` or ``no_clients``. A message that already ends in the fix is not given it twice."""
+    ``frontend_not_found`` or ``no_clients``. A message that already ends in the fix is not given it twice.
+    """
     text = f"Frontend analysis unavailable: {problems.strip_fix(message, fix)}. Fix: {fix}."
     return error_body("frontend_unavailable", text, missing=missing, fix=fix, problem=problem)
 
@@ -182,7 +184,8 @@ def limitations_note(
 
     Limitations of the same kind that a phrase tells apart are named apart, and kinds that share
     a phrase share it: ``a at x:1 and b at x:2 (mounted only when F)``. Those a phrase says
-    something about, which belong to the route itself, come first."""
+    something about, which belong to the route itself, come first.
+    """
     seen: set[tuple] = set()
     groups: dict[tuple[str, str | None], list[Mapping]] = {}
     for lim, phrase in zip(relevant, phrases or [None] * len(relevant), strict=True):
@@ -310,7 +313,8 @@ FRONTEND_NOT_ANALYZED_BANNER = f"⚠ INCOMPLETE — {_FRONTEND_NOT_ANALYZED}"
 
 def incomplete_banner(diagnostics: Sequence[Mapping]) -> str:
     """`problems.incomplete_banner`, except for a frontend that was not analyzed:
-    its counts are n/a, not undercounts, so it gets its own sentence."""
+    its counts are n/a, not undercounts, so it gets its own sentence.
+    """
     frontend = [d for d in diagnostics if d.get("kind") == "frontend_unavailable"]
     if not frontend:
         return problems.incomplete_banner(diagnostics)
@@ -353,7 +357,8 @@ _REPLY_RESERVE = 350
 
 def fit_rows(rows: Sequence[str], budget: int | None, used: int = 0) -> list[str]:
     """The leading ``rows`` that fit in ``budget`` characters once ``used`` are spent on the rest of
-    the reply, never fewer than one. Every row when there is no budget."""
+    the reply, never fewer than one. Every row when there is no budget.
+    """
     if budget is None:
         return list(rows)
     room = budget - used - _REPLY_RESERVE
@@ -367,7 +372,8 @@ def fit_rows(rows: Sequence[str], budget: int | None, used: int = 0) -> list[str
 
 def call_site(file: str, call_line: int, def_line: int | None) -> str:
     """`[file def D · call C]` for a frontend call: a bare `file:C` reads as the
-    function's location, but C is the API call inside it."""
+    function's location, but C is the API call inside it.
+    """
     if def_line is None or def_line == call_line:
         return f"[{file}:{call_line}]"
     return f"[{file} def {def_line} · call {call_line}]"
@@ -629,12 +635,16 @@ def _dependency_group_rows(
     group: queries.DependencyGroup, relevance: queries.Relevance, detail: bool
 ) -> list[tuple[str, bool]]:
     """Lines with whether each is a route. With ``detail``, one line per route with its handler and
-    `def` line; otherwise compact rows (``METHOD /path  ← via <dependency path>``) under a line per router."""
+    `def` line; otherwise compact rows (``METHOD /path  ← via <dependency path>``) under a line per router.
+    """
     if detail:
         return [
             (
-                f"    {r['method']} {r['path']}  →  {r['handler']}()  [{route_where(r)}]  ({_via_text(r, group.target)})"
-                f"{_mounted(relevance, r)}",
+                (
+                    f"    {r['method']} {r['path']}  →  {r['handler']}()  [{route_where(r)}]  "
+                    f"({_via_text(r, group.target)})"
+                    f"{_mounted(relevance, r)}"
+                ),
                 True,
             )
             for r in group.routes
@@ -682,7 +692,8 @@ def route_match(
     result: queries.RouteMatchResult, *, budget: int | None = None, consumers: queries.Consumers | None = None
 ) -> Body:
     """``consumers``: who uses the wrappers of the matched calls (`route_match consumers=true`); with
-    None the reply is what it is without the argument."""
+    None the reply is what it is without the argument.
+    """
     if isinstance(result, queries.RouteMatches):
         body = _route_matches(result, budget, consumers)
     elif isinstance(result, queries.RouteSummary):
@@ -752,7 +763,8 @@ _ORPHAN_WORDS = {"backend_only": ("route", "caller"), "frontend_only": ("call", 
 
 def _orphan_notes(gaps: queries.OrphanGaps, figure: str, count: int) -> list[str]:
     """Why an orphan list may hold an entry that is no orphan in the app, or
-    lack one that is."""
+    lack one that is.
+    """
     entry, lacks = _ORPHAN_WORDS[figure]
     lines = []
     if gaps.confirmed(figure, count) is False:
@@ -769,7 +781,8 @@ def _orphan_notes(gaps: queries.OrphanGaps, figure: str, count: int) -> list[str
 
 def _missing_notes(gaps: queries.OrphanGaps, figure: str, entry: str, named: frozenset[str] = frozenset()) -> list[str]:
     """For a reply that found nothing: the findings that may hide what it looked for, except the
-    kinds the reply already names."""
+    kinds the reply already names.
+    """
     if gaps.bound(figure, 0) not in _INCOMPLETE:
         return []
     rows = [row for row in gaps.rows(figure, queries.UP) if row["kind"] not in named]
@@ -778,7 +791,8 @@ def _missing_notes(gaps: queries.OrphanGaps, figure: str, entry: str, named: fro
 
 def _orphan_gap_fields(gaps: queries.OrphanGaps, backend_count: int | None, frontend_count: int | None) -> dict:
     """The JSON fields that qualify each side's orphan claim; a side not
-    reported is null."""
+    reported is null.
+    """
     return {
         "backend_only_confirmed": gaps.confirmed("backend_only", backend_count),
         "backend_only_gaps": None if backend_count is None else gaps.rows("backend_only"),
@@ -942,7 +956,8 @@ def _matches_layout(
     result: queries.RouteMatches, budget: int | None, consumers: queries.Consumers, used_by: UsedBy
 ) -> tuple[list[str], int, int]:
     """(the lines of a `route_match consumers=true` answer with pairs, how many of its pairs are shown,
-    how many of its earlier pairs)."""
+    how many of its earlier pairs).
+    """
     matches = result.matches
     blocks = [_match_block(m, result.relevance) for m in matches.items]
     unfollowed = 0
@@ -970,7 +985,8 @@ def followed_functions(
     """(the functions `route_match consumers=true` follows: those of the pairs and earlier pairs that
     fit the reply, at most `queries.CONSUMER_WRAPPERS`, in order; how many pairs and earlier pairs fit).
     Each followed pair's `Used by` line is fitted as if it took `_USED_BY_CHARS`, the most it can, so
-    that the reply shows these rows whatever the lines say."""
+    that the reply shows these rows whatever the lines say.
+    """
     order: list[queries.Wrapper] = []
 
     def planned(m: Mapping[str, Any]) -> tuple[str | None, bool]:
@@ -1006,7 +1022,8 @@ _USED_BY_CHARS = 200
 def _used_by(m: Mapping[str, Any], consumers: queries.Consumers) -> tuple[str | None, bool]:
     """(`  Used by:  N sites in M files: caller() file:line, …` for the function that holds a pair's
     call, from its proven sites only, at most `_USED_BY_CHARS` (fewer callers are named to fit), or
-    None when it was not followed; whether the cap on followed functions left it out)."""
+    None when it was not followed; whether the cap on followed functions left it out).
+    """
     held = consumers.holder(m)
     if held is None:
         return None, False
@@ -1049,7 +1066,8 @@ def _consumer_tail(
     """(the lines after the matches: the earlier pairs that fit in what ``budget`` leaves once ``used``
     characters are spent, then why functions were not followed; how many earlier pairs are shown).
     ``unfollowed``: the shown matches whose function the cap left out. With no room, the lines are
-    the reserve they need at least."""
+    the reserve they need at least.
+    """
     rows: list[tuple[str, bool]] = []
     for m in consumers.earlier:
         line, left_out = used_by(m)
@@ -1084,8 +1102,10 @@ def _consumer_closing(consumers: queries.Consumers, unfollowed: int) -> list[str
     if not unfollowed:
         return []
     return [
-        f"Used by: followed for the first {_plural(len(consumers.answers), 'function')} the pairs name; "
-        f"{_plural(unfollowed, 'more pair')} not followed; narrow with {_ROUTE_NARROW}."
+        (
+            f"Used by: followed for the first {_plural(len(consumers.answers), 'function')} the pairs name; "
+            f"{_plural(unfollowed, 'more pair')} not followed; narrow with {_ROUTE_NARROW}."
+        )
     ]
 
 
@@ -1686,7 +1706,8 @@ def _route_text(row: queries.RouteLine, counted: str = "") -> str:
 
 def framework_lines(found: queries.Framework) -> list[str]:
     """What the target's sites mean in the application: the routes a dependency guards and where its
-    sites are, the routes a handler handles, the routes a frontend function calls."""
+    sites are, the routes a handler handles, the routes a frontend function calls.
+    """
     lines: list[str] = []
     for dep in found.dependencies:
         g = dep.guarded
@@ -1787,7 +1808,8 @@ def _framework_payload(found: queries.Framework | None) -> dict[str, Any] | None
 
 def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
     """`symbol_refs` body: the definition, the count line, roles, files with the most sites first,
-    then every site that is not proven. A reply with nothing unproven has no such line."""
+    then every site that is not proven. A reply with nothing unproven has no such line.
+    """
     answer = result.answer
     payload = _nav_payload(result)
     capped = budget is not None
@@ -1939,7 +1961,8 @@ def _limitation_places(items: Sequence[Mapping], cap: int | None) -> str:
 
 def _status_limitations(limitations: Sequence[Mapping], room: int) -> list[str]:
     """Every limitation, by kind with its places, in at most ``room`` characters: when the places
-    do not fit, each kind shows fewer of them and counts the rest."""
+    do not fit, each kind shows fewer of them and counts the rest.
+    """
     groups: dict[str, list[Mapping]] = {}
     for lim in limitations:
         groups.setdefault(str(lim.get("kind") or "?"), []).append(lim)
@@ -1959,7 +1982,8 @@ def _status_limitations(limitations: Sequence[Mapping], room: int) -> list[str]:
 
 def status(s: Any, *, budget: int | None = None) -> Body:
     """`status` body; ``s`` is an `analysis_runtime.StatusSnapshot`. ``budget`` is the characters
-    its text may take, which the limitations list adjusts to."""
+    its text may take, which the limitations list adjusts to.
+    """
     lines: list[str] = []
     if s.complete is False:
         lines.append(_status_incomplete_banner(s))
@@ -2164,7 +2188,8 @@ def refresh(result: Any) -> Body:
     frontend the matched counts would read as "nothing matched", so they are
     null and the text names the problem instead. An analyzer the config does
     not configure was not rebuilt: its counts are null and the text says which
-    table it lacks."""
+    table it lacks.
+    """
     if result.not_configured is not None:
         return _refresh_not_configured(result)
     routes = dict(result.routes_summary)
@@ -2227,7 +2252,8 @@ _PROTOCOL_ROW_CHARS = 300
 
 def protocol_rule(need: int, members: int) -> str:
     """The rule line under a Protocol's answer, the threshold only when it leaves classes out; the whole rule is
-    in docs/tools.md."""
+    in docs/tools.md.
+    """
     threshold = f"; classes defining fewer than {need} of its {members} members are not checked" if need > 1 else ""
     return f"Verdicts as ty decides assignability; low confidence: no member's types were compared{threshold}."
 
@@ -2374,7 +2400,8 @@ def _check_payload(check: Any) -> dict[str, Any]:
 
 def _undecided_reasons(verdict: Any) -> list[dict[str, Any]]:
     """Why a class is undecided: the class-wide doubt first (a base or decorator that may make ty accept it),
-    with the members that fail without it, then each member that could not be decided."""
+    with the members that fail without it, then each member that could not be decided.
+    """
     reasons: list[dict[str, Any]] = []
     if verdict.reason:
         reasons.append({"member": None, "file": None, "line": None, "reason": printable(verdict.reason)})
@@ -2428,7 +2455,8 @@ def _cut_list_reserve(section: _CutList) -> int:
 def _cut_lists(sections: Sequence[_CutList], budget: int | None, used: int) -> list[str]:
     """Each list under its heading, with the note for the rows it leaves out. Under a budget, a list takes rows
     only while the room left still holds what every later list needs at least, so a list with no room shows only
-    its heading and note."""
+    its heading and note.
+    """
     lines: list[str] = []
     for index, (head, rows, page, noun) in enumerate(sections):
         if not page.total:
@@ -2614,7 +2642,8 @@ _Part = tuple[str, bool]
 def _fit_parts(indent: str, parts: Sequence[_Part], budget: int | None) -> str:
     """``parts`` joined by two spaces, the empty ones left out. Under a budget, a line past
     `_REGISTRY_LINE_CHARS` cuts its cuttable parts, the last first, so the locations, the key and the reason
-    stay whole; only when those alone are too long is the line itself cut."""
+    stay whole; only when those alone are too long is the line itself cut.
+    """
     shown = [(printable(text), cut) for text, cut in parts if text]
     line = indent + "  ".join(text for text, _ in shown)
     if budget is None or len(line) <= _REGISTRY_LINE_CHARS:

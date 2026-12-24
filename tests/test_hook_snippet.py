@@ -1,6 +1,7 @@
 """The Claude Code hook lines in docs/agents.md, run exactly as documented: without stack-intel
 they print nothing and exit 0, and with it they run the hook they name. The snippet is the one
-``init`` writes."""
+``init`` writes.
+"""
 
 from __future__ import annotations
 
@@ -131,7 +132,8 @@ def test_every_uvx_line_runs_the_hook_it_names_from_uvs_cache(line: str, tmp_pat
     # The first call: SessionStart's detached REFRESH may log a second one at any time.
     argv = calls.read_text(encoding="utf-8").splitlines()[0].split()
     assert argv[:4] == ["--offline", "-p", "3.14", "stack-intel[locked]==1.0.1"]
-    assert argv[4] == "hook" and argv[5] in hooks.GIVE_UP_S
+    assert argv[4] == "hook"
+    assert argv[5] in hooks.GIVE_UP_S
     assert argv[6:] == (["--experimental"] if argv[5] == "route-context" else [])
 
 
@@ -146,7 +148,8 @@ def test_every_line_runs_the_hook_it_names(line: str, tmp_path: Path) -> None:
     assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
     # The first call: SessionStart's detached REFRESH may log a second one at any time.
     argv = calls.read_text(encoding="utf-8").splitlines()[0].split()
-    assert argv[0] == "hook" and argv[1] in hooks.GIVE_UP_S
+    assert argv[0] == "hook"
+    assert argv[1] in hooks.GIVE_UP_S
     assert argv[2:] == (["--experimental"] if argv[1] == "route-context" else [])
 
 
@@ -157,7 +160,8 @@ def test_the_subagent_line_prints_the_card(tmp_path: Path) -> None:
     card = ROOT / ".stack-intel" / "agent-card-subagent.json"
     shutil.copy(card, project / ".stack-intel" / card.name)
     proc = _run(line, project, SYSTEM_PATH, tmp_path)
-    assert proc.returncode == 0 and proc.stderr == ""
+    assert proc.returncode == 0
+    assert proc.stderr == ""
     assert json.loads(proc.stdout)["hookSpecificOutput"]["hookEventName"] == "SubagentStart"
 
 

@@ -621,7 +621,8 @@ def _fresh(tmp_path: Path, toolchain: ts_bridge.Toolchain, files: dict[str, str]
 def test_jsx_fixtures_equal_the_typescript_oracle(jsx_tree: JsxTree, tmp_path: Path) -> None:
     """Every element of every fixture (the syntax corpus, the real-repo shapes and
     the ported behaviour cases) equals oracles/jsx_oracle.cjs in file, tag, line,
-    column, kind, parent and test flag."""
+    column, kind, parent and test flag.
+    """
     out = tmp_path / "oracle.json"
     assert jsx_tree.toolchain.runtime is not None
     subprocess.run(
@@ -704,15 +705,19 @@ def test_edge_corpus_lines_columns_and_parents(jsx_tree: JsxTree, case: str, tag
 
 def test_the_oracle_shares_no_code_with_the_helper() -> None:
     """The oracle must derive parents on its own, or the comparison only checks
-    the helper against itself."""
+    the helper against itself.
+    """
     source = ORACLE.read_text(encoding="utf-8")
-    assert "require(" in source and "/ts/" not in source and "common.cjs" not in source
+    assert "require(" in source
+    assert "/ts/" not in source
+    assert "common.cjs" not in source
     assert "readmeFunctionName" not in source
 
 
 def test_syntax_corpus_parents_and_kinds(jsx_tree: JsxTree) -> None:
     """Spot checks from the syntax corpus (syn/): methods, class fields and object
-    properties are not named functions; fragments are not elements."""
+    properties are not named functions; fragments are not elements.
+    """
     assert jsx_tree.rows("syn", "Kid", "file", "line", "parent_function")[:8] == [
         ("frontend/syn/cls.tsx", 2, None),
         ("frontend/syn/cls.tsx", 5, None),
@@ -739,7 +744,8 @@ def test_syntax_corpus_parents_and_kinds(jsx_tree: JsxTree) -> None:
 def test_parent_survives_type_syntax_in_function_headers(jsx_tree: JsxTree) -> None:
     """The parent survives type arguments with `;`/`(`, `React.FC<{…}>`, `<T extends Record<…>>`,
     `<T = () => void>`, parenthesised arrows, `satisfies`, memo(forwardRef()),
-    curried `withX(K)(...)` and a comment before the callback."""
+    curried `withX(K)(...)` and a comment before the callback.
+    """
     by_line = {u.line: u.parent_function for u in jsx_tree.find("syn", "Kid") if u.file.endswith("hoc.tsx")}
     assert by_line == {
         1: "A1",
@@ -787,7 +793,8 @@ def test_parent_of_real_popover_and_sidebar_headers(jsx_tree: JsxTree) -> None:
 def test_dynamic_loading_fallback_is_not_the_component(jsx_tree: JsxTree) -> None:
     """Only a function passed directly as a call argument takes the
     variable's name; dynamic()'s `loading:` option is an object property
-    (squad-map/page.tsx:20-23, AppShell.tsx:52, hoc.tsx B7)."""
+    (squad-map/page.tsx:20-23, AppShell.tsx:52, hoc.tsx B7).
+    """
     assert jsx_tree.rows("real", "RefreshCcw", "parent_function") == [(None,)]
     assert jsx_tree.rows("real", "ErrorBanner", "line", "parent_function") == [(6, None)]
     assert jsx_tree.rows("real", "SquadMapView", "parent_function") == [("SquadMapPage",)]
@@ -815,7 +822,8 @@ def test_non_ascii_tags_get_the_right_kind(jsx_tree: JsxTree) -> None:
 
 def test_fragments_suffixes_and_ts_files(jsx_tree: JsxTree) -> None:
     """Fragments are not elements; .jsx/.js/.mjs/.cjs are scanned; .ts/.mts are
-    not read at all (TypeScript reads `<Js>value` there as a type assertion)."""
+    not read at all (TypeScript reads `<Js>value` there as a type assertion).
+    """
     assert jsx_tree.rows("suffixes", "Js", "file", "parent_function") == [
         ("frontend/suffixes/a.jsx", "A"),
         ("frontend/suffixes/b.js", "B"),
@@ -934,7 +942,8 @@ TRICKY = {
 def test_find_jsx_usage_reads_jsx_as_typescript_does(jsx_tree: JsxTree, case: str) -> None:
     """Text-level traps for JSX scanning: JSX text holding separators, closers,
     quotes, globs or backticks; type parameters and arguments next to JSX; tags
-    right after text; long and deep elements. TypeScript reads each one."""
+    right after text; long and deep elements. TypeScript reads each one.
+    """
     rel, name, expected = TRICKY[case]
     usages = [u for u in jsx_tree.find(str(Path(rel).parent), name) if u.file == f"frontend/{rel}"]
     assert [(u.line, u.parent_function) for u in usages] == expected
@@ -1045,7 +1054,8 @@ def test_find_jsx_usage_relative_and_absolute_roots_agree(jsx_tree: JsxTree) -> 
 
 def test_find_jsx_usage_caps_the_snippet_of_a_long_line(typescript_toolchain, tmp_path: Path) -> None:
     """20,000 elements on one line: each snippet is the trimmed line capped at
-    500 code points, and the line is read once."""
+    500 code points, and the line is read once.
+    """
     tree = _fresh(
         tmp_path,
         typescript_toolchain,
@@ -1140,7 +1150,8 @@ def test_find_jsx_usage_extract_failures_are_diagnostics(tmp_path: Path) -> None
 
 def test_find_jsx_usage_sees_jsx_and_js_edits_and_other_roots(typescript_toolchain, tmp_path: Path) -> None:
     """A `.jsx` edit, a `.js` edit and a root outside frontend/ all show on
-    the next query; only the edited file is re-read."""
+    the next query; only the edited file is re-read.
+    """
     tree = _fresh(
         tmp_path,
         typescript_toolchain,
@@ -1233,7 +1244,8 @@ def test_jsx_usage_cli_all_json(typescript_toolchain, tmp_path: Path) -> None:
     done = _cli(repo, "--all", "--json", env=env)
     assert done.returncode == 0, done.stderr
     body = json.loads(done.stdout)
-    assert body["schema_version"] == 3 and body["complete"] is True
+    assert body["schema_version"] == 3
+    assert body["complete"] is True
     assert [(e["file"], e["tag"], e["parent"], e["is_test"]) for e in body["elements"]] == [
         ("frontend/a.tsx", "X", "A", False)
     ]
@@ -1271,13 +1283,15 @@ def test_jsx_usage_cli_without_a_toolchain_says_how_to_set_it_up(
     done = _cli(repo, "--all", "--json", env=env)
     assert done.returncode == 2
     body = json.loads(done.stdout)
-    assert body["complete"] is False and body["elements"] == []
+    assert body["complete"] is False
+    assert body["elements"] == []
     [found] = body["diagnostics"]
     assert (found["kind"], found["problem"]) == ("frontend_unavailable", "typescript_not_found")
     assert 'run "stack-intel setup"' in found["fix"]
     assert "typescript_not_found" not in done.stderr
     plain = _cli(repo, "--all", env=env)
-    assert plain.returncode == 2 and plain.stdout == ""
+    assert plain.returncode == 2
+    assert plain.stdout == ""
     assert 'Fix: run "stack-intel setup"' in plain.stderr
 
 

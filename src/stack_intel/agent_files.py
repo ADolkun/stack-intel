@@ -119,7 +119,8 @@ class _Checkout:
         """Whether a glob that matches no git-visible path may still match
         files the reader sees: its literal directory is or lies under a
         symlink, exists on disk without being tracked, or git ignores the
-        directory or paths the glob would match."""
+        directory or paths the glob would match.
+        """
         directory = literal_directory(glob)
         if directory:
             parts = directory.split("/")
@@ -151,7 +152,8 @@ def instruction_files(visible: Collection[str], agents: AgentsConfig, imported: 
     instructions file, the rules, subagents, commands, custom agents,
     instructions and prompts, every ``.md`` inside a skill directory (a
     directory with a ``SKILL.md`` under a skill root), and the ``imported``
-    Markdown targets of ``@path`` imports."""
+    Markdown targets of ``@path`` imports.
+    """
     found = {*agent_imports.import_files(visible), *imported}
     for directory, suffix in (
         (RULES_DIR, ".md"),
@@ -170,7 +172,8 @@ def instruction_files(visible: Collection[str], agents: AgentsConfig, imported: 
 
 def instruction_scope(repo_root: Path, files: RepoFiles, agents: AgentsConfig) -> tuple[str, ...]:
     """``instruction_files`` of a checkout, with the targets of its imports and the files
-    a symlinked ``.claude/rules`` leads to."""
+    a symlinked ``.claude/rules`` leads to.
+    """
     rules = (file for _, file in _rule_files(_Checkout(repo_root, files)))
     return instruction_files(files.files, agents, [*agent_imports.targets(repo_root, files), *rules])
 
@@ -268,7 +271,8 @@ def _paths_cut_inside(
     rel: str, read: FrontmatterRead, meta: Frontmatter, checkout: _Checkout, findings: list[Finding]
 ) -> bool:
     """A ``---`` inside the ``paths`` value cuts it short: report it when what
-    is left names no glob that may match."""
+    is left names no glob that may match.
+    """
     if read.cut is None or read.cut[1] != "paths":
         return False
     globs = _glob_items(meta, "paths")
@@ -286,7 +290,8 @@ def _paths_cut_inside(
 
 def _paths_cut_off(rel: str, read: FrontmatterRead, meta: Frontmatter, text: str, findings: list[Finding]) -> bool:
     """A ``---`` inside a value ends Claude Code's frontmatter there; report
-    it when that drops a ``paths`` the full frontmatter has."""
+    it when that drops a ``paths`` the full frontmatter has.
+    """
     if read.cut is None or "paths" in meta.keys:
         return False
     full = parse_frontmatter(text, claude=False, retry=True).meta
@@ -311,8 +316,9 @@ def _check_paths_as_text(
     findings: list[Finding],
 ) -> tuple[str, ...] | None:
     """``paths: [...]`` that is not a list on its own, which Claude Code's
-    retry quoted into one string: reported only when no piece of it matches."""
-    pieces = {glob: False for glob in split_globs(value)} | {
+    retry quoted into one string: reported only when no piece of it matches.
+    """
+    pieces = dict.fromkeys(split_globs(value), False) | {
         piece.strip(): False for piece in value.split(",") if piece.strip()
     }
     if _any_piece_may_match(list(pieces.items()), checkout):
@@ -422,7 +428,8 @@ def _rule_files(checkout: _Checkout) -> list[tuple[str, str]]:
     """The ``.claude/rules`` Markdown files as ``(rule, file)``: the rule's path under
     ``.claude/rules`` and the git-visible file that holds it. They differ when
     ``.claude/rules`` is a symlinked directory inside the repository, which Claude Code
-    follows (git lists only the link)."""
+    follows (git lists only the link).
+    """
     link = checkout.repo_root / RULES_DIR
     if not link.is_symlink():
         return [(rel, rel) for rel in _files_under(RULES_DIR, checkout.files.files, ".md")]

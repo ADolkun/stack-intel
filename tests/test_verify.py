@@ -1,5 +1,6 @@
 """``stack-intel verify``: each relation broken once on plain data, the report
-and exit codes, and the whole command over a real git checkout."""
+and exit codes, and the whole command over a real git checkout.
+"""
 
 from __future__ import annotations
 
@@ -168,8 +169,10 @@ def test_find_definitions_looks_into_the_blocks_of_a_scope(tmp_path: Path, block
     [
         ("if x:\n    class C:\n        def f(self):\n            pass\n", "C.f", [3]),
         (
-            "if x:\n    class C:\n        def f(self):\n            pass\n"
-            "else:\n    class C:\n        def f(self):\n            pass\n",
+            (
+                "if x:\n    class C:\n        def f(self):\n            pass\n"
+                "else:\n    class C:\n        def f(self):\n            pass\n"
+            ),
             "C.f",
             [3, 7],
         ),
@@ -574,7 +577,8 @@ def test_a_call_row_that_does_not_point_at_a_call_of_its_kind_is_reported(
     overrides: dict[str, Any], expected: str
 ) -> None:
     problem = verify.call_site_problem(call_row(**overrides), read_ping)
-    assert problem is not None and problem.startswith(expected)
+    assert problem is not None
+    assert problem.startswith(expected)
     [row] = verify.call_site_problems([call_row(**overrides)], read_ping)
     assert row.startswith("ping.ts:2:27 (")
 
@@ -582,7 +586,8 @@ def test_a_call_row_that_does_not_point_at_a_call_of_its_kind_is_reported(
 def test_a_websocket_row_into_the_middle_of_a_line_is_reported() -> None:
     socket = {"file": "ping.ts", "line": 7, "kind": "websocket", "client": None, "builder": None, "column": 40}
     problem = verify.call_site_problem(socket, read_ping)
-    assert problem is not None and problem.startswith("column 40 does not start a URL expression")
+    assert problem is not None
+    assert problem.startswith("column 40 does not start a URL expression")
     attributed = {**socket, "client": "api"}
     assert verify.call_site_problem(attributed, read_ping) == "websocket row attributed to a client or builder"
 
@@ -1062,7 +1067,8 @@ def test_the_command_prints_one_line_per_check_and_exits_0(repo: Path) -> None:
         == f"verify: {len(verify.CHECKS)} checks, {len(verify.CHECKS) - 1} passed, 0 failed, 0 could not run, 1 skipped"
     )
     code, text = run_cli(repo, "handler-locations", "call-sites")
-    assert code == 0 and text.count("PASS") == 2
+    assert code == 0
+    assert text.count("PASS") == 2
 
 
 # Calls whose callee has no name of its own: their rows point at the first name in it.
@@ -1161,9 +1167,9 @@ def test_the_route_checks_need_a_client(tmp_path: Path) -> None:
     fakes = FakeAnalyzers()
     outcomes = {o.name: o for o in verify.verify(make_runtime(repo, fakes), verify.CHECKS)}
     route_checks = [c.name for c in verify.CHECKS if c.needs == verify.BOTH_SIDES]
-    assert {name: (outcomes[name].status, outcomes[name].detail) for name in route_checks} == {
-        name: ("skipped", "the config has no [[frontend.clients]] table") for name in route_checks
-    }
+    assert {name: (outcomes[name].status, outcomes[name].detail) for name in route_checks} == dict.fromkeys(
+        route_checks, ("skipped", "the config has no [[frontend.clients]] table")
+    )
     assert "scan_frontend" not in fakes.calls
 
 

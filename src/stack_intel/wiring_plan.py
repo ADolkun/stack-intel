@@ -1,5 +1,6 @@
 """What a piece of ``init`` plans against: the repository as the run leaves it (``Setup``), the whole new
-text of a file (``Change``), and the refusal that ends the run (``Stop``). ``repo_wiring`` lists the pieces."""
+text of a file (``Change``), and the refusal that ends the run (``Stop``). ``repo_wiring`` lists the pieces.
+"""
 
 from __future__ import annotations
 
@@ -19,7 +20,8 @@ CURRENT_TEMPLATE = "updated to the current template"
 
 class Stop(Exception):
     """A piece refuses this run: ``init`` prints the message, writes nothing more and exits 2. Raised from
-    ``applies``, ``plan`` or ``finish``."""
+    ``applies``, ``plan`` or ``finish``.
+    """
 
 
 @dataclass(frozen=True)
@@ -44,7 +46,8 @@ class Setup:
     of the pieces this run sets up or brings up to date, set before any is planned. ``added``: the pieces
     ``--add`` names, which a piece adds wherever it is missing even when it is present elsewhere. ``changed``:
     the paths the writes change (a planned text can equal the file's), set once every piece is planned, so only
-    ``finish`` may read it."""
+    ``finish`` may read it.
+    """
 
     root: Path
     files: RepoFiles
@@ -65,7 +68,8 @@ class Setup:
 
     def text(self, rel: str) -> str | None:
         """What ``rel`` holds once the planned changes are written: the planned text, else the file's own
-        (None when it does not exist or is not UTF-8). A byte-order mark stays, as ``\ufeff``."""
+        (None when it does not exist or is not UTF-8). A byte-order mark stays, as ``\ufeff``.
+        """
         if rel in self.pending:
             return self.pending[rel].text
         try:
@@ -99,7 +103,8 @@ class Piece(Protocol):
 
 def appended(text: str | None, lines: Sequence[str]) -> str:
     """``text`` with ``lines`` added after a blank line, each ended as the text's own lines are; the
-    byte-order mark and every byte before the addition are kept."""
+    byte-order mark and every byte before the addition are kept.
+    """
     bom = "\ufeff" if text is not None and text.startswith("\ufeff") else ""
     body = (text or "").removeprefix("\ufeff")
     end = "\r\n" if body.partition("\n")[0].endswith("\r") and "\n" in body else "\n"

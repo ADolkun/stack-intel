@@ -1,6 +1,7 @@
 """A checkout whose docs hold every form of reference the docs check resolves, each on a line of its own
 kind, over ``fact_cache_repo``'s backend: a history where one commit removed three definitions the docs
-still name, an agent file, an agent JSON file, generated regions and ignore entries."""
+still name, an agent file, an agent JSON file, generated regions and ignore entries.
+"""
 
 from __future__ import annotations
 

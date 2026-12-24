@@ -32,7 +32,8 @@ from stack_intel.queries import DOC_ROUTE_KINDS, DOCS, AnswerScope, Page, Releva
 class AgentFiles:
     """What the check covered of the agent files: ``files`` read (instruction
     files and the JSON files agents read), ``references`` they name and
-    ``findings`` in them (structure and references)."""
+    ``findings`` in them (structure and references).
+    """
 
     files: int = 0
     references: int = 0
@@ -58,7 +59,8 @@ class DocCheck:
     ``unchecked``: the status of each reference that is not checked, counted.
     ``home_outside``: the ``~/`` paths no ``[docs.home_paths]`` key maps and the ``~name/`` paths, which lie
     outside the repository and are left out of every count above.
-    ``agent_files``: the part of the above that lies in agent files."""
+    ``agent_files``: the part of the above that lies in agent files.
+    """
 
     findings: list[Any]
     doc_count: int
@@ -95,7 +97,8 @@ def _report_problems(report: Any, extra: Iterable[Any] = ()) -> tuple[list[dict]
     """(diagnostics, limitations) of ``report``, with ``extra`` problems sorted
     into the two by their ``category``. ``report.route_limitations`` holds only
     route gaps: the runtime filters the DI limitations before the report is
-    built, so the check's route verdicts and this list agree."""
+    built, so the check's route verdicts and this list agree.
+    """
     added = problem_dicts(extra)
     diagnostics = [*problem_dicts(report.diagnostics), *(p for p in added if p.get("category"))]
     limitations = [
@@ -141,7 +144,8 @@ def doc_check(
     without agent files to read (then ``config_path`` names the config the
     limitation points at); ``extra_findings`` (the agent files') are merged into
     its findings in the same order, but for a file a rule turns every check off for. ``agent_files``: the agent files the
-    structure check read."""
+    structure check read.
+    """
     if report is None:
         findings = sorted(extra_findings, key=lambda f: (f.file, f.line, f.kind, f.text))
         agents = AgentFiles(len(set(agent_files)), 0, sum(1 for f in findings if f.file in set(agent_files)))
@@ -211,7 +215,8 @@ _ROUTE_DEFINED_STATUSES = frozenset({"ok", "method_differs", "unmounted", "front
 
 def parse_doc_route(text: str) -> tuple[str | None, str] | None:
     """``"METHOD /path"`` or ``"/path"`` as the docs check reads a route in a
-    doc, so a query and a mention normalize alike; None when it is neither."""
+    doc, so a query and a mention normalize alike; None when it is neither.
+    """
     return doc_rules.parse_route_text(text)
 
 
@@ -224,7 +229,8 @@ def is_doc_symbol(text: str) -> bool:
 def doc_lookup_needs_frontend(*, file: str | None, symbol: str | None, frontend_root: str) -> bool:
     """Whether the answer depends on frontend definition locations: a symbol
     query, or a file query under ``frontend_root`` (its symbols resolve to it
-    only through those locations)."""
+    only through those locations).
+    """
     return symbol is not None or (file is not None and is_under(file, frontend_root))
 
 
@@ -243,7 +249,8 @@ class DocRefs:
     symbols; ``owners`` then names each (``Owner (file)``, or the file of a
     module-level one). ``not_analyzed`` says why a route or symbol query has
     no ``definitions`` at all: the config lacks the tables that would supply
-    them, so "none found" would be a claim nothing checked."""
+    them, so "none found" would be a claim nothing checked.
+    """
 
     kind: str
     value: str
@@ -306,14 +313,16 @@ def _ref_order(ref: Any) -> tuple:
 
 def _path_variants(path: str, prefixes: Iterable[str]) -> list[tuple[str, ...]]:
     """``path`` as segments, as written and with a configured route prefix
-    added or omitted, the variants the check tries for a mention."""
+    added or omitted, the variants the check tries for a mention.
+    """
     return [doc_rules.mention_segments(variant) for variant in doc_rules.route_path_variants(path, prefixes)]
 
 
 def _same_route_path(a: str, b: str, prefixes: Iterable[str]) -> bool:
     """Either path fills the other, parameter names ignored (``{id}`` and
     ``{appointment_id}`` agree; ``/appointments/42`` fits ``{id}``). A
-    ``.../tail`` mention ``a`` agrees with a query that ends that way."""
+    ``.../tail`` mention ``a`` agrees with a query that ends that way.
+    """
     tail = doc_rules.route_tail(a)
     if tail is not None:
         segments = doc_rules.mention_segments(tail)
@@ -337,7 +346,8 @@ def _same_route_end(tail: tuple[str, ...], path: tuple[str, ...]) -> bool:
 def _file_mention(ref: Any, path: str, nonlocal_defs: frozenset[tuple[str, str]]) -> tuple[bool, bool | None]:
     """(whether ``ref`` mentions the file or directory ``path``, ambiguous).
     A symbol counts only through a definition outside a function body: a
-    local variable or parameter (``id``, ``value``) is not what a doc names."""
+    local variable or parameter (``id``, ``value``) is not what a doc names.
+    """
     if ref.kind in ("link", "path", "command"):
         # An in-page anchor link targets its own doc; it does not mention it.
         own_anchor = ref.kind == "link" and ref.target == ref.doc
@@ -363,7 +373,8 @@ def _symbol_matches(ref: Any, query: str, locations: frozenset[str]) -> bool:
     name that goes on from it (``AuditAction.X.value``), or a longer dotted
     name ending in it. With definitions, that longer name must resolve to one
     of them (``models.Appointment.status``), never another owner's ``status``;
-    without any, owners can't be told apart, so every such name matches."""
+    without any, owners can't be told apart, so every such name matches.
+    """
     name = ref.target
     if not name:
         return False
@@ -382,7 +393,8 @@ def _symbol_matches(ref: Any, query: str, locations: frozenset[str]) -> bool:
 
 def _definition_owners(definitions: Iterable[Mapping[str, Any]]) -> list[str]:
     """Each distinct defining owner: ``Owner (file)``, or the file alone for a
-    module-level definition."""
+    module-level definition.
+    """
     owners = {(d["container"], d["file"]) for d in definitions}
     return [
         f"{container} ({file})" if container else file
@@ -400,7 +412,8 @@ def _symbol_definitions(
     for ``attr`` whose container and module fit the qualifiers as the check
     resolves them (`doc_rules.qualifiers_match`, with the report's package
     ``bindings``). A subagent, skill or command of ``agent_symbols`` is a
-    definition when its name is the whole query, as the check resolves it."""
+    definition when its name is the whole query, as the check resolves it.
+    """
     parts = query.split(".")
     if len(parts) == 1:
         rows = [s for s in symbols if s.name == query]
@@ -466,7 +479,8 @@ def doc_refs_lookup(
     (repository-relative, need not exist), ``route`` (``METHOD /path`` or
     ``/path``), ``symbol`` or ``doc`` is given; the tool validates them first.
     ``frontend_problems`` join the analysis of a lookup that needs frontend
-    definitions."""
+    definitions.
+    """
     # The report exists, so its module (and markdown-it-py) is already loaded.
     from stack_intel.doc_report import reference_message
 

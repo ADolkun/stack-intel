@@ -231,7 +231,8 @@ def test_di_reverse_detail_gives_one_full_line_per_route(server: SimpleNamespace
     text = mcp_server.di_reverse("require_user", detail=True)
     f = "backend/service_backend/api/routes/r.py"
     assert f"    GET /api/area1/items/1  →  handler_1()  [{f}:11]  (direct)" in text
-    assert "    GET /api/area0/items/0  →  handler_0()  [" in text and "(transitive)" in text
+    assert "    GET /api/area0/items/0  →  handler_0()  [" in text
+    assert "(transitive)" in text
 
 
 def test_di_reverse_limit_null_returns_every_route_and_still_compact(server: SimpleNamespace) -> None:

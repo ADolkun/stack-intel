@@ -67,7 +67,8 @@ class Capability:
     text shows their first word. ``brief``: the wording of the cards and the
     instructions. ``requires``: config tables (or ``python``), all needed.
     ``languages``: the languages a navigation row covers. ``surfaces``: where the
-    row is shown; none for a question no tool Claude Code has can answer."""
+    row is shown; none for a question no tool Claude Code has can answer.
+    """
 
     key: str
     question: str
@@ -209,8 +210,10 @@ _INSTRUCTIONS_LEAD = "Call these by exact name:"
 _INSTRUCTIONS_CAVEATS: tuple[tuple[tuple[str, ...], str], ...] = (
     (
         ("backend", "frontend", "frontend.clients"),
-        'Results list what the analysis could not prove. A "confirmed" orphan is evidence, not proof: '
-        "check a candidate with `rg` for string and non-call references.",
+        (
+            'Results list what the analysis could not prove. A "confirmed" orphan is evidence, not proof: '
+            "check a candidate with `rg` for string and non-call references."
+        ),
     ),
     ((), "Caches refresh themselves on file and config changes."),
 )
@@ -226,7 +229,8 @@ _SUBAGENT_REST = "Else: LSP (other languages, packages); names or strings: `rg`.
 def _tables(config: Config | None, python: bool | None) -> frozenset[str]:
     """The config tables rows may require (``frontend.clients`` included), and ``python`` when the repository
     has Python; None stands for a repository that has them all. ``python`` None follows ``[backend]``, for a
-    caller that has no repository to look at."""
+    caller that has no repository to look at.
+    """
     if config is None:
         return frozenset({"backend", "frontend", "frontend.clients", "docs", "python", "registries"})
     has_python = "backend" in config.tables if python is None else python
@@ -263,7 +267,8 @@ def _list(items: list[str], *, last: str = "and") -> str:
 @dataclass(frozen=True)
 class _Spelling:
     """How a text names what answers a row: ``tools`` says MCP tools or CLI
-    commands; ``prefix`` goes before MCP tools; ``brief`` shows a command's first word."""
+    commands; ``prefix`` goes before MCP tools; ``brief`` shows a command's first word.
+    """
 
     tools: AgentTools
     launcher: str
@@ -273,7 +278,8 @@ class _Spelling:
 
     def answer(self, rows: Sequence[Capability]) -> str:
         """In MCP texts a row only a command answers shows it after the launcher;
-        CLI texts and the MCP subagent card state the launcher once, in their lead line."""
+        CLI texts and the MCP subagent card state the launcher once, in their lead line.
+        """
         if self.tools == "cli":
             names = (command.split(" ", 1)[0] if self.brief else command for row in rows for command in row.commands)
             return ", ".join(f"`{name}`" for name in dict.fromkeys(names))
@@ -301,7 +307,8 @@ def _navigation(
 ) -> list[str]:
     """The navigation lines: languages that share their providers share a line.
     Each line names what stack-intel answers, then what stays with LSP; the last
-    names every other language, which is LSP's. ``parts`` keeps one of the two."""
+    names every other language, which is LSP's. ``parts`` keeps one of the two.
+    """
     brief = spelling.brief
     languages = [language for language in NAV_LANGUAGES if LANGUAGE_TABLES[language] in tables]
     rows = [row for row in CAPABILITIES if row.key.startswith("nav.") and row.surfaces]
@@ -358,7 +365,8 @@ def _lines(
 ) -> list[str]:
     """The ``question: answer`` lines of ``surface`` in registry order, the
     navigation lines (``nav`` says which parts) where the first navigation row
-    stands. ``answered_by``: only the rows an MCP tool answers, or only those only a command answers."""
+    stands. ``answered_by``: only the rows an MCP tool answers, or only those only a command answers.
+    """
     tables = _tables(config, python)
     lines: list[str] = []
     navigated = False
@@ -399,7 +407,8 @@ def _cli_lead(config: Config | None) -> list[str]:
 
 def _unlocked(config: Config | None) -> list[str]:
     """The line that gives ``init``'s launcher's unlocked fallback; none for any other launcher. A CLI text
-    adds it to the lead line, which names the launcher."""
+    adds it to the lead line, which names the launcher.
+    """
     # Imported here: the launcher module's imports lead back to this one.
     from stack_intel import launcher
 
@@ -439,7 +448,8 @@ def card_text(
     python: bool | None = None,
 ) -> str:
     """The text an agent reads from a card. The subagent card names what stack-intel
-    answers and sends everything else to LSP and `rg` in one line."""
+    answers and sends everything else to LSP and `rg` in one line.
+    """
     spelling = _spelling(config, prefix="", brief=True)
     if form == "session":
         lines = [*_cli_lead(config), *_lines(config, provides, "card", spelling, python=python), _RG_BRIEF]
@@ -463,7 +473,8 @@ def render_card(
     python: bool | None = None,
 ) -> str:
     """The file of a card form: Markdown for ``session``; for ``subagent`` the
-    JSON a ``SubagentStart`` hook prints."""
+    JSON a ``SubagentStart`` hook prints.
+    """
     text = card_text(config, form, provides, python=python)
     if form == "session":
         return text
@@ -493,7 +504,8 @@ def inputs(config: Config | None, *, python: bool | None = None) -> str:
     """What of ``config`` and the repository the routing block and the cards depend on, scheme v1 of
     ``generated_record``. Every value shows in the texts, so a change that moves one also changes them. ``launcher`` and ``tools``
     are what the config sets, None when it sets nothing, so a release that changes a default words the text
-    differently for the same inputs. A renderer that starts reading anything else needs a new scheme."""
+    differently for the same inputs. A renderer that starts reading anything else needs a new scheme.
+    """
     tables = _tables(config, python)
     routes = next(row for row in CAPABILITIES if row.key == "routes.match")
     launcher, tools = launcher_of(config), tools_of(config)
@@ -512,7 +524,8 @@ def inputs(config: Config | None, *, python: bool | None = None) -> str:
 
 def generated(config: Config | None, *, python: bool | None = None) -> Generated:
     """The ``agents`` region body and the two card files for ``config``, in a repository that has Python
-    when ``python`` says so (None: when ``config`` has ``[backend]``)."""
+    when ``python`` says so (None: when ``config`` has ``[backend]``).
+    """
     # Imported here: the launcher module's imports lead back to this one.
     from stack_intel import launcher
 

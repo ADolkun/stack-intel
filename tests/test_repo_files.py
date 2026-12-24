@@ -89,7 +89,7 @@ def test_ignored_answers_for_missing_paths(repo: Path) -> None:
 def test_a_path_starting_with_a_colon_is_a_path_not_pathspec_magic(repo: Path, path: str) -> None:
     files = list_repo_files(repo)
     assert files.ignored([path, "gone.log"]) == {"gone.log"}
-    write(repo, {".gitignore": f"build/\n*.log\n.env\n/{path.split('/')[0]}/\n/{path}\n"})
+    write(repo, {".gitignore": f"build/\n*.log\n.env\n/{path.split('/', maxsplit=1)[0]}/\n/{path}\n"})
     assert files.ignored([path, "docs/x.md"]) == {path}
 
 
@@ -131,7 +131,8 @@ def test_ignored_skips_paths_git_would_reject(repo: Path, monkeypatch: pytest.Mo
 
 def symlink_to_outside(repo: Path, name: str, target: Path) -> None:
     """``repo/name`` as a symlink to ``target``, outside the repository, like the
-    untracked ``.env`` files a git worktree links to the main checkout."""
+    untracked ``.env`` files a git worktree links to the main checkout.
+    """
     (repo / name).parent.mkdir(parents=True, exist_ok=True)
     (repo / name).unlink(missing_ok=True)
     (repo / name).symlink_to(target)
@@ -490,7 +491,8 @@ def test_a_failing_listing_raises_the_error_the_listings_one_after_another_would
 ) -> None:
     """The untracked and deleted listings run beside the tracked ones. The earlier listing of the
     old order fails slowly and the later ones at once, so raising whichever failed first would
-    raise another error. Every listing has finished when the error is raised."""
+    raise another error. Every listing has finished when the error is raised.
+    """
     add_submodule(repo, committed_repo(tmp_path / "sub", {"a.md": "a\n"}), "ext")
     real_run = subprocess.run
     finished: list[str] = []

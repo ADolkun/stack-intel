@@ -34,7 +34,8 @@ class Refused(ValueError):
 @dataclass
 class _Node:
     """A value's span in the text; for a container, its children with the offset of each one's first byte
-    (the key of an object member)."""
+    (the key of an object member).
+    """
 
     start: int
     end: int
@@ -178,7 +179,8 @@ def _with(data: object, path: Path, value: object) -> object:
 def _insert(doc: _Doc, container: _Node, key: str | None, value: object) -> str:
     """``doc``'s text with ``value`` added at the end of ``container`` (a member named ``key`` of an object,
     else an item of an array). An empty container opens onto lines of its own, unless the whole document
-    sits on one line."""
+    sits on one line.
+    """
     text = doc.text
     label = "" if key is None else f"{json.dumps(key, ensure_ascii=False)}: "
     if not container.children and (container is doc.root or "\n" in text[doc.root.start : doc.root.end]):
@@ -236,14 +238,16 @@ def _dotted(path: Path) -> str:
 
 def add(text: str, path: Path, key: str, value: object) -> str:
     """``text`` with member ``key: value`` in the object at ``path``, which is added when missing.
-    Raises ``Refused``, also when the member is there already."""
+    Raises ``Refused``, also when the member is there already.
+    """
     what = f"add {_member(key, value)} to {_dotted(path)} by hand"
     return _add_along(_load(text, what), (*path, key), value, what)
 
 
 def append(text: str, path: Path, item: object) -> str:
     """``text`` with ``item`` at the end of the array at ``path``; a missing array is added holding it.
-    Raises ``Refused``."""
+    Raises ``Refused``.
+    """
     what = f"add {json.dumps(item, ensure_ascii=False, indent=2)} to the {_dotted(path)} array by hand"
     doc = _load(text, what)
     node = doc.find(path)
@@ -258,7 +262,8 @@ def append(text: str, path: Path, item: object) -> str:
 
 def replace(text: str, path: Path, value: object) -> str:
     """``text`` with the value at ``path`` replaced by ``value``, laid out from the line it starts on.
-    Raises ``Refused``."""
+    Raises ``Refused``.
+    """
     what = f"set {_dotted(path)} to {json.dumps(value, ensure_ascii=False, indent=2)} by hand"
     doc = _load(text, what)
     node = doc.find(path)
@@ -271,7 +276,8 @@ def replace(text: str, path: Path, value: object) -> str:
 
 def remove(text: str, path: Path, key: str) -> str:
     """``text`` without member ``key`` of the object at ``path``, and without the comma and the space that
-    separated it from its neighbour. Raises ``Refused``, also when the key is not there or is repeated."""
+    separated it from its neighbour. Raises ``Refused``, also when the key is not there or is repeated.
+    """
     what = f"remove {json.dumps(key, ensure_ascii=False)} from {_dotted(path)} by hand"
     doc = _load(text, what)
     node = doc.find(path)

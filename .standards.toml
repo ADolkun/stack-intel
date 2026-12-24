@@ -9,3 +9,17 @@ reason = "The oracle replaces FastAPI's methods on purpose, to record an app's r
 rules = ["implicit-any-lambda"]
 paths = ["tests/**"]
 reason = "A lambda's parameter cannot be annotated, and pytest.param and a module loaded by path give it no type."
+
+[[off]]
+rules = ["D205", "D401", "FURB157", "PLR2004", "SIM905"]
+reason = "Dropped from the rules: none is about what the code does, and most need work by hand."
+
+[[off]]
+rules = ["S101"]
+paths = ["src/**"]
+reason = "An assert in the package states what the type checker cannot see."
+
+[[off]]
+rules = ["ANN401", "PLC0415"]
+paths = ["tests/**"]
+reason = "Dropped for tests: a fixture's value is often anything, and a test imports where it uses."

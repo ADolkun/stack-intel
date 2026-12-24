@@ -50,7 +50,8 @@ def problem_kinds(rows: Any) -> str:
 
 def calls_by_kind(frontend_calls: Sequence[Mapping[str, Any]]) -> Counter[str]:
     """Distinct non-test calls per kind. ``frontend_calls`` has one row per URL
-    variant, so counting rows would not add up to ``summary.frontend_calls``."""
+    variant, so counting rows would not add up to ``summary.frontend_calls``.
+    """
     kinds = {(c["file"], c["line"], c["column"]): c["kind"] for c in frontend_calls if not c["is_test"]}
     return Counter(kinds.values())
 
@@ -173,8 +174,10 @@ def frontend_facts_section(runtime: AnalysisRuntime) -> Rows:
         ("Walk problems", len(walk)),
         (
             "Facts helper, cold",
-            f"{elapsed} (typescript {toolchain.typescript_version}, "
-            f"{toolchain.runtime_kind} {toolchain.runtime_version})",
+            (
+                f"{elapsed} (typescript {toolchain.typescript_version}, "
+                f"{toolchain.runtime_kind} {toolchain.runtime_version})"
+            ),
         ),
     ]
 

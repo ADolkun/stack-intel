@@ -103,7 +103,8 @@ class Decorator:
 @dataclass(frozen=True)
 class Param:
     """A ``def`` parameter. A ``__x`` name before any other (after ``self`` or ``cls``) is positional-only,
-    as PEP 484 spells it without ``/``."""
+    as PEP 484 spells it without ``/``.
+    """
 
     name: str
     kind: ParamKind
@@ -139,7 +140,8 @@ class Function:
 @dataclass(frozen=True)
 class Property:
     """``returns`` is the getter's annotation; ``settable`` means a ``.setter`` (or ``property(fget, fset)``).
-    ``decorators`` are the getter's, ``@property`` included, so one stacked on another (``@classmethod``) shows."""
+    ``decorators`` are the getter's, ``@property`` included, so one stacked on another (``@classmethod``) shows.
+    """
 
     returns: str | None
     settable: bool
@@ -157,7 +159,8 @@ class Inferred:
 class Attribute:
     """An annotated or assigned attribute. ``annotation`` is the declared type without its ``ClassVar`` or
     ``Final`` wrapper (None when there is none or it is bare); ``inferred`` holds one entry per assignment.
-    ``instance`` marks a name only methods assign (``self.x = …``), never the class body."""
+    ``instance`` marks a name only methods assign (``self.x = …``), never the class body.
+    """
 
     annotation: str | None
     classvar: bool
@@ -210,7 +213,8 @@ class ClassShape:
 @dataclass(frozen=True)
 class FileShapes:
     """``functions`` are the module-level ``def``s by name, each as a method would bind it (a class body's
-    ``name = function`` makes one), the last ``def`` of a name deciding."""
+    ``name = function`` makes one), the last ``def`` of a name deciding.
+    """
 
     classes: tuple[ClassShape, ...]
     functions: dict[str, Function]
@@ -517,7 +521,8 @@ def _infer(value: ast.expr | None, params: dict[str, ast.arg]) -> Inferred | Non
 
 class _ClassMembers:
     """The members of one class, from the same walk as ``py_index`` (class-scope statements through their
-    control flow, then what methods assign on their first parameter)."""
+    control flow, then what methods assign on their first parameter).
+    """
 
     def __init__(self, module: _Module, node: ast.ClassDef) -> None:
         self.module = module
@@ -575,7 +580,8 @@ class _ClassMembers:
 
     def function_member(self, name: str, defs: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> Member:
         """The last ``def`` decides: a property getter or accessor (with the run of them it ends) is a property,
-        anything else a method, with the ``@overload``s since the last property ``def``."""
+        anything else a method, with the ``@overload``s since the last property ``def``.
+        """
         resolved = {id(d): [self.module.resolve(raw) for raw in d.decorator_list] for d in defs}
 
         def getter(d: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -647,7 +653,8 @@ class _ClassMembers:
 
     def read_instance_stores(self, names: set[str]) -> None:
         """What each method assigns on its first parameter, for the names ``py_index`` found there.
-        A store other than ``receiver.x = v`` or ``receiver.x: T = v`` infers nothing (``other``)."""
+        A store other than ``receiver.x = v`` or ``receiver.x: T = v`` infers nothing (``other``).
+        """
         for method in self.node.body:
             if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue

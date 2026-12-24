@@ -1,6 +1,7 @@
 """Strings that name a route outside the frontend's calls (a deployment file, a
 template, `url_for`), and the findings that keep the backend-only list from
-being confirmed, through the real analyzers behind `route_unmatched`."""
+being confirmed, through the real analyzers behind `route_unmatched`.
+"""
 
 from __future__ import annotations
 
@@ -174,7 +175,8 @@ def test_a_call_s_url_is_no_prefix_evidence_but_a_link_is(repo: Path) -> None:
 
 def test_a_call_with_a_fitting_method_keeps_its_prefix_as_evidence(repo: Path) -> None:
     """Matching reports `/budgets/{budget_id}` only, though the hole may hold
-    `copy-month`: the call's own prefix is the route's evidence."""
+    `copy-month`: the call's own prefix is the route's evidence.
+    """
     main = MAIN_PY + (
         '\n\n@app.post("/api/budgets/copy-month")\ndef copy_month():\n    return None\n'
         '\n\n@app.post("/api/budgets/{budget_id}")\ndef update_budget(budget_id: int):\n    return None\n'

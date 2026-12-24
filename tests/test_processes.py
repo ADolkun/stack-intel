@@ -43,7 +43,8 @@ def test_the_state_linux_reports_decides(tmp_path: Path, stat: str, runs: bool) 
 def test_a_process_reaped_between_the_signal_and_the_read_is_gone(tmp_path: Path) -> None:
     """The signal still found the dead process, and its entry was gone a
     moment later: the first process had collected it in between. Taken for a
-    running process, that failed a test whose compilers were all dead."""
+    running process, that failed a test whose compilers were all dead.
+    """
     assert alive(os.getpid(), _procfs(tmp_path, None)) is False
 
 

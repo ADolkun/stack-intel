@@ -118,7 +118,8 @@ def test_the_app_beside_its_routers_is_analyzed_with_include_prefixes_and_depend
 def test_only_the_configured_app_serves_routes(tmp_path: Path) -> None:
     built = model(tmp_path, FILES)
     served = {path for _, path, _, _ in routes(built)}
-    assert "/test-only" not in served and "/mock" not in served
+    assert "/test-only" not in served
+    assert "/mock" not in served
     # Test files are not read; scripts/ has no __init__.py, so nothing in it is loaded.
     assert built.unmounted_routes == ()
     assert sorted(built.sources.modules) == ["dependencies", "main", "routers", "routers.items"]
@@ -165,13 +166,15 @@ def test_a_module_named_like_the_standard_library_is_not_the_backend(tmp_path: P
     ((kind, message),) = unresolved(built)
     assert kind == "unresolved_include"
     assert "queue.py shadows the standard library module queue; rename it" in message
-    assert "queue" not in built.sources.modules and built.sources.in_package("queue")
+    assert "queue" not in built.sources.modules
+    assert built.sources.in_package("queue")
 
 
 def test_a_directory_named_like_the_standard_library_without_init_is_the_standard_library(tmp_path: Path) -> None:
     """Python takes a regular package over a namespace portion, so ``email/`` here is never imported."""
     built = model(tmp_path, {**FILES, "email/items.py": ITEMS})
-    assert not built.sources.in_package("email") and built.sources.unseen_reason("email.items") is None
+    assert not built.sources.in_package("email")
+    assert built.sources.unseen_reason("email.items") is None
     assert built.limitations == ()
 
 
@@ -180,7 +183,8 @@ def test_a_test_named_module_inside_a_package_has_the_test_reason(tmp_path: Path
     sources = PySources(tmp_path, None, tmp_path).load()
     assert sources.unseen_reason("routers.ab_test") == TEST_REASON
     assert sources.unseen_reason("routers.ab_test.router") == TEST_REASON
-    assert sources.unseen_reason("routers") is None and sources.unseen_reason("routers.missing") is None
+    assert sources.unseen_reason("routers") is None
+    assert sources.unseen_reason("routers.missing") is None
 
 
 def test_a_relative_import_from_a_top_level_module_climbs_above_the_package(tmp_path: Path) -> None:
@@ -240,18 +244,25 @@ def test_flat_tops_sorts_the_top_level_names() -> None:
         "test_main": TEST_REASON,
         "tests": TEST_REASON,
     }
-    assert tops.loads(("main.py",)) and tops.loads(("routers", "items.py"))
-    assert not tops.loads(("both.py",)) and tops.loads(("both", "__init__.py"))
-    assert not tops.loads(("api", "v1", "users.py")) and not tops.loads(("json.py",))
-    assert not tops.loads(("routers", "items_test.py")) and not tops.loads(("conftest.py",))
+    assert tops.loads(("main.py",))
+    assert tops.loads(("routers", "items.py"))
+    assert not tops.loads(("both.py",))
+    assert tops.loads(("both", "__init__.py"))
+    assert not tops.loads(("api", "v1", "users.py"))
+    assert not tops.loads(("json.py",))
+    assert not tops.loads(("routers", "items_test.py"))
+    assert not tops.loads(("conftest.py",))
 
 
 def test_in_package_with_a_package_is_unchanged(tmp_path: Path) -> None:
     write(tmp_path, {"pkg/__init__.py": "", "pkg/main.py": "", "other.py": ""})
     sources = PySources(tmp_path, "pkg", tmp_path).load()
-    assert sources.in_package("pkg") and sources.in_package("pkg.anything")
-    assert not sources.in_package("other") and not sources.in_package("pkgx")
-    assert sources.unseen_reason("pkg.main") is None and sources.unseen_reason("other") is None
+    assert sources.in_package("pkg")
+    assert sources.in_package("pkg.anything")
+    assert not sources.in_package("other")
+    assert not sources.in_package("pkgx")
+    assert sources.unseen_reason("pkg.main") is None
+    assert sources.unseen_reason("other") is None
     assert sorted(sources.modules) == ["pkg", "pkg.main"]
 
 
@@ -259,9 +270,13 @@ def test_in_package_without_a_package_names_what_the_import_root_holds(tmp_path:
     write(tmp_path, {"main.py": "", "routers/__init__.py": "", "api/v1/users.py": "", "docs/conf.txt": ""})
     sources = PySources(tmp_path, None, tmp_path).load()
     assert sorted(sources.modules) == ["main", "routers"]
-    assert sources.in_package("main") and sources.in_package("routers.missing") and sources.in_package("api.v1")
-    assert not sources.in_package("fastapi") and not sources.in_package("docs")
-    assert sources.unseen_reason("api.v1.users") == NAMESPACE_REASON and sources.unseen_reason("routers") is None
+    assert sources.in_package("main")
+    assert sources.in_package("routers.missing")
+    assert sources.in_package("api.v1")
+    assert not sources.in_package("fastapi")
+    assert not sources.in_package("docs")
+    assert sources.unseen_reason("api.v1.users") == NAMESPACE_REASON
+    assert sources.unseen_reason("routers") is None
 
 
 # ── The config ────────────────────────────────────────────────────────────
@@ -353,8 +368,10 @@ def test_a_test_client_beside_the_app_leaves_route_checks_on(repo: Path, capsys:
     capsys.readouterr()
     assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
     out = capsys.readouterr().out
-    assert "GET /nope" in out and "POST /health" in out
-    assert "unimported_router_change" not in out and "opaque_router_call" not in out
+    assert "GET /nope" in out
+    assert "POST /health" in out
+    assert "unimported_router_change" not in out
+    assert "opaque_router_call" not in out
 
 
 SIDE_ROUTE = """\
@@ -689,9 +706,11 @@ def test_the_oracle_is_started_with_flat_for_a_backend_without_package(tmp_path:
     write(tmp_path, {".stack-intel/config.toml": CONFIG})
     backend = load_config(tmp_path).require_backend()
     arguments = runtime_check.oracle_arguments(tmp_path, backend, [], None)
-    assert "--flat" in arguments and "--package" not in arguments
+    assert "--flat" in arguments
+    assert "--package" not in arguments
     packaged = runtime_check.oracle_arguments(tmp_path, dataclasses.replace(backend, package="app"), [], None)
-    assert "--flat" not in packaged and packaged[packaged.index("--package") + 1] == "app"
+    assert "--flat" not in packaged
+    assert packaged[packaged.index("--package") + 1] == "app"
 
 
 @pytest.mark.parametrize("mode", [["--flat"], ["--routes-only"]])

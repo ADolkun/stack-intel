@@ -40,7 +40,7 @@ OTHER_RELEASE = "generated text from another stack-intel release; the repository
 
 def digest(inputs: str, text: str) -> str:
     """The entry of ``text`` (already normalised) generated from ``inputs``."""
-    data = "\0".join((SCHEME, inputs, text)).encode()
+    data = f"{SCHEME}\x00{inputs}\x00{text}".encode()
     return f"{SCHEME}:{hashlib.sha256(data).hexdigest()[:16]}"
 
 
@@ -54,7 +54,8 @@ def region_key(path: str, kind: str) -> str:
 
 def read(root: Path, visible: Collection[str]) -> dict[str, str]:
     """The entries of the record at ``root``; none when git does not see it (``visible``: ``RepoFiles.files``),
-    or it is missing or cannot be read, so every text that differs from this release's is stale."""
+    or it is missing or cannot be read, so every text that differs from this release's is stale.
+    """
     if RECORD_REL not in visible:
         return {}
     try:

@@ -1,5 +1,6 @@
 """Markdown facts (``markdown_facts``): exact lines, extraction, GitHub slugs and
-failures reported as diagnostics."""
+failures reported as diagnostics.
+"""
 
 from __future__ import annotations
 

@@ -1,6 +1,7 @@
 """Acceptance on a Bun-only project: every command and MCP tool answers on a
 repository whose frontend Bun runs, with no node and no npm on PATH, and
-answers what it answers under Node.js (`bun_shape`, `bun_env`)."""
+answers what it answers under Node.js (`bun_shape`, `bun_env`).
+"""
 
 from __future__ import annotations
 
@@ -148,7 +149,8 @@ def shape(tmp_path_factory: pytest.TempPathFactory) -> Shape:
 
 
 def test_the_run_has_bun_and_neither_node_nor_npm(shape: Shape) -> None:
-    assert shape.bun.on_path["node"] is None and shape.bun.on_path["npm"] is None
+    assert shape.bun.on_path["node"] is None
+    assert shape.bun.on_path["npm"] is None
     assert shape.bun.on_path["bun"] is not None
 
 
@@ -165,9 +167,11 @@ def test_setup_installs_typescript_with_bun(shape: Shape) -> None:
 def test_status_reports_bun_as_the_runtime_and_the_installer(shape: Shape) -> None:
     toolchain = shape.bun.tool("status")["toolchain"]
     assert (toolchain["state"], toolchain["problem"], toolchain["helper_failures"]) == ("ok", None, {})
-    assert toolchain["runtime"]["kind"] == "bun" and toolchain["runtime"]["source"] == "path"
+    assert toolchain["runtime"]["kind"] == "bun"
+    assert toolchain["runtime"]["source"] == "path"
     assert Path(toolchain["runtime"]["path"]).name == "bun"
-    assert toolchain["typescript"]["installer"] == "bun" and toolchain["typescript"]["source"] == "helper"
+    assert toolchain["typescript"]["installer"] == "bun"
+    assert toolchain["typescript"]["source"] == "helper"
 
 
 def test_every_command_succeeds(shape: Shape) -> None:
@@ -193,7 +197,8 @@ def test_verify_passes_with_both_oracles_run_by_bun(shape: Shape) -> None:
     verdicts = {line.split()[1]: line.split()[0] for line in lines[:-1]}
     assert verdicts.pop("library-capture") == "SKIPPED"
     assert len(verdicts) == 15 and set(verdicts.values()) == {"PASS"}, lines
-    assert "jsx-oracle" in verdicts and "declaration-oracle" in verdicts
+    assert "jsx-oracle" in verdicts
+    assert "declaration-oracle" in verdicts
 
 
 def test_the_routes_match_through_both_clients(shape: Shape) -> None:
@@ -262,16 +267,20 @@ def test_the_repository_s_traps_stay_shut(shape: Shape) -> None:
     """The repository has a ``bunfig.toml`` preload, ``.env`` files, a
     ``tsconfig.json`` that maps every script to one of its own, and a file of
     its own under each name a script could ask for. None of its code ran, and
-    nothing of it shows in what a command or a tool answers."""
-    assert (shape.repo / "bunfig.toml").is_file() and (shape.repo / "web" / "bunfig.toml").is_file()
+    nothing of it shows in what a command or a tool answers.
+    """
+    assert (shape.repo / "bunfig.toml").is_file()
+    assert (shape.repo / "web" / "bunfig.toml").is_file()
     assert "hijack.cjs" in (shape.repo / "tsconfig.json").read_text()
     for directory in (shape.repo, shape.repo / "web"):
         assert "imported.cjs" in (directory / "package.json").read_text()
         assert (directory / "node_modules" / "typescript" / "index.js").is_file()
         assert (bin_directory(directory) / "bun").is_file()
     text = shape.bun.text()
-    assert TRAP_MARKER not in text and "from-dotenv" not in text
-    assert sprung(shape.repo) == [] and sprung(shape.repo / "web") == []
+    assert TRAP_MARKER not in text
+    assert "from-dotenv" not in text
+    assert sprung(shape.repo) == []
+    assert sprung(shape.repo / "web") == []
 
 
 def _without_timings(value: Any) -> Any:
@@ -306,6 +315,7 @@ def _comparable(run: Run) -> dict[str, Any]:
 def test_every_answer_equals_the_one_under_node(shape: Shape) -> None:
     if shape.node is None:
         pytest.skip("no Node.js on this machine to compare with")
-    assert shape.node.on_path["bun"] is None and shape.node.on_path["node"] is not None
+    assert shape.node.on_path["bun"] is None
+    assert shape.node.on_path["node"] is not None
     assert shape.node.tool("status")["toolchain"]["runtime"]["kind"] == "node"
     assert _comparable(shape.bun) == _comparable(shape.node)

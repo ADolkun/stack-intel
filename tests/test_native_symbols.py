@@ -1,5 +1,6 @@
 """Rust and Go read without a compiler (``native_symbols``): the lexers, the words they leave,
-the definitions, and what says code the repository does not hold may define names."""
+the definitions, and what says code the repository does not hold may define names.
+"""
 
 from __future__ import annotations
 

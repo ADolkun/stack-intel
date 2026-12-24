@@ -10,7 +10,8 @@ SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "audit-verdicts.py
 
 def _load():
     spec = importlib.util.spec_from_file_location("audit_verdicts", SCRIPT)
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -162,7 +163,7 @@ def _run(exit=0, complete=True, diagnostics=(), counts=None):
 
 
 ENTRY = audit.CorpusEntry("https://github.com/o/r", "abc", "o-r")
-SIDES = [audit.Side("base", "main", Path("."), sha="1"), audit.Side("head", "topic", Path("."), sha="2")]
+SIDES = [audit.Side("base", "main", Path(), sha="1"), audit.Side("head", "topic", Path(), sha="2")]
 SAME = {("a.md", 1, "path", "x", 0): audit.Verdict("ok", False)}
 
 
@@ -172,8 +173,11 @@ def test_report_exit_status_and_listing():
 
     clean = audit.RepoResult(ENTRY, "abc", runs=runs, verdicts={"base": SAME, "head": SAME})
     payload, text, status = audit.report([clean], SIDES, 1.0)
-    assert status == 0 and payload["reference_count"] == 1 and payload["transitions"] == []
-    assert payload["incomplete_runs"] == [] and "incomplete runs" not in text
+    assert status == 0
+    assert payload["reference_count"] == 1
+    assert payload["transitions"] == []
+    assert payload["incomplete_runs"] == []
+    assert "incomplete runs" not in text
 
     broken = audit.RepoResult(ENTRY, "abc", runs=runs, verdicts={"base": SAME, "head": worse})
     payload, text, status = audit.report([broken], SIDES, 1.0)
@@ -191,7 +195,8 @@ def test_an_incomplete_head_run_is_toward_a_finding():
     result = audit.RepoResult(ENTRY, "abc", runs=runs, verdicts={"base": SAME, "head": SAME})
     payload, text, status = audit.report([result], SIDES, 1.0)
     assert status == 1
-    assert payload["toward_finding"] == 0 and payload["runs_toward_finding"] == ["o-r"]
+    assert payload["toward_finding"] == 0
+    assert payload["runs_toward_finding"] == ["o-r"]
     assert payload["incomplete_runs"] == [{"name": "o-r", "side": "head", "exit": 2, "diagnostics": [diagnostic]}]
     assert "toward a finding: 1\n  o-r@abc  doc-check exited 0 -> 2, head incomplete\n" in text
     assert "    docs/a.md:3: could not decode" in text
@@ -241,7 +246,8 @@ def test_a_crash_checking_a_repository_is_its_error(monkeypatch, tmp_path):
 
     monkeypatch.setattr(audit, "prepare_clone", crash)
     result = audit.audit_repo(ENTRY, SIDES, tmp_path, tmp_path / "config.toml")
-    assert result.error is not None and "KeyError: 'boom'" in result.error
+    assert result.error is not None
+    assert "KeyError: 'boom'" in result.error
     assert audit.report([result], SIDES, 1.0)[2] == 2
 
 
@@ -254,7 +260,8 @@ def test_a_crash_of_the_audit_exits_2_with_the_traceback(monkeypatch, tmp_path, 
     monkeypatch.setattr(audit, "prepare_side", crash)
     assert audit.main(["--base", "a", "--head", "b", "--corpus", str(corpus), "--work", str(tmp_path / "w")]) == 2
     err = capsys.readouterr().err
-    assert "Traceback" in err and "RuntimeError: boom" in err
+    assert "Traceback" in err
+    assert "RuntimeError: boom" in err
 
 
 def _clone_with_a_dirty_checkout(tmp_path, monkeypatch):

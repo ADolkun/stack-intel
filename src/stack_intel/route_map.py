@@ -146,7 +146,8 @@ class Wrapper:
     """A top-level function the helper proves passes its URL parameter on to a known client unchanged, as the
     ``call`` client it would be, or a method of a top-level class (``export`` is the class, ``member`` the method),
     as the ``method`` client it would be; ``via`` names the clients it goes through, innermost last, and
-    ``endpoint_calls`` counts its non-test calls that are not a forward inside another wrapper."""
+    ``endpoint_calls`` counts its non-test calls that are not a forward inside another wrapper.
+    """
 
     module: str
     export: str
@@ -163,7 +164,8 @@ class Wrapper:
 @dataclass(frozen=True)
 class MethodEntry:
     """The keys of a ``method`` client entry that name a refused method, short of the ``base_path`` that the
-    ``field`` it builds its URLs from holds."""
+    ``field`` it builds its URLs from holds.
+    """
 
     export: str
     member: str
@@ -177,7 +179,8 @@ class MethodEntry:
 class RefusedWrapper:
     """A function that passes a parameter on to a known client, but not in a way init proves. ``hand``: a
     hand-written client entry can still name it. ``entry``: that entry but for its ``base_path``. ``replaced``: it
-    replaces the global ``fetch`` and does not send what its caller gave."""
+    replaces the global ``fetch`` and does not send what its caller gave.
+    """
 
     file: str
     line: int
@@ -191,7 +194,8 @@ class RefusedWrapper:
 @dataclass(frozen=True)
 class FrontendScan:
     """The helper's ``routes`` response, with paths made repo-relative and every
-    helper problem converted to a registered diagnostic or limitation."""
+    helper problem converted to a registered diagnostic or limitation.
+    """
 
     calls: list[dict]  # RoutesCallJson with `file` repo-relative
     problems: list[Problem]
@@ -214,7 +218,8 @@ class ConfigReads:
     """What the helper's config reader read: each file with the SHA-256 of the
     bytes it got (None when it could not read it), and each existence probe
     (``kind`` "file" or "directory") with its answer. Other answers to the same
-    reads would give other compiler options."""
+    reads would give other compiler options.
+    """
 
     files: tuple[tuple[Path, str | None], ...]
     probes: tuple[tuple[Path, str, bool], ...]
@@ -272,7 +277,8 @@ def declared_packages(repo_root: Path, frontend_root: str, visible: Collection[s
     """The registry packages an import may name, whatever is installed: the dependencies that a ``package.json``
     between the frontend root and the repository root declares, less the workspace and local ones (``workspace:``,
     ``file:``, ``link:``, ``portal:``) and the name of any ``package.json`` of the repository, which CI would have
-    no install to link."""
+    no install to link.
+    """
     manifests: dict[str, dict] = {}
     for rel in package_manifests(visible):
         try:
@@ -719,7 +725,8 @@ def build_routes(model: BackendModel | CapturedApp, scan: FrontendScan | Fronten
 def build_backend_model(repo_root: Path, backend: BackendConfig) -> BackendModel | CapturedApp:
     """The live backend model for the configured app, from the git-visible
     files, or with ``source = "capture"`` the captured route table. Raises
-    ``RepoFilesError`` when git cannot list them."""
+    ``RepoFilesError`` when git cannot list them.
+    """
     from stack_intel import router_graph  # deferred: the CLI is the only caller that builds its own model
 
     if backend.source == "capture":
@@ -760,7 +767,7 @@ def compute_routes(
     if any(d["kind"] == "frontend_unavailable" for d in result["diagnostics"]):
         return result
     visible = list_repo_files(repo_root).files
-    return cast(RoutesResult, route_strings.name_orphans(result, repo_root, config, visible).result)
+    return cast("RoutesResult", route_strings.name_orphans(result, repo_root, config, visible).result)
 
 
 # ── Text output ──────────────────────────────────────────────────────────
@@ -774,7 +781,8 @@ def _fmt_front(side: MatchFrontendSide) -> str:
 
 def without_frontend(result: RoutesResult) -> dict[str, Any]:
     """``result`` with the orphan lists and the counts that need the frontend set to null: a result whose
-    frontend was not analyzed has every route unmatched, which says nothing about its callers."""
+    frontend was not analyzed has every route unmatched, which says nothing about its callers.
+    """
     summary = {**result["summary"], **dict.fromkeys(queries.FRONTEND_SUMMARY_KEYS)}
     orphans = dict.fromkeys(("backend_only", "backend_only_string_referenced", "frontend_only"))
     return {**result, **orphans, "summary": summary}

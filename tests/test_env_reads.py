@@ -1,6 +1,7 @@
 """What the ``env`` reader does with every shape of reference to an environment source: a literal
 read gives a name, a write and a child process's environment give nothing, and anything else is
-``unseen`` with its line, so a table is never presented as complete while a read is missing."""
+``unseen`` with its line, so a table is never presented as complete while a read is missing.
+"""
 
 from __future__ import annotations
 
@@ -136,7 +137,8 @@ def test_an_unseen_python_use_names_its_line() -> None:
 
 def test_a_python_file_with_a_literal_and_a_dynamic_read_gives_the_name_and_flags_the_rest() -> None:
     found = read("a.py", 'import os\nos.getenv("A")\nos.getenv(k)\n')
-    assert found.names == {"A"} and [line for line, _ in found.unseen] == [3]
+    assert found.names == {"A"}
+    assert [line for line, _ in found.unseen] == [3]
 
 
 def test_a_python_file_without_an_environment_word_is_never_parsed() -> None:
@@ -145,7 +147,9 @@ def test_a_python_file_without_an_environment_word_is_never_parsed() -> None:
 
 def test_a_python_file_that_is_not_utf8_is_unseen_not_a_crash() -> None:
     found = env_reads("a.py", b"# -*- coding: utf-8 -*-\nimport os\nos.getenv('A')\nx = '\xe9'\n")
-    assert found.names == frozenset() and found.unseen and "could not be parsed" in found.unseen[0][1]
+    assert found.names == frozenset()
+    assert found.unseen
+    assert "could not be parsed" in found.unseen[0][1]
 
 
 def test_a_shadowed_os_is_not_the_environment() -> None:
@@ -342,7 +346,8 @@ def test_a_dynamic_read_in_an_embedded_script_is_unseen_at_its_line_in_the_file(
 )
 def test_a_go_or_rust_read_blocks_the_table(rel: str, source: str) -> None:
     found = read(rel, source)
-    assert found.names == frozenset() and [line for line, _ in found.unseen] == [2 if rel.endswith("go") else 1]
+    assert found.names == frozenset()
+    assert [line for line, _ in found.unseen] == [2 if rel.endswith("go") else 1]
     assert "Go and Rust reads are not read yet" in found.unseen[0][1]
 
 
@@ -365,7 +370,8 @@ def test_go_and_rust_without_a_read_are_fine() -> None:
 )
 def test_a_go_or_rust_environment_library_blocks_the_table(rel: str, source: str, line: int) -> None:
     found = read(rel, source)
-    assert [at for at, _ in found.unseen] == [line] and "environment library" in found.unseen[0][1]
+    assert [at for at, _ in found.unseen] == [line]
+    assert "environment library" in found.unseen[0][1]
 
 
 def test_a_go_import_of_another_package_is_fine() -> None:

@@ -27,7 +27,8 @@ def doc_check_lines(result: doc_queries.DocCheck) -> tuple[list[str], list[str]]
     """(finding lines, note lines). A finding line is ``path:line: message``,
     `printable`; the notes are the incomplete banner with every diagnostic,
     then the limitations banner with every limitation. The CLI prints the two
-    apart, so its standard output holds only findings."""
+    apart, so its standard output holds only findings.
+    """
     findings = [printable(_finding_line(f)) for f in result.findings]
     notes: list[str] = []
     if not result.complete:
@@ -42,7 +43,8 @@ def doc_check_lines(result: doc_queries.DocCheck) -> tuple[list[str], list[str]]
 
 def doc_check(result: doc_queries.DocCheck) -> Body:
     """The ``--json`` reply. Its text is only the finding lines: `envelope`
-    adds the banners, and the CLI's text output comes from `doc_check_lines`."""
+    adds the banners, and the CLI's text output comes from `doc_check_lines`.
+    """
     payload = {
         "findings": [
             {
@@ -137,15 +139,18 @@ _OWNERS_SHOWN = 5
 
 def _ambiguity_note(result: doc_queries.DocRefs) -> list[str]:
     """One line naming the owners a symbol query's definitions span, since
-    its mentions may then be of different symbols."""
+    its mentions may then be of different symbols.
+    """
     if not result.ambiguous or not result.owners:
         return []
     shown = ", ".join(result.owners[:_OWNERS_SHOWN])
     rest = len(result.owners) - _OWNERS_SHOWN
     more = f" and {rest} more" if rest > 0 else ""
     return [
-        f"Ambiguous: {result.value} is defined in {len(result.owners)} places ({shown}{more}), "
-        "so these mentions may name different symbols.",
+        (
+            f"Ambiguous: {result.value} is defined in {len(result.owners)} places ({shown}{more}), "
+            "so these mentions may name different symbols."
+        ),
         "",
     ]
 
@@ -163,7 +168,9 @@ def _doc_refs_mentions(result: doc_queries.DocRefs, budget: int | None) -> list[
 
 
 def _doc_refs_doc(result: doc_queries.DocRefs, budget: int | None) -> list[str]:
-    assert result.links is not None and result.references is not None and result.inbound is not None
+    assert result.links is not None
+    assert result.references is not None
+    assert result.inbound is not None
     if result.in_scope:
         lines = [f"{result.value}: checks {', '.join(result.checks or []) or '(none)'}"]
     else:
@@ -185,7 +192,8 @@ def _doc_refs_doc(result: doc_queries.DocRefs, budget: int | None) -> list[str]:
 
 def doc_refs(result: doc_queries.DocRefs, *, budget: int | None = None) -> Body:
     """Every reply has the same keys whatever the query kind; a list the kind
-    does not use is null, with its count and omitted."""
+    does not use is null, with its count and omitted.
+    """
     if result.kind == "doc":
         lines = _doc_refs_doc(result, budget)
     else:

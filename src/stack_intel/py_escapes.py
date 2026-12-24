@@ -136,7 +136,8 @@ class Names:
     ``("value", expr)`` for ``name = expr``, or ``("other",)``. Deciding from
     every binding in every scope over-approximates which object a use is, so a
     name confirmed to be a builtin, a function, or FastAPI's is one in every
-    scope."""
+    scope.
+    """
 
     bindings: Mapping[str, tuple[tuple, ...]]
     star: bool  # a star import may bind any name
@@ -258,7 +259,8 @@ def _router_name(name: str, names: Names) -> bool:
 
 def is_fastapi_call(call: ast.Call, names: Names) -> bool:
     """A route, include, router or app call confirmed to be FastAPI's: the class
-    by import, or a method on a name bound only to a new router or app."""
+    by import, or a method on a name bound only to a new router or app.
+    """
     func = call.func
     if fastapi_class(func, names):
         return True
@@ -275,7 +277,8 @@ def is_fastapi_call(call: ast.Call, names: Names) -> bool:
 
 def _module_name_uses(tree: ast.Module) -> Iterator[tuple[ast.Name, bool]]:
     """``(name load, inside a function body)`` for each use of a module-level
-    name: a name a function binds locally is not one."""
+    name: a name a function binds locally is not one.
+    """
     todo: list[tuple[ast.AST, frozenset[str], bool]] = [(tree, frozenset(), False)]
     while todo:
         node, shadowed, deferred = todo.pop()
@@ -291,7 +294,8 @@ def _function_parts(
     node: FunctionNode, shadowed: frozenset[str], deferred: bool
 ) -> list[tuple[ast.AST, frozenset[str], bool]]:
     """Decorators and defaults run where the ``def`` is; the body later, with
-    the function's own names hiding the module's."""
+    the function's own names hiding the module's.
+    """
     args = node.args
     local = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
     local.update(a.arg for a in (args.vararg, args.kwarg) if a is not None)
@@ -311,7 +315,8 @@ def _function_parts(
 
 def _binds(node: ast.AST, local: set[str]) -> bool:
     """Add the names ``node`` binds in the function's scope to ``local``; False
-    when its children are in a scope of their own."""
+    when its children are in a scope of their own.
+    """
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         local.add(node.name)  # a nested scope's own names are not this function's
         return False
@@ -349,7 +354,8 @@ def reads_only(node: ast.AST, parents: dict[int, ast.AST]) -> bool:
     """Whether the value ``node`` evaluates to is only read where it is used,
     judged within the tree ``parents`` maps: followed up through attribute
     loads, element loads, ``or``/``and`` and calls whose result shares its
-    elements."""
+    elements.
+    """
     cached = _CONTEXTS.get(id(parents))
     if cached is None or cached[0] is not parents:
         root = node
@@ -373,7 +379,8 @@ def _reads_only(node: ast.AST, ctx: _Context) -> bool:
 
 def _use(node: ast.AST, parent: ast.AST | None, ctx: _Context) -> bool | ast.AST:
     """True when ``parent`` only reads ``node``, False when it may change it or
-    hand it on, or the node whose use decides it."""
+    hand it on, or the node whose use decides it.
+    """
     if parent is None or isinstance(parent, _READING_PARENTS):
         return True
     rule = _USE_RULES.get(type(parent))
@@ -461,7 +468,8 @@ _USE_RULES: dict[type, Callable[[Any, Any, _Context], bool | ast.AST]] = {
 def mutable_value(value: ast.AST | None) -> bool:
     """Whether a binding's value may be a container changed in place: anything
     but a constant, an f-string, a tuple display, a ``tuple(...)`` or
-    ``frozenset(...)`` copy, or another name (followed to its own binding)."""
+    ``frozenset(...)`` copy, or another name (followed to its own binding).
+    """
     if value is None or isinstance(value, (ast.Constant, ast.JoinedStr, ast.Tuple, ast.Name, ast.Attribute)):
         return False
     if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):

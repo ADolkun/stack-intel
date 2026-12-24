@@ -1,5 +1,6 @@
 """Raw-text string evidence for backend routes (`route_strings`): each way a
-string may name a route, and the strings that must not count."""
+string may name a route, and the strings that must not count.
+"""
 
 from __future__ import annotations
 

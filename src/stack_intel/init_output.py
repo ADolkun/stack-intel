@@ -78,7 +78,8 @@ def wrap(text: str, first: str, indent: int) -> list[str]:
 
 def item_lines(item: Item, indent: int, first: str) -> list[str]:
     """The text after ``first`` and wrapped at ``indent``, the block 2 columns deeper and unwrapped, then the
-    ``after`` sentence at ``indent``."""
+    ``after`` sentence at ``indent``.
+    """
     lines = wrap(item.text, first, indent)
     lines += [f"{'':<{indent + 2}}{printable(line)}".rstrip() for line in item.block]
     if item.after:
@@ -88,7 +89,8 @@ def item_lines(item: Item, indent: int, first: str) -> list[str]:
 
 def labelled(entries: Sequence[tuple[str, Item]], indent: int = 2, cap: int = LABEL_CAP) -> list[str]:
     """Each ``(label, item)``: the item beside its label, in a column as wide as the longest label of at most
-    ``cap`` columns. A longer label stands alone and its item starts on the next line, 2 columns deeper."""
+    ``cap`` columns. A longer label stands alone and its item starts on the next line, 2 columns deeper.
+    """
     shown = [(printable(label), item) for label, item in entries]
     width = max((len(label) for label, _ in shown if len(label) <= cap), default=0) + 2
     lines: list[str] = []
@@ -104,7 +106,8 @@ def labelled(entries: Sequence[tuple[str, Item]], indent: int = 2, cap: int = LA
 @dataclass(frozen=True)
 class Candidate:
     """One reading a person may pick: ``summary`` on the line of its number, ``toml`` under it. Without a
-    summary the TOML starts on the line of the number."""
+    summary the TOML starts on the line of the number.
+    """
 
     summary: str = ""
     toml: str = ""
@@ -146,7 +149,8 @@ def _candidate_lines(candidates: Candidates, column: int) -> list[str]:
 
 def tables_block(heading: str, tables: Sequence[Table]) -> list[str]:
     """``heading`` and each table beside its label, in a column as wide as the longest label plus 2 (at least
-    ``TABLE_LABEL_MIN``). Nothing when there is no table."""
+    ``TABLE_LABEL_MIN``). Nothing when there is no table.
+    """
     if not tables:
         return []
     width = max(TABLE_LABEL_MIN, max(len(printable(table.label)) for table in tables) + 2)
@@ -225,7 +229,8 @@ def kept_tables(
     rows: Sequence[Row[Any]], existing: Config, base: Config, *, verbose: bool = False
 ) -> tuple[list[Table], bool]:
     """What the kept config checks, table by table, and for each table it lacks what detection found: what
-    init proves with its TOML, or the readings a person may pick. Whether any proven value is suggested."""
+    init proves with its TOML, or the readings a person may pick. Whether any proven value is suggested.
+    """
     by_label = {row.label: row for row in rows}
     tables: list[Table] = []
     suggested = False
@@ -297,7 +302,8 @@ def _by_reason(heading: str, left: Sequence[tuple[str, Item]]) -> list[str]:
 
 def not_set_up(left: Sequence[tuple[str, Item]]) -> list[str]:
     """The pieces this run leaves out that the repository does not have, those with an equal reason under one
-    label."""
+    label.
+    """
     return _by_reason("Not set up", left)
 
 
@@ -308,7 +314,8 @@ def left_as_is(left: Sequence[tuple[str, Item]]) -> list[str]:
 
 def files_block(heading: str, files: Sequence[FileLine], *, verbose: bool = False) -> list[str]:
     """``heading`` and each file with what the run does to it. The files under ``.stack-intel/`` share one
-    line unless ``verbose``."""
+    line unless ``verbose``.
+    """
 
     def how(file: FileLine) -> str:
         if file.new:
@@ -334,7 +341,8 @@ def nothing_to_write(set_up: Sequence[str]) -> list[str]:
 
 def _notes_lines(notes: Sequence[str], scratch: str) -> list[str]:
     """The banner lines, indented 2 and wrapped under the text that follows their bullet. ``scratch``: the
-    file the proposed config was checked from, which the banner names as the config it stands for."""
+    file the proposed config was checked from, which the banner names as the config it stands for.
+    """
     lines: list[str] = []
     text = "\n".join(notes)
     for line in (text.replace(scratch, CONFIG_REL) if scratch else text).splitlines():
@@ -353,7 +361,8 @@ def check_lines(
 ) -> list[str]:
     """The ``Docs check`` line, its first findings and, when the check is incomplete, why. ``proposed``: the
     check read the config the run would write, not the one in the repository, from the file ``scratch``.
-    ``unread``: planned files the check could not read because they are not written yet."""
+    ``unread``: planned files the check could not read because they are not written yet.
+    """
     from stack_intel import doc_check, doc_presenters
 
     label = "Docs check, against the config init would write" if proposed else "Docs check"

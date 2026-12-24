@@ -1,5 +1,6 @@
 """Tests for py_sources: loading a backend package with per-step diagnostics,
-module naming, the per-file parse cache, import resolution and ModuleScope."""
+module naming, the per-file parse cache, import resolution and ModuleScope.
+"""
 
 from __future__ import annotations
 
@@ -76,7 +77,7 @@ def test_module_names_follow_the_import_system(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "module,is_package,level,target,expected",
+    ("module", "is_package", "level", "target", "expected"),
     [
         ("pkg.api.routes", False, 0, "fastapi", "fastapi"),
         ("pkg.api.routes", False, 1, None, "pkg.api"),
@@ -107,10 +108,12 @@ def test_load_names_every_module_and_counts_files(tmp_path: Path) -> None:
     assert sorted(sources.modules) == ["pkg", "pkg.api", "pkg.api.routes.a", "pkg.main"]
     assert sources.files_scanned == 4
     assert not any(p.is_diagnostic for p in sources.problems)
-    assert module_of(sources, "pkg").is_package and not module_of(sources, "pkg.main").is_package
+    assert module_of(sources, "pkg").is_package
+    assert not module_of(sources, "pkg.main").is_package
     assert module_of(sources, "pkg.api.routes.a").rel == "pkg/api/routes/a.py"
     # `pkg.api.routes` has no __init__.py but is still a (namespace) package.
-    assert sources.has_module("pkg.api.routes") and not sources.has_module("pkg.nope")
+    assert sources.has_module("pkg.api.routes")
+    assert not sources.has_module("pkg.nope")
 
 
 # ── Per-step diagnostics ──────────────────────────────────────────────────
@@ -125,7 +128,8 @@ def test_parse_failure_names_the_file_and_step_and_keeps_the_others(tmp_path: Pa
     assert _kinds(sources) == [("parse_failed", "parse file", "pkg/bad.py")]
     assert "pkg/bad.py: could not parse file (SyntaxError" in sources.problems[0].message
     assert sources.problems[0].line == 1
-    assert "pkg.bad" not in sources.modules and "pkg.good" in sources.modules
+    assert "pkg.bad" not in sources.modules
+    assert "pkg.good" in sources.modules
     assert any(p.is_diagnostic for p in sources.problems)
 
 
@@ -185,7 +189,7 @@ def test_any_other_per_file_error_is_analysis_failed(tmp_path: Path, monkeypatch
     monkeypatch.setattr(py_sources.ast, "parse", flaky_parse)
     sources = PySources(tmp_path, "pkg", tmp_path).load()
     assert _kinds(sources) == [("analysis_failed", "analyze module", "pkg/a.py")]
-    assert "pkg/a.py: could not analyze module (RuntimeError: boom)" == sources.problems[0].message
+    assert sources.problems[0].message == "pkg/a.py: could not analyze module (RuntimeError: boom)"
     assert "pkg.b" in sources.modules
 
 
@@ -224,7 +228,8 @@ def test_reload_reuses_unchanged_modules_and_reparses_edits(tmp_path: Path) -> N
     (tmp_path / "pkg" / "a.py").write_text("x = 22\n", encoding="utf-8")
     sources.load()
     assert sources.changed == {"pkg.a"}
-    assert sources.module("pkg.a") is not first_a and sources.module("pkg.b") is first_b
+    assert sources.module("pkg.a") is not first_a
+    assert sources.module("pkg.b") is first_b
     (tmp_path / "pkg" / "b.py").unlink()
     sources.load()
     assert "pkg.b" not in sources.modules
@@ -234,7 +239,8 @@ def test_reload_reuses_unchanged_modules_and_reparses_edits(tmp_path: Path) -> N
 def test_racy_stamp_is_checked_by_content(tmp_path: Path) -> None:
     """A same-stamp edit inside the window is caught by content. ctime follows
     mtime here, as for two writes in one ctime tick: with the kernel's ctime
-    the rewrite would change the stamp and never reach the content check."""
+    the rewrite would change the stamp and never reach the content check.
+    """
     write_tree(tmp_path, {"pkg/__init__.py": "", "pkg/a.py": "x = 1\n"})
     path = tmp_path / "pkg" / "a.py"
     st = path.stat()
@@ -251,7 +257,8 @@ def test_racy_stamp_is_checked_by_content(tmp_path: Path) -> None:
 
 def _edit_in_place(path: Path, text: str) -> None:
     """Rewrite ``path`` with same-size content, keeping its whole stamp when
-    ``ctime_follows_mtime`` is active."""
+    ``ctime_follows_mtime`` is active.
+    """
     st = path.stat()
     path.write_text(text, encoding="utf-8")
     os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
@@ -260,7 +267,8 @@ def _edit_in_place(path: Path, text: str) -> None:
 
 def _edit_after_first_read(monkeypatch: pytest.MonkeyPatch, path: Path, text: str) -> None:
     """Make the first read of ``path`` return its old bytes and then change the
-    file, as an edit landing between the read and the cache insertion would."""
+    file, as an edit landing between the read and the cache insertion would.
+    """
     real = code_paths.read_file_bytes
     pending = [True]
 
@@ -278,7 +286,8 @@ def _edit_after_first_read(monkeypatch: pytest.MonkeyPatch, path: Path, text: st
 def test_an_edit_between_the_read_and_the_cache_is_seen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The digest kept for a racy file is of the bytes parsed, so an edit right
     after the read makes the next load parse the file again. ctime follows
-    mtime, so the edit keeps the stamp and only the digest can show it."""
+    mtime, so the edit keeps the stamp and only the digest can show it.
+    """
     write_tree(tmp_path, {"pkg/__init__.py": "", "pkg/a.py": "x = 1\n"})
     path = tmp_path / "pkg" / "a.py"
     st = path.stat()
@@ -294,7 +303,8 @@ def test_a_same_size_rewrite_with_its_mtime_restored_after_the_window_is_reparse
 ) -> None:
     """A module loaded once it is past the racy window is trusted by stamp
     alone; the stamp's ctime still catches a rewrite that sets mtime back
-    with the same size, as a backend route edited in place would be."""
+    with the same size, as a backend route edited in place would be.
+    """
     write_tree(tmp_path, {"pkg/__init__.py": "", "pkg/routes.py": '@router.get("/old")\ndef f(): pass\n'})
     path = tmp_path / "pkg" / "routes.py"
     clock = {"now": 0}
@@ -428,8 +438,10 @@ def test_loop_targets_walrus_match_and_except_names(tmp_path: Path) -> None:
         lazy = lambda: (z := 1)
         """,
     )
-    assert scope.bindings["item"][0].kind == "for" and scope.bindings["item"][0].conditional
-    assert scope.bindings["w"][0].kind == "walrus" and values(scope.bindings["w"][:1]) == ["'/w'"]
+    assert scope.bindings["item"][0].kind == "for"
+    assert scope.bindings["item"][0].conditional
+    assert scope.bindings["w"][0].kind == "walrus"
+    assert values(scope.bindings["w"][:1]) == ["'/w'"]
     assert scope.bindings["captured"][0].kind == "match"
     assert scope.bindings["err"][0].kind == "except"
     assert "z" not in scope.bindings
@@ -528,7 +540,8 @@ def test_index_of_finds_the_top_level_statement(tmp_path: Path) -> None:
 
 def test_a_decorator_belongs_to_its_decorated_statement(tmp_path: Path) -> None:
     """A decorated ``def`` starts at its first decorator, so a use inside the
-    decorator sits in that statement and sees only earlier bindings."""
+    decorator sits in that statement and sees only earlier bindings.
+    """
     scope = scope_of(
         tmp_path,
         """
@@ -548,7 +561,8 @@ def test_a_decorator_belongs_to_its_decorated_statement(tmp_path: Path) -> None:
 
 def test_type_checking_and_main_blocks_bind_nothing_at_import(tmp_path: Path) -> None:
     """``if TYPE_CHECKING:`` and ``if __name__ == "__main__":`` bodies never run
-    when the module is imported; their ``else`` always does."""
+    when the module is imported; their ``else`` always does.
+    """
     scope = scope_of(
         tmp_path,
         """
@@ -670,7 +684,8 @@ def lazy_scope(tmp_path: Path, source: str, lazy_lines: set[int]) -> ModuleScope
 def test_a_lazy_import_runs_its_modules_at_the_first_use_of_the_name_it_binds(tmp_path: Path) -> None:
     """``import a.b`` runs ``a`` at the first use of ``a`` and ``a.b`` at the first use of
     ``a.b``, through any import of ``a``; ``from p import x`` runs ``p`` and ``p.x`` at the
-    first use of ``x``. Uses in function and lambda bodies may run later or never."""
+    first use of ``x``. Uses in function and lambda bodies may run later or never.
+    """
     scope = lazy_scope(
         tmp_path,
         """
@@ -718,7 +733,8 @@ def test_lazy_modules_make_the_imports_of_the_modules_they_name_lazy(tmp_path: P
     """A from-import is lazy when its module is listed (relative ones by their
     absolute name), ``import a.b`` when ``a.b`` is (not when only ``a`` is); not
     in a ``try`` body or an ``except`` handler, and not before ``__lazy_modules__``
-    is bound. Python 3.15 checked each of these."""
+    is bound. Python 3.15 checked each of these.
+    """
     scope = scope_of(
         tmp_path,
         """
@@ -770,7 +786,8 @@ def test_a_lazy_modules_the_analysis_cannot_read_makes_every_import_after_it_unk
 
 def test_class_bodies_and_match_patterns_read_a_lazy_import_at_import(tmp_path: Path) -> None:
     """A class body runs at import, in its own scope; the first case's value
-    pattern is always evaluated, a later one only maybe."""
+    pattern is always evaluated, a later one only maybe.
+    """
     scope = lazy_scope(
         tmp_path,
         """
@@ -957,7 +974,8 @@ def test_a_change_made_through_another_modules_import_is_found(tmp_path: Path) -
 @pytest.mark.scaling
 def test_finding_the_block_of_a_use_stays_linear_in_one_wrapped_module() -> None:
     """A module wrapped in one ``try:`` put every statement under one top-level
-    index, and each use scanned all of them (2,000 uses took seconds)."""
+    index, and each use scanned all of them (2,000 uses took seconds).
+    """
     import scaling_check
 
     def make(n: int) -> tuple[ModuleScope, list[tuple[str, ast.AST]]]:

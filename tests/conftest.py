@@ -109,7 +109,8 @@ def no_automatic_setup(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def history_cache_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
     """The docs check keeps what git history answered, and the close names, in the user's cache; a test must
-    not read or write it."""
+    not read or write it.
+    """
     cache = tmp_path_factory.mktemp("history-cache")
     monkeypatch.setattr(git_history, "history_cache_dir", lambda root: cache)
     monkeypatch.setattr(doc_fixes, "hints_cache_dir", lambda root: cache / "hints")
@@ -127,7 +128,8 @@ def fact_store_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.
 @pytest.fixture
 def analysis_fails(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
     """Make parts of the docs analysis raise when they are built: ``_doc_symbols`` (the symbol index),
-    ``_doc_di`` (the backend model, with the routes)."""
+    ``_doc_di`` (the backend model, with the routes).
+    """
     from stack_intel import analysis_runtime
 
     def failing(part: str) -> Callable[..., NoReturn]:
@@ -170,7 +172,8 @@ def _wait_for_ctime_tick(path: Path) -> None:
 
     Filesystems with coarse timestamps give writes in one tick the same ctime;
     a rewrite in the tick of the stamp is the racy case the stamp's age guards,
-    so a test of what ctime catches has to write in a later tick."""
+    so a test of what ctime catches has to write in a later tick.
+    """
     ctime_ns = path.stat().st_ctime_ns
     probe = path.with_name(path.name + ".tick")
     try:
@@ -188,7 +191,8 @@ def _wait_for_ctime_tick(path: Path) -> None:
 def rewrite_keeping_mtime() -> Callable[[Path, str], None]:
     """Rewrite a file with same-size text and set its mtime back, as ``touch -r``
     or ``cp -p`` onto the file would: mtime, size and inode end up as before,
-    and only the kernel's ctime shows the write."""
+    and only the kernel's ctime shows the write.
+    """
 
     def rewrite(path: Path, text: str) -> None:
         before = path.stat()
@@ -232,7 +236,8 @@ def module_git(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     """Hermetic git for a module whose trees are git work trees (``fixture_repo.git_init``).
 
     The TypeScript install lives under the user's cache, which hermetic git
-    moves with ``HOME``, so it is pinned first."""
+    moves with ``HOME``, so it is pinned first.
+    """
     from fixture_repo import hermetic_git
 
     cache = ts_bridge.cache_dir()

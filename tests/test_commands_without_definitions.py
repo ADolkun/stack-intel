@@ -1,7 +1,8 @@
 """Commands in a repository that has no definition file for their runner. A runner with no file at all
 is ``not_checked``, as a doc may describe another project, and that holds for ``make`` in an agent
 instruction file too: whether a sentence tells the agent to run a command here is open-ended wording,
-so no sentence makes ``make lint`` fail in a repository without a makefile."""
+so no sentence makes ``make lint`` fail in a repository without a makefile.
+"""
 
 from __future__ import annotations
 
@@ -89,7 +90,8 @@ def test_make_in_an_agent_file_without_a_makefile_is_never_missing_whatever_the_
     tmp_path: Path, doc: str
 ) -> None:
     found = verdicts(tmp_path, doc + "\n", {"src/app.py": "x = 1\n"})
-    assert found and all(verdict == MAIN_VERDICT for verdict in found)
+    assert found
+    assert all(verdict == MAIN_VERDICT for verdict in found)
 
 
 @pytest.mark.parametrize(

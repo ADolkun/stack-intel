@@ -1,5 +1,6 @@
 """The lefthook, pre-commit and CI recipes in docs/agents.md, the templates ``init`` writes, and this repository's own copies
-of them."""
+of them.
+"""
 
 from __future__ import annotations
 
@@ -97,7 +98,7 @@ def test_the_main_config_shows_failures_and_output_only() -> None:
 
 def _argv(run: str, launcher: str) -> list[str]:
     """The stack-intel arguments of a hook's command."""
-    return shlex.split(run.rsplit(launcher + " ", 1)[1].split(" 2>&1)")[0])
+    return shlex.split(run.rsplit(launcher + " ", 1)[1].split(" 2>&1)", maxsplit=1)[0])
 
 
 def test_hook_commands_are_stack_intel_commands_with_real_flags() -> None:

@@ -2,7 +2,8 @@
 indexed and import roots follow ``__init__.py`` chains. A docs-only
 ``Class.attr`` is ``ok`` when the index defines it and ``unresolved``
 otherwise, never ``missing``; with ``[backend]`` the classes under its root
-still prove a miss."""
+still prove a miss.
+"""
 
 from __future__ import annotations
 
@@ -241,7 +242,8 @@ def test_adding_an_init_file_renames_the_modules_below_it(tmp_path: Path) -> Non
 
 def test_a_module_name_follows_the_listing_and_is_forgotten_with_its_file(tmp_path: Path) -> None:
     """Module names are kept by path and import root: one call after another, an ``__init__.py``
-    git stops listing renames the module back, and a deleted file's name is not kept."""
+    git stops listing renames the module back, and a deleted file's name is not kept.
+    """
     repo = make_checkout(tmp_path / "repo", {"lib/__init__.py": "", "lib/mod.py": "", "lib/gone.py": ""})
     index = index_over(repo)
     assert modules_of(index) == {"lib/__init__.py": "lib", "lib/mod.py": "lib.mod", "lib/gone.py": "lib.gone"}
@@ -325,7 +327,7 @@ def test_the_index_and_the_docs_check_parse_each_file_once(tmp_path: Path, monke
 
     monkeypatch.setattr(ast, "parse", counting)
     runtime_for(repo).get_doc_report()
-    assert {rel: n for rel, n in parses.items() if rel.endswith(".py")} == {rel: 1 for rel in PARSE_ONCE_FILES}
+    assert {rel: n for rel, n in parses.items() if rel.endswith(".py")} == dict.fromkeys(PARSE_ONCE_FILES, 1)
 
 
 @pytest.mark.usefixtures("ctime_follows_mtime")
@@ -783,15 +785,19 @@ def test_no_attribute_set_through_a_variable_a_rebinding_or_a_dynamic_write_is_m
         ("Box.anything", 'def load(box, data):\n    getattr(box, "__dict__").update(data)\n'),
         (
             "Box.anything",
-            "import operator\n\n\ndef load(box, data):\n"
-            "    for k, v in data.items():\n        operator.setitem(box.__dict__, k, v)\n",
+            (
+                "import operator\n\n\ndef load(box, data):\n"
+                "    for k, v in data.items():\n        operator.setitem(box.__dict__, k, v)\n"
+            ),
         ),
         ("Box.anything", 'def load(box, data):\n    for k, v in data.items():\n        exec(f"box.{k} = v")\n'),
         ("Box.anything", "def load(box, data):\n    box.__dict__ |= data\n"),
         (
             "Options.log_level",
-            "import argparse\n\n\ndef parse(argv):\n    parser = argparse.ArgumentParser()\n"
-            '    parser.add_argument("--log-level")\n    return parser.parse_args(argv, namespace=Options())\n',
+            (
+                "import argparse\n\n\ndef parse(argv):\n    parser = argparse.ArgumentParser()\n"
+                '    parser.add_argument("--log-level")\n    return parser.parse_args(argv, namespace=Options())\n'
+            ),
         ),
         ("Box.made", "def create():\n    obj = Box()\n    obj.made = 1\n"),
         ("Box.in_new", "def make(cls):\n    inst = object.__new__(cls)\n    inst.in_new = 1\n"),
@@ -802,7 +808,7 @@ def test_no_attribute_set_through_a_variable_a_rebinding_or_a_dynamic_write_is_m
     ],
 )
 def test_no_class_attr_shape_is_missing_without_a_backend(tmp_path: Path, mention: str, source: str) -> None:
-    owner = mention.split(".")[0]
+    owner = mention.split(".", maxsplit=1)[0]
     files = {**PACKAGE_WITHOUT_CONFIG, "src/plainpkg/head.py": f"class {owner}:\n    PRESENT = 1\n\n\n{source}"}
     repo = make_checkout(tmp_path / "repo", files, doc=f"`{mention}`")
     assert cli.main(["doc-check", "--repo-root", str(repo)]) == 0

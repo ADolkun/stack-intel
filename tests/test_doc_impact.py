@@ -134,7 +134,8 @@ def head_report(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
     focused run also compare everything the classifier reads from the report with the whole report.
     The broken run also lists the broken impacts alone, focused, as a PostToolUse does, and finds the
     broken impacts of the same change listed whole.
-    Each report searches git with an empty cache of its own, so no answer of one reaches the other."""
+    Each report searches git with an empty cache of its own, so no answer of one reaches the other.
+    """
     caches = itertools.count()
     monkeypatch.setattr(git_history, "history_cache_dir", lambda root: tmp_path / "history" / str(next(caches)))
     scoped = doc_impact.RuntimeHead.report
@@ -265,8 +266,10 @@ def test_an_unstaged_move_of_a_linked_file_is_broken_with_the_rename_as_the_fix(
     code, out, _ = run()
     assert code == 0
     assert _lines(out) == [
-        "docs/api.md:6: broken: `backend/svc/util.py` (backend/svc/util.py was renamed to backend/svc/helpers.py). "
-        "Fix: renamed to backend/svc/helpers.py; point the mention at backend/svc/helpers.py"
+        (
+            "docs/api.md:6: broken: `backend/svc/util.py` (backend/svc/util.py was renamed to backend/svc/helpers.py). "
+            "Fix: renamed to backend/svc/helpers.py; point the mention at backend/svc/helpers.py"
+        )
     ]
 
 
@@ -375,8 +378,10 @@ def test_an_old_broken_reference_on_an_unchanged_line_of_a_changed_doc_is_not_li
     _put(repo, "docs/api.md", DOC + "\nSee `backend/svc/old.py`.\n\nAlso `backend/svc/new.py`.\n")
     _, out, _ = run()
     assert _lines(out) == [
-        "docs/api.md:10: broken: `backend/svc/new.py` (not found under the repository root). "
-        "Fix: remove the mention, or restore backend/svc/new.py"
+        (
+            "docs/api.md:10: broken: `backend/svc/new.py` (not found under the repository root). "
+            "Fix: remove the mention, or restore backend/svc/new.py"
+        )
     ]
 
 
@@ -397,8 +402,11 @@ def test_a_relative_link_that_a_doc_move_broke_is_broken_and_an_old_broken_link_
     code, out, _ = run()
     assert code == 0
     assert _lines(out) == [
-        "docs/sub/guide.md:3: broken: other.md (docs/sub/guide.md was moved from docs/guide.md, where other.md resolved). "
-        "Fix: point the link at ../other.md"
+        (
+            "docs/sub/guide.md:3: broken: other.md (docs/sub/guide.md was moved from docs/guide.md, where "
+            "other.md resolved). "
+            "Fix: point the link at ../other.md"
+        )
     ]
 
 
@@ -495,13 +503,16 @@ def test_a_partial_clone_without_its_remote_reads_the_base_as_limited_and_never_
     lazy = subprocess.run(
         ["git", "-C", str(clone), "cat-file", "blob", f"{first}:backend/svc/models.py"], env=plain, capture_output=True
     )
-    assert lazy.returncode != 0 and re.search(r"\bfetch\b", trace.read_text())
+    assert lazy.returncode != 0
+    assert re.search(r"\bfetch\b", trace.read_text())
     trace.write_text("")
 
     code, document = _impacts(tmp_path / "full", "--base", first, capsys=capsys)
-    assert code == 0 and document["limitations"] == []
+    assert code == 0
+    assert document["limitations"] == []
     code, limited = _impacts(clone, "--base", first, capsys=capsys)
-    assert code == 0 and limited["impacts"] == []
+    assert code == 0
+    assert limited["impacts"] == []
     assert [note["kind"] for note in limited["limitations"]] == ["history_unavailable"]
     assert "partial clone" in limited["limitations"][0]["message"]
 
@@ -514,7 +525,8 @@ def test_a_partial_clone_without_its_remote_reads_the_base_as_limited_and_never_
             [(impact["doc"], impact["line"], impact["class"], impact["text"]) for impact in document["impacts"]]
         )
         assert (code, document["limitations"]) == (1, [])
-    assert verdicts[0] == verdicts[1] and verdicts[0]
+    assert verdicts[0] == verdicts[1]
+    assert verdicts[0]
     assert not re.search(r"\bfetch\b", trace.read_text())
 
 
@@ -557,11 +569,16 @@ def test_a_failed_check_of_the_partial_clone_is_its_own_limitation(repo: Path, m
     monkeypatch.setattr(git_history, "partial_clone", lambda root: True)
     monkeypatch.setattr(git_history, "lacks_objects", lambda root, base: None)
     scope, note = doc_impact.resolve_scope(repo, "base", first)
-    assert scope is None and note is not None and note["kind"] == "history_unavailable"
-    assert "could not check" in note["message"] and "has not downloaded" not in note["message"]
+    assert scope is None
+    assert note is not None
+    assert note["kind"] == "history_unavailable"
+    assert "could not check" in note["message"]
+    assert "has not downloaded" not in note["message"]
     monkeypatch.setattr(git_history, "lacks_objects", lambda root, base: False)
     scope, note = doc_impact.resolve_scope(repo, "base", first)
-    assert scope is not None and scope.base == first and note is None
+    assert scope is not None
+    assert scope.base == first
+    assert note is None
 
 
 def test_an_unknown_base_is_a_limitation_too(run: Run) -> None:
@@ -762,11 +779,13 @@ def test_a_route_mention_that_failed_before_is_not_broken_by_an_edit_of_its_hand
     )
     code, out, _ = run("--fail-on-broken")
     assert code == 0
-    assert [line.split(": ")[1] for line in _lines(out)] == ["changed"] and "GET" not in out
+    assert [line.split(": ")[1] for line in _lines(out)] == ["changed"]
+    assert "GET" not in out
     _put(repo, "backend/svc/main.py", MAIN.replace("app.post(", "app.put("))
     code, out, _ = run("--fail-on-broken")
     assert [line.split(": ")[1] for line in _lines(out)] == ["broken"]
-    assert "broken: POST /api/printers/{id}/test" in out and "GET" not in out
+    assert "broken: POST /api/printers/{id}/test" in out
+    assert "GET" not in out
     assert code == 1
 
 
@@ -811,7 +830,7 @@ def test_a_typo_fix_on_a_line_with_an_old_failing_reference_is_not_broken(repo: 
 
 
 def test_agent_files_are_checked_without_a_docs_table(repo: Path, run: Run) -> None:
-    _put(repo, ".stack-intel/config.toml", CONFIG.split("[docs]")[0])
+    _put(repo, ".stack-intel/config.toml", CONFIG.split("[docs]", maxsplit=1)[0])
     _put(repo, "CLAUDE.md", "Utilities live in `backend/svc/util.py`.\n")
     _commit(repo, "agent file")
     _git(repo, "rm", "-q", "backend/svc/util.py")
@@ -824,9 +843,11 @@ def test_a_missing_default_config_is_a_note_and_an_explicit_one_is_an_error(repo
     (repo / ".stack-intel/config.toml").unlink()
     code, out, err = run("--fail-on-broken")
     assert (code, out) == (0, "")
-    assert err.count("\n") == 1 and ".stack-intel/config.toml does not exist" in err
+    assert err.count("\n") == 1
+    assert ".stack-intel/config.toml does not exist" in err
     code, _, err = run("--config", str(repo / "elsewhere.toml"))
-    assert code == 2 and "elsewhere.toml" in err
+    assert code == 2
+    assert "elsewhere.toml" in err
 
 
 def test_the_silent_path_does_not_import_the_analysis_or_the_code_facts(repo: Path) -> None:
@@ -856,7 +877,7 @@ def test_a_pure_move_beside_a_nested_repository_lists_nothing(repo: Path, run: R
     _git(nested, "init", "-q")
     (repo / "docs/ref").mkdir()
     (repo / "docs/api.md").rename(repo / "docs/ref/api.md")
-    code, out, err = run("--fail-on-broken")
+    _code, out, err = run("--fail-on-broken")
     assert [line for line in _lines(out) if "old.py" in line] == []
     assert "move pairing skipped" not in err
 
@@ -1110,7 +1131,8 @@ def _with_entries(repo: Path, tree: str, path: str, extra: Sequence[str]) -> str
 
 def _crafted_base(repo: Path, extra: Sequence[str]) -> str:
     """A base commit whose backend package also holds ``extra``: a route a doc names, which the work
-    tree then removes, so the analysis reads the base's routes."""
+    tree then removes, so the analysis reads the base's routes.
+    """
     _put(repo, "backend/svc/main.py", MAIN + USERS_ROUTE)
     _put(repo, "docs/api.md", DOC + "\n- `GET /api/users/{id}` reads a user.\n")
     _git(repo, "add", "-A")
@@ -1171,7 +1193,8 @@ def test_write_inside_refuses_paths_that_leave_the_root_or_pass_a_symlink(tmp_pa
     assert doc_impact_facts.write_inside(root, "file", b"x") is None
     assert list(outside.iterdir()) == []
     written = doc_impact_facts.write_inside(root, "pkg/mod.py", b"x = 1\n")
-    assert written == root / "pkg/mod.py" and written.read_bytes() == b"x = 1\n"
+    assert written == root / "pkg/mod.py"
+    assert written.read_bytes() == b"x = 1\n"
 
 
 @pytest.mark.parametrize(("heading", "broken"), [("Breaking changes", False), ("Rendering", True)])
@@ -1209,8 +1232,10 @@ def test_a_method_only_the_symbol_index_resolves_is_not_broken_when_a_doc_line_n
     code, out, err = run("--fail-on-broken")
     assert (code, err) == (1, "")
     assert _lines(out) == [
-        "docs/api.md:9: broken: `Queue.flush()` (no definition in the symbol index and no use in tracked code). "
-        "Fix: remove the mention, or ignore it with a reason in [[docs.ignore]]"
+        (
+            "docs/api.md:9: broken: `Queue.flush()` (no definition in the symbol index and no use in tracked code). "
+            "Fix: remove the mention, or ignore it with a reason in [[docs.ignore]]"
+        )
     ]
 
 
@@ -1232,8 +1257,10 @@ def test_a_route_the_app_serves_is_not_broken_when_a_doc_line_names_it_and_a_mis
     code, out, err = run("--fail-on-broken")
     assert (code, err) == (1, "")
     assert _lines(out) == [
-        f"docs/api.md:{line}: broken: GET /api/nowhere (not in the analyzed backend routes). "
-        "Fix: remove the mention, or add the route"
+        (
+            f"docs/api.md:{line}: broken: GET /api/nowhere (not in the analyzed backend routes). "
+            "Fix: remove the mention, or add the route"
+        )
     ]
 
 
@@ -1255,8 +1282,10 @@ def test_a_file_claim_that_can_fail_is_judged_by_the_symbol_table_when_a_doc_lin
     code, out, err = run("--fail-on-broken")
     assert (code, err) == (1, "")
     assert _lines(out) == [
-        "docs/api.md:8: broken: `backend/svc/util.py::render_page` (backend/svc/util.py does not contain "
-        "render_page). Fix: render_page is defined in backend/svc/models.py:14; point the mention there"
+        (
+            "docs/api.md:8: broken: `backend/svc/util.py::render_page` (backend/svc/util.py does not contain "
+            "render_page). Fix: render_page is defined in backend/svc/models.py:14; point the mention there"
+        )
     ]
 
 
@@ -1273,7 +1302,8 @@ def test_a_bare_path_under_a_root_any_doc_declares_is_a_missing_route_when_a_doc
     repo: Path, run: Run, declared_in: str
 ) -> None:
     """``GET /reports/daily`` declares ``/reports`` an API root, on a line the change leaves alone;
-    without it a bare ``/reports/weekly`` is not taken for a route at all."""
+    without it a bare ``/reports/weekly`` is not taken for a route at all.
+    """
     _put(repo, "docs/roots.md", "# Roots\n\nNothing yet.\n")
     _written(repo, "\nCall `GET /reports/daily`.\n", declared_in)
     _commit(repo, "a root")
@@ -1282,8 +1312,10 @@ def test_a_bare_path_under_a_root_any_doc_declares_is_a_missing_route_when_a_doc
     assert (code, err) == (1, "")
     line = len((repo / "docs/api.md").read_text(encoding="utf-8").splitlines())
     assert _lines(out) == [
-        f"docs/api.md:{line}: broken: /reports/weekly (not in the analyzed backend routes). "
-        "Fix: remove the mention, or add the route"
+        (
+            f"docs/api.md:{line}: broken: /reports/weekly (not in the analyzed backend routes). "
+            "Fix: remove the mention, or add the route"
+        )
     ]
 
 
@@ -1453,7 +1485,8 @@ def test_a_removed_typescript_definition_is_said_unmatched_when_the_frontend_is_
     repo: Path, run: Run, typescript_toolchain: ts_bridge.Toolchain, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The doc names the function in prose, so only the removal asks for the symbols, and with them
-    for whether the frontend was indexed."""
+    for whether the frontend was indexed.
+    """
     monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(typescript_toolchain.typescript_dir))
     _put(repo, ".stack-intel/config.toml", FRONTEND_CONFIG)
     _put(repo, "web/tsconfig.json", "{}\n")

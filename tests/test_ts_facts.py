@@ -13,6 +13,7 @@ import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -127,7 +128,8 @@ def test_facts_cache_one_helper_run_for_all_misses_then_hits(repo: Path) -> None
 
     first = cache.facts_for(files)
     assert {rel: f.elements[0].tag for rel, f in first.items()} == {"frontend/a.tsx": "Alpha", "frontend/b.tsx": "Beta"}
-    assert len(helper.requests) == 1 and len(helper.requests[0]) == 2
+    assert len(helper.requests) == 1
+    assert len(helper.requests[0]) == 2
 
     second = cache.facts_for(files)
     assert second == first
@@ -152,7 +154,8 @@ def test_facts_cache_rereads_only_the_edited_file(repo: Path) -> None:
 
 def test_facts_cache_jsx_and_js_edits_and_any_root_invalidate(tmp_path: Path) -> None:
     """Every file is keyed by its own stamp, so `.jsx`/`.js` edits and roots
-    outside frontend/ refresh on the next call."""
+    outside frontend/ refresh on the next call.
+    """
     helper = FakeHelper()
     cache, _ = _cache(tmp_path, helper)
     jsx = _write(tmp_path / "frontend" / "c.jsx", "Old")
@@ -175,7 +178,8 @@ def test_facts_cache_jsx_and_js_edits_and_any_root_invalidate(tmp_path: Path) ->
 def test_facts_cache_racy_entry_detects_a_same_stamp_edit(repo: Path) -> None:
     """git's racy-clean rule with an injected clock: an entry cached within the
     window is hash-checked, so an edit that keeps the whole stamp (ctime
-    follows mtime in this module, as within one ctime tick) is seen."""
+    follows mtime in this module, as within one ctime tick) is seen.
+    """
     helper = FakeHelper()
     path = repo / "frontend" / "a.tsx"
     _set_mtime(path, NOW - RACY_WINDOW_NS // 2)
@@ -187,7 +191,8 @@ def test_facts_cache_racy_entry_detects_a_same_stamp_edit(repo: Path) -> None:
     path.write_text("Gamma", encoding="utf-8")  # same length as "Alpha"
     os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     files = _walk(repo / "frontend", repo)
-    assert files[0].stamp.mtime_ns == stamp.st_mtime_ns and files[0].stamp.size == stamp.st_size
+    assert files[0].stamp.mtime_ns == stamp.st_mtime_ns
+    assert files[0].stamp.size == stamp.st_size
     facts = cache.facts_for(files)
     assert facts["frontend/a.tsx"].elements[0].tag == "Gamma"
     assert helper.requests[-1] == [str(path)]
@@ -196,7 +201,8 @@ def test_facts_cache_racy_entry_detects_a_same_stamp_edit(repo: Path) -> None:
 @pytest.mark.parametrize("when", ["after the helper reads", "after the hash, before the helper reads"])
 def test_facts_cache_an_edit_during_a_fetch_is_seen(when: str, repo: Path) -> None:
     """A racy file is hashed before the helper reads it, so an edit at either
-    point of a fetch only mismatches the stored hash: the next lookup re-reads."""
+    point of a fetch only mismatches the stored hash: the next lookup re-reads.
+    """
     path = repo / "frontend" / "a.tsx"
     _set_mtime(path, NOW - RACY_WINDOW_NS // 2)
 
@@ -237,7 +243,8 @@ def test_facts_cache_racy_entry_becomes_stat_only_once_old(repo: Path) -> None:
     cache, _ = _cache(repo, helper, clock=lambda: clock["now"])
     cache.facts_for(_walk(repo / "frontend", repo))
     entry = cache._entries[code_paths.cache_key(path)]
-    assert entry.racy and entry.content_hash is not None
+    assert entry.racy
+    assert entry.content_hash is not None
 
     clock["now"] = mtime + 2 * RACY_WINDOW_NS
     cache.facts_for(_walk(repo / "frontend", repo))
@@ -251,7 +258,8 @@ def test_facts_cache_sees_a_same_size_rewrite_with_its_mtime_restored_after_the_
 ) -> None:
     """An entry cached once its file is past the racy window is trusted by
     stamp alone; the stamp's ctime still catches a rewrite whose mtime, size
-    and inode are all as before."""
+    and inode are all as before.
+    """
     path = _write(tmp_path / "frontend" / "a.tsx", "Alpha")
     helper = FakeHelper()
     clock = {"now": 0}
@@ -279,7 +287,8 @@ def test_facts_cache_toolchain_or_schema_change_drops_everything(repo: Path) -> 
     cache.facts_for(files)
     current["toolchain"] = _toolchain(runtime_version="25.0.0")
     cache.facts_for(files)
-    assert len(helper.requests) == 2 and len(helper.requests[1]) == 2
+    assert len(helper.requests) == 2
+    assert len(helper.requests[1]) == 2
 
 
 def test_facts_cache_evicts_deleted_files_under_the_walked_root(repo: Path) -> None:
@@ -304,7 +313,8 @@ def test_facts_cache_does_not_evict_other_suffixes_or_roots(repo: Path) -> None:
 
 def test_facts_cache_fetching_a_subset_of_a_walk_keeps_the_rest(repo: Path) -> None:
     """A JSX query reads only non-test files but walks them all, so the test
-    files' entries (which the symbol index needs) stay cached."""
+    files' entries (which the symbol index needs) stay cached.
+    """
     _write(repo / "frontend" / "__tests__" / "c.test.tsx", "Gamma")
     _set_mtime(repo / "frontend" / "__tests__" / "c.test.tsx", 1_000_000_000)
     helper = FakeHelper()
@@ -412,15 +422,15 @@ def test_facts_cache_clear(repo: Path) -> None:
 
 
 def _facts(**fields) -> ts_facts.FileFacts:
-    base: dict = dict(
-        rel="frontend/x.tsx",
-        status="ok",
-        error=None,
-        syntax_errors=0,
-        first_syntax_error=None,
-        elements=(),
-        decls=(),
-    )
+    base: dict[str, Any] = {
+        "rel": "frontend/x.tsx",
+        "status": "ok",
+        "error": None,
+        "syntax_errors": 0,
+        "first_syntax_error": None,
+        "elements": (),
+        "decls": (),
+    }
     base.update(fields)
     return ts_facts.FileFacts(**base)
 
@@ -495,7 +505,8 @@ def test_facts_problems_typescript_syntax_errors_are_worded_consistently() -> No
 def test_helper_facts_lines_columns_snippets_and_encodings(facts_helper) -> None:
     """Lines break only at \\r\\n, \\r and \\n, as editors, rg and Python count
     them (U+2028 inside a line does not end it), columns count code points,
-    snippets drop the line terminator, and UTF-16 files with a BOM are read."""
+    snippets drop the line terminator, and UTF-16 files with a BOM are read.
+    """
     run = facts_helper(
         {
             "frontend/lines.tsx": "const a = 1;\u2028const B = () => <Kid />;\r\nconst c = '\U0001f600'; const D = () => <Kid />;\n",
@@ -505,7 +516,7 @@ def test_helper_facts_lines_columns_snippets_and_encodings(facts_helper) -> None
     lines = run.by_rel["frontend/lines.tsx"]
     assert lines["status"] == "ok"
     assert [(e["line"], e["column"], e["parent"]) for e in lines["elements"]] == [(1, 30, "B"), (2, 32, "D")]
-    assert [(e["line"], e["snippet"]) for e in lines["elements"]][0] == (
+    assert next((e["line"], e["snippet"]) for e in lines["elements"]) == (
         1,
         "const a = 1;\u2028const B = () => <Kid />;",
     )
@@ -536,12 +547,14 @@ def test_helper_reads_utf16_bom_and_reports_read_failures(typescript_toolchain, 
     assert [e["tag"] for e in by_path[str(utf16)]["elements"]] == ["Kid"]
     gone = by_path[str(missing)]
     assert gone["status"] == "read_failed"
-    assert "ENOENT" in gone["error"] and str(missing) in gone["error"]
+    assert "ENOENT" in gone["error"]
+    assert str(missing) in gone["error"]
 
 
 def test_helper_reads_odd_length_and_lone_surrogate_utf16(typescript_toolchain, tmp_path: Path) -> None:
     """An odd trailing byte is dropped and a lone surrogate replaced, as
-    TypeScript 6's reader allowed: neither fails the file or the batch."""
+    TypeScript 6's reader allowed: neither fails the file or the batch.
+    """
     odd = tmp_path / "odd_be.tsx"
     odd.write_bytes("\ufeffexport const B = () => <Kid />;\n".encode("utf-16-be") + b"\x00")
     lone = tmp_path / "lone.tsx"
@@ -563,7 +576,8 @@ def test_helper_reads_odd_length_and_lone_surrogate_utf16(typescript_toolchain, 
 
 def test_helper_parses_nesting_that_overflowed_the_typescript_6_parser(facts_helper) -> None:
     """The native parser has no stack limit at this depth (TypeScript 6 threw a
-    RangeError), and the extractors walk the tree iteratively."""
+    RangeError), and the extractors walk the tree iteratively.
+    """
     depth = 20_000
     run = facts_helper(
         {
@@ -579,7 +593,8 @@ def test_helper_parses_nesting_that_overflowed_the_typescript_6_parser(facts_hel
 
 def _run_probe(toolchain: ts_bridge.Toolchain, tmp_path: Path, script: str, *args: Path) -> dict:
     """Runs `script` with the helper directory and `args` as arguments and
-    returns the JSON it prints."""
+    returns the JSON it prints.
+    """
     probe = tmp_path / "probe.cjs"
     probe.write_text(script, encoding="utf-8")
     assert toolchain.runtime is not None
@@ -615,7 +630,8 @@ def test_helper_reports_a_parser_crash_as_one_parse_failed_file_and_carries_on(
     """The compiler process can die on a file (a Go stack overflow on absurd
     nesting): that file is parse_failed with the first line of the error, the
     process is started again, and the rest of the batch is unaffected. Every
-    file whose request failed is parsed again, alone, on a compiler of its own."""
+    file whose request failed is parsed again, alone, on a compiler of its own.
+    """
     one = tmp_path / "one.ts"
     two = tmp_path / "two.ts"
     one.write_text("export const a = 1;\n", encoding="utf-8")
@@ -646,7 +662,8 @@ openCompiler({ openApi }, { frontendRoot: process.cwd(), tsconfig: null, files: 
 
 def test_compiler_closes_the_api_it_opened_when_it_cannot_start(typescript_toolchain, tmp_path: Path) -> None:
     """An open API keeps the helper process alive until the bridge times out, so
-    a compiler that fails while starting closes it before the error propagates."""
+    a compiler that fails while starting closes it before the error propagates.
+    """
     out = _run_probe(typescript_toolchain, tmp_path, _COMPILER_START_FAILURE_PROBE)
     assert out == {"opened": 2, "closed": 2, "error": "resolver failed"}
 
@@ -696,7 +713,8 @@ def test_helper_declarations_exported_by_default_and_qualified_namespaces(facts_
 def test_helper_class_expression_names_are_local_wherever_the_expression_sits(facts_helper) -> None:
     """A class expression's own name binds only inside its body, so it is never a
     module (or exported) name; members keep the class name as their container.
-    A named function expression's own name is not indexed at all."""
+    A named function expression's own name is not indexed at all.
+    """
     run = facts_helper(
         {
             "frontend/expr.ts": (
@@ -739,7 +757,8 @@ def test_helper_reports_syntax_errors_and_keeps_the_recovered_tree(facts_helper)
 def test_helper_javascript_jsdoc_does_not_change_declarations(facts_helper) -> None:
     """TypeScript 7 reparses JSDoc in JavaScript into nodes of its own (a `@type`
     becomes a return type, `@private` a modifier, `@typedef` a type alias). They
-    sit in a comment, so signatures, members and kinds are what the code says."""
+    sit in a comment, so signatures, members and kinds are what the code says.
+    """
     run = facts_helper(
         {
             "frontend/jsdoc.js": (
@@ -768,7 +787,8 @@ def test_helper_javascript_jsdoc_does_not_change_declarations(facts_helper) -> N
 
 def test_helper_javascript_with_type_annotations_is_not_a_parse_error(facts_helper) -> None:
     """The parser accepts annotations in a `.js` file; "can only be used in
-    TypeScript files" is a grammar check of the language service, not a parse error."""
+    TypeScript files" is a grammar check of the language service, not a parse error.
+    """
     run = facts_helper({"frontend/flow.js": "export function f(a: number): string { return String(a); }\n"})
     flow = run.by_rel["frontend/flow.js"]
     assert (flow["status"], flow["syntax_errors"]) == ("ok", 0)
@@ -831,7 +851,8 @@ def test_helper_attribute_tags_give_string_attributes_and_the_nearest_same_tag_a
     fact whatever its spelling; a dynamic one is not. The ancestor is the
     nearest enclosing element of the same tag: a self-closing element
     encloses nothing, a closed one no longer encloses, and an element inside
-    an attribute is not inside the element's children."""
+    an attribute is not inside the element's children.
+    """
     run = facts_helper({"routes.tsx": _ROUTES_SOURCE}, attribute_tags=("Route",))
     elements = run.by_rel["routes.tsx"]["elements"]
     routes = [e for e in elements if e["tag"] == "Route"]
