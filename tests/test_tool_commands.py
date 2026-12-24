@@ -237,7 +237,6 @@ def test_a_parameter_added_to_a_tool_becomes_a_flag() -> None:
         Args:
             name: The name.
             scope: Where to look.
-
         """
         return ""
 

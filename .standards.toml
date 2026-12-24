@@ -20,11 +20,6 @@ paths = ["src/**"]
 reason = "An assert in the package states what the type checker cannot see."
 
 [[off]]
-rules = ["D413"]
-paths = ["src/stack_intel/server.py", "src/stack_intel/tool_answers.py"]
-reason = "A tool's docstring is its description over MCP, byte for byte."
-
-[[off]]
 rules = ["ANN401", "PLC0415"]
 paths = ["tests/**"]
 reason = "Dropped for tests: a fixture's value is often anything, and a test imports where it uses."

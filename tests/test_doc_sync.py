@@ -298,7 +298,7 @@ def test_a_symlinked_claude_md_updates_agents_md_once_and_stays_a_link(tmp_path:
     assert (code, err) == (0, "")
     assert [line for line in out.splitlines() if "region" in line] == ["AGENTS.md: updated agents region"]
     assert (root / "CLAUDE.md").is_symlink()
-    assert (root / "CLAUDE.md").readlink() == Path("AGENTS.md")
+    assert str((root / "CLAUDE.md").readlink()) == "AGENTS.md"
     assert (root / "AGENTS.md").read_text() == block()
     assert run(root, "CLAUDE.md", check=True)[0] == 0
 
