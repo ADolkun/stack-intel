@@ -96,7 +96,7 @@ import traceback
 import types
 import typing
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn
 
@@ -241,7 +241,7 @@ def _code_of(endpoint):
     target = _unwrapped(endpoint)
     if hasattr(target, "__qualname__"):
         return target
-    call = type(target).__call__
+    call = inspect.unwrap(type(target).__call__)
     return call if inspect.isfunction(call) else type(target)
 
 
@@ -582,7 +582,7 @@ class _IncludeSites:
             return
         try:
             file = Path(frame.f_code.co_filename).resolve().relative_to(self.repo_root).as_posix()
-        except OSError, ValueError:
+        except (OSError, ValueError):
             return
         for index, span in enumerate(self.spans):
             if span["file"] == file and span["start"] <= frame.f_lineno <= span["end"]:
@@ -591,6 +591,17 @@ class _IncludeSites:
 
 def _normalized(dist: str) -> str:
     return re.sub(r"[-_.]+", "-", dist).lower()
+
+
+def _top_level_owners(distributions: Iterable[Any]) -> dict[str, list[str]]:
+    """The distributions that hold each top-level name. Python 3.10's ``packages_distributions`` reads
+    ``top_level.txt`` alone, which hatchling, flit, pdm and uv's build backend do not write."""
+    owners: dict[str, list[str]] = defaultdict(list)
+    for dist in distributions:
+        declared = (dist.read_text("top_level.txt") or "").split()
+        for name in declared or {path.parts[0].removesuffix(".py") for path in dist.files or ()}:
+            owners[name].append(dist.metadata["Name"])
+    return owners
 
 
 class _Installed:
@@ -603,7 +614,7 @@ class _Installed:
         self.package = package
         self.import_root = import_root.resolve()
         self.metadata = importlib.metadata
-        self.owners = importlib.metadata.packages_distributions()
+        self.owners = _top_level_owners(importlib.metadata.distributions())
         roots = {Path(entry).resolve() for entry in sys.path if entry and Path(entry).is_dir()}
         self.roots = sorted(roots, key=lambda root: len(root.parts), reverse=True)
         self.versions: dict[str, str] = {"fastapi": importlib.metadata.version("fastapi")}
@@ -908,7 +919,11 @@ class _Reads:
         if Path(real).is_relative_to(self.repo_root):
             try:
                 with open(real, "rb") as stream:
-                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                    # hashlib.file_digest is 3.11's.
+                    sha256 = hashlib.sha256()
+                    while chunk := stream.read(1 << 18):
+                        sha256.update(chunk)
+                    digest = sha256.hexdigest()
             except OSError:
                 pass
         self.files[opened] = (real, digest)
@@ -961,7 +976,7 @@ class _Reads:
             elif info.name.endswith(".dist-info"):
                 try:
                     url = json.loads((info / "direct_url.json").read_text(encoding="utf-8"))["url"]
-                except OSError, ValueError, KeyError, TypeError:
+                except (OSError, ValueError, KeyError, TypeError):
                     continue
                 if isinstance(url, str) and url.startswith("file://"):
                     project = url2pathname(urlsplit(url).path)
@@ -1002,7 +1017,8 @@ def _counted(
             if not entry.endswith((".dist-info", ".egg-info")) or not info.is_dir():
                 continue
             dist = importlib.metadata.PathDistribution(info)
-            raw_name, version = dist.metadata.get("Name"), dist.metadata.get("Version")
+            fields = dist.metadata
+            raw_name, version = (fields[key] if key in fields else None for key in ("Name", "Version"))
             if not isinstance(raw_name, str) or not isinstance(version, str):
                 continue
             name = _normalized(raw_name)
@@ -1045,7 +1061,7 @@ def _counted(
 def _entry_points_text(info: Path) -> str | None:
     try:
         return (info / "entry_points.txt").read_text(encoding="utf-8")
-    except OSError, UnicodeDecodeError:
+    except (OSError, UnicodeDecodeError):
         return None
 
 

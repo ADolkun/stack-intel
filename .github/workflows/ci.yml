@@ -53,6 +53,9 @@ jobs:
 
       - run: uv run --no-sync pyrefly check --min-severity warn
 
+      # The file an analyzed app's interpreter runs: no library name newer than its oldest Python.
+      - run: uv run --no-sync pyrefly check --min-severity warn --python-version 3.10 src/stack_intel/oracles/fastapi_oracle.py
+
       - run: uv run --no-sync stack-intel doc-check
 
       # Advisory: a failure of the step itself must not block the pull request. It runs after a failed check too,

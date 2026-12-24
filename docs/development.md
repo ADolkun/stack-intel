@@ -5,6 +5,7 @@ uv sync
 uv run zizmor --quiet .github
 uv run ruff check && uv run ruff format --check
 uv run pyrefly check --min-severity warn
+uv run pyrefly check --min-severity warn --python-version 3.10 src/stack_intel/oracles/fastapi_oracle.py
 uv run stack-intel doc-check
 git ls-files '*.cjs' | xargs -n1 node --check
 uv run stack-intel setup
