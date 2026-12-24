@@ -932,7 +932,7 @@ def neutral_environment(env: Mapping[str, str] = os.environ) -> dict[str, str]:
 def run_in_own_session(
     cmd: list[str],
     *,
-    input: bytes | None = None,
+    input: bytes | None = None,  # noqa: A002 -- `subprocess.run` names it so
     timeout: float,
     cwd: str | None = None,
     creationflags: int = 0,
