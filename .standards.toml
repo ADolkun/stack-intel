@@ -21,7 +21,7 @@ reason = "An assert in the package states what the type checker cannot see."
 
 [[off]]
 rules = ["D413"]
-paths = ["src/stack_intel/server.py"]
+paths = ["src/stack_intel/server.py", "src/stack_intel/tool_answers.py"]
 reason = "A tool's docstring is its description over MCP, byte for byte."
 
 [[off]]

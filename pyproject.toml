@@ -144,6 +144,7 @@ external = [
 "src/**" = ["S101"]
 # A tool's docstring is its description over MCP, byte for byte.
 "src/stack_intel/server.py" = ["D413"]
+"src/stack_intel/tool_answers.py" = ["D413"]
 "**/tests/**" = ["ANN401", "ARG", "D", "FBT", "INP001", "PLC0415", "S101", "S105", "S108", "S311", "S607", "SLF001"]
 "**/scripts/**" = ["INP001", "T201"]
 

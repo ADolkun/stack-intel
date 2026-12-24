@@ -1041,7 +1041,7 @@ def _counted(
                 continue
             dist = importlib.metadata.PathDistribution(info)
             fields = dist.metadata
-            raw_name, version = (fields.get(key, None) for key in ("Name", "Version"))
+            raw_name, version = (fields[key] if key in fields else None for key in ("Name", "Version"))  # noqa: SIM401 -- PackageMetadata has no get on 3.10
             if not isinstance(raw_name, str) or not isinstance(version, str):
                 continue
             name = _normalized(raw_name)
