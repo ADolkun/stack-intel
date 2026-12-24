@@ -10,7 +10,7 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -144,7 +144,7 @@ AGENTS_TABLE = '\n[agents]\nlauncher = "uvx -p 3.14 \'stack-intel[locked]@latest
     ],
     ids=["readme", "docs", "vitepress"],
 )
-def test_the_docs_scope_is_the_markdown_git_sees(isolated: Path, build, config: str) -> None:
+def test_the_docs_scope_is_the_markdown_git_sees(isolated: Path, build: Callable[[Path], Path], config: str) -> None:
     repo = build(isolated / "repo")
     assert init(repo, "--yes") == 0
     assert config_of(repo) == config + AGENTS_TABLE
@@ -341,9 +341,6 @@ def test_a_dry_run_with_every_real_piece_plans_them_and_writes_nothing(
     assert "(pieces: agents, mcp, hooks, git-hooks, ci)" in capsys.readouterr().err
 
 
-# ── What a run says on standard error ───────────────────────────────────
-
-
 @pytest.fixture
 def slow_uvx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """``isolated``, with the real proof through a fake uvx that takes a while, as a cold download does."""
@@ -396,9 +393,6 @@ def test_a_dry_run_times_the_phases_it_runs(slow_uvx: Path, capsys: pytest.Captu
     phases = _timed_phases(capsys.readouterr().err)
     assert phases[:5] == ["list files", "detect", "plan", "launcher proof", "first check"]
     assert "write" not in phases
-
-
-# ── Ambiguities: a detector that leaves a table out with candidates ─────
 
 
 def _scopes(reason: str) -> repo_shape.Detector:
@@ -546,9 +540,6 @@ def test_a_dry_run_over_an_existing_config_checks_it(isolated: Path, capsys: pyt
     assert "  README.md:3: broken link: gone.md" in out
 
 
-# ── Pieces: a stand-in that edits the config, adds notes and steps, and can refuse ──
-
-
 @dataclass
 class FakePiece:
     name: str = "fake"
@@ -639,8 +630,6 @@ def test_setup_text_keeps_a_byte_order_mark(isolated: Path) -> None:
     assert plan is not None
     assert plan.after == b"\xef\xbb\xbf# Agents\nmore\n"
 
-
-# ── Moving a repository 0.3.0rc6 set up ──────────────────────────────────
 
 RC6 = "0.3.0rc6"
 RC6_LOCKED = f"uvx -p 3.14 'stack-intel[locked]@{RC6}'"

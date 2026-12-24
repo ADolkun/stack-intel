@@ -281,7 +281,9 @@ def _request(backend: BackendConfig, gaps: Gaps) -> dict[str, Any]:
 
 @dataclass
 class _Recorded:
-    """What the oracle recorded over one or more runs, and for each gap that is not filled a note and an ``unfilled`` record."""
+    """What the oracle recorded over one or more runs, and for each gap that is not filled a note and an ``unfilled``
+    record.
+    """
 
     includes: list[Any] = field(default_factory=list)
     dependencies: list[Any] = field(default_factory=list)
@@ -397,7 +399,9 @@ def _settle(repo_root: Path, backend: BackendConfig, capture_config: CaptureConf
 def make_capture(
     repo_root: Path, backend: BackendConfig, capture_config: CaptureConfig, python: Path
 ) -> tuple[LibraryCapture, list[str]]:
-    """Runs the app under ``python`` and returns the capture of the gaps found statically, with notes on the unfilled ones."""
+    """Runs the app under ``python`` and returns the capture of the gaps found statically, with notes on the unfilled
+    ones.
+    """
     arguments = [
         "--import-root",
         str(repo_root / backend.root),
@@ -674,7 +678,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help=(
             "write the file only when a static check, which does not start the app, finds it stale "
-            "(it cannot see what a library call depends on beyond its own text, such as an argument from another module; --check can)"
+            "(it cannot see what a library call depends on beyond its own text, such as an argument from "
+            "another module; --check can)"
         ),
     )
     parser.add_argument("--python", type=Path, help="a Python with the app's dependencies (default: the config's)")
@@ -821,6 +826,7 @@ def check_app_routes(
     committed = app_routes.read_capture(repo_root, capture_config)
     if isinstance(committed, app_routes.NoTable) or "app_routes" not in made:
         return compare(path, made, repo_root), None
+    assert "app_routes" in committed
     old, new = committed["app_routes"], made["app_routes"]
     table = new.copy()
     table["inputs"] = old["inputs"]
@@ -907,6 +913,7 @@ def _run_app_routes(
         capture = capture_app_routes(repo_root, backend, capture_config, python, index if args.if_stale else None)
         different, note = check_app_routes(repo_root, backend, capture_config, capture) if args.check else ([], None)
         if index is not None and not args.if_stale:
+            assert "app_routes" in capture
             recorded = app_routes.Recorded.of(capture["app_routes"])
             read = [*_digested(backend, config_file), *recorded.files, *recorded.project_files]
             warn = unstaged(index, files, read, recorded)

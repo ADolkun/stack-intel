@@ -5,9 +5,11 @@ string may name a route, and the strings that must not count.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Unpack
 
 import pytest
 from fixture_repo import write
+from typing_extensions import TypedDict
 
 from stack_intel import route_strings
 
@@ -29,11 +31,13 @@ def sites(
     return {key: [(s.file, s.line, s.kind) for s in hits] for key, hits in found.sites.items()}
 
 
-def named(root: Path, files: dict[str, str], path: str, **kw) -> list[tuple[str, int, str]]:
+class SiteOptions(TypedDict, total=False, closed=True):
+    base_paths: tuple[str, ...]
+    names: frozenset[str]
+
+
+def named(root: Path, files: dict[str, str], path: str, **kw: Unpack[SiteOptions]) -> list[tuple[str, int, str]]:
     return sites(root, files, [path], **kw).get(path, [])
-
-
-# ── Whole paths ──────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -117,9 +121,6 @@ def test_outside_the_roots_only_the_full_path_counts(tmp_path: Path) -> None:
     assert named(tmp_path, {"tools/run.sh": "curl $HOST/health\n"}, "/api/health") == []
 
 
-# ── Static prefixes ──────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     "text",
     [
@@ -151,9 +152,6 @@ def test_a_base_path_alone_names_nothing(tmp_path: Path) -> None:
 def test_a_collection_path_names_its_items_only_with_the_full_prefix(tmp_path: Path) -> None:
     # `'/items'` (base left out) is usually the collection's own call.
     assert named(tmp_path, {"web/b.ts": "api.get('/items')\n"}, "/api/items/{item_id}") == []
-
-
-# ── Strings that do not count ────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -237,9 +235,6 @@ def test_site_labels_put_whole_paths_first() -> None:
 def test_one_segment_without_its_slash_names_nothing(tmp_path: Path) -> None:
     files = {"api/app/x.py": 'router = APIRouter(tags=["health"])\n', "api/app/c.json": '{"health": {}}\n'}
     assert named(tmp_path, files, "/api/health") == []
-
-
-# ── Holes over a literal segment, hosts, and assembled URLs ─────────────
 
 
 @pytest.mark.parametrize(

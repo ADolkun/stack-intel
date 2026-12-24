@@ -115,8 +115,6 @@ def children() -> list[int]:
     return sorted(int(pid) for pid in listed)
 
 
-# ── What is proven, case by case ─────────────────────────────────────────
-
 TOTAL_PRICE_PROVEN: Sites = {
     ("shop/__init__.py", 1),  # the re-export
     ("shop/alias_use.py", 1),  # the import under another name
@@ -279,9 +277,6 @@ def test_an_answer_with_nothing_unproven_has_no_such_line(ask: Callable[..., nav
     assert "other definitions" not in text
 
 
-# ── A name the engine attributes to more than one thing ──────────────────
-
-
 def test_a_module_of_the_same_name_is_never_a_site_of_the_variable(case: Callable[[str], Path]) -> None:
     """The engine answers a module with an empty range at the top of its file, which is where the
     variable is written.
@@ -317,9 +312,6 @@ def test_a_name_imported_or_defined_or_starred_twice_is_not_proven(case: Callabl
         ("lib/star.py", 4),
     }
     assert nav.counts_add_up(helper)
-
-
-# ── One definition under several `def`s ──────────────────────────────────
 
 
 def test_an_overloaded_function_is_one_definition_and_its_calls_are_proven(case: Callable[[str], Path]) -> None:
@@ -378,9 +370,6 @@ def test_typings_overload_under_another_name_groups(case: Callable[[str], Path])
     assert answer.status == "proven", answer.detail
     assert lines(answer.sites) == {("lib/alias.py", line) for line in (8, 9, 13)}
     assert answer.residuals == ()
-
-
-# ── Python that is not `*.py`, and other spellings of a name ─────────────
 
 
 def test_a_pyw_file_a_shebang_script_and_a_ligature_spelling_are_sites(case: Callable[[str], Path]) -> None:
@@ -447,9 +436,6 @@ def test_a_failure_lists_the_engines_sites_beside_the_spelled_ones(
     assert nav.counts_add_up(answer)
 
 
-# ── Stubs and notebooks ──────────────────────────────────────────────────
-
-
 def test_a_stub_beside_its_module_is_listed_and_its_callers_are_found(case: Callable[[str], Path]) -> None:
     ask = asker(case("stubs"))
     answer = ask("stubbed")
@@ -480,9 +466,6 @@ def test_a_notebook_alone_is_not_zero_references(case: Callable[[str], Path]) ->
     assert result.answer.sites == ()
     assert result.analysis["complete"] is False
     assert "    notes/explore.ipynb: 1,1,1" in presenters.navigation(result).text
-
-
-# ── Same-named methods ───────────────────────────────────────────────────
 
 
 def test_same_named_methods_of_other_classes_are_possible_overrides_and_listed(case: Callable[[str], Path]) -> None:
@@ -529,9 +512,6 @@ def test_each_unresolved_site_has_its_own_reason(case: Callable[[str], Path]) ->
     # A capture of a `case` has no receiver.
     assert residual(answer, "not_proven", "unresolved") == {("tests/test_service.py", 10)}
     assert "not proven: 1 site the engine names no definition for" in text_of(answer)
-
-
-# ── Lines and columns as the engine counts them ──────────────────────────
 
 
 def test_a_byte_order_mark_old_line_ends_and_a_form_feed_do_not_move_a_site(case: Callable[[str], Path]) -> None:
@@ -582,9 +562,6 @@ def test_complete_is_true_only_when_every_site_is_a_proven_reference(ask: Callab
     # A string that mentions the name is a place a rename would miss.
     assert ask("Basket").residuals == ()
     assert queries.symbol_refs(ask("no_such_name"), limit=None).analysis["complete"] is True
-
-
-# ── Which definition ─────────────────────────────────────────────────────
 
 
 def test_a_name_with_several_definitions_is_ambiguous_until_narrowed(ask: Callable[..., nav.NavAnswer]) -> None:
@@ -649,9 +626,6 @@ def test_at_on_a_file_that_does_not_parse_says_why_it_cannot_answer(ask: Callabl
     assert (elsewhere.detail, elsewhere.unchecked) == ("`unfinished` is not written on shop/broken.py:1", ())
 
 
-# ── Limits and budgets ───────────────────────────────────────────────────
-
-
 def test_limit_counts_files_and_null_lists_every_site(ask: Callable[..., nav.NavAnswer]) -> None:
     answer = ask("total_price")
     one = text_of(answer, limit=1)
@@ -668,7 +642,10 @@ def test_a_name_used_everywhere_fits_the_default_budgets(repo: Path, ask: Callab
         uses = "\n".join(f"    total_price([{line}])" for line in range(40))
         untyped = "\n".join(f"    value.total_price({line})" for line in range(5))
         (repo / "shop" / f"bulk_{number:02}.py").write_text(
-            f'from shop.pricing import total_price\n\n\ndef many(value):\n{uses}\n{untyped}\n    return "total_price"\n',
+            (
+                f"from shop.pricing import total_price\n\n\ndef many(value):\n{uses}\n{untyped}\n"
+                '    return "total_price"\n'
+            ),
             encoding="utf-8",
         )
     answer = ask("total_price")
@@ -712,8 +689,6 @@ def test_sites_past_the_cap_are_not_checked(
     assert nav.counts_add_up(answer)
     assert "not checked: 11 more sites (name too common; pass at=)" in text_of(answer)
 
-
-# ── Every engine failure is "not proven" ─────────────────────────────────
 
 ALL_SPELLED = 17  # identifiers that spell `total_price`, the definition included
 
@@ -821,7 +796,7 @@ def test_an_engine_that_dies_or_answers_what_is_not_an_answer(
     assert children() == before
 
 
-WRONG_SHAPES = [
+WRONG_SHAPES: list[object] = [
     {"sites": []},
     [{"uri": 5}],
     [{"uri": "file:///x.py", "range": {"start": {}}}],
@@ -906,9 +881,6 @@ def test_counts_that_do_not_add_up_are_refused() -> None:
     )
 
 
-# ── The residual's own engine replies ────────────────────────────────────
-
-
 def test_an_error_reply_for_a_residual_site_is_not_checked_and_never_no_definition(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -974,9 +946,6 @@ def test_utf_16_columns_are_converted_both_ways(tmp_path: Path, monkeypatch: pyt
     assert [(site.line, site.column) for site in answer.sites] == [(2, 12)]
     assert answer.target is not None
     assert answer.target.column == 10
-
-
-# ── Lifecycle, freshness and cost ────────────────────────────────────────
 
 
 def test_an_edit_on_disk_changes_the_next_answer(repo: Path, ask: Callable[..., nav.NavAnswer]) -> None:
@@ -1177,9 +1146,6 @@ def test_the_pin_and_the_tested_version_agree() -> None:
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
     assert [p["version"] for p in lock["package"] if p["name"] == "ty"] == [nav_python.TESTED_TY]
     assert nav_python.installed_version() == nav_python.TESTED_TY
-
-
-# ── The tool and the command ─────────────────────────────────────────────
 
 
 @pytest.fixture

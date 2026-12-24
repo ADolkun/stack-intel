@@ -231,7 +231,8 @@ def _body_of(
         found = (bodies or {}).get((rel, region.kind, region.args, region.begin))
         if found is None:
             found = Unavailable(
-                "doc-check reads no text for this region: put the doc in [docs] scope, or run doc-sync again if it changed"
+                "doc-check reads no text for this region: put the doc in [docs] scope, or run doc-sync again "
+                "if it changed"
             )
         if isinstance(found, Unavailable):
             if unavailable is not None:
@@ -551,7 +552,8 @@ def budget_warnings(config: Config, python: bool | None) -> list[str]:
     block = agent_card.render_routing(config, python=python)
     if len(block) > agent_card.ROUTING_MAX_CHARS or agent_card.content_lines(block) > agent_card.ROUTING_MAX_LINES:
         out.append(
-            f"the agents region is {len(block)} characters, over its {agent_card.ROUTING_MAX_CHARS} budget; shorten [agents] launcher"
+            f"the agents region is {len(block)} characters, over its {agent_card.ROUTING_MAX_CHARS} budget; "
+            "shorten [agents] launcher"
         )
     return out
 
@@ -567,7 +569,9 @@ def sync(
     config_path: Path | None = None,
     strict: bool = False,
 ) -> int:
-    """``config_path``: the config file the doc report reads, for the regions that need analysis (default: the repository's)."""
+    """``config_path``: the config file the doc report reads, for the regions that need analysis (default: the
+    repository's).
+    """
     with one_listing():
         python = has_python(root)
         generated = agent_card.generated(config, python=python)

@@ -200,7 +200,8 @@ def _version_problems(view: LibraryView, repo_root: Path, lock: str | None) -> t
         if locked != captured:
             found.append(
                 view.stale(
-                    f"distribution {name} was captured at {captured} but {lock} locks {locked}, so the capture may differ from what the lock installs"
+                    f"distribution {name} was captured at {captured} but {lock} locks {locked}, so the "
+                    "capture may differ from what the lock installs"
                 )
             )
     return tuple(found)

@@ -49,8 +49,9 @@ method as ``possible``. WebSocket calls match only WebSocket routes.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import cast
 
 from stack_intel.backend_model import UNRESOLVED_PATH_PART, LiveRoute
 from stack_intel.result_types import Confidence, MatchReason
@@ -75,9 +76,6 @@ _EXACT_REASONS: tuple[MatchReason, ...] = ("literal_on_param", "mixed_segment", 
 _POSSIBLE_REASONS: tuple[MatchReason, ...] = ("trailing_hole", "hole_on_literal", "mixed_segment")
 # Convertors that accept every non-empty value without "/", so a hole always fits.
 _TOTAL_CONVERTORS = frozenset({"str", "path"})
-
-
-# ── Frontend side ────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -124,7 +122,9 @@ class FrontendUrl:
         return any(isinstance(p, Hole) and p.glued for seg in self.segments for p in seg)
 
 
-def prepare_url(parts: Sequence[dict], method: str, kind: str, confidence: Confidence = EXACT) -> FrontendUrl:
+def prepare_url(
+    parts: Sequence[Mapping[str, object]], method: str, kind: str, confidence: Confidence = EXACT
+) -> FrontendUrl:
     """Turn helper URL parts into a ``FrontendUrl``.
 
     Query holes and everything from a literal ``?`` on are dropped. A trailing
@@ -133,16 +133,17 @@ def prepare_url(parts: Sequence[dict], method: str, kind: str, confidence: Confi
     flat: list[Part] = []
     for part in parts:
         if "text" in part:
-            text = part["text"]
+            text = cast("str", part["text"])
             if "?" in text:
                 flat.append(text.split("?", 1)[0])
                 break
             flat.append(text)
             continue
-        hole_kind = part.get("hole", "param")
+        hole_kind = cast("str", part.get("hole", "param"))
         if hole_kind == "query":
             break
-        flat.append(Hole(hole_kind, part.get("expr", ""), slash_free=bool(part.get("slash_free"))))
+        expr = cast("str", part.get("expr", ""))
+        flat.append(Hole(hole_kind, expr, slash_free=bool(part.get("slash_free"))))
     trailing: Hole | None = None
     last = flat[-1] if flat else None
     if isinstance(last, Hole) and last.kind == "unknown":
@@ -181,7 +182,7 @@ def _merge_text(parts: Iterable[Part]) -> list[Part]:
     return out
 
 
-def display_path(url: FrontendUrl, *, render_hole=None) -> str:
+def display_path(url: FrontendUrl, *, render_hole: Callable[[Hole], str] | None = None) -> str:
     """The URL as a route-like path: holes render as ``{name}``."""
     render = render_hole or _hole_name
     body = "/".join("".join(p if isinstance(p, str) else "{" + render(p) + "}" for p in seg) for seg in url.segments)
@@ -198,9 +199,6 @@ def _hole_name(hole: Hole) -> str:
     """An identifier for a hole, so ``route_paths.PARAM_RE`` reads it as a param."""
     name = _NAME_RE.sub("_", hole.expr).strip("_") or "param"
     return name if not name[0].isdigit() else f"_{name}"
-
-
-# ── Backend side ─────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -279,9 +277,6 @@ def compile_backend(routes: Iterable[LiveRoute], *, redirect_slashes: bool) -> C
             )
         )
     return CompiledRoutes(tuple(compiled), redirect_slashes)
-
-
-# ── Matching ─────────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -620,8 +615,6 @@ class CompiledRoutes:
                     break
         return out
 
-
-# ── Character-level matching ─────────────────────────────────────────────
 
 # A token is (character class, min repeats, max repeats or None for unbounded).
 # A class is a one-character literal or one of the names below.

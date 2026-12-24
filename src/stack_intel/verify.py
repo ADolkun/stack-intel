@@ -72,7 +72,9 @@ from stack_intel.ts_bridge import (
 )
 
 if TYPE_CHECKING:
+    from stack_intel.backend_model import BackendModel
     from stack_intel.cli import Context
+    from stack_intel.doc_report import DocReport, Reference
 
 ORACLES_DIR = Path(compare_facts.__file__).resolve().parent
 ORACLE_TIMEOUT_S = 300
@@ -111,7 +113,6 @@ class Skip:
     reason: str
 
 
-# ── Relations over plain data ────────────────────────────────────────────
 #
 # Each function takes rows (the analyzers' JSON, or small readers of the
 # source) and returns the rows that break the relation, so a test can break
@@ -502,7 +503,7 @@ def _in_json_string(text: str, line: str) -> bool:
     return False
 
 
-def _region_on_marker(ref: Any, line: str) -> bool:
+def _region_on_marker(ref: Reference, line: str) -> bool:
     """A region's reference sits on a marker: its begin marker for a generated
     region, a marker the finding names for a marker problem.
     """
@@ -515,7 +516,7 @@ def _region_on_marker(ref: Any, line: str) -> bool:
     return marker.verb == "begin" and ref.text == " ".join((marker.name, *marker.args, "region"))
 
 
-def reference_on_its_line(ref: Any, lines: Sequence[str]) -> bool:
+def reference_on_its_line(ref: Reference, lines: Sequence[str]) -> bool:
     """The reference's text, as written, starts on its reported line. Symbols,
     and paths outside a fence, are read only from code spans, so their text
     must sit between backticks there: the same word in prose would pass a
@@ -572,7 +573,7 @@ def stray_route_references(di_routes: Iterable[Mapping[str, Any]], references: I
     for r in di_routes:
         by_location.setdefault(f"{r['file']}:{r['line']}", set()).add(f"{r['method']} {r['path']}")
 
-    def live_at(ref: Any) -> bool:
+    def live_at(ref: Reference) -> bool:
         if not ref.defined_in or any(where not in by_location for where in ref.defined_in):
             return False
         return ref.target in set().union(*(by_location[where] for where in ref.defined_in))
@@ -584,7 +585,7 @@ def stray_route_references(di_routes: Iterable[Mapping[str, Any]], references: I
     ]
 
 
-def lookup_disagreements(report: Any) -> list[str]:
+def lookup_disagreements(report: DocReport) -> list[str]:
     """The lookups answer from the report: a checked ``ok`` route and symbol
     mention is found by its own query, and a doc's inbound links include the
     docs that link to it.
@@ -626,9 +627,6 @@ def lookup_disagreements(report: Any) -> list[str]:
     return out
 
 
-# ── The repository under check ───────────────────────────────────────────
-
-
 class Subject:
     """The analyzers' results for one checkout, each computed once."""
 
@@ -649,11 +647,11 @@ class Subject:
         return frozenset(self.runtime.analyzers.list_repo_files(self.repo_root).files)
 
     @cached_property
-    def model(self) -> Any:
+    def model(self) -> BackendModel:
         return self.runtime.get_backend_model()
 
     @cached_property
-    def di(self) -> dict:
+    def di(self) -> Mapping[str, Any]:
         return self.runtime.get_di()
 
     @cached_property
@@ -665,7 +663,7 @@ class Subject:
         return toolchain
 
     @cached_property
-    def routes(self) -> dict:
+    def routes(self) -> Mapping[str, Any]:
         _ = self.toolchain
         result = self.runtime.get_routes()
         missing = self.runtime.routes_frontend_problem()
@@ -674,7 +672,7 @@ class Subject:
         return result
 
     @cached_property
-    def report(self) -> Any:
+    def report(self) -> DocReport:
         return self.runtime.get_doc_report().report
 
     def read_line(self, rel: str, line: int) -> str:
@@ -684,9 +682,6 @@ class Subject:
         return code_paths.split_source_lines(
             read_regular_text(self.repo_root / rel, self.repo_root, encoding="utf-8-sig")
         )
-
-
-# ── The checks ───────────────────────────────────────────────────────────
 
 
 def check_backend_content(s: Subject) -> Verdict:
@@ -711,11 +706,15 @@ def check_handler_locations(s: Subject) -> Verdict:
         }
         for r in s.model.routes
     ]
+
+    def registrations(rel: str) -> dict[int, list[str | None]]:
+        return find_registrations(s.repo_root / rel, s.repo_root)
+
     wrong = handler_location_problems(
         rows,
         s.read_line,
         lambda module, qualname: find_definitions(s.backend_dir, module, qualname, s.repo_root),
-        cache(lambda rel: find_registrations(s.repo_root / rel, s.repo_root)),
+        cache(registrations),
     )
     return Verdict(f"{len(rows)} routes", wrong)
 
@@ -767,7 +766,10 @@ def check_library_capture(s: Subject) -> Verdict:
         detail = f"{configured.file}: {len(made['app_routes']['routes'])} captured app routes"
         return Verdict(detail if note is None else f"{detail}; note: {note}", different)
     routes = sum(len(include["routes"]) for include in made["includes"])
-    detail = f"{configured.file}: {len(made['includes'])} includes ({routes} routes), {len(made['dependencies'])} dependencies"
+    detail = (
+        f"{configured.file}: {len(made['includes'])} includes ({routes} routes), {len(made['dependencies'])} "
+        "dependencies"
+    )
     return Verdict(detail, different)
 
 
@@ -789,11 +791,11 @@ def run_oracle(runtime: Sequence[str], script: Path, args: Sequence[str]) -> Non
         raise CannotRun(f"{script.name} exited with code {proc.returncode}: {tail}")
 
 
-def _oracle_rows(path: Path, key: str) -> list[dict]:
+def _oracle_rows(path: Path, key: str) -> list[dict[str, Any]]:
     return json.loads(path.read_text(encoding="utf-8"))[key]
 
 
-def comparison_rows(result: dict) -> list[str]:
+def comparison_rows(result: Mapping[str, Any]) -> list[str]:
     rows = [f"only in the oracle: {k}" for k in result["missing"]]
     rows += [f"only in the tool: {k}" for k in result["extra"]]
     for field_name, items in result["mismatches"].items():

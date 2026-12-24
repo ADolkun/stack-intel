@@ -10,13 +10,16 @@ import shlex
 import subprocess
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, Unpack
 
 import pytest
+from conftest import FactsRun
 from fake_npm import bun_probe, node_probe
 from processes import alive
+from spawn_options import RunOptions
 
 from stack_intel import ts_bridge
 
@@ -25,9 +28,6 @@ def _write(path: Path, text: str = "x\n") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return path
-
-
-# ── ts_bridge: discovery with fakes ──────────────────────────────────────
 
 
 def _env(tmp_path: Path, extra: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -53,11 +53,11 @@ def _fake_repo(tmp_path: Path, ts_version: str | None = "7.1.2") -> Path:
 
 class _FakeRun:
     def __init__(self, stdout: bytes, returncode: int, stderr: bytes, raises: BaseException | None) -> None:
-        self.calls: list[dict] = []
+        self.calls: list[dict[str, Any]] = []
         self._result = SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
         self._raises = raises
 
-    def __call__(self, cmd, **kwargs):
+    def __call__(self, cmd: list[str], **kwargs: object) -> SimpleNamespace:
         self.calls.append({"cmd": cmd, **kwargs})
         if self._raises is not None:
             raise self._raises
@@ -87,18 +87,18 @@ class _ShimRun:
     """
 
     def __init__(self, works_in: set[Path], working: frozenset[str] = frozenset()) -> None:
-        self.calls: list[dict] = []
+        self.calls: list[dict[str, Any]] = []
         self._works_in = {str(path) for path in works_in}
         self._working = working
 
-    def __call__(self, cmd, **kwargs):
+    def __call__(self, cmd: list[str], **kwargs: object) -> SimpleNamespace:
         self.calls.append({"cmd": cmd, **kwargs})
         if cmd[0] in self._working or kwargs["cwd"] in self._works_in:
             return SimpleNamespace(returncode=0, stdout=BUN_PROBE, stderr=b"")
         return SimpleNamespace(returncode=1, stdout=b"", stderr=b"shim: no version is set here\n")
 
 
-def _which(path: str | None = "/usr/local/bin/node"):
+def _which(path: str | None = "/usr/local/bin/node") -> Callable[[str], str | None]:
     return lambda name: path if name == "node" else None
 
 
@@ -453,7 +453,7 @@ def test_find_toolchain_node_override(tmp_path: Path) -> None:
     assert old.problem.fix == ts_bridge.RUNTIME_ENV_FIX
 
 
-def _which_named():
+def _which_named() -> Callable[[str], str | None]:
     return lambda name: "/opt/node24/bin/node24" if name == "node24" else None
 
 
@@ -492,9 +492,6 @@ def test_helper_files_and_digest() -> None:
         assert required in names
     assert names == sorted(names)
     assert ts_bridge.helper_digest() == ts_bridge.helper_digest()
-
-
-# ── ts_bridge: run_helper failure steps ──────────────────────────────────
 
 
 def _available_toolchain(tmp_path: Path) -> ts_bridge.Toolchain:
@@ -562,7 +559,7 @@ def test_run_helper_uses_create_no_window_on_windows(tmp_path: Path, monkeypatch
         (_fake_run(stdout=_ok_response("routes")), "protocol", "mode 'routes'"),
     ],
 )
-def test_run_helper_failures_name_the_step(tmp_path: Path, run, step: str, detail: str) -> None:
+def test_run_helper_failures_name_the_step(tmp_path: Path, run: _FakeRun, step: str, detail: str) -> None:
     with pytest.raises(ts_bridge.HelperError) as info:
         ts_bridge.run_helper(_available_toolchain(tmp_path), "facts", {}, timeout_s=3, run=run)
     assert info.value.step == step
@@ -687,16 +684,15 @@ def test_run_helper_refuses_an_unavailable_toolchain(tmp_path: Path) -> None:
     assert str(info.value) == f"nothing on PATH. Fix: {ts_bridge.RUNTIME_FIX}"
 
 
-# ── The real helper ──────────────────────────────────────────────────────
-
-
-def _node_raw(toolchain: ts_bridge.Toolchain, body: bytes) -> subprocess.CompletedProcess:
+def _node_raw(toolchain: ts_bridge.Toolchain, body: bytes) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
         [*toolchain.runtime_argv(), str(ts_bridge.HELPER)], input=body, capture_output=True, timeout=60
     )
 
 
-def test_helper_answers_a_facts_request(facts_helper, typescript_toolchain) -> None:
+def test_helper_answers_a_facts_request(
+    facts_helper: Callable[..., FactsRun], typescript_toolchain: ts_bridge.Toolchain
+) -> None:
     run = facts_helper(
         {
             "components/Table.tsx": "export function Table() {\r\n  return <div />;\r\n}\r\n",
@@ -749,7 +745,7 @@ def test_helper_answers_a_facts_request(facts_helper, typescript_toolchain) -> N
     assert run.by_rel["lib/bom.ts"]["syntax_errors"] == 0
 
 
-def test_helper_reports_unreadable_files_per_file(typescript_toolchain, tmp_path: Path) -> None:
+def test_helper_reports_unreadable_files_per_file(typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path) -> None:
     ok = _write(tmp_path / "ok.tsx", "export const A = () => <b />;\n")
     missing = tmp_path / "missing.tsx"
     directory = tmp_path / "dir.ts"
@@ -774,7 +770,9 @@ def test_helper_reports_unreadable_files_per_file(typescript_toolchain, tmp_path
         (b'{"protocol": 1, "mode": "facts", "typescript_dir": ""}', "typescript_dir must be a non-empty string"),
     ],
 )
-def test_helper_protocol_errors_exit_2_with_one_json_line(typescript_toolchain, body: bytes, reason: str) -> None:
+def test_helper_protocol_errors_exit_2_with_one_json_line(
+    typescript_toolchain: ts_bridge.Toolchain, body: bytes, reason: str
+) -> None:
     proc = _node_raw(typescript_toolchain, body)
     assert proc.returncode == 2
     lines = proc.stdout.decode().splitlines()
@@ -782,14 +780,14 @@ def test_helper_protocol_errors_exit_2_with_one_json_line(typescript_toolchain, 
     assert reason in json.loads(lines[0])["protocol_error"]
 
 
-def test_the_vite_mode_rejects_a_request_without_text(typescript_toolchain) -> None:
+def test_the_vite_mode_rejects_a_request_without_text(typescript_toolchain: ts_bridge.Toolchain) -> None:
     with pytest.raises(ts_bridge.HelperError) as caught:
         ts_bridge.run_helper(typescript_toolchain, "vite", {"name": "vite.config.ts"}, timeout_s=30)
     assert caught.value.step == "protocol"
     assert "name and text must be strings" in str(caught.value)
 
 
-def test_the_vite_mode_answers_with_its_schema(typescript_toolchain) -> None:
+def test_the_vite_mode_answers_with_its_schema(typescript_toolchain: ts_bridge.Toolchain) -> None:
     text = 'export default { build: { outDir: "../out", emptyOutDir: true } };\n'
     response = ts_bridge.run_helper(
         typescript_toolchain, "vite", {"name": "vite.config.ts", "text": text}, timeout_s=30
@@ -797,7 +795,9 @@ def test_the_vite_mode_answers_with_its_schema(typescript_toolchain) -> None:
     assert (response["vite_schema"], response["out_dir"]) == (1, "../out")
 
 
-def test_helper_validates_typescript_dir_before_require(typescript_toolchain, tmp_path: Path) -> None:
+def test_helper_validates_typescript_dir_before_require(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     fake = tmp_path / "fake-typescript"
     _write(fake / "package.json", json.dumps({"name": "left-pad", "main": "index.js"}))
     _write(fake / "index.js", "process.stdout.write('LOADED'); process.exit(0);\n")
@@ -808,7 +808,9 @@ def test_helper_validates_typescript_dir_before_require(typescript_toolchain, tm
     assert 'package name is "left-pad", expected "typescript"' in json.loads(proc.stdout)["protocol_error"]
 
 
-def test_a_typescript_package_that_will_not_load_is_named_in_one_line(typescript_toolchain, tmp_path: Path) -> None:
+def test_a_typescript_package_that_will_not_load_is_named_in_one_line(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     broken = tmp_path / "broken-typescript"
     _write(broken / "package.json", json.dumps({"name": "typescript", "version": "7.1.0"}))
     body = json.dumps({"protocol": 1, "mode": "facts", "typescript_dir": str(broken), "files": []}).encode()
@@ -827,7 +829,9 @@ def test_a_typescript_package_that_will_not_load_is_named_in_one_line(typescript
     assert "\n" not in reason
 
 
-def test_the_helper_names_a_typescript_older_than_7_1_in_one_line(typescript_toolchain, tmp_path: Path) -> None:
+def test_the_helper_names_a_typescript_older_than_7_1_in_one_line(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     old = tmp_path / "typescript-6"
     _write(old / "package.json", json.dumps({"name": "typescript", "version": "6.0.3", "main": "lib/typescript.js"}))
     body = json.dumps({"protocol": 1, "mode": "facts", "typescript_dir": str(old), "files": []}).encode()
@@ -847,12 +851,12 @@ def test_a_multi_line_protocol_error_keeps_its_first_line(tmp_path: Path) -> Non
         assert (info.value.step, info.value.detail) == ("protocol", "bad request")
 
 
-def test_helper_rejects_bad_facts_fields(typescript_toolchain) -> None:
+def test_helper_rejects_bad_facts_fields(typescript_toolchain: ts_bridge.Toolchain) -> None:
     assert typescript_toolchain.typescript_dir is not None
     base = {"protocol": 1, "mode": "facts", "typescript_dir": str(typescript_toolchain.typescript_dir)}
     for extra, reason in (
         ({"files": "a.ts"}, "files must be an array"),
-        ({"files": [], "snippet_max": 0}, "snippet_max must be a positive integer"),
+        ({"files": list[str](), "snippet_max": 0}, "snippet_max must be a positive integer"),
     ):
         proc = _node_raw(typescript_toolchain, json.dumps({**base, **extra}).encode())
         assert proc.returncode == 2
@@ -880,7 +884,9 @@ process.stdout.write(JSON.stringify({ count: names.length, wrong }));
 """
 
 
-def test_every_kind_test_answers_false_for_a_missing_node(typescript_toolchain, tmp_path: Path) -> None:
+def test_every_kind_test_answers_false_for_a_missing_node(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     """As TypeScript 6's did: a hole in a pattern, a missing name and the parent of a source file are asked about."""
     probe = _write(tmp_path / "probe.cjs", _MISSING_NODE_PROBE)
     argv = [str(probe), str(typescript_toolchain.typescript_dir), str(ts_bridge.HELPER_DIR / "common.cjs")]
@@ -928,10 +934,10 @@ process.stdout.write(JSON.stringify({
 }));
 await api.close();
 })();
-"""
+"""  # noqa: E501 -- the lines are the script under test
 
 
-def test_common_helpers(typescript_toolchain, tmp_path: Path) -> None:
+def test_common_helpers(typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path) -> None:
     probe = _write(tmp_path / "probe.cjs", _COMMON_PROBE)
     proc = subprocess.run(
         [
@@ -967,7 +973,7 @@ def test_common_helpers(typescript_toolchain, tmp_path: Path) -> None:
     assert out["wf"] == "a\ufffdb"
 
 
-def test_typescript_dir_env_override_runs_the_helper(typescript_toolchain, tmp_path: Path) -> None:
+def test_typescript_dir_env_override_runs_the_helper(typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path) -> None:
     """STACK_INTEL_TYPESCRIPT_DIR pointing at a TypeScript package is enough to run the helper."""
     assert typescript_toolchain.typescript_dir is not None
     repo = _fake_repo(tmp_path, ts_version=None)
@@ -997,7 +1003,9 @@ def _version_manager_shim(toolchain: ts_bridge.Toolchain, directory: Path) -> tu
     return shim, real, kind
 
 
-def test_a_version_manager_s_shim_runs_the_version_the_repository_pins(typescript_toolchain, tmp_path: Path) -> None:
+def test_a_version_manager_s_shim_runs_the_version_the_repository_pins(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     """A shim (mise, asdf, volta, proto) starts the runtime only in a directory
     whose config pins a version. Probed in the repository, it reports the binary
     it started, and that binary runs the helper outside the repository.
@@ -1027,7 +1035,9 @@ def test_a_version_manager_s_shim_runs_the_version_the_repository_pins(typescrip
     )
 
 
-def test_a_pin_in_the_frontend_directory_alone_is_the_one_the_probe_sees(typescript_toolchain, tmp_path: Path) -> None:
+def test_a_pin_in_the_frontend_directory_alone_is_the_one_the_probe_sees(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     """Volta's key in ``web/package.json``, or a ``web/.tool-versions``: with ``[frontend] root``, the
     probe runs there, where the version manager applies it.
     """
@@ -1050,7 +1060,7 @@ def test_a_pin_in_the_frontend_directory_alone_is_the_one_the_probe_sees(typescr
 
 
 def test_a_runtime_that_works_in_the_filesystem_root_is_never_run_in_the_repository(
-    typescript_toolchain, tmp_path: Path
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
 ) -> None:
     """Running the user's version manager with the repository's config is the fallback, not the rule."""
     real, kind = typescript_toolchain.runtime_binary, typescript_toolchain.runtime_kind
@@ -1115,7 +1125,9 @@ def test_a_failed_probe_is_kept_for_a_while_then_asked_again(tmp_path: Path, mon
     assert len(log.read_text().splitlines()) == 4
 
 
-def test_a_wrapper_set_in_stack_intel_node_is_what_runs_the_helper(typescript_toolchain, tmp_path: Path) -> None:
+def test_a_wrapper_set_in_stack_intel_node_is_what_runs_the_helper(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     """``STACK_INTEL_NODE`` is used as it is set: a wrapper there may set options on purpose, so it is
     started, not the binary it reports.
     """
@@ -1138,10 +1150,7 @@ def test_a_wrapper_set_in_stack_intel_node_is_what_runs_the_helper(typescript_to
     assert log.read_text().splitlines()[-1].endswith(str(ts_bridge.HELPER)), "the wrapper started the helper"
 
 
-# ── Node.js or Bun ───────────────────────────────────────────────────────
-
-
-def _on_path(**found: str):
+def _on_path(**found: str) -> Callable[[str], str | None]:
     return lambda name: found.get(name)
 
 
@@ -1287,11 +1296,12 @@ class TestRuntimeDiscovery:
         _write(repo / "bunfig.toml", 'preload = ["./trap.js"]\n')
         calls: list[list[str]] = []
 
-        def run(cmd, **kwargs):
+        def run(cmd: list[str], **kwargs: Unpack[RunOptions]) -> SimpleNamespace:
             if kwargs["cwd"] == str(ts_bridge.NEUTRAL_DIR):
                 return SimpleNamespace(returncode=1, stdout=b"", stderr=b"shim: no version is set here\n")
             calls.append(cmd[1:])
             assert kwargs["cwd"] == str(repo)
+            assert kwargs["env"] is not None
             assert kwargs["env"]["MISE_NOT_FOUND_AUTO_INSTALL"] == "0"
             if cmd[1] == "--version":
                 return SimpleNamespace(returncode=0 if version else 1, stdout=version, stderr=b"")
@@ -1372,7 +1382,7 @@ class TestRuntimeDiscovery:
         ],
     )
     def test_a_binary_that_does_not_answer_as_node_or_bun_is_named_with_what_it_did(
-        self, tmp_path: Path, run, cause: str
+        self, tmp_path: Path, run: _FakeRun, cause: str
     ) -> None:
         tool = _write(tmp_path / "bin" / "tool", "")
         tool.chmod(0o755)
@@ -1550,7 +1560,8 @@ class TestHelperSession:
     def test_the_helper_is_told_which_process_started_it(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         script = (
             "import json, os\n"
-            f'print(json.dumps({{"protocol": 1, "mode": "facts", "parent": os.environ[{ts_bridge.PARENT_PID_ENV!r}]}}))\n'
+            f'print(json.dumps({{"protocol": 1, "mode": "facts", "parent": '
+            f"os.environ[{ts_bridge.PARENT_PID_ENV!r}]}}))\n"
         )
         response = ts_bridge.run_helper(self._toolchain(tmp_path, monkeypatch, script), "facts", {}, timeout_s=30)
         assert response["parent"] == str(os.getpid())

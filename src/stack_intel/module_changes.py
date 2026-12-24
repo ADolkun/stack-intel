@@ -57,7 +57,7 @@ import ast
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, cast
 
 from stack_intel import py_escapes
 from stack_intel.ast_nodes import FunctionNode, body_nodes
@@ -543,13 +543,13 @@ def unreadable_reason(rel: str) -> str:
     return f"an unreadable or unparsable Python file ({rel}) may change it"
 
 
-def _place(hit: _Hit) -> str:
+def _place(hit: _Hit[ModuleFile]) -> str:
     """``path:line`` of the first use of the hit's root whose attribute chain is its attributes, else of
     its first use (``setattr(m, "NAME", v)`` spells no chain).
     """
     tree = hit.scope.module.tree
     parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
-    lines, uses = [], []
+    lines, uses = cast("list[int]", []), cast("list[int]", [])
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id == hit.root:
             uses.append(node.lineno)

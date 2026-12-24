@@ -616,7 +616,10 @@ class _Written:
     def report(self) -> str:
         if not self.rels:
             return "nothing was written"
-        return f"it wrote {len(self.rels)} of {init_output.plural(self.total, 'file')} before stopping: {', '.join(self.rels)}"
+        return (
+            f"it wrote {len(self.rels)} of {init_output.plural(self.total, 'file')} before stopping: "
+            f"{', '.join(self.rels)}"
+        )
 
 
 def _write(plans: Sequence[doc_sync.Plan], written: _Written) -> None:

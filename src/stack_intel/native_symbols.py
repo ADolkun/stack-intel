@@ -206,9 +206,6 @@ def tracks_go(paths: Collection[str]) -> bool:
     return any(rel.endswith(GO_SUFFIX) for rel in paths)
 
 
-# ── Facts of one file ────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class NativeDefinition:
     name: str
@@ -266,8 +263,6 @@ def _is(tokens: Sequence[Token], index: int, text: str) -> bool:
 def _ident(tokens: Sequence[Token], index: int) -> str | None:
     return tokens[index].text if index < len(tokens) and tokens[index].kind == "ident" else None
 
-
-# ── Rust ─────────────────────────────────────────────────────────────────
 
 _IMPL_FOLLOWS = frozenset({"}", ";", "{", "]", "unsafe", "default"})
 _CONST_NOT_NAMES = frozenset({"fn", "unsafe", "async", "extern", "_"})
@@ -448,9 +443,6 @@ class _RustWalk:
 _TYPE_KEYWORDS = frozenset({"dyn", "mut", "const", "unsafe", "for", "where", "impl"})
 
 
-# ── Go ───────────────────────────────────────────────────────────────────
-
-
 class _GoWalk:
     def __init__(self, lexed: Lexed) -> None:
         self.lexed = lexed
@@ -600,8 +592,6 @@ class _GoWalk:
             if len(line) >= 2 and tokens[line[0]].kind == "ident" and tokens[line[1]].text == "(":
                 self._define(line[0], "method", owner)
 
-
-# ── The repository's index ───────────────────────────────────────────────
 
 _RUST_TYPE_KINDS = frozenset({"struct", "enum", "union", "trait", "type"})
 _GO_TYPE_KINDS = frozenset({"struct", "interface", "type"})

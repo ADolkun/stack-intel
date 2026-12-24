@@ -147,9 +147,9 @@ class ClientSpec:
             return self.package
         return self.export or ""
 
-    def as_request(self) -> dict:
+    def as_request(self) -> dict[str, object]:
         """The ``clients`` entry of a ``routes`` helper request (unset fields omitted)."""
-        out: dict = {"kind": self.kind}
+        out: dict[str, object] = {"kind": self.kind}
         for key in (
             "module",
             "package",

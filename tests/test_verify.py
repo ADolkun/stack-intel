@@ -13,7 +13,7 @@ from itertools import product
 from pathlib import Path
 from textwrap import indent
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, git_init, hermetic_git, write
@@ -35,7 +35,8 @@ from stack_intel.config import ConfigFile
 from stack_intel.doc_refs import reference_message
 from stack_intel.oracles import compare_facts
 
-# ── Relations over plain data ────────────────────────────────────────────
+if TYPE_CHECKING:
+    from stack_intel.doc_report import Reference
 
 
 def test_lost_content_lists_content_lost_diagnostics_only() -> None:
@@ -592,7 +593,7 @@ def test_a_websocket_row_into_the_middle_of_a_line_is_reported() -> None:
     assert verify.call_site_problem(attributed, read_ping) == "websocket row attributed to a client or builder"
 
 
-def reference(**overrides: Any) -> SimpleNamespace:
+def reference(**overrides: Any) -> Reference:
     fields: dict[str, Any] = {
         "doc": "docs/a.md",
         "line": 1,
@@ -606,7 +607,7 @@ def reference(**overrides: Any) -> SimpleNamespace:
         "defined_in": ("backend/pkg/api.py:2",),
         "broken": False,
     }
-    return SimpleNamespace(**{**fields, **overrides})
+    return cast("Reference", SimpleNamespace(**{**fields, **overrides}))
 
 
 def test_a_reference_must_start_on_its_reported_line() -> None:
@@ -819,9 +820,6 @@ def test_a_python_definition_that_is_not_a_code_word_of_its_file_is_reported() -
     assert row.startswith("a.py: [undecodable_code_file]")
 
 
-# ── Outcomes, rendering and exit codes ───────────────────────────────────
-
-
 def outcome(name: str, status: Any, detail: str = "d", rows: tuple[str, ...] = ()) -> verify.Outcome:
     return verify.Outcome(name, status, detail, rows)
 
@@ -889,8 +887,6 @@ def test_every_check_has_a_unique_name() -> None:
     assert len(names) == len(set(names))
     assert {c.name for c in verify.CHECKS if "docs" in c.needs} == {n for n in names if n.startswith("docs-")}
 
-
-# ── A real checkout, end to end ──────────────────────────────────────────
 
 CONFIG = """\
 [backend]
@@ -1100,7 +1096,10 @@ def test_calls_whose_callee_has_no_name_pass_the_call_sites_check(repo: Path) ->
 
 def test_a_handler_defined_inside_a_block_passes_the_handler_locations_check(repo: Path) -> None:
     main = repo / "backend" / "service_backend" / "main.py"
-    block = 'if Path("dist").is_dir():\n\n    @app.get("/{path:path}")\n    def frontend(path: str) -> None:\n        pass\n'
+    block = (
+        'if Path("dist").is_dir():\n\n    @app.get("/{path:path}")\n    def frontend(path: str) -> None:\n'
+        "        pass\n"
+    )
     main.write_text("from pathlib import Path\n" + MAIN + "\n\n" + block, encoding="utf-8")
     code, text = run_cli(repo, "handler-locations")
     assert code == 0, text
@@ -1116,8 +1115,6 @@ def test_the_command_is_listed_by_the_cli() -> None:
     args = cli.build_parser().parse_args(["verify", "handler-locations"])
     assert (args.command, args.only) == ("verify", ["handler-locations"])
 
-
-# ── Partial configs ──────────────────────────────────────────────────────
 
 NEEDS = {
     "backend-content": "[backend]",

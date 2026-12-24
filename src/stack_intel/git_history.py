@@ -31,7 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import Literal, NamedTuple, cast
 from urllib.parse import urlsplit
 
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, git_environment
@@ -934,7 +934,12 @@ def _scan(
                 finish()
                 sha, _, rest = line[1:].partition("\t")
                 date, _, full = rest.partition("\t")
-                commit, removed, files, in_header = (sha, date, full), set(), [], False
+                commit, removed, files, in_header = (
+                    (sha, date, full),
+                    cast("set[str]", set()),
+                    cast("list[tuple[set[str], list[str]]]", []),
+                    False,
+                )
             elif line.startswith("diff --git"):
                 in_header = True
                 files.append((set(), []))
@@ -1298,12 +1303,12 @@ class HistoryReader:
         self._abbreviate({answer.sha for answer in answers if answer is not None})
 
     def _answer(self, path: str) -> Rename | None:
-        """``renamed_path`` with the commit's full name. From the map of every deletion (``renames``), read within ``_RENAME_PASS_SHARE`` of the budget.
-        In a history with merges, the walk's newest deletion of a path deleted more than once can be one
-        on a side branch that ``git log -- <path>`` simplifies away, so there the map answers only a path
-        one commit deleted, and only once complete. Any other path is asked on its own while
-        ``_HISTORY_RESERVE_SHARE`` of the budget is left for the searches after it, and the answer git
-        gave is kept at HEAD.
+        """``renamed_path`` with the commit's full name. From the map of every deletion (``renames``), read within
+        ``_RENAME_PASS_SHARE`` of the budget. In a history with merges, the walk's newest deletion of a path deleted
+        more than once can be one on a side branch that ``git log -- <path>`` simplifies away, so there the map answers
+        only a path one commit deleted, and only once complete. Any other path is asked on its own while
+        ``_HISTORY_RESERVE_SHARE`` of the budget is left for the searches after it, and the answer git gave is kept at
+        HEAD.
         """
         if not self.full:
             return None
@@ -1423,8 +1428,6 @@ class HistoryReader:
     def removed(self, name: str) -> Change | None:
         return self._removed.get(name)
 
-
-# ── What a change touched ────────────────────────────────────────────────
 
 ScopeKind = Literal["base", "staged", "unstaged"]
 _MAX_PAIRED_CANDIDATES = 100_000
@@ -1652,7 +1655,9 @@ def changed_files(repo_root: Path, scope: Scope, *, budget: Budget | None = None
 
 
 def _unquote(name: str) -> str:
-    """A path as ``git diff`` writes it: quoted with C escapes when it holds a quote, a backslash or a control character."""
+    """A path as ``git diff`` writes it: quoted with C escapes when it holds a quote, a backslash or a control
+    character.
+    """
     if not (name.startswith('"') and name.endswith('"') and len(name) >= 2):
         return name.removesuffix("\t")
     raw = bytearray()

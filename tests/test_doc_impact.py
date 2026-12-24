@@ -855,7 +855,8 @@ def test_the_silent_path_does_not_import_the_analysis_or_the_code_facts(repo: Pa
     probe = (
         "import sys\nfrom stack_intel import cli\n"
         f"code = cli.main(['doc-impact', '--repo-root', {str(repo)!r}])\n"
-        "print(code, [m for m in ('stack_intel.analysis_runtime', 'stack_intel.doc_impact_facts') if m in sys.modules])\n"
+        "print(code, [m for m in ('stack_intel.analysis_runtime', 'stack_intel.doc_impact_facts') if m in "
+        "sys.modules])\n"
     )
     done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
     assert done.stdout.strip() == "0 []"
@@ -894,9 +895,9 @@ def test_failures_in_new_docs_are_not_broken_when_move_pairing_was_skipped(
     code, out, err = run("--fail-on-broken")
     assert (code, out) == (0, "")
     assert (
-        "move_pairing_skipped: move pairing skipped (1 deleted × 1 new files); failures in new docs are not marked broken"
-        in err
-    )
+        "move_pairing_skipped: move pairing skipped (1 deleted × 1 new files); failures in new docs are not "
+        "marked broken"
+    ) in err
     document = json.loads(run("--json")[1])
     assert [note["kind"] for note in document["limitations"]] == ["move_pairing_skipped"]
     monkeypatch.undo()

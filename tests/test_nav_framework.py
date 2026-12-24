@@ -14,7 +14,7 @@ import json
 import statistics
 import time
 from pathlib import Path
-from typing import Any, override
+from typing import TYPE_CHECKING, Any, cast, override
 
 import pytest
 from fixture_repo import git_init, hermetic_git, write
@@ -22,6 +22,9 @@ from fixture_repo import git_init, hermetic_git, write
 from stack_intel import analysis_runtime, nav, nav_python, queries, tool_answers, ts_bridge
 from stack_intel import server as mcp_server
 from stack_intel.config import ConfigFile
+
+if TYPE_CHECKING:
+    from stack_intel.result_types import MatchRow
 
 CONFIG = """\
 [backend]
@@ -202,12 +205,14 @@ def refs(name: str, **arguments: Any) -> str:
     return mcp_server.symbol_refs(name=name, **arguments)
 
 
-def nav_requests(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+def nav_requests(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The `nav` helper requests made from now on."""
     real = ts_bridge.run_helper
-    made: list[dict] = []
+    made: list[dict[str, object]] = []
 
-    def run(toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict, **arguments: Any) -> dict:
+    def run(
+        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, object], **arguments: Any
+    ) -> dict[str, object]:
         if mode == "nav":
             made.append(request)
         return real(toolchain, mode, request, **arguments)
@@ -216,15 +221,13 @@ def nav_requests(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     return made
 
 
-# ── symbol_refs: a dependency ───────────────────────────────────────────
-
-
 def test_a_dependency_counts_its_routes_and_groups_its_sites_by_what_holds_them(repo: Path) -> None:
     text = refs("current_space")
     assert (
         "current_space  api/app/deps.py:4\n"
         "  def current_space():\n"
-        'FastAPI dependency: guards 6 routes (2 direct, 3 router, 1 transitive); di_reverse "current_space" lists them\n'
+        'FastAPI dependency: guards 6 routes (2 direct, 3 router, 1 transitive); di_reverse "current_space" '
+        "lists them\n"
         "  route handlers: 2 sites, 2 routes\n"
         "  dependencies using it: writable_space api/app/deps.py:8 (1 site, 2 routes)\n"
         "  router or app dependencies=[…]: api/app/main.py:6\n"
@@ -248,9 +251,9 @@ def test_the_route_count_and_its_breakdown_are_di_reverses_own(repo: Path) -> No
 def test_a_dependency_used_only_by_handlers_has_no_other_group(repo: Path) -> None:
     text = refs("writable_space")
     assert (
-        'guards 2 routes (2 direct); di_reverse "writable_space" lists them\n  route handlers: 2 sites, 2 routes\n3 references'
-        in text
-    )
+        'guards 2 routes (2 direct); di_reverse "writable_space" lists them\n'
+        "  route handlers: 2 sites, 2 routes\n3 references"
+    ) in text
 
 
 def test_a_site_in_a_function_the_di_model_does_not_know_is_in_no_group(repo: Path) -> None:
@@ -352,9 +355,6 @@ def test_a_site_whose_file_was_not_read_is_in_no_group(repo: Path) -> None:
     assert unread.dependencies[0].guarded.routes == 6
 
 
-# ── symbol_refs: a handler and a frontend function ───────────────────────
-
-
 def test_a_handler_names_its_route_and_its_matched_calls(repo: Path) -> None:
     text = refs("get_item")
     assert "FastAPI route handler: handles GET /api/items/{item_id} (1 matched frontend call)\n" in text
@@ -390,7 +390,8 @@ def test_two_calls_on_one_line_count_as_two(repo: Path) -> None:
 def test_a_frontend_function_lists_the_routes_of_the_calls_in_its_body(repo: Path) -> None:
     text = refs("loadAll")
     assert (
-        "calls GET /api/notes → list_notes() api/app/main.py:11\ncalls GET /api/items → list_items() api/app/main.py:26\n"
+        "calls GET /api/notes → list_notes() api/app/main.py:11\n"
+        "calls GET /api/items → list_items() api/app/main.py:26\n"
     ) in text
 
 
@@ -466,8 +467,14 @@ def test_more_routes_than_shown_are_counted_without_a_pointer(repo: Path) -> Non
 
 def test_a_literal_route_registered_after_the_parameter_route_is_shadowed(repo: Path) -> None:
     moved = MAIN_PY.replace(
-        '@items.post("/copy-month")\ndef copy_month():\n    return {}\n\n\n@items.post("/{item_id}")\ndef act_on_item(item_id: str):\n    return {}\n',
-        '@items.post("/{item_id}")\ndef act_on_item(item_id: str):\n    return {}\n\n\n@items.post("/copy-month")\ndef copy_month():\n    return {}\n',
+        (
+            '@items.post("/copy-month")\ndef copy_month():\n    return {}\n\n\n@items.post("/{item_id}")\n'
+            "def act_on_item(item_id: str):\n    return {}\n"
+        ),
+        (
+            '@items.post("/{item_id}")\ndef act_on_item(item_id: str):\n    return {}\n\n\n'
+            '@items.post("/copy-month")\ndef copy_month():\n    return {}\n'
+        ),
     )
     assert moved != MAIN_PY
     write(repo / "api" / "app" / "main.py", moved)
@@ -540,13 +547,10 @@ def test_two_answers_over_one_analysis_show_the_limitations_of_either() -> None:
     assert queries.Relevance().joined(right) is right
 
 
-# ── symbol_refs: one side unavailable ────────────────────────────────────
-
-
 def test_without_the_di_model_the_answer_says_so_and_keeps_its_sites(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def broken() -> dict:
+    def broken() -> dict[str, object]:
         raise analysis_runtime.AnalysisFailed("di_map", "resolve dependencies", "boom")
 
     monkeypatch.setattr(tool_answers.current_runtime(), "get_di", broken)
@@ -559,7 +563,7 @@ def test_without_the_di_model_the_answer_says_so_and_keeps_its_sites(
 
 
 def test_a_captured_app_has_no_framework_lines_and_no_note(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def captured() -> dict:
+    def captured() -> dict[str, object]:
         raise analysis_runtime.NotAnalysed(".stack-intel/config.toml")
 
     monkeypatch.setattr(tool_answers.current_runtime(), "get_di", captured)
@@ -583,7 +587,7 @@ def test_without_the_frontend_a_handler_says_its_calls_are_not_checked(
 
 
 def test_a_frontend_function_whose_routes_cannot_be_read_says_so(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def broken() -> dict:
+    def broken() -> dict[str, object]:
         raise analysis_runtime.AnalysisFailed("route_map", "match routes", "boom")
 
     monkeypatch.setattr(tool_answers.current_runtime(), "get_routes", broken)
@@ -619,9 +623,6 @@ def test_an_answer_that_is_not_proven_gets_no_framework_lines(repo: Path, monkey
     assert j(refs("current_space", output_format="json"))["framework"] is None
 
 
-# ── route_match consumers ────────────────────────────────────────────────
-
-
 def test_consumers_follow_a_wrapper_used_in_two_files(repo: Path) -> None:
     text = mcp_server.route_match(path="/api/items/{item_id}", consumers=True)
     assert (
@@ -639,7 +640,10 @@ def test_consumers_follow_a_wrapper_used_in_two_files(repo: Path) -> None:
 def test_a_wrapper_site_that_is_not_proven_is_counted_apart(repo: Path) -> None:
     write(
         repo / "web" / "pages" / "c.ts",
-        'import * as calls from "../lib/calls";\nconst loose: any = calls;\nexport const viaAny = () => loose.getItem(3);\n',
+        (
+            'import * as calls from "../lib/calls";\nconst loose: any = calls;\n'
+            "export const viaAny = () => loose.getItem(3);\n"
+        ),
     )
     text = mcp_server.route_match(path="/api/items/{item_id}", consumers=True)
     assert (
@@ -695,7 +699,9 @@ def test_consumers_when_the_toolchain_goes_after_the_routes_were_read(
 def test_a_wrapper_the_helper_cannot_prove_is_not_checked(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real = ts_bridge.run_helper
 
-    def run(toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict, **arguments: Any) -> dict:
+    def run(
+        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, object], **arguments: Any
+    ) -> dict[str, object]:
         response = real(toolchain, mode, request, **arguments)
         if mode == "nav":
             response["answers"][0]["engine"].append(["/elsewhere.ts", 1, 1, "getItem", True])
@@ -709,7 +715,9 @@ def test_a_wrapper_the_helper_cannot_prove_is_not_checked(repo: Path, monkeypatc
 
 
 def test_a_failed_batch_leaves_every_wrapper_not_checked(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def run(toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict, **arguments: Any) -> dict:
+    def run(
+        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, object], **arguments: Any
+    ) -> dict[str, object]:
         return {"status": "ok", "answers": []}
 
     held = tool_answers.current_runtime().get_routes()
@@ -819,14 +827,14 @@ def test_a_used_by_line_names_fewer_callers_rather_than_pass_its_length() -> Non
         def holder(self, m: Any) -> queries.Wrapper:
             return wrapper
 
-    line, left_out = presenters._used_by({}, Holding(answers={wrapper: answer}))
+    line, left_out = presenters._used_by(cast("MatchRow", {}), Holding(answers={wrapper: answer}))
     assert line is not None
     assert not left_out
     assert len(line) <= 200
     assert line.startswith("  Used by:  4 sites in 4 files: caller0() ")
     assert ", … 3 more callers; 1 more site not proven (symbol_refs" in line
     failed = SimpleNamespace(status="not_proven", cause="engine_failed", detail="d" * 200, fix="f" * 400)
-    line, _ = presenters._used_by({}, Holding(answers={wrapper: failed}))
+    line, _ = presenters._used_by(cast("MatchRow", {}), Holding(answers={wrapper: failed}))
     assert line is not None
     assert len(line) == 200
 
@@ -841,8 +849,6 @@ def test_only_the_functions_of_the_matches_that_fit_are_followed(repo: Path, mon
     assert text.count("  Used by:  ") == text.count("\nGET /api/items\n") + 1 == len(made[0]["batch"])
     assert "not followed" not in text
 
-
-# ── What stays as it was ─────────────────────────────────────────────────
 
 # sha256 (first 16) of each reply on main before this change, the repository path written `<repo>`.
 MAIN_REPLIES = {
@@ -901,9 +907,6 @@ def test_the_replies_stay_within_their_budgets(repo: Path) -> None:
         assert len(refs(name)) <= 2_000, name
 
 
-# ── Enclosing definitions ────────────────────────────────────────────────
-
-
 def test_a_definition_holds_its_decorators_parameters_and_body(tmp_path: Path) -> None:
     write(
         tmp_path / "m.py",
@@ -945,9 +948,6 @@ def test_a_file_that_does_not_parse_says_nothing_about_its_sites(tmp_path: Path)
     assert nav_python.enclosing_definitions(tmp_path, [nav.Site("bad.py", 2, 5)]) == {}
 
 
-# ── Budgets ──────────────────────────────────────────────────────────────
-
-
 @pytest.mark.budget
 def test_consumers_answer_within_their_time_budget(repo: Path) -> None:
     mcp_server.route_match(path="/api/items", match="contains", consumers=True)
@@ -958,9 +958,6 @@ def test_consumers_answer_within_their_time_budget(repo: Path) -> None:
         took.append(time.perf_counter() - started)
     assert statistics.median(took) <= 1.0
     assert max(took) <= 1.5
-
-
-# ── The matcher's earlier readings ───────────────────────────────────────
 
 
 def _readings(*specs: tuple[str, str]) -> tuple[list[str], list[str]]:
@@ -1138,9 +1135,6 @@ def test_earlier_readings_are_the_handlers_starlette_dispatches_to(
     assert sorted(earlier) == ["s1", "s2", "s3"]
 
 
-# ── The batch request ────────────────────────────────────────────────────
-
-
 def test_a_batch_whose_scan_ran_out_of_time_answers_each_definition_as_not_proven(
     repo: Path, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
@@ -1158,7 +1152,9 @@ def test_a_batch_whose_scan_ran_out_of_time_answers_each_definition_as_not_prove
 def test_a_batch_the_deadline_stops_keeps_the_answers_it_finished(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real = ts_bridge.run_helper
 
-    def run(toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict, **arguments: Any) -> dict:
+    def run(
+        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, object], **arguments: Any
+    ) -> dict[str, object]:
         response = real(toolchain, mode, request, **arguments)
         if mode == "nav":
             first = response["answers"][0]
@@ -1176,7 +1172,9 @@ def test_a_batch_the_deadline_stops_keeps_the_answers_it_finished(repo: Path, mo
 def test_a_stopped_batch_that_names_no_answers_leaves_every_wrapper_timed_out(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def run(toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict, **arguments: Any) -> dict:
+    def run(
+        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, object], **arguments: Any
+    ) -> dict[str, str]:
         return {"status": "timeout", "detail": "opening the projects"}
 
     held = tool_answers.current_runtime().get_routes()
@@ -1204,7 +1202,7 @@ def test_the_helper_answers_a_batch_it_stops_with_the_answers_it_finished(
 
 def test_the_helper_refuses_an_empty_batch(repo: Path, typescript_toolchain: ts_bridge.Toolchain) -> None:
     toolchain = dataclasses.replace(typescript_toolchain, repo_root=repo)
-    request = {
+    request: dict[str, object] = {
         "frontendRoot": str(repo / "web"),
         "repoRoot": str(repo),
         "configs": [str(repo / "web/tsconfig.json")],

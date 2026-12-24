@@ -73,9 +73,6 @@ def path_status(
     return paths(root)
 
 
-# ── Another tool's version file ──────────────────────────────────────────
-
-
 @pytest.mark.parametrize("name", [".nvmrc", ".python-version", ".tool-versions", ".ruby-version", ".sdkmanrc"])
 def test_a_version_file_the_repository_lacks_is_not_checked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
@@ -92,8 +89,6 @@ def test_a_version_file_under_a_directory_still_fails(tmp_path: Path, monkeypatc
         ".tool-versions": "ok",
     }
 
-
-# ── A path git never had, under a directory it never had ─────────────────
 
 NEVER_HAD = {".config/lint.toml": "x = 1\n"}
 
@@ -140,8 +135,6 @@ def test_without_full_history_a_never_tracked_path_still_fails(tmp_path: Path, m
     assert paths(root) == {".config/tool/config.toml": "missing"}
 
 
-# ── A path named after the tool ──────────────────────────────────────────
-
 TOOL_FILES = {".config/insta.yaml": "x: 1\n", "scripts/release.sh": ""}
 TOOL_DOC = "The tool reads `.config/widget.toml`, then `.config/widgetrc.toml`, and `.config/gone.yaml`.\n"
 
@@ -171,8 +164,6 @@ def test_a_path_named_after_the_tool_fails_without_a_remote_or_once_tracked(
     )
     assert found[".config/widget.toml"] == "missing"
 
-
-# ── A path the repository's code names ───────────────────────────────────
 
 # `.config/` is tracked, so a path under it the code reads is not one git never had under a directory it never had.
 CODE_FILES = {".config/lint.toml": "x = 1\n", "src/main.rs": "fn main() {}\n"}
@@ -347,8 +338,6 @@ def test_a_path_history_had_in_another_letter_case_is_not_named_by_the_code(
     }
 
 
-# ── The doc's own example file ───────────────────────────────────────────
-
 TITLED_FILES = {"tasks/other.py": ""}
 TITLED_DOC = "```python [{title}]\nprint(1)\n```\n\nThen run `tasks/x.py`.\n"
 
@@ -376,8 +365,6 @@ def test_a_path_a_block_is_titled_with_stays_failing_when_history_had_it_or_the_
     other = TITLED_DOC.format(title="tasks/y.py")
     assert path_status(tmp_path / "other", monkeypatch, other, TITLED_FILES) == {"tasks/x.py": "missing"}
 
-
-# ── Config and recipe fences ─────────────────────────────────────────────
 
 FENCE_FILES = {"scripts/release.sh": "", "src/index.ts": "", "bin/package": "", "justfile": "build:\n\tcargo build\n"}
 TOML_FENCE = '```{info}\n[tasks.build]\nrun = "./scripts/build.sh"\nsources = ["src/**/*.go"]\n```\n'
@@ -432,8 +419,6 @@ def test_a_recipe_the_tracked_justfile_holds_still_fails(tmp_path: Path, monkeyp
     files = {**FENCE_FILES, "justfile": "build:\n  ./bin/build\n"}
     assert path_status(tmp_path, monkeypatch, markdown, files) == {"./bin/build": "missing"}
 
-
-# ── Sentence cues ────────────────────────────────────────────────────────
 
 CUE_FILES = {
     "config/app.yaml": "a: 1\n",
@@ -516,8 +501,6 @@ def test_a_cue_does_not_excuse_a_path_this_repository_once_had(tmp_path: Path, m
     assert found == {".github/workflows/deploy.yml": "missing"}
 
 
-# ── A file the build writes ──────────────────────────────────────────────
-
 PROTO_BUILD = {
     "cmd/main.go": "package main\n",
     "api/pb/hello.proto": 'syntax = "proto3";\n',
@@ -562,15 +545,16 @@ def test_a_protoc_output_the_repository_once_committed_still_fails(
     assert found == {"api/pb/hello.pb.go": "missing"}
 
 
-# ── A sentence that says the file was removed ────────────────────────────
-
 SCORE = {"score/motif.ts": ""}
 
 
 def test_a_path_the_sentence_says_was_removed_is_not_checked_when_history_shows_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    markdown = "- The splices, which were `score/song.ts`. Both the recording and `score/song.ts` were removed on 2026-10-02.\n"
+    markdown = (
+        "- The splices, which were `score/song.ts`. Both the recording and `score/song.ts` were removed on "
+        "2026-10-02.\n"
+    )
     root = checkout(tmp_path, monkeypatch, {**SCORE, "docs/a.md": markdown}, removed=["score/song.ts"])
     report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
     assert [ref.status for ref in report.docs["docs/a.md"].references if ref.kind == "path"] == [
@@ -592,9 +576,6 @@ def test_removal_wording_inside_a_code_span_is_not_a_removal_sentence(
     markdown = "The score reads `score/song.ts` and `score/gone.ts`.\n"
     found = path_status(tmp_path, monkeypatch, markdown, SCORE, removed=["score/song.ts"])
     assert found == {"score/song.ts": "missing", "score/gone.ts": "missing"}
-
-
-# ── Placeholders ─────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -621,8 +602,6 @@ def test_a_path_with_a_placeholder_like_segment_inside_a_word_still_fails(
     markdown = "A command `gh food` belongs in `pkg/cmd/food/`.\n"
     assert path_status(tmp_path, monkeypatch, markdown, {"pkg/cmd/run/run.go": ""}) == {"pkg/cmd/food/": "missing"}
 
-
-# ── How a path is written ────────────────────────────────────────────────
 
 SPACED = {"test/fast/Unit tests/nvm_get_arch": ""}
 
@@ -676,9 +655,6 @@ def test_a_bracket_still_matches_a_literal_file(tmp_path: Path, monkeypatch: pyt
         "app/[id]/page.tsx": "ok",
         "app/[slug]/page.tsx": "missing",
     }
-
-
-# ── Cost ─────────────────────────────────────────────────────────────────
 
 
 def _history_and_questions(n: int) -> tuple[PathHistory, list[str]]:
@@ -736,9 +712,6 @@ def test_the_code_spelling_costs_the_paths_times_the_code_read() -> None:
         lambda files: doc_refs.first_spellings(files, ["a/b"]),
         20_000,
     )
-
-
-# ── Review repros: each was a finding origin/main never gives, or a lost true finding ──
 
 
 @pytest.mark.parametrize(
@@ -901,9 +874,6 @@ def test_a_block_titled_with_a_file_reads_the_deleted_paths_history(
     assert commands == [("npm run setp", status)]
 
 
-# ── Alternatives joined with | ───────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("markdown", "text"),
     [
@@ -961,9 +931,6 @@ def test_a_pipe_with_spaces_keeps_the_path_before_it_checked(tmp_path: Path, mon
     assert path_status(tmp_path, monkeypatch, markdown, {"backend/app/a.py": ""}) == {"backend/app/gone.py": "missing"}
 
 
-# ── Files a command writes ───────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("line", "status"),
     [
@@ -1016,8 +983,6 @@ def test_a_path_read_and_written_on_one_line_is_checked_where_it_is_read(
     found = [(ref.text, ref.status) for ref in report.docs["docs/a.md"].references if ref.kind == "path"]
     assert sorted(found) == [("backend/app/gone.py", "missing"), ("backend/app/gone.py", "skipped")]
 
-
-# ── A path in a string literal of code ───────────────────────────────────
 
 LITERAL_FILES = {".github/mcp.json": "{}\n", "src/a.py": "", "tests/test_ab.py": "", "docs/b.md": ""}
 MCP_LINE = (

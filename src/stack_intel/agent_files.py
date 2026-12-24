@@ -210,9 +210,6 @@ def _check_globs(
             findings.append(finding(rel, line, text, f"{key} glob {text!r} matches no git-visible file"))
 
 
-# ── .claude/rules ────────────────────────────────────────────────────────
-
-
 def _check_rule(
     rel: str, text: str, checkout: _Checkout, strict: bool, findings: list[Finding]
 ) -> tuple[str, ...] | None:
@@ -283,7 +280,10 @@ def _paths_cut_inside(
         left = f"{names}, which matches no git-visible file"
     else:
         left = "no glob, so it loads the rule for every file"
-    message = f"Claude Code ends the frontmatter at the '---' inside 'paths', which leaves {left}; quote the value or avoid '---' in it"
+    message = (
+        f"Claude Code ends the frontmatter at the '---' inside 'paths', which leaves {left}; quote the value or "
+        "avoid '---' in it"
+    )
     findings.append(finding(rel, read.cut[0], "paths", message))
     return True
 
@@ -340,9 +340,6 @@ def _check_paths_as_text(
     return None
 
 
-# ── .claude/agents ───────────────────────────────────────────────────────
-
-
 def _check_subagent(rel: str, text: str, first_by_name: dict[str, str], strict: bool, findings: list[Finding]) -> None:
     read = parse_frontmatter(text, claude=True)
     if read.error is not None:
@@ -384,9 +381,6 @@ def _check_subagent(rel: str, text: str, first_by_name: dict[str, str], strict: 
         findings.append(finding(rel, line, name, message))
     else:
         first_by_name[name] = rel
-
-
-# ── .github/instructions and .github/agents ──────────────────────────────
 
 
 def _check_instructions(rel: str, text: str, checkout: _Checkout, strict: bool, findings: list[Finding]) -> None:
@@ -438,9 +432,6 @@ def _rule_files(checkout: _Checkout) -> list[tuple[str, str]]:
     except OSError, ValueError:
         return []
     return sorted((RULES_DIR + rel[len(target) :], rel) for rel in _files_under(target, checkout.files.files, ".md"))
-
-
-# ── Instruction map ──────────────────────────────────────────────────────
 
 
 def _map_entries(lines: list[str], first_line: int) -> list[tuple[int, str, frozenset[str]]]:
@@ -496,9 +487,6 @@ def _check_map(
             )
     for label in sorted(set(rule_paths) - seen):
         findings.append(finding(rel, heading.line, label, f"instruction map has no entry for {RULES_DIR}/{label}.md"))
-
-
-# ── Entry ────────────────────────────────────────────────────────────────
 
 
 def check(repo_root: Path, agents: AgentsConfig, files: RepoFiles) -> AgentReport:

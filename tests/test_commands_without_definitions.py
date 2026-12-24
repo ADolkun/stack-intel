@@ -54,8 +54,6 @@ def only(tmp_path: Path, doc: str, files: Mapping[str, str] | None = None, **kw:
     return status, detail
 
 
-# ── make without a makefile keeps the verdict it had ─────────────────────
-
 MAIN_VERDICT = ("not_checked", "the repository has no makefile", False, None)
 
 
@@ -116,9 +114,6 @@ def test_make_in_a_plain_doc_is_the_same(tmp_path: Path) -> None:
 def test_with_a_tracked_makefile_the_target_is_checked_as_before(tmp_path: Path) -> None:
     out = commands(tmp_path, "Run `make lint` and `make nope`.\n", {"Makefile": "lint:\n\ttrue\n"})
     assert [(text, status) for text, status, _ in out] == [("make lint", "ok"), ("make nope", "missing")]
-
-
-# ── Other runners without their file ─────────────────────────────────────
 
 
 @pytest.mark.parametrize(

@@ -8,21 +8,32 @@ and Go file names and extensions are paths only where that language's code is tr
 from __future__ import annotations
 
 import posixpath
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Unpack
 
 import pytest
 from polyglot_fixtures import RUST_GO_REPO, refs, report
+from typing_extensions import TypedDict
 
 from stack_intel import native_symbols
 from stack_intel.doc_refs import DocIndex
+from stack_intel.doc_report import Reference
 from stack_intel.doc_rules import symbol_mention
 
 
-def ref_of(tmp_path: Path, text: str, files: dict[str, str] = RUST_GO_REPO, **kwargs):
+class ReportOptions(TypedDict, total=False, closed=True):
+    index: DocIndex | None
+    symbols: Sequence[Mapping[str, object]]
+
+
+def ref_of(
+    tmp_path: Path, text: str, files: dict[str, str] = RUST_GO_REPO, **kwargs: Unpack[ReportOptions]
+) -> Reference:
     return refs(report(tmp_path, f"`{text}`\n", files, **kwargs))[text]
 
 
-def status_of(tmp_path: Path, text: str, files: dict[str, str] = RUST_GO_REPO, **kwargs) -> str:
+def status_of(tmp_path: Path, text: str, files: dict[str, str] = RUST_GO_REPO, **kwargs: Unpack[ReportOptions]) -> str:
     return ref_of(tmp_path, text, files, **kwargs).status
 
 
@@ -88,16 +99,13 @@ def test_an_agent_file_names_the_paths_of_other_projects(tmp_path: Path) -> None
     assert agent == {"AppState::gone()": "unresolved", "Status::Gone": "unresolved"}
 
 
-# ── The reviews' cases: never missing ────────────────────────────────────
-
-
 def _crate(name: str, lib: str, **modules: str) -> dict[str, str]:
     files = {f"crates/{name}/Cargo.toml": f'[package]\nname = "{name}"\n', f"crates/{name}/src/lib.rs": lib}
     files.update({f"crates/{name}/src/{module}.rs": text for module, text in modules.items()})
     return files
 
 
-NEVER_MISSING = [
+NEVER_MISSING: list[tuple[str, dict[str, str]]] = [
     ("AppState::gone()", {}),
     ("crate::config::gone()", {}),
     ("Status::Gone", {}),
@@ -284,8 +292,6 @@ def test_go_packages_types_and_the_cgo_preamble_prove_names(tmp_path: Path, text
     assert status_of(tmp_path, text, {**RUST_GO_REPO, **extra}) == "ok"
 
 
-# ── Other languages keep their rules ─────────────────────────────────────
-
 PYTHON_ONLY = {"app/main.py": "def handler():\n    return 1\n", "web/x.ts": "export const go = 1;\n"}
 TS_CLASS = [{"name": "ApiClient", "kind": "class", "file": "web/x.ts", "line": 1}]
 
@@ -322,9 +328,6 @@ def test_a_tracked_file_that_cannot_be_read_fails_nothing(tmp_path: Path) -> Non
     assert found["GeneratedThing"].status == "unresolved"
 
 
-# ── `::` only where Rust is tracked ──────────────────────────────────────
-
-
 @pytest.mark.parametrize("text", ["Foo::bar()", "Foo::bar", "std::process::abort()", "vec!"])
 def test_without_rust_a_path_or_macro_is_no_symbol(tmp_path: Path, text: str) -> None:
     assert text not in refs(report(tmp_path, f"`{text}`\n", PYTHON_ONLY))
@@ -339,9 +342,6 @@ def test_with_rust_a_path_is_a_symbol() -> None:
     assert macro is not None
     assert (macro.name, macro.call) == ("make", False)
     assert symbol_mention("app.handler()", rust_paths=True) == symbol_mention("app.handler()")
-
-
-# ── File names and extensions ────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -397,9 +397,6 @@ def test_a_call_or_attribute_named_like_a_source_file_is_a_symbol(
     assert status_of(tmp_path, text, files) != "missing"
 
 
-# ── Reading and caching ──────────────────────────────────────────────────
-
-
 def test_each_rust_and_go_file_is_lexed_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
     lex = native_symbols.lex
@@ -421,9 +418,10 @@ def test_a_second_report_reuses_the_definitions_and_sees_an_edit(tmp_path: Path)
     assert status_of(tmp_path, "Server.ResetAll", edited, index=index) == "ok"
 
 
-# ── Go names and Go file paths beside other languages ────────────────────
-
-FOO_GO = "package foo\n\ntype Client struct{}\n\nfunc NewClient() *Client { return nil }\n\nfunc (c *Client) DoRequest() {}\n"
+FOO_GO = (
+    "package foo\n\ntype Client struct{}\n\nfunc NewClient() *Client { return nil }\n\n"
+    "func (c *Client) DoRequest() {}\n"
+)
 
 
 @pytest.mark.parametrize(

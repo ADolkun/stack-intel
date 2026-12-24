@@ -12,9 +12,10 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, Literal, NoReturn, cast
+from types import ModuleType, SimpleNamespace
+from typing import Any, Literal, NoReturn, Unpack, cast
 
 import mcp_fixtures
 import pytest
@@ -32,6 +33,7 @@ from mcp_fixtures import (
     FakeCandidate,
     FakeSymbolResult,
     FakeUsage,
+    RuntimeOptions,
     backend_side,
     config_toml,
     dep,
@@ -51,6 +53,7 @@ from mcp_fixtures import (
     write,
     write_config,
 )
+from typing_extensions import TypedDict
 
 from stack_intel import analysis_runtime, library_capture, loaded_code, presenters, problems, tool_answers, ts_bridge
 from stack_intel import server as mcp_server
@@ -69,7 +72,9 @@ GET_DB = "service_backend.core.database:get_db"
 PERM = "service_backend.core.auth:require_permission"
 
 
-def _server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **runtime_kwargs) -> SimpleNamespace:
+def _server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **runtime_kwargs: Unpack[RuntimeOptions]
+) -> SimpleNamespace:
     fakes = FakeAnalyzers()
     repo = make_repo(tmp_path / "repo")
     rt = make_runtime(repo, fakes, **runtime_kwargs)
@@ -82,15 +87,12 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return _server(tmp_path, monkeypatch)
 
 
-def j(text: str) -> dict:
+def j(text: str) -> dict[str, Any]:
     return json.loads(text)
 
 
 def _raise_unexpected(*_args: object, **_kwargs: object) -> NoReturn:
     raise ZeroDivisionError("division by zero")
-
-
-# ── Server wiring ────────────────────────────────────────────────────────
 
 
 def test_configure_watches_the_package_and_the_pin_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -157,7 +159,7 @@ def _copy_package(tmp_path: Path) -> Path:
     return site
 
 
-def _run_probe(script: str, site: Path, *args: str) -> dict:
+def _run_probe(script: str, site: Path, *args: str) -> dict[str, Any]:
     proc = subprocess.run(
         [sys.executable, "-c", script, str(site), *args],
         capture_output=True,
@@ -309,7 +311,7 @@ def _text(result: CallToolResult) -> str:
     return item.text
 
 
-def _call_over_the_wire(tool: str, arguments: dict) -> CallToolResult:
+def _call_over_the_wire(tool: str, arguments: dict[str, Any]) -> CallToolResult:
     """One tool call through a connected in-memory client, as a real client sees it."""
 
     async def call() -> CallToolResult:
@@ -377,7 +379,7 @@ def test_tool_schemas_advertise_enums_bounds_and_defaults() -> None:
     ],
 )
 def test_schema_violations_reach_the_client_as_the_invalid_argument_body(
-    server: SimpleNamespace, tool: str, args: dict, argument: str
+    server: SimpleNamespace, tool: str, args: dict[str, object], argument: str
 ) -> None:
     """A value the schema refuses gets the documented error body, in JSON when
     asked for, with isError and before any analysis runs.
@@ -411,9 +413,6 @@ def test_schema_refusals_list_the_allowed_values_and_missing_arguments(server: S
     missing = j(_text(_call_over_the_wire("jsx_usage", {"output_format": "json"})))
     assert (missing["argument"], missing["value"]) == ("component_name", None)
     assert server.fakes.calls == {}
-
-
-# ── Validation before analysis ───────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -455,7 +454,9 @@ def test_schema_refusals_list_the_allowed_values_and_missing_arguments(server: S
         (lambda: mcp_server.doc_refs(route="FETCH /x", output_format="json"), "route"),
     ],
 )
-def test_invalid_arguments_are_rejected_before_analysis(server: SimpleNamespace, call, argument: str) -> None:
+def test_invalid_arguments_are_rejected_before_analysis(
+    server: SimpleNamespace, call: Callable[[], str], argument: str
+) -> None:
     """Direct calls skip pydantic, so the tools validate in-function first."""
     payload = j(call())
     assert payload["error"] == "invalid_argument"
@@ -485,9 +486,6 @@ def test_jsx_root_outside_the_repo_is_invalid_root(server: SimpleNamespace, root
     assert "find_jsx_usage" not in server.fakes.calls
 
 
-# ── Failures become error bodies ──────────────────────────────────────────
-
-
 def test_analysis_failures_return_analysis_failed_with_the_stale_banner(
     server: SimpleNamespace, tmp_path: Path
 ) -> None:
@@ -506,15 +504,14 @@ def test_analysis_failures_return_analysis_failed_with_the_stale_banner(
     assert "di_map failed at step 'build router graph'" in text
 
 
-def test_unexpected_exceptions_are_internal_errors_naming_the_tool(server: SimpleNamespace, monkeypatch) -> None:
+def test_unexpected_exceptions_are_internal_errors_naming_the_tool(
+    server: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(tool_answers.queries, "di_deps", _raise_unexpected)
     payload = j(mcp_server.di_deps(output_format="json"))
     assert payload["error"] == "internal_error"
     assert payload["tool"] == "di_deps"
     assert "ZeroDivisionError" in payload["message"]
-
-
-# ── Missing frontend toolchain ────────────────────────────────────────────
 
 
 @pytest.fixture
@@ -623,9 +620,6 @@ def test_di_tools_work_without_the_toolchain(no_toolchain: SimpleNamespace) -> N
     assert payload["complete"] is True
 
 
-# ── Old interpreter ───────────────────────────────────────────────────────
-
-
 def test_backend_tools_refuse_on_an_old_interpreter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Every backend tool refuses before analysis; status stays available; frontend
     symbols and JSX still work.
@@ -657,9 +651,6 @@ def test_backend_tools_refuse_on_an_old_interpreter(tmp_path: Path, monkeypatch:
     assert status["counts"] is None
     assert status["counts_error"]["error"] == "runtime_incompatible"
     assert "build_backend_model" not in s.fakes.calls, "status counts must not analyze on an old interpreter"
-
-
-# ── DI tools ─────────────────────────────────────────────────────────────
 
 
 def _dep_routes(n: int = 0) -> DiResult:
@@ -796,9 +787,6 @@ def test_unknown_handler_hint_suggests_name_not_suffix(server: SimpleNamespace) 
     assert "suffix" not in di_text
     assert "match='suffix'" in mcp_server.route_match(path="/nope")
     assert "match='suffix'" in mcp_server.di_deps(path="/nope")
-
-
-# ── Route tools ──────────────────────────────────────────────────────────
 
 
 def test_route_match_default_is_exact_not_suffix(server: SimpleNamespace) -> None:
@@ -1019,9 +1007,6 @@ def test_limitations_reach_every_analyzer_tool(server: SimpleNamespace, tool: st
     assert "INCOMPLETE" not in text
 
 
-# ── JSX and symbols ──────────────────────────────────────────────────────
-
-
 def test_jsx_usage_json_carries_complete_and_problems(server: SimpleNamespace) -> None:
     """JSX bodies carry `complete`; a file problem makes them incomplete."""
     server.fakes.usages = [FakeUsage("frontend/a.tsx", 4, column=9, tag_kind="open")]
@@ -1082,9 +1067,6 @@ def test_symbol_resolve_kind_none_means_any_and_rows_carry_complete(server: Simp
     assert server.fakes.symbol_calls[-1]["kind_filter"] == "namespace"
 
 
-# ── Status and refresh ───────────────────────────────────────────────────
-
-
 def test_status_reports_caches_git_sha_runtime_and_toolchain(server: SimpleNamespace) -> None:
     payload = j(mcp_server.status(output_format="json"))
     assert payload["repo_root"] == str(server.repo)
@@ -1125,7 +1107,7 @@ def test_status_renders_a_lock_and_a_capture_nested_past_the_parsers(
     node: dict[str, Any] = {"id": "lib:x"}
     for _ in range(1200):
         node = {"id": "lib:x", "sub": [node]}
-    capture = {
+    capture: dict[str, object] = {
         "format": 1,
         "app": "service_backend.main:app",
         "distributions": {"lib": "1"},
@@ -1209,7 +1191,8 @@ def test_status_names_a_failed_analyzer_instead_of_zero_diagnostics(server: Simp
     assert j(mcp_server.route_match(output_format="json"))["error"] == "analysis_failed"
     text = mcp_server.status()
     assert text.startswith(
-        "⚠ INCOMPLETE — route_map failed (route_map failed at step 'run typescript helper (routes mode)': FileNotFoundError"
+        "⚠ INCOMPLETE — route_map failed (route_map failed at step 'run typescript helper (routes mode)': "
+        "FileNotFoundError"
     )
     assert "its results are missing" in text
     assert "0 diagnostic" not in text
@@ -1240,9 +1223,6 @@ def test_status_load_counts_keeps_di_when_routes_fail(server: SimpleNamespace) -
     assert payload["counts"]["di"] is not None
     assert payload["counts"]["routes"] is None
     assert payload["counts_errors"]["routes"]["error"] == "analysis_failed"
-
-
-# ── Analyzer code staleness ──────────────────────────────────────────────
 
 
 def test_warns_when_analyzer_code_changed_since_start(server: SimpleNamespace, tmp_path: Path) -> None:
@@ -1288,9 +1268,6 @@ def test_editing_a_server_module_marks_the_server_stale(
     write(edited, edited.read_text(encoding="utf-8") + "\n# edited\n", 2000)
     assert mcp_server.route_unmatched(side=cast("Any", "bogus")).startswith(presenters.STALE_CODE_WARNING)
     assert j(mcp_server.status(output_format="json"))["analyzer_code_stale"] is True
-
-
-# ── Frontend not analyzed: no orphan claims ──────────────────────────────
 
 
 def test_route_match_query_without_a_frontend_makes_no_orphan_claim(no_toolchain: SimpleNamespace) -> None:
@@ -1348,8 +1325,6 @@ def test_a_missing_frontend_root_states_its_fix_once(server: SimpleNamespace) ->
     assert payload["message"].count("Fix:") == 1
     assert mcp_server.route_unmatched().count("Fix:") == 1
 
-
-# ── Helper crashes: one error code everywhere ────────────────────────────
 
 _HELPER_CRASH = ts_bridge.HelperError(
     "facts", "exit", "node exited with code 1: Error: Cannot find module 'lib/tsc.js'"
@@ -1415,7 +1390,7 @@ def test_a_helper_crash_is_frontend_unavailable_helper_failed_in_every_tool(serv
 
 
 def test_a_real_helper_crash_carries_its_problem_code_on_every_symbol_side(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """A TypeScript directory whose package.json says typescript but holds no
     compiler makes the real helper crash; every side names `helper_failed`.
@@ -1471,9 +1446,6 @@ def test_symbol_resolve_both_states_a_missing_frontend_once(server: SimpleNamesp
     assert text.count("node not found on PATH") == 1
 
 
-# ── Argument edge cases ──────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize("value", ["get_db(garbage", "get_db)x(", "(x)", "get_db(x) y"])
 def test_di_reverse_rejects_a_malformed_factory_call(server: SimpleNamespace, value: str) -> None:
     payload = j(mcp_server.di_reverse(value, output_format="json"))
@@ -1509,16 +1481,15 @@ def test_a_nul_in_root_is_an_invalid_root(server: SimpleNamespace) -> None:
     assert "NUL" in payload["message"]
 
 
-def test_internal_errors_name_the_frame_that_raised(server: SimpleNamespace, monkeypatch, caplog) -> None:
+def test_internal_errors_name_the_frame_that_raised(
+    server: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     monkeypatch.setattr(tool_answers.queries, "di_deps", _raise_unexpected)
     with caplog.at_level("ERROR", logger="server"):
         payload = j(mcp_server.di_deps(output_format="json"))
     assert "failed unexpectedly at test_mcp_tools.py:" in payload["message"]
     assert "in _raise_unexpected" in payload["message"]
     assert any(r.exc_info for r in caplog.records), "the traceback is logged"
-
-
-# ── JSON keys ────────────────────────────────────────────────────────────
 
 
 def test_every_list_reply_carries_omitted(server: SimpleNamespace) -> None:
@@ -1546,9 +1517,6 @@ def test_every_list_reply_carries_omitted(server: SimpleNamespace) -> None:
     unmatched = j(replies[7])
     unmatched_keys = {k for k in unmatched if k.startswith(("backend_", "frontend_"))}
     assert unmatched_keys <= set(orphans), "orphan lists use the same keys in both route tools"
-
-
-# ── No frontend/ in the checkout ─────────────────────────────────────────
 
 
 @pytest.fixture
@@ -1583,9 +1551,6 @@ def test_frontend_symbols_without_frontend_report_frontend_not_found(no_frontend
     assert (payload["error"], payload["problem"]) == ("frontend_unavailable", "frontend_not_found")
 
 
-# ── Refresh without a frontend ───────────────────────────────────────────
-
-
 def test_refresh_without_a_frontend_reports_no_matched_counts(no_toolchain: SimpleNamespace) -> None:
     no_toolchain.fakes.routes = routes_result(backend_only=[backend_side("GET", "/articles", "list_articles")])
     text = mcp_server.refresh()
@@ -1603,10 +1568,9 @@ def test_refresh_with_a_frontend_reports_matched_counts(server: SimpleNamespace)
     assert j(mcp_server.refresh(output_format="json"))["frontend_problem"] is None
 
 
-# ── Stable JSON keys per tool ────────────────────────────────────────────
-
-
-def test_route_match_query_replies_share_one_key_set(server: SimpleNamespace, no_toolchain_server_factory) -> None:
+def test_route_match_query_replies_share_one_key_set(
+    server: SimpleNamespace, no_toolchain_server_factory: Callable[[], ModuleType]
+) -> None:
     server.fakes.routes = routes_result([pair("/a", "a", "fa")], backend_only=[backend_side("GET", "/b", "b")])
     hit = j(mcp_server.route_match(path="/a", output_format="json"))
     orphan = j(mcp_server.route_match(path="/b", output_format="json"))
@@ -1616,8 +1580,8 @@ def test_route_match_query_replies_share_one_key_set(server: SimpleNamespace, no
 
 
 @pytest.fixture
-def no_toolchain_server_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    def make():
+def no_toolchain_server_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], ModuleType]:
+    def make() -> ModuleType:
         _server(tmp_path / "nt", monkeypatch, toolchain_available=False)
         return mcp_server
 
@@ -1641,21 +1605,20 @@ def test_invalid_argument_omits_allowed_for_free_text(server: SimpleNamespace) -
     assert "allowed" not in fixed
 
 
-# ── Status ───────────────────────────────────────────────────────────────
-
-
 def test_status_does_not_print_a_runtime_for_an_analyzer_that_never_ran(server: SimpleNamespace) -> None:
     text = mcp_server.status()
     assert "last_runtime_ms=None" not in text
     assert "  di_map: not_run\n" in text
 
 
-def test_status_counts_report_an_internal_error_per_analyzer(server: SimpleNamespace, monkeypatch) -> None:
+def test_status_counts_report_an_internal_error_per_analyzer(
+    server: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """An exception outside the analyzer steps (not an AnalysisFailed) still
     lands in counts_errors for that analyzer, beside the other's counts.
     """
 
-    def broken() -> dict:
+    def broken() -> dict[str, object]:
         raise KeyError("summary")
 
     monkeypatch.setattr(server.rt, "get_routes", broken)
@@ -1665,9 +1628,6 @@ def test_status_counts_report_an_internal_error_per_analyzer(server: SimpleNames
     assert payload["counts_errors"]["routes"]["error"] == "internal_error"
     assert payload["counts_errors"]["routes"]["message"] == "routes: KeyError: 'summary'"
     assert "    routes: failed: routes: KeyError: 'summary'" in mcp_server.status(load_counts=True)
-
-
-# ── Unknown argument names ───────────────────────────────────────────────
 
 
 def test_an_unknown_argument_name_is_an_invalid_argument(server: SimpleNamespace) -> None:
@@ -1694,8 +1654,6 @@ def test_an_unknown_argument_name_is_an_invalid_argument(server: SimpleNamespace
 def test_declared_arguments_still_pass(server: SimpleNamespace) -> None:
     assert _call_over_the_wire("route_match", {"limit": 1}).is_error is False
 
-
-# ── Orphan claims and coverage gaps ──────────────────────────────────────
 
 _ORPHAN_API_TS = """\
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
@@ -1735,7 +1693,11 @@ def list_orders():
 
 
 def _orphan_server(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain, frontend: dict[str, str], backend_extra=None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    typescript_toolchain: ts_bridge.Toolchain,
+    frontend: dict[str, str],
+    backend_extra: dict[str, str] | None = None,
 ) -> None:
     """A real repo (a git work tree) analyzed by the real analyzers behind the tools."""
     hermetic_git(monkeypatch, tmp_path / "home")
@@ -1766,7 +1728,7 @@ _CALLS_MISSING = 'import { apiJson } from "./api";\nexport const missing = () =>
 
 
 def test_backend_only_routes_are_not_confirmed_when_a_frontend_call_was_not_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     _orphan_server(tmp_path, monkeypatch, typescript_toolchain, {"items.ts": _CALLS_ITEMS, "fetcher.ts": _UNREAD_CALL})
     data = j(mcp_server.route_unmatched(side="backend", output_format="json"))
@@ -1806,7 +1768,7 @@ def test_backend_only_routes_are_not_confirmed_when_a_frontend_call_was_not_read
 
 
 def test_frontend_only_calls_are_not_confirmed_when_a_backend_file_was_not_parsed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     _orphan_server(
         tmp_path,
@@ -1842,7 +1804,7 @@ def test_frontend_only_calls_are_not_confirmed_when_a_backend_file_was_not_parse
 
 
 def test_a_typescript_syntax_error_leaves_backend_only_routes_unconfirmed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """TypeScript's recovered tree can swallow the rest of a file: the unclosed
     comment hides the `/orders` call, so `/orders` is not a confirmed orphan.
@@ -1891,7 +1853,7 @@ app.add_route("/v22222", page)
 
 
 def test_route_figures_are_not_bounded_when_both_a_call_and_a_route_may_be_missing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """The truncated URL hides a call and `add_route` a route: a missed caller
     could lower the backend-only count while a missed route raises it, and the
@@ -1988,7 +1950,7 @@ app.include_router(router)
 
 
 def test_a_route_at_an_unresolved_prefix_is_not_a_confirmed_orphan(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """With P=/api the route is `/api/items` and has the frontend caller, so
     neither orphan list is confirmed. The placeholder matches no call, not even
@@ -2047,7 +2009,7 @@ app.include_router(router)
 
 
 def test_a_router_class_that_changes_registration_bounds_no_route_figure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """V2Router serves `/v2/items`, so the analyzed match of `/items` is wrong:
     a match, a route or an orphan can be added or taken away.
@@ -2081,10 +2043,9 @@ def test_a_router_class_that_changes_registration_bounds_no_route_figure(
     assert "⚠" not in mcp_server.route_match(path="/items"), "a found match makes no claim of absence"
 
 
-# ── doc_refs ─────────────────────────────────────────────────────
-
-
-def _doc_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **runtime_kwargs) -> SimpleNamespace:
+def _doc_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **runtime_kwargs: Unpack[RuntimeOptions]
+) -> SimpleNamespace:
     s = _server(tmp_path, monkeypatch, **runtime_kwargs)
     doc_lookup_repo(s.repo)
     s.fakes.di = di_result(routes=[doc_lookup_route()])
@@ -2097,7 +2058,7 @@ def docs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return _doc_server(tmp_path, monkeypatch)
 
 
-_DOC_REFS_INVALID = [
+_DOC_REFS_INVALID: list[tuple[dict[str, object], str, str | int | None]] = [
     ({}, "file", None),
     ({"file": "a.py", "symbol": "X"}, "symbol", "X"),
     ({"route": "/x", "doc": "docs/a.md"}, "doc", "docs/a.md"),
@@ -2120,7 +2081,7 @@ _DOC_REFS_INVALID = [
 
 @pytest.mark.parametrize(("arguments", "argument", "value"), _DOC_REFS_INVALID)
 def test_doc_refs_rejects_invalid_arguments_before_analysis(
-    docs: SimpleNamespace, arguments: dict, argument: str, value
+    docs: SimpleNamespace, arguments: dict[str, Any], argument: str, value: int | str | None
 ) -> None:
     payload = j(mcp_server.doc_refs(**arguments, output_format="json"))
     assert (payload["error"], payload["argument"], payload["value"]) == ("invalid_argument", argument, value)
@@ -2131,8 +2092,15 @@ def test_doc_refs_rejects_invalid_arguments_before_analysis(
     assert docs.fakes.calls == {}, "no analysis may run for an invalid argument"
 
 
+class DocQuery(TypedDict, total=False, closed=True):
+    file: str
+    route: str
+    symbol: str
+    doc: str
+
+
 def test_doc_refs_names_the_rule_an_argument_breaks(docs: SimpleNamespace) -> None:
-    def message(**arguments) -> str:
+    def message(**arguments: Unpack[DocQuery]) -> str:
         return j(mcp_server.doc_refs(**arguments, output_format="json"))["message"]
 
     assert message().endswith("give exactly one of file, route, symbol or doc.")
@@ -2263,16 +2231,15 @@ def test_doc_refs_a_missing_config_is_an_analysis_failure(docs: SimpleNamespace)
     assert ".stack-intel/config.toml" in status
 
 
-def test_doc_refs_internal_errors_name_the_tool_and_frame(docs: SimpleNamespace, monkeypatch, caplog) -> None:
+def test_doc_refs_internal_errors_name_the_tool_and_frame(
+    docs: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     monkeypatch.setattr(tool_answers.doc_queries, "doc_refs_lookup", _raise_unexpected)
     with caplog.at_level("ERROR", logger="server"):
         payload = j(mcp_server.doc_refs(doc="docs/a.md", output_format="json"))
     assert (payload["error"], payload["tool"]) == ("internal_error", "doc_refs")
     assert "failed unexpectedly at test_mcp_tools.py:" in payload["message"]
     assert "ZeroDivisionError" in payload["message"]
-
-
-# ── Pin file and config edits after start ────────────────────────────────
 
 
 def test_a_pin_bump_after_start_puts_the_restart_banner_on_every_reply(
@@ -2301,8 +2268,6 @@ def test_a_config_edit_changes_the_next_reply_without_a_restart(server: SimpleNa
     assert "Config:         .stack-intel/config.toml" in mcp_server.status()
 
 
-# ── Partial configs ──────────────────────────────────────────────────────
-
 FIXES = {
     "backend": "add [backend] with root and app",
     "frontend": "add [frontend] with root and tsconfig",
@@ -2325,7 +2290,7 @@ def _partial_server(
     return s
 
 
-NOT_CONFIGURED_CELLS = [
+NOT_CONFIGURED_CELLS: list[tuple[str, str, dict[str, str], list[str]]] = [
     ("frontend-only", "di_deps", {}, ["backend"]),
     ("docs-only", "di_reverse", {"dep_function": "get_db"}, ["backend"]),
     ("backend-only", "route_match", {}, ["frontend"]),
@@ -2342,7 +2307,12 @@ NOT_CONFIGURED_CELLS = [
 
 @pytest.mark.parametrize(("config", "tool", "arguments", "tables"), NOT_CONFIGURED_CELLS)
 def test_a_tool_whose_table_is_missing_answers_not_configured(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str, tool: str, arguments: dict, tables: list[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    config: str,
+    tool: str,
+    arguments: dict[str, str],
+    tables: list[str],
 ) -> None:
     s = _partial_server(tmp_path, monkeypatch, config)
     fn = getattr(mcp_server, tool)
@@ -2394,7 +2364,7 @@ def test_a_missing_table_comes_before_the_interpreter_refusal(tmp_path: Path, mo
     ],
 )
 def test_a_tool_with_its_tables_is_unaffected(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str, tool: str, arguments: dict
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str, tool: str, arguments: dict[str, str]
 ) -> None:
     _partial_server(tmp_path, monkeypatch, config)
     payload = j(getattr(mcp_server, tool)(**arguments, output_format="json"))
@@ -2584,9 +2554,6 @@ def test_symbol_resolve_names_the_config_read_on_a_broken_config(
     write_config(s.repo, "[backend\n", 3000)
     payload = j(mcp_server.symbol_resolve("X", output_format="json"))
     assert (payload["error"], payload["analyzer"], payload["step"]) == ("analysis_failed", "config", "read config")
-
-
-# ── The runtime in status ────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(

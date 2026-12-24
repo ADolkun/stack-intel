@@ -88,9 +88,6 @@ def _facts(anchors: set[str], line_count: int = 0) -> DocFacts:
     )
 
 
-# ── Context ──────────────────────────────────────────────────────────────
-
-
 def test_the_context_drops_untracked_and_config_file_rows_and_is_immutable(tmp_path: Path) -> None:
     ctx = _context(
         tmp_path,
@@ -142,9 +139,6 @@ def test_a_directory_lands_on_its_readme_before_its_index(tmp_path: Path) -> Non
         "docs/i/INDEX.md",
         None,
     )
-
-
-# ── Commands ─────────────────────────────────────────────────────────────
 
 
 def test_the_context_lists_every_tracked_package_json_directory(tmp_path: Path) -> None:
@@ -367,9 +361,6 @@ def test_mise_reads_only_the_directories_from_the_root_down_to_the_named_one(tmp
     assert set(read) == {"mise.toml", "backend/mise.toml"}
 
 
-# ── Routes ───────────────────────────────────────────────────────────────
-
-
 def _resolve_route(ctx: ResolutionContext, text: str) -> Draft:
     method, _, path = text.rpartition(" ")
     mention = RouteMention(text, method or None, path)
@@ -544,9 +535,6 @@ def test_a_word_in_a_page_parameter_fails_naming_the_page(tmp_path: Path) -> Non
     assert _resolve_route(ctx, "GET /items/abc").status == "missing", "a method names a backend route"
 
 
-# ── Links ────────────────────────────────────────────────────────────────
-
-
 def test_links_read_facts_only_for_a_fragment_on_a_landing_page(tmp_path: Path) -> None:
     ctx = _context(tmp_path, ["docs/a.md", "docs/g/README.md", "docs/n/x.md"])
     read: list[str] = []
@@ -576,9 +564,6 @@ def test_a_link_keeps_its_href_as_written_when_decoding_changes_it(tmp_path: Pat
     plain = links.link("docs/x.md", Link("x.md", "link", 1, "prose"))
     assert (spaced.text, spaced.raw_text, spaced.target) == ("a b.md", "a%20b.md", "docs/a b.md")
     assert plain.raw_text is None
-
-
-# ── Paths ────────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -657,9 +642,6 @@ def test_a_glob_past_the_length_bound_is_not_checked(tmp_path: Path) -> None:
     draft = paths.path("docs/a.md", "pkg/" + "*a" * 200 + ".py", "span", 1, "code")
     assert draft is not None
     assert (draft.status, draft.detail) == ("not_checked", "a glob longer than 256 characters")
-
-
-# ── Symbols ──────────────────────────────────────────────────────────────
 
 
 def test_code_words_are_read_only_when_the_index_has_no_definition(tmp_path: Path) -> None:

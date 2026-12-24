@@ -10,7 +10,10 @@ parameter dependencies, closures and ``redirect_slashes``. A case in
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
+from fastapi_fixtures import OracleResults
 
 from stack_intel import di_map, include_model, queries
 from stack_intel.oracles import case_package
@@ -18,14 +21,14 @@ from stack_intel.oracles.fastapi_dependency_cases import DEPENDENCY_CASES, INEXA
 from stack_intel.result_types import DiResult
 
 
-def _runtime(results, case_id: str) -> dict:
+def _runtime(results: OracleResults, case_id: str) -> dict[str, Any]:
     case = results.results["cases"].get(case_id)
     assert case is not None, f"oracle produced no result for {case_id}"
     assert "error" not in case, f"{case_id}: FastAPI could not import the case ({case['error']})"
     return case
 
 
-def _routes(results, case_id: str) -> dict[tuple[str, str], dict]:
+def _routes(results: OracleResults, case_id: str) -> dict[tuple[str, str], dict[str, Any]]:
     return {(r["method"], r["path"]): r for r in _runtime(results, case_id)["routes"]}
 
 
@@ -36,7 +39,7 @@ def _short(dep_id: str) -> str:
 _DI_CACHE: dict[str, DiResult] = {}
 
 
-def _di(results, case_id: str) -> DiResult:
+def _di(results: OracleResults, case_id: str) -> DiResult:
     if case_id not in _DI_CACHE:
         from stack_intel import router_graph
 
@@ -49,11 +52,8 @@ def _di(results, case_id: str) -> DiResult:
     return _DI_CACHE[case_id]
 
 
-# ── The analyzer equals the runtime ──────────────────────────────────────
-
-
 @pytest.mark.parametrize("case_id", sorted(DEPENDENCY_CASES))
-def test_dependency_case_matches_the_fastapi_runtime(fastapi_oracle_results, case_id: str) -> None:
+def test_dependency_case_matches_the_fastapi_runtime(fastapi_oracle_results: OracleResults, case_id: str) -> None:
     from stack_intel.oracles import fastapi_oracle
 
     runtime = _runtime(fastapi_oracle_results, case_id)
@@ -71,10 +71,7 @@ def test_dependency_case_matches_the_fastapi_runtime(fastapi_oracle_results, cas
     assert diffs == {}, f"{case_id}: analyzer differs from FastAPI"
 
 
-# ── Runtime truths the cases pin ─────────────────────────────────────────
-
-
-def test_runtime_truth_class_and_instance_dependencies(fastapi_oracle_results) -> None:
+def test_runtime_truth_class_and_instance_dependencies(fastapi_oracle_results: OracleResults) -> None:
     routes = _routes(fastapi_oracle_results, "c03")
     for path in ("/class", "/class-bare", "/class-annot-bare"):
         assert [_short(d["id"]) for d in routes[("GET", path)]["param_deps"]] == ["Pager"], path
@@ -85,7 +82,7 @@ def test_runtime_truth_class_and_instance_dependencies(fastapi_oracle_results) -
     ]
 
 
-def test_runtime_truth_methods_and_lambdas(fastapi_oracle_results) -> None:
+def test_runtime_truth_methods_and_lambdas(fastapi_oracle_results: OracleResults) -> None:
     routes = _routes(fastapi_oracle_results, "c04")
     got = {
         path: _short(routes[("GET", path)]["param_deps"][0]["id"])
@@ -100,29 +97,26 @@ def test_runtime_truth_methods_and_lambdas(fastapi_oracle_results) -> None:
     }
 
 
-def test_runtime_truth_factory_ids_and_closures(fastapi_oracle_results) -> None:
+def test_runtime_truth_factory_ids_and_closures(fastapi_oracle_results: OracleResults) -> None:
     routes = _routes(fastapi_oracle_results, "c16")
     assert routes[("GET", "/scope")]["closure"] == ["case_c16.factories:require_scope", "case_c16.deps:get_db"]
     assert routes[("GET", "/role")]["closure"] == ["case_c16.factories:require_role", "case_c16.deps:get_db"]
 
 
-def test_runtime_truth_last_annotated_marker_wins(fastapi_oracle_results) -> None:
+def test_runtime_truth_last_annotated_marker_wins(fastapi_oracle_results: OracleResults) -> None:
     routes = _routes(fastapi_oracle_results, "c17")
     assert [_short(d["id"]) for d in routes[("GET", "/two")]["param_deps"]] == ["get_user"]
     assert [_short(d["id"]) for d in routes[("GET", "/nested")]["param_deps"]] == ["verify_key"]
     assert routes[("GET", "/query-last")]["param_deps"] == []
 
 
-def test_runtime_truth_same_named_dependencies_stay_distinct(fastapi_oracle_results) -> None:
+def test_runtime_truth_same_named_dependencies_stay_distinct(fastapi_oracle_results: OracleResults) -> None:
     routes = _routes(fastapi_oracle_results, "c14")
     assert routes[("GET", "/a")]["closure"] == ["case_c14.api.routes.a:get_ctx", "case_c14.deps:get_db"]
     assert routes[("GET", "/b")]["closure"] == ["case_c14.api.routes.b:get_ctx", "case_c14.deps:verify_key"]
 
 
-# ── DI output details the runtime comparison does not cover ──────────────
-
-
-def test_di_displays_instances_factories_and_aliases(fastapi_oracle_results) -> None:
+def test_di_displays_instances_factories_and_aliases(fastapi_oracle_results: OracleResults) -> None:
     c03 = {r["path"]: r for r in _di(fastapi_oracle_results, "c03")["routes"]}
     assert c03["/instance"]["direct_deps"] == ["RoleChecker(admin)"]
     (alias,) = c03["/instance-alias"]["deps"]
@@ -143,14 +137,11 @@ def test_di_displays_instances_factories_and_aliases(fastapi_oracle_results) -> 
     assert factory["sub_deps"] == ["case_d02.core.policy:get_policy_context"]
 
 
-# ── Registry entries against the runtime's dependency trees ──────────────
-
-
-def _runtime_sub_deps(results, case_id: str) -> dict[str, set[tuple[str, ...]]]:
+def _runtime_sub_deps(results: OracleResults, case_id: str) -> dict[str, set[tuple[str, ...]]]:
     """id -> every distinct list of direct sub-dependency ids FastAPI built for it."""
     out: dict[str, set[tuple[str, ...]]] = {}
 
-    def visit(node: dict) -> None:
+    def visit(node: dict[str, Any]) -> None:
         subs = tuple(dict.fromkeys(s["id"] for s in node["sub"]))
         out.setdefault(node["id"], set()).add(subs)
         for sub in node["sub"]:
@@ -163,7 +154,7 @@ def _runtime_sub_deps(results, case_id: str) -> dict[str, set[tuple[str, ...]]]:
 
 
 @pytest.mark.parametrize("case_id", sorted(set(DEPENDENCY_CASES) - set(INEXACT_DEPENDENCIES)))
-def test_registry_sub_deps_match_the_fastapi_runtime(fastapi_oracle_results, case_id: str) -> None:
+def test_registry_sub_deps_match_the_fastapi_runtime(fastapi_oracle_results: OracleResults, case_id: str) -> None:
     """Each registry entry lists the sub-dependencies FastAPI built for that id (an
     entry with a ``runtime_id``, for the id FastAPI reports); an id FastAPI built
     with different ones is reported, naming the id.
@@ -184,7 +175,7 @@ def test_registry_sub_deps_match_the_fastapi_runtime(fastapi_oracle_results, cas
                 assert any(f"dependency {entry['id']}:" in message for message in shared), f"{case_id}: {dep_id}"
 
 
-def test_class_and_instance_are_distinct_targets(fastapi_oracle_results) -> None:
+def test_class_and_instance_are_distinct_targets(fastapi_oracle_results: OracleResults) -> None:
     """d24: ``Depends(C)`` and ``Depends(C())`` keep their own entries, reverse
     index rows and text labels.
     """
@@ -206,7 +197,7 @@ def test_class_and_instance_are_distinct_targets(fastapi_oracle_results) -> None
     assert ("case_d24.checkers:Checker", "class") in rows
 
 
-def test_class_and_instance_are_distinct_reverse_groups(fastapi_oracle_results) -> None:
+def test_class_and_instance_are_distinct_reverse_groups(fastapi_oracle_results: OracleResults) -> None:
     di = _di(fastapi_oracle_results, "d24")
     usage = queries.di_reverse(di, "Checker", limit=None)
     assert isinstance(usage, queries.DependencyUsage)
@@ -217,7 +208,7 @@ def test_class_and_instance_are_distinct_reverse_groups(fastapi_oracle_results) 
     assert {r["path"] for r in groups["case_d24.checkers:Checker"].routes} == {"/class", "/route-level"}
 
 
-def test_an_external_object_is_one_dependency_in_every_importing_module(fastapi_oracle_results) -> None:
+def test_an_external_object_is_one_dependency_in_every_importing_module(fastapi_oracle_results: OracleResults) -> None:
     """d29: at runtime one object; the analyzer names it by its binding, once, with the id FastAPI reports."""
     routes = _routes(fastapi_oracle_results, "d29")
     runtime_ids = {routes[("GET", path)]["param_deps"][0]["id"] for path in ("/a", "/b", "/c")}
@@ -234,7 +225,7 @@ def test_an_external_object_is_one_dependency_in_every_importing_module(fastapi_
     assert "= APIKeyHeader(name='x-key')" in di_map.format_text(di)
 
 
-def test_fastapi_security_instances_are_leaves_under_their_own_names(fastapi_oracle_results) -> None:
+def test_fastapi_security_instances_are_leaves_under_their_own_names(fastapi_oracle_results: OracleResults) -> None:
     """d30: a direct instance is the library target FastAPI names; a bound one keeps its binding."""
     di = _di(fastapi_oracle_results, "d30")
     registry = di["dependency_functions"]
@@ -258,7 +249,7 @@ def test_fastapi_security_instances_are_leaves_under_their_own_names(fastapi_ora
     }
 
 
-def test_an_external_object_is_one_reverse_group(fastapi_oracle_results) -> None:
+def test_an_external_object_is_one_reverse_group(fastapi_oracle_results: OracleResults) -> None:
     usage = queries.di_reverse(_di(fastapi_oracle_results, "d29"), "key_header", limit=None)
     assert isinstance(usage, queries.DependencyUsage)
     (group,) = usage.groups
@@ -266,7 +257,7 @@ def test_an_external_object_is_one_reverse_group(fastapi_oracle_results) -> None
     assert {r["path"] for r in group.routes} == {"/a", "/b", "/c"}
 
 
-def test_bound_methods_are_distinct_from_functions(fastapi_oracle_results) -> None:
+def test_bound_methods_are_distinct_from_functions(fastapi_oracle_results: OracleResults) -> None:
     """d25: a plain method bound to an instance is ``C().m`` without its first
     parameter; static and class methods are ``C.m`` either way.
     """
@@ -280,7 +271,7 @@ def test_bound_methods_are_distinct_from_functions(fastapi_oracle_results) -> No
     assert registry["case_d25.svc:Svc().method"]["sub_deps"] == ["case_d25.deps:verify_key"]
 
 
-def test_one_id_read_differently_is_reported(fastapi_oracle_results) -> None:
+def test_one_id_read_differently_is_reported(fastapi_oracle_results: OracleResults) -> None:
     """d26: a partial, a class partial and a factory share their target's id at
     runtime; each such id is named in a ``shared_dependency_id`` limitation.
     """
@@ -295,7 +286,7 @@ def test_one_id_read_differently_is_reported(fastapi_oracle_results) -> None:
         assert any(f"dependency {dep_id}:" in m for m in messages), dep_id
 
 
-def test_a_redefined_function_keeps_each_definitions_sub_deps(fastapi_oracle_results) -> None:
+def test_a_redefined_function_keeps_each_definitions_sub_deps(fastapi_oracle_results: OracleResults) -> None:
     """d27: two definitions share ``main:get_x``; each route reaches the one it names."""
     routes = {r["path"]: r for r in _di(fastapi_oracle_results, "d27")["routes"]}
     assert routes["/early"]["all_deps"] == ["case_d27.main:early_dep", "case_d27.main:get_x", "case_d27.deps:get_db"]

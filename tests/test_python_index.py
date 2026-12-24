@@ -81,9 +81,6 @@ def modules_of(index: symbol_resolve.SymbolIndex) -> dict[str, str]:
     return {source.rel: entry.module for source, entry in index._python_files([])}
 
 
-# ── Docs-only: defined or unresolved, never missing ──────────────────────
-
-
 def test_a_docs_only_config_finds_what_a_package_defines_and_leaves_the_rest_unresolved(tmp_path: Path) -> None:
     repo = make_checkout(
         tmp_path / "repo", PACKAGE, doc="`Config.PRESENT`, `Config.run`, `Config.MISSING_KEY` and `helper`."
@@ -176,9 +173,6 @@ def test_a_backend_root_makes_every_class_under_it_a_head_and_none_without_one()
     assert class_heads(rows, None) == frozenset()
 
 
-# ── Import roots and module names ────────────────────────────────────────
-
-
 def test_the_src_layout_names_modules_from_the_package(tmp_path: Path) -> None:
     repo = make_checkout(
         tmp_path / "repo", {**PACKAGE, "src/plainpkg/sub/__init__.py": "", "src/plainpkg/sub/leaf.py": ""}
@@ -254,9 +248,6 @@ def test_a_module_name_follows_the_listing_and_is_forgotten_with_its_file(tmp_pa
     assert {Path(path).name for path, _, _ in index._modules.values()} == {"mod.py"}
 
 
-# ── symbol_resolve without [backend] ─────────────────────────────────────
-
-
 def test_the_backend_side_answers_without_a_backend_table(tmp_path: Path) -> None:
     files = {**PACKAGE, "tools/other.py": "class Config:\n    pass\n"}
     runtime = runtime_for(make_checkout(tmp_path / "repo", files))
@@ -295,16 +286,11 @@ def test_primary_prefixes_rank_first_without_a_backend() -> None:
     assert (scored("pkg/mod.py"), scored("scripts/tool.py")) == (0.5, 0.4)
 
 
-# ── verify ───────────────────────────────────────────────────────────────
-
-
 def test_the_python_index_check_runs_with_a_docs_only_config(tmp_path: Path) -> None:
     runtime = runtime_for(make_checkout(tmp_path / "repo", PACKAGE))
     outcome = next(o for o in verify.verify(runtime, [c for c in verify.CHECKS if c.name == "python-index"]))
     assert (outcome.status, outcome.detail) == ("pass", "2 module-level definitions")
 
-
-# ── One parse per file ───────────────────────────────────────────────────
 
 PARSE_ONCE_FILES = {
     **PACKAGE,
@@ -345,9 +331,6 @@ def test_the_words_the_index_hands_over_are_the_ones_the_docs_check_would_read(t
     )
 
 
-# ── The other readers of the index ───────────────────────────────────────
-
-
 def test_a_docs_only_doc_refs_symbol_query_finds_the_definition(tmp_path: Path) -> None:
     repo = make_checkout(tmp_path / "repo", PACKAGE, doc="`Config.PRESENT`.")
     report = runtime_for(repo).get_doc_report().report
@@ -362,8 +345,6 @@ def test_a_docs_only_summary_counts_the_python_symbols(tmp_path: Path) -> None:
     assert not failed
     assert "### Python symbols\n\n| Metric | Value |\n| --- | --- |\n| Python symbols | 4 (" in text
 
-
-# ── Heads under the backend root ─────────────────────────────────────────
 
 BACKEND_CONFIG = """\
 [backend]
@@ -432,8 +413,6 @@ def test_a_package_class_outside_the_backend_root_never_turns_unresolved_into_mi
         "Settings.__name__": "unresolved",
     }
 
-
-# ── Classes whose attributes the index cannot list ───────────────────────
 
 ADVERSARIAL_SHAPES = """\
 import collections
@@ -659,8 +638,6 @@ def test_a_file_that_does_not_parse_is_read_once_until_it_changes(
         index.python_symbols([])
     assert builds.count("tools/broken.py") == 1
 
-
-# ── Attributes set out of the index's sight ─────────────────────────────
 
 OUT_OF_SIGHT = """\
 class Factory:

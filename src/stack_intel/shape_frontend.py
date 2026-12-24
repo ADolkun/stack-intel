@@ -39,7 +39,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import yaml
 
@@ -146,9 +146,6 @@ _TEMPLATES = (".html", ".htm", ".jinja", ".jinja2", ".j2", ".hbs", ".ejs", ".njk
 _COMPONENT_SUFFIXES = (".svelte", ".vue", ".astro")
 _GENERATED_DIRS = frozenset({"generated", "openapi"})
 _REQUESTS = re.compile(r"\bfetch\s*\(|\baxios\b|\brequest\s*\(")
-
-
-# ── [frontend] ───────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -440,12 +437,14 @@ def _alias_problem(survey: Survey, directory: str, jsconfig: str | None) -> str:
 
 def _reading(survey: Survey, directory: str) -> _Reading:
     javascript = _join(directory, "tsconfig.json") not in survey.files.files
-    tsconfigs, why_not, file_level = ([], None, False) if javascript else _tsconfigs(survey, directory)
+    tsconfigs, why_not, file_level = (
+        (cast("list[str]", []), None, False) if javascript else _tsconfigs(survey, directory)
+    )
     lockfile, lock_note = _lockfile(survey, directory)
     pages, notes = _pages(survey, directory)
     kept = survey.existing.frontend if survey.existing is not None else None
     if kept is not None and kept.pages != PagesConfig():
-        notes = []
+        notes = cast("list[Item]", [])
     if lock_note is not None and (kept is None or kept.lockfile is None):
         notes.append(lock_note)
     root = directory or "."
@@ -498,7 +497,10 @@ def _not_the_frontend(survey: Survey, directory: str, manifests: Iterable[str]) 
             continue
         owner = next((d for d in deepest if _under(rel, d)), None)
         if owner is not None and owner != directory and not _under(owner, directory):
-            return f"{_shown(owner)} is another package with JavaScript sources ({rel}), so which is the frontend is not shown"
+            return (
+                f"{_shown(owner)} is another package with JavaScript sources ({rel}), so which is the frontend is "
+                "not shown"
+            )
     return None
 
 
@@ -591,9 +593,6 @@ def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConf
     return Row(LABEL, Proven(reading.config), _place_frontend, notes=tuple(notes), lines=tuple(lines)), reading.config
 
 
-# ── [[frontend.clients]] ─────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class _Client:
     """A client found in the source: its spec, or None when no config can express it, and why."""
@@ -680,7 +679,10 @@ def _axios_clients(rel: str, text: str, accounted: set[tuple[str, int]]) -> Iter
     for name in sorted(names):
         escaped = re.escape(name)
         bound = re.compile(
-            rf"^[ \t]*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*{escaped}\s*\.\s*create\s*\(",
+            (
+                r"^[ \t]*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n"
+                rf"]+)?=\s*{escaped}\s*\.\s*create\s*\("
+            ),
             re.MULTILINE,
         )
         bound_at = set()
@@ -1054,8 +1056,8 @@ def _refusal_row(
     refused = scan.refused_wrappers
     # A client that goes through a replaced `fetch` would be read wrong, so none is offered beside one.
     replaced = any(r.replaced for r in refused)
-    proved = [] if replaced else [_wrapper_spec(wrapper) for wrapper in scan.wrappers]
-    entries = [] if replaced else [r for r in refused if r.entry is not None]
+    proved: list[ClientSpec] = [] if replaced else [_wrapper_spec(wrapper) for wrapper in scan.wrappers]
+    entries: list[route_map.RefusedWrapper] = [] if replaced else [r for r in refused if r.entry is not None]
     ending = "complete the list below" if proved or entries else "write the list by hand"
     reasons = []
     if others := [r for r in refused if not r.replaced]:

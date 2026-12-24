@@ -8,7 +8,7 @@ import configparser
 import posixpath
 import sys
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -146,7 +146,7 @@ def _setup_cfg_ships(checkout: Checkout, rel: str) -> bool:
         parser.read_string(checkout.read(rel) or "")
     except configparser.Error:
         return True
-    options = parser["options"] if parser.has_section("options") else {}
+    options: Mapping[str, str] = parser["options"] if parser.has_section("options") else {}
     return parser.has_section("options.packages.find") or any(
         key in options for key in ("packages", "package_dir", "py_modules")
     )

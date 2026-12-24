@@ -53,7 +53,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict, cast
 
 from stack_intel.file_reads import read_regular_text
 from stack_intel.toolchain_pins import normalized_name
@@ -181,9 +181,6 @@ def empty(app: str) -> LibraryCapture:
     return {"format": FORMAT, "app": app, "distributions": {}, "includes": [], "dependencies": [], "callables": {}}
 
 
-# ── Include keys ─────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class IncludeSite:
     """One ``include_router`` call: its line span, its router argument's text and
@@ -222,9 +219,6 @@ def include_sites(tree: ast.Module) -> list[IncludeSite]:
 def include_site_of(tree: ast.Module, call: ast.Call) -> IncludeSite | None:
     """The site of ``call``, one of the ``include_router`` calls of ``tree``."""
     return next((site for node, site in _include_calls(tree) if node is call), None)
-
-
-# ── Reading ──────────────────────────────────────────────────────────────
 
 
 def _fail(where: str, reason: str) -> CaptureFormatError:
@@ -450,7 +444,7 @@ _READ_KEYS = (
 _READ_LISTS = ("input_files", "input_dirs", "input_module_dirs", "entry_points")
 
 
-def _repository_paths(data: dict, key: str) -> list[str]:
+def _repository_paths(data: dict[str, object], key: str) -> list[str]:
     where = f"app_routes.{key}"
     paths = [_text(item, f"{where}[{k}]") for k, item in enumerate(_items(data[key], where))]
     if paths != sorted(set(paths)) or any(PurePosixPath(p).is_absolute() or ".." in p.split("/") for p in paths):
@@ -589,9 +583,6 @@ def read(path: Path, root: Path | None = None) -> LibraryCapture:
     return loads(read_regular_text(path, root))
 
 
-# ── Writing and comparing ────────────────────────────────────────────────
-
-
 def dumps(capture: LibraryCapture) -> str:
     """The file's text; the same capture always gives the same bytes."""
     return json.dumps(capture, indent=1, sort_keys=True) + "\n"
@@ -694,7 +685,7 @@ def _app_routes_change(old: AppRoutes | None, new: AppRoutes | None) -> list[str
 
 
 def _read_list(table: AppRoutes, key: str) -> list[str]:
-    paths = table.get(key, [])
+    paths = table.get(key, cast("list[str]", []))
     return paths if isinstance(paths, list) else []
 
 

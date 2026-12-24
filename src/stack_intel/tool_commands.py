@@ -64,7 +64,7 @@ def _argument_help(tool: Callable[..., str]) -> dict[str, str]:
     return {key: text.replace("%", "%%") for key, text in found.items()}
 
 
-def _choices(annotation: Any) -> tuple[str, ...] | None:
+def _choices(annotation: object) -> tuple[str, ...] | None:
     """The values of a ``Literal``, optional or not; None for any other type."""
     for option in _options(annotation):
         if typing.get_origin(option) is Literal:
@@ -72,7 +72,7 @@ def _choices(annotation: Any) -> tuple[str, ...] | None:
     return None
 
 
-def _options(annotation: Any) -> tuple[Any, ...]:
+def _options(annotation: object) -> tuple[object, ...]:
     return typing.get_args(annotation) if isinstance(annotation, types.UnionType) else (annotation,)
 
 

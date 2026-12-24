@@ -57,6 +57,7 @@ dev = [
     "import-linter>=2.18",
     "deptry>=0.25.1",
     "ast-grep-cli>=0.51",
+    "typing-extensions>=4.16.0",
 ]
 # The oracle tests run the locked FastAPI of the repository under analysis; its
 # include_router model depends on the version (live from 0.137, copy before).
@@ -115,31 +116,32 @@ ignore = [
     "D205", "D401", "FURB157", "PLR2004", "SIM905",
     # Limits on size hold on new lines only: splitting an old function changes its logic.
     "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917",
-    # Not met by the old code yet; the run on added lines checks them.
-    "A002", "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN401", "ARG001", "ARG002",
-    "ARG005", "BLE001", "D301", "D400", "D403", "E501", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003", "N802",
+    # Not met by the old code yet; the strict run (.standards/new_lines.py) checks them on new lines.
+    "A002", "ARG001", "ARG002",
+    "ARG005", "BLE001", "D301", "D400", "D403", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003", "N802", "N806",
+    "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714", "PLW0108", "PLW0603", "PLW1510", "PLW2901",
+    "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108", "PTH109", "PTH113", "PTH114",
+    "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123", "PTH208", "PTH211", "PYI034", "RET504",
+    "RUF007", "RUF009", "RUF017", "RUF024", "RUF043", "S102", "S104", "S105", "S110", "S302", "S310", "S506", "S607",
+    "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000", "T201", "TRY004", "TRY300", "TRY301",
+]
+# The rules that only the strict run checks (.standards/new_lines.py): without this, RUF100 calls a `noqa` for one of
+# them unused.
+external = [
+    "C90", "PLR09", "A002", "ARG001",
+    "ARG002", "ARG005", "BLE001", "D301", "D400", "D403", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003", "N802",
     "N806", "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714", "PLW0108", "PLW0603", "PLW1510", "PLW2901",
     "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108", "PTH109", "PTH113", "PTH114",
     "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123", "PTH208", "PTH211", "PYI034", "RET504",
     "RUF007", "RUF009", "RUF017", "RUF024", "RUF043", "S102", "S104", "S105", "S110", "S302", "S310", "S506", "S607",
     "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000", "T201", "TRY004", "TRY300", "TRY301",
 ]
-# The rules that only the run on added lines checks (.standards/new_lines.py): without this, RUF100 calls a `noqa`
-# for one of them unused.
-external = [
-    "C90", "PLR09", "A002", "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN401", "ARG001",
-    "ARG002", "ARG005", "BLE001", "D301", "D400", "D403", "E501", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003",
-    "N802", "N806", "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714", "PLW0108", "PLW0603", "PLW1510",
-    "PLW2901", "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108", "PTH109", "PTH113",
-    "PTH114", "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123", "PTH208", "PTH211", "PYI034",
-    "RET504", "RUF007", "RUF009", "RUF017", "RUF024", "RUF043", "S102", "S104", "S105", "S110", "S302", "S310",
-    "S506", "S607", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000", "T201", "TRY004", "TRY300",
-    "TRY301",
-]
 
 [tool.ruff.lint.per-file-ignores]
 # An assert in the package states what the type checker cannot see.
 "src/**" = ["S101"]
+# The oracle's stand-ins pass FastAPI's arguments through unchanged, and an app may read their hints at run time.
+"src/stack_intel/oracles/fastapi_oracle.py" = ["ANN401", "S101"]
 # pytest asserts, fixture secrets and paths, stand-ins that keep names, calls to private helpers.
 "**/tests/**" = ["ANN401", "ARG", "D", "FBT", "INP001", "PLC0415", "S101", "S105", "S108", "S311", "S607", "SLF001"]
 # Command-line tools print and run outside the package.
@@ -162,15 +164,19 @@ search-path = ["src", "tests"]
 enabled-ignores = []
 
 [tool.pyrefly.errors]
-# The preset's kinds for a missing annotation or type argument, not met yet.
-implicit-any-parameter = false
-implicit-any-type-argument = false
-implicit-any-empty-container = false
-implicit-any-lambda = false
 # "error", not `true`: `true` keeps a kind's own level, and `unreachable`'s is a hint, which fails nothing.
 redundant-cast = "error"
 unreachable = "error"
-# `not-required-key-access` is off: 55 findings, not fixed yet.
+not-required-key-access = "error"
+
+# A test that reads a key that is not there fails, which is what it is for. A test's lambda stands in for a function
+# whose types are written where it is defined.
+[[tool.pyrefly.sub-config]]
+matches = "tests/**"
+
+[tool.pyrefly.sub-config.errors]
+not-required-key-access = false
+implicit-any-lambda = false
 
 # The oracle runs in the analyzed app's interpreter, down to Python 3.10, which has no `typing.override`. It also
 # records an app's routes by replacing `APIRouter`'s methods, with `*args, **kwargs` wrappers that strict callable

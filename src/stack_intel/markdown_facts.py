@@ -83,9 +83,6 @@ _HTML_HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 _BREAKS = frozenset({"softbreak", "hardbreak"})
 
 
-# ── Facts ────────────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class Heading:
     level: int
@@ -236,9 +233,6 @@ class DocFacts:
         return self.sections[index].external_host if index >= 0 else None
 
 
-# ── GitHub slugs ─────────────────────────────────────────────────────────
-
-
 def github_slug(text: str) -> str:
     """GitHub's heading id (github-slugger): lowercase, keep letters, marks,
     numbers, connector punctuation, ``-`` and spaces, then each space becomes
@@ -280,9 +274,9 @@ _CONTROL = re.compile("[\u0000-\u001f]")
 # a site built on a Node.js whose ICU predates them slugs them as written. A character this Python
 # does not know (category Cn) may be one a newer Node.js maps.
 _UNSETTLED = re.compile(
-    "[\u1c89\ua7cb\ua7cc\ua7ce\ua7d2\ua7d4\ua7da\ua7dc\ua7f1\U000105c9\U000105e4\U00010d50-\U00010d65"
-    "\U00011383\U00011385\U0001138e\U00011391\U000113c5\U000113c7\U000113c8\U00016121-\U00016128"
-    "\U00016d68-\U00016d6a\U00016ea0-\U00016eb8\U0001ccd6-\U0001ccf9]"
+    r"[\u1c89\ua7cb\ua7cc\ua7ce\ua7d2\ua7d4\ua7da\ua7dc\ua7f1\U000105c9\U000105e4\U00010d50-\U00010d65"
+    r"\U00011383\U00011385\U0001138e\U00011391\U000113c5\U000113c7\U000113c8\U00016121-\U00016128"
+    r"\U00016d68-\U00016d6a\U00016ea0-\U00016eb8\U0001ccd6-\U0001ccf9]"
 )
 
 
@@ -608,9 +602,6 @@ def match_anchor(fragment: str, anchors: Iterable[str]) -> bool:
     return bool(wanted) and wanted in (anchors if isinstance(anchors, (set, frozenset)) else set(anchors))
 
 
-# ── HTML attributes ──────────────────────────────────────────────────────
-
-
 class _HtmlScan(HTMLParser):
     """Collects ``href``/``src`` and ``id``/``name`` attribute values with their
     1-based line within the fed snippet. Comments yield nothing.
@@ -655,9 +646,6 @@ def _scan_html(snippet: str) -> _HtmlScan:
     scan.feed(snippet)
     scan.close()
     return scan
-
-
-# ── Inline line positions ────────────────────────────────────────────────
 
 
 def _code_span_pattern(child: Token) -> re.Pattern[str]:
@@ -709,8 +697,6 @@ def _child_lines(block: Token, children: Sequence[Token]) -> list[int]:
         lines.append(line)
     return lines
 
-
-# ── Prose around a code span ─────────────────────────────────────────────
 
 SENTENCE_LIMIT = 300
 _CONTEXT_WORDS = 3
@@ -899,9 +885,6 @@ def _claims_at(flow: Sequence[tuple[int, _Piece]], position: int) -> list[_Found
     if colon is not None and after is not None and colon.strip() == ":" and (named := claim_name(after)) is not None:
         found.append(_Found(named, path, "colon", f"{path}: {named}", position + 2))
     return found
-
-
-# ── Extraction ───────────────────────────────────────────────────────────
 
 
 class _Collector:

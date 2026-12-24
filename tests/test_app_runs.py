@@ -356,7 +356,9 @@ SKIPPED = {
     "poe-script": '[tool.poe.tasks]\ndev.script = "svc.main:serve"\n',
     "poe-sequence": f'[tool.poe.tasks]\ndev = ["build", "serve"]\nserve.sequence = [{{ cmd = "{UVICORN}" }}]\n',
     "poe-ref": f'[tool.poe.tasks]\ndev.ref = "serve --port 9000"\n_x = {{ expr = "\'{UVICORN}\'" }}\n',
-    "poe-python-shell": f'[tool.poe.tasks.dev]\nshell = "import os; os.system(\'{UVICORN}\')"\ninterpreter = "python"\n',
+    "poe-python-shell": (
+        f'[tool.poe.tasks.dev]\nshell = "import os; os.system(\'{UVICORN}\')"\ninterpreter = "python"\n'
+    ),
     "poe-default-script": f'[tool.poe]\ndefault_task_type = "script"\n\n[tool.poe.tasks]\ndev = "{APP}"\n',
     "pdm-call": '[tool.pdm.scripts]\ndev = { call = "svc.main:serve" }\n',
     "pdm-composite": f'[tool.pdm.scripts]\ndev = {{ composite = ["{UVICORN}"] }}\n',
@@ -372,7 +374,10 @@ def test_a_task_that_runs_no_command_line_is_no_evidence(tmp_path: Path, pyproje
     assert refs_of(tmp_path, {"backend/pyproject.toml": pyproject}) == []
 
 
-PROJECT = '[build-system]\nrequires = ["uv_build"]\nbuild-backend = "uv_build"\n\n[project]\nname = "svc"\nversion = "0.1.0"\n'
+PROJECT = (
+    '[build-system]\nrequires = ["uv_build"]\nbuild-backend = "uv_build"\n\n[project]\nname = "svc"\n'
+    'version = "0.1.0"\n'
+)
 SRC_PROJECT = {"backend/pyproject.toml": PROJECT, "backend/src/svc/__init__.py": "", "backend/src/svc/main.py": ""}
 
 
@@ -456,7 +461,7 @@ IMAGE_FILES = {"svc/__init__.py": "", "svc/main.py": "", "pyproject.toml": "", "
 SERVE = f'CMD ["uvicorn", "{APP}"]\n'
 # The image's WORKDIR is /app unless the case sets another; the repository's lib/shared is a submodule that is not
 # checked out.
-WORKDIR_HOLDS = {
+WORKDIR_HOLDS: dict[str, tuple[str, dict[str, str | None], str | None]] = {
     "lock-glob": ("COPY pyproject.toml uv.lock* ./\nCOPY svc/ svc/\n", {}, ""),
     "lock-glob-no-lock": ("COPY pyproject.toml uv.lock* ./\nCOPY svc/ svc/\n", {"uv.lock": None}, ""),
     "glob-with-no-match": ("COPY missing* ./\nCOPY svc/ svc/\n", {}, ""),
@@ -584,7 +589,10 @@ def test_a_glob_through_a_symbolic_link_is_unknown(tmp_path: Path) -> None:
     assert ref.anchor is None
 
 
-LINK = "is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY copies what it points to"
+LINK = (
+    "is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY copies what "
+    "it points to"
+)
 
 
 def symlinked_image(root: Path, copy: str, *, on_disk: bool) -> list[RunRef]:
@@ -611,7 +619,10 @@ def test_a_symbolic_link_copied_as_a_source_leaves_the_workdir_unknown(
     (ref,) = symlinked_image(tmp_path, copy, on_disk=on_disk)
     assert (ref.anchor, ref.unplaced) == (
         None,
-        "conf is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY copies what it points to",
+        (
+            "conf is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY "
+            "copies what it points to"
+        ),
     )
 
 
@@ -652,7 +663,10 @@ def test_a_glob_matching_a_symbolic_link_does_not_read_it_as_a_file(tmp_path: Pa
     (ref,) = run_refs(tmp_path, frozenset({*files, "Dockerfile", "link"}), frozenset(), frozenset(), frozenset())
     assert (ref.anchor, ref.unplaced) == (
         None,
-        "link is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY copies what it points to",
+        (
+            "link is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY "
+            "copies what it points to"
+        ),
     )
 
 
@@ -759,7 +773,7 @@ def test_fastapi_run_serves_what_fastapi_cli_picks_first(command: str, read: tup
     assert (ref.anchor, ref.spec, ref.attribute, ref.kind) == read
 
 
-FASTAPI_DISCOVERY = {
+FASTAPI_DISCOVERY: dict[str, tuple[dict[str, str], str, str | None]] = {
     "tests-ignored": ({}, "tests\n", None),
     "module-ignored": ({}, "app/main.py\n", "app/main.py"),
     "package-init-ignored": ({}, "app/__init__.py\n", "app/__init__.py"),

@@ -60,9 +60,6 @@ def edit_main(repo: Path, old: str, new: str) -> None:
     test_verify.git(repo, "add", "-A")
 
 
-# ── What is captured ─────────────────────────────────────────────────────
-
-
 def test_the_includes_and_dependencies_the_analysis_cannot_see_are_captured(repo: Path) -> None:
     code, out, err = run_capture(repo)
     assert code == 0, err
@@ -179,9 +176,6 @@ def test_an_include_that_ran_not_once_stays_a_gap(repo: Path, old: str, new: str
     assert all(i["router"] != "extlib.make_status_router()" for i in captured(repo)["includes"])
 
 
-# ── Reproducibility and --check ──────────────────────────────────────────
-
-
 def test_a_second_capture_writes_the_same_bytes_and_check_passes(repo: Path) -> None:
     assert run_capture(repo)[0] == 0
     first = (repo / CAPTURE_FILE).read_bytes()
@@ -273,8 +267,6 @@ def test_check_exits_2_when_the_app_cannot_be_run(repo: Path) -> None:
     assert "no such file" in err
 
 
-# ── --if-stale ───────────────────────────────────────────────────────────
-
 PASS_THROUGH = """
 
 def passthrough(dep=None):
@@ -298,7 +290,9 @@ def oracle_calls(monkeypatch: pytest.MonkeyPatch) -> list[Sequence[str]]:
     calls: list[Sequence[str]] = []
     original = runner.run_oracle
 
-    def spy(python: Path, arguments: Sequence[str], env: Mapping[str, str], *, request: object | None = None) -> dict:
+    def spy(
+        python: Path, arguments: Sequence[str], env: Mapping[str, str], *, request: object | None = None
+    ) -> dict[str, object]:
         calls.append(arguments)
         return original(python, arguments, env, request=request)
 
@@ -307,7 +301,9 @@ def oracle_calls(monkeypatch: pytest.MonkeyPatch) -> list[Sequence[str]]:
 
 
 def bind_unfilled_dependency(repo: Path, argument: str) -> None:
-    """``mine`` is bound to a call of installed code that returns a callable of the backend package, which stays a gap."""
+    """``mine`` is bound to a call of installed code that returns a callable of the backend package, which stays a
+    gap.
+    """
     library = repo.parent / "site" / "extlib" / "__init__.py"
     if "passthrough" not in library.read_text(encoding="utf-8"):
         library.write_text(library.read_text(encoding="utf-8") + PASS_THROUGH, encoding="utf-8")
@@ -623,9 +619,6 @@ def test_if_stale_and_check_exclude_each_other(repo: Path) -> None:
     assert "argument --check: not allowed with argument --if-stale" in err.getvalue()
 
 
-# ── Refusals ─────────────────────────────────────────────────────────────
-
-
 def test_an_environment_that_differs_from_the_lock_is_refused_and_nothing_is_written(
     repo: Path,
 ) -> None:
@@ -679,9 +672,6 @@ def test_the_lock_is_required_to_check_versions(repo: Path) -> None:
     assert code == 2
     assert "[backend] lock is not set" in err
     assert "Fix: set lock in [backend] to the uv.lock the capture interpreter is synced from" in err
-
-
-# ── The clean environment ────────────────────────────────────────────────
 
 
 def test_the_app_is_imported_with_the_configured_variables_and_none_of_the_parents(
@@ -747,7 +737,10 @@ def test_a_signal_that_ends_the_caller_kills_the_oracle_group_first(tmp_path: Pa
         [
             sys.executable,
             "-c",
-            f"from pathlib import Path\nfrom stack_intel import runner\nrunner.run_oracle(Path({str(fake)!r}), [], {{}})\n",
+            (
+                "from pathlib import Path\nfrom stack_intel import runner\n"
+                f"runner.run_oracle(Path({str(fake)!r}), [], {{}})\n"
+            ),
         ],
         env={**os.environ, "TMPDIR": str(temp)},
     )
@@ -806,8 +799,6 @@ def test_a_thread_and_a_child_the_app_leaves_running_neither_delay_the_capture_n
     assert out == f"capture: wrote {CAPTURE_FILE}: 3 includes (5 routes), 3 dependencies\n"
     assert_left_nothing(record)
 
-
-# ── Nothing else runs repository code ────────────────────────────────────
 
 NEVER_IMPORTED_BY_THE_SERVER = (
     "stack_intel.runner",

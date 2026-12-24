@@ -8,12 +8,16 @@ import ast
 import os
 import sys
 import textwrap
+from ast import Module
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Never, Unpack
 
 import pytest
+from typing_extensions import TypedDict
 
 from stack_intel import code_paths, problems, py_sources
-from stack_intel.backend_model import PyModule
+from stack_intel.backend_model import Binding, PyModule
 from stack_intel.py_sources import ModuleScope, PySources, module_name_for, resolve_relative, static_names
 
 
@@ -24,7 +28,11 @@ def write_tree(root: Path, files: dict[str, str]) -> None:
         path.write_text(textwrap.dedent(source).lstrip("\n"), encoding="utf-8")
 
 
-def load(tmp_path: Path, files: dict[str, str], package: str = "pkg", **kwargs) -> PySources:
+class SourcesOptions(TypedDict, total=False, closed=True):
+    clock: Callable[[], int]
+
+
+def load(tmp_path: Path, files: dict[str, str], package: str = "pkg", **kwargs: Unpack[SourcesOptions]) -> PySources:
     write_tree(tmp_path, files)
     return PySources(tmp_path, package, tmp_path, **kwargs).load()
 
@@ -62,11 +70,8 @@ def stmt_at(scope: ModuleScope, line: int) -> tuple[int, ast.AST]:
     raise AssertionError(f"no Name load on line {line}")
 
 
-def values(bindings) -> list[str]:
+def values(bindings: Sequence[Binding]) -> list[str]:
     return [ast.unparse(b.value) if b.value is not None else b.kind for b in bindings]
-
-
-# ── Naming and relative imports ──────────────────────────────────────────
 
 
 def test_module_names_follow_the_import_system(tmp_path: Path) -> None:
@@ -88,7 +93,9 @@ def test_module_names_follow_the_import_system(tmp_path: Path) -> None:
         ("pkg.m", False, 3, None, None),
     ],
 )
-def test_relative_imports_resolve_against_the_package(module, is_package, level, target, expected) -> None:
+def test_relative_imports_resolve_against_the_package(
+    module: str, is_package: bool, level: int, target: str | None, expected: str | None
+) -> None:
     assert resolve_relative(module, is_package, level, target) == expected
 
 
@@ -114,9 +121,6 @@ def test_load_names_every_module_and_counts_files(tmp_path: Path) -> None:
     # `pkg.api.routes` has no __init__.py but is still a (namespace) package.
     assert sources.has_module("pkg.api.routes")
     assert not sources.has_module("pkg.nope")
-
-
-# ── Per-step diagnostics ──────────────────────────────────────────────────
 
 
 def _kinds(sources: PySources) -> list[tuple[str, str | None, str | None]]:
@@ -181,7 +185,9 @@ def test_any_other_per_file_error_is_analysis_failed(tmp_path: Path, monkeypatch
     write_tree(tmp_path, {"pkg/__init__.py": "", "pkg/a.py": "x = 1\n", "pkg/b.py": "y = 2\n"})
     real_parse = ast.parse
 
-    def flaky_parse(source, filename="<unknown>", *args, **kwargs):
+    def flaky_parse(
+        source: str, filename: str | bytes | os.PathLike[str] = "<unknown>", *args: Never, **kwargs: Never
+    ) -> Module:
         if str(filename).endswith("a.py"):
             raise RuntimeError("boom")
         return real_parse(source, filename, *args, **kwargs)
@@ -212,9 +218,6 @@ def test_deep_nesting_is_a_parse_failure_not_a_crash(tmp_path: Path) -> None:
     sources = load(tmp_path, {"pkg/__init__.py": "", "pkg/deep.py": deep})
     assert [p.kind for p in sources.problems] == ["parse_failed"]
     assert sources.problems[0].step == "parse file"
-
-
-# ── Parse cache ──────────────────────────────────────────────────────────
 
 
 def test_reload_reuses_unchanged_modules_and_reparses_edits(tmp_path: Path) -> None:
@@ -299,7 +302,7 @@ def test_an_edit_between_the_read_and_the_cache_is_seen(tmp_path: Path, monkeypa
 
 
 def test_a_same_size_rewrite_with_its_mtime_restored_after_the_window_is_reparsed(
-    tmp_path: Path, rewrite_keeping_mtime
+    tmp_path: Path, rewrite_keeping_mtime: Callable[[Path, str], None]
 ) -> None:
     """A module loaded once it is past the racy window is trusted by stamp
     alone; the stamp's ctime still catches a rewrite that sets mtime back
@@ -337,9 +340,6 @@ def test_scope_is_rebuilt_only_for_a_reparsed_module(tmp_path: Path) -> None:
     (tmp_path / "pkg" / "a.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
     sources.load()
     assert sources.scope("pkg.a") is not scope
-
-
-# ── ModuleScope ──────────────────────────────────────────────────────────
 
 
 def test_a_use_sees_only_the_bindings_before_it(tmp_path: Path) -> None:
@@ -556,9 +556,6 @@ def test_a_decorator_belongs_to_its_decorated_statement(tmp_path: Path) -> None:
     assert values(scope.reaching("P", at, node)) == ["'/a'"]
 
 
-# ── Code that never runs on import ───────────────────────────────────────
-
-
 def test_type_checking_and_main_blocks_bind_nothing_at_import(tmp_path: Path) -> None:
     """``if TYPE_CHECKING:`` and ``if __name__ == "__main__":`` bodies never run
     when the module is imported; their ``else`` always does.
@@ -663,7 +660,13 @@ def test_import_targets_list_every_module_a_statement_runs(tmp_path: Path) -> No
     ]
 
 
-def runs(scope: ModuleScope, **kwargs) -> list[tuple]:
+class ImportOptions(TypedDict, total=False, closed=True):
+    lazy_modules: bool
+
+
+def runs(
+    scope: ModuleScope, **kwargs: Unpack[ImportOptions]
+) -> list[tuple[int | None, tuple[str, ...], bool, int, str | None, int | None]]:
     """``import_targets`` as ``(index, modules, conditional, line, lazy, use_line)``."""
     return [(r.index, r.modules, r.conditional, r.line, r.lazy, r.use_line) for r in scope.import_targets(**kwargs)]
 
@@ -883,9 +886,6 @@ def test_the_lazy_keyword_is_read_from_the_parsed_source(tmp_path: Path) -> None
         (2, ("pkg", "pkg.api"), False, 1, "keyword", 3),
         (1, ("pkg", "pkg.b"), False, 2, None, None),
     ]
-
-
-# ── Changes in place ─────────────────────────────────────────────────────
 
 
 def test_in_place_changes_are_found_by_position_and_scope(tmp_path: Path) -> None:

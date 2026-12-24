@@ -229,7 +229,7 @@ class Checkout:
             counts.backend_models += 1
             return real.build_backend_model(*args)
 
-        def build_di(model: Any) -> dict:
+        def build_di(model: Any) -> dict[str, object]:
             counts.di_builds += 1
             return real.build_di(model)
 
@@ -312,7 +312,7 @@ def count(checkout: Checkout, monkeypatch: pytest.MonkeyPatch) -> None:
     universe = {symbol_resolve.PY_FACTS.extractor, code_words.PYTHON_WORDS.extractor, code_words.PLAIN_WORDS.extractor}
     load = fact_store.Fact.load
 
-    def typed_load(fact: fact_store.Fact, store: fact_store.FactStore, content: str) -> Any:
+    def typed_load(fact: fact_store.Fact[object], store: fact_store.FactStore, content: str) -> object:
         found = load(fact, store, content)
         if found is not None and (fact.extractor in universe or fact.extractor.startswith("ts_facts.")):
             checkout.counts.typed_rows += 1

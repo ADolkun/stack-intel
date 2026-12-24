@@ -105,9 +105,6 @@ def test_a_checkout_without_agent_files_has_no_findings_and_no_files(tmp_path: P
     assert (report.findings, report.files) == ([], ())
 
 
-# ── Discovery ────────────────────────────────────────────────────────────
-
-
 def test_every_conventional_location_is_found_without_configuration(tmp_path: Path) -> None:
     files = {
         ".claude/rules/a.md": "# A\n",
@@ -171,9 +168,6 @@ def test_a_file_git_does_not_see_is_not_checked(repo: Path) -> None:
         repo_root=repo, files=files.files - {".mcp.json"}, tracked=files.tracked - {".mcp.json"}, dirs=files.dirs
     )
     assert agent_files.check(repo, STRICT, visible).findings == []
-
-
-# ── Rules: default checks ────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -482,9 +476,6 @@ def test_a_glob_is_matched_against_git_visible_files_only(repo: Path) -> None:
     assert found == [".claude/rules/api.md:3: paths glob 'src/api/**' matches no git-visible file"]
 
 
-# ── Rules: strict ────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -507,9 +498,6 @@ def test_strict_requires_scoped_rules(repo: Path, text: str, expected: str) -> N
 def test_strict_accepts_a_comma_string(repo: Path) -> None:
     put(repo, ".claude/rules/api.md", '---\npaths: "src/api/**"\n---\n')
     assert lines(repo) == []
-
-
-# ── Subagents ────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -611,8 +599,6 @@ def test_a_valid_subagent_or_a_readme_is_not_reported(tmp_path: Path, text: str)
     assert lines(tmp_path, DEFAULT) == []
 
 
-# ── Copilot instructions ─────────────────────────────────────────────────
-
 INSTRUCTIONS = ".github/instructions/py.instructions.md"
 
 
@@ -626,7 +612,10 @@ INSTRUCTIONS = ".github/instructions/py.instructions.md"
         ('---\napplyTo:\n  - "*.rs"\n---\n', f"{INSTRUCTIONS}:3: applyTo glob '*.rs' matches no git-visible file"),
         (
             '---\napplyTo: "**"\nexcludeAgent: reviewer\n---\n',
-            f"{INSTRUCTIONS}:3: excludeAgent 'reviewer' must be 'code-review', 'cloud-agent' or 'coding-agent' (Copilot)",
+            (
+                f"{INSTRUCTIONS}:3: excludeAgent 'reviewer' must be 'code-review', 'cloud-agent' or "
+                "'coding-agent' (Copilot)"
+            ),
         ),
         (
             '---\napplyTo: "**"\napplyTo: "lib/**"\n---\n',
@@ -700,9 +689,6 @@ def test_instruction_type_problems_are_reported_only_under_strict(repo: Path) ->
     ]
 
 
-# ── Copilot custom agents ────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("rel", "text", "expected"),
     [
@@ -744,9 +730,6 @@ def test_broken_copilot_agents_are_reported(tmp_path: Path, rel: str, text: str,
 def test_copilot_agents_the_readers_accept_are_not_reported(tmp_path: Path, text: str) -> None:
     put(tmp_path, ".github/agents/team/helper.agent.md", text)
     assert lines(tmp_path, DEFAULT) == []
-
-
-# ── Instruction map ──────────────────────────────────────────────────────
 
 
 def test_a_rule_without_a_map_entry_is_reported_at_the_map_heading(repo: Path) -> None:
@@ -838,8 +821,6 @@ def test_without_an_instruction_map_only_the_files_are_checked(repo: Path) -> No
     assert lines(repo, AgentsConfig(strict=True)) == []
 
 
-# ── Through the runtime ──────────────────────────────────────────────────
-
 AGENTS_TABLE = """\
 [agents]
 strict = true
@@ -866,9 +847,6 @@ def test_the_runtime_checks_the_conventional_locations_without_the_agents_table(
     (finding,) = rt.get_agent_report().findings
     assert (finding.file, finding.kind, finding.status) == (".mcp.json", "agent", "invalid")
     assert ".claude/rules/api.md" in rt.get_agent_report().files
-
-
-# ── Globs a reader may still match ───────────────────────────────────────
 
 
 def rule_lines(root: Path, paths: str, files: FakeRepoFiles | None = None) -> list[str]:
@@ -931,9 +909,6 @@ def test_a_class_the_matcher_cannot_compile_is_read_literally(repo: Path, glob: 
     assert rule_lines(repo, f"[{glob!r}]") == [
         f".claude/rules/api.md:2: paths glob {glob!r} matches no git-visible file"
     ]
-
-
-# ── Frontmatter that does not parse ──────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -1059,9 +1034,6 @@ def test_yaml_1_1_booleans_are_read_as_strings(tmp_path: Path) -> None:
     put(tmp_path, ".claude/agents/a.md", "---\nname: yes\ndescription: on\n---\n")
     put(tmp_path, ".github/agents/b.md", "---\ndescription: no\n---\n")
     assert lines(tmp_path, DEFAULT) == []
-
-
-# ── Paths git must read as data ──────────────────────────────────────────
 
 
 @pytest.fixture

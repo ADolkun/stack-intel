@@ -66,9 +66,6 @@ def snapshot(root: Path) -> dict[str, tuple[bytes, int, int]]:
     return found
 
 
-# ── What it writes ───────────────────────────────────────────────────────
-
-
 def test_a_stale_region_and_the_card_files_are_written_and_nothing_else(tmp_path: Path) -> None:
     root = make_repo(tmp_path, {"AGENTS.md": f"# Agents\n\nBefore.\n\n{STALE}\nAfter.\n", "docs/a.md": "# A\n"})
     before = snapshot(root)
@@ -254,9 +251,6 @@ def test_a_card_over_its_budget_warns_and_still_writes(tmp_path: Path) -> None:
     assert run(make_repo(tmp_path / "ok"))[2] == ""
 
 
-# ── What it keeps ────────────────────────────────────────────────────────
-
-
 def test_a_crlf_file_with_a_bom_keeps_both_and_everything_outside_the_region(tmp_path: Path) -> None:
     text = f"# Agents\r\n\r\n{BEGIN}\r\nold text\r\n{END}\r\n\r\nAfter.\r\n"
     raw = b"\xef\xbb\xbf" + text.encode()
@@ -303,18 +297,15 @@ def test_a_symlinked_claude_md_updates_agents_md_once_and_stays_a_link(tmp_path:
     assert run(root, "CLAUDE.md", check=True)[0] == 0
 
 
-# ── What it refuses ──────────────────────────────────────────────────────
-
-
 def test_a_file_that_is_not_utf8_is_refused_and_left_alone(tmp_path: Path) -> None:
     raw = BEGIN.encode() + b"\nold \xff\xfe\n" + END.encode() + b"\n"
     root = make_repo(tmp_path, {"AGENTS.md": raw})
     code, out, err = run(root, "AGENTS.md")
     assert code == 2
     assert out == ""
-    assert (
-        err
-        == "AGENTS.md:2: is not UTF-8 text, so doc-sync does not touch it. Fix: save it as UTF-8, or keep generated regions out of it\n"
+    assert err == (
+        "AGENTS.md:2: is not UTF-8 text, so doc-sync does not touch it. Fix: save it as UTF-8, or keep "
+        "generated regions out of it\n"
     )
     assert (root / "AGENTS.md").read_bytes() == raw
 
@@ -472,9 +463,6 @@ def test_a_card_file_with_bare_cr_line_ends_that_otherwise_matches_is_current(tm
     assert run(recorded_card(tmp_path, "\r"), agent_card.CARD_SESSION, check=True) == (0, "", "")
 
 
-# ── The command ──────────────────────────────────────────────────────────
-
-
 def test_the_command_is_registered_and_the_docs_check_agrees_after_it_ran(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -503,9 +491,9 @@ def test_a_hand_edit_inside_a_region_makes_the_docs_check_fail_and_doc_sync_rest
     capsys.readouterr()
     assert cli.main(["doc-check", *args]) == 1
     assert (
-        f"AGENTS.md:3: stale generated text: agents region (differs from what stack-intel generates for this repository). Fix: {FIX}"
-        in capsys.readouterr().out
-    )
+        "AGENTS.md:3: stale generated text: agents region (differs from what stack-intel generates for this "
+        f"repository). Fix: {FIX}"
+    ) in capsys.readouterr().out
     assert cli.main(["doc-sync", *args]) == 0
     assert agents.read_text() == synced
     capsys.readouterr()

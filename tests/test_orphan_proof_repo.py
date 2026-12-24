@@ -14,7 +14,7 @@ import pytest
 from fixture_repo import git_init, hermetic_git, write
 from test_orphan_proof import CLIENT_TS, CONFIG
 
-from stack_intel import analysis_runtime, tool_answers
+from stack_intel import analysis_runtime, tool_answers, ts_bridge
 from stack_intel import server as mcp_server
 from stack_intel.config import ConfigFile
 
@@ -75,7 +75,7 @@ def j(text: str) -> Any:
 
 
 @pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain) -> Path:
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain) -> Path:
     hermetic_git(monkeypatch, tmp_path / "home")
     root = git_init(tmp_path / "repo")
     write(root / ".stack-intel" / "config.toml", CONFIG)
@@ -96,11 +96,11 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain) 
     return root
 
 
-def orphans() -> dict:
+def orphans() -> dict[str, Any]:
     return j(mcp_server.route_unmatched(side="both", output_format="json"))
 
 
-def named(data: dict) -> dict[str, list[tuple[str, int, str]]]:
+def named(data: dict[str, Any]) -> dict[str, list[tuple[str, int, str]]]:
     return {
         r["path"]: [(s["file"], s["line"], s["kind"]) for s in r["strings"]]
         for r in data["backend_only_string_referenced"]

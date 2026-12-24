@@ -82,9 +82,6 @@ def statuses(tmp_path: Path, doc: str, files: Mapping[str, str] | None = None, *
     return [status for _, status, _ in claims(tmp_path, doc, files, **kw)]
 
 
-# ── What is read as a claim ──────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("markdown", "expected"),
     [
@@ -149,9 +146,6 @@ def test_a_claim_carries_the_line_of_its_path_and_its_sentence_and_headings() ->
     assert claim.text == "`Settings` lives in `app/config.py`"
 
 
-# ── Failing claims ───────────────────────────────────────────────────────
-
-
 def test_a_name_pointed_at_the_wrong_file_fails_with_where_it_is(tmp_path: Path) -> None:
     result = report(
         tmp_path, {"docs/a.md": "`resolve_workspace` lives in `app/api/accounts.py`.\n", **SOURCES}, symbols=SYMBOLS
@@ -183,7 +177,9 @@ def test_a_node_id_for_a_test_that_is_gone_fails(tmp_path: Path) -> None:
 
 def test_a_file_that_imports_or_uses_the_name_is_ok_since_the_doc_may_mean_what_it_exposes(tmp_path: Path) -> None:
     files = {
-        "app/api/views.py": "from app.core.workspace import resolve_workspace\n\n\ndef view():\n    return resolve_workspace()\n",
+        "app/api/views.py": (
+            "from app.core.workspace import resolve_workspace\n\n\ndef view():\n    return resolve_workspace()\n"
+        ),
         "app/api/deps.py": "from fastapi import Depends\n\nx = Depends(resolve_workspace)\n",
         "tests/test_imported.py": "from tests.helpers import test_login\n",
     }
@@ -231,13 +227,13 @@ def test_only_the_last_identifier_is_looked_up(tmp_path: Path) -> None:
     `IndexEntry.icon_name` is declared in `app/plugins/index.py`.
     """
     files = {
-        "app/providers/base.py": "from dataclasses import dataclass\n\n\n@dataclass\nclass AccountData:\n    reserved_balances: list = None\n",
+        "app/providers/base.py": (
+            "from dataclasses import dataclass\n\n\n@dataclass\nclass AccountData:\n"
+            "    reserved_balances: list = None\n"
+        ),
         "app/plugins/index.py": "class IndexEntry:\n    icon_name: str = ''\n",
     }
     assert statuses(tmp_path, doc, files) == ["ok"] * 4
-
-
-# ── Wordings that cannot fail ────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -261,9 +257,6 @@ def test_see_for_is_no_claim_whether_or_not_the_file_has_the_name(tmp_path: Path
     assert (
         claims(tmp_path, "See `app/config.py` for `Settings`; see `app/api/accounts.py` for `Settings`.\n", files) == []
     )
-
-
-# ── Prose that is not a plain statement of where a name is now ───────────
 
 
 @pytest.mark.parametrize(
@@ -440,9 +433,6 @@ def test_a_claim_in_an_agent_file_outside_a_skill_fails(tmp_path: Path) -> None:
     assert ref.status == "wrong_file"
 
 
-# ── Files that may hold the name without spelling it ─────────────────────
-
-
 @pytest.mark.parametrize(
     ("rel", "source"),
     [
@@ -468,7 +458,9 @@ def test_a_file_that_may_bind_names_it_does_not_spell_out_is_not_checked(tmp_pat
 def test_an_inherited_test_method_is_not_checked_but_a_class_without_a_base_is(tmp_path: Path) -> None:
     files = {
         "tests/test_base.py": "class TestA:\n    def test_inherited(self):\n        pass\n",
-        "tests/test_child.py": "from tests.test_base import TestA\n\n\nclass TestB(TestA):\n    def test_own(self):\n        pass\n",
+        "tests/test_child.py": (
+            "from tests.test_base import TestA\n\n\nclass TestB(TestA):\n    def test_own(self):\n        pass\n"
+        ),
         "tests/test_plain.py": "class TestC:\n    def test_own(self):\n        pass\n",
         "web/box.ts": "class Box extends Base {\n  size() {}\n}\n",
     }
@@ -526,9 +518,6 @@ def test_an_absent_typescript_name_fails_like_a_python_one(tmp_path: Path) -> No
     files = {"web/api.ts": "export const x = 1;\n"}
     (found,) = claims(tmp_path, "`resolveWorkspace` lives in `web/api.ts`.\n", files)
     assert found[1:] == ("wrong_file", "web/api.ts does not contain resolveWorkspace")
-
-
-# ── A path that is not exactly one tracked source file ───────────────────
 
 
 def test_a_file_name_that_appears_twice_is_not_checked(tmp_path: Path) -> None:
@@ -607,9 +596,7 @@ def test_a_placeholder_or_an_example_is_never_a_finding(tmp_path: Path, claim: s
     assert "wrong_file" not in statuses(tmp_path, claim + "\n", {"app/example.py": "x = 1\n"})
 
 
-# ── Closed files: a name's absence proves nothing in a file that can expose names it does not spell ──
-
-
+# A name's absence proves nothing in a file that can expose names it does not spell.
 def _only_status(tmp_path: Path, doc: str, files: Mapping[str, str]) -> tuple[str, str | None]:
     ((_, status, detail),) = claims(tmp_path, doc, files)
     return status, detail
@@ -732,7 +719,10 @@ def test_a_qualifier_that_is_a_plain_class_of_the_file_is_closed_and_one_that_is
         (
             "`Version.__le__` is defined in `app/v.py`.",
             "app/v.py",
-            "import functools\n\n\n@functools.total_ordering\nclass Version:\n    def __lt__(self, o):\n        return 1\n",
+            (
+                "import functools\n\n\n@functools.total_ordering\nclass Version:\n    def __lt__(self, o):\n"
+                "        return 1\n"
+            ),
         ),
         (
             "`Point.__init__` is defined in `app/p.py`.",
@@ -798,9 +788,6 @@ def test_a_node_id_beside_another_node_id_is_still_checked(tmp_path: Path) -> No
     assert statuses(tmp_path, doc) == ["wrong_file", "wrong_file"]
 
 
-# ── Settling, ignoring and counting ──────────────────────────────────────
-
-
 def test_an_ignore_entry_of_kind_file_claim_settles_a_wrong_file(tmp_path: Path) -> None:
     entry = {
         "file": "docs/a.md",
@@ -817,7 +804,10 @@ def test_an_ignore_entry_of_kind_file_claim_settles_a_wrong_file(tmp_path: Path)
 
 
 def test_a_claim_text_is_the_docs_own_slice_from_backtick_to_backtick(tmp_path: Path) -> None:
-    doc = "The class `resolve_workspace`  is   defined in `./app/api/accounts.py` today.\n\n`tests/test_x.py::test_gone`.\n"
+    doc = (
+        "The class `resolve_workspace`  is   defined in `./app/api/accounts.py` today.\n\n"
+        "`tests/test_x.py::test_gone`.\n"
+    )
     found = claims(tmp_path, doc)
     assert [text for text, _, _ in found] == [
         "`resolve_workspace` is defined in `./app/api/accounts.py`",
@@ -870,9 +860,6 @@ def test_a_doc_whose_rule_checks_no_symbols_gets_no_claims(tmp_path: Path) -> No
         (tmp_path / rel).write_text(content, encoding="utf-8")
     result = build_report(repo_files_on_disk(tmp_path), [], [], [], SYMBOLS, True, config)
     assert [r for r in result.docs["docs/a.md"].references if r.kind == "file_claim"] == []
-
-
-# ── Paths: the other files-related changes of this unit ──────────────────
 
 
 @pytest.mark.parametrize("extension", [".mjs", ".cjs", ".json"])

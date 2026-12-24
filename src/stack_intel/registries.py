@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Literal
@@ -39,6 +39,8 @@ from stack_intel.py_locals import FnInfo, FunctionLocals, UnknownParameter, encl
 from stack_intel.py_values import LocalFound, LocalLookup, ValueEvaluator
 
 if TYPE_CHECKING:
+    from stack_intel.backend_model import Target
+    from stack_intel.protocol_match import ClassShape, Decorator
     from stack_intel.repo_modules import RepoModules
     from stack_intel.symbol_resolve import SymbolIndex
 
@@ -77,9 +79,6 @@ _CONTAINERS = frozenset(
     }
 )
 _CONTAINER_WRITES = frozenset({"append", "extend", "insert", "add", "setdefault", "update"})
-
-
-# ── Answer ───────────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -210,9 +209,6 @@ def resolve(index: SymbolIndex, modules: RepoModules, registries: Iterable[Regis
     resolver = Registries(index, modules)
     found = tuple(resolver.resolve(resolver.check(registry, number)) for number, registry in enumerate(registries, 1))
     return Answer(found, tuple(resolver.problems))
-
-
-# ── Code of one module ───────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -461,9 +457,6 @@ def _annotation_names(node: ast.expr | None) -> set[str]:
     )
 
 
-# ── Frames for helper parameters ─────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class _Site:
     """A call: ``module``, the node, and where it runs."""
@@ -476,14 +469,16 @@ class _Site:
 
 @dataclass(eq=False)
 class _Frame:
-    """Function ``qualname`` of ``module`` run by the call ``site``, which runs in ``parent`` (``py_locals.Running``)."""
+    """Function ``qualname`` of ``module`` run by the call ``site``, which runs in ``parent``
+    (``py_locals.Running``).
+    """
 
     module: str
     qualname: str
     site: Located
     ctx: _Ctx
     parent: _Frame | None
-    key: tuple
+    key: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -602,8 +597,6 @@ class Registries:
         self._callers: dict[tuple[str, str], tuple[list[_Site], bool, frozenset[str]]] = {}
         self._outermost: set[int] = set()
 
-    # ── Targets ──────────────────────────────────────────────────────────
-
     def check(self, registry: RegistryConfig, number: int) -> Checked:
         what = f'{registry.kind} "{registry.target}"'
         module, colon, qualname = registry.target.rpartition(":")
@@ -658,8 +651,6 @@ class Registries:
         entries = sorted(found.entries, key=lambda e: (e.is_test, e.provider.file, e.provider.line, e.value.line))
         unresolved = sorted(found.unresolved, key=lambda u: (u.is_test, u.file, u.line, u.reason))
         return Resolved(checked, tuple(_unique(entries)), tuple(_unique(unresolved)))
-
-    # ── Modules and functions ────────────────────────────────────────────
 
     def _module_code(self, module: str) -> _Code | None:
         if module in self._code:
@@ -730,8 +721,6 @@ class Registries:
                 return self._by_key.get((source.rel, target.node.lineno))
         return None
 
-    # ── Names that reach a definition ────────────────────────────────────
-
     def _spelled(self, seeds: frozenset[str]) -> frozenset[str]:
         """``seeds`` and every name bound to one of them by an assignment of the bare name or attribute
         (``Spec = PluginSpec``, ``P = plugins.PluginSpec``) or by ``import ... as``, in any file, closed.
@@ -777,7 +766,7 @@ class Registries:
                     for use in by_name[word]:
                         yield _Hit(speller.rel, code, use)
 
-    def _targets(self, loc: Located, local: LocalLookup | None, depth: int = 0) -> list:
+    def _targets(self, loc: Located, local: LocalLookup | None, depth: int = 0) -> list[Target]:
         """What a callee or a loaded name is, through the running function's local aliases."""
         found = self.ev.local_value(loc.node, local)
         if isinstance(found, Unknown):
@@ -787,8 +776,6 @@ class Registries:
                 return [Unknown("depth", self._text(loc.module, loc.node))]
             return self._targets(found[0], found[1], depth + 1)
         return self.ev.resolve_expr(loc)
-
-    # ── Constructor calls ────────────────────────────────────────────────
 
     def _instantiations(
         self, registry: RegistryConfig, targets: list[ClassRec], param: str, provider_class: ClassRec | None
@@ -1364,8 +1351,6 @@ class Registries:
                 unresolved.append(_at_class(registry, place, reason))
         return sites, unresolved
 
-    # ── Values ───────────────────────────────────────────────────────────
-
     def _value(self, loc: Located, local: LocalLookup | None) -> str | Pattern | Unknown:
         node = loc.node
         if isinstance(node, ast.JoinedStr):
@@ -1478,8 +1463,6 @@ class Registries:
         target, line = assigned
         return Constant(self._text(literal.module, target), code.rel, line)
 
-    # ── Providers and wiring ─────────────────────────────────────────────
-
     def _call_provider(self, site: _Site) -> Provider:
         place = self._place(site.module, site.node)
         bound = None
@@ -1525,7 +1508,9 @@ class Registries:
             if not (place.file == rec.file and rec.line <= place.line <= rec.end_line)
         )
 
-    def _loads_of(self, seeds: frozenset[str], holds, *, calls: bool = False) -> tuple[Place, ...]:
+    def _loads_of(
+        self, seeds: frozenset[str], holds: Callable[[Target], bool], *, calls: bool = False
+    ) -> tuple[Place, ...]:
         places: dict[tuple[str, int], Place] = {}
         for hit in self._uses(seeds, "loads"):
             code, use = hit.code, hit.use
@@ -1543,8 +1528,6 @@ class Registries:
     def _unresolved(self, registry: RegistryConfig, site: _Site, reason: str, key: str | None = None) -> Unresolved:
         place = self._place(site.module, site.node)
         return Unresolved(registry.name, place.file, place.line, place.text, reason, is_test_path(place.file), key)
-
-    # ── Writes after construction ────────────────────────────────────────
 
     def _changed_after(self, site: _Site, rec: ClassRec, key: str) -> str | None:
         """Where code may set ``key`` on the instance the call ``site`` builds: a write through the name the
@@ -1916,8 +1899,6 @@ class Registries:
             )
         return out
 
-    # ── Protocol registries ──────────────────────────────────────────────
-
     def _protocol(self, registry: RegistryConfig, protocol: ClassRec) -> _Found:
         out = _Found()
         found = self.matcher.implementers(protocol)
@@ -2128,9 +2109,6 @@ class Registries:
         return _Unproven(f"{owner.name} binds {key} by a {type(stmt).__name__} statement")
 
 
-# ── Helpers ──────────────────────────────────────────────────────────────
-
-
 def _note(reason: str) -> _Params:
     return _Params(frozenset(), None, {}, note=reason)
 
@@ -2140,7 +2118,7 @@ def _literal(node: ast.expr) -> object:
     return node.value if isinstance(node, ast.Constant) and node.value in (True, False, None) else node
 
 
-def _dataclass_options(class_node: ast.ClassDef, shape) -> dict[str, object]:
+def _dataclass_options(class_node: ast.ClassDef, shape: ClassShape) -> dict[str, object]:
     """The keywords of the class's ``@dataclass(...)``, each a literal's value or its node."""
     for raw, decorator in zip(class_node.decorator_list, shape.decorators, strict=False):
         if decorator.resolved == _DATACLASS and isinstance(raw, ast.Call):
@@ -2148,7 +2126,7 @@ def _dataclass_options(class_node: ast.ClassDef, shape) -> dict[str, object]:
     return {}
 
 
-def _odd_decorator(decorators) -> str | None:
+def _odd_decorator(decorators: Iterable[Decorator]) -> str | None:
     for decorator in decorators:
         if decorator.resolved in _PLAIN_DECORATORS or decorator.resolved == _DATACLASS:
             continue

@@ -19,11 +19,11 @@ import argparse
 import json
 import posixpath
 import sys
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TextIO, cast
 
 from stack_intel import include_model as include_models
 from stack_intel import provision, queries, route_matching, route_strings, ts_bridge
@@ -50,7 +50,11 @@ from stack_intel.result_types import (
     MatchBackendSide,
     MatchFrontendSide,
     MatchRow,
+    RoutesCallJson,
+    RoutesConfigReadsJson,
+    RoutesResponse,
     RoutesResult,
+    RoutesUnresolvedJson,
     library_row,
     mount_site_rows,
     route_where,
@@ -118,7 +122,7 @@ _UNPROVEN_CLIENT = {
 }
 
 
-def _unresolved_message(rel: str, item: dict, why: str, reason: str) -> str:
+def _unresolved_message(rel: str, item: RoutesUnresolvedJson, why: str, reason: str) -> str:
     where = f"{rel}:{item.get('line')}"
     text = item.get("text", "")
     if reason == "client_not_resolved":
@@ -134,11 +138,11 @@ def _unresolved_message(rel: str, item: dict, why: str, reason: str) -> str:
         value = item.get("base_path")
         add = f"base_path = {json.dumps(value)}" if value else "base_path with the whole path"
         stripped = 'or `base_path = ""` where something strips that path before the backend'
-        return f"{where}: {item.get('client')}: {why}, so its calls are listed without it: add {add}, {stripped} ({reason})"
+        return (
+            f"{where}: {item.get('client')}: {why}, so its calls are listed without it: add {add}, {stripped} "
+            f"({reason})"
+        )
     return f"{where}: {item.get('client')} call not matched: {why} ({reason}): {text}"
-
-
-# ── Frontend scan ────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -197,7 +201,7 @@ class FrontendScan:
     helper problem converted to a registered diagnostic or limitation.
     """
 
-    calls: list[dict]  # RoutesCallJson with `file` repo-relative
+    calls: list[dict[str, Any]]  # RoutesCallJson with `file` repo-relative
     problems: list[Problem]
     files_scanned: int
     typescript_version: str | None
@@ -225,7 +229,7 @@ class ConfigReads:
     probes: tuple[tuple[Path, str, bool], ...]
 
     @classmethod
-    def from_response(cls, raw: dict | None) -> ConfigReads | None:
+    def from_response(cls, raw: RoutesConfigReadsJson | None) -> ConfigReads | None:
         if raw is None:
             return None
         return cls(
@@ -279,7 +283,7 @@ def declared_packages(repo_root: Path, frontend_root: str, visible: Collection[s
     ``file:``, ``link:``, ``portal:``) and the name of any ``package.json`` of the repository, which CI would have
     no install to link.
     """
-    manifests: dict[str, dict] = {}
+    manifests: dict[str, dict[str, object]] = {}
     for rel in package_manifests(visible):
         try:
             data = json.loads(read_regular_file(repo_root / rel, repo_root))
@@ -313,7 +317,7 @@ def routes_request(
     packages: Sequence[str] = (),
     propose_wrappers: bool = False,
     set_aside_replaced: bool = False,
-) -> dict:
+) -> dict[str, object]:
     """The ``routes`` helper request for these files (``protocol`` and the TS dir are added by ``run_helper``).
 
     URL builders are looked for in the modules of the configured clients: a
@@ -345,7 +349,7 @@ def scan_frontend(
     toolchain: ts_bridge.Toolchain,
     files: Sequence[SourceFile] | None = None,
     *,
-    run_helper: Callable[..., dict] = ts_bridge.run_helper,
+    run_helper: Callable[..., Mapping[str, Any]] = ts_bridge.run_helper,
     propose_wrappers: bool = False,
     set_aside_replaced: bool = False,
 ) -> FrontendScan | FrontendUnavailable:
@@ -397,7 +401,7 @@ def scan_frontend(
     except ts_bridge.HelperError as exc:
         return FrontendUnavailable.from_problem(exc.problem(), walk_problems)
     scanned = frozenset(f.rel for f in files)
-    return _scan_from_response(response, repo_root, frontend.root, scanned, walk_problems)
+    return _scan_from_response(cast("RoutesResponse", response), repo_root, frontend.root, scanned, walk_problems)
 
 
 def _rel(path: str, repo_root: Path) -> str:
@@ -418,7 +422,7 @@ def _missing_module_message(rel: str, frontend_root: str, scanned: frozenset[str
 
 
 def _scan_from_response(
-    response: dict, repo_root: Path, frontend_root: str, scanned: frozenset[str], problems: list[Problem]
+    response: RoutesResponse, repo_root: Path, frontend_root: str, scanned: frozenset[str], problems: list[Problem]
 ) -> FrontendScan:
     problems = list(problems)
     for module in response.get("missing_client_modules", []):
@@ -473,7 +477,9 @@ def _scan_from_response(
                 message=_relative_message(item.get("message", ""), item["file"], rel),
             )
         )
-    calls = [{**call, "file": _rel(call["file"], repo_root)} for call in response.get("calls", [])]
+    calls = cast(
+        "list[dict[str, Any]]", [{**call, "file": _rel(call["file"], repo_root)} for call in response.get("calls", [])]
+    )
     wrappers = tuple(
         Wrapper(
             module=_rel(w["file"], repo_root),
@@ -496,7 +502,7 @@ def _scan_from_response(
             r["name"],
             r["why"],
             r.get("hand", False),
-            MethodEntry(**r["template"]) if "template" in r else None,
+            MethodEntry(**cast("dict[str, Any]", r["template"])) if "template" in r else None,
             r.get("replaced", False),
         )
         for r in response.get("refused_wrappers", [])
@@ -514,9 +520,6 @@ def _scan_from_response(
         refused_wrappers=refused,
         unproven_patches=tuple((_rel(p["file"], repo_root), p["line"]) for p in response.get("unproven_patches", [])),
     )
-
-
-# ── Routes JSON v3 ───────────────────────────────────────────────────────
 
 
 def backend_row(route: LiveRoute) -> BackendRouteRow:
@@ -562,7 +565,7 @@ def _frontend_side(row: FrontendCallRow) -> MatchFrontendSide:
 _CallRow = tuple[FrontendCallRow, route_matching.FrontendUrl]
 
 
-def frontend_rows(calls: Sequence[dict]) -> list[_CallRow]:
+def frontend_rows(calls: Sequence[Mapping[str, object]]) -> list[_CallRow]:
     """One row per call and distinct URL variant.
 
     Rows dedupe on ``(file, line, column, method, path)``: two calls on
@@ -572,7 +575,7 @@ def frontend_rows(calls: Sequence[dict]) -> list[_CallRow]:
     """
     out: list[_CallRow] = []
     seen: set[tuple[str, int, int, str, str]] = set()
-    for call in calls:
+    for call in cast("Sequence[RoutesCallJson]", calls):
         kind = "websocket" if call["kind"] == "websocket" else "http"
         for variant in call.get("urls", []):
             url = route_matching.prepare_url(variant["parts"], call["method"], kind, variant.get("confidence", "exact"))
@@ -597,7 +600,7 @@ def frontend_rows(calls: Sequence[dict]) -> list[_CallRow]:
                 "column": call["column"],
                 "confidence": variant.get("confidence", "exact"),
                 "origin": variant.get("origin", "literal"),
-                "is_test": bool(call.get("is_test")),
+                "is_test": bool(cast("bool | None", call.get("is_test"))),
                 "callee": call.get("callee"),
                 "callee_line": call.get("callee_line"),
                 "callee_column": call.get("callee_column"),
@@ -647,7 +650,7 @@ def _match_row(m: route_matching.Match, row: FrontendCallRow) -> MatchRow:
     }
 
 
-def _product_rows(calls: list[dict]) -> list[_CallRow]:
+def _product_rows(calls: Sequence[Mapping[str, object]]) -> list[_CallRow]:
     """One (row, URL) per call and URL variant outside test files, by position."""
     rows = [(row, url) for row, url in frontend_rows(calls) if not row["is_test"]]
     rows.sort(key=lambda item: (item[0]["file"], item[0]["line"], item[0]["column"], item[0]["path"]))
@@ -669,7 +672,7 @@ def build_routes(model: BackendModel | CapturedApp, scan: FrontendScan | Fronten
     problems: list[Problem] = [*model.diagnostics, *model.limitations, *scan.problems]
     if isinstance(scan, FrontendUnavailable):
         problems.append(scan.diagnostic())
-        calls: list[dict] = []
+        calls: list[dict[str, Any]] = []
     else:
         calls = scan.calls
     test_calls = {(c["file"], c["line"], c["column"]) for c in calls if c.get("is_test")}
@@ -770,9 +773,6 @@ def compute_routes(
     return cast("RoutesResult", route_strings.name_orphans(result, repo_root, config, visible).result)
 
 
-# ── Text output ──────────────────────────────────────────────────────────
-
-
 def _fmt_front(side: MatchFrontendSide) -> str:
     fn = side["function"] or "(module)"
     defined = f"def {side['def_line']} · " if side["def_line"] else ""
@@ -788,7 +788,7 @@ def without_frontend(result: RoutesResult) -> dict[str, Any]:
     return {**result, **orphans, "summary": summary}
 
 
-def print_report(result: RoutesResult, *, unmatched_only: bool = False, out: Any = None) -> None:
+def print_report(result: RoutesResult, *, unmatched_only: bool = False, out: TextIO | None = None) -> None:
     """Human-readable route map. An incomplete result leads with its banner."""
     out = out or sys.stdout
 
@@ -833,7 +833,8 @@ def print_report(result: RoutesResult, *, unmatched_only: bool = False, out: Any
         w(f"Backend only, but named by a string ({len(named)})")
         for r in named:
             w(
-                f"  {r['method']:<7} {r['path']}  {r['handler']}()  [{r['file']}:{r['line']}]  named at {route_strings.site_labels(r['strings'])}"
+                f"  {r['method']:<7} {r['path']}  {r['handler']}()  [{r['file']}:{r['line']}]  named at "
+                f"{route_strings.site_labels(r['strings'])}"
             )
     w()
     w(f"Frontend only ({len(result['frontend_only'])})")
@@ -861,9 +862,6 @@ def print_report(result: RoutesResult, *, unmatched_only: bool = False, out: Any
     loose = [f"{key} {queries.BOUND_WORDS[bound]}" for key, bound in bounds.items() if bound in queries.BOUND_WORDS]
     if loose:
         w(f"  Bounds:          {', '.join(loose)} (the findings above can move them)")
-
-
-# ── Entry point ──────────────────────────────────────────────────────────
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:

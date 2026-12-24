@@ -146,7 +146,9 @@ def test_which_files_are_cargo_files(rel: str, expected: bool) -> None:
 
 
 WORKSPACE = {
-    "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/old"]\n[workspace.package]\nrust-version = "1.85"\n',
+    "Cargo.toml": (
+        '[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/old"]\n[workspace.package]\nrust-version = "1.85"\n'
+    ),
     "crates/app/Cargo.toml": _crate(
         "app", 'rust-version.workspace = true\n[dependencies]\nlib = { path = "../../lib" }\n'
     ),
@@ -374,5 +376,6 @@ def test_a_linked_member_matches_the_members_glob() -> None:
     files = {"Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n', "crates/linked": "", "crates/notes.md": ""}
     project = CargoProject(files, lambda rel: _read(rel, files[rel]), is_link=lambda rel: rel == "crates/linked")
     assert project.workspace("") == (
-        "Cargo.toml lists the member crates/linked: crates/linked is a link, whose target the docs check does not follow"
+        "Cargo.toml lists the member crates/linked: crates/linked is a link, whose target the docs check does "
+        "not follow"
     )

@@ -14,6 +14,7 @@ import pytest
 from no_clients_repo import NO_CLIENTS, no_clients_server
 
 from stack_intel import server as mcp_server
+from stack_intel import ts_bridge
 from stack_intel.config import CLIENTS_FIX
 
 TOOLS_LIST = Path(__file__).with_name("mcp_tools_list.json")
@@ -99,7 +100,7 @@ def test_symbol_refs_on_a_handler_without_clients_does_not_count_its_calls(
 
 
 def test_symbol_refs_on_a_typescript_name_without_clients_has_no_route_lines(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     no_clients_server(tmp_path, monkeypatch, typescript_toolchain)
     text = mcp_server.symbol_refs("items", file_hint="frontend/*")

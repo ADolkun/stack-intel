@@ -292,9 +292,6 @@ def narrow(candidates: Sequence[Candidate], owner: str | None) -> list[Candidate
     return top if len(top) == 1 else list(candidates)
 
 
-# ── The command ──────────────────────────────────────────────────────────
-
-
 _NO_LIMIT_GIVEN = object()
 
 

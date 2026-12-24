@@ -17,10 +17,13 @@ from typing import Any, cast
 from doc_config import docs_toml
 from fake_repo_files import repo_files_on_disk
 from fixture_repo import LATE_NS, Clock, write
+from typing_extensions import TypedDict
 
 from stack_intel import analysis_runtime, doc_rules, problems
+from stack_intel.code_paths import SourceFile
 from stack_intel.config import BackendConfig, Config, ConfigFile, FrontendConfig, load_config
 from stack_intel.doc_rules import DocRefsConfig
+from stack_intel.jsx_usage import JsxUsage
 from stack_intel.repo_files import RepoFiles
 from stack_intel.result_types import (
     BackendRouteRow,
@@ -51,9 +54,6 @@ API_FILE = "frontend/lib/api.ts"
 TS_DIR = "ts-cache/node_modules/typescript"
 TS_MISSING = f"{TS_DIR}/package.json"
 TS_FIX = FRONTEND_TS_FIX
-
-
-# ── DI JSON v2 ───────────────────────────────────────────────────────────
 
 
 def dep(
@@ -187,9 +187,6 @@ def di_result(
     )
 
 
-# ── Routes JSON v2 ───────────────────────────────────────────────────────
-
-
 def backend_side(
     method: str, path: str, handler: str, *, line: int = 1, file: str = ROUTE_FILE, library: LibraryRow | None = None
 ) -> MatchBackendSide:
@@ -253,7 +250,7 @@ def routes_result(
     f_only = list(frontend_only)
     backend_routes: list[BackendRouteRow] = []
     library_routes: list[BackendRouteRow] = []
-    seen: set[tuple] = set()
+    seen: set[tuple[str, str, str]] = set()
     for b in [m["backend"] for m in match_rows] + b_only:
         key = (b["method"], b["path"], b["handler"])
         if key in seen:
@@ -331,7 +328,7 @@ def routes_result(
     )
 
 
-def frontend_unavailable_diagnostic() -> dict:
+def frontend_unavailable_diagnostic() -> dict[str, object]:
     return dict(
         problems.diagnostic(
             "frontend_unavailable",
@@ -345,7 +342,7 @@ def frontend_unavailable_diagnostic() -> dict:
     )
 
 
-def limitation(kind: str = "opaque_router_call", message: str = "app escapes to an external call") -> dict:
+def limitation(kind: str = "opaque_router_call", message: str = "app escapes to an external call") -> dict[str, object]:
     return dict(
         problems.limitation(
             kind, stage="router_graph", file="backend/service_backend/main.py", line=764, message=message
@@ -353,7 +350,7 @@ def limitation(kind: str = "opaque_router_call", message: str = "app escapes to 
     )
 
 
-def read_failed(file: str = "backend/service_backend/x.py") -> dict:
+def read_failed(file: str = "backend/service_backend/x.py") -> dict[str, object]:
     return dict(
         problems.diagnostic(
             "read_failed", stage="py_sources", step="read file", file=file, exc=PermissionError(13, "Permission denied")
@@ -361,7 +358,7 @@ def read_failed(file: str = "backend/service_backend/x.py") -> dict:
     )
 
 
-def unresolved_app(module: str = "service_backend.main") -> dict:
+def unresolved_app(module: str = "service_backend.main") -> dict[str, object]:
     """The DI diagnostic for an app that did not resolve: its ``file`` is the
     module name when the module itself was not found, not a repository path.
     """
@@ -374,9 +371,6 @@ def unresolved_app(module: str = "service_backend.main") -> dict:
             message=f"{module}:app: could not resolve the app (not a FastAPI app)",
         ).as_dict()
     )
-
-
-# ── Toolchain ────────────────────────────────────────────────────────────
 
 
 def missing_typescript() -> ToolchainProblem:
@@ -413,9 +407,6 @@ def toolchain(repo_root: Path, *, available: bool = True) -> Toolchain:
     )
 
 
-# ── Fake analyzers ───────────────────────────────────────────────────────
-
-
 @dataclass
 class FakeUsage:
     file: str
@@ -442,14 +433,14 @@ class FakeCandidate:
     exported: bool = True
     is_test: bool = False
     protocol_method: bool = False
-    protocols: list = field(default_factory=list)
+    protocols: list[object] = field(default_factory=list)
 
 
 @dataclass
 class FakeSymbolResult:
-    candidates: list
+    candidates: list[Any]
     complete: bool = True
-    problems: list = field(default_factory=list)
+    problems: list[object] = field(default_factory=list)
     frontend_problem: Any = None
 
 
@@ -460,7 +451,7 @@ class FakeFacts:
     def clear(self) -> None:
         self.cleared += 1
 
-    def stats(self) -> dict:
+    def stats(self) -> dict[str, int]:
         return {"entries": 2, "hits": 3, "misses": 2, "helper_runs": 1, "last_helper_ms": 12}
 
 
@@ -488,24 +479,24 @@ class FakeAnalyzers:
         self.calls: dict[str, int] = {}
         self.di: DiResult = di_result()
         self.routes: RoutesResult = routes_result()
-        self.usages: list = []
-        self.jsx_problems: list = []
+        self.usages: list[FakeUsage] = []
+        self.jsx_problems: list[object] = []
         self.symbols: FakeSymbolResult | ToolchainProblem = FakeSymbolResult([])
-        self.symbol_calls: list[dict] = []
+        self.symbol_calls: list[dict[str, object]] = []
         self.symbol_layouts: list[SymbolLayout] = []
-        self.jsx_calls: list[dict] = []
-        self.scan_files: list = []
+        self.jsx_calls: list[dict[str, object]] = []
+        self.scan_files: list[str] = []
         self.scan_frontends: list[FrontendConfig] = []
-        self.previous_sources: list = []
+        self.previous_sources: list[object] = []
         self.backends: list[BackendConfig] = []
         self.visible: list[AbstractSet[str]] = []
         self.raise_in: dict[str, BaseException] = {}
         self.facts = FakeFacts()
         self.repo_files: RepoFiles | None = None
-        self.py_symbols: list = []
-        self.py_symbol_problems: list = []
-        self.ts_decls: list = []
-        self.ts_problems: list = []
+        self.py_symbols: list[dict[str, object]] = []
+        self.py_symbol_problems: list[object] = []
+        self.ts_decls: list[object] = []
+        self.ts_problems: list[object] = []
         self.ts_error: BaseException | ToolchainProblem | None = None
         self.page_provider: doc_rules.PageProvider | None = None
 
@@ -525,11 +516,11 @@ class FakeAnalyzers:
             sources=f"sources-{self.calls['build_backend_model']}", serial=self.calls["build_backend_model"]
         )
 
-    def build_di(self, model: Any) -> dict:
+    def build_di(self, model: Any) -> dict[str, object]:
         self._count("build_di")
         return dict(self.di)
 
-    def scan_frontend(self, repo_root: Path, frontend: FrontendConfig, tc: Toolchain, files: list) -> Any:
+    def scan_frontend(self, repo_root: Path, frontend: FrontendConfig, tc: Toolchain, files: list[SourceFile]) -> Any:
         self._count("scan_frontend")
         self.scan_files = [f.rel for f in files]
         self.scan_frontends.append(frontend)
@@ -538,7 +529,7 @@ class FakeAnalyzers:
             return ("unavailable", tc.problem)
         return ("scan", len(files))
 
-    def build_routes(self, model: Any, scan: Any) -> dict:
+    def build_routes(self, model: Any, scan: Any) -> dict[str, object]:
         self._count("build_routes")
         if scan[0] == "unavailable":
             # As `route_map.build_routes` does: every backend route is backend-only.
@@ -552,11 +543,11 @@ class FakeAnalyzers:
         self._count("make_facts_cache")
         return self.facts
 
-    def find_jsx_usage(self, component: str, root: Path, **kwargs: Any) -> list:
+    def find_jsx_usage(self, component: str, root: Path, **kwargs: Any) -> list[JsxUsage]:
         self._count("find_jsx_usage")
         self.jsx_calls.append({"component": component, "root": root, **kwargs})
         kwargs["problems"].extend(self.jsx_problems)
-        return list(self.usages)
+        return cast("list[JsxUsage]", list(self.usages))
 
     def make_symbol_index(self, repo_root: Path, facts: Any, layout: SymbolLayout, clock: Callable[[], int]) -> Any:
         self._count("make_symbol_index")
@@ -573,15 +564,15 @@ class FakeAnalyzers:
                     raise ToolchainUnavailable(fake.symbols)
                 return fake.symbols
 
-            def python_symbols(self, problems: list) -> list:
+            def python_symbols(self, problems: list[object]) -> list[dict[str, object]]:
                 fake._count("python_symbols")
                 problems.extend(fake.py_symbol_problems)
                 return list(fake.py_symbols)
 
-            def python_universe(self, problems: list) -> tuple[list, list]:
+            def python_universe(self, problems: list[object]) -> tuple[list[dict[str, object]], list[object]]:
                 return self.python_symbols(problems), []
 
-            def typescript_universe(self, problems: list) -> list:
+            def typescript_universe(self, problems: list[object]) -> list[object]:
                 fake._count("typescript_universe")
                 if isinstance(fake.ts_error, ToolchainProblem):
                     raise ToolchainUnavailable(fake.ts_error)
@@ -622,8 +613,6 @@ class FakeAnalyzers:
             make_pages=self.make_pages,
         )
 
-
-# ── Repos and runtimes ───────────────────────────────────────────────────
 
 # The layout every runtime fixture repo is configured with; the docs tables
 # follow it (`config_toml`).
@@ -737,6 +726,16 @@ class FixtureRuntime(analysis_runtime.AnalysisRuntime):
     toolchain_state: dict[str, Any]
 
 
+class RuntimeOptions(TypedDict, total=False, closed=True):
+    """``make_runtime``'s keywords, for the helpers that pass them on."""
+
+    toolchain_available: bool
+    version_info: tuple[int, int] | None
+    clock: Callable[[], int] | None
+    code_files: list[Path] | None
+    pin_files: Mapping[Path, analysis_runtime.PinDigest] | None
+
+
 def make_runtime(
     repo: Path,
     fakes: FakeAnalyzers,
@@ -775,8 +774,6 @@ def doc_config_of(root: Path) -> DocRefsConfig:
     """The docs settings of the config written in ``root``."""
     return DocRefsConfig.from_config(load_config(root), root)
 
-
-# ── Docs lookup (doc_refs) ───────────────────────────────────────
 
 DOC_LOOKUP_ROUTE_FILE = "backend/service_backend/api/routes/r.py"
 DOC_LOOKUP_OTHER_FILE = "backend/service_backend/other.py"
@@ -871,7 +868,7 @@ def doc_lookup_two_owner_report(root: Path) -> Any:
 def doc_lookup_report(
     root: Path,
     *,
-    route_limitations: Iterable[dict] = (),
+    route_limitations: Iterable[dict[str, object]] = (),
     extra_problems: Sequence[problems.Problem] = (),
     route: DiRoute | None = None,
 ) -> Any:

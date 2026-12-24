@@ -101,9 +101,6 @@ def generate(region: Region, sources: Sources) -> str | Unavailable:
     return f"\n{body}\n"
 
 
-# ── Escaping ─────────────────────────────────────────────────────────────
-
-
 def code_span(text: str) -> str:
     """``text`` as one Markdown code span, whatever backticks it holds."""
     text = " ".join(text.split())
@@ -129,9 +126,6 @@ def _table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
     lines = [f"| {' | '.join(header)} |", f"|{'|'.join(' --- ' for _ in header)}|"]
     lines.extend(f"| {' | '.join(row)} |" for row in rows)
     return "\n".join(lines)
-
-
-# ── routes ───────────────────────────────────────────────────────────────
 
 
 def _segments(path: str) -> list[str]:
@@ -222,9 +216,6 @@ def _pages(prefix: str | None, sources: Sources) -> str | Unavailable:
     return _table(("Path", "File"), [(cell(path), cell(file)) for path, file in sorted(found)])
 
 
-# ── commands ─────────────────────────────────────────────────────────────
-
-
 def commands(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
     rel = posixpath.normpath(given["file"])
     if rel not in sources.files.tracked or rel not in sources.files.files:
@@ -253,7 +244,8 @@ def commands(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
         result = _task(rel, data, sources)
     else:
         return Unavailable(
-            f"{rel} is not a Makefile, a package.json, a mise config, a justfile or a Taskfile, the files this kind reads"
+            f"{rel} is not a Makefile, a package.json, a mise config, a justfile or a Taskfile, the files "
+            "this kind reads"
         )
     if isinstance(result, Unavailable):
         return result
@@ -370,9 +362,6 @@ def _mise(rel: str, data: bytes, sources: Sources) -> tuple[str, list[Target]] |
     return "mise run ", list(read.ordered)
 
 
-# ── settings ─────────────────────────────────────────────────────────────
-
-
 def settings(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
     found = SettingsClasses(sources.root, sources.files.tracked, sources.import_roots).read(given["class"])
     if isinstance(found, Unavailable):
@@ -388,9 +377,6 @@ def settings(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
             for setting in found
         ],
     )
-
-
-# ── env ──────────────────────────────────────────────────────────────────
 
 
 def env(given: Mapping[str, str], sources: Sources) -> str | Unavailable:

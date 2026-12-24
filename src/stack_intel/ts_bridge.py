@@ -359,8 +359,6 @@ def frontend_not_found_problem(repo_root: Path, frontend_root: str) -> Toolchain
     )
 
 
-# ── Discovery ────────────────────────────────────────────────────────────
-
 VersionFiles = tuple[tuple[str, str], ...]
 ProbeKey = tuple[str, FileStamp, str, VersionFiles]
 # (runtime path, its stamp, the directory it is probed in, `version_files` there) -> (probe, the stat
@@ -529,7 +527,7 @@ def _run_runtime_probe(
         message = f"{where}: could not tell which JavaScript runtime it is ({ran}); expected Node.js or Bun"
         return None, ToolchainProblem("runtime_failed", message, runtime, failed_fix)
 
-    def started(args: tuple[str, ...], env: Mapping[str, str]) -> Any:
+    def started(args: tuple[str, ...], env: Mapping[str, str]) -> subprocess.CompletedProcess[bytes]:
         return run(
             [runtime, *args],
             capture_output=True,
@@ -904,8 +902,6 @@ def _find_runtime(
     return [os.path.abspath(found)], "env", None
 
 
-# ── Helper code identity ─────────────────────────────────────────────────
-
 _digest_lock = threading.Lock()
 _digest_cache: tuple[tuple[tuple[str, FileStamp], ...], str] | None = None
 
@@ -931,9 +927,6 @@ def helper_digest() -> str:
     with _digest_lock:
         _digest_cache = (signature, value)
     return value
-
-
-# ── Running the helper ───────────────────────────────────────────────────
 
 
 def neutral_environment(env: Mapping[str, str] = os.environ) -> dict[str, str]:
@@ -1008,9 +1001,9 @@ _deadline: ContextVar[float | None] = ContextVar("stack_intel_helper_deadline", 
 @contextmanager
 def helper_deadline(at: float) -> Generator[None]:
     """Inside the block, a helper this thread runs, or a worker thread started with a copy of its
-    context (``contextvars.copy_context``), must be done by ``at`` (``time.monotonic``): the wait for one of the ``MAX_HELPERS`` slots and the run both end there, the first as a
-    ``HelperError`` at step ``busy`` and the second at step ``timeout``. Without it a helper waits
-    for a slot as long as it takes, and then has its own timeout.
+    context (``contextvars.copy_context``), must be done by ``at`` (``time.monotonic``): the wait for one of the
+    ``MAX_HELPERS`` slots and the run both end there, the first as a ``HelperError`` at step ``busy`` and the second at
+    step ``timeout``. Without it a helper waits for a slot as long as it takes, and then has its own timeout.
     """
     token = _deadline.set(at)
     try:
@@ -1022,11 +1015,11 @@ def helper_deadline(at: float) -> Generator[None]:
 def run_helper(
     toolchain: Toolchain,
     mode: HelperMode,
-    request: dict,
+    request: Mapping[str, object],
     *,
     timeout_s: float,
     run: Callable[..., Any] = run_in_own_session,
-) -> dict:
+) -> dict[str, Any]:
     """Run one helper batch and return its parsed response.
 
     ``protocol``, ``mode`` and ``typescript_dir`` are filled in from the
@@ -1094,9 +1087,9 @@ _REPORT_MISSED_MS = 1500
 _PING_UNANSWERED_MS = 1000
 
 
-def _reports(stderr: bytes) -> tuple[dict | None, str]:
+def _reports(stderr: bytes) -> tuple[dict[str, object] | None, str]:
     """The helper's last progress report (``ts/progress.cjs``), and its stderr without the reports."""
-    last: dict | None = None
+    last: dict[str, object] | None = None
     rest: list[bytes] = []
     for line in stderr.splitlines(keepends=True):
         if not line.startswith(_REPORT):
@@ -1126,7 +1119,7 @@ def _stopped(stdout: bytes | None, stderr: bytes | None, now_ms: float) -> str:
     return f"{said}; its stderr: {first}" if first else said
 
 
-def _reported(report: dict, now_ms: float) -> str:
+def _reported(report: dict[str, object], now_ms: float) -> str:
     def time_of(key: str) -> float | None:
         value = report.get(key)
         return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
@@ -1168,7 +1161,7 @@ def _check_exit(mode: HelperMode, kind: RuntimeKind, returncode: int, stdout: by
         raise HelperError(mode, "exit", f"{kind} exited with code {returncode}: {_first_line(stderr) or '(no stderr)'}")
 
 
-def _parse_response(mode: HelperMode, stdout: bytes) -> dict:
+def _parse_response(mode: HelperMode, stdout: bytes) -> dict[str, Any]:
     """The helper's JSON response, checked against the protocol and mode."""
     try:
         response = json.loads(stdout.decode("utf-8"))

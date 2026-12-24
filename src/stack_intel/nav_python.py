@@ -148,9 +148,6 @@ def engine_environment() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name not in ENVIRONMENT_VARIABLES}
 
 
-# ── Scan ─────────────────────────────────────────────────────────────────
-
-
 @dataclass
 class _FileScan:
     """Where one file spells the name. ``lines`` and every position count lines as LSP does (ended
@@ -359,9 +356,6 @@ def scan(
     return found
 
 
-# ── Engine replies ───────────────────────────────────────────────────────
-
-
 class _Place(NamedTuple):
     """Where the engine points. ``file`` is None outside the repository. ``module`` is an empty
     range, which is the engine's way of naming a file as a module: never a place a name is written.
@@ -529,9 +523,6 @@ class _Engine:
                 calls_at = [self.place(_location(incoming, {"uri": uri, "range": span})).position for span in ranges]
                 found.append((str(origin.get("name")), caller.file, caller.position[0], calls_at))
         return found
-
-
-# ── The answer ───────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -728,7 +719,7 @@ def navigate(
     scanned = scan(root, visible, leaf, unparsed, expired=lambda: left() <= 0)
     scans = scanned.files
 
-    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:
+    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:  # noqa: ANN401 - NavAnswer's own fields
         return nav.NavAnswer(name=name, view=view, status=status, **fields)
 
     def not_found(detail: str = "", on: tuple[str, int] | None = None) -> nav.NavAnswer:
@@ -897,7 +888,8 @@ def _target_at_use(
     if len(definitions) != 1 or definitions[0].file is None:
         inside = sum(1 for place in definitions if place.file is not None)
         return not_found(
-            f"ty names {len(definitions)} definitions for `{leaf}` on {rel}:{position[0]}, {inside} of them in the repository"
+            f"ty names {len(definitions)} definitions for `{leaf}` on {rel}:{position[0]}, {inside} of them "
+            "in the repository"
         )
     file, (line, column), module = definitions[0]
     assert file is not None
@@ -1111,7 +1103,9 @@ def _callers(
     hidden: set[tuple[str | None, int, str]] = set()
     for declaration in declarations:
         for caller, rel, line, calls in engine.callers(*declaration):
-            kept = [] if rel is None else [position for position in calls if not unproven((rel, position))]
+            kept: list[Position] = (
+                [] if rel is None else [position for position in calls if not unproven((rel, position))]
+            )
             if rel is None or rel not in visible or rel in broken or not kept:
                 hidden.add((rel, line, caller))
             else:
@@ -1126,8 +1120,6 @@ def _callers(
         "unlisted_callers": len(hidden),
     }
 
-
-# ── Enclosing definitions ────────────────────────────────────────────────
 
 _DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 

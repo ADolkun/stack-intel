@@ -7,9 +7,10 @@ a ranking score for each candidate.
   come from the TypeScript compiler through the helper's ``facts`` mode, cached
   per file by ``ts_facts.FactsCache``. Kinds, scopes and the component rule are
   documented in docs/analysis.md, "Symbols".
-- **Python** (every tracked file; ``backend.root`` decides module names under it): module-level definitions (including bodies of
-  ``if``/``try``/``with``/``for``/``while``/``match`` and module-level loop and
-  walrus targets), class members, and functions and classes nested in functions.
+- **Python** (every tracked file; ``backend.root`` decides module names under it):
+  module-level definitions (including bodies of ``if``/``try``/``with``/``for``/``while``/``match``
+  and module-level loop and walrus targets), class members, and functions and classes nested in
+  functions.
   Function-local variables are not indexed: Python has no declaration keyword,
   so every assignment would become a "definition"; use text search for those.
   Each file's index is cached by ``SymbolIndex`` under the same stamp and
@@ -37,12 +38,12 @@ import threading
 import time
 import typing
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from stack_intel import fact_store
 from stack_intel.cli import Context
@@ -245,9 +246,6 @@ class _PlainEntry:
     content_hash: str | None
     rows: list[SymbolRow]
     words: PlainWords
-
-
-# ── Python ───────────────────────────────────────────────────────────────
 
 
 def _one_line(text: str, limit: int) -> str:
@@ -461,9 +459,6 @@ def _changed_while_read(rel: str) -> Problem:
     )
 
 
-# ── Ranking ──────────────────────────────────────────────────────────────
-
-
 def file_hint_matches(rel_path: str, file_hint: str) -> bool:
     """True when ``file_hint`` is a substring of the repo-relative POSIX path, or
     a glob matching part of it. Case-sensitive on every platform, so a hint means
@@ -534,9 +529,6 @@ def configured_side(config: Config, side: str) -> tuple[str, Problem | None]:
     return "backend", note
 
 
-# ── Index ────────────────────────────────────────────────────────────────
-
-
 class SymbolIndex:
     """Symbol lookup over every Python file in the repository and the frontend root (TS/JS).
 
@@ -585,8 +577,6 @@ class SymbolIndex:
             self._plain.clear()
             self._modules.clear()
             self._generation += 1
-
-    # Python ----------------------------------------------------------------
 
     def _python_entry(self, source: SourceFile, *, words: bool = False) -> _PyEntry:
         key = cache_key(source.path)
@@ -883,7 +873,9 @@ class SymbolIndex:
         return entry
 
     def _read_shapes(self, path: Path, rel: str, indexed: str | None, problems: list[Problem]) -> FileShapes | None:
-        """The file's shapes, None (with a problem) when it cannot be read or parsed or its digest is not ``indexed``."""
+        """The file's shapes, None (with a problem) when it cannot be read or parsed or its digest is not
+        ``indexed``.
+        """
         text, digest, problem = read_python_source_with_digest(path, rel, stage=STAGE)
         if text is None or digest is None:
             if problem is not None:
@@ -943,7 +935,10 @@ class SymbolIndex:
                                 stage=STAGE,
                                 step="read signatures",
                                 file=source.rel,
-                                message=f"{source.rel} changed while it was read: some signatures are missing; run the query again",
+                                message=(
+                                    f"{source.rel} changed while it was read: some signatures are missing; run "
+                                    "the query again"
+                                ),
                             )
                         )
         return [entry.signatures.get(symbol.node, "") for symbol in symbols]
@@ -1084,8 +1079,6 @@ class SymbolIndex:
                 )
             return out
 
-    # TypeScript ------------------------------------------------------------
-
     def _typescript_files(self, problems: list[Problem]) -> list[tuple[SourceFile, tuple[TsDecl, ...]]]:
         if self.layout.frontend_root is None:
             return []
@@ -1223,8 +1216,6 @@ class SymbolIndex:
         problems.extend(frontend_problems)
         return frontend_problem
 
-    # Query -----------------------------------------------------------------
-
     def resolve(
         self,
         name: str,
@@ -1265,10 +1256,7 @@ class SymbolIndex:
         )
 
 
-# ── CLI ──────────────────────────────────────────────────────────────────
-
-
-def _envelope(problems: list[Problem], **payload: object) -> dict:
+def _envelope(problems: list[Problem], **payload: object) -> dict[str, object]:
     diagnostics, limitations = partition(problems)
     return {
         "schema_version": SCHEMA_VERSION,
@@ -1290,16 +1278,16 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true")
 
 
-def _without_node(symbol: PySymbol) -> dict:
+def _without_node(symbol: PySymbol) -> dict[str, object]:
     return {key: value for key, value in asdict(symbol).items() if key != "node"}
 
 
-def _dump_body(problems: list[Problem], key: str, rows: list[dict]) -> dict:
+def _dump_body(problems: list[Problem], key: str, rows: Sequence[Mapping[str, object]]) -> dict[str, object]:
     counts = Counter(row["kind"] for row in rows)
     return _envelope(problems, counts=dict(sorted(counts.items())), **{key: rows})
 
 
-def _cli_body(args: argparse.Namespace, index: SymbolIndex, config: Config) -> tuple[dict, list[Problem]]:
+def _cli_body(args: argparse.Namespace, index: SymbolIndex, config: Config) -> tuple[dict[str, object], list[Problem]]:
     """The JSON body for the CLI arguments and the problems found building it."""
     problems: list[Problem] = []
     if args.dump_ts:
@@ -1322,7 +1310,7 @@ def _cli_body(args: argparse.Namespace, index: SymbolIndex, config: Config) -> t
     return _envelope(found, candidates=[asdict(c) for c in result.candidates]), found
 
 
-def _print_text(body: dict, problems: list[Problem], *, dump: bool) -> None:
+def _print_text(body: dict[str, Any], problems: list[Problem], *, dump: bool) -> None:
     for problem in problems:
         print(printable(f"warning: {problem.message}"), file=sys.stderr)
     if dump:

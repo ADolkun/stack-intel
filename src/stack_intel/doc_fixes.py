@@ -391,7 +391,10 @@ class FixBuilder:
         new = self._written_path(draft, rename.new)
         if rename.similarity == IDENTICAL:
             return f"renamed to {new} in {rename.sha}; point the mention at {new}"
-        return f"possibly renamed to {new} in {rename.sha} ({rename.similarity}% similar); check, then point the mention there"
+        return (
+            f"possibly renamed to {new} in {rename.sha} ({rename.similarity}% similar); check, then point the "
+            "mention there"
+        )
 
     @staticmethod
     def _under_alias(draft: Draft, path: str) -> str:

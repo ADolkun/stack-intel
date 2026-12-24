@@ -426,7 +426,10 @@ def test_config_check_notes_parameters_it_cannot_read(tmp_path: Path, capsys: py
     assert (code, err) == (0, "")
     assert out.splitlines()[1:] == [
         "tables: registries",
-        f'{tmp_path / "cfg.toml"}: [[registries]] #1 "model": not checked: Model\'s parameters come from pydantic.BaseModel',
+        (
+            f'{tmp_path / "cfg.toml"}: [[registries]] #1 "model": not checked: Model\'s parameters come from '
+            "pydantic.BaseModel"
+        ),
     ]
 
 
@@ -488,9 +491,7 @@ def test_resolution_scales_linearly_beside_files_whose_path_is_no_module_name(tm
     scaling_check.assert_scales_linearly(lambda n: _scaled(tmp_path, n, loose=True), run, 150)
 
 
-# ── Review cases: each binding below was a false entry or a silent drop ──
-
-
+# Each binding below was a false entry or a silent drop.
 def _found(tmp_path: Path, files: dict[str, str], registry: RegistryConfig = PLUGIN) -> registries.Resolved:
     index = _index(tmp_path, {"pkg/__init__.py": "", "pkg/spec.py": SPEC, **files})
     [found] = _resolve(index, registry)
@@ -794,7 +795,10 @@ def test_a_key_set_after_construction_is_unresolved(tmp_path: Path) -> None:
         [
             (
                 12,
-                "may implement Exporter: format: settability depends on metaclass= on Built; Built is built through metaclass=",
+                (
+                    "may implement Exporter: format: settability depends on metaclass= on Built; Built is built "
+                    "through metaclass="
+                ),
             ),
             (16, "format is set at pkg/proto.py:28"),
             (20, "setattr() changes it at pkg/proto.py:29"),
@@ -927,10 +931,16 @@ def test_a_positional_only_key_is_a_parameter_and_an_init_false_field_is_none(
     code, out, err = _config_check(tmp_path, entries + _entry("model", "constructor", "Model", "title"), capsys)
     assert code == 1
     assert err.splitlines() == [
-        f'stack-intel: {tmp_path / "cfg.toml"}: [[registries]] #2 "hidden": key "name" is not a parameter of Hidden (parameters: none)'
+        (
+            f'stack-intel: {tmp_path / "cfg.toml"}: [[registries]] #2 "hidden": key "name" is not a parameter of '
+            "Hidden (parameters: none)"
+        )
     ]
     assert out.splitlines() == [
-        f'{tmp_path / "cfg.toml"}: [[registries]] #3 "model": not checked: Model\'s parameters come from pydantic.BaseModel'
+        (
+            f'{tmp_path / "cfg.toml"}: [[registries]] #3 "model": not checked: Model\'s parameters come from '
+            "pydantic.BaseModel"
+        )
     ]
     index = symbol_resolve.SymbolIndex(tmp_path, ts_facts.FactsCache(tmp_path, _no_toolchain), LAYOUT, clock=Clock())
     [found] = _resolve(index, RegistryConfig("position", "constructor", "ByPosition", "name"))
@@ -1354,7 +1364,9 @@ def test_writes_of_the_key_on_unrelated_classes_add_no_rows(tmp_path: Path) -> N
         tmp_path,
         {
             "pkg/users.py": unrelated + "".join(f"\ntouch{i}(load())\n" for i in range(20)),
-            "pkg/made.py": f"from pkg.spec import PluginSpec\n\nA = PluginSpec(name='alpha')\n\n{textwrap.dedent(unrelated)}",
+            "pkg/made.py": (
+                f"from pkg.spec import PluginSpec\n\nA = PluginSpec(name='alpha')\n\n{textwrap.dedent(unrelated)}"
+            ),
         },
     )
     assert _summary(found) == (["alpha"], [])

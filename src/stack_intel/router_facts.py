@@ -38,7 +38,7 @@ import types
 import typing
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal, cast
 
 from stack_intel import fact_store, router_bases
 from stack_intel.backend_model import ModuleRouterFacts, PyModule
@@ -92,8 +92,6 @@ def summarize(mod: PyModule, scope: ModuleScope) -> ModuleSummary:
 def extractor(reader: str, name: str, is_package: bool) -> str:
     return f"{reader} {name} {int(is_package)}"
 
-
-# ── Modules by content ───────────────────────────────────────────────────
 
 _Key = tuple[str, bool, str]
 
@@ -185,7 +183,7 @@ class CachedModule(PyModule):
         ):
             object.__setattr__(self, name, value)
 
-    def __getattr__(self, name: str) -> Any:
+    def __getattr__(self, name: str) -> ast.Module:
         if name != "tree":
             raise AttributeError(name)
         tree = self.record.tree
@@ -281,7 +279,7 @@ class ModuleCache:
         if data is None:
             return None
         try:
-            return _decode(ModuleSummary, data, _Nodes(None))
+            return cast("ModuleSummary", _decode(ModuleSummary, data, _Nodes(None)))
         except _DECODE_ERRORS:
             return None
 
@@ -303,7 +301,7 @@ class ModuleCache:
         except Exception:  # noqa: BLE001 - counted in `failures`: the builder builds again without the cache
             return None
         try:
-            facts, escape_args, scopes = _decode(_ANALYSIS, data, _Nodes(tree))
+            facts, escape_args, scopes = cast("_ANALYSIS", _decode(_ANALYSIS, data, _Nodes(tree)))
         except _DECODE_ERRORS:
             return None
         names, functions = router_bases.module_defs(tree)
@@ -317,9 +315,6 @@ class ModuleCache:
         except _ENCODE_ERRORS:
             return
         self.store.put(extractor(ANALYSIS, record.name, record.is_package), record.digest, data)
-
-
-# ── Values with nodes ────────────────────────────────────────────────────
 
 
 class Unstorable(Exception):
@@ -351,10 +346,10 @@ class _Nodes:
             raise Unstorable(f"a {type(node).__name__} outside the module's tree")
         return list(path)
 
-    def node(self, path: Iterable[Any]) -> ast.AST:
+    def node(self, path: Iterable[object]) -> ast.AST:
         if self.tree is None:
             raise ValueError("a node path in a value without a tree")
-        at: Any = self.tree
+        at: object = self.tree
         for step in path:
             if type(step) is str and isinstance(at, ast.AST) and step in at._fields:
                 at = getattr(at, step)
@@ -381,20 +376,20 @@ def _node_paths(tree: ast.Module) -> dict[int, tuple[str | int, ...]]:
     return out
 
 
-_Encode = Callable[[Any, _Nodes], Any]
-_Decode = Callable[[Any, _Nodes], Any]
+_Encode = Callable[[object, _Nodes], object]
+_Decode = Callable[[object, _Nodes], object]
 
 
-def _encode(tp: Any, value: Any, nodes: _Nodes) -> Any:
+def _encode(tp: object, value: object, nodes: _Nodes) -> object:
     return _codec(tp)[0](value, nodes)
 
 
-def _decode(tp: Any, data: Any, nodes: _Nodes) -> Any:
+def _decode(tp: object, data: object, nodes: _Nodes) -> object:
     return _codec(tp)[1](data, nodes)
 
 
 def _exact(kind: type) -> tuple[_Encode, _Decode]:
-    def check(value: Any, _nodes: _Nodes) -> Any:
+    def check(value: object, _nodes: _Nodes) -> object:
         if type(value) is not kind:
             raise TypeError(f"expected {kind.__name__}, got {type(value).__name__}")
         return value
@@ -402,13 +397,13 @@ def _exact(kind: type) -> tuple[_Encode, _Decode]:
     return check, check
 
 
-def _node_codec(classes: tuple[type, ...]) -> tuple[_Encode, _Decode]:
-    def encode(value: Any, nodes: _Nodes) -> Any:
+def _node_codec(classes: tuple[type[ast.AST], ...]) -> tuple[_Encode, _Decode]:
+    def encode(value: object, nodes: _Nodes) -> object:
         if not isinstance(value, classes):
             raise TypeError(f"expected a node, got {type(value).__name__}")
         return nodes.path(value)
 
-    def decode(data: Any, nodes: _Nodes) -> Any:
+    def decode(data: object, nodes: _Nodes) -> object:
         if type(data) is not list:
             raise TypeError("expected a node path")
         node = nodes.node(data)
@@ -419,22 +414,22 @@ def _node_codec(classes: tuple[type, ...]) -> tuple[_Encode, _Decode]:
     return encode, decode
 
 
-def _items(data: Any) -> list:
+def _items(data: object) -> list[object]:
     if type(data) is not list:
         raise TypeError(f"expected a list, got {type(data).__name__}")
     return data
 
 
-def _encode_problem(_value: Any, _nodes: _Nodes) -> Any:
+def _encode_problem(_value: object, _nodes: _Nodes) -> object:
     raise Unstorable("a problem names its file")
 
 
-def _decode_problem(_data: Any, _nodes: _Nodes) -> Any:
+def _decode_problem(_data: object, _nodes: _Nodes) -> object:
     raise ValueError("a stored problem")
 
 
 @functools.cache
-def _codec(tp: Any) -> tuple[_Encode, _Decode]:
+def _codec(tp: object) -> tuple[_Encode, _Decode]:  # noqa: C901, PLR0911 -- one branch per type the codec has a form for
     """The encoder and decoder of a ``tp``, each checking every value it meets
     against the type declared for it. Raises ``TypeError`` for a type without one.
     """
@@ -456,7 +451,7 @@ def _codec(tp: Any) -> tuple[_Encode, _Decode]:
     if origin is Literal:
         allowed = frozenset(args)
 
-        def literal(value: Any, _nodes: _Nodes) -> Any:
+        def literal(value: object, _nodes: _Nodes) -> object:
             if type(value) is not str or value not in allowed:
                 raise ValueError(f"{value!r} is not one of {sorted(allowed)}")
             return value
@@ -469,7 +464,7 @@ def _codec(tp: Any) -> tuple[_Encode, _Decode]:
     if origin is tuple and len(args) == 2 and args[1] is Ellipsis:
         item_encode, item_decode = _codec(args[0])
 
-        def encode_items(value: Any, nodes: _Nodes) -> Any:
+        def encode_items(value: object, nodes: _Nodes) -> object:
             if type(value) is not tuple:
                 raise TypeError(f"expected a tuple, got {type(value).__name__}")
             return [item_encode(item, nodes) for item in value]
@@ -478,12 +473,12 @@ def _codec(tp: Any) -> tuple[_Encode, _Decode]:
     if origin is tuple:
         parts = [_codec(arg) for arg in args]
 
-        def encode_fixed(value: Any, nodes: _Nodes) -> Any:
+        def encode_fixed(value: object, nodes: _Nodes) -> object:
             if type(value) is not tuple or len(value) != len(parts):
                 raise TypeError(f"expected a tuple of {len(parts)}")
             return [encode(item, nodes) for (encode, _), item in zip(parts, value, strict=True)]
 
-        def decode_fixed(data: Any, nodes: _Nodes) -> Any:
+        def decode_fixed(data: object, nodes: _Nodes) -> object:
             items = _items(data)
             if len(items) != len(parts):
                 raise ValueError(f"expected {len(parts)} items, got {len(items)}")
@@ -493,7 +488,7 @@ def _codec(tp: Any) -> tuple[_Encode, _Decode]:
     if origin is frozenset:
         item_encode, item_decode = _codec(args[0])
 
-        def encode_set(value: Any, nodes: _Nodes) -> Any:
+        def encode_set(value: object, nodes: _Nodes) -> object:
             if type(value) is not frozenset:
                 raise TypeError(f"expected a frozenset, got {type(value).__name__}")
             # Sorted, so that equal sets are equal rows.
@@ -503,12 +498,12 @@ def _codec(tp: Any) -> tuple[_Encode, _Decode]:
     if origin in (dict, collections.abc.Mapping):
         (key_encode, key_decode), (value_encode, value_decode) = _codec(args[0]), _codec(args[1])
 
-        def encode_dict(value: Any, nodes: _Nodes) -> Any:
+        def encode_dict(value: object, nodes: _Nodes) -> object:
             if type(value) is not dict:
                 raise TypeError(f"expected a dict, got {type(value).__name__}")
             return [[key_encode(k, nodes), value_encode(v, nodes)] for k, v in value.items()]
 
-        def decode_dict(data: Any, nodes: _Nodes) -> Any:
+        def decode_dict(data: object, nodes: _Nodes) -> object:
             out = {}
             for pair in _items(data):
                 if type(pair) is not list or len(pair) != 2:
@@ -525,7 +520,7 @@ def _codec(tp: Any) -> tuple[_Encode, _Decode]:
 def _union(options: list[tuple[_Encode, _Decode]]) -> tuple[_Encode, _Decode]:
     """A value is stored as ``[k, form]``, ``k`` the first option whose encoder takes it."""
 
-    def encode(value: Any, nodes: _Nodes) -> Any:
+    def encode(value: object, nodes: _Nodes) -> object:
         for k, (option, _) in enumerate(options):
             try:
                 return [k, option(value, nodes)]
@@ -533,7 +528,7 @@ def _union(options: list[tuple[_Encode, _Decode]]) -> tuple[_Encode, _Decode]:
                 continue
         raise TypeError(f"no option of the union takes a {type(value).__name__}")
 
-    def decode(data: Any, nodes: _Nodes) -> Any:
+    def decode(data: object, nodes: _Nodes) -> object:
         items = _items(data)
         if len(items) != 2 or type(items[0]) is not int or not 0 <= items[0] < len(options):
             raise ValueError("expected [option, value]")
@@ -548,12 +543,12 @@ def _dataclass(tp: type) -> tuple[_Encode, _Decode]:
     hints = typing.get_type_hints(tp)
     fields = [(field.name, *_codec(hints[field.name])) for field in dataclasses.fields(tp)]
 
-    def encode(value: Any, nodes: _Nodes) -> Any:
+    def encode(value: object, nodes: _Nodes) -> object:
         if type(value) is not tp:
             raise TypeError(f"expected {tp.__name__}, got {type(value).__name__}")
         return [field_encode(getattr(value, name), nodes) for name, field_encode, _ in fields]
 
-    def decode(data: Any, nodes: _Nodes) -> Any:
+    def decode(data: object, nodes: _Nodes) -> object:
         items = _items(data)
         if len(items) != len(fields):
             raise ValueError(f"{tp.__name__}: expected {len(fields)} fields, got {len(items)}")

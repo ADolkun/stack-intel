@@ -458,7 +458,8 @@ class Creations:
         for item in [*_scan(line), ";"]:
             if isinstance(item, str):
                 self._command(words)
-                words, redirected = [], False
+                words = []
+                redirected = False
                 continue
             word = item[0]
             if redirected:
@@ -621,7 +622,8 @@ def written_words(line: str) -> frozenset[int]:
             index = _head_index([word for word, _ in words])
             if index is not None and words[index][0] == "tee":
                 written.update(start for word, start in words[index + 1 :] if not word.startswith("-"))
-            words, redirected = [], False
+            words = []
+            redirected = False
             continue
         word, start, _ = item
         if redirected:
@@ -884,7 +886,8 @@ def _script_writes(text: str) -> frozenset[Runner]:
                 out |= _command_writes(words)
                 if out >= ALL_RUNNERS:
                     return ALL_RUNNERS
-                words, redirected = [], False
+                words = []
+                redirected = False
                 continue
             word = item[0]
             if redirected:
@@ -1100,7 +1103,8 @@ def _commands(line: str, state: _LineState) -> Iterator[_Command]:
             state.env.update(_assignment(word) for word in words[1:] if not word.startswith("-"))
         elif words:
             yield _Command(words, spans, line, cwd)
-        words, spans = [], []
+        words = []
+        spans = []
         if item == "(":
             stack.append((cwd, dict(state.env)))
             moved_in.append(False)
@@ -1402,7 +1406,8 @@ _YARN_COMMANDS = frozenset(
 _YARN_REASON = "yarn runs a dependency's binary of that name too"
 _BUN_COMMANDS = frozenset(
     """test check fmt x exec repl install i add a remove rm update outdated audit dedupe prune link unlink publish
-    patch pm info why build init create c upgrade help completions ci getcompletes discord whoami login logout""".split()
+    patch pm info why build init create c upgrade help completions ci getcompletes discord whoami login \
+logout""".split()
 )
 # Built-in commands Bun 1.5 added that a package.json script of the same name still wins over.
 _BUN_LATE_BUILT_INS = frozenset({"lint", "compile"})
@@ -1692,7 +1697,9 @@ _NODE_NO_SCRIPT = frozenset(
     --completion-bash --v8-options""".split()
 )
 _NODE_VALUED = frozenset(
-    "-r --require --import --loader --experimental-loader --conditions -C --input-type --title --stack-trace-limit".split()
+    (
+        "-r --require --import --loader --experimental-loader --conditions -C --input-type --title --stack-trace-limit"
+    ).split()
 )
 _NODE_ENV_FILE = frozenset({"--env-file", "--env-file-if-exists"})
 _NODE_FLAGS = frozenset(

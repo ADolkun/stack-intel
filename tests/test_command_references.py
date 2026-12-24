@@ -19,7 +19,7 @@ from stack_intel import package_manifest
 from stack_intel.definition_files import Unreadable
 from stack_intel.doc_refs import build_report
 
-ALL_DOCS = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
+ALL_DOCS: dict[str, object] = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
 
 
 def _write(tmp_path: Path, files: Mapping[str, str | bytes]) -> None:
@@ -395,7 +395,10 @@ def test_an_includes_glob_past_the_length_bound_is_not_checked(tmp_path: Path) -
     (row,) = _commands(tmp_path, files)
     assert row[2:] == (
         "not_checked",
-        "mise.toml includes a glob longer than 256 characters, which the docs check does not expand, so its tasks are not all known",
+        (
+            "mise.toml includes a glob longer than 256 characters, which the docs check does not expand, so its "
+            "tasks are not all known"
+        ),
     )
 
 
@@ -794,7 +797,10 @@ def test_a_filter_that_only_another_directory_selects_is_not_checked(tmp_path: P
             [
                 (
                     "not_checked",
-                    "bun reads `run` as the script name after an option value written with a space; only `--option=value` works",
+                    (
+                        "bun reads `run` as the script name after an option value written with a space; only "
+                        "`--option=value` works"
+                    ),
                 )
             ],
             id="bug5-a-spaced-value-before-run-makes-run-the-script",
@@ -817,7 +823,10 @@ def test_a_filter_that_only_another_directory_selects_is_not_checked(tmp_path: P
             [
                 (
                     "not_checked",
-                    "bun reads `run` as the script name after an option value written with a space; only `--option=value` works",
+                    (
+                        "bun reads `run` as the script name after an option value written with a space; only "
+                        "`--option=value` works"
+                    ),
                 )
             ],
             id="cwd-spaced-before-run-is-not-checked",
@@ -1475,7 +1484,10 @@ def test_a_package_json_that_is_not_json_has_no_workspaces() -> None:
     assert result.file == "web/package.json"
 
 
-_SCRIPTS = b'[project]\nname = "p"\n[project.scripts]\na = "p:a"\n[project.gui-scripts]\nb = "p:b"\n[tool.poetry.scripts]\nc = "p:c"\n'
+_SCRIPTS = (
+    b'[project]\nname = "p"\n[project.scripts]\na = "p:a"\n[project.gui-scripts]\nb = "p:b"\n'
+    b'[tool.poetry.scripts]\nc = "p:c"\n'
+)
 
 
 @pytest.mark.parametrize(

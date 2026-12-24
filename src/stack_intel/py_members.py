@@ -171,7 +171,9 @@ class Attribute:
 
 @dataclass(frozen=True)
 class Member:
-    """One member: ``kind`` says which of ``function``, ``property`` and ``attribute`` is set (none for a nested class)."""
+    """One member: ``kind`` says which of ``function``, ``property`` and ``attribute`` is set (none for a nested
+    class).
+    """
 
     kind: MemberKind
     line: int
@@ -348,7 +350,9 @@ class _Module:
     def inherits(
         self, node: ast.ClassDef, resolved_bases: list[str | None], library: frozenset[str], same_file: set[str]
     ) -> bool:
-        """A base resolving to one of ``library``, or naming a class of this file in ``same_file``; then the class joins it."""
+        """A base resolving to one of ``library``, or naming a class of this file in ``same_file``; then the class
+        joins it.
+        """
         found = any(base in library for base in resolved_bases) or any(
             _dotted(_callee(base)) in same_file for base in node.bases
         )

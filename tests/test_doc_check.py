@@ -11,7 +11,9 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Unpack
 
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, hermetic_git
@@ -20,6 +22,7 @@ from mcp_fixtures import (
     CONFIG_FILE,
     E2E_LAYOUT,
     FakeAnalyzers,
+    RuntimeOptions,
     config_toml,
     di_result,
     di_route,
@@ -34,7 +37,7 @@ from mcp_fixtures import (
 )
 
 from stack_intel import cli, doc_check, ts_bridge
-from stack_intel.doc_rules import STAGE
+from stack_intel.doc_rules import STAGE, PageSet
 from stack_intel.problems import limitation
 from stack_intel.repo_files import RepoFilesError
 
@@ -83,7 +86,9 @@ def fixture_fakes() -> FakeAnalyzers:
     return fakes
 
 
-def check(repo: Path, fakes: FakeAnalyzers, *, as_json: bool = False, **runtime_kw) -> tuple[int, str, str]:
+def check(
+    repo: Path, fakes: FakeAnalyzers, *, as_json: bool = False, **runtime_kw: Unpack[RuntimeOptions]
+) -> tuple[int, str, str]:
     out, err = io.StringIO(), io.StringIO()
     code = doc_check.check(make_runtime(repo, fakes, **runtime_kw), out, err, as_json=as_json)
     return code, out.getvalue(), err.getvalue()
@@ -92,9 +97,6 @@ def check(repo: Path, fakes: FakeAnalyzers, *, as_json: bool = False, **runtime_
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     return fixture_repo(tmp_path / "repo")
-
-
-# ── Exit codes and lines, over injected analyzers ────────────────────────
 
 
 def test_a_clean_checkout_exits_0_with_nothing_on_stdout(repo: Path) -> None:
@@ -153,7 +155,9 @@ def _plant_make_typo(repo: Path) -> None:
     ],
     ids=["stale-path", "broken-anchor", "removed-route", "orphaned-doc", "missing-make-target"],
 )
-def test_each_planted_drift_prints_its_exact_line_and_exits_1(repo: Path, plant, expected: str) -> None:
+def test_each_planted_drift_prints_its_exact_line_and_exits_1(
+    repo: Path, plant: Callable[..., object], expected: str
+) -> None:
     plant(repo)
     code, out, err = check(repo, fixture_fakes())
     assert (code, out.splitlines()) == (1, [expected])
@@ -345,8 +349,6 @@ def test_an_internal_error_exits_2_and_names_the_crash(repo: Path, monkeypatch: 
     assert "in crash" in err.getvalue()
 
 
-# ── Agent files and pages join the same report ───────────────────────────
-
 AGENTS_TABLE = """\
 [agents]
 strict = true
@@ -437,7 +439,7 @@ def test_agent_findings_are_in_the_json_findings_and_counts(tmp_path: Path) -> N
 
 def test_a_page_provider_limitation_is_a_note_and_the_run_still_passes(repo: Path) -> None:
     class Unavailable:
-        def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()):
+        def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()) -> PageSet:
             from stack_intel.doc_rules import PageSet
 
             note = limitation("frontend_pages_unavailable", stage=STAGE, file=None, line=None, message="no node")
@@ -450,8 +452,6 @@ def test_a_page_provider_limitation_is_a_note_and_the_run_still_passes(repo: Pat
     assert (code, out) == (0, "")
     assert "[frontend_pages_unavailable]" in err
 
-
-# ── End to end: a real git checkout, the code changes ────────────────────
 
 E2E_MAIN = """\
 from fastapi import FastAPI
@@ -637,7 +637,9 @@ def test_end_to_end_a_clean_checkout_exits_0(tmp_path: Path) -> None:
     ],
     ids=["deleted-file", "renamed-heading", "deleted-route", "renamed-route", "unlinked-doc"],
 )
-def test_end_to_end_a_code_change_fails_the_check_with_its_line(tmp_path: Path, mutate, expected: str) -> None:
+def test_end_to_end_a_code_change_fails_the_check_with_its_line(
+    tmp_path: Path, mutate: Callable[..., object], expected: str
+) -> None:
     repo = e2e_repo(tmp_path / "repo")
     mutate(repo)
     # What CI checks out: the change is in the index, not only on disk.
@@ -652,12 +654,18 @@ def test_end_to_end_a_route_behind_a_star_import_of_a_namespace_package_is_not_c
     package = repo / "backend/service_backend"
     (package / "ns").mkdir()
     (package / "ns/users.py").write_text(
-        'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/users")\ndef users() -> list[int]:\n    return []\n',
+        (
+            'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/users")\n'
+            "def users() -> list[int]:\n    return []\n"
+        ),
         encoding="utf-8",
     )
     main = E2E_MAIN.replace(
         "app = FastAPI()\n",
-        "import service_backend.ns.users\nfrom service_backend.ns import *\n\napp = FastAPI()\napp.include_router(users.router)\n",
+        (
+            "import service_backend.ns.users\nfrom service_backend.ns import *\n\napp = FastAPI()\n"
+            "app.include_router(users.router)\n"
+        ),
     )
     (package / "main.py").write_text(main, encoding="utf-8")
     doc = repo / "docs/a.md"
@@ -692,7 +700,9 @@ def untracked_backend_repo(root: Path) -> Path:
     """A fresh project: config and docs committed, the backend package created but not yet added."""
     files = {
         ".python-version": "3.14\n",
-        CONFIG_FILE: '[backend]\nroot = "."\npackage = "app"\napp = "app.main:app"\n\n[docs]\nscope = ["docs/**/*.md"]\n',
+        CONFIG_FILE: (
+            '[backend]\nroot = "."\npackage = "app"\napp = "app.main:app"\n\n[docs]\nscope = ["docs/**/*.md"]\n'
+        ),
         "docs/api.md": "# API\n\nList with `GET /items`, as `ItemModel`; `DELETE /orders` is not served.\n",
     }
     for rel, text in files.items():
@@ -827,8 +837,6 @@ def test_the_command_is_listed_by_the_cli() -> None:
     args = parser.parse_args(["doc-check", "--json"])
     assert (args.command, args.json) == ("doc-check", True)
 
-
-# ── Partial configs ──────────────────────────────────────────────────────
 
 NO_SUCH_ROUTE = "\nThe other service answers `GET /api/x`.\n"
 
@@ -1146,9 +1154,6 @@ def test_a_missing_table_other_than_docs_is_not_taken_for_one(repo: Path, monkey
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (2, "")
     assert "internal error: NotConfigured: .stack-intel/config.toml has no [backend] table" in err
-
-
-# ── Default rules ────────────────────────────────────────────────────────
 
 
 def _add_changelog(repo: Path) -> None:

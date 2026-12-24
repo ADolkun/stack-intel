@@ -22,7 +22,7 @@ from stack_intel.code_words import (
     native_read_from_bytes,
 )
 from stack_intel.fact_store import CodeIdentity, FactStore
-from stack_intel.native_symbols import NativeFacts, go_package_dirs, lex, native_facts, native_index
+from stack_intel.native_symbols import NativeFacts, NativeIndex, go_package_dirs, lex, native_facts, native_index
 
 
 def rust_words(source: str) -> frozenset[str]:
@@ -42,9 +42,6 @@ def rows(rel: str, source: str) -> set[tuple[str, str, str | None, int]]:
         (row.name, row.kind, row.container, row.line)
         for row in native_facts(rel, textwrap.dedent(source).lstrip("\n")).rows(rel)
     }
-
-
-# ── Lexers and words ─────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -134,9 +131,6 @@ def test_words_from_bytes_use_the_lexer() -> None:
     assert problems == []
     assert "real" in words.words
     assert "only_comment" not in words.words
-
-
-# ── Definitions ──────────────────────────────────────────────────────────
 
 
 def test_rust_definitions() -> None:
@@ -264,10 +258,7 @@ def test_a_name_only_in_a_comment_is_neither_a_word_nor_a_definition() -> None:
     assert not {"ghost", "Phantom"} & rust_words(source)
 
 
-# ── The repository's index ───────────────────────────────────────────────
-
-
-def index_of(files: dict[str, str]):
+def index_of(files: dict[str, str]) -> NativeIndex:
     return native_index({rel: native_facts(rel, textwrap.dedent(text)) for rel, text in files.items()})
 
 
@@ -288,9 +279,6 @@ def test_go_packages_by_clause_and_directory() -> None:
 
 def test_go_package_dirs() -> None:
     assert go_package_dirs(["a.go", "internal/api/x.go", "src/lib.rs"]) == {"", "internal/api"}
-
-
-# ── One read per file ────────────────────────────────────────────────────
 
 
 def test_words_and_facts_come_from_one_read_and_round_trip_through_the_store(tmp_path: Path) -> None:

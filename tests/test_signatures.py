@@ -6,13 +6,15 @@ import ast
 import sys
 import textwrap
 from pathlib import Path
+from typing import Unpack
 
 import pytest
 from fixture_repo import git_init, write
 from mcp_fixtures import FakeCandidate, FakeSymbolResult
+from typing_extensions import TypedDict
 
 from stack_intel import presenters, queries, symbol_resolve, ts_bridge, ts_facts
-from stack_intel.problems import diagnostic
+from stack_intel.problems import Problem, diagnostic
 
 
 def _signatures(source: str) -> dict[str, str]:
@@ -241,8 +243,12 @@ def _backend_index(tmp_path: Path, files: dict[str, str]) -> symbol_resolve.Symb
     return index
 
 
-def _cached_headers(index: symbol_resolve.SymbolIndex) -> list[dict]:
+def _cached_headers(index: symbol_resolve.SymbolIndex) -> list[dict[tuple[int, int], str]]:
     return [entry.signatures for entry in index._py.values()]
+
+
+class ReadOptions(TypedDict, total=False, closed=True):
+    stage: str
 
 
 def test_a_file_changed_before_the_headers_are_read_gives_no_header(
@@ -251,7 +257,9 @@ def test_a_file_changed_before_the_headers_are_read_gives_no_header(
     index = _backend_index(tmp_path, {"a.py": "def target(a: int) -> int:\n    return a\n"})
     real = symbol_resolve.read_python_source
 
-    def edit_then_read(path: Path, rel: str | None = None, **kwargs):
+    def edit_then_read(
+        path: Path, rel: str | None = None, **kwargs: Unpack[ReadOptions]
+    ) -> tuple[str | None, Problem | None]:
         path.write_text("def delete_everything(force: bool = True) -> None:\n    pass\n")
         return real(path, rel, **kwargs)
 

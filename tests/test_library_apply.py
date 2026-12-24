@@ -81,9 +81,6 @@ def stage(repo: Path) -> None:
     test_verify.git(repo, "add", "-A")
 
 
-# ── The router graph ─────────────────────────────────────────────────────
-
-
 def test_a_captured_router_is_mounted_like_a_repository_router(captured: Path) -> None:
     di = di_of(captured)
     me = route(di, "GET", "/users/me")
@@ -232,9 +229,6 @@ def test_include_sites_number_equal_router_texts_in_source_order() -> None:
     assert (site.line, site.occurrence) == (3, 2)
 
 
-# ── The dependency resolver ──────────────────────────────────────────────
-
-
 def test_a_captured_binding_keeps_its_id_and_gets_the_runtime_id_and_the_captured_sub_dependencies(
     captured: Path,
 ) -> None:
@@ -289,9 +283,6 @@ def test_two_captured_subtrees_for_one_library_id_that_differ_are_reported_once(
     shared = limitations(di_of(captured), "shared_dependency_id")
     assert len(shared) == 1
     assert "extlib:Settings" in shared[0]
-
-
-# ── Staleness ────────────────────────────────────────────────────────────
 
 
 def stale(repo: Path) -> list[str]:
@@ -468,16 +459,10 @@ def test_every_stale_limitation_is_registered_with_the_routes_changed_effect() -
     assert queries.BACKEND_ROUTE_GAPS["library_capture_stale"] == frozenset({queries.ROUTES_CHANGED})
 
 
-# ── The summary and status ───────────────────────────────────────────────
-
-
 def test_the_di_result_counts_what_was_applied(captured: Path) -> None:
     di = di_of(captured)
     assert di["library"] == {"file": CAPTURE_FILE, "includes": 3, "routes": 5, "dependencies": 3}
     assert di["summary"]["routes"] == 7
-
-
-# ── The oracle cases ─────────────────────────────────────────────────────
 
 
 def write_case(repo: Path, case: LibraryCase) -> None:
@@ -548,9 +533,6 @@ def test_the_capture_is_unchanged_by_applying_it_and_check_still_passes(captured
     code, out, _ = run_capture(captured, "--check")
     assert code == 0
     assert "is up to date" in out
-
-
-# ── verify ───────────────────────────────────────────────────────────────
 
 
 def outcomes(repo: Path, *names: str) -> dict[str, verify.Outcome]:
@@ -649,11 +631,8 @@ def test_a_matched_library_backend_must_be_a_live_library_route() -> None:
         "matches": [{"backend": side}],
     }
     assert verify.stray_matched_backends(routes) == []
-    routes["library_routes"] = []
+    routes["library_routes"] = list[object]()
     assert verify.stray_matched_backends(routes) == ["GET /me -> backend/app/main.py:170"]
-
-
-# ── status ───────────────────────────────────────────────────────────────
 
 
 def test_status_reports_the_capture_file_what_was_applied_and_why_it_is_stale(verified: Path) -> None:

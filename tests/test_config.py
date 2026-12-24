@@ -8,6 +8,7 @@ import importlib.metadata
 import subprocess
 import sys
 import types
+from argparse import Namespace
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -454,7 +455,10 @@ def test_missing_required_keys_are_named() -> None:
         (
             MINIMAL_CONFIG
             + '\n[docs]\nscope = ["a.md"]\n[[docs.rules]]\npaths = ["a.md"]\nchecks = ["spelling"]\nreason = "r"\n',
-            "invalid value for 'checks' in [[docs.rules]] #1: 'spelling' is not one of links, paths, routes, symbols, commands",
+            (
+                "invalid value for 'checks' in [[docs.rules]] #1: 'spelling' is not one of links, paths, routes, "
+                "symbols, commands"
+            ),
         ),
         (
             MINIMAL_CONFIG + '\n[docs]\nscope = ["a.md"]\n[[docs.rules]]\npaths = ["a.md"]\nreason = "r"\n',
@@ -543,9 +547,6 @@ def test_load_config_error_names_the_file_as_given(tmp_path: Path) -> None:
     with pytest.raises(config.ConfigError) as caught:
         config.load_config(tmp_path, bad)
     assert str(caught.value) == f"{bad}: unknown key 'colour' in [backend]"
-
-
-# ── config-check ─────────────────────────────────────────────────────────
 
 
 def create_configured_paths(repo: Path, text: str) -> None:
@@ -694,20 +695,19 @@ def test_outside_a_git_work_tree_needs_a_repo_root(
     assert "pass --repo-root" in capsys.readouterr().err
 
 
-# ── command table ────────────────────────────────────────────────────────
-
-
 class _FakeCommand(types.ModuleType):
     add_arguments: Callable[[argparse.ArgumentParser], object]
     run: Callable[[argparse.Namespace, cli.Context], int]
 
 
-def fake_command(monkeypatch: pytest.MonkeyPatch, name: str, calls: list) -> None:
+def fake_command(monkeypatch: pytest.MonkeyPatch, name: str, calls: list[tuple[str | None, Path, str | None]]) -> None:
     module = _FakeCommand(f"stack_intel.{name}")
     module.__spec__ = importlib.machinery.ModuleSpec(f"stack_intel.{name}", None)
     module.add_arguments = lambda parser: parser.add_argument("--flag")
 
-    def run(args, context) -> int:
+    def run(args: Namespace, context: cli.Context) -> int:
+        assert context.config is not None
+        assert context.config.backend is not None
         calls.append((args.flag, context.repo_root, context.config.backend.package))
         return 7
 
@@ -777,7 +777,7 @@ def test_version_without_installed_metadata_says_so(
 def test_a_command_module_gets_its_options_and_the_loaded_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls: list = []
+    calls: list[tuple[str | None, Path, str | None]] = []
     fake_command(monkeypatch, "fake_dump", calls)
     fake_command(monkeypatch, "fake_top", calls)
     monkeypatch.setitem(cli.COMMANDS, "dump fake", ("fake_dump", "a fake dump"))
@@ -793,7 +793,7 @@ def test_an_uncaught_exception_exits_2_with_its_traceback_escaped(
 ) -> None:
     fake_command(monkeypatch, "fake_crash", [])
 
-    def crash(args, context) -> int:
+    def crash(args: Namespace, context: cli.Context) -> int:
         raise ValueError("x\n::error file=a::forged ##[warning]legacy")
 
     monkeypatch.setattr(sys.modules["stack_intel.fake_crash"], "run", crash)
@@ -809,7 +809,7 @@ def test_an_uncaught_exception_exits_2_with_its_traceback_escaped(
 def test_a_command_with_a_bad_config_exits_2(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    calls: list = []
+    calls: list[tuple[str | None, Path, str | None]] = []
     fake_command(monkeypatch, "fake_top", calls)
     monkeypatch.setitem(cli.COMMANDS, "fake", ("fake_top", "a fake command"))
     assert cli.main(["fake", "--repo-root", str(tmp_path)]) == 2
@@ -883,9 +883,6 @@ def test_a_rule_may_turn_every_check_off() -> None:
     docs = config.parse_config(text, "cfg.toml", Path("/repo/cfg.toml")).docs
     assert docs is not None
     assert docs.rules[0].checks == ()
-
-
-# ── [agents] ─────────────────────────────────────────────────────────────
 
 
 def test_an_empty_agents_table_takes_the_defaults() -> None:
@@ -999,8 +996,6 @@ def test_agents_skill_dirs_reject_the_repository_root(root: str) -> None:
         "cfg.toml: 'skill_dirs' in [agents]: '.' is the repository root; list the directory holding the skills"
     )
 
-
-# ── Partial configs ──────────────────────────────────────────────────────
 
 NOTHING = (
     "cfg.toml: the config configures nothing: add at least one of [backend], [frontend], [docs], [agents] "

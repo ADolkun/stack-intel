@@ -186,8 +186,6 @@ class RepoModules:
         file = self._files.get(name)
         return file.source if file is not None else None
 
-    # ── Reading ──────────────────────────────────────────────────────────
-
     def _read(self, file: _File) -> PyModule | None:
         key = file.key
         if key in self._loaded:
@@ -249,8 +247,6 @@ class RepoModules:
         scope = ModuleScope(module, lambda level, target: resolve_relative(file.name, file.is_package, level, target))
         self._scopes[file.key] = (module, scope)
         return scope
-
-    # ── ValueSources ─────────────────────────────────────────────────────
 
     def module(self, name: str) -> PyModule | None:
         file = self._files.get(name)
@@ -319,8 +315,6 @@ class RepoModules:
         if held is None or held[0] is not parsed:
             held = self._edges[file.key] = (parsed, import_edges(self._scope(file, parsed), module))
         return [name for target in held[1] for name in self.readings(target) if name in self._files]
-
-    # ── ModuleHost ───────────────────────────────────────────────────────
 
     def own_file(self, module: str) -> _File | None:
         return self._files.get(module)

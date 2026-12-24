@@ -10,14 +10,12 @@ with one fault in it. Keys of the spec, all optional:
 - ``drop_capability``: a capability removed from the ``initialize`` result.
 - ``encoding``: the ``positionEncoding`` of the ``initialize`` result.
 - ``actions``: method -> what to do with a request of it:
-  ``"hang"`` (never answer), ``"stall"`` (stop reading the input), ``"die"`` (exit without answering), ``"garbage"`` (bytes that are
-  not LSP), ``"error"`` (an error reply), ``"unknown_id"`` (a reply to a request never sent),
-  ``"flood_stderr"`` (1 MB on standard error, then the answer), ``{"drop": {"suffix": path, "line": n}}``
-  (the result without the locations in that file on that 0-based line), ``{"append": item}`` (the
-  result with one more item),
-  ``{"result": value}``, and ``{"expect": position, "result": value}`` (the value when the
-  request's position is that one, an error otherwise). For the ``exit`` notification, ``"ignore"``
-  (keep running).
+  ``"hang"`` (never answer), ``"stall"`` (stop reading the input), ``"die"`` (exit without answering), ``"garbage"``
+  (bytes that are not LSP), ``"error"`` (an error reply), ``"unknown_id"`` (a reply to a request never sent),
+  ``"flood_stderr"`` (1 MB on standard error, then the answer), ``{"drop": {"suffix": path, "line": n}}`` (the result
+  without the locations in that file on that 0-based line), ``{"append": item}`` (the result with one more item),
+  ``{"result": value}``, and ``{"expect": position, "result": value}`` (the value when the request's position is that
+  one, an error otherwise). For the ``exit`` notification, ``"ignore"`` (keep running).
 - ``split``: every reply is written in three pieces.
 - ``hold``: replies wait until no request has arrived for 50 ms; the result of a ``stats``
   request then has the most requests that were unanswered at once.
@@ -137,7 +135,9 @@ class Fake:
             time.sleep(0.01)
             with self.lock:
                 quiet = self.held and time.monotonic() - self.last_request > 0.05
-                ready, self.held = (self.held, []) if quiet else ([], self.held)
+                ready, self.held = (
+                    (self.held, list[dict[str, object]]()) if quiet else (list[dict[str, object]](), self.held)
+                )
             for message in ready:
                 self.scripted(message)
 

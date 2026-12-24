@@ -28,6 +28,7 @@ from mcp_fixtures import (
     use,
     write,
 )
+from typing_extensions import TypedDict
 
 from stack_intel import di_map, include_model, limitation_sites, presenters, problems, queries, route_map, tool_answers
 from stack_intel import server as mcp_server
@@ -80,7 +81,7 @@ MOUNT_LIMITATIONS = [
 ]
 
 
-def j(text: str) -> dict:
+def j(text: str) -> dict[str, Any]:
     return json.loads(text)
 
 
@@ -129,9 +130,6 @@ def _app(server: SimpleNamespace, limitations: list[dict[str, Any]] = MOUNT_LIMI
     rows[0]["mount"] = rows[1]["mount"] = "conditional"
     rows[0]["mount_sites"], rows[1]["mount_sites"] = WIDGETS_SITES, REPORTS_SITES
     server.fakes.di = di_result([dep("m:guard")], rows, limitations=limitations)
-
-
-# ── The table ────────────────────────────────────────────────────────────
 
 
 def test_every_limitation_kind_has_a_row_and_every_row_a_kind() -> None:
@@ -207,12 +205,9 @@ def test_a_limitation_on_the_routes_own_declaration_belongs_to_it() -> None:
     decorated = lim("unresolved_prop_value", ITEMS_FILE, 38)
     far = lim("unresolved_prop_value", ITEMS_FILE, 12)
     elsewhere = lim("unresolved_prop_value", "backend/service_backend/other.py", 38)
-    data = {"routes": [route], "routers": []}
+    data: dict[str, object] = {"routes": [route], "routers": []}
     scope = queries.route_scope(data, {queries.ROUTE}, [route])
     assert queries.relevant_limitations(scope, [own, decorated, far, elsewhere]) == [own, decorated]
-
-
-# ── What the source says about a conditional mount ───────────────────────
 
 
 def _conditions(tmp_path: Path, source: str, *lines: int) -> limitation_sites.Conditions:
@@ -338,9 +333,6 @@ def test_an_expression_too_deep_for_the_parser_leaves_the_place_unread(
     assert limitation_sites.read_conditions(tmp_path, [("app.py", 2)]) == {}
 
 
-# ── The reply ────────────────────────────────────────────────────────────
-
-
 def test_a_route_under_a_conditional_mount_names_its_condition(server: SimpleNamespace) -> None:
     _app(server)
     text = mcp_server.route_match(path=WIDGETS_PATH)
@@ -454,8 +446,6 @@ def test_several_includes_are_one_kind_with_their_places() -> None:
     assert note == f"ⓘ may affect this answer: unresolved_include ×4 at {MAIN_FILE}:57, :61, :65, +1"
 
 
-# ── Not found ────────────────────────────────────────────────────────────
-
 CAPTURE_FIX = "run stack-intel capture"
 INCLUDES = [
     lim("unresolved_include", MAIN_FILE, n, "the included router could not be resolved", fix=CAPTURE_FIX)
@@ -494,9 +484,6 @@ def test_a_route_that_is_not_found_without_a_hiding_limitation_says_only_that(se
     assert "ⓘ" not in text
 
 
-# ── Other tools ──────────────────────────────────────────────────────────
-
-
 def test_di_reverse_shows_what_can_hide_a_user_of_the_dependency(server: SimpleNamespace) -> None:
     server.fakes.di = di_result(
         [dep("m:guard")],
@@ -526,9 +513,6 @@ def test_symbol_and_jsx_replies_keep_only_what_concerns_them(server: SimpleNames
     assert "unresolved_include" not in jsx
 
 
-# ── status ───────────────────────────────────────────────────────────────
-
-
 def test_status_lists_every_limitation_by_kind(server: SimpleNamespace) -> None:
     _app(server)
     mcp_server.di_deps()
@@ -540,9 +524,6 @@ def test_status_lists_every_limitation_by_kind(server: SimpleNamespace) -> None:
     payload = j(mcp_server.status(output_format="json"))
     assert len(payload["analysis_limitations"]) == 5
     assert all(x["relevant"] for x in payload["analysis_limitations"])
-
-
-# ── The CLI banners ──────────────────────────────────────────────────────
 
 
 def test_the_dump_banner_leaves_out_what_cannot_affect_the_map() -> None:
@@ -571,8 +552,6 @@ def test_the_routes_dump_banner_uses_the_same_rule(capsys: pytest.CaptureFixture
     route_map.print_report(routes_result([], limitations=[lim("unplaced_hole_call", "f.ts", 3)]))
     assert "ⓘ 1 analysis limitation(s)" in capsys.readouterr().out
 
-
-# ── The real analyzer, end to end ────────────────────────────────────────
 
 COPY = include_model.for_version("0.135.2", source=None)
 
@@ -861,8 +840,6 @@ def test_the_source_is_read_once_per_analysis(server: SimpleNamespace, monkeypat
     assert len(reads) == 2, "once for the routes analysis and once for the DI analysis"
 
 
-# ── An unresolved include and the paths it can add routes at ─────────────
-
 PREFIXED = {
     "pkg/main.py": FASTAPI
     + """\
@@ -1098,11 +1075,16 @@ def sx(): ...
 }
 
 
+class LooseQuery(TypedDict, total=False, closed=True):
+    path: str
+    match: Literal["contains", "suffix"]
+
+
 @pytest.mark.parametrize(
     "query",
     [{"path": "me", "match": "contains"}, {"path": "/me", "match": "suffix"}],
 )
-def test_a_loose_query_keeps_the_include_whatever_routes_it_finds(server: SimpleNamespace, query: dict) -> None:
+def test_a_loose_query_keeps_the_include_whatever_routes_it_finds(server: SimpleNamespace, query: LooseQuery) -> None:
     real_app(server, PLUGINS, "/api/plugins/me")
     assert lead(mcp_server.route_match(**query)).startswith(UNRESOLVED_LINE)
     limitations = j(mcp_server.route_match(**query, output_format="json"))["analysis_limitations"]

@@ -39,9 +39,6 @@ RC6_OFFLINE = "uvx --offline -p 3.14 'stack-intel[locked]@0.3.0rc6'"
 RC6_UNLOCKED = "uvx -p 3.14 stack-intel@0.3.0rc6"
 
 
-# ── The lines ────────────────────────────────────────────────────────────
-
-
 def test_the_launcher_forms() -> None:
     assert L.text == "uvx -p 3.14 'stack-intel[locked]@latest'"
     assert L.offline == "uvx --offline -p 3.14 'stack-intel[locked]'"
@@ -51,9 +48,9 @@ def test_the_launcher_forms() -> None:
     assert P.unlocked == "uvx -p 3.15 stack-intel@latest"
     assert P.learned() == "uvx -p 3.15 'stack-intel[locked]=='\"$_si_v\""
     assert P.learned(offline=True, locked=False) == 'uvx --offline -p 3.15 stack-intel=="$_si_v"'
-    assert (
-        P.record
-        == '_si_d="$STACK_INTEL_CACHE_DIR"; [ -n "$_si_d" ] || _si_d="$HOME/.cache/stack-intel"; _si_m="$_si_d/latest-3.15"'
+    assert P.record == (
+        '_si_d="$STACK_INTEL_CACHE_DIR"; [ -n "$_si_d" ] || _si_d="$HOME/.cache/stack-intel"; '
+        '_si_m="$_si_d/latest-3.15"'
     )
     assert P.learn() == (
         "_si_v=$(printf '%s\\n' stack-intel | uv --directory / pip compile --no-cache --no-deps --no-header "
@@ -62,12 +59,14 @@ def test_the_launcher_forms() -> None:
         "case $_si_v in ''|*[!0-9A-Za-z.+!-]*) false;; esac"
     )
     assert P.fetch == (
-        'command -v uv >/dev/null 2>&1 && case "$UV_OFFLINE" in [Yy]|[Yy][Ee][Ss]|[Tt]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) false;; esac && '
+        'command -v uv >/dev/null 2>&1 && case "$UV_OFFLINE" in '
+        "[Yy]|[Yy][Ee][Ss]|[Tt]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) false;; esac && "
         f"{P.learn()} && "
         "{ _si_e=$(uvx -p 3.15 'stack-intel[locked]=='\"$_si_v\" --version 2>&1 >/dev/null) && _si_how=locked || "
         'case $_si_e in *"network was disabled"*) false;; '
         '*"No solution found"*) case $_si_e in *"no version of stack-intel"*|*"no versions of stack-intel"*) '
-        "{ _si_e=$(uvx -p 3.15 --refresh-package stack-intel 'stack-intel[locked]=='\"$_si_v\" --version 2>&1 >/dev/null) "
+        "{ _si_e=$(uvx -p 3.15 --refresh-package stack-intel 'stack-intel[locked]=='\"$_si_v\" --version 2>&1 "
+        ">/dev/null) "
         "&& _si_how=locked || "
         'case $_si_e in *"network was disabled"*) false;; '
         '*"No solution found"*) uvx -p 3.15 stack-intel=="$_si_v" --version >/dev/null 2>&1 && _si_how=unlocked;; '
@@ -108,14 +107,16 @@ def test_the_lines_per_site_kind() -> None:
     )
     probe = '"$@" --version >/dev/null 2>&1'
     ready = (
-        f'_si_r=; {pick} && {probe} || {{ _si_r=$_si_v; _si_v= _si_how=; {{ {L.fetch}; }} >/dev/null || [ -z "$_si_how" ] || '
+        f"_si_r=; {pick} && {probe} || {{ _si_r=$_si_v; _si_v= _si_how=; {{ {L.fetch}; }} >/dev/null || [ -z "
+        '"$_si_how" ] || '
         'echo "stack-intel: could not write $_si_m; running stack-intel $_si_v without recording it" >&2; '
         f"{use} && {probe}; }}"
     )
     assert L.ready == ready
     why = (
         'if [ -n "$_si_how" ]; then echo "stack-intel: $_si_v was fetched but does not start from uv\'s cache{end}"; '
-        'elif [ -n "$_si_r" ]; then echo "stack-intel: $_si_r, the recorded release, does not start from uv\'s cache and '
+        'elif [ -n "$_si_r" ]; then echo "stack-intel: $_si_r, the recorded release, does not start from '
+        "uv's cache and "
         'could not be fetched; one online run fetches it{end}"; else echo "stack-intel: no release is recorded '
         'yet and the newest could not be fetched; one online run records it{end}"; fi'
     )
@@ -397,9 +398,6 @@ def test_a_move_keeps_a_sentences_period() -> None:
 )
 def test_only_upward(recorded: str, running: str, newer: bool) -> None:
     assert launcher.newer(recorded, running) is newer
-
-
-# ── Each line through sh with a fake uvx ─────────────────────────────────
 
 
 @pytest.fixture
@@ -922,9 +920,6 @@ def test_the_cli_prints_the_line_a_git_hook_matches(
     assert capsys.readouterr().err.startswith(launcher._CONFIG_REFUSED + reason)
 
 
-# ── The proof and the release ────────────────────────────────────────────
-
-
 def proof_env(monkeypatch: pytest.MonkeyPatch, fake_uvx: Path, tmp_path: Path, **env: str) -> None:
     for name, value in {
         "PATH": f"{fake_uvx}:/usr/bin:/bin",
@@ -1107,7 +1102,7 @@ def test_a_backend_on_a_newer_python_gets_p(tmp_path: Path, declared: str | None
     assert launcher.python_for(tmp_path, config) == python
 
 
-# ── Repositories that already run stack-intel their own way (D11) ────────
+# Repositories that already run stack-intel their own way (D11)
 
 # init's entry and a user's own pin on one physical line: in a JSON file each value is judged alone.
 ONE_LINE = (
@@ -1238,9 +1233,6 @@ def test_a_file_is_evidence_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert evidence_in(tmp_path, files, monkeypatch) == ["pyproject.toml"]
 
 
-# ── The record ───────────────────────────────────────────────────────────
-
-
 def test_the_record_reads_back(tmp_path: Path) -> None:
     assert launcher.read_record(tmp_path) is None
     write(tmp_path / launcher.RECORD_REL, launcher.record_text("1.0.0rc5"))
@@ -1254,9 +1246,6 @@ def test_a_record_without_a_version_is_refused(tmp_path: Path, text: str) -> Non
     write(tmp_path / launcher.RECORD_REL, text)
     with pytest.raises(launcher.RecordError):
         launcher.read_record(tmp_path)
-
-
-# ── init: the record, the proof and the pieces ───────────────────────────
 
 
 @dataclass

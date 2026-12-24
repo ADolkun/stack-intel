@@ -46,6 +46,7 @@ from stack_intel import (
     router_bases,
     router_facts,
 )
+from stack_intel.backend_model import BackendModel
 from stack_intel.oracles.fastapi_cases import CASES
 from stack_intel.oracles.fastapi_dependency_cases import DEPENDENCY_CASES
 from stack_intel.problems import Problem
@@ -53,9 +54,6 @@ from stack_intel.router_graph import BackendBuilder, build_backend_model
 
 CORPUS = {**CASES, **DEPENDENCY_CASES}
 LAZY_KEYWORD = sys.version_info >= (3, 15)
-
-
-# ── Signatures ───────────────────────────────────────────────────────────
 
 
 def plain(v: object) -> object:
@@ -77,7 +75,7 @@ def plain(v: object) -> object:
     return v
 
 
-def signature(model: Any) -> tuple:
+def signature(model: Any) -> tuple[object, ...]:
     return (
         model.app_id,
         model.redirect_slashes,
@@ -93,11 +91,8 @@ def signature(model: Any) -> tuple:
     )
 
 
-def digest_of(sig: tuple) -> str:
+def digest_of(sig: tuple[object, ...]) -> str:
     return hashlib.sha256(repr(sig).encode()).hexdigest()
-
-
-# ── Trees and builds ─────────────────────────────────────────────────────
 
 
 @dataclasses.dataclass(frozen=True)
@@ -121,7 +116,7 @@ class App:
             store=store,
         )
 
-    def fresh(self, repo: Path) -> tuple:
+    def fresh(self, repo: Path) -> tuple[Any, ...]:
         return signature(self.builder(repo, None).build())
 
 
@@ -156,7 +151,7 @@ MODES = ("cross", "shared", "in_place")
 
 def from_a_to_b(
     tmp: Path, app: App, a: dict[str, str], b: dict[str, str], mode: str
-) -> tuple[tuple, router_facts.Stats]:
+) -> tuple[tuple[object, ...], router_facts.Stats]:
     """B's signature after A was built with an empty store, and what B's build took from A's."""
     empty_store()
     first = write_tree(tmp / "a", a)
@@ -221,9 +216,6 @@ def _case_app(app: str) -> App:
     return App(app.split(".", 1)[0], app)
 
 
-# ── The FastAPI corpus ───────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(("index", "case_id"), list(enumerate(sorted(CORPUS))))
 def test_a_corpus_case_from_stored_facts_equals_a_fresh_build(tmp_path: Path, index: int, case_id: str) -> None:
     """Every case warm, and one edit of it in one mode, both rotating with the
@@ -251,8 +243,6 @@ def test_every_edit_of_a_corpus_case_from_stored_facts_equals_a_fresh_build(tmp_
         taken = both_directions(tmp_path, app, case.files, changed)
         assert all(taken.values()), (label, taken)
 
-
-# ── Backend changes ──────────────────────────────────────────────────────
 
 PREFIXES = 'PREFIX = "/extra"\n'
 EXTRA_ROUTER = """\
@@ -301,9 +291,15 @@ app = FastAPI()
 app.include_router(items_router)
 app.include_router(extra_router)
 """
-SHARED = 'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/shared")\ndef shared() -> str:\n    return "s"\n'
+SHARED = (
+    'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/shared")\ndef shared() -> str:\n'
+    '    return "s"\n'
+)
 MORE = EXTRA_ROUTER.replace("prefix=PREFIX", 'prefix="/more"')
-LATER = 'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/later")\ndef later() -> str:\n    return "l"\n'
+LATER = (
+    'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/later")\ndef later() -> str:\n'
+    '    return "l"\n'
+)
 # The include runs before `later` adds its route: copied, FastAPI before 0.137 never serves it.
 LATE_MAIN = MAIN + "from service_backend.api.later import router as later_router\napp.include_router(later_router)\n"
 LATE_EXTRA = EXTRA_ROUTER.replace(
@@ -483,8 +479,6 @@ def test_an_import_root_moved_shares_the_modules_and_gives_each_its_new_path(tmp
     assert builder._modules.stats.shared == len(got.sources.modules)
 
 
-# ── Lazy imports ─────────────────────────────────────────────────────────
-
 LAZY_MAIN = (
     "__lazy_modules__ = ['service_backend.api.later']\n"
     "from fastapi import FastAPI\n"
@@ -554,7 +548,9 @@ def _lazy_source(text: str, lines: set[int]) -> str:
     return "".join(rows)
 
 
-def _build_lazy_through_the_store(tmp_path: Path, files: dict[str, str], lazy: dict[str, set[int]], **kwargs: Any):
+def _build_lazy_through_the_store(
+    tmp_path: Path, files: dict[str, str], lazy: dict[str, set[int]], **kwargs: Any
+) -> BackendModel:
     """``test_router_graph.build_lazy`` with the ``lazy`` keyword written into the source, built
     cold and warm through the store; both equal a fresh build, and the warm one is returned.
     """
@@ -617,9 +613,6 @@ def test_the_build_lazy_tests_hold_for_lazy_source_read_through_the_store(
     getattr(test_router_graph, name)(tmp_path=tmp_path, **params)
 
 
-# ── What is stored ───────────────────────────────────────────────────────
-
-
 def test_rows_are_keyed_by_reader_module_and_flag_and_hold_no_path(tmp_path: Path) -> None:
     root = write_tree(tmp_path / "tree", BASE)
     BACKEND.builder(root, fact_store.shared(root)).build()
@@ -655,10 +648,7 @@ def test_a_module_with_a_problem_is_never_stored_and_is_analyzed_again(
     assert any("analysis_failed" in repr(problem) for problem in model[6])
 
 
-# ── Failure modes: each gives the output of a build without the store ────
-
-
-def _warm(root: Path, app: App = BACKEND) -> tuple[tuple, router_facts.Stats]:
+def _warm(root: Path, app: App = BACKEND) -> tuple[tuple[object, ...], router_facts.Stats]:
     fact_store.close_shared()
     builder = app.builder(root, fact_store.shared(root))
     got = signature(builder.build())
@@ -667,7 +657,7 @@ def _warm(root: Path, app: App = BACKEND) -> tuple[tuple, router_facts.Stats]:
     return got, builder._modules.stats
 
 
-def _cold(tmp_path: Path, files: dict[str, str] = BASE) -> tuple[Path, tuple]:
+def _cold(tmp_path: Path, files: dict[str, str] = BASE) -> tuple[Path, tuple[object, ...]]:
     empty_store()
     root = write_tree(tmp_path / "tree", files)
     BACKEND.builder(root, fact_store.shared(root)).build()
@@ -959,8 +949,6 @@ def test_one_tree_per_module_whatever_reads_it_first(tmp_path: Path, monkeypatch
         fact_store.close_shared()
 
 
-# ── Other processes ──────────────────────────────────────────────────────
-
 CHILD = """\
 import json, os, signal, sys
 from pathlib import Path
@@ -985,7 +973,7 @@ print(json.dumps([t.digest_of(t.signature(model)), stats.summaries_loaded if sta
 """
 
 
-def _child(tmp_path: Path, root: Path, mode: str, seed: str = "0") -> subprocess.Popen:
+def _child(tmp_path: Path, root: Path, mode: str, seed: str = "0") -> subprocess.Popen[bytes]:
     script = tmp_path / "child.py"
     # Written once: rewriting it would empty the file under a child started earlier that is still reading it.
     if not script.exists():
@@ -1000,7 +988,7 @@ def _child(tmp_path: Path, root: Path, mode: str, seed: str = "0") -> subprocess
     )
 
 
-def _result(child: subprocess.Popen) -> list:
+def _result(child: subprocess.Popen[bytes]) -> list[Any]:
     try:
         out, err = child.communicate(timeout=120)
     finally:
@@ -1009,7 +997,7 @@ def _result(child: subprocess.Popen) -> list:
     return json.loads(out)
 
 
-def _reap(*children: subprocess.Popen) -> None:
+def _reap(*children: subprocess.Popen[bytes]) -> None:
     for child in children:
         child.kill()
         child.wait()
@@ -1054,9 +1042,6 @@ def test_two_writers_at_once(tmp_path: Path) -> None:
     got, stats = _warm(root)
     assert digest_of(got) == expected
     assert stats.summaries_loaded > 0
-
-
-# ── Through the runtime: the docs check, the base build and a reset ─────
 
 
 @pytest.fixture
@@ -1106,7 +1091,7 @@ def _stop(root: Path, base: str, *, store: bool = True) -> doc_impact.ImpactRepo
     return report
 
 
-def _impacts(report: doc_impact.ImpactReport) -> list[tuple]:
+def _impacts(report: doc_impact.ImpactReport) -> list[tuple[object, ...]]:
     return [(i.doc, i.cls, i.kind, i.text) for i in report.impacts] + [
         tuple(sorted(n.items())) for n in report.limitations
     ]
@@ -1202,9 +1187,6 @@ def test_the_runtime_builds_the_base_on_its_own_builder(checkout: Checkout, anal
 
 def _rels(root: Path) -> Iterator[str]:
     return (p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
-
-
-# ── Route rows from `capture --if-stale` ─────────────────────────────────
 
 
 @pytest.fixture

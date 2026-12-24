@@ -7,8 +7,10 @@ from __future__ import annotations
 import ast
 import textwrap
 from pathlib import Path
+from typing import Unpack
 
 import pytest
+from typing_extensions import TypedDict
 
 from stack_intel.backend_model import Def, External, Located, ModuleRef, Unknown, Value
 from stack_intel.module_changes import ImportCycles
@@ -16,7 +18,11 @@ from stack_intel.py_sources import PySources
 from stack_intel.py_values import ESCAPED_REASON, IMPORT_CYCLE_REASON, ValueEvaluator
 
 
-def evaluator(tmp_path: Path, files: dict[str, str], **kwargs) -> ValueEvaluator:
+class EvaluatorOptions(TypedDict, total=False, closed=True):
+    max_depth: int
+
+
+def evaluator(tmp_path: Path, files: dict[str, str], **kwargs: Unpack[EvaluatorOptions]) -> ValueEvaluator:
     for rel, source in files.items():
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -48,7 +54,8 @@ def reason(result: object) -> str:
     return result.reason
 
 
-def texts(locs) -> list[str]:
+def texts(locs: Unknown | tuple[Located, ...]) -> list[str]:
+    assert not isinstance(locs, Unknown)
     return [ast.unparse(loc.node) for loc in locs]
 
 
@@ -59,9 +66,6 @@ BASE = {
         def audit(): ...
         """,
 }
-
-
-# ── resolve_name / resolve_expr ──────────────────────────────────────────
 
 
 def test_names_resolve_through_imports_aliases_and_barrels(tmp_path: Path) -> None:
@@ -300,9 +304,6 @@ def test_a_type_alias_is_its_own_value_locally_and_across_imports(tmp_path: Path
     assert isinstance(ev.string(expr(ev, "pkg.main", "Inner")), Unknown)
 
 
-# ── string ───────────────────────────────────────────────────────────────
-
-
 def test_strings_from_constants_fstrings_and_concatenation(tmp_path: Path) -> None:
     ev = evaluator(
         tmp_path,
@@ -326,9 +327,6 @@ def test_strings_from_constants_fstrings_and_concatenation(tmp_path: Path) -> No
     assert reason(ev.string(expr(ev, "pkg.m", "COUNT"))) == "not a string"
     assert reason(ev.string(expr(ev, "pkg.m", "get_path()"))) == "not a string"
     assert reason(ev.string(expr(ev, "pkg.m", "UNDEFINED"))) == "unbound"
-
-
-# ── sequence / mapping ───────────────────────────────────────────────────
 
 
 def test_sequences_from_literals_names_concatenation_and_starred(tmp_path: Path) -> None:
@@ -395,9 +393,6 @@ def test_other_expressions_resolve_to_their_own_value(tmp_path: Path, source: st
     ev = evaluator(tmp_path, {**BASE})
     loc = expr(ev, "pkg.deps", source)
     assert ev.resolve_expr(loc) == [Value(loc)]
-
-
-# ── Values that may have changed ─────────────────────────────────────────
 
 
 def test_a_value_changed_in_place_has_no_value(tmp_path: Path) -> None:
@@ -651,7 +646,10 @@ FROM_A = "from pkg.a import PREFIX\nuse = PREFIX\n"
         ),
         (
             {
-                "a": 'from typing import TYPE_CHECKING\nPREFIX = "/one"\nif TYPE_CHECKING:\n    import pkg.b\nPREFIX = "/two"\n',
+                "a": (
+                    'from typing import TYPE_CHECKING\nPREFIX = "/one"\nif TYPE_CHECKING:\n    import pkg.b\n'
+                    'PREFIX = "/two"\n'
+                ),
                 "b": FROM_A,
             },
             "pkg.b",
@@ -818,7 +816,7 @@ def test_local_names_come_from_the_lookup_never_the_module(tmp_path: Path) -> No
     ev = evaluator(tmp_path, {**BASE, "pkg/m.py": "PATH = '/module'\nITEMS = ['/m']\n"})
     given = Located("pkg.m", ast.Constant("/local"), None)
 
-    def lookup(name: str):
+    def lookup(name: str) -> Unknown | tuple[Located, None] | None:
         if name == "PATH":
             return given, None
         if name == "unknown":

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Unpack, cast
 
 import pytest
 from mcp_fixtures import (
@@ -25,15 +25,15 @@ from mcp_fixtures import (
     routes_result,
     use,
 )
+from typing_extensions import TypedDict
 
 from stack_intel import doc_presenters, doc_queries, presenters, problems, queries
 from stack_intel.analysis_runtime import StatusSnapshot
+from stack_intel.doc_report import DocReport
 from stack_intel.protocol_match import ProtocolMatch
+from stack_intel.result_types import DiResult
 
 TOOLS_DOC = Path(__file__).resolve().parent.parent / "docs" / "tools.md"
-
-
-# ── Envelope ─────────────────────────────────────────────────────────────
 
 
 def test_envelope_stacks_banners_and_stamps_the_payload() -> None:
@@ -148,9 +148,6 @@ def test_incomplete_banner_groups_diagnostics_by_step() -> None:
     assert "read or parsed" not in text
 
 
-# ── Error bodies ─────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("code", "fields"),
     [
@@ -163,7 +160,7 @@ def test_incomplete_banner_groups_diagnostics_by_step() -> None:
         ("internal_error", {"tool": "di_deps"}),
     ],
 )
-def test_error_body_shape_per_code(code: str, fields: dict) -> None:
+def test_error_body_shape_per_code(code: str, fields: dict[str, object]) -> None:
     body = presenters.error_body(cast("Any", code), "what failed", **fields)
     assert body.text == "what failed"
     assert body.payload == {"schema_version": 3, "error": code, "message": "what failed", **fields}
@@ -191,13 +188,11 @@ def test_runtime_refusal_names_versions_and_what_still_works() -> None:
     assert "JSX usage, frontend symbols and status keep working" in body.text
 
 
-# ── DI ───────────────────────────────────────────────────────────────────
-
 GET_DB = "service_backend.core.database:get_db"
 PERM = "service_backend.core.auth:require_any_permission"
 
 
-def _di():
+def _di() -> DiResult:
     return di_result(
         [dep(GET_DB, line=83), dep(PERM, kind="factory_result", sub=[GET_DB], aliases=["_require_list_access"])],
         [
@@ -230,9 +225,9 @@ def test_dependency_listing_text_shows_kind_aliases_and_sub_deps() -> None:
     result = queries.di_deps(_di(), handler=None, path=None, method=None, match="exact", limit=None)
     text = presenters.di_deps(result).text
     assert (
-        "  require_any_permission (factory_result)  [backend/service_backend/deps.py:1]  [as _require_list_access]  -> get_db"
-        in text
-    )
+        "  require_any_permission (factory_result)  [backend/service_backend/deps.py:1]  [as "
+        "_require_list_access]  -> get_db"
+    ) in text
     assert "  get_db  [backend/service_backend/deps.py:83]  -> (leaf)" in text
 
 
@@ -251,9 +246,6 @@ def test_di_reverse_unknown_suggests_or_points_to_the_listing() -> None:
     assert unknown.payload["suggestions"] == []
     close = presenters.di_reverse(queries.di_reverse(_di(), "get_dbb", limit=None))
     assert "Did you mean get_db?" in close.text
-
-
-# ── Routes ───────────────────────────────────────────────────────────────
 
 
 def test_route_match_text_uses_def_and_call_lines() -> None:
@@ -306,9 +298,6 @@ def test_route_summary_text_splits_routes_calls_and_rows() -> None:
     assert "  Matched calls:   2" in text
     assert "  Match rows:      2" in text
     assert "  Coverage:        100.0%" in text
-
-
-# ── JSX and symbols ──────────────────────────────────────────────────────
 
 
 def test_jsx_text_shows_column_tag_kind_and_filters() -> None:
@@ -450,11 +439,22 @@ def test_symbol_text_reports_a_missing_frontend() -> None:
     assert "⚠ Frontend symbols missing: node not found on PATH" in presenters.symbol_resolution(result).text
 
 
-# ── Status ───────────────────────────────────────────────────────────────
+class SnapshotFields(TypedDict, total=False, closed=True):
+    repo: dict[str, Any] | None
+    diagnostics: list[dict[str, object]]
+    complete: bool | None
+    runtime_compatible: bool | None
+    python_running: str
+    toolchain: dict[str, object]
+    analyzers: dict[str, dict[str, Any]]
+    counts: dict[str, Any] | None
+    counts_errors: dict[str, dict[str, Any]]
+    counts_error: dict[str, object] | None
+    library_capture: dict[str, object] | None
 
 
-def _snapshot(**overrides) -> StatusSnapshot:
-    base = {
+def _snapshot(**overrides: Unpack[SnapshotFields]) -> StatusSnapshot:
+    base: dict[str, Any] = {
         "repo_root": "/repo",
         "tool_dir": "/repo/src/stack_intel",
         "git_sha": "abc",
@@ -541,7 +541,7 @@ def test_status_text_toolchain_lines() -> None:
 
 
 def test_status_text_lists_each_outstanding_helper_failure_with_what_it_breaks() -> None:
-    def crash(mode: str) -> dict:
+    def crash(mode: str) -> dict[str, str | None]:
         return {
             "code": "helper_failed",
             "message": f"helper.cjs: typescript helper ({mode} mode) failed at step 'exit': boom",
@@ -600,9 +600,6 @@ def test_status_counts_text_and_errors() -> None:
     assert "  Counts: not loaded: too old" in refused
 
 
-# ── docs/tools.md ────────────────────────────────────────────────────────
-
-
 def test_tools_doc_documents_every_registered_problem_kind() -> None:
     """Every diagnostic and limitation kind an analyzer may emit is explained in docs/tools.md."""
     text = TOOLS_DOC.read_text(encoding="utf-8")
@@ -617,9 +614,6 @@ def test_tools_doc_documents_every_error_code() -> None:
     assert [code for code in ERROR_FIELDS if f"`{code}`" not in text] == []
 
 
-# ── Fix text and frontend problems ───────────────────────────────────────
-
-
 def test_frontend_unavailable_does_not_repeat_a_fix_the_message_carries() -> None:
     body = presenters.frontend_unavailable(
         "frontend: root not found. Fix: check out frontend/", "frontend", "check out frontend/", "frontend_not_found"
@@ -631,7 +625,7 @@ def test_frontend_unavailable_does_not_repeat_a_fix_the_message_carries() -> Non
 def test_route_frontend_missing_body_lists_routes_without_an_orphan_heading() -> None:
     result = queries.RouteFrontendMissing(
         query=queries.RouteQuery(path="/v", handler=None, frontend_func=None, match="exact"),
-        backend=queries.Page([{"method": "GET", "path": "/v", "handler": "v", "file": "b.py", "line": 3}], 1, 0),
+        backend=queries.Page([backend_side("GET", "/v", "v", file="b.py", line=3)], 1, 0),
         frontend_problem="node not found (missing: node). Fix: install node",
     )
     body = presenters.route_match(result)
@@ -757,19 +751,16 @@ def test_route_summary_bounds_nothing_a_missing_backend_route_can_move() -> None
     ) in unmatched.text
 
 
-# ── Docs lookup ──────────────────────────────────────────────────────────
-
-
 @pytest.fixture
-def doc_report(tmp_path: Path):
+def doc_report(tmp_path: Path) -> DocReport:
     return doc_lookup_report(tmp_path / "repo")
 
 
-def _doc_refs(report, limit: int | None = None, **query: str) -> presenters.Body:
+def _doc_refs(report: DocReport, limit: int | None = None, **query: str) -> presenters.Body:
     return doc_presenters.doc_refs(doc_queries.doc_refs_lookup(report, limit=limit, **query))
 
 
-def test_doc_refs_route_text_names_the_live_route_then_each_mention(doc_report) -> None:
+def test_doc_refs_route_text_names_the_live_route_then_each_mention(doc_report: DocReport) -> None:
     body = _doc_refs(doc_report, route="POST /items/{x}/checkout")
     assert body.text.splitlines() == [
         f"Live route: POST /items/{{item_id}}/checkout  checkout()  [{DOC_LOOKUP_ROUTE_FILE}:1]",
@@ -782,7 +773,7 @@ def test_doc_refs_route_text_names_the_live_route_then_each_mention(doc_report) 
     assert (body.payload["definition_count"], body.payload["mention_count"], body.payload["omitted"]) == (1, 2, 0)
 
 
-def test_doc_refs_says_when_no_live_route_or_doc_matches(doc_report) -> None:
+def test_doc_refs_says_when_no_live_route_or_doc_matches(doc_report: DocReport) -> None:
     body = _doc_refs(doc_report, route="DELETE /nothing")
     assert body.text.splitlines() == [
         "No live route matches DELETE /nothing.",
@@ -792,7 +783,7 @@ def test_doc_refs_says_when_no_live_route_or_doc_matches(doc_report) -> None:
     assert (body.payload["definitions"], body.payload["mentions"]) == ([], [])
 
 
-def test_doc_refs_file_text_shows_status_details_and_ambiguity(doc_report) -> None:
+def test_doc_refs_file_text_shows_status_details_and_ambiguity(doc_report: DocReport) -> None:
     text = _doc_refs(doc_report, file=DOC_LOOKUP_ROUTE_FILE).text
     assert text.startswith(f"8 mention(s) of {DOC_LOOKUP_ROUTE_FILE} in 1 doc(s):\n")
     assert "  docs/a.md:5  route  GET /items/{id}/checkout  method_differs (served: POST)" in text
@@ -800,7 +791,7 @@ def test_doc_refs_file_text_shows_status_details_and_ambiguity(doc_report) -> No
     assert text.splitlines()[-1] == "  docs/a.md:7  symbol  checkout()  ok", "ok rows carry no detail"
 
 
-def test_doc_refs_symbol_text_lists_definitions_first(doc_report) -> None:
+def test_doc_refs_symbol_text_lists_definitions_first(doc_report: DocReport) -> None:
     lines = _doc_refs(doc_report, symbol="Holder.status").text.splitlines()
     assert lines[:3] == [
         "Definitions of Holder.status (1):",
@@ -811,7 +802,7 @@ def test_doc_refs_symbol_text_lists_definitions_first(doc_report) -> None:
     assert _doc_refs(doc_report, symbol="Nope").text.splitlines()[0] == "No definition of Nope in the symbol index."
 
 
-def test_doc_refs_symbol_text_notes_an_ambiguous_name(doc_report) -> None:
+def test_doc_refs_symbol_text_notes_an_ambiguous_name(doc_report: DocReport) -> None:
     lines = _doc_refs(doc_report, symbol="Holder").text.splitlines()
     note = (
         f"Ambiguous: Holder is defined in 2 places ({DOC_LOOKUP_ROUTE_FILE}, {DOC_LOOKUP_OTHER_FILE}), "
@@ -844,7 +835,7 @@ def test_the_ambiguity_note_names_five_owners_then_counts_the_rest() -> None:
     )
 
 
-def test_doc_refs_doc_text_has_links_references_and_inbound_blocks(doc_report) -> None:
+def test_doc_refs_doc_text_has_links_references_and_inbound_blocks(doc_report: DocReport) -> None:
     lines = _doc_refs(doc_report, limit=1, doc="docs/a.md").text.splitlines()
     assert lines[:4] == [
         "docs/a.md: checks links, paths, routes, symbols, commands",
@@ -864,7 +855,7 @@ def test_doc_refs_doc_text_has_links_references_and_inbound_blocks(doc_report) -
     assert missing.startswith("docs/nope.md is not a doc the check reads")
 
 
-def test_doc_refs_payload_keys_are_the_same_for_every_query_kind(doc_report) -> None:
+def test_doc_refs_payload_keys_are_the_same_for_every_query_kind(doc_report: DocReport) -> None:
     replies = [
         _doc_refs(doc_report, file=DOC_LOOKUP_ROUTE_FILE),
         _doc_refs(doc_report, route="/items/{id}/checkout"),
@@ -934,8 +925,6 @@ def test_the_doc_check_body_text_is_its_finding_lines_only(tmp_path: Path) -> No
     assert body.text.splitlines() == findings
     assert body.payload["finding_count"] == len(result.findings)
 
-
-# ── Library routes and dependencies ──────────────────────────────────────
 
 USERS_ME = {"dist": "fastapi-users", "version": "15.0.5", "file": "fastapi_users/router/users.py", "line": 46}
 MOUNTED_AT = "backend/app/main.py:170 · fastapi-users 15.0.5 fastapi_users/router/users.py:46"
@@ -1069,7 +1058,7 @@ def test_a_fastapi_security_leaf_shows_its_module_direct_or_its_binding_bound() 
 
 
 def test_status_text_names_the_library_capture_its_applied_counts_and_why_it_is_stale() -> None:
-    block = {
+    block: dict[str, object] = {
         "file": ".stack-intel/library-capture.json",
         "present": True,
         "app": "app.main:app",
@@ -1092,9 +1081,6 @@ def test_status_text_names_the_library_capture_its_applied_counts_and_why_it_is_
     payload = presenters.status(_snapshot(library_capture=block)).payload
     assert payload["library_capture"] == block
     assert "Library capture" not in presenters.status(_snapshot()).text
-
-
-# ── Partial configs ──────────────────────────────────────────────────────
 
 
 def test_not_configured_names_the_tool_the_tables_and_the_fix() -> None:
@@ -1136,7 +1122,7 @@ def test_status_names_the_cargo_workspace_go_modules_and_their_pins() -> None:
         "Go: 1 module, workspace go.work, go 1.27 (svc/go.mod)"
     ) in body.text.splitlines()
     assert body.payload["repo"] == block
-    unsettled = {
+    unsettled: dict[str, object] = {
         "cargo": {"root": "", "members": [], "reason": "Cargo.toml could not be read: x", "pins": []},
         "go": None,
     }
@@ -1192,7 +1178,7 @@ def test_status_text_says_what_is_not_configured() -> None:
         ),
     ],
 )
-def test_status_text_says_which_runtime_runs_the_helper_and_why(runtime: dict, shown: str) -> None:
+def test_status_text_says_which_runtime_runs_the_helper_and_why(runtime: dict[str, str], shown: str) -> None:
     """Bun from PATH is the fallback, so the line says node was not there; a
     ``node`` on PATH that is Bun was found as node.
     """

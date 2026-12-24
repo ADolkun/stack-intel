@@ -20,8 +20,6 @@ from stack_intel.problems import Problem, partition
 from stack_intel.result_types import library_text
 from stack_intel.symbol_row import SymbolRow
 
-# ── Results ──────────────────────────────────────────────────────────────
-
 
 @dataclass(frozen=True)
 class Reference:
@@ -257,9 +255,6 @@ def reference_message(ref: Reference) -> str:
     """``broken link: ./x.md (docs/x.md does not exist)`` and the like."""
     head = _MESSAGE_HEADS.get((ref.kind, ref.status), f"{ref.kind} {ref.status}")
     return f"{head}: {ref.text} ({ref.detail})" if ref.detail else f"{head}: {ref.text}"
-
-
-# ── Input rows ───────────────────────────────────────────────────────────
 
 
 def route_rows(rows: Iterable[Mapping[str, Any]]) -> tuple[RouteRow, ...]:

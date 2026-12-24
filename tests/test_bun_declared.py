@@ -85,8 +85,8 @@ def test_a_mise_config_declares_bun_under_tools(name: str) -> None:
         ('[tools]\nbun = "1.5.0"\n', ["1.5.0"]),
         ('[tools]\nbun = ["1.5", "1.4"]\n', ["1.5", "1.4"]),
         ('[tools]\nbun = { version = "latest" }\n', ["latest"]),
-        ('[tools]\nnode = "24"\n', []),
-        ("[tasks.lint]\nrun = 'x'\n", []),
+        ('[tools]\nnode = "24"\n', list[str]()),
+        ("[tasks.lint]\nrun = 'x'\n", list[str]()),
     ]:
         assert _read(name, text) == tuple(BunDeclaration(f"{name} tools.bun", spec) for spec in specs)
     assert isinstance(_read(name, "[tools"), Unreadable)

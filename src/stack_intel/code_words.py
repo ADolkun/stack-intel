@@ -757,7 +757,7 @@ RUST_READ = Fact("code_words.native_read.rust", NativeRead)
 GO_READ = Fact("code_words.native_read.go", NativeRead)
 
 
-def words_fact(rel: str) -> Fact:
+def words_fact(rel: str) -> Fact[CodeWords]:
     """The fact a Python or other non-native code file's words are kept under, by the reader that reads it."""
     if is_python_file(rel):
         return PYTHON_WORDS

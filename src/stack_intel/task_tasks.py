@@ -253,9 +253,6 @@ def ordered_tasks(rel: str, data: bytes) -> list[Target] | Unreadable:
     return [Target(task.name, task.description, task.internal) for task in found.tasks]
 
 
-# ── Projects ─────────────────────────────────────────────────────────────
-
-
 @dataclass
 class _Entry:
     file: str

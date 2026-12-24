@@ -397,9 +397,6 @@ def write(repo: Path, rel: str, text: str) -> None:
     (repo / rel).write_text(text, encoding="utf-8")
 
 
-# ── What is captured ─────────────────────────────────────────────────────
-
-
 def test_capture_writes_the_route_table_of_an_app_a_factory_builds_through_a_library(repo: Path) -> None:
     code, out, err = run_capture(repo)
     assert code == 0, err
@@ -688,7 +685,10 @@ def test_a_static_files_subclass_is_static_files_only_while_it_keeps_call_and_ge
     verdicts = route_verdicts(repo)
     assert verdicts["POST /plain/files/upload"] == (
         "not_checked",
-        "under /plain/files, where the app mounts an application that is not a FastAPI app, whose routes are not captured",
+        (
+            "under /plain/files, where the app mounts an application that is not a FastAPI app, whose routes are "
+            "not captured"
+        ),
     )
     assert verdicts["DELETE /plain/a.txt"][0] == "missing"
     assert verdicts["DELETE /plain/kept/a.txt"][0] == "missing"
@@ -1758,7 +1758,7 @@ def test_where_a_projects_entry_points_are_read_from(tmp_path: Path) -> None:
 
 def test_input_files_must_be_sorted_repository_paths() -> None:
     for files in (["b.py", "a.py"], ["/abs.py"], ["../up.py"]):
-        bad = {
+        bad: dict[str, object] = {
             **library_capture.empty("pkg.server:create_app()"),
             "app_routes": {"inputs": "x", "input_files": files, "redirect_slashes": True, "routes": [], "mounts": []},
         }
@@ -1784,7 +1784,7 @@ def test_a_file_outside_the_root_edited_while_the_app_is_imported_writes_nothing
 def test_a_module_added_while_the_app_is_imported_writes_nothing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real = runner.run_oracle
 
-    def editing(python: Path, arguments: Sequence[str], env: Mapping[str, str]) -> dict:
+    def editing(python: Path, arguments: Sequence[str], env: Mapping[str, str]) -> dict[str, object]:
         write(repo, "backend/pkg/late.py", "")
         return real(python, arguments, env)
 
@@ -1830,9 +1830,6 @@ def test_a_python_of_another_version_than_the_configured_one_is_refused(repo: Pa
     assert not (repo / CAPTURE_FILE).exists()
 
 
-# ── Route references against a fresh table ───────────────────────────────
-
-
 def test_route_mentions_resolve_against_the_captured_table(repo: Path) -> None:
     capture_and_commit(repo)
     verdicts = route_verdicts(repo)
@@ -1856,7 +1853,7 @@ def test_without_capture_the_route_mentions_are_not_checked(repo: Path) -> None:
     assert all("there is no route capture" in (detail or "") for _, detail in verdicts.values())
 
 
-def capture_limitation(repo: Path) -> dict[str, Any]:
+def capture_limitation(repo: Path) -> Mapping[str, Any]:
     report = AnalysisRuntime(repo, ConfigFile.locate(repo), []).get_doc_report().report
     [limitation] = [lim for lim in report.route_limitations if lim["kind"] == "routes_capture_stale"]
     return limitation
@@ -1878,9 +1875,6 @@ def test_the_docs_tool_gives_a_missing_table_its_fix(repo: Path, monkeypatch: py
     payload = json.loads(mcp_server.doc_refs(route="GET /api/items", output_format="json"))
     [limitation] = [lim for lim in payload["analysis_limitations"] if lim["kind"] == "routes_capture_stale"]
     assert limitation["fix"] == f"run stack-intel capture and commit {CAPTURE_FILE}"
-
-
-# ── Staleness: no route finding from a stale table ──────────────────────
 
 
 def assert_stale(repo: Path, because: str = "") -> None:
@@ -2075,8 +2069,6 @@ def test_a_job_without_the_capture_interpreter_says_why_the_table_is_not_fresh(r
         )
     }
 
-
-# ── The lock ─────────────────────────────────────────────────────────────
 
 LOCK = "backend/uv.lock"
 # What every capture of the fixture app counts besides the interpreter's own packages.
@@ -2356,7 +2348,10 @@ def test_a_table_of_schema_6_says_the_schema_changed_until_captured_again(repo: 
     (repo / CAPTURE_FILE).write_text(json.dumps(data), encoding="utf-8")
     assert_stale(
         repo,
-        because=f"(since .stack-intel/library-capture.json was written: the table's schema changed (6 -> {app_routes.SCHEMA}))",
+        because=(
+            "(since .stack-intel/library-capture.json was written: the table's schema changed (6 -> "
+            f"{app_routes.SCHEMA}))"
+        ),
     )
     capture_and_commit(repo)
     assert is_fresh(repo)
@@ -2520,7 +2515,7 @@ def test_the_lock_is_parsed_once_per_blob(repo: Path, monkeypatch: pytest.Monkey
     assert app_routes.load(repo, backend, tree).stale is None
     parse = toolchain_pins.lock_packages
 
-    def refused(data: bytes, where: str) -> dict[str, list[dict]]:
+    def refused(data: bytes, where: str) -> dict[str, list[dict[str, object]]]:
         raise AssertionError("parsed again")
 
     monkeypatch.setattr(toolchain_pins, "lock_packages", refused)
@@ -2864,9 +2859,6 @@ def test_doc_check_exits_0_with_a_stale_table(repo: Path) -> None:
     assert code == 0, out + err
 
 
-# ── Route tools ──────────────────────────────────────────────────────────
-
-
 def doc_impact_notes(repo: Path) -> dict[str, str]:
     code, out, err = run_cli("doc-impact", "--repo-root", str(repo), "--json")
     assert code == 0, err
@@ -2914,7 +2906,7 @@ def test_verify_names_the_checks_a_captured_app_skips_and_why(repo: Path) -> Non
 
 
 @pytest.fixture
-def frontend_repo(repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain) -> Path:
+def frontend_repo(repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain) -> Path:
     from stack_intel import ts_bridge
 
     monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(typescript_toolchain.typescript_dir))
@@ -3005,11 +2997,8 @@ def test_the_dependency_tools_say_dependencies_are_not_analysed(repo: Path, monk
     assert "route tools use the captured table" in payload["message"]
 
 
-# ── The file format ──────────────────────────────────────────────────────
-
-
 def capture_with(route: dict[str, Any]) -> dict[str, Any]:
-    table = {"inputs": "x", "redirect_slashes": True, "mounts": [], "routes": [route]}
+    table: dict[str, object] = {"inputs": "x", "redirect_slashes": True, "mounts": [], "routes": [route]}
     return {**library_capture.empty("pkg.server:create_app()"), "app_routes": table}
 
 

@@ -132,7 +132,9 @@ _CONDITIONS_KEPT = 2
 
 
 def _conditions(data: Mapping[str, Any]) -> limitation_sites.Conditions:
-    """The branches ``data``'s conditional routes and mount limitations sit under, read from the source once per analysis."""
+    """The branches ``data``'s conditional routes and mount limitations sit under, read from the source once per
+    analysis.
+    """
     found = _conditions_of.get(id(data))
     if found is None:
         found = (data, limitation_sites.read_conditions(current_runtime().repo_root, queries.condition_places(data)))
@@ -140,9 +142,6 @@ def _conditions(data: Mapping[str, Any]) -> limitation_sites.Conditions:
         while len(_conditions_of) > _CONDITIONS_KEPT:
             del _conditions_of[next(iter(_conditions_of))]
     return found[1]
-
-
-# ── Responses, failures and argument validation ──────────────────────────
 
 
 class ErrorText(str):
@@ -153,7 +152,9 @@ class ErrorText(str):
     __slots__ = ()
 
 
-def respond(body: presenters.Body, output_format: str, analysis: Any = None, *, banners: bool = True) -> str:
+def respond(
+    body: presenters.Body, output_format: str, analysis: Mapping[str, Any] | None = None, *, banners: bool = True
+) -> str:
     rt = current_runtime()
     code = rt.code_state()
     text = presenters.envelope(
@@ -212,14 +213,14 @@ def _check_name(argument: str, value: str | None, *, required: bool = False) -> 
 
 
 def _check_choice(
-    argument: str, value: Any, allowed: tuple[str, ...], *, optional: bool = False
+    argument: str, value: object, allowed: tuple[str, ...], *, optional: bool = False
 ) -> presenters.Body | None:
     if (optional and value is None) or value in allowed:
         return None
     return presenters.invalid_argument(argument, value, allowed, "not an accepted value")
 
 
-def _check_limit(limit: Any) -> presenters.Body | None:
+def _check_limit(limit: object) -> presenters.Body | None:
     if limit is None or (isinstance(limit, int) and not isinstance(limit, bool) and limit >= 0):
         return None
     return presenters.invalid_argument("limit", limit, (), "must be an integer >= 0, or null for every row")

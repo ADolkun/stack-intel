@@ -53,6 +53,8 @@ _UNPARSE_ERRORS: tuple[type[BaseException], ...] = (RecursionError, ValueError, 
 # A binding inside a conditional block reaches a use only "maybe", unless the
 # use sits in that same block.
 _Block = tuple[int, str]
+# Where a binding sits: statement index, end position, enclosing blocks, and which of them may be skipped.
+_At = tuple[int, tuple[int, int], tuple[_Block, ...], tuple[bool, ...]]
 
 _TYPING_MODULES = frozenset({"typing", "typing_extensions"})
 # Methods that change a list, dict or set in place.
@@ -78,9 +80,6 @@ MUTATING_METHODS = frozenset(
         "__delitem__",
     }
 )
-
-
-# ── Static truth ─────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -445,9 +444,6 @@ def source_text(mod: PyModule, node: ast.AST, limit: int = 200) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-# ── Module scope ─────────────────────────────────────────────────────────
-
-
 class ParsedModule(Protocol):
     @property
     def tree(self) -> ast.Module: ...
@@ -577,8 +573,6 @@ class ModuleScope:
         }
         self.star_imports: tuple[Binding, ...] = tuple(b.binding for b in self._stars)
 
-    # ── Collection ───────────────────────────────────────────────────────
-
     def _collect(self) -> None:
         todo: list[tuple[list[ast.stmt], int | None, tuple[_Block, ...], tuple[bool, ...], _ExecStmt | None]] = [
             (self.module.tree.body, None, (), (), None)
@@ -629,7 +623,9 @@ class ModuleScope:
         else:
             self._by_name.setdefault(name, []).append(bound)
 
-    def _bind_target(self, target: ast.expr, value: ast.expr | None, kind: BindingKind, stmt: ast.stmt, *ctx) -> None:
+    def _bind_target(
+        self, target: ast.expr, value: ast.expr | None, kind: BindingKind, stmt: ast.stmt, *ctx: *_At
+    ) -> None:
         if isinstance(target, ast.Name):
             self._add(target.id, kind, stmt, value, *ctx)
         elif isinstance(target, (ast.Tuple, ast.List)):
@@ -665,7 +661,7 @@ class ModuleScope:
         else:
             self._bind_block_names(stmt, ctx)
 
-    def _bind_assignment(self, stmt: ast.Assign | ast.AnnAssign | ast.AugAssign, ctx: tuple) -> None:
+    def _bind_assignment(self, stmt: ast.Assign | ast.AnnAssign | ast.AugAssign, ctx: _At) -> None:
         if isinstance(stmt, ast.Assign):
             for target in stmt.targets:
                 self._bind_target(target, stmt.value, "assign", stmt, *ctx)
@@ -675,7 +671,7 @@ class ModuleScope:
         else:
             self._bind_target(stmt.target, None, "augmented_assign", stmt, *ctx)
 
-    def _bind_import(self, stmt: ast.Import | ast.ImportFrom, ctx: tuple) -> None:
+    def _bind_import(self, stmt: ast.Import | ast.ImportFrom, ctx: _At) -> None:
         if isinstance(stmt, ast.Import):
             for alias in stmt.names:
                 if alias.asname:
@@ -699,7 +695,7 @@ class ModuleScope:
                     imported_name=alias.name,
                 )
 
-    def _bind_block_names(self, stmt: ast.stmt, ctx: tuple) -> None:
+    def _bind_block_names(self, stmt: ast.stmt, ctx: _At) -> None:
         """Names a compound statement binds itself: a loop target, ``with ... as``,
         an ``except ... as`` name, a ``match`` capture.
         """
@@ -721,15 +717,21 @@ class ModuleScope:
                 for capture in _match_captures(case.pattern):
                     self._add(capture[0], "match", capture[1], None, index, _end(case.pattern), cblocks, (*cond, True))
 
-    def _bind_loop_target(self, target: ast.expr, stmt: ast.stmt, index, _end_pos, blocks, cond) -> None:
+    def _bind_loop_target(
+        self,
+        target: ast.expr,
+        stmt: ast.stmt,
+        index: int,
+        _end_pos: tuple[int, int],
+        blocks: tuple[_Block, ...],
+        cond: tuple[bool, ...],
+    ) -> None:
         # The target is bound before the body runs, so uses in the body see it.
         names: list[ast.Name] = []
         _target_names(target, names)
         start = (stmt.lineno, stmt.col_offset)
         for name in names:
             self._add(name.id, "for", stmt, None, index, start, blocks, cond, always_maybe=True)
-
-    # ── Queries ──────────────────────────────────────────────────────────
 
     def resolve_import(self, level: int, target: str | None) -> str | None:
         """Absolute module that ``from <level dots><target> import ...`` here reads."""
@@ -1019,8 +1021,6 @@ class ModuleScope:
                 found.sort(key=lambda load: (load.name.lineno, load.name.col_offset))
             self._loads = loads
         return self._loads
-
-    # ── Changes in place ─────────────────────────────────────────────────
 
     def mutated(self, name: str, at: int | None, node: ast.AST | None = None) -> bool:
         """Whether the value of module name ``name`` may have been changed in place
@@ -1378,9 +1378,6 @@ def _in_try(exec_stmt: _ExecStmt) -> bool:
     return False
 
 
-# ── Changes in place ─────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class _Mutations:
     at_import: Mapping[str, list[tuple[int, int]]]  # name -> sorted positions of import-time changes
@@ -1603,9 +1600,6 @@ def _function_parts(
     return [*((child, shadowed, deferred) for child in outer), *((child, inner, True) for child in body)]
 
 
-# ── Sources ──────────────────────────────────────────────────────────────
-
-
 class SharedModules(Protocol):
     """Modules kept by content across loads (``router_facts.ModuleCache``)."""
 
@@ -1813,8 +1807,6 @@ class PySources:
         # very bytes parsed is kept to compare the next time.
         return _CacheEntry(stamp=file.stamp, content_hash=digest if racy else None, module=module)
 
-    # ── Lookups ──────────────────────────────────────────────────────────
-
     def module(self, name: str) -> PyModule | None:
         return self.modules.get(name)
 
@@ -1900,8 +1892,6 @@ class PySources:
 
             self._elsewhere = ChangesElsewhere(self)
         return self._elsewhere
-
-    # ── ModuleHost ───────────────────────────────────────────────────────
 
     def own_file(self, module: str) -> _ModuleFile | None:
         return self._module_files().get(module)

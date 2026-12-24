@@ -6,6 +6,7 @@ import random
 import re
 import textwrap
 import time
+from collections.abc import Callable
 
 import pytest
 
@@ -19,6 +20,7 @@ from stack_intel.code_words import (
     MAX_DOTTED_PARTS,
     PLAIN_WORDS,
     BoundModule,
+    CodeWords,
     TopLevel,
     bound_by_module,
     code_words,
@@ -34,7 +36,7 @@ from stack_intel.code_words import (
 )
 
 
-def py(source: str):
+def py(source: str) -> CodeWords:
     words, problems = python_words("backend/m.py", textwrap.dedent(source).lstrip("\n"))
     assert problems == []
     return words
@@ -337,7 +339,7 @@ def test_dotted_texts_are_what_the_plain_patterns_find() -> None:
     ],
     ids=["plain", "python-string", "rust"],
 )
-def test_a_long_run_of_word_characters_is_read_in_linear_time(rel: str, make) -> None:
+def test_a_long_run_of_word_characters_is_read_in_linear_time(rel: str, make: Callable[[int], str]) -> None:
     import scaling_check
 
     scaling_check.assert_scales_linearly(make, lambda text: code_words(rel, text), 5000)

@@ -92,9 +92,6 @@ def gap(kind: str = "unresolved_include", line: int = 150) -> dict[str, Any]:
     return {"kind": kind, "file": "backend/app/main.py", "line": line, "message": "m"}
 
 
-# ── Routes the analysis lacks ────────────────────────────────────────────
-
-
 def test_a_route_from_installed_code_is_explained_by_a_limitation_that_can_hide_routes() -> None:
     runtime_rows = [
         runtime_route(),
@@ -141,8 +138,6 @@ def test_an_extra_route_a_changed_handler_and_a_moved_def_are_never_explained() 
         ("route_extra", None),
     ]
 
-
-# ── Dependencies the analysis cannot see into ────────────────────────────
 
 LIB_USER = "extlib.auth:Authenticator.current_user"
 USER = "app.core.auth:current_active_user"
@@ -326,9 +321,6 @@ def test_route_level_dependencies_pair_by_position() -> None:
     assert classified(runtime_rows, longer)[0] == ("route_deps_mismatch", None)
 
 
-# ── Report ───────────────────────────────────────────────────────────────
-
-
 def sample() -> list[runtime_check.Classified]:
     def item(cls: str, text: str, reason: str | None) -> runtime_check.Classified:
         return runtime_check.Classified(fastapi_oracle.Difference(cls, ("GET", "/x", 0), text), reason)
@@ -417,9 +409,6 @@ def test_the_oracle_calls_an_app_factory(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.syspath_prepend(str(tmp_path))
     assert fastapi_oracle.load_app("factory_mod:make()") == "app"
     assert fastapi_oracle.load_app("factory_mod:thing") == "plain"
-
-
-# ── A real checkout and a real FastAPI import ────────────────────────────
 
 
 @pytest.fixture

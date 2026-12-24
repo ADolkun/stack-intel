@@ -17,8 +17,8 @@ from __future__ import annotations
 import argparse
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, cast
 
 from stack_intel import code_paths, problems, queries
 from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed, NotAnalysed
@@ -44,8 +44,8 @@ def milliseconds(started: float) -> str:
     return f"{round((time.perf_counter() - started) * 1000)} ms"
 
 
-def problem_kinds(rows: Any) -> str:
-    return by_kind(Counter(row["kind"] for row in rows))
+def problem_kinds(rows: Iterable[Mapping[str, object]]) -> str:
+    return by_kind(Counter(cast("str", row["kind"]) for row in rows))
 
 
 def calls_by_kind(frontend_calls: Sequence[Mapping[str, Any]]) -> Counter[str]:
@@ -163,8 +163,8 @@ def frontend_facts_section(runtime: AnalysisRuntime) -> Rows:
     elapsed = milliseconds(started)
     elements = [rel for rel, f in by_rel.items() for _ in f.elements]
     tests = sum(1 for rel in elements if code_paths.is_test_path(rel))
-    decls = Counter(d.kind for f in by_rel.values() for d in f.decls)
-    failed = Counter(f.status for f in by_rel.values() if f.status != "ok")
+    decls: Counter[str] = Counter(d.kind for f in by_rel.values() for d in f.decls)
+    failed: Counter[str] = Counter(f.status for f in by_rel.values() if f.status != "ok")
     return [
         ("Frontend files", len(files)),
         ("JSX elements", f"{len(elements)} ({len(elements) - tests} non-test, {tests} test)"),

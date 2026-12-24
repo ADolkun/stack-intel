@@ -159,7 +159,9 @@ def test_a_doc_attribute_whose_text_is_not_a_plain_string_is_flagged() -> None:
     assert not _read("[doc]\na:\n").unread_docs
 
 
-def _project(files: Mapping[str, str], *, untracked: frozenset[str] = frozenset(), dirs: frozenset[str] = frozenset()):
+def _project(
+    files: Mapping[str, str], *, untracked: frozenset[str] = frozenset(), dirs: frozenset[str] = frozenset()
+) -> JustProject:
     texts = {rel: textwrap.dedent(text).encode() for rel, text in files.items()}
     tracked = frozenset(texts) - untracked
     parents = {rel.rsplit("/", 1)[0] for rel in texts if "/" in rel}

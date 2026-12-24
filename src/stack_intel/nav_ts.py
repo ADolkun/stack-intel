@@ -82,7 +82,10 @@ def fix_index(leaf: str, *, kept: bool) -> str:
     )
 
 
-FIX_UNSUPPORTED = f'run "stack-intel setup": the helper is tested with the TypeScript it installs ({ts_bridge.TS_DIR_ENV} overrides it)'
+FIX_UNSUPPORTED = (
+    f'run "stack-intel setup": the helper is tested with the TypeScript it installs ({ts_bridge.TS_DIR_ENV} '
+    "overrides it)"
+)
 
 FLAG_ATTRIBUTE, FLAG_IMPORT, FLAG_CALL, FLAG_LISTED = 1, 2, 4, 8
 LINES_PER_CHECK = 4096
@@ -134,9 +137,6 @@ _RESIDUAL_ORDER: tuple[tuple[nav.ResidualStatus, nav.Reason], ...] = (
     ("not_checked", "engine_error"),
     ("not_checked", "too_common"),
 )
-
-
-# ── Scan ─────────────────────────────────────────────────────────────────
 
 
 @dataclass
@@ -313,9 +313,6 @@ def scan(root: Path, files: Collection[str], leaf: str, expired: Callable[[], bo
     return found
 
 
-# ── The helper ───────────────────────────────────────────────────────────
-
-
 def config_files(root: Path, frontend_root: str, tsconfig: str | None, visible: Collection[str]) -> list[str]:
     """The configured tsconfig and the ``tsconfig*.json`` files git lists beside it, repository-relative;
     none without a tsconfig.
@@ -448,7 +445,9 @@ def _rows(found: Mapping[str, Any], key: str) -> Iterator[tuple[Position, str, i
 class _Reply:
     """The helper's answer over a repository, as sites of ``nav``."""
 
-    def __init__(self, root: Path, leaf: str, response: Mapping[str, Any], scanned: _Scan, visible: Collection[str]):
+    def __init__(
+        self, root: Path, leaf: str, response: Mapping[str, Any], scanned: _Scan, visible: Collection[str]
+    ) -> None:
         self.root = root
         self.leaf = leaf
         self.response = response
@@ -496,9 +495,6 @@ def _fallback(
     for site in extra:
         sites.setdefault((site.file, site.line, site.column), site)
     return tuple(sites[key] for key in sorted(sites)), left_out
-
-
-# ── One call ─────────────────────────────────────────────────────────────
 
 
 @dataclass
@@ -626,7 +622,7 @@ def navigate(
     owner, leaf = nav.split_name(name)
     label = engine_label(toolchain)
 
-    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:
+    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:  # noqa: ANN401 - NavAnswer's own fields
         return nav.NavAnswer(name=name, view=view, status=status, **fields)
 
     def failed(
@@ -717,7 +713,7 @@ def _conclude(
     deadline_s = deadline.seconds
     leaf = started.leaf
 
-    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:
+    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:  # noqa: ANN401 - NavAnswer's own fields
         return nav.NavAnswer(name=name, view=view, status=status, **fields)
 
     def failed(

@@ -45,6 +45,7 @@ from stack_intel import (
 from stack_intel import server as mcp_server
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile
+from stack_intel.problems import Problem
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the helper's process tests use POSIX process groups")
 
@@ -376,12 +377,17 @@ def direct(root: Path, toolchain: ts_bridge.Toolchain, name: str = "target", **a
     return nav_ts.navigate(root, name, [TARGET], [], visible, **arguments)
 
 
-def tamper(monkeypatch: pytest.MonkeyPatch, change: Callable[[dict], dict] = lambda response: response) -> list[dict]:
+def tamper(
+    monkeypatch: pytest.MonkeyPatch,
+    change: Callable[[dict[str, object]], dict[str, object]] = lambda response: response,
+) -> list[dict[str, Any]]:
     """Put ``change`` between the helper's ``nav`` answer and its reader. Returns the requests made."""
     real = ts_bridge.run_helper
-    requests: list[dict] = []
+    requests: list[dict[str, object]] = []
 
-    def run(toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict, **arguments: Any) -> dict:
+    def run(
+        toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, request: dict[str, object], **arguments: Any
+    ) -> dict[str, object]:
         if mode != "nav":
             return real(toolchain, mode, request, **arguments)
         requests.append({**request, "timeout_s": arguments["timeout_s"]})
@@ -457,8 +463,6 @@ def children() -> list[int]:
     listed = subprocess.run(["pgrep", "-P", str(os.getpid())], capture_output=True, text=True).stdout.split()
     return sorted(int(pid) for pid in listed)
 
-
-# ── What is proven, case by case ─────────────────────────────────────────
 
 LIST_PROVEN = [
     ("web/src/legacy.js", 9, 12),  # a JavaScript file the project allows
@@ -865,9 +869,6 @@ def test_a_name_python_and_typescript_both_define_is_ambiguous_until_a_side_is_n
     assert ask("target", file_hint="tool.py").engine.startswith("ty ")
 
 
-# ── Files ────────────────────────────────────────────────────────────────
-
-
 def test_a_file_with_a_syntax_error_unreadable_bytes_or_behind_a_link_is_not_checked(
     fresh: Callable[..., Path],
 ) -> None:
@@ -995,8 +996,6 @@ def test_an_edit_on_disk_changes_the_next_answer(fresh: Callable[..., Path]) -> 
     (root / "src" / "use.ts").write_text("export {};\n", encoding="utf-8")
     assert lines(ask("target").sites) == {("src/more.ts", 1), ("src/more.ts", 2), ("src/more.ts", 3)}
 
-
-# ── Positions ────────────────────────────────────────────────────────────
 
 SEPARATED = "/* a\u2028b */ const s = `\u2028`; target();\n"
 ASTRAL = "const s = '\U0001f600'; /* \U0001d4b3 */ target();\n"
@@ -1128,8 +1127,11 @@ def test_a_site_the_projects_disagree_about_is_not_proven(fresh: Callable[..., P
     files = {
         "tsconfig.json": f'{{ "compilerOptions": {{ {options}, "paths": {{ "@/*": {paths["tsconfig.json"]} }} }}, '
         '"include": ["src"] }\n',
-        "tsconfig.test.json": f'{{ "compilerOptions": {{ {options}, "paths": {{ "@/*": {paths["tsconfig.test.json"]} }} }}, '
-        '"include": ["src", "extra"] }\n',
+        "tsconfig.test.json": (
+            f'{{ "compilerOptions": {{ {options}, "paths": {{ "@/*": '
+            f"{paths['tsconfig.test.json']} }} }}, "
+            '"include": ["src", "extra"] }\n'
+        ),
         "shim/def.ts": "export function target(): void {}\n",
         "extra/a.ts": "export const a = 1;\n",
         "extra/b.ts": "export const b = 2;\n",
@@ -1150,9 +1152,6 @@ def test_a_site_the_projects_disagree_about_is_not_proven(fresh: Callable[..., P
     assert not complete(answer)
 
 
-# ── The helper's answer is checked ───────────────────────────────────────
-
-
 def assert_not_proven(answer: nav.NavAnswer, cause: str, spelled: int = LIST_WORDS) -> str:
     """The failure answer: nothing proven, every whole word listed. Returns its text."""
     assert (answer.status, answer.cause) == ("not_proven", cause), answer.detail
@@ -1170,7 +1169,7 @@ def assert_not_proven(answer: nav.NavAnswer, cause: str, spelled: int = LIST_WOR
     return text
 
 
-def rows(response: dict, rel: str) -> dict:
+def rows(response: dict[str, Any], rel: str) -> dict[str, Any]:
     (entry,) = (found for path, found in response["files"].items() if path.endswith("/" + rel))
     return entry
 
@@ -1179,7 +1178,7 @@ def rows(response: dict, rel: str) -> dict:
 def test_a_site_where_the_name_is_not_written_fails_the_answer(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    def phantom(response: dict) -> dict:
+    def phantom(response: dict[str, object]) -> dict[str, object]:
         rows(response, "web/src/lib/uses.ts")[kind].append([1, 1, "proven", -1, 8, 0])
         return response
 
@@ -1196,7 +1195,7 @@ def test_a_site_the_helper_leaves_out_fails_the_answer(
 ) -> None:
     """The words of each file are counted here as well: an identifier the helper drops is missed."""
 
-    def dropped(response: dict) -> dict:
+    def dropped(response: dict[str, object]) -> dict[str, object]:
         names = rows(response, "web/src/lib/uses.ts")["names"]
         names[:] = [row for row in names if row[:2] != [20, 7]]
         return response
@@ -1216,7 +1215,7 @@ def test_a_site_the_helper_leaves_out_fails_the_answer(
 def test_a_reference_of_the_compiler_where_no_name_was_scanned_fails_the_answer(
     ask: Callable[..., nav.NavAnswer], repo: Path, monkeypatch: pytest.MonkeyPatch, site: tuple[str, int, int]
 ) -> None:
-    def elsewhere(response: dict) -> dict:
+    def elsewhere(response: dict[str, Any]) -> dict[str, object]:
         response["engine"].append([str(repo / site[0]), site[1], site[2], "list", True])
         return response
 
@@ -1228,11 +1227,11 @@ def test_a_reference_of_the_compiler_where_no_name_was_scanned_fails_the_answer(
     assert "1 of its references are where the helper named no site" in answer.detail
 
 
-def in_uses(key: str, value: object) -> Callable[[dict], dict]:
+def in_uses(key: str, value: object) -> Callable[[dict[str, object]], dict[str, object]]:
     return lambda r: rows(r, "web/src/lib/uses.ts").__setitem__(key, value) or r
 
 
-MALFORMED: dict[str, Callable[[dict], dict]] = {
+MALFORMED: dict[str, Callable[[dict[str, Any]], dict[str, object]]] = {
     "status": lambda r: {**r, "status": 7},
     "typescript": lambda r: {**r, "typescript": ["7"]},
     "files": lambda r: {**r, "files": None},
@@ -1263,7 +1262,9 @@ MALFORMED: dict[str, Callable[[dict], dict]] = {
 
 @pytest.mark.parametrize("change", MALFORMED.values(), ids=MALFORMED.keys())
 def test_valid_json_of_another_shape_is_a_failed_engine(
-    ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch, change: Callable[[dict], dict]
+    ask: Callable[..., nav.NavAnswer],
+    monkeypatch: pytest.MonkeyPatch,
+    change: Callable[[dict[str, object]], dict[str, object]],
 ) -> None:
     tamper(monkeypatch, change)
     answer = ask("accounts.list")
@@ -1284,7 +1285,10 @@ def test_valid_json_of_another_shape_is_a_failed_engine(
     ids=["unknown-status", "definition-unproven"],
 )
 def test_an_answer_that_is_not_an_answer_proves_nothing(
-    ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch, change: Callable[[dict], dict], said: str
+    ask: Callable[..., nav.NavAnswer],
+    monkeypatch: pytest.MonkeyPatch,
+    change: Callable[[dict[str, object]], dict[str, object]],
+    said: str,
 ) -> None:
     tamper(monkeypatch, change)
     answer = ask("accounts.list")
@@ -1293,9 +1297,6 @@ def test_an_answer_that_is_not_an_answer_proves_nothing(
     assert said in answer.detail
     assert answer.sites == ()
     assert answer.identifier_sites == LIST_WORDS
-
-
-# ── Definitions the checker merges, and projects that disagree ───────────
 
 
 def test_an_import_merged_with_a_declaration_of_the_file_is_both(fresh: Callable[..., Path]) -> None:
@@ -1341,7 +1342,9 @@ SCRIPTS = {
     "src/page-a.js": "function init() { return 'a'; }\ninit();\n",
     "src/page-b.js": "function init() { return 'b'; }\ninit();\nvar shared = 1;\n",
     "src/page-c.js": "var shared = 2;\nshared;\n",
-    "src/loops.js": "export function loops() {\n  for (var i = 0; i < 1; i++) {}\n  for (var i = 0; i < 2; i++) {}\n}\n",
+    "src/loops.js": (
+        "export function loops() {\n  for (var i = 0; i < 1; i++) {}\n  for (var i = 0; i < 2; i++) {}\n}\n"
+    ),
 }
 
 
@@ -1446,7 +1449,9 @@ def test_a_script_declaration_no_other_script_repeats_is_proven(fresh: Callable[
     """A `const` in a block or a function, and a module's own top-level `const`, are no globals."""
     files = {
         "src/page-a.js": "const init = () => 1;\ninit();\n",
-        "src/page-b.js": "init();\nfunction other() { const init = 2; return init; }\nif (other()) { const init = 3; }\n",
+        "src/page-b.js": (
+            "init();\nfunction other() { const init = 2; return init; }\nif (other()) { const init = 3; }\n"
+        ),
         "src/mod.js": "export const init = 3;\ninit;\n",
     }
     ask = asker(fresh(files))
@@ -1627,9 +1632,6 @@ def test_a_project_that_does_not_hold_the_definition_is_asked_too(
     assert "not proven: 3 sites the tsconfig projects that hold the file do not agree on:" in text
 
 
-# ── Words and identifiers ────────────────────────────────────────────────
-
-
 def test_a_character_the_compiler_reads_as_space_ends_the_name(fresh: Callable[..., Path]) -> None:
     """A no-break space, an ideographic space and U+FEFF are ECMAScript white space, and no ASCII punctuation."""
     used = IMPORT + "target\u00a0();\nconst c = target\u3000();\nconst d = target\ufeff();\nexport { c, d };\n"
@@ -1658,7 +1660,7 @@ def test_a_character_in_no_identifier_ends_the_name_whatever_the_compiler_makes_
     used = IMPORT + "target\u200b();\nconst c = target\u0085();\nconst d = target\u200b();\nexport { c, d };\n"
     root = fresh({"src/zw.ts": used})
     server = runtime_of(root)
-    problems: list = []
+    problems: list[Problem] = []
     files = code_paths.iter_source_files(root, code_paths.TS_SUFFIXES, root, problems)
     facts = server.facts_cache().facts_for(files)["src/zw.ts"]
     assert problems == []
@@ -1719,8 +1721,6 @@ def test_an_identifier_the_word_rule_does_not_read_fails_the_answer(
     assert "names a site at src/zw.ts:2:1 where `target` is not written" in answer.detail
 
 
-# ── Other names ──────────────────────────────────────────────────────────
-
 SCHEMA = {
     "src/schema.ts": "export const User = { parse(x: unknown): { id: string } { return x as { id: string }; } };\n"
     "export type User = { id: string };\n",
@@ -1780,7 +1780,10 @@ def test_a_site_under_another_name_that_is_not_proven_is_listed(fresh: Callable[
     ids=["dropped", "elsewhere", "twice", "unknown-name"],
 )
 def test_the_words_of_another_name_are_counted_too(
-    fresh: Callable[..., Path], monkeypatch: pytest.MonkeyPatch, change: Callable[[dict], object], said: str
+    fresh: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    change: Callable[[dict[str, object]], object],
+    said: str,
 ) -> None:
     root = fresh(SCHEMA)
     tamper(monkeypatch, lambda response: (change(rows(response, "src/schema-use.ts")) and response) or response)
@@ -1795,7 +1798,7 @@ def test_a_reference_under_a_name_the_helper_gave_no_site_for_fails_the_answer(
 ) -> None:
     root = fresh(SCHEMA)
 
-    def listed(response: dict) -> dict:
+    def listed(response: dict[str, Any]) -> dict[str, object]:
         response["engine"].append([str(root / "src/unrelated.ts"), 2, 1, "S", True])
         return response
 
@@ -1804,8 +1807,6 @@ def test_a_reference_under_a_name_the_helper_gave_no_site_for_fails_the_answer(
     assert (answer.status, answer.cause) == ("not_proven", "engine_inconsistent")
     assert ("src/unrelated.ts", 2, 1) in residual(answer, "not_proven", "engine")
 
-
-# ── Stand-ins and owners ─────────────────────────────────────────────────
 
 MOCKS = {
     "tsconfig.json": SMALL["tsconfig.json"].replace('["src"]', '["src", "tests"]')
@@ -1939,7 +1940,7 @@ def test_the_fix_of_a_failure_says_whether_a_second_run_can_differ(
 def test_a_site_named_twice_fails_the_answer(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def doubled(response: dict) -> dict:
+    def doubled(response: dict[str, object]) -> dict[str, object]:
         names = rows(response, "web/src/module.mts")["names"]
         names.append(list(names[0]))
         return response
@@ -1965,7 +1966,7 @@ def test_counts_that_do_not_add_up_are_refused_with_every_site_listed(
 def test_a_caller_outside_the_repository_fails_the_answer(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def outside(response: dict) -> dict:
+    def outside(response: dict[str, Any]) -> dict[str, object]:
         response["callers"][0]["file"] = "/elsewhere/caller.ts"
         return response
 
@@ -1997,7 +1998,7 @@ def test_a_typescript_package_without_the_references_call_is_refused_at_load(
 def test_a_file_the_helper_does_not_answer_for_is_not_checked(
     ask: Callable[..., nav.NavAnswer], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def forgotten(response: dict) -> dict:
+    def forgotten(response: dict[str, Any]) -> dict[str, object]:
         response["files"] = {path: found for path, found in response["files"].items() if not path.endswith(".mts")}
         return response
 
@@ -2014,7 +2015,7 @@ def test_a_file_that_changes_while_it_is_read_is_no_inconsistency(
 ) -> None:
     root = fresh()
 
-    def edited(response: dict) -> dict:
+    def edited(response: dict[str, object]) -> dict[str, object]:
         (root / "src" / "use.ts").write_text("// moved\n" + IMPORT + "target();\n", encoding="utf-8")
         rows(response, "src/use.ts")["names"].append([3, 1, "proven", -1, 12, 0])
         return response
@@ -2050,9 +2051,6 @@ def test_no_toolchain_gives_the_spelled_sites_and_the_command_that_installs_one(
     assert_not_proven(answer, "engine_unavailable", 3)
     assert "stack-intel setup" in answer.fix
     assert children() == before
-
-
-# ── One deadline, one process ────────────────────────────────────────────
 
 
 def test_one_helper_per_call_and_one_batch_of_symbols_per_file(
@@ -2146,7 +2144,7 @@ def test_the_deadline_is_checked_in_the_work_after_the_helpers_answer(
     real_clock = time.monotonic
     late = [0.0]
 
-    def answered_then_the_deadline_passes(response: dict) -> dict:
+    def answered_then_the_deadline_passes(response: dict[str, object]) -> dict[str, object]:
         late[0] = 100.0
         return response
 
@@ -2240,10 +2238,10 @@ def test_helpers_of_every_mode_share_the_slots(
         within(3, lambda: helper("nav", done))
 
 
-# ── Python and TypeScript in one repository ──────────────────────────────
-
 BOTH = {
-    "app/store.py": "class Store:\n    def call(self):\n        return 1\n\n\ndef helper():\n    return Store().call()\n",
+    "app/store.py": (
+        "class Store:\n    def call(self):\n        return 1\n\n\ndef helper():\n    return Store().call()\n"
+    ),
     "src/store.ts": "export interface Store { items: string[] }\n",
     "src/words.ts": "// helper is a word here\nexport const words = 1;\n",
 }
@@ -2255,7 +2253,9 @@ def broken_index(
     """Make the helper run that reads the TypeScript definitions fail. Returns the deadline of each try."""
     deadlines: list[float | None] = []
 
-    def run(_toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, _request: dict, **_arguments: Any) -> dict:
+    def run(
+        _toolchain: ts_bridge.Toolchain, mode: ts_bridge.HelperMode, _request: dict[str, object], **_arguments: Any
+    ) -> dict[str, object]:
         deadlines.append(ts_bridge._deadline.get())
         raise ts_bridge.HelperError(mode, step, "boom", stopped=stopped)
 
@@ -2646,9 +2646,6 @@ def test_a_killed_caller_leaves_neither_helper_nor_compiler(
     assert (alive(helper), alive(compiler)) == (False, False)
 
 
-# ── The answer does not depend on where it was asked ─────────────────────
-
-
 def test_the_answer_does_not_depend_on_the_environment_or_the_directory_it_is_asked_from(
     fresh: Callable[..., Path],
     typescript_toolchain: ts_bridge.Toolchain,
@@ -2722,9 +2719,6 @@ def test_node_and_bun_give_the_same_answers(repo: Path, typescript_toolchain: ts
     under_node, under_bun = answers(node), answers(bun)
     assert [answer.status for answer in under_node] == ["proven"] * 4
     assert under_node == under_bun
-
-
-# ── Text, the tool and the card ──────────────────────────────────────────
 
 
 def test_the_text_of_an_answer(ask: Callable[..., nav.NavAnswer]) -> None:

@@ -157,7 +157,10 @@ def _not_seen(setup: Setup, rel: str) -> Item:
         return Item(f"{rel} is a directory, not an instruction file, so init left it alone.")
     return Item(
         f"{rel} is ignored by git, so init does not write it.",
-        after=f"While it exists, Claude Code on this machine reads {AGENTS_REL} only if {rel} imports it with @{AGENTS_REL}.",
+        after=(
+            f"While it exists, Claude Code on this machine reads {AGENTS_REL} only if {rel} imports it with "
+            f"@{AGENTS_REL}."
+        ),
     )
 
 

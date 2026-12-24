@@ -14,6 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import CodeType
+from typing import Any
 
 import pytest
 
@@ -49,9 +50,9 @@ def refuse(*args: object, **kwargs: object) -> None:
     raise AssertionError("compiled")
 
 
-def run_code(code: CodeType | None) -> dict:
+def run_code(code: CodeType | None) -> dict[str, object]:
     assert code is not None
-    namespace: dict = {}
+    namespace: dict[str, object] = {}
     exec(code, namespace)
     return namespace
 
@@ -376,8 +377,6 @@ def test_a_symlinked_package_gets_the_path_it_is_imported_by(tmp_path: Path) -> 
     assert (code.co_filename, function.co_filename) == (str(link / "mod.py"),) * 2
 
 
-# ── The package itself, in a copy ───────────────────────────────────────
-
 _PROLOGUE = """
 import builtins, importlib.machinery, json, os, sys, hashlib
 from pathlib import Path
@@ -450,7 +449,7 @@ def site(tmp_path: Path) -> Path:
     return target
 
 
-def run_probe(script: str, site: Path, mode: str) -> dict:
+def run_probe(script: str, site: Path, mode: str) -> dict[str, Any]:
     proc = subprocess.run(
         [sys.executable, "-c", script, str(site), mode],
         capture_output=True,
@@ -463,7 +462,7 @@ def run_probe(script: str, site: Path, mode: str) -> dict:
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-def package_modules(out: dict) -> list[Path]:
+def package_modules(out: dict[str, Any]) -> list[Path]:
     """Every module the recorder compiled: all but the two that run before it exists."""
     return [Path(f) for f in out["loaded"] if Path(f).name not in {"__init__.py", "loaded_code.py"}]
 

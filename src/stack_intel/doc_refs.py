@@ -208,9 +208,6 @@ class NotLoaded(Exception):
         super().__init__(f"{doc}:{line} reads the {table}, which were not loaded for this report")
 
 
-# ── Cache ────────────────────────────────────────────────────────────────
-
-
 @dataclass
 class _Entry:
     stamp: FileStamp
@@ -220,7 +217,7 @@ class _Entry:
     problems: tuple[Problem, ...]
 
 
-_Loader = Callable[[Path, str], tuple[Any, "str | None", list[Problem], bool]]
+type _Loader[V = Any] = Callable[[Path, str], tuple[V, str | None, list[Problem], bool]]
 
 
 def _load_doc(path: Path, rel: str, store: FactStore) -> tuple[Any, str | None, list[Problem], bool]:
@@ -498,7 +495,7 @@ class DocIndex:
         with self._lock:
             return self._definition(self._front_slugs, rel, _load_front_slug)
 
-    def _definition(self, cache: dict[str, _Entry], rel: str, load: _Loader) -> Any:
+    def _definition[V](self, cache: dict[str, _Entry], rel: str, load: _Loader[V]) -> V | Unreadable:
         """A definition file's parsed value, or ``Unreadable`` when it cannot
         be read: a definition file is not a report problem.
         """
@@ -518,8 +515,8 @@ class DocIndex:
     ) -> None:
         """Drop entries for files a report no longer read. ``words`` is None
         when the report needed no words, which says nothing about the files.
-        ``definitions``: the command definition files (package.json, makefile, Cargo.toml, go.mod and so on) it read. ``natives``: the
-        Rust and Go files it read the definitions of, None when it read no symbol table; their words
+        ``definitions``: the command definition files (package.json, makefile, Cargo.toml, go.mod and so on) it read.
+        ``natives``: the Rust and Go files it read the definitions of, None when it read no symbol table; their words
         share those entries.
         """
         with self._lock:
@@ -602,15 +599,15 @@ class DocIndex:
                 for _ in pool.map(load, jobs):
                     pass
 
-    def _cached(
+    def _cached[V, F](
         self,
         cache: dict[str, _Entry],
         rel: str,
-        load: _Loader,
+        load: _Loader[V],
         problems: list[Problem],
-        failed: Any,
-        absent: Callable[[str, NotRegularFile], Any] | None = None,
-    ) -> Any:
+        failed: F,
+        absent: Callable[[str, NotRegularFile], F] | None = None,
+    ) -> V | F:
         path = self.repo_root / rel
         self.last_read[rel] = None
         try:
@@ -692,14 +689,13 @@ class DocIndex:
         or decode failure of a code file whose words the report reads leniently,
         which that file's limitation already reports. ``route_diagnostics`` are the backend analysis's own diagnostics
         (rows with ``kind``, ``file`` and ``line``), which a generated routes table must not
-        hide; ``routes_error`` says the backend analysis raised, so none was built. ``pages`` finds the frontend's pages;
-        without one only the backend routes are known. ``hints=False`` leaves out the removal hints of the
-        names that pass (``FixBuilder.apply``). A code span of ``just`` or ``task`` and plain words
-        (`just works`) is a command only when a recipe or task has its first word; ``prose_commands``
-        keeps it as one anyway, for ``doc-impact``, whose change may have removed that recipe.
-        ``route_refs=False`` leaves out the references that read the routes (route mentions and
-        ``routes`` regions); every other reference is resolved as with them. ``frontend_cause`` is the
-        message and the fix of why ``frontend_available`` is false, when known.
+        hide; ``routes_error`` says the backend analysis raised, so none was built. ``pages`` finds the frontend's
+        pages; without one only the backend routes are known. ``hints=False`` leaves out the removal hints of the names
+        that pass (``FixBuilder.apply``). A code span of ``just`` or ``task`` and plain words (`just works`) is a
+        command only when a recipe or task has its first word; ``prose_commands`` keeps it as one anyway, for
+        ``doc-impact``, whose change may have removed that recipe. ``route_refs=False`` leaves out the references that
+        read the routes (route mentions and ``routes`` regions); every other reference is resolved as with them.
+        ``frontend_cause`` is the message and the fix of why ``frontend_available`` is false, when known.
         """
         with self._lock:
             self.last_read = {}
@@ -778,9 +774,6 @@ class DocIndex:
                 symbols = symbols or reads.symbols()
                 routes = routes or (route_refs and reads.routes())
             return Loaded(routes, symbols)
-
-
-# ── Report ───────────────────────────────────────────────────────────────
 
 
 _HISTORY_KINDS = frozenset({"symbol", "path", "route", "command"})
@@ -1236,8 +1229,6 @@ class _Run:
             self.task_file,
         )
 
-    # Inputs ----------------------------------------------------------------
-
     def remotes(self) -> frozenset[str]:
         if self._remotes is None:
             self._remotes = remote_slugs(self.repo.repo_root)
@@ -1267,7 +1258,9 @@ class _Run:
                         f"HEAD has more than {git_history.MAX_HISTORY_COMMITS:,} commits, so the deleted paths are "
                         "not listed"
                     ),
-                    "history_timeout": f"git did not list the deleted paths within {git_history.REMOVED_PATHS_TIMEOUT_S:g} s",
+                    "history_timeout": (
+                        f"git did not list the deleted paths within {git_history.REMOVED_PATHS_TIMEOUT_S:g} s"
+                    ),
                     "history_unreadable": "git failed to list the deleted paths",
                 }[removed.unknown]
                 self.problems.append(
@@ -1486,8 +1479,6 @@ class _Run:
         """The top-level names of the Python `code_files`, read with the words."""
         self.words()
         return self._modules
-
-    # Build -----------------------------------------------------------------
 
     @staticmethod
     def _captured_mounts(route_limitations: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
@@ -2239,8 +2230,6 @@ class _Run:
                 draft.set("local_only", "ignored by git, so it exists only locally")
             draft.pending = ()
 
-    # Reachability ----------------------------------------------------------
-
     def _inbound(self, scope: Sequence[str]) -> dict[str, tuple[tuple[str, int], ...]]:
         inbound: dict[str, list[tuple[str, int]]] = {}
         for doc in scope:
@@ -2271,8 +2260,6 @@ class _Run:
                     reached.add(target)
                     queue.append(target)
         return reached
-
-    # Ignore entries --------------------------------------------------------
 
     @staticmethod
     def _names(entry: DocIgnore, draft: Draft) -> bool:

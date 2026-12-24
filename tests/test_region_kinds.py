@@ -9,7 +9,9 @@ import dataclasses
 import io
 import subprocess
 import time
+from collections.abc import Mapping
 from pathlib import Path
+from typing import cast
 
 import pytest
 from fixture_repo import hermetic_git
@@ -17,6 +19,8 @@ from fixture_repo import hermetic_git
 from stack_intel import doc_check, doc_generate, doc_regions, doc_sync, ts_bridge
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import CONFIG_REL, ConfigFile, parse_config
+from stack_intel.doc_report import DocReport
+from stack_intel.problems import Problem
 
 CONFIG = """\
 [backend]
@@ -402,10 +406,13 @@ def test_the_new_kinds_are_known_to_the_marker_core() -> None:
     assert set(REGIONS) <= set(KINDS)
 
 
-# ── What the report hands the routes generator ───────────────────────────
-
-
-def report_of(root: Path, *, gaps: tuple[dict, ...] = (), diagnostics: tuple[dict, ...] = (), extra: tuple = ()):
+def report_of(
+    root: Path,
+    *,
+    gaps: tuple[Mapping[str, object], ...] = (),
+    diagnostics: tuple[dict[str, str | None], ...] = (),
+    extra: tuple[Problem, ...] = (),
+) -> DocReport:
     from doc_config import doc_config
     from fake_repo_files import repo_files_on_disk
 
@@ -473,9 +480,6 @@ def test_two_regions_of_one_kind_with_different_arguments_are_generated_apart(tm
     assert len({key[:3] for key in report.region_bodies}) == 2
 
 
-# ── An analysis that raised, input that is not UTF-8, and one set of inputs ──
-
-
 def test_a_backend_that_cannot_be_analyzed_fails_its_region_only_and_the_rest_is_written(tmp_path: Path) -> None:
     bad = CONFIG.replace('root = "backend"', 'root = "missing"')
     root = make_repo(tmp_path, {CONFIG_REL: bad})
@@ -516,9 +520,10 @@ def test_a_makefile_that_is_not_utf8_is_not_generated_and_nothing_crashes(tmp_pa
 UNRELATED = {"tests/broken_fixture.py": "def (:\n"}
 
 
-def bodies(root: Path, *docs: str) -> dict:
+def bodies(root: Path, *docs: str) -> dict[tuple[str, str, tuple[str, ...], int], str]:
     runtime = AnalysisRuntime(root, ConfigFile.locate(root), [])
-    return dict(runtime.get_doc_report(list(docs) or None).report.region_bodies)
+    found = runtime.get_doc_report(list(docs) or None).report.region_bodies
+    return cast("dict[tuple[str, str, tuple[str, ...], int], str]", dict(found))
 
 
 @pytest.mark.parametrize("kind", REGIONS)
@@ -792,8 +797,12 @@ def test_every_field_of_the_sources_is_filled_from_the_report(
     no_backend = make_repo(
         tmp_path / "bare",
         {
-            CONFIG_REL: '[docs]\nscope = ["docs/**/*.md"]\n[frontend]\nroot = "frontend"\ntsconfig = "frontend/tsconfig.json"\n'
-            'lockfile = "frontend/package-lock.json"\n[frontend.pages]\nkind = "react-router"\nmodules = ["frontend/src/App.tsx"]\n',
+            CONFIG_REL: (
+                '[docs]\nscope = ["docs/**/*.md"]\n[frontend]\nroot = "frontend"\n'
+                'tsconfig = "frontend/tsconfig.json"\n'
+                'lockfile = "frontend/package-lock.json"\n[frontend.pages]\nkind = "react-router"\n'
+                'modules = ["frontend/src/App.tsx"]\n'
+            ),
             "docs/api.md": PAGES_DOC,
             "frontend/src/App.tsx": ROUTER_APP,
         },

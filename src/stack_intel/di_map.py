@@ -45,8 +45,6 @@ from stack_intel.terminal import printable, printable_lines
 if TYPE_CHECKING:
     from stack_intel.cli import Context
 
-# ── DI JSON v3 ───────────────────────────────────────────────────────────
-
 
 def _dep_row(use: DepUse) -> DiDepRow:
     return {
@@ -170,7 +168,8 @@ def _registry(
                     message=(
                         f"{where}: dependency {target_id}: {_form(other)} has sub-dependencies "
                         f"[{', '.join(other_subs)}] and {_form(target)} [{', '.join(listed)}], which FastAPI "
-                        f"identifies by the same id; its entry lists {_form(target)}'s; each route's closure uses the form it declares"
+                        f"identifies by the same id; its entry lists {_form(target)}'s; each route's closure "
+                        "uses the form it declares"
                     ),
                 )
             )
@@ -202,7 +201,7 @@ def _dedupe[Row: Mapping[str, object]](
     found: Iterable[problems.Problem], as_row: Callable[[problems.Problem], Row]
 ) -> list[Row]:
     out: list[Row] = []
-    seen: set[tuple] = set()
+    seen: set[tuple[tuple[str, str], ...]] = set()
     for problem in found:
         row = as_row(problem)
         key = tuple(sorted((k, str(v)) for k, v in row.items()))
@@ -303,15 +302,12 @@ def _library_block(model: BackendModel, dep: DependencyResolver) -> DiLibrary | 
     }
 
 
-# ── Text report ──────────────────────────────────────────────────────────
-
-
 def dep_label(row: DiDepRow) -> str:
     """``display`` plus ``[as alias]`` when the dependency is reached through an alias."""
     return f"{row['display']} [as {row['alias']}]" if row["alias"] else row["display"]
 
 
-def _relevant_limitations(result: DiResult) -> Sequence[Mapping]:
+def _relevant_limitations(result: DiResult) -> Sequence[Mapping[str, object]]:
     from stack_intel import queries
 
     types = {queries.ROUTE_LIST, queries.DEPENDENCY, queries.REVERSE_DEPENDENCY}
@@ -397,9 +393,6 @@ def _summary_lines(result: DiResult) -> list[str]:
     else:
         lines.append(f"  Status: INCOMPLETE, {len(result['diagnostics'])} diagnostic(s)")
     return lines
-
-
-# ── Entry point ──────────────────────────────────────────────────────────
 
 
 def compute(repo_root: Path, backend: BackendConfig) -> DiResult:

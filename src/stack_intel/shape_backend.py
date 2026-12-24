@@ -204,9 +204,6 @@ class _Files:
         return f"{path}.py" in self.all or f"{path}/__init__.py" in self.all
 
 
-# ── Sites and candidates ─────────────────────────────────────────────────
-
-
 def _enclosing_functions(tree: ast.Module, line: int) -> set[str]:
     return {
         node.name
@@ -620,9 +617,6 @@ def _factory_callers(files: _Files, factories: set[str]) -> Iterator[_Candidate]
                 yield _Candidate(rel, target.id)
 
 
-# ── Import roots ─────────────────────────────────────────────────────────
-
-
 def _parent(directory: str) -> str:
     return posixpath.dirname(directory)
 
@@ -718,9 +712,6 @@ def _python_version_file(files: _Files, root: str) -> tuple[str, tuple[int, int]
     return None
 
 
-# ── Proof ────────────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class AppProblem:
     message: str
@@ -782,9 +773,6 @@ def _app_site(reading: _Reading) -> tuple[str, int] | None:
     model = reading.model
     node = next((n for n in model.routers if n.id == model.app_id), None) if model is not None else None
     return node.built_at if node is not None else None
-
-
-# ── The rows ─────────────────────────────────────────────────────────────
 
 
 def _place_backend(config: Config, backend: BackendConfig) -> Config:
@@ -859,9 +847,6 @@ def _outermost(accepted: Sequence[_Reading]) -> list[_Reading]:
         for reading in accepted
         if not any(site != _app_site(reading) and _app_site(reading) in cover for site, cover in covered)
     ]
-
-
-# ── What runs the app ────────────────────────────────────────────────────
 
 
 def _mounted_into(files: _Files, attribute: str) -> str | None:
@@ -1009,9 +994,6 @@ def _doc_disagreement(survey: Survey, config: BackendConfig, prefixes: tuple[str
     return f"the docs name routes it does not serve: {shown}"
 
 
-# ── Route prefixes ───────────────────────────────────────────────────────
-
-
 def _applied_prefix(model: BackendModel) -> str | None:
     """The longest whole-segment prefix that the includes and router prefixes on the way to every live route
     give it, when the analysis knows each; None when a route is reached through a mount or the app itself.
@@ -1050,9 +1032,6 @@ def _catch_all(model: BackendModel, prefix: str) -> str | None:
         if rest.startswith("{"):
             return route.path
     return None
-
-
-# ── The rows ─────────────────────────────────────────────────────────────
 
 
 def _unproven(

@@ -136,15 +136,15 @@ def cargo_file_from_bytes(rel: str, data: bytes) -> CargoFile | Unreadable:
     return _config(parsed)
 
 
-def _strings(value: Any) -> tuple[str, ...]:
+def _strings(value: object) -> tuple[str, ...]:
     return tuple(item for item in value if isinstance(item, str)) if isinstance(value, list) else ()
 
 
-def _string(value: Any) -> str | None:
+def _string(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _targets(entries: Any, auto: Any) -> Targets:
+def _targets(entries: object, auto: object) -> Targets:
     declared = [entry for entry in entries if isinstance(entry, dict)] if isinstance(entries, list) else []
     return Targets(
         frozenset(name for entry in declared if isinstance(name := entry.get("name"), str)),
@@ -216,9 +216,6 @@ def _config(parsed: Mapping[str, Any]) -> CargoConfig:
         elif isinstance(value, list) and all(isinstance(item, str) for item in value):
             aliases[name] = tuple(value)
     return CargoConfig(MappingProxyType(aliases))
-
-
-# ── A repository's Cargo files together ─────────────────────────────────
 
 
 @dataclass(frozen=True)

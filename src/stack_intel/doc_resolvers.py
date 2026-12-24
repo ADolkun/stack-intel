@@ -346,9 +346,6 @@ def untracked_path(repo: RepoFiles, file: str | None) -> bool:
         return False
 
 
-# ── Drafts ───────────────────────────────────────────────────────────────
-
-
 @dataclass
 class Draft:
     """A reference while it is being resolved; ``freeze`` makes the
@@ -412,9 +409,6 @@ class Draft:
             route=self.route,
             fix=self.fix,
         )
-
-
-# ── Context ──────────────────────────────────────────────────────────────
 
 
 def class_heads(rows: Sequence[SymbolRow], backend_prefix: str | None) -> frozenset[str]:
@@ -804,8 +798,6 @@ def _repo_path(path: str) -> str | None:
     return "" if posixpath.normpath(path) == "." else normalize_repo_path(path)
 
 
-# ── Links ────────────────────────────────────────────────────────────────
-
 _LINE_FRAGMENT = re.compile(r"L(\d+)(?:C\d+)?(?:-L(\d+)(?:C\d+)?)?")
 
 
@@ -888,8 +880,11 @@ class LinkResolver:
                 symlink, found = linked
                 missed.set(
                     "missing",
-                    f"GitHub does not follow a directory symlink in a link ({symlink} -> {self.ctx.repo.symlinks[symlink]});"
-                    f" the file is at {found}",
+                    (
+                        f"GitHub does not follow a directory symlink in a link ({symlink} -> "
+                        f"{self.ctx.repo.symlinks[symlink]});"
+                        f" the file is at {found}"
+                    ),
                 )
             return missed
         if has_fragment and is_dir:
@@ -980,9 +975,6 @@ class LinkResolver:
         except Exception:  # noqa: BLE001 - a link the site's reading cannot follow reaches no doc
             return None
         return hit.path if hit is not None and hit.page and is_markdown(hit.path) else None
-
-
-# ── Paths ────────────────────────────────────────────────────────────────
 
 
 # An instruction file quotes sample comments (`// Lock order: ...`) as examples of its advice.
@@ -1814,8 +1806,6 @@ def _join_or(items: Sequence[str]) -> str:
     return ", ".join(items[:-1]) + " or " + items[-1]
 
 
-# ── File claims ──────────────────────────────────────────────────────────
-
 _SHOWN_DEFINITIONS = 3
 
 
@@ -1949,9 +1939,6 @@ class FileClaimResolver:
         return next(iter(files)), ""
 
 
-# ── Routes ───────────────────────────────────────────────────────────────
-
-
 class _RouteStage(NamedTuple):
     """One step of route matching: whether it applies to this mention, the
     rows it searches, the test a row must pass against one path variant, and
@@ -1984,6 +1971,22 @@ def _route_stages(draft: Draft, variants: Sequence[tuple[str, ...]], stages: Seq
             if rows:
                 return _route_hit(draft, rows, stage.status, stage.detail(rows))
     return None
+
+
+def _no_detail(_rows: Sequence[RouteRow]) -> None:
+    return None
+
+
+def _start_of_route(_rows: Sequence[RouteRow]) -> str:
+    return "the start of a live route"
+
+
+def _fits_by_word(rows: Sequence[RouteRow]) -> str:
+    return f"only {' or '.join(sorted({r.path for r in rows}))} fits, by a word in a parameter"
+
+
+def _ends_by_word(rows: Sequence[RouteRow]) -> str:
+    return f"only {' or '.join(sorted({r.path for r in rows}))} ends that way, by a word in a parameter"
 
 
 def _served(rows: Sequence[RouteRow]) -> str:
@@ -2398,7 +2401,7 @@ class RouteResolver:
         # so explicitly, also with a method (`GET /appointments/*`).
         wild = bool(segments) and segments[-1] == WILD
         exact_stages = (
-            _RouteStage(True, self.live_routes, fits, "ok", lambda rows: None),
+            _RouteStage(True, self.live_routes, fits, "ok", _no_detail),  # noqa: FBT003 -- a stage row, read by position
             _RouteStage(method is not None, self.live_routes, any_method, "method_differs", _served),
         )
         found = _route_stages(draft, written, exact_stages)
@@ -2420,9 +2423,7 @@ class RouteResolver:
         if found is not None:
             return found
         variants = [*written, *added]
-        starts = _RouteStage(
-            method is None or wild, self.live_routes, prefix, "prefix", lambda rows: "the start of a live route"
-        )
+        starts = _RouteStage(method is None or wild, self.live_routes, prefix, "prefix", _start_of_route)
         hidden = bool(self.gaps or self.mounts)
         found = _route_stages(
             draft,
@@ -2433,7 +2434,7 @@ class RouteResolver:
                     self.live_routes,
                     weak,
                     "weak_param",
-                    lambda rows: f"only {' or '.join(sorted({r.path for r in rows}))} fits, by a word in a parameter",
+                    _fits_by_word,
                 ),
                 # A hidden include may mount the unmounted router elsewhere, after which a mention that starts a
                 # live route is that start: the live routes decide first then.
@@ -2533,9 +2534,7 @@ class RouteResolver:
                     self.live_routes,
                     weak,
                     "weak_param",
-                    lambda rows: (
-                        f"only {' or '.join(sorted({r.path for r in rows}))} ends that way, by a word in a parameter"
-                    ),
+                    _ends_by_word,
                 ),
                 _RouteStage(True, ctx.unmounted, fits, "unmounted", _unmounted),
             ),
@@ -2553,9 +2552,6 @@ class RouteResolver:
         if found is not None:
             return found
         return self._missing(draft, method, f"no live route ends with {tail}")
-
-
-# ── Symbols ──────────────────────────────────────────────────────────────
 
 
 # What every class has without defining it, the same on 3.13 to 3.15: the members of `type` and `object`
@@ -2791,7 +2787,10 @@ class SymbolResolver:
             other := self._shown_as_other(doc, linked, span.link, mention.name, mention.call)
         ):
             label, slug = other
-            why = f"the section it links to uses it only in code blocks labelled {label}, which the page links to ({slug})"
+            why = (
+                f"the section it links to uses it only in code blocks labelled {label}, which the page links to "
+                f"({slug})"
+            )
             return draft.set("not_checked", why, checked=False)
         return draft
 
@@ -3768,7 +3767,10 @@ class CommandResolver:
                 )
             scripted = [m for m in named if m.scripts]
             if (lacking := next((m for m in scripted if name not in m.scripts), None)) is not None:
-                missing = f"{lacking.manifest} defines no script {name!r}; bun run --workspaces fails on the first package without it"
+                missing = (
+                    f"{lacking.manifest} defines no script {name!r}; bun run --workspaces fails on the first "
+                    "package without it"
+                )
                 return _Selection("fail", missing)
             if not scripted:
                 return _Selection("unknown", f"no workspace package of {found.root or 'the root'} has scripts")
@@ -3915,8 +3917,6 @@ class CommandResolver:
             self._folded = {path.lower(): path for path in sorted({*repo.files, *repo.dirs})}
         return self._folded
 
-    # mise ------------------------------------------------------------------
-
     def _owner_tasks(self, owner: str, envs: frozenset[str]) -> _Tasks:
         """The tasks one directory's own config files, file tasks and includes
         define, with ``envs`` the environments the command selects.
@@ -3987,7 +3987,8 @@ class CommandResolver:
             return
         if any(has_glob(expanded) and len(expanded) > MAX_GLOB_LENGTH for expanded in expansions):
             tasks.opaque.append(
-                f"{config} includes a glob longer than {MAX_GLOB_LENGTH} characters, which the docs check does not expand"
+                f"{config} includes a glob longer than {MAX_GLOB_LENGTH} characters, which the docs check "
+                "does not expand"
             )
             return
         patterns = {
@@ -4166,8 +4167,6 @@ class CommandResolver:
     def _has_mise(self, owner: str) -> bool:
         return bool(self.ctx.mise_configs.get(owner) or self.ctx.mise_task_files.get(owner))
 
-    # cargo and go -----------------------------------------------------------
-
     def _settle(
         self,
         draft: Draft,
@@ -4276,7 +4275,10 @@ class CommandResolver:
                 return None if packages is None else _Selection("unknown", packages)
             for package in packages:
                 if name in (package.sure_bins if kind == "bin" else package.sure_examples):
-                    detail = f"{'an' if kind == 'example' else 'a'} {kind} target of package {package.name} ({package.manifest})"
+                    detail = (
+                        f"{'an' if kind == 'example' else 'a'} {kind} target of package {package.name} "
+                        f"({package.manifest})"
+                    )
                     return _Selection("ok", detail, package.manifest)
             tried.extend(path for package in packages for path in project.target_paths(package, kind, name))
             searched = ", ".join(package.name for package in packages) or "none"
@@ -4333,7 +4335,7 @@ class CommandResolver:
     def _just_repo(self) -> JustProject:
         if self._just_project is None:
             repo = self.ctx.repo
-            on_disk = functools.cache(lambda directory: repo.named_in(directory, JUSTFILE_LOWER_NAMES))
+            on_disk = functools.cache(functools.partial(repo.named_in, names=JUSTFILE_LOWER_NAMES))
             self._just_project = JustProject(repo.files, repo.tracked, repo.dirs, self.just, on_disk)
         return self._just_project
 
@@ -4441,7 +4443,7 @@ class CommandResolver:
     def _task_repo(self) -> TaskProject:
         if self._task_project is None:
             repo = self.ctx.repo
-            on_disk = functools.cache(lambda directory: repo.named_in(directory, TASK_LOWER_NAMES))
+            on_disk = functools.cache(functools.partial(repo.named_in, names=TASK_LOWER_NAMES))
             self._task_project = TaskProject(repo.files, repo.tracked, repo.dirs, self.task, on_disk)
         return self._task_project
 
@@ -4599,8 +4601,8 @@ _TASK_UNPROVEN = "the Taskfile reader is not proven to match task in every case"
 
 def _unfound(draft: Draft, why: str) -> Draft:
     """A cargo, go, just or task name the repository's files do not define is never ``missing``: the
-    tool may find what the files do not show, or read them otherwise, which ``why`` names. It is ``unresolved``, or ``local_only``
-    once git says it ignores a path the tool would find it at (``draft.pending``).
+    tool may find what the files do not show, or read them otherwise, which ``why`` names. It is ``unresolved``, or
+    ``local_only`` once git says it ignores a path the tool would find it at (``draft.pending``).
     """
     if draft.status != "missing":
         return draft

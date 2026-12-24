@@ -1,18 +1,21 @@
 """A fake ``uvx`` for the lines ``init`` writes, with an index and a cache.
 
-The index's newest release is ``$NEWEST`` (default 1.0.1), which the fake ``uv pip compile`` prints. An online call downloads what it asks for into the
-cache (a file per release and form under ``$UVX_LOG.cache``); an offline call needs it there. The spellings:
+The index's newest release is ``$NEWEST`` (default 1.0.1), which the fake ``uv pip compile`` prints. An online call
+downloads what it asks for into the cache (a file per release and form under ``$UVX_LOG.cache``); an offline call needs
+it there. The spellings:
 ``stack-intel@latest`` is the newest release unlocked, ``stack-intel==V`` and ``stack-intel[locked]==V`` that
 release, and the bare ``stack-intel[locked]`` the newest release whose locked set is cached. ``--version`` prints
 ``stack-intel V``; any other command prints ``ran <locked|unlocked> V: <arguments>`` and exits ``$CHECK_EXIT``.
 
 Every call is logged to ``$UVX_LOG``. ``FAILS`` makes every call fail with ``$FAIL_MESSAGE``, ``OFFLINE_FAILS``
-every offline one, ``LOCKED_FAILS`` the newest release's locked set, as a refused or yanked pin does (with ``$LOCKED_MESSAGE``), and
-``LOCKED_NETWORK_FAILS`` every online locked call, as a dropped connection does (with no message under
-``FAIL_QUIETLY``), and ``STALE_PAGE`` every online call for the newest release, as uv's cached index page from
-before it was published does, until a call with ``--refresh-package`` reads the page again. ``REFUSES`` (space-separated versions) makes any command but ``--version`` of those releases print ``$REFUSAL``
-(default ``REFUSAL``) on standard error and exit ``$REFUSE_EXIT`` (default 2), as a release does for a config it cannot read.
-``SLEEP`` makes every call (``uv``'s too) take that many seconds, as a cold download does.
+every offline one, ``LOCKED_FAILS`` the newest release's locked set, as a refused or yanked pin does (with
+``$LOCKED_MESSAGE``), and ``LOCKED_NETWORK_FAILS`` every online locked call, as a dropped connection does (with no
+message under ``FAIL_QUIETLY``), and ``STALE_PAGE`` every online call for the newest release, as uv's cached index page
+from before it was published does, until a call with ``--refresh-package`` reads the page again. ``REFUSES``
+(space-separated versions) makes any command but ``--version`` of those releases print ``$REFUSAL`` (default
+``REFUSAL``) on standard error and exit ``$REFUSE_EXIT`` (default 2), as a release does for a config it cannot read.
+``SLEEP`` makes every call
+(``uv``'s too) take that many seconds, as a cold download does.
 """
 
 from __future__ import annotations
@@ -65,7 +68,7 @@ case " $* " in
   *) [ -z "$REFUSES" ] || case " $REFUSES " in *" $v "*) printf '%s\n' "${REFUSAL:-__REFUSAL__}" >&2; exit "${REFUSE_EXIT:-2}";; esac
     echo "ran $kind $v: $*"; exit "${CHECK_EXIT:-0}";;
 esac
-"""
+"""  # noqa: E501 -- the lines are the script under test
 
 
 # `uv pip compile`, as the lines learn the newest version: the index's newest release.

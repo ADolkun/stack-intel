@@ -16,7 +16,8 @@ must all succeed.
 For just and task it writes ``polyglot_fixtures.just_task_repo()``: none may be
 ``missing`` either, every ``ok`` command must run without the tool's missing-name
 error naming it from the doc's directory or the repository root, and every
-``unresolved`` one there must fail with that error, and its exit code, from both. Then the ``JUST_TASK_LAYOUTS`` as above.
+``unresolved`` one there must fail with that error, and its exit code, from both. Then the ``JUST_TASK_LAYOUTS`` as
+above.
 
 The tools run in a clean environment: no cargo or go variables, an empty
 ``CARGO_HOME``, no go env file, no network and no toolchain switching.

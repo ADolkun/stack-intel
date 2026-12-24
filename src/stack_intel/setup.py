@@ -109,7 +109,7 @@ class _Installer:
         return "npm ci" if self.name == "npm" else "bun install"
 
 
-def _install_failure(installer: _Installer, proc: subprocess.CompletedProcess) -> SetupError:
+def _install_failure(installer: _Installer, proc: subprocess.CompletedProcess[bytes]) -> SetupError:
     text = (proc.stderr or b"").decode("utf-8", "replace") or (proc.stdout or b"").decode("utf-8", "replace")
     lines = text.strip().splitlines()
     tail = "\n".join(lines[-10:]) or "(no output)"

@@ -28,7 +28,7 @@ from test_route_map import (
 )
 
 from stack_intel import route_map, ts_bridge
-from stack_intel.code_paths import TS_SUFFIXES, iter_source_files
+from stack_intel.code_paths import TS_SUFFIXES, SourceFile, iter_source_files
 
 pytestmark = pytest.mark.usefixtures("module_git")
 
@@ -73,7 +73,9 @@ MIXED = {
     "builders/called.ts": 'import { api } from "../lib/api";\nimport { Z_ROOT } from "./z";\n'
     "export const get = () => api(Z_ROOT);\n",
     # More literals flow into one URL than are kept.
-    "props/hook.ts": 'import { api } from "../lib/api";\nexport function useThing(url: string) {\n  return api(url);\n}\n',
+    "props/hook.ts": (
+        'import { api } from "../lib/api";\nexport function useThing(url: string) {\n  return api(url);\n}\n'
+    ),
     "props/a.ts": _sites("t", "u"),
     "props/z.ts": _sites("z", "v"),
     # Clients and wrappers, ES and CommonJS, across files.
@@ -87,7 +89,9 @@ MIXED = {
     # Writes from other files, and objects assigned over each other.
     "writes/values.js": 'export const E = { a: "/api/e" };\nexport const opts = {};\nexport const a = {};\n'
     "export const b = {};\nObject.assign(a, b);\nObject.assign(b, a);\n",
-    "writes/write.js": 'import { E, opts, b } from "./values";\nE.a = "/api/f";\nopts.method = "PUT";\nb.method = "PUT";\n',
+    "writes/write.js": (
+        'import { E, opts, b } from "./values";\nE.a = "/api/f";\nopts.method = "PUT";\nb.method = "PUT";\n'
+    ),
     "writes/write_too.js": 'import { E, opts } from "./values";\nE.a = "/api/g";\nopts.method = "DELETE";\n',
     "writes/read.js": 'import { E, opts, a, b } from "./values";\nfetch(E.a);\nfetch("/api/o", opts);\n'
     'fetch("/api/a", a);\nfetch("/api/b", b);\n',
@@ -112,7 +116,9 @@ MIXED = {
     # Script files share one global scope, where a name may be declared twice.
     "scripts/a.js": 'var SCRIPT_BASE = "/api/a";\nfunction scriptSend(p) {\n  return fetch(p, { method: "PUT" });\n}\n',
     "scripts/use.js": 'fetch(SCRIPT_BASE);\nscriptSend("/api/s");\n',
-    "scripts/z.js": 'var SCRIPT_BASE = "/api/z";\nfunction scriptSend(p) {\n  return fetch(p, { method: "DELETE" });\n}\n',
+    "scripts/z.js": (
+        'var SCRIPT_BASE = "/api/z";\nfunction scriptSend(p) {\n  return fetch(p, { method: "DELETE" });\n}\n'
+    ),
     # A refused wrapper names one of the places that refuse it.
     "subclass/client.ts": _fetching_class("Subclassed"),
     "subclass/a.ts": 'import { Subclassed } from "./client";\nexport class Alpha extends Subclassed {}\n',
@@ -132,8 +138,11 @@ MIXED = {
 
 # One object that two writes of two files reach only as an entry picked by a key: which write a message names.
 ENTRIES = {
-    "cfg.js": "export const s = {};\nexport const t = { a: s, b: {} };\n"
-    "export const u = { a: t.b, g: { a: {}, b: s }, ...{} };\nexport const l = [s, {}];\nexport const kept = u[m][n];\n",
+    "cfg.js": (
+        "export const s = {};\nexport const t = { a: s, b: {} };\n"
+        "export const u = { a: t.b, g: { a: {}, b: s }, ...{} };\nexport const l = [s, {}];\n"
+        "export const kept = u[m][n];\n"
+    ),
     "m1.js": 'import { kept, l, t } from "./cfg.js";\npatch(kept);\nfor (const k of ["a"]) t[k].method = "PUT";\n'
     "export const m1f = (url, z) => fetch(url, { ...l[0], ...z });\n",
     "u.js": 'import { kept, t } from "./cfg.js";\nkept.method = 1;\nfetch("/u0", { ...t.a });\n',
@@ -178,7 +187,7 @@ def test_the_reply_does_not_depend_on_the_order_of_the_files(
     listed = list(iter_source_files(repo / "frontend", TS_SUFFIXES, repo, []))
     frontend = replace(JS_FRONTEND, clients=clients)
 
-    def scan(order: list) -> Counter[str]:
+    def scan(order: list[SourceFile]) -> Counter[str]:
         return _reply(route_map.scan_frontend(repo, frontend, typescript_toolchain, order, propose_wrappers=True))
 
     first = scan(listed)

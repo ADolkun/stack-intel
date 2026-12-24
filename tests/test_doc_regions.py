@@ -16,7 +16,18 @@ from fake_repo_files import repo_files_on_disk
 from stack_intel import agent_card
 from stack_intel.config import CONFIG_REL, parse_config
 from stack_intel.doc_refs import DocIndex, DocReport
-from stack_intel.doc_regions import KINDS, Generated, Region, find_regions, marker_from_html, same_file, state, wrap
+from stack_intel.doc_regions import (
+    KINDS,
+    Generated,
+    Region,
+    RegionProblem,
+    find_regions,
+    marker_from_html,
+    same_file,
+    state,
+    wrap,
+)
+from stack_intel.doc_report import Reference
 from stack_intel.doc_rules import NoPages
 from stack_intel.markdown_facts import parse_markdown
 
@@ -30,11 +41,8 @@ def regions_of(text: str) -> tuple[tuple[Region, ...], list[str]]:
     return facts.regions, [problem.message for problem in facts.region_problems]
 
 
-def problems_of(text: str):
+def problems_of(text: str) -> tuple[RegionProblem, ...]:
     return parse_markdown(text).region_problems
-
-
-# ── Marker parsing ───────────────────────────────────────────────────────
 
 
 def test_a_region_has_its_kind_its_marker_lines_and_the_text_between() -> None:
@@ -56,7 +64,10 @@ def test_a_region_body_is_read_with_line_ends_normalized() -> None:
 
 
 def test_what_a_region_holds_is_not_extracted() -> None:
-    text = f"{BEGIN}\n- see `docs/gone.md` and [x](gone.md) and `GET /nothing`\n\n```sh\nmake gone\n```\n{END}\n`kept.py`\n"
+    text = (
+        f"{BEGIN}\n- see `docs/gone.md` and [x](gone.md) and `GET /nothing`\n\n```sh\nmake gone\n```\n{END}\n"
+        "`kept.py`\n"
+    )
     facts = parse_markdown(text)
     assert [span.text for span in facts.code_spans] == ["kept.py"]
     assert facts.links == ()
@@ -123,9 +134,6 @@ def test_two_regions_and_a_broken_one_between_them() -> None:
     regions, problems = regions_of(text)
     assert [region.body for region in regions] == ["a", "c"]
     assert problems == ["unknown region kind 'nope'"]
-
-
-# ── Invalid forms ────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -221,9 +229,6 @@ def test_a_pair_with_a_problem_is_no_region() -> None:
     assert len(problems) == 1
 
 
-# ── Comparing with what is generated ─────────────────────────────────────
-
-
 def test_state_compares_the_body_with_what_is_generated() -> None:
     region = Region("agents", (), 1, 3, "a\nb")
     assert state(region, Generated(regions=(("agents", "a\nb"),))) == "ok"
@@ -257,8 +262,6 @@ def test_wrap_puts_the_body_between_the_markers() -> None:
     assert wrap("agents", "x\ny") == f"{BEGIN}\nx\ny\n{END}\n"
 
 
-# ── In the docs check ────────────────────────────────────────────────────
-
 CONFIG = parse_config(config_text(), CONFIG_REL)
 BLOCK = agent_card.render_routing(CONFIG)
 
@@ -275,7 +278,7 @@ def report_for(root: Path, files: dict[str, str], *, generated: Generated | None
     return DocIndex(root).report(repo, [], [], [], [], True, cfg, pages=NoPages())
 
 
-def region_refs(report: DocReport, doc: str = "AGENTS.md"):
+def region_refs(report: DocReport, doc: str = "AGENTS.md") -> list[Reference]:
     return [ref for ref in report.docs[doc].references if ref.kind == "region"]
 
 
@@ -364,9 +367,6 @@ def test_a_stale_region_in_an_old_adr_or_a_history_section_still_fails(tmp_path:
     report = report_for(tmp_path, {"docs/adr/0003-routing.md": f"{preamble}{BEGIN}\nold\n{END}\n"})
     (ref,) = region_refs(report, "docs/adr/0003-routing.md")
     assert ref.status == "stale"
-
-
-# ── Card files ───────────────────────────────────────────────────────────
 
 
 def card_files() -> dict[str, str]:

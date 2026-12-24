@@ -16,7 +16,13 @@ from fake_repo_files import repo_files_on_disk
 from stack_intel.doc_refs import DocIndex, DocReport, Reference
 from stack_intel.doc_rules import NoPages
 
-DOCS_ONLY = {"scope": ["docs/**/*.md"], "route_prefixes": [], "reachability": None, "rules": [], "ignore": []}
+DOCS_ONLY = {
+    "scope": ["docs/**/*.md"],
+    "route_prefixes": list[str](),
+    "reachability": None,
+    "rules": list[Mapping[str, object]](),
+    "ignore": list[str](),
+}
 
 MAIN_RS = """\
 //! The server. `GoneInComment` lives only in this comment.

@@ -557,8 +557,6 @@ CASES["c27"] = _case(
 )
 
 
-# ── Ported scenarios ────────────────────────────────────────────────────
-
 # g01: route packages, re-export barrels and two routers in one module, as in
 # api/routes/{appointments,admin,articles}.
 CASES["g01"] = _case(
@@ -3235,7 +3233,8 @@ CASES["g116"] = _case(
     allow=frozenset({"deferred_route_registration"}),
 )
 
-# g117: a startup handler registers on a child the app included at import: FastAPI runs it after the include, so the app never serves its route.
+# g117: a startup handler registers on a child the app included at import: FastAPI runs it after the include, so the app
+# never serves its route.
 CASES["g117"] = _case(
     "g117",
     {
@@ -3254,7 +3253,8 @@ CASES["g117"] = _case(
     allow=frozenset({"deferred_route_registration"}),
 )
 
-# g118: a lifespan registers on a child the app included: it runs after the include, but the analysis cannot place a function handed to FastAPI(lifespan=...).
+# g118: a lifespan registers on a child the app included: it runs after the include, but the analysis cannot place a
+# function handed to FastAPI(lifespan=...).
 CASES["g118"] = _case(
     "g118",
     {

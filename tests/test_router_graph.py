@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import ast
 import textwrap
+from collections.abc import Callable
 from pathlib import Path
+from typing import Unpack
 
 import pytest
+from typing_extensions import TypedDict
 
 from stack_intel import di_map, include_model, router_bases, router_graph
-from stack_intel.backend_model import Located, Unknown
+from stack_intel.backend_model import BackendModel, IncludeModel, LiveRoute, Located, PyModule, Unknown
 from stack_intel.oracles.fastapi_cases import CASES
 from stack_intel.py_sources import PySources
 from stack_intel.router_graph import BackendBuilder, build_backend_model
@@ -34,13 +37,19 @@ LIVE = include_model.for_version("0.143.0", source=None)
 UNKNOWN = include_model.for_version(None, source=None, reason="no lock in this test")
 
 
-def build(tmp_path: Path, files: dict[str, str], app: str = MAIN, **kwargs):
+class ModelOptions(TypedDict, total=False, closed=True):
+    include_model: IncludeModel | None
+    python_version_file: str | None
+    lock: str | None
+
+
+def build(tmp_path: Path, files: dict[str, str], app: str = MAIN, **kwargs: Unpack[ModelOptions]) -> BackendModel:
     write(tmp_path, {"pkg/__init__.py": "", **files})
     kwargs.setdefault("include_model", COPY)
     return build_backend_model(tmp_path, "pkg", app, tmp_path, **kwargs)
 
 
-def guards(route) -> list[str]:
+def guards(route: LiveRoute) -> list[str]:
     """Route-level dependency targets as written (``Depends(x)`` -> ``x``), in order."""
     out: list[str] = []
     for layer in route.layers:
@@ -51,11 +60,11 @@ def guards(route) -> list[str]:
     return out
 
 
-def rows(model) -> list[tuple[str, str, str, list[str]]]:
+def rows(model: BackendModel) -> list[tuple[str, str, str, list[str]]]:
     return [(r.method, r.path, r.handler, guards(r)) for r in model.routes]
 
 
-def limits(model) -> list[tuple[str, str, int]]:
+def limits(model: BackendModel) -> list[tuple[str, str | None, int | None]]:
     return [(p.kind, p.file, p.line) for p in model.limitations]
 
 
@@ -63,9 +72,6 @@ DEPS = """
 def verify_key(): ...
 def audit(): ...
 """
-
-
-# ── Each route keeps its own router's mount ───────────────────────────────
 
 
 def test_two_routers_in_one_file_keep_their_own_mounts(tmp_path: Path) -> None:
@@ -173,9 +179,6 @@ def test_no_mount_is_inferred_per_file(tmp_path: Path) -> None:
         "router pkg.a:orphan has 1 route(s), but no include_router or mount the analysis can follow reaches it "
         "from pkg.main:app" in model.limitations[0].message
     )
-
-
-# ── Order and snapshots ──────────────────────────────────────────────────
 
 
 def test_same_module_include_copies_only_earlier_registrations(tmp_path: Path) -> None:
@@ -377,9 +380,6 @@ def test_only_a_decorator_that_registers_no_route_hides_a_class_constructor(tmp_
         assert read == (decorator in ROUTE_DECORATORS_ON_A_CLASS), (decorator, use["deps"], hidden)
 
 
-# ── Factories, aliases, programmatic registration ────────────────────────
-
-
 def test_a_router_factory_makes_one_router_per_call_site(tmp_path: Path) -> None:
     model = build(
         tmp_path,
@@ -542,9 +542,6 @@ def test_mounted_fastapi_app_starts_its_own_layers_and_sees_later_routes(tmp_pat
     assert model.routes[0].chain == ("pkg.main:app", "pkg.main:sub")
 
 
-# ── Values ────────────────────────────────────────────────────────────────
-
-
 def test_paths_and_prefixes_evaluate_constants_and_kwargs(tmp_path: Path) -> None:
     model = build(
         tmp_path,
@@ -604,9 +601,6 @@ def test_values_that_cannot_be_evaluated_are_reported_not_guessed(tmp_path: Path
     [route] = model.routes
     router_layer = route.layers[2]
     assert isinstance(router_layer.dependencies, Unknown)
-
-
-# ── Includes that may not run ────────────────────────────────────────────
 
 
 def test_conditional_and_deferred_includes_are_marked(tmp_path: Path) -> None:
@@ -841,9 +835,6 @@ def test_a_same_module_mutual_include_is_no_cycle(tmp_path: Path) -> None:
     assert model.limitations == ()
 
 
-# ── Escapes ───────────────────────────────────────────────────────────────
-
-
 ESCAPES = {
     "pkg/helpers.py": """
         import external_lib
@@ -947,9 +938,6 @@ def test_mutations_and_starlette_registrations_are_reported(tmp_path: Path) -> N
     ]
 
 
-# ── Diagnostics ──────────────────────────────────────────────────────────
-
-
 def test_a_broken_module_is_a_diagnostic_and_the_rest_is_analyzed(tmp_path: Path) -> None:
     model = build(
         tmp_path,
@@ -974,7 +962,7 @@ def test_a_router_replay_failure_is_named_per_module(tmp_path: Path, monkeypatch
     }
     real = router_bases.RouterBases.__init__
 
-    def fail(self, module):
+    def fail(self: router_bases.RouterBases, module: PyModule) -> None:
         if module.name == "pkg.r":
             raise RecursionError("maximum recursion depth exceeded")
         real(self, module)
@@ -1025,11 +1013,8 @@ def test_a_factory_bound_at_module_level_resolves_as_the_fix_says(tmp_path: Path
     assert model.diagnostics == ()
 
 
-# ── Prefilter and cache ──────────────────────────────────────────────────
-
-
-def _signature(model) -> tuple:
-    def route(r):
+def _signature(model: BackendModel) -> tuple[object, ...]:
+    def route(r: LiveRoute) -> tuple[object, ...]:
         layers = tuple(
             (layer.via, layer.owner, "?" if isinstance(layer.dependencies, Unknown) else len(layer.dependencies))
             for layer in r.layers
@@ -1099,8 +1084,6 @@ def test_the_model_carries_its_sources_and_resolver(tmp_path: Path) -> None:
     assert model.sources.module("pkg.main") is not None
 
 
-# ── Include sites: which binding an include sees, and when it runs ──────
-
 _TWO_ROUTERS = "".join(
     f"from fastapi import APIRouter\n{n} = APIRouter(prefix='/{n}')\n@{n}.get('/x')\ndef h_{n}(): ...\n"
     for n in ("orig", "other")
@@ -1134,13 +1117,19 @@ def _include_site(tmp_path: Path, main: str) -> tuple[list[tuple[str, str]], lis
         ),
         (_HEAD + "type child = other\napp.include_router(child)\n", [], ["unresolved_include"]),
         (
-            "from fastapi import FastAPI\nfrom .......r import orig as child\napp = FastAPI()\napp.include_router(child)\n",
+            (
+                "from fastapi import FastAPI\nfrom .......r import orig as child\napp = FastAPI()\n"
+                "app.include_router(child)\n"
+            ),
             [],
             ["unresolved_include"],
         ),
         # A later import does not reach an include that already ran.
         (
-            "from fastapi import FastAPI\napp = FastAPI()\napp.include_router(child)\nfrom pkg.r import orig as child\n",
+            (
+                "from fastapi import FastAPI\napp = FastAPI()\napp.include_router(child)\n"
+                "from pkg.r import orig as child\n"
+            ),
             [],
             ["unresolved_include"],
         ),
@@ -1282,7 +1271,7 @@ def _include_site(tmp_path: Path, main: str) -> tuple[list[tuple[str, str]], lis
     ],
 )
 def test_an_include_sees_only_the_binding_live_when_it_runs(
-    tmp_path: Path, main: str, routes: list, kinds: list[str]
+    tmp_path: Path, main: str, routes: list[tuple[str, str]], kinds: list[str]
 ) -> None:
     assert _include_site(tmp_path, main) == (routes, kinds)
 
@@ -1337,11 +1326,12 @@ def test_an_include_is_marked_by_when_it_may_run(tmp_path: Path, statement: str,
     """
     routes, kinds = _include_site(tmp_path, _HEAD + statement)
     assert routes == [("/orig/x", mount)]
-    expected = {"static": [], "conditional": ["conditional_router_mount"], "deferred": ["deferred_router_mount"]}
+    expected: dict[str, object] = {
+        "static": [],
+        "conditional": ["conditional_router_mount"],
+        "deferred": ["deferred_router_mount"],
+    }
     assert kinds == expected[mount]
-
-
-# ── Execution order and functions run at import ─────────────────────────
 
 
 def test_a_registration_that_can_only_run_after_an_include_is_left_out_of_it(tmp_path: Path) -> None:
@@ -1515,7 +1505,7 @@ def test_fan_out_past_the_call_chain_budget_is_reported(tmp_path: Path) -> None:
 
 @pytest.mark.scaling
 @pytest.mark.parametrize("make", [_fan_out, _recursive], ids=["fan-out", "recursion"])
-def test_the_work_of_running_functions_at_import_is_bounded(tmp_path: Path, make) -> None:
+def test_the_work_of_running_functions_at_import_is_bounded(tmp_path: Path, make: Callable[[Path, int], Path]) -> None:
     """Each call chain runs its function's body again: without the recursion
     check and the call chain budget, doubling the calls per body multiplies the
     work by 2 ** depth.
@@ -1622,7 +1612,9 @@ def test_a_module_first_imported_under_a_branch_is_conditional(tmp_path: Path, i
     assert limits(model) == [("conditional_import", "pkg/main.py", line)]
 
 
-def build_lazy(tmp_path: Path, files: dict[str, str], lazy: dict[str, set[int]], **kwargs):
+def build_lazy(
+    tmp_path: Path, files: dict[str, str], lazy: dict[str, set[int]], **kwargs: Unpack[ModelOptions]
+) -> BackendModel:
     """``build`` with the imports on the given lines of each module marked lazy,
     as Python 3.15 parses ``lazy import`` (PEP 810).
     """
@@ -1642,7 +1634,7 @@ _LAZY_ROUTER = "from fastapi import APIRouter\nrouter = APIRouter()\n@router.get
 
 
 @pytest.mark.parametrize("model", [COPY, LIVE], ids=["copy", "live"])
-def test_a_lazy_import_nothing_uses_at_import_is_deferred(tmp_path: Path, model) -> None:
+def test_a_lazy_import_nothing_uses_at_import_is_deferred(tmp_path: Path, model: IncludeModel) -> None:
     """The module, and what it imports first, runs at the first use of the name,
     later or never: its routes are deferred, and the message names the import.
     """
@@ -1674,7 +1666,9 @@ def test_a_lazy_import_used_at_import_runs_its_module_there(tmp_path: Path) -> N
     """
     files = {
         "pkg/a.py": _LAZY_ROUTER,
-        "pkg/admin.py": "from fastapi import APIRouter\nrouter = APIRouter()\n@router.get('/panel')\ndef panel(): ...\n",
+        "pkg/admin.py": (
+            "from fastapi import APIRouter\nrouter = APIRouter()\n@router.get('/panel')\ndef panel(): ...\n"
+        ),
         "pkg/late.py": "from .a import router\n@router.get('/late')\ndef late(): ...\n",
         "pkg/main.py": "from fastapi import FastAPI\nfrom .a import router\nfrom . import admin, late\n"
         "app = FastAPI()\napp.include_router(admin.router, prefix='/admin')\napp.include_router(router)\n"
@@ -2244,11 +2238,17 @@ def test_a_module_read_only_through_constant_attributes_does_not_hide_its_functi
     ("lookup", "reason"),
     [
         (
-            'import importlib.metadata\nfor ep in importlib.metadata.entry_points(group="pkg.plugins"):\n    ep.load()()\n',
+            (
+                'import importlib.metadata\nfor ep in importlib.metadata.entry_points(group="pkg.plugins"):\n'
+                "    ep.load()()\n"
+            ),
             "importlib.metadata.entry_points() at pkg/main.py:3",
         ),
         (
-            'from importlib.metadata import entry_points\nfor ep in entry_points(group="pkg.plugins"):\n    ep.load()()\n',
+            (
+                'from importlib.metadata import entry_points\nfor ep in entry_points(group="pkg.plugins"):\n'
+                "    ep.load()()\n"
+            ),
             "importlib.metadata.entry_points() at pkg/main.py:3",
         ),
         (
@@ -2379,8 +2379,6 @@ def test_methods_set_by_a_kwargs_mapping_are_named_with_their_source(tmp_path: P
     (problem,) = [p for p in model.limitations if p.kind == "unresolved_route_methods"]
     assert 'methods="GET" (from **OPTS) could not be evaluated (not a sequence)' in problem.message
 
-
-# ── The include model of the locked FastAPI version ──────────────────────
 
 LATE = {
     "pkg/deps.py": DEPS,
@@ -2751,7 +2749,9 @@ def test_an_unresolved_include_carries_a_fix_only_for_a_router_a_library_builds(
                 app = FastAPI()
                 app.include_router({child})
                 """,
-            "pkg/plugins.py": "ROUTERS = []\n\ndef load_router():\n    return ROUTERS[0]\n\ndef make():\n    return ROUTERS\n",
+            "pkg/plugins.py": (
+                "ROUTERS = []\n\ndef load_router():\n    return ROUTERS[0]\n\ndef make():\n    return ROUTERS\n"
+            ),
         },
     )
     assert [(p.kind, p.fix) for p in model.limitations] == [("unresolved_include", fix)]
@@ -2800,7 +2800,7 @@ _AGENTS_INIT = """
     """
 
 
-def chat_route(model):
+def chat_route(model: BackendModel) -> LiveRoute:
     return next(r for r in model.routes if r.path == "/chat")
 
 
@@ -2881,8 +2881,6 @@ def test_a_router_handed_to_same_named_functions_is_reported_once_and_both_are_r
         ("pkg/b.py", "setup", "r"),
     }
 
-
-# ── A star import rebinds the names it may export ─────────────────────────
 
 _TWO_USERS = {
     "pkg/legacy/__init__.py": "",
@@ -3240,10 +3238,16 @@ def test_a_del_of_a_local_name_leaves_the_module_name_alone(tmp_path: Path) -> N
     model = build(
         tmp_path,
         {
-            "pkg/deps.py": "from fastapi import APIRouter\nrouter = APIRouter(prefix='/d')\n@router.get('/x')\ndef x(): ...\n"
-            "def cleanup(items):\n    for router in items:\n        del router\n"
-            "class Holder:\n    router = 1\n    del router\n",
-            "pkg/main.py": "from fastapi import FastAPI\nfrom pkg.deps import router\napp = FastAPI()\napp.include_router(router)\n",
+            "pkg/deps.py": (
+                "from fastapi import APIRouter\nrouter = APIRouter(prefix='/d')\n"
+                "@router.get('/x')\ndef x(): ...\n"
+                "def cleanup(items):\n    for router in items:\n        del router\n"
+                "class Holder:\n    router = 1\n    del router\n"
+            ),
+            "pkg/main.py": (
+                "from fastapi import FastAPI\nfrom pkg.deps import router\napp = FastAPI()\n"
+                "app.include_router(router)\n"
+            ),
         },
     )
     assert [(r.method, r.path) for r in model.routes] == [("GET", "/d/x")]
@@ -3277,9 +3281,12 @@ def test_a_del_at_module_level_or_under_global_may_remove_the_name(tmp_path: Pat
     model = build(
         tmp_path,
         {
-            "pkg/deps.py": "from fastapi import APIRouter\nrouter = APIRouter(prefix='/d')\n@router.get('/x')\ndef x(): ...\n"
-            + deleter,
-            "pkg/main.py": "from fastapi import FastAPI\nfrom pkg.deps import router\napp = FastAPI()\napp.include_router(router)\n",
+            "pkg/deps.py": "from fastapi import APIRouter\nrouter = APIRouter(prefix='/d')\n"
+            "@router.get('/x')\ndef x(): ...\n" + deleter,
+            "pkg/main.py": (
+                "from fastapi import FastAPI\nfrom pkg.deps import router\napp = FastAPI()\n"
+                "app.include_router(router)\n"
+            ),
         },
     )
     assert ("unresolved_include", "pkg/main.py", 4) in limits(model)

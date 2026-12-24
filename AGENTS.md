@@ -1,6 +1,6 @@
 # stack-intel
 
-Static analysis of a repository's FastAPI backend and TypeScript frontend, and a check of its docs and agent files against the code. [README.md](README.md) describes it; [docs/development.md](docs/development.md) lists the commands that check a change. A line you add has to meet the strict rules, which `uv run --locked python .standards/new_lines.py` checks. A release, and a change to what the docs check reports, follow the `release` and `change-a-check` skills in `.claude/skills/`.
+Static analysis of a repository's FastAPI backend and TypeScript frontend, and a check of its docs and agent files against the code. [README.md](README.md) describes it; [docs/development.md](docs/development.md) lists the commands that check a change. Every line has to meet the strict rules, except what `.standards.toml` and `.standards/rules.toml` leave off or still let old lines miss; `uv run --locked python .standards/new_lines.py` checks it. A release, and a change to what the docs check reports, follow the `release` and `change-a-check` skills in `.claude/skills/`.
 
 <!-- stack-intel:begin agents -->
 

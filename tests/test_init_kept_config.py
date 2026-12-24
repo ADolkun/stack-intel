@@ -22,7 +22,9 @@ FILES = {
     "app/main.py": APP,
     "other/__init__.py": "",
     "other/main.py": APP,
-    "web/package.json": '{"dependencies": {"react": "19", "react-router-dom": "7"}, "devDependencies": {"vite": "7"}}\n',
+    "web/package.json": (
+        '{"dependencies": {"react": "19", "react-router-dom": "7"}, "devDependencies": {"vite": "7"}}\n'
+    ),
     "web/tsconfig.json": '{"compilerOptions": {"strict": true}, "include": ["src"]}\n',
     "web/src/main.ts": "export const x = 1;\n",
     "README.md": "# Shop\n",

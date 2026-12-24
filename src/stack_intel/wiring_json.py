@@ -242,7 +242,8 @@ def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kin
         elif edit.before is not None and json_splice.at(edit.before, path) != value:
             setup.notes.append(
                 Item(
-                    f"{edit.rel}: {label} was edited, so init updated its stack-intel command and kept the rest as it is."
+                    f"{edit.rel}: {label} was edited, so init updated its stack-intel command and kept the "
+                    "rest as it is."
                 )
             )
 
@@ -260,9 +261,6 @@ def _unwritable(setup: Setup, rels: Sequence[str]) -> Item | None:
             )
         return Item(f"{rel} is not a UTF-8 text file inside the repository, so init does not change it")
     return None
-
-
-# ── mcp ──────────────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -659,9 +657,6 @@ class McpPiece:
         if (added or self.name in setup.added) and _claude_loads(text):
             setup.next_steps.append(APPROVE)
         return []
-
-
-# ── hooks ────────────────────────────────────────────────────────────────
 
 
 def _groups(text: str | None, event: str) -> list[object]:

@@ -50,9 +50,6 @@ BindingKind = Literal[
 ]
 
 
-# ── Sources and values ───────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class PyModule:
     name: str  # dotted module name, e.g. "service_backend.api.routes.articles"
@@ -139,8 +136,6 @@ class NameResolver(Protocol):
 
     def sequence(self, loc: Located) -> tuple[Located, ...] | Unknown: ...
 
-
-# ── Router facts per module ──────────────────────────────────────────────
 
 # A router verdict keeps the tuple lattice `RouterBases` already joins over:
 #   ("router", ast.Call)            built by APIRouter(...) / FastAPI(...)
@@ -256,9 +251,6 @@ class ModuleRouterFacts:
     function_returns: Mapping[str, RouterRef]  # function qualname -> joined return verdict
     problems: tuple[Problem, ...]
     calls: tuple[CallSite, ...] = ()
-
-
-# ── Router graph ─────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -454,9 +446,6 @@ class BackendModel:
     registered: tuple[RegisteredSite, ...] = ()
     handed: tuple[HandedRouter, ...] = ()
     open_includes: tuple[OpenInclude, ...] = ()
-
-
-# ── Dependencies ─────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)

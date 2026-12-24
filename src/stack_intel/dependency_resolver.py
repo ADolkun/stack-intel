@@ -73,6 +73,8 @@ from stack_intel.library_view import LibraryView, package_ids
 from stack_intel.problems import Problem
 from stack_intel.py_values import opaque_decorator
 
+_Key = tuple[str, str, str, str | None, int | None, str]
+
 STAGE = "resolve dependencies"
 
 FASTAPI_MARKER_MODULES = frozenset({"fastapi", "fastapi.params", "fastapi.param_functions"})
@@ -120,9 +122,6 @@ class ModuleSource(Protocol):
     """The part of ``py_sources.PySources`` the resolver reads."""
 
     def module(self, name: str) -> PyModule | None: ...
-
-
-# ── Internal shapes ──────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -297,18 +296,16 @@ class DependencyResolver:
         # id() of the decorator calls that register a route, which the router graph finds. Each returns what
         # it decorates, so on a class it leaves the constructor as written.
         self.route_decorators: set[int] = set()
-        self._captured: dict[tuple, tuple[CapturedNode, ...]] = {}
+        self._captured: dict[_Key, tuple[CapturedNode, ...]] = {}
         self._filled: dict[str, DepTarget | None] = {}
         self._matched: set[tuple[str, str]] = set()
         self._leaves: dict[str, DepTarget | None] = {}
         self._index: dict[str, _ModuleIndex | None] = {}
-        self._sub_deps: dict[tuple, list[DepUse]] = {}
-        self._callables: dict[tuple, _Callable] = {}
-        self._factories: dict[tuple, _Callable] = {}
+        self._sub_deps: dict[_Key, list[DepUse]] = {}
+        self._callables: dict[_Key, _Callable] = {}
+        self._factories: dict[tuple[str, str, str | None], _Callable] = {}
         self._problems: list[Problem] = []
         self._problem_keys: set[tuple[str, str | None, int | None, str]] = set()
-
-    # ── Public API ───────────────────────────────────────────────────────
 
     @property
     def problems(self) -> tuple[Problem, ...]:
@@ -392,7 +389,7 @@ class DependencyResolver:
         (so an id shared by a partial and its function appears twice), in first-seen order.
         """
         out: list[DepTarget] = []
-        expanded: set[tuple] = set()
+        expanded: set[_Key] = set()
 
         def visit(target: DepTarget) -> None:
             key = _key(target)
@@ -420,8 +417,6 @@ class DependencyResolver:
             )
             return None
         return self._use_from_marker(marker, via=via, param=param, type_expr=None)
-
-    # ── Parameters ───────────────────────────────────────────────────────
 
     def _param_uses(self, params: _Params) -> list[DepUse]:
         bound = {b.name: b for b in params.bound_keywords}
@@ -661,8 +656,6 @@ class DependencyResolver:
             bound_to=_text(node),
         )
 
-    # ── The library capture ──────────────────────────────────────────────
-
     def _filled_binding(self, binding: DepTarget) -> DepTarget | None:
         """``binding`` with the sub-dependencies the capture records for it, or None
         when there is no usable entry.
@@ -674,11 +667,15 @@ class DependencyResolver:
         filled: DepTarget | None = None
         if view is not None and entry is not None:
             self._matched.add(("binding", binding.id))
+            assert "bound_to" in entry
             if entry["bound_to"] != binding.bound_to:
                 self.report_stale(
                     view.not_applied(
                         f"dependency {binding.id}",
-                        f"it was captured for {entry['bound_to']}, but the package binds the name to {binding.bound_to}",
+                        (
+                            f"it was captured for {entry['bound_to']}, but the package binds the name to "
+                            f"{binding.bound_to}"
+                        ),
                     )
                 )
             else:
@@ -706,7 +703,9 @@ class DependencyResolver:
         return filled
 
     def _usable(self, entry: str, nodes: list[DepNode]) -> tuple[CapturedNode, ...] | None:
-        """The captured nodes, or None (reporting why) when one names a callable of the package the analysis cannot find."""
+        """The captured nodes, or None (reporting why) when one names a callable of the package the analysis cannot
+        find.
+        """
         view = self._library
         assert view is not None
         missing = self.missing_leaf(nodes)
@@ -737,7 +736,11 @@ class DependencyResolver:
         if view is None or view.capture is None:
             return
         for entry in view.capture["dependencies"]:
-            kind, name = ("binding", entry["binding"]) if "binding" in entry else ("external", entry["external"])
+            if "binding" in entry:
+                kind, name = "binding", entry["binding"]
+            else:
+                assert "external" in entry
+                kind, name = "external", entry["external"]
             if (kind, name) not in self._matched:
                 what = "no external dependency binding" if kind == "binding" else "no unresolved dependency"
                 self.report_stale(view.not_applied(f"{kind} {name}", f"{what} of that name is used"))
@@ -836,8 +839,6 @@ class DependencyResolver:
             for value in self._returned_values(node)
         )
 
-    # ── Annotations and markers ──────────────────────────────────────────
-
     def _annotation(self, module: str, expr: ast.expr | None, ctx: ast.AST, *, depth: int, top: bool) -> _Annotation:
         if expr is None:
             return _Annotation((), None, None, module)
@@ -913,8 +914,6 @@ class DependencyResolver:
                 if isinstance(loc.node, ast.expr):
                     return self._marker_of_value(loc.module, loc.node, loc.node, depth + 1)
         return None
-
-    # ── Callables ────────────────────────────────────────────────────────
 
     def _classify(
         self, module: str, expr: ast.AST, ctx: ast.AST, *, alias: str | None, depth: int
@@ -1482,8 +1481,6 @@ class DependencyResolver:
                         return found
         return None
 
-    # ── Name resolution with function and class scopes ───────────────────
-
     def _targets(self, module: str, expr: ast.expr, ctx: ast.AST, *, depth: int) -> list[_Resolved]:
         if depth > MAX_DEPTH:
             return [Unknown("depth", _text(expr))]
@@ -1684,8 +1681,6 @@ class DependencyResolver:
         self._index[module] = index
         return index
 
-    # ── Problems ─────────────────────────────────────────────────────────
-
     def _file(self, module: str) -> str | None:
         mod = self._sources.module(module)
         return mod.rel if mod is not None else None
@@ -1702,7 +1697,7 @@ class DependencyResolver:
         )
 
 
-def _key(target: DepTarget) -> tuple[str, str, str, str | None, int | None, str]:
+def _key(target: DepTarget) -> _Key:
     """What FastAPI reads parameters from: one id can name several such callables
     (a redefined function, a local class and its instance, partials).
     """

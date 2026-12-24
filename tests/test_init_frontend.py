@@ -10,6 +10,7 @@ import json
 import subprocess
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import bun_shape
 import pytest
@@ -74,7 +75,9 @@ def frontend_files(root: str = "web", tsconfig: str = TSCONFIG, **sources: str) 
     return files
 
 
-def detect(repo: Path, backend: Row | None = None, existing: Config | None = None) -> dict[str, Row]:
+def detect(
+    repo: Path, backend: Row[BackendConfig] | None = None, existing: Config | None = None
+) -> dict[str, Row[Any]]:
     """The frontend and clients detectors' rows, after ``backend`` when given, beside the ``existing`` config."""
     files = list_repo_files(repo)
     with one_listing():
@@ -90,15 +93,15 @@ def frontend(repo: Path) -> FrontendConfig:
     return finding.value
 
 
-def proven_backend(config: BackendConfig = BACKEND) -> Row:
+def proven_backend(config: BackendConfig = BACKEND) -> Row[BackendConfig]:
     return Row("backend", Proven(config), lambda c, _v: c)
 
 
-def clients(repo: Path, backend: Row | None = None) -> Row:
+def clients(repo: Path, backend: Row[BackendConfig] | None = None) -> Row[tuple[ClientSpec, ...]]:
     return detect(repo, backend if backend is not None else proven_backend())[shape_frontend.CLIENTS_LABEL]
 
 
-def note_texts(row: Row) -> tuple[str, ...]:
+def note_texts(row: Row[Any]) -> tuple[str, ...]:
     return tuple(note.text for note in row.notes)
 
 
@@ -107,9 +110,6 @@ def left_out_clients(repo: Path) -> tuple[str, tuple[str, ...]]:
     assert isinstance(row.finding, LeftOut), row.finding
     assert row.finding.candidates == ()
     return row.finding.reason, row.lines
-
-
-# ── [frontend] ───────────────────────────────────────────────────────────
 
 
 def test_a_plain_tsconfig_is_the_tsconfig(isolated: Path) -> None:
@@ -392,7 +392,9 @@ def test_public_files_without_next_and_the_react_router_note(isolated: Path) -> 
         isolated / "repo",
         {
             **frontend_files(),
-            "web/package.json": '{"dependencies": {"react": "19", "react-router-dom": "7"}, "devDependencies": {"vite": "7"}}\n',
+            "web/package.json": (
+                '{"dependencies": {"react": "19", "react-router-dom": "7"}, "devDependencies": {"vite": "7"}}\n'
+            ),
             "web/public/robots.txt": "x",
         },
     )
@@ -509,9 +511,6 @@ def test_public_without_a_framework_that_serves_it_is_left_out(isolated: Path) -
     assert isinstance(row.finding, Proven)
     assert row.finding.value.pages == PagesConfig()
     assert "web/public/ is not read as pages, because no dependency serves it at the site root." in note_texts(row)
-
-
-# ── [[frontend.clients]] ─────────────────────────────────────────────────
 
 
 def test_fetch_whose_calls_match_routes_is_kept(with_toolchain: Path) -> None:
@@ -946,7 +945,10 @@ def test_a_vitest_config_that_commits_its_build_beside_the_backend_gets_fetch_al
             id="under test",
         ),
         pytest.param(
-            f'export default defineConfig({{ build: {{}}, plugins: [dts({{ outDir: "{OUT}", emptyOutDir: true }})] }});\n',
+            (
+                f'export default defineConfig({{ build: {{}}, plugins: [dts({{ outDir: "{OUT}", emptyOutDir: true '
+                f"}})] }});\n"
+            ),
             id="plugin options",
         ),
         pytest.param(
@@ -1077,11 +1079,17 @@ def test_a_vitest_config_that_commits_its_build_beside_the_backend_gets_fetch_al
             id="let __dirname with dirname",
         ),
         pytest.param(
-            f'export default defineConfig(function resolve() {{ return {{ build: {{ outDir: resolve(__dirname, "{OUT}"), emptyOutDir: true }} }}; }});\n',
+            (
+                f"export default defineConfig(function resolve() {{ return {{ build: {{ outDir: "
+                f'resolve(__dirname, "{OUT}"), emptyOutDir: true }} }}; }});\n'
+            ),
             id="the config function is named resolve",
         ),
         pytest.param(
-            f'export default defineConfig(function path() {{ return {{ build: {{ outDir: path.resolve(__dirname, "{OUT}"), emptyOutDir: true }} }}; }});\n',
+            (
+                f"export default defineConfig(function path() {{ return {{ build: {{ outDir: "
+                f'path.resolve(__dirname, "{OUT}"), emptyOutDir: true }} }}; }});\n'
+            ),
             id="the config function is named path",
         ),
         pytest.param("export default defineConfig({ build: {\n", id="syntax error"),
@@ -1365,7 +1373,10 @@ def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolch
         'export const items = () => apiJson("/items");\n'
         'export const add = () => apiJson("/items", { method: "POST" });\n'
     )
-    test = 'import { apiJson } from "../api";\nexport const t = () => apiJson("/t", {}, { fetch: async () => new Response() });\n'
+    test = (
+        'import { apiJson } from "../api";\nexport const t = () => apiJson("/t", {}, { fetch: async () => new '
+        "Response() });\n"
+    )
     files = {
         **BACKEND_FILES,
         **frontend_files(**{"src/deps.ts": deps, "src/api.ts": api, "src/__tests__/api.test.ts": test}),
@@ -1380,7 +1391,8 @@ def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolch
 
 def test_a_fetch_held_in_a_let_leaves_every_client_out(with_toolchain: Path) -> None:
     source = (
-        "export function apiFetch(url: string, init?: RequestInit) {\n  let impl = fetch;\n  return impl(url, init);\n}\n"
+        "export function apiFetch(url: string, init?: RequestInit) {\n  let impl = fetch;\n"
+        "  return impl(url, init);\n}\n"
         'export const items = () => apiFetch("/items");\n'
     )
     repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
@@ -1462,7 +1474,9 @@ KEEPING_REPLACEMENTS = {
     "init-over-defaults": 'window.fetch = (input, init) => orig(input, { credentials: "include", ...init });',
     "get-under-the-init": 'window.fetch = (input, init) => orig(input, { method: "GET", ...init });',
     "headers-added": 'window.fetch = (input, init) => orig(input, { ...init, headers: { ...init?.headers, a: "1" } });',
-    "header-written": 'window.fetch = (input, init = {}) => {\n  init.headers = { a: "1" };\n  return orig(input, init);\n};',
+    "header-written": (
+        'window.fetch = (input, init = {}) => {\n  init.headers = { a: "1" };\n  return orig(input, init);\n};'
+    ),
     "method-recased": (
         'window.fetch = (input, init = {}) => orig(input, { ...init, method: (init.method || "GET").toUpperCase() });'
     ),
@@ -1471,10 +1485,12 @@ KEEPING_REPLACEMENTS = {
         "  return orig(input, { ...init, method: method.toUpperCase() });\n};"
     ),
     "method-written-recased": (
-        "window.fetch = (input, init = {}) => {\n  init.method = init.method?.toUpperCase();\n  return orig(input, init);\n};"
+        "window.fetch = (input, init = {}) => {\n  init.method = init.method?.toUpperCase();\n"
+        "  return orig(input, init);\n};"
     ),
     "method-written-default": (
-        'window.fetch = (input, init = {}) => {\n  if (!init.method) init.method = "GET";\n  return orig(input, init);\n};'
+        'window.fetch = (input, init = {}) => {\n  if (!init.method) init.method = "GET";\n'
+        "  return orig(input, init);\n};"
     ),
     "a-default-of-its-own": 'window.fetch = (input, init) => orig(input, { ...init, method: init?.method || "POST" });',
     "init-defaulted": "window.fetch = (input, init) => {\n  init = init || {};\n  return orig(input, init);\n};",
@@ -1483,7 +1499,8 @@ KEEPING_REPLACEMENTS = {
     "init-when-none": "window.fetch = (input, init) => {\n  if (!init) init = {};\n  return orig(input, init);\n};",
     "alias": "window.fetch = (input, init) => {\n  const options = init;\n  return orig(input, options);\n};",
     "init-copied": (
-        "window.fetch = (input, init) => {\n  const options = { ...init, keepalive: true };\n  return orig(input, options);\n};"
+        "window.fetch = (input, init) => {\n  const options = { ...init, keepalive: true };\n"
+        "  return orig(input, options);\n};"
     ),
     "exported": "export async function patched(input, init) {\n  return orig(input, init);\n}\nwindow.fetch = patched;",
     "named": "const patched = (input, init) => orig(input, init);\nwindow.fetch = patched;",
@@ -1500,9 +1517,13 @@ KEEPING_REPLACEMENTS = {
     "applied-list": "window.fetch = function (input, init) {\n  return orig.apply(this, [input, init]);\n};",
     "applied-spread": "window.fetch = function (...args) {\n  return orig.apply(this, [...args]);\n};",
     "request": "window.fetch = (input, init) => orig(new Request(input, init));",
-    "request-beside-an-init": 'window.fetch = (input, init) => orig(new Request(input, init), { credentials: "include" });',
+    "request-beside-an-init": (
+        'window.fetch = (input, init) => orig(new Request(input, init), { credentials: "include" });'
+    ),
     "request-of-every-argument": "window.fetch = (...args) => orig(new Request(...args));",
-    "inner-function": "window.fetch = (input, init) => {\n  const go = (to) => orig(to, init);\n  return go(input);\n};",
+    "inner-function": (
+        "window.fetch = (input, init) => {\n  const go = (to) => orig(to, init);\n  return go(input);\n};"
+    ),
     "let-taken-apart-spread": (
         "window.fetch = async (...args) => {\n"
         "  let [resource, config] = args;\n"
@@ -1626,7 +1647,8 @@ UNPROVEN_REPLACEMENTS = {
     ),
     "init-from-a-package": 'import { sign } from "signer";\nwindow.fetch = (input, init) => orig(input, sign(init));',
     "spread-of-another": (
-        'const forced = () => ({ method: "PUT" });\nwindow.fetch = (input, init) => orig(input, { ...init, ...forced() });'
+        'const forced = () => ({ method: "PUT" });\n'
+        "window.fetch = (input, init) => orig(input, { ...init, ...forced() });"
     ),
     "destructured-parameter": (
         "window.fetch = (input, { headers, ...rest } = {}) => orig(input, { ...rest, headers });"
@@ -1880,7 +1902,8 @@ UNPROVEN_REPLACEMENTS = {
     "original-reflected": ("window.fetch = (...args) => Reflect.apply(orig, window, args);"),
     "never-calls-the-original": ('window.fetch = () => Promise.resolve(new Response("{}"));'),
     "path-after-a-host-for-some-calls": (
-        'window.fetch = (input, init) => orig(input.startsWith("/s") ? "https://stats.example.com/c" + input : input, init);'
+        'window.fetch = (input, init) => orig(input.startsWith("/s") ? "https://stats.example.com/c" + input '
+        ": input, init);"
     ),
     "unread-part-after-a-host": (
         'window.fetch = (input, init) => orig("https://api.example.com/" + window.tenant + input, init);'
@@ -2165,7 +2188,9 @@ _BESIDE = {
     "another-method": f"window.fetch = (input, init) => orig(input, {_PUT});",
     "no-init": "window.fetch = (input, init) => orig(input);",
     "another-url": 'window.fetch = (input, init) => orig("/proxy" + input, init);',
-    "url-not-read": "window.fetch = (input, init) => {\n  const all = [new Request(input, init)];\n  return orig(all[0]);\n};",
+    "url-not-read": (
+        "window.fetch = (input, init) => {\n  const all = [new Request(input, init)];\n  return orig(all[0]);\n};"
+    ),
     "url-maybe-changed": 'window.fetch = (input, init) => orig(input.replace("/a", "/b"), init);',
 }
 _NOT_THROUGH_FETCH = {
@@ -2216,7 +2241,7 @@ def test_what_a_replaced_fetch_requests_does_not_hide_a_call_that_is_not_read(wi
 _EXPORTING = "(url, init) => fetch(url, init);\n"
 
 
-def _exporting_clients(repo: Path, api: str) -> Row:
+def _exporting_clients(repo: Path, api: str) -> Row[tuple[ClientSpec, ...]]:
     use = 'const { api } = require("./api");\nexport const items = () => api("/items");\n'
     files = {"web/package.json": PACKAGE, "web/src/api.js": api, "web/src/use.js": use}
     return clients(committed_repo(repo, {**BACKEND_FILES, **files}))
@@ -2882,7 +2907,7 @@ def request_json(init: str, *, params: str = "url, options", before: str = "") -
     )
 
 
-def javascript_clients(repo: Path, source: str) -> Row:
+def javascript_clients(repo: Path, source: str) -> Row[tuple[ClientSpec, ...]]:
     files = {"web/package.json": PACKAGE, "web/src/api.js": source}
     return clients(committed_repo(repo, {**BACKEND_FILES, **files}))
 
@@ -3393,7 +3418,8 @@ PROJECT_BACKEND = {
     "app/__init__.py": "",
     "app/main.py": (
         "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n"
-        '@app.get("/projects/{project_id}/items/{item_id}")\ndef item(project_id: str, item_id: str):\n    return {}\n\n\n'
+        '@app.get("/projects/{project_id}/items/{item_id}")\ndef item(project_id: str, item_id: str):\n'
+        "    return {}\n\n\n"
         '@app.post("/projects/{project_id}/items")\ndef add(project_id: str):\n    return {}\n'
     ),
 }
@@ -3447,7 +3473,7 @@ POST_ONLY = (
 SEE = "See " + docs_url("configuration.md#frontendclients")
 
 
-def refused_clients(repo: Path) -> Row:
+def refused_clients(repo: Path) -> Row[tuple[ClientSpec, ...]]:
     row = clients(repo)
     assert isinstance(row.finding, LeftOut), row.finding
     return row
@@ -3704,10 +3730,13 @@ def test_init_keeps_a_wrapper_a_javascript_file_exports_with_module_exports(
         with_toolchain / "repo",
         **{
             "frontend/package.json": REACT_PACKAGE,
-            "frontend/src/api.js": "async function apiJson(url, init) {\n  return fetch(url, init);\n}\nmodule.exports = { apiJson };\n",
+            "frontend/src/api.js": (
+                "async function apiJson(url, init) {\n  return fetch(url, init);\n}\nmodule.exports = { apiJson };\n"
+            ),
             "frontend/src/App.jsx": (
                 'const { apiJson } = require("./api");\n'
-                "export default function App() {\n  apiJson('/api/items');\n  apiJson('/api/users');\n  return <main />;\n}\n"
+                "export default function App() {\n  apiJson('/api/items');\n  apiJson('/api/users');\n"
+                "  return <main />;\n}\n"
             ),
         },
     )
@@ -3844,8 +3873,6 @@ def test_a_frontend_picked_at_the_question_gets_the_client_proven_against_it_in_
     assert written.frontend.root == "web"
     assert written.frontend.clients == (FETCH_CLIENT,)
 
-
-# ── An existing config ───────────────────────────────────────────────────
 
 HAND_BACKEND = '[backend]\nroot = "."\npackage = "app"\napp = "app.main:app"\n'
 HAND_FRONTEND = '\n[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n'

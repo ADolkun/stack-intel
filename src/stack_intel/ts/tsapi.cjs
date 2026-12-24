@@ -304,8 +304,6 @@ function makeFacade(version, api, ast, is, serverFS) {
   return facade;
 }
 
-// ── Compiler (routes mode) ───────────────────────────────────────────────
-
 const NO_INPUTS_FOUND = 18003; // include globs matched nothing
 const EMPTY_FILES_LIST = 18002; // the `files: []` this module writes into the config
 
@@ -587,8 +585,6 @@ async function openCompiler(ts, req, failures) {
   return { compiler, configReads };
 }
 
-// ── Projects (nav mode) ──────────────────────────────────────────────────
-
 // The config a `references` entry names: a file, or a directory's tsconfig.json.
 function referencedConfig(from, ref) {
   const target = path.resolve(path.dirname(from), String(ref.path));
@@ -643,8 +639,6 @@ async function openProjects(ts, frontendRoot, configs) {
     throw requestFailure(api, err);
   }
 }
-
-// ── Checker ──────────────────────────────────────────────────────────────
 
 // A symbol as the extractors read it: `name`, `flags` and its declarations as
 // nodes (the API hands out handles, resolved on first use).
@@ -744,8 +738,6 @@ class CheckerView {
     return { flags: type.flags, getProperty: async (name) => this.view(await type.getProperty(name)) };
   }
 }
-
-// ── Standalone parsing (facts mode) ──────────────────────────────────────
 
 // The transpiler cannot produce output for a declaration file (`a.d.ts`,
 // `a.d.mts`, `a.d.json.ts`, even `a.d.d.ts`) and fails, but reports the same

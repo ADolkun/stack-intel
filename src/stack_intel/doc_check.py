@@ -50,7 +50,7 @@ import traceback
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, TextIO
+from typing import TYPE_CHECKING, TextIO, cast
 
 from stack_intel import analysis_runtime, doc_presenters, doc_queries, presenters, repo_files, timings
 from stack_intel.analysis_runtime import AnalysisRuntime
@@ -186,13 +186,13 @@ def _absent_route_table_fails(runtime: AnalysisRuntime, result: doc_queries.DocC
     absent = next((lim for lim in result.limitations if app_routes.is_absent_table(lim, file)), None)
     if absent is None:
         return result
-    fix = absent["fix"]
+    fix = cast("str", absent["fix"])
     diagnostic = problems.diagnostic(
         problems.ROUTES_CAPTURE_ABSENT,
-        stage=absent["stage"],
+        stage=cast("str", absent["stage"]),
         step="read route capture",
         file=None,
-        message=f"{absent['message'].removesuffix(f': {fix}')}, so no route mention was checked",
+        message=f"{cast('str', absent['message']).removesuffix(f': {fix}')}, so no route mention was checked",
         fix=fix,
     )
     return dataclasses.replace(

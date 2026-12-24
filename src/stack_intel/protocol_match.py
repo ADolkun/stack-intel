@@ -1322,7 +1322,10 @@ class Matcher:
                 return [_Part(py_types.YES, "")]
             if not plain:
                 kind = readonly or ("property" if member.kind == "property" else "ClassVar")
-                text = f"{kind}, protocol's {'Final member' if requirement == 'final' else 'Callable attribute'} is not compared with one"
+                text = (
+                    f"{kind}, protocol's {'Final member' if requirement == 'final' else 'Callable attribute'} is "
+                    "not compared with one"
+                )
             return [_Part(_undecided(), text)]
         if readonly:
             return [_Part(_NO, f"{readonly}, protocol's attribute is settable")]
@@ -1587,7 +1590,10 @@ def _parameters(
                 return [
                     _Part(
                         _NO,
-                        f"parameter {index + 1} is named {given.name}, protocol's is {expected.name} (callable by keyword)",
+                        (
+                            f"parameter {index + 1} is named {given.name}, protocol's is {expected.name} "
+                            "(callable by keyword)"
+                        ),
                     )
                 ]
             if expected.has_default and not given.has_default:
