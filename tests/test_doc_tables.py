@@ -1,6 +1,7 @@
 """A table row with more or fewer cells than its header. GitHub drops the extra ones, and a `|` in a code span splits
 a cell, so write it as `\\|`."""
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -9,12 +10,14 @@ from markdown_it import MarkdownIt
 
 ROOT = Path(__file__).resolve().parent.parent
 MARKDOWN = MarkdownIt("commonmark").enable("table")
+# The quote and list markers a table row can sit behind.
+_CONTAINER = re.compile(r"^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])(?=[ \t]))*")
 
 
 def cell_count(row: str) -> int:
     # markdown-it takes a row as a header only above exactly as many delimiter cells as it has cells, so this is its own
     # split of the row.
-    row = row.lstrip(" \t>")
+    row = _CONTAINER.sub("", row)
     return next(
         (n for n in range(1, row.count("|") + 2) if MARKDOWN.parse(f"{row}\n{'|-' * n}|\n")[0].type == "table_open"), 1
     )
@@ -47,6 +50,8 @@ def uneven_rows(text: str) -> list[int]:
         pytest.param("| a | b |\n| - | - |\n1\n", [3], id="row-without-pipe"),
         pytest.param("> | a | b |\n> | - | - |\n> | 1 | 2 | 3 |\n", [3], id="quoted"),
         pytest.param("- item\n\n  | a |\n  | - |\n  | 1 | 2 |\n", [5], id="in-list"),
+        pytest.param("- | a | b |\n  | - | - |\n  | 1 | 2 |\n", [], id="opens-list-item"),
+        pytest.param("1. | a | b |\n   | - | - |\n   | 1 | 2 | 3 |\n", [3], id="opens-numbered-item"),
         pytest.param("a | b\n--- | ---\n1 | 2 | 3\n", [3], id="no-outer-pipes"),
         pytest.param("```\n| a |\n| - |\n| 1 | 2 |\n```\n", [], id="fenced"),
     ],
@@ -59,4 +64,9 @@ def test_every_table_row_in_the_markdown_files_matches_its_header() -> None:
     listed = subprocess.run(["git", "ls-files", "-z", "*.md"], cwd=ROOT, check=True, capture_output=True, text=True)
     paths = [path for path in listed.stdout.split("\0") if path]
     assert paths
-    assert [f"{path}:{line}" for path in paths for line in uneven_rows((ROOT / path).read_text())] == []
+    found = [
+        f"{path}:{line}: the row has not as many cells as its header; write a | inside a cell as \\|"
+        for path in paths
+        for line in uneven_rows((ROOT / path).read_text(encoding="utf-8"))
+    ]
+    assert found == []
