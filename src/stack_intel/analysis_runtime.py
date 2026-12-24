@@ -2770,7 +2770,7 @@ class AnalysisRuntime:
                     "missing": exc.missing,
                 }
                 continue
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 -- the other analyzer still reports
                 # Status reports each analyzer's own failure; one unexpected
                 # error must not hide the other analyzer's counts.
                 errors[name] = {"error": "internal_error", "message": f"{name}: {type(exc).__name__}: {exc}"}

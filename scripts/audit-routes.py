@@ -272,7 +272,7 @@ def audit_repo(entry: object, sides: Sequence[_Side], work: Path) -> RepoResult:
         result.runs["head"] = run_side(head, clone, result.runs["base"]["clients"])
     except verdicts.AuditError as exc:
         result.error = str(exc)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- one repository's failure is its result; the others still run
         result.error = "".join(traceback.format_exception(exc)).strip()
     return result
 
@@ -280,7 +280,7 @@ def audit_repo(entry: object, sides: Sequence[_Side], work: Path) -> RepoResult:
 def main(argv: Sequence[str] | None = None) -> int:
     try:
         return _audit(argv)
-    except Exception:
+    except Exception:  # noqa: BLE001 -- exit 2, not the 1 an uncaught exception gives
         traceback.print_exc()
         return 2
 

@@ -142,7 +142,7 @@ def _serve(event: str, *, experimental: bool) -> None:
         payload = json.loads(sys.stdin.buffer.read() or b"{}")
         if isinstance(payload, dict):
             respond(event, payload, experimental=experimental, emit=_print)
-    except Exception:
+    except Exception:  # noqa: BLE001 -- a hook must never fail the agent's tool call
         if debug:
             traceback.print_exc(file=err)
     finally:

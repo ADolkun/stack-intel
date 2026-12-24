@@ -1084,7 +1084,7 @@ def run_check(check: Check, subject: Subject) -> Outcome:
         return Outcome(check.name, "error", exc.message)
     except (InvalidRoot, OSError, UnicodeDecodeError) as exc:
         return Outcome(check.name, "error", f"{type(exc).__name__}: {exc}")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- one check's bug is its error; the rest still run
         detail = f"failed unexpectedly at {problems.crash_site(exc)}: {type(exc).__name__}: {exc}"
         return Outcome(check.name, "error", detail)
     return Outcome(check.name, "fail" if verdict.rows else "pass", verdict.detail, tuple(verdict.rows))

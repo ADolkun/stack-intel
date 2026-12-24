@@ -196,7 +196,7 @@ def answer(tool: str, output_format: str, body: Callable[[], str]) -> str:
         return _frontend_unavailable(exc.problem, output_format)
     except InvalidRoot as exc:
         return respond(presenters.error_body("invalid_root", str(exc), root=exc.root), output_format)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- a tool answers with an error, never raises
         # Every tool answers with an error body instead of raising into the
         # transport; the traceback goes to the server log (stderr on stdio).
         _log.exception("%s failed unexpectedly", tool)

@@ -449,7 +449,7 @@ def within(seconds: float, call: Callable[[], Any]) -> Any:
     def run() -> None:
         try:
             returned.append(call())
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001 -- raised again in the test's thread
             raised.append(exc)
 
     thread = threading.Thread(target=run, daemon=True)

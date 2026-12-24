@@ -289,7 +289,7 @@ def _main(args: argparse.Namespace) -> int:
     sys.stdout, sys.stderr = EscapingStream(stdout), EscapingStream(stderr)
     try:
         return _run(args)
-    except Exception:
+    except Exception:  # noqa: BLE001 -- the last handler of a command: exit 2
         # Printed here, not by sys.excepthook, which would run after the real
         # streams are back and print the exception's text unescaped.
         traceback.print_exc()

@@ -238,7 +238,7 @@ def _parse(body: str) -> Frontmatter:
         data = yaml.load(body, Loader=_Loader)
     except yaml.YAMLError, _Unreadable:
         raise
-    except Exception as exc:  # noqa: BLE001 - PyYAML raises ValueError, OverflowError, RecursionError
+    except Exception as exc:  # PyYAML raises ValueError, OverflowError, RecursionError
         raise _Unreadable(f"{type(exc).__name__}: {str(exc)[:80]}") from exc
     if root is None:
         return _EMPTY
