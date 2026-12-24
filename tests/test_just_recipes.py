@@ -373,6 +373,7 @@ def _justfile_of(units: int) -> bytes:
 class _CopyCounter(str):
     """A source that counts the characters each slice of it copies."""
 
+    __slots__ = ()
     copied = 0
 
     @override
