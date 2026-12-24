@@ -13,7 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 _SUPPRESSION = re.compile(r"#\s*(?:(?:type|pyrefly|ty|pyright|mypy)\s*:\s*ignore|pyre-(?:ignore|fixme))(?![a-z])")
 _JS_DISABLE = re.compile(r"(?:oxlint|eslint)-disable")
-_JS_REASONED = re.compile(r"(?:oxlint|eslint)-disable(?:-next)?-line [\w@/-]+(?:, ?[\w@/-]+)* -- \S")
+_JS_REASONED = re.compile(r"(?:oxlint|eslint)-disable(?:-next)?-line [\w@/-]+(?:, ?[\w@/-]+)* -- (?!\*/)\S")
 
 
 def _wide_js_suppressions(source: str) -> list[int]:
@@ -76,6 +76,7 @@ def test_other_comments_and_fixture_strings_are_not(source: str) -> None:
         "// oxlint-disable-next-line -- why\n",
         "// oxlint-disable-next-line no-empty\n",
         "x(); // eslint-disable-line no-empty --\n",
+        "/* eslint-disable-next-line no-empty -- */\n",
     ],
 )
 def test_a_wide_or_unexplained_lint_suppression_is_found(source: str) -> None:
@@ -95,7 +96,12 @@ def test_a_reasoned_one_line_lint_suppression_is_not(source: str) -> None:
 
 
 def test_the_javascript_has_no_wide_lint_suppression() -> None:
-    paths = [path for path in sorted((ROOT / "src").rglob("*.cjs")) if "node_modules" not in path.parts]
+    paths = [
+        path
+        for folder in ("src", "tests", "scripts")
+        for path in sorted((ROOT / folder).rglob("*.cjs"))
+        if "node_modules" not in path.parts
+    ]
     assert paths
     found = [
         f"{path.relative_to(ROOT)}:{line}: write `oxlint-disable-next-line <rule> -- <reason>`"
