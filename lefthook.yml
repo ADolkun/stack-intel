@@ -8,7 +8,7 @@ no_auto_install: true
 # uv.lock before any job reads it.
 lefthook: uv run --locked lefthook
 
-# The one list of checks: pre-push and CI's `lint` job run it, and no job writes a file.
+# The one list of checks: pre-push and CI's `lint` job run it, and no job changes a tracked file.
 check:
   parallel: true
   jobs:
@@ -36,12 +36,14 @@ check:
         tests/test_suppressions.py tests/test_server_start.py
     - name: docs
       run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE uv run --locked stack-intel doc-check
+    # oxlint passes some files Node.js cannot load (a top-level `const exports`, JSX), so `node --check` stays beside it.
     # `npm ci` installs what tools/oxlint's lock holds, and fails when its package.json asks for something else. An empty
     # list fails too: this repository has JavaScript, so none means git could not list it.
     - name: javascript
       run: |
         npm ci --prefix tools/oxlint --prefer-offline --ignore-scripts --no-audit --no-fund --loglevel=error &&
         files=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git ls-files '*.cjs') && [ -n "$files" ] &&
+        printf '%s\n' "$files" | xargs -n1 node --check &&
         printf '%s\n' "$files" | xargs tools/oxlint/node_modules/.bin/oxlint --deny-warnings
 
 pre-commit:
@@ -60,6 +62,7 @@ pre-commit:
     javascript:
       glob: "*.cjs"
       run: >-
+        for f in {staged_files}; do node --check "$f" || exit 1; done &&
         npm ci --prefix tools/oxlint --prefer-offline --ignore-scripts --no-audit --no-fund --loglevel=error &&
         tools/oxlint/node_modules/.bin/oxlint --deny-warnings {staged_files}
 
