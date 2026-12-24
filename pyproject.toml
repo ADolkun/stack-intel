@@ -111,12 +111,14 @@ ignore = [
     "EM101", "EM102", "TRY003",  # An error carries its message at the raise site.
     "RUF001", "RUF002", "RUF003",  # Text in other scripts is data.
     "S603",  # Subprocess calls pass an argv list; S602 and S604 still refuse shell=True.
-    # An import a type alone needs may sit inside `TYPE_CHECKING` or not: only the hints of the classes `fact_store`
-    # stores and of the functions in `TOOLS` are read at run time, and what those name stays a real import.
+    # An import a type alone needs may sit inside `TYPE_CHECKING` or not. What must stay a real import is what a hint read
+    # at run time names: of the classes `fact_store` and `router_facts` store, and of the functions `server.py` registers
+    # as tools.
     "TC001", "TC002", "TC003",
     # Dropped from the shared set: none is about what the code does.
     "D205", "D401", "FURB157", "PLR2004", "SIM905",
-    "N818",  # An exception's name is public: a user catches it by that name.
+    # An exception's name says what happened, and a user catches the public ones by it: an `Error` suffix changes nothing.
+    "N818",
     # Limits on size hold on new lines only: splitting an old function changes its logic.
     "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917",
     # Not met by the old code yet; the strict run (.standards/new_lines.py) checks them on new lines.
@@ -175,7 +177,7 @@ external = [
 "src/stack_intel/doc_resolvers.py" = ["SLF001"]
 # The test names mirror the flag they test, `-C`.
 "tests/test_doc_commands.py" = ["N802"]
-# Paths read on every run stay strings: `pathlib` would rewrite a path or a link's target, and cost more.
+# Paths handled on every run stay strings: `pathlib` would rewrite a path or a link's target, and costs more.
 "src/stack_intel/file_reads.py" = ["PTH"]
 "src/stack_intel/loaded_code.py" = ["PTH"]
 "src/stack_intel/repo_files.py" = ["PTH"]

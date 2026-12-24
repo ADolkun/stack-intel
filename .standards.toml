@@ -42,7 +42,7 @@ reason = "The handler of the same `try` answers the block's failures, raised the
 
 [[off]]
 rules = ["N818"]
-reason = "An exception's name is public: a user catches it by that name."
+reason = "An exception's name says what happened, and a user catches the public ones by it: an `Error` suffix changes nothing."
 
 [[off]]
 rules = ["T201"]
@@ -95,7 +95,7 @@ reason = "`os.path` keeps the symlinks and the string results that `pathlib` wou
 [[off]]
 rules = ["PTH"]
 paths = ["src/stack_intel/file_reads.py", "src/stack_intel/loaded_code.py", "src/stack_intel/repo_files.py"]
-reason = "Paths read on every run stay strings: `pathlib` would rewrite a path or a link's target, and cost more."
+reason = "Paths handled on every run stay strings: `pathlib` would rewrite a path or a link's target, and costs more."
 
 # Temporary: the strict cleanup edits these lines and fixes FBT in its next change, which deletes this entry.
 [[off]]
