@@ -5,7 +5,7 @@ description: Release stack-intel to PyPI, a release candidate or a final release
 
 # Release
 
-`release.yml` publishes to PyPI from a `v*` tag equal to the project version, once the `pypi` environment's deployment is approved. Run by hand, it publishes to TestPyPI.
+`release.yml` publishes to PyPI from a `v*` tag equal to the project version, on a commit CI has passed on, once the `pypi` environment's deployment is approved. Run by hand, it publishes to TestPyPI.
 
 It builds with `uv run scripts/build_locked.py`, which adds the `locked` extra (every runtime dependency pinned to `uv.lock`) in an export of the HEAD commit and refuses a checkout with tracked changes; never build a release with a bare `uv build`.
 
@@ -47,7 +47,8 @@ It builds with `uv run scripts/build_locked.py`, which adds the `locked` extra (
    - Run `gh workflow run release.yml --ref main`.
    - TestPyPI skips a version it already has (`skip-existing`), so a second rehearsal needs a new version.
    - Done when `uv run scripts/verify-release.py <version> --index testpypi` exits 0.
-6. **Tag the merge commit.** `git tag -a v<version> -m "stack-intel <version>" <merge commit>`, then `git push origin v<version>`.
+6. **Tag the merge commit**, once CI on main has passed on it. `git tag -a v<version> -m "stack-intel <version>" <merge commit>`, then `git push origin v<version>`.
+   - The `Release` run refuses, before it builds, a commit no `ci.yml` run of its own tree succeeded on (a pull request's run does not count), and names the missing or red check. Once CI passes, re-run that job (`gh run rerun <run> --failed`). Where CI has no run on the commit, or only a cancelled one, start one with `gh workflow run ci.yml --ref v<version>`.
 7. **Approve the publish.** The tag's `Release` run waits on the `pypi` environment. Approve it once the run's `headSha` is the merge commit:
    ```sh
    gh run list --workflow release.yml --event push --branch v<version> --json databaseId,headSha,status
