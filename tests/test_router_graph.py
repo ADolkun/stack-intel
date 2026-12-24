@@ -953,7 +953,7 @@ def test_a_router_replay_failure_is_named_per_module(tmp_path: Path, monkeypatch
     }
     real = router_bases.RouterBases.__init__
 
-    def fail(self, module):
+    def fail(self, module) -> None:
         if module.name == "pkg.r":
             raise RecursionError("maximum recursion depth exceeded")
         real(self, module)

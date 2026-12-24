@@ -20,6 +20,7 @@ from dataclasses import replace
 from functools import cache
 from itertools import product
 from pathlib import Path
+from typing import Never
 
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, MINIMAL_CONFIG, git_init, make_repo
@@ -3544,7 +3545,7 @@ def test_missing_frontend_root_returns_the_backend_as_partial(tmp_path: Path, ty
 
 
 def test_a_frontend_without_clients_is_not_scanned_and_claims_no_orphan(tmp_path: Path) -> None:
-    def never(*_args, **_kwargs):
+    def never(*_args, **_kwargs) -> Never:
         raise AssertionError("the helper ran without a client")
 
     frontend = parse_config(MINIMAL_CONFIG).require_frontend()
@@ -3621,7 +3622,7 @@ def test_helper_failure_is_frontend_unavailable_not_a_crash(tmp_path: Path, type
     git_init(tmp_path)
     (tmp_path / "frontend").mkdir()
 
-    def broken(*_args, **_kwargs):
+    def broken(*_args, **_kwargs) -> Never:
         raise ts_bridge.HelperError("routes", "exit", "node exited with code 1: boom")
 
     scan = route_map.scan_frontend(tmp_path, FRONTEND, typescript_toolchain, run_helper=broken)

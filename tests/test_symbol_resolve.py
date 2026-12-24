@@ -15,6 +15,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Never
 
 import pytest
 from fixture_repo import (
@@ -1311,7 +1312,7 @@ def test_both_sides_keep_the_backend_when_the_helper_fails(tmp_path: Path) -> No
     _write_tree(tmp_path / "frontend", {"a.ts": "export const Appointment = 1;\n"})
     toolchain = ts_bridge.Toolchain("/node", "node", "24.0.0", "path", Path("/ts"), "7.1.2", "env", "7.1.2", None, ())
 
-    def crashed(*_args, **_kwargs):
+    def crashed(*_args, **_kwargs) -> Never:
         raise ts_bridge.HelperError("facts", "exit", "node exited with code 1: RangeError")
 
     facts = ts_facts.FactsCache(tmp_path, lambda: toolchain, run_helper=crashed)

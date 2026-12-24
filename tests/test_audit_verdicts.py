@@ -2,6 +2,7 @@ import importlib.util
 import subprocess
 import sys
 from pathlib import Path
+from typing import Never
 
 import pytest
 
@@ -41,11 +42,11 @@ def _finding(file, line, kind, text, status):
         ("git@github.com:o/r.git", ("git@github.com:o/r.git", None)),
     ],
 )
-def test_corpus_line(line, expected):
+def test_corpus_line(line, expected) -> None:
     assert audit.parse_corpus_line(line) == expected
 
 
-def test_corpus_line_with_three_fields_is_an_error():
+def test_corpus_line_with_three_fields_is_an_error() -> None:
     with pytest.raises(ValueError, match="3 fields"):
         audit.parse_corpus_line("https://github.com/o/r abc extra")
 
@@ -59,11 +60,11 @@ def test_corpus_line_with_three_fields_is_an_error():
         ("/srv/cache/mirror.git", "cache-mirror"),
     ],
 )
-def test_entry_name(source, name):
+def test_entry_name(source, name) -> None:
     assert audit.entry_name(source) == name
 
 
-def test_corpus_reports_the_line_of_an_error_and_a_shared_clone_directory():
+def test_corpus_reports_the_line_of_an_error_and_a_shared_clone_directory() -> None:
     entries = audit.parse_corpus("# c\nhttps://github.com/o/r abc\n\n/x/y.git\n", "corpus.txt")
     assert [(e.source, e.commit, e.name) for e in entries] == [
         ("https://github.com/o/r", "abc", "o-r"),
@@ -75,7 +76,7 @@ def test_corpus_reports_the_line_of_an_error_and_a_shared_clone_directory():
         audit.parse_corpus("https://github.com/o/r\nhttps://gitlab.com/o/r.git\n", "corpus.txt")
 
 
-def test_a_finding_no_reference_accounts_for_is_a_row_of_its_own():
+def test_a_finding_no_reference_accounts_for_is_a_row_of_its_own() -> None:
     rows = audit.verdict_rows(
         [_ref("README.md", 3, "link", "./a.md", "missing", True), _ref("README.md", 4, "path", "src", "ok")],
         [
@@ -90,12 +91,12 @@ def test_a_finding_no_reference_accounts_for_is_a_row_of_its_own():
     }
 
 
-def test_repeated_references_are_told_apart_by_occurrence():
+def test_repeated_references_are_told_apart_by_occurrence() -> None:
     rows = audit.verdict_rows([_ref("a.md", 1, "path", "x", "ok"), _ref("a.md", 1, "path", "x", "ok")], [])
     assert set(rows) == {("a.md", 1, "path", "x", 0), ("a.md", 1, "path", "x", 1)}
 
 
-def test_what_counts_as_toward_a_finding():
+def test_what_counts_as_toward_a_finding() -> None:
     ok, missing, ambiguous = (
         audit.Verdict("ok", False),
         audit.Verdict("missing", True),
@@ -111,7 +112,7 @@ def test_what_counts_as_toward_a_finding():
     assert not audit.Change(key, ok, not_checked).toward_finding
 
 
-def test_what_counts_as_becoming_not_checked():
+def test_what_counts_as_becoming_not_checked() -> None:
     key = ("a.md", 1, "path", "x", 0)
     not_checked = audit.Verdict("not_checked", False)
     assert audit.Change(key, audit.Verdict("ok", False), not_checked).became_not_checked
@@ -119,7 +120,7 @@ def test_what_counts_as_becoming_not_checked():
     assert not audit.Change(key, audit.ABSENT_VERDICT, not_checked).became_not_checked
 
 
-def test_compare_counts_transitions_including_rows_one_side_lacks():
+def test_compare_counts_transitions_including_rows_one_side_lacks() -> None:
     base = audit.verdict_rows(
         [
             _ref("a.md", 1, "path", "x", "ok"),
@@ -167,7 +168,7 @@ SIDES = [audit.Side("base", "main", Path(), sha="1"), audit.Side("head", "topic"
 SAME = {("a.md", 1, "path", "x", 0): audit.Verdict("ok", False)}
 
 
-def test_report_exit_status_and_listing():
+def test_report_exit_status_and_listing() -> None:
     worse = {("a.md", 1, "path", "x", 0): audit.Verdict("missing", True)}
     runs = {"base": _run(), "head": _run()}
 
@@ -189,7 +190,7 @@ def test_report_exit_status_and_listing():
     assert audit.report([failed], SIDES, 1.0)[2] == 2
 
 
-def test_an_incomplete_head_run_is_toward_a_finding():
+def test_an_incomplete_head_run_is_toward_a_finding() -> None:
     diagnostic = {"kind": "parse_error", "file": "docs/a.md", "line": 3, "message": "could not decode"}
     runs = {"base": _run(0), "head": _run(2, complete=False, diagnostics=[diagnostic])}
     result = audit.RepoResult(ENTRY, "abc", runs=runs, verdicts={"base": SAME, "head": SAME})
@@ -203,7 +204,7 @@ def test_an_incomplete_head_run_is_toward_a_finding():
     assert "incomplete runs:\n  o-r@abc head: doc-check exited 2\n" in text
 
 
-def test_an_incomplete_run_on_both_sides_is_listed_but_not_toward_a_finding():
+def test_an_incomplete_run_on_both_sides_is_listed_but_not_toward_a_finding() -> None:
     runs = {"base": _run(2, complete=False), "head": _run(2, complete=False)}
     result = audit.RepoResult(ENTRY, "abc", runs=runs, verdicts={"base": SAME, "head": SAME})
     payload, _, status = audit.report([result], SIDES, 1.0)
@@ -211,7 +212,7 @@ def test_an_incomplete_run_on_both_sides_is_listed_but_not_toward_a_finding():
     assert [(r["side"], r["exit"]) for r in payload["incomplete_runs"]] == [("base", 2), ("head", 2)]
 
 
-def test_became_not_checked_is_a_share_of_the_kinds_it_touched():
+def test_became_not_checked_is_a_share_of_the_kinds_it_touched() -> None:
     base = {("a.md", n, "command", f"make {n}", 0): audit.Verdict("ok", False) for n in range(3)}
     head = {**base, ("a.md", 0, "command", "make 0", 0): audit.Verdict("not_checked", False)}
     counts = {"command": {"ok": 2, "not_checked": 2}, "link": {"ok": 10}}
@@ -225,7 +226,7 @@ def test_became_not_checked_is_a_share_of_the_kinds_it_touched():
     assert "became not_checked: 1, 25.0% of the 4 command references (head)" in text
 
 
-def test_the_report_and_doc_check_must_agree_on_broken_references():
+def test_the_report_and_doc_check_must_agree_on_broken_references() -> None:
     refs = [_ref("a.md", 1, "link", "./x.md", "missing", True), _ref("a.md", 2, "path", "y", "ok")]
     finding = _finding("a.md", 1, "link", "./x.md", "missing")
     orphan = _finding("docs/old.md", 1, "orphan", "docs/old.md", "orphaned")
@@ -240,8 +241,8 @@ def test_the_report_and_doc_check_must_agree_on_broken_references():
     )
 
 
-def test_a_crash_checking_a_repository_is_its_error(monkeypatch, tmp_path):
-    def crash(entry, repos_dir):
+def test_a_crash_checking_a_repository_is_its_error(monkeypatch, tmp_path) -> None:
+    def crash(entry, repos_dir) -> Never:
         raise KeyError("boom")
 
     monkeypatch.setattr(audit, "prepare_clone", crash)
@@ -251,8 +252,8 @@ def test_a_crash_checking_a_repository_is_its_error(monkeypatch, tmp_path):
     assert audit.report([result], SIDES, 1.0)[2] == 2
 
 
-def test_a_crash_of_the_audit_exits_2_with_the_traceback(monkeypatch, tmp_path, capsys):
-    def crash(*args):
+def test_a_crash_of_the_audit_exits_2_with_the_traceback(monkeypatch, tmp_path, capsys) -> None:
+    def crash(*args) -> Never:
         raise RuntimeError("boom")
 
     corpus = tmp_path / "corpus.txt"
@@ -291,7 +292,7 @@ def _audit(monkeypatch, tmp_path, run_side):
     return audit.audit_repo(ENTRY, SIDES, tmp_path, tmp_path / "config.toml")
 
 
-def test_a_checkout_that_differs_from_its_commit_before_the_runs_is_not_a_write(monkeypatch, tmp_path):
+def test_a_checkout_that_differs_from_its_commit_before_the_runs_is_not_a_write(monkeypatch, tmp_path) -> None:
     assert _audit(monkeypatch, tmp_path, _clean_run).error is None
 
 
@@ -300,7 +301,7 @@ def test_a_checkout_that_differs_from_its_commit_before_the_runs_is_not_a_write(
     [("a.md", "rewritten\n"), (".gitignore", "other/\n"), ("new.txt", "x\n"), ("cache/x", "x\n")],
     ids=["already-modified", "tracked", "untracked", "ignored"],
 )
-def test_any_file_a_run_writes_in_the_clone_is_an_error(monkeypatch, tmp_path, rel, text):
+def test_any_file_a_run_writes_in_the_clone_is_an_error(monkeypatch, tmp_path, rel, text) -> None:
     def writes(side, clone, config, cache):
         (clone / rel).parent.mkdir(exist_ok=True)
         (clone / rel).write_text(text)

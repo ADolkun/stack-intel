@@ -6,6 +6,7 @@ import dataclasses
 import subprocess
 import time
 from pathlib import Path
+from typing import Never
 
 import pytest
 from fixture_repo import hermetic_git
@@ -447,7 +448,7 @@ def test_git_messages_are_not_localized(repo: Path, monkeypatch: pytest.MonkeyPa
 
 
 def test_git_missing_raises(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def missing(argv, **kwargs):
+    def missing(argv, **kwargs) -> Never:
         raise FileNotFoundError(2, "No such file or directory", argv[0])
 
     monkeypatch.setattr(repo_files.subprocess, "run", missing)

@@ -84,7 +84,7 @@ def _method(method):
         "wrapper-proposed",
     ],
 )
-def test_compare(base, head, found, regressed):
+def test_compare(base, head, found, regressed) -> None:
     comparison = audit.compare(base, head)
     assert comparison.regressed == regressed
     for name in audit.Comparison.__dataclass_fields__:
@@ -93,7 +93,7 @@ def test_compare(base, head, found, regressed):
         assert (len(actual) if isinstance(expected, int) else actual) == expected, name
 
 
-def test_report_exit_status_and_listing():
+def test_report_exit_status_and_listing() -> None:
     same = audit.RepoResult(ENTRY, "abc", runs={"base": _run(), "head": _run()})
     worse = audit.RepoResult(ENTRY, "abc", runs={"base": _run(), "head": _run(rows=(_method("UNKNOWN"),))})
     failed = audit.RepoResult(ENTRY, error="clone failed")
@@ -133,7 +133,7 @@ def _audit_tree(monkeypatch, tmp_path, sides, tree):
 
 
 @pytest.mark.usefixtures("module_git")
-def test_a_repository_without_a_config_is_scanned_with_the_clients_base_finds(monkeypatch, tmp_path, two_sides):
+def test_a_repository_without_a_config_is_scanned_with_the_clients_base_finds(monkeypatch, tmp_path, two_sides) -> None:
     run = _audit_tree(
         monkeypatch,
         tmp_path,
@@ -155,7 +155,7 @@ def test_a_repository_without_a_config_is_scanned_with_the_clients_base_finds(mo
 
 
 @pytest.mark.usefixtures("module_git")
-def test_a_repositorys_own_clients_are_the_ones_scanned(monkeypatch, tmp_path, two_sides):
+def test_a_repositorys_own_clients_are_the_ones_scanned(monkeypatch, tmp_path, two_sides) -> None:
     run = _audit_tree(
         monkeypatch,
         tmp_path,
@@ -186,7 +186,7 @@ config.load_config = load_config
 
 
 @pytest.mark.usefixtures("module_git")
-def test_a_base_path_no_config_sets_is_unset_on_both_sides(monkeypatch, tmp_path, two_sides):
+def test_a_base_path_no_config_sets_is_unset_on_both_sides(monkeypatch, tmp_path, two_sides) -> None:
     write_tree(
         tmp_path,
         {

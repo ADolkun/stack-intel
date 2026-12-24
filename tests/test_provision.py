@@ -12,6 +12,7 @@ import stat
 import threading
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Never
 
 import pytest
 from fake_npm import BUN, NODE, NPM, FakeInstaller, bun_probe, which, which_bun
@@ -120,7 +121,7 @@ def test_an_install_that_leaves_no_toolchain_prints_only_the_progress_line(
 def test_an_install_that_raises_prints_only_the_progress_line_and_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    def broken(*args, **kwargs):
+    def broken(*args, **kwargs) -> Never:
         raise RuntimeError("boom")
 
     monkeypatch.setattr(setup, "install", broken)

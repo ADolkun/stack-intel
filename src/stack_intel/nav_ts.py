@@ -445,7 +445,9 @@ def _rows(found: Mapping[str, Any], key: str) -> Iterator[tuple[Position, str, i
 class _Reply:
     """The helper's answer over a repository, as sites of ``nav``."""
 
-    def __init__(self, root: Path, leaf: str, response: Mapping[str, Any], scanned: _Scan, visible: Collection[str]):
+    def __init__(
+        self, root: Path, leaf: str, response: Mapping[str, Any], scanned: _Scan, visible: Collection[str]
+    ) -> None:
         self.root = root
         self.leaf = leaf
         self.response = response
