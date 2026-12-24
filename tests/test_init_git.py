@@ -156,9 +156,13 @@ def test_a_yaml_config_with_its_own_output_gets_only_the_extends_lines(
     assert set(dumped["pre-push"]["commands"]) == {"stack-intel-doc-check"}
 
 
-@pytest.mark.parametrize("names_files", [True, False], ids=["as-init-writes-it", "without-files"])
+@pytest.mark.parametrize(
+    ("names_files", "excluded"),
+    [(True, []), (True, ["*.yml"]), (True, ["**/*.yml"]), (True, [".*/**"]), (False, [])],
+    ids=["as-init-writes-it", "yml-excluded", "nested-yml-excluded", "dot-folders-excluded", "without-files"],
+)
 def test_the_pre_push_check_runs_when_the_current_branch_has_nothing_to_push(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, names_files: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, names_files: bool, excluded: list[str]
 ) -> None:
     lefthook = real_lefthook()
     hermetic_git(monkeypatch, tmp_path / "home")
@@ -170,8 +174,9 @@ def test_the_pre_push_check_runs_when_the_current_branch_has_nothing_to_push(
     if not names_files:
         del command["files"]
         command["run"] = "echo RAN-DOC-CHECK"
+    main = EXTENDS + (f"pre-push:\n  exclude: {json.dumps(excluded)}\n" if excluded else "")
     upstream = tmp_path / "upstream.git"
-    repo = committed_repo(tmp_path / "repo", {wiring_git.LEFTHOOK_REL: yaml.safe_dump(data), "lefthook.yml": EXTENDS})
+    repo = committed_repo(tmp_path / "repo", {wiring_git.LEFTHOOK_REL: yaml.safe_dump(data), "lefthook.yml": main})
     for args in (
         ["init", "-q", "--bare", str(upstream)],
         ["remote", "add", "origin", str(upstream)],
