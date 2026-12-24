@@ -196,7 +196,7 @@ class Running(Protocol):
     def site(self) -> Located: ...
 
     @property
-    def key(self) -> tuple: ...
+    def key(self) -> tuple[object, ...]: ...
 
 
 class FunctionLocals[R: Running]:
@@ -216,7 +216,7 @@ class FunctionLocals[R: Running]:
         self.ev = ev
         self._info = info
         self._site_lookup = site_lookup
-        self._lookups: dict[tuple, LocalLookup] = {}
+        self._lookups: dict[tuple[str, str, tuple[object, ...] | None], LocalLookup] = {}
 
     def lookup(self, module: str, qualname: str | None, frame: R | None) -> LocalLookup | None:
         """The local-name lookup of function ``qualname``; None for module-level code."""

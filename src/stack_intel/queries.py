@@ -18,15 +18,36 @@ import difflib
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol, TypedDict, cast
 
 from stack_intel import problems, route_paths, route_strings
 from stack_intel.backend_model import UNRESOLVED_PATH_PART
 from stack_intel.code_paths import is_test_path
 from stack_intel.limitation_sites import Conditions
-from stack_intel.protocol_match import listing_threshold
-from stack_intel.symbol_resolve import file_hint_matches
+from stack_intel.protocol_match import ClassRec, listing_threshold
+from stack_intel.result_types import (
+    BackendRouteRow,
+    DiagnosticDict,
+    DiDependencyFunction,
+    DiDepRow,
+    DiResult,
+    DiRoute,
+    DiRouter,
+    FrontendCallRow,
+    MatchBackendSide,
+    MatchFrontendSide,
+    MatchRow,
+    MountSiteRow,
+    ProblemDict,
+    RouteRow,
+    RoutesResult,
+    StringReferencedRow,
+)
+from stack_intel.symbol_resolve import SymbolCandidate, file_hint_matches
 from stack_intel.terminal import printable
+
+if TYPE_CHECKING:
+    from stack_intel import nav, registries
 
 MATCH_MODES = ("exact", "suffix", "contains", "auto")
 
@@ -197,7 +218,7 @@ DOC_ROUTE_KINDS = frozenset(k for k, types in RELEVANT_KINDS.items() if {DOCS, R
 _DECORATOR_LINES = 15
 
 
-def _row_key(row: Mapping) -> tuple:
+def _row_key(row: Mapping[str, object]) -> tuple[object, ...]:
     return (row.get("method"), row.get("path"), row.get("file"), row.get("line"))
 
 
@@ -217,15 +238,15 @@ class AnswerScope:
     """
 
     types: frozenset[str]
-    routes: tuple[Mapping, ...] = ()
+    routes: tuple[RouteRow, ...] = ()
     files: frozenset[str] = frozenset()
     route_lines: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
     routers: Mapping[str, tuple[str, int]] = field(default_factory=dict)
     claimed: frozenset[tuple[str, int]] = frozenset()
     paths: tuple[str, ...] | None = None
 
-    def on_chain(self, lim: Mapping) -> bool:
-        file, line = lim.get("file"), lim.get("line")
+    def on_chain(self, lim: Mapping[str, object]) -> bool:
+        file, line = lim.get("file"), cast("int | None", lim.get("line"))
         if file is None:
             return False
         if file in self.files:
@@ -233,13 +254,14 @@ class AnswerScope:
         for row in self.routes:
             if file == row.get("file") and (line is None or self._decorated(row, line)):
                 return True
-            if any((d.get("file"), d.get("line")) == (file, line) for d in row.get("deps", ())):
+            deps = cast("Sequence[DiDepRow]", row.get("deps", ()))
+            if any((d.get("file"), d.get("line")) == (file, line) for d in deps):
                 return True
-            if any(self.routers.get(rid) == (file, line) for rid in row.get("chain", ())):
+            if any(self.routers.get(rid) == (file, line) for rid in cast("Sequence[str]", row.get("chain", ()))):
                 return True
         return False
 
-    def _decorated(self, row: Mapping, line: int) -> bool:
+    def _decorated(self, row: RouteRow, line: int) -> bool:
         before = max((n for n in self.route_lines.get(row["file"], ()) if n < row["line"]), default=0)
         return max(before, row["line"] - _DECORATOR_LINES) < line <= row["line"]
 
@@ -252,19 +274,19 @@ class Relevance:
     none, and every limitation then counts as relevant.
     """
 
-    limitations: tuple[Mapping, ...] = ()
+    limitations: tuple[Mapping[str, object], ...] = ()
     flags: tuple[bool, ...] = ()
-    mounts: Mapping[tuple, str] = field(default_factory=dict)
+    mounts: Mapping[tuple[object, ...], str] = field(default_factory=dict)
     # By index into ``limitations``: what a mount-state limitation says about the branch it sits in.
     phrases: Mapping[int, str] = field(default_factory=dict)
 
     @property
-    def relevant(self) -> list[Mapping]:
+    def relevant(self) -> list[Mapping[str, object]]:
         if len(self.flags) != len(self.limitations):
             return list(self.limitations)
         return [lim for lim, flag in zip(self.limitations, self.flags, strict=True) if flag]
 
-    def mount_text(self, row: Mapping) -> str | None:
+    def mount_text(self, row: Mapping[str, object]) -> str | None:
         """``mounted only when FEATURE_X_ENABLED`` for a route on a conditional mount, else None."""
         return self.mounts.get(_row_key(row))
 
@@ -285,16 +307,22 @@ class Relevance:
         )
 
 
-def _site_keys(row: Mapping) -> set[tuple[str, int]]:
-    return {(site["file"], site["line"]) for site in row.get("mount_sites") or ()}
+def _mount_sites(row: RouteRow) -> Sequence[MountSiteRow]:
+    return cast("Sequence[MountSiteRow]", row.get("mount_sites") or ())
 
 
-def _place(lim: Mapping) -> tuple[str, int] | None:
+def _site_keys(row: RouteRow) -> set[tuple[str, int]]:
+    return {(site["file"], site["line"]) for site in _mount_sites(row)}
+
+
+def _place(lim: Mapping[str, object]) -> tuple[str, int] | None:
     file, line = lim.get("file"), lim.get("line")
     return (file, line) if isinstance(file, str) and isinstance(line, int) else None
 
 
-def relevance_of(scope: AnswerScope, limitations: Sequence[Mapping], conditions: Conditions | None = None) -> Relevance:
+def relevance_of(
+    scope: AnswerScope, limitations: Sequence[Mapping[str, object]], conditions: Conditions | None = None
+) -> Relevance:
     """Which of ``limitations`` belong to the answer ``scope`` describes.
 
     A limitation of a conditional or deferred mount belongs to a route in that
@@ -315,14 +343,14 @@ def relevance_of(scope: AnswerScope, limitations: Sequence[Mapping], conditions:
             mount_state[i] = problems.MOUNT_STATE_KINDS[kind]
         elif scope.on_chain(lim):
             flags[i] = True
-    mounts: dict[tuple, str] = {}
+    mounts: dict[tuple[object, ...], str] = {}
     states: set[str] = set()
     for row in scope.routes:
         state = row.get("mount")
         if state not in ("conditional", "deferred"):
             continue
         states.add(state)
-        sites = row.get("mount_sites") or ()
+        sites = _mount_sites(row)
         keys = _site_keys(row)
         for i in mount_state:
             if _place(limitations[i]) in keys:
@@ -358,13 +386,13 @@ def path_under_prefix(path: str, prefix: str) -> bool:
     )
 
 
-def _could_add_route(lim: Mapping, paths: Sequence[str]) -> bool:
+def _could_add_route(lim: Mapping[str, object], paths: Sequence[str]) -> bool:
     """Whether an unresolved include may add a route at one of ``paths``; any other limitation may."""
-    prefix = lim.get("prefix") if lim.get("kind") == "unresolved_include" else None
+    prefix = cast("str | None", lim.get("prefix")) if lim.get("kind") == "unresolved_include" else None
     return prefix is None or any(path_under_prefix(path, prefix) for path in paths)
 
 
-def mount_phrase(state: str, sites: Sequence[Mapping], conditions: Conditions) -> str:
+def mount_phrase(state: str, sites: Sequence[MountSiteRow], conditions: Conditions) -> str:
     """What a route's places say about why it may not run, in the words of a route row.
 
     A condition is named only when every place the route lists was read; a
@@ -394,39 +422,46 @@ def _short(text: str, limit: int = _WHY_CHARS) -> str:
 
 
 def relevant_limitations(
-    scope: AnswerScope, limitations: Sequence[Mapping], conditions: Conditions | None = None
-) -> list[Mapping]:
+    scope: AnswerScope, limitations: Sequence[Mapping[str, object]], conditions: Conditions | None = None
+) -> list[Mapping[str, object]]:
     return relevance_of(scope, limitations, conditions).relevant
 
 
-def report_limitations(data: Mapping, types: Iterable[str], rows: Iterable[Mapping]) -> list[Mapping]:
+def report_limitations(
+    data: Mapping[str, object], types: Iterable[str], rows: Iterable[RouteRow]
+) -> list[Mapping[str, object]]:
     """The limitations of a whole-map report (``dump``) that can affect it, given the routes it lists."""
-    return relevance_of(route_scope(data, types, rows), data["analysis_limitations"]).relevant
+    limitations = cast("Sequence[Mapping[str, object]]", data["analysis_limitations"])
+    return relevance_of(route_scope(data, types, rows), limitations).relevant
+
+
+def _listed(data: Mapping[str, object], key: str) -> Sequence[RouteRow]:
+    return cast("Sequence[RouteRow]", data.get(key, ()))
 
 
 def route_scope(
-    data: Mapping,
+    data: Mapping[str, object],
     types: Iterable[str],
-    rows: Iterable[Mapping],
+    rows: Iterable[RouteRow],
     files: Iterable[str] = (),
     paths: Iterable[str] | None = None,
 ) -> AnswerScope:
     """An `AnswerScope` over ``rows``, with the route and router positions ``data`` (DI or routes JSON) holds."""
     lines: dict[str, list[int]] = {}
-    for r in [*data.get("routes", ()), *data.get("backend_routes", ()), *data.get("library_routes", ())]:
+    for r in [*_listed(data, "routes"), *_listed(data, "backend_routes"), *_listed(data, "library_routes")]:
         lines.setdefault(r["file"], []).append(r["line"])
     return AnswerScope(
         types=frozenset(types),
         routes=tuple(rows),
         files=frozenset(files),
         route_lines={f: tuple(sorted(set(n))) for f, n in lines.items()},
-        routers={r["id"]: (r["file"], r["line"]) for r in data.get("routers", ())},
+        routers={r["id"]: (r["file"], r["line"]) for r in cast("Sequence[DiRouter]", data.get("routers", ()))},
         claimed=frozenset(key for r in every_route(data) for key in _site_keys(r)),
         paths=None if paths is None else tuple(paths),
     )
 
 
-def condition_places(data: Mapping) -> set[tuple[str, int]]:
+def condition_places(data: Mapping[str, object]) -> set[tuple[str, int]]:
     """The places whose branch a reply may name (``limitation_sites.read_conditions``): the mount sites of
     ``data``'s conditional and deferred routes, and its limitations of a conditional or deferred mount.
     """
@@ -434,30 +469,33 @@ def condition_places(data: Mapping) -> set[tuple[str, int]]:
         (site["file"], site["line"])
         for row in every_route(data)
         if row.get("mount") in ("conditional", "deferred")
-        for site in row.get("mount_sites") or ()
+        for site in _mount_sites(row)
     }
-    for lim in data.get("analysis_limitations") or ():
+    for lim in cast("Sequence[Mapping[str, object]]", data.get("analysis_limitations") or ()):
         place = _place(lim)
         if place is not None and lim.get("kind") in problems.MOUNT_STATE_KINDS:
             places.add(place)
     return places
 
 
-def every_route(data: Mapping) -> list[Mapping]:
+def every_route(data: Mapping[str, object]) -> list[RouteRow]:
     """The rows of every list of routes ``data`` (DI or routes JSON) holds."""
     return [
-        *data.get("routes", ()),
-        *data.get("backend_routes", ()),
-        *data.get("library_routes", ()),
-        *data.get("unmounted_routes", ()),
+        *_listed(data, "routes"),
+        *_listed(data, "backend_routes"),
+        *_listed(data, "library_routes"),
+        *_listed(data, "unmounted_routes"),
     ]
 
 
-def scoped(data: Mapping, scope: AnswerScope, conditions: Conditions | None) -> Relevance:
-    return relevance_of(scope, data.get("analysis_limitations") or (), conditions)
+def scoped(data: Mapping[str, object], scope: AnswerScope, conditions: Conditions | None) -> Relevance:
+    limitations = cast("Sequence[Mapping[str, object]]", data.get("analysis_limitations") or ())
+    return relevance_of(scope, limitations, conditions)
 
 
-def _backend_rows(data: Mapping, sides: Iterable[Mapping]) -> list[Mapping]:
+def _backend_rows(
+    data: Mapping[str, object], sides: Iterable[MatchBackendSide]
+) -> list[BackendRouteRow | MatchBackendSide]:
     """The routes JSON rows (they carry ``mount``) behind the backend sides of pairs."""
     known = {_row_key(r): r for r in _live_routes(data)}
     return [known.get(_row_key(side), side) for side in sides]
@@ -498,7 +536,7 @@ def path_matches(query: str, *candidates: str, match: str = "exact") -> bool:
     raise ValueError(f"match {match!r} is not one of {MATCH_MODES}")
 
 
-def dep_labels(dependency_functions: Mapping[str, Mapping]) -> dict[str, str]:
+def dep_labels(dependency_functions: Mapping[str, DiDependencyFunction]) -> dict[str, str]:
     """id -> short name, or the full id where two targets share a name."""
     counts: dict[str, int] = {}
     for info in dependency_functions.values():
@@ -512,11 +550,36 @@ def _labels_for(ids: Iterable[str], labels: Mapping[str, str]) -> list[str]:
     return [labels.get(i, i) for i in ids]
 
 
+class DependencyRow(DiDependencyFunction):
+    label: str
+    sub_dep_labels: list[str]
+
+
+class DiRouteRow(DiRoute):
+    all_dep_labels: list[str]
+
+
+class UsedRoute(TypedDict):
+    """A route using one dependency target: how it gets there."""
+
+    method: str
+    path: str
+    handler: str
+    handler_id: str
+    file: str
+    line: int
+    via: str
+    via_dep: str | None
+    via_alias: str | None
+    via_path: list[str]
+    router: str | None
+
+
 @dataclass(frozen=True)
 class DependencyListing:
     """Every dependency target (no handler or path given), sorted by (name, module)."""
 
-    functions: Page[dict]
+    functions: Page[DependencyRow]
     route_count: int
     relevance: Relevance = field(default_factory=Relevance)
 
@@ -539,18 +602,18 @@ class DiRouteSelection:
     """
 
     query: DiRouteQuery
-    routes: Page[dict]
+    routes: Page[DiRouteRow]
     hints: list[str]
     relevance: Relevance = field(default_factory=Relevance)
 
 
-def _handler_matches(route: Mapping, handler: str) -> bool:
+def _handler_matches(route: DiRoute, handler: str) -> bool:
     """A handler is named by its short name or its exact ``module:qualname`` id."""
     return route["handler"] == handler or route["handler_id"] == handler
 
 
 def di_deps(
-    data: Mapping,
+    data: Mapping[str, object],
     *,
     handler: str | None,
     path: str | None,
@@ -559,16 +622,20 @@ def di_deps(
     limit: int | None,
     conditions: Conditions | None = None,
 ) -> DependencyListing | DiRouteSelection:
-    routes = data["routes"]
-    functions = data["dependency_functions"]
+    routes = cast("DiResult", data)["routes"]
+    functions = cast("DiResult", data)["dependency_functions"]
     labels = dep_labels(functions)
     if not handler and not path:
-        rows = [
-            {**info, "label": labels[dep_id], "sub_dep_labels": _labels_for(info["sub_deps"], labels)}
-            for dep_id, info in functions.items()
-        ]
+        rows = cast(
+            "list[DependencyRow]",
+            [
+                {**info, "label": labels[dep_id], "sub_dep_labels": _labels_for(info["sub_deps"], labels)}
+                for dep_id, info in functions.items()
+            ],
+        )
         rows.sort(key=lambda r: (r["name"], r["module"], r["id"]))
-        found = relevance_of(route_scope(data, {REVERSE_DEPENDENCY}, ()), data["analysis_limitations"], conditions)
+        limitations = cast("DiResult", data)["analysis_limitations"]
+        found = relevance_of(route_scope(data, {REVERSE_DEPENDENCY}, ()), limitations, conditions)
         return DependencyListing(functions=page(rows, limit), route_count=len(routes), relevance=found)
 
     query = DiRouteQuery(handler=handler, path=path, method=method, match=match)
@@ -599,10 +666,10 @@ def di_deps(
         return DiRouteSelection(query=query, routes=Page([], 0, 0), hints=hints, relevance=missing)
 
     visible, omitted = bounded(matches, limit)
-    rows = [{**r, "all_dep_labels": _labels_for(r["all_deps"], labels)} for r in visible]
+    labelled = cast("list[DiRouteRow]", [{**r, "all_dep_labels": _labels_for(r["all_deps"], labels)} for r in visible])
     files = {functions[d]["file"] for r in visible for d in r["all_deps"] if functions.get(d, {}).get("file")}
-    found = scoped(data, route_scope(data, {DEPENDENCY}, visible, files), conditions)
-    return DiRouteSelection(query=query, routes=Page(rows, len(matches), omitted), hints=[], relevance=found)
+    found = scoped(data, route_scope(data, {DEPENDENCY}, visible, cast("set[str]", files)), conditions)
+    return DiRouteSelection(query=query, routes=Page(labelled, len(matches), omitted), hints=[], relevance=found)
 
 
 @dataclass(frozen=True)
@@ -617,10 +684,10 @@ class UnknownDependency:
 class DependencyGroup:
     """Routes using one dependency target, each labelled with how it gets there."""
 
-    target: dict
+    target: DiDependencyFunction
     sub_dep_labels: list[str]
     transitive_labels: list[str]
-    routes: list[dict]  # the visible rows after the shared limit
+    routes: list[UsedRoute]  # the visible rows after the shared limit
     route_count: int
     omitted: int
     via_counts: dict[str, int]
@@ -667,7 +734,9 @@ def bare_dep_name(dep: str) -> str | None:
     return call.group("name") if call else None
 
 
-def find_dependency_targets(functions: Mapping[str, Mapping], dep_function: str) -> tuple[str, str, list[str]]:
+def find_dependency_targets(
+    functions: Mapping[str, DiDependencyFunction], dep_function: str
+) -> tuple[str, str, list[str]]:
     """``(matched_on, query_name, ids)`` by exact id, then exact name, then exact alias.
 
     ``dep_function`` must be an id or pass `bare_dep_name`; the tool validates
@@ -687,7 +756,7 @@ def find_dependency_targets(functions: Mapping[str, Mapping], dep_function: str)
     return "alias", name, sorted(by_alias)
 
 
-def dep_via(route: Mapping, dep_id: str) -> tuple[str, Mapping | None]:
+def dep_via(route: DiRoute, dep_id: str) -> tuple[str, DiDepRow | None]:
     """(label, the dep row that gives it) for how ``route`` gets ``dep_id``."""
     rows = [d for d in route["deps"] if d["id"] == dep_id]
     for via in VIA_ORDER:
@@ -697,7 +766,7 @@ def dep_via(route: Mapping, dep_id: str) -> tuple[str, Mapping | None]:
     return "transitive", None
 
 
-def dependency_path(functions: Mapping[str, Mapping], route: Mapping, dep_id: str) -> list[str]:
+def dependency_path(functions: Mapping[str, DiDependencyFunction], route: DiRoute, dep_id: str) -> list[str]:
     """The dependency ids from one a route declares to ``dep_id``, the target excluded: the way a
     transitive use goes. Empty for a use the route declares itself.
     """
@@ -717,9 +786,9 @@ def dependency_path(functions: Mapping[str, Mapping], route: Mapping, dep_id: st
 
 
 def di_reverse(
-    data: Mapping, dep_function: str, *, limit: int | None, conditions: Conditions | None = None
+    data: Mapping[str, object], dep_function: str, *, limit: int | None, conditions: Conditions | None = None
 ) -> DependencyUsage | UnknownDependency:
-    functions = data["dependency_functions"]
+    functions = cast("DiResult", data)["dependency_functions"]
     matched_on, query_name, ids = find_dependency_targets(functions, dep_function)
     if not ids:
         if matched_on == "id":
@@ -737,11 +806,11 @@ def di_reverse(
     labels = dep_labels(functions)
     remaining = limit
     groups = []
-    shown: list[Mapping] = []
+    shown: list[DiRoute] = []
     for dep_id in ids:
-        using: list[tuple[Mapping, str, Mapping | None]] = []
+        using: list[tuple[DiRoute, str, DiDepRow | None]] = []
         via_counts: dict[str, int] = {}
-        for r in data["routes"]:
+        for r in cast("DiResult", data)["routes"]:
             if dep_id not in r["all_deps"]:
                 continue
             via, row = dep_via(r, dep_id)
@@ -754,7 +823,7 @@ def di_reverse(
         info = functions[dep_id]
         groups.append(
             DependencyGroup(
-                target=dict(info),
+                target=cast("DiDependencyFunction", dict(info)),
                 sub_dep_labels=_labels_for(info["sub_deps"], labels),
                 transitive_labels=_labels_for(info["transitive_deps"], labels),
                 routes=[
@@ -779,28 +848,28 @@ def di_reverse(
             )
         )
     files = {functions[i]["file"] for i in ids if functions[i].get("file")}
-    found = scoped(data, route_scope(data, {REVERSE_DEPENDENCY}, shown, files), conditions)
+    found = scoped(data, route_scope(data, {REVERSE_DEPENDENCY}, shown, cast("set[str]", files)), conditions)
     return DependencyUsage(
         dep_function=dep_function, query_name=query_name, matched_on=matched_on, groups=groups, relevance=found
     )
 
 
-def frontend_unavailable_diagnostic(data: Mapping) -> Mapping | None:
-    for diag in data.get("diagnostics", []):
+def frontend_unavailable_diagnostic(data: Mapping[str, object]) -> Mapping[str, object] | None:
+    for diag in cast("Sequence[DiagnosticDict]", data.get("diagnostics", [])):
         if diag.get("kind") == "frontend_unavailable":
             return diag
     return None
 
 
-def frontend_problem_text(diag: Mapping) -> str:
+def frontend_problem_text(diag: Mapping[str, object]) -> str:
     """``"<message> (missing: <path>). Fix: <fix>"`` for a `frontend_unavailable`
     diagnostic, naming the missing path when the message does not already.
     """
-    fix = diag.get("fix")
+    fix = cast("str | None", diag.get("fix"))
     message = problems.strip_fix(
         str(diag.get("message") or f"frontend_unavailable diagnostic for {diag.get('file')!r} has no message"), fix
     )
-    missing = diag.get("missing")
+    missing = cast("str | None", diag.get("missing"))
     if missing and missing not in message:
         message = f"{message} (missing: {missing})"
     return f"{message}. Fix: {fix}" if fix else message
@@ -1009,7 +1078,14 @@ SUMMARY_FIGURES = (
 )
 
 
-def _gap_row(problem: Mapping) -> dict[str, Any]:
+class GapRow(TypedDict):
+    kind: str | None
+    file: str | None
+    line: int | None
+    message: str | None
+
+
+def _gap_row(problem: ProblemDict) -> GapRow:
     return {
         "kind": problem.get("kind"),
         "file": problem.get("file"),
@@ -1020,7 +1096,7 @@ def _gap_row(problem: Mapping) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class Gap:
-    row: dict
+    row: GapRow
     effects: frozenset[str]
     prefix: str | None = None
 
@@ -1074,7 +1150,7 @@ class OrphanGaps:
     def moves(self, figure: str) -> frozenset[str]:
         return frozenset().union(*(self._moves_of(g, figure) for g in self.found))
 
-    def rows(self, figure: str, direction: str | None = None) -> list[dict]:
+    def rows(self, figure: str, direction: str | None = None) -> list[GapRow]:
         """The findings that can move ``figure`` (in ``direction``, if given)."""
         rows = []
         for gap in self.found:
@@ -1083,7 +1159,7 @@ class OrphanGaps:
                 rows.append(gap.row)
         return rows
 
-    def effects(self, figures: Iterable[str]) -> dict[str, list[dict]]:
+    def effects(self, figures: Iterable[str]) -> dict[str, list[GapRow]]:
         """The findings that can move any of ``figures``, by effect, in `FIGURE_MOVES` order."""
         wanted = tuple(figures)
         return {
@@ -1098,7 +1174,7 @@ class OrphanGaps:
     def bound(self, figure: str, count: int | None) -> str | None:
         return direction_bound(count, self.moves(figure))
 
-    def summary_bounds(self, summary: Mapping) -> dict[str, str | None]:
+    def summary_bounds(self, summary: Mapping[str, object]) -> dict[str, str | None]:
         """How each summary figure bounds the app's figure."""
         moves = {f: set(self.moves(f)) for f in SUMMARY_FIGURES}
         # A count cannot pass the count it is part of.
@@ -1106,10 +1182,10 @@ class OrphanGaps:
             value, total = summary.get(part), summary.get(whole)
             if value is not None and value == total and UP not in moves[whole]:
                 moves[part].discard(UP)
-        coverage = summary.get("coverage_pct")
+        coverage = cast("float | None", summary.get("coverage_pct"))
         if coverage is not None and coverage >= 100:
             moves["coverage_pct"].discard(UP)
-        return {f: direction_bound(summary.get(f), frozenset(moves[f])) for f in SUMMARY_FIGURES}
+        return {f: direction_bound(cast("float | None", summary.get(f)), frozenset(moves[f])) for f in SUMMARY_FIGURES}
 
 
 # Text for each bound but `exact`.
@@ -1135,19 +1211,23 @@ _GAPS_BY_STAGE: Mapping[str, Mapping[str, frozenset[str]]] = {
 }
 
 
-def orphan_gaps(data: Mapping) -> OrphanGaps:
+def orphan_gaps(data: Mapping[str, object]) -> OrphanGaps:
     """`OrphanGaps` from a routes result's diagnostics and limitations, plus
     one for the backend-only routes listed apart because a string names them.
     """
     found: list[Gap] = []
-    for problem in [*data.get("diagnostics", []), *data.get("analysis_limitations", [])]:
+    reported = [
+        *cast("Sequence[ProblemDict]", data.get("diagnostics", [])),
+        *cast("Sequence[ProblemDict]", data.get("analysis_limitations", [])),
+    ]
+    for problem in reported:
         kind = problem.get("kind")
         side = _GAPS_BY_STAGE.get(problem.get("stage") or "", BACKEND_ROUTE_GAPS)
         if kind in side:
-            prefix = problem.get("prefix") if kind == "unresolved_include" else None
+            prefix = cast("str | None", problem.get("prefix")) if kind == "unresolved_include" else None
             found.append(Gap(_gap_row(problem), side[kind], prefix))
-    if named := len(data.get("backend_only_string_referenced") or ()):
-        row = {
+    if named := len(cast("Sequence[object]", data.get("backend_only_string_referenced") or ())):
+        row: GapRow = {
             "kind": "backend_only_string_referenced",
             "file": None,
             "line": None,
@@ -1168,11 +1248,28 @@ class RouteQuery:
         return {"path": self.path, "handler": self.handler, "frontend_func": self.frontend_func, "match": self.match}
 
 
+class ShownSummary(TypedDict):
+    """``RoutesSummary`` as `route_match` shows it: a count taken from a frontend that was not analyzed is None."""
+
+    backend_routes: int
+    library_routes: int
+    matched_library_routes: int | None
+    frontend_calls: int | None
+    matched_routes: int | None
+    matched_calls: int | None
+    match_rows: int | None
+    backend_only: int | None
+    backend_only_string_referenced: int | None
+    frontend_only: int | None
+    test_calls_skipped: int | None
+    coverage_pct: float | None
+
+
 @dataclass(frozen=True)
 class RouteSummary:
     """Coverage summary (no query given)."""
 
-    summary: dict
+    summary: ShownSummary
     complete: bool
     frontend_problem: str | None
     gaps: OrphanGaps = field(default_factory=OrphanGaps)
@@ -1182,7 +1279,7 @@ class RouteSummary:
 @dataclass(frozen=True)
 class RouteMatches:
     query: RouteQuery
-    matches: Page[dict]
+    matches: Page[MatchRow]
     gaps: OrphanGaps = field(default_factory=OrphanGaps)
     relevance: Relevance = field(default_factory=Relevance)
 
@@ -1192,10 +1289,12 @@ class RouteOrphans:
     """No matched pair, but unmatched routes or calls fit the query."""
 
     query: RouteQuery
-    backend: Page[dict]
-    frontend: Page[dict]
+    backend: Page[MatchBackendSide]
+    frontend: Page[MatchFrontendSide]
     gaps: OrphanGaps = field(default_factory=OrphanGaps)
-    string_referenced: Page[dict] = field(default_factory=lambda: Page([], 0, 0))
+    string_referenced: Page[StringReferencedRow] = field(
+        default_factory=lambda: Page(cast("list[StringReferencedRow]", []), 0, 0)
+    )
     relevance: Relevance = field(default_factory=Relevance)
 
 
@@ -1214,18 +1313,18 @@ class RouteFrontendMissing:
     """
 
     query: RouteQuery
-    backend: Page[dict]
+    backend: Page[MatchBackendSide]
     frontend_problem: str
     gaps: OrphanGaps = field(default_factory=OrphanGaps)
     relevance: Relevance = field(default_factory=Relevance)
 
 
-def _frontend_paths(f: Mapping, match: str) -> tuple[str, ...]:
+def _frontend_paths(f: MatchFrontendSide, match: str) -> tuple[str, ...]:
     # The raw source text only makes sense for a substring search.
     return (f["path"], f["raw_path"]) if match == "contains" else (f["path"],)
 
 
-def _orphan_matches_backend(r: Mapping, query: RouteQuery) -> bool:
+def _orphan_matches_backend(r: MatchBackendSide | BackendRouteRow, query: RouteQuery) -> bool:
     # Filters combine with AND, like the matched-pair filter; an orphan list is
     # only consulted for a filter that names its side.
     if query.handler is None and query.path is None:
@@ -1235,7 +1334,7 @@ def _orphan_matches_backend(r: Mapping, query: RouteQuery) -> bool:
     return query.path is None or path_matches(query.path, r["path"], match=query.match)
 
 
-def _orphan_matches_frontend(c: Mapping, query: RouteQuery) -> bool:
+def _orphan_matches_frontend(c: MatchFrontendSide, query: RouteQuery) -> bool:
     if query.frontend_func is None and query.path is None:
         return False
     if query.frontend_func is not None and c["function"] != query.frontend_func:
@@ -1247,7 +1346,7 @@ RouteMatchResult = RouteSummary | RouteMatches | RouteOrphans | RouteNoMatch | R
 
 
 def route_match(
-    data: Mapping,
+    data: Mapping[str, object],
     *,
     path: str | None,
     handler: str | None,
@@ -1268,7 +1367,7 @@ def route_match(
     query = RouteQuery(path=path, handler=handler, frontend_func=frontend_func, match=match)
     gaps = orphan_gaps(data)
     if unavailable is not None:
-        backend = [r for r in _live_routes(data) if _orphan_matches_backend(r, query)]
+        backend: list[MatchBackendSide] = [r for r in _live_routes(data) if _orphan_matches_backend(r, query)]
         shown = page(backend, limit)
         kinds = {ROUTE_LIST} if shown.items else {ROUTE_LIST, ROUTE_MISSING}
         paths = _asked(query, [r["path"] for r in backend])
@@ -1279,7 +1378,7 @@ def route_match(
             gaps=gaps.about(paths),
             relevance=scoped(data, route_scope(data, kinds, shown.items, paths=paths), conditions),
         )
-    pairs = [m for m in data["matches"] if _pair_matches(m, query)]
+    pairs = [m for m in cast("RoutesResult", data)["matches"] if _pair_matches(m, query)]
     if pairs:
         shown = page(pairs, limit)
         rows = _backend_rows(data, (m["backend"] for m in shown.items))
@@ -1287,9 +1386,10 @@ def route_match(
         paths = _asked(query, [m["backend"]["path"] for m in pairs])
         found = scoped(data, route_scope(data, {ROUTE}, rows, frontend_files, paths), conditions)
         return RouteMatches(query=query, matches=shown, gaps=gaps.about(paths), relevance=found)
-    backend_orphans = [r for r in data["backend_only"] if _orphan_matches_backend(r, query)]
-    named_orphans = [r for r in data["backend_only_string_referenced"] if _orphan_matches_backend(r, query)]
-    frontend_orphans = [c for c in data["frontend_only"] if _orphan_matches_frontend(c, query)]
+    lists = cast("RoutesResult", data)
+    backend_orphans = [r for r in lists["backend_only"] if _orphan_matches_backend(r, query)]
+    named_orphans = [r for r in lists["backend_only_string_referenced"] if _orphan_matches_backend(r, query)]
+    frontend_orphans = [c for c in lists["frontend_only"] if _orphan_matches_frontend(c, query)]
     if backend_orphans or named_orphans or frontend_orphans:
         backend_page, named_page = page(backend_orphans, limit), page(named_orphans, limit)
         frontend_page = page(frontend_orphans, limit)
@@ -1322,20 +1422,22 @@ def _asked(query: RouteQuery, found: Sequence[str]) -> list[str] | None:
     return list(found) or [query.path]
 
 
-def _route_summary(data: Mapping, unavailable: Mapping | None, conditions: Conditions | None = None) -> RouteSummary:
-    summary = dict(data["summary"])
+def _route_summary(
+    data: Mapping[str, object], unavailable: Mapping[str, object] | None, conditions: Conditions | None = None
+) -> RouteSummary:
+    summary: dict[str, object] = dict(cast("RoutesResult", data)["summary"])
     if unavailable is not None:
         summary.update(dict.fromkeys(FRONTEND_SUMMARY_KEYS))
     return RouteSummary(
-        summary=summary,
-        complete=data["complete"],
+        summary=cast("ShownSummary", summary),
+        complete=cast("RoutesResult", data)["complete"],
         frontend_problem=frontend_problem_text(unavailable) if unavailable else None,
         gaps=orphan_gaps(data),
         relevance=scoped(data, route_scope(data, {ROUTE_LIST}, ()), conditions),
     )
 
 
-def _pair_matches(m: Mapping, query: RouteQuery) -> bool:
+def _pair_matches(m: MatchRow, query: RouteQuery) -> bool:
     """Every given filter must fit the pair (AND)."""
     b, f = m["backend"], m["frontend"]
     if query.path and not path_matches(query.path, b["path"], *_frontend_paths(f, query.match), match=query.match):
@@ -1345,14 +1447,15 @@ def _pair_matches(m: Mapping, query: RouteQuery) -> bool:
     return not query.frontend_func or f["function"] == query.frontend_func
 
 
-def _live_routes(data: Mapping) -> list[dict]:
+def _live_routes(data: Mapping[str, object]) -> list[BackendRouteRow]:
     """The routes the repository defines and the ones installed code adds."""
-    return [*data["backend_routes"], *data.get("library_routes", ())]
+    routes = cast("RoutesResult", data)
+    return [*routes["backend_routes"], *routes.get("library_routes", ())]
 
 
-def _route_no_match_hints(data: Mapping, query: RouteQuery) -> list[str]:
+def _route_no_match_hints(data: Mapping[str, object], query: RouteQuery) -> list[str]:
     known_handlers = [r["handler"] for r in _live_routes(data)]
-    known_funcs = [c["function"] for c in data["frontend_calls"] if c["function"]]
+    known_funcs = [c["function"] for c in cast("RoutesResult", data)["frontend_calls"] if c["function"]]
     return no_match_hints(
         query.path,
         query.match,
@@ -1371,31 +1474,32 @@ class UnmatchedRoutes:
     """
 
     side: str
-    backend: Page[dict] | None
-    frontend: Page[dict] | None
+    backend: Page[MatchBackendSide] | None
+    frontend: Page[MatchFrontendSide] | None
     gaps: OrphanGaps = field(default_factory=OrphanGaps)
-    string_referenced: Page[dict] | None = None
+    string_referenced: Page[StringReferencedRow] | None = None
     relevance: Relevance = field(default_factory=Relevance)
 
 
 def route_unmatched(
-    data: Mapping, *, side: str, limit: int | None, conditions: Conditions | None = None
+    data: Mapping[str, object], *, side: str, limit: int | None, conditions: Conditions | None = None
 ) -> UnmatchedRoutes:
     backend = named = None
     if side in ("backend", "both"):
-        backend = page(list(data["backend_only"]), limit)
-        named = page(list(data["backend_only_string_referenced"]), limit)
-    frontend = page(list(data["frontend_only"]), limit) if side in ("frontend", "both") else None
+        backend = page(list(cast("RoutesResult", data)["backend_only"]), limit)
+        named = page(list(cast("RoutesResult", data)["backend_only_string_referenced"]), limit)
+    frontend = page(list(cast("RoutesResult", data)["frontend_only"]), limit) if side in ("frontend", "both") else None
     shown = [*(backend.items if backend else ()), *(named.items if named else ())]
     files = {c["file"] for c in frontend.items} if frontend else set()
-    calls = [c["path"] for c in data["frontend_only"]] if side in ("frontend", "both") else []
+    calls = [c["path"] for c in cast("RoutesResult", data)["frontend_only"]] if side in ("frontend", "both") else []
     scope = route_scope(data, {ROUTE_LIST}, _backend_rows(data, shown), files, calls if side == "frontend" else None)
     return UnmatchedRoutes(
         side=side,
         backend=backend,
         frontend=frontend,
         gaps=orphan_gaps(data).narrowed(
-            {"frontend_only": calls}, {"frontend_only": [c["path"] for c in data["frontend_calls"]]}
+            {"frontend_only": calls},
+            {"frontend_only": [c["path"] for c in cast("RoutesResult", data)["frontend_calls"]]},
         ),
         string_referenced=named,
         relevance=scoped(data, scope, conditions),
@@ -1410,7 +1514,7 @@ class JsxUsageResult:
     root: str
     include_self_close: bool
     include_tests: bool
-    problems: list[dict]
+    problems: list[ProblemDict]
     complete: bool
 
     @property
@@ -1425,9 +1529,9 @@ class JsxUsageResult:
         return relevance_of(scope, self.analysis["analysis_limitations"])
 
 
-def problem_dicts(items: Iterable[Any]) -> list[dict[str, Any]]:
+def problem_dicts(items: Iterable[Any]) -> list[ProblemDict]:
     """Problems as JSON dicts; analyzer JSON already holds dicts."""
-    return [dict(p.as_dict()) if isinstance(p, problems.Problem) else dict(p) for p in items]
+    return cast("list[ProblemDict]", [dict(p.as_dict()) if isinstance(p, problems.Problem) else dict(p) for p in items])
 
 
 def jsx_usages(
@@ -1467,7 +1571,7 @@ class SymbolResolution:
     file_hint: str | None
     candidates: Page[SymbolRow]
     complete: bool
-    problems: list[dict] = field(default_factory=list)
+    problems: list[ProblemDict] = field(default_factory=list)
     frontend_problem: str | None = None
 
     @property
@@ -1482,7 +1586,7 @@ class SymbolResolution:
         return relevance_of(scope, self.analysis["analysis_limitations"])
 
 
-def _problem_text(problem: Any) -> str | None:
+def _problem_text(problem: object) -> str | None:
     if problem is None:
         return None
     if isinstance(problem, str):
@@ -1494,9 +1598,22 @@ def _problem_text(problem: Any) -> str | None:
     return str(message or problem)
 
 
+class FoundSymbols(Protocol):
+    """What `symbol_resolution` reads of a `symbol_resolve.SymbolResult`."""
+
+    @property
+    def candidates(self) -> Sequence[SymbolCandidate]: ...
+    @property
+    def complete(self) -> object: ...
+    @property
+    def problems(self) -> Sequence[object]: ...
+    @property
+    def frontend_problem(self) -> object: ...
+
+
 def symbol_resolution(
     name: str,
-    result: Any,
+    result: FoundSymbols,
     *,
     side: str,
     kind: str | None,
@@ -1550,7 +1667,7 @@ class ProtocolFound:
     problems: tuple[Any, ...] = ()
 
 
-def class_order(rec: Any) -> tuple[bool, str, int]:
+def class_order(rec: ClassRec) -> tuple[bool, str, int]:
     """Repository classes before test classes, then by file and line."""
     return (is_test_path(rec.file), rec.file, rec.line)
 
@@ -1584,7 +1701,7 @@ def protocol_suggestions(records: Iterable[Any], name: str) -> list[str]:
 class ProtocolListing:
     protocols: Page[ProtocolEntry]
     file_hint: str | None
-    problems: list[dict] = field(default_factory=list)
+    problems: list[ProblemDict] = field(default_factory=list)
 
     @property
     def analysis(self) -> dict[str, Any]:
@@ -1615,7 +1732,7 @@ class ProtocolAnswer:
     near_misses: Page[Any]
     need: int
     explicit: int = 0
-    problems: list[dict] = field(default_factory=list)
+    problems: list[ProblemDict] = field(default_factory=list)
 
     @property
     def analysis(self) -> dict[str, Any]:
@@ -1635,7 +1752,7 @@ class ProtocolAnswer:
         return relevance_of(scope, self.analysis["analysis_limitations"])
 
 
-def _protocol_analysis(found: list[dict]) -> dict[str, Any]:
+def _protocol_analysis(found: list[ProblemDict]) -> dict[str, Any]:
     diagnostics = [p for p in found if p.get("category")]
     limitations = [p for p in found if not p.get("category")]
     return {"complete": not diagnostics, "diagnostics": diagnostics, "analysis_limitations": limitations}
@@ -1692,11 +1809,11 @@ class NavResult:
         )
         limitations = [p for p in found if not p.get("category")]
         if self.framework is not None:
-            limitations.extend(dict(lim) for lim in self.framework.limitations)
+            limitations.extend(cast("ProblemDict", dict(lim)) for lim in self.framework.limitations)
         return {"complete": complete, "diagnostics": diagnostics, "analysis_limitations": limitations}
 
 
-def symbol_refs(answer: Any, *, limit: int | None, framework: Framework | None = None) -> NavResult:
+def symbol_refs(answer: nav.NavAnswer, *, limit: int | None, framework: Framework | None = None) -> NavResult:
     """``answer`` is a `nav.NavAnswer`."""
     return NavResult(answer, limit, framework)
 
@@ -1776,38 +1893,39 @@ class Framework:
     handles: tuple[RouteLine, ...] = ()
     calls: tuple[RouteLine, ...] = ()
     not_checked: tuple[str, ...] = ()
-    limitations: tuple[Mapping, ...] = ()
+    limitations: tuple[Mapping[str, object], ...] = ()
     phrases: tuple[str | None, ...] = ()
 
 
 # A model, the text of why it could not be read, or None when the config has no such analysis.
-Model = Mapping[str, Any] | str | None
+Model = Mapping[str, object] | str | None
 
 
-def is_python(target: Any) -> bool:
-    """``target`` is a `nav.Target`."""
-    return str(target.file).endswith(PYTHON_SUFFIXES)
+def is_python(target: nav.Target) -> bool:
+    return target.file.endswith(PYTHON_SUFFIXES)
 
 
-def dependency_ids(di: Mapping, target: Any) -> list[str]:
-    """The DI model's dependency targets defined where ``target`` (a `nav.Target`) is."""
+def dependency_ids(di: Mapping[str, object], target: nav.Target) -> list[str]:
+    """The DI model's dependency targets defined where ``target`` is."""
     return sorted(
         dep_id
-        for dep_id, info in di["dependency_functions"].items()
+        for dep_id, info in cast("DiResult", di)["dependency_functions"].items()
         if (info.get("file"), info.get("line")) == (target.file, target.line)
     )
 
 
-def handled_routes(di: Mapping, target: Any) -> list[Mapping]:
-    """The live routes whose handler ``target`` (a `nav.Target`) is."""
-    return [r for r in di["routes"] if (r["file"], r["line"]) == (target.file, target.line)]
+def handled_routes(di: Mapping[str, object], target: nav.Target) -> list[DiRoute]:
+    """The live routes whose handler ``target`` is."""
+    return [r for r in cast("DiResult", di)["routes"] if (r["file"], r["line"]) == (target.file, target.line)]
 
 
-def _guarded(di: Mapping, dep_id: str, labels: Mapping[str, str], conditions: Conditions) -> tuple[Guarded, Relevance]:
+def _guarded(
+    di: Mapping[str, object], dep_id: str, labels: Mapping[str, str], conditions: Conditions
+) -> tuple[Guarded, Relevance]:
     usage = di_reverse(di, dep_id, limit=0, conditions=conditions)
     assert isinstance(usage, DependencyUsage)
     group = usage.groups[0]
-    info = di["dependency_functions"][dep_id]
+    info = cast("DiResult", di)["dependency_functions"][dep_id]
     guarded = Guarded(
         dep_id,
         labels.get(dep_id, dep_id),
@@ -1824,22 +1942,22 @@ _LAYER_VIAS = ("router", "app")
 
 
 def _dependency_lines(
-    di: Mapping,
+    di: Mapping[str, object],
     dep_id: str,
-    sites: Sequence[Any],
-    enclosing: Mapping[tuple[str, int, int], Any],
+    sites: Sequence[nav.Site],
+    enclosing: Mapping[tuple[str, int, int], nav.Enclosing],
     conditions: Conditions,
 ) -> tuple[DependencyLines, Relevance]:
     """``enclosing``: where each site (file, line, column) sits, a `nav.Enclosing`; a site of a file
     that was not read is absent, and nothing is said about it.
     """
-    functions = di["dependency_functions"]
+    functions = cast("DiResult", di)["dependency_functions"]
     labels = dep_labels(functions)
     guarded, relevance = _guarded(di, dep_id, labels, conditions)
-    declared: dict[tuple[str, int], set[tuple]] = {}
+    declared: dict[tuple[str, int], set[tuple[object, ...]]] = {}
     layers: set[tuple[str, int]] = set()
-    aliased: dict[tuple[str, str], set[tuple]] = {}
-    for r in di["routes"]:
+    aliased: dict[tuple[str, str], set[tuple[object, ...]]] = {}
+    for r in cast("DiResult", di)["routes"]:
         for d in r["deps"]:
             if d["id"] != dep_id:
                 continue
@@ -1855,7 +1973,7 @@ def _dependency_lines(
         if info.get("file") and info.get("line") and dep_id in info.get("sub_deps", ())
     }
     handler_sites = 0
-    handled: set[tuple] = set()
+    handled: set[tuple[object, ...]] = set()
     through: dict[str, int] = {}
     router_sites: set[tuple[str, int]] = set()
     aliases: set[tuple[str, str, int, int]] = set()
@@ -1884,12 +2002,12 @@ def _dependency_lines(
     return lines, relevance
 
 
-def _frontend_problem(routes: Mapping) -> str | None:
+def _frontend_problem(routes: Mapping[str, object]) -> str | None:
     diag = frontend_unavailable_diagnostic(routes)
     return None if diag is None else frontend_problem_text(diag)
 
 
-def _same_route(a: Mapping, b: Mapping) -> bool:
+def _same_route(a: MatchBackendSide, b: DiRoute) -> bool:
     return (a["method"], a["path"], a["file"], a["line"]) == (b["method"], b["path"], b["file"], b["line"])
 
 
@@ -1909,19 +2027,19 @@ class CallIndex:
     are one pair's calls together.
     """
 
-    def __init__(self, routes: Mapping) -> None:
-        self._calls: dict[tuple, list[Mapping]] = {}
-        for c in routes["frontend_calls"]:
+    def __init__(self, routes: Mapping[str, object]) -> None:
+        self._calls: dict[tuple[str, int, str, str], list[FrontendCallRow]] = {}
+        for c in cast("RoutesResult", routes)["frontend_calls"]:
             self._calls.setdefault((c["file"], c["line"], c["method"], c["path"]), []).append(c)
 
-    def _of(self, m: Mapping) -> list[Mapping]:
+    def _of(self, m: MatchRow) -> list[FrontendCallRow]:
         f = m["frontend"]
         return self._calls.get((f["file"], f["line"], f["method"], f["path"]), [])
 
-    def keys(self, m: Mapping) -> set[tuple[str, int, int]]:
+    def keys(self, m: MatchRow) -> set[tuple[str, int, int]]:
         return {(c["file"], c["line"], c["column"]) for c in self._of(m)}
 
-    def holder(self, m: Mapping) -> Wrapper | str:
+    def holder(self, m: MatchRow) -> Wrapper | str:
         """The function that holds pair ``m``'s call, or why there is none to name."""
         held = {(c["function"], c["file"], c.get("name_line"), c.get("name_column")) for c in self._of(m)}
         if len(held) != 1:
@@ -1938,8 +2056,8 @@ class CallIndex:
         return Wrapper(function, file, line, column)
 
 
-def _holds(target: Any, m: Mapping, calls: CallIndex) -> bool:
-    """Whether the frontend call of pair ``m`` is in the body of ``target`` (a `nav.Target`): the
+def _holds(target: nav.Target, m: MatchRow, calls: CallIndex) -> bool:
+    """Whether the frontend call of pair ``m`` is in the body of ``target``: the
     function that holds it has its name where the target's is.
     """
     held = calls.holder(m)
@@ -1951,11 +2069,11 @@ def _holds(target: Any, m: Mapping, calls: CallIndex) -> bool:
 
 
 def framework(
-    answer: Any,
+    answer: nav.NavAnswer,
     *,
     di: Model,
     routes: Model,
-    enclosing: Mapping[tuple[str, int, int], Any],
+    enclosing: Mapping[tuple[str, int, int], nav.Enclosing],
     conditions: Conditions,
 ) -> Framework:
     """The framework lines of ``answer``, a proven `nav.NavAnswer`: for a Python target the DI model
@@ -1989,14 +2107,14 @@ def framework(
                 notes.append(f"frontend calls: {unread}")
             index = CallIndex(routes) if isinstance(routes, Mapping) and unread is None else None
             for route in handled:
-                exact: set[tuple] | None = None
-                maybe: set[tuple] = set()
+                exact: set[tuple[str, int, int]] | None = None
+                maybe: set[tuple[str, int, int]] = set()
                 if index is not None and isinstance(routes, Mapping):
                     exact = set()
-                    for m in routes["matches"]:
+                    for m in cast("RoutesResult", routes)["matches"]:
                         if _same_route(m["backend"], route):
                             (exact if m["confidence"] == "exact" else maybe).update(index.keys(m))
-                    for m in routes["earlier_matches"]:
+                    for m in cast("RoutesResult", routes)["earlier_matches"]:
                         if _same_route(m["backend"], route):
                             maybe.update(index.keys(m))
                 handles.append(
@@ -2018,13 +2136,14 @@ def framework(
             notes.append(f"route lines: {unread}")
         else:
             index = CallIndex(routes)
-            inside = [m for m in routes["matches"] if _holds(target, m, index)]
-            inside += [{**m, "confidence": "possible"} for m in routes["earlier_matches"] if _holds(target, m, index)]
+            pairs = cast("RoutesResult", routes)
+            inside = [m for m in pairs["matches"] if _holds(target, m, index)]
+            inside += [{**m, "confidence": "possible"} for m in pairs["earlier_matches"] if _holds(target, m, index)]
             backends = _backend_rows(routes, [m["backend"] for m in inside])
             paths = [b["path"] for b in backends]
             found = scoped(routes, route_scope(routes, {ROUTE}, backends, {target.file}, paths), conditions)
             relevances.append(found)
-            seen: set[tuple] = set()
+            seen: set[tuple[object, ...]] = set()
             for m, row in zip(inside, backends, strict=True):
                 b = m["backend"]
                 key = (b["method"], b["path"], b["file"], b["line"], m["confidence"])
@@ -2037,7 +2156,7 @@ def framework(
                         b["method"], b["path"], b["handler"], b["file"], b["line"], found.mount_text(row), possible
                     )
                 )
-    limitations: dict[tuple, tuple[Mapping, str | None]] = {}
+    limitations: dict[tuple[object, ...], tuple[Mapping[str, object], str | None]] = {}
     for relevance in relevances:
         for i, (lim, flag) in enumerate(zip(relevance.limitations, relevance.flags, strict=True)):
             if flag:
@@ -2064,7 +2183,7 @@ class Consumers:
     ``not_checked``: why none was followed.
     """
 
-    earlier: tuple[Mapping, ...] = ()
+    earlier: tuple[MatchRow, ...] = ()
     relevance: Relevance = field(default_factory=Relevance)
     calls: CallIndex | None = None
     answers: Mapping[Wrapper, Any] = field(default_factory=dict)
@@ -2072,16 +2191,18 @@ class Consumers:
     # How many pairs and earlier pairs the reply shows, decided before following (`presenters.followed_functions`).
     fits: tuple[int, int] | None = None
 
-    def holder(self, m: Mapping) -> Wrapper | str | None:
+    def holder(self, m: MatchRow) -> Wrapper | str | None:
         return None if self.calls is None else self.calls.holder(m)
 
 
-def consumers_plan(result: RouteMatchResult, data: Mapping, conditions: Conditions | None = None) -> Consumers:
+def consumers_plan(
+    result: RouteMatchResult, data: Mapping[str, object], conditions: Conditions | None = None
+) -> Consumers:
     """The consumers of ``result`` before any function is followed."""
     query = getattr(result, "query", None)
     if query is None:
         return Consumers()
-    earlier = [m for m in data["earlier_matches"] if _pair_matches(m, query)]
+    earlier = [m for m in cast("RoutesResult", data)["earlier_matches"] if _pair_matches(m, query)]
     rows = _backend_rows(data, (m["backend"] for m in earlier))
     files = {m["frontend"]["file"] for m in earlier}
     relevance = scoped(data, route_scope(data, {ROUTE}, rows, files, [b["path"] for b in rows]), conditions)
@@ -2122,7 +2243,7 @@ class RegistryAnswer:
     entries: Page[RegistryMatch]
     unresolved: Page[Any]
     suggestions: list[KeySuggestion] = field(default_factory=list)
-    problems: list[dict] = field(default_factory=list)
+    problems: list[ProblemDict] = field(default_factory=list)
 
     @property
     def not_searched(self) -> list[Any]:
@@ -2147,7 +2268,9 @@ class RegistryAnswer:
         return relevance_of(scope, self.analysis["analysis_limitations"])
 
 
-def registry_lookup(key: str | None, registry: str | None, found: Any, *, limit: int | None) -> RegistryAnswer:
+def registry_lookup(
+    key: str | None, registry: str | None, found: registries.Answer, *, limit: int | None
+) -> RegistryAnswer:
     """``found`` (a `registries.Answer`) narrowed to ``registry`` and ``key``. An entry holds ``key`` when its key
     equals it or its pattern can spell it; an unresolved binding may hold it unless its key is proven to be
     another.

@@ -38,12 +38,12 @@ import threading
 import time
 import typing
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from stack_intel import fact_store
 from stack_intel.cli import Context
@@ -1256,7 +1256,7 @@ class SymbolIndex:
         )
 
 
-def _envelope(problems: list[Problem], **payload: object) -> dict:
+def _envelope(problems: list[Problem], **payload: object) -> dict[str, object]:
     diagnostics, limitations = partition(problems)
     return {
         "schema_version": SCHEMA_VERSION,
@@ -1278,16 +1278,16 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true")
 
 
-def _without_node(symbol: PySymbol) -> dict:
+def _without_node(symbol: PySymbol) -> dict[str, object]:
     return {key: value for key, value in asdict(symbol).items() if key != "node"}
 
 
-def _dump_body(problems: list[Problem], key: str, rows: list[dict]) -> dict:
+def _dump_body(problems: list[Problem], key: str, rows: Sequence[Mapping[str, object]]) -> dict[str, object]:
     counts = Counter(row["kind"] for row in rows)
     return _envelope(problems, counts=dict(sorted(counts.items())), **{key: rows})
 
 
-def _cli_body(args: argparse.Namespace, index: SymbolIndex, config: Config) -> tuple[dict, list[Problem]]:
+def _cli_body(args: argparse.Namespace, index: SymbolIndex, config: Config) -> tuple[dict[str, object], list[Problem]]:
     """The JSON body for the CLI arguments and the problems found building it."""
     problems: list[Problem] = []
     if args.dump_ts:
@@ -1310,7 +1310,7 @@ def _cli_body(args: argparse.Namespace, index: SymbolIndex, config: Config) -> t
     return _envelope(found, candidates=[asdict(c) for c in result.candidates]), found
 
 
-def _print_text(body: dict, problems: list[Problem], *, dump: bool) -> None:
+def _print_text(body: dict[str, Any], problems: list[Problem], *, dump: bool) -> None:
     for problem in problems:
         print(printable(f"warning: {problem.message}"), file=sys.stderr)
     if dump:

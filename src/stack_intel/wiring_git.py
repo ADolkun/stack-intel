@@ -26,6 +26,7 @@ import tomllib
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import yaml
 from packaging.version import InvalidVersion, Version
@@ -219,7 +220,7 @@ def _hook_conflicts(root: Path, binary: str, planned: frozenset[str] | None = No
     """
     shown = _hooks_dir(root)
     hooks = root / shown
-    moves, facts = [], []
+    moves, facts = cast("list[str]", []), cast("list[str]", [])
     for name in sorted(_configured_hooks(binary, root, planned)):
         path = hooks / name
         if not path.is_file():
@@ -599,7 +600,7 @@ def _pre_commit_update(setup: Setup, text: str, at: Launcher) -> list[Change]:
     if state == "earlier" and (new := _spliced(moved, data, at, index)) is not None:
         changes = [Change(PRE_COMMIT_REL, new, CURRENT_TEMPLATE)]
     elif moved == text:
-        changes = []
+        changes = cast("list[Change]", [])
     else:
         if state is None:
             setup.notes.append(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from mcp_fixtures import (
@@ -31,6 +32,9 @@ from mcp_fixtures import (
 
 from stack_intel import doc_presenters, doc_queries, problems, queries
 from stack_intel.symbol_row import SymbolRow
+
+if TYPE_CHECKING:
+    from stack_intel.doc_report import Reference
 
 GET_DB = "service_backend.core.database:get_db"
 PERM = "service_backend.core.auth:require_any_permission"
@@ -842,8 +846,8 @@ def test_a_dotted_symbol_query_finds_definitions_by_the_whole_qualifier_chain() 
 
 
 def test_a_dotted_symbol_query_keeps_longer_names_and_suffixes_without_definitions() -> None:
-    def ref(target: str, *defined_in: str) -> SimpleNamespace:
-        return SimpleNamespace(target=target, defined_in=list(defined_in))
+    def ref(target: str, *defined_in: str) -> Reference:
+        return cast("Reference", SimpleNamespace(target=target, defined_in=list(defined_in)))
 
     holder = frozenset({"app/a.py:3"})
     assert doc_queries._symbol_matches(ref("Holder.status.value"), "Holder.status", holder), (

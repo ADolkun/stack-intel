@@ -32,7 +32,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 from stack_intel.code_paths import (
     GIT_CREATIONFLAGS,
@@ -194,7 +194,9 @@ class RepoFiles:
     dirs: frozenset[str]
     submodules: frozenset[str] = field(default_factory=frozenset)
     uninitialized_submodules: frozenset[str] = field(default_factory=frozenset)
-    symlinks: Mapping[str, str | None] = field(default_factory=lambda: MappingProxyType({}), hash=False)
+    symlinks: Mapping[str, str | None] = field(
+        default_factory=lambda: MappingProxyType(cast("dict[str, str | None]", {})), hash=False
+    )
     probes: ProbeLog | None = field(default=None, compare=False, repr=False)
 
     @property

@@ -17,8 +17,8 @@ from __future__ import annotations
 import argparse
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, cast
 
 from stack_intel import code_paths, problems, queries
 from stack_intel.analysis_runtime import AnalysisFailed, AnalysisRuntime, FrontendFailed, NotAnalysed
@@ -44,8 +44,8 @@ def milliseconds(started: float) -> str:
     return f"{round((time.perf_counter() - started) * 1000)} ms"
 
 
-def problem_kinds(rows: Any) -> str:
-    return by_kind(Counter(row["kind"] for row in rows))
+def problem_kinds(rows: Iterable[Mapping[str, object]]) -> str:
+    return by_kind(Counter(cast("str", row["kind"]) for row in rows))
 
 
 def calls_by_kind(frontend_calls: Sequence[Mapping[str, Any]]) -> Counter[str]:

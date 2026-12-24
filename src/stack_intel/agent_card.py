@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Literal
+from typing import Literal, cast
 
 from stack_intel.config import DEFAULT_LAUNCHER, AgentTools, Config
 from stack_intel.doc_regions import Generated, wrap
@@ -316,7 +316,7 @@ def _navigation(
     for language in languages:
         signature = tuple(_provider(provides, row.key, language) for row in rows)
         groups.setdefault(signature, []).append(language)
-    join = (lambda items: ", ".join(items)) if brief else _list
+    join = ", ".join if brief else _list
     lines: list[str] = []
     for index, (signature, group) in enumerate(groups.items()):
         names = _list([LANGUAGE_NAMES[language] for language in group], last="or")
@@ -423,7 +423,7 @@ def routing_body(
     lines = _lines(config, provides, "routing", _spelling(config, prefix="stack-intel ", brief=False), python=python)
     lead, unlocked = _cli_lead(config), _unlocked(config)
     if lead and unlocked:
-        lead, unlocked = [f"{lead[0]} {unlocked[0]}"], []
+        lead, unlocked = [f"{lead[0]} {unlocked[0]}"], cast("list[str]", [])
     every = (*lead, *lines, *unlocked, _RG)
     return "\n".join(["", _ROUTING_TITLE, "", *(f"- {line}" for line in every), ""])
 

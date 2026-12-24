@@ -527,7 +527,7 @@ def _run_runtime_probe(
         message = f"{where}: could not tell which JavaScript runtime it is ({ran}); expected Node.js or Bun"
         return None, ToolchainProblem("runtime_failed", message, runtime, failed_fix)
 
-    def started(args: tuple[str, ...], env: Mapping[str, str]) -> Any:
+    def started(args: tuple[str, ...], env: Mapping[str, str]) -> subprocess.CompletedProcess[bytes]:
         return run(
             [runtime, *args],
             capture_output=True,
@@ -1015,11 +1015,11 @@ def helper_deadline(at: float) -> Generator[None]:
 def run_helper(
     toolchain: Toolchain,
     mode: HelperMode,
-    request: dict,
+    request: Mapping[str, object],
     *,
     timeout_s: float,
     run: Callable[..., Any] = run_in_own_session,
-) -> dict:
+) -> dict[str, Any]:
     """Run one helper batch and return its parsed response.
 
     ``protocol``, ``mode`` and ``typescript_dir`` are filled in from the
@@ -1087,9 +1087,9 @@ _REPORT_MISSED_MS = 1500
 _PING_UNANSWERED_MS = 1000
 
 
-def _reports(stderr: bytes) -> tuple[dict | None, str]:
+def _reports(stderr: bytes) -> tuple[dict[str, object] | None, str]:
     """The helper's last progress report (``ts/progress.cjs``), and its stderr without the reports."""
-    last: dict | None = None
+    last: dict[str, object] | None = None
     rest: list[bytes] = []
     for line in stderr.splitlines(keepends=True):
         if not line.startswith(_REPORT):
@@ -1119,7 +1119,7 @@ def _stopped(stdout: bytes | None, stderr: bytes | None, now_ms: float) -> str:
     return f"{said}; its stderr: {first}" if first else said
 
 
-def _reported(report: dict, now_ms: float) -> str:
+def _reported(report: dict[str, object], now_ms: float) -> str:
     def time_of(key: str) -> float | None:
         value = report.get(key)
         return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
@@ -1161,7 +1161,7 @@ def _check_exit(mode: HelperMode, kind: RuntimeKind, returncode: int, stdout: by
         raise HelperError(mode, "exit", f"{kind} exited with code {returncode}: {_first_line(stderr) or '(no stderr)'}")
 
 
-def _parse_response(mode: HelperMode, stdout: bytes) -> dict:
+def _parse_response(mode: HelperMode, stdout: bytes) -> dict[str, Any]:
     """The helper's JSON response, checked against the protocol and mode."""
     try:
         response = json.loads(stdout.decode("utf-8"))

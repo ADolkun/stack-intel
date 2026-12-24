@@ -217,7 +217,7 @@ class _Entry:
     problems: tuple[Problem, ...]
 
 
-_Loader = Callable[[Path, str], tuple[Any, "str | None", list[Problem], bool]]
+type _Loader[V = Any] = Callable[[Path, str], tuple[V, str | None, list[Problem], bool]]
 
 
 def _load_doc(path: Path, rel: str, store: FactStore) -> tuple[Any, str | None, list[Problem], bool]:
@@ -495,7 +495,7 @@ class DocIndex:
         with self._lock:
             return self._definition(self._front_slugs, rel, _load_front_slug)
 
-    def _definition(self, cache: dict[str, _Entry], rel: str, load: _Loader) -> Any:
+    def _definition[V](self, cache: dict[str, _Entry], rel: str, load: _Loader[V]) -> V | Unreadable:
         """A definition file's parsed value, or ``Unreadable`` when it cannot
         be read: a definition file is not a report problem.
         """
@@ -599,15 +599,15 @@ class DocIndex:
                 for _ in pool.map(load, jobs):
                     pass
 
-    def _cached(
+    def _cached[V, F](
         self,
         cache: dict[str, _Entry],
         rel: str,
-        load: _Loader,
+        load: _Loader[V],
         problems: list[Problem],
-        failed: Any,
-        absent: Callable[[str, NotRegularFile], Any] | None = None,
-    ) -> Any:
+        failed: F,
+        absent: Callable[[str, NotRegularFile], F] | None = None,
+    ) -> V | F:
         path = self.repo_root / rel
         self.last_read[rel] = None
         try:

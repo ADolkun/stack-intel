@@ -53,7 +53,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict, cast
 
 from stack_intel.file_reads import read_regular_text
 from stack_intel.toolchain_pins import normalized_name
@@ -444,7 +444,7 @@ _READ_KEYS = (
 _READ_LISTS = ("input_files", "input_dirs", "input_module_dirs", "entry_points")
 
 
-def _repository_paths(data: dict, key: str) -> list[str]:
+def _repository_paths(data: dict[str, object], key: str) -> list[str]:
     where = f"app_routes.{key}"
     paths = [_text(item, f"{where}[{k}]") for k, item in enumerate(_items(data[key], where))]
     if paths != sorted(set(paths)) or any(PurePosixPath(p).is_absolute() or ".." in p.split("/") for p in paths):
@@ -685,7 +685,7 @@ def _app_routes_change(old: AppRoutes | None, new: AppRoutes | None) -> list[str
 
 
 def _read_list(table: AppRoutes, key: str) -> list[str]:
-    paths = table.get(key, [])
+    paths = table.get(key, cast("list[str]", []))
     return paths if isinstance(paths, list) else []
 
 

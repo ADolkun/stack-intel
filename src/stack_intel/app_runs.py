@@ -801,7 +801,9 @@ def _moves_service(service: dict[str, object]) -> bool:
     if any(key in service for key in ("working_dir", "volumes", "env_file")):
         return True
     environment = service.get("environment")
-    keys = environment if isinstance(environment, dict) else environment if isinstance(environment, list) else []
+    keys: dict[object, object] | list[object] = (
+        environment if isinstance(environment, dict) else environment if isinstance(environment, list) else []
+    )
     return any(str(key).partition("=")[0] in ("PATH", "PYTHONPATH") for key in keys)
 
 
@@ -1255,7 +1257,9 @@ def _alone(unit: _Unit) -> bool:
 
 
 def _yaml_items(units: _Units, index: int, indent: str) -> tuple[str, tuple[int, ...], int]:
-    words, numbers, count = [], [], 0
+    words: list[str] = []
+    numbers: list[int] = []
+    count = 0
     while index < len(units) and (item := _YAML_ITEM.match(units[index][0])) and item[1] == indent:
         words.append(item[2])
         numbers.extend(units[index][1])
@@ -1311,7 +1315,8 @@ def _yaml_units(text: str) -> _Units:
         index += 1
         if folded is None:
             continue
-        words, numbers = [], []
+        words: list[str] = []
+        numbers: list[int] = []
         while index < len(lines) and (
             not lines[index].strip() or len(lines[index]) - len(lines[index].lstrip()) > len(folded[1])
         ):

@@ -13,7 +13,7 @@ from itertools import product
 from pathlib import Path
 from textwrap import indent
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, git_init, hermetic_git, write
@@ -34,6 +34,9 @@ from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile
 from stack_intel.doc_refs import reference_message
 from stack_intel.oracles import compare_facts
+
+if TYPE_CHECKING:
+    from stack_intel.doc_report import Reference
 
 
 def test_lost_content_lists_content_lost_diagnostics_only() -> None:
@@ -590,7 +593,7 @@ def test_a_websocket_row_into_the_middle_of_a_line_is_reported() -> None:
     assert verify.call_site_problem(attributed, read_ping) == "websocket row attributed to a client or builder"
 
 
-def reference(**overrides: Any) -> SimpleNamespace:
+def reference(**overrides: Any) -> Reference:
     fields: dict[str, Any] = {
         "doc": "docs/a.md",
         "line": 1,
@@ -604,7 +607,7 @@ def reference(**overrides: Any) -> SimpleNamespace:
         "defined_in": ("backend/pkg/api.py:2",),
         "broken": False,
     }
-    return SimpleNamespace(**{**fields, **overrides})
+    return cast("Reference", SimpleNamespace(**{**fields, **overrides}))
 
 
 def test_a_reference_must_start_on_its_reported_line() -> None:

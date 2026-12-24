@@ -73,6 +73,9 @@ from stack_intel.library_view import LibraryView, package_ids
 from stack_intel.problems import Problem
 from stack_intel.py_values import opaque_decorator
 
+# `_key`'s result.
+_Key = tuple[str, str, str, str | None, int | None, str]
+
 STAGE = "resolve dependencies"
 
 FASTAPI_MARKER_MODULES = frozenset({"fastapi", "fastapi.params", "fastapi.param_functions"})
@@ -294,14 +297,14 @@ class DependencyResolver:
         # id() of the decorator calls that register a route, which the router graph finds. Each returns what
         # it decorates, so on a class it leaves the constructor as written.
         self.route_decorators: set[int] = set()
-        self._captured: dict[tuple, tuple[CapturedNode, ...]] = {}
+        self._captured: dict[_Key, tuple[CapturedNode, ...]] = {}
         self._filled: dict[str, DepTarget | None] = {}
         self._matched: set[tuple[str, str]] = set()
         self._leaves: dict[str, DepTarget | None] = {}
         self._index: dict[str, _ModuleIndex | None] = {}
-        self._sub_deps: dict[tuple, list[DepUse]] = {}
-        self._callables: dict[tuple, _Callable] = {}
-        self._factories: dict[tuple, _Callable] = {}
+        self._sub_deps: dict[_Key, list[DepUse]] = {}
+        self._callables: dict[_Key, _Callable] = {}
+        self._factories: dict[tuple[str, str, str | None], _Callable] = {}
         self._problems: list[Problem] = []
         self._problem_keys: set[tuple[str, str | None, int | None, str]] = set()
 
@@ -387,7 +390,7 @@ class DependencyResolver:
         (so an id shared by a partial and its function appears twice), in first-seen order.
         """
         out: list[DepTarget] = []
-        expanded: set[tuple] = set()
+        expanded: set[_Key] = set()
 
         def visit(target: DepTarget) -> None:
             key = _key(target)
@@ -1695,7 +1698,7 @@ class DependencyResolver:
         )
 
 
-def _key(target: DepTarget) -> tuple[str, str, str, str | None, int | None, str]:
+def _key(target: DepTarget) -> _Key:
     """What FastAPI reads parameters from: one id can name several such callables
     (a redefined function, a local class and its instance, partials).
     """

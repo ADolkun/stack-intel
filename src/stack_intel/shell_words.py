@@ -9,6 +9,7 @@ import posixpath
 import re
 import shlex
 from collections.abc import Iterator, Sequence
+from typing import cast
 
 SEPARATORS = frozenset({"&&", "||", ";", "|", "&", "(", ")"})
 SHELL_KEYWORDS = frozenset(
@@ -85,7 +86,7 @@ def logical_lines(text: str, comment: tuple[str, ...] = ("#",)) -> Iterator[tupl
             continue
         pending.append(stripped)
         yield tuple(numbers), " ".join(pending)
-        pending, numbers = [], []
+        pending, numbers = cast("list[str]", []), cast("list[int]", [])
     if pending:
         yield tuple(numbers), " ".join(pending)
 

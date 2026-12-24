@@ -156,7 +156,7 @@ def _tool(fn: Callable[..., str]) -> None:
     """
 
     @functools.wraps(fn)
-    def registered(*args: Any, **kwargs: Any) -> str | CallToolResult:
+    def registered(*args: object, **kwargs: object) -> str | CallToolResult:
         result = fn(*args, **kwargs)
         if isinstance(result, ErrorText):
             return CallToolResult(content=[TextContent(type="text", text=str(result))], is_error=True)

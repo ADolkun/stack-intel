@@ -39,7 +39,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import yaml
 
@@ -437,12 +437,14 @@ def _alias_problem(survey: Survey, directory: str, jsconfig: str | None) -> str:
 
 def _reading(survey: Survey, directory: str) -> _Reading:
     javascript = _join(directory, "tsconfig.json") not in survey.files.files
-    tsconfigs, why_not, file_level = ([], None, False) if javascript else _tsconfigs(survey, directory)
+    tsconfigs, why_not, file_level = (
+        (cast("list[str]", []), None, False) if javascript else _tsconfigs(survey, directory)
+    )
     lockfile, lock_note = _lockfile(survey, directory)
     pages, notes = _pages(survey, directory)
     kept = survey.existing.frontend if survey.existing is not None else None
     if kept is not None and kept.pages != PagesConfig():
-        notes = []
+        notes = cast("list[Item]", [])
     if lock_note is not None and (kept is None or kept.lockfile is None):
         notes.append(lock_note)
     root = directory or "."
@@ -1054,8 +1056,8 @@ def _refusal_row(
     refused = scan.refused_wrappers
     # A client that goes through a replaced `fetch` would be read wrong, so none is offered beside one.
     replaced = any(r.replaced for r in refused)
-    proved = [] if replaced else [_wrapper_spec(wrapper) for wrapper in scan.wrappers]
-    entries = [] if replaced else [r for r in refused if r.entry is not None]
+    proved: list[ClientSpec] = [] if replaced else [_wrapper_spec(wrapper) for wrapper in scan.wrappers]
+    entries: list[route_map.RefusedWrapper] = [] if replaced else [r for r in refused if r.entry is not None]
     ending = "complete the list below" if proved or entries else "write the list by hand"
     reasons = []
     if others := [r for r in refused if not r.replaced]:

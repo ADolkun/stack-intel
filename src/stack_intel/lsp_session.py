@@ -166,7 +166,7 @@ class LspSession:
         self.notify("initialized", {})
         return result
 
-    def request(self, method: str, params: object) -> Any:
+    def request(self, method: str, params: object) -> object:
         """The result of one request. Raises ``LspReplyError`` for an error reply."""
         reply = self.request_many(method, [params])[0]
         if isinstance(reply, LspReplyError):

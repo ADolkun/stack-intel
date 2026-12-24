@@ -31,6 +31,7 @@ import tomllib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, Specifier, SpecifierSet
@@ -646,7 +647,7 @@ def _units(text: str) -> tuple[list[tuple[int, int]], bool]:
                 spans.append((i, end))
                 i = end
             return spans, True
-    spans, start = [], 0
+    spans, start = cast("list[tuple[int, int]]", []), 0
     for line in text.splitlines(keepends=True):
         spans.append((start, start + len(line)))
         start += len(line)

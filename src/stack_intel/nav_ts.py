@@ -622,7 +622,7 @@ def navigate(
     owner, leaf = nav.split_name(name)
     label = engine_label(toolchain)
 
-    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:
+    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:  # noqa: ANN401 - NavAnswer's own fields
         return nav.NavAnswer(name=name, view=view, status=status, **fields)
 
     def failed(
@@ -713,7 +713,7 @@ def _conclude(
     deadline_s = deadline.seconds
     leaf = started.leaf
 
-    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:
+    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:  # noqa: ANN401 - NavAnswer's own fields
         return nav.NavAnswer(name=name, view=view, status=status, **fields)
 
     def failed(

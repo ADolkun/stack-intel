@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Literal
@@ -39,6 +39,8 @@ from stack_intel.py_locals import FnInfo, FunctionLocals, UnknownParameter, encl
 from stack_intel.py_values import LocalFound, LocalLookup, ValueEvaluator
 
 if TYPE_CHECKING:
+    from stack_intel.backend_model import Target
+    from stack_intel.protocol_match import ClassShape, Decorator
     from stack_intel.repo_modules import RepoModules
     from stack_intel.symbol_resolve import SymbolIndex
 
@@ -476,7 +478,7 @@ class _Frame:
     site: Located
     ctx: _Ctx
     parent: _Frame | None
-    key: tuple
+    key: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -764,7 +766,7 @@ class Registries:
                     for use in by_name[word]:
                         yield _Hit(speller.rel, code, use)
 
-    def _targets(self, loc: Located, local: LocalLookup | None, depth: int = 0) -> list:
+    def _targets(self, loc: Located, local: LocalLookup | None, depth: int = 0) -> list[Target]:
         """What a callee or a loaded name is, through the running function's local aliases."""
         found = self.ev.local_value(loc.node, local)
         if isinstance(found, Unknown):
@@ -1506,7 +1508,9 @@ class Registries:
             if not (place.file == rec.file and rec.line <= place.line <= rec.end_line)
         )
 
-    def _loads_of(self, seeds: frozenset[str], holds, *, calls: bool = False) -> tuple[Place, ...]:
+    def _loads_of(
+        self, seeds: frozenset[str], holds: Callable[[Target], bool], *, calls: bool = False
+    ) -> tuple[Place, ...]:
         places: dict[tuple[str, int], Place] = {}
         for hit in self._uses(seeds, "loads"):
             code, use = hit.code, hit.use
@@ -2114,7 +2118,7 @@ def _literal(node: ast.expr) -> object:
     return node.value if isinstance(node, ast.Constant) and node.value in (True, False, None) else node
 
 
-def _dataclass_options(class_node: ast.ClassDef, shape) -> dict[str, object]:
+def _dataclass_options(class_node: ast.ClassDef, shape: ClassShape) -> dict[str, object]:
     """The keywords of the class's ``@dataclass(...)``, each a literal's value or its node."""
     for raw, decorator in zip(class_node.decorator_list, shape.decorators, strict=False):
         if decorator.resolved == _DATACLASS and isinstance(raw, ast.Call):
@@ -2122,7 +2126,7 @@ def _dataclass_options(class_node: ast.ClassDef, shape) -> dict[str, object]:
     return {}
 
 
-def _odd_decorator(decorators) -> str | None:
+def _odd_decorator(decorators: Iterable[Decorator]) -> str | None:
     for decorator in decorators:
         if decorator.resolved in _PLAIN_DECORATORS or decorator.resolved == _DATACLASS:
             continue

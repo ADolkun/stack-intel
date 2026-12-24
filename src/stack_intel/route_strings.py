@@ -21,11 +21,11 @@ from __future__ import annotations
 import bisect
 import posixpath
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from stack_intel.backend_model import UNRESOLVED_PATH_PART
 from stack_intel.code_paths import is_test_path
@@ -180,7 +180,7 @@ def _segments(path: str) -> list[str]:
 def _body(segments: Sequence[str]) -> str:
     pieces = []
     for seg in segments:
-        out, last = [], 0
+        out, last = cast("list[str]", []), 0
         for m in PARAM_RE.finditer(seg):
             out.append(re.escape(seg[last : m.start()]))
             out.append(_PARAM)
@@ -370,7 +370,7 @@ def _search_text(
     rel: str,
     text: str,
     needles: _Needles,
-    line_of: Any,
+    line_of: Callable[[int], int],
     hits: _FileHits,
     *,
     python: bool,

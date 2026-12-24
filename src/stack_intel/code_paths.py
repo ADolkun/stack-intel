@@ -164,7 +164,7 @@ def _real_key(path: Path | str) -> str:
     return cache_key(os.path.realpath(path))
 
 
-def _stat(entry: os.DirEntry) -> os.stat_result:
+def _stat(entry: os.DirEntry[str]) -> os.stat_result:
     return entry.stat(follow_symlinks=False)
 
 
