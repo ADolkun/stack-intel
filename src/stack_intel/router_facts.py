@@ -358,7 +358,7 @@ class _Nodes:
             else:
                 raise ValueError("a node path that leaves the tree")
         if not isinstance(at, ast.AST):
-            raise ValueError("a node path that does not end at a node")
+            raise ValueError("a node path that does not end at a node")  # noqa: TRY004 -- a bad stored value
         return at
 
 

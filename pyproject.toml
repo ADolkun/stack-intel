@@ -117,22 +117,20 @@ ignore = [
     # Limits on size hold on new lines only: splitting an old function changes its logic.
     "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917",
     # Not met by the old code yet; the strict run (.standards/new_lines.py) checks them on new lines.
-    "A002",
-    "D301", "D400", "D403", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003", "N802", "N806",
-    "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714",
-    "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108", "PTH109", "PTH113", "PTH114",
-    "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123", "PTH208", "PTH211", "PYI034", "RET504",
-    "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000", "T201", "TRY004", "TRY300", "TRY301",
+    "A002", "D301", "D400", "D403", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003", "N802", "N806", "N818", "PERF203",
+    "PERF401", "PLC0206", "PLC0415", "PLR1714", "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105",
+    "PTH108", "PTH109", "PTH113", "PTH114", "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123",
+    "PTH208", "PTH211", "PYI034", "RET504", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000",
+    "T201",
 ]
 # The rules that only the strict run checks (.standards/new_lines.py): without this, RUF100 calls a `noqa` for one of
 # them unused.
 external = [
-    "C90", "PLR09", "A002",
-    "D301", "D400", "D403", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003", "N802",
-    "N806", "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714",
-    "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108", "PTH109", "PTH113", "PTH114",
-    "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123", "PTH208", "PTH211", "PYI034", "RET504",
-    "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000", "T201", "TRY004", "TRY300", "TRY301",
+    "C90", "PLR09", "A002", "D301", "D400", "D403", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003", "N802", "N806",
+    "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714", "PT011", "PT018", "PTH100", "PTH101", "PTH103",
+    "PTH104", "PTH105", "PTH108", "PTH109", "PTH113", "PTH114", "PTH115", "PTH116", "PTH117", "PTH118", "PTH120",
+    "PTH121", "PTH123", "PTH208", "PTH211", "PYI034", "RET504", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117",
+    "SLF001", "SLOT000", "T201",
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -150,6 +148,14 @@ external = [
 "src/stack_intel/git_history.py" = ["S607"]
 "src/stack_intel/launcher.py" = ["S607"]
 "src/stack_intel/verify.py" = ["S607"]
+# A `raise` inside a `try` that its own `except` answers: the handler gives one answer to every failure of the block,
+# raised there or by a call, and a raise moved into a helper would only hide where it comes from.
+"scripts/audit-verdicts.py" = ["TRY301"]
+"src/stack_intel/doc_sync.py" = ["TRY301"]
+"src/stack_intel/doc_universe.py" = ["TRY301"]
+"src/stack_intel/lsp_session.py" = ["TRY301"]
+"src/stack_intel/nav_python.py" = ["TRY301"]
+"src/stack_intel/nav_ts.py" = ["TRY301"]
 
 # The convention the shared rules use.
 [tool.ruff.lint.pydocstyle]
