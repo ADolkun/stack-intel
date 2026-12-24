@@ -5,8 +5,10 @@ from __future__ import annotations
 import ast
 import itertools
 import re
+from typing import Unpack
 
 import pytest
+from typing_extensions import TypedDict
 
 from stack_intel import route_matching as rmatch
 from stack_intel.backend_model import LiveRoute, Located, RouteKind
@@ -39,19 +41,26 @@ def routes(*specs: tuple[str, str], kind: RouteKind = "http") -> list[LiveRoute]
     return [route(m, p, i, kind=kind) for i, (m, p) in enumerate(specs)]
 
 
-def text(t: str) -> dict:
+def text(t: str) -> dict[str, str]:
     return {"text": t}
 
 
-def hole(expr: str, kind: str = "param") -> dict:
+def hole(expr: str, kind: str = "param") -> dict[str, str]:
     return {"hole": kind, "expr": expr}
 
 
-def url(*parts: dict, method: str = "GET", kind: str = "http", confidence: Confidence = "exact") -> rmatch.FrontendUrl:
+def url(
+    *parts: dict[str, str], method: str = "GET", kind: str = "http", confidence: Confidence = "exact"
+) -> rmatch.FrontendUrl:
     return rmatch.prepare_url(list(parts), method, kind, confidence)
 
 
-def lit(path: str, method: str = "GET", **kw) -> rmatch.FrontendUrl:
+class UrlFields(TypedDict, total=False, closed=True):
+    kind: str
+    confidence: Confidence
+
+
+def lit(path: str, method: str = "GET", **kw: Unpack[UrlFields]) -> rmatch.FrontendUrl:
     return url(text(path), method=method, **kw)
 
 
@@ -61,9 +70,6 @@ def found(compiled: rmatch.CompiledRoutes, u: rmatch.FrontendUrl) -> list[tuple[
 
 def compile_(rs: list[LiveRoute], *, redirect_slashes: bool = False) -> rmatch.CompiledRoutes:
     return rmatch.compile_backend(rs, redirect_slashes=redirect_slashes)
-
-
-# ── Literal URLs: dispatch order ─────────────────────────────────────────
 
 
 def test_literal_url_takes_the_first_route_in_dispatch_order() -> None:
@@ -86,9 +92,6 @@ def test_literal_url_needs_the_same_method() -> None:
     compiled = compile_(routes(("POST", "/squads"), ("GET", "/squads")))
     assert found(compiled, lit("/squads", "GET")) == [("GET", "/squads", "exact", "literal")]
     assert found(compiled, lit("/squads", "DELETE")) == []
-
-
-# ── Convertors ───────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -135,9 +138,6 @@ def test_a_path_convertor_before_more_segments_needs_them_at_the_end_of_the_url(
     assert found(compiled, url(text("/files/meta"))) == []
 
 
-# ── Trailing slashes ─────────────────────────────────────────────────────
-
-
 def test_trailing_slash_is_significant_without_redirect_slashes() -> None:
     compiled = compile_(routes(("GET", "/appointments")), redirect_slashes=False)
     assert found(compiled, lit("/appointments/")) == []
@@ -152,9 +152,6 @@ def test_redirect_slashes_turns_a_slash_variant_into_a_possible_redirect() -> No
     assert found(compiled, lit("/appointments/")) == [("GET", "/appointments", "possible", "redirect")]
     reverse = compile_(routes(("GET", "/appointments/")), redirect_slashes=True)
     assert found(reverse, lit("/appointments")) == [("GET", "/appointments/", "possible", "redirect")]
-
-
-# ── Holes ────────────────────────────────────────────────────────────────
 
 
 def test_query_holes_and_literal_query_text_are_stripped() -> None:
@@ -233,7 +230,8 @@ def test_mixed_segments() -> None:
 
 def test_a_hole_glued_mid_path_may_be_empty_or_span_segments() -> None:
     """`/articles${suffix}/files` reaches `/articles/{id}/files` when the
-    suffix is "/1" and `/articlesX/files` when it is "X"; neither shadows."""
+    suffix is "/1" and `/articlesX/files` when it is "X"; neither shadows.
+    """
     compiled = compile_(
         routes(
             ("GET", "/articles/{id}/files"),
@@ -277,10 +275,11 @@ def test_a_hole_glued_mid_path_may_be_empty_or_span_segments() -> None:
         [text("/a/"), hole("p"), text("/"), hole("q", "unknown")],
     ],
 )
-def test_character_matching_agrees_with_starlettes_regex(path: str, parts: list[dict]) -> None:
+def test_character_matching_agrees_with_starlettes_regex(path: str, parts: list[dict[str, str]]) -> None:
     """Brute force over every string of "/a" plus up to 5 characters from a
     small alphabet: the token search finds a common string exactly when one
-    exists."""
+    exists.
+    """
     u = url(*parts)
     front = "".join(
         re.escape(p) if isinstance(p, str) else (".*" if p.glued else "[^/]+")
@@ -335,9 +334,6 @@ def test_a_glued_trailing_hole_still_meets_the_convertors() -> None:
     ]
 
 
-# ── Methods and kinds ────────────────────────────────────────────────────
-
-
 def test_unknown_method_matches_every_method_as_possible() -> None:
     compiled = compile_(routes(("GET", "/squads/{squad_id}"), ("PATCH", "/squads/{squad_id}"), ("POST", "/squads")))
     assert found(compiled, url(text("/squads/"), hole("id"), method="UNKNOWN")) == [
@@ -373,9 +369,6 @@ def test_a_prop_flow_variant_caps_the_match_with_reason_prop_flow() -> None:
     assert found(compiled, url(text("/admin/"), hole("x"), confidence="possible")) == [
         ("GET", "/admin/options", "possible", "hole_on_literal")
     ]
-
-
-# ── Presentation ─────────────────────────────────────────────────────────
 
 
 def test_display_path_names_holes_so_path_key_reads_them_as_params() -> None:

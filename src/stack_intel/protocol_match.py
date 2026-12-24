@@ -112,7 +112,8 @@ class ClassRec:
 @dataclass(frozen=True)
 class ProtocolMatch:
     """A Protocol a class implements, or may implement (``undecided``); ``line`` is the Protocol's
-    same-name method. ``confidence`` is set for ``structural`` only."""
+    same-name method. ``confidence`` is set for ``structural`` only.
+    """
 
     name: str
     id: str
@@ -178,7 +179,8 @@ class ModuleNames:
     is ``imported`` ``b -> "m:a"`` (``m`` absolute), ``import a.b as m`` is ``modules`` ``m -> "a.b"``,
     ``stars`` are the modules it star-imports, the last first, and ``defined`` holds the kind of each
     name its own module-level statements bind (``ambiguous`` for a class or function bound twice,
-    ``import`` for an import that names no module). ``file`` is the module's path."""
+    ``import`` for an import that names no module). ``file`` is the module's path.
+    """
 
     imported: dict[str, str]
     stars: tuple[str, ...]
@@ -193,7 +195,8 @@ class Outside:
     library or a builtin, which ty always resolves; a ``library`` one ty resolves only where the library
     is installed; an ``unresolved`` one it does not resolve (an in-repo module without that name, a name
     no import binds); a ``dynamic`` one inherits ``Any`` (``typing.Any``, ``unittest.mock.Mock``). ty
-    accepts a class with an unresolved or dynamic base whatever its members."""
+    accepts a class with an unresolved or dynamic base whatever its members.
+    """
 
     name: str
     kind: Literal["stdlib", "library", "unresolved", "dynamic"]
@@ -233,7 +236,8 @@ class Ancestry:
     in its place. A class with one in-repo base shares that base's ancestry (``parent``); any other
     holds the rest of its order (``rest``). ``consistent`` is False when the bases have no such order
     or inherit from each other. ``guessed`` names a base of the lineage found only by its unique short
-    name (``ClassTable.bases``); ``outside`` lists every base outside the repository, in order."""
+    name (``ClassTable.bases``); ``outside`` lists every base outside the repository, in order.
+    """
 
     rec: ClassRec
     parent: Ancestry | None
@@ -376,7 +380,7 @@ class ClassTable:
         """Where the name ``dotted``, as ``module`` spells it, is defined."""
         names = self._modules.get(module)
         if names is None:
-            if module.split(".")[0] in self._roots:
+            if module.split(".", maxsplit=1)[0] in self._roots:
                 return _Unknown(f"{module} is not a module of the repository")
             return _Away(f"{module}.{dotted}")
         if f"{module}:{dotted}" in self._class_ids:
@@ -432,7 +436,7 @@ class ClassTable:
                 return External(full)
             case _Unknown(reason):
                 return NotFound(reason)
-        head = dotted.split(".")[0]
+        head = dotted.split(".", maxsplit=1)[0]
         if hasattr(builtins, head):
             return External(f"builtins.{dotted}")
         return NotFound(f"{module} does not bind {head}")
@@ -452,7 +456,8 @@ class ClassTable:
     def owner_of(self, file: str, line: int) -> ClassRec | None:
         """The innermost class whose body holds ``line``. A container name cannot tell
         two classes of one name apart (a function-local class, or the two arms of an
-        ``if TYPE_CHECKING``), their line ranges can."""
+        ``if TYPE_CHECKING``), their line ranges can.
+        """
         inside = [rec for rec in self._by_file.get(file, ()) if rec.line < line <= rec.end_line]
         return max(inside, key=lambda rec: rec.line, default=None)
 
@@ -464,7 +469,8 @@ class ClassTable:
         """What a base of ``rec`` is: an in-repo class, a class outside the repository, or None for a root
         (``object``, ``Protocol``, ``Generic``, ``ABC``). A base the file's names cannot place (a
         package's re-export the package does not make) is the one class of that name, when there is
-        exactly one; ty does not resolve it, which ``bases`` records."""
+        exactly one; ty does not resolve it, which ``bases`` records.
+        """
         found: _Found
         if ref.id is not None:
             module, _, name = ref.id.partition(":")
@@ -492,7 +498,8 @@ class ClassTable:
 
     def bases(self, rec: ClassRec) -> list[ClassRec | Outside]:
         """``rec``'s bases in order, roots left out. A base found only by its unique short name is that
-        class, and ``_guesses`` records it: its members count, and so does ty's doubt."""
+        class, and ``_guesses`` records it: its members count, and so does ty's doubt.
+        """
         held = self._bases.get(rec.key)
         if held is None:
             found: list[ClassRec | Outside] = []
@@ -512,7 +519,8 @@ class ClassTable:
 
     def ancestry(self, rec: ClassRec) -> Ancestry:
         """``rec``'s method resolution order, built bases first without recursion, so a long chain of
-        subclasses costs one step per class; safe to call from several threads."""
+        subclasses costs one step per class; safe to call from several threads.
+        """
         with self._lock:
             held = self._ancestry.get(rec.key)
             if held is not None:
@@ -635,7 +643,8 @@ Confidence = Literal["high", "low"]
 @dataclass(frozen=True)
 class MemberCheck:
     """One member of the Protocol looked up in the class. ``line`` is where the class's lineage defines
-    it, or the Protocol's line for it when it is not defined; ``owner`` is the class that defines it."""
+    it, or the Protocol's line for it when it is not defined; ``owner`` is the class that defines it.
+    """
 
     member: str
     line: int
@@ -649,7 +658,8 @@ class MemberCheck:
 class ProtocolVerdict:
     """A class against a Protocol. ``via`` is the in-repo Protocol through which an ``explicit`` class
     names it; ``confidence`` is set for ``structural`` only; ``defined`` counts the Protocol's members the
-    class's lineage defines, which decides the listing threshold."""
+    class's lineage defines, which decides the listing threshold.
+    """
 
     cls: ClassRec
     protocol: ClassRec
@@ -689,7 +699,8 @@ class ProtocolMember:
 @dataclass(frozen=True)
 class ProtocolSpec:
     """A Protocol's members, nearest declaration first. ``open`` says why the members may be more than
-    these (a base outside the repository), in which case no class is proven structural."""
+    these (a base outside the repository), in which case no class is proven structural.
+    """
 
     rec: ClassRec
     members: tuple[ProtocolMember, ...]
@@ -800,7 +811,8 @@ def _undecided(reason: str = "") -> py_types.Verdict:
 
 class _Side:
     """How one side's annotations become terms: the module they resolve in, the type parameters
-    and the names of the class body that holds them."""
+    and the names of the class body that holds them.
+    """
 
     def __init__(
         self,
@@ -835,7 +847,8 @@ def _is_coroutine(function: Function) -> bool:
 
 def _bound(function: Function) -> tuple[Param, ...] | None:
     """The parameters a call through an instance passes: without ``self`` or ``cls``. None when the
-    first parameter cannot take the receiver."""
+    first parameter cannot take the receiver.
+    """
     if function.binding == "staticmethod":
         return function.params
     if not function.params or function.params[0].kind not in _POSITIONAL:
@@ -856,7 +869,8 @@ def _positional_count(params: Sequence[Param]) -> str:
 
 class Matcher:
     """The verdicts of one question. Member shapes are read through ``shapes`` as the question needs them;
-    a shape that cannot be read is a problem in ``problems`` and an undecided member."""
+    a shape that cannot be read is a problem in ``problems`` and an undecided member.
+    """
 
     def __init__(self, table: ClassTable, shapes: Shapes, problems: list[Problem]) -> None:
         self.table = table
@@ -1004,7 +1018,8 @@ class Matcher:
 
     def _decorated(self, ancestry: Ancestry) -> str | None:
         """A class decorator of the lineage whose result is not read: one typed ``-> Any`` makes the class,
-        and every subclass, ``Any`` to ty, which then accepts it whatever its members."""
+        and every subclass, ``Any`` to ty, which then accepts it whatever its members.
+        """
         for cls in ancestry.classes:
             shape = self.shape(cls)
             if shape is None:
@@ -1015,7 +1030,8 @@ class Matcher:
 
     def _via(self, lineage: list[ClassRec], protocol: ClassRec) -> ClassRec | None:
         """The nearest Protocol through which the class names ``protocol``; None when a class of its
-        lineage names it directly."""
+        lineage names it directly.
+        """
         direct = any(
             not cls.protocol and any(isinstance(b, ClassRec) and b.key == protocol.key for b in self.table.bases(cls))
             for cls in lineage
@@ -1037,7 +1053,8 @@ class Matcher:
         """Where ``name`` is defined for ``cls``: the nearest class of its ancestry and the member's shape;
         an ``Outside`` base that comes first and may define it; a reason when a shape cannot be read;
         None when nothing defines it. A class with one in-repo base shares that base's answer, so a
-        chain of subclasses is walked once."""
+        chain of subclasses is walked once.
+        """
         walked: list[tuple[tuple[str, int], str]] = []
         current = ancestry
         while True:
@@ -1139,7 +1156,8 @@ class Matcher:
     ) -> str | None:
         """What may replace dunder ``name`` before the class that defines it: a dataclass (``__eq__``,
         ``__hash__ = None``, ``__lt__``), another class decorator or class keyword, or ``__eq__``
-        defined without ``__hash__``, which sets ``__hash__`` to None."""
+        defined without ``__hash__``, which sets ``__hash__`` to None.
+        """
         owner = found[0] if isinstance(found, tuple) else None
         for cls in ancestry.classes:
             if owner is not None and cls.key == owner.key:
@@ -1304,7 +1322,10 @@ class Matcher:
                 return [_Part(py_types.YES, "")]
             if not plain:
                 kind = readonly or ("property" if member.kind == "property" else "ClassVar")
-                text = f"{kind}, protocol's {'Final member' if requirement == 'final' else 'Callable attribute'} is not compared with one"
+                text = (
+                    f"{kind}, protocol's {'Final member' if requirement == 'final' else 'Callable attribute'} is "
+                    "not compared with one"
+                )
             return [_Part(_undecided(), text)]
         if readonly:
             return [_Part(_NO, f"{readonly}, protocol's attribute is settable")]
@@ -1322,7 +1343,8 @@ class Matcher:
     def _requirement(self, wanted: Member, side: _Side) -> tuple[str, Term, str]:
         """What a non-method member of the Protocol asks for: ``read`` (a read-only property),
         ``settable``, ``settable-property``, ``classvar``, ``final``, ``callable`` (a settable attribute
-        whose type is a Callable), or ``undecided`` with why."""
+        whose type is a Callable), or ``undecided`` with why.
+        """
         if wanted.kind == "property":
             prop: Property | None = wanted.property
             assert prop is not None
@@ -1355,7 +1377,8 @@ class Matcher:
     ) -> tuple[Term | str, str, bool]:
         """The class's type of a non-method member (or why it is undecided), why it is read-only (empty when
         settable), and whether the type is exact (False for a ``Final`` value inferred without an annotation,
-        which ty reads as its literal)."""
+        which ty reads as its literal).
+        """
         if member.kind == "property":
             prop = member.property
             assert prop is not None
@@ -1426,7 +1449,8 @@ class Matcher:
     def implementers(self, protocol: ClassRec) -> Implementers:
         """Every class listed against ``protocol``: implementers (explicit and structural), Protocols
         extending it, undecided classes and near misses. Only classes defining one of its member names,
-        defining ``__getattr__``, or inheriting from one of those, are read."""
+        defining ``__getattr__``, or inheriting from one of those, are read.
+        """
         spec = self.spec(protocol)
         names = [member.name for member in spec.members]
         seeds: list[ClassRec] = [rec for name in [*names, "__getattr__"] for rec in self.table.by_member.get(name, ())]
@@ -1457,7 +1481,8 @@ class Matcher:
 
     def protocols_for_method(self, rec: ClassRec, method: str) -> list[ProtocolVerdict]:
         """The verdict of ``rec`` against each Protocol that declares ``method``, unlisted ones left out;
-        none for a Protocol's own method. Ordered by the Protocol's file and method line."""
+        none for a Protocol's own method. Ordered by the Protocol's file and method line.
+        """
         if rec.protocol:
             return []
         out = [
@@ -1481,7 +1506,8 @@ def _is_test(verdict: ProtocolVerdict) -> bool:
 
 def _bases_pass_params(shape: ClassShape) -> bool:
     """Each subscripted base other than ``Protocol[...]`` and ``Generic[...]`` takes only the class's own
-    type parameters, so a base's type parameters are ``Any`` when the class's are."""
+    type parameters, so a base's type parameters are ``Any`` when the class's are.
+    """
     for text in shape.bases:
         try:
             node = ast.parse(text, mode="eval").body
@@ -1509,7 +1535,8 @@ def _parameters(
 ) -> list[_Part]:
     """Whether a callable taking ``params`` accepts every call one taking ``wanted`` accepts (the typing
     spec's callable rules, as ty applies them): a no as soon as the call shape fails, else each type
-    pair compared, the protocol's type assignable to the class's."""
+    pair compared, the protocol's type assignable to the class's.
+    """
     wanted_positional = [p for p in wanted if p.kind in _POSITIONAL]
     positional = [p for p in params if p.kind in _POSITIONAL]
     star = next((p for p in params if p.kind == "var_positional"), None)
@@ -1563,7 +1590,10 @@ def _parameters(
                 return [
                     _Part(
                         _NO,
-                        f"parameter {index + 1} is named {given.name}, protocol's is {expected.name} (callable by keyword)",
+                        (
+                            f"parameter {index + 1} is named {given.name}, protocol's is {expected.name} "
+                            "(callable by keyword)"
+                        ),
                     )
                 ]
             if expected.has_default and not given.has_default:

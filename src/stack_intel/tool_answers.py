@@ -78,7 +78,8 @@ DEFAULT_LIMIT = 50
 
 class DefaultLimit(int):
     """A tool's default `limit`. It is the number a caller may also pass, but only this
-    object, which a caller who gave no `limit` is handed, gets the text budget."""
+    object, which a caller who gave no `limit` is handed, gets the text budget.
+    """
 
 
 DEFAULT_LIMITS: Mapping[str, DefaultLimit] = {
@@ -131,7 +132,9 @@ _CONDITIONS_KEPT = 2
 
 
 def _conditions(data: Mapping[str, Any]) -> limitation_sites.Conditions:
-    """The branches ``data``'s conditional routes and mount limitations sit under, read from the source once per analysis."""
+    """The branches ``data``'s conditional routes and mount limitations sit under, read from the source once per
+    analysis.
+    """
     found = _conditions_of.get(id(data))
     if found is None:
         found = (data, limitation_sites.read_conditions(current_runtime().repo_root, queries.condition_places(data)))
@@ -141,17 +144,17 @@ def _conditions(data: Mapping[str, Any]) -> limitation_sites.Conditions:
     return found[1]
 
 
-# ── Responses, failures and argument validation ──────────────────────────
-
-
 class ErrorText(str):
     """A rendered error body. Direct callers get the text; the MCP client gets
-    it with ``isError=True`` (see `server._tool`)."""
+    it with ``isError=True`` (see `server._tool`).
+    """
 
     __slots__ = ()
 
 
-def respond(body: presenters.Body, output_format: str, analysis: Any = None, *, banners: bool = True) -> str:
+def respond(
+    body: presenters.Body, output_format: str, analysis: Mapping[str, Any] | None = None, *, banners: bool = True
+) -> str:
     rt = current_runtime()
     code = rt.code_state()
     text = presenters.envelope(
@@ -210,14 +213,14 @@ def _check_name(argument: str, value: str | None, *, required: bool = False) -> 
 
 
 def _check_choice(
-    argument: str, value: Any, allowed: tuple[str, ...], *, optional: bool = False
+    argument: str, value: object, allowed: tuple[str, ...], *, optional: bool = False
 ) -> presenters.Body | None:
     if (optional and value is None) or value in allowed:
         return None
     return presenters.invalid_argument(argument, value, allowed, "not an accepted value")
 
 
-def _check_limit(limit: Any) -> presenters.Body | None:
+def _check_limit(limit: object) -> presenters.Body | None:
     if limit is None or (isinstance(limit, int) and not isinstance(limit, bool) and limit >= 0):
         return None
     return presenters.invalid_argument("limit", limit, (), "must be an integer >= 0, or null for every row")
@@ -230,7 +233,8 @@ def _first_error(*checks: presenters.Body | None) -> presenters.Body | None:
 def backend_refusal() -> presenters.Body | None:
     """Refuse backend analysis on an interpreter older than the backend needs:
     its PEP 758 `except A, B:` clauses would not parse, so results would silently
-    miss those files."""
+    miss those files.
+    """
     rt = current_runtime()
     if rt.runtime_compatible():
         return None
@@ -248,7 +252,8 @@ def _check_dep_function(value: str) -> presenters.Body | None:
 def _repo_path(argument: str, value: str) -> tuple[str | None, presenters.Body | None]:
     """``value`` as a repository-relative POSIX path; an absolute path inside
     the repository is converted. The path need not exist (a lookup after a
-    deletion still finds the docs naming it), so nothing is resolved on disk."""
+    deletion still finds the docs naming it), so nothing is resolved on disk.
+    """
 
     def invalid(reason: str) -> tuple[None, presenters.Body]:
         return None, presenters.invalid_argument(argument, value, (), reason)
@@ -452,7 +457,8 @@ def _consumers(result: queries.RouteMatchResult, data: Mapping[str, Any], budget
 
 def _model(get: Callable[[], Mapping[str, Any]]) -> queries.Model:
     """The model ``get`` reads, the text of why it could not be read, or None when the config has no such
-    analysis (a captured app has no DI model)."""
+    analysis (a captured app has no DI model).
+    """
     try:
         return get()
     except NotConfigured, NotAnalysed:

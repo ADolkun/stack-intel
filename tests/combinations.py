@@ -29,6 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
+from typing import Any
 
 from fixture_repo import git_init
 from test_route_map import write_tree
@@ -51,7 +52,8 @@ SCAN_TIMEOUT_S = 60
 @dataclass(frozen=True)
 class Piece:
     """One thing a wrapper does. In ``code`` and ``head``, ``@U`` and ``@O`` are the current URL and init variables,
-    ``@N`` the variable that ``new`` declares (``@D``: with ``const``, or ``let`` where a later piece assigns it)."""
+    ``@N`` the variable that ``new`` declares (``@D``: with ``const``, or ``let`` where a later piece assigns it).
+    """
 
     name: str
     code: str = ""
@@ -250,7 +252,10 @@ PIECES = (
     ),
     Piece(
         "auth-storage",
-        '@D stored = localStorage.getItem("token");\nif (stored) @O.headers = { ...@O.headers, Authorization: stored };',
+        (
+            '@D stored = localStorage.getItem("token");\n'
+            "if (stored) @O.headers = { ...@O.headers, Authorization: stored };"
+        ),
         object=True,
         phase=4,
     ),
@@ -268,7 +273,10 @@ PIECES = (
     ),
     Piece(
         "test-const",
-        'const mutating = @O.method && @O.method !== "GET";\nif (mutating) @O.headers = { ...@O.headers, "x-csrf": "1" };',
+        (
+            'const mutating = @O.method && @O.method !== "GET";\n'
+            'if (mutating) @O.headers = { ...@O.headers, "x-csrf": "1" };'
+        ),
         object=True,
         phase=4,
     ),
@@ -461,14 +469,15 @@ def generate(seed: int, count: int) -> list[Program]:
 class Rendered:
     case: Case
     files: dict[str, str]  # the modules of the library, ``lib/...``
-    clients: tuple[dict, ...]  # ``ClientSpec`` arguments: the wrapper, then any instance it sends through
+    clients: tuple[dict[str, Any], ...]  # ``ClientSpec`` arguments: the wrapper, then any instance it sends through
     given: str  # the URL the caller passes
     as_given: bool  # no ``base_path`` is right for the client, so a row names ``given``
 
 
 def _base_path(statements: Sequence[Piece], shape: str) -> str | None:
     """The one path the wrapper puts before every URL, or None where no ``base_path`` is right: an options client has
-    none, a value the program decides is no config's to name, and two sends may put different paths."""
+    none, a value the program decides is no config's to name, and two sends may put different paths.
+    """
     if shape == "options-object":
         return None
     path, sent = "", set()
@@ -583,8 +592,6 @@ def render(program: Program, number: int) -> Rendered:
     return Rendered(Case(f"c{number}", {"use.js": use}), files, (client, *instances), given, path is None)
 
 
-# ── Scanning ─────────────────────────────────────────────────────────────
-
 # Runs with the source tree under test first on PYTHONPATH.
 _SCAN = """
 import dataclasses, json, sys
@@ -633,7 +640,7 @@ class Said:
 
 @dataclass
 class Scanned:
-    calls: list[dict] = field(default_factory=list)
+    calls: list[dict[str, Any]] = field(default_factory=list)
     problems: list[Said] = field(default_factory=list)
     crashed: dict[int, str] = field(default_factory=dict)  # by program number: what failed
     # Groups that fail a scan though neither half of them does.
@@ -666,7 +673,7 @@ class Trees:
         rendered: Sequence[Rendered],
         toolchain: ts_bridge.Toolchain,
         *,
-        shared: tuple | None = None,
+        shared: tuple[dict[str, Any], ...] | None = None,
     ) -> None:
         self.shared = SHARED_CLIENTS if shared is None else shared
         self.root = root
@@ -739,9 +746,6 @@ class Trees:
         return True
 
 
-# ── Judging ──────────────────────────────────────────────────────────────
-
-
 @dataclass
 class Verdict:
     runs: bool
@@ -753,8 +757,8 @@ class Verdict:
     read_as_given: bool = False
 
 
-def _by_case(calls: Iterable[dict]) -> dict[str, list[dict]]:
-    out: dict[str, list[dict]] = {}
+def _by_case(calls: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, object]]]:
+    out: dict[str, list[dict[str, object]]] = {}
     for call in calls:
         parts = call["file"].split("/")
         if parts[1] == "cases":
@@ -762,13 +766,13 @@ def _by_case(calls: Iterable[dict]) -> dict[str, list[dict]]:
     return out
 
 
-def _rows(call: dict) -> list[Row]:
+def _rows(call: dict[str, Any]) -> list[Row]:
     return [Row((call["file"], call["line"]), call["method"], tuple(url["parts"])) for url in call["urls"]]
 
 
-def _path(parts: Sequence[dict]) -> list[dict]:
+def _path(parts: Sequence[dict[str, str]]) -> list[dict[str, str]]:
     """A row's parts without the query, which is no part of the route it names."""
-    out: list[dict] = []
+    out: list[dict[str, str]] = []
     for part in parts:
         if "?" in part.get("text", ""):
             return [*out, {"text": part["text"].split("?")[0]}]
@@ -776,17 +780,19 @@ def _path(parts: Sequence[dict]) -> list[dict]:
     return out
 
 
-def _paths(calls: Iterable[dict]) -> list[dict]:
+def _paths(calls: Iterable[dict[str, Any]]) -> list[dict[str, object]]:
     return [{**call, "urls": [{**url, "parts": _path(url["parts"])} for url in call["urls"]]} for call in calls]
 
 
-def _true_rows(requests: list, calls: list[dict]) -> set[tuple[str, str]]:
+def _true_rows(requests: list[tuple[str, str]], calls: list[dict[str, object]]) -> set[tuple[str, str]]:
     """The requests a row states with its method."""
     rows = [row for call in calls for row in _rows(call)]
     return {(method, url) for method, url in requests if any(row.method == method and row.may_be(url) for row in rows)}
 
 
-def _show(rendered: Rendered, requests: list, sides: Sequence[tuple[str, Scanned]], number: int, error: str) -> str:
+def _show(
+    rendered: Rendered, requests: list[tuple[str, str]], sides: Sequence[tuple[str, Scanned]], number: int, error: str
+) -> str:
     lines = [f"--- {name}\n{text}" for name, text in {**rendered.files, **rendered.case.files}.items()]
     truth = ", ".join(f"{method} {url}" for method, url in requests) or "none"
     lines.append(f"truth: {truth}{f' then {error}' if error else ''}\n")

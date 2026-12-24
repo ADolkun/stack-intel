@@ -68,7 +68,8 @@ class _File:
 @dataclass(frozen=True)
 class Speller:
     """A Python file whose code spells a word: ``module`` when ``RepoModules.module`` reads it by that name,
-    else ``unread`` says why it is not read."""
+    else ``unread`` says why it is not read.
+    """
 
     rel: str
     module: str | None
@@ -163,7 +164,8 @@ class RepoModules:
     def spellers(self, words: AbstractSet[str]) -> dict[str, list[Speller]]:
         """The files whose code spells each of ``words``. A file the index could not read or parse is listed
         for a word its plain text spells (or for every word, when it cannot be read at all); so is a file under
-        a module name two files share, and one whose path is no module name."""
+        a module name two files share, and one whose path is no module name.
+        """
         for index in (self._module_words, self._loose_words, self._opaque_words):
             index.find(words)
         out: dict[str, list[Speller]] = {}
@@ -183,8 +185,6 @@ class RepoModules:
         """The file of module ``name``, when one file defines it."""
         file = self._files.get(name)
         return file.source if file is not None else None
-
-    # ── Reading ──────────────────────────────────────────────────────────
 
     def _read(self, file: _File) -> PyModule | None:
         key = file.key
@@ -248,8 +248,6 @@ class RepoModules:
         self._scopes[file.key] = (module, scope)
         return scope
 
-    # ── ValueSources ─────────────────────────────────────────────────────
-
     def module(self, name: str) -> PyModule | None:
         file = self._files.get(name)
         return self._read(file) if file is not None else None
@@ -290,19 +288,22 @@ class RepoModules:
 
     def changed_elsewhere(self, module: str, name: str) -> str | None:
         """Why another module may change ``module.name`` in place or rebind it (``module_changes``);
-        None when none does."""
+        None when none does.
+        """
         return self._elsewhere.changed_elsewhere(module, name)
 
     def escaped_elsewhere(self, module: str, name: str) -> bool:
         """Whether another module uses ``module.name`` anywhere but where its
         value is only read: through ``from module import name`` (under any
-        name, also re-exported), ``import module`` or a star import."""
+        name, also re-exported), ``import module`` or a star import.
+        """
         return self._elsewhere.escaped_elsewhere(module, name)
 
     def import_cycle(self, reader: str, module: str) -> bool:
         """Whether ``reader`` and ``module`` import each other, directly or through other modules, by any
         import statement (``module_changes.import_edges``). A module is parsed when the walk first needs its
-        imports; a cycle through a module name two files share, or a file that cannot be read, is not seen."""
+        imports; a cycle through a module name two files share, or a file that cannot be read, is not seen.
+        """
         return self._cycles.same(reader, module)
 
     def _import_edges(self, module: str) -> list[str]:
@@ -314,8 +315,6 @@ class RepoModules:
         if held is None or held[0] is not parsed:
             held = self._edges[file.key] = (parsed, import_edges(self._scope(file, parsed), module))
         return [name for target in held[1] for name in self.readings(target) if name in self._files]
-
-    # ── ModuleHost ───────────────────────────────────────────────────────
 
     def own_file(self, module: str) -> _File | None:
         return self._files.get(module)
@@ -332,7 +331,8 @@ class RepoModules:
 
     def full_names(self, module: str) -> Iterator[str]:
         """``module`` prefixed by each run of the directories above its import root that ends at the root
-        (``acme.billing.consts`` for ``src/acme/billing/consts.py``, which the index names ``billing.consts``)."""
+        (``acme.billing.consts`` for ``src/acme/billing/consts.py``, which the index names ``billing.consts``).
+        """
         file = self._files.get(module)
         if file is None:
             return
@@ -346,13 +346,15 @@ class RepoModules:
 
     def opaque_spellers(self, word: str) -> list[str]:
         """The files the index could not read or parse whose plain text spells ``word``, and those that
-        cannot be read at all, in load order."""
+        cannot be read at all, in load order.
+        """
         return [rel for _, rel in heapq.merge(self._opaque_words.get(word), self._unreadable)]
 
     def readings(self, dotted: str) -> Iterator[str]:
         """``dotted``, and each tail of it that starts at a top-level module of the repository after
         leading parts that are none: ``acme.billing.consts`` is also ``billing.consts`` when ``acme/``
-        has no ``__init__.py``, as the index names modules from the first such directory down."""
+        has no ``__init__.py``, as the index names modules from the first such directory down.
+        """
         yield dotted
         parts = dotted.split(".")
         for k in range(1, len(parts)):
@@ -365,7 +367,8 @@ class RepoModules:
 
 def _plain_words(source: SourceFile) -> tuple[str, frozenset[str] | None]:
     """A file the index could not parse for a reason Python may not share (unreadable here, undecodable,
-    oversized), with the words of its text; None when it cannot be read."""
+    oversized), with the words of its text; None when it cannot be read.
+    """
     try:
         data = read_regular_file(source.path)
     except OSError:

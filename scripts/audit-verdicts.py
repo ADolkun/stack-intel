@@ -297,7 +297,8 @@ def prepare_clone(entry: CorpusEntry, repos_dir: Path) -> tuple[Path, str]:
 def worktree_state(clone: Path) -> dict[str, str]:
     """A digest of each path ``git status`` lists, tracked or not, ignored included. A checkout can differ from
     its commit before any run (paths that differ only by case, on a case-insensitive file system), so a run is
-    judged by what it changes in this state, not by whether the tree is clean."""
+    judged by what it changes in this state, not by whether the tree is clean.
+    """
     out = subprocess.run(
         ["git", "-C", str(clone), "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=traditional"],
         capture_output=True,
@@ -413,8 +414,10 @@ def report(results: Sequence[RepoResult], sides: Sequence[Side], seconds: float)
 
     lines = [
         f"base {sides[0].spec} ({sides[0].sha}), head {sides[1].spec} ({sides[1].sha})",
-        f"{len(results) - len(failed)} of {len(results)} repositories checked, {references} references "
-        f"(head), {len(all_changes)} changed verdicts, {seconds:.0f}s",
+        (
+            f"{len(results) - len(failed)} of {len(results)} repositories checked, {references} references "
+            f"(head), {len(all_changes)} changed verdicts, {seconds:.0f}s"
+        ),
         "",
         "transitions:",
         *(f"  {a} -> {b}: {n}" for (a, b), n in sorted(counts.items(), key=lambda i: (-i[1], i[0]))),
@@ -536,8 +539,12 @@ def _audit(argv: Sequence[str] | None) -> int:
         except AuditError as exc:
             print(f"audit-verdicts: {exc}", file=sys.stderr)
             return 2
+
+        def audit(entry: CorpusEntry) -> RepoResult:
+            return audit_repo(entry, sides, work, default_config)
+
         with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-            results = list(pool.map(lambda e: audit_repo(e, sides, work, default_config), entries))
+            results = list(pool.map(audit, entries))
     finally:
         for side in made.values():
             if not _run_ok(["git", "-C", SCRIPT_REPO, "worktree", "remove", "--force", side.checkout]):

@@ -58,9 +58,12 @@ import types
 import typing
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from stack_intel import loaded_code, ts_bridge
+
+if TYPE_CHECKING:
+    from _typeshed import SupportsRichComparison
 
 FILE_NAME = "facts-v2.sqlite"
 # Store files of earlier versions, deleted once unused for ``OLD_FILE_DAYS``
@@ -132,7 +135,8 @@ class CodeIdentity:
     loaded was compiled from those bytes (``describes``, against
     ``loaded_code.IMPORTED``). After an edit a long-lived server still runs
     what it loaded, and a module it imports later comes from the new bytes:
-    that mix has no digest, so the store is not used."""
+    that mix has no digest, so the store is not used.
+    """
 
     digest: str
     files: Mapping[Path, str]
@@ -178,7 +182,8 @@ class FactStore:
 
     ``identity`` and ``imported`` say which code is running (``CodeIdentity``);
     ``python`` which interpreter. The database is opened on first use.
-    Safe to share between threads."""
+    Safe to share between threads.
+    """
 
     def __init__(
         self,
@@ -216,8 +221,6 @@ class FactStore:
         self.written = 0
         self.resets = 0
         self.busy = 0
-
-    # Opening ---------------------------------------------------------------
 
     @property
     def code(self) -> str:
@@ -262,7 +265,8 @@ class FactStore:
         WAL mode a writer does not block them). A flush is only started when
         the wait is over or when it was asked for, so it opens the database
         whatever the wait; a read or a queued row does not, or a database busy
-        on open would cost a wait per row."""
+        on open would cost a wait per row.
+        """
         if self.state == "off" or not self._running_code_is_described():
             return None
         now = self._monotonic()
@@ -279,7 +283,8 @@ class FactStore:
         a lock held for a whole run costs a few such waits, not one per row.
         An open tried during the wait (only a flush that was asked for tries
         one) does not count toward ``MAX_BUSY_OPENS``: a process flushing in a
-        loop would otherwise reach it within a fraction of a second."""
+        loop would otherwise reach it within a fraction of a second.
+        """
         self.busy += 1
         now = self._monotonic()
         waiting = now < self._busy_until
@@ -358,7 +363,8 @@ class FactStore:
 
     def _move_aside(self) -> None:
         """Start again without the corrupt file. Another process may have done
-        so already, so a file that is gone is not an error."""
+        so already, so a file that is gone is not an error.
+        """
         assert self.path is not None
         self.resets += 1
         aside = self.path.with_name(self.path.name + ".corrupt")
@@ -370,7 +376,8 @@ class FactStore:
 
     def _failed(self, exc: sqlite3.Error, *, read: bool = False) -> None:
         """Busy or locked is the caller's miss and nothing more; a corrupt file is
-        moved aside for the next process; anything else ends the store's use here."""
+        moved aside for the next process; anything else ends the store's use here.
+        """
         if _is_busy(exc):
             self._was_busy(read=read)
             return
@@ -380,11 +387,10 @@ class FactStore:
             return
         self._turn_off(f"{type(exc).__name__}: {exc}")
 
-    # Reading and writing ---------------------------------------------------
-
-    def get(self, extractor: str, content: str) -> Any | None:
+    def get(self, extractor: str, content: str) -> object:
         """The stored value for ``content`` (the SHA-256 hex digest of a file's
-        bytes) under ``extractor``, or None. A value is never None."""
+        bytes) under ``extractor``, or None. A value is never None.
+        """
         with self._lock:
             pending = self._pending.get((extractor, content))
             if pending is not None:
@@ -424,9 +430,10 @@ class FactStore:
             self.hits += 1
             return value
 
-    def put(self, extractor: str, content: str, value: Any) -> None:
+    def put(self, extractor: str, content: str, value: object) -> None:
         """Queue ``value`` (JSON types, not None) for the next batch; a value
-        JSON cannot hold is dropped."""
+        JSON cannot hold is dropped.
+        """
         try:
             text = json.dumps(value, separators=(",", ":"), allow_nan=False)
         except DECODE_ERRORS:
@@ -514,7 +521,8 @@ class FactStore:
         takes at most ``TRIM_STEPS`` of them, so no other process finds the
         database locked for long; the next flush goes on, and the day's sweep
         is marked done only once it found nothing left. At the end the log is
-        folded into the file, which truncates it."""
+        folded into the file, which truncates it.
+        """
         steps = TRIM_STEPS
         swept = False
         row = db.execute("SELECT value FROM meta WHERE name = 'collected'").fetchone()
@@ -551,7 +559,8 @@ class FactStore:
         tried again another day. The switch to DELETE mode is what protects a
         process that opened the file but has not read it yet: its first read
         goes through SQLite's check that the file was not moved or deleted
-        (``SQLITE_READONLY_DBMOVED``), which a WAL connection would skip."""
+        (``SQLITE_READONLY_DBMOVED``), which a WAL connection would skip.
+        """
         assert self.path is not None
         for name in OLD_FILE_NAMES:
             old = self.path.with_name(name)
@@ -624,7 +633,8 @@ def _delete_rows(db: sqlite3.Connection, query: str, params: tuple[int, ...], ne
 
     A page is freed only once every row on it is gone, so where small rows
     of different ages share pages, a trim deletes more rows than the bytes
-    alone need. That costs only misses."""
+    alone need. That costs only misses.
+    """
     budget = min(needed(), TRIM_BYTES)
     if budget <= 0:
         return 0
@@ -659,7 +669,8 @@ def _delete_rows(db: sqlite3.Connection, query: str, params: tuple[int, ...], ne
 def _release_free_pages(db: sqlite3.Connection) -> bool:
     """Move up to ``VACUUM_PAGES`` pages from the file's end into free ones, in
     one transaction. Whether any page was freed: a file created without
-    incremental auto-vacuum frees none."""
+    incremental auto-vacuum frees none.
+    """
     free = _pragma(db, "freelist_count")
     if not free:
         return False
@@ -721,7 +732,8 @@ def shared(repo_root: Path | None = None) -> FactStore:
     For an analysis of ``repo_root`` it is off when the cache directory is
     inside that repository: the store's files would be the repository's own
     untracked files (a checkout could plant them, and writing them changes
-    what git lists), so nothing there is read or written."""
+    what git lists), so nothing there is read or written.
+    """
     path = default_path()
     inside = repo_root is not None and ts_bridge.inside_repository(path.parent, repo_root)
     with _shared_lock:
@@ -746,7 +758,6 @@ def close_shared() -> None:
         store.close()
 
 
-# ── Values ───────────────────────────────────────────────────────────────
 #
 # Facts are frozen dataclasses of strings, numbers, tuples and frozensets.
 # ``encoder(tp)`` writes a ``tp`` as nested JSON lists, a dataclass as the list
@@ -758,12 +769,12 @@ def close_shared() -> None:
 # the two cannot drift.
 
 
-Decoder = Callable[[Any], Any]
-Encoder = Callable[[Any], Any]
+Decoder = Callable[[object], object]
+Encoder = Callable[[object], object]
 
 
 def _expect(kind: type) -> Decoder:
-    def decode(data: Any) -> Any:
+    def decode(data: object) -> object:
         if type(data) is not kind:
             raise TypeError(f"expected {kind.__name__}, got {type(data).__name__}")
         return data
@@ -771,39 +782,39 @@ def _expect(kind: type) -> Decoder:
     return decode
 
 
-def _decode_none(data: Any) -> None:
+def _decode_none(data: object) -> None:
     if data is not None:
         raise TypeError(f"expected null, got {type(data).__name__}")
-    return None
 
 
-def _items(data: Any) -> Iterator[Any]:
+def _items(data: object) -> Iterator[object]:
     if type(data) is not list:
         raise TypeError(f"expected a list, got {type(data).__name__}")
     return iter(data)
 
 
-def _strings(data: Any) -> list[str]:
+def _strings(data: object) -> list[str]:
     if type(data) is not list or not all(type(item) is str for item in data):
         raise TypeError("expected a list of strings")
     return data
 
 
-def _json_dict(data: Any) -> dict:
+def _json_dict(data: object) -> dict[object, object]:
     """An untyped ``dict`` field: JSON values as they are."""
-    return {key: value for key, value in (_pair(item) for item in _items(data))}
+    return dict(_pair(item) for item in _items(data))
 
 
-def _pair(data: Any) -> tuple[Any, Any]:
+def _pair(data: object) -> tuple[object, object]:
     if type(data) is not list or len(data) != 2:
         raise TypeError("expected a [key, value] pair")
     return data[0], data[1]
 
 
 @functools.cache
-def decoder(tp: Any) -> Decoder:
+def decoder(tp: object) -> Decoder:  # noqa: C901, PLR0911 -- one branch per type the codec has a form for
     """The function that turns ``encoder(tp)``'s output back into a ``tp``. Raises
-    ``TypeError`` for a type the store has no form for, when it is built."""
+    ``TypeError`` for a type the store has no form for, when it is built.
+    """
     if tp is Any:
         return lambda data: data
     if tp is None or tp is type(None):
@@ -817,7 +828,7 @@ def decoder(tp: Any) -> Decoder:
     if origin is Literal:
         allowed = frozenset(args)
 
-        def decode_literal(data: Any) -> Any:
+        def decode_literal(data: object) -> object:
             if data not in allowed:
                 raise ValueError(f"{data!r} is not one of {sorted(map(repr, allowed))}")
             return data
@@ -838,7 +849,7 @@ def decoder(tp: Any) -> Decoder:
     if origin is tuple:
         parts = [decoder(arg) for arg in args]
 
-        def decode_fixed(data: Any) -> tuple:
+        def decode_fixed(data: object) -> tuple[object, ...]:
             entries = list(_items(data))
             if len(entries) != len(parts):
                 raise ValueError(f"expected {len(parts)} items, got {len(entries)}")
@@ -858,7 +869,7 @@ def decoder(tp: Any) -> Decoder:
         hints = typing.get_type_hints(tp)
         fields = [decoder(hints[field.name]) for field in dataclasses.fields(tp)]
 
-        def decode_dataclass(data: Any) -> Any:
+        def decode_dataclass(data: object) -> object:
             entries = list(_items(data))
             if len(entries) != len(fields):
                 raise ValueError(f"{tp.__name__}: expected {len(fields)} fields, got {len(entries)}")
@@ -868,30 +879,31 @@ def decoder(tp: Any) -> Decoder:
     raise TypeError(f"{tp!r} has no JSON form")
 
 
-def _json_value(value: Any) -> Any:
+def _json_value(value: object) -> object:
     """``value`` when JSON gives it back as it is (an ``Any`` field)."""
     kind = type(value)
     if value is None or kind in (str, int, bool):
         return value
-    if kind is float and math.isfinite(value):
+    if kind is float and math.isfinite(cast("float", value)):
         return value
     if kind is list:
-        return [_json_value(item) for item in value]
-    if kind is dict and all(type(key) is str for key in value):
-        return {key: _json_value(item) for key, item in value.items()}
+        return [_json_value(item) for item in cast("list[object]", value)]
+    if kind is dict and all(type(key) is str for key in cast("dict[object, object]", value)):
+        return {key: _json_value(item) for key, item in cast("dict[str, object]", value).items()}
     raise TypeError(f"{kind.__name__} has no JSON form")
 
 
-def _typed(kind: type, value: Any) -> Any:
+def _typed[T](kind: type[T], value: object) -> T:
     if type(value) is not kind:
         raise TypeError(f"expected {kind.__name__}, got {type(value).__name__}")
     return value
 
 
 @functools.cache
-def encoder(tp: Any) -> Encoder:
+def encoder(tp: object) -> Encoder:  # noqa: C901, PLR0911 -- one branch per type the codec has a form for
     """The function that writes a ``tp`` in the form ``decoder(tp)`` reads,
-    or raises one of ``DECODE_ERRORS`` for a value that is not exactly a ``tp``."""
+    or raises one of ``DECODE_ERRORS`` for a value that is not exactly a ``tp``.
+    """
     if tp is Any:
         return _json_value
     if tp is None or tp is type(None):
@@ -926,7 +938,7 @@ def encoder(tp: Any) -> Encoder:
         if args[0] is str:
             return lambda value: sorted(_strings(list(_typed(frozenset, value))))
         item = encoder(args[0])
-        return lambda value: sorted(item(entry) for entry in _typed(frozenset, value))
+        return lambda value: sorted(cast("SupportsRichComparison", item(entry)) for entry in _typed(frozenset, value))
     if origin is dict and len(args) == 2:
         key, item = encoder(args[0]), encoder(args[1])
         return lambda value: [[key(k), item(v)] for k, v in _typed(dict, value).items()]
@@ -939,26 +951,27 @@ def encoder(tp: Any) -> Encoder:
     raise TypeError(f"{tp!r} has no JSON form")
 
 
-class Fact:
+class Fact[T]:
     """One kind of stored fact: its ``extractor`` name and the type its values decode to."""
 
-    def __init__(self, extractor: str, tp: Any) -> None:
+    def __init__(self, extractor: str, tp: type[T]) -> None:
         self.extractor = extractor
         self._tp = tp
 
-    def load(self, store: FactStore, content: str) -> Any | None:
+    def load(self, store: FactStore, content: str) -> T | None:
         """The stored fact, or None for a miss or a row that does not decode."""
         data = store.get(self.extractor, content)
         if data is None:
             return None
         try:
-            return decoder(self._tp)(data)
+            return cast("T", decoder(self._tp)(data))
         except DECODE_ERRORS:
             return None
 
-    def save(self, store: FactStore, content: str, value: Any) -> None:
+    def save(self, store: FactStore, content: str, value: T) -> None:
         """Stores ``value`` when it is exactly of this fact's type, so that a
-        stored row always reads back as what was computed (``encoder``)."""
+        stored row always reads back as what was computed (``encoder``).
+        """
         if store is NO_STORE:
             return
         try:

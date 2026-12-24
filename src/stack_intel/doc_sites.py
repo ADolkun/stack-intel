@@ -64,7 +64,8 @@ def site_config_files(tracked: Iterable[str]) -> list[str]:
 def project_dir(config_rel: str, generator: Generator | None) -> str:
     """The directory a site config belongs to: above the config's directory for VitePress and VuePress, whose
     config sits in ``.vitepress`` or ``.vuepress``. With no ``generator`` (a config that cannot be read), above
-    a directory of that name."""
+    a directory of that name.
+    """
     directory = posixpath.dirname(config_rel)
     if generator is None:
         above = posixpath.basename(directory) in (".vitepress", ".vuepress")
@@ -77,7 +78,8 @@ def project_dir(config_rel: str, generator: Generator | None) -> str:
 class SiteConfig:
     """What one config file says, read as text. ``source``: the source root
     relative to the project directory (``None``: the config sets one the check
-    cannot read). ``rewrites``: VitePress's ``(from, to)`` patterns, in order."""
+    cannot read). ``rewrites``: VitePress's ``(from, to)`` patterns, in order.
+    """
 
     generator: Generator | None
     source: str | None = ""
@@ -95,9 +97,6 @@ class SiteConfig:
 
 
 NOT_A_SITE = SiteConfig(None)
-
-
-# ── Reading a config without running it ──────────────────────────────────
 
 
 def _strip_js_comments(text: str) -> str:
@@ -137,7 +136,8 @@ def _sets(code: str, *keys: str) -> bool:
 
 def _string_option(code: str, key: str) -> tuple[bool, str | None]:
     """``(present, value)``: whether ``key`` occurs at all, and its value when
-    every occurrence is ``key: 'literal'`` with the same literal."""
+    every occurrence is ``key: 'literal'`` with the same literal.
+    """
     occurrences = list(re.finditer(_KEY.format(re.escape(key)), code))
     if not occurrences:
         return False, None
@@ -156,7 +156,8 @@ _LITERAL_SEGMENT = re.compile(r"[^:*?+(){}\[\]\\]+")
 
 def _pattern_params(pattern: str) -> list[str] | None:
     """The parameter names of a rewrite pattern of literal segments and ``:name`` (one segment) or
-    ``:name*`` (any) parameters, in order; None for any other pattern."""
+    ``:name*`` (any) parameters, in order; None for any other pattern.
+    """
     names: list[str] = []
     for segment in pattern.split("/"):
         if (param := _PARAM.fullmatch(segment)) is not None:
@@ -172,7 +173,8 @@ _MAX_REWRITE_PARAMS = 8
 
 def _modeled_rewrite(source: str, target: str) -> bool:
     """A rule whose source names each parameter once, at most ``_MAX_REWRITE_PARAMS`` of them and at
-    most one ``:name*``, and whose target names only those."""
+    most one ``:name*``, and whose target names only those.
+    """
     sources, targets = _pattern_params(source), _pattern_params(target)
     if sources is None or targets is None:
         return False
@@ -220,7 +222,8 @@ def _skip(code: str, index: int, end: int) -> int:
 
 def _value_end(code: str, index: int, end: int) -> int:
     """The index of the ``,`` or closing bracket that ends the value starting at ``index``
-    (``end`` when nothing does before it)."""
+    (``end`` when nothing does before it).
+    """
     depth = 0
     while index < end:
         char = code[index]
@@ -243,7 +246,8 @@ _OBJECT_KEY = re.compile(rf"\s*(?:([A-Za-z_$][\w$]*)|{_STRING})\s*:")
 
 def _object_keys(code: str, key: str) -> frozenset[str] | None:
     """The keys of the one object literal ``key`` is set to (``key: {...}`` or ``key = {...}``), or None
-    when there is not exactly one, or it holds anything but ``key: value`` entries."""
+    when there is not exactly one, or it holds anything but ``key: value`` entries.
+    """
     openings = [found.end() for found in re.finditer(rf"(?<![\w$.]){key}\s*[:=]\s*\{{", code)]
     if len(openings) != 1:
         return None
@@ -428,9 +432,6 @@ def _parse_site_config(generator: Generator | None, text: str) -> SiteConfig:
     return SiteConfig(generator)
 
 
-# ── A site ───────────────────────────────────────────────────────────────
-
-
 # Starlight's default PageTitle gives every page's h1 `id="_top"` (`PAGE_TITLE_ID`), its skip link's target.
 STARLIGHT_ANCHORS = frozenset({"_top"})
 
@@ -499,7 +500,8 @@ class Site:
     """One docs site. ``root`` is its source root, ``public`` its public
     directory. ``routes`` maps each page's route (VitePress: its path after
     ``rewrites``; Starlight: its slug) to the page, ``route_of`` the reverse.
-    ``content``: the directories under ``root`` an unmodeled generator renders."""
+    ``content``: the directories under ``root`` an unmodeled generator renders.
+    """
 
     generator: Generator
     config: str
@@ -632,7 +634,8 @@ def build_site(
     config_rel: str, config: SiteConfig, paths: Sequence[str], front_slug: Callable[[str], bool | Unreadable]
 ) -> Site | None:
     """The site ``config_rel`` declares over the sorted tracked ``paths``. ``front_slug`` says whether
-    a Starlight page sets its own ``slug`` in its frontmatter."""
+    a Starlight page sets its own ``slug`` in its frontmatter.
+    """
     generator = config.generator
     if generator is None:
         return None

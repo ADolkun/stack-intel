@@ -50,9 +50,6 @@ BindingKind = Literal[
 ]
 
 
-# ── Sources and values ───────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class PyModule:
     name: str  # dotted module name, e.g. "service_backend.api.routes.articles"
@@ -139,8 +136,6 @@ class NameResolver(Protocol):
 
     def sequence(self, loc: Located) -> tuple[Located, ...] | Unknown: ...
 
-
-# ── Router facts per module ──────────────────────────────────────────────
 
 # A router verdict keeps the tuple lattice `RouterBases` already joins over:
 #   ("router", ast.Call)            built by APIRouter(...) / FastAPI(...)
@@ -230,7 +225,8 @@ Event = RouteReg | IncludeCall | MountCall | RouterEscape
 class CallSite:
     """A call whose callee is a name or an attribute, so the graph can run the
     body of a package function called at import (``at``: top-level statement
-    index, None inside a function)."""
+    index, None inside a function).
+    """
 
     call: ast.Call
     name: str  # the callee's last name: `f` for `f(...)` and `m.f(...)`
@@ -255,9 +251,6 @@ class ModuleRouterFacts:
     function_returns: Mapping[str, RouterRef]  # function qualname -> joined return verdict
     problems: tuple[Problem, ...]
     calls: tuple[CallSite, ...] = ()
-
-
-# ── Router graph ─────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -292,7 +285,8 @@ class IncludeEdge:
 @dataclass(frozen=True)
 class Library:
     """Where installed code defines a callable: its distribution, the version installed
-    when the capture was made, and the file (relative to the distribution) and line."""
+    when the capture was made, and the file (relative to the distribution) and line.
+    """
 
     dist: str
     version: str
@@ -303,7 +297,8 @@ class Library:
 @dataclass(frozen=True)
 class CapturedNode:
     """A dependency the library capture records. ``sub`` is None for a callable of the
-    backend package, whose own dependencies the analysis reads from source."""
+    backend package, whose own dependencies the analysis reads from source.
+    """
 
     id: str
     param: str | None
@@ -315,7 +310,8 @@ class CapturedNode:
 class CapturedEndpoint:
     """The handler of a route that a capture records, and the dependencies of its parameters: one installed
     code defines (``library``), or from the captured route table (``app_routes``) one of the repository
-    (``library`` None)."""
+    (``library`` None).
+    """
 
     handler_id: str
     library: Library | None
@@ -342,7 +338,8 @@ def unresolved_path_part(text: str) -> str:
 class MountSite(NamedTuple):
     """A place in the source that decides whether a route runs: an include or
     import under a branch, or the registration itself. ``why`` says why the code
-    there may run later or never, for a site that defers it."""
+    there may run later or never, for a site that defers it.
+    """
 
     file: str
     line: int
@@ -372,7 +369,8 @@ class LiveRoute:
     @property
     def library(self) -> Library | None:
         """Where installed code defines the handler; for such a route ``file``/``line`` are the
-        ``include_router`` call that mounts it."""
+        ``include_router`` call that mounts it.
+        """
         return self.endpoint.library if isinstance(self.endpoint, CapturedEndpoint) else None
 
 
@@ -384,7 +382,8 @@ class IncludeModel:
     """How ``include_router`` treats routes registered on the child after it
     runs, by the FastAPI version the backend locks (``include_model.py``):
     ``copy`` (up to 0.136: not served through it), ``live`` (0.137 and later:
-    served), ``unknown`` (listed as deferred)."""
+    served), ``unknown`` (listed as deferred).
+    """
 
     kind: IncludeModelKind
     fastapi_version: str | None
@@ -407,7 +406,8 @@ class RegisteredSite:
 @dataclass(frozen=True, order=True)
 class HandedRouter:
     """``router`` handed to the package function ``qualname`` of ``file`` as its parameter ``param``, which the
-    analysis does not run with it (it reports an opaque change or call instead)."""
+    analysis does not run with it (it reports an opaque change or call instead).
+    """
 
     router: str
     file: str
@@ -446,9 +446,6 @@ class BackendModel:
     registered: tuple[RegisteredSite, ...] = ()
     handed: tuple[HandedRouter, ...] = ()
     open_includes: tuple[OpenInclude, ...] = ()
-
-
-# ── Dependencies ─────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)

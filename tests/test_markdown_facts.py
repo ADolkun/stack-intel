@@ -1,5 +1,6 @@
 """Markdown facts (``markdown_facts``): exact lines, extraction, GitHub slugs and
-failures reported as diagnostics."""
+failures reported as diagnostics.
+"""
 
 from __future__ import annotations
 
@@ -21,9 +22,6 @@ def facts(text: str) -> mf.DocFacts:
 
 def link_lines(doc: mf.DocFacts) -> dict[str, int]:
     return {link.href: link.line for link in doc.links}
-
-
-# ── Lines ────────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
@@ -130,9 +128,6 @@ def test_indented_code_block_is_a_fence_without_info() -> None:
     assert (fence.indented, fence.line, fence.content_line, fence.lines) == (True, 3, 3, ("code line", "second"))
 
 
-# ── Extraction ───────────────────────────────────────────────────────────
-
-
 def test_links_of_every_kind() -> None:
     doc = facts(
         """
@@ -200,9 +195,6 @@ def test_text_runs_carry_line_and_context() -> None:
     ]
 
 
-# ── Slugs and anchors ────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("heading", "slug"),
     [
@@ -267,9 +259,6 @@ def test_match_anchor_decodes_and_matches_case_exactly() -> None:
     assert mf.match_anchor("café", iter(["café"]))
 
 
-# ── Failures ─────────────────────────────────────────────────────────────
-
-
 def test_undecodable_bytes_are_a_decode_failed_diagnostic() -> None:
     doc, problem = mf.doc_facts_from_bytes("docs/bad.md", b"# ok\n\nbad \xff byte\n")
     assert doc is None
@@ -307,7 +296,7 @@ def test_read_returns_the_digest_of_the_bytes_parsed(tmp_path: Path) -> None:
 
 def test_parser_exception_is_a_parse_failed_diagnostic(monkeypatch: pytest.MonkeyPatch) -> None:
     class Exploding:
-        def parse(self, text: str, env: object = None) -> list:
+        def parse(self, text: str, env: object = None) -> list[object]:
             raise RecursionError("maximum recursion depth exceeded")
 
     monkeypatch.setattr(mf, "_parser", Exploding)
@@ -331,9 +320,6 @@ def test_importing_fills_the_url_lookup_lists_before_any_thread_parses() -> None
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "[128, 128]"
-
-
-# ── Prose around a code span, and sections ───────────────────────────────
 
 
 def span_context(text: str, name: str) -> mf.CodeSpan:
@@ -465,7 +451,10 @@ def test_a_non_local_host_header_marks_its_section_and_the_sections_that_follow_
 
 
 def test_a_host_in_a_deep_subsection_holds_to_the_end_of_the_top_level_section() -> None:
-    text = f"# API\n\n## Authentication\n\n### Required headers\n\n{HTTP_HOST}\n## Endpoints\n\n# Another doc\n\n## Local\n"
+    text = (
+        f"# API\n\n## Authentication\n\n### Required headers\n\n{HTTP_HOST}\n## Endpoints\n\n# Another doc\n\n"
+        "## Local\n"
+    )
     assert hosts_by_section(text) == [None, None, "api.example.org", "api.example.org", None, None]
 
 

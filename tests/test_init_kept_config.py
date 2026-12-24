@@ -22,7 +22,9 @@ FILES = {
     "app/main.py": APP,
     "other/__init__.py": "",
     "other/main.py": APP,
-    "web/package.json": '{"dependencies": {"react": "19", "react-router-dom": "7"}, "devDependencies": {"vite": "7"}}\n',
+    "web/package.json": (
+        '{"dependencies": {"react": "19", "react-router-dom": "7"}, "devDependencies": {"vite": "7"}}\n'
+    ),
     "web/tsconfig.json": '{"compilerOptions": {"strict": true}, "include": ["src"]}\n',
     "web/src/main.ts": "export const x = 1;\n",
     "README.md": "# Shop\n",
@@ -51,7 +53,8 @@ def run(repo: Path, capsys: pytest.CaptureFixture[str], *args: str) -> str:
 
 def test_a_fresh_init_prints_every_note(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
     out = run(committed_repo(isolated / "repo", FILES), capsys)
-    assert "  backend   left out: " in out and "\n              1. app.main:app\n" in out
+    assert "  backend   left out: " in out
+    assert "\n              1. app.main:app\n" in out
     assert all(note in flat(out) for note in NOTES.values())
     assert "Notes on the kept config" not in out
 
@@ -69,7 +72,8 @@ def test_a_kept_config_that_sets_a_table_gets_no_note_about_it(
     for other in NOTES.keys() - {kept}:
         assert NOTES[other] in flat(out)
     if kept == "backend":
-        assert "1. app.main:app" not in out and "  backend   app.main:app\n" in out
+        assert "1. app.main:app" not in out
+        assert "  backend   app.main:app\n" in out
 
 
 def test_a_kept_config_that_sets_all_three_gets_none_of_them(
@@ -79,7 +83,8 @@ def test_a_kept_config_that_sets_all_three_gets_none_of_them(
     out = run(committed_repo(isolated / "repo", {**FILES, CONFIG_REL: config}), capsys)
     assert "\nUsing .stack-intel/config.toml\n" in out
     assert not any(note in out for note in NOTES.values())
-    assert "  backend   app.main:app\n" in out and "not set\n" not in out
+    assert "  backend   app.main:app\n" in out
+    assert "not set\n" not in out
 
 
 PACKAGE = '{"dependencies": {"react": "19"}, "devDependencies": {"vite": "7"}}\n'
@@ -141,7 +146,8 @@ def test_verbose_still_lists_the_markdown_a_kept_scope_leaves_out(
 ) -> None:
     repo = committed_repo(isolated / "repo", {**GUIDE, CONFIG_REL: '[docs]\nscope = ["README.md"]\n'})
     out = flat(run(repo, capsys, "--verbose"))
-    assert "Markdown outside the docs scope: guide/" in out and "Add any that is documentation" not in out
+    assert "Markdown outside the docs scope: guide/" in out
+    assert "Add any that is documentation" not in out
 
 
 def test_verbose_lists_only_what_the_kept_scope_leaves_out(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -178,7 +184,8 @@ def test_a_kept_scope_gets_no_not_found_docs_note(isolated: Path, capsys: pytest
 def test_a_kept_frontend_root_gets_no_pick_one(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert "frontend projects" in run(committed_repo(isolated / "fresh", TWO_PROJECTS), capsys)
     out = kept_run(isolated, capsys, TWO_PROJECTS, FRONTEND.lstrip())
-    assert "\nUsing .stack-intel/config.toml\n" in out and "  frontend  web/\n" in out
+    assert "\nUsing .stack-intel/config.toml\n" in out
+    assert "  frontend  web/\n" in out
     assert "frontend projects" not in out
 
 
@@ -200,7 +207,8 @@ def test_the_backend_lock_note_stays_until_the_kept_lock_locks_fastapi(
     assert "uv.lock does not lock one fastapi version." in out
     assert "the config sets no lock" not in out
     out = kept_run(isolated / "c", capsys, {**ONE_APP, "uv.lock": FASTAPI_LOCK}, lock)
-    assert "lock one fastapi" not in out and note not in out
+    assert "lock one fastapi" not in out
+    assert note not in out
 
 
 ROOT_SITE = {
@@ -226,5 +234,6 @@ def test_a_root_site_note_stays_until_the_kept_scope_covers_every_page(
 def test_the_kept_tsconfig_that_is_not_json_is_noted(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
     files = {**FILES, "web/tsconfig.json": "{ broken\n"}
     out = kept_run(isolated, capsys, files, FRONTEND.lstrip())
-    assert "\nWorth a look\n" in out and "web/tsconfig.json" in out
+    assert "\nWorth a look\n" in out
+    assert "web/tsconfig.json" in out
     assert "frontend projects" not in out

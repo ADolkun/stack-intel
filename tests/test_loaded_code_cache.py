@@ -14,6 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import CodeType
+from typing import Any
 
 import pytest
 
@@ -49,9 +50,9 @@ def refuse(*args: object, **kwargs: object) -> None:
     raise AssertionError("compiled")
 
 
-def run_code(code: CodeType | None) -> dict:
+def run_code(code: CodeType | None) -> dict[str, object]:
     assert code is not None
-    namespace: dict = {}
+    namespace: dict[str, object] = {}
     exec(code, namespace)
     return namespace
 
@@ -356,11 +357,13 @@ def test_a_pycache_prefix_holds_the_pyc_and_nothing_goes_beside_the_source(
     assert load_in_child(path, PYTHONPYCACHEPREFIX=str(prefix)) == "ran"
     monkeypatch.setattr(sys, "pycache_prefix", str(prefix))
     pyc = pyc_of(path)
-    assert pyc.is_relative_to(prefix) and flags_and_hash(pyc)[1] == HASH_CHECKED
+    assert pyc.is_relative_to(prefix)
+    assert flags_and_hash(pyc)[1] == HASH_CHECKED
     assert not (path.parent / "__pycache__").exists()
     pyc.write_bytes(pyc.read_bytes()[:20])
     assert load_in_child(path, PYTHONPYCACHEPREFIX=str(prefix)) == "ran"
-    assert flags_and_hash(pyc)[1] == HASH_CHECKED and len(pyc.read_bytes()) > 20
+    assert flags_and_hash(pyc)[1] == HASH_CHECKED
+    assert len(pyc.read_bytes()) > 20
 
 
 @pytest.mark.os_dependent
@@ -374,8 +377,6 @@ def test_a_symlinked_package_gets_the_path_it_is_imported_by(tmp_path: Path) -> 
     function = next(c for c in code.co_consts if isinstance(c, CodeType))
     assert (code.co_filename, function.co_filename) == (str(link / "mod.py"),) * 2
 
-
-# ── The package itself, in a copy ───────────────────────────────────────
 
 _PROLOGUE = """
 import builtins, importlib.machinery, json, os, sys, hashlib
@@ -449,7 +450,7 @@ def site(tmp_path: Path) -> Path:
     return target
 
 
-def run_probe(script: str, site: Path, mode: str) -> dict:
+def run_probe(script: str, site: Path, mode: str) -> dict[str, Any]:
     proc = subprocess.run(
         [sys.executable, "-c", script, str(site), mode],
         capture_output=True,
@@ -462,7 +463,7 @@ def run_probe(script: str, site: Path, mode: str) -> dict:
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-def package_modules(out: dict) -> list[Path]:
+def package_modules(out: dict[str, Any]) -> list[Path]:
     """Every module the recorder compiled: all but the two that run before it exists."""
     return [Path(f) for f in out["loaded"] if Path(f).name not in {"__init__.py", "loaded_code.py"}]
 

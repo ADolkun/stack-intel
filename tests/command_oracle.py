@@ -16,7 +16,8 @@ must all succeed.
 For just and task it writes ``polyglot_fixtures.just_task_repo()``: none may be
 ``missing`` either, every ``ok`` command must run without the tool's missing-name
 error naming it from the doc's directory or the repository root, and every
-``unresolved`` one there must fail with that error, and its exit code, from both. Then the ``JUST_TASK_LAYOUTS`` as above.
+``unresolved`` one there must fail with that error, and its exit code, from both. Then the ``JUST_TASK_LAYOUTS`` as
+above.
 
 The tools run in a clean environment: no cargo or go variables, an empty
 ``CARGO_HOME``, no go env file, no network and no toolchain switching.
@@ -174,7 +175,8 @@ def _just_task(base: Path, config: Any, env: Mapping[str, str], failures: list[s
     """Each ``ok`` and ``unresolved`` just and task reference of ``just_task_repo()``, run from the
     doc's directory and the repository root: an ``ok`` one must run without the missing-name error
     naming it from one of them, an ``unresolved`` one must fail with it from both. None may be
-    ``missing``."""
+    ``missing``.
+    """
     files = just_task_repo()
     analysed, ran = base / "analysed", base / "ran"
     _write(analysed, files)
@@ -211,7 +213,7 @@ def _just_task(base: Path, config: Any, env: Mapping[str, str], failures: list[s
 
 def _names(found: str, name: str) -> bool:
     """The name in the tool's error is the mention's: just writes a module path ``db nope`` or ``db::nope``."""
-    return found == name or found.split()[-1] == name
+    return found == name or found.rsplit(maxsplit=1)[-1] == name
 
 
 def _layouts(base: Path, layouts: tuple[Layout, ...], config: Any, env: Mapping[str, str], failures: list[str]) -> int:

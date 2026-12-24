@@ -36,6 +36,7 @@ import sys
 from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from typing import cast
 
 from stack_intel.ast_nodes import ExprCtx, evaluated_children, literal_strings
 from stack_intel.backend_model import (
@@ -51,6 +52,7 @@ from stack_intel.backend_model import (
     RouteReg,
     RouterEscape,
     RouterKind,
+    RouterRef,
     Unknown,
 )
 from stack_intel.problems import Problem, diagnostic
@@ -107,7 +109,7 @@ _TOUCH_DECORATORS = frozenset({*ROUTE_DECORATORS, "route", "websocket_route"})
 _Compound = ast.For | ast.AsyncFor | ast.While | ast.With | ast.AsyncWith | ast.Match | ast.Try | ast.TryStar
 _COMPOUND_FIELDS = frozenset({"body", "orelse", "finalbody", "handlers", "cases"})
 
-_Verdict = tuple
+_Verdict = RouterRef
 _UNRESOLVED: _Verdict = ("unresolved", None)
 _OTHER: _Verdict = ("other", None)
 # A router (`router`), or one read at import time whose name a function may
@@ -132,9 +134,6 @@ _NOT_ROUTER_VALUES = (
     ast.Lambda,
     ast.Compare,
 )
-
-
-# ── Small AST helpers ────────────────────────────────────────────────────
 
 
 def is_route_decorator(node: ast.expr) -> bool:
@@ -192,9 +191,10 @@ def qualnames(tree: ast.Module) -> dict[int, str]:
     return out
 
 
-def router_config(call: ast.Call | None) -> tuple:
+def router_config(call: ast.Call | None) -> tuple[tuple[str | None, str], ...]:
     """What decides a router's routes besides its identity: ``prefix=``,
-    ``dependencies=`` and ``**options``, compared by their syntax."""
+    ``dependencies=`` and ``**options``, compared by their syntax.
+    """
     if call is None:
         return ()
     return tuple((kw.arg, ast.dump(kw.value)) for kw in call.keywords if kw.arg in (None, "prefix", "dependencies"))
@@ -253,14 +253,14 @@ def _join(a: _Verdict | None, b: _Verdict | None) -> _Verdict:
             return a if a[0] == "router_rebound" else b
         # Two different router calls: one verdict only when FastAPI would give
         # their routes the same prefix and guards either way.
-        if router_config(a[1]) != router_config(b[1]):
+        if router_config(cast("ast.Call", a[1])) != router_config(cast("ast.Call", b[1])):
             return _UNRESOLVED
         kept, dropped = (a, b) if a[0] == "router_rebound" else (b, a)
         merges = _MERGES.get()
         if merges is not None:
             if id(a[1]) in merges.blocked or id(b[1]) in merges.blocked:
                 return _UNRESOLVED
-            merges.dropped[id(dropped[1])] = dropped[1]
+            merges.dropped[id(dropped[1])] = cast("ast.Call", dropped[1])
         return kept
     return _UNRESOLVED
 
@@ -271,7 +271,8 @@ class _Merges:
     configured routers, which is sound only while the dropped one has no use
     of its own (a route, include or alias made on its branch): its routes would
     be lost from every include of the merged name. ``blocked`` holds routers
-    found used after an earlier replay, which no longer merge."""
+    found used after an earlier replay, which no longer merge.
+    """
 
     blocked: frozenset[int]
     dropped: dict[int, ast.Call] = field(default_factory=dict)
@@ -283,7 +284,8 @@ _MERGES: ContextVar[_Merges | None] = ContextVar("router_merges", default=None)
 class _Scope:
     """One Python scope while ``RouterBases`` replays a module: its local names,
     the verdict of each as execution reaches it (``state``) and over the whole
-    scope (``joined``, for code that runs later, such as a nested function)."""
+    scope (``joined``, for code that runs later, such as a nested function).
+    """
 
     def __init__(
         self,
@@ -329,7 +331,8 @@ class _Scope:
 def scope_names(body: list[ast.stmt]) -> tuple[set[str], set[str], set[str], set[str], set[str]]:
     """(bound, global, nonlocal, assigned global, assigned nonlocal) names of a
     scope whose statements are ``body``. Nested function and class bodies,
-    lambdas and comprehension targets are their own scopes."""
+    lambdas and comprehension targets are their own scopes.
+    """
     bound: set[str] = set()
     declared_global: set[str] = set()
     declared_nonlocal: set[str] = set()
@@ -381,7 +384,8 @@ def _enclosing_function_scope(scope: _Scope) -> _Scope | None:
 def _calls_in(roots: list[ast.AST], ctx: ExprCtx) -> Iterator[tuple[ast.Call | ast.Attribute, ExprCtx]]:
     """Calls in ``roots`` in evaluation order (arguments before the call),
     iteratively; also router method references (``METHOD_REFERENCES``) that
-    are not called where they are written."""
+    are not called where they are written.
+    """
     called: set[int] = set()
     stack: list[tuple[ast.AST, ExprCtx, bool]] = [(root, ctx, False) for root in reversed(roots)]
     while stack:
@@ -407,7 +411,8 @@ def _calls_in(roots: list[ast.AST], ctx: ExprCtx) -> Iterator[tuple[ast.Call | a
 def _lazy_roots(stmt: ast.stmt) -> list[ast.AST]:
     """Annotations, type parameter bounds and defaults, and type alias values:
     evaluated only when something asks for them (PEP 649, PEP 695), so a call
-    there may run later or never."""
+    there may run later or never.
+    """
     roots: list[ast.AST] = []
     if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
         args = stmt.args
@@ -426,7 +431,8 @@ def _lazy_roots(stmt: ast.stmt) -> list[ast.AST]:
 
 def _statement_roots(stmt: ast.stmt) -> list[ast.AST]:
     """The expressions a statement evaluates itself (not its nested bodies),
-    leaving out the lazily evaluated ones (``_lazy_roots``)."""
+    leaving out the lazily evaluated ones (``_lazy_roots``).
+    """
     if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return [*stmt.decorator_list, *stmt.args.defaults, *(d for d in stmt.args.kw_defaults if d is not None)]
     if isinstance(stmt, ast.ClassDef):
@@ -501,7 +507,8 @@ class RouterBases:
 
     def _used_routers(self) -> set[int]:
         """Routers (by ``id`` of their call) that an event, a module-level name
-        or a function return refers to directly."""
+        or a function return refers to directly.
+        """
         refs: list[object] = [*self.module_end.values(), *self.returns.values()]
         for event in self.events:
             if isinstance(event, RouteReg):
@@ -596,7 +603,8 @@ class RouterBases:
         chain: tuple[tuple[int, set[str]], ...],
     ) -> tuple[tuple[int, set[str]], ...]:
         """Record what one function or class body writes through ``global`` or
-        ``nonlocal``; the chain of function scopes inside it."""
+        ``nonlocal``; the chain of function scopes inside it.
+        """
         bound, _, _, assigned_global, assigned_nonlocal = scope_names(node.body)
         is_class = isinstance(node, ast.ClassDef)
         if is_class and not chain:
@@ -625,8 +633,6 @@ class RouterBases:
         }
         return (*chain, (id(node), bound))
 
-    # ── Lookup and evaluation ────────────────────────────────────────────
-
     def _lookup(self, name: str, scope: _Scope) -> _Verdict:
         now = True  # Whether `s` is executing when the lookup happens.
         crossed: _Scope | None = None  # The last function left on the way.
@@ -654,7 +660,8 @@ class RouterBases:
 
     def _local_verdict(self, s: _Scope, name: str, now: bool, crossed: _Scope | None) -> _Verdict:
         """``name`` bound in scope ``s``: its value now when ``s`` is running,
-        else what it can hold when the function ``crossed`` runs."""
+        else what it can hold when the function ``crossed`` runs.
+        """
         if now:
             verdict = s.state.get(name)
         else:
@@ -672,7 +679,8 @@ class RouterBases:
     def _reachable(self, scope: _Scope, name: str, seq: int, at_def: dict[str, _Verdict | None]) -> _Verdict | None:
         """The verdicts ``name`` in ``scope`` can have when a function defined at
         ``seq`` runs: the one live at its ``def``, joined with every later
-        binding and with what nested functions write there."""
+        binding and with what nested functions write there.
+        """
         seqs, verdicts = scope.history.get(name, ([], []))
         start = bisect.bisect_right(seqs, seq)
         key = (id(scope), name)
@@ -731,8 +739,6 @@ class RouterBases:
             return _OTHER
         return _UNRESOLVED
 
-    # ── Binding ──────────────────────────────────────────────────────────
-
     def _bind(self, name: str, verdict: _Verdict, scope: _Scope) -> None:
         if scope.kind != "module" and (name in scope.globals or name in scope.nonlocals):
             target = self._module if name in scope.globals else scope.parent
@@ -765,7 +771,8 @@ class RouterBases:
 
     def _mark_def(self, inner: _Scope, node: ast.AST, scope: _Scope) -> None:
         """Record, for the function ``inner`` defined by ``node``, the verdicts of
-        the names it reads in every enclosing scope executing at its ``def``."""
+        the names it reads in every enclosing scope executing at its ``def``.
+        """
         reads = {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
         s: _Scope | None = scope
         while s is not None:
@@ -814,8 +821,6 @@ class RouterBases:
             todo.extend(ast.iter_child_nodes(node))
         return names
 
-    # ── Events ───────────────────────────────────────────────────────────
-
     def _context(self, scope: _Scope, expr_ctx: ExprCtx | None = None) -> ExecContext:
         function = scope.function()
         return ExecContext(
@@ -831,7 +836,8 @@ class RouterBases:
     def _methods(self, call: ast.Call, attr: str, scope: _Scope) -> tuple[str, ...] | Located:
         """A literal ``methods=`` list, else the expression for the graph to
         evaluate where the registration runs (a name may be rebound later), or
-        the registration call itself when ``methods=`` may come from ``**`` arguments."""
+        the registration call itself when ``methods=`` may come from ``**`` arguments.
+        """
         if attr in HTTP_METHOD_DECORATORS:
             return (HTTP_METHOD_DECORATORS[attr],)
         if attr == WEBSOCKET or attr == "add_api_websocket_route":
@@ -925,7 +931,8 @@ class RouterBases:
     ) -> None:
         """``<base>.<method>(...)``: an include, registration, mount, Starlette-level
         registration, or a change to a router's routes or dependencies list.
-        Arguments the event already reads are added to ``skip``."""
+        Arguments the event already reads are added to ``skip``.
+        """
         attr = func.attr
         # `super().add_api_route(...)` inside a router subclass is FastAPI's own
         # method at work; the subclass is reported as a custom router class.
@@ -1038,7 +1045,8 @@ class RouterBases:
         for dec in reversed(stmt.decorator_list):
             if not is_route_decorator(dec):
                 continue
-            assert isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute)
+            assert isinstance(dec, ast.Call)
+            assert isinstance(dec.func, ast.Attribute)
             base = self._eval(dec.func.value, scope)
             self._route_reg(
                 base,
@@ -1050,8 +1058,6 @@ class RouterBases:
                 scope,
                 self._context(scope),
             )
-
-    # ── Replay ───────────────────────────────────────────────────────────
 
     def _run_block(self, body: list[ast.stmt], scope: _Scope) -> None:
         for stmt in body:
@@ -1110,7 +1116,8 @@ class RouterBases:
         log: dict[str, tuple[list[int], list[_Verdict | None]]],
     ) -> list[tuple[int, dict[str, _Verdict | None]]]:
         """Run each block of the chain; ``(tests seen before it, what it bound)``
-        per block. Walrus bindings in the tests go to ``log``."""
+        per block. Walrus bindings in the tests go to ``log``.
+        """
         results: list[tuple[int, dict[str, _Verdict | None]]] = []
         node, test_no = stmt, 0
         while True:
@@ -1144,7 +1151,8 @@ class RouterBases:
     ) -> dict[str, _Verdict | None]:
         """What each name holds after the chain. A branch that leaves a name
         alone keeps the value it started from: the one after the last walrus
-        binding before its block."""
+        binding before its block.
+        """
         seens = [seen for seen, _ in results]
         bound, _ = _bound_by([result for _, result in results])
         bound_seens: dict[str, list[int]] = {}
@@ -1183,7 +1191,8 @@ class RouterBases:
     def _run_try(self, stmt: ast.Try | ast.TryStar, scope: _Scope) -> None:
         """The body then ``else``, or a handler. A handler may run after any
         statement of the body, so it starts from each name's value before the
-        body joined with every value the body gave it."""
+        body joined with every value the body gave it.
+        """
         trace: dict[str, _Verdict] = {}
 
         def body() -> None:
@@ -1204,7 +1213,7 @@ class RouterBases:
         merged: dict[str, _Verdict | None] = {}
         for name in done.keys() | bound.keys() | start.keys():
             original = start[name] if name in start else scope.state.get(name)
-            value = done[name] if name in done else original
+            value = done.get(name, original)
             if handled:
                 value = _join_known(value, bound.get(name))
                 if counts.get(name, 0) < len(handled):
@@ -1221,7 +1230,8 @@ class RouterBases:
         start: dict[str, _Verdict | None],
     ) -> list[dict[str, _Verdict | None]]:
         """Run each handler from the values the ``try`` body may leave
-        (journaled in ``start``); what each bound."""
+        (journaled in ``start``); what each bound.
+        """
 
         def handler(h: ast.ExceptHandler) -> Callable[[], None]:
             def run() -> None:
@@ -1243,12 +1253,14 @@ class RouterBases:
     def _truth(self, test: ast.expr, scope: _Scope) -> bool | None:
         """False when ``test`` is never true when the module is imported
         (``TYPE_CHECKING``, ``__name__ == "__main__"``), True when always, else
-        None. In a function or class body, a name it binds locally is not the module's."""
+        None. In a function or class body, a name it binds locally is not the module's.
+        """
         return (self._static if scope.kind == "module" else self._static_nested).truth(test)
 
     def _evaluated_parts(self, test: ast.expr, scope: _Scope) -> list[ast.AST]:
         """The parts of ``test`` that run: ``and``/``or`` stop at the first
-        operand that decides them."""
+        operand that decides them.
+        """
         if not isinstance(test, ast.BoolOp):
             return [test]
         stop = isinstance(test.op, ast.Or)
@@ -1286,7 +1298,8 @@ class RouterBases:
 
     def _bind_type_params(self, stmt: ast.stmt, inner: _Scope) -> None:
         """PEP 695 type parameters are names of the definition's own scope, bound
-        to type variables: they hide the enclosing names and are never routers."""
+        to type variables: they hide the enclosing names and are never routers.
+        """
         for param in getattr(stmt, "type_params", None) or ():
             inner.locals.add(param.name)
             self._bind(param.name, _OTHER, inner)
@@ -1368,7 +1381,8 @@ class RouterBases:
     def _star_rebinds(self, source: str | None, scope: _Scope) -> None:
         """``from source import *`` may rebind every name bound in ``scope`` so far. Which it
         does depends on the source's exports, so the graph decides (``star`` verdicts). A
-        star import of the module itself rebinds each name to its own value."""
+        star import of the module itself rebinds each name to its own value.
+        """
         if source == self.module.name:
             return
         for name, old in list(scope.state.items()):
@@ -1451,9 +1465,6 @@ class RouterBases:
         )
 
 
-# ── Module entry points ──────────────────────────────────────────────────
-
-
 def _decorator_attr(node: ast.expr) -> str | None:
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
         return node.func.attr
@@ -1530,7 +1541,8 @@ def module_may_touch_routers(mod: PyModule, router_names: frozenset[tuple[str, s
 @dataclass(frozen=True)
 class FunctionScope:
     """A function's own names, from the replay: ``local`` (bound in its body,
-    parameters included), ``declared_global`` and ``declared_nonlocal``."""
+    parameters included), ``declared_global`` and ``declared_nonlocal``.
+    """
 
     local: frozenset[str]
     declared_global: frozenset[str]
@@ -1542,7 +1554,8 @@ class ModuleAnalysis:
     """``ModuleRouterFacts`` plus what the graph needs beyond them: the argument
     expression of each argument escape (by event ``seq``), every function's
     and class's qualname (by node id), each function node by qualname, and each
-    replayed function's scope (by qualname)."""
+    replayed function's scope (by qualname).
+    """
 
     facts: ModuleRouterFacts
     escape_args: dict[int, ast.expr]
@@ -1563,7 +1576,8 @@ def module_defs(tree: ast.Module) -> tuple[dict[int, str], dict[str, ast.Functio
 
 def analyze(mod: PyModule) -> ModuleAnalysis:
     """Router facts for one module; an unexpected failure becomes an
-    ``analysis_failed`` diagnostic and empty facts, never an exception."""
+    ``analysis_failed`` diagnostic and empty facts, never an exception.
+    """
     names, functions = module_defs(mod.tree)
     try:
         bases = RouterBases(mod)
@@ -1579,24 +1593,24 @@ __all__ = [
     "DEFAULT_METHODS",
     "HTTP_METHOD_DECORATORS",
     "INCLUDE_ROUTER",
+    "METHOD_REFERENCES",
     "MOUNT",
     "MUTATED_ATTRIBUTES",
     "REGISTRATION_CALLS",
-    "ROUTER_CLASSES",
     "ROUTERISH_KINDS",
+    "ROUTER_CLASSES",
     "SAFE_ARGUMENT_CALLS",
     "STARLETTE_REGISTRATIONS",
     "FunctionScope",
     "ModuleAnalysis",
+    "PrefilterFacts",
     "RouterBases",
     "analyze",
     "call_argument",
     "dotted_label",
     "is_route_decorator",
     "method_names",
-    "METHOD_REFERENCES",
     "module_defs",
-    "PrefilterFacts",
     "module_may_touch_routers",
     "prefilter_facts",
     "qualnames",

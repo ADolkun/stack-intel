@@ -1,6 +1,7 @@
 """The `protocol_implementers` tool and its command: every status, the listing mode, the keys of each
 mode, the text budget and its truncation notes, the command's exit codes and the refusal on an old
-interpreter. Which class gets which verdict is the matcher's (``tests/test_protocol_match.py``)."""
+interpreter. Which class gets which verdict is the matcher's (``tests/test_protocol_match.py``).
+"""
 
 from __future__ import annotations
 
@@ -260,7 +261,8 @@ def test_a_near_miss_a_library_base_may_rescue_is_undecided_with_the_reason_firs
     payload = j(tool_answers.protocol_implementers("Runner", output_format="json"))
     library = next(row for row in payload["undecided"] if row["name"] == "Library")
     first, *members = library["reasons"]
-    assert first["member"] is None and "somewhere.Base is outside the repository" in first["reason"]
+    assert first["member"] is None
+    assert "somewhere.Base is outside the repository" in first["reason"]
     assert [(r["member"], r["reason"]) for r in members] == [
         ("run", "returns str, protocol returns int"),
         ("name", "may come from base somewhere.Base outside the repository"),
@@ -277,7 +279,8 @@ def test_member_signatures_are_rebuilt_with_their_kinds(repo: Path) -> None:
         "build": ("method", "@classmethod def build(cls, *parts: str, **options: int) -> None"),
     }
     text = tool_answers.protocol_implementers("Shapes")
-    assert "Implementers: none." in text and "Near misses: none." in text
+    assert "Implementers: none." in text
+    assert "Near misses: none." in text
     assert "fewer than 2 of its 4 members" in text
 
 
@@ -320,7 +323,8 @@ def test_same_named_protocols_are_ambiguous_until_file_hint_or_the_id_picks_one(
     assert set(payload) == ANSWER_KEYS | ENVELOPE_KEYS
     assert payload["status"] == "ambiguous"
     assert [c["id"] for c in payload["candidates"]] == ["other.runner:Runner", "pkg.protocols:Runner"]
-    assert payload["implementers"] == [] and payload["rule"] is None
+    assert payload["implementers"] == []
+    assert payload["rule"] is None
     assert tool_answers.protocol_implementers("Runner").startswith(
         "2 Protocols named 'Runner'; pass file_hint or the module:qualname id:"
     )
@@ -422,7 +426,10 @@ def crowded() -> dict[str, str]:
         for i in range(30)
     )
     near = "\n\n".join(
-        f"class Near{LONG}{i:02}:\n    def first(self, request: int) -> {LONG}Result:\n        return None\n\n{ok_second}"
+        (
+            f"class Near{LONG}{i:02}:\n    def first(self, request: int) -> {LONG}Result:\n        return None\n\n"
+            f"{ok_second}"
+        )
         for i in range(30)
     )
     header = "from typing import Protocol\n\nfrom .wide import Wide\n\n\n"

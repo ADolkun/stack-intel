@@ -1,7 +1,8 @@
 """``stack-intel doc-check``: exit codes, the exact ``path:line: message`` lines
 for a stale path, a broken anchor, a removed route, an orphaned doc and a
 broken agent file, and the same failures caused by editing a real git
-checkout end to end."""
+checkout end to end.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +11,9 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Unpack
 
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, hermetic_git
@@ -19,6 +22,7 @@ from mcp_fixtures import (
     CONFIG_FILE,
     E2E_LAYOUT,
     FakeAnalyzers,
+    RuntimeOptions,
     config_toml,
     di_result,
     di_route,
@@ -33,7 +37,7 @@ from mcp_fixtures import (
 )
 
 from stack_intel import cli, doc_check, ts_bridge
-from stack_intel.doc_rules import STAGE
+from stack_intel.doc_rules import STAGE, PageSet
 from stack_intel.problems import limitation
 from stack_intel.repo_files import RepoFilesError
 
@@ -82,7 +86,9 @@ def fixture_fakes() -> FakeAnalyzers:
     return fakes
 
 
-def check(repo: Path, fakes: FakeAnalyzers, *, as_json: bool = False, **runtime_kw) -> tuple[int, str, str]:
+def check(
+    repo: Path, fakes: FakeAnalyzers, *, as_json: bool = False, **runtime_kw: Unpack[RuntimeOptions]
+) -> tuple[int, str, str]:
     out, err = io.StringIO(), io.StringIO()
     code = doc_check.check(make_runtime(repo, fakes, **runtime_kw), out, err, as_json=as_json)
     return code, out.getvalue(), err.getvalue()
@@ -91,9 +97,6 @@ def check(repo: Path, fakes: FakeAnalyzers, *, as_json: bool = False, **runtime_
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     return fixture_repo(tmp_path / "repo")
-
-
-# ── Exit codes and lines, over injected analyzers ────────────────────────
 
 
 def test_a_clean_checkout_exits_0_with_nothing_on_stdout(repo: Path) -> None:
@@ -119,23 +122,31 @@ def _plant_make_typo(repo: Path) -> None:
     [
         (
             lambda repo: append(repo / "docs" / "a.md", "\nOld code was in `backend/gone.py`.\n"),
-            "docs/a.md:9: stale path: backend/gone.py (not found under the repository root). "
-            "Fix: remove the mention, or restore backend/gone.py",
+            (
+                "docs/a.md:9: stale path: backend/gone.py (not found under the repository root). "
+                "Fix: remove the mention, or restore backend/gone.py"
+            ),
         ),
         (
             lambda repo: append(repo / "docs" / "a.md", "\nSee [x](b.md#nope).\n"),
-            "docs/a.md:9: broken anchor: b.md#nope (no heading or id in docs/b.md). "
-            "Fix: the target's headings are: #reference, #the-part",
+            (
+                "docs/a.md:9: broken anchor: b.md#nope (no heading or id in docs/b.md). "
+                "Fix: the target's headings are: #reference, #the-part"
+            ),
         ),
         (
             lambda repo: append(repo / "docs" / "a.md", "\nRemove one with `DELETE /items/{item_id}`.\n"),
-            "docs/a.md:9: route not found: DELETE /items/{item_id} (not in the analyzed backend routes). "
-            "Fix: remove the mention, or add the route",
+            (
+                "docs/a.md:9: route not found: DELETE /items/{item_id} (not in the analyzed backend routes). "
+                "Fix: remove the mention, or add the route"
+            ),
         ),
         (
             lambda repo: write(repo / "docs" / "orphan.md", "# Orphan\n"),
-            "docs/orphan.md:1: orphaned doc: not reachable from docs/README.md. "
-            "Fix: link docs/orphan.md from docs/README.md or from a page reachable from it",
+            (
+                "docs/orphan.md:1: orphaned doc: not reachable from docs/README.md. "
+                "Fix: link docs/orphan.md from docs/README.md or from a page reachable from it"
+            ),
         ),
         (
             _plant_make_typo,
@@ -144,7 +155,9 @@ def _plant_make_typo(repo: Path) -> None:
     ],
     ids=["stale-path", "broken-anchor", "removed-route", "orphaned-doc", "missing-make-target"],
 )
-def test_each_planted_drift_prints_its_exact_line_and_exits_1(repo: Path, plant, expected: str) -> None:
+def test_each_planted_drift_prints_its_exact_line_and_exits_1(
+    repo: Path, plant: Callable[..., object], expected: str
+) -> None:
     plant(repo)
     code, out, err = check(repo, fixture_fakes())
     assert (code, out.splitlines()) == (1, [expected])
@@ -178,10 +191,11 @@ def test_a_diagnostic_of_an_untracked_file_does_not_count(repo: Path) -> None:
 
 def test_a_diagnostic_not_tied_to_a_repository_path_still_exits_2(repo: Path) -> None:
     """`unresolved_app` names a module, not a file: no untracked file explains
-    it away, and a lost app hides every route."""
+    it away, and a lost app hides every route.
+    """
     fakes = fixture_fakes()
     fakes.di = di_result(routes=[], complete=False, diagnostics=[unresolved_app()])
-    code, out, err = check(repo, fakes)
+    code, _out, err = check(repo, fakes)
     assert code == 2, err
     assert "[unresolved_app] service_backend.main" in err
 
@@ -199,7 +213,8 @@ def test_an_incomplete_report_with_findings_still_exits_2(repo: Path) -> None:
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
 def test_a_dangling_code_symlink_is_an_absent_file_not_a_diagnostic(repo: Path) -> None:
     """A tracked symlink into an uninitialized submodule or ignored build output
-    has no content here; the run stays complete."""
+    has no content here; the run stays complete.
+    """
     (repo / "backend" / "service_backend" / "local.py").symlink_to("../gone/local.py")
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (0, ""), err
@@ -228,9 +243,11 @@ def test_the_summary_says_what_the_references_not_checked_are(repo: Path) -> Non
     code, out, err = check(repo, fixture_fakes(), as_json=True)
     assert code == 0, out + err
     counts = json.loads(out)["reference_counts"]["link"]
-    assert counts["not_checked"] == 1 and counts["skipped"] == 1
+    assert counts["not_checked"] == 1
+    assert counts["skipped"] == 1
     assert "checked, 1 could not be checked); " in err.splitlines()[-1]
-    assert "skipped" not in err.splitlines()[-1] and "Tier B" not in err
+    assert "skipped" not in err.splitlines()[-1]
+    assert "Tier B" not in err
 
 
 def test_a_summary_with_every_reference_checked_has_no_not_checked_clause(repo: Path) -> None:
@@ -248,8 +265,10 @@ def test_a_doc_symlinked_inside_the_repository_is_checked_under_its_own_name(rep
     assert (code, out.splitlines()) == (
         1,
         [
-            "docs/shared.md:3: stale path: backend/gone.py (not found under the repository root). "
-            "Fix: remove the mention, or restore backend/gone.py"
+            (
+                "docs/shared.md:3: stale path: backend/gone.py (not found under the repository root). "
+                "Fix: remove the mention, or restore backend/gone.py"
+            )
         ],
     ), err
 
@@ -262,7 +281,8 @@ def test_a_missing_typescript_toolchain_is_only_a_note(repo: Path) -> None:
     assert "ⓘ 1 analysis limitation(s)" in err
     assert "[frontend_definitions_unavailable] frontend:" in err
     problem = missing_typescript()
-    assert f"not indexed ({problem.message}), so" in err and f"tracked code. Fix: {problem.fix}" in err
+    assert f"not indexed ({problem.message}), so" in err
+    assert f"tracked code. Fix: {problem.fix}" in err
 
 
 def test_route_gap_limitations_are_notes_and_others_are_not(repo: Path) -> None:
@@ -333,8 +353,6 @@ def test_an_internal_error_exits_2_and_names_the_crash(repo: Path, monkeypatch: 
     assert "in crash" in err.getvalue()
 
 
-# ── Agent files and pages join the same report ───────────────────────────
-
 AGENTS_TABLE = """\
 [agents]
 strict = true
@@ -372,8 +390,10 @@ def test_agent_findings_print_with_the_docs_findings_in_file_order(tmp_path: Pat
         1,
         [
             ".claude/rules/api.md:3: paths glob 'backend/gone/**' matches no git-visible file",
-            "AGENTS.md:7: instruction map globs for 'api' differ from the paths in .claude/rules/api.md "
-            "(only in the map: backend/**; only in the rule: backend/gone/**)",
+            (
+                "AGENTS.md:7: instruction map globs for 'api' differ from the paths in .claude/rules/api.md "
+                "(only in the map: backend/**; only in the rule: backend/gone/**)"
+            ),
             f"docs/orphan.md:1: orphaned doc: not reachable from docs/README.md{ORPHAN_FIX}",
         ],
     )
@@ -396,8 +416,11 @@ def test_agent_files_are_checked_without_an_agents_table(repo: Path) -> None:
     assert (code, out.splitlines()) == (
         1,
         [
-            ".mcp.json:3: MCP server 'docs' has a url but no type; Claude Code reads it as a stdio server and skips "
-            'it (add "type": "http")'
+            (
+                ".mcp.json:3: MCP server 'docs' has a url but no type; Claude Code reads it as a stdio server "
+                "and skips "
+                'it (add "type": "http")'
+            )
         ],
     )
     assert (
@@ -420,7 +443,7 @@ def test_agent_findings_are_in_the_json_findings_and_counts(tmp_path: Path) -> N
 
 def test_a_page_provider_limitation_is_a_note_and_the_run_still_passes(repo: Path) -> None:
     class Unavailable:
-        def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()):
+        def pages(self, tracked: frozenset[str], submodules: frozenset[str] = frozenset()) -> PageSet:
             from stack_intel.doc_rules import PageSet
 
             note = limitation("frontend_pages_unavailable", stage=STAGE, file=None, line=None, message="no node")
@@ -433,8 +456,6 @@ def test_a_page_provider_limitation_is_a_note_and_the_run_still_passes(repo: Pat
     assert (code, out) == (0, "")
     assert "[frontend_pages_unavailable]" in err
 
-
-# ── End to end: a real git checkout, the code changes ────────────────────
 
 E2E_MAIN = """\
 from fastapi import FastAPI
@@ -547,7 +568,7 @@ def _rename_linked_heading(repo: Path) -> None:
 
 def _delete_named_route(repo: Path) -> None:
     main = repo / "backend/service_backend/main.py"
-    main.write_text(E2E_MAIN.split('\n\n\n@app.delete("/items/{item_id}")')[0] + "\n", encoding="utf-8")
+    main.write_text(E2E_MAIN.split('\n\n\n@app.delete("/items/{item_id}")', maxsplit=1)[0] + "\n", encoding="utf-8")
 
 
 def _rename_named_route(repo: Path) -> None:
@@ -563,7 +584,8 @@ def _unlink_doc(repo: Path) -> None:
 def _hermetic_git(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Git, and the CLI's git, see no user or system config (an excludes file
     there would change what is ignored); a missing git fails under
-    ``STACK_INTEL_REQUIRE_TOOLCHAIN=1``."""
+    ``STACK_INTEL_REQUIRE_TOOLCHAIN=1``.
+    """
     hermetic_git(monkeypatch, tmp_path / "home")
 
 
@@ -583,33 +605,45 @@ def test_end_to_end_a_clean_checkout_exits_0(tmp_path: Path) -> None:
     [
         (
             _delete_named_file,
-            "docs/a.md:3: stale path: backend/service_backend/items.py (not found under the repository root). "
-            "Fix: remove the mention, or restore backend/service_backend/items.py",
+            (
+                "docs/a.md:3: stale path: backend/service_backend/items.py (not found under the repository root). "
+                "Fix: remove the mention, or restore backend/service_backend/items.py"
+            ),
         ),
         (
             _rename_linked_heading,
-            "docs/a.md:7: broken anchor: b.md#the-part (no heading or id in docs/b.md). "
-            "Fix: the target's headings are: #reference, #another-part",
+            (
+                "docs/a.md:7: broken anchor: b.md#the-part (no heading or id in docs/b.md). "
+                "Fix: the target's headings are: #reference, #another-part"
+            ),
         ),
         (
             _delete_named_route,
-            "docs/a.md:5: route not found: DELETE /items/{item_id} (not in the analyzed backend routes). "
-            "Fix: remove the mention, or add the route",
+            (
+                "docs/a.md:5: route not found: DELETE /items/{item_id} (not in the analyzed backend routes). "
+                "Fix: remove the mention, or add the route"
+            ),
         ),
         (
             _rename_named_route,
-            "docs/a.md:5: route not found: DELETE /items/{item_id} (not in the analyzed backend routes). "
-            "Fix: remove the mention, or add the route",
+            (
+                "docs/a.md:5: route not found: DELETE /items/{item_id} (not in the analyzed backend routes). "
+                "Fix: remove the mention, or add the route"
+            ),
         ),
         (
             _unlink_doc,
-            "docs/c.md:1: orphaned doc: not reachable from docs/README.md. "
-            "Fix: link docs/c.md from docs/README.md or from a page reachable from it",
+            (
+                "docs/c.md:1: orphaned doc: not reachable from docs/README.md. "
+                "Fix: link docs/c.md from docs/README.md or from a page reachable from it"
+            ),
         ),
     ],
     ids=["deleted-file", "renamed-heading", "deleted-route", "renamed-route", "unlinked-doc"],
 )
-def test_end_to_end_a_code_change_fails_the_check_with_its_line(tmp_path: Path, mutate, expected: str) -> None:
+def test_end_to_end_a_code_change_fails_the_check_with_its_line(
+    tmp_path: Path, mutate: Callable[..., object], expected: str
+) -> None:
     repo = e2e_repo(tmp_path / "repo")
     mutate(repo)
     # What CI checks out: the change is in the index, not only on disk.
@@ -624,12 +658,18 @@ def test_end_to_end_a_route_behind_a_star_import_of_a_namespace_package_is_not_c
     package = repo / "backend/service_backend"
     (package / "ns").mkdir()
     (package / "ns/users.py").write_text(
-        'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/users")\ndef users() -> list[int]:\n    return []\n',
+        (
+            'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/users")\n'
+            "def users() -> list[int]:\n    return []\n"
+        ),
         encoding="utf-8",
     )
     main = E2E_MAIN.replace(
         "app = FastAPI()\n",
-        "import service_backend.ns.users\nfrom service_backend.ns import *\n\napp = FastAPI()\napp.include_router(users.router)\n",
+        (
+            "import service_backend.ns.users\nfrom service_backend.ns import *\n\napp = FastAPI()\n"
+            "app.include_router(users.router)\n"
+        ),
     )
     (package / "main.py").write_text(main, encoding="utf-8")
     doc = repo / "docs/a.md"
@@ -664,7 +704,9 @@ def untracked_backend_repo(root: Path) -> Path:
     """A fresh project: config and docs committed, the backend package created but not yet added."""
     files = {
         ".python-version": "3.14\n",
-        CONFIG_FILE: '[backend]\nroot = "."\npackage = "app"\napp = "app.main:app"\n\n[docs]\nscope = ["docs/**/*.md"]\n',
+        CONFIG_FILE: (
+            '[backend]\nroot = "."\npackage = "app"\napp = "app.main:app"\n\n[docs]\nscope = ["docs/**/*.md"]\n'
+        ),
         "docs/api.md": "# API\n\nList with `GET /items`, as `ItemModel`; `DELETE /orders` is not served.\n",
     }
     for rel, text in files.items():
@@ -686,7 +728,8 @@ def test_end_to_end_untracked_backend_files_leave_their_routes_and_names_not_che
 ) -> None:
     """``dump di`` serves `GET /items` from the untracked package; CI's checkout lacks it until it is added, so
     the docs check neither passes nor fails what only that package could satisfy. A route it does not serve
-    still fails."""
+    still fails.
+    """
     repo = untracked_backend_repo(tmp_path / "repo")
     assert cli.main(["dump", "di", "--repo-root", str(repo), "--json"]) == 0
     assert [(r["method"], r["path"]) for r in json.loads(capsys.readouterr().out)["routes"]] == [("GET", "/items")]
@@ -721,8 +764,10 @@ def test_end_to_end_a_rule_glob_matching_nothing_fails(tmp_path: Path) -> None:
         1,
         [
             ".claude/rules/api.md:3: paths glob 'backend/old/**' matches no git-visible file",
-            "AGENTS.md:7: stale path: backend/old/** (the pattern matches no file). "
-            "Fix: remove the mention, or add a file that matches backend/old/**",
+            (
+                "AGENTS.md:7: stale path: backend/old/** (the pattern matches no file). "
+                "Fix: remove the mention, or add a file that matches backend/old/**"
+            ),
         ],
     ), err
 
@@ -746,8 +791,10 @@ def test_end_to_end_react_router_pages_resolve_bare_paths(
     code, out, err = run_cli(repo, env)
     assert code == 1, err
     assert out.splitlines() == [
-        "docs/a.md:9: route not found: /groups/{id}/edit (not in the analyzed backend routes). "
-        "Fix: remove the mention, or add the route"
+        (
+            "docs/a.md:9: route not found: /groups/{id}/edit (not in the analyzed backend routes). "
+            "Fix: remove the mention, or add the route"
+        )
     ]
 
 
@@ -756,7 +803,8 @@ def test_end_to_end_the_check_writes_nothing_in_the_repository(
     tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """With the TypeScript helper, the backend analysis and the command checks all running: no tracked,
-    untracked or ignored file is added, changed or removed."""
+    untracked or ignored file is added, changed or removed.
+    """
     assert typescript_toolchain.typescript_dir is not None
     repo = e2e_repo(tmp_path / "repo")
     write(repo / "frontend/package.json", '{"name": "web", "private": true, "scripts": {"build": "vite build"}}\n')
@@ -770,7 +818,7 @@ def test_end_to_end_the_check_writes_nothing_in_the_repository(
     write(repo / "notes.txt", "untracked\n")
     before = snapshot(repo)
 
-    code, out, err = run_cli(repo, {ts_bridge.TS_DIR_ENV: str(typescript_toolchain.typescript_dir)})
+    code, _out, err = run_cli(repo, {ts_bridge.TS_DIR_ENV: str(typescript_toolchain.typescript_dir)})
     assert code in (0, 1), err
     assert "frontend_definitions_unavailable" not in err
     assert snapshot(repo) == before
@@ -793,8 +841,6 @@ def test_the_command_is_listed_by_the_cli() -> None:
     args = parser.parse_args(["doc-check", "--json"])
     assert (args.command, args.json) == ("doc-check", True)
 
-
-# ── Partial configs ──────────────────────────────────────────────────────
 
 NO_SUCH_ROUTE = "\nThe other service answers `GET /api/x`.\n"
 
@@ -823,8 +869,10 @@ def test_docs_only_a_broken_link_exits_1_with_its_line(tmp_path: Path) -> None:
     assert (code, out.splitlines()) == (
         1,
         [
-            "docs/a.md:9: broken anchor: b.md#nope (no heading or id in docs/b.md). "
-            "Fix: the target's headings are: #reference, #the-part"
+            (
+                "docs/a.md:9: broken anchor: b.md#nope (no heading or id in docs/b.md). "
+                "Fix: the target's headings are: #reference, #the-part"
+            )
         ],
     )
 
@@ -836,9 +884,11 @@ def test_a_line_break_in_a_link_target_cannot_start_a_workflow_command(tmp_path:
     assert (code, out.splitlines()) == (
         1,
         [
-            "docs/a.md:9: broken link: gone\\n::error file=README.md,line=1::Injected "
-            "(docs/gone\\n::error file=README.md,line=1::Injected does not exist). "
-            "Fix: remove the mention, or restore docs/gone\\n::error file=README.md,line=1::Injected"
+            (
+                "docs/a.md:9: broken link: gone\\n::error file=README.md,line=1::Injected "
+                "(docs/gone\\n::error file=README.md,line=1::Injected does not exist). "
+                "Fix: remove the mention, or restore docs/gone\\n::error file=README.md,line=1::Injected"
+            )
         ],
     )
     assert not [line for line in (out + err).splitlines() if line.lstrip().startswith("::")]
@@ -853,7 +903,8 @@ def test_a_legacy_workflow_command_in_a_finding_is_broken_up(tmp_path: Path) -> 
     code, out, _ = check(repo, FakeAnalyzers())
     assert code == 1
     assert "##[" not in out
-    assert "##\\u005berror]x" in out and "##\\u005badd-mask]y" in out
+    assert "##\\u005berror]x" in out
+    assert "##\\u005badd-mask]y" in out
 
 
 @pytest.mark.usefixtures("_hermetic_git")
@@ -870,7 +921,8 @@ def test_the_cli_prints_no_workflow_command_from_doc_text(
     captured = capsys.readouterr()
     printed = captured.out + captured.err
     assert "##[" not in printed
-    assert "##\\u005berror]x" in captured.out and "##\\u005badd-mask]y" in captured.out
+    assert "##\\u005berror]x" in captured.out
+    assert "##\\u005badd-mask]y" in captured.out
     assert "gone\\n::error::z" in captured.out
     assert not [line for line in printed.splitlines() if line.lstrip().startswith("::")]
 
@@ -882,8 +934,10 @@ def test_control_characters_in_a_doc_name_are_printed_escaped(tmp_path: Path) ->
     assert (code, out.splitlines()) == (
         1,
         [
-            "docs/c\\u001b[31m\\n::warning::x.md:3: broken anchor: b.md#nope (no heading or id in docs/b.md). "
-            "Fix: the target's headings are: #reference, #the-part"
+            (
+                "docs/c\\u001b[31m\\n::warning::x.md:3: broken anchor: b.md#nope (no heading or id in docs/b.md). "
+                "Fix: the target's headings are: #reference, #the-part"
+            )
         ],
     )
 
@@ -909,8 +963,10 @@ def test_a_full_config_fails_on_the_same_route(repo: Path) -> None:
     assert (code, out.splitlines()) == (
         1,
         [
-            "docs/a.md:9: route not found: GET /api/x (not in the analyzed backend routes). "
-            "Fix: remove the mention, or add the route"
+            (
+                "docs/a.md:9: route not found: GET /api/x (not in the analyzed backend routes). "
+                "Fix: remove the mention, or add the route"
+            )
         ],
     )
 
@@ -978,8 +1034,11 @@ def test_without_docs_the_agent_files_found_without_a_table_decide_the_exit_code
     assert (code, out.splitlines()) == (
         1,
         [
-            ".mcp.json:1: MCP server 'docs' has a url but no type; Claude Code reads it as a stdio server and skips "
-            'it (add "type": "http")'
+            (
+                ".mcp.json:1: MCP server 'docs' has a url but no type; Claude Code reads it as a stdio server "
+                "and skips "
+                'it (add "type": "http")'
+            )
         ],
     )
 
@@ -1040,10 +1099,12 @@ def test_end_to_end_a_docs_only_checkout_needs_no_toolchain(tmp_path: Path) -> N
     git(root, "add", "-A")
     code, out, err = run_cli(root)
     assert (code, out) == (0, ""), err
-    assert "not_configured" in err and "frontend_definitions_unavailable" not in err
+    assert "not_configured" in err
+    assert "frontend_definitions_unavailable" not in err
     write(root / "docs" / "guide.md", "# Guide\n\n[gone](gone.md)\n")
     code, out, _ = run_cli(root)
-    assert code == 1 and out.startswith("docs/guide.md:3: ")
+    assert code == 1
+    assert out.startswith("docs/guide.md:3: ")
 
 
 @pytest.mark.usefixtures("_hermetic_git")
@@ -1097,9 +1158,6 @@ def test_a_missing_table_other_than_docs_is_not_taken_for_one(repo: Path, monkey
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (2, "")
     assert "internal error: NotConfigured: .stack-intel/config.toml has no [backend] table" in err
-
-
-# ── Default rules ────────────────────────────────────────────────────────
 
 
 def _add_changelog(repo: Path) -> None:

@@ -1,5 +1,6 @@
 """The scripts agent JSON files launch and the commands ``.claude/settings.json``
-allows are references of the docs check, each with a positive and a negative case."""
+allows are references of the docs check, each with a positive and a negative case.
+"""
 
 from __future__ import annotations
 
@@ -49,8 +50,6 @@ def refs(root: Path, doc: str) -> list[tuple[int, str, str, str]]:
     entry = report.docs.get(doc)
     return [(r.line, r.kind, r.text, r.status) for r in entry.references] if entry is not None else []
 
-
-# ── Script paths: extraction ─────────────────────────────────────────────
 
 PROJECT = "$CLAUDE_PROJECT_DIR"
 
@@ -164,9 +163,6 @@ def test_the_line_of_a_hook_is_the_line_of_its_command() -> None:
     assert [path.token for path in found] == [f"{PROJECT}/a.sh", f"{PROJECT}/b.sh", f"{PROJECT}/a.sh"]
 
 
-# ── Script paths: resolution ─────────────────────────────────────────────
-
-
 def test_a_hook_that_runs_a_missing_script_is_missing(tmp_path: Path) -> None:
     root = repo(
         tmp_path, {SETTINGS: hooks(f'"{PROJECT}"/.claude/hooks/gone.sh'), ".claude/hooks/fmt.sh": "#!/bin/sh\n"}
@@ -221,8 +217,10 @@ def test_the_missing_script_is_a_finding_with_a_fix(tmp_path: Path) -> None:
     code = doc_check.check(make_runtime(root, FakeAnalyzers(), code_files=[]), out, err)
     assert code == 1
     assert out.getvalue().splitlines() == [
-        f".claude/settings.json:9: stale path: {PROJECT}/.claude/hooks/gone.sh "
-        "(.claude/hooks/gone.sh does not exist). Fix: remove the mention, or restore .claude/hooks/gone.sh"
+        (
+            f".claude/settings.json:9: stale path: {PROJECT}/.claude/hooks/gone.sh "
+            "(.claude/hooks/gone.sh does not exist). Fix: remove the mention, or restore .claude/hooks/gone.sh"
+        )
     ]
 
 
@@ -271,8 +269,6 @@ def test_a_missing_script_behind_a_variable_with_a_default_is_missing(tmp_path: 
     root = repo(tmp_path, {SETTINGS: hooks('"${CLAUDE_PROJECT_DIR:-.}"/.claude/hooks/gone.sh')})
     assert refs(root, SETTINGS) == [(9, "path", "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/gone.sh", "missing")]
 
-
-# ── Script paths: what a miss proves ─────────────────────────────────────
 
 Q = f'"{PROJECT}"'
 
@@ -374,9 +370,6 @@ def test_a_script_that_exists_stays_ok_when_it_is_guarded(tmp_path: Path) -> Non
     assert [r[3] for r in refs(root, SETTINGS)] == ["ok"]
 
 
-# ── Allowed commands: extraction ─────────────────────────────────────────
-
-
 def commands(*entries: str, **kw: tuple[str, ...]) -> list[str]:
     return [command for _, command in agent_json.allowed_commands(SETTINGS, allow(*entries, **kw))]
 
@@ -437,9 +430,6 @@ def test_split_allowed(command: str, split: tuple[str, bool]) -> None:
     assert agent_json.split_allowed(command) == split
 
 
-# ── Allowed commands: resolution ─────────────────────────────────────────
-
-
 def test_an_allowed_make_target_that_does_not_exist_is_missing(tmp_path: Path) -> None:
     root = repo(tmp_path, {SETTINGS: allow("Bash(make lint-all:*)"), "Makefile": MAKEFILE})
     assert refs(root, SETTINGS) == [(4, "command", "make lint-all", "missing")]
@@ -455,8 +445,10 @@ def test_an_allowed_command_that_misses_is_a_finding_with_a_fix(tmp_path: Path) 
     out, err = io.StringIO(), io.StringIO()
     assert doc_check.check(make_runtime(root, FakeAnalyzers(), code_files=[]), out, err) == 1
     assert out.getvalue().splitlines() == [
-        ".claude/settings.json:4: command not found: make lnt (Makefile defines no target 'lnt'). "
-        "Fix: did you mean make lint?"
+        (
+            ".claude/settings.json:4: command not found: make lnt (Makefile defines no target 'lnt'). "
+            "Fix: did you mean make lint?"
+        )
     ]
 
 

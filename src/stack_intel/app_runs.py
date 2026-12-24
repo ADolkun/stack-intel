@@ -145,7 +145,8 @@ class RunRef:
     command names no app. ``anchor``: the repository directory it is resolved from ("" for the root), None
     when that cannot be told. ``installed``: the repository directory (``<project>/src``) an installed
     project gives it (see `installed_root`), None unless proven; ``not_installed``: why not, when it runs in
-    an environment that installs a project. ``unplaced``: why ``anchor`` is None, when init can say."""
+    an environment that installs a project. ``unplaced``: why ``anchor`` is None, when init can say.
+    """
 
     where: str
     file: str
@@ -185,7 +186,8 @@ class _Shell:
     bodies are skipped. A command in a function body runs where the function is called, so it has no
     directory, and a call of a function that may change directory leaves it unknown, as do ``eval`` and a
     ``source`` or ``.`` of anything but a virtualenv's ``bin/activate``. Not modelled: aliases, and a ``case``
-    pattern written over several lines."""
+    pattern written over several lines.
+    """
 
     def __init__(self, anchor: str | None, file: str, repo: Checkout | None = None, env: Env | None = None) -> None:
         self.anchor = anchor
@@ -352,7 +354,8 @@ def _operator(items: Sequence[list[str] | str], index: int) -> str | None:
 
 def _exits(items: Sequence[list[str] | str]) -> bool:
     """Whether the command that starts ``items`` ends the script: ``exit`` or ``return``, alone or in a
-    ``{ ...; }`` group."""
+    ``{ ...; }`` group.
+    """
     first = items[0] if items and isinstance(items[0], list) else []
     if first[:1] != ["{"]:
         return first[:1] in (["exit"], ["return"])
@@ -370,7 +373,8 @@ def command_refs(
 ) -> Iterator[RunRef]:
     """The apps one shell command line runs, resolved from ``anchor``. With ``repo``, a runner from a project's
     directory (``uv run``) gives a command that project's installed root; ``env`` is the environment the line
-    already runs in (a task's, an image's)."""
+    already runs in (a task's, an image's).
+    """
     yield from _Shell(anchor, file, repo, env).refs(command, where)
 
 
@@ -434,7 +438,8 @@ def segment_refs(
 
 def _fastapi_options(command: str, args: Sequence[str]) -> tuple[list[str], dict[str, str]] | None:
     """The positional arguments and the option values of ``fastapi run`` or ``fastapi dev`` (``command``);
-    None for an option it does not take, which stops it, or ``--help``."""
+    None for an option it does not take, which stops it, or ``--help``.
+    """
     positional: list[str] = []
     values: dict[str, str] = {}
     at = 0
@@ -467,7 +472,8 @@ def _fastapi_ref(command: str, args: Sequence[str], anchor: str | None, where: s
     ``app.py``, ``api.py``, ``app/main.py``, ``app/app.py``, ``app/api.py`` (``discover.py``). An
     ``--entrypoint`` beside a path or ``--app`` stops it with an error. A command init cannot read this way,
     and ``--app`` without a path, which names the attribute of the module found by that last search, run an
-    app init cannot name."""
+    app init cannot name.
+    """
     unknown = RunRef(where, file, None, "", "")
     read = _fastapi_options(command, args)
     if read is None or len(read[0]) > 1:
@@ -493,7 +499,8 @@ def _environment(
 ) -> Env | None:
     """The environment the server word ``server`` runs in after the words ``prefix``: a runner's, from the
     project at ``cwd``; else ``env`` when ``prefix`` only wraps the server (``exec``, ``python -m``) and the
-    words that start it are the environment's own."""
+    words that start it are the environment's own.
+    """
     words = list(prefix)
     while words and posixpath.basename(words[0]) in ("exec", "nohup"):
         words = words[1:]
@@ -563,7 +570,8 @@ def _keeps_directory(prefix: Sequence[str]) -> bool:
     """Whether the words before a server word only wrap it in commands known to keep the directory and import
     path it runs from: ``uv run``, ``poetry run``, ``pdm run`` and ``pipenv run`` without an option that moves
     either, ``env`` with only assignments (no ``PYTHONPATH``) and ``-i``, ``nohup``, ``exec``, ``time`` and
-    ``python -m``. Any other wrapper (``docker run``, ``env -C``, a runner's option before ``run``) is not."""
+    ``python -m``. Any other wrapper (``docker run``, ``env -C``, a runner's option before ``run``) is not.
+    """
     words = list(prefix)
     at = 0
     while at < len(words):
@@ -589,12 +597,10 @@ def _keeps_directory(prefix: Sequence[str]) -> bool:
     return True
 
 
-# ── Readers, one per file kind ───────────────────────────────────────────
-
-
 def _at(refs: Iterable[RunRef], lines: tuple[int, ...], image: Image | None = None) -> Iterator[RunRef]:
     """``refs`` read at ``lines``; run in ``image``, a reference has no directory when ``WORKDIR``'s cannot be
-    told, or when a ``.dockerignore`` may leave out the files its module resolves to, with the reason."""
+    told, or when a ``.dockerignore`` may leave out the files its module resolves to, with the reason.
+    """
     cwd = image.cwd() if image is not None else None
     for ref in refs:
         unplaced, serves = None, ""
@@ -623,7 +629,8 @@ def _fastapi_default(checkout: Checkout, anchor: str) -> tuple[str, list[str]] |
     the repository files that decide it, as fastapi-cli finds it: the ``[tool.fastapi] entrypoint`` of
     ``pyproject.toml`` there, with that file and the entrypoint's module files; else the first of its
     default files git lists (``discover.py`` ``get_default_path``; leaving it out moves discovery to the
-    next) and the ``__init__.py`` files it climbs from there to name the module. None when neither."""
+    next) and the ``__init__.py`` files it climbs from there to name the module. None when neither.
+    """
     files = checkout.files
     config = checkout.pyproject(anchor)
     entry = _table(_table(config, "tool"), "fastapi").get("entrypoint") if isinstance(config, dict) else None
@@ -775,7 +782,8 @@ def _compose(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
 
 def _merged_compose(repo: Checkout, rel: str) -> bool:
     """Whether compose may merge ``rel`` with another file: another compose file beside it (an override,
-    which compose reads unasked, or one a ``-f`` names), or a ``COMPOSE_FILE`` in the ``.env`` beside it."""
+    which compose reads unasked, or one a ``-f`` names), or a ``COMPOSE_FILE`` in the ``.env`` beside it.
+    """
     here = posixpath.dirname(rel)
     if any(
         other != rel and posixpath.dirname(other) == here and _COMPOSE.fullmatch(posixpath.basename(other).lower())
@@ -788,11 +796,14 @@ def _merged_compose(repo: Checkout, rel: str) -> bool:
 
 def _moves_service(service: dict[str, object]) -> bool:
     """Whether a compose service may change what its image's command imports: a ``working_dir``,
-    ``volumes``, an ``env_file``, or an ``environment`` that sets ``PATH`` or ``PYTHONPATH``."""
+    ``volumes``, an ``env_file``, or an ``environment`` that sets ``PATH`` or ``PYTHONPATH``.
+    """
     if any(key in service for key in ("working_dir", "volumes", "env_file")):
         return True
     environment = service.get("environment")
-    keys = environment if isinstance(environment, dict) else environment if isinstance(environment, list) else []
+    keys: dict[object, object] | list[object] = (
+        environment if isinstance(environment, dict) else environment if isinstance(environment, list) else []
+    )
     return any(str(key).partition("=")[0] in ("PATH", "PYTHONPATH") for key in keys)
 
 
@@ -875,7 +886,8 @@ class _Task(NamedTuple):
     """A task's name, its command (a line, or argv words) and how it runs it: ``argv`` without a shell,
     ``shell`` by a POSIX shell from the ``pyproject.toml`` directory, ``hatch`` by a shell from wherever hatch
     was called. ``anchored``: nothing the task or a task calling it sets moves its directory or import path.
-    ``not_installed``: why the environment it runs in may not install the project, None when it does."""
+    ``not_installed``: why the environment it runs in may not install the project, None when it does.
+    """
 
     where: str
     command: str | list[str]
@@ -887,7 +899,8 @@ class _Task(NamedTuple):
 
 def _task_env(repo: Checkout, project: str, task: _Task) -> Env:
     """The environment a task of the project at ``project`` runs in: the project's, which its tool installs
-    the project into."""
+    the project into.
+    """
     why = task.not_installed or (None if task.anchored else "the task sets its directory or environment")
     root, project_why = installed_root(repo, project) if why is None else (None, why)
     return Env(root, project_why, project)
@@ -932,7 +945,8 @@ def _strings(value: object) -> Iterator[str]:
 def _inherited(tasks: dict[str, object], options: Sequence[str], *, hooks: bool = False) -> set[str]:
     """The tasks that set one of ``options``, and every task one of those calls by name, directly or through
     another: each runs with the options of the task that called it. With ``hooks``, a task's ``pre_`` and
-    ``post_`` tasks run with its options too (pdm)."""
+    ``post_`` tasks run with its options too (pdm).
+    """
     moved = {name for name, task in tasks.items() if isinstance(task, dict) and any(key in task for key in options)}
     pending = list(moved)
     while pending:
@@ -950,7 +964,8 @@ def _inherited(tasks: dict[str, object], options: Sequence[str], *, hooks: bool 
 def _poe_tasks(tool: dict[str, object], repo: Checkout, rel: str) -> Iterator[_Task]:
     """``[tool.poe.tasks]``: a string (a ``cmd`` task, unless ``default_task_type`` says otherwise), a ``cmd``
     and a ``shell`` task whose interpreter is a POSIX shell. Script, expression, reference and orchestration
-    tasks run no command line."""
+    tasks run no command line.
+    """
     poe = _table(tool, "poe")
     tasks = _table(poe, "tasks")
     moved_all = any(key in poe for key in ("env", "envfile")) or _poe_included(repo, rel)
@@ -978,7 +993,8 @@ def _poe_tasks(tool: dict[str, object], repo: Checkout, rel: str) -> Iterator[_T
 
 def _poe_executor(executor: object) -> str | None:
     """Why a poe executor may run a task outside the project's environment: one of another type than
-    ``auto``, ``uv`` or ``poetry`` (``simple`` takes whatever Python is on ``PATH``), or one with options."""
+    ``auto``, ``uv`` or ``poetry`` (``simple`` takes whatever Python is on ``PATH``), or one with options.
+    """
     kind = executor.get("type") if isinstance(executor, dict) else executor
     options = set(executor) - {"type"} if isinstance(executor, dict) else set()
     if kind in (None, "auto", "uv", "poetry") and not options:
@@ -988,7 +1004,8 @@ def _poe_executor(executor: object) -> str | None:
 
 def _poe_included(repo: Checkout, rel: str) -> bool:
     """Whether another poe config includes this one without a ``cwd`` naming its directory: its tasks then
-    run from the including project's directory, or one init cannot tell."""
+    run from the including project's directory, or one init cannot tell.
+    """
     here = posixpath.dirname(rel)
     for other in sorted(repo.files):
         if other == rel or posixpath.basename(other) not in ("pyproject.toml", "poe_tasks.toml"):
@@ -1030,7 +1047,8 @@ def _posix(interpreter: object) -> bool:
 def _pdm_scripts(tool: dict[str, object]) -> Iterator[_Task]:
     """``[tool.pdm.scripts]``: a string or a ``cmd`` (a string or argv) run without a shell, and a ``shell``
     script, each from the project root. ``call`` and ``composite`` scripts run no command line of their own,
-    and a composite passes its options to the scripts it calls; ``_`` holds options every script shares."""
+    and a composite passes its options to the scripts it calls; ``_`` holds options every script shares.
+    """
     scripts = _table(_table(tool, "pdm"), "scripts")
     moved_all = any(key in _table(scripts, "_") for key in _PDM_OPTIONS)
     moved = _inherited(scripts, _PDM_OPTIONS, hooks=True)
@@ -1057,7 +1075,8 @@ def _hatch_scripts(tool: dict[str, object], repo: Checkout, rel: str) -> Iterato
     shell from the directory hatch is called in (a leading ``-`` only ignores its exit code). A script is
     anchored only when no environment that inherits it, through ``template`` (``default`` unless set or
     ``detached``), has ``env-vars`` or ``overrides`` along its chain, and no ``hatch.toml`` beside it can add
-    them."""
+    them.
+    """
     envs = _table(_table(tool, "hatch"), "envs")
     hatch_toml = repo_join(posixpath.dirname(rel), "hatch.toml") in repo.files
     for env, settings in envs.items():
@@ -1073,7 +1092,8 @@ def _hatch_scripts(tool: dict[str, object], repo: Checkout, rel: str) -> Iterato
 
 def _hatch_chain(envs: dict[str, object], env: str) -> list[str]:
     """``env`` and the environments it inherits from through ``template`` (``default`` unless set or
-    ``detached``)."""
+    ``detached``).
+    """
     found = [env]
     while True:
         settings = _table(envs, found[-1])
@@ -1085,7 +1105,8 @@ def _hatch_chain(envs: dict[str, object], env: str) -> list[str]:
 
 def _hatch_sets_env(envs: dict[str, object], env: str) -> bool:
     """Whether an environment that inherits ``env`` (or ``env`` itself), along its ``template`` chain, has
-    ``env-vars`` or ``overrides``, which may set ``PYTHONPATH`` or move the directory."""
+    ``env-vars`` or ``overrides``, which may set ``PYTHONPATH`` or move the directory.
+    """
     for other in {*envs, "default"}:
         chain = _hatch_chain(envs, other)
         if env in chain and any(key in _table(envs, name) for name in chain for key in ("env-vars", "overrides")):
@@ -1096,7 +1117,8 @@ def _hatch_sets_env(envs: dict[str, object], env: str) -> bool:
 def _hatch_skip(envs: dict[str, object], env: str) -> str | None:
     """Why the hatch environment ``env`` may not install the project: it is ``detached`` (which implies
     ``skip-install``), or it or one it inherits from sets ``skip-install`` or a ``type`` other than
-    ``virtual``."""
+    ``virtual``.
+    """
     for name in _hatch_chain(envs, env):
         settings = _table(envs, name)
         if settings.get("detached") or settings.get("skip-install") or settings.get("type", "virtual") != "virtual":
@@ -1107,7 +1129,8 @@ def _hatch_skip(envs: dict[str, object], env: str) -> str | None:
 def _hatch_run_env(checkout: Checkout, project: str, env: str) -> str | None:
     """Why ``hatch run`` in the environment ``env`` of the project at ``project`` may not import the
     installed project from its own directory: the checks of `_hatch_scripts`, read from its
-    ``pyproject.toml``."""
+    ``pyproject.toml``.
+    """
     if (posixpath.join(project, "hatch.toml") if project else "hatch.toml") in checkout.files:
         return "a hatch.toml beside it may set the environment"
     data = checkout.pyproject(project)
@@ -1122,7 +1145,8 @@ def _hatch_run_env(checkout: Checkout, project: str, env: str) -> str | None:
 def _python(text: str, repo: Checkout, rel: str) -> Iterator[RunRef]:
     """``uvicorn.run(...)``, ``uvicorn.Config(...)`` and hypercorn ``serve(...)`` calls: given
     ``"module:attribute"``, a name imported from an absolute module (taken as that module's attribute), another
-    name (``object``, a name of this file), or anything else (an empty spec)."""
+    name (``object``, a name of this file), or anything else (an empty spec).
+    """
     if "uvicorn" not in text and "hypercorn" not in text:
         return
     anchor = posixpath.dirname(rel)
@@ -1167,12 +1191,10 @@ def _runs_app(func: ast.expr, serves: set[str]) -> bool:
     )
 
 
-# ── The line scan ────────────────────────────────────────────────────────
-
-
 class _Unit(NamedTuple):
     """A line, or what is read as one: a folded YAML scalar, a JSON or TOML string. ``command``: the value of
-    a command key, where a server named alone runs."""
+    a command key, where a server named alone runs.
+    """
 
     text: str
     lines: tuple[int, ...]
@@ -1184,7 +1206,8 @@ type _Units = list[_Unit]
 
 def _region(units: _Units, index: int, start: int) -> tuple[str, tuple[int, ...]]:
     """The text a match at ``units[index][start:]`` runs: through the closing bracket of an argv list, or the
-    line with its backslash continuations."""
+    line with its backslash continuations.
+    """
     line = units[index][0]
     text, numbers = line[start:], list(units[index][1])
     closing = "]" if "[" in line[:start] else ")" if "(" in line[:start] else None
@@ -1215,7 +1238,8 @@ def _under_command_key(units: _Units, index: int, indent: str) -> bool:
 
 def _continued(units: _Units, index: int) -> _Units:
     """``units`` from ``index`` on, with the unit there joined to the lines its trailing backslashes continue
-    onto."""
+    onto.
+    """
     text, numbers, at = units[index].text, list(units[index].lines), index
     while text.rstrip().endswith("\\") and at + 1 < len(units):
         at += 1
@@ -1233,7 +1257,9 @@ def _alone(unit: _Unit) -> bool:
 
 
 def _yaml_items(units: _Units, index: int, indent: str) -> tuple[str, tuple[int, ...], int]:
-    words, numbers, count = [], [], 0
+    words: list[str] = []
+    numbers: list[int] = []
+    count = 0
     while index < len(units) and (item := _YAML_ITEM.match(units[index][0])) and item[1] == indent:
         words.append(item[2])
         numbers.extend(units[index][1])
@@ -1289,7 +1315,8 @@ def _yaml_units(text: str) -> _Units:
         index += 1
         if folded is None:
             continue
-        words, numbers = [], []
+        words: list[str] = []
+        numbers: list[int] = []
         while index < len(lines) and (
             not lines[index].strip() or len(lines[index]) - len(lines[index].lstrip()) > len(folded[1])
         ):
@@ -1303,7 +1330,8 @@ def _yaml_units(text: str) -> _Units:
 
 def _value_units(data: object, text: str, key: str = "") -> Iterator[_Unit]:
     """The strings of parsed JSON or TOML not held by a prose key, each with the lines that hold it. A
-    command key's value is read with the ``args`` beside it (a PM2 app)."""
+    command key's value is read with the ``args`` beside it (a PM2 app).
+    """
     if key.lower() in _PROSE_KEYS:
         return
     if isinstance(data, dict):
@@ -1347,7 +1375,8 @@ def _units(text: str, rel: str) -> _Units:
 
 def _mentions(text: str, rel: str) -> Iterator[RunRef]:
     """Every server command a line of ``text`` holds, read with no knowledge of the file's format beyond
-    folded YAML scalars, a container's ``args:``, command keys, and the prose keys of JSON and TOML."""
+    folded YAML scalars, a container's ``args:``, command keys, and the prose keys of JSON and TOML.
+    """
     units = _units(text, rel)
     yaml_file = rel.lower().endswith((".yaml", ".yml"))
     skip_until = 0
@@ -1432,7 +1461,8 @@ def run_refs(
     """Every reference in the git-visible ``files`` of the repository at ``root``: what each run source runs,
     and each server command the line scan finds that no parsed reference covers. ``submodules`` are not
     scanned; ``uninitialized`` ones are directories an image may copy without init seeing their files;
-    ``links`` are the files git tracks as symbolic links."""
+    ``links`` are the files git tracks as symbolic links.
+    """
     repo = Checkout(root, files, uninitialized, links)
     skipped = tuple(f"{path}/" for path in submodules)
     found: list[RunRef] = []

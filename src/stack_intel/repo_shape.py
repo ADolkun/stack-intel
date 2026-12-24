@@ -50,9 +50,11 @@ type Finding[T] = Proven[T] | LeftOut[T] | Absent
 @dataclass(frozen=True)
 class Row[T]:
     """One table, or one part of one. ``detail``: what was found, a line per part, shown with ``--verbose``.
-    ``lines``: the evidence shown under the row, ``blocks`` the evidence that has TOML or a command in it. ``notes``: facts shown under Worth a look. ``place(config, value)``:
+    ``lines``: the evidence shown under the row, ``blocks`` the evidence that has TOML or a command in it. ``notes``:
+    facts shown under Worth a look. ``place(config, value)``:
     ``config`` with ``value`` in it. ``source``: what proves a proven value, in a few words, shown beside it where
-    ``detail``, which says it in full, is not shown."""
+    ``detail``, which says it in full, is not shown.
+    """
 
     label: str
     finding: Finding[T]
@@ -67,7 +69,8 @@ class Row[T]:
 @dataclass(frozen=True)
 class Survey:
     """What a detector reads: the repository, its git-visible files, the rows the detectors before it found,
-    and the config the repository already has, if any."""
+    and the config the repository already has, if any.
+    """
 
     root: Path
     files: RepoFiles
@@ -83,15 +86,14 @@ def empty_config(path: Path, display: str = CONFIG_REL) -> Config:
     return Config(path, None, None, SymbolsConfig(), None, None, display)
 
 
-# ── [docs] ───────────────────────────────────────────────────────────────
-
 _DOCS_DIR = "docs"
 _ADD_BY_HAND = "Add its pages to [docs] scope by hand."
 
 
 def _site_roots(survey: Survey, paths: Sequence[str]) -> tuple[list[str], list[tuple[str, Item]]]:
     """The source roots of the docs sites outside ``docs/`` that hold Markdown, and a note for each site
-    whose source root cannot be read, with the directory of the site's files it is about."""
+    whose source root cannot be read, with the directory of the site's files it is about.
+    """
     roots: list[str] = []
     notes: list[tuple[str, Item]] = []
     for rel in doc_sites.site_config_files(paths):
@@ -132,7 +134,8 @@ def _readmes(paths: Iterable[str]) -> list[str]:
 
 def _other_markdown(survey: Survey, scope: Sequence[str]) -> list[str]:
     """The top-level directories and root files, not hidden, with Markdown that neither the scope nor the
-    agents' own loading takes in."""
+    agents' own loading takes in.
+    """
     agents = survey.existing.agents if survey.existing is not None and survey.existing.agents else AgentsConfig()
     loaded = set(agent_files.instruction_scope(survey.root, survey.files, agents))
     found = set()
@@ -206,7 +209,8 @@ TABLES: tuple[tuple[str, Callable[[Config], str | None]], ...] = (
 
 def detect(root: Path, files: RepoFiles, existing: Config | None = None) -> tuple[Row[Any], ...]:
     """Every detector's rows, in order, over ``files``, the git-visible files of ``root``, beside the
-    ``existing`` config."""
+    ``existing`` config.
+    """
     return tuple(row for stage in detect_stages(root, files, existing) for row in stage)
 
 
@@ -214,7 +218,8 @@ def detect_stages(
     root: Path, files: RepoFiles, existing: Config | None = None, done: Sequence[tuple[Row[Any], ...]] = ()
 ) -> tuple[tuple[Row[Any], ...], ...]:
     """The rows of each detector, one tuple per detector in order. ``done``: the rows of the first detectors,
-    which are not run again; the rest read them, so a candidate picked there as ``Proven`` reaches them."""
+    which are not run again; the rest read them, so a candidate picked there as ``Proven`` reaches them.
+    """
     stages = list(done)
     with one_listing():
         for detector in DETECTORS[len(stages) :]:

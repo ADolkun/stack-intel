@@ -1,5 +1,6 @@
 """The commands named after the tools answer exactly as the tools do: the
-same reply on stdout for the same arguments, and exit 2 for an error body."""
+same reply on stdout for the same arguments, and exit 2 for an error body.
+"""
 
 from __future__ import annotations
 
@@ -216,7 +217,7 @@ def test_a_commands_flags_are_its_tools_parameters(command: str) -> None:
     parser = argparse.ArgumentParser(prog=f"stack-intel {command}")
     tool_commands.add_arguments(parser)
     flags = {action.dest.removeprefix("tool."): action.option_strings for action in parser._actions[1:]}
-    expected = {
+    expected: dict[str, list[str]] = {
         name: []
         if parameter.default is inspect.Parameter.empty
         else ["--json"]

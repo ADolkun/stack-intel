@@ -1,5 +1,6 @@
 """Skills at ``<root>/<dir>/SKILL.md``: Claude Code's load rules for
-``.claude/skills``, the Agent Skills rules for the other roots, and ``strict``."""
+``.claude/skills``, the Agent Skills rules for the other roots, and ``strict``.
+"""
 
 from __future__ import annotations
 
@@ -28,9 +29,6 @@ def lines(root: Path, agents: AgentsConfig = DEFAULT) -> list[str]:
     return [f"{f.file}:{f.line}: {f.message}" for f in report.findings]
 
 
-# ── .claude/skills ───────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("rel", "text", "expected"),
     [
@@ -52,32 +50,42 @@ def lines(root: Path, agents: AgentsConfig = DEFAULT) -> list[str]:
         (
             ".claude/skills/deploy/SKILL.md",
             skill("anthropic-skills:pdf"),
-            ".claude/skills/deploy/SKILL.md:2: skill name 'anthropic-skills:pdf' is reserved; "
-            "Claude Code does not load it",
+            (
+                ".claude/skills/deploy/SKILL.md:2: skill name 'anthropic-skills:pdf' is reserved; "
+                "Claude Code does not load it"
+            ),
         ),
         (
             ".claude/skills/anthropic-skills/SKILL.md",
             "# No frontmatter, so the directory is the name\n",
-            ".claude/skills/anthropic-skills/SKILL.md:1: skill name 'anthropic-skills' is reserved; "
-            "Claude Code does not load it",
+            (
+                ".claude/skills/anthropic-skills/SKILL.md:1: skill name 'anthropic-skills' is reserved; "
+                "Claude Code does not load it"
+            ),
         ),
         (
             ".claude/skills/deploy/SKILL.md",
             skill("'de<ploy'"),
-            ".claude/skills/deploy/SKILL.md:2: skill name 'de<ploy' has a '<', control, zero-width, bidi or "
-            "private-use character; Claude Code does not load it",
+            (
+                ".claude/skills/deploy/SKILL.md:2: skill name 'de<ploy' has a '<', control, zero-width, bidi or "
+                "private-use character; Claude Code does not load it"
+            ),
         ),
         (
             ".claude/skills/deploy/SKILL.md",
             skill('"de\\u200bploy"'),
-            ".claude/skills/deploy/SKILL.md:2: skill name 'de\\u200bploy' has a '<', control, zero-width, bidi or "
-            "private-use character; Claude Code does not load it",
+            (
+                ".claude/skills/deploy/SKILL.md:2: skill name 'de\\u200bploy' has a '<', control, zero-width, bidi or "
+                "private-use character; Claude Code does not load it"
+            ),
         ),
         (
             ".claude/skills/deploy/SKILL.md",
             BROKEN,
-            ".claude/skills/deploy/SKILL.md:5: invalid YAML frontmatter: expected alphabetic or numeric character, "
-            "but found '*'; Claude Code loads the skill without it",
+            (
+                ".claude/skills/deploy/SKILL.md:5: invalid YAML frontmatter: expected alphabetic or numeric character, "
+                "but found '*'; Claude Code loads the skill without it"
+            ),
         ),
     ],
     ids=[
@@ -128,9 +136,6 @@ def test_a_claude_only_skill_is_not_held_to_the_agent_skills_rules(tmp_path: Pat
     assert lines(tmp_path) == []
 
 
-# ── Agent Skills roots ───────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("root", "agents"),
     [("skills", AgentsConfig(skill_dirs=("skills",))), (".agents/skills", STRICT), (".github/skills", STRICT)],
@@ -177,8 +182,10 @@ def test_a_claude_only_skill_is_not_held_to_the_agent_skills_rules(tmp_path: Pat
         ),
         (
             "# Deploy\n",
-            "SKILL.md:1: missing YAML frontmatter: an Agent Skills SKILL.md opens with a --- line, "
-            "then name and description",
+            (
+                "SKILL.md:1: missing YAML frontmatter: an Agent Skills SKILL.md opens with a --- line, "
+                "then name and description"
+            ),
         ),
     ],
     ids=[
@@ -216,8 +223,10 @@ def test_the_agent_skills_rules_are_not_default_findings_for_the_conventional_ro
 def test_frontmatter_that_does_not_parse_is_reported_for_a_configured_root(tmp_path: Path) -> None:
     write(tmp_path / "skills/deploy/SKILL.md", BROKEN)
     assert lines(tmp_path, AgentsConfig(skill_dirs=("skills",))) == [
-        "skills/deploy/SKILL.md:5: invalid YAML frontmatter: expected alphabetic or numeric character, "
-        "but found '*'; the Agent Skills reader cannot read its name and description"
+        (
+            "skills/deploy/SKILL.md:5: invalid YAML frontmatter: expected alphabetic or numeric character, "
+            "but found '*'; the Agent Skills reader cannot read its name and description"
+        )
     ]
 
 
@@ -266,9 +275,6 @@ def test_one_name_in_two_roots_is_not_reported(tmp_path: Path) -> None:
     assert lines(tmp_path, STRICT) == []
 
 
-# ── strict ───────────────────────────────────────────────────────────────
-
-
 def test_strict_holds_claude_skills_to_the_agent_skills_rules(tmp_path: Path) -> None:
     write(tmp_path / ".claude/skills/deploy/SKILL.md", skill("release"))
     assert lines(tmp_path, STRICT) == [
@@ -301,6 +307,8 @@ def test_an_unquoted_glob_in_a_skills_paths_is_reported_only_under_strict(tmp_pa
     write(tmp_path / ".claude/skills/deploy/SKILL.md", "---\nname: deploy\ndescription: x\npaths: **/*.py\n---\n")
     assert lines(tmp_path) == []
     assert lines(tmp_path, STRICT) == [
-        ".claude/skills/deploy/SKILL.md:4: invalid YAML frontmatter: expected alphabetic or numeric character, "
-        "but found '*'; Claude Code recovers by quoting the value"
+        (
+            ".claude/skills/deploy/SKILL.md:4: invalid YAML frontmatter: expected alphabetic or numeric character, "
+            "but found '*'; Claude Code recovers by quoting the value"
+        )
     ]

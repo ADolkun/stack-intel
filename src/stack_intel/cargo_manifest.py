@@ -37,7 +37,8 @@ _CHANNEL_RE = re.compile(r"[\w.+-]+")
 class Targets:
     """A package's declared ``[[bin]]`` or ``[[example]]`` entries: their
     names, the paths they set, whether one has no name, and the
-    ``autobins``/``autoexamples`` value (None when unset)."""
+    ``autobins``/``autoexamples`` value (None when unset).
+    """
 
     names: frozenset[str] = frozenset()
     paths: frozenset[str] = frozenset()
@@ -48,7 +49,8 @@ class Targets:
 @dataclass(frozen=True)
 class WorkspaceTable:
     """``[workspace]``. ``dependencies``: the ``[workspace.dependencies]`` with a
-    ``path`` (name → path), which a member takes with ``workspace = true``."""
+    ``path`` (name → path), which a member takes with ``workspace = true``.
+    """
 
     members: tuple[str, ...]
     exclude: tuple[str, ...]
@@ -62,7 +64,8 @@ class Manifest:
     """One ``Cargo.toml``. ``edition`` is None when the manifest inherits it or
     sets none (cargo's 2015). ``workspace_path`` is ``package.workspace``.
     ``inherited_dependencies``: the dependencies it takes from the workspace
-    (``workspace = true``)."""
+    (``workspace = true``).
+    """
 
     name: str | None
     edition: str | None
@@ -133,15 +136,15 @@ def cargo_file_from_bytes(rel: str, data: bytes) -> CargoFile | Unreadable:
     return _config(parsed)
 
 
-def _strings(value: Any) -> tuple[str, ...]:
+def _strings(value: object) -> tuple[str, ...]:
     return tuple(item for item in value if isinstance(item, str)) if isinstance(value, list) else ()
 
 
-def _string(value: Any) -> str | None:
+def _string(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _targets(entries: Any, auto: Any) -> Targets:
+def _targets(entries: object, auto: object) -> Targets:
     declared = [entry for entry in entries if isinstance(entry, dict)] if isinstance(entries, list) else []
     return Targets(
         frozenset(name for entry in declared if isinstance(name := entry.get("name"), str)),
@@ -215,14 +218,12 @@ def _config(parsed: Mapping[str, Any]) -> CargoConfig:
     return CargoConfig(MappingProxyType(aliases))
 
 
-# ── A repository's Cargo files together ─────────────────────────────────
-
-
 @dataclass(frozen=True)
 class Package:
     """A package and its targets. ``sure_*``: names cargo certainly gives a
     target; ``possible_*``: every name it may give one, None when any name may
-    be one (a target declared without a name)."""
+    be one (a target declared without a name).
+    """
 
     directory: str
     manifest: str
@@ -236,7 +237,8 @@ class Package:
 @dataclass(frozen=True)
 class Workspace:
     """The workspace a manifest belongs to: its root's directory, its member
-    directories and the ``default-members`` (cargo's own default when unset)."""
+    directories and the ``default-members`` (cargo's own default when unset).
+    """
 
     root: str
     members: tuple[str, ...]
@@ -256,7 +258,8 @@ class CargoProject:
     depends on something this reading cannot settle: a member in a submodule
     that is not checked out (``unseen``), or a listed file that ``is_link``
     says is a symbolic link, where cargo may find a directory the listing does
-    not show."""
+    not show.
+    """
 
     def __init__(
         self,
@@ -435,7 +438,8 @@ class CargoProject:
         """The member directories of the workspace rooted at ``root``: the
         ``members`` entries expanded over the tracked manifests, minus
         ``exclude``, plus the path dependencies inside the workspace, and the
-        root itself when it is a package."""
+        root itself when it is a package.
+        """
         if root in self._members:
             return self._members[root]
         found = self._expand_members(root, table)
@@ -510,7 +514,8 @@ class CargoProject:
     def default_run(self, cwd: str) -> list[Package] | str | None:
         """The packages ``cargo run --bin`` searches from ``cwd``: the package
         there, else (at the workspace root) the default members. None when
-        cargo finds no manifest."""
+        cargo finds no manifest.
+        """
         directory = self.manifest_dir(cwd)
         if directory is None:
             return None
@@ -567,7 +572,8 @@ class CargoProject:
     def pins(self) -> list[dict[str, str]]:
         """The Rust versions the repository pins: each directory's toolchain
         file (the legacy ``rust-toolchain`` wins over ``rust-toolchain.toml``)
-        and each manifest's ``rust-version``."""
+        and each manifest's ``rust-version``.
+        """
         out: list[dict[str, str]] = []
         for rel in sorted(self.toolchains.values()):
             found = self._read(rel)
@@ -608,7 +614,8 @@ class CargoProject:
 
 class _Listing:
     """The repository's files indexed for target discovery: each directory's
-    file names, and the parents of every file."""
+    file names, and the parents of every file.
+    """
 
     def __init__(self, files: Collection[str], unseen: Collection[str], is_link: Callable[[str], bool]) -> None:
         self.files = files
@@ -638,7 +645,8 @@ class _Listing:
 
     def matching(self, pattern: str) -> list[str]:
         """The directories, and links, whose path ``pattern`` (``*`` and ``?``
-        per segment) matches; cargo skips the other files."""
+        per segment) matches; cargo skips the other files.
+        """
         parent = posixpath.dirname(pattern)
         if any(ch in parent for ch in "*?"):
             found = {d for d in self.dirs if _glob_matches(pattern, d)}
@@ -654,7 +662,8 @@ class _Listing:
         in ``folder``: ``folder/x.rs`` and ``folder/x/main.rs``. A link there
         may be a target directory, and is named for it. None when the folder
         may hold what the listing does not show: it, or a directory above it,
-        is a link, or a submodule not checked out."""
+        is a link, or a submodule not checked out.
+        """
         path = posixpath.join(package, folder)
         if self.link_at(path) is not None or self.unseen_at(path) is not None:
             return None
@@ -680,7 +689,8 @@ def _target_names(
     may give one. Discovery is certain only when ``auto`` is on, or unset in an
     edition after 2015 or without declared targets (2015 turns it off once any
     is declared); a discovered file a declared target claims by path is that
-    target. ``discovered`` None: the folder may hold any target."""
+    target. ``discovered`` None: the folder may hold any target.
+    """
     if discovered is None:
         return frozenset(declared.names), None
     possible = None if declared.unnamed else frozenset({*declared.names, *discovered.values()})

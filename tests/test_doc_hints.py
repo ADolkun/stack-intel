@@ -1,5 +1,6 @@
 """The removal hints of the doc report (``doc_fixes.FixBuilder.apply``): a report without them holds the
-same references, and only the full check searches for them."""
+same references, and only the full check searches for them.
+"""
 
 from __future__ import annotations
 

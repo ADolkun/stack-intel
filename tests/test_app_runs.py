@@ -1,5 +1,6 @@
 """Run references: where a shell command line runs its app, and the task runners a ``pyproject.toml``
-declares."""
+declares.
+"""
 
 from __future__ import annotations
 
@@ -300,28 +301,38 @@ HATCH = {
     "ignored-exit": (f'[tool.hatch.envs.dev.extra-scripts]\nserve = ["- cd {{root}} && {UVICORN}"]\n', "backend"),
     "cd-absolute": (f'[tool.hatch.envs.default.scripts]\ndev = "cd /srv && {UVICORN}"\n', None),
     "env-vars": (
-        f'[tool.hatch.envs.dev.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev.scripts]\n'
-        f'serve = "cd {{root}} && {UVICORN}"\n',
+        (
+            f'[tool.hatch.envs.dev.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev.scripts]\n'
+            f'serve = "cd {{root}} && {UVICORN}"\n'
+        ),
         None,
     ),
     "env-vars-of-the-template": (
-        f'[tool.hatch.envs.default.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev.scripts]\n'
-        f'serve = "cd {{root}} && {UVICORN}"\n',
+        (
+            f'[tool.hatch.envs.default.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev.scripts]\n'
+            f'serve = "cd {{root}} && {UVICORN}"\n'
+        ),
         None,
     ),
     "env-vars-of-an-env-inheriting-it": (
-        f'[tool.hatch.envs.default.scripts]\nserve = "cd {{root}} && {UVICORN}"\n\n'
-        '[tool.hatch.envs.prod]\nenv-vars = { PYTHONPATH = "src" }\n',
+        (
+            f'[tool.hatch.envs.default.scripts]\nserve = "cd {{root}} && {UVICORN}"\n\n'
+            '[tool.hatch.envs.prod]\nenv-vars = { PYTHONPATH = "src" }\n'
+        ),
         None,
     ),
     "overrides": (
-        f'[tool.hatch.envs.dev]\noverrides = {{ env.CI.env-vars = "PYTHONPATH=src" }}\n\n'
-        f'[tool.hatch.envs.dev.scripts]\nserve = "cd {{root}} && {UVICORN}"\n',
+        (
+            f'[tool.hatch.envs.dev]\noverrides = {{ env.CI.env-vars = "PYTHONPATH=src" }}\n\n'
+            f'[tool.hatch.envs.dev.scripts]\nserve = "cd {{root}} && {UVICORN}"\n'
+        ),
         None,
     ),
     "detached-from-the-default-env-vars": (
-        f'[tool.hatch.envs.default.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev]\ndetached = true\n\n'
-        f'[tool.hatch.envs.dev.scripts]\nserve = "cd {{root}} && {UVICORN}"\n',
+        (
+            f'[tool.hatch.envs.default.env-vars]\nPYTHONPATH = "src"\n\n[tool.hatch.envs.dev]\ndetached = true\n\n'
+            f'[tool.hatch.envs.dev.scripts]\nserve = "cd {{root}} && {UVICORN}"\n'
+        ),
         "backend",
     ),
 }
@@ -347,7 +358,9 @@ SKIPPED = {
     "poe-script": '[tool.poe.tasks]\ndev.script = "svc.main:serve"\n',
     "poe-sequence": f'[tool.poe.tasks]\ndev = ["build", "serve"]\nserve.sequence = [{{ cmd = "{UVICORN}" }}]\n',
     "poe-ref": f'[tool.poe.tasks]\ndev.ref = "serve --port 9000"\n_x = {{ expr = "\'{UVICORN}\'" }}\n',
-    "poe-python-shell": f'[tool.poe.tasks.dev]\nshell = "import os; os.system(\'{UVICORN}\')"\ninterpreter = "python"\n',
+    "poe-python-shell": (
+        f'[tool.poe.tasks.dev]\nshell = "import os; os.system(\'{UVICORN}\')"\ninterpreter = "python"\n'
+    ),
     "poe-default-script": f'[tool.poe]\ndefault_task_type = "script"\n\n[tool.poe.tasks]\ndev = "{APP}"\n',
     "pdm-call": '[tool.pdm.scripts]\ndev = { call = "svc.main:serve" }\n',
     "pdm-composite": f'[tool.pdm.scripts]\ndev = {{ composite = ["{UVICORN}"] }}\n',
@@ -363,7 +376,10 @@ def test_a_task_that_runs_no_command_line_is_no_evidence(tmp_path: Path, pyproje
     assert refs_of(tmp_path, {"backend/pyproject.toml": pyproject}) == []
 
 
-PROJECT = '[build-system]\nrequires = ["uv_build"]\nbuild-backend = "uv_build"\n\n[project]\nname = "svc"\nversion = "0.1.0"\n'
+PROJECT = (
+    '[build-system]\nrequires = ["uv_build"]\nbuild-backend = "uv_build"\n\n[project]\nname = "svc"\n'
+    'version = "0.1.0"\n'
+)
 SRC_PROJECT = {"backend/pyproject.toml": PROJECT, "backend/src/svc/__init__.py": "", "backend/src/svc/main.py": ""}
 
 
@@ -403,7 +419,8 @@ def test_a_runner_from_a_project_directory_gives_its_installed_root(
 ) -> None:
     (ref,) = refs_of(tmp_path, {**SRC_PROJECT, "Makefile": f"api:\n\t{command}\n"})
     assert (ref.installed, ref.anchor) == (installed, anchor)
-    assert (ref.not_installed is None) == (why is None) and (why is None or why in (ref.not_installed or ""))
+    assert (ref.not_installed is None) == (why is None)
+    assert why is None or why in (ref.not_installed or "")
 
 
 @pytest.mark.parametrize(
@@ -446,7 +463,7 @@ IMAGE_FILES = {"svc/__init__.py": "", "svc/main.py": "", "pyproject.toml": "", "
 SERVE = f'CMD ["uvicorn", "{APP}"]\n'
 # The image's WORKDIR is /app unless the case sets another; the repository's lib/shared is a submodule that is not
 # checked out.
-WORKDIR_HOLDS = {
+WORKDIR_HOLDS: dict[str, tuple[str, dict[str, str | None], str | None]] = {
     "lock-glob": ("COPY pyproject.toml uv.lock* ./\nCOPY svc/ svc/\n", {}, ""),
     "lock-glob-no-lock": ("COPY pyproject.toml uv.lock* ./\nCOPY svc/ svc/\n", {"uv.lock": None}, ""),
     "glob-with-no-match": ("COPY missing* ./\nCOPY svc/ svc/\n", {}, ""),
@@ -574,12 +591,16 @@ def test_a_glob_through_a_symbolic_link_is_unknown(tmp_path: Path) -> None:
     assert ref.anchor is None
 
 
-LINK = "is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY copies what it points to"
+LINK = (
+    "is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY copies what "
+    "it points to"
+)
 
 
 def symlinked_image(root: Path, copy: str, *, on_disk: bool) -> list[RunRef]:
     """An image that copies ``conf``, a symbolic link to the ``svc`` directory, in the work tree or only in
-    git (a checkout that writes links as plain files)."""
+    git (a checkout that writes links as plain files).
+    """
     files = {**IMAGE_FILES, "Dockerfile": f"FROM python\nWORKDIR /app\n{copy}{SERVE}"}
     for rel, text in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -600,7 +621,10 @@ def test_a_symbolic_link_copied_as_a_source_leaves_the_workdir_unknown(
     (ref,) = symlinked_image(tmp_path, copy, on_disk=on_disk)
     assert (ref.anchor, ref.unplaced) == (
         None,
-        "conf is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY copies what it points to",
+        (
+            "conf is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY "
+            "copies what it points to"
+        ),
     )
 
 
@@ -641,7 +665,10 @@ def test_a_glob_matching_a_symbolic_link_does_not_read_it_as_a_file(tmp_path: Pa
     (ref,) = run_refs(tmp_path, frozenset({*files, "Dockerfile", "link"}), frozenset(), frozenset(), frozenset())
     assert (ref.anchor, ref.unplaced) == (
         None,
-        "link is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY copies what it points to",
+        (
+            "link is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY "
+            "copies what it points to"
+        ),
     )
 
 
@@ -660,10 +687,16 @@ def test_a_dockerignore_git_ignores_still_counts(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("head", "archive"),
-    [(b"\x1f\x8b\x08\x00", True), (b"BZh91AY", True), (b"\xfd7zXZ\x00", True), (b"\x28\xb5\x2f\xfd", True)]
-    + [(b"\x50\x2a\x4d\x18", True), (b"plain text\n", False)]
-    + [(b"version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 9\n", True)]
-    + [(b"a" * 21 + b"'" + b"\x00" * 126 + b"4434\x007  " + b"\x00" * 356, True)],
+    [
+        (b"\x1f\x8b\x08\x00", True),
+        (b"BZh91AY", True),
+        (b"\xfd7zXZ\x00", True),
+        (b"(\xb5/\xfd", True),
+        (b"P*M\x18", True),
+        (b"plain text\n", False),
+        (b"version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 9\n", True),
+        (b"a" * 21 + b"'" + b"\x00" * 126 + b"4434\x007  " + b"\x00" * 356, True),
+    ],
     ids=["gzip", "bzip2", "xz", "zstd", "zstd-skippable-frame", "text", "lfs-pointer", "tar-checksum-ended-by-a-nul"],
 )
 def test_an_add_may_unpack_a_file_whose_content_is_an_archive_whatever_its_name(
@@ -742,7 +775,7 @@ def test_fastapi_run_serves_what_fastapi_cli_picks_first(command: str, read: tup
     assert (ref.anchor, ref.spec, ref.attribute, ref.kind) == read
 
 
-FASTAPI_DISCOVERY = {
+FASTAPI_DISCOVERY: dict[str, tuple[dict[str, str], str, str | None]] = {
     "tests-ignored": ({}, "tests\n", None),
     "module-ignored": ({}, "app/main.py\n", "app/main.py"),
     "package-init-ignored": ({}, "app/__init__.py\n", "app/__init__.py"),

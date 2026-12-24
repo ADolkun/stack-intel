@@ -1,5 +1,6 @@
 """The LSP client of one short-lived server: framing, the deadline, the request window, and that
-no process outlives a session, however it ends."""
+no process outlives a session, however it ends.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from nav_fixture import fake_engine
@@ -126,7 +128,8 @@ def test_a_megabyte_on_standard_error_does_not_block_the_answer(tmp_path: Path) 
     with session(tmp_path, deadline_s=3.0, actions={"loud": "flood_stderr"}) as opened:
         opened.initialize(tmp_path, {})
         assert opened.request("loud", {}) is None
-        assert len(opened.stderr_tail) <= 2000 and set(opened.stderr_tail) == {"x"}
+        assert len(opened.stderr_tail) <= 2000
+        assert set(opened.stderr_tail) == {"x"}
 
 
 def test_requests_past_the_window_wait_their_turn(tmp_path: Path) -> None:
@@ -134,14 +137,14 @@ def test_requests_past_the_window_wait_their_turn(tmp_path: Path) -> None:
     with session(tmp_path, deadline_s=20.0, hold=True, actions={"ask": {"result": 1}}) as opened:
         opened.initialize(tmp_path, {})
         assert opened.request_many("ask", [{"n": n} for n in range(count)]) == [1] * count
-        assert opened.request("stats", {})["max_outstanding"] == lsp_session.MAX_IN_FLIGHT
+        assert cast("dict[str, object]", opened.request("stats", {}))["max_outstanding"] == lsp_session.MAX_IN_FLIGHT
         assert opened.requests == count + 2
 
 
 def test_a_request_from_the_server_is_answered(tmp_path: Path) -> None:
     with session(tmp_path, ask_client=True) as opened:
         opened.initialize(tmp_path, {})
-        assert opened.request("stats", {})["client_answered"] is True
+        assert cast("dict[str, object]", opened.request("stats", {}))["client_answered"] is True
 
 
 def test_the_position_encoding_is_the_servers_choice_and_utf_16_without_one(tmp_path: Path) -> None:
@@ -184,7 +187,8 @@ def test_a_server_that_left_the_group_and_ignores_sigterm_is_killed_by_its_own_i
 def test_a_clean_exchange_leaves_no_process(tmp_path: Path) -> None:
     with session(tmp_path) as opened:
         opened.initialize(tmp_path, {})
-        assert alive(opened.pid) and alive(opened.group)
+        assert alive(opened.pid)
+        assert alive(opened.group)
     assert_nothing_left(opened)
     opened.close()
 
@@ -236,7 +240,8 @@ def test_an_interrupt_during_the_grace_period_still_kills_the_whole_group(
         upstream_pidfile=str(pidfile),
     )
     child = int(pidfile.read_text()) if wait_for(pidfile.exists) else 0
-    assert child and alive(child)
+    assert child
+    assert alive(child)
 
     def interrupted(_seconds: float) -> None:
         # The grace period only: the kill that follows runs on the real clock.
@@ -295,7 +300,8 @@ def test_a_killed_caller_takes_a_stuck_server_with_it(tmp_path: Path, sig: signa
     assert caller.stdout is not None
     server, group = map(int, caller.stdout.readline().split())
     try:
-        assert alive(server) and alive(group)
+        assert alive(server)
+        assert alive(group)
         caller.send_signal(sig)
         caller.wait(5)
         assert gone(server), "the server outlived its caller"

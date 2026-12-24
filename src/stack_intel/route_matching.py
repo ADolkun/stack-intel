@@ -49,8 +49,9 @@ method as ``possible``. WebSocket calls match only WebSocket routes.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import cast
 
 from stack_intel.backend_model import UNRESOLVED_PATH_PART, LiveRoute
 from stack_intel.result_types import Confidence, MatchReason
@@ -75,9 +76,6 @@ _EXACT_REASONS: tuple[MatchReason, ...] = ("literal_on_param", "mixed_segment", 
 _POSSIBLE_REASONS: tuple[MatchReason, ...] = ("trailing_hole", "hole_on_literal", "mixed_segment")
 # Convertors that accept every non-empty value without "/", so a hole always fits.
 _TOTAL_CONVERTORS = frozenset({"str", "path"})
-
-
-# ── Frontend side ────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -124,7 +122,9 @@ class FrontendUrl:
         return any(isinstance(p, Hole) and p.glued for seg in self.segments for p in seg)
 
 
-def prepare_url(parts: Sequence[dict], method: str, kind: str, confidence: Confidence = EXACT) -> FrontendUrl:
+def prepare_url(
+    parts: Sequence[Mapping[str, object]], method: str, kind: str, confidence: Confidence = EXACT
+) -> FrontendUrl:
     """Turn helper URL parts into a ``FrontendUrl``.
 
     Query holes and everything from a literal ``?`` on are dropped. A trailing
@@ -133,16 +133,17 @@ def prepare_url(parts: Sequence[dict], method: str, kind: str, confidence: Confi
     flat: list[Part] = []
     for part in parts:
         if "text" in part:
-            text = part["text"]
+            text = cast("str", part["text"])
             if "?" in text:
                 flat.append(text.split("?", 1)[0])
                 break
             flat.append(text)
             continue
-        hole_kind = part.get("hole", "param")
+        hole_kind = cast("str", part.get("hole", "param"))
         if hole_kind == "query":
             break
-        flat.append(Hole(hole_kind, part.get("expr", ""), slash_free=bool(part.get("slash_free"))))
+        expr = cast("str", part.get("expr", ""))
+        flat.append(Hole(hole_kind, expr, slash_free=bool(part.get("slash_free"))))
     trailing: Hole | None = None
     last = flat[-1] if flat else None
     if isinstance(last, Hole) and last.kind == "unknown":
@@ -181,7 +182,7 @@ def _merge_text(parts: Iterable[Part]) -> list[Part]:
     return out
 
 
-def display_path(url: FrontendUrl, *, render_hole=None) -> str:
+def display_path(url: FrontendUrl, *, render_hole: Callable[[Hole], str] | None = None) -> str:
     """The URL as a route-like path: holes render as ``{name}``."""
     render = render_hole or _hole_name
     body = "/".join("".join(p if isinstance(p, str) else "{" + render(p) + "}" for p in seg) for seg in url.segments)
@@ -198,9 +199,6 @@ def _hole_name(hole: Hole) -> str:
     """An identifier for a hole, so ``route_paths.PARAM_RE`` reads it as a param."""
     name = _NAME_RE.sub("_", hole.expr).strip("_") or "param"
     return name if not name[0].isdigit() else f"_{name}"
-
-
-# ── Backend side ─────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -268,7 +266,7 @@ def compile_backend(routes: Iterable[LiveRoute], *, redirect_slashes: bool) -> C
     """Compile live routes for matching, kept in dispatch order."""
     compiled = []
     for route in sorted(routes, key=lambda r: r.order):
-        bare = route.path[1:] if route.path.startswith("/") else route.path
+        bare = route.path.removeprefix("/")
         segments = tuple(_compile_segment(s) for s in bare.split("/"))
         compiled.append(
             CompiledRoute(
@@ -279,9 +277,6 @@ def compile_backend(routes: Iterable[LiveRoute], *, redirect_slashes: bool) -> C
             )
         )
     return CompiledRoutes(tuple(compiled), redirect_slashes)
-
-
-# ── Matching ─────────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -359,7 +354,8 @@ def _is_path_param(segment: BackendSegment) -> bool:
 
 def _match_path(url: FrontendUrl, compiled: CompiledRoute) -> list[_SegmentResult] | None:
     """Per-segment results when every backend segment is accounted for, else
-    None. URLs with a glued or trailing hole are matched on characters instead."""
+    None. URLs with a glued or trailing hole are matched on characters instead.
+    """
     front = url.segments
     back = compiled.segments
     results: list[_SegmentResult] = []
@@ -382,7 +378,8 @@ def _match_path_param(
     results: list[_SegmentResult],
 ) -> list[_SegmentResult] | None:
     """``{name:path}`` absorbs one or more frontend segments; the backend
-    segments after it must match the frontend segments that remain."""
+    segments after it must match the frontend segments that remain.
+    """
     absorbed = len(front) - len(rest)
     if absorbed < 1:
         return None
@@ -407,7 +404,8 @@ def _spans(front: Sequence[Sequence[Part]], back: Sequence[BackendSegment], span
     """Whether some reading in which a hole stands for two or more consecutive
     param segments matches the route. A ``{name:path}`` segment already absorbs
     any number of segments, so a reading only counts once a hole has spanned
-    before it."""
+    before it.
+    """
     if not back:
         return spanned and not front
     if not front:
@@ -443,7 +441,7 @@ def _toggle_slash(url: FrontendUrl) -> FrontendUrl | None:
         if not segments:
             return None
     else:
-        segments = url.segments + ((),)
+        segments = (*url.segments, ())
     return FrontendUrl(url.method, url.kind, segments, url.trailing, url.confidence)
 
 
@@ -462,7 +460,8 @@ class CompiledRoutes:
         alone, so its pairs and orphan lists stay as they are; but when the hole holds the literal, Starlette
         sends the request to the first route, in registration order, whose path and method fit, which can be
         the literal's (`` `/budgets/${action}` `` and a `/budgets/copy-month` registered before
-        `/budgets/{budget_id}`, or after `/budgets/{budget_id:int}`)."""
+        `/budgets/{budget_id}`, or after `/budgets/{budget_id:int}`).
+        """
         found, earlier = self._match(url)
         if not found and self.redirect_slashes:
             toggled = _toggle_slash(url)
@@ -534,7 +533,8 @@ class CompiledRoutes:
     def _literal_reaches(self, url: FrontendUrl, compiled: CompiledRoute) -> bool:
         """Whether the request of a possible reading whose holes face literal segments, each hole holding
         its literal, goes to the reading's route: the route Starlette takes first, in registration order,
-        for that path and method; with holes left, any route the filled request may reach."""
+        for that path and method; with holes left, any route the filled request may reach.
+        """
         front, back = url.segments, compiled.segments
         # A `{name:path}` segment absorbs the frontend segments between those before it and those after.
         cut = next((i for i, segment in enumerate(back) if _is_path_param(segment)), len(back))
@@ -552,7 +552,8 @@ class CompiledRoutes:
 
     def _spanned(self, url: FrontendUrl) -> list[Match]:
         """The routes a reading with a hole over several param segments reaches,
-        all possible. None shadows another: each reading is a different request."""
+        all possible. None shadows another: each reading is a different request.
+        """
         if not any(_may_span(seg) for seg in url.segments):
             return []
         out = []
@@ -615,8 +616,6 @@ class CompiledRoutes:
         return out
 
 
-# ── Character-level matching ─────────────────────────────────────────────
-
 # A token is (character class, min repeats, max repeats or None for unbounded).
 # A class is a one-character literal or one of the names below.
 _Token = tuple[str, int, int | None]
@@ -665,7 +664,8 @@ def _literal_tokens(text: str) -> list[_Token]:
 
 def _url_tokens(url: FrontendUrl) -> tuple[_Token, ...]:
     """The URL's path as tokens: a hole that fills its segment is one or more
-    characters without ``/``; a glued or trailing hole is any text."""
+    characters without ``/``; a glued or trailing hole is any text.
+    """
     tokens: list[_Token] = []
     for seg in url.segments:
         tokens.extend(_literal_tokens("/"))
@@ -681,7 +681,8 @@ def _url_tokens(url: FrontendUrl) -> tuple[_Token, ...]:
 
 def _path_tokens(path: str) -> list[tuple[_Token, ...]]:
     """A backend path as token sequences, one per combination of convertor
-    alternatives; none for a convertor Starlette rejects."""
+    alternatives; none for a convertor Starlette rejects.
+    """
     out: list[list[_Token]] = [[]]
     last = 0
     for m in PARAM_RE.finditer(path):
@@ -690,13 +691,14 @@ def _path_tokens(path: str) -> list[tuple[_Token, ...]]:
         out = [[*prefix, *literal, *option] for prefix in out for option in options]
         last = m.end()
     tail = _literal_tokens(path[last:])
-    return [tuple([*prefix, *tail]) for prefix in out]
+    return [(*prefix, *tail) for prefix in out]
 
 
 def _intersects(left: Sequence[_Token], right: Sequence[_Token]) -> bool:
     """Whether one string matches both token sequences: a search over pairs of
     positions. Each repeat count is capped at its minimum (or its maximum when
-    bounded), which is all that decides what may follow."""
+    bounded), which is all that decides what may follow.
+    """
     alphabet = _REPRESENTATIVES | {cls for cls, _, _ in (*left, *right) if cls not in _CLASS_NAMES}
 
     def cap(token: _Token) -> int:

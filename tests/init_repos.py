@@ -81,7 +81,8 @@ def snapshot(root: Path) -> dict[str, bytes | None]:
 
 def write_template_snapshot(directory: Path, version: str, entries: Mapping[str, object] | None = None) -> Path:
     """The snapshot of release ``version`` under ``directory``: ``entries``, written as given, over the current
-    ones, and the current workflow."""
+    ones, and the current workflow.
+    """
     at = Launcher()
     current = {kind: template(at) for kind, template in wiring_json.TEMPLATES.items()}
     current[wiring_git.PRE_COMMIT_KIND] = wiring_git.pre_commit_entry(at)
@@ -98,13 +99,12 @@ def earlier_release(
     monkeypatch: pytest.MonkeyPatch, directory: Path, version: str, entries: Mapping[str, object] | None = None
 ) -> Path:
     """Make ``init`` know one more earlier release, beside the shipped ones: its snapshot, as
-    ``write_template_snapshot`` writes it."""
+    ``write_template_snapshot`` writes it.
+    """
     shutil.copytree(template_snapshots.DIRECTORY, directory, dirs_exist_ok=True)
     monkeypatch.setattr(template_snapshots, "DIRECTORY", directory)
     return write_template_snapshot(directory, version, entries)
 
-
-# ── FastAPI backends ─────────────────────────────────────────────────────
 
 APP = "from fastapi import FastAPI\n\napp = FastAPI()\n"
 ITEMS = (
@@ -126,7 +126,10 @@ OTHER_LOCK = 'version = 1\n\n[[package]]\nname = "httpx"\nversion = "0.28.1"\n'
 
 
 def _main(importing: str, include: str = "router", prefix: str = "/api") -> str:
-    return f'from fastapi import FastAPI\n{importing}\n\napp = FastAPI()\napp.include_router({include}, prefix="{prefix}")\n'
+    return (
+        f"from fastapi import FastAPI\n{importing}\n\napp = FastAPI()\n"
+        f'app.include_router({include}, prefix="{prefix}")\n'
+    )
 
 
 def package_backend(root: Path, **extra: str) -> Path:
@@ -289,7 +292,8 @@ def subclass_app_with_mock(root: Path) -> Path:
 
 def plugin_events_backend(root: Path, *, bound: bool = True) -> Path:
     """Dispatch's shape: a served router handed to a function that includes each plugin's ``events`` router,
-    which the analysis cannot resolve; a plugin class binds its router to ``events`` when ``bound``."""
+    which the analysis cannot resolve; a plugin class binds its router to ``events`` when ``bound``.
+    """
     plugin = "from shop.slack import router as slack_router\n\n\nclass Slack:\n    events = slack_router\n"
     return scratch_repo(
         root,
@@ -313,7 +317,8 @@ def plugin_events_backend(root: Path, *, bound: bool = True) -> Path:
 
 def controller_backend(root: Path) -> Path:
     """Mealie's shape: routers handed to a class-based-view decorator that includes a router into the one it
-    is given, and a function that mounts a static app on the app it is given."""
+    is given, and a function that mounts a static app on the app it is given.
+    """
     return scratch_repo(
         root,
         {
@@ -351,7 +356,8 @@ PRE_COMMIT_BLOCK_LIST = "repos:\n  - repo: local\n    hooks: []\n"
 def notes_app(root: Path, **extra: str) -> Path:
     """Committed: a FastAPI app with one route under ``/api``, a Next.js ``web/`` that fetches it, a Procfile and a
     ``.pre-commit-config.yaml`` holding a block list ``init`` splices into (``repos: []`` is a flow list and
-    takes the by-hand path)."""
+    takes the by-hand path).
+    """
     return committed_repo(
         root,
         {

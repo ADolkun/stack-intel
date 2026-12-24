@@ -68,7 +68,8 @@ FIX_NO_PROJECT = (
 
 def fix_index(leaf: str, *, kept: bool) -> str:
     """What reads the TypeScript definitions without a deadline into the facts `symbol_refs` reads.
-    ``kept``: facts outlive the process (`FactsCache.keeps`), so another command can read them."""
+    ``kept``: facts outlive the process (`FactsCache.keeps`), so another command can read them.
+    """
     if kept:
         return (
             f"run `stack-intel dump symbols {shlex.quote(leaf)} --side frontend` once: it reads the TypeScript "
@@ -81,7 +82,10 @@ def fix_index(leaf: str, *, kept: bool) -> str:
     )
 
 
-FIX_UNSUPPORTED = f'run "stack-intel setup": the helper is tested with the TypeScript it installs ({ts_bridge.TS_DIR_ENV} overrides it)'
+FIX_UNSUPPORTED = (
+    f'run "stack-intel setup": the helper is tested with the TypeScript it installs ({ts_bridge.TS_DIR_ENV} '
+    "overrides it)"
+)
 
 FLAG_ATTRIBUTE, FLAG_IMPORT, FLAG_CALL, FLAG_LISTED = 1, 2, 4, 8
 LINES_PER_CHECK = 4096
@@ -135,14 +139,12 @@ _RESIDUAL_ORDER: tuple[tuple[nav.ResidualStatus, nav.Reason], ...] = (
 )
 
 
-# ── Scan ─────────────────────────────────────────────────────────────────
-
-
 @dataclass
 class _File:
     """One file that spells the name, as this module reads it: lines end at ``\\r\\n``, ``\\n`` or
     ``\\r`` and a byte order mark is no character, which is how the helper counts. ``unchecked`` says
-    why the engine is not asked about it."""
+    why the engine is not asked about it.
+    """
 
     lines: list[str]
     stamp: tuple[int, int]
@@ -198,7 +200,8 @@ def _escaped_words(text: str, word: str) -> Iterator[int]:
 
 def _line_words(text: str, word: str) -> list[int]:
     """The columns where ``text`` holds ``word`` as a whole word, also when it is written with
-    ``\\u`` escapes, which an identifier may be. An escape is part of the word it touches."""
+    ``\\u`` escapes, which an identifier may be. An escape is part of the word it touches.
+    """
     found = []
     at = text.find(word)
     while at != -1:
@@ -246,7 +249,8 @@ def _decode(data: bytes) -> tuple[str, bool]:
 
 def _may_spell(data: bytes, needle: bytes) -> bool:
     """Whether the file can hold the name: its bytes, a ``\\u`` escape that could write any of
-    them, or an encoding in which the bytes say nothing."""
+    them, or an encoding in which the bytes say nothing.
+    """
     return needle in data or b"\\u" in data or data.startswith(_UTF16_BOMS)
 
 
@@ -258,7 +262,8 @@ def words(found: _File, leaf: str) -> list[Position]:
 
 def _read(root: Path, rel: str, needle: bytes | None = None) -> _File | None:
     """The file as the scan reads it; None when it cannot be read. With ``needle``, a file that
-    cannot spell it is given without its lines."""
+    cannot spell it is given without its lines.
+    """
     path = root / rel
     try:
         linked = path.is_symlink()
@@ -283,7 +288,8 @@ def _read(root: Path, rel: str, needle: bytes | None = None) -> _File | None:
 def scan(root: Path, files: Collection[str], leaf: str, expired: Callable[[], bool] = lambda: False) -> _Scan:
     """The files among ``files`` that spell ``leaf``, of the kinds the compiler reads and of the
     kinds it does not. ``expired`` is asked before each file and every ``LINES_PER_CHECK`` lines of
-    one; a file it stops in is not scanned."""
+    one; a file it stops in is not scanned.
+    """
     needle = leaf.encode()
     candidates = sorted(rel for rel in files if rel.endswith((*TS_SUFFIXES, *UNREAD_SUFFIXES)))
     found = _Scan({}, (), len(candidates))
@@ -307,14 +313,12 @@ def scan(root: Path, files: Collection[str], leaf: str, expired: Callable[[], bo
     return found
 
 
-# ── The helper ───────────────────────────────────────────────────────────
-
-
 def config_files(root: Path, frontend_root: str, tsconfig: str | None, visible: Collection[str]) -> list[str]:
     """The configured tsconfig and the ``tsconfig*.json`` files git lists beside it, repository-relative;
     none without a tsconfig.
     The helper adds what they reference. The siblings are opened because a build config rarely
-    references the one its tests are checked with."""
+    references the one its tests are checked with.
+    """
     if tsconfig is None:
         return []
     beside = PurePosixPath(tsconfig).parent
@@ -337,7 +341,8 @@ _ROW_VERDICTS = frozenset({"proven", "none", "mention", *_VERDICTS})
 
 def _shape(response: Mapping[str, Any]) -> None:
     """Raises ``EngineProblem`` unless every field this module reads has the type it is read as, so
-    that valid JSON of another shape is a failed engine and no error of this module."""
+    that valid JSON of another shape is a failed engine and no error of this module.
+    """
 
     def need(ok: bool, what: str, value: object) -> None:
         if not ok:
@@ -352,11 +357,11 @@ def _shape(response: Mapping[str, Any]) -> None:
 
     def listed(value: object, what: str) -> list[Any]:
         need(isinstance(value, list), what, value)
-        return cast(list[Any], value)
+        return cast("list[Any]", value)
 
     def mapping(value: object, what: str) -> Mapping[str, Any]:
         need(isinstance(value, Mapping), what, value)
-        return cast(Mapping[str, Any], value)
+        return cast("Mapping[str, Any]", value)
 
     def definition(value: object, what: str) -> None:
         found = mapping(value, what)
@@ -440,7 +445,9 @@ def _rows(found: Mapping[str, Any], key: str) -> Iterator[tuple[Position, str, i
 class _Reply:
     """The helper's answer over a repository, as sites of ``nav``."""
 
-    def __init__(self, root: Path, leaf: str, response: Mapping[str, Any], scanned: _Scan, visible: Collection[str]):
+    def __init__(
+        self, root: Path, leaf: str, response: Mapping[str, Any], scanned: _Scan, visible: Collection[str]
+    ) -> None:
         self.root = root
         self.leaf = leaf
         self.response = response
@@ -474,7 +481,8 @@ def _fallback(
 ) -> tuple[tuple[nav.Site, ...], int]:
     """(every whole word of the scan as a site, with ``extra`` sites the scan lacks; how many were left
     out when the clock passed ``until``). A word in a string or a comment is among them: without the
-    engine nothing tells it from an identifier."""
+    engine nothing tells it from an identifier.
+    """
     sites: dict[tuple[str, int, int], nav.Site] = {}
     left_out = 0
     for rel, found in scanned.files.items():
@@ -489,14 +497,12 @@ def _fallback(
     return tuple(sites[key] for key in sorted(sites)), left_out
 
 
-# ── One call ─────────────────────────────────────────────────────────────
-
-
 @dataclass
 class Started:
     """A call's deadline and what its scan found. ``AnalysisRuntime.symbol_refs`` makes it before it
     asks the index, so the scan decides whether TypeScript is asked at all and the index is asked
-    inside the deadline."""
+    inside the deadline.
+    """
 
     deadline: _Deadline
     leaf: str
@@ -521,7 +527,8 @@ def begin(
 
 def spelled_sites(root: Path, visible: Collection[str], name: str, until: float) -> tuple[nav.Site, ...]:
     """Every whole word of the TypeScript and JavaScript files that spells the name, as far as the
-    files are read by ``until`` (``time.monotonic``)."""
+    files are read by ``until`` (``time.monotonic``).
+    """
     started = begin(root, visible, name, until=until)
     return _fallback(started.scanned, started.leaf, until + LISTING_GRACE_S)[0]
 
@@ -604,7 +611,8 @@ def navigate(
     ``owner_candidates``: its definitions of the part before, asked for the member when the index
     holds none (an interface's property is not indexed). ``visible``: the files git lists.
     The deadline (``deadline_s``, or ``started``'s when the caller began the call) covers the scan,
-    the wait for one of ``ts_bridge.MAX_HELPERS`` helpers, and the helper."""
+    the wait for one of ``ts_bridge.MAX_HELPERS`` helpers, and the helper.
+    """
     root = root.resolve()
     if started is None:
         started = begin(root, visible, name, deadline_s=deadline_s)
@@ -614,7 +622,7 @@ def navigate(
     owner, leaf = nav.split_name(name)
     label = engine_label(toolchain)
 
-    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:
+    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:  # noqa: ANN401 - NavAnswer's own fields
         return nav.NavAnswer(name=name, view=view, status=status, **fields)
 
     def failed(
@@ -699,12 +707,13 @@ def _conclude(
     frontend_root: str,
 ) -> nav.NavAnswer:
     """The answer the helper's ``response`` gives for ``name``: proven when its sites add up, else a
-    failure that lists every site that spells the name."""
+    failure that lists every site that spells the name.
+    """
     deadline, scanned = started.deadline, started.scanned
     deadline_s = deadline.seconds
     leaf = started.leaf
 
-    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:
+    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:  # noqa: ANN401 - NavAnswer's own fields
         return nav.NavAnswer(name=name, view=view, status=status, **fields)
 
     def failed(
@@ -780,7 +789,8 @@ def navigate_many(
     deadline_s: float | None = None,
 ) -> list[nav.NavAnswer]:
     """`navigate` for each of ``definitions``, under one deadline and one helper process (a batch
-    request): the answers, in order. Each is proven or a failure on its own terms, as alone."""
+    request): the answers, in order. Each is proven or a failure on its own terms, as alone.
+    """
     root = root.resolve()
     deadline = _Deadline(DEADLINE_S if deadline_s is None else deadline_s)
     label = engine_label(toolchain)
@@ -843,7 +853,8 @@ def _batch_replies(
 ) -> tuple[list[Mapping[str, Any]], EngineProblem | None]:
     """(the answers of a batch response, in order; the problem of the items after them, None when
     every item of the ``count`` asked has its answer). A batch the deadline stopped keeps the answers
-    it finished. Raises ``EngineProblem`` for a response this version cannot read."""
+    it finished. Raises ``EngineProblem`` for a response this version cannot read.
+    """
     status = response.get("status")
     if status == "unsupported":
         raise EngineProblem("engine_capability", str(response.get("detail")), FIX_UNSUPPORTED)
@@ -906,7 +917,8 @@ def _prove(
 ) -> tuple[dict[str, Any], tuple[nav.Site, ...]]:
     """(the fields of a proven answer, the compiler's references where the helper named no site).
     Raises ``EngineProblem`` for a site that is no whole word where the file is read here and for a
-    file whose words are not the helper's, and ``LspTimeout`` past the deadline."""
+    file whose words are not the helper's, and ``LspTimeout`` past the deadline.
+    """
     leaf, scanned, response = reply.leaf, reply.scanned, reply.response
     at_target = (target.file, (target.line, target.column - 1))
     proven: list[nav.Site] = []
@@ -1082,8 +1094,10 @@ def _prove(
     }
     if declares_packages and not response["package_files"]:
         fields["unchecked"] = (
-            "the packages package.json names are not installed (no node_modules), so a reference typed "
-            "through one of them is listed under not proven",
+            (
+                "the packages package.json names are not installed (no node_modules), so a reference typed "
+                "through one of them is listed under not proven"
+            ),
         )
     if view == "callers":
         named_callers = response["callers"]

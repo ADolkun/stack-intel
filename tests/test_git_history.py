@@ -8,13 +8,17 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from subprocess import CompletedProcess, Popen
+from typing import Any, Unpack
 from unittest.mock import ANY
 
 import pytest
 from fixture_repo import git_init, hermetic_git, partial_clone
 from mcp_fixtures import FakeAnalyzers, make_runtime
+from spawn_options import PopenOptions, RunOptions
+from typing_extensions import TypedDict
 
 from stack_intel import cli, git_history, repo_files
 
@@ -40,6 +44,11 @@ from stack_intel import cli, git_history, repo_files
 )
 def test_repository_slug(url: str, slug: str | None) -> None:
     assert git_history.repository_slug(url) == slug
+
+
+class GitOptions(TypedDict, total=False, closed=True):
+    budget: git_history.Budget | None
+    timeout: float | None
 
 
 def test_remote_slugs_lists_every_remote_of_a_real_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -160,7 +169,15 @@ def _history_pass(argv: list[str]) -> bool:
     return "log" in argv and "-U0" in argv
 
 
-def _removed(repo: Path, *names: str, pathspecs: tuple[str, ...] = ("*.py", "*.js"), **kw) -> dict:
+class RemovedOptions(TypedDict, total=False, closed=True):
+    cache_dir: Path | None
+    budget: git_history.Budget | None
+    capped: bool
+
+
+def _removed(
+    repo: Path, *names: str, pathspecs: tuple[str, ...] = ("*.py", "*.js"), **kw: Unpack[RemovedOptions]
+) -> dict[str, Any]:
     return git_history.removed_definitions(repo, names, pathspecs, **kw)
 
 
@@ -184,7 +201,7 @@ def test_several_names_are_found_in_one_git_pass(repo: Path, monkeypatch: pytest
     runs: list[list[str]] = []
     real = subprocess.Popen
 
-    def spy(argv, *args, **kwargs):
+    def spy(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
             runs.append(argv)
         return real(argv, *args, **kwargs)
@@ -195,9 +212,10 @@ def test_several_names_are_found_in_one_git_pass(repo: Path, monkeypatch: pytest
     assert len(runs) == 1
 
 
-def _alone_and_together(repo: Path, tmp_path: Path, *names: str) -> tuple[dict, dict]:
+def _alone_and_together(repo: Path, tmp_path: Path, *names: str) -> tuple[dict[str, object], dict[str, Any]]:
     """Each name searched by itself, and all of them in one search; every search has its own empty cache,
-    so it reads every change, and must answer as the pass that git limits to the names (no cache)."""
+    so it reads every change, and must answer as the pass that git limits to the names (no cache).
+    """
     caches = iter(tmp_path / f"cache-{n}" for n in range(len(names) + 1))
     alone = {name: _removed(repo, name, cache_dir=next(caches)).get(name) for name in names}
     together = _removed(repo, *names, cache_dir=next(caches))
@@ -259,7 +277,8 @@ def test_a_changed_line_holds_a_name_exactly_when_git_finds_the_name_alone_there
     repo: Path, tmp_path: Path, line: bytes, name: str, held: bool
 ) -> None:
     """``b.js`` is printed for ``other_name`` in every search that has it; its added definition is
-    ``name``'s only when ``line`` holds ``name``, and then git prints the file for ``name`` alone too."""
+    ``name``'s only when ``line`` holds ``name``, and then git prints the file for ``name`` alone too.
+    """
     _put(repo, "a.js", f"function {name}() {{}}\n")
     _put(repo, "b.js", "use(other_name);\n")
     _put(repo, "c.js", "function other_name() {}\n")
@@ -278,7 +297,8 @@ def test_the_printed_lines_are_the_lines_git_matched_whatever_diff_algorithm_is_
     repo: Path, tmp_path: Path
 ) -> None:
     """Histogram reads this edit of ``b.py`` as its ``old_helper`` lines moving, Myers (which ``-G`` always
-    uses) as its ``other_name`` line moving: alone, git does not print ``b.py`` for ``old_helper``."""
+    uses) as its ``other_name`` line moving: alone, git does not print ``b.py`` for ``old_helper``.
+    """
     uses, other = "use(old_helper)\n", "use(other_name)\n"
     _put(repo, "a.py", "def old_helper():\n    return 1\n")
     _put(repo, "b.py", uses + uses + other + uses)
@@ -341,15 +361,17 @@ def test_the_answer_is_kept_and_only_new_commits_are_read_again(
     runs: list[list[str]] = []
     real = subprocess.Popen
 
-    def spy(argv, *args, **kwargs):
+    def spy(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
             runs.append(argv)
         return real(argv, *args, **kwargs)
 
     monkeypatch.setattr(git_history.subprocess, "Popen", spy)
     first = _removed(repo, "early", "later", cache_dir=cache)
-    assert set(first) == {"early"} and first["early"].sha == early
-    assert len(runs) == 1 and not any(".." in arg for arg in runs[0])
+    assert set(first) == {"early"}
+    assert first["early"].sha == early
+    assert len(runs) == 1
+    assert not any(".." in arg for arg in runs[0])
 
     _put(repo, "a.py", "")
     later = _commit(repo, "drop later")
@@ -368,7 +390,7 @@ def _passes(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     runs: list[list[str]] = []
     real = subprocess.Popen
 
-    def spy(argv, *args, **kwargs):
+    def spy(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
             runs.append(argv)
         return real(argv, *args, **kwargs)
@@ -388,7 +410,8 @@ def test_a_name_history_never_removed_a_definition_of_is_answered_without_git(
     sha = _commit(repo, "drop")
     runs = _passes(monkeypatch)
     assert _removed(repo, "gone", "never_there", cache_dir=cache)["gone"].sha == sha
-    assert len(runs) == 1 and "-G" not in runs[0]
+    assert len(runs) == 1
+    assert "-G" not in runs[0]
     runs.clear()
     assert _removed(repo, "first_seen", "second_seen", cache_dir=cache) == {}
     assert runs == []
@@ -400,7 +423,8 @@ def test_a_name_added_and_removed_after_its_negative_answer_was_kept_is_found(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``searched`` has a negative answer of its own kept; ``unsearched``, never searched, is one of the
-    names the first pass kept no removal of. Both are defined and removed again in commits after it."""
+    names the first pass kept no removal of. Both are defined and removed again in commits after it.
+    """
     cache = tmp_path / "cache"
     _put(repo, "a.py", "def gone():\n    pass\n")
     _commit(repo)
@@ -450,7 +474,8 @@ def test_a_removal_on_a_side_branch_a_merge_took_nothing_from_stays_in_the_kept_
 ) -> None:
     """``side`` removes ``gone`` in X; ``main`` merges it with ``-s ours`` (K), where the names are kept,
     then merges a later ``side`` commit with ``-X theirs``, which drops ``gone``. Git's simplified walk
-    from K skips X, and ``K..HEAD`` holds no commit that removed ``gone``."""
+    from K skips X, and ``K..HEAD`` holds no commit that removed ``gone``.
+    """
     cache = tmp_path / "cache"
     _put(repo, "a.py", "def gone():\n    pass\n\n\ndef keep():\n    pass\n")
     _commit(repo)
@@ -509,7 +534,8 @@ def test_a_removal_on_gits_walk_wins_over_a_newer_one_on_a_side_branch_a_merge_t
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``main`` removes ``name`` in M; ``side`` removes it a day later in S, and ``main`` merges ``side``
-    with ``-s ours``, so HEAD took nothing from S. The answer is M, whatever pass finds it."""
+    with ``-s ours``, so HEAD took nothing from S. The answer is M, whatever pass finds it.
+    """
 
     def at(day: int) -> None:
         for variable in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
@@ -552,12 +578,14 @@ def test_a_history_that_removed_more_names_than_the_list_keeps_greps_for_each_na
     alone = _removed(repo, "two")
     runs.clear()
     assert _removed(repo, "two", "never_there", cache_dir=cache) == alone
-    assert len(runs) == 1 and "-G" in runs[0]
+    assert len(runs) == 1
+    assert "-G" in runs[0]
     _put(repo, "a.py", "# next\n")
     _commit(repo, "next")
     runs.clear()
     assert _removed(repo, "three", cache_dir=cache)["three"].sha == sha
-    assert len(runs) == 1 and "-G" in runs[0]
+    assert len(runs) == 1
+    assert "-G" in runs[0]
 
 
 def test_a_cache_from_another_history_is_searched_again(repo: Path, tmp_path: Path) -> None:
@@ -613,7 +641,8 @@ def test_a_partial_clone_is_its_own_history_state(repo: Path, tmp_path: Path) ->
     _put(repo, "a.py", "")
     _commit(repo, "drop")
     partial = partial_clone(repo, tmp_path / "partial")
-    assert git_history.partial_clone(partial) and not git_history.partial_clone(repo)
+    assert git_history.partial_clone(partial)
+    assert not git_history.partial_clone(repo)
     assert git_history.history_state(partial) == "partial"
     reader = git_history.HistoryReader(partial)
     assert reader.renamed_path("a.py") is None
@@ -626,7 +655,8 @@ def test_a_partial_clone_is_its_own_history_state(repo: Path, tmp_path: Path) ->
     assert git_history.history_state(partial) == "full"
     both = tmp_path / "both"
     _git(tmp_path, "clone", "-q", "--filter=blob:none", "--depth", "1", "--no-local", f"file://{repo}", str(both))
-    assert git_history.history_state(both) == "shallow" and git_history.partial_clone(both)
+    assert git_history.history_state(both) == "shallow"
+    assert git_history.partial_clone(both)
 
 
 @pytest.mark.parametrize(
@@ -669,7 +699,8 @@ def test_a_shallow_clone_cannot_read_a_path_history_even_when_it_keeps_trees(rep
     _commit(repo)
     both = tmp_path / "both"
     _git(tmp_path, "clone", "-q", "--filter=blob:none", "--depth", "1", "--no-local", f"file://{repo}", str(both))
-    assert git_history.keeps_trees(both) and not git_history.path_history_readable(both)
+    assert git_history.keeps_trees(both)
+    assert not git_history.path_history_readable(both)
 
 
 def test_removed_paths_lists_every_deleted_and_renamed_away_path_in_one_scan(repo: Path, tmp_path: Path) -> None:
@@ -936,14 +967,14 @@ def test_every_git_stack_intel_starts_refuses_a_lazy_fetch(
     _put(repo, "a.py", "")
     _commit(repo, "drop")
     monkeypatch.delenv("GIT_NO_LAZY_FETCH", raising=False)
-    environments: list[dict[str, str]] = []
+    environments: list[Mapping[str, str]] = []
     run, popen = subprocess.run, subprocess.Popen
 
-    def spy_run(argv, *args, **kwargs):
+    def spy_run(argv: list[str], *args: *tuple[()], **kwargs: Unpack[RunOptions]) -> CompletedProcess[bytes]:
         environments.append(kwargs.get("env") or dict(os.environ))
         return run(argv, *args, **kwargs)
 
-    def spy_popen(argv, *args, **kwargs):
+    def spy_popen(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         environments.append(kwargs.get("env") or dict(os.environ))
         return popen(argv, *args, **kwargs)
 
@@ -1000,7 +1031,7 @@ def test_a_git_pass_that_outlives_the_budget_is_killed_and_leaves_only_a_partial
     _commit(repo, "drop")
     real = subprocess.Popen
 
-    def stalled(argv, *args, **kwargs):
+    def stalled(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
             argv = [sys.executable, "-c", "import time; time.sleep(60)"]
         return real(argv, *args, **kwargs)
@@ -1026,7 +1057,7 @@ def test_each_language_group_is_searched_in_turn_for_the_names_still_unfound(
     runs: list[list[str]] = []
     real = subprocess.Popen
 
-    def spy(argv, *args, **kwargs):
+    def spy(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
             runs.append(argv)
         return real(argv, *args, **kwargs)
@@ -1045,8 +1076,10 @@ def test_each_language_group_is_searched_in_turn_for_the_names_still_unfound(
 STALLS_IN_THE_SECOND_COMMIT = (
     "import sys, time\n"
     "head = sys.argv[1]\n"
-    "sys.stdout.write(f'\\x01abc1234\\t2026-01-01\\t{head}\\ndiff --git a/a.py b/a.py\\n@@ -1 +0,0 @@\\n-def early():\\n')\n"
-    "sys.stdout.write('\\x01def5678\\t2025-12-31\\t' + '0' * 40 + '\\ndiff --git a/a.py b/a.py\\n@@ -3 +0,0 @@\\n-def other():\\n')\n"
+    "sys.stdout.write(f'\\x01abc1234\\t2026-01-01\\t{head}\\ndiff --git a/a.py b/a.py\\n@@ -1 +0,0 @@\\n-def "
+    "early():\\n')\n"
+    "sys.stdout.write('\\x01def5678\\t2025-12-31\\t' + '0' * 40 + '\\ndiff --git a/a.py b/a.py\\n@@ -3 +0,0 "
+    "@@\\n-def other():\\n')\n"
     "sys.stdout.flush()\n"
     "time.sleep(60)\n"
 )
@@ -1055,7 +1088,7 @@ STALLS_IN_THE_SECOND_COMMIT = (
 def _stall(monkeypatch: pytest.MonkeyPatch, runs: list[list[str]]) -> None:
     real = subprocess.Popen
 
-    def stalled(argv, *args, **kwargs):
+    def stalled(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
             runs.append(argv)
             head = argv[argv.index("--") - 1].rpartition("..")[2]
@@ -1106,7 +1139,7 @@ def test_a_changed_line_outside_any_files_diff_is_not_read(repo: Path, monkeypat
     real = subprocess.Popen
     no_file = "import sys; sys.stdout.write('\\x01abc1234\\t2026-01-01\\n@@ -1 +0,0 @@\\n-def early():\\n')"
 
-    def without_a_file_line(argv, *args, **kwargs):
+    def without_a_file_line(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         return real([sys.executable, "-c", no_file] if _history_pass(argv) else argv, *args, **kwargs)
 
     monkeypatch.setattr(git_history.subprocess, "Popen", without_a_file_line)
@@ -1123,7 +1156,8 @@ def test_a_commit_the_budget_cut_short_is_no_removal(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The commit moves ``moved`` from a.py to z.py, and git is killed between the two files: what it
-    printed by then is a removal, which must be neither answered nor kept as the name's answer."""
+    printed by then is a removal, which must be neither answered nor kept as the name's answer.
+    """
     _put(repo, "a.py", "def moved():\n    pass\n")
     _commit(repo)
     _put(repo, "a.py", "")
@@ -1132,11 +1166,13 @@ def test_a_commit_the_budget_cut_short_is_no_removal(
     real = subprocess.Popen
     printed_by_then = tmp_path / "cut.patch"
 
-    def killed_between_the_files(argv, *args, **kwargs):
+    def killed_between_the_files(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
             whole, _ = real(argv, stdout=subprocess.PIPE, env=kwargs.get("env")).communicate()
             before, removal, after = whole.partition(b"-def moved():\n")
-            assert removal and b"+def moved():" in after and b"+def moved():" not in before
+            assert removal
+            assert b"+def moved():" in after
+            assert b"+def moved():" not in before
             printed_by_then.write_bytes(before + removal)
             argv = [sys.executable, "-c", PRINTS_A_FILE_AND_STALLS, str(printed_by_then)]
         return real(argv, *args, **kwargs)
@@ -1188,7 +1224,7 @@ def test_the_scan_never_runs_a_text_conversion_or_an_external_diff(repo: Path, m
     runs: list[list[str]] = []
     real = subprocess.Popen
 
-    def spy(argv, *args, **kwargs):
+    def spy(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if _history_pass(argv):
             runs.append(argv)
         return real(argv, *args, **kwargs)
@@ -1215,7 +1251,7 @@ def test_concurrent_cache_writers_use_different_temporary_files(
     written: list[str] = []
     real = Path.replace
 
-    def spy(self: Path, target):
+    def spy(self: Path, target: Path) -> Path:
         written.append(self.name)
         return real(self, target)
 
@@ -1239,7 +1275,7 @@ def test_one_ancestry_check_serves_every_name_cached_at_the_same_commit(
     calls: list[tuple[str, ...]] = []
     real = git_history.git
 
-    def spy(root, *args, **kwargs):
+    def spy(root: Path, *args: str, **kwargs: Unpack[GitOptions]) -> tuple[int | None, str]:
         calls.append(args)
         return real(root, *args, **kwargs)
 
@@ -1252,7 +1288,8 @@ def test_one_ancestry_check_serves_every_name_cached_at_the_same_commit(
 def _rename_history(repo: Path) -> list[str]:
     """A rename, a deletion, a rename then a deletion, a path deleted then added again and renamed, one
     renamed then added again and deleted, and a deletion inside a merge; the paths to ask, one of them
-    never present."""
+    never present.
+    """
     _put(repo, "a.md", GUIDE)
     _put(repo, "old.md", "old\n" * 5)
     _put(repo, "c.md", GUIDE.replace("line", "row"))
@@ -1292,7 +1329,7 @@ def _log_passes(
     runs: list[list[str]] = []
     real = subprocess.Popen
 
-    def spy(argv, *args, **kwargs):
+    def spy(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         if "--diff-filter=DR" in argv:
             runs.append(argv)
             if stall is not None:
@@ -1317,7 +1354,7 @@ def _asked_alone(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     asked: list[str] = []
     real = git_history._renamed_alone
 
-    def spy(root: Path, path: str, budget: git_history.Budget | None):
+    def spy(root: Path, path: str, budget: git_history.Budget | None) -> tuple[bool, git_history.Rename | None, str]:
         asked.append(path)
         return real(root, path, budget)
 
@@ -1426,7 +1463,8 @@ def test_a_kept_rename_is_abbreviated_as_a_fresh_lookup_would(repo: Path, tmp_pa
     answers = _answers(repo, paths, cache)
     assert answers == _alone(repo, paths)
     renamed = answers["a.md"]
-    assert renamed is not None and len(renamed.sha) == 12
+    assert renamed is not None
+    assert len(renamed.sha) == 12
 
 
 @pytest.mark.parametrize("damage", ["garbage", "truncated", "wrong shape"])
@@ -1520,11 +1558,11 @@ def test_the_git_calls_of_the_rename_hints_do_not_grow_with_the_stale_paths(
     calls: list[list[str]] = []
     real_run, real_popen = subprocess.run, subprocess.Popen
 
-    def spy_run(argv, *args, **kwargs):
+    def spy_run(argv: list[str], *args: *tuple[()], **kwargs: Unpack[RunOptions]) -> CompletedProcess[bytes]:
         calls.append(argv)
         return real_run(argv, *args, **kwargs)
 
-    def spy_popen(argv, *args, **kwargs):
+    def spy_popen(argv: list[str], *args: *tuple[()], **kwargs: Unpack[PopenOptions]) -> Popen[bytes]:
         calls.append(argv)
         return real_popen(argv, *args, **kwargs)
 
@@ -1542,7 +1580,8 @@ def test_the_git_calls_of_the_rename_hints_do_not_grow_with_the_stale_paths(
 
 def _renamed_on_both_sides(repo: Path, monkeypatch: pytest.MonkeyPatch, *, side_renames: bool) -> None:
     """X.md renamed to Y.md on the mainline (day 2); on a side branch deleted (day 3), or first renamed to
-    Z.md (day 3) and Z.md deleted (day 4); the side branch merged, keeping the mainline's tree."""
+    Z.md (day 3) and Z.md deleted (day 4); the side branch merged, keeping the mainline's tree.
+    """
     _on(monkeypatch, 1)
     _put(repo, "X.md", GUIDE)
     _put(repo, "keep.md", "keep\n")
@@ -1571,7 +1610,8 @@ def test_a_rename_chain_through_a_side_branch_keeps_the_mainline_rename(
 ) -> None:
     _renamed_on_both_sides(repo, monkeypatch, side_renames=True)
     expected = _alone(repo, ["X.md", "Z.md"])
-    assert expected["X.md"] is not None and expected["X.md"].new == "Y.md"
+    assert expected["X.md"] is not None
+    assert expected["X.md"].new == "Y.md"
     assert git_history.renames(repo).complete
     assert _answers(repo, ["X.md", "Z.md"], tmp_path / "cache") == expected
 
@@ -1619,7 +1659,7 @@ def test_a_rename_map_git_cannot_extend_keeps_its_cache(
     monkeypatch.setattr(git_history, "_is_ancestor", real_is_ancestor)
     real_git = git_history.git
 
-    def no_config(root: Path, *args: str, **kwargs):
+    def no_config(root: Path, *args: str, **kwargs: Unpack[GitOptions]) -> tuple[int | None, str]:
         return (None, "") if args[:1] == ("config",) and "diff.renameLimit" in args else real_git(root, *args, **kwargs)
 
     monkeypatch.setattr(git_history, "git", no_config)
@@ -1633,7 +1673,7 @@ def test_a_lookup_git_failed_is_not_kept(repo: Path, tmp_path: Path, monkeypatch
     cache = tmp_path / "cache"
     real_git = git_history.git
 
-    def failing_show(root: Path, *args: str, **kwargs):
+    def failing_show(root: Path, *args: str, **kwargs: Unpack[GitOptions]) -> tuple[int | None, str]:
         return (128, "") if args[:1] == ("show",) else real_git(root, *args, **kwargs)
 
     monkeypatch.setattr(git_history, "git", failing_show)
@@ -1663,7 +1703,7 @@ def test_the_answered_renames_are_abbreviated_in_one_call(
     calls: list[tuple[str, ...]] = []
     real = git_history.git_bytes
 
-    def spy(root: Path, *args: str, **kwargs):
+    def spy(root: Path, *args: str, **kwargs: Unpack[GitOptions]) -> tuple[int | None, bytes]:
         calls.append(args)
         return real(root, *args, **kwargs)
 
@@ -1692,7 +1732,7 @@ def test_a_hint_from_the_map_is_abbreviated_after_the_lookups_spent_their_share(
     _git(repo, "merge", "-q", "--no-edit", "side")
     expected = git_history.renamed_path(repo, "a.md")
 
-    def slow(root: Path, path: str, budget: git_history.Budget | None):
+    def slow(root: Path, path: str, budget: git_history.Budget | None) -> tuple[bool, None, str]:
         time.sleep((budget.remaining() or 0.0) if budget is not None else 0.0)
         return False, None, ""
 

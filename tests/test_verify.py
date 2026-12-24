@@ -1,5 +1,6 @@
 """``stack-intel verify``: each relation broken once on plain data, the report
-and exit codes, and the whole command over a real git checkout."""
+and exit codes, and the whole command over a real git checkout.
+"""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from itertools import product
 from pathlib import Path
 from textwrap import indent
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, git_init, hermetic_git, write
@@ -34,7 +35,8 @@ from stack_intel.config import ConfigFile
 from stack_intel.doc_refs import reference_message
 from stack_intel.oracles import compare_facts
 
-# ── Relations over plain data ────────────────────────────────────────────
+if TYPE_CHECKING:
+    from stack_intel.doc_report import Reference
 
 
 def test_lost_content_lists_content_lost_diagnostics_only() -> None:
@@ -168,8 +170,10 @@ def test_find_definitions_looks_into_the_blocks_of_a_scope(tmp_path: Path, block
     [
         ("if x:\n    class C:\n        def f(self):\n            pass\n", "C.f", [3]),
         (
-            "if x:\n    class C:\n        def f(self):\n            pass\n"
-            "else:\n    class C:\n        def f(self):\n            pass\n",
+            (
+                "if x:\n    class C:\n        def f(self):\n            pass\n"
+                "else:\n    class C:\n        def f(self):\n            pass\n"
+            ),
             "C.f",
             [3, 7],
         ),
@@ -574,7 +578,8 @@ def test_a_call_row_that_does_not_point_at_a_call_of_its_kind_is_reported(
     overrides: dict[str, Any], expected: str
 ) -> None:
     problem = verify.call_site_problem(call_row(**overrides), read_ping)
-    assert problem is not None and problem.startswith(expected)
+    assert problem is not None
+    assert problem.startswith(expected)
     [row] = verify.call_site_problems([call_row(**overrides)], read_ping)
     assert row.startswith("ping.ts:2:27 (")
 
@@ -582,12 +587,13 @@ def test_a_call_row_that_does_not_point_at_a_call_of_its_kind_is_reported(
 def test_a_websocket_row_into_the_middle_of_a_line_is_reported() -> None:
     socket = {"file": "ping.ts", "line": 7, "kind": "websocket", "client": None, "builder": None, "column": 40}
     problem = verify.call_site_problem(socket, read_ping)
-    assert problem is not None and problem.startswith("column 40 does not start a URL expression")
+    assert problem is not None
+    assert problem.startswith("column 40 does not start a URL expression")
     attributed = {**socket, "client": "api"}
     assert verify.call_site_problem(attributed, read_ping) == "websocket row attributed to a client or builder"
 
 
-def reference(**overrides: Any) -> SimpleNamespace:
+def reference(**overrides: Any) -> Reference:
     fields: dict[str, Any] = {
         "doc": "docs/a.md",
         "line": 1,
@@ -601,7 +607,7 @@ def reference(**overrides: Any) -> SimpleNamespace:
         "defined_in": ("backend/pkg/api.py:2",),
         "broken": False,
     }
-    return SimpleNamespace(**{**fields, **overrides})
+    return cast("Reference", SimpleNamespace(**{**fields, **overrides}))
 
 
 def test_a_reference_must_start_on_its_reported_line() -> None:
@@ -814,9 +820,6 @@ def test_a_python_definition_that_is_not_a_code_word_of_its_file_is_reported() -
     assert row.startswith("a.py: [undecodable_code_file]")
 
 
-# ── Outcomes, rendering and exit codes ───────────────────────────────────
-
-
 def outcome(name: str, status: Any, detail: str = "d", rows: tuple[str, ...] = ()) -> verify.Outcome:
     return verify.Outcome(name, status, detail, rows)
 
@@ -884,8 +887,6 @@ def test_every_check_has_a_unique_name() -> None:
     assert len(names) == len(set(names))
     assert {c.name for c in verify.CHECKS if "docs" in c.needs} == {n for n in names if n.startswith("docs-")}
 
-
-# ── A real checkout, end to end ──────────────────────────────────────────
 
 CONFIG = """\
 [backend]
@@ -1062,7 +1063,8 @@ def test_the_command_prints_one_line_per_check_and_exits_0(repo: Path) -> None:
         == f"verify: {len(verify.CHECKS)} checks, {len(verify.CHECKS) - 1} passed, 0 failed, 0 could not run, 1 skipped"
     )
     code, text = run_cli(repo, "handler-locations", "call-sites")
-    assert code == 0 and text.count("PASS") == 2
+    assert code == 0
+    assert text.count("PASS") == 2
 
 
 # Calls whose callee has no name of its own: their rows point at the first name in it.
@@ -1094,7 +1096,10 @@ def test_calls_whose_callee_has_no_name_pass_the_call_sites_check(repo: Path) ->
 
 def test_a_handler_defined_inside_a_block_passes_the_handler_locations_check(repo: Path) -> None:
     main = repo / "backend" / "service_backend" / "main.py"
-    block = 'if Path("dist").is_dir():\n\n    @app.get("/{path:path}")\n    def frontend(path: str) -> None:\n        pass\n'
+    block = (
+        'if Path("dist").is_dir():\n\n    @app.get("/{path:path}")\n    def frontend(path: str) -> None:\n'
+        "        pass\n"
+    )
     main.write_text("from pathlib import Path\n" + MAIN + "\n\n" + block, encoding="utf-8")
     code, text = run_cli(repo, "handler-locations")
     assert code == 0, text
@@ -1110,8 +1115,6 @@ def test_the_command_is_listed_by_the_cli() -> None:
     args = cli.build_parser().parse_args(["verify", "handler-locations"])
     assert (args.command, args.only) == ("verify", ["handler-locations"])
 
-
-# ── Partial configs ──────────────────────────────────────────────────────
 
 NEEDS = {
     "backend-content": "[backend]",
@@ -1161,9 +1164,9 @@ def test_the_route_checks_need_a_client(tmp_path: Path) -> None:
     fakes = FakeAnalyzers()
     outcomes = {o.name: o for o in verify.verify(make_runtime(repo, fakes), verify.CHECKS)}
     route_checks = [c.name for c in verify.CHECKS if c.needs == verify.BOTH_SIDES]
-    assert {name: (outcomes[name].status, outcomes[name].detail) for name in route_checks} == {
-        name: ("skipped", "the config has no [[frontend.clients]] table") for name in route_checks
-    }
+    assert {name: (outcomes[name].status, outcomes[name].detail) for name in route_checks} == dict.fromkeys(
+        route_checks, ("skipped", "the config has no [[frontend.clients]] table")
+    )
     assert "scan_frontend" not in fakes.calls
 
 

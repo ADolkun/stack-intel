@@ -97,7 +97,8 @@ class Candidate:
 @dataclass(frozen=True)
 class Target:
     """The definition asked about, under its own name: ``Other.call`` when ``at`` points there, whatever
-    name was asked. ``column`` is 1-based, in code points, at the name."""
+    name was asked. ``column`` is 1-based, in code points, at the name.
+    """
 
     name: str
     file: str
@@ -127,7 +128,8 @@ class Enclosing:
     """Where a Python site sits. ``definitions``: the lines of the ``def`` and ``class`` statements
     that hold it, the innermost first, none at module level; ``header``: the site is on a line of the
     innermost one's decorators or signature that holds none of its body; ``binds``: the name a
-    module-level ``name = <the site>`` assigns."""
+    module-level ``name = <the site>`` assigns.
+    """
 
     definitions: tuple[int, ...]
     header: bool = False
@@ -137,7 +139,8 @@ class Enclosing:
 @dataclass(frozen=True)
 class Residual:
     """Sites that spell the name and are not proven references, with why. ``owners``: for sites that
-    belong to another definition, each definition and how many of the sites are its."""
+    belong to another definition, each definition and how many of the sites are its.
+    """
 
     status: ResidualStatus
     reason: Reason
@@ -163,7 +166,8 @@ class NavAnswer:
     ``unlisted`` counts engine sites in files git does not list, and ``engine_added`` the proven
     sites the engine's reference list lacked but its definition lookup gave. ``unread`` are the files
     that could not be read, so nobody knows whether they spell the name. ``unchecked`` says what else
-    the engine could not look at, where no site can be named."""
+    the engine could not look at, where no site can be named.
+    """
 
     name: str
     view: View
@@ -235,7 +239,8 @@ def failure(
     requests: int = 0,
 ) -> NavAnswer:
     """The answer when the engine could not be trusted or did not answer: every identifier that
-    spells the name, the definition included, is listed as not proven."""
+    spells the name, the definition included, is listed as not proven.
+    """
     spelled = tuple(identifiers)
     residuals = [Residual("not_proven", "engine", spelled)] if spelled else []
     if mentions := tuple(strings):
@@ -275,7 +280,8 @@ def narrow(candidates: Sequence[Candidate], owner: str | None) -> list[Candidate
     part of a nested class's name is enough). A plain name means the one module-level definition when
     there is exactly one, so a method or a nested function of the same name does not make it
     ambiguous; ``at`` reaches those. The caller applies ``file_hint`` before this, so the preference
-    is among the files the hint leaves."""
+    is among the files the hint leaves.
+    """
     if owner is not None:
         return [
             c
@@ -284,9 +290,6 @@ def narrow(candidates: Sequence[Candidate], owner: str | None) -> list[Candidate
         ]
     top = [c for c in candidates if c.scope == "module"]
     return top if len(top) == 1 else list(candidates)
-
-
-# ── The command ──────────────────────────────────────────────────────────
 
 
 _NO_LIMIT_GIVEN = object()

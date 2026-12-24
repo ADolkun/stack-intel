@@ -31,7 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import Literal, NamedTuple, cast
 from urllib.parse import urlsplit
 
 from stack_intel.code_paths import GIT_CREATIONFLAGS, GIT_ERRORS, git_environment
@@ -70,7 +70,8 @@ _OVERRIDES: dict[str, str] = {}
 @contextmanager
 def environment(values: Mapping[str, str]) -> Generator[None]:
     """Run every git command of this module with ``values`` in its environment while the block runs
-    (the Claude Code hooks read git through a copy of the index and a session object directory)."""
+    (the Claude Code hooks read git through a copy of the index and a session object directory).
+    """
     previous = dict(_OVERRIDES)
     _OVERRIDES.update(values)
     try:
@@ -110,7 +111,8 @@ def git(
     repo_root: Path, *args: str, budget: Budget | None = None, timeout: float | None = None
 ) -> tuple[int | None, str]:
     """``(exit code, standard output)`` of one git command; the exit code is
-    None when it did not run, ran out of time or the budget is spent."""
+    None when it did not run, ran out of time or the budget is spent.
+    """
     code, out = git_bytes(repo_root, *args, budget=budget, timeout=timeout)
     return code, out.decode("utf-8", "replace")
 
@@ -124,7 +126,8 @@ def run_git(repo_root: Path, *args: str, budget: Budget | None = None) -> str | 
 def repository_slug(url: str) -> str | None:
     """``host/owner/name`` (lower case, without ``.git``) of a URL on a known
     repository host, in https, ssh or scp form; None for any other URL or for
-    one that names no repository."""
+    one that names no repository.
+    """
     scp = _SCP_URL_RE.fullmatch(url)
     if scp is not None and "://" not in url:
         host, path = scp.group(1), scp.group(2)
@@ -152,7 +155,8 @@ def history_state(repo_root: Path) -> Literal["full", "shallow", "partial"]:
     """``shallow`` for a shallow clone, and when git cannot say: history that
     may be cut off proves nothing. ``partial`` for a clone that left objects on
     a promisor remote (``--filter``): they are never fetched here, so what
-    needs them is cut off too."""
+    needs them is cut off too.
+    """
     if run_git(repo_root, "rev-parse", "--is-shallow-repository") != "false\n":
         return "shallow"
     return "partial" if partial_clone(repo_root) else "full"
@@ -178,7 +182,8 @@ def partial_clone(repo_root: Path) -> bool:
 
 def keeps_trees(repo_root: Path) -> bool:
     """Whether every promisor remote's filter omits blobs only (``blob:none``, ``blob:limit=``), so that every
-    commit and tree is here and a path's history can be read. An absent or other filter may omit trees."""
+    commit and tree is here and a path's history can be read. An absent or other filter may omit trees.
+    """
     for name in _promisor_remotes(repo_root):
         selected = (run_git(repo_root, "config", "--get", f"remote.{name}.partialclonefilter") or "").strip()
         if selected != "blob:none" and not selected.startswith("blob:limit="):
@@ -188,7 +193,8 @@ def keeps_trees(repo_root: Path) -> bool:
 
 def path_history_readable(repo_root: Path) -> bool:
     """Whether ``removed_paths`` can be answered: not in a shallow clone, nor in a partial one whose
-    filter may omit trees."""
+    filter may omit trees.
+    """
     state = history_state(repo_root)
     return state == "full" or (state == "partial" and keeps_trees(repo_root))
 
@@ -196,7 +202,8 @@ def path_history_readable(repo_root: Path) -> bool:
 def lacks_objects(repo_root: Path, base: str) -> bool | None:
     """Whether a path that differs between ``base`` and ``HEAD`` has, at ``base``, a blob this clone does not
     hold (a partial clone's), so that the path reads as absent there; None when git cannot say. Only trees are
-    read to find the paths, and one ``cat-file --batch-check`` asks for their base-side blobs."""
+    read to find the paths, and one ``cat-file --batch-check`` asks for their base-side blobs.
+    """
     code, listing = git_bytes(repo_root, "diff", "--raw", "--no-renames", "--no-abbrev", "-z", base, "HEAD")
     if code != 0:
         return None
@@ -227,7 +234,8 @@ HistoryUnknown = Literal["history_too_long", "history_timeout", "history_unreada
 
 class RemovedPaths(NamedTuple):
     """``paths``: every file path a commit reachable from HEAD deleted, None when git cannot say.
-    ``unknown``: the limitation kind that says why, when it is one the report names."""
+    ``unknown``: the limitation kind that says why, when it is one the report names.
+    """
 
     paths: frozenset[str] | None
     unknown: HistoryUnknown | None = None
@@ -247,7 +255,8 @@ def removed_paths(
     failed, and where it did not answer within ``timeout`` seconds.
 
     An answer git gave (the paths, or ``history_too_long``) is kept in ``cache_dir`` under
-    ``_deleted_key`` and given again while that key holds."""
+    ``_deleted_key`` and given again while that key holds.
+    """
     if not path_history_readable(repo_root):
         return RemovedPaths(None)
     limit = MAX_HISTORY_COMMITS if max_commits is None else max_commits
@@ -301,7 +310,8 @@ _HISTORY_ENV = ("GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_GRAFT_FIL
 
 def _deleted_key(repo_root: Path, limit: int, timeout: float) -> str | None:
     """What ``_scan_removed_paths`` gives depends on: the commits HEAD reaches (``_history_inputs``) and
-    the commit limit. None when git cannot say (an unborn HEAD) or the running code has no digest."""
+    the commit limit. None when git cannot say (an unborn HEAD) or the running code has no digest.
+    """
     inputs = _history_inputs(repo_root, timeout=timeout)
     if inputs is None:
         return None
@@ -319,7 +329,8 @@ def _history_inputs(repo_root: Path, *, timeout: float | None) -> tuple[str, lis
     them off, the grafts file's bytes and the environment that moves them; the git binary (path and
     stamp); and the code of this package, which chose the listings' options. Those options leave no
     other setting of the user's in play. None when git cannot say (an unborn HEAD) or the running code
-    has no digest (``FactStore.running_code``)."""
+    has no digest (``FactStore.running_code``).
+    """
     env = git_environment(_OVERRIDES)
     replace_base = env.get("GIT_REPLACE_REF_BASE") or "refs/replace/"
     glob = f"--glob={replace_base.rstrip('/')}/*"
@@ -399,7 +410,8 @@ IDENTICAL = 100
 @dataclass(frozen=True)
 class Rename:
     """``old`` became ``new`` in commit ``sha``; ``similarity`` is git's percentage
-    (100: identical content, else the file may be an unrelated one that took its place)."""
+    (100: identical content, else the file may be an unrelated one that took its place).
+    """
 
     old: str
     new: str
@@ -413,13 +425,15 @@ def renamed_path(repo_root: Path, path: str, *, budget: Budget | None = None) ->
     The deleting commit is found by the path alone (a log that also asked for
     renames would drop it), and its rename pairs are read from that commit. A
     deletion made inside a merge commit finds nothing. The caller checks that
-    ``new`` still exists and follows a chain."""
+    ``new`` still exists and follows a chain.
+    """
     return _renamed_alone(repo_root, path, budget)[1]
 
 
 def _renamed_alone(repo_root: Path, path: str, budget: Budget | None) -> tuple[bool, Rename | None, str]:
     """``renamed_path``, with whether git answered (a None it gives when git failed is no answer) and the
-    full name of the renaming commit."""
+    full name of the renaming commit.
+    """
     code, out = git(
         repo_root,
         "--literal-pathspecs",
@@ -455,7 +469,8 @@ def _renamed_alone(repo_root: Path, path: str, budget: Budget | None) -> tuple[b
 
 class _Deletion(NamedTuple):
     """The commit that deleted a path, by its full name and committer time; ``new`` where it renamed the
-    path. ``count``: how many of the commits read deleted the path, this one included."""
+    path. ``count``: how many of the commits read deleted the path, this one included.
+    """
 
     sha: str
     time: int
@@ -466,7 +481,8 @@ class _Deletion(NamedTuple):
 
 def _newer(kept: _Deletion | None, other: _Deletion) -> _Deletion:
     """The later of two deletions of one path by committer time (``kept`` on a tie), so that the order in
-    which ranges of history were read does not change the answer."""
+    which ranges of history were read does not change the answer.
+    """
     if kept is None:
         return other
     winner = other if other.time > kept.time else kept
@@ -482,7 +498,8 @@ def _merged(older: Mapping[str, _Deletion], newer: Mapping[str, _Deletion]) -> d
 
 class _Segment(NamedTuple):
     """A range of history still to read (``rev-list`` form), with the last commit read of it so far and
-    that commit's time: a commit of the range not read yet is no newer (the walk is newest first)."""
+    that commit's time: a commit of the range not read yet is no newer (the walk is newest first).
+    """
 
     revision: str
     last: str | None = None
@@ -492,7 +509,8 @@ class _Segment(NamedTuple):
 @dataclass(frozen=True)
 class Renames:
     """The newest deletion of each path (``renames``). With ``todo`` left, a path's deletion is known only
-    when no commit still to read can be newer, and a path not held is unknown."""
+    when no commit still to read can be newer, and a path not held is unknown.
+    """
 
     older: Mapping[str, _Deletion]
     found: Mapping[str, _Deletion]
@@ -518,7 +536,8 @@ class Renames:
 class _RenamePass(NamedTuple):
     """The state of ``renames`` at ``head``: ``older`` is complete for the history ``base`` reaches,
     ``found`` holds what the commits read since gave, and ``todo`` the ranges still to read, newest
-    first. Complete when ``todo`` is empty."""
+    first. Complete when ``todo`` is empty.
+    """
 
     head: str
     base: str | None
@@ -537,7 +556,8 @@ def renames(repo_root: Path, *, cache_dir: Path | None = None, budget: Budget | 
     The map is kept in ``cache_dir`` with HEAD, under a key of what else decides the walk
     (``_history_inputs``). A HEAD that descends from the kept one reads the commits since first and
     then what the kept pass had left; any other reads the whole history again. A pass the budget cuts
-    short keeps the commits it read to their end, and the next run reads on from the last of them."""
+    short keeps the commits it read to their end, and the next run reads on from the last of them.
+    """
     inputs = _history_inputs(repo_root, timeout=_timeout(budget))
     if inputs is None:
         head = (run_git(repo_root, "rev-parse", "HEAD", budget=budget) or "").strip()
@@ -626,7 +646,8 @@ def _read_deletions(
 ) -> tuple[dict[str, _Deletion], _Deletion | None, bool]:
     """The newest deletion of each path in ``revision`` past its first ``skip`` commits (``--skip`` counts
     the commits the filter hides too, as ``rev-list --no-merges`` lists them), the last commit read to
-    its end (``sha`` and ``time`` only), and whether git read to the end of the range."""
+    its end (``sha`` and ``time`` only), and whether git read to the end of the range.
+    """
     if budget is not None and budget.expired:
         return {}, None, False
     argv = [
@@ -759,7 +780,8 @@ def _save_renames(path: Path, key: str, state: _RenamePass) -> None:
 class Change:
     """The latest commit that removed a definition of a name, with the names it
     defined in the files whose changed lines hold that name (a candidate for
-    what the removed name became)."""
+    what the removed name became).
+    """
 
     sha: str
     date: str
@@ -779,7 +801,8 @@ _WORD_RE = re.compile(rb"[A-Za-z0-9_]+")
 def _definition_patterns(name: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
     """A line that defines ``name`` (a regex group): after a keyword (``def``,
     ``class``, ``function``, ``const``…), or assigned at the start of a line
-    (a module or class constant, never a local deeper in)."""
+    (a module or class constant, never a local deeper in).
+    """
     keyword = re.compile(rf"\s*{_MODIFIERS}{_KEYWORDS}\s+\*?\s*({name})(?![A-Za-z0-9_$])")
     assigned = re.compile(rf"(?: {{0,4}}|\t)({name})\s*(?::[^=\n]+)?=(?![=>])")
     return keyword, assigned
@@ -792,7 +815,8 @@ def _defined_names(patterns: tuple[re.Pattern[str], re.Pattern[str]], line: str)
 def _mentions(names: Collection[str]) -> Callable[[bytes], set[str]]:
     """The reader of which ``names`` a changed line holds, by the rule of the ``-G`` pattern of ``_scan``
     for one name: the name with no ``[A-Za-z0-9_]`` on either side. Git reads bytes (every git here runs
-    under ``LC_ALL=C``), so the line is read as bytes too."""
+    under ``LC_ALL=C``), so the line is read as bytes too.
+    """
     plain = {name.encode(): name for name in names if "$" not in name}
     # ``$`` is part of a name and not of a word, so such a name is not one of a line's words.
     dollar = [
@@ -836,7 +860,8 @@ def _scan(
     With ``every``, git prints every changed file, which gives each name the same answer (a file that
     holds none of the names adds nothing to one), and the name of each definition a removed line held
     is added to ``every`` while it has at most ``MAX_DEFINED_NAMES``: no name outside it had a definition
-    removed in the range."""
+    removed in the range.
+    """
     revision = head if since is None else f"{since}..{head}"
     argv = ["git", "-C", str(repo_root), "log", "--full-history"]
     if every is None:
@@ -909,7 +934,12 @@ def _scan(
                 finish()
                 sha, _, rest = line[1:].partition("\t")
                 date, _, full = rest.partition("\t")
-                commit, removed, files, in_header = (sha, date, full), set(), [], False
+                commit, removed, files, in_header = (
+                    (sha, date, full),
+                    cast("set[str]", set()),
+                    cast("list[tuple[set[str], list[str]]]", []),
+                    False,
+                )
             elif line.startswith("diff --git"):
                 in_header = True
                 files.append((set(), []))
@@ -986,7 +1016,8 @@ class _Cached(NamedTuple):
     ``change``. ``capped``: a capped search (``HistoryReader.find_removed``
     with ``seconds``) cut it short, which a search with the whole budget does
     not take as its answer. ``walked``: git's default walk holds the removal's
-    commit (``_scan``)."""
+    commit (``_scan``).
+    """
 
     sha: str
     change: Change | None
@@ -1082,7 +1113,8 @@ def _defined_at(
     an earlier commit with those of the commits since (``kept..head``, which holds every commit ``head``
     reaches and the kept commit does not, whether or not ``head`` descends from it). None when nothing is
     kept or git could not read the commits since; ``"too_many"`` when the history has more than the list
-    keeps."""
+    keeps.
+    """
     kept = _load_defined(path)
     if not isinstance(kept, tuple):
         return kept
@@ -1126,7 +1158,8 @@ def removed_definitions(
 
     A name no answer is kept for needs a pass over the whole history. The first such pass reads every
     change, and keeps the names of all the definitions history removed (``_defined_at``), extended by
-    the commits since at a later ``HEAD``: a name outside them is answered without git."""
+    the commits since at a later ``HEAD``: a name outside them is answered without git.
+    """
     wanted = sorted({name for name in names if _NAME_RE.fullmatch(name)})
     code, head_out = git(repo_root, "rev-parse", "HEAD", budget=budget)
     head = head_out.strip()
@@ -1187,7 +1220,8 @@ def removed_definitions(
 
 def _latest(new: tuple[Change, bool] | None, kept: _Cached | None) -> tuple[Change | None, bool]:
     """A name's answer from the commits since ``kept`` and the one kept: a removal git's default walk holds
-    wins over one it skips, and of two of the same kind the newer one."""
+    wins over one it skips, and of two of the same kind the newer one.
+    """
     if new is not None and new[1]:
         return new
     if kept is not None and kept.change is not None and kept.walked:
@@ -1200,7 +1234,8 @@ def _latest(new: tuple[Change, bool] | None, kept: _Cached | None) -> tuple[Chan
 def _mark_capped(repo_root: Path, names: Iterable[str], pathspecs: Collection[str], *, cache_dir: Path | None) -> None:
     """Keep ``names`` as cut short by a capped search at this ``HEAD`` in the
     cache of ``pathspecs`` (``removed_definitions``), each with the removal
-    it already has, so another capped search at the same ``HEAD`` skips them."""
+    it already has, so another capped search at the same ``HEAD`` skips them.
+    """
     head = run_git(repo_root, "rev-parse", "HEAD")
     if cache_dir is None or head is None or not head.strip():
         return
@@ -1217,7 +1252,8 @@ def _mark_capped(repo_root: Path, names: Iterable[str], pathspecs: Collection[st
 
 def history_cache_dir(repo_root: Path) -> Path | None:
     """Where the per-name removal answers and the rename map are kept: the user's cache, never the audited repository
-    (None there: the answers are not kept)."""
+    (None there: the answers are not kept).
+    """
     from stack_intel.ts_bridge import repo_cache_dir
 
     return repo_cache_dir(repo_root, "history")
@@ -1232,7 +1268,8 @@ _HISTORY_RESERVE_SHARE = 0.4
 class HistoryReader:
     """The git facts a fix may use, within one run's ``budget``: a rename, and
     the removal of a definition (``find`` the names first, so one pass serves
-    them all). Without full history every answer is None."""
+    them all). Without full history every answer is None.
+    """
 
     def __init__(self, repo_root: Path, *, cache_dir: Path | None = None, budget: Budget | None = None) -> None:
         self.repo_root = repo_root
@@ -1266,12 +1303,13 @@ class HistoryReader:
         self._abbreviate({answer.sha for answer in answers if answer is not None})
 
     def _answer(self, path: str) -> Rename | None:
-        """``renamed_path`` with the commit's full name. From the map of every deletion (``renames``), read within ``_RENAME_PASS_SHARE`` of the budget.
-        In a history with merges, the walk's newest deletion of a path deleted more than once can be one
-        on a side branch that ``git log -- <path>`` simplifies away, so there the map answers only a path
-        one commit deleted, and only once complete. Any other path is asked on its own while
-        ``_HISTORY_RESERVE_SHARE`` of the budget is left for the searches after it, and the answer git
-        gave is kept at HEAD."""
+        """``renamed_path`` with the commit's full name. From the map of every deletion (``renames``), read within
+        ``_RENAME_PASS_SHARE`` of the budget. In a history with merges, the walk's newest deletion of a path deleted
+        more than once can be one on a side branch that ``git log -- <path>`` simplifies away, so there the map answers
+        only a path one commit deleted, and only once complete. Any other path is asked on its own while
+        ``_HISTORY_RESERVE_SHARE`` of the budget is left for the searches after it, and the answer git gave is kept at
+        HEAD.
+        """
         if not self.full:
             return None
         if self._renames is None:
@@ -1293,7 +1331,7 @@ class HistoryReader:
         if (
             known
             and deletion is not None
-            and (self._renames.complete and deletion.count == 1 or not self._has_merges())
+            and ((self._renames.complete and deletion.count == 1) or not self._has_merges())
         ):
             if deletion.new is None:
                 return None
@@ -1321,7 +1359,8 @@ class HistoryReader:
     def _abbreviate(self, shas: Collection[str]) -> None:
         """Each of ``shas`` as ``%h`` writes it now (an abbreviation kept from an earlier run could be shorter
         than a fresh lookup's once the repository has grown), in one call under the whole budget, which the
-        lookups on their own may have spent; a commit git cannot abbreviate keeps its full name."""
+        lookups on their own may have spent; a commit git cannot abbreviate keeps its full name.
+        """
         missing = sorted(sha for sha in shas if sha not in self._short)
         if not missing:
             return
@@ -1363,7 +1402,8 @@ class HistoryReader:
     ) -> None:
         """Search each group of pathspecs in turn for the names still unfound, so a
         slow group (committed bundles) comes last and cannot starve the others.
-        ``seconds`` caps this search below what the run's budget has left."""
+        ``seconds`` caps this search below what the run's budget has left.
+        """
         budget = self.budget
         if seconds is not None:
             remaining = budget.remaining()
@@ -1389,8 +1429,6 @@ class HistoryReader:
         return self._removed.get(name)
 
 
-# ── What a change touched ────────────────────────────────────────────────
-
 ScopeKind = Literal["base", "staged", "unstaged"]
 _MAX_PAIRED_CANDIDATES = 100_000
 _MAX_PAIRED_BYTES = 1 << 20
@@ -1405,7 +1443,8 @@ _C_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, '"': 3
 class Scope:
     """What a change is measured over. ``base``: the commit the work tree
     (``base``) or the index (``staged``) is compared with. ``unstaged`` is the
-    work tree against the index, plus untracked files."""
+    work tree against the index, plus untracked files.
+    """
 
     kind: ScopeKind
     base: str | None = None
@@ -1415,7 +1454,8 @@ class FileChange(NamedTuple):
     """One path a change touched: ``A``dded, ``M``odified, ``D``eleted or ``R``enamed
     (``old_path`` is where it was). ``similarity`` is git's percentage for a
     rename; ``untracked``: the new path is not in the index. ``unpaired``: an untracked
-    new file that may be a moved file whose pairing was skipped (too many candidates)."""
+    new file that may be a moved file whose pairing was skipped (too many candidates).
+    """
 
     status: Literal["A", "M", "D", "R"]
     path: str
@@ -1433,7 +1473,8 @@ class FileChange(NamedTuple):
 def resolve_base(repo_root: Path, rev: str, *, budget: Budget | None = None) -> str | None:
     """The commit a branch at ``rev`` forked from ``HEAD`` (``rev`` itself for
     ``HEAD``); None for an unknown revision, an unborn ``HEAD`` and a shallow
-    clone that lacks the common ancestor. ``rev`` must not start with ``-``."""
+    clone that lacks the common ancestor. ``rev`` must not start with ``-``.
+    """
     code, out = git(repo_root, "merge-base", rev, "HEAD", budget=budget)
     sha = out.strip()
     return sha if code == 0 and sha else None
@@ -1452,7 +1493,8 @@ def _split_paths(data: bytes) -> list[str]:
 def safe_path(path: str) -> bool:
     """Whether a path from a git tree stays under the directory it is joined to: relative, with no
     empty, ``.`` or ``..`` component and no backslash or NUL. git stores such names when a tree is
-    written by hand (``git mktree``), and a fetch does not reject them unless ``transfer.fsckObjects`` is on."""
+    written by hand (``git mktree``), and a fetch does not reject them unless ``transfer.fsckObjects`` is on.
+    """
     return (
         bool(path)
         and not path.startswith("/")
@@ -1523,7 +1565,8 @@ def _pair_moves(repo_root: Path, base: str, changes: list[FileChange], budget: B
     """Pair a deleted path with the untracked file it became, which is how an
     unstaged ``mv`` looks: git sees a deletion and a new file. Identical content
     pairs when the pair is the only one with that content; otherwise the most
-    similar contents pair, from ``_MIN_SIMILARITY`` percent of shared lines up."""
+    similar contents pair, from ``_MIN_SIMILARITY`` percent of shared lines up.
+    """
     deleted = [change for change in changes if change.status == "D"]
     suffixes = {posixpath.splitext(change.path)[1] for change in deleted}
     created = [
@@ -1585,7 +1628,8 @@ def changed_files(repo_root: Path, scope: Scope, *, budget: Budget | None = None
     """The paths ``scope`` changed, sorted. A ``base`` scope compares the work
     tree with ``scope.base`` (committed, staged, unstaged and untracked changes
     alike) and pairs an unstaged move by content; ``staged`` is the index against
-    ``scope.base``. None when git cannot say."""
+    ``scope.base``. None when git cannot say.
+    """
     argv = ["diff", "--name-status", "-M", "-z", "--no-ext-diff"]
     if scope.kind == "staged":
         argv.append("--cached")
@@ -1611,7 +1655,9 @@ def changed_files(repo_root: Path, scope: Scope, *, budget: Budget | None = None
 
 
 def _unquote(name: str) -> str:
-    """A path as ``git diff`` writes it: quoted with C escapes when it holds a quote, a backslash or a control character."""
+    """A path as ``git diff`` writes it: quoted with C escapes when it holds a quote, a backslash or a control
+    character.
+    """
     if not (name.startswith('"') and name.endswith('"') and len(name) >= 2):
         return name.removesuffix("\t")
     raw = bytearray()
@@ -1645,7 +1691,8 @@ def _lines_of(data: bytes) -> list[bytes]:
 
 def _written_untracked(repo_root: Path, scope: Scope, change: FileChange) -> tuple[range, ...]:
     """The lines of an untracked path that ``scope`` wrote: all of a new file, none of an
-    unchanged move, and of a move with edits those that differ from the content it moved from."""
+    unchanged move, and of a move with edits those that differ from the content it moved from.
+    """
     try:
         data = (repo_root / change.path).read_bytes()
     except OSError:
@@ -1671,7 +1718,8 @@ def changed_lines(
     head side), by path, in one git call; an untracked file is written whole unless it
     is a move (see ``_pair_moves``), which wrote only what differs from its old content,
     and a pure deletion or a rename with no edit writes none. A path git cannot
-    diff is absent."""
+    diff is absent.
+    """
     listed = list(changes)
     tracked = [change for change in listed if change.status != "D" and not change.untracked]
     out: dict[str, tuple[range, ...]] = {}
@@ -1709,7 +1757,8 @@ def changed_lines(
 def show(repo_root: Path, rev: str, path: str, *, budget: Budget | None = None) -> bytes | None:
     """The bytes ``path`` had at ``rev`` (no filter or text conversion), None when it had none or the clone
     lacks the blob. Callers take None as no evidence, never as proof of absence: ``object_type`` says
-    whether the path was there."""
+    whether the path was there.
+    """
     code, data = git_bytes(repo_root, "cat-file", "blob", f"{rev}:{path}", budget=budget)
     return data if code == 0 else None
 
@@ -1717,7 +1766,8 @@ def show(repo_root: Path, rev: str, path: str, *, budget: Budget | None = None) 
 def _tree_entry(repo_root: Path, rev: str, path: str, budget: Budget | None) -> str | None:
     """The type ``ls-tree`` gives the entry ``rev`` has at ``path`` (``blob``, ``tree``, ``commit`` for a submodule),
     None when it has none or git cannot say. Only trees are read, so an object a partial clone lacks
-    still has its type: it is not mistaken for an absent path."""
+    still has its type: it is not mistaken for an absent path.
+    """
     code, out = git_bytes(repo_root, "ls-tree", "-z", rev, "--", path, budget=budget)
     if code != 0:
         return None
@@ -1735,7 +1785,8 @@ def exists_at(repo_root: Path, rev: str, path: str, *, budget: Budget | None = N
 
 def object_type(repo_root: Path, rev: str, path: str, *, budget: Budget | None = None) -> str | None:
     """``blob`` or ``tree`` for what ``rev`` had at ``path`` (``""`` is the root), None when it had nothing. A
-    blob a partial clone has not downloaded is still a ``blob``."""
+    blob a partial clone has not downloaded is still a ``blob``.
+    """
     path = path.rstrip("/")
     if path == "":
         code, _ = git_bytes(repo_root, "cat-file", "-e", f"{rev}^{{tree}}", budget=budget)
@@ -1748,7 +1799,8 @@ def tree_files(
     repo_root: Path, rev: str, paths: Sequence[str] = (), *, budget: Budget | None = None
 ) -> list[str] | None:
     """The regular files ``rev`` holds (under ``paths`` when given); symlinks and submodules are left
-    out. None when git cannot list them or one of them has a path ``safe_path`` rejects."""
+    out. None when git cannot list them or one of them has a path ``safe_path`` rejects.
+    """
     code, out = git_bytes(repo_root, "ls-tree", "-r", "-z", rev, "--", *paths, budget=budget)
     if code != 0:
         return None
@@ -1766,7 +1818,8 @@ def files_holding(
     repo_root: Path, rev: str | None, needles: Sequence[str], *, budget: Budget | None = None
 ) -> set[str] | None:
     """The text files of ``rev`` (None: the work tree's tracked files) that hold one of ``needles`` as a
-    literal, None when git grep cannot say."""
+    literal, None when git grep cannot say.
+    """
     found: set[str] = set()
     prefix = f"{rev}:" if rev is not None else ""
     for start in range(0, len(needles), _GREP_NEEDLES):

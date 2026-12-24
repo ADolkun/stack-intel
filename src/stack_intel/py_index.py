@@ -311,7 +311,8 @@ def _instance_attributes(node: ast.ClassDef, loops: Iterable[tuple[int, str]]) -
     """What each method assigns on its first parameter (``self``, or ``cls`` in a classmethod), nested
     functions included. Only assignment targets are searched, because that is where a store can be; the
     one exception is a comprehension target: a method whose receiver a ``loop_receivers`` entry inside
-    the class names is walked whole."""
+    the class names is walked whole.
+    """
     end = node.end_lineno or node.lineno
     receivers = {name for line, name in loops if node.lineno <= line <= end}
     found: dict[str, None] = {}
@@ -343,7 +344,9 @@ def _instance_attributes(node: ast.ClassDef, loops: Iterable[tuple[int, str]]) -
 
 
 def loop_receivers(text: str) -> tuple[tuple[int, str], ...]:
-    """``(line, name)`` of each ``for name.attr`` in ``text``: a superset of the comprehension targets that store on a name."""
+    """``(line, name)`` of each ``for name.attr`` in ``text``: a superset of the comprehension targets that store on
+    a name.
+    """
     found: list[tuple[int, str]] = []
     line, previous = 1, 0
     for match in _LOOP_RECEIVERS.finditer(text):
@@ -436,7 +439,8 @@ class _PyIndexer:
 
     def definitions(self, body: list[ast.stmt], scope: str, container: str | None) -> None:
         """Statements that run in a module or class body: their definitions
-        belong to that scope, through any control-flow nesting."""
+        belong to that scope, through any control-flow nesting.
+        """
         for node in body:
             self.definition(node, scope, container)
             if scope == "module" and not isinstance(node, _DEFS):

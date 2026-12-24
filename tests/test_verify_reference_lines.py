@@ -1,11 +1,12 @@
 """Where doc-check reports a generated region and a command of a shell fence,
-and what ``verify``'s reference-line check accepts of them."""
+and what ``verify``'s reference-line check accepts of them.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from fixture_repo import DOCS_ONLY_CONFIG, git_init, hermetic_git, write
@@ -40,6 +41,9 @@ make lint \\
   V=1
 ```
 """
+
+if TYPE_CHECKING:
+    from stack_intel.doc_report import Reference
 
 
 @pytest.fixture
@@ -111,9 +115,9 @@ def test_a_backslash_continues_unless_a_comment_holds_it(line: str, expected: bo
     assert continues(line) is expected
 
 
-def reference(**overrides: Any) -> SimpleNamespace:
+def reference(**overrides: Any) -> Reference:
     fields: dict[str, Any] = {"line": 1, "kind": "command", "text": "", "context": "fence", "detail": None}
-    return SimpleNamespace(**{**fields, **overrides})
+    return cast("Reference", SimpleNamespace(**{**fields, **overrides}))
 
 
 def test_a_command_whose_text_continues_on_the_next_lines_is_on_its_first_line() -> None:

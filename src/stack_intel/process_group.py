@@ -19,7 +19,8 @@ def end_group(group: int, grace_s: float) -> None:
     SIGKILL is sent even when the wait is interrupted.
 
     The caller reaps its children afterwards. Until it has reaped the group's leader the group id
-    cannot be reused, so neither signal can reach an unrelated process."""
+    cannot be reused, so neither signal can reach an unrelated process.
+    """
     try:
         _signal(group, signal.SIGTERM)
         time.sleep(grace_s)
@@ -36,7 +37,8 @@ def kill_group(group: int) -> None:
     exited members still answer success, so one signal is all there is to send.
 
     The group's leader should still be unreaped, as for `end_group`: the group id is then the
-    group's own until the last signal."""
+    group's own until the last signal.
+    """
     deadline = time.monotonic() + KILL_S
     while _signal(group, signal.SIGKILL) and sys.platform == "darwin" and time.monotonic() < deadline:
         time.sleep(0.001)

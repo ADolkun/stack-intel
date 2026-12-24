@@ -96,9 +96,101 @@ import traceback
 import types
 import typing
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from pathlib import Path
-from typing import Any, NamedTuple, NoReturn
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, cast
+
+if TYPE_CHECKING:
+    from importlib.metadata import Distribution
+    from typing import Protocol, TypedDict
+
+    from fastapi import APIRouter, FastAPI
+    from fastapi.dependencies.models import Dependant
+    from starlette.routing import BaseRoute, Route, WebSocketRoute
+    from typing_extensions import NotRequired
+
+    class _ServedRoute(Protocol):
+        """An API route as served: the route itself, or from FastAPI 0.137 its route context."""
+
+        path: str
+        endpoint: Callable[..., object]
+        methods: set[str] | None
+        dependencies: list[Any]
+        dependant: Dependant
+
+    class _Case(Protocol):
+        @property
+        def app(self) -> str: ...
+
+    class _Library(TypedDict):
+        dist: str
+        file: str
+        line: int
+
+    class _DepTree(TypedDict):
+        id: str
+        param: str | None
+        sub: list[_DepTree]
+        how: NotRequired[str]
+        via: NotRequired[str]
+
+    class _CapturedNode(TypedDict):
+        id: str
+        via: NotRequired[str]
+        param: NotRequired[str]
+        sub: NotRequired[list[_CapturedNode]]
+
+    class _ExpandedNode(TypedDict):
+        sub: list[_CapturedNode]
+
+    class _Span(TypedDict):
+        file: str
+        start: int
+        end: int
+
+    class _Request(TypedDict):
+        # Each dependency is {"binding": "module:name"} or {"external": "dotted.name"}.
+        dependencies: list[Mapping[str, str]]
+
+    class _RuntimeDep(TypedDict):
+        id: str
+        param: str | None
+        via: str
+
+    class _AnalyzerDep(TypedDict):
+        id: str
+        param: NotRequired[str | None]
+        via: NotRequired[str]
+
+    class _HandlerRow(TypedDict):
+        kind: NotRequired[str]
+        file: NotRequired[str | None]
+        line: NotRequired[int | None]
+        library: NotRequired[_Library | None]
+
+    class _RuntimeRow(_HandlerRow):
+        method: str
+        path: str
+        handler_id: str
+        route_deps: list[_RuntimeDep]
+        param_deps: list[_RuntimeDep]
+        closure: list[str]
+
+    class _AnalyzerRow(_HandlerRow):
+        method: str
+        path: str
+        order: NotRequired[int]
+        handler_id: NotRequired[str]
+        deps: NotRequired[list[_AnalyzerDep]]
+        all_deps: NotRequired[list[str]]
+
+    class _AnalyzerApp(TypedDict):
+        redirect_slashes: NotRequired[bool]
+
+    class _DependencyFunction(TypedDict):
+        runtime_id: NotRequired[str]
+
+    _RowT = typing.TypeVar("_RowT", bound=Mapping[str, object])
 
 ORACLES_DIR = Path(__file__).resolve().parent
 CASE_MODULES = (("fastapi_cases", "CASES"), ("fastapi_dependency_cases", "DEPENDENCY_CASES"))
@@ -117,9 +209,6 @@ CLASSES = (
     "closure_mismatch",
     "redirect_slashes_mismatch",
 )
-
-
-# ── Instrumentation ──────────────────────────────────────────────────────
 
 
 class _Registrations:
@@ -145,15 +234,31 @@ class _Registrations:
         original_include = routing.APIRouter.include_router
         registrations = self
 
-        def add_api_route(router, path, endpoint, *args, **kwargs):
+        def add_api_route(
+            router: Any,
+            path: str,
+            endpoint: Callable[..., object],
+            *args: Any,
+            **kwargs: Any,
+        ) -> None:
             registrations.record(endpoint, kwargs.get("dependencies"), path, kwargs.get("methods"))
             return original_add(router, path, endpoint, *args, **kwargs)
 
-        def add_api_websocket_route(router, path, endpoint, *args, **kwargs):
+        def add_api_websocket_route(
+            router: Any,
+            path: str,
+            endpoint: Callable[..., object],
+            *args: Any,
+            **kwargs: Any,
+        ) -> None:
             registrations.record(endpoint, kwargs.get("dependencies"), path, None)
             return original_ws(router, path, endpoint, *args, **kwargs)
 
-        def include_router(router, *args, **kwargs):
+        def include_router(
+            router: Any,
+            *args: Any,
+            **kwargs: Any,
+        ) -> None:
             registrations.depth += 1
             try:
                 return original_include(router, *args, **kwargs)
@@ -164,14 +269,16 @@ class _Registrations:
         routing.APIRouter.add_api_websocket_route = add_api_websocket_route
         routing.APIRouter.include_router = include_router
 
-    def record(self, endpoint, dependencies, path, methods) -> None:
+    def record(
+        self, endpoint: object, dependencies: Collection[object] | None, path: object, methods: Iterable[str] | None
+    ) -> None:
         if self.depth == 0:
             count = len(dependencies or ())
             self.decorator_counts[id(endpoint)].add(count)
             upper = frozenset(m.upper() for m in methods or ())
             self.registrations[id(endpoint)].append((str(path), upper, count))
 
-    def decorator_count(self, endpoint, path: str, methods) -> int | None:
+    def decorator_count(self, endpoint: object, path: str, methods: Iterable[str] | None) -> int | None:
         """The decorator's dependency count for this route, or None when ambiguous."""
         counts = self.decorator_counts.get(id(endpoint), set())
         if len(counts) == 1:
@@ -190,9 +297,6 @@ class _Registrations:
 REGISTRATIONS = _Registrations()
 
 
-# ── Identity ─────────────────────────────────────────────────────────────
-
-
 def _outer_qualname(qualname: str) -> str:
     """``X.<locals>.Y`` -> ``X``: a closure is identified by the function that made it."""
     return qualname.split(".<locals>", 1)[0]
@@ -204,7 +308,7 @@ def _instance_qualname(qualname: str, *, member: bool) -> str:
     return _outer_qualname(f"{owner}().{attr}" if member and dot else f"{qualname}()")
 
 
-def callable_id(call) -> str:
+def callable_id(call: object) -> str:
     if isinstance(call, functools.partial):
         return callable_id(call.func)
     if inspect.ismethod(call):
@@ -227,7 +331,7 @@ def callable_id(call) -> str:
     return f"{cls.__module__}:{_instance_qualname(cls.__qualname__, member=False)}"
 
 
-def _unwrapped(endpoint):
+def _unwrapped(endpoint: Callable[..., object]) -> Callable[..., object]:
     """``endpoint`` without its wrappers and ``functools.partial``s."""
     target = inspect.unwrap(endpoint)
     while isinstance(target, functools.partial):
@@ -235,9 +339,10 @@ def _unwrapped(endpoint):
     return target
 
 
-def _code_of(endpoint):
+def _code_of(endpoint: Callable[..., object]) -> Callable[..., object]:
     """What ``endpoint`` is identified and located by: the function or class it runs, a callable object's
-    ``__call__``, or, where that is not Python code, the object's type."""
+    ``__call__``, or, where that is not Python code, the object's type.
+    """
     target = _unwrapped(endpoint)
     if hasattr(target, "__qualname__"):
         return target
@@ -245,14 +350,15 @@ def _code_of(endpoint):
     return call if inspect.isfunction(call) else type(target)
 
 
-def _endpoint_name(endpoint) -> str:
+def _endpoint_name(endpoint: Callable[..., object]) -> str:
     target = _unwrapped(endpoint)
     return getattr(endpoint, "__name__", None) or getattr(target, "__name__", None) or type(target).__name__
 
 
-def endpoint_id(func) -> str:
+def endpoint_id(func: Callable[..., object]) -> str:
     """``module:qualname`` of a route handler, ``<locals>`` kept: handlers are not
-    merged like closures. A lambda is ``<lambda>@L<line>``, as two lambdas share a name."""
+    merged like closures. A lambda is ``<lambda>@L<line>``, as two lambdas share a name.
+    """
     target = _code_of(func)
     qualname = target.__qualname__
     if getattr(target, "__name__", "") == "<lambda>" and qualname.endswith("<lambda>"):
@@ -273,7 +379,7 @@ def _rel(path: str | None, repo_root: Path | None) -> str | None:
     return p.as_posix()
 
 
-def def_location(func, repo_root: Path | None) -> tuple[str | None, int | None]:
+def def_location(func: Callable[..., object], repo_root: Path | None) -> tuple[str | None, int | None]:
     """(file, line of the ``def``) for a function, skipping its decorators."""
     target = _code_of(func)
     try:
@@ -289,10 +395,7 @@ def def_location(func, repo_root: Path | None) -> tuple[str | None, int | None]:
     return _rel(path, repo_root), line
 
 
-# ── Walk ─────────────────────────────────────────────────────────────────
-
-
-def _param_kind(endpoint, name: str | None) -> str:
+def _param_kind(endpoint: Callable[..., object], name: str | None) -> str:
     from fastapi import params
 
     try:
@@ -309,15 +412,15 @@ def _param_kind(endpoint, name: str | None) -> str:
     return "unknown"
 
 
-def _dep_tree(dependant, seen: tuple[int, ...] = ()) -> dict:
-    node = {"id": callable_id(dependant.call), "param": dependant.name, "sub": []}
+def _dep_tree(dependant: Dependant, seen: tuple[int, ...] = ()) -> _DepTree:
+    node: _DepTree = {"id": callable_id(dependant.call), "param": dependant.name, "sub": []}
     if id(dependant) in seen:
         return node
     node["sub"] = [_dep_tree(d, (*seen, id(dependant))) for d in dependant.dependencies if d.call is not None]
     return node
 
 
-def _closure(nodes: list[dict]) -> list[str]:
+def _closure(nodes: list[_DepTree]) -> list[str]:
     out: list[str] = []
     todo = list(reversed(nodes))
     while todo:
@@ -328,7 +431,7 @@ def _closure(nodes: list[dict]) -> list[str]:
     return out
 
 
-def _served_routes(route_list):
+def _served_routes(route_list: Iterable[BaseRoute]) -> Iterator[tuple[BaseRoute, _ServedRoute]]:
     """``(original route, route as served)`` for each route, in dispatch order.
 
     Up to FastAPI 0.136, ``include_router`` copies the child's routes into the
@@ -337,7 +440,8 @@ def _served_routes(route_list):
     ``fastapi.routing.iter_route_contexts`` (0.137.2+) gives each route as
     served: the full path and the include's dependencies. An API route is then
     its route context, which reads like an ``APIRoute``; other routes are the
-    Starlette route FastAPI builds for them."""
+    Starlette route FastAPI builds for them.
+    """
     import fastapi
     from fastapi import routing
 
@@ -350,32 +454,35 @@ def _served_routes(route_list):
                     f"walking app.routes failed: FastAPI {fastapi.__version__} keeps included routers live "
                     "but has no fastapi.routing.iter_route_contexts; use FastAPI 0.137.2 or later"
                 )
-            yield route, route
+            yield route, cast("_ServedRoute", route)
         return
     for context in iterate(route_list):
         original = context.original_route
         # The private field holds the effective route for an included one; there is no public accessor.
         effective = getattr(context, "_route_context", None)
         if effective is None:
-            yield original, original
+            yield original, cast("_ServedRoute", original)
         elif isinstance(original, routing.APIRoute):
             yield original, context
         else:
             yield original, effective.starlette_route or original
 
 
-def walk_app(app, repo_root: Path | None, installed: _Installed | None = None, *, dependencies: bool = True) -> dict:
+def walk_app(
+    app: FastAPI, repo_root: Path | None, installed: _Installed | None = None, *, dependencies: bool = True
+) -> dict[str, object]:
     """Every route of ``app`` in dispatch order, entering mounted applications.
     ``installed`` attributes a handler of installed code to its distribution.
-    Without ``dependencies`` the rows have no dependency keys (``--routes-only``)."""
+    Without ``dependencies`` the rows have no dependency keys (``--routes-only``).
+    """
     from fastapi import FastAPI, routing
     from starlette.routing import Mount, Route, WebSocketRoute
 
-    routes: list[dict] = []
-    mounts: list[dict] = []
-    other: list[dict] = []
+    routes: list[dict[str, object]] = []
+    mounts: list[dict[str, object]] = []
+    other: list[dict[str, object]] = []
 
-    def visit(route_list, prefix: str, n_app: int, app_id: str) -> None:
+    def visit(route_list: Iterable[BaseRoute], prefix: str, n_app: int, app_id: str) -> None:
         for original, route in _served_routes(route_list):
             if isinstance(original, (routing.APIRoute, routing.APIWebSocketRoute)):
                 is_ws = isinstance(original, routing.APIWebSocketRoute)
@@ -394,13 +501,13 @@ def walk_app(app, repo_root: Path | None, installed: _Installed | None = None, *
             else:
                 other.append({"path": prefix + getattr(route, "path", "?"), "kind": type(route).__name__})
 
-    def visit_mount(route, prefix: str, app_id: str) -> None:
+    def visit_mount(route: Mount, prefix: str, app_id: str) -> None:
         sub_app = route.app
         if isinstance(sub_app, FastAPI):
             mounts.append({"path": prefix + route.path, "app": "FastAPI"})
             visit(sub_app.routes, prefix + route.path, len(sub_app.router.dependencies), f"mount:{prefix + route.path}")
             return
-        row: dict[str, Any] = {"path": prefix + route.path, "app": type(sub_app).__name__}
+        row: dict[str, object] = {"path": prefix + route.path, "app": type(sub_app).__name__}
         if _keeps_static_files_dispatch(sub_app):
             row["static_files"] = True
         mounts.append(row)
@@ -409,7 +516,7 @@ def walk_app(app, repo_root: Path | None, installed: _Installed | None = None, *
 
     visit(app.routes, "", len(app.router.dependencies), "app")
     return {
-        "redirect_slashes": bool(app.router.redirect_slashes),
+        "redirect_slashes": bool(cast("object", app.router.redirect_slashes)),
         "routes": routes,
         "mounts": mounts,
         "other_routes": other,
@@ -421,9 +528,10 @@ def walk_app(app, repo_root: Path | None, installed: _Installed | None = None, *
     }
 
 
-def _keeps_static_files_dispatch(app) -> bool:
+def _keeps_static_files_dispatch(app: object) -> bool:
     """Whether ``app`` is Starlette's StaticFiles with its ``__call__`` and ``get_response``, which answer
-    405 to every method but GET and HEAD, whatever its class is named."""
+    405 to every method but GET and HEAD, whatever its class is named.
+    """
     static = getattr(sys.modules.get("starlette.staticfiles"), "StaticFiles", None)
     return (
         static is not None
@@ -434,7 +542,7 @@ def _keeps_static_files_dispatch(app) -> bool:
 
 
 def _api_route_rows(
-    route,
+    route: _ServedRoute,
     is_ws: bool,
     prefix: str,
     n_app: int,
@@ -443,11 +551,11 @@ def _api_route_rows(
     order: int,
     installed: _Installed | None,
     dependencies: bool = True,
-) -> list[dict]:
+) -> list[dict[str, object]]:
     """One row per method of a FastAPI route (``WS`` for a WebSocket route)."""
     endpoint = route.endpoint
     file, line = def_location(endpoint, repo_root)
-    row: dict[str, Any] = {
+    row: dict[str, object] = {
         "path": prefix + route.path,
         "kind": "websocket" if is_ws else "http",
         "handler": _endpoint_name(endpoint),
@@ -464,7 +572,7 @@ def _api_route_rows(
     return [{"method": method, "order": order + k, **row} for k, method in enumerate(methods)]
 
 
-def _library_of(endpoint, installed: _Installed | None) -> dict | None:
+def _library_of(endpoint: Callable[..., object], installed: _Installed | None) -> _Library | None:
     """Where installed code defines ``endpoint``; None for a handler of the package or without ``installed``."""
     if installed is None:
         return None
@@ -474,15 +582,21 @@ def _library_of(endpoint, installed: _Installed | None) -> dict | None:
         return None
 
 
-def _layered_dependants(route, endpoint, n_app: int, is_ws: bool) -> list[tuple[Any, str]]:
+def _layered_dependants(
+    route: _ServedRoute,
+    endpoint: Callable[..., object],
+    n_app: int,
+    is_ws: bool,  # noqa: FBT001 -- its callers pass it by position
+) -> list[tuple[Dependant, str]]:
     """The route's dependants with the layer each comes from: ``app``, ``router``,
     ``route decorator`` (``unknown`` when stacked decorators leave it ambiguous)
-    for the route-level ones, ``direct`` for those of the handler's parameters."""
+    for the route-level ones, ``direct`` for those of the handler's parameters.
+    """
     n_route = len(route.dependencies)
     n_decorator = REGISTRATIONS.decorator_count(
         endpoint, route.path, None if is_ws else getattr(route, "methods", None)
     )
-    out: list[tuple[Any, str]] = []
+    out: list[tuple[Dependant, str]] = []
     for index, dependant in enumerate(route.dependant.dependencies):
         if dependant.call is None:
             continue
@@ -498,11 +612,17 @@ def _layered_dependants(route, endpoint, n_app: int, is_ws: bool) -> list[tuple[
     return out
 
 
-def _route_dependencies(route, endpoint, n_app: int, is_ws: bool) -> tuple[list[dict], list[dict]]:
+def _route_dependencies(
+    route: _ServedRoute,
+    endpoint: Callable[..., object],
+    n_app: int,
+    is_ws: bool,  # noqa: FBT001 -- its callers pass it by position
+) -> tuple[list[_DepTree], list[_DepTree]]:
     """The route's dependency layers (app, router, decorator) and its parameters'
-    dependencies, each a tree, in FastAPI's order."""
-    route_deps: list[dict] = []
-    param_deps: list[dict] = []
+    dependencies, each a tree, in FastAPI's order.
+    """
+    route_deps: list[_DepTree] = []
+    param_deps: list[_DepTree] = []
     for dependant, layer in _layered_dependants(route, endpoint, n_app, is_ws):
         tree = _dep_tree(dependant)
         if layer == "direct":
@@ -512,14 +632,15 @@ def _route_dependencies(route, endpoint, n_app: int, is_ws: bool) -> tuple[list[
     return route_deps, param_deps
 
 
-def _plain_route_row(route, prefix: str, repo_root: Path | None) -> dict | None:
+def _plain_route_row(route: Route | WebSocketRoute, prefix: str, repo_root: Path | None) -> dict[str, object] | None:
     """A Starlette ``Route`` or ``WebSocketRoute``; None for FastAPI's own
-    ``/docs``, ``/redoc`` and ``/openapi.json``."""
+    ``/docs``, ``/redoc`` and ``/openapi.json``.
+    """
     module = getattr(route.endpoint, "__module__", "") or ""
     if module.startswith("fastapi."):
         return None
     file, line = def_location(route.endpoint, repo_root)
-    row = {
+    row: dict[str, object] = {
         "path": prefix + route.path,
         "kind": type(route).__name__,
         "methods": sorted(getattr(route, "methods", None) or ()),
@@ -533,7 +654,7 @@ def _plain_route_row(route, prefix: str, repo_root: Path | None) -> dict | None:
     return row
 
 
-def load_app(spec: str):
+def load_app(spec: str) -> FastAPI:
     module_name, _, attribute = spec.partition(":")
     if not module_name or not attribute:
         raise ValueError(f"--app {spec!r}: expected module:attribute")
@@ -542,9 +663,6 @@ def load_app(spec: str):
     for part in attribute.removesuffix("()").split("."):
         app = getattr(app, part)
     return app() if factory else app
-
-
-# ── Capture ──────────────────────────────────────────────────────────────
 
 
 class _NotCapturable(Exception):
@@ -558,10 +676,10 @@ class _IncludeSites:
     that library code includes while it builds is not mistaken for the consumer's.
     """
 
-    def __init__(self, repo_root: Path, spans: list[dict]) -> None:
+    def __init__(self, repo_root: Path, spans: list[_Span]) -> None:
         self.repo_root = repo_root
         self.spans = spans
-        self.routers: list[list[Any]] = [[] for _ in spans]
+        self.routers: list[list[APIRouter]] = [[] for _ in spans]
 
     def install(self) -> None:
         from fastapi import routing
@@ -569,13 +687,17 @@ class _IncludeSites:
         original = routing.APIRouter.include_router
         sites = self
 
-        def include_router(router, *args, **kwargs):
-            sites.record(sys._getframe(1), args[0] if args else kwargs.get("router"))
+        def include_router(
+            router: Any,
+            *args: Any,
+            **kwargs: Any,
+        ) -> None:
+            sites.record(sys._getframe(1), cast("APIRouter", args[0] if args else kwargs.get("router")))  # noqa: SLF001 -- the one way to the caller's frame
             return original(router, *args, **kwargs)
 
         routing.APIRouter.include_router = include_router
 
-    def record(self, frame, child) -> None:
+    def record(self, frame: types.FrameType | None, child: APIRouter) -> None:
         while frame is not None and frame.f_globals.get("__name__", "").split(".")[0] == "fastapi":
             frame = frame.f_back
         if frame is None:
@@ -593,9 +715,10 @@ def _normalized(dist: str) -> str:
     return re.sub(r"[-_.]+", "-", dist).lower()
 
 
-def _top_level_owners(distributions: Iterable[Any]) -> dict[str, list[str]]:
+def _top_level_owners(distributions: Iterable[Distribution]) -> dict[str, list[str]]:
     """The distributions that hold each top-level name, as ``packages_distributions`` of later Pythons gives
-    them. 3.10's reads ``top_level.txt`` alone, which hatchling, flit, pdm and uv's build backend do not write."""
+    them. 3.10's reads ``top_level.txt`` alone, which hatchling, flit, pdm and uv's build backend do not write.
+    """
     owners: dict[str, list[str]] = defaultdict(list)
     for dist in distributions:
         names = (dist.read_text("top_level.txt") or "").split()
@@ -612,7 +735,8 @@ def _top_level_owners(distributions: Iterable[Any]) -> dict[str, list[str]]:
 
 class _Installed:
     """Which installed distribution defines a callable, and the versions of those named. The backend is
-    ``package``, or with None every module the import loaded from ``import_root`` itself."""
+    ``package``, or with None every module the import loaded from ``import_root`` itself.
+    """
 
     def __init__(self, package: str | None, import_root: Path) -> None:
         import importlib.metadata
@@ -645,7 +769,7 @@ class _Installed:
         """The deepest ``sys.path`` directory ``path`` is under (an environment inside the import root's)."""
         return next((root for root in self.roots if path.is_relative_to(root)), None)
 
-    def location(self, call, *, folded: bool = False) -> dict:
+    def location(self, call: object, *, folded: bool = False) -> _Library:
         """``folded``: a closure is located at the function that made it, as its id names that function."""
         file, line = _definition(_outer_function(call) if folded else call)
         if file is None or line is None:
@@ -673,7 +797,7 @@ class _Installed:
         return {"dist": dist, "file": rel.as_posix(), "line": line}
 
 
-def _outer_function(call):
+def _outer_function(call: object) -> object:
     """The function that made a closure dependency, else ``call``."""
     while isinstance(call, functools.partial):
         call = call.func
@@ -685,9 +809,10 @@ def _outer_function(call):
     return call if outer is None else outer
 
 
-def _definition(call) -> tuple[str | None, int | None]:
+def _definition(call: object) -> tuple[str | None, int | None]:
     """Where FastAPI reads ``call``: a function's ``def``, a class's ``class``
-    line, an instance's class's ``__call__``."""
+    line, an instance's class's ``__call__``.
+    """
     if isinstance(call, functools.partial):
         return _definition(call.func)
     if inspect.ismethod(call):
@@ -702,11 +827,11 @@ class _Recording:
 
     def __init__(self, installed: _Installed) -> None:
         self.installed = installed
-        self.callables: dict[str, dict] = {}
+        self.callables: dict[str, _Library] = {}
 
-    def node(self, dependant, *, via: str | None = None, seen: tuple[int, ...] = ()) -> dict:
+    def node(self, dependant: Dependant, *, via: str | None = None, seen: tuple[int, ...] = ()) -> _CapturedNode:
         call = dependant.call
-        node: dict = {"id": callable_id(call)}
+        node: _CapturedNode = {"id": callable_id(call)}
         if via is not None:
             node["via"] = via
         elif dependant.name is not None:
@@ -721,18 +846,18 @@ class _Recording:
         )
         return node
 
-    def routes(self, child) -> list[dict]:
+    def routes(self, child: APIRouter) -> list[dict[str, object]]:
         from fastapi import routing
 
-        rows: list[dict] = []
+        rows: list[dict[str, object]] = []
         for original, route in _served_routes(child.routes):
             if not isinstance(original, (routing.APIRoute, routing.APIWebSocketRoute)):
                 continue
             is_ws = isinstance(original, routing.APIWebSocketRoute)
             endpoint = route.endpoint
             location = self.installed.location(endpoint)
-            route_deps: list[dict] = []
-            param_deps: list[dict] = []
+            route_deps: list[_CapturedNode] = []
+            param_deps: list[_CapturedNode] = []
             for dependant, layer in _layered_dependants(route, endpoint, 0, is_ws):
                 if layer == "direct":
                     param_deps.append(self.node(dependant))
@@ -758,17 +883,17 @@ class _Recording:
             raise _NotCapturable("the router has no routes")
         return rows
 
-    def dependency(self, call) -> dict:
+    def dependency(self, call: object) -> _CapturedNode:
         from fastapi.dependencies.utils import get_dependant
 
         runtime_id = callable_id(call)
         if self.installed.in_package(runtime_id):
             raise _NotCapturable(f"it is {runtime_id}, a callable of the package, which the analysis reads from source")
-        dependant = get_dependant(path="", call=call)
+        dependant = get_dependant(path="", call=cast("Callable[..., object]", call))
         return self.node(dependant)
 
 
-def _import_dotted(dotted: str):
+def _import_dotted(dotted: str) -> object:
     parts = dotted.split(".")
     for count in range(len(parts), 0, -1):
         try:
@@ -781,7 +906,7 @@ def _import_dotted(dotted: str):
     raise _NotCapturable(f"no module named {parts[0]!r}")
 
 
-def _resolve_dependency(item: dict):
+def _resolve_dependency(item: Mapping[str, str]) -> object:
     if "binding" in item:
         module_name, _, name = item["binding"].partition(":")
         obj: Any = importlib.import_module(module_name)
@@ -791,12 +916,12 @@ def _resolve_dependency(item: dict):
     return _import_dotted(item["external"])
 
 
-def capture_library(request: dict, sites: _IncludeSites, installed: _Installed) -> dict:
+def capture_library(request: _Request, sites: _IncludeSites, installed: _Installed) -> dict[str, object]:
     """What the app built that the request asks for, one result per requested item, in order.
 
     A result is ``{"routes": [...], "callables": {...}}`` / ``{"sub": ...}`` or ``{"reason": ...}``.
     """
-    includes: list[dict] = []
+    includes: list[dict[str, object]] = []
     for routers in sites.routers:
         if len(routers) != 1:
             reason = (
@@ -813,20 +938,19 @@ def capture_library(request: dict, sites: _IncludeSites, installed: _Installed) 
             includes.append({"reason": str(exc)})
         except Exception as exc:  # noqa: BLE001 - one entry that cannot be read must not hide the others
             includes.append({"reason": f"{type(exc).__name__}: {exc}"})
-    dependencies: list[dict] = []
+    dependencies: list[dict[str, object]] = []
     for item in request["dependencies"]:
         recording = _Recording(installed)
         try:
             node = recording.dependency(_resolve_dependency(item))
-            dependencies.append({"id": node["id"], "sub": node["sub"], "callables": recording.callables})
+            # `dependency` refuses a callable of the package, the only kind of node left unexpanded.
+            sub = cast("_ExpandedNode", node)["sub"]
+            dependencies.append({"id": node["id"], "sub": sub, "callables": recording.callables})
         except _NotCapturable as exc:
             dependencies.append({"reason": str(exc)})
         except Exception as exc:  # noqa: BLE001 - one entry that cannot be read must not hide the others
             dependencies.append({"reason": f"{type(exc).__name__}: {exc}"})
     return {"includes": includes, "dependencies": dependencies, "versions": installed.versions}
-
-
-# ── Reads ────────────────────────────────────────────────────────────────
 
 
 class _Reads:
@@ -836,7 +960,8 @@ class _Reads:
     ``pkgutil.iter_modules`` go through). Each is kept as opened (made absolute) and as its realpath.
     A file inside ``repo_root`` is hashed when first opened, so an edit while the app is imported is
     seen. The oracle's own files are left out. A bytecode cache read (in ``__pycache__`` or under
-    ``sys.pycache_prefix``) counts as its source, or as itself when it has none."""
+    ``sys.pycache_prefix``) counts as its source, or as itself when it has none.
+    """
 
     # The import system lists sys.path entries to find modules and distributions: the modules it finds
     # are recorded as files, and distribution metadata is what the lock pins.
@@ -857,7 +982,7 @@ class _Reads:
         self.active = True
         sys.addaudithook(self._hook)
 
-    def _hook(self, event: str, args: tuple) -> None:
+    def _hook(self, event: str, args: tuple[object, ...]) -> None:
         if not self.active or getattr(self._local, "busy", False):
             return
         if event == "open" and args:
@@ -877,7 +1002,7 @@ class _Reads:
             return
         self._local.busy = True
         try:
-            record(os.fsdecode(path))
+            record(os.fsdecode(cast("str | bytes | os.PathLike[str]", path)))
         finally:
             self._local.busy = False
 
@@ -895,7 +1020,7 @@ class _Reads:
             self.dirs[opened] = (real, names, before and discovery)
             return
         real = os.path.realpath(opened)
-        names = None
+        names: list[str] | None = None
         # The names a repository directory holds, which the listing returns: an ignored one is not an input.
         if Path(real).is_relative_to(self.repo_root):
             try:
@@ -937,14 +1062,15 @@ class _Reads:
                 pass
         self.files[opened] = (real, digest)
 
-    def stop(self) -> dict:
+    def stop(self) -> dict[str, object]:
         """The files and directories read, with the places the import may read without them being
         inputs: the interpreter's library directories (``libraries``) and the private working and
         temporary directories, both as given and as realpaths; the interpreter's prefixes
         (``interpreters``), so one inside the repository is known; and ``projects``, the directories
         that the ``direct_url.json`` of a distribution whose metadata the import read points at, or that
         hold an ``.egg-info`` it read, each with the ``entry_points.txt`` of that metadata (None
-        without one); and ``distributions``, those whose lock entries count (``_counted``)."""
+        without one); and ``distributions``, those whose lock entries count (``_counted``).
+        """
         self.active = False
         for module in list(sys.modules.values()):
             file = getattr(module, "__file__", None)
@@ -1003,7 +1129,8 @@ def _counted(
     ``.pth`` file (every interpreter start runs it), or that holds a file in or below a directory under
     them that the import listed itself (the import system's own search is not recorded). A read counts
     as opened and as its realpath, against each form of the directory, so a venv whose files link
-    elsewhere (uv's symlink mode) still matches. A file no ``RECORD`` lists counts for nobody."""
+    elsewhere (uv's symlink mode) still matches. A file no ``RECORD`` lists counts for nobody.
+    """
     import bisect
     import csv
     import importlib.metadata
@@ -1027,7 +1154,7 @@ def _counted(
                 continue
             dist = importlib.metadata.PathDistribution(info)
             fields = dist.metadata
-            raw_name, version = (fields[key] if key in fields else None for key in ("Name", "Version"))
+            raw_name, version = (fields[key] if key in fields else None for key in ("Name", "Version"))  # noqa: SIM401 -- PackageMetadata has no get on 3.10
             if not isinstance(raw_name, str) or not isinstance(version, str):
                 continue
             name = _normalized(raw_name)
@@ -1082,9 +1209,6 @@ def _both_forms(paths: set[str]) -> list[str]:
     return sorted({form for path in paths for form in (os.path.abspath(path), os.path.realpath(path))})
 
 
-# ── Environment ──────────────────────────────────────────────────────────
-
-
 def load_env_file(path: Path) -> int:
     """Set ``KEY=VALUE`` lines that are not already in the environment; returns how many."""
     count = 0
@@ -1092,8 +1216,7 @@ def load_env_file(path: Path) -> int:
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
-        if line.startswith("export "):
-            line = line[len("export ") :]
+        line = line.removeprefix("export ")
         key, _, value = line.partition("=")
         key = key.strip()
         value = value.strip()
@@ -1105,11 +1228,8 @@ def load_env_file(path: Path) -> int:
     return count
 
 
-# ── Cases ────────────────────────────────────────────────────────────────
-
-
-def load_case_definitions() -> dict:
-    cases: dict = {}
+def load_case_definitions() -> dict[str, _Case]:
+    cases: dict[str, _Case] = {}
     for module_name, attribute in CASE_MODULES:
         if not (ORACLES_DIR / f"{module_name}.py").is_file():
             continue
@@ -1118,8 +1238,8 @@ def load_case_definitions() -> dict:
     return cases
 
 
-def run_cases(root: Path, repo_root: Path | None) -> dict:
-    out: dict = {}
+def run_cases(root: Path, repo_root: Path | None) -> dict[str, object]:
+    out: dict[str, object] = {}
     for case_id, case in sorted(load_case_definitions().items()):
         package = case.app.split(":", 1)[0].split(".", 1)[0]
         if not (root / package).is_dir():
@@ -1131,15 +1251,12 @@ def run_cases(root: Path, repo_root: Path | None) -> dict:
     return {"cases": out}
 
 
-# ── Compare ──────────────────────────────────────────────────────────────
-
-
-def keyed(rows: list[dict]) -> dict[tuple[str, str, int], dict]:
+def keyed(rows: list[_RowT]) -> dict[tuple[str, str, int], _RowT]:
     """Rows keyed by (method, path, occurrence), so a route registered twice compares pairwise."""
     seen: dict[tuple[str, str], int] = defaultdict(int)
     out = {}
     for row in rows:
-        base = (row["method"], row["path"])
+        base = (cast("str", row["method"]), cast("str", row["path"]))
         out[(*base, seen[base])] = row
         seen[base] += 1
     return out
@@ -1162,13 +1279,13 @@ class Difference(NamedTuple):
     text: str
 
 
-def differences(runtime: dict, di: Mapping) -> list[Difference]:
+def differences(runtime: Mapping[str, object], di: Mapping[str, object]) -> list[Difference]:
     out: list[Difference] = []
-    expected = keyed(runtime["routes"])
-    actual = keyed(sorted(di["routes"], key=lambda r: r.get("order", 0)))
+    expected = keyed(cast("list[_RuntimeRow]", runtime["routes"]))
+    actual = keyed(sorted(cast("list[_AnalyzerRow]", di["routes"]), key=lambda r: r.get("order", 0)))
     runtime_ids = {
         dep_id: entry["runtime_id"]
-        for dep_id, entry in di.get("dependency_functions", {}).items()
+        for dep_id, entry in cast("Mapping[str, _DependencyFunction]", di.get("dependency_functions", {})).items()
         if "runtime_id" in entry
     }
     common = [key for key in expected if key in actual]
@@ -1184,7 +1301,7 @@ def differences(runtime: dict, di: Mapping) -> list[Difference]:
             )
         )
     if "redirect_slashes" in runtime:
-        have = (di.get("app") or {}).get("redirect_slashes")
+        have = cast("_AnalyzerApp", di.get("app") or {}).get("redirect_slashes")
         if have != runtime["redirect_slashes"]:
             out.append(
                 Difference("redirect_slashes_mismatch", None, f"runtime {runtime['redirect_slashes']}, analyzer {have}")
@@ -1199,24 +1316,29 @@ def differences(runtime: dict, di: Mapping) -> list[Difference]:
     return out
 
 
-def compare(runtime: dict, di: Mapping) -> dict[str, list[str]]:
+def compare(runtime: Mapping[str, object], di: Mapping[str, object]) -> dict[str, list[str]]:
     diffs: dict[str, list[str]] = {name: [] for name in CLASSES}
     for difference in differences(runtime, di):
         diffs[difference.cls].append(difference.text)
     return diffs
 
 
-def _where(row: Mapping) -> tuple:
-    """Where a handler is defined: its ``def`` in the repository, or in installed code (dist, file in the dist, line)."""
+def _where(row: _HandlerRow) -> tuple[object, ...]:
+    """Where a handler is defined: its ``def`` in the repository, or in installed code (dist, file in the dist,
+    line).
+    """
     library = row.get("library")
     if library:
         return (row.get("kind"), library["dist"], library["file"], library["line"])
     return (row.get("kind"), row.get("file"), row.get("line"))
 
 
-def _compare_route(key: tuple[str, str, int], row: dict, got: dict, runtime_ids: Mapping[str, str]) -> list[Difference]:
+def _compare_route(
+    key: tuple[str, str, int], row: _RuntimeRow, got: _AnalyzerRow, runtime_ids: Mapping[str, str]
+) -> list[Difference]:
     """One route both sides have: its handler, location and dependencies. An analyzer
-    dependency the library capture filled is read as the id FastAPI reports for it (``runtime_ids``)."""
+    dependency the library capture filled is read as the id FastAPI reports for it (``runtime_ids``).
+    """
 
     def known(dep_id: str) -> str:
         return runtime_ids.get(dep_id, dep_id)
@@ -1266,9 +1388,6 @@ def _print_compare(diffs: dict[str, list[str]], show: int = 20) -> int:
         if len(rows) > show:
             print(f"  ... {len(rows) - show} more")
     return 1 if total else 0
-
-
-# ── CLI ──────────────────────────────────────────────────────────────────
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -1371,7 +1490,8 @@ def write_atomically(path: Path, text: str) -> None:
 def exit_without_joining_threads(run: Callable[[], int]) -> NoReturn:
     """Exits with ``run``'s status the way ``raise SystemExit(run())`` would, but through ``os._exit``:
     a normal exit joins non-daemon threads, so one the app started at import would keep the process
-    alive after the result is written. Exit handlers do not run."""
+    alive after the result is written. Exit handlers do not run.
+    """
     try:
         code = run()
     except SystemExit as exc:

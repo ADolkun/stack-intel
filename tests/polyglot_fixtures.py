@@ -1,5 +1,6 @@
 """Repositories in languages other than Python and TypeScript, for the docs check: a Cargo
-workspace beside a Go module (``RUST_GO_REPO``), and a report over one."""
+workspace beside a Go module (``RUST_GO_REPO``), and a report over one.
+"""
 
 from __future__ import annotations
 
@@ -15,7 +16,13 @@ from fake_repo_files import repo_files_on_disk
 from stack_intel.doc_refs import DocIndex, DocReport, Reference
 from stack_intel.doc_rules import NoPages
 
-DOCS_ONLY = {"scope": ["docs/**/*.md"], "route_prefixes": [], "reachability": None, "rules": [], "ignore": []}
+DOCS_ONLY = {
+    "scope": ["docs/**/*.md"],
+    "route_prefixes": list[str](),
+    "reachability": None,
+    "rules": list[Mapping[str, object]](),
+    "ignore": list[str](),
+}
 
 MAIN_RS = """\
 //! The server. `GoneInComment` lives only in this comment.
@@ -118,7 +125,8 @@ def report(
 ) -> DocReport:
     """The docs check of ``files`` with ``doc`` as ``docs/a.md``, every file tracked, no backend or
     frontend. ``symlinks``: tracked paths that are symbolic links, to the targets given;
-    ``symbols``: the Python and TypeScript symbol index's rows; ``rules``: ``[[docs.rules]]`` tables."""
+    ``symbols``: the Python and TypeScript symbol index's rows; ``rules``: ``[[docs.rules]]`` tables.
+    """
     root = tmp_path / "repo"
     for rel, text in {**files, "docs/a.md": textwrap.dedent(doc).lstrip("\n")}.items():
         path = root / rel

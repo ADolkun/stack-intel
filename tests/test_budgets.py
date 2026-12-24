@@ -3,12 +3,14 @@ files: a warm check runs no extractor and builds no backend model, an edit
 costs its own file, and a scoped check reads only what its docs name.
 
 Counts gate every run. The wall-clock limits (D9) depend on the machine, so
-they run only when asked for: ``pytest -m budget``."""
+they run only when asked for: ``pytest -m budget``.
+"""
 
 from __future__ import annotations
 
 import os
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -18,8 +20,10 @@ from fixture_repo import hermetic_git
 from test_agent_card import SHAPES
 
 from stack_intel import agent_card, code_paths
+from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import parse_config
 from stack_intel.launcher import Launcher
+from stack_intel.problems import Problem
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
 
@@ -104,7 +108,8 @@ def computed(counts: Counts) -> tuple[int, int, int, int, int]:
 
 def test_a_warm_check_computes_nothing_and_an_edit_costs_its_own_file(checkout: Checkout) -> None:
     cold = checkout.counted(checkout.check)
-    assert cold.python_indexes >= MODULES and cold.doc_facts >= DOCS
+    assert cold.python_indexes >= MODULES
+    assert cold.doc_facts >= DOCS
     # A Python file's words come from the parse that indexed it: only the other files are read for words.
     assert FRONTEND_FILES <= cold.code_words < FRONTEND_FILES + 20
     assert (cold.backend_models, cold.di_builds) == (1, 1)
@@ -127,7 +132,8 @@ def test_a_warm_check_computes_nothing_and_an_edit_costs_its_own_file(checkout: 
 
 def test_a_warm_scoped_check_reads_every_files_symbols_and_words_plainly(checkout: Checkout) -> None:
     """A doc that names symbols needs every code file's symbols and words: a warm run reads them
-    from the store without decoding a row into dataclasses, and an edit derives its own file only."""
+    from the store without decoding a row into dataclasses, and an edit derives its own file only.
+    """
     doc = "docs/pages/page_3.md"
     checkout.check()
     warm = checkout.counted(lambda: checkout.check(doc))
@@ -151,7 +157,7 @@ def test_a_scoped_check_of_a_doc_without_route_references_builds_no_route_model(
 
 
 def test_a_warm_symbol_lookup_parses_nothing(checkout: Checkout) -> None:
-    def lookup(runtime) -> list[str]:
+    def lookup(runtime: AnalysisRuntime) -> list[str]:
         result = runtime.resolve_symbol("load_record_41", side="backend", kind=None, file_hint=None)
         return [candidate.file for candidate in result.candidates]
 
@@ -161,13 +167,13 @@ def test_a_warm_symbol_lookup_parses_nothing(checkout: Checkout) -> None:
         assert lookup(runtime) == ["backend/service_backend/records/record_41.py"]
         assert checkout.counted(lambda: lookup(runtime)).python_indexes == 0
     with checkout.process() as runtime:
-        found: list = []
+        found: list[list[str]] = []
         warm = checkout.counted(lambda: found.append(lookup(runtime)))
         assert warm.python_indexes == 0
         assert found == [["backend/service_backend/records/record_41.py"]]
 
 
-def seconds(run) -> float:
+def seconds(run: Callable[[], object]) -> float:
     start = time.perf_counter()
     run()
     return time.perf_counter() - start
@@ -196,7 +202,8 @@ def test_wall_clock_budgets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         f"\ncold {cold:.2f}s, uncached {uncached:.2f}s, warm {warm:.2f}s, scoped {scoped:.2f}s, "
         f"symbol lookup {lookup * 1000:.0f}ms, kept report {kept * 1000:.0f}ms"
     )
-    # D9's 10% is for the audit repositories; a generated file is smaller than theirs, so a row's fixed cost weighs more.
+    # D9's 10% is for the audit repositories; a generated file is smaller than theirs, so a row's fixed cost weighs
+    # more.
     assert cold <= uncached * 1.20
     assert warm <= 2.5
     assert lookup <= 0.05
@@ -222,17 +229,16 @@ def test_a_walk_enters_only_directories_that_hold_a_visible_source(
         return real(path)
 
     monkeypatch.setattr(os, "scandir", scandir)
-    problems: list = []
+    problems: list[Problem] = []
     found = code_paths.iter_source_files(root / "backend", code_paths.PY_SUFFIXES, root, problems, visible=visible)
     assert [file.rel for file in found] == ["backend/app/api/items.py", "backend/app/main.py"]
     assert sorted(entered) == ["backend", "backend/app", "backend/app/api"]
     assert problems == []
     entered.clear()
     everything = code_paths.iter_source_files(root / "backend", code_paths.PY_SUFFIXES, root, problems)
-    assert len(everything) == 3 and len(entered) > 100
+    assert len(everything) == 3
+    assert len(entered) > 100
 
-
-# ── The routing block, the cards and the MCP instructions with init's launcher ──
 
 # The launchers init writes (with `-p 3.15`, 40 characters), and the release spellings earlier releases wrote,
 # which stay until init runs again and, read as init's, get the unlocked fallback too (46 characters with
@@ -258,9 +264,8 @@ def test_every_generated_text_fits_its_budget_with_inits_launcher(
     entry = '\n[[registries]]\nname = "plugin"\nconstructor = "PluginSpec"\nkey = "name"\n' if registries else ""
     config = parse_config(f'{SHAPES[shape]}\n[agents]\nlauncher = "{launcher}"\ntools = "{tools}"\n{entry}')
     block = agent_card.render_routing(config, python=python)
-    assert (
-        len(block) <= agent_card.ROUTING_MAX_CHARS and agent_card.content_lines(block) <= agent_card.ROUTING_MAX_LINES
-    )
+    assert len(block) <= agent_card.ROUTING_MAX_CHARS
+    assert agent_card.content_lines(block) <= agent_card.ROUTING_MAX_LINES
     for form, limit in agent_card.CARD_MAX_CHARS.items():
         assert len(agent_card.card_text(config, form, python=python)) <= limit, form
     instructions = agent_card.render_instructions(config, python=python)

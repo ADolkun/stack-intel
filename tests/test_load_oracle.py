@@ -39,7 +39,10 @@ CLIENTS = (*ALIAS_CLIENTS, ClientSpec(kind="instance", module="frontend/lib/http
 
 # Modules with their own `exports.default` or `module.exports`, which load no client.
 BYSTANDERS = {
-    "gulpfile.js": 'const { series } = require("gulp");\nconst build = (cb) => cb();\nexports.build = build;\nexports.default = series(build);\n',
+    "gulpfile.js": (
+        'const { series } = require("gulp");\nconst build = (cb) => cb();\nexports.build = build;\n'
+        "exports.default = series(build);\n"
+    ),
     # As tsc 7.1 emits `export const build = ...; export default { series: [build] };`.
     "tsc.js": '"use strict";\nObject.defineProperty(exports, "__esModule", { value: true });\nexports.build = void 0;\n'
     "const build = (done) => done();\nexports.build = build;\nconst options = { series: [exports.build] };\n"
@@ -68,11 +71,17 @@ EXPORTS = {
         "literal": f"module.exports = {LITERAL};",
         "whole": f"module.exports = {BOTH};",
         "iife": f"(function () {{\n  module.exports = {LITERAL};\n}})();",
-        "else-branch": f"if (globalThis.nothing) {{\n  module.exports = {OTHER};\n}} else {{\n  module.exports = {LITERAL};\n}}",
-        "then-branch": f"if (!globalThis.nothing) {{\n  module.exports = {OTHER};\n}} else {{\n  module.exports = {LITERAL};\n}}",
+        "else-branch": (
+            f"if (globalThis.nothing) {{\n  module.exports = {OTHER};\n}} else {{\n  module.exports = {LITERAL};\n}}"
+        ),
+        "then-branch": (
+            f"if (!globalThis.nothing) {{\n  module.exports = {OTHER};\n}} else {{\n  module.exports = {LITERAL};\n}}"
+        ),
         "spread": f"module.exports = {{ ...{BOTH} }};",
         "const": f"const api = {LITERAL};\nmodule.exports = api;",
-        "const-rewritten": f"const api = {LITERAL};\napi.requestJson = other;\napi.default = other;\nmodule.exports = api;",
+        "const-rewritten": (
+            f"const api = {LITERAL};\napi.requestJson = other;\napi.default = other;\nmodule.exports = api;"
+        ),
         "assign-copy": f"module.exports = Object.assign({{}}, {BOTH});",
         "exports-chain": f"exports = module.exports = {LITERAL};",
         "const-chain": f"const api = module.exports = {LITERAL};",
@@ -80,15 +89,35 @@ EXPORTS = {
         "spread-over": f"module.exports = {{ requestJson, default: requestJson, ...{OTHER} }};",
         "spread-beside": "module.exports = { ...{ extra: 1 }, requestJson, default: requestJson };",
         "repeated-key": "module.exports = { requestJson, default: requestJson, requestJson: other, default: other };",
-        "computed-key": 'module.exports = { requestJson, default: requestJson, ["requestJson"]: other, ["default"]: other };',
-        "module-bracket": f'module.exports = {LITERAL};\nmodule["exports"].requestJson = other;\nmodule["exports"].default = other;',
-        "exports-bracket": f'exports = module.exports = {LITERAL};\nexports["requestJson"] = other;\nexports["default"] = other;',
-        "module-alias": f"module.exports = {LITERAL};\nconst m = module;\nm.exports.requestJson = other;\nm.exports.default = other;",
-        "assigned-later": f"module.exports = {OTHER};\nmodule.exports.requestJson = requestJson;\nmodule.exports.default = requestJson;",
-        "conditional-value": "module.exports = { requestJson: globalThis.nothing ? other : requestJson, default: globalThis.nothing ? other : requestJson };",
-        "getter": "module.exports = { get requestJson() { return requestJson; }, get default() { return requestJson; } };",
+        "computed-key": (
+            'module.exports = { requestJson, default: requestJson, ["requestJson"]: other, ["default"]: other };'
+        ),
+        "module-bracket": (
+            f'module.exports = {LITERAL};\nmodule["exports"].requestJson = other;\nmodule["exports"].default = other;'
+        ),
+        "exports-bracket": (
+            f'exports = module.exports = {LITERAL};\nexports["requestJson"] = other;\nexports["default"] = other;'
+        ),
+        "module-alias": (
+            f"module.exports = {LITERAL};\nconst m = module;\nm.exports.requestJson = other;\n"
+            "m.exports.default = other;"
+        ),
+        "assigned-later": (
+            f"module.exports = {OTHER};\nmodule.exports.requestJson = requestJson;\n"
+            "module.exports.default = requestJson;"
+        ),
+        "conditional-value": (
+            "module.exports = { requestJson: globalThis.nothing ? other : requestJson, default: "
+            "globalThis.nothing ? other : requestJson };"
+        ),
+        "getter": (
+            "module.exports = { get requestJson() { return requestJson; }, get default() { return requestJson; } };"
+        ),
         "exports-members": "exports.requestJson = requestJson;\nexports.default = requestJson;",
-        "exports-overwritten": "exports.requestJson = requestJson;\nexports.default = requestJson;\nexports.requestJson = other;\nexports.default = other;",
+        "exports-overwritten": (
+            "exports.requestJson = requestJson;\nexports.default = requestJson;\nexports.requestJson = other;\n"
+            "exports.default = other;"
+        ),
         "bare-function": "module.exports = requestJson;",
         "exports-unset-by-function": "exports.requestJson = requestJson;\nexports.default = requestJson;\n"
         "exports.off = () => {\n  exports.requestJson = undefined;\n  exports.default = undefined;\n};",
@@ -102,8 +131,12 @@ EXPORTS = {
         "exports.requestJson = void 0;\nexports.default = void 0;",
         "written-twice": "exports.requestJson = requestJson;\nexports.default = requestJson;\n"
         "exports.requestJson = () => {};\nexports.default = () => {};",
-        "untaken-branch": "if (globalThis.nothing) {\n  exports.requestJson = requestJson;\n  exports.default = requestJson;\n}",
-        "never-run": "exports.start = () => {\n  exports.requestJson = requestJson;\n  exports.default = requestJson;\n};",
+        "untaken-branch": (
+            "if (globalThis.nothing) {\n  exports.requestJson = requestJson;\n  exports.default = requestJson;\n}"
+        ),
+        "never-run": (
+            "exports.start = () => {\n  exports.requestJson = requestJson;\n  exports.default = requestJson;\n};"
+        ),
         "module-guard": f'if (typeof module !== "undefined") {{\n  module.exports = {LITERAL};\n}}',
     }.items()
 }
@@ -140,7 +173,9 @@ IDIOMS = {
         "ternary-guard": f'typeof module !== "undefined" ? (module.exports = {LITERAL}) : 0;',
         "and": f"globalThis.nothing && (module.exports = {LITERAL});",
         "and-guard": f'typeof module !== "undefined" && (module.exports = {LITERAL});',
-        "placeholder-before-whole": f"exports.requestJson = void 0;\nexports.default = void 0;\nmodule.exports = {LITERAL};",
+        "placeholder-before-whole": (
+            f"exports.requestJson = void 0;\nexports.default = void 0;\nmodule.exports = {LITERAL};"
+        ),
         "literal-passed-on": f"{OVERWRITER}\nmodule.exports = {LITERAL};\nset(module.exports);",
         "const-chain-passed-on": f"{OVERWRITER}\nconst api = module.exports = {LITERAL};\nset(api);",
         "assigned-chain-passed-on": f"{OVERWRITER}\nlet api;\napi = module.exports = {LITERAL};\nset(api);",
@@ -148,7 +183,9 @@ IDIOMS = {
         "module-passed-on": f"{OVERWRITER}\nmodule.exports = {LITERAL};\n((handed) => set(handed.exports))(module);",
         "members-passed-on": f"{OVERWRITER}\n{DEFINED}\nset(exports);",
         "members-written-through-this": f"{DEFINED}\nthis.requestJson = other;\nthis.default = other;",
-        "constant-key": f'{DEFINED}\nconst key = "requestJson";\nexports[key] = other;\nexports["def" + "ault"] = other;',
+        "constant-key": (
+            f'{DEFINED}\nconst key = "requestJson";\nexports[key] = other;\nexports["def" + "ault"] = other;'
+        ),
         "async-before-await": _async(f"{DEFINED}\nawait 0;"),
         "async-after-await": _async(f"await 0;\n{DEFINED}"),
         "async-after-for-await": _async(f"for await (const item of [1]) {{}}\n{DEFINED}"),

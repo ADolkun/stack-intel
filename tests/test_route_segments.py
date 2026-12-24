@@ -1,5 +1,6 @@
 """A template hole that fills its segment may hold "/", so it may stand for
-several consecutive param segments, never for a literal one."""
+several consecutive param segments, never for a literal one.
+"""
 
 from __future__ import annotations
 
@@ -34,12 +35,12 @@ def compiled(*specs: tuple[str, str]) -> rmatch.CompiledRoutes:
     return rmatch.compile_backend(routes, redirect_slashes=False)
 
 
-def template(*parts: str | dict, method: str = "GET") -> rmatch.FrontendUrl:
+def template(*parts: str | dict[str, object], method: str = "GET") -> rmatch.FrontendUrl:
     """Text parts and holes; a hole is ``{"hole": "param", "expr": ...}``."""
     return rmatch.prepare_url([{"text": p} if isinstance(p, str) else p for p in parts], method, "http")
 
 
-def hole(expr: str, **extra: object) -> dict:
+def hole(expr: str, **extra: object) -> dict[str, object]:
     return {"hole": "param", "expr": expr, **extra}
 
 

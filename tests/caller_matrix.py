@@ -279,7 +279,8 @@ MEMBER_CHANGES = (
 
 def read_through(how: str, container: str, key: str, spread: bool) -> tuple[str, str, str]:
     """As ``read``, for one of ``CONTAINER_READS``; ``spread``: the value is an object, which only its members are
-    read of where it is spread."""
+    read of where it is spread.
+    """
     listed = key == "0"
     given = f"held[{key}]" if listed else f"held.{key}"
     given = f"{{ ...{given} }}" if spread else given
@@ -380,13 +381,19 @@ def render(cell: Cell, number: int) -> Rendered:
     if h.wrapper == "method":
         code = f"class Store {{\n  k = {first};\n  async run(on) {{\n{body}\n  }}\n}}\n{on}\nawait new Store().run(on);"
     elif h.wrapper == "options":
-        code = f"class Store {{\n  options = {{ k: {first} }};\n  async run(on) {{\n{body}\n  }}\n}}\n{on}\nawait new Store().run(on);"
+        code = (
+            f"class Store {{\n  options = {{ k: {first} }};\n  async run(on) {{\n{body}\n  }}\n}}\n{on}\n"
+            "await new Store().run(on);"
+        )
     elif h.wrapper == "parameter":
         code = f"async function run(v, on) {{\n{body}\n}}\n{on}\nawait run({first}, on);"
     elif h.wrapper == "default":
         code = f'async function run(v = {first}, on = Boolean(localStorage.getItem("t"))) {{\n{body}\n}}\nawait run();'
     elif h.wrapper == "closure":
-        code = f"const make = () => {{\nlet v = {first};\nreturn async (on) => {{\n{body}\n}};\n}};\n{on}\nawait make()(on);"
+        code = (
+            f"const make = () => {{\nlet v = {first};\nreturn async (on) => {{\n{body}\n}};\n}};\n{on}\n"
+            "await make()(on);"
+        )
     else:
         code = "\n".join(line for line in (h.decl.replace("@V", first), on, body) if line)
     use = "\n".join([*imports, code, "export {};"]) + "\n"
@@ -425,7 +432,8 @@ def changes(part: str, holder: str) -> dict[str, str]:
 
 def container_cells(changed: Sequence[str] | None = None) -> list[Cell]:
     """Every part, holder of a member, change in ``changed`` (all by default), way of reading through the object and
-    request."""
+    request.
+    """
     return [
         Cell(part, change, holder, how, request)
         for part in (*OBJECT_PARTS, *PRIMITIVE_PARTS)
@@ -439,7 +447,7 @@ def container_cells(changed: Sequence[str] | None = None) -> list[Cell]:
 
 
 def cells() -> list[Cell]:
-    out = []
+    out: list[Cell] = []
     turn = 0
     for part in (*OBJECT_PARTS, *PRIMITIVE_PARTS):
         reads = OBJECT_READS if part in OBJECT_PARTS else PRIMITIVE_READS

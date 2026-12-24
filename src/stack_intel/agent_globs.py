@@ -25,7 +25,7 @@ from __future__ import annotations
 import functools
 import re
 from collections.abc import Collection
-from typing import Literal
+from typing import Literal, cast
 
 Verdict = Literal["matches", "no_match", "unmodelled"]
 
@@ -39,8 +39,9 @@ _MAX_MOVES = 100_000
 
 def split_globs(value: str) -> list[str]:
     """A comma-separated glob string as its non-empty globs; a comma inside
-    braces or brackets does not split."""
-    parts, depth, start, in_class = [], 0, 0, False
+    braces or brackets does not split.
+    """
+    parts, depth, start, in_class = cast("list[str]", []), 0, 0, False
     for i, char in enumerate(value):
         if in_class:
             in_class = char != "]"
@@ -61,7 +62,8 @@ GlobGroup = tuple[str, tuple[tuple[str, bool], ...]]
 def _split(value: str) -> tuple[tuple[str, bool], ...]:
     """``(glob, unmodelled)`` per comma-split piece; a piece holding a comma
     of a split that braces or brackets prevented is unmodelled, since how a
-    reader splits it is unknown."""
+    reader splits it is unknown.
+    """
     globs = split_globs(value)
     nested_comma = len(globs) < len([part for part in value.split(",") if part.strip()])
     return tuple((glob, nested_comma and "," in glob) for glob in globs)
@@ -78,7 +80,8 @@ def glob_groups(value: object) -> list[GlobGroup]:
     reported as one glob. A string value is comma-split into a group per
     glob, as the readers document. In a list (flattened recursively,
     non-strings dropped) each string is one group, comma-split only as the
-    most lenient reading, so it matches when any piece does."""
+    most lenient reading, so it matches when any piece does.
+    """
     if isinstance(value, str):
         return [(glob, ((glob, unmodelled),)) for glob, unmodelled in _split(value)]
     return [(text.strip(), pieces) for text in _strings(value) if (pieces := _split(text))]
@@ -98,7 +101,8 @@ def _unmodelled(glob: str) -> bool:
 def _expand_braces(pattern: str) -> list[str] | None:
     """``a/*.{ts, tsx}`` as ``a/*.ts`` and ``a/*.tsx`` (options trimmed),
     innermost braces first; a single-option brace is kept literally too.
-    None past the budget."""
+    None past the budget.
+    """
     out: list[str] = []
     pending = [pattern]
     while pending:
@@ -137,7 +141,8 @@ _WILDCARDS = {"star": "[^/]*", "gstar": ".*", "gslash": "(?:.*/)?"}
 def _class_regex(body: str) -> str:
     """A ``[...]`` body as a regex for one character other than ``/``,
     bounds kept in their case; raises ``re.error`` for a reversed range
-    (``[z-a]``), which the readers' matchers reject."""
+    (``[z-a]``), which the readers' matchers reject.
+    """
     negate = body[:1] in ("!", "^")
     members = body[1:] if negate else body
     out: list[str] = []
@@ -165,7 +170,8 @@ class GlobMatcher:
     path once, each set of states' move on a character memoized, its
     single-character tests the same regexes: linear, never backtracking. The
     memo is dropped when it passes ``_MAX_MOVES`` entries, so memory stays bounded
-    however many paths a glob meets."""
+    however many paths a glob meets.
+    """
 
     def __init__(self, tokens: list[_Token], engine: _Engine, fold_case: bool) -> None:
         self.tokens = tokens
@@ -227,7 +233,8 @@ class GlobMatcher:
 @functools.lru_cache(maxsize=4096)
 def _matcher(pattern: str, classes: bool, engine: _Engine = "auto", fold_case: bool = True) -> GlobMatcher:
     """Raises ``re.error`` for a class that cannot compile (``[z-a]``).
-    ``engine`` forces one engine, for testing them against each other."""
+    ``engine`` forces one engine, for testing them against each other.
+    """
     tokens: list[_Token] = []
     i = 0
     while i < len(pattern):
@@ -255,7 +262,8 @@ def _matcher(pattern: str, classes: bool, engine: _Engine = "auto", fold_case: b
 def path_glob(pattern: str, *, classes: bool = False) -> GlobMatcher:
     """``pattern`` as a case-sensitive matcher for a whole path: ``*`` within
     a segment, ``**`` across segments (``a/**/b`` also matches ``a/b``), ``?``
-    one character, braces literal, and brackets a character class with ``classes``, else literal."""
+    one character, braces literal, and brackets a character class with ``classes``, else literal.
+    """
     return _matcher(pattern, classes, "auto", False)
 
 
@@ -300,7 +308,8 @@ _CLASS = re.compile(r"\[([^\]]+)\]")
 
 def literal_directory(glob: str) -> str:
     """The directories ``glob`` names before its first glob character
-    (``src/gen`` for ``/src/gen/**/*.ts``); empty when there are none."""
+    (``src/gen`` for ``/src/gen/**/*.ts``); empty when there are none.
+    """
     parts = glob.removeprefix("./").lstrip("/").rstrip("/").split("/")[:-1]
     literal: list[str] = []
     for part in parts:
@@ -313,7 +322,8 @@ def literal_directory(glob: str) -> str:
 def sample_paths(glob: str, limit: int = 16) -> list[str]:
     """Concrete paths ``glob`` would match (``**`` and ``**/`` dropped, ``*``
     as nothing and as ``x``, ``?`` as ``x``, a class as its first member), for
-    asking git whether such files are ignored."""
+    asking git whether such files are ignored.
+    """
     samples: list[str] = []
     for alt in (_expand_braces(glob) or [glob])[:limit]:
         bare = alt.removeprefix("./").lstrip("/")

@@ -44,7 +44,8 @@ def one_root_resolution() -> Generator[None]:
     block's own call chain only (a context variable), like ``repo_files.one_listing``, which enters
     it: one check reads the checkout through one resolution of its root, and the next check, in
     the same server process, resolves it again. Blocks nest; the resolutions end with the outermost
-    one."""
+    one.
+    """
     if _real_roots.get() is not None:
         yield
         return
@@ -76,7 +77,8 @@ class RefusedFile(OSError):
 class NotRegularFile(RefusedFile):
     """The path is a FIFO, device, socket or directory, or a symlink that is
     dangling, points outside ``root`` or ends at one of those. A git-visible
-    path like this holds no file content in this checkout."""
+    path like this holds no file content in this checkout.
+    """
 
     def __init__(self, reason: str) -> None:
         super().__init__(errno.EINVAL, reason)
@@ -130,13 +132,15 @@ def regular_file_stat(path: Path, root: Path | None = None) -> os.stat_result:
 
     With ``root``, the resolved path must lie inside it, whichever component
     is the symlink: config paths and directories named in docs are joined to
-    the root, so a symlinked parent could otherwise lead out of it."""
+    the root, so a symlinked parent could otherwise lead out of it.
+    """
     return _regular(path, root)[1]
 
 
 def read_regular_file(path: Path, root: Path | None = None) -> bytes:
     """The bytes of the regular file at ``path``, under the rules of
-    ``regular_file_stat``. Raises ``NotRegularFile``, ``FileTooLarge`` or ``OSError``."""
+    ``regular_file_stat``. Raises ``NotRegularFile``, ``FileTooLarge`` or ``OSError``.
+    """
     target, st = _regular(path, root)
     if st.st_size > MAX_FILE_BYTES:
         raise FileTooLarge(st.st_size)

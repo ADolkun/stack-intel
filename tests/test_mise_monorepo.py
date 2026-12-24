@@ -2,7 +2,8 @@
 with mise 2026.11.10 (a clean HOME, no global config), running every task
 name from every working directory, and ``ok`` lists the names that exited 0
 there. The docs check must give ``ok`` for exactly those and ``missing`` for
-the rest, except the names a layout lists as ``unsettled``."""
+the rest, except the names a layout lists as ``unsettled``.
+"""
 
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from fake_repo_files import repo_files_on_disk
 
 from stack_intel.doc_refs import build_report
 
-ALL_DOCS = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
+ALL_DOCS: dict[str, object] = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
 FILE_TASK = "#!/bin/sh\ntrue\n"
 
 
@@ -24,7 +25,8 @@ FILE_TASK = "#!/bin/sh\ntrue\n"
 class Layout:
     """``ok``: per working directory, the names real mise ran. ``unsettled``:
     names mise did not run that the docs check leaves ``not_checked``
-    (a task only an environment config defines)."""
+    (a task only an environment config defines).
+    """
 
     files: Mapping[str, str]
     tasks: str

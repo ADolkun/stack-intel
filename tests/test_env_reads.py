@@ -1,6 +1,7 @@
 """What the ``env`` reader does with every shape of reference to an environment source: a literal
 read gives a name, a write and a child process's environment give nothing, and anything else is
-``unseen`` with its line, so a table is never presented as complete while a read is missing."""
+``unseen`` with its line, so a table is never presented as complete while a read is missing.
+"""
 
 from __future__ import annotations
 
@@ -26,8 +27,6 @@ def unseen(rel: str, source: str) -> list[tuple[int, str]]:
     return list(found.unseen)
 
 
-# ── Python: literal reads ────────────────────────────────────────────────
-
 PY_LITERALS = [
     ('import os\nos.environ["A"]\n', ["A"]),
     ('import os\nos.environ.get("A")\nos.environ.get("B", "x")\n', ["A", "B"]),
@@ -50,8 +49,6 @@ def test_a_literal_python_read_gives_its_name(source: str, expected: list[str]) 
     assert names("a.py", source) == expected
 
 
-# ── Python: writes and the environment handed to a child ─────────────────
-
 PY_IGNORED = [
     'import os\nos.environ["A"] = "1"\n',
     'import os\ndel os.environ["A"]\n',
@@ -71,8 +68,6 @@ PY_IGNORED = [
 def test_a_python_write_or_a_child_environment_reads_nothing(source: str) -> None:
     assert names("a.py", source) == []
 
-
-# ── Python: everything else is unseen ────────────────────────────────────
 
 PY_UNSEEN = [
     ("import os\nos.environ[key]\n", "reads a name that is not a string literal"),
@@ -136,7 +131,8 @@ def test_an_unseen_python_use_names_its_line() -> None:
 
 def test_a_python_file_with_a_literal_and_a_dynamic_read_gives_the_name_and_flags_the_rest() -> None:
     found = read("a.py", 'import os\nos.getenv("A")\nos.getenv(k)\n')
-    assert found.names == {"A"} and [line for line, _ in found.unseen] == [3]
+    assert found.names == {"A"}
+    assert [line for line, _ in found.unseen] == [3]
 
 
 def test_a_python_file_without_an_environment_word_is_never_parsed() -> None:
@@ -145,15 +141,15 @@ def test_a_python_file_without_an_environment_word_is_never_parsed() -> None:
 
 def test_a_python_file_that_is_not_utf8_is_unseen_not_a_crash() -> None:
     found = env_reads("a.py", b"# -*- coding: utf-8 -*-\nimport os\nos.getenv('A')\nx = '\xe9'\n")
-    assert found.names == frozenset() and found.unseen and "could not be parsed" in found.unseen[0][1]
+    assert found.names == frozenset()
+    assert found.unseen
+    assert "could not be parsed" in found.unseen[0][1]
 
 
 def test_a_shadowed_os_is_not_the_environment() -> None:
     assert names("a.py", 'import json as os\nos.environ["E"]\n') == []
     assert names("a.py", 'import os\nimport os.path as p\np.environ["F"]\nos.getenv("G")\n') == ["G"]
 
-
-# ── TypeScript and JavaScript: literal reads ─────────────────────────────
 
 JS_LITERALS = [
     ("process.env.A; process.env.B;", ["A", "B"]),
@@ -194,7 +190,10 @@ JS_IGNORED = [
     "delete process.env['A'];",
     "process.env.A=1;",
     "import { spawn, execFile } from 'node:child_process'; spawn('x', [], { env: process.env });",
-    "import { spawn, execFile } from 'node:child_process'; spawn('x', [], { cwd: '.', env: process.env, stdio: 'inherit' });",
+    (
+        "import { spawn, execFile } from 'node:child_process'; spawn('x', [], { cwd: '.', env: process.env, "
+        "stdio: 'inherit' });"
+    ),
     "import { spawn, execFile } from 'node:child_process'; spawn('x', { env: { ...process.env, A: '1' } });",
     "import { spawn, execFile } from 'node:child_process'; spawn('x', { env: { A: '1', ...process.env } });",
     "import { spawn, execFile } from 'node:child_process'; spawn('x', { 'env': process.env });",
@@ -211,8 +210,6 @@ JS_IGNORED = [
 def test_a_script_write_or_a_child_environment_or_text_that_is_not_code_reads_nothing(source: str) -> None:
     assert names("a.ts", source) == []
 
-
-# ── TypeScript and JavaScript: everything else is unseen ─────────────────
 
 JS_UNSEEN = [
     ("process.env[key];", "reads a name that is not a string literal"),
@@ -285,9 +282,6 @@ def test_a_division_is_not_a_regular_expression() -> None:
     assert names("a.ts", "const r = a / b; const c = process.env.A; const d = e / f;") == ["A"]
 
 
-# ── Vue, Svelte and Astro ────────────────────────────────────────────────
-
-
 def test_the_script_blocks_of_a_vue_or_svelte_file_are_read() -> None:
     source = '<template><p>process</p></template>\n<script setup lang="ts">\nconst a = process.env.A\n</script>\n'
     assert names("a.vue", source) == ["A"]
@@ -324,9 +318,6 @@ def test_a_dynamic_read_in_an_embedded_script_is_unseen_at_its_line_in_the_file(
     assert unseen("a.vue", "<template/>\n<script>\nconst a = process.env[k]\n</script>\n")[0][0] == 3
 
 
-# ── Go and Rust ──────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("rel", "source"),
     [
@@ -342,7 +333,8 @@ def test_a_dynamic_read_in_an_embedded_script_is_unseen_at_its_line_in_the_file(
 )
 def test_a_go_or_rust_read_blocks_the_table(rel: str, source: str) -> None:
     found = read(rel, source)
-    assert found.names == frozenset() and [line for line, _ in found.unseen] == [2 if rel.endswith("go") else 1]
+    assert found.names == frozenset()
+    assert [line for line, _ in found.unseen] == [2 if rel.endswith("go") else 1]
     assert "Go and Rust reads are not read yet" in found.unseen[0][1]
 
 
@@ -365,7 +357,8 @@ def test_go_and_rust_without_a_read_are_fine() -> None:
 )
 def test_a_go_or_rust_environment_library_blocks_the_table(rel: str, source: str, line: int) -> None:
     found = read(rel, source)
-    assert [at for at, _ in found.unseen] == [line] and "environment library" in found.unseen[0][1]
+    assert [at for at, _ in found.unseen] == [line]
+    assert "environment library" in found.unseen[0][1]
 
 
 def test_a_go_import_of_another_package_is_fine() -> None:
@@ -375,21 +368,25 @@ def test_a_go_import_of_another_package_is_fine() -> None:
     )
 
 
-# ── Python: click and typer options ──────────────────────────────────────
-
-CLICK_NAMES = [
+CLICK_NAMES: list[tuple[str, list[str]]] = [
     ('import click\n@click.option("--a", envvar="A_VAR")\ndef f(a): ...\n', ["A_VAR"]),
     ('import click\n@click.option("--a", envvar=["A", "B"])\ndef f(a): ...\n', ["A", "B"]),
     ('import click\n@click.argument("a", envvar=("A", "B"))\ndef f(a): ...\n', ["A", "B"]),
     ('import click\nclick.Option(["--a"], envvar="A")\nclick.Argument(["a"], envvar="B")\n', ["A", "B"]),
     ('import click as c\n@c.option("--a", envvar="A")\ndef f(a): ...\n', ["A"]),
     (
-        'from click import option as opt, argument\n@opt("--a", envvar="A")\n@argument("b", envvar="B")\ndef f(a, b): ...\n',
+        (
+            'from click import option as opt, argument\n@opt("--a", envvar="A")\n@argument("b", envvar="B")\n'
+            "def f(a, b): ...\n"
+        ),
         ["A", "B"],
     ),
     ('from click.core import Option\nOption(["--a"], envvar="A")\n', ["A"]),
     (
-        'import typer\ndef f(a: str = typer.Option("x", envvar="A"), b: str = typer.Argument(..., envvar=["B"])): ...\n',
+        (
+            'import typer\ndef f(a: str = typer.Option("x", envvar="A"), b: str = typer.Argument(..., '
+            'envvar=["B"])): ...\n'
+        ),
         ["A", "B"],
     ),
     ('from typer import Option\ndef f(a: str = Option(envvar="A")): ...\n', ["A"]),
@@ -429,8 +426,6 @@ def test_a_click_or_typer_envvar_is_a_variable_it_reads(source: str, expected: l
 def test_a_click_option_the_reader_cannot_name_blocks_the_table(source: str, why: str) -> None:
     assert any(why in found for _, found in unseen("a.py", source))
 
-
-# ── Python: ordinary test code ───────────────────────────────────────────
 
 PATCH_DICT = [
     "import os\nfrom unittest import mock\nwith mock.patch.dict(os.environ, {'A': '1'}):\n    pass\n",
@@ -488,7 +483,10 @@ def test_a_copy_of_the_environment_used_only_for_writes_and_env_arguments_is_a_h
         ("import os, subprocess\nenv = os.environ.copy()\nsubprocess.run(['x'], env=env)\nenv.items()\n", 4),
         ("import os, subprocess\nenv = os.environ.copy()\nsubprocess.run(['x'], env=env)\nx = env.pop('A')\n", 4),
         (
-            "import os, subprocess\nenv = os.environ.copy()\nsubprocess.run(['x'], env=env)\nx = env.setdefault('A', '')\n",
+            (
+                "import os, subprocess\nenv = os.environ.copy()\nsubprocess.run(['x'], env=env)\n"
+                "x = env.setdefault('A', '')\n"
+            ),
             4,
         ),
     ],
@@ -503,9 +501,18 @@ def test_any_other_use_of_a_copy_blocks_the_table_at_that_line(source: str, line
         "import os, subprocess\nenv = os.environ.copy()\nenv = {}\nsubprocess.run(['x'], env=env)\n",
         "import os, subprocess\nenv = os.environ.copy()\nfor env in x: ...\nsubprocess.run(['x'], env=env)\n",
         "import os, subprocess\nenv = os.environ.copy()\ndef f(env): ...\nsubprocess.run(['x'], env=env)\n",
-        "import os, subprocess\ndef f():\n    global env\n    env = os.environ.copy()\n    subprocess.run(['x'], env=env)\n",
-        "import os, subprocess\nenv = None\ndef f():\n    global env\n    env = os.environ.copy()\n    subprocess.run(['x'], env=env)\n",
-        "import os, subprocess\ndef f():\n    env = os.environ.copy()\n    def g():\n        nonlocal env\n        env = {}\n    subprocess.run(['x'], env=env)\n",
+        (
+            "import os, subprocess\ndef f():\n    global env\n    env = os.environ.copy()\n"
+            "    subprocess.run(['x'], env=env)\n"
+        ),
+        (
+            "import os, subprocess\nenv = None\ndef f():\n    global env\n    env = os.environ.copy()\n"
+            "    subprocess.run(['x'], env=env)\n"
+        ),
+        (
+            "import os, subprocess\ndef f():\n    env = os.environ.copy()\n    def g():\n        nonlocal env\n"
+            "        env = {}\n    subprocess.run(['x'], env=env)\n"
+        ),
         "import os\nenv = os.environ.copy()\n",
         "import os\nenv = os.environ.copy()\nenv['A'] = '1'\n",
         "import os\nenv, other = os.environ.copy(), 1\n",
@@ -523,9 +530,6 @@ def test_a_copy_in_another_function_does_not_vouch_for_a_copy_with_the_same_name
         "def b():\n    env = os.environ.copy()\n    return env\n"
     )
     assert [at for at, _ in unseen("a.py", source)] == [10]
-
-
-# ── Python: modules that name the environment another way ────────────────
 
 
 @pytest.mark.parametrize(
@@ -564,15 +568,28 @@ def test_other_modules_by_name_are_fine(source: str) -> None:
     assert read("a.py", source) == EnvReads()
 
 
-# ── JavaScript and TypeScript: a copy handed to a child ──────────────────
-
 JS_COPIES = [
     'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", [], { env });\n',
-    'import { spawn, execFile } from "node:child_process"; const env = { ...process.env, A: "1" };\nspawn("x", [], { env: env });\n',
-    'import { spawn, execFile } from "node:child_process"; let childEnv = { ...process.env };\nchildEnv.PATH = "x";\nchildEnv["B"] = "y";\ndelete childEnv.C;\nexecFile("x", { env: childEnv, cwd });\n',
-    'import { spawn, execFile } from "node:child_process"; const env: Record<string, string | undefined> = { ...process.env };\nspawn("x", { env });\n',
-    'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nenv.A = "1";\nspawn("x", { cwd, env }, cb);\nspawn("y", { env });\n',
-    'import { spawn, execFile } from "node:child_process"; var env = { ...globalThis.process.env };\nspawn("x", { env });\n',
+    (
+        'import { spawn, execFile } from "node:child_process"; const env = { ...process.env, A: "1" };\n'
+        'spawn("x", [], { env: env });\n'
+    ),
+    (
+        'import { spawn, execFile } from "node:child_process"; let childEnv = { ...process.env };\n'
+        'childEnv.PATH = "x";\nchildEnv["B"] = "y";\ndelete childEnv.C;\nexecFile("x", { env: childEnv, cwd });\n'
+    ),
+    (
+        'import { spawn, execFile } from "node:child_process"; const env: Record<string, string | undefined> = { '
+        '...process.env };\nspawn("x", { env });\n'
+    ),
+    (
+        'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nenv.A = "1";\n'
+        'spawn("x", { cwd, env }, cb);\nspawn("y", { env });\n'
+    ),
+    (
+        'import { spawn, execFile } from "node:child_process"; var env = { ...globalThis.process.env };\n'
+        'spawn("x", { env });\n'
+    ),
 ]
 
 
@@ -585,39 +602,66 @@ def test_a_copy_of_process_env_used_only_for_writes_and_as_a_childs_env_is_a_han
     ("source", "line"),
     [
         (
-            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nconsole.log(env.A);\n',
+            (
+                'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+                'spawn("x", { env });\nconsole.log(env.A);\n'
+            ),
             3,
         ),
         (
-            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nconst a = env["A"];\n',
+            (
+                'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+                'spawn("x", { env });\nconst a = env["A"];\n'
+            ),
             3,
         ),
         (
-            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nreturn env;\n',
+            (
+                'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+                'spawn("x", { env });\nreturn env;\n'
+            ),
             3,
         ),
         (
-            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nf(env);\n',
+            (
+                'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+                'spawn("x", { env });\nf(env);\n'
+            ),
             3,
         ),
         (
-            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nObject.keys(env);\n',
+            (
+                'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+                'spawn("x", { env });\nObject.keys(env);\n'
+            ),
             3,
         ),
         (
-            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nenv.A += "x";\n',
+            (
+                'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+                'spawn("x", { env });\nenv.A += "x";\n'
+            ),
             3,
         ),
         (
-            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nconst { A } = env;\n',
+            (
+                'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+                'spawn("x", { env });\nconst { A } = env;\n'
+            ),
             3,
         ),
         (
-            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nconst x = `${env}`;\n',
+            (
+                'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+                'spawn("x", { env });\nconst x = `${env}`;\n'
+            ),
             3,
         ),
         (
-            'import { spawn, execFile } from "node:child_process"; const base = { ...process.env };\nspawn("x", { env: base });\nlog(base);\n',
+            (
+                'import { spawn, execFile } from "node:child_process"; const base = { ...process.env };\n'
+                'spawn("x", { env: base });\nlog(base);\n'
+            ),
             3,
         ),
     ],
@@ -631,19 +675,28 @@ def test_any_other_use_of_a_copy_in_javascript_blocks_the_table_at_that_line(sou
     [
         "const env = { ...process.env };\n",
         'const env = { ...process.env };\nenv.A = "1";\n',
-        'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nconst env2 = { ...process.env };\nspawn("x", { env });\n',
-        'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nfunction f() { const env = {}; }\nspawn("x", { env });\n',
+        (
+            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+            'const env2 = { ...process.env };\nspawn("x", { env });\n'
+        ),
+        (
+            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+            'function f() { const env = {}; }\nspawn("x", { env });\n'
+        ),
         "const env = { ...process.env };\nconst f = ({ env }) => 1;\n",
-        'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nfunction g({ env }) { return env; }\nspawn("x", { env });\n',
+        (
+            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+            'function g({ env }) { return env; }\nspawn("x", { env });\n'
+        ),
         'import { spawn, execFile } from "node:child_process"; x = { ...process.env };\nspawn("y", { env: x });\n',
-        'import { spawn, execFile } from "node:child_process"; const a = 1\nb = { ...process.env };\nspawn("y", { env: b });\n',
+        (
+            'import { spawn, execFile } from "node:child_process"; const a = 1\nb = { ...process.env };\n'
+            'spawn("y", { env: b });\n'
+        ),
     ],
 )
 def test_a_copy_that_is_declared_twice_or_never_handed_on_blocks_the_table_in_javascript(source: str) -> None:
     assert unseen("a.ts", source)
-
-
-# ── JavaScript and TypeScript: other ways to reach process or import.meta ─
 
 
 @pytest.mark.parametrize(
@@ -673,8 +726,6 @@ def test_indexing_a_global_by_another_name_is_fine() -> None:
         == []
     )
 
-
-# ── The callee of an environment hand-off ────────────────────────────────
 
 PY_STARTERS = [
     "import subprocess\nsubprocess.run(['x'], env=os.environ)\n",
@@ -728,9 +779,6 @@ PY_NOT_STARTERS = [
 @pytest.mark.parametrize("source", PY_NOT_STARTERS)
 def test_the_environment_given_to_any_other_callee_blocks_the_table(source: str) -> None:
     assert unseen("a.py", "import os\n" + source)
-
-
-# ── pytest-mock and os.path.expandvars ───────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -791,18 +839,24 @@ def test_dynaconf_blocks_the_table(source: str) -> None:
     assert "imports dynaconf" in found[0][1]
 
 
-# ── JavaScript and TypeScript: the callee of a hand-off ──────────────────
-
 JS_STARTERS = [
     'import { spawn } from "node:child_process";\nspawn("x", [], { env: process.env });',
     'import { spawnSync } from "child_process";\nspawnSync("x", { env: { ...process.env, A: "1" } });',
-    'import { exec, execSync, execFile, execFileSync, fork } from "child_process";\nexec("x", { env: process.env });\nexecSync("x", { env: process.env });\nexecFile("x", [], { env: process.env });\nexecFileSync("x", { env: process.env });\nfork("m", [], { env: process.env });',
+    (
+        'import { exec, execSync, execFile, execFileSync, fork } from "child_process";\n'
+        'exec("x", { env: process.env });\nexecSync("x", { env: process.env });\n'
+        'execFile("x", [], { env: process.env });\nexecFileSync("x", { env: process.env });\n'
+        'fork("m", [], { env: process.env });'
+    ),
     'import * as cp from "node:child_process";\ncp.spawn("x", { env: process.env });',
     'import cp from "child_process";\ncp.execSync("x", { env: process.env });',
     'const cp = require("child_process");\ncp.spawn("x", { env: process.env });',
     'const { spawn: run } = require("node:child_process");\nrun("x", { env: process.env });',
     'const { exec } = require("child_process");\nexec("x", { env: process.env });',
-    'import { execa, execaSync } from "execa";\nawait execa("x", [], { env: process.env });\nexecaSync("x", { env: process.env });',
+    (
+        'import { execa, execaSync } from "execa";\nawait execa("x", [], { env: process.env });\n'
+        'execaSync("x", { env: process.env });'
+    ),
     'import execa from "execa";\nawait execa("x", { env: process.env });',
     'const { execa } = require("execa");\nexeca("x", { env: process.env });',
     'Bun.spawn(["x"], { env: process.env });',

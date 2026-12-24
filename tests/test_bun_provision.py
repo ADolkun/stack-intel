@@ -1,5 +1,6 @@
 """Bun as the only JavaScript tool: the real probe, the real install from the
-packaged lockfile and the real helper, with no node and no npm (`bun_env`)."""
+packaged lockfile and the real helper, with no node and no npm (`bun_env`).
+"""
 
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ import json
 import os
 import shutil
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,7 @@ def bun() -> str:
     return bun_binary()
 
 
-def _only(bun: str):
+def _only(bun: str) -> Callable[[str], str | None]:
     """A PATH with nothing but Bun."""
     return lambda name: bun if name == "bun" else None
 
@@ -62,14 +63,17 @@ def _is_real_directory(path: Path) -> bool:
     return path.is_dir() and not path.is_symlink()
 
 
-def test_the_probe_names_bun_and_reads_nothing_from_the_repository(bun: str, tmp_path: Path, monkeypatch) -> None:
+def test_the_probe_names_bun_and_reads_nothing_from_the_repository(
+    bun: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Probed for a repository full of traps, and from inside it, the answer is still clean JSON."""
     repo = tmp_path / "repo"
     write_bun_traps(repo)
     monkeypatch.chdir(repo)
     toolchain = ts_bridge.find_toolchain(repo, env={ts_bridge.CACHE_ENV: str(tmp_path / "cache")}, which=_only(bun))
     assert (toolchain.runtime, toolchain.runtime_kind, toolchain.runtime_source) == (bun, "bun", "path")
-    assert toolchain.problem is not None and toolchain.problem.code == "typescript_not_found"
+    assert toolchain.problem is not None
+    assert toolchain.problem.code == "typescript_not_found"
 
     link = tmp_path / "bin" / "node"
     link.parent.mkdir()
@@ -85,7 +89,8 @@ def test_the_probe_names_bun_and_reads_nothing_from_the_repository(bun: str, tmp
 
 def test_bun_installs_the_locked_typescript_without_node_or_npm(installed: tuple[ts_bridge.Toolchain, Path]) -> None:
     toolchain, home = installed
-    assert toolchain.available and toolchain.runtime_kind == "bun"
+    assert toolchain.available
+    assert toolchain.runtime_kind == "bun"
     assert toolchain.typescript_version == toolchain_pins.helper_typescript_version()
     assert toolchain.typescript_dir is not None
     target = toolchain.typescript_dir.parent.parent
@@ -101,7 +106,8 @@ def test_bun_installs_the_locked_typescript_without_node_or_npm(installed: tuple
     ]
     assert (target / "package-lock.json").read_bytes() == lock
     [platform] = (target / "node_modules" / "@typescript").iterdir()
-    assert _is_real_directory(toolchain.typescript_dir) and _is_real_directory(platform)
+    assert _is_real_directory(toolchain.typescript_dir)
+    assert _is_real_directory(platform)
     assert sorted(p.name for p in target.parent.iterdir() if not p.name.endswith(".lock")) == [target.name]
     assert list(home.iterdir()) == [], "the install used its own cache, not the one in the home directory"
 
@@ -123,7 +129,8 @@ def test_a_lock_whose_hash_does_not_match_fails_even_with_the_package_in_bun_s_c
     """Bun installs a cached package without checking its hash, so a shared
     cache that already holds TypeScript would let any lockfile hash through.
     Here the shared cache is warm, by the environment and by the home bunfig,
-    and the install still fails: it only ever reads its own empty cache."""
+    and the install still fails: it only ever reads its own empty cache.
+    """
     warm = tmp_path / "warm-cache"
     project = tmp_path / "warm-project"
     project.mkdir()
@@ -164,19 +171,24 @@ def test_a_home_bunfig_asking_for_linked_installs_still_gets_real_directories(
 ) -> None:
     """``linker = "isolated"`` with a global store makes ``node_modules`` links
     into the cache, which is deleted after the install. Bun is reached through
-    a ``node`` link here, so the install also has to run it under its own name."""
+    a ``node`` link here, so the install also has to run it under its own name.
+    """
     (home / ".bunfig.toml").write_text('[install]\nlinker = "isolated"\nglobalStore = true\n')
     link = tmp_path / "bin" / "node"
     link.parent.mkdir()
     link.symlink_to(bun)
     env = {ts_bridge.CACHE_ENV: str(tmp_path / "cache"), ts_bridge.NODE_ENV: str(link)}
     toolchain, ran = setup.install(env, which=lambda name: None)
-    assert ran and toolchain.available and toolchain.runtime_kind == "bun"
+    assert ran
+    assert toolchain.available
+    assert toolchain.runtime_kind == "bun"
     assert toolchain.typescript_dir is not None
     modules = toolchain.typescript_dir.parent
     [platform] = (modules / "@typescript").iterdir()
-    assert _is_real_directory(toolchain.typescript_dir) and _is_real_directory(platform)
-    assert not (modules / ".bun").exists() and not (modules.parent / ".bun-cache").exists()
+    assert _is_real_directory(toolchain.typescript_dir)
+    assert _is_real_directory(platform)
+    assert not (modules / ".bun").exists()
+    assert not (modules.parent / ".bun-cache").exists()
     assert (toolchain.typescript_dir / "package.json").is_file()
 
 
@@ -210,7 +222,8 @@ def test_bun_behind_a_wrapper_script_named_node_installs_as_the_binary_it_is(bun
         "bun",
     ), "it works where the helper runs, so it runs as found"
     installer = setup._find_installer(toolchain, which)
-    assert installer is not None and (installer.name, installer.path) == ("bun", os.path.realpath(bun))
+    assert installer is not None
+    assert (installer.name, installer.path) == ("bun", os.path.realpath(bun))
 
 
 # What a script sees of the traps that do not run code, and of a package that
@@ -248,7 +261,8 @@ def test_each_thing_bun_reads_from_its_directory_is_kept_out_by_the_runtime_comm
 ) -> None:
     """The same script, started in the same directory. Plain ``bun`` springs
     the trap, which shows the trap is one; the command the helper and the
-    oracles are run with does not, also when Bun is behind a ``node`` link."""
+    oracles are run with does not, also when Bun is behind a ``node`` link.
+    """
     toolchain, _ = installed
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -268,7 +282,8 @@ def test_scripts_installed_inside_the_repository_still_run_as_themselves(
     """A virtual environment in the repository puts the tool's scripts below
     the repository's files. Bun then finds the ``paths`` setting from the
     script's own directory, wherever it is started. The repository's
-    ``package.json`` and ``node_modules`` are above the scripts too."""
+    ``package.json`` and ``node_modules`` are above the scripts too.
+    """
     toolchain, _ = installed
     repo = tmp_path / "repo"
     write_bun_traps(repo, paths=paths)
@@ -303,7 +318,8 @@ def test_a_script_below_the_repository_gets_the_repository_s_file_under_a_name_i
     """No flag of the runtime keeps these out, which shows what does: the
     helper and the oracles ask for built-in modules only, load TypeScript from
     the directory they are given, and start nothing by a bare name. A
-    built-in's name is the one a package cannot take."""
+    built-in's name is the one a package cannot take.
+    """
     toolchain, _ = installed
     repo = tmp_path / "repo"
     write_bun_traps(repo)
@@ -325,7 +341,8 @@ def test_a_missing_package_is_not_downloaded_at_run_time(
     installed: tuple[ts_bridge.Toolchain, Path], home: Path, tmp_path: Path
 ) -> None:
     """Bun fetches a package an import does not find when no ``node_modules`` is
-    near; under the helper's command the import fails, as it does under Node."""
+    near; under the helper's command the import fails, as it does under Node.
+    """
     toolchain, _ = installed
     script = tmp_path / "script.cjs"
     script.write_text(
@@ -353,7 +370,8 @@ def _facts(toolchain: ts_bridge.Toolchain, source: Path) -> list[str]:
 
 def _trap_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     """A repository full of traps and one source file in it. The caller is in
-    it, with its programs first on PATH, as a script of its ``package.json`` is."""
+    it, with its programs first on PATH, as a script of its ``package.json`` is.
+    """
     repo = tmp_path / "repo"
     write_bun_traps(repo)
     source = repo / "web" / "App.tsx"
@@ -378,7 +396,8 @@ def test_the_helper_and_the_oracles_are_not_started_in_the_repository(
 ) -> None:
     """The second guard, on its own: without one of Bun's flags, the helper and
     an oracle still answer for a repository full of traps, because the
-    directory they are started in is not the repository or the caller's."""
+    directory they are started in is not the repository or the caller's.
+    """
     toolchain, _ = installed
     repo, source = _trap_repo(tmp_path, monkeypatch)
     monkeypatch.setattr(ts_bridge.Toolchain, "runtime_argv", lambda self: [self.runtime])
@@ -398,7 +417,8 @@ def test_the_helper_and_an_oracle_installed_inside_the_repository_answer_as_them
 ) -> None:
     """The helper and an oracle below the repository's traps, as in a virtual
     environment there. The oracle has no ``package.json`` nearer than the
-    repository's."""
+    repository's.
+    """
     toolchain, _ = installed
     repo, source = _trap_repo(tmp_path, monkeypatch)
     package = repo / ".venv" / "stack_intel"

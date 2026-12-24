@@ -32,7 +32,8 @@ _RELEASE_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
 def for_version(version: str | None, *, source: str | None, reason: str | None = None) -> IncludeModel:
     """The model for a locked FastAPI ``version``; ``unknown`` (with ``reason``)
     when there is none or it is not a plain release (a pre-release or local
-    version may sit on either side of the boundary)."""
+    version may sit on either side of the boundary).
+    """
     if version is None:
         return IncludeModel("unknown", None, source, reason or "no FastAPI version given")
     match = _RELEASE_RE.fullmatch(version)
@@ -71,7 +72,10 @@ def describe(model: IncludeModel) -> str:
     if model.kind == "copy":
         return f"FastAPI {model.fastapi_version}{where}: include_router copies a router's routes when it runs"
     if model.kind == "live":
-        return f"FastAPI {model.fastapi_version}{where}: include_router serves the router live, routes added later included"
+        return (
+            f"FastAPI {model.fastapi_version}{where}: include_router serves the router live, routes added later "
+            "included"
+        )
     return (
         f"FastAPI version unknown{where}: {model.reason}; routes only one include model serves are listed as deferred"
     )

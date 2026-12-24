@@ -1,6 +1,7 @@
 """``doc_fixes``: the one change that makes each failing reference pass, over the
 fixture repository of ``test_doc_refs`` with a fake git reader, and over a real
-git repository for the renames."""
+git repository for the renames.
+"""
 
 from __future__ import annotations
 
@@ -84,7 +85,9 @@ def test_a_move_below_a_hundred_percent_is_only_possibly_a_rename(
 ) -> None:
     history(renames={"backend/gone.py": Rename("backend/gone.py", "backend/util.py", "4f2a9c1", 80)})
     assert fixes(tmp_path, "`backend/gone.py`\n") == {
-        "backend/gone.py": "possibly renamed to backend/util.py in 4f2a9c1 (80% similar); check, then point the mention there"
+        "backend/gone.py": (
+            "possibly renamed to backend/util.py in 4f2a9c1 (80% similar); check, then point the mention there"
+        )
     }
 
 
@@ -176,7 +179,9 @@ def test_a_rename_chain_is_followed_to_the_file_that_exists_and_is_as_sure_as_it
         }
     )
     assert fixes(tmp_path, "`backend/gone.py`\n") == {
-        "backend/gone.py": "possibly renamed to backend/util.py in 2222222 (90% similar); check, then point the mention there"
+        "backend/gone.py": (
+            "possibly renamed to backend/util.py in 2222222 (90% similar); check, then point the mention there"
+        )
     }
     assert fake.paths == ["backend/gone.py", "backend/mid.py"]
 
@@ -257,12 +262,17 @@ def test_a_broken_anchor_names_the_closest_heading_or_the_headings(tmp_path: Pat
         ),
         (
             "POST /appointments/checkout",
-            "only /appointments/{appointment_id} fits, by filling {appointment_id} with a word; "
-            "write a value or the template",
+            (
+                "only /appointments/{appointment_id} fits, by filling {appointment_id} with a word; "
+                "write a value or the template"
+            ),
         ),
         (
             "GET /legacy/thing",
-            "GET /legacy/thing is defined but its router is not mounted (backend/util.py:1); mount it or drop the mention",
+            (
+                "GET /legacy/thing is defined but its router is not mounted (backend/util.py:1); mount it or drop "
+                "the mention"
+            ),
         ),
     ],
 )
@@ -306,7 +316,9 @@ def test_a_removed_symbol_names_its_commit_and_a_close_name_the_commit_added(
 ) -> None:
     fake = history(removals={"fetch_user": Change("4f2a9c1", "2026-01-02", ("fetch_account", "unrelated"))})
     assert fixes(tmp_path, "`fetch_user()`\n") == {
-        "fetch_user()": "removed in 4f2a9c1, which added fetch_account; check whether the mention should name fetch_account"
+        "fetch_user()": (
+            "removed in 4f2a9c1, which added fetch_account; check whether the mention should name fetch_account"
+        )
     }
     assert fake.searched == [({"fetch_user"}, CODE_PATHSPEC_GROUPS)]
 
@@ -593,7 +605,8 @@ def test_a_partial_clone_without_its_remote_gives_the_fix_without_git_and_never_
         "remove the mention, or ignore it with a reason in [[docs.ignore]]",
     ]
     assert statuses(full) == statuses(partial)
-    assert trace.read_text() and not re.search(r"\bfetch\b", trace.read_text())
+    assert trace.read_text()
+    assert not re.search(r"\bfetch\b", trace.read_text())
 
 
 def test_the_history_cache_lives_outside_the_repository(

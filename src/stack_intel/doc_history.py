@@ -63,7 +63,8 @@ class AdrMarks:
     (before the first ``##`` heading), else of the first line of a ``##
     Status`` section, lower case; ``superseded`` when a ``Superseded by`` line
     stands in the preamble or that section. It counts only in an ADR
-    (``is_adr``): a docs site's ``status: new`` is no decision's status."""
+    (``is_adr``): a docs site's ``status: new`` is no decision's status.
+    """
 
     structured: bool = False
     status: str | None = None
@@ -126,13 +127,15 @@ def adr_marks(text: str) -> AdrMarks:
 def adr_status(text: str) -> str | None:
     """An ADR's status (``accepted``, ``superseded``…), from front matter
     ``status``, else the first ``Status:`` line of the preamble, else the first
-    word of a ``## Status`` section; None when the doc states none."""
+    word of a ``## Status`` section; None when the doc states none.
+    """
     return adr_marks(text).status
 
 
 def is_adr(rel: str, marks: AdrMarks) -> bool:
     """A doc under an ``adr``, ``adrs``, ``decisions`` or ``decision-records``
-    directory, or one with an ADR's sections (``AdrMarks.structured``)."""
+    directory, or one with an ADR's sections (``AdrMarks.structured``).
+    """
     return marks.structured or any(part.lower() in ADR_DIRS for part in rel.split("/")[:-1])
 
 
@@ -154,7 +157,8 @@ def heading_role(heading: str, adr: bool) -> Role | None:
 
 def section_role(headings: Sequence[str], is_adr: bool) -> Role:
     """The role of a section by its heading path (outermost first): the
-    innermost heading that gives one decides, else the section is current."""
+    innermost heading that gives one decides, else the section is current.
+    """
     for heading in reversed(headings):
         role = heading_role(heading, is_adr)
         if role is not None:

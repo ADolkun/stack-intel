@@ -1,6 +1,7 @@
 """Generated regions: marker parsing and every invalid form (``doc_regions``,
 ``markdown_facts``), and how the docs check reports a region or a card file
-that differs from what is generated."""
+that differs from what is generated.
+"""
 
 from __future__ import annotations
 
@@ -15,7 +16,18 @@ from fake_repo_files import repo_files_on_disk
 from stack_intel import agent_card
 from stack_intel.config import CONFIG_REL, parse_config
 from stack_intel.doc_refs import DocIndex, DocReport
-from stack_intel.doc_regions import KINDS, Generated, Region, find_regions, marker_from_html, same_file, state, wrap
+from stack_intel.doc_regions import (
+    KINDS,
+    Generated,
+    Region,
+    RegionProblem,
+    find_regions,
+    marker_from_html,
+    same_file,
+    state,
+    wrap,
+)
+from stack_intel.doc_report import Reference
 from stack_intel.doc_rules import NoPages
 from stack_intel.markdown_facts import parse_markdown
 
@@ -29,11 +41,8 @@ def regions_of(text: str) -> tuple[tuple[Region, ...], list[str]]:
     return facts.regions, [problem.message for problem in facts.region_problems]
 
 
-def problems_of(text: str):
+def problems_of(text: str) -> tuple[RegionProblem, ...]:
     return parse_markdown(text).region_problems
-
-
-# ── Marker parsing ───────────────────────────────────────────────────────
 
 
 def test_a_region_has_its_kind_its_marker_lines_and_the_text_between() -> None:
@@ -55,10 +64,14 @@ def test_a_region_body_is_read_with_line_ends_normalized() -> None:
 
 
 def test_what_a_region_holds_is_not_extracted() -> None:
-    text = f"{BEGIN}\n- see `docs/gone.md` and [x](gone.md) and `GET /nothing`\n\n```sh\nmake gone\n```\n{END}\n`kept.py`\n"
+    text = (
+        f"{BEGIN}\n- see `docs/gone.md` and [x](gone.md) and `GET /nothing`\n\n```sh\nmake gone\n```\n{END}\n"
+        "`kept.py`\n"
+    )
     facts = parse_markdown(text)
     assert [span.text for span in facts.code_spans] == ["kept.py"]
-    assert facts.links == () and facts.fences == ()
+    assert facts.links == ()
+    assert facts.fences == ()
     assert [run.text for run in facts.text_runs] == []
 
 
@@ -69,7 +82,7 @@ def test_a_heading_in_a_region_still_counts_as_an_anchor() -> None:
 
 @pytest.mark.parametrize("fence", ["```", "~~~", "````md"])
 def test_markers_in_a_code_fence_are_text(fence: str) -> None:
-    text = f"{fence}\n{BEGIN}\nx\n{END}\n{fence.split('md')[0]}\n"
+    text = f"{fence}\n{BEGIN}\nx\n{END}\n{fence.split('md', maxsplit=1)[0]}\n"
     facts = parse_markdown(text)
     assert (facts.regions, facts.region_problems) == ((), ())
     assert [line for fence_ in facts.fences for line in fence_.lines] == [BEGIN, "x", END]
@@ -109,9 +122,11 @@ def test_marker_spacing_inside_the_comment_is_free() -> None:
 
 def test_a_list_item_or_a_table_row_before_the_end_marker_does_not_swallow_it() -> None:
     regions, problems = regions_of(f"{BEGIN}\n## T\n- a\n- b\n{END}\n")
-    assert problems == [] and [region.body for region in regions] == ["## T\n- a\n- b"]
+    assert problems == []
+    assert [region.body for region in regions] == ["## T\n- a\n- b"]
     regions, problems = regions_of(f"{BEGIN}\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n{END}\n")
-    assert problems == [] and len(regions) == 1
+    assert problems == []
+    assert len(regions) == 1
 
 
 def test_two_regions_and_a_broken_one_between_them() -> None:
@@ -119,9 +134,6 @@ def test_two_regions_and_a_broken_one_between_them() -> None:
     regions, problems = regions_of(text)
     assert [region.body for region in regions] == ["a", "c"]
     assert problems == ["unknown region kind 'nope'"]
-
-
-# ── Invalid forms ────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -191,7 +203,8 @@ def test_an_unpaired_marker_points_at_the_marker_inside_an_html_block_or_list(
 ) -> None:
     (problem,) = problems_of(text)
     assert (problem.line, problem.message) == (line, message)
-    assert MISPLACED_FIX in problem.fix and "is inside an HTML block, list or quote" in problem.fix
+    assert MISPLACED_FIX in problem.fix
+    assert "is inside an HTML block, list or quote" in problem.fix
 
 
 def test_a_marker_inside_a_block_alone_is_text_and_a_plain_unpaired_marker_gets_no_such_hint() -> None:
@@ -212,10 +225,8 @@ def test_a_pair_with_a_problem_is_no_region() -> None:
     markers = [marker_from_html("<!-- stack-intel:begin agents x=1 -->\n", 1, level=0)]
     markers.append(marker_from_html("<!-- stack-intel:end agents -->\n", 3, level=0))
     regions, problems = find_regions([m for m in markers if m], ["", "x", ""])
-    assert regions == () and len(problems) == 1
-
-
-# ── Comparing with what is generated ─────────────────────────────────────
+    assert regions == ()
+    assert len(problems) == 1
 
 
 def test_state_compares_the_body_with_what_is_generated() -> None:
@@ -251,8 +262,6 @@ def test_wrap_puts_the_body_between_the_markers() -> None:
     assert wrap("agents", "x\ny") == f"{BEGIN}\nx\ny\n{END}\n"
 
 
-# ── In the docs check ────────────────────────────────────────────────────
-
 CONFIG = parse_config(config_text(), CONFIG_REL)
 BLOCK = agent_card.render_routing(CONFIG)
 
@@ -269,7 +278,7 @@ def report_for(root: Path, files: dict[str, str], *, generated: Generated | None
     return DocIndex(root).report(repo, [], [], [], [], True, cfg, pages=NoPages())
 
 
-def region_refs(report: DocReport, doc: str = "AGENTS.md"):
+def region_refs(report: DocReport, doc: str = "AGENTS.md") -> list[Reference]:
     return [ref for ref in report.docs[doc].references if ref.kind == "region"]
 
 
@@ -358,9 +367,6 @@ def test_a_stale_region_in_an_old_adr_or_a_history_section_still_fails(tmp_path:
     report = report_for(tmp_path, {"docs/adr/0003-routing.md": f"{preamble}{BEGIN}\nold\n{END}\n"})
     (ref,) = region_refs(report, "docs/adr/0003-routing.md")
     assert ref.status == "stale"
-
-
-# ── Card files ───────────────────────────────────────────────────────────
 
 
 def card_files() -> dict[str, str]:

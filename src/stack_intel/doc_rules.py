@@ -56,8 +56,6 @@ BROKEN_STATUSES = frozenset(
 )
 
 
-# ── Config ───────────────────────────────────────────────────────────────
-
 # Rules for docs no user rule covers; ``default_rule_for`` says which doc gets
 # which. ADRs and decision logs get none: they are checked in full.
 CHANGELOG_RULE = DocRule(
@@ -89,7 +87,8 @@ def default_rule_for(rel: str) -> DocRule | None:
     case, ``HISTORY`` or ``NEWS`` in capitals, each with an optional version
     or date suffix such as ``-2.1``, or it sits under a ``release-notes``
     directory). A file inside a skill gets one by its name like any doc; the other agent
-    and instruction files never do."""
+    and instruction files never do.
+    """
     parts = rel.split("/")
     name = parts[-1]
     if (
@@ -180,7 +179,8 @@ class DocRefsConfig:
         cls, config: Config, repo_root: Path, agent_files: frozenset[str], skill_roots: tuple[str, ...]
     ) -> DocRefsConfig:
         """The settings of a config without ``[docs]``: only ``agent_files``
-        are in scope, with every check, no route prefixes and no orphan check."""
+        are in scope, with every check, no route prefixes and no orphan check.
+        """
         return cls._of(config, repo_root, None, agent_files, skill_roots)
 
     @classmethod
@@ -255,7 +255,8 @@ class DocRefsConfig:
 
     def describes_other_project(self, rel: str) -> bool:
         """Whether ``rel`` is a skill file no user rule covers: a skill is written
-        to be used in any project, so only its links and its own files are proven."""
+        to be used in any project, so only its links and its own files are proven.
+        """
         return self.skill_dir(rel) is not None and self.user_rule(rel) is None
 
     def checks_for(self, rel: str) -> tuple[str, ...]:
@@ -264,7 +265,8 @@ class DocRefsConfig:
 
     def checks_off(self, rel: str) -> bool:
         """Whether a rule turns every check off for ``rel``: its references, the agent-file checks
-        and the orphan check."""
+        and the orphan check.
+        """
         return not self.checks_for(rel)
 
     def in_orphan_scope(self, rel: str) -> bool:
@@ -288,9 +290,6 @@ class DocRefsConfig:
         return self.ignore_lines[index] if index < len(self.ignore_lines) else 1
 
 
-# ── Globs ────────────────────────────────────────────────────────────────
-
-
 def glob_match(path: str, pattern: str) -> bool:
     return path_glob(pattern).matches(path)
 
@@ -302,8 +301,6 @@ def matches_any(path: str, patterns: Iterable[str]) -> bool:
 def has_glob(path: str) -> bool:
     return "*" in path or "?" in path
 
-
-# ── Routes ───────────────────────────────────────────────────────────────
 
 ROUTE_METHODS: tuple[str, ...] = (
     "GET",
@@ -337,7 +334,7 @@ FRAMEWORK_PATHS = frozenset({"/docs", "/redoc", "/openapi.json", "/docs/oauth2-r
 
 
 def _trim_route_path(raw: str) -> str:
-    depth = {opener: 0 for opener in _CLOSERS.values()}
+    depth = dict.fromkeys(_CLOSERS.values(), 0)
     end = len(raw)
     for index, ch in enumerate(raw):
         if ch in depth:
@@ -365,7 +362,8 @@ def parse_route_text(text: str) -> tuple[str | None, str] | None:
 
     The method is case-insensitive and canonical in the result (``WebSocket`` →
     ``WS``); the path is cut at an unbalanced closer and trailing sentence
-    punctuation, and keeps its query, which matching drops."""
+    punctuation, and keeps its query, which matching drops.
+    """
     match = _ROUTE_TEXT_RE.fullmatch(text.strip())
     if match is None:
         return None
@@ -384,7 +382,8 @@ def parse_route_text(text: str) -> tuple[str | None, str] | None:
 class RouteMention:
     """``text`` is the mention as written (method word kept), ``method`` canonical.
     ``gated``: the path must start under a route root to be checked, as a bare
-    ``/path`` must (R2)."""
+    ``/path`` must (R2).
+    """
 
     text: str
     method: str | None
@@ -397,7 +396,8 @@ def method_route_mentions(text: str, *, code: bool = False) -> list[RouteMention
     run. In code the method word is case-insensitive; in prose it must be upper
     case or ``WebSocket``. A method written any other way is gated: shell and
     client commands (``head /var/log/x``, ``redis-cli get /cache/key``) put a
-    file or key path there, not a route."""
+    file or key path there, not a route.
+    """
     out: list[RouteMention] = []
     for match in (_R1_CODE_RE if code else _R1_RE).finditer(text):
         path = _trim_route_path(match.group(2))
@@ -424,7 +424,8 @@ def has_route_placeholder(path: str) -> bool:
 
 def route_tail(path: str) -> str | None:
     """``/approve`` for a ``.../approve`` (or ``…/approve``) mention, which
-    names the end of a route; None for any other path."""
+    names the end of a route; None for any other path.
+    """
     for ellipsis in ROUTE_ELLIPSES:
         if path.startswith(ellipsis + "/"):
             return path[len(ellipsis) :]
@@ -452,7 +453,8 @@ def _brace_segment(seg: str) -> str | None:
     """A Starlette-style segment: ``{x:path}`` → CATCH; ``{x}``, ``{x:int}`` or a
     segment that only contains a parameter (``{name}.csv``) → PARAM; else None.
     Docs and backend routes go through this one rule, so a route written in a
-    doc exactly as it is defined always matches it."""
+    doc exactly as it is defined always matches it.
+    """
     whole = PARAM_RE.fullmatch(seg)
     if whole is not None:
         return CATCH if whole.group(2) == "path" else PARAM
@@ -482,7 +484,8 @@ def mention_segments(path: str) -> tuple[str, ...]:
     """A doc's route path as segments, every parameter syntax unified
     (``{x}``, ``{x:conv}``, ``:x``, ``<x>``, ``[x]`` → PARAM; ``[...x]``,
     ``:x*``, ``{x:path}`` → CATCH). The query and fragment are dropped; a
-    trailing slash stays as an empty last segment because it is significant."""
+    trailing slash stays as an empty last segment because it is significant.
+    """
     parts = _strip_route_extras(path).split("/")[1:]
     segments = tuple(_mention_segment(seg, index == len(parts) - 1) for index, seg in enumerate(parts))
     if has_segment_glob(path):
@@ -501,7 +504,8 @@ def has_segment_glob(path: str) -> bool:
 
 def backend_route_segments(path: str) -> tuple[str, ...]:
     """A backend route path (Starlette syntax) as segments. A segment that only
-    contains a parameter (``{id}.csv``) counts as a parameter."""
+    contains a parameter (``{id}.csv``) counts as a parameter.
+    """
     return tuple(_brace_segment(seg) or seg for seg in _strip_route_extras(path).split("/")[1:])
 
 
@@ -513,20 +517,23 @@ def _has_prefix(path: str, prefix: str) -> bool:
 def omitted_prefix_variants(path: str, prefixes: Iterable[str]) -> tuple[str, ...]:
     """``path`` without each configured prefix it starts with: a doc names
     ``/api/appointments/{id}`` for the route the app serves at
-    ``/appointments/{id}`` (a proxy adds the prefix). The prefix alone stays."""
+    ``/appointments/{id}`` (a proxy adds the prefix). The prefix alone stays.
+    """
     return tuple(path[len(prefix) :] for prefix in prefixes if _strip_route_extras(path).startswith(prefix + "/"))
 
 
 def added_prefix_variants(path: str, prefixes: Iterable[str]) -> tuple[str, ...]:
     """``path`` under each configured prefix it does not already start with: a
     doc names ``/appointments/{id}`` for the route served at
-    ``/api/appointments/{id}``."""
+    ``/api/appointments/{id}``.
+    """
     return tuple(prefix + path for prefix in prefixes if not _has_prefix(path, prefix))
 
 
 def route_path_variants(path: str, prefixes: Iterable[str]) -> tuple[str, ...]:
     """A route path as a doc writes it, then without a prefix it starts with,
-    then under the prefixes it lacks."""
+    then under the prefixes it lacks.
+    """
     prefixes = tuple(prefixes)
     return (path, *omitted_prefix_variants(path, prefixes), *added_prefix_variants(path, prefixes))
 
@@ -534,7 +541,8 @@ def route_path_variants(path: str, prefixes: Iterable[str]) -> tuple[str, ...]:
 def page_route_segments(segments: Sequence[str]) -> tuple[str, ...] | None:
     """Next.js app-router directory segments → URL segments. Route groups
     ``(x)`` and parallel slots ``@x`` drop out; a private ``_x`` folder is not
-    routable (None)."""
+    routable (None).
+    """
     out: list[str] = []
     for seg in segments:
         if seg.startswith("_"):
@@ -552,7 +560,8 @@ def page_route_segments(segments: Sequence[str]) -> tuple[str, ...] | None:
 @dataclass(frozen=True)
 class FrontendPage:
     """A URL the frontend serves: a page, a route handler or a public file.
-    ``display`` is the URL as the frontend's source spells it."""
+    ``display`` is the URL as the frontend's source spells it.
+    """
 
     segments: tuple[str, ...]
     display: str
@@ -567,7 +576,8 @@ class PageSet:
     a method-less path that only a page could satisfy is then ``not_checked``
     instead of ``missing``. ``problems`` are carried into the report. ``skipped`` says, in a
     sentence each, what the provider read but could not make a page of; a page list that
-    is meant to be complete (a generated table) must not be written while it is not empty."""
+    is meant to be complete (a generated table) must not be written while it is not empty.
+    """
 
     pages: tuple[FrontendPage, ...] = ()
     available: bool = True
@@ -623,7 +633,8 @@ def next_app_dir(root: str, files: Iterable[str]) -> str | None:
     """The directory Next.js reads app-router pages from: ``<root>/app``, or ``<root>/src/app``
     when there is no ``app`` (``findDir`` in Next.js's ``find-pages-dir.ts``). A directory
     exists here when a file is under it, as git keeps no empty one, or when ``app`` is itself
-    an entry (a symlink or a submodule, which Next.js follows). None when neither exists."""
+    an entry (a symlink or a submodule, which Next.js follows). None when neither exists.
+    """
     app, src_app = (posixpath.normpath(posixpath.join(root, *parts)) for parts in (("app",), ("src", "app")))
     app_prefix, src_prefix = _directory_prefix(app), _directory_prefix(src_app)
     found_src = False
@@ -637,7 +648,8 @@ def next_app_dir(root: str, files: Iterable[str]) -> str | None:
 @dataclass(frozen=True)
 class NextAppPages:
     """Next.js app-router pages from repository paths alone: ``<app>/**/(page|route).*`` under
-    the directory ``next_app_dir`` picks below the frontend ``root``, and the public files."""
+    the directory ``next_app_dir`` picks below the frontend ``root``, and the public files.
+    """
 
     root: str
     public_dir: str | None = None
@@ -659,14 +671,15 @@ class NextAppPages:
                 dirs = rel[len(prefix) :].split("/")[:-1]
                 segments = page_route_segments(dirs)
                 if segments is not None:
-                    display = "/" + "/".join(seg for seg in dirs if not (seg.startswith("(") or seg.startswith("@")))
+                    display = "/" + "/".join(seg for seg in dirs if not (seg.startswith(("(", "@"))))
                     found.append(FrontendPage(segments, display, rel))
         return PageSet((*found, *public))
 
 
 def route_root(segments: Sequence[str], prefixes: Iterable[str] = ()) -> str | None:
     """The first segment after one optional configured prefix (the longest that
-    fits), used by the bare-path gate."""
+    fits), used by the bare-path gate.
+    """
     if not segments:
         return None
     head = segments[0]
@@ -692,7 +705,8 @@ def match_segments(mention: Sequence[str], route: Sequence[str], *, root: bool =
     parameter never matches a route literal. Catch-alls on either side absorb
     segments; a mention wildcard never matches here (it is a prefix, decided
     separately). ``root=False`` says ``route`` is the end of a longer route,
-    so a catch-all at its start is not the route's first segment."""
+    so a catch-all at its start is not the route's first segment.
+    """
     if WILD in mention:
         return None
     if not any(seg in _CATCHES for seg in mention) and not any(seg in _CATCHES for seg in route):
@@ -756,7 +770,8 @@ def is_root_catch_all(segments: Sequence[str], prefixes: Iterable[str] = ()) -> 
     """Whether a backend route takes almost any path: after one optional
     configured prefix (the longest that fits, as ``route_root`` reads it) its
     first segment is a catch-all, or a parameter followed only by catch-alls.
-    A literal before the catch-all (``/files/{p:path}``) is not."""
+    A literal before the catch-all (``/files/{p:path}``) is not.
+    """
     rest = tuple(segments)
     for prefix in sorted(prefixes, key=len, reverse=True):
         parts = tuple(prefix.strip("/").split("/"))
@@ -771,7 +786,8 @@ def is_root_catch_all(segments: Sequence[str], prefixes: Iterable[str] = ()) -> 
 def strict_prefix(mention: Sequence[str], route: Sequence[str]) -> bool:
     """The mention's segments (wildcard and trailing slash dropped) are the
     first segments of the route, literal for literal and parameter for
-    parameter. A bare wildcard mention also covers the route equal to its stem."""
+    parameter. A bare wildcard mention also covers the route equal to its stem.
+    """
     stem = list(mention)
     wild = bool(stem) and stem[-1] == WILD
     if wild or (stem and stem[-1] == ""):
@@ -783,7 +799,8 @@ def strict_prefix(mention: Sequence[str], route: Sequence[str]) -> bool:
 
 def strict_window(mention: Sequence[str], route: Sequence[str]) -> bool:
     """A ``.../tail/*`` mention: the tail's segments (wildcard dropped) are consecutive segments of
-    the route, literal for literal and parameter for parameter."""
+    the route, literal for literal and parameter for parameter.
+    """
     stem = [seg for seg in mention if seg != WILD]
     n = len(stem)
     return n > 0 and any(
@@ -797,7 +814,8 @@ def glob_could_fit(mention: Sequence[str], route: Sequence[str], *, anywhere: bo
     ``(…, "item", WILD)``): its segments up to there fit as ``strict_prefix`` fits them, and its next
     segment starts with the glued text, or is a parameter the text could fill (it holds a digit, as a
     filled parameter must), or a catch-all. ``anywhere``: the mention is a ``.../tail``, which may
-    start at any segment of the route."""
+    start at any segment of the route.
+    """
     *before, partial = [seg for seg in mention if seg != WILD]
     for start in range(len(route)) if anywhere else (0,):
         window = route[start:]
@@ -818,7 +836,8 @@ def glob_could_fit(mention: Sequence[str], route: Sequence[str], *, anywhere: bo
 
 def strict_suffix(mention: Sequence[str], route: Sequence[str]) -> bool:
     """The mention's segments are the last segments of a longer route
-    (a parameter literal must contain a digit)."""
+    (a parameter literal must contain a digit).
+    """
     if len(route) <= len(mention) or WILD in mention:
         return False
     return all(_strict_equal(m, r) for m, r in zip(mention, route[len(route) - len(mention) :], strict=True))
@@ -829,7 +848,8 @@ def match_suffix(tail: Sequence[str], route: Sequence[str], *, in_catch_all: boo
     ``match_segments`` fit against the route or the route without some of its
     leading segments. The whole route counts, because the ellipsis may stand
     for the ``/api`` prefix a doc leaves out. Without ``in_catch_all`` the
-    tail may not start at a catch-all segment, which every tail fits."""
+    tail may not start at a catch-all segment, which every tail fits.
+    """
     best: MatchKind | None = None
     for start in range(len(route)):
         if not in_catch_all and route[start] in _CATCHES:
@@ -850,15 +870,14 @@ def _strict_equal(m: str, r: str) -> bool:
 
 def methods_compatible(mention: str | None, route: str) -> bool:
     """No mention method matches any route; ``WS`` matches WebSocket routes
-    only; ``HEAD`` is served by GET routes; a route method ``ANY`` takes all."""
+    only; ``HEAD`` is served by GET routes; a route method ``ANY`` takes all.
+    """
     if mention is None or route == "ANY":
         return True
     if mention == "HEAD":
         return route in ("GET", "HEAD")
     return mention == route
 
-
-# ── Paths ────────────────────────────────────────────────────────────────
 
 PathForm = Literal["span", "command", "fence"]
 
@@ -982,7 +1001,8 @@ def path_tokens(text: str, form: PathForm) -> list[str]:
     """Candidate path tokens of a whole span (``span``), a span with spaces
     (``command``) or one fence line (``fence``), trimmed of quotes, unbalanced
     brackets, a ``key=`` or ``call(`` head and sentence punctuation. Whether a
-    token is a path is decided later by ``split_path_token``."""
+    token is a path is decided later by ``split_path_token``.
+    """
     # A backslash before a space keeps the space in the word, as the shell reads it.
     raw = [text.strip()] if form == "span" else [w.replace("\\ ", " ") for w in _UNESCAPED_SPACE_RE.split(text) if w]
     out: list[str] = []
@@ -1012,7 +1032,8 @@ _LITERAL_FOLLOWERS = ")]},;:.|&<>"
 def _subscript(token: str, quote: int) -> bool:
     """Whether the literal at ``quote`` is a subscript's key (``labels["app/menu.title"]``,
     ``load(f)["servers"]``): a key, not a path, though it may be spelled like one. A list literal
-    (``["src/a.py"][0]``, ``(["cat","src/a.py"])``) is not one."""
+    (``["src/a.py"][0]``, ``(["cat","src/a.py"])``) is not one.
+    """
     return (
         quote >= 2
         and token[quote - 1] == "["
@@ -1024,7 +1045,8 @@ def _literal_words(token: str) -> list[str]:
     """``token`` cut at the string literals it holds, as code writes them: each literal's contents and
     the text between them, in order. The path a literal holds ends with it, so the brackets and quotes
     after it are not read as a glob, while a path written unquoted beside one (``ls src/a.py,"b.py"``)
-    is still read."""
+    is still read.
+    """
     words: list[str] = []
     start = index = 0
     while index < len(token):
@@ -1043,8 +1065,9 @@ def _literal_words(token: str) -> list[str]:
 
 
 def shell_words(text: str) -> list[tuple[int, str]]:
-    """The words of ``text`` split at unescaped whitespace, as ``path_tokens`` splits a command or a fence line, each with
-    where it starts."""
+    """The words of ``text`` split at unescaped whitespace, as ``path_tokens`` splits a command or a fence line, each
+    with where it starts.
+    """
     words: list[tuple[int, str]] = []
     start = 0
     for gap in _UNESCAPED_SPACE_RE.finditer(text):
@@ -1059,7 +1082,8 @@ def shell_words(text: str) -> list[tuple[int, str]]:
 @dataclass(frozen=True)
 class PathToken:
     """``text``: the token as written (suffix kept). ``path``: suffix and a
-    leading ``./`` removed, the form that is resolved."""
+    leading ``./`` removed, the form that is resolved.
+    """
 
     text: str
     path: str
@@ -1083,7 +1107,8 @@ def split_path_token(
     """The token as a path candidate, or None when it is not one: a URL, a
     flag, ``~/…``, an absolute ``/…`` (a route or a filesystem path), or text
     with no ``/``, none of ``extensions`` and not one of ``file_names``
-    (``ResolutionContext`` adds a language's to those of every repository)."""
+    (``ResolutionContext`` adds a language's to those of every repository).
+    """
     if not token or token.startswith(("-", "~", "/")) or "://" in token or token.startswith(_URL_PREFIXES):
         return None
     path = _strip_path_suffix(token)
@@ -1102,7 +1127,8 @@ HOME_OTHER_USER = "a ~ path outside the repository"
 
 def under_home_key(home: tuple[str, str], path: str) -> str:
     """``path`` as a ``~/`` mention through the entry ``home`` writes it, when it lies under the entry's
-    directory; else as it is."""
+    directory; else as it is.
+    """
     key, value = home
     if value == ".":
         return f"{key}/{path}"
@@ -1119,7 +1145,8 @@ _PLACEHOLDER_STEMS = frozenset({"example", "foo", "bar", "baz", "qux"})
 def is_example_path(path: str) -> bool:
     """A ``path/to/`` start, or a segment whose stem starts ``my_``/``my-``/``some_``/``some-``, is
     ``example``, ``foo``, ``bar``, ``baz`` or ``qux``, or starts ``example_``/``example-``/``Example``:
-    illustrations, not repository files."""
+    illustrations, not repository files.
+    """
     if path.removeprefix("./").startswith("path/to/"):
         return True
     for seg in path.strip("/").split("/"):
@@ -1144,7 +1171,8 @@ MAX_BRACE_EXPANSIONS = 256
 
 def expand_braces(path: str, limit: int = MAX_BRACE_EXPANSIONS) -> list[str] | None:
     """``a/{b,c}.py`` → ``["a/b.py", "a/c.py"]``, nested groups expanded in
-    turn; None past ``limit`` paths, since the count grows exponentially."""
+    turn; None past ``limit`` paths, since the count grows exponentially.
+    """
     out: list[str] = []
     pending = [path]
     while pending:
@@ -1162,7 +1190,8 @@ def expand_braces(path: str, limit: int = MAX_BRACE_EXPANSIONS) -> list[str] | N
 
 def path_variants(path: str, extensions: frozenset[str] = KNOWN_EXTENSIONS) -> list[str]:
     """The path, then the files it may stand for: ``pkg/mod.attr`` →
-    ``pkg/mod.py``…; an import specifier without extension → ``x.ts``…"""
+    ``pkg/mod.py``…; an import specifier without extension → ``x.ts``…
+    """
     out = [path]
     name = path.rsplit("/", 1)[-1]
     if not path.endswith("/") and not has_known_extension(path, extensions):
@@ -1192,7 +1221,7 @@ def path_variants(path: str, extensions: frozenset[str] = KNOWN_EXTENSIONS) -> l
 def normalize_repo_path(path: str) -> str | None:
     """POSIX-normalized repo-relative path, or None when it escapes the repository."""
     normalized = posixpath.normpath(path)
-    if normalized == "." or normalized.startswith("../") or normalized == ".." or normalized.startswith("/"):
+    if normalized == "." or normalized.startswith(("../", "/")) or normalized == "..":
         return None
     return normalized
 
@@ -1212,8 +1241,6 @@ def is_markdown(rel: str) -> bool:
     return rel.lower().endswith(_MARKDOWN_SUFFIXES)
 
 
-# ── Symbols ──────────────────────────────────────────────────────────────
-
 _SYMBOL_RE = re.compile(r"(<\s*)?([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)(\(\))?(\s*/?\s*>)?")
 # `Type::method`, `crate::config::Settings()`, `name!`, `crate::make!`.
 _RUST_PATH_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)(\(\)|!)?")
@@ -1231,7 +1258,8 @@ _DECLARATION_RE = re.compile(
 
 def declared_names(lines: Iterable[str]) -> frozenset[str]:
     """The names code lines declare: ``interface X``, ``class X``, ``function x``, ``type X =`` and
-    ``const``, ``let`` or ``var x =``."""
+    ``const``, ``let`` or ``var x =``.
+    """
     return frozenset(
         name for line in lines for match in _DECLARATION_RE.finditer(line) for name in match.groups() if name
     )
@@ -1240,7 +1268,8 @@ def declared_names(lines: Iterable[str]) -> frozenset[str]:
 @dataclass(frozen=True)
 class SymbolMention:
     """``name`` without ``()``, ``!`` or JSX brackets; ``text`` as written.
-    ``rust_path``: the parts are joined by ``::``, or it names a macro."""
+    ``rust_path``: the parts are joined by ``::``, or it names a macro.
+    """
 
     text: str
     name: str
@@ -1268,7 +1297,8 @@ def symbol_mention(span: str, *, rust_paths: bool = False) -> SymbolMention | No
 
     With ``rust_paths`` (the repository tracks Rust), ``Ident(::Ident)+`` and
     a macro ``Ident(::Ident)*!`` are symbols too, the path optionally with
-    ``()``. Elsewhere a ``::`` path is another language's (PHP, C++), and no symbol."""
+    ``()``. Elsewhere a ``::`` path is another language's (PHP, C++), and no symbol.
+    """
     text = span.strip()
     if rust_paths and (rust := _RUST_PATH_RE.fullmatch(text)) is not None:
         name, suffix = rust.group(1), rust.group(2)
@@ -1296,7 +1326,8 @@ _GO_QUALIFIED_RE = re.compile(r"((?:[\w.-]+/)+[\w-]+)\.([A-Za-z_]\w*(?:\.[A-Za-z
 
 def go_qualified(text: str, go_dirs: frozenset[str]) -> tuple[str, str, bool] | None:
     """``(directory, name, call)`` of ``dir/pkg.Name`` whose path ends with a directory of Go
-    files: a Go name qualified by its package's path, not a file path (``color/color.go``)."""
+    files: a Go name qualified by its package's path, not a file path (``color/color.go``).
+    """
     match = _GO_QUALIFIED_RE.fullmatch(text.strip())
     if match is None or has_known_extension(text.strip(), ALL_EXTENSIONS):
         return None
@@ -1312,7 +1343,8 @@ def go_import_name(text: str, go_dirs: frozenset[str]) -> tuple[str, str, bool] 
     files ends with (``database/sql.DB``, ``internal/pb.HelloRequest`` with only generated code
     in ``internal/pb``), in a repository with Go files: ``pkg`` starts with a lower-case letter
     and ``Name`` with an upper-case one. It reads as a path too, and the docs check keeps the path
-    unless the path is ``missing`` or no path at all (``PathResolver.path``)."""
+    unless the path is ``missing`` or no path at all (``PathResolver.path``).
+    """
     stripped = text.strip()
     match = _GO_QUALIFIED_RE.fullmatch(stripped)
     if match is None or not go_dirs or has_known_extension(stripped, ALL_EXTENSIONS):
@@ -1330,7 +1362,8 @@ class MentionForms:
     """The symbol mentions a repository's languages add to ``symbol_mention``'s. Where it tracks
     Rust, ``::`` paths and macros. Where it tracks Go (``go_dirs``, the directories of its Go
     files), ``dir/pkg.Name`` (``go_qualified``, and ``go_import_name``, marked ``go_import``), and
-    no symbol for a Go manifest name, which is a path."""
+    no symbol for a Go manifest name, which is a path.
+    """
 
     rust_paths: bool = False
     go_dirs: frozenset[str] = frozenset()
@@ -1365,7 +1398,8 @@ _AGENT_NAME_RE = re.compile(r"[A-Za-z0-9][\w.:-]*")
 
 def agent_kinds(lead: str, trail: str) -> tuple[str, ...]:
     """What the words around a code span say it names (``subagent``, ``skill``,
-    ``command``): the nouns in its ``lead`` and ``trail``."""
+    ``command``): the nouns in its ``lead`` and ``trail``.
+    """
     words = (word.strip(_PUNCTUATION) for word in f"{lead} {trail}".split())
     return tuple(dict.fromkeys(kind for word in words if (kind := _AGENT_KIND_WORDS.get(word)) is not None))
 
@@ -1387,7 +1421,8 @@ def is_id_like(part: str) -> bool:
     eight or more hex digits holding a digit outside its CamelCase words
     (``ABCD00112233445566``, ``c0ffee12``), or, with no CamelCase word, four
     or more digits. A word such as ``Parser`` keeps ``ISO8601Parser`` and
-    ``Rfc3339Date`` names."""
+    ``Rfc3339Date`` names.
+    """
     plain = _CAMEL_WORD_RE.sub(" ", part)
     if any(any(ch.isdigit() for ch in run) for run in _HEX_RUN_RE.findall(plain)):
         return True
@@ -1396,7 +1431,8 @@ def is_id_like(part: str) -> bool:
 
 def is_camel_case(word: str) -> bool:
     """Two or more humps (``AppointmentStatus``, ``HTTPException``); a single
-    capitalized word, an acronym, UPPER_SNAKE or an identifier value is not."""
+    capitalized word, an acronym, UPPER_SNAKE or an identifier value is not.
+    """
     return (
         word[:1].isupper()
         and "_" not in word
@@ -1425,7 +1461,8 @@ def symbol_tier(mention: SymbolMention, python_classes: frozenset[str] | set[str
 
     ``python_classes`` holds Python class names only: TypeScript classes are
     indexed only where the frontend toolchain is installed, and a tier that depended on them would fail
-    ``ApiClient.removedMethod`` on one machine and pass it on another."""
+    ``ApiClient.removedMethod`` on one machine and pass it on another.
+    """
     parts = mention.parts
     if mention.jsx or is_camel_case(parts[-1]):
         return "A"
@@ -1445,7 +1482,8 @@ def module_path(file: str) -> tuple[str, ...]:
     """The import path of a source file as its parts: ``pkg/mod.py`` is
     ``pkg.mod``; a package's ``__init__.py``, a folder's ``index.ts`` or a
     Rust ``mod.rs``, ``lib.rs`` or ``main.rs`` stands for its directory, and a
-    Go file for its directory (its package)."""
+    Go file for its directory (its package).
+    """
     stem, suffix = posixpath.splitext(file)
     parts = stem.split("/")
     if suffix == ".go":
@@ -1485,7 +1523,8 @@ def qualifiers_match(
     resolve a permission such as ``article.view`` to any ``view`` under
     ``components/article/``. A row with no container is reachable through its
     module only at module level, never as a local of a function body (``const
-    timezone`` inside a component)."""
+    timezone`` inside a component).
+    """
     chain = tuple(container.split(".")) if container else ()
     wanted = tuple(qualifiers)
     if len(wanted) <= len(chain):
@@ -1507,7 +1546,8 @@ def qualifiers_match(
 
 def is_upper_fragment(name: str) -> bool:
     """``_ACCOUNTING``: an UPPER_SNAKE suffix that prose attaches to a name
-    (``HEARTBEAT_HISTORY`` + ``_ACCOUNTING``), resolved against word endings."""
+    (``HEARTBEAT_HISTORY`` + ``_ACCOUNTING``), resolved against word endings.
+    """
     return (
         name.startswith("_")
         and not is_dunder(name)
@@ -1519,7 +1559,8 @@ def is_upper_fragment(name: str) -> bool:
 def is_example_symbol(mention: SymbolMention) -> bool:
     """A part that is an illustration rather than a name: ``X``/``XXX``/``Xxx``,
     ``my_…``/``MY_…``/``example…``/``Example…`` (``AuditAction.MY_NEW_ACTION``),
-    or the name of a case style (``PascalCase``, ``UPPER_SNAKE_CASE``)."""
+    or the name of a case style (``PascalCase``, ``UPPER_SNAKE_CASE``).
+    """
     for part in mention.parts:
         lowered = part.lower()
         if lowered in ("x", "xx", "xxx", "xxxx") or lowered.startswith(("my_", "example")):
@@ -1528,8 +1569,6 @@ def is_example_symbol(mention: SymbolMention) -> bool:
             return True
     return False
 
-
-# ── Shell fences ─────────────────────────────────────────────────────────
 
 _SHELL_FENCE_INFOS = frozenset({"", "sh", "bash", "shell", "zsh", "console", "shell-session"})
 
@@ -1541,7 +1580,8 @@ def is_shell_fence(info: str) -> bool:
 
 # A code block's title naming the file it shows: VitePress ```` ```sh [mise-tasks/build] ````, or `title="path"`.
 _FENCE_TITLE_RE = re.compile(r"""\[([^\]\s]+)\]|\btitle=(["'])([^"'\s]+)\2""")
-# A code tab's label is also bracketed (```` ```sh [npm] ````); only a path or a file name with an extension names a file.
+# A code tab's label is also bracketed (```` ```sh [npm] ````); only a path or a file name with an extension names a
+# file.
 _FILE_TITLE_RE = re.compile(r"[^/]*/.*|[^.]+\.\w+")
 _LITERAL_RE = re.compile(r"""`([^`]*)`|"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'""")
 

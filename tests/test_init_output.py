@@ -1,5 +1,6 @@
 """What ``init`` prints: the renderer's rules (``init_output``) and, for each state of a repository, the whole of
-standard output (and standard error where it matters), word for word."""
+standard output (and standard error where it matters), word for word.
+"""
 
 from __future__ import annotations
 
@@ -28,15 +29,14 @@ from stack_intel.config import CONFIG_REL, BackendConfig, Config, parse_config
 from stack_intel.init_text import Item
 from stack_intel.repo_shape import LeftOut, Proven, Row
 
-# ── The renderer ─────────────────────────────────────────────────────────
-
 LONG = " ".join(["word"] * 60)
 
 
 def test_prose_wraps_at_100_columns_under_its_hanging_indent() -> None:
     lines = init_output.wrap(LONG, "  1. ", 5)
     assert len(lines) > 2
-    assert lines[0].startswith("  1. word") and all(line.startswith("     word") for line in lines[1:])
+    assert lines[0].startswith("  1. word")
+    assert all(line.startswith("     word") for line in lines[1:])
     assert all(len(line) <= init_output.WIDTH for line in lines)
     assert " ".join(line.strip() for line in lines).removeprefix("1. ") == LONG
 
@@ -52,7 +52,8 @@ def test_a_block_line_is_never_wrapped_and_an_url_never_broken() -> None:
 def test_a_control_character_is_escaped_before_the_text_is_wrapped() -> None:
     text = "before\x1b[31m " + LONG
     lines = init_output.wrap(text, "  ", 2)
-    assert "\x1b" not in "\n".join(lines) and lines[0].startswith("  before\\u001b[31m word")
+    assert "\x1b" not in "\n".join(lines)
+    assert lines[0].startswith("  before\\u001b[31m word")
     assert all(len(line) <= init_output.WIDTH for line in lines)
 
 
@@ -181,7 +182,8 @@ def test_only_the_first_ten_findings_are_shown() -> None:
 def test_an_incomplete_check_says_so_and_why() -> None:
     lines = init_output.check_lines(checked(2, complete=False), proposed=False, verbose=False)
     assert lines[1] == "Docs check: incomplete, 2 problems so far (3 docs, 2 agent files)"
-    assert lines[4].startswith("  ") and "b.md could not be read" in "\n".join(lines[4:])
+    assert lines[4].startswith("  ")
+    assert "b.md could not be read" in "\n".join(lines[4:])
     clean = init_output.check_lines(checked(complete=False), proposed=False, verbose=False)
     assert clean[1] == "Docs check: incomplete, no problems so far (3 docs, 2 agent files)"
 
@@ -200,7 +202,8 @@ def test_verbose_says_what_the_references_not_checked_are() -> None:
     lines = init_output.check_lines(checked(unchecked=10), proposed=False, verbose=True)
     assert lines[1] == (
         "Docs check: no problems (3 docs, 2 agent files; 40 references, 30 checked; the others: "
-        "1 could not be checked (reason in --json), 9 skipped by design (external links, placeholders, examples, commands for another directory or project))"
+        "1 could not be checked (reason in --json), 9 skipped by design (external links, placeholders, "
+        "examples, commands for another directory or project))"
     )
 
 
@@ -210,8 +213,10 @@ def test_the_breakdown_has_one_plain_label_for_each_status() -> None:
     text = doc_check.references_text(result, breakdown=True)
     assert text == (
         "40 references, 13 checked; the others: 5 could not be checked (reason in --json), "
-        "6 mentions not found in this repository (not proven missing), 4 skipped by design (external links, placeholders, examples, commands for another directory or project), "
-        "3 in history or proposal text (changelogs, superseded ADRs, options an ADR considered), 2 ignored by config, 7 names found in the code"
+        "6 mentions not found in this repository (not proven missing), 4 skipped by design (external links, "
+        "placeholders, examples, commands for another directory or project), "
+        "3 in history or proposal text (changelogs, superseded ADRs, options an ADR considered), 2 ignored by "
+        "config, 7 names found in the code"
     )
     assert doc_check.references_text(result) == "40 references, 13 checked, 5 could not be checked"
     assert doc_check.references_text(replace(result, unchecked={"skipped": 3})) == "40 references, 13 checked"
@@ -233,7 +238,8 @@ def test_every_count_agrees_with_its_noun(count: int, mention: str, name: str, r
     )
     text = doc_check.references_text(result, breakdown=True)
     assert text.startswith(f"{count + 5} {'references' if count + 5 > 1 else 'reference'}, 5 checked")
-    assert f"{count} {mention} not found in this repository" in text and f"{count} {name} found in the code" in text
+    assert f"{count} {mention} not found in this repository" in text
+    assert f"{count} {name} found in the code" in text
     line = doc_check.summary(result)
     assert f"{count} {'doc' if count == 1 else 'docs'} (" in line
     assert f"{count} {'agent file' if count == 1 else 'agent files'} ({count} {reference}, {count} " in line
@@ -358,9 +364,6 @@ def test_the_backend_line_names_what_runs_the_app_only_beside_the_proven_app_and
     assert " ".join(said).count("Dockerfile:11") <= 1
 
 
-# ── Each state ───────────────────────────────────────────────────────────
-
-
 def normalised(text: str, repo: Path) -> str:
     for path in (repo.resolve(), repo):
         text = text.replace(str(path), "<repo>")
@@ -371,7 +374,8 @@ def normalised(text: str, repo: Path) -> str:
 @pytest.fixture
 def with_toolchain(typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Hermetic git, keeping the TypeScript install ``stack-intel setup`` made, the release as 1.0.0 and a launcher
-    that starts."""
+    that starts.
+    """
     cache = ts_bridge.cache_dir()
     hermetic_git(monkeypatch, tmp_path / "home")
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(cache))
@@ -501,7 +505,7 @@ def test_a_repository_with_left_out_tables_and_a_hook_manager(
 ) -> None:
     fake_lefthook(with_toolchain, monkeypatch)
     repo = shop(with_toolchain / "shop")
-    code, out, err = run(repo, capsys, "--yes")
+    code, out, _err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == SHOP
 
@@ -541,7 +545,7 @@ Next
 def test_a_kept_config_with_nothing_to_write(with_toolchain: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = notes_app(with_toolchain / "notes-app")
     assert run(repo, capsys, "--yes")[0] == 0
-    code, out, err = run(repo, capsys, "--yes")
+    code, out, _err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == KEPT
 
@@ -588,8 +592,9 @@ def test_a_dry_run(with_toolchain: Path, monkeypatch: pytest.MonkeyPatch, capsys
     fake_lefthook(with_toolchain, monkeypatch)
     repo = shop(with_toolchain / "shop")
     before = snapshot(repo)
-    code, out, err = run(repo, capsys, "--dry-run")
-    assert code == 0 and snapshot(repo) == before
+    code, out, _err = run(repo, capsys, "--dry-run")
+    assert code == 0
+    assert snapshot(repo) == before
     assert out == DRY_RUN
 
 
@@ -634,7 +639,8 @@ def test_without_a_terminal_and_without_yes(
     repo = shop(with_toolchain / "shop")
     before = snapshot(repo)
     code, out, err = run(repo, capsys)
-    assert code == 2 and snapshot(repo) == before
+    assert code == 2
+    assert snapshot(repo) == before
     assert out == NO_TERMINAL
     assert (
         err
@@ -697,7 +703,7 @@ Next
 def test_a_check_that_finds_problems(with_toolchain: Path, capsys: pytest.CaptureFixture[str]) -> None:
     missing = "".join(f"- [{n}](./m{n}.md)\n" for n in range(1, 13))
     repo = notes_app(with_toolchain / "notes-app", **{"docs/guide.md": f"# Guide\n\n{missing}"})
-    code, out, err = run(repo, capsys, "--yes")
+    code, out, _err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == PROBLEMS
 
@@ -732,12 +738,15 @@ Next
 def test_pieces_that_are_not_in_the_repository(with_toolchain: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = notes_app(with_toolchain / "notes-app")
     assert run(repo, capsys, "--yes", "--skip", "mcp,hooks")[0] == 0
-    code, out, err = run(repo, capsys, "--yes")
+    code, out, _err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == NOT_IN_THE_REPOSITORY
 
 
-PRE_COMMIT_SCRIPT = "#!/usr/bin/env bash\n# File generated by pre-commit: https://pre-commit.com\n# ID: 138fd403232d2ddd5efb44317e38bf03\n"
+PRE_COMMIT_SCRIPT = (
+    "#!/usr/bin/env bash\n# File generated by pre-commit: https://pre-commit.com\n"
+    "# ID: 138fd403232d2ddd5efb44317e38bf03\n"
+)
 
 
 def install_pre_commit_hooks(repo: Path, *hooks: str) -> None:
@@ -775,7 +784,7 @@ def test_git_hooks_are_set_up_once_this_clone_has_them(
     repo = notes_app(with_toolchain / "notes-app")
     assert run(repo, capsys, "--yes", "--skip", "mcp,hooks")[0] == 0
     install_pre_commit_hooks(repo, "pre-commit", "pre-push")
-    code, out, err = run(repo, capsys, "--yes")
+    code, out, _err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == NOT_IN_THE_REPOSITORY_WITH_THE_HOOKS
 
@@ -869,7 +878,7 @@ def test_a_launcher_that_does_not_start(
     error = "uv or uvx is not on PATH (install uv: https://docs.astral.sh/uv/)"
     monkeypatch.setattr(launcher, "prove", lambda value: launcher.Proof(error=error))
     repo = notes_app(with_toolchain / "notes-app")
-    code, out, err = run(repo, capsys, "--yes")
+    code, out, _err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == LAUNCHER_DOES_NOT_START
 
@@ -881,7 +890,7 @@ def test_an_offline_rerun_after_a_full_setup_leaves_what_is_there_as_it_is(
     assert run(repo, capsys, "--yes")[0] == 0
     error = "uv is offline (UV_OFFLINE is set) and has no copy of the latest release"
     monkeypatch.setattr(launcher, "prove", lambda value: launcher.Proof(error=error))
-    code, out, err = run(repo, capsys, "--yes")
+    code, out, _err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == OFFLINE_RERUN
 
@@ -893,7 +902,7 @@ def test_skipping_ci_leaves_the_workflow_that_is_there_as_it_is(
     subprocess.run(["git", "remote", "add", "origin", "https://github.com/acme/notes.git"], cwd=repo, check=True)
     assert run(repo, capsys, "--yes")[0] == 0
     assert (repo / ".github/workflows/stack-intel.yml").exists()
-    code, out, err = run(repo, capsys, "--yes", "--skip", "ci")
+    code, out, _err = run(repo, capsys, "--yes", "--skip", "ci")
     assert code == 0
     assert out == SKIPPED_CI
 
@@ -902,7 +911,8 @@ def test_a_refusal_before_anything_is_written(with_toolchain: Path, capsys: pyte
     repo = notes_app(with_toolchain / "notes-app", **{"AGENTS.md": "# Agents\n\n```sh\nmake test\n"})
     before = snapshot(repo)
     code, out, err = run(repo, capsys, "--yes")
-    assert code == 2 and snapshot(repo) == before
+    assert code == 2
+    assert snapshot(repo) == before
     assert out == "stack-intel <version> · <repo>\n"
     assert err == (
         "stack-intel init: AGENTS.md: the routing block added at its end would not read as a generated block; "
@@ -955,7 +965,10 @@ DOCS_ONLY = '[docs]\nscope = ["README.md", "docs/**/*.md"]\n'
 ROUTER = (
     'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/notes")\ndef notes():\n    return []\n'
 )
-UNDER_API = 'from fastapi import FastAPI\n\nfrom api.routes import router\n\napp = FastAPI()\napp.include_router(router, prefix="/api")\n'
+UNDER_API = (
+    "from fastapi import FastAPI\n\nfrom api.routes import router\n\napp = FastAPI()\n"
+    'app.include_router(router, prefix="/api")\n'
+)
 ROUTES_UNDER_API = {"api/main.py": UNDER_API, "api/routes.py": ROUTER}
 
 KEPT_WITH_SUGGESTIONS = """\
@@ -1015,8 +1028,9 @@ def test_a_kept_config_gets_what_it_lacks_with_its_toml(
 ) -> None:
     repo = notes_app(with_toolchain / "notes-app", **ROUTES_UNDER_API, **{CONFIG_REL: DOCS_ONLY})
     before = snapshot(repo)[CONFIG_REL]
-    code, out, err = run(repo, capsys, "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci")
-    assert code == 0 and snapshot(repo)[CONFIG_REL] == before
+    code, out, _err = run(repo, capsys, "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci")
+    assert code == 0
+    assert snapshot(repo)[CONFIG_REL] == before
     assert out == KEPT_WITH_SUGGESTIONS
 
 
@@ -1075,10 +1089,11 @@ def test_a_kept_config_without_docs_has_no_route_prefix_row(
     with_toolchain: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     repo = notes_app(with_toolchain / "notes-app", **ROUTES_UNDER_API, **{CONFIG_REL: "[agents]\nstrict = true\n"})
-    code, out, err = run(repo, capsys, "--dry-run", "--skip", "agents,mcp,hooks,git-hooks,ci")
+    code, out, _err = run(repo, capsys, "--dry-run", "--skip", "agents,mcp,hooks,git-hooks,ci")
     assert code == 0
     assert out == KEPT_WITHOUT_DOCS
-    assert "route prefixes" not in out and "route_prefixes" not in out
+    assert "route prefixes" not in out
+    assert "route_prefixes" not in out
 
 
 LOOK_ALIKE = """\
@@ -1135,7 +1150,7 @@ def test_candidates_that_describe_alike_show_their_toml(
             "web/tsconfig.b.json": options,
         },
     )
-    code, out, err = run(repo, capsys, "--dry-run", "--skip", "agents,mcp,hooks,git-hooks,ci")
+    code, out, _err = run(repo, capsys, "--dry-run", "--skip", "agents,mcp,hooks,git-hooks,ci")
     assert code == 0
     assert out == LOOK_ALIKE
 
@@ -1208,7 +1223,8 @@ def test_on_a_terminal_a_left_out_table_is_a_question_and_the_choice_is_shown(
     monkeypatch.setattr(repo_init, "_interactive", lambda: True)
     monkeypatch.setattr(builtins, "input", answer)
     code, out, err = run(repo, capsys)
-    assert code == 0 and err == ""
+    assert code == 0
+    assert err == ""
     assert out == INTERACTIVE
     assert 'root = "services/shop"' in (repo / CONFIG_REL).read_text(encoding="utf-8").split("\n#")[0]
 
@@ -1272,7 +1288,7 @@ def test_a_dry_run_with_verbose_adds_the_details_and_each_candidate_as_toml(
 ) -> None:
     fake_lefthook(with_toolchain, monkeypatch)
     repo = shop(with_toolchain / "shop")
-    code, out, err = run(repo, capsys, "--dry-run", "--verbose")
+    code, out, _err = run(repo, capsys, "--dry-run", "--verbose")
     assert code == 0
     assert re.sub(r"\b(?:node|bun) \d[\d.]*", "<runtime>", out) == VERBOSE
 
@@ -1320,6 +1336,6 @@ def test_an_upgrade_that_rewrites_the_launchers(
     assert run(repo, capsys, "--yes")[0] == 0
     monkeypatch.setattr(launcher, "python_for", python_for)
     monkeypatch.setattr(launcher, "running_version", lambda: "1.1.0")
-    code, out, err = run(repo, capsys, "--yes")
+    code, out, _err = run(repo, capsys, "--yes")
     assert code == 0
     assert out == UPGRADE

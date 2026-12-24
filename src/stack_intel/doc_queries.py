@@ -16,23 +16,26 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
 
 from stack_intel import doc_rules
 from stack_intel.code_paths import is_under
 from stack_intel.problems import limitation
 from stack_intel.queries import DOC_ROUTE_KINDS, DOCS, AnswerScope, Page, Relevance, page, problem_dicts, relevance_of
+from stack_intel.result_types import ProblemDict
 
-# ── Docs check ───────────────────────────────────────────────────────────
+if TYPE_CHECKING:
+    from stack_intel.doc_report import DocReport, Reference
 
 
 @dataclass(frozen=True)
 class AgentFiles:
     """What the check covered of the agent files: ``files`` read (instruction
     files and the JSON files agents read), ``references`` they name and
-    ``findings`` in them (structure and references)."""
+    ``findings`` in them (structure and references).
+    """
 
     files: int = 0
     references: int = 0
@@ -58,7 +61,8 @@ class DocCheck:
     ``unchecked``: the status of each reference that is not checked, counted.
     ``home_outside``: the ``~/`` paths no ``[docs.home_paths]`` key maps and the ``~name/`` paths, which lie
     outside the repository and are left out of every count above.
-    ``agent_files``: the part of the above that lies in agent files."""
+    ``agent_files``: the part of the above that lies in agent files.
+    """
 
     findings: list[Any]
     doc_count: int
@@ -66,8 +70,8 @@ class DocCheck:
     reference_count: int
     checked_count: int
     complete: bool
-    diagnostics: list[dict]
-    limitations: list[dict]
+    diagnostics: Sequence[Mapping[str, object]]
+    limitations: Sequence[Mapping[str, object]]
     docs_configured: bool = True
     rule_docs: list[dict[str, Any]] = field(default_factory=list)
     agent_files: AgentFiles = AgentFiles()
@@ -91,22 +95,23 @@ class DocCheck:
         return Relevance(tuple(self.limitations), flags)
 
 
-def _report_problems(report: Any, extra: Iterable[Any] = ()) -> tuple[list[dict], list[dict]]:
+def _report_problems(report: DocReport, extra: Iterable[Any] = ()) -> tuple[list[ProblemDict], list[ProblemDict]]:
     """(diagnostics, limitations) of ``report``, with ``extra`` problems sorted
     into the two by their ``category``. ``report.route_limitations`` holds only
     route gaps: the runtime filters the DI limitations before the report is
-    built, so the check's route verdicts and this list agree."""
+    built, so the check's route verdicts and this list agree.
+    """
     added = problem_dicts(extra)
     diagnostics = [*problem_dicts(report.diagnostics), *(p for p in added if p.get("category"))]
     limitations = [
         *problem_dicts(report.limitations),
         *(p for p in added if not p.get("category")),
-        *(dict(lim) for lim in report.route_limitations),
+        *(cast("ProblemDict", dict(lim)) for lim in report.route_limitations),
     ]
     return diagnostics, limitations
 
 
-def _docs_not_configured(config_path: str | None) -> dict:
+def _docs_not_configured(config_path: str | None) -> ProblemDict:
     note = limitation(
         "not_configured",
         stage=doc_rules.STAGE,
@@ -117,7 +122,7 @@ def _docs_not_configured(config_path: str | None) -> dict:
     return problem_dicts([note])[0]
 
 
-def _outside_home(ref: Any) -> bool:
+def _outside_home(ref: Reference) -> bool:
     return ref.detail in (doc_rules.HOME_UNMAPPED, doc_rules.HOME_OTHER_USER)
 
 
@@ -131,7 +136,7 @@ def _counts(references: Iterable[Any]) -> dict[str, dict[str, int]]:
 
 
 def doc_check(
-    report: Any,
+    report: DocReport | None,
     extra_findings: Iterable[Any] = (),
     *,
     config_path: str | None = None,
@@ -140,8 +145,9 @@ def doc_check(
     """``report`` is a `doc_refs.DocReport`, or None without ``[docs]`` and
     without agent files to read (then ``config_path`` names the config the
     limitation points at); ``extra_findings`` (the agent files') are merged into
-    its findings in the same order, but for a file a rule turns every check off for. ``agent_files``: the agent files the
-    structure check read."""
+    its findings in the same order, but for a file a rule turns every check off for. ``agent_files``: the agent files
+    the structure check read.
+    """
     if report is None:
         findings = sorted(extra_findings, key=lambda f: (f.file, f.line, f.kind, f.text))
         agents = AgentFiles(len(set(agent_files)), 0, sum(1 for f in findings if f.file in set(agent_files)))
@@ -196,8 +202,6 @@ def doc_check(
     )
 
 
-# ── Docs lookup ──────────────────────────────────────────────────────────
-
 # A symbol query: an identifier or a dotted name (`$` for JavaScript names), or a
 # subagent, skill or command name as the check reads one in an agent file
 # (`code-review`, `frontend:test`, `/deploy`; `doc_rules.agent_name`).
@@ -211,7 +215,8 @@ _ROUTE_DEFINED_STATUSES = frozenset({"ok", "method_differs", "unmounted", "front
 
 def parse_doc_route(text: str) -> tuple[str | None, str] | None:
     """``"METHOD /path"`` or ``"/path"`` as the docs check reads a route in a
-    doc, so a query and a mention normalize alike; None when it is neither."""
+    doc, so a query and a mention normalize alike; None when it is neither.
+    """
     return doc_rules.parse_route_text(text)
 
 
@@ -224,8 +229,49 @@ def is_doc_symbol(text: str) -> bool:
 def doc_lookup_needs_frontend(*, file: str | None, symbol: str | None, frontend_root: str) -> bool:
     """Whether the answer depends on frontend definition locations: a symbol
     query, or a file query under ``frontend_root`` (its symbols resolve to it
-    only through those locations)."""
+    only through those locations).
+    """
     return symbol is not None or (file is not None and is_under(file, frontend_root))
+
+
+class Definition(TypedDict):
+    """A symbol query's definition (``name`` to ``scope``) or a route query's live route (``method`` to
+    ``library``).
+    """
+
+    kind: str
+    file: str
+    line: int
+    name: NotRequired[str]
+    container: NotRequired[str | None]
+    language: NotRequired[str]
+    scope: NotRequired[str]
+    method: NotRequired[str]
+    path: NotRequired[str]
+    handler: NotRequired[str]
+    library: NotRequired[str]
+
+
+class MentionRow(TypedDict):
+    """A doc's reference, as a lookup lists it."""
+
+    file: str
+    line: int
+    kind: str
+    text: str
+    target: str | None
+    status: str
+    detail: str | None
+    message: str | None
+    fix: str | None
+    checked: bool
+    defined_in: list[str]
+    ambiguous: bool | None
+
+
+class InboundRow(TypedDict):
+    file: str
+    line: int
 
 
 @dataclass(frozen=True)
@@ -243,20 +289,21 @@ class DocRefs:
     symbols; ``owners`` then names each (``Owner (file)``, or the file of a
     module-level one). ``not_analyzed`` says why a route or symbol query has
     no ``definitions`` at all: the config lacks the tables that would supply
-    them, so "none found" would be a claim nothing checked."""
+    them, so "none found" would be a claim nothing checked.
+    """
 
     kind: str
     value: str
     method: str | None
     complete: bool
-    diagnostics: list[dict]
-    limitations: list[dict]
-    definitions: Page[dict] | None = None
-    mentions: Page[dict] | None = None
+    diagnostics: Sequence[Mapping[str, object]]
+    limitations: Sequence[Mapping[str, object]]
+    definitions: Page[Definition] | None = None
+    mentions: Page[MentionRow] | None = None
     doc_count: int | None = None
-    links: Page[dict] | None = None
-    references: Page[dict] | None = None
-    inbound: Page[dict] | None = None
+    links: Page[MentionRow] | None = None
+    references: Page[MentionRow] | None = None
+    inbound: Page[InboundRow] | None = None
     reachable: bool | None = None
     reachability_root: str | None = None
     checks: list[str] | None = None
@@ -283,7 +330,7 @@ def _location_file(location: str) -> str:
     return location.rsplit(":", 1)[0]
 
 
-def _ref_row(ref: Any, message: Any, ambiguous: bool | None = None) -> dict[str, Any]:
+def _ref_row(ref: Reference, message: Callable[[Reference], str], *, ambiguous: bool | None = None) -> MentionRow:
     return {
         "file": ref.doc,
         "line": ref.line,
@@ -300,20 +347,22 @@ def _ref_row(ref: Any, message: Any, ambiguous: bool | None = None) -> dict[str,
     }
 
 
-def _ref_order(ref: Any) -> tuple:
+def _ref_order(ref: Reference) -> tuple[str, int, str, str]:
     return (ref.doc, ref.line, ref.kind, ref.text)
 
 
 def _path_variants(path: str, prefixes: Iterable[str]) -> list[tuple[str, ...]]:
     """``path`` as segments, as written and with a configured route prefix
-    added or omitted, the variants the check tries for a mention."""
+    added or omitted, the variants the check tries for a mention.
+    """
     return [doc_rules.mention_segments(variant) for variant in doc_rules.route_path_variants(path, prefixes)]
 
 
 def _same_route_path(a: str, b: str, prefixes: Iterable[str]) -> bool:
     """Either path fills the other, parameter names ignored (``{id}`` and
     ``{appointment_id}`` agree; ``/appointments/42`` fits ``{id}``). A
-    ``.../tail`` mention ``a`` agrees with a query that ends that way."""
+    ``.../tail`` mention ``a`` agrees with a query that ends that way.
+    """
     tail = doc_rules.route_tail(a)
     if tail is not None:
         segments = doc_rules.mention_segments(tail)
@@ -334,10 +383,11 @@ def _same_route_end(tail: tuple[str, ...], path: tuple[str, ...]) -> bool:
     )
 
 
-def _file_mention(ref: Any, path: str, nonlocal_defs: frozenset[tuple[str, str]]) -> tuple[bool, bool | None]:
+def _file_mention(ref: Reference, path: str, nonlocal_defs: frozenset[tuple[str, str]]) -> tuple[bool, bool | None]:
     """(whether ``ref`` mentions the file or directory ``path``, ambiguous).
     A symbol counts only through a definition outside a function body: a
-    local variable or parameter (``id``, ``value``) is not what a doc names."""
+    local variable or parameter (``id``, ``value``) is not what a doc names.
+    """
     if ref.kind in ("link", "path", "command"):
         # An in-page anchor link targets its own doc; it does not mention it.
         own_anchor = ref.kind == "link" and ref.target == ref.doc
@@ -356,14 +406,15 @@ def _file_mention(ref: Any, path: str, nonlocal_defs: frozenset[tuple[str, str]]
     return True, any(not is_under(f, path) for f in files)
 
 
-def _symbol_matches(ref: Any, query: str, locations: frozenset[str]) -> bool:
+def _symbol_matches(ref: Reference, query: str, locations: frozenset[str]) -> bool:
     """A bare query matches the whole name or its first or last part
     (``Appointment`` finds ``Appointment.status``; ``status`` finds it too). A
     dotted query names one attribute of one owner, so it matches that text, a
     name that goes on from it (``AuditAction.X.value``), or a longer dotted
     name ending in it. With definitions, that longer name must resolve to one
     of them (``models.Appointment.status``), never another owner's ``status``;
-    without any, owners can't be told apart, so every such name matches."""
+    without any, owners can't be told apart, so every such name matches.
+    """
     name = ref.target
     if not name:
         return False
@@ -382,7 +433,8 @@ def _symbol_matches(ref: Any, query: str, locations: frozenset[str]) -> bool:
 
 def _definition_owners(definitions: Iterable[Mapping[str, Any]]) -> list[str]:
     """Each distinct defining owner: ``Owner (file)``, or the file alone for a
-    module-level definition."""
+    module-level definition.
+    """
     owners = {(d["container"], d["file"]) for d in definitions}
     return [
         f"{container} ({file})" if container else file
@@ -395,12 +447,13 @@ def _symbol_definitions(
     query: str,
     bindings: Mapping[str, frozenset[str]] = doc_rules.NO_BINDINGS,
     agent_symbols: Iterable[Any] = (),
-) -> list[dict]:
+) -> list[Definition]:
     """Symbol-table rows for ``query``; a dotted ``Owner.attr`` needs a row
     for ``attr`` whose container and module fit the qualifiers as the check
     resolves them (`doc_rules.qualifiers_match`, with the report's package
     ``bindings``). A subagent, skill or command of ``agent_symbols`` is a
-    definition when its name is the whole query, as the check resolves it."""
+    definition when its name is the whole query, as the check resolves it.
+    """
     parts = query.split(".")
     if len(parts) == 1:
         rows = [s for s in symbols if s.name == query]
@@ -429,7 +482,9 @@ def _symbol_definitions(
     ]
 
 
-def _route_definitions(routes: Iterable[Any], method: str | None, path: str, prefixes: Iterable[str]) -> list[dict]:
+def _route_definitions(
+    routes: Iterable[Any], method: str | None, path: str, prefixes: Iterable[str]
+) -> list[Definition]:
     variants = _path_variants(path, prefixes)
     rows = [
         r
@@ -453,7 +508,7 @@ def _route_definitions(routes: Iterable[Any], method: str | None, path: str, pre
 
 
 def doc_refs_lookup(
-    report: Any,
+    report: DocReport,
     *,
     file: str | None = None,
     route: str | None = None,
@@ -466,7 +521,8 @@ def doc_refs_lookup(
     (repository-relative, need not exist), ``route`` (``METHOD /path`` or
     ``/path``), ``symbol`` or ``doc`` is given; the tool validates them first.
     ``frontend_problems`` join the analysis of a lookup that needs frontend
-    definitions."""
+    definitions.
+    """
     # The report exists, so its module (and markdown-it-py) is already loaded.
     from stack_intel.doc_report import reference_message
 
@@ -484,10 +540,10 @@ def doc_refs_lookup(
         return _doc_lookup(report, doc, limit, reference_message, analysis)
 
     method: str | None = None
-    definitions: list[dict] | None = None
+    definitions: list[Definition] | None = None
     owners: list[str] | None = None
     not_analyzed: str | None = None
-    rows: list[dict] = []
+    rows: list[MentionRow] = []
     refs = sorted(report.references(), key=_ref_order)
     config = report.config
     if file is not None:
@@ -498,7 +554,7 @@ def doc_refs_lookup(
         for ref in refs:
             hit, ambiguous = _file_mention(ref, file, nonlocal_defs)
             if hit:
-                rows.append(_ref_row(ref, reference_message, ambiguous))
+                rows.append(_ref_row(ref, reference_message, ambiguous=ambiguous))
     elif route is not None:
         parsed = parse_doc_route(route)
         if parsed is None:
@@ -546,12 +602,18 @@ def doc_refs_lookup(
     )
 
 
-def _doc_lookup(report: Any, doc: str, limit: int | None, message: Any, analysis: Mapping[str, Any]) -> DocRefs:
+def _doc_lookup(
+    report: DocReport,
+    doc: str,
+    limit: int | None,
+    message: Callable[[Reference], str],
+    analysis: Mapping[str, Any],
+) -> DocRefs:
     entry = report.docs.get(doc)
     references = list(entry.references) if entry is not None else []
     links = [_ref_row(ref, message) for ref in references if ref.kind == "link"]
     code = [_ref_row(ref, message) for ref in references if ref.kind != "link"]
-    inbound = [{"file": source, "line": line} for source, line in report.inbound.get(doc, ())]
+    inbound: list[InboundRow] = [{"file": source, "line": line} for source, line in report.inbound.get(doc, ())]
     config = report.config
     return DocRefs(
         kind="doc",

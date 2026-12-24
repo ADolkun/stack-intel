@@ -1,6 +1,7 @@
 """A report built from stored facts is the report built without them, byte for
 byte: cold, warm, after the store is lost, and after each kind of change to
-the checkout. The scoped report gives each doc what the full report gives it."""
+the checkout. The scoped report gives each doc what the full report gives it.
+"""
 
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ from fact_cache_repo import (
     TOOL,
     TWIN,
     Checkout,
+    Result,
     git,
     make_checkout,
     run_check,
@@ -51,6 +53,7 @@ from stack_intel import (
     ts_bridge,
 )
 from stack_intel import server as mcp_server
+from stack_intel.doc_report import DocReport
 
 pytestmark = pytest.mark.usefixtures("ctime_follows_mtime")
 
@@ -70,7 +73,7 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Checkout:
     return make_checkout(tmp_path / "repo", monkeypatch)
 
 
-def findings(result) -> list[tuple[str, str]]:
+def findings(result: Result) -> list[tuple[str, str]]:
     return [(row["file"], row["kind"]) for row in json.loads(result.out)["findings"]]
 
 
@@ -106,7 +109,7 @@ def test_the_fixture_has_findings_of_each_kind_and_stores_every_fact(checkout: C
 def test_cold_warm_and_uncached_reports_are_the_same_bytes(checkout: Checkout) -> None:
     reference = checkout.uncached()
     cold = checkout.check()
-    results: list = []
+    results: list[Result] = []
     warm_counts = checkout.counted(lambda: results.append(checkout.check()))
     assert (cold.code, cold.out, cold.err) == (reference.code, reference.out, reference.err)
     assert (results[0].code, results[0].out, results[0].err) == (reference.code, reference.out, reference.err)
@@ -135,7 +138,8 @@ def test_rows_swapped_between_files_change_nothing(checkout: Checkout) -> None:
     """One file's stored facts under another file's key: the checksum covers the key, so both are misses.
     Rows of one reader are swapped whatever its parameters (after a space: a module's name and flag). A
     reader's only row has nothing to swap with and is deleted, so the readers behind it are reached: without
-    the docs check's route row, the backend is built from the swapped router rows."""
+    the docs check's route row, the backend is built from the swapped router rows.
+    """
     cold = checkout.check()
     fact_store.close_shared()
     db = sqlite3.connect(fact_store.default_path())
@@ -161,7 +165,7 @@ def test_rows_swapped_between_files_change_nothing(checkout: Checkout) -> None:
     assert counts.backend_models == 1
 
 
-def changes(checkout: Checkout) -> dict:
+def changes(checkout: Checkout) -> dict[str, Any]:
     """Each change with a finding it must cause (None: the report changes some other way)."""
     root = checkout.root
 
@@ -263,7 +267,8 @@ def test_a_server_sees_each_change_too(checkout: Checkout, name: str) -> None:
 
 def test_tracking_an_untracked_router_adds_its_routes(checkout: Checkout) -> None:
     """Nothing the backend model reads changes, only what git lists: the
-    stored DI rows are the same and the report is not."""
+    stored DI rows are the same and the report is not.
+    """
     changes(checkout)["add-untracked-router"][0]()
     with checkout.process() as server:
         untracked = checkout.check()
@@ -274,7 +279,7 @@ def test_tracking_an_untracked_router_adds_its_routes(checkout: Checkout) -> Non
             "backend/service_backend/api/more.py"
         ]
         git(checkout.root, "add", "-A")
-        tracked: list = []
+        tracked: list[Result] = []
         counts = checkout.counted(lambda: tracked.append(checkout.check()))
         assert counts.di_builds == 0
         assert findings(tracked[0]) == BASE_FINDINGS
@@ -310,9 +315,6 @@ def test_a_report_that_lacks_the_frontend_is_not_kept(checkout: Checkout) -> Non
         assert runtime.get_doc_report() is not first
 
 
-# ── The route inputs digest ──────────────────────────────────────────────
-
-
 def route_digest(checkout: Checkout) -> str | None:
     with checkout.process() as runtime:
         config = runtime.config("doc_refs")
@@ -322,7 +324,8 @@ def route_digest(checkout: Checkout) -> str | None:
 
 def test_the_route_digest_follows_untracked_files_renames_and_the_backend_table(checkout: Checkout) -> None:
     seen = [route_digest(checkout)]
-    assert seen[0] is not None and route_digest(checkout) == seen[0]
+    assert seen[0] is not None
+    assert route_digest(checkout) == seen[0]
 
     def changed() -> bool:
         seen.append(route_digest(checkout))
@@ -366,7 +369,8 @@ def with_lock(checkout: Checkout) -> Path:
 @pytest.mark.os_dependent
 def test_the_route_digest_reads_the_lock_as_the_model_does(checkout: Checkout, tmp_path: Path) -> None:
     """A lock the model refuses (a symlink out of the repository) or cannot
-    read is neither the file's content nor an absent file."""
+    read is neither the file's content nor an absent file.
+    """
     lock = with_lock(checkout)
     outside = tmp_path / "outside.lock"
     outside.write_text(LOCK, encoding="utf-8")
@@ -418,7 +422,7 @@ def test_di_rows_with_a_diagnostic_are_not_stored(checkout: Checkout) -> None:
     assert (first.di_builds, second.di_builds) == (1, 1)
 
 
-def doc_di(runtime: analysis_runtime.AnalysisRuntime) -> tuple[dict, dict]:
+def doc_di(runtime: analysis_runtime.AnalysisRuntime) -> tuple[dict[str, object], dict[str, object]]:
     """The rows the docs check gets, and the DI result they are taken from."""
     config = runtime.config("doc_refs")
     visible = runtime._repo_files("doc_refs").files
@@ -435,7 +439,7 @@ def test_stored_di_rows_are_what_the_build_returned(checkout: Checkout) -> None:
     with checkout.process() as runtime:
         config = runtime.config("doc_refs")
         visible = runtime._repo_files("doc_refs").files
-        stored: list = []
+        stored: list[object] = []
         counts = checkout.counted(lambda: stored.append(runtime._doc_di(config, visible)))
     assert (counts.backend_models, counts.di_builds) == (0, 0)
     assert stored == [rows]
@@ -456,7 +460,7 @@ def _check_with(checkout: Checkout, before_build: Callable[[], None], after_buil
     """One docs check whose DI build runs between ``before_build`` and ``after_build``."""
     real = analysis_runtime.AnalysisRuntime._get_di
 
-    def get_di(runtime: analysis_runtime.AnalysisRuntime, visible: Any) -> dict:
+    def get_di(runtime: analysis_runtime.AnalysisRuntime, visible: Any) -> dict[str, object]:
         before_build()
         try:
             return real(runtime, visible)
@@ -517,7 +521,8 @@ OTHER_APP_LINE = 'app = "service_backend.api.extra:router"'
 @contextlib.contextmanager
 def _config_edited_by_the_version_check(checkout: Checkout) -> Generator[None]:
     """``runtime_compatible``, which ``keep_going`` asks before the routes, reads the config again;
-    the first call writes another ``app`` first, so the report goes on with a config read after its own."""
+    the first call writes another ``app`` first, so the report goes on with a config read after its own.
+    """
     config = checkout.root / CONFIG_FILE
     original = config.read_text(encoding="utf-8")
     assert APP_LINE in original
@@ -565,9 +570,6 @@ def test_no_kept_report_from_a_config_read_again_while_it_was_built(
         assert runtime.get_doc_report().report == expected
 
 
-# ── The scoped report ────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize("docs", [[doc] for doc in SCOPED_DOCS] + [SCOPED_DOCS[:2], SCOPED_DOCS], ids=str)
 def test_a_scoped_report_gives_each_doc_what_the_full_report_gives_it(checkout: Checkout, docs: list[str]) -> None:
     with checkout.process(store=False) as runtime:
@@ -607,7 +609,7 @@ def test_a_doc_without_a_symbol_span_is_checked_without_the_symbol_table(checkou
         full = runtime.get_doc_report().report
     assert "symbols" in full.docs[doc].checks
     with checkout.process(store=False) as runtime:
-        loaded: list = []
+        loaded: list[DocReport] = []
         counts = checkout.counted(lambda: loaded.append(runtime.get_doc_report([doc]).report))
     assert loaded[0].docs[doc] == full.docs[doc]
     assert (counts.python_indexes, counts.code_words, counts.backend_models) == (0, 0, 0)
@@ -733,16 +735,14 @@ def test_status_says_when_the_store_was_reset(checkout: Checkout) -> None:
         assert "was corrupt and was started again" in presenters.status(runtime.status()).text
 
 
-# ── Generated regions and agent cards ────────────────────────────────────
-
-
 def with_generated_text(checkout: Checkout) -> None:
     """A routing region in ``AGENTS.md`` and the session card, both holding what is generated now."""
     with checkout.process(store=False) as runtime:
         generated = agent_card.generated(runtime.config("doc_refs"))
     body = generated.body(agent_card.ROUTING_KIND)
     card = generated.file(agent_card.CARD_SESSION)
-    assert body is not None and card is not None
+    assert body is not None
+    assert card is not None
     agents = (checkout.root / "AGENTS.md").read_text(encoding="utf-8")
     checkout.write("AGENTS.md", agents + "\n" + doc_regions.wrap(agent_card.ROUTING_KIND, body))
     checkout.write(agent_card.CARD_SESSION, card)
@@ -855,7 +855,8 @@ def test_a_cache_directory_inside_the_checkout_leaves_it_untouched(
 
 def test_another_threads_listing_is_its_own(checkout: Checkout, monkeypatch: pytest.MonkeyPatch) -> None:
     """The shared listing belongs to the check's own call chain: a thread that
-    lists meanwhile asks git itself, and so sees a file written since."""
+    lists meanwhile asks git itself, and so sees a file written since.
+    """
     listings: list[str] = []
     real = repo_files._list_repo_files
 
@@ -877,13 +878,12 @@ def test_another_threads_listing_is_its_own(checkout: Checkout, monkeypatch: pyt
         worker = threading.Thread(target=run, args=(lambda: shared.append(repo_files.list_repo_files(checkout.root)),))
         worker.start()
         worker.join()
-    assert "new.txt" in seen[0].files and "new.txt" not in first.files
+    assert "new.txt" in seen[0].files
+    assert "new.txt" not in first.files
     assert shared[0] is first
     assert listings == ["MainThread", "other"]
     assert "new.txt" in repo_files.list_repo_files(checkout.root).files
 
-
-# ── Files beside the sources ─────────────────────────────────────────────
 
 BESIDE = {
     "package.json": '{"name": "app", "scripts": {"build": "tsc"}}\n',
@@ -909,9 +909,11 @@ BESIDE_CHANGES = {
 
 @pytest.fixture(params=["no-typescript", "typescript"])
 def beside(request: pytest.FixtureRequest) -> Checkout:
-    """The checkout with ``BESIDE``, analyzed without a TypeScript and with the real one, stored as the pinned install's.
+    """The checkout with ``BESIDE``, analyzed without a TypeScript and with the real one, stored as the pinned
+    install's.
 
-    The real install is found before ``checkout`` moves ``HOME``, under which it lives."""
+    The real install is found before ``checkout`` moves ``HOME``, under which it lives.
+    """
     found: ts_bridge.Toolchain | None = (
         request.getfixturevalue("typescript_toolchain") if request.param == "typescript" else None
     )
@@ -946,9 +948,6 @@ def test_the_real_helpers_facts_are_stored_in_that_fixture(beside: Checkout) -> 
     assert stored == (beside.toolchain is not None)
 
 
-# ── Removed names and history ────────────────────────────────────────────
-
-
 LEDGER = """\
 def sync_ledger():
     return None
@@ -977,7 +976,8 @@ HISTORY_FILES = {
 @pytest.fixture
 def history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Checkout:
     """A first commit defines ``sync_ledger``, which a how-to and a
-    superseded ADR name; ``remove_sync`` commits its removal."""
+    superseded ADR name; ``remove_sync`` commits its removal.
+    """
     hermetic_git(monkeypatch, tmp_path / "home")
     checkout = make_checkout(tmp_path / "repo", monkeypatch, HISTORY_FILES, layout=BACKEND_LAYOUT)
     git(checkout.root, "commit", "-q", "-m", "first")
@@ -1027,8 +1027,6 @@ def test_a_scoped_report_gives_each_doc_the_full_reports_removal_hints_and_roles
             assert scoped.docs[doc] == full.docs[doc]
 
 
-# ── Files each per-file read treats in its own way ───────────────────────
-
 RACY_TS = "frontend/src/racy.ts"
 
 
@@ -1041,7 +1039,8 @@ def keep_racy(checkout: Checkout) -> None:
 @pytest.fixture
 def odd(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Checkout:
     """``ODD_FILES`` and ``ODD_LINKS`` beside the fixture, analyzed with the real TypeScript stored as the
-    pinned install's. The install is found before ``hermetic_git`` moves ``HOME``, under which it lives."""
+    pinned install's. The install is found before ``hermetic_git`` moves ``HOME``, under which it lives.
+    """
     found: ts_bridge.Toolchain = request.getfixturevalue("typescript_toolchain")
     hermetic_git(monkeypatch, tmp_path / "home")
     checkout = make_checkout(tmp_path / "repo", monkeypatch, {**FILES, **ODD_FILES})
@@ -1102,7 +1101,8 @@ def odd_changes(checkout: Checkout) -> dict[str, Callable[[Callable[[], None]], 
         before = racy.stat()
         racy.write_text(steady.replace("steadyWidget", "steadyGadget"), encoding="utf-8")
         os.utime(racy, ns=(before.st_atime_ns, before.st_mtime_ns))
-        assert racy.stat().st_mtime_ns == before.st_mtime_ns and racy.stat().st_size == before.st_size
+        assert racy.stat().st_mtime_ns == before.st_mtime_ns
+        assert racy.stat().st_size == before.st_size
 
     def narrow_the_doc_scope(between: Callable[[], None]) -> None:
         checkout.write(CONFIG_FILE, config_toml(E2E_LAYOUT, scope=["docs/odd.md", "docs/a.md"]))
@@ -1142,7 +1142,8 @@ ODD_CHANGES = [
 def test_the_odd_files_reach_the_report(odd: Checkout) -> None:
     """Each kind of odd file shows in the report, so the equality below compares something. A code file
     that does not parse or decode is one limitation of the word index, and the symbol index's failure on
-    it is not listed again."""
+    it is not listed again.
+    """
     analysis = json.loads(odd.uncached().out)
     broken = {"tools/a_broken.py", "tools/c_undecodable.py", "tools/broken_pkg/__init__.py"}
     found = [
@@ -1157,7 +1158,8 @@ def test_the_odd_files_reach_the_report(odd: Checkout) -> None:
     with odd.process(store=False) as runtime:
         refs = symbol_refs(runtime.get_doc_report().report, "docs/odd.md")
     assert refs["racyWidget"][0] == refs["steadyWidget"][0] == refs["linked_name"][0] == "ok"
-    assert refs["outside_name"][0] != "ok" and refs["gone_name"][0] != "ok"
+    assert refs["outside_name"][0] != "ok"
+    assert refs["gone_name"][0] != "ok"
 
 
 @pytest.mark.parametrize("name", ODD_CHANGES)
@@ -1204,8 +1206,6 @@ def test_a_server_gives_odd_files_the_uncached_report_too(odd: Checkout, name: s
     assert again.out == reference.out
 
 
-# ── The MCP tools, warm ──────────────────────────────────────────────────
-
 SERVED_NAMES = [
     "racyWidget",
     "racyGadget",
@@ -1237,7 +1237,8 @@ def served(
 
     Without ``every_call`` the report is built for ``doc_refs(doc=)`` and the first name, and the other
     names are looked up in the second build: a build starts some 25 git processes, and the tree does not
-    change within one pass."""
+    change within one pass.
+    """
     build = runtime.get_doc_report
     reports: list[analysis_runtime.DocReportResult] = []
 
@@ -1260,7 +1261,8 @@ def test_a_server_answers_symbol_resolve_and_doc_refs_as_an_uncached_process(
     odd: Checkout, name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cold, warm, between the steps of a change and after it, a server's replies are those of a
-    process that keeps nothing; so are a new process's from the warm store."""
+    process that keeps nothing; so are a new process's from the warm store.
+    """
     odd.write("frontend/src/uses.ts", USES_TS)
     git(odd.root, "add", "-A")
     every_call = name == BUILDS_EVERY_CALL

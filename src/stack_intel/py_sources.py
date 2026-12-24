@@ -53,6 +53,8 @@ _UNPARSE_ERRORS: tuple[type[BaseException], ...] = (RecursionError, ValueError, 
 # A binding inside a conditional block reaches a use only "maybe", unless the
 # use sits in that same block.
 _Block = tuple[int, str]
+# Where a binding sits: statement index, end position, enclosing blocks, and which of them may be skipped.
+_At = tuple[int, tuple[int, int], tuple[_Block, ...], tuple[bool, ...]]
 
 _TYPING_MODULES = frozenset({"typing", "typing_extensions"})
 # Methods that change a list, dict or set in place.
@@ -80,15 +82,13 @@ MUTATING_METHODS = frozenset(
 )
 
 
-# ── Static truth ─────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class StaticNames:
     """Names whose truth is known without running the module: ``flags`` bound to
     ``typing.TYPE_CHECKING`` (False at runtime), ``typing_modules`` bound to the
     ``typing`` module, and whether ``__name__`` keeps its import-time value (an
-    imported module is never ``"__main__"``)."""
+    imported module is never ``"__main__"``).
+    """
 
     flags: frozenset[str]
     typing_modules: frozenset[str]
@@ -97,7 +97,8 @@ class StaticNames:
     def truth(self, test: ast.expr, depth: int = 0) -> bool | None:
         """False when ``test`` is never true when the module is imported, True
         when always, else None: ``TYPE_CHECKING`` and ``__name__ == "__main__"``
-        combined with ``not``, ``and`` and ``or``."""
+        combined with ``not``, ``and`` and ``or``.
+        """
         if depth > _MAX_TRUTH_DEPTH:
             return None
         if isinstance(test, ast.Name):
@@ -149,7 +150,8 @@ def static_names(tree: ast.Module, *, nested: bool = False) -> StaticNames:
     some other way (``TYPE_CHECKING = True``, or a function's ``global
     TYPE_CHECKING`` and assignment). With ``nested``, they are the names for
     tests inside function and class bodies too, so a name any scope binds (a
-    parameter ``TYPE_CHECKING``) is left out as well."""
+    parameter ``TYPE_CHECKING``) is left out as well.
+    """
     flags: set[str] = set()
     modules: set[str] = set()
     other: set[str] = set()
@@ -190,7 +192,8 @@ _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 def _module_scope_nodes(tree: ast.Module) -> Iterator[ast.AST]:
     """The nodes whose bindings are module names: what runs in the module's own
     scope (a ``def``'s decorators and defaults, not its body), and a binding in
-    a function or class body of a name that body declares ``global``."""
+    a function or class body of a name that body declares ``global``.
+    """
     todo: list[ast.AST] = list(ast.iter_child_nodes(tree))
     while todo:
         node = todo.pop()
@@ -217,7 +220,8 @@ def _module_scope_children(node: ast.AST) -> list[ast.AST]:
 
 def _global_bindings(scope: ast.AST) -> list[ast.AST]:
     """Bindings in ``scope``'s body, or in a scope nested in it, of names that
-    scope declares ``global``."""
+    scope declares ``global``.
+    """
     declared: set[str] = set()
     found: list[ast.AST] = []
     nested: list[ast.AST] = []
@@ -391,7 +395,8 @@ def flat_tops(paths: Iterable[tuple[str, ...]]) -> FlatTops:
 @functools.lru_cache(maxsize=1024)
 def _source_lines(text: str) -> tuple[str, ...]:
     """The lines of ``text`` with their line breaks, split the way ``ast``
-    counts lines; cached, so messages do not split a module again per node."""
+    counts lines; cached, so messages do not split a module again per node.
+    """
     lines: list[str] = []
     start = 0
     for match in _LINE_END.finditer(text):
@@ -439,9 +444,6 @@ def source_text(mod: PyModule, node: ast.AST, limit: int = 200) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-# ── Module scope ─────────────────────────────────────────────────────────
-
-
 class ParsedModule(Protocol):
     @property
     def tree(self) -> ast.Module: ...
@@ -475,7 +477,8 @@ class ImportRun:
     ``source`` and ``names`` are the module and names of a from-import (``*`` for
     a star import): reading a name another module binds lazily runs that lazy
     import too. ``binds`` is the name a lazy import binds, which such a read of
-    this module reaches."""
+    this module reaches.
+    """
 
     index: int | None
     modules: tuple[str, ...]
@@ -492,7 +495,8 @@ class ImportRun:
 @dataclass(frozen=True)
 class AttributeRead:
     """An attribute read at import on a name an import binds (``routers.users``
-    after ``from . import routers``): ``modules`` are what the name may hold."""
+    after ``from . import routers``): ``modules`` are what the name may hold.
+    """
 
     index: int
     pos: tuple[int, int]
@@ -505,7 +509,8 @@ class AttributeRead:
 @dataclass(frozen=True)
 class _Load:
     """A read of a module name in code that runs at import, with the attributes
-    read on it (``a.b.c`` reads ``("b", "c")`` on ``a``)."""
+    read on it (``a.b.c`` reads ``("b", "c")`` on ``a``).
+    """
 
     stmt: _ExecStmt
     name: ast.Name
@@ -568,8 +573,6 @@ class ModuleScope:
         }
         self.star_imports: tuple[Binding, ...] = tuple(b.binding for b in self._stars)
 
-    # ── Collection ───────────────────────────────────────────────────────
-
     def _collect(self) -> None:
         todo: list[tuple[list[ast.stmt], int | None, tuple[_Block, ...], tuple[bool, ...], _ExecStmt | None]] = [
             (self.module.tree.body, None, (), (), None)
@@ -620,7 +623,9 @@ class ModuleScope:
         else:
             self._by_name.setdefault(name, []).append(bound)
 
-    def _bind_target(self, target: ast.expr, value: ast.expr | None, kind: BindingKind, stmt: ast.stmt, *ctx) -> None:
+    def _bind_target(
+        self, target: ast.expr, value: ast.expr | None, kind: BindingKind, stmt: ast.stmt, *ctx: *_At
+    ) -> None:
         if isinstance(target, ast.Name):
             self._add(target.id, kind, stmt, value, *ctx)
         elif isinstance(target, (ast.Tuple, ast.List)):
@@ -656,7 +661,7 @@ class ModuleScope:
         else:
             self._bind_block_names(stmt, ctx)
 
-    def _bind_assignment(self, stmt: ast.Assign | ast.AnnAssign | ast.AugAssign, ctx: tuple) -> None:
+    def _bind_assignment(self, stmt: ast.Assign | ast.AnnAssign | ast.AugAssign, ctx: _At) -> None:
         if isinstance(stmt, ast.Assign):
             for target in stmt.targets:
                 self._bind_target(target, stmt.value, "assign", stmt, *ctx)
@@ -666,7 +671,7 @@ class ModuleScope:
         else:
             self._bind_target(stmt.target, None, "augmented_assign", stmt, *ctx)
 
-    def _bind_import(self, stmt: ast.Import | ast.ImportFrom, ctx: tuple) -> None:
+    def _bind_import(self, stmt: ast.Import | ast.ImportFrom, ctx: _At) -> None:
         if isinstance(stmt, ast.Import):
             for alias in stmt.names:
                 if alias.asname:
@@ -690,9 +695,10 @@ class ModuleScope:
                     imported_name=alias.name,
                 )
 
-    def _bind_block_names(self, stmt: ast.stmt, ctx: tuple) -> None:
+    def _bind_block_names(self, stmt: ast.stmt, ctx: _At) -> None:
         """Names a compound statement binds itself: a loop target, ``with ... as``,
-        an ``except ... as`` name, a ``match`` capture."""
+        an ``except ... as`` name, a ``match`` capture.
+        """
         index, _end_pos, blocks, cond = ctx
         if isinstance(stmt, (ast.For, ast.AsyncFor)):
             self._bind_loop_target(stmt.target, stmt, *ctx)
@@ -711,15 +717,21 @@ class ModuleScope:
                 for capture in _match_captures(case.pattern):
                     self._add(capture[0], "match", capture[1], None, index, _end(case.pattern), cblocks, (*cond, True))
 
-    def _bind_loop_target(self, target: ast.expr, stmt: ast.stmt, index, _end_pos, blocks, cond) -> None:
+    def _bind_loop_target(
+        self,
+        target: ast.expr,
+        stmt: ast.stmt,
+        index: int,
+        _end_pos: tuple[int, int],
+        blocks: tuple[_Block, ...],
+        cond: tuple[bool, ...],
+    ) -> None:
         # The target is bound before the body runs, so uses in the body see it.
         names: list[ast.Name] = []
         _target_names(target, names)
         start = (stmt.lineno, stmt.col_offset)
         for name in names:
             self._add(name.id, "for", stmt, None, index, start, blocks, cond, always_maybe=True)
-
-    # ── Queries ──────────────────────────────────────────────────────────
 
     def resolve_import(self, level: int, target: str | None) -> str | None:
         """Absolute module that ``from <level dots><target> import ...`` here reads."""
@@ -798,7 +810,8 @@ class ModuleScope:
         runs ``a`` at the first use of ``a`` and ``a.b`` at the first use of
         ``a.b``; ``lazy import a.b as c`` and ``lazy from p import x`` run all of
         their modules at the first use of the name they bind. ``lazy_modules``
-        False ignores ``__lazy_modules__``, as Python before 3.15 does."""
+        False ignores ``__lazy_modules__``, as Python before 3.15 does.
+        """
         out: list[ImportRun] = []
         for exec_stmt in self._stmts:
             stmt = exec_stmt.node
@@ -871,7 +884,8 @@ class ModuleScope:
     def _lazy_modules(self, exec_stmt: _ExecStmt) -> frozenset[str] | Literal["unknown"] | None:
         """The ``__lazy_modules__`` an import statement sees: None when there is
         none, "unknown" unless it is one unconditional literal list, tuple or set
-        of strings that nothing may have changed."""
+        of strings that nothing may have changed.
+        """
         name = "__lazy_modules__"
         at, node = exec_stmt.index, exec_stmt.node
         found = [b for b in self.reaching(name, at, node) if b.kind != "star_import"]
@@ -905,7 +919,8 @@ class ModuleScope:
         ``name`` is the top package of ``import a.b``: a lazily imported submodule
         is an attribute of the package, so a read through any ``import a`` binding
         runs it too. A name a function may rebind through ``global`` may hold
-        something else by then, so a read of it only maybe runs the import."""
+        something else by then, so a read of it only maybe runs the import.
+        """
         stmt = exec_stmt.node
         end = _end(stmt)
         rebound = name in self._global_names_bound()
@@ -954,7 +969,8 @@ class ModuleScope:
 
     def attribute_reads(self) -> list[AttributeRead]:
         """Attribute reads at import on names an import binds, in source order:
-        another module's lazy binding they reach runs there."""
+        another module's lazy binding they reach runs there.
+        """
         out: list[AttributeRead] = []
         for name, loads in self._import_time_loads().items():
             imports = [b for b in self._by_name.get(name, ()) if b.binding.kind in ("import", "from_import")]
@@ -980,7 +996,8 @@ class ModuleScope:
         """Reads of module names in the code that runs at import, by name, in
         source order: also class bodies and ``match`` patterns, but not function
         and lambda bodies, generator expressions or annotations, which may run
-        later or never."""
+        later or never.
+        """
         if self._loads is None:
             loads: dict[str, list[_Load]] = {}
             for exec_stmt in self._stmts:
@@ -1005,13 +1022,12 @@ class ModuleScope:
             self._loads = loads
         return self._loads
 
-    # ── Changes in place ─────────────────────────────────────────────────
-
     def mutated(self, name: str, at: int | None, node: ast.AST | None = None) -> bool:
         """Whether the value of module name ``name`` may have been changed in place
         (``name.append(...)``, ``name[k] = v``, ``name.attr = v``, or a function
         assigning it through ``global``) by the time a use at ``at`` runs. A
-        change made inside a function may run at any time, so it always counts."""
+        change made inside a function may run at any time, so it always counts.
+        """
         found = self.mutations()
         if name in found.anytime:
             return True
@@ -1025,7 +1041,8 @@ class ModuleScope:
         """Whether module name ``name`` is used, by the time a use at ``at``
         runs, anywhere but where its value is only read (``py_escapes``): a
         container bound to it may then have been changed in place. A use inside
-        a function may run at any time, so it always counts."""
+        a function may run at any time, so it always counts.
+        """
         found = self.escapes()
         if name in found.anytime:
             return True
@@ -1043,7 +1060,8 @@ class ModuleScope:
     def mutation_receivers(self) -> tuple[tuple[str, tuple[str, ...]], ...]:
         """``(root name, attribute chain)`` of every in-place change in the module,
         e.g. ``("config", ("COMMON",))`` for ``config.COMMON.append(x)``; used to
-        find changes another module makes to this one's names."""
+        find changes another module makes to this one's names.
+        """
         return self.mutations().receivers
 
     def mutations(self) -> _Mutations:
@@ -1054,7 +1072,8 @@ class ModuleScope:
     def deleted(self) -> frozenset[str]:
         """Module names a ``del`` may remove: one at module level (in any block there), or
         in a function or class body that declares the name ``global``. Bindings do not record
-        a ``del``, so a binding of one of these names may be gone by the time it is read."""
+        a ``del``, so a binding of one of these names may be gone by the time it is read.
+        """
         if self._deleted is None:
             self._deleted = frozenset(_module_deletes(self.module.tree))
         return self._deleted
@@ -1065,7 +1084,8 @@ class ModuleScope:
         ``__all__`` is not one unconditional assignment of a literal list or tuple
         of strings, the module changes it in place (``+=``, ``append``, ...), or the
         module star-imports names it re-exports. A caller then resolves the name
-        as if exported, which can only add a binding, never hide one."""
+        as if exported, which can only add a binding, never hide one.
+        """
         all_bindings = self._by_name.get("__all__")
         if all_bindings:
             if len(all_bindings) != 1 or self.mutated("__all__", None):
@@ -1114,7 +1134,8 @@ def _module_deletes(tree: ast.Module) -> set[str]:
 
 def _stmt_start(stmt: ast.stmt) -> tuple[int, int]:
     """Where a statement's source starts: a decorated definition starts at its
-    first decorator, which ``lineno`` (the ``def``/``class`` line) does not cover."""
+    first decorator, which ``lineno`` (the ``def``/``class`` line) does not cover.
+    """
     start = (stmt.lineno, stmt.col_offset)
     for dec in getattr(stmt, "decorator_list", ()):
         start = min(start, (dec.lineno, dec.col_offset))
@@ -1185,7 +1206,8 @@ def _match_captures(pattern: ast.AST) -> list[tuple[str, ast.AST]]:
 def _own_expressions(stmt: ast.stmt) -> list[ast.AST]:
     """The expressions a statement evaluates itself when it runs. Nested statement
     bodies are separate statements; function and class bodies run later or in
-    their own namespace; annotations are evaluated lazily."""
+    their own namespace; annotations are evaluated lazily.
+    """
     if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return [*stmt.decorator_list, *stmt.args.defaults, *(d for d in stmt.args.kw_defaults if d is not None)]
     if isinstance(stmt, ast.ClassDef):
@@ -1207,7 +1229,8 @@ def _own_expressions(stmt: ast.stmt) -> list[ast.AST]:
 
 def may_import_lazily(mod: PyModule) -> bool:
     """Whether a module may have a lazy import: the ``lazy`` keyword, which only a
-    module-level statement (or one in its blocks) may carry, or ``__lazy_modules__``."""
+    module-level statement (or one in its blocks) may carry, or ``__lazy_modules__``.
+    """
     if "__lazy_modules__" in mod.text:
         return True
     todo: list[ast.stmt] = list(mod.tree.body)
@@ -1235,7 +1258,8 @@ def _import_time_roots(
     body binds before a read is not the module's there). Each runs at the start
     of the statement holding it: a class's decorators, bases and keywords at the
     class's, a class-body statement's at its own, since the body runs in order,
-    or at ``loop_at``, the start of the outermost class-body loop around it."""
+    or at ``loop_at``, the start of the outermost class-body loop around it.
+    """
     at = loop_at or _stmt_start(stmt)
     out: list[_Root] = [(root, ctx, maybe, at) for root in _own_expressions(stmt)]
     if isinstance(stmt, ast.Match):
@@ -1270,7 +1294,8 @@ def _class_statements(
 ) -> Iterator[tuple[ast.stmt, bool, bool, tuple[int, int] | None]]:
     """The statements of a class body in the order they run, each with whether it
     may be skipped, whether it sits in a block of another statement, and the start
-    of the outermost loop whose body holds it, if any."""
+    of the outermost loop whose body holds it, if any.
+    """
     for stmt in body:
         yield stmt, conditional, nested, loop_at
         for label, block, may_skip in _child_blocks(stmt):
@@ -1297,7 +1322,8 @@ def _class_names(body: list[ast.stmt]) -> frozenset[str]:
 
 def _bound_module(binding: Binding) -> str | None:
     """The module an import binding may hold: ``import a.b`` binds ``a``, ``import
-    a.b as c`` binds ``a.b``, and ``from p import x`` binds ``p.x`` when it is one."""
+    a.b as c`` binds ``a.b``, and ``from p import x`` binds ``p.x`` when it is one.
+    """
     if binding.kind == "import":
         return binding.imported_from
     if binding.kind == "from_import" and binding.imported_from and binding.imported_name:
@@ -1328,7 +1354,8 @@ def _run_position(exec_stmt: _ExecStmt, at: tuple[int, int] | None = None) -> tu
     than the source's (a conditional expression's test first, a ``def``'s defaults
     before its decorators apply).
     Inside a loop body it is before the outermost such loop, whose next pass runs
-    again the code before the import; a loop's ``else`` runs once, after it."""
+    again the code before the import; a loop's ``else`` runs once, after it.
+    """
     pos = at or _stmt_start(exec_stmt.node)
     child = exec_stmt
     while child.parent is not None:
@@ -1340,7 +1367,8 @@ def _run_position(exec_stmt: _ExecStmt, at: tuple[int, int] | None = None) -> tu
 
 def _in_try(exec_stmt: _ExecStmt) -> bool:
     """Whether a statement sits in a ``try`` body or an ``except`` handler, where
-    ``__lazy_modules__`` does not make an import lazy."""
+    ``__lazy_modules__`` does not make an import lazy.
+    """
     child = exec_stmt
     while child.parent is not None:
         label = child.blocks[-1][1]
@@ -1348,9 +1376,6 @@ def _in_try(exec_stmt: _ExecStmt) -> bool:
             return True
         child = child.parent
     return False
-
-
-# ── Changes in place ─────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -1377,7 +1402,8 @@ def _receiver(node: ast.expr) -> tuple[str, tuple[str, ...]] | None:
 
 def _changed(node: ast.AST) -> list[ast.expr]:
     """The expressions ``node`` changes in place: the receiver of a mutating
-    method call, the container of a subscript or attribute store or delete."""
+    method call, the container of a subscript or attribute store or delete.
+    """
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in MUTATING_METHODS:
         return [node.func.value]
     if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
@@ -1389,7 +1415,8 @@ def _changed(node: ast.AST) -> list[ast.expr]:
 
 def _set_attribute(node: ast.AST, shadowed: frozenset[str]) -> tuple[str, tuple[str, ...]] | None:
     """The receiver ``setattr(a.b, "c", v)`` or ``delattr(a.b, "c")`` changes:
-    ``a.b.c``, or all of ``a.b`` when the attribute name is not a literal."""
+    ``a.b.c``, or all of ``a.b`` when the attribute name is not a literal.
+    """
     if not (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
@@ -1410,7 +1437,8 @@ def _set_attribute(node: ast.AST, shadowed: frozenset[str]) -> tuple[str, tuple[
 def _module_aliases(tree: ast.Module) -> list[tuple[str, tuple[str, tuple[str, ...]]]]:
     """``(name, (root, attributes))`` for each module-level ``name = root.attr``
     (or ``name = root``): both then hold the same object, so a change in place
-    through one is a change through the other."""
+    through one is a change through the other.
+    """
     out: list[tuple[str, tuple[str, tuple[str, ...]]]] = []
     for node in ast.walk(tree):
         if isinstance(node, (FunctionNode, ast.ClassDef)):
@@ -1428,7 +1456,8 @@ def _alias_classes(
     pairs: list[tuple[str, tuple[str, tuple[str, ...]]]],
 ) -> tuple[dict[str, frozenset[str]], dict[str, list[tuple[str, tuple[str, ...]]]]]:
     """Names bound to one another (``a = b``), grouped; and for each name, the
-    attribute paths it was bound from (``a = m.x``)."""
+    attribute paths it was bound from (``a = m.x``).
+    """
     parent: dict[str, str] = {}
 
     def find(name: str) -> str:
@@ -1497,7 +1526,8 @@ def _parameter_names(args: ast.arguments) -> set[str]:
 
 def _note_binding(node: ast.AST, names: set[str], declared: set[str]) -> None:
     """Add the names ``node`` binds in its scope to ``names``, and the names it
-    declares ``global`` or ``nonlocal`` to ``declared``."""
+    declares ``global`` or ``nonlocal`` to ``declared``.
+    """
     if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
         names.add(node.id)
     elif isinstance(node, (ast.Import, ast.ImportFrom)):
@@ -1508,7 +1538,8 @@ def _note_binding(node: ast.AST, names: set[str], declared: set[str]) -> None:
 
 def _collect_mutations(tree: ast.Module) -> _Mutations:
     """Every in-place change of a module-level name. One pass over the tree;
-    inside a function a change counts only when the name is not local there."""
+    inside a function a change counts only when the name is not local there.
+    """
     changes, anytime = _changes_in(tree)
     at_import: dict[str, list[tuple[int, int]]] = {}
     receivers: list[tuple[str, tuple[str, ...]]] = []
@@ -1529,7 +1560,8 @@ def _changes_in(
     tree: ast.Module,
 ) -> tuple[list[tuple[tuple[str, tuple[str, ...]], bool, tuple[int, int]]], set[str]]:
     """``(receiver, inside a function body, position)`` of each in-place change,
-    before aliases are followed; and the names a function rebinds through ``global``."""
+    before aliases are followed; and the names a function rebinds through ``global``.
+    """
     changes: list[tuple[tuple[str, tuple[str, ...]], bool, tuple[int, int]]] = []
     rebound: set[str] = set()
     # (node, local names of the enclosing functions, inside a function body)
@@ -1553,7 +1585,8 @@ def _function_parts(
 ) -> list[tuple[ast.AST, frozenset[str], bool]]:
     """The parts of a function to scan, with the names local there: decorators
     and defaults run where the ``def`` is, the body later. Names the body
-    assigns through ``global`` are added to ``rebound``."""
+    assigns through ``global`` are added to ``rebound``.
+    """
     local, declared = _function_locals(node)
     inner = frozenset((shadowed | local) - declared)
     body = body_nodes(node)
@@ -1567,15 +1600,13 @@ def _function_parts(
     return [*((child, shadowed, deferred) for child in outer), *((child, inner, True) for child in body)]
 
 
-# ── Sources ──────────────────────────────────────────────────────────────
-
-
 class SharedModules(Protocol):
     """Modules kept by content across loads (``router_facts.ModuleCache``)."""
 
     def module(self, file: SourceFile, name: str, is_package: bool, text: str, digest: str) -> PyModule:
         """The module of ``text`` (whose bytes have SHA-256 ``digest``) at ``file``; raises
-        one of ``code_paths.PARSE_ERRORS`` when it must be parsed now and does not parse."""
+        one of ``code_paths.PARSE_ERRORS`` when it must be parsed now and does not parse.
+        """
         ...
 
     def scope(self, mod: PyModule) -> ModuleScope | None:
@@ -1650,7 +1681,8 @@ class PySources:
         """``visible``: the git-visible files (``RepoFiles.files``); only they
         are read, so ignored build output never is. None walks every file, for
         a package that is not in a git work tree. ``shared``: where the files
-        this load reads become modules."""
+        this load reads become modules.
+        """
         problems: list[Problem] = []
         self._shared = shared
         root = self.import_root.joinpath(*self.package.split(".")) if self.package is not None else self.import_root
@@ -1775,8 +1807,6 @@ class PySources:
         # very bytes parsed is kept to compare the next time.
         return _CacheEntry(stamp=file.stamp, content_hash=digest if racy else None, module=module)
 
-    # ── Lookups ──────────────────────────────────────────────────────────
-
     def module(self, name: str) -> PyModule | None:
         return self.modules.get(name)
 
@@ -1786,7 +1816,8 @@ class PySources:
 
     def in_package(self, dotted: str) -> bool:
         """True when ``dotted`` names the analyzed package or something inside it; with no package,
-        when its first part is a top-level name under the import root (``FlatTops``)."""
+        when its first part is a top-level name under the import root (``FlatTops``).
+        """
         if self.package is None:
             return self._tops is not None and self._tops.holds(dotted.partition(".")[0])
         return dotted == self.package or dotted.startswith(self.package + ".")
@@ -1822,19 +1853,22 @@ class PySources:
 
     def changed_elsewhere(self, module: str, name: str) -> str | None:
         """Why another module of the package may change ``module.name`` in place or rebind it
-        (``module_changes``); None when none does."""
+        (``module_changes``); None when none does.
+        """
         return self._changes().changed_elsewhere(module, name)
 
     def escaped_elsewhere(self, module: str, name: str) -> bool:
         """Whether another module uses ``module.name`` anywhere but where its
         value is only read: through ``from module import name`` (under any
-        name, also re-exported), ``import module`` or a star import."""
+        name, also re-exported), ``import module`` or a star import.
+        """
         return self._changes().escaped_elsewhere(module, name)
 
     def import_cycle(self, reader: str, module: str) -> bool:
         """Whether ``reader`` and ``module`` import each other, directly or through other modules of the
         package, by any import statement: in a function body or lazy ones too, since either may run while
-        the other is still being imported."""
+        the other is still being imported.
+        """
         if reader not in self.modules or module not in self.modules:
             return False
         if self._cycles is None:
@@ -1858,8 +1892,6 @@ class PySources:
 
             self._elsewhere = ChangesElsewhere(self)
         return self._elsewhere
-
-    # ── ModuleHost ───────────────────────────────────────────────────────
 
     def own_file(self, module: str) -> _ModuleFile | None:
         return self._module_files().get(module)

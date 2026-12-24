@@ -13,8 +13,12 @@ import json
 import os
 import subprocess
 import sys
+from ast import Module
+from collections.abc import Callable
 from dataclasses import dataclass
+from os import stat_result
 from pathlib import Path
+from typing import Any, Never, Unpack
 
 import pytest
 from fixture_repo import (
@@ -25,10 +29,12 @@ from fixture_repo import (
     git_init,
     write,
 )
+from typing_extensions import TypedDict
 
-from stack_intel import cli, code_paths, py_index, repo_files, symbol_resolve, ts_bridge, ts_facts
+from stack_intel import cli, code_paths, fact_store, py_index, repo_files, symbol_resolve, ts_bridge, ts_facts
 from stack_intel.config import parse_config
 from stack_intel.oracles import compare_facts
+from stack_intel.problems import Problem
 from stack_intel.repo_files import RepoFilesError
 
 pytestmark = pytest.mark.usefixtures("module_git")
@@ -42,14 +48,17 @@ LAYOUT = symbol_resolve.SymbolLayout(
 )
 
 
+class IndexOptions(TypedDict, total=False, closed=True):
+    clock: Callable[[], int]
+    store: fact_store.FactStore | None
+
+
 def _index(
-    root: Path, facts: ts_facts.FactsCache, layout: symbol_resolve.SymbolLayout, **kwargs
+    root: Path, facts: ts_facts.FactsCache, layout: symbol_resolve.SymbolLayout, **kwargs: Unpack[IndexOptions]
 ) -> symbol_resolve.SymbolIndex:
     """An index over ``root`` made a git work tree: the walk covers the files git sees."""
     return symbol_resolve.SymbolIndex(git_init(root), facts, layout, **kwargs)
 
-
-# ── Fixtures ─────────────────────────────────────────────────────────────
 
 # Declaration corpora (corpus/, corpus2/): hard TypeScript declaration shapes, all
 # checked against the oracle.
@@ -122,7 +131,8 @@ CORPUS_TS: dict[str, str | bytes] = {
         "const t = cond ? a : (b);\n"
         "const o = { offset: (page - 1) * size };\n"
         "interface Props { onClose: (v: string) => void }\n"
-        "class Klass { field = 1; method() {} static sm() {} get acc() { return 1; } onEvt: ((e: Event) => void) | null = null; }\n"
+        "class Klass { field = 1; method() {} static sm() {} get acc() { return 1; } onEvt: ((e: Event) => "
+        "void) | null = null; }\n"
         "const re = /class Fake/;\n"
         "const tpl = `${(() => { const inTpl = 1; return inTpl; })()}`;\n"
         "let a = 1, b\n"
@@ -151,7 +161,8 @@ CORPUS_TS: dict[str, str | bytes] = {
         "  if (!a) {\n"
         "    return null;\n"
         "  }\n"
-        "  const one = 1;\n  const two = 2;\n  const three = 3;\n  const four = 4;\n  const five = 5;\n  const six = 6;\n"
+        "  const one = 1;\n  const two = 2;\n  const three = 3;\n  const four = 4;\n  const five = 5;\n"
+        "  const six = 6;\n"
         "  return (\n"
         "    <div />\n"
         "  );\n"
@@ -282,10 +293,12 @@ BEHAVIOUR_TS: dict[str, str | bytes] = {
         "export const AlsoLost = 1;\n"
     ),
     "gaps/glob.tsx": (
-        "export const Glob = () => <p>Matches src/*.ts</p>;\nexport function GlobLost() {}\nexport const GlobAlsoLost = 1;\n"
+        "export const Glob = () => <p>Matches src/*.ts</p>;\nexport function GlobLost() {}\n"
+        "export const GlobAlsoLost = 1;\n"
     ),
     "gaps/phantoms.tsx": (
-        "/*\nconst Phantom = 1;\n*/\nconst sql = `\nconst Fake: number = 1\n`;\nexport const Real = () => <p>{sql}</p>;\n"
+        "/*\nconst Phantom = 1;\n*/\nconst sql = `\nconst Fake: number = 1\n`;\n"
+        "export const Real = () => <p>{sql}</p>;\n"
     ),
     "gaps/multiline.tsx": (
         "export const Help = () => (\n"
@@ -491,7 +504,8 @@ EDGE_TS = {
     ),
     "edges/enums.ts": "const enum E7 { A }\ndeclare enum F7 { B }\nenum G7 { C }\n",
     "edges/reexports.ts": (
-        "export { a8 as b8 } from './x';\nexport * as ns8 from './y';\nconst local8 = 1;\nexport { local8 as renamed8 };\n"
+        "export { a8 as b8 } from './x';\nexport * as ns8 from './y';\nconst local8 = 1;\n"
+        "export { local8 as renamed8 };\n"
     ),
     "edges/namespaces.ts": (
         "namespace A9.B9 { export const x9 = 1; }\ndeclare global { interface Window9 {} }\n"
@@ -650,16 +664,24 @@ def _write_tree(root: Path, files: dict[str, str | bytes]) -> None:
             path.write_text(source, encoding="utf-8", newline="")
 
 
+class ResolveOptions(TypedDict, total=False, closed=True):
+    side: str
+    kind_filter: str | None
+    file_hint: str | None
+
+
 @dataclass
 class Repo:
     root: Path
     index: symbol_resolve.SymbolIndex
     toolchain: ts_bridge.Toolchain | None
 
-    def resolve(self, name: str, **kwargs) -> symbol_resolve.SymbolResult:
+    def resolve(self, name: str, **kwargs: Unpack[ResolveOptions]) -> symbol_resolve.SymbolResult:
         return self.index.resolve(name, **kwargs)
 
-    def found(self, name: str, prefix: str = "", *fields: str, **kwargs) -> list[tuple]:
+    def found(
+        self, name: str, prefix: str = "", *fields: str, **kwargs: Unpack[ResolveOptions]
+    ) -> list[tuple[Any, ...]]:
         fields = fields or ("kind", "start_line")
         return [
             tuple(getattr(c, f) for f in fields)
@@ -700,15 +722,14 @@ def python_repo(tmp_path: Path) -> Repo:
     return Repo(tmp_path, _index(tmp_path, facts, LAYOUT), None)
 
 
-# ── Oracle ───────────────────────────────────────────────────────────────
-
-
 def test_ts_declarations_equal_the_declaration_oracle(symbols: Repo, tmp_path: Path) -> None:
     """Every fixture, the declaration corpora included, equals oracles/decl_oracle.cjs
-    in name, line, column, kind, end line, scope, container, exported and test flag."""
+    in name, line, column, kind, end line, scope, container, exported and test flag.
+    """
     out = tmp_path / "decls.json"
     toolchain = symbols.toolchain
-    assert toolchain is not None and toolchain.runtime is not None
+    assert toolchain is not None
+    assert toolchain.runtime is not None
     subprocess.run(
         [
             toolchain.runtime,
@@ -722,7 +743,7 @@ def test_ts_declarations_equal_the_declaration_oracle(symbols: Repo, tmp_path: P
         timeout=120,
     )
     oracle = json.loads(out.read_text(encoding="utf-8"))
-    problems: list = []
+    problems: list[Problem] = []
     tool = [
         {"file": rel, **vars(decl), "is_test": code_paths.is_test_path(rel)}
         for rel, decl in symbols.index.typescript_decls(problems)
@@ -737,11 +758,8 @@ def test_ts_declarations_equal_the_declaration_oracle(symbols: Repo, tmp_path: P
     assert result["tool"] > 8000
 
 
-# ── TypeScript: corpus and declaration forms ──────────────────────────────
-
-
-def _decls(symbols: Repo, rel: str) -> list[tuple]:
-    problems: list = []
+def _decls(symbols: Repo, rel: str) -> list[tuple[str, str, int, str, str | None, bool]]:
+    problems: list[Problem] = []
     return [
         (d.name, d.kind, d.line, d.scope, d.container, d.exported)
         for r, d in symbols.index.typescript_decls(problems)
@@ -751,7 +769,8 @@ def _decls(symbols: Repo, rel: str) -> list[tuple]:
 
 def test_corpus_a_declarations(symbols: Repo) -> None:
     """Declaration forms in corpus a.ts: split lines, destructuring, definite
-    assignment, `for` headers, type parameter defaults and namespaces."""
+    assignment, `for` headers, type parameter defaults and namespaces.
+    """
     names = {(n, k) for n, k, *_ in _decls(symbols, "corpus/a.ts")}
     expected_present = {
         ("splitConst", "const"),  # keyword and name on different lines
@@ -834,10 +853,9 @@ def test_corpus_b_components_and_corpus_c_jsx(symbols: Repo) -> None:
     kinds = {n: k for n, k, *_ in _decls(symbols, "corpus/b.tsx")}
     assert {
         n: kinds[n] for n in ("MemoComp", "MemoArrow", "FwdComp", "FwdNs", "NamedDefault", "LongComponent", "Guarded")
-    } == {
-        n: "component"
-        for n in ("MemoComp", "MemoArrow", "FwdComp", "FwdNs", "NamedDefault", "LongComponent", "Guarded")
-    }
+    } == dict.fromkeys(
+        ("MemoComp", "MemoArrow", "FwdComp", "FwdNs", "NamedDefault", "LongComponent", "Guarded"), "component"
+    )
     assert {n: kinds[n] for n in ("Generic", "Satisfied", "Render")} == {
         "Generic": "component",
         "Satisfied": "component",
@@ -849,7 +867,8 @@ def test_corpus_b_components_and_corpus_c_jsx(symbols: Repo) -> None:
         "helper": "function",
     }
     assert {n: kinds[n] for n in ("LABEL", "Styled", "Ctx")} == {"LABEL": "const", "Styled": "const", "Ctx": "const"}
-    assert "Fake" not in kinds and "fake" not in kinds
+    assert "Fake" not in kinds
+    assert "fake" not in kinds
     assert _decls(symbols, "corpus/c.jsx") == [
         ("JsxComp", "component", 1, "module", None, True),
         ("JsxArrow", "component", 4, "module", None, False),
@@ -861,7 +880,8 @@ def test_corpus_b_components_and_corpus_c_jsx(symbols: Repo) -> None:
 
 def test_corpus_d_ts_ambient_declarations(symbols: Repo) -> None:
     """`declare global` augments the global scope and `declare module "x"` names a
-    module: neither is a namespace definition, but their members are indexed."""
+    module: neither is a namespace definition, but their members are indexed.
+    """
     assert _decls(symbols, "corpus/d.d.ts") == [
         ("Window", "interface", 1, "namespace", "global", False),
         ("content", "const", 2, "namespace", "*.svg", False),
@@ -881,7 +901,8 @@ def test_typescript_line_numbers_follow_typescript_line_terminators(symbols: Rep
 
 def test_type_parameter_defaults_declare_nothing(symbols: Repo) -> None:
     """`<T, U = string>` in functions, types, interfaces, classes and
-    arrows declares neither T nor U."""
+    arrows declares neither T nor U.
+    """
     names = [n for n, *_ in _decls(symbols, "type_params/generics.tsx")]
     assert names == ["pickPair", "Pair", "Box", "Holder", "mapPair", "Fn"]
     assert symbols.found("U", "frontend/type_params") == []
@@ -889,7 +910,8 @@ def test_type_parameter_defaults_declare_nothing(symbols: Repo) -> None:
 
 def test_nearby_jsx_return_does_not_make_a_plain_function_a_component(symbols: Repo) -> None:
     """A function is a component only when JSX sits in its own body
-    (outside nested functions) and its name is PascalCase with a lowercase letter."""
+    (outside nested functions) and its name is PascalCase with a lowercase letter.
+    """
     assert {n: k for n, k, *_ in _decls(symbols, "component_body/f.tsx")} == {
         "FormatValue": "function",  # the next line's `return <div />` is Row's
         "Row": "component",
@@ -996,9 +1018,6 @@ def test_typescript_candidates_carry_end_line_scope_and_header_signature(symbols
     assert mode.signature == "export enum Mode"
 
 
-# ── TypeScript: behaviour ──────────────────────────────────────────────
-
-
 def test_resolve_typescript_component_function_const_interface_type(symbols: Repo) -> None:
     assert symbols.found("DataTable", "frontend/app", "kind", "file", side="frontend") == [
         ("component", "frontend/app/components/DataTable.tsx")
@@ -1018,7 +1037,7 @@ def test_resolve_typescript_names_come_from_declarations_not_words(symbols: Repo
 
 
 def test_resolve_typescript_variables_without_initializers(symbols: Repo) -> None:
-    def f(name: str) -> list[tuple]:
+    def f(name: str) -> list[tuple[str, int]]:
         return symbols.found(name, "frontend/vars")
 
     assert f("decodedToken") == [("variable", 2)]
@@ -1029,7 +1048,8 @@ def test_resolve_typescript_variables_without_initializers(symbols: Repo) -> Non
     assert f("quoted") == []
     assert f("m") == [("variable", 7)]
     assert f("last") == [("variable", 7)]
-    assert f("V") == [] and f("y") == []
+    assert f("V") == []
+    assert f("y") == []
     assert f("one") == [("const", 8)]
     # An arrow initializer makes a const a function.
     assert f("two") == [("function", 8)]
@@ -1127,7 +1147,8 @@ GAPS = {
 def test_resolve_typescript_reads_declarations_as_typescript_does(symbols: Repo, case: str) -> None:
     """Text-level traps for declaration scanning: stray backticks, globs, quotes and
     brackets in JSX text; comments and templates near JSX; type parameters and
-    arguments; long sibling chains. Each declaration is what TypeScript parses."""
+    arguments; long sibling chains. Each declaration is what TypeScript parses.
+    """
     ext = ".ts" if case == "cast" else ".tsx"
     rel = f"frontend/gaps/{case}{ext}"
     for name, kind, line in GAPS[case]:
@@ -1136,7 +1157,7 @@ def test_resolve_typescript_reads_declarations_as_typescript_does(symbols: Repo,
 
 
 def test_resolve_typescript_indexes_every_declaration_on_a_line(symbols: Repo) -> None:
-    def f(name: str) -> list[tuple]:
+    def f(name: str) -> list[tuple[str, int]]:
         return symbols.found(name, "frontend/oneline/one_line.tsx")
 
     assert f("View") == [("component", 1)]
@@ -1154,9 +1175,6 @@ def test_resolve_typescript_indexes_every_declaration_on_a_line(symbols: Repo) -
 def test_skips_node_modules_and_dot_directories(symbols: Repo) -> None:
     files = [c.file for c in symbols.resolve("DataTable", side="frontend").candidates]
     assert not any("node_modules" in f or ".next" in f for f in files)
-
-
-# ── Ranking ───────────────────────────────────────────────────────────────
 
 
 def test_ranking_demotes_tests_mocks_and_object_properties(symbols: Repo) -> None:
@@ -1252,9 +1270,6 @@ def test_file_hint_is_a_case_sensitive_substring_or_glob(path: str, hint: str, m
     assert symbol_resolve.file_hint_matches(path, hint) is matches
 
 
-# ── Sides, kinds and the toolchain ───────────────────────────────────────
-
-
 def test_side_filter_backend_frontend_both(symbols: Repo) -> None:
     assert {c.language for c in symbols.resolve("get_current_user", side="backend").candidates} == {"python"}
     assert {c.language for c in symbols.resolve("DataTable", side="frontend").candidates} == {"typescript"}
@@ -1279,7 +1294,8 @@ def test_frontend_side_raises_and_both_degrades_without_the_toolchain(python_rep
     result = python_repo.resolve("Appointment", side="both")
     assert [c.language for c in result.candidates] == ["python"]
     assert result.complete is False
-    assert result.frontend_problem is not None and result.frontend_problem.code == "typescript_not_found"
+    assert result.frontend_problem is not None
+    assert result.frontend_problem.code == "typescript_not_found"
     [problem] = [p for p in result.problems if p.kind == "frontend_unavailable"]
     assert (
         problem.message
@@ -1296,7 +1312,7 @@ def test_frontend_side_raises_and_both_degrades_without_the_toolchain(python_rep
 
 
 def test_edge_declarations_exports_namespaces_and_lines(symbols: Repo) -> None:
-    def found(name: str, *fields: str) -> list[tuple]:
+    def found(name: str, *fields: str) -> list[tuple[bool | int | str, ...]]:
         return symbols.found(name, "frontend/edges/", *fields, side="frontend")
 
     # `export default X;` and `export = X;` export that declaration.
@@ -1314,7 +1330,7 @@ def test_both_sides_keep_the_backend_when_the_helper_fails(tmp_path: Path) -> No
     _write_tree(tmp_path / "frontend", {"a.ts": "export const Appointment = 1;\n"})
     toolchain = ts_bridge.Toolchain("/node", "node", "24.0.0", "path", Path("/ts"), "7.1.2", "env", "7.1.2", None, ())
 
-    def crashed(*_args, **_kwargs):
+    def crashed(*_args: object, **_kwargs: object) -> Never:
         raise ts_bridge.HelperError("facts", "exit", "node exited with code 1: RangeError")
 
     facts = ts_facts.FactsCache(tmp_path, lambda: toolchain, run_helper=crashed)
@@ -1324,21 +1340,27 @@ def test_both_sides_keep_the_backend_when_the_helper_fails(tmp_path: Path) -> No
     result = index.resolve("Appointment", side="both")
     assert [c.language for c in result.candidates] == ["python"]
     assert result.complete is False
-    assert result.frontend_problem is not None and result.frontend_problem.code == "helper_failed"
+    assert result.frontend_problem is not None
+    assert result.frontend_problem.code == "helper_failed"
     [problem] = [p for p in result.problems if p.kind == "frontend_unavailable"]
-    assert "step 'exit'" in problem.message and "RangeError" in problem.message
+    assert "step 'exit'" in problem.message
+    assert "RangeError" in problem.message
     assert (problem.problem, problem.missing, problem.fix) == ("helper_failed", None, ts_bridge.HELPER_FIX)
 
 
-def test_a_checkout_without_frontend_reports_frontend_not_found(typescript_toolchain, tmp_path: Path) -> None:
+def test_a_checkout_without_frontend_reports_frontend_not_found(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     _write_tree(tmp_path / "backend", PY_FIXTURES)
     index = _index(tmp_path, ts_facts.FactsCache(tmp_path, lambda: typescript_toolchain), LAYOUT)
     with pytest.raises(ts_bridge.ToolchainUnavailable) as raised:
         index.resolve("Appointment", side="frontend")
     assert (raised.value.problem.code, raised.value.problem.missing) == ("frontend_not_found", "frontend")
     result = index.resolve("Appointment", side="both")
-    assert [c.language for c in result.candidates] == ["python"] and result.complete is False
-    assert result.frontend_problem is not None and result.frontend_problem.code == "frontend_not_found"
+    assert [c.language for c in result.candidates] == ["python"]
+    assert result.complete is False
+    assert result.frontend_problem is not None
+    assert result.frontend_problem.code == "frontend_not_found"
     [problem] = [p for p in result.problems if p.kind == "frontend_unavailable"]
     assert (problem.kind, problem.problem, problem.missing) == (
         "frontend_unavailable",
@@ -1352,7 +1374,9 @@ def test_resolve_typescript_extract_failures_are_diagnostics(tmp_path: Path) -> 
     """A file the helper could not analyze is a named diagnostic; others still resolve."""
     toolchain = ts_bridge.Toolchain("/node", "node", "24.0.0", "path", Path("/ts"), "7.1.2", "env", "7.1.2", None, ())
 
-    def helper(toolchain, mode, request, *, timeout_s):
+    def helper(
+        toolchain: ts_bridge.Toolchain, mode: str, request: dict[str, Any], *, timeout_s: float
+    ) -> dict[str, object]:
         files = []
         for path in request["files"]:
             ok = path.endswith("ok.tsx")
@@ -1374,7 +1398,7 @@ def test_resolve_typescript_extract_failures_are_diagnostics(tmp_path: Path) -> 
                     "error": None if ok else "RangeError: Maximum call stack size exceeded",
                     "syntax_errors": 0,
                     "first_syntax_error": None,
-                    "elements": [],
+                    "elements": list[object](),
                     "decls": [decl] if ok else [],
                 }
             )
@@ -1390,9 +1414,6 @@ def test_resolve_typescript_extract_failures_are_diagnostics(tmp_path: Path) -> 
     assert [(p.kind, p.step, p.file) for p in result.problems] == [
         ("analysis_failed", "extract facts", "frontend/bad.tsx")
     ]
-
-
-# ── Python ───────────────────────────────────────────────────────────────
 
 
 def test_resolve_python_function_class_async_method(python_repo: Repo) -> None:
@@ -1411,7 +1432,7 @@ def test_resolve_python_function_class_async_method(python_repo: Repo) -> None:
 
 
 def test_resolve_python_module_level_assignments(python_repo: Repo) -> None:
-    def f(name: str) -> list[tuple]:
+    def f(name: str) -> list[tuple[str, int]]:
         return python_repo.found(name, "backend/service_backend/routes.py", "kind", "start_line", side="backend")
 
     assert f("router") == [("variable", 3)]
@@ -1460,7 +1481,7 @@ def test_python_type_alias_kinds(python_repo: Repo) -> None:
 
 
 def test_python_control_flow_walrus_class_bodies_and_nested_defs(python_repo: Repo) -> None:
-    def rows(name: str) -> list[tuple]:
+    def rows(name: str) -> list[tuple[str, int, str, str | None]]:
         return python_repo.found(name, "backend/corpus/", "kind", "start_line", "scope", "container", side="backend")
 
     assert rows("OnlyForTypes") == [("class", 5, "module", None)]
@@ -1485,7 +1506,8 @@ def test_python_control_flow_walrus_class_bodies_and_nested_defs(python_repo: Re
     assert rows("a") == [("variable", 22, "module", None)]
     assert rows("b") == [("variable", 22, "module", None)]
     assert [r[0] for r in rows("e")] == ["variable"]
-    assert rows("attr") and python_repo.found("obj", "backend/corpus/", side="backend") == []
+    assert rows("attr")
+    assert python_repo.found("obj", "backend/corpus/", side="backend") == []
     bindable = python_repo.found("m", "backend/service_backend/enums.py", "kind", "start_line", side="backend")
     assert bindable == [("variable", 17)], "a walrus in a module-level comprehension binds at module scope"
 
@@ -1505,12 +1527,13 @@ def test_python_enum_and_protocol_kinds(python_repo: Repo) -> None:
 
 def test_python_lines_follow_the_parser(python_repo: Repo) -> None:
     """A form feed or U+0085 is not a line break for `ast`, so signatures and
-    lines after one stay aligned; columns count code points."""
+    lines after one stay aligned; columns count code points.
+    """
     [after_ff] = python_repo.resolve("after_ff", side="backend").candidates
     assert (after_ff.start_line, after_ff.signature) == (2, "def after_ff():")
     [after_line] = python_repo.resolve("after_form_feed_line", side="backend").candidates
     assert (after_line.start_line, after_line.signature) == (3, "def after_form_feed_line():")
-    problems: list = []
+    problems: list[Problem] = []
     unicode_rows = [
         (s.name, s.column) for rel, s in python_repo.index.python_symbols(problems) if rel.endswith("unicode.py")
     ]
@@ -1557,7 +1580,9 @@ def test_resolve_reports_deeply_nested_expressions_as_parse_failures(python_repo
     assert (deep.kind, deep.step) == ("parse_failed", "parse file")
 
 
-def test_resolve_does_not_parse_a_python_file_over_the_parse_limit(python_repo: Repo, monkeypatch) -> None:
+def test_resolve_does_not_parse_a_python_file_over_the_parse_limit(
+    python_repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
     root = python_repo.root / "backend"
     (root / "ok.py").write_text("def target():\n    pass\n", encoding="utf-8")
     big = "def target():\n    pass\n" + "X = 1\n" * 50
@@ -1579,13 +1604,13 @@ def test_a_module_s_imports_are_collected_in_linear_time() -> None:
     )
 
 
-def test_resolve_reports_stat_failures(python_repo: Repo, monkeypatch) -> None:
+def test_resolve_reports_stat_failures(python_repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
     root = python_repo.root / "backend"
     (root / "ok.py").write_text("def target():\n    pass\n", encoding="utf-8")
     (root / "locked.py").write_text("def target():\n    pass\n", encoding="utf-8")
     real_stat = code_paths._stat
 
-    def flaky_stat(entry):
+    def flaky_stat(entry: os.DirEntry[str]) -> stat_result:
         if entry.name == "locked.py":
             raise PermissionError(13, "Permission denied")
         return real_stat(entry)
@@ -1597,11 +1622,11 @@ def test_resolve_reports_stat_failures(python_repo: Repo, monkeypatch) -> None:
     assert (problem.kind, problem.step) == ("stat_failed", "stat file")
 
 
-def test_python_index_failures_are_contained_per_file(python_repo: Repo, monkeypatch) -> None:
+def test_python_index_failures_are_contained_per_file(python_repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
     """An unexpected exception while indexing one file names the file and step."""
     real = symbol_resolve.index_python_module
 
-    def flaky(tree, text):
+    def flaky(tree: Module, text: str) -> list[py_index.PySymbol]:
         if "after_ff" in text:
             raise RuntimeError("boom")
         return real(tree, text)
@@ -1613,10 +1638,17 @@ def test_python_index_failures_are_contained_per_file(python_repo: Repo, monkeyp
     assert (problem.kind, problem.step, problem.exception) == ("analysis_failed", "index symbols", "RuntimeError")
 
 
+class FileIndexOptions(TypedDict, total=False, closed=True):
+    digest: bool
+    words: bool
+    store: fact_store.FactStore
+
+
 @pytest.mark.usefixtures("ctime_follows_mtime")
-def test_resolve_caches_per_file_index(tmp_path: Path, monkeypatch) -> None:
+def test_resolve_caches_per_file_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Old stamps are trusted alone; ctime follows mtime so the old mtimes set
-    here make them old, as the kernel's ctime of a fresh file would not."""
+    here make them old, as the kernel's ctime of a fresh file would not.
+    """
     backend = tmp_path / "backend"
     module = backend / "service.py"
     _write_tree(backend, {"service.py": "def target():\n    pass\n", "other.py": "def unrelated():\n    pass\n"})
@@ -1625,7 +1657,7 @@ def test_resolve_caches_per_file_index(tmp_path: Path, monkeypatch) -> None:
     builds: list[str] = []
     real = symbol_resolve._index_python_file
 
-    def counting(source, **kwargs):
+    def counting(source: code_paths.SourceFile, **kwargs: Unpack[FileIndexOptions]) -> symbol_resolve._Indexed:
         builds.append(Path(source.rel).name)
         return real(source, **kwargs)
 
@@ -1639,7 +1671,8 @@ def test_resolve_caches_per_file_index(tmp_path: Path, monkeypatch) -> None:
     assert lookup("target") == [1]
     assert sorted(builds) == ["other.py", "service.py"]
     builds.clear()
-    assert lookup("target") == [1] and lookup("unrelated") == [1]
+    assert lookup("target") == [1]
+    assert lookup("unrelated") == [1]
     assert builds == []
     module.write_text("\n\ndef target():\n    pass\n", encoding="utf-8")
     os.utime(module, ns=(2_000_000_000, 2_000_000_000))
@@ -1654,7 +1687,8 @@ def test_resolve_caches_per_file_index(tmp_path: Path, monkeypatch) -> None:
 def test_python_racy_entries_are_hash_checked(tmp_path: Path) -> None:
     """The racy-clean rule with an injected clock: a same-stamp edit within the
     window is seen. ctime follows mtime, as for two writes in one ctime tick,
-    so the edit keeps the stamp and only the content check can catch it."""
+    so the edit keeps the stamp and only the content check can catch it.
+    """
     backend = tmp_path / "backend"
     _write_tree(backend, {"svc.py": "def alpha(): pass\n"})
     path = backend / "svc.py"
@@ -1671,7 +1705,8 @@ def test_python_racy_entries_are_hash_checked(tmp_path: Path) -> None:
 
 def _edit_in_place(path: Path, text: str) -> None:
     """Rewrite ``path`` with same-size content, keeping its whole stamp when
-    ``ctime_follows_mtime`` is active."""
+    ``ctime_follows_mtime`` is active.
+    """
     st = path.stat()
     path.write_text(text, encoding="utf-8")
     os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
@@ -1680,7 +1715,8 @@ def _edit_in_place(path: Path, text: str) -> None:
 
 def _edit_after_first_read(monkeypatch: pytest.MonkeyPatch, path: Path, text: str) -> None:
     """Make the first read of ``path`` return its old bytes and then change the
-    file, as an edit landing between the read and the cache insertion would."""
+    file, as an edit landing between the read and the cache insertion would.
+    """
     real = code_paths.read_file_bytes
     pending = [True]
 
@@ -1698,7 +1734,8 @@ def _edit_after_first_read(monkeypatch: pytest.MonkeyPatch, path: Path, text: st
 def test_python_edit_between_the_read_and_the_cache_is_seen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The digest stored for a racy file is of the bytes indexed, so an edit
     right after the read makes the next lookup index the file again. ctime
-    follows mtime, so the edit keeps the stamp and only the digest shows it."""
+    follows mtime, so the edit keeps the stamp and only the digest shows it.
+    """
     backend = tmp_path / "backend"
     _write_tree(backend, {"svc.py": "def alpha(): pass\n"})
     path = backend / "svc.py"
@@ -1719,8 +1756,9 @@ def test_skips_venv_and_marks_backend_tests(python_repo: Repo) -> None:
 
 def test_python_index_has_every_module_level_def_and_class(python_repo: Repo) -> None:
     """Every module-level FunctionDef/AsyncFunctionDef/ClassDef found by a plain
-    `ast` walk is indexed at the same line."""
-    problems: list = []
+    `ast` walk is indexed at the same line.
+    """
+    problems: list[Problem] = []
     indexed = {(rel, s.name, s.line) for rel, s in python_repo.index.python_symbols(problems)}
     for path in sorted((python_repo.root / "backend").rglob("*.py")):
         rel = path.relative_to(python_repo.root).as_posix()
@@ -1734,8 +1772,6 @@ def test_python_index_has_every_module_level_def_and_class(python_repo: Repo) ->
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 assert (rel, node.name, node.lineno) in indexed, (rel, node.name)
 
-
-# ── Protocol matches ─────────────────────────────────────────────────────
 
 PROTOCOL_FIXTURES = {
     "service_backend/__init__.py": "",
@@ -2028,9 +2064,9 @@ def test_a_protocol_method_candidate_is_labelled_and_lists_no_matches(protocol_r
 
 
 def test_a_protocol_match_carries_the_protocol_id_and_method_location(protocol_repo: Repo) -> None:
-    [match] = [c for c in protocol_repo.resolve("fetch", side="backend").candidates if c.container == "Matching"][
-        0
-    ].protocols
+    [match] = next(
+        c for c in protocol_repo.resolve("fetch", side="backend").candidates if c.container == "Matching"
+    ).protocols
     assert (match.name, match.id, match.file, match.line) == (
         "Gateway",
         "service_backend.gateway:Gateway",
@@ -2040,7 +2076,7 @@ def test_a_protocol_match_carries_the_protocol_id_and_method_location(protocol_r
 
 
 def test_only_methods_are_annotated(protocol_repo: Repo) -> None:
-    [gateway] = [c for c in protocol_repo.resolve("Gateway", side="backend").candidates]
+    [gateway] = list(protocol_repo.resolve("Gateway", side="backend").candidates)
     assert (gateway.kind, gateway.protocol_method, gateway.protocols) == ("interface", False, [])
 
 
@@ -2076,7 +2112,8 @@ def test_an_unrelated_imported_base_sharing_the_protocols_name_matches_nothing(p
 
 def test_a_reexported_base_is_found_by_its_unique_name_only(protocol_repo: Repo) -> None:
     """`from service_backend import Solo` names no module that defines it; `Solo` is
-    the one class of that name, so its members count; `Twin` is two classes, so none do."""
+    the one class of that name, so its members count; `Twin` is two classes, so none do.
+    """
     matches = _matches(protocol_repo, "fetch", "impls.py")
     assert matches["ReexportedBase"] == ["Gateway:7"]
     assert matches["AmbiguousBase"] == []
@@ -2084,7 +2121,8 @@ def test_a_reexported_base_is_found_by_its_unique_name_only(protocol_repo: Repo)
 
 def test_a_name_match_alone_is_never_a_nominal_match(protocol_repo: Repo) -> None:
     """The nominal match needs the Protocol's id; a base that merely shares the short name
-    gets the member check like any class."""
+    gets the member check like any class.
+    """
     [rec] = [c for c in protocol_repo.resolve("fetch", side="backend").candidates if c.container == "ExternalBase"]
     assert rec.protocols == []
 
@@ -2093,9 +2131,9 @@ def test_nested_classes_are_owners_with_dotted_qualnames(protocol_repo: Repo) ->
     fetch = _matches(protocol_repo, "fetch")
     assert fetch["Outer.Inner"] == ["Gateway:7"]
     assert fetch["Outer"] == [], "Outer.fetch is not Outer.Inner.fetch"
-    [match] = [c for c in protocol_repo.resolve("ping", side="backend").candidates if c.container == "Pinger"][
-        0
-    ].protocols
+    [match] = next(
+        c for c in protocol_repo.resolve("ping", side="backend").candidates if c.container == "Pinger"
+    ).protocols
     assert (match.name, match.id) == ("NestedGateway", "service_backend.gateway:Namespace.NestedGateway")
 
 
@@ -2133,13 +2171,13 @@ def test_the_two_arms_of_an_if_type_checking_are_two_classes(protocol_repo: Repo
 def test_an_edited_file_is_indexed_again_and_its_matches_change(protocol_repo: Repo) -> None:
     path = protocol_repo.root / "backend/service_backend/solo.py"
     before = protocol_repo.resolve("fetch", side="backend")
-    reexported = [c for c in before.candidates if c.container == "ReexportedBase"][0]
+    reexported = next(c for c in before.candidates if c.container == "ReexportedBase")
     assert [(m.name, m.match) for m in reexported.protocols] == [("Gateway", "structural")]
     stat = path.stat()
     path.write_text("class Solo:\n    def store(self, item): ...\n", encoding="utf-8")
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10_000_000_000))
     after = protocol_repo.resolve("fetch", side="backend")
-    reexported = [c for c in after.candidates if c.container == "ReexportedBase"][0]
+    reexported = next(c for c in after.candidates if c.container == "ReexportedBase")
     # Solo lost `name`; the base resolves only through the unique-name guess, so `name` may still come from it.
     assert [(m.name, m.match) for m in reexported.protocols] == [("Gateway", "undecided")]
 
@@ -2166,17 +2204,14 @@ def test_a_store_in_a_comprehension_target_is_still_an_instance_attribute() -> N
     assert py_index._instance_attributes(cls, py_index.loop_receivers(source)) == ("last",)
 
 
-# ── CLI ──────────────────────────────────────────────────────────────────
-
-
-def test_symbol_resolve_cli_dumps(typescript_toolchain, tmp_path: Path) -> None:
+def test_symbol_resolve_cli_dumps(typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path) -> None:
     _write_tree(tmp_path / "frontend", {"a.tsx": "export const App = () => <div />;\n"})
     _write_tree(tmp_path / "backend", {"m.py": "class M:\n    X = 1\n"})
     write(tmp_path / ".stack-intel" / "config.toml", MINIMAL_CONFIG)
     git_init(tmp_path)
     env = {**os.environ, ts_bridge.TS_DIR_ENV: str(typescript_toolchain.typescript_dir)}
 
-    def run(*args: str) -> dict:
+    def run(*args: str) -> dict[str, Any]:
         proc = subprocess.run(
             [sys.executable, "-m", "stack_intel.cli", "dump", "symbols", *args, "--json", "--repo-root", str(tmp_path)],
             capture_output=True,
@@ -2230,7 +2265,9 @@ def test_a_backend_at_the_repository_root_ranks_every_file_at_least_second() -> 
     assert _scored(layout, "scripts/tool.py") == 0.4
 
 
-def test_layout_roots_decide_ranking_and_the_frontend_lookup(typescript_toolchain, tmp_path: Path) -> None:
+def test_layout_roots_decide_ranking_and_the_frontend_lookup(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     _write_tree(tmp_path / "web" / "src", {"lib/util.ts": "export const current = 1;\n"})
     _write_tree(tmp_path / "api", {"core/ctx.py": "def current(): ...\n", "legacy/current.py": "def current(): ...\n"})
     _write_tree(tmp_path / "backend", {"stray.py": "def current(): ...\n"})
@@ -2245,7 +2282,7 @@ def test_layout_roots_decide_ranking_and_the_frontend_lookup(typescript_toolchai
     ]
 
 
-def test_only_git_visible_files_are_indexed(typescript_toolchain, tmp_path: Path) -> None:
+def test_only_git_visible_files_are_indexed(typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path) -> None:
     """Tracked and untracked-not-ignored files rank; ignored build output on either side never does."""
     _write_tree(
         tmp_path,
@@ -2280,7 +2317,8 @@ def test_a_directory_that_git_cannot_list_is_an_error_not_a_filesystem_walk(tmp_
 
 def test_one_resolve_of_both_sides_lists_the_repository_once(symbols: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
     """The frontend worker reads the call's own listing; the next call lists again, since no stat
-    proves a listing still holds."""
+    proves a listing still holds.
+    """
     listed: list[Path] = []
     real = repo_files._list_repo_files
 
@@ -2297,7 +2335,7 @@ def test_one_resolve_of_both_sides_lists_the_repository_once(symbols: Repo, monk
 
 
 def test_both_sides_in_a_directory_git_cannot_list_raise_the_backend_listings_error(
-    typescript_toolchain, tmp_path: Path
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
 ) -> None:
     _write_tree(tmp_path / "backend", {"m.py": "def current(): ...\n"})
     _write_tree(tmp_path / "frontend", {"a.ts": "export const current = 1;\n"})
@@ -2310,7 +2348,9 @@ def test_both_sides_in_a_directory_git_cannot_list_raise_the_backend_listings_er
     assert str(both.value) == str(backend.value)
 
 
-def test_generated_output_directly_under_frontend_is_skipped(typescript_toolchain, tmp_path: Path) -> None:
+def test_generated_output_directly_under_frontend_is_skipped(
+    typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
+) -> None:
     _write_tree(
         tmp_path / "frontend",
         {
@@ -2323,9 +2363,6 @@ def test_generated_output_directly_under_frontend_is_skipped(typescript_toolchai
     index = _index(tmp_path, ts_facts.FactsCache(tmp_path, lambda: typescript_toolchain), LAYOUT)
     result = index.resolve("Built", side="both")
     assert sorted(c.file for c in result.candidates) == ["backend/coverage/__init__.py", "frontend/app/build/page.tsx"]
-
-
-# ── Partial configs ──────────────────────────────────────────────────────
 
 
 def _partial_repo(root: Path, config: str) -> Path:

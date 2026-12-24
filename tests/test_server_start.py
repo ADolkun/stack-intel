@@ -1,5 +1,6 @@
 """The server starts without markdown-it. An import inside a function may load it later, which no import contract can
-tell from a top-level one, so this imports the modules and looks."""
+tell from a top-level one, so this imports the modules and looks.
+"""
 
 from __future__ import annotations
 

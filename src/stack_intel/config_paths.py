@@ -54,7 +54,8 @@ def configured_paths(config: Config) -> Iterator[tuple[str, str]]:
 def missing_paths(config: Config, repo_root: Path) -> list[tuple[str, str, str]]:
     """``(key, path, problem)`` for each configured path that is not the file or
     directory its key needs among the git-visible paths of ``repo_root``.
-    Raises ``RepoFilesError``."""
+    Raises ``RepoFilesError``.
+    """
     configured = list(configured_paths(config))
     if not configured:
         return []

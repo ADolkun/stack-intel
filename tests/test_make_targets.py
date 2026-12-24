@@ -1,5 +1,6 @@
 """The Makefile reader (``make_targets``): target names from rule lines, and
-every construct that makes the set unprovable."""
+every construct that makes the set unprovable.
+"""
 
 from __future__ import annotations
 
@@ -93,7 +94,8 @@ def test_tab_lines_after_a_rule_are_its_recipe_even_with_a_colon() -> None:
 )
 def test_a_tab_indented_line_can_still_hide_definitions(text: str, reason: str) -> None:
     """GNU make reads a tab line as a recipe only while a rule is open, which
-    the reader does not track, so these count wherever they appear."""
+    the reader does not track, so these count wherever they appear.
+    """
     assert _read(text)[1] == reason
 
 

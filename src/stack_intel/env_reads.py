@@ -14,9 +14,9 @@ Every reference to an environment source in a file is exactly one of:
   ``E.clear``, ``putenv``, ``unsetenv``, an assignment to ``process.env.A``,
   ``delete``;
 - the whole environment handed to a function that starts a process (``subprocess``, ``os.exec*``, ``os.spawn*``,
-  ``child_process``, ``execa``, ``Bun.spawn``, found through the imports; any other callee is ``unseen``): Python ``env=E``,
-  ``env={**E, ...}``, ``env=dict(E, ...)`` or ``env=E.copy()`` written in the
-  call, and JavaScript ``env: process.env`` or ``env: {...process.env, ...}``;
+  ``child_process``, ``execa``, ``Bun.spawn``, found through the imports; any other callee is ``unseen``): Python
+  ``env=E``, ``env={**E, ...}``, ``env=dict(E, ...)`` or ``env=E.copy()`` written in the call, and JavaScript ``env:
+  process.env`` or ``env: {...process.env, ...}``;
 - anything else, which is ``unseen`` with its line: a computed name, iteration,
   passing the environment on, an alias, ``from os import *``, a bare ``os`` or
   ``process`` used as a value, ``process[...]``, ``{env} = process``,
@@ -124,7 +124,8 @@ _RUST_READS = (
 @dataclass(frozen=True)
 class EnvReads:
     """``names``: the literal names read. ``unseen``: ``(line, why)`` of each use of the environment
-    that names no literal, or ``(1, why)`` when the file could not be read at all."""
+    that names no literal, or ``(1, why)`` when the file could not be read at all.
+    """
 
     names: frozenset[str] = frozenset()
     unseen: tuple[tuple[int, str], ...] = ()
@@ -165,9 +166,6 @@ def _line_of(data: bytes, position: int) -> int:
     return data.count(b"\n", 0, position) + 1
 
 
-# ── Python ───────────────────────────────────────────────────────────────
-
-
 def _python(data: bytes) -> EnvReads:
     try:
         tree = parse_python(decode_python(data))
@@ -189,7 +187,9 @@ def _literal(node: ast.expr) -> str | None:
 
 
 def _own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
-    """The nodes of ``scope`` that are not inside a function, class or lambda nested in it (the nested one itself is)."""
+    """The nodes of ``scope`` that are not inside a function, class or lambda nested in it (the nested one itself
+    is).
+    """
     todo = list(ast.iter_child_nodes(scope))
     while todo:
         node = todo.pop()
@@ -323,7 +323,8 @@ class _PythonReads:
 
     def patch_dict(self, call: ast.AST | None, node: ast.AST) -> bool:
         """Whether ``node`` is the dictionary a ``patch.dict`` call changes (``mock.patch.dict``, pytest-mock's
-        ``mocker.patch.dict``), which is a write."""
+        ``mocker.patch.dict``), which is a write.
+        """
         if not (isinstance(call, ast.Call) and call.args and call.args[0] is node):
             return False
         func = call.func
@@ -432,7 +433,8 @@ class _PythonReads:
 
     def handed_on(self, copy: ast.AST) -> bool:
         """Whether a copy of the environment written as ``copy`` goes straight to a child process,
-        as its ``env=`` argument or through a name that is only that."""
+        as its ``env=`` argument or through a name that is only that.
+        """
         return self.child_env(copy) or self.copied(copy)
 
     def copied(self, copy: ast.AST) -> bool:
@@ -451,8 +453,9 @@ class _PythonReads:
 
     def copy_binding(self, assign: ast.AST, name: str) -> bool:
         """Whether ``name``, bound once to a copy of the environment, is used for nothing but writes to it and as
-        an ``env=`` argument that appears at least once. The uses that are anything else are reported here, one by one, so a caller that
-        gets True has nothing left to report."""
+        an ``env=`` argument that appears at least once. The uses that are anything else are reported here, one by one,
+        so a caller that gets True has nothing left to report.
+        """
         scope = self.parents.get(id(assign))
         while scope is not None and not isinstance(
             scope, ast.Module | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
@@ -530,8 +533,6 @@ class _PythonReads:
         key = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "key"), None)
         self.name(call, key)
 
-
-# ── TypeScript and JavaScript ────────────────────────────────────────────
 
 _WORD = re.compile(r"[A-Za-z_$][\w$]*")
 _NUMBER = re.compile(r"\d[\w.]*|\.\d[\w]*")
@@ -614,7 +615,8 @@ def _mask(text: str, spans: Sequence[tuple[int, int]], *, keep: bool) -> str:
 
 class _Lexer:
     """The tokens of a script without its comments, the index of each opener's closer, and the
-    index of the opener each token sits directly inside (None at the top)."""
+    index of the opener each token sits directly inside (None at the top).
+    """
 
     def __init__(self, text: str) -> None:
         self.text = text
@@ -682,7 +684,8 @@ class _Lexer:
 
     def template(self, start: int) -> int:
         """The position after the template text from ``start``: past its closing backtick, or at the
-        code of a ``${``, which is opened as a token and closed by its brace."""
+        code of a ``${``, which is opened as a token and closed by its brace.
+        """
         text, position = self.text, start
         while position < len(text):
             char = text[position]
@@ -709,7 +712,8 @@ def _regex_allowed(tokens: list[_Token]) -> bool:
 
 def _string(text: str, start: int) -> int:
     """The position after the quoted string at ``start``; a quote that never closes on its
-    line (an apostrophe in JSX text) is one character."""
+    line (an apostrophe in JSX text) is one character.
+    """
     quote = text[start]
     position = start + 1
     while position < len(text):
@@ -905,7 +909,9 @@ class _Classifier:
         return EnvReads(frozenset(self.names), tuple(sorted(set(self.unseen))))
 
     def global_index(self, index: int) -> None:
-        """``globalThis["process"]``: the global object indexed by the name of a source, or by a name not written out."""
+        """``globalThis["process"]``: the global object indexed by the name of a source, or by a name not written
+        out.
+        """
         after = index + 2 if self.is_punct(index + 1, "?.") else index + 1
         if not self.is_punct(after, "["):
             return
@@ -1003,7 +1009,8 @@ class _Classifier:
 
     def copied(self, start: int) -> bool:
         """Whether the environment is spread into the object a ``const x = {...process.env}`` declares, and
-        ``x`` is used for nothing but writes to it and as the ``env`` of a child process."""
+        ``x`` is used for nothing but writes to it and as the ``env`` of a child process.
+        """
         if not self.is_punct(start - 1, "..."):
             return False
         opener = self.enclosing[start]
@@ -1031,7 +1038,8 @@ class _Classifier:
 
     def copy_uses(self, name: str) -> bool:
         """Every use of the word ``name`` is its one declaration, a write to it, or the ``env`` of a call's
-        options object, which must happen at least once; the others are reported, one by one, when it does."""
+        options object, which must happen at least once; the others are reported, one by one, when it does.
+        """
         handed = 0
         declarations = 0
         others: list[int] = []
@@ -1060,7 +1068,8 @@ class _Classifier:
 
     def handed(self, index: int, name: str) -> bool:
         """``env: name``, or ``{ env }`` when the variable is called ``env``, in an object that is an argument
-        of a call that starts a process."""
+        of a call that starts a process.
+        """
         if self.is_punct(index - 1, ":"):
             return (
                 self.env_key(index - 2)
@@ -1095,7 +1104,9 @@ class _Classifier:
         self.names.add(name)
 
     def destructured(self, start: int) -> bool:
-        """Whether the environment is the right side of ``{A, B: x, C = 1} = ...``; reads its keys, or flags a rest or computed key."""
+        """Whether the environment is the right side of ``{A, B: x, C = 1} = ...``; reads its keys, or flags a rest
+        or computed key.
+        """
         if not (self.is_punct(start - 1, "=") and self.is_punct(start - 2, "}")):
             return False
         opener = self.opening.get(start - 2)
@@ -1107,7 +1118,9 @@ class _Classifier:
         return True
 
     def keys(self, opener: int) -> list[str] | None:
-        """The keys of the object pattern opened at ``opener``; None with a rest, a computed key or one that is not literal."""
+        """The keys of the object pattern opened at ``opener``; None with a rest, a computed key or one that is not
+        literal.
+        """
         close = self.closing.get(opener)
         if close is None:
             return None
@@ -1130,7 +1143,8 @@ class _Classifier:
 
     def child_env(self, start: int, after: int) -> bool:
         """Whether the environment is the value of an ``env:`` property: directly, or spread into
-        the object literal that is."""
+        the object literal that is.
+        """
         if not self.is_punct(after, ",", "}", ")"):
             return False
         if self.is_punct(start - 1, ":"):
@@ -1153,4 +1167,4 @@ class _Classifier:
 
     def env_key(self, index: int) -> bool:
         token = self.at(index)
-        return token is not None and (token.text == "env" and token.kind == "w" or token.value == "env")
+        return token is not None and ((token.text == "env" and token.kind == "w") or token.value == "env")

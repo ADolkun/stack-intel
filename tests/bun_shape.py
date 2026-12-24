@@ -1,5 +1,6 @@
 """A scratch repository shaped like a Bun project: a ``web/`` TypeScript
-frontend that Bun runs (no Node.js, no npm) and an ``api/`` FastAPI backend."""
+frontend that Bun runs (no Node.js, no npm) and an ``api/`` FastAPI backend.
+"""
 
 from __future__ import annotations
 
@@ -146,7 +147,8 @@ FILES = {
 def write_bun_shape(root: Path) -> Path:
     """Write the repository. Bun's traps sit at the root, where the commands are
     run, and in ``web/``, where the project's own settings are and whose
-    ``tsconfig.json`` is the frontend's."""
+    ``tsconfig.json`` is the frontend's.
+    """
     files = {
         **FILES,
         ".stack-intel/config.toml": CONFIG,

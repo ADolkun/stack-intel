@@ -148,8 +148,10 @@ _IS_WINDOWS = os.name == "nt"
 # so a Node too old for `??` is reported as too old, not as a failed probe.
 _PROBE_ARGS = (
     "--print",
-    "JSON.stringify([process.versions.node, process.versions.bun || null, "
-    "process.execPath, process.platform, process.arch])",
+    (
+        "JSON.stringify([process.versions.node, process.versions.bun || null, "
+        "process.execPath, process.platform, process.arch])"
+    ),
 )
 # Matched against the whole version: a release build reports exactly this, and
 # anything else (a pre-release suffix) is not a version the minimum check can trust.
@@ -264,7 +266,8 @@ class Toolchain:
         not find. The flags turn all four off, so the analyzed repository's
         code and settings stay out of the run under either runtime, whatever
         the working directory. Raises ``ToolchainUnavailable`` without a
-        probed runtime."""
+        probed runtime.
+        """
         if self.runtime is None or self.runtime_kind is None:
             raise ToolchainUnavailable(incomplete_toolchain_problem(self))
         if self.runtime_kind == "bun":
@@ -301,7 +304,8 @@ class ToolchainUnavailable(RuntimeError):
 
 class HelperError(RuntimeError):
     """The helper process failed; ``step`` names where. ``stopped`` is what a helper killed at
-    its timeout was doing, as a clause that follows "was stopped", or empty when nothing tells."""
+    its timeout was doing, as a clause that follows "was stopped", or empty when nothing tells.
+    """
 
     def __init__(self, mode: str, step: HelperStep, detail: str, *, stopped: str = "") -> None:
         super().__init__(f"typescript helper ({mode} mode) failed at step '{step}': {detail}")
@@ -312,13 +316,15 @@ class HelperError(RuntimeError):
 
     def problem(self) -> ToolchainProblem:
         """The failure as a ``helper_failed`` problem, so every frontend path
-        reports a crashed helper the same way it reports a missing toolchain."""
+        reports a crashed helper the same way it reports a missing toolchain.
+        """
         return ToolchainProblem("helper_failed", f"{HELPER.as_posix()}: {self}", None, HELPER_FIX)
 
 
 def incomplete_toolchain_problem(toolchain: Toolchain) -> ToolchainProblem:
     """The problem for a toolchain that is unavailable without a recorded
-    problem, naming which piece is missing."""
+    problem, naming which piece is missing.
+    """
     if toolchain.problem is not None:
         return toolchain.problem
     runtime = toolchain.runtime if toolchain.runtime_kind is not None else None
@@ -341,7 +347,8 @@ def incomplete_toolchain_problem(toolchain: Toolchain) -> ToolchainProblem:
 def frontend_not_found_problem(repo_root: Path, frontend_root: str) -> ToolchainProblem | None:
     """The problem for a checkout without the configured frontend root, or None
     when it is there. Every frontend tool reports a missing root this way, before
-    the toolchain."""
+    the toolchain.
+    """
     if (repo_root / frontend_root).is_dir():
         return None
     return ToolchainProblem(
@@ -351,8 +358,6 @@ def frontend_not_found_problem(repo_root: Path, frontend_root: str) -> Toolchain
         f"run the analysis from a checkout that has {frontend_root}/, or correct frontend.root in the config",
     )
 
-
-# ── Discovery ────────────────────────────────────────────────────────────
 
 VersionFiles = tuple[tuple[str, str], ...]
 ProbeKey = tuple[str, FileStamp, str, VersionFiles]
@@ -383,7 +388,8 @@ def probe_directory(repo_root: Path, frontend_root: str | None = None) -> Path:
     manager's shim starts the version pinned where the frontend lives. Version managers apply a
     directory's config to the directories below it, so the frontend sees the repository's pin and one
     of its own (volta's key in its ``package.json``, a ``.tool-versions`` or ``mise.toml`` there).
-    ``NEUTRAL_DIR`` when neither is a directory, which leaves no second place."""
+    ``NEUTRAL_DIR`` when neither is a directory, which leaves no second place.
+    """
     for directory in (repo_root / frontend_root if frontend_root else None, repo_root):
         if directory is not None and directory.is_dir():
             return directory
@@ -394,7 +400,8 @@ def version_files(directory: Path, env: Mapping[str, str] = os.environ) -> Versi
     """(path, stat facts) of each ``VERSION_MANAGER_FILES`` file, and each ``mise.<env>.toml`` for the
     environments ``MISE_ENV`` names, in ``directory``, the directories above it and the home
     directory: what a version manager's shim started there reads to choose a version. A change
-    another way (an environment variable, a file not listed) reaches a new process only."""
+    another way (an environment variable, a file not listed) reaches a new process only.
+    """
     directory = directory.absolute()
     directories = [directory, *directory.parents]
     home = Path.home()
@@ -421,7 +428,8 @@ def version_files(directory: Path, env: Mapping[str, str] = os.environ) -> Versi
 
 def _runtime_probe_key(runtime: str, directory: Path) -> ProbeKey | None:
     """The probe cache key: a binary replaced in place gets a new key, even
-    one copied over with its modification time preserved (the stamp has ctime)."""
+    one copied over with its modification time preserved (the stamp has ctime).
+    """
     try:
         st = os.stat(runtime)
     except OSError:
@@ -467,7 +475,8 @@ def _choose_runtime(
     nothing in the repository and runs as it was found. Only one from PATH that fails there is probed
     again in ``directory``, where a version manager's shim runs with the repository's config, and then
     runs as the binary it reports (``_executable``). ``$STACK_INTEL_NODE`` is used as it is set, so it is
-    probed only where it runs. With no candidate that works, the first one's last problem."""
+    probed only where it runs. With no candidate that works, the first one's last problem.
+    """
     first: tuple[str, RuntimeProbe | None, ToolchainProblem | None] | None = None
     for found in candidates:
         where = _env_label(NODE_ENV, raw, found) if env_chosen else found
@@ -491,7 +500,8 @@ def _probe_environment() -> dict[str, str]:
     the flags ``runtime_argv`` gives Bun: the probe may run in the repository, where Bun would otherwise
     run the preload of its ``bunfig.toml`` and load its ``.env``. ``/dev/null`` stands for the empty
     files because Bun splits the variable at spaces, quotes or not, and ignores the whole of it for a
-    quoted argument."""
+    quoted argument.
+    """
     empty = os.devnull
     flags = f"--no-env-file --no-install --config={empty} --tsconfig-override={empty}"
     return {**neutral_environment(), **NO_AUTO_INSTALL, "BUN_OPTIONS": flags}
@@ -508,7 +518,8 @@ def _run_runtime_probe(
     (``_probe_environment``). An older Bun may not read that variable (1.1 does
     not), so where a ``bunfig.toml`` could run code, a Bun older than ``MIN_BUN``
     is refused from its ``--version``, which runs none. A Bun started as ``node``
-    has no ``--version`` and is not caught this way."""
+    has no ``--version`` and is not caught this way.
+    """
     fix, failed_fix = (RUNTIME_ENV_FIX, RUNTIME_ENV_FIX) if env_chosen else (RUNTIME_FIX, RUNTIME_FAILED_FIX)
 
     def failed(cause: str) -> tuple[None, ToolchainProblem]:
@@ -516,7 +527,7 @@ def _run_runtime_probe(
         message = f"{where}: could not tell which JavaScript runtime it is ({ran}); expected Node.js or Bun"
         return None, ToolchainProblem("runtime_failed", message, runtime, failed_fix)
 
-    def started(args: tuple[str, ...], env: Mapping[str, str]) -> Any:
+    def started(args: tuple[str, ...], env: Mapping[str, str]) -> subprocess.CompletedProcess[bytes]:
         return run(
             [runtime, *args],
             capture_output=True,
@@ -571,7 +582,8 @@ def _text(output: bytes | str | None) -> str:
 def _reported_runtime(output: str) -> RuntimeProbe | None:
     """The probe's output, which must be exactly ``[node version, bun version
     or null, executable, platform, arch]``: Bun reports a Node version too, so
-    the second item decides which runtime it is. None for anything else."""
+    the second item decides which runtime it is. None for anything else.
+    """
     try:
         data = json.loads(output)
     except ValueError:
@@ -715,7 +727,8 @@ def runtime_identity(
     """(each runtime ``find_toolchain`` would try now with its stat facts, the
     directory it would probe one from PATH in, and the ``version_files`` there),
     without running any: a stat per PATH entry and per version manager file, so
-    callers can check a cached toolchain's runtime on every call."""
+    callers can check a cached toolchain's runtime on every call.
+    """
     candidates, _, _ = _find_runtime(env, which, repo_root)
     directory = probe_directory(repo_root, frontend_root)
     return tuple((found, runtime_stamp(found)) for found in candidates), directory, version_files(directory)
@@ -723,7 +736,8 @@ def runtime_identity(
 
 def typescript_entry(ts_dir: Path) -> Path:
     """The file the helper loads for the compiler API: the ``./async`` entry of
-    package.json "exports", else package.json itself (the package has no "main")."""
+    package.json "exports", else package.json itself (the package has no "main").
+    """
     package_json = ts_dir / "package.json"
     try:
         exports = json.loads(package_json.read_text(encoding="utf-8")).get("exports")
@@ -741,7 +755,8 @@ def compiler_stamp(ts_dir: Path | None) -> str | None:
 def runtime_stamp(runtime: str | None) -> str | None:
     """The runtime binary's stat facts, or None when it is gone. Symlinks are
     followed, so a version manager or package manager that repoints a stable
-    path at another install changes it."""
+    path at another install changes it.
+    """
     return _stat_facts(Path(runtime)) if runtime is not None else None
 
 
@@ -762,7 +777,8 @@ def cache_dir(env: Mapping[str, str] = os.environ) -> Path:
 def inside_repository(path: Path, repo_root: Path) -> bool:
     """Whether ``path`` (which may not exist yet) is ``repo_root`` or under it, found by file
     identity: a symlink, or a spelling of the repository's path that differs in case on a
-    case-insensitive filesystem, still names the same directory."""
+    case-insensitive filesystem, still names the same directory.
+    """
     try:
         root = repo_root.stat()
     except OSError:
@@ -781,7 +797,8 @@ def inside_repository(path: Path, repo_root: Path) -> bool:
 def repo_cache_dir(repo_root: Path, sub: str = "", env: Mapping[str, str] = os.environ) -> Path | None:
     """``cache_dir`` (or its ``sub`` directory) when it is outside ``repo_root``, else None: whatever is
     written there is the repository's own untracked files (a checkout could plant them, and writing them
-    changes what git lists), so every cache writer treats it as absent."""
+    changes what git lists), so every cache writer treats it as absent.
+    """
     path = cache_dir(env) / sub
     return None if inside_repository(path, repo_root) else path
 
@@ -794,7 +811,8 @@ def install_dir(env: Mapping[str, str] = os.environ) -> Path:
     It is the helper's own TypeScript, not the frontend's: the helper needs the
     7.1 line, whose compiler API is at stable paths (7.0 has it only under
     unstable ones), and a second TypeScript in frontend/node_modules would race
-    the frontend's own ``tsc`` for the .bin link."""
+    the frontend's own ``tsc`` for the .bin link.
+    """
     digest = hashlib.sha256(toolchain_pins.HELPER_LOCK.read_bytes()).hexdigest()[:16]
     return cache_dir(env) / "ts" / digest
 
@@ -826,8 +844,10 @@ def _lockfile_warnings(
     if not (typescript_version and lockfile_version) or typescript_version == lockfile_version:
         return lockfile_version, ()
     return lockfile_version, (
-        f"typescript {typescript_version} at {rel_posix(ts_dir, repo_root)} differs from "
-        f"the packaged lockfile ({lockfile_version}); results may differ from CI",
+        (
+            f"typescript {typescript_version} at {rel_posix(ts_dir, repo_root)} differs from "
+            f"the packaged lockfile ({lockfile_version}); results may differ from CI"
+        ),
     )
 
 
@@ -839,7 +859,8 @@ def _find_runtime(
     relative one is taken relative to ``repo_root``, like
     ``$STACK_INTEL_TYPESCRIPT_DIR``) or as a command found on PATH, and is the
     only one. Without it, ``node`` on PATH comes before ``bun``. The paths are
-    absolute because the runtime is not started in the caller's directory."""
+    absolute because the runtime is not started in the caller's directory.
+    """
     override = env.get(NODE_ENV, "")
     if not override:
         found = [os.path.abspath(path) for name in ("node", "bun") if (path := which(name)) is not None]
@@ -881,8 +902,6 @@ def _find_runtime(
     return [os.path.abspath(found)], "env", None
 
 
-# ── Helper code identity ─────────────────────────────────────────────────
-
 _digest_lock = threading.Lock()
 _digest_cache: tuple[tuple[tuple[str, FileStamp], ...], str] | None = None
 
@@ -910,12 +929,10 @@ def helper_digest() -> str:
     return value
 
 
-# ── Running the helper ───────────────────────────────────────────────────
-
-
 def neutral_environment(env: Mapping[str, str] = os.environ) -> dict[str, str]:
     """``env`` without the variables of ``RUNTIME_OPTION_PREFIXES``: no ``NODE_OPTIONS`` preload, no
-    ``NODE_PATH``, no ``TS_NODE_*`` or ``BUN_*`` setting reaches the runtime."""
+    ``NODE_PATH``, no ``TS_NODE_*`` or ``BUN_*`` setting reaches the runtime.
+    """
     return {name: value for name, value in env.items() if not name.upper().startswith(RUNTIME_OPTION_PREFIXES)}
 
 
@@ -941,7 +958,8 @@ def run_in_own_session(
     A signal sent to this process's group no longer reaches the child, and no
     signal can be passed on when this process is killed outright; the scripts
     watch for that themselves, with ``PARENT_PID_ENV``, and end when this
-    process is gone."""
+    process is gone.
+    """
     with subprocess.Popen(
         cmd,
         stdin=subprocess.PIPE,
@@ -983,9 +1001,10 @@ _deadline: ContextVar[float | None] = ContextVar("stack_intel_helper_deadline", 
 @contextmanager
 def helper_deadline(at: float) -> Generator[None]:
     """Inside the block, a helper this thread runs, or a worker thread started with a copy of its
-    context (``contextvars.copy_context``), must be done by ``at`` (``time.monotonic``): the wait for one of the ``MAX_HELPERS`` slots and the run both end there, the first as a
-    ``HelperError`` at step ``busy`` and the second at step ``timeout``. Without it a helper waits
-    for a slot as long as it takes, and then has its own timeout."""
+    context (``contextvars.copy_context``), must be done by ``at`` (``time.monotonic``): the wait for one of the
+    ``MAX_HELPERS`` slots and the run both end there, the first as a ``HelperError`` at step ``busy`` and the second at
+    step ``timeout``. Without it a helper waits for a slot as long as it takes, and then has its own timeout.
+    """
     token = _deadline.set(at)
     try:
         yield
@@ -996,11 +1015,11 @@ def helper_deadline(at: float) -> Generator[None]:
 def run_helper(
     toolchain: Toolchain,
     mode: HelperMode,
-    request: dict,
+    request: Mapping[str, object],
     *,
     timeout_s: float,
     run: Callable[..., Any] = run_in_own_session,
-) -> dict:
+) -> dict[str, Any]:
     """Run one helper batch and return its parsed response.
 
     ``protocol``, ``mode`` and ``typescript_dir`` are filled in from the
@@ -1068,9 +1087,9 @@ _REPORT_MISSED_MS = 1500
 _PING_UNANSWERED_MS = 1000
 
 
-def _reports(stderr: bytes) -> tuple[dict | None, str]:
+def _reports(stderr: bytes) -> tuple[dict[str, object] | None, str]:
     """The helper's last progress report (``ts/progress.cjs``), and its stderr without the reports."""
-    last: dict | None = None
+    last: dict[str, object] | None = None
     rest: list[bytes] = []
     for line in stderr.splitlines(keepends=True):
         if not line.startswith(_REPORT):
@@ -1088,7 +1107,8 @@ def _reports(stderr: bytes) -> tuple[dict | None, str]:
 
 def _stopped(stdout: bytes | None, stderr: bytes | None, now_ms: float) -> str:
     """What a helper killed at its timeout was doing: its last report, what it had written, and
-    the first line of its other stderr. Empty when the runner kept none of it (``stderr`` is None)."""
+    the first line of its other stderr. Empty when the runner kept none of it (``stderr`` is None).
+    """
     if stderr is None:
         return ""
     report, rest = _reports(stderr)
@@ -1099,7 +1119,7 @@ def _stopped(stdout: bytes | None, stderr: bytes | None, now_ms: float) -> str:
     return f"{said}; its stderr: {first}" if first else said
 
 
-def _reported(report: dict, now_ms: float) -> str:
+def _reported(report: dict[str, object], now_ms: float) -> str:
     def time_of(key: str) -> float | None:
         value = report.get(key)
         return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
@@ -1131,7 +1151,8 @@ def _reported(report: dict, now_ms: float) -> str:
 
 def _check_exit(mode: HelperMode, kind: RuntimeKind, returncode: int, stdout: bytes, stderr: str) -> None:
     """Raise ``HelperError`` for a non-zero exit, naming the protocol error
-    the helper reported when it rejected the request."""
+    the helper reported when it rejected the request.
+    """
     if returncode == PROTOCOL_ERROR_EXIT:
         reason = _protocol_error(stdout)
         if reason is not None:
@@ -1140,7 +1161,7 @@ def _check_exit(mode: HelperMode, kind: RuntimeKind, returncode: int, stdout: by
         raise HelperError(mode, "exit", f"{kind} exited with code {returncode}: {_first_line(stderr) or '(no stderr)'}")
 
 
-def _parse_response(mode: HelperMode, stdout: bytes) -> dict:
+def _parse_response(mode: HelperMode, stdout: bytes) -> dict[str, Any]:
     """The helper's JSON response, checked against the protocol and mode."""
     try:
         response = json.loads(stdout.decode("utf-8"))

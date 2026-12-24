@@ -1,6 +1,7 @@
 """Docs-vs-code references (``doc_refs``, ``doc_rules``, ``doc_report``):
 links, anchors, paths, routes, symbols, scope rules, config, ignore entries,
-orphans and the per-file caches, over fixture repositories in tmp dirs."""
+orphans and the per-file caches, over fixture repositories in tmp dirs.
+"""
 
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from fixture_repo import hermetic_git
 
 from stack_intel import code_paths, doc_presenters, doc_queries, doc_refs, problems
 from stack_intel.code_paths import FileStamp
+from stack_intel.code_words import CodeWords
 from stack_intel.config import CONFIG_REL, NotConfigured, load_config, parse_config
 from stack_intel.doc_refs import DocIndex, Reference
 from stack_intel.doc_report import route_rows, symbol_rows
@@ -50,13 +52,11 @@ from stack_intel.doc_rules import (
     route_root,
     split_path_token,
 )
-from stack_intel.problems import limitation
+from stack_intel.markdown_facts import DocFacts
+from stack_intel.problems import Problem, limitation
 from stack_intel.repo_files import list_repo_files
 
 PAGES = NextAppPages("frontend", "frontend/public")
-
-
-# ── Fixture repository ───────────────────────────────────────────────────
 
 
 def _parents(path: str) -> set[str]:
@@ -228,9 +228,6 @@ def one(report: doc_refs.DocReport, kind: str, doc: str = "docs/a.md") -> Refere
     return found[0]
 
 
-# ── Links and anchors ────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("markdown", "status", "detail"),
     [
@@ -333,9 +330,6 @@ def test_link_into_uninitialized_submodule_is_not_checked(tmp_path: Path) -> Non
     assert (link.status, link.checked) == ("not_checked", False)
     assert [p.kind for p in report.limitations] == ["submodule_missing"]
     assert report.complete
-
-
-# ── Paths ────────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -606,9 +600,6 @@ def test_a_long_token_of_suffix_characters_is_split_in_linear_time(token: str, p
     assert time.perf_counter() - started < 1.0
     assert parsed is not None
     assert parsed.path == path
-
-
-# ── Routes ───────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -1127,9 +1118,6 @@ def test_segment_matching() -> None:
     assert match_segments(("files", CATCH_OPT), ("files",)) == "exact"
 
 
-# ── Symbols ──────────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("span", "status", "checked"),
     [
@@ -1312,7 +1300,8 @@ def test_javascript_platform_names_are_never_missing(tmp_path: Path, span: str, 
     symbol = one(build(tmp_path, {"docs/a.md": f"`{span}`\n"}), "symbol")
     assert symbol.status == status
     if status == "unresolved":
-        assert symbol.detail is not None and symbol.detail.startswith("a JavaScript, Web or Node.js global")
+        assert symbol.detail is not None
+        assert symbol.detail.startswith("a JavaScript, Web or Node.js global")
 
 
 def test_platform_names_count_only_where_the_repository_has_javascript(tmp_path: Path) -> None:
@@ -1336,7 +1325,8 @@ def test_a_sentence_that_gives_a_name_to_another_project_keeps_the_normal_verdic
 
         Acme provides `TaskRunnr`. Backend exposes `HandlerFactry`.
 
-        [zx](https://github.com/google/zx) is a shell library. zx includes many builtin utilities: [`spinner()`](#spinner).
+        [zx](https://github.com/google/zx) is a shell library. zx includes many builtin utilities: \
+[`spinner()`](#spinner).
         """
     files = {
         **BASE_FILES,
@@ -1493,7 +1483,8 @@ def test_a_block_labelled_with_a_name_the_page_links_to_no_repository_under_excu
 
 def test_a_name_the_doc_declares_in_its_own_code_block_is_not_checked(tmp_path: Path) -> None:
     markdown = """\
-        **type:** [`HeroConfig`](#heroconfig), `ssrReload()`, `defaultTheme`, `BadgeText`, `AppointmentService` and `UsedOnly`.
+        **type:** [`HeroConfig`](#heroconfig), `ssrReload()`, `defaultTheme`, `BadgeText`, `AppointmentService` and \
+`UsedOnly`.
 
         #### `HeroConfig`
 
@@ -1565,7 +1556,8 @@ def test_a_name_the_linked_doc_declares_in_its_own_code_block_is_not_checked(
 
 _STARLIGHT_CONFIG = (
     "import starlight from '@astrojs/starlight';\n"
-    "export default { integrations: [starlight({ title: 'Docs', locales: { root: { label: 'English' }, de: {} } })] };\n"
+    "export default { integrations: [starlight({ title: 'Docs', locales: { root: { label: 'English' }, de: {} "
+    "} })] };\n"
 )
 _PAGES = "docs/src/content/docs"
 
@@ -1781,11 +1773,8 @@ def test_camel_case_humps() -> None:
     assert not is_camel_case("UPPER_SNAKE")
 
 
-# ── Commands: package.json scripts ───────────────────────────────────────
-
-
 def _manifest(*scripts: str) -> str:
-    return json.dumps({"name": "pkg", "scripts": {name: "true" for name in scripts}})
+    return json.dumps({"name": "pkg", "scripts": dict.fromkeys(scripts, "true")})
 
 
 FRONTEND_MANIFEST = {"frontend/package.json": _manifest("build", "lint:fix", "test", "start")}
@@ -2169,7 +2158,10 @@ def test_a_package_json_without_scripts_defines_none(tmp_path: Path, content: st
         assert [(r.status, r.detail) for r in refs(report, kind="command")] == [
             (
                 "not_checked",
-                "frontend/package.json could not be read: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+                (
+                    "frontend/package.json could not be read: Expecting property name enclosed in double quotes: "
+                    "line 1 column 2 (char 1)"
+                ),
             )
         ]
     else:
@@ -2358,7 +2350,9 @@ REVIEWED_CASES = [
     pytest.param(
         "`make mac-build`",
         {
-            "Makefile": "PREFIX = app\nifeq ($(shell uname),Darwin)\n\tPREFIX = mac\nendif\n$(PREFIX)-build:\n\t@echo b\n"
+            "Makefile": (
+                "PREFIX = app\nifeq ($(shell uname),Darwin)\n\tPREFIX = mac\nendif\n$(PREFIX)-build:\n\t@echo b\n"
+            )
         },
         [("make mac-build", "not_checked")],
         id="tab assign in cond",
@@ -2366,7 +2360,9 @@ REVIEWED_CASES = [
     pytest.param(
         "`make mac-build`",
         {
-            "Makefile": "PREFIX = app\nifeq ($(shell uname),Darwin)\n  PREFIX = mac\nendif\n$(PREFIX)-build:\n\t@echo b\n"
+            "Makefile": (
+                "PREFIX = app\nifeq ($(shell uname),Darwin)\n  PREFIX = mac\nendif\n$(PREFIX)-build:\n\t@echo b\n"
+            )
         },
         [("make mac-build", "not_checked")],
         id="tab assign in cond nontab",
@@ -2512,7 +2508,10 @@ REVIEWED_CASES = [
     ),
     pytest.param("`make x/y`", {"Makefile": "./x/y:\n\t@echo\n"}, [("make x/y", "ok")], id="dot slash target"),
     pytest.param(
-        "`make TARGET` `make …` `make {target}` `make my-target` `make example` `npm run SCRIPT` `mise run TASK` `make target-name` `make foo...`",
+        (
+            "`make TARGET` `make …` `make {target}` `make my-target` `make example` `npm run SCRIPT` `mise run "
+            "TASK` `make target-name` `make foo...`"
+        ),
         {
             "Makefile": "build:\n\t@echo\n",
             "package.json": '{"scripts":{"build":"x"}}',
@@ -2679,8 +2678,6 @@ def test_an_ignore_entry_counts_as_used_for_an_unchecked_command(tmp_path: Path)
     assert [f for f in report.findings() if f.kind == "ignore"] == []
 
 
-# ── Scope rules ──────────────────────────────────────────────────────────
-
 MIXED_DOC = "[x](gone.md)\n\n`backend/gone.py` `GET /gone` `_gone()`\n"
 
 
@@ -2728,9 +2725,6 @@ def test_glob_semantics() -> None:
     assert not glob_match("frontend/app/i/page.tsx", "frontend/app/[id]/*.tsx")
 
 
-# ── Config ───────────────────────────────────────────────────────────────
-
-
 def disk_config(root: Path, **overrides: Any) -> doc_refs.DocRefsConfig:
     """The settings of a config file written to ``root``, so its entries have lines."""
     write_config(root, config_text(**overrides))
@@ -2767,20 +2761,24 @@ def test_path_roots_follow_the_backend_and_frontend_layout() -> None:
     ("layout", "roots"),
     [
         (
-            '[backend]\nroot = "."\npackage = "pkg"\napp = "pkg.main:app"\n'
-            '[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n',
+            (
+                '[backend]\nroot = "."\npackage = "pkg"\napp = "pkg.main:app"\n'
+                '[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n'
+            ),
             [("web/", "frontend-rel"), ("pkg/", "pkg-rel")],
         ),
         (
-            '[backend]\nroot = "srv"\npackage = "a.b"\napp = "a.b.main:app"\n'
-            '[frontend]\nroot = "."\ntsconfig = "tsconfig.json"\n',
+            (
+                '[backend]\nroot = "srv"\npackage = "a.b"\napp = "a.b.main:app"\n'
+                '[frontend]\nroot = "."\ntsconfig = "tsconfig.json"\n'
+            ),
             [("srv/", "backend-rel"), ("srv/a/b/", "pkg-rel")],
         ),
     ],
 )
 def test_path_roots_leave_out_the_repository_root(layout: str, roots: list[tuple[str, str]]) -> None:
     config = parse_config(layout + '[docs]\nscope = ["docs/**/*.md"]\n')
-    cfg = DocRefsConfig.from_config(config, Path("."))
+    cfg = DocRefsConfig.from_config(config, Path())
     assert [(r.prefix, r.name) for r in cfg.path_roots] == roots
 
 
@@ -2853,8 +2851,6 @@ def test_an_ignore_entry_names_a_link_as_written_or_decoded(tmp_path: Path, writ
     assert (link.text, link.status, link.detail) == ("gone file.md", "ignored", "ignored (missing): old")
     assert ref_findings(report) == []
 
-
-# ── Route prefixes ───────────────────────────────────────────────────────
 
 PREFIXED_ROUTES: list[dict[str, Any]] = [
     {"kind": "http", "file": "backend/app.py", "handler": h, "line": n, "method": m, "path": path}
@@ -2940,9 +2936,6 @@ def test_a_page_named_as_written_beats_a_route_that_needs_the_prefix(tmp_path: P
     ]
 
 
-# ── Frontend pages ───────────────────────────────────────────────────────
-
-
 def test_next_app_pages_are_found_under_the_configured_directory() -> None:
     tracked = frozenset(
         {
@@ -2987,7 +2980,8 @@ def test_an_app_entry_that_is_a_symlink_or_submodule_leaves_the_pages_unread() -
     assert [(p.kind, p.file) for p in found.problems] == [("next_app_unread", "web/app")]
     tracked = frozenset({"web/src/app/dashboard/page.tsx"})
     found = NextAppPages("web").pages(tracked, frozenset({"web/app"}))
-    assert not found.available and [p.kind for p in found.problems] == ["next_app_unread"]
+    assert not found.available
+    assert [p.kind for p in found.problems] == ["next_app_unread"]
 
 
 def test_a_provider_without_a_public_dir_serves_no_public_files() -> None:
@@ -3028,8 +3022,6 @@ def test_available_pages_keep_a_missing_mention_missing(tmp_path: Path) -> None:
     assert one(report, "route").status == "missing"
 
 
-# ── Path bases ───────────────────────────────────────────────────────────
-
 SERVER_LAYOUT = """\
 [backend]
 root = "server"
@@ -3063,9 +3055,6 @@ def test_paths_resolve_against_the_configured_roots_and_package(tmp_path: Path) 
     ]
 
 
-# ── Optional reachability ────────────────────────────────────────────────
-
-
 def test_a_config_without_reachability_has_no_orphan_check(tmp_path: Path) -> None:
     cfg = doc_config(reachability=None)
     assert cfg.reachability is None
@@ -3076,9 +3065,6 @@ def test_a_config_without_reachability_has_no_orphan_check(tmp_path: Path) -> No
     assert report.inbound["docs/b.md"] == (("docs/README.md", 1),)
     assert [(f.file, f.kind) for f in report.findings()] == [("docs/a.md", "route")]
     assert report.complete
-
-
-# ── Orphans and inbound links ────────────────────────────────────────────
 
 
 def test_orphans_and_reachability(tmp_path: Path) -> None:
@@ -3217,9 +3203,6 @@ def test_directory_link_fragment_is_checked_against_its_landing_page(tmp_path: P
     ]
 
 
-# ── Findings and line numbers ────────────────────────────────────────────
-
-
 def test_findings_are_sorted_with_exact_lines(tmp_path: Path) -> None:
     doc = """
     # Title
@@ -3268,8 +3251,6 @@ def test_a_code_file_that_does_not_parse_is_one_limitation_on_every_report(tmp_p
         assert report.complete
         assert [(p.kind, p.file) for p in report.limitations] == [("unparsable_code_file", "backend/broken.py")]
 
-
-# ── Code files that cannot be parsed or decoded ──────────────────────────
 
 # Neither parses: a template that only looks like Python, and a file with a syntax error.
 _BROKEN_FILES: dict[str, str] = {
@@ -3352,8 +3333,10 @@ def test_a_backend_file_over_the_parse_limit_leaves_a_route_it_could_serve_not_c
     [ref] = refs(report, kind="route")
     assert (ref.status, ref.detail) == (
         "not_checked",
-        "a route the analysis cannot see may serve it (oversized_code_file); "
-        '`[backend] source = "capture"` in .stack-intel/config.toml reads the routes from the running app',
+        (
+            "a route the analysis cannot see may serve it (oversized_code_file); "
+            '`[backend] source = "capture"` in .stack-intel/config.toml reads the routes from the running app'
+        ),
     )
 
 
@@ -3503,7 +3486,9 @@ def test_a_qualifier_an_unparsable_file_binds_over_several_lines_may_have_the_at
 def test_a_qualifier_an_unparsable_file_only_uses_does_not_hide_a_missing_name(tmp_path: Path) -> None:
     files = {
         "app/models.py": "import shlex\n\nclass Order:\n    def total(self):\n        return shlex.quote('a')\n",
-        "tests/fixtures/py2_sample.py": 'import shlex\nclass Thing(object):\n    def run(self):\n        print "hi", shlex.quote("b")\n',
+        "tests/fixtures/py2_sample.py": (
+            'import shlex\nclass Thing(object):\n    def run(self):\n        print "hi", shlex.quote("b")\n'
+        ),
     }
     report = _broken_report(tmp_path, "`self.MissingThing` and `shlex.MissingThing`\n", files)
     assert [(p.kind, p.file) for p in report.limitations] == [("unparsable_code_file", "tests/fixtures/py2_sample.py")]
@@ -3547,9 +3532,6 @@ def test_a_code_file_that_cannot_be_read_still_makes_the_report_incomplete(
     report = DocIndex(repo.repo_root).report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
     assert not report.complete
     assert [(p.kind, p.file) for p in report.diagnostics] == [("read_failed", "backend/util.py")]
-
-
-# ── Checkouts: qualified names and paths written from elsewhere ──────────
 
 
 def _checkout_report(
@@ -3746,7 +3728,7 @@ def test_output_a_command_writes_after_a_cd_is_skipped(tmp_path: Path, monkeypat
     report = _checkout_report(tmp_path, monkeypatch, files)
     outside = "its first directory is not in the directory the command runs in"
     got = [(r.text, r.status, r.detail) for r in refs(report, "docs/guide.md", "path")]
-    assert [row for row in got if row[0] not in ("services/api",)] == [
+    assert [row for row in got if row[0] != "services/api"] == [
         ("out/data.json", "skipped", outside),
         ("results/run.csv", "skipped", outside),
         ("build/app.js", "skipped", outside),
@@ -3866,14 +3848,11 @@ def test_braces_mixing_files_and_globs_need_each_file_and_one_glob_match(
     )
 
 
-# ── Caches ───────────────────────────────────────────────────────────────
-
-
 def _counting(monkeypatch: pytest.MonkeyPatch, name: str) -> list[str]:
     calls: list[str] = []
     real = getattr(doc_refs, name)
 
-    def wrapper(path: Path, rel: str, **kw: Any):
+    def wrapper(path: Path, rel: str, **kw: Any) -> tuple[DocFacts, str, None]:
         calls.append(rel)
         return real(path, rel, **kw)
 
@@ -3886,7 +3865,7 @@ def test_doc_facts_and_words_are_cached_until_a_file_changes(tmp_path: Path, mon
     word_calls: list[str] = []
     real_words = doc_refs.code_words_from_bytes
 
-    def words(rel: str, data: bytes, **kw: Any):
+    def words(rel: str, data: bytes, **kw: Any) -> tuple[CodeWords, list[Problem]]:
         word_calls.append(rel)
         return real_words(rel, data, **kw)
 
@@ -3897,7 +3876,8 @@ def test_doc_facts_and_words_are_cached_until_a_file_changes(tmp_path: Path, mon
     index = DocIndex(repo.repo_root, clock=lambda: 2**62)
     index.report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
     first_docs, first_words = len(doc_calls), len(word_calls)
-    assert "docs/a.md" in doc_calls and "backend/app.py" in word_calls
+    assert "docs/a.md" in doc_calls
+    assert "backend/app.py" in word_calls
     index.report(repo, ROUTES, [], [], SYMBOLS, True, doc_config())
     assert (len(doc_calls), len(word_calls)) == (first_docs, first_words)
     (repo.repo_root / "docs/a.md").write_text("`_used_private()` and more\n", encoding="utf-8")
@@ -3912,7 +3892,7 @@ def test_package_bindings_are_cached_until_the_init_changes(tmp_path: Path, monk
     calls: list[str] = []
     real = doc_refs.package_bindings_from_bytes
 
-    def bindings(rel: str, data: bytes, **kw: Any):
+    def bindings(rel: str, data: bytes, **kw: Any) -> tuple[frozenset[str], list[Problem]]:
         calls.append(rel)
         return real(rel, data, **kw)
 
@@ -3988,8 +3968,6 @@ def test_symbol_rows_accept_index_pairs() -> None:
     ]
 
 
-# ── Partial configs ──────────────────────────────────────────────────────
-
 FRONTEND_LAYOUT = '[frontend]\nroot = "frontend"\ntsconfig = "frontend/tsconfig.json"\n\n'
 BACKEND_LAYOUT = '[backend]\nroot = "backend"\npackage = "service_backend"\napp = "service_backend.main:app"\n\n'
 
@@ -4036,8 +4014,10 @@ def test_without_a_frontend_a_bare_path_under_a_backend_root_can_be_missing(tmp_
         "/articles/7": "ok",
     }
     assert not_configured_notes(report) == [
-        "no [frontend] table: frontend pages and TypeScript definitions are not "
-        "indexed; frontend names still resolve through tracked code"
+        (
+            "no [frontend] table: frontend pages and TypeScript definitions are not "
+            "indexed; frontend names still resolve through tracked code"
+        )
     ]
     assert "frontend_definitions_unavailable" not in {p.kind for p in report.limitations}
 
@@ -4084,16 +4064,14 @@ def test_without_a_frontend_a_script_defined_only_in_another_package_is_not_chec
     assert results["npm run nope"][0] == "missing"
     status, reason = results["npm run build"]
     assert status == "not_checked"
-    assert reason is not None and reason.startswith("defined only in web/package.json")
+    assert reason is not None
+    assert reason.startswith("defined only in web/package.json")
 
 
 def test_a_path_with_too_many_brace_alternatives_is_skipped(tmp_path: Path) -> None:
     path = "backend/" + "{a,b}" * 22 + ".py"
     (ref,) = [r for r in refs(build(tmp_path, {"docs/a.md": f"See `{path}`.\n"}), kind="path") if r.text == path]
     assert (ref.status, ref.detail) == ("skipped", "a brace pattern with too many alternatives")
-
-
-# ── Doc context: command-form paths, other repositories, external hosts, default rules ──
 
 
 ROOT_SCRIPT = {"test_all.sh": "echo test\n"}
@@ -4210,7 +4188,7 @@ def test_a_path_in_a_sentence_that_places_it_in_another_repository_is_not_checke
 )
 def test_other_sentences_keep_checking_the_path(tmp_path: Path, markdown: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(doc_refs, "remote_slugs", lambda root: frozenset({"github.com/me/this"}))
-    status, detail = other_repository_status(tmp_path, markdown)
+    status, _detail = other_repository_status(tmp_path, markdown)
     assert status == "missing"
 
 
@@ -4230,7 +4208,9 @@ def test_the_own_remote_is_read_only_when_a_link_names_a_repository(
     build(
         tmp_path,
         {
-            "docs/a.md": "See [x](https://github.com/o/n) and `docs/gone.md` and [y](https://github.com/o/m) `docs/g2.md`.\n"
+            "docs/a.md": (
+                "See [x](https://github.com/o/n) and `docs/gone.md` and [y](https://github.com/o/m) `docs/g2.md`.\n"
+            )
         },
     )
     assert len(calls) == 1
@@ -4397,8 +4377,6 @@ def test_a_changelog_still_fails_a_broken_link(tmp_path: Path) -> None:
     assert [(f.kind, f.text) for f in ref_findings(report)] == [("link", "gone.md")]
 
 
-# ── Root catch-all routes ────────────────────────────────────────────────
-
 CATCH_ALL_ROUTES: list[dict[str, Any]] = [
     {"kind": "http", "file": "backend/app.py", **row}
     for row in (
@@ -4466,7 +4444,7 @@ def test_a_root_catch_all_is_the_last_resort_for_a_route_mention(
 ) -> None:
     found = catch_all_route(tmp_path, mention)
     assert (found.status, found.target, found.detail) == (status, target, detail)
-    assert found.checked is (status not in ("not_checked",))
+    assert found.checked is (status != "not_checked")
 
 
 @pytest.mark.parametrize(

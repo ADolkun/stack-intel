@@ -16,8 +16,11 @@ import threading
 import time
 import types
 from collections.abc import Callable
+from collections.abc import Set as AbstractSet
 from pathlib import Path
-from typing import Any
+from subprocess import CompletedProcess
+from types import ModuleType
+from typing import Any, cast
 
 import pytest
 from fixture_repo import BACKEND_ONLY_CONFIG, DOCS_ONLY_CONFIG, FRONTEND_ONLY_CONFIG, git_init
@@ -27,6 +30,7 @@ from mcp_fixtures import (
     TS_DIR,
     Clock,
     FakeAnalyzers,
+    FakeModel,
     FakeSymbolResult,
     FakeUsage,
     config_toml,
@@ -46,7 +50,8 @@ from mcp_fixtures import (
 
 from stack_intel import analysis_runtime, problems, ts_bridge
 from stack_intel.analysis_runtime import AnalysisFailed, InvalidRoot
-from stack_intel.config import BackendConfig, ConfigFile, NotConfigured, load_config
+from stack_intel.config import BackendConfig, ConfigFile, FrontendConfig, NotConfigured, load_config
+from stack_intel.py_sources import SourceFile
 from stack_intel.repo_files import list_repo_files
 from stack_intel.result_types import LimitationDict
 
@@ -65,9 +70,6 @@ def fakes() -> FakeAnalyzers:
     return FakeAnalyzers()
 
 
-# ── Isolation ────────────────────────────────────────────────────────────
-
-
 def test_runtimes_do_not_share_cache_state(tmp_path: Path) -> None:
     first_fakes, second_fakes = FakeAnalyzers(), FakeAnalyzers()
     first = make_runtime(make_repo(tmp_path / "a"), first_fakes)
@@ -76,9 +78,6 @@ def test_runtimes_do_not_share_cache_state(tmp_path: Path) -> None:
     assert first.last_state == {"di_map": "complete"}
     assert second.last_state == {}
     assert second_fakes.calls == {}
-
-
-# ── Backend model and DI caching ─────────────────────────────────────────
 
 
 def test_get_di_reuses_the_model_until_a_backend_file_changes(repo: Path, fakes: FakeAnalyzers) -> None:
@@ -94,11 +93,12 @@ def test_get_di_reuses_the_model_until_a_backend_file_changes(repo: Path, fakes:
 
 @pytest.mark.real_ctime
 def test_get_di_sees_a_same_size_rewrite_with_its_mtime_restored_after_the_window(
-    repo: Path, fakes: FakeAnalyzers, rewrite_keeping_mtime
+    repo: Path, fakes: FakeAnalyzers, rewrite_keeping_mtime: Callable[[Path, str], None]
 ) -> None:
     """A DI cache built once its sources are past the racy window is reused by
     stamp alone; the kernel's ctime in the stamp still shows a router module
-    rewritten in place with its old mtime put back."""
+    rewritten in place with its old mtime put back.
+    """
     clock = Clock(time.time_ns() + 3 * analysis_runtime.CodeWatch.RACY_WINDOW_NS)
     rt = make_runtime(repo, fakes, clock=clock)
     assert rt.get_di() is rt.get_di()
@@ -153,7 +153,8 @@ def test_frontend_edits_do_not_rebuild_the_backend_model(repo: Path, fakes: Fake
 
 def test_the_routes_walk_skips_build_output_only_at_the_frontend_root(repo: Path, fakes: FakeAnalyzers) -> None:
     """The runtime hands the routes scan its own walk, so it must skip the same
-    generated directories the analyzers skip."""
+    generated directories the analyzers skip.
+    """
     write(repo / "frontend" / "coverage" / "lcov.ts", "export {};\n", 3000)
     write(repo / "frontend" / "app" / "build" / "page.ts", "export {};\n", 3000)
     rt = make_runtime(repo, fakes)
@@ -177,7 +178,8 @@ def test_deleting_the_newest_source_invalidates_the_model(repo: Path, fakes: Fak
 def test_a_racy_fingerprint_is_not_reused(repo: Path, fakes: FakeAnalyzers) -> None:
     """A file written within 2 s of the check may change again without changing
     its stamp, so the model is rebuilt until the window has passed; after that,
-    unchanged content confirms the cache (git's racy-clean check)."""
+    unchanged content confirms the cache (git's racy-clean check).
+    """
     write(repo / "backend" / "service_backend" / "fresh.py", "x = 1\n", 5000)
     clock = Clock(5000 * 1_000_000_000 + 500_000_000)
     rt = make_runtime(repo, fakes, clock=clock)
@@ -208,7 +210,7 @@ def test_concurrent_calls_build_once(repo: Path, fakes: FakeAnalyzers) -> None:
     rt = make_runtime(repo, fakes)
     original = fakes.build_backend_model
 
-    def slow(repo_root, backend, sources, visible):
+    def slow(repo_root: Path, backend: BackendConfig, sources: object, visible: AbstractSet[str]) -> FakeModel:
         time.sleep(0.05)
         return original(repo_root, backend, sources, visible)
 
@@ -219,9 +221,6 @@ def test_concurrent_calls_build_once(repo: Path, fakes: FakeAnalyzers) -> None:
     for t in threads:
         t.join()
     assert fakes.calls["build_backend_model"] == 1
-
-
-# ── Routes ───────────────────────────────────────────────────────────────
 
 
 def test_di_and_routes_share_one_backend_model(repo: Path, fakes: FakeAnalyzers) -> None:
@@ -282,11 +281,11 @@ def test_the_routes_helper_runs_beside_the_backend_build(repo: Path, fakes: Fake
     rt = make_runtime(repo, fakes)
     scan, build = fakes.scan_frontend, fakes.build_backend_model
 
-    def scan_in(*args):
+    def scan_in(*args: *tuple[Path, FrontendConfig, ts_bridge.Toolchain, list[SourceFile]]) -> tuple[str, int]:
         threads["scan"] = threading.get_ident()
         return scan(*args)
 
-    def build_in(*args):
+    def build_in(*args: *tuple[Path, BackendConfig, object, AbstractSet[str]]) -> FakeModel:
         threads["build"] = threading.get_ident()
         return build(*args)
 
@@ -298,13 +297,14 @@ def test_the_routes_helper_runs_beside_the_backend_build(repo: Path, fakes: Fake
 
 def test_the_routes_helper_thread_shares_the_calls_git_listing(repo: Path, fakes: FakeAnalyzers) -> None:
     """The scan lists the repository for its package.json files and its walk: in the worker thread, that is the
-    listing the call already made, not another set of git processes."""
+    listing the call already made, not another set of git processes.
+    """
     git_init(repo)
     listings: list[object] = []
     rt = make_runtime(repo, fakes)
     scan = fakes.scan_frontend
 
-    def scan_in(*args):
+    def scan_in(*args: *tuple[Path, FrontendConfig, ts_bridge.Toolchain, list[SourceFile]]) -> tuple[str, int]:
         listings.extend(list_repo_files(repo) for _ in range(2))
         return scan(*args)
 
@@ -318,7 +318,7 @@ def _record_matched_models(rt: analysis_runtime.AnalysisRuntime, fakes: FakeAnal
     serials: list[int] = []
     build = fakes.build_routes
 
-    def build_in(model, scan):
+    def build_in(model: FakeModel, scan: tuple[str, int]) -> dict[str, object]:
         serials.append(model.serial)
         return build(model, scan)
 
@@ -328,7 +328,8 @@ def _record_matched_models(rt: analysis_runtime.AnalysisRuntime, fakes: FakeAnal
 
 def test_a_backend_only_edit_reuses_the_frontend_scan(repo: Path, fakes: FakeAnalyzers) -> None:
     """The helper is the slow half of a routes build; a backend edit only
-    rebuilds the model and rematches it against the cached scan."""
+    rebuilds the model and rematches it against the cached scan.
+    """
     rt = make_runtime(repo, fakes)
     matched = _record_matched_models(rt, fakes)
     rt.get_routes()
@@ -352,7 +353,8 @@ def test_a_frontend_edit_reruns_the_frontend_scan(repo: Path, fakes: FakeAnalyze
 
 def test_a_package_json_outside_the_frontend_reruns_the_frontend_scan(repo: Path, fakes: FakeAnalyzers) -> None:
     """The scan reads which imports are packages from every package.json between the frontend and the root, and
-    from the names any package.json carries."""
+    from the names any package.json carries.
+    """
     rt = make_runtime(repo, fakes)
     rt.get_routes()
     write(repo / "package.json", '{"dependencies": {"left-pad": "1"}}\n', 4000)
@@ -420,7 +422,8 @@ def test_a_crashed_helper_scan_is_retried_after_a_backend_edit(repo: Path, fakes
     rt = make_runtime(repo, fakes)
     rt.get_routes()
     problem = rt.routes_frontend_problem()
-    assert problem is not None and problem.code == "helper_failed"
+    assert problem is not None
+    assert problem.code == "helper_failed"
     fakes.routes = routes_result()
     write(repo / "backend" / "service_backend" / "x.py", "x = 1\n", 4000)
     rt.get_routes()
@@ -434,7 +437,8 @@ def test_an_unavailable_frontend_scan_is_cached_until_the_toolchain_changes(repo
     write(repo / "backend" / "service_backend" / "x.py", "x = 1\n", 4000)
     assert rt.get_routes()["complete"] is False
     problem = rt.routes_frontend_problem()
-    assert problem is not None and problem.code == "typescript_not_found"
+    assert problem is not None
+    assert problem.code == "typescript_not_found"
     assert fakes.calls["scan_frontend"] == 1
     rt.toolchain_state["available"] = True
     assert rt.get_routes()["complete"] is True
@@ -455,9 +459,6 @@ def test_missing_toolchain_keeps_backend_routes_and_di(repo: Path, fakes: FakeAn
     assert routes["complete"] is False
     assert [d["kind"] for d in routes["diagnostics"]] == ["frontend_unavailable"]
     assert rt.get_di()["complete"] is True
-
-
-# ── Steps and failures ───────────────────────────────────────────────────
 
 
 def test_failures_name_the_analyzer_step_and_repo_root(repo: Path, fakes: FakeAnalyzers) -> None:
@@ -510,9 +511,6 @@ def test_missing_paths_are_named(repo: Path, fakes: FakeAnalyzers, tmp_path: Pat
     assert (missing_pkg.value.step, missing_pkg.value.missing) == ("walk backend sources", "backend/service_backend")
 
 
-# ── Toolchain ────────────────────────────────────────────────────────────
-
-
 def test_toolchain_is_cached_while_available_and_reprobed_while_not(repo: Path, fakes: FakeAnalyzers) -> None:
     rt = make_runtime(repo, fakes, toolchain_available=False)
     rt.toolchain()
@@ -553,7 +551,8 @@ def test_a_vanished_or_replaced_node_is_rediscovered(
 ) -> None:
     """The cached toolchain is reused only while the node a probe would choose
     is the same file, so removing, replacing or shadowing it on PATH reaches
-    the next helper call without a TypeScript change."""
+    the next helper call without a TypeScript change.
+    """
     write(
         repo / TS_DIR / "package.json",
         '{"name": "typescript", "version": "7.1.2"}\n',
@@ -585,12 +584,15 @@ def test_a_vanished_or_replaced_node_is_rediscovered(
 
     old.unlink()
     recovered = rt.toolchain()
-    assert recovered.available and recovered.runtime == str(second / "node")
-    assert recovered.runtime_version == "24.1.0" and recovered.stamp() != stamp
+    assert recovered.available
+    assert recovered.runtime == str(second / "node")
+    assert recovered.runtime_version == "24.1.0"
+    assert recovered.stamp() != stamp
 
     _node_binary(first / "node", "24.3.0")
     shadowed = rt.toolchain()
-    assert shadowed.runtime == str(first / "node") and shadowed.runtime_version == "24.3.0"
+    assert shadowed.runtime == str(first / "node")
+    assert shadowed.runtime_version == "24.3.0"
 
     (first / "node").unlink()
     # A real reinstall differs in size or time. A same-size rewrite within one
@@ -601,13 +603,11 @@ def test_a_vanished_or_replaced_node_is_rediscovered(
     assert len(probes) == 4
 
 
-# ── JSX and symbols ──────────────────────────────────────────────────────
-
-
 def test_jsx_queries_walk_their_own_root_every_call(repo: Path, fakes: FakeAnalyzers) -> None:
     """No root-level JSX cache. Every query hands its own root to the
     analyzer, which reads the per-file facts cache, so a `.jsx` edit or a root
-    outside `frontend/` shows up on the next call."""
+    outside `frontend/` shows up on the next call.
+    """
     rt = make_runtime(repo, fakes)
     fakes.usages = [FakeUsage("frontend/a.jsx", 1)]
     first = rt.get_jsx_usage("Widget", repo / "frontend")
@@ -655,9 +655,6 @@ def test_symbol_index_is_owned_by_the_runtime(repo: Path, fakes: FakeAnalyzers) 
     assert fakes.symbol_calls[-1] == {"name": "Y", "side": "frontend", "kind_filter": "component", "file_hint": "ui"}
 
 
-# ── Refresh ──────────────────────────────────────────────────────────────
-
-
 def test_refresh_drops_every_cache_and_rebuilds(repo: Path, fakes: FakeAnalyzers) -> None:
     rt = make_runtime(repo, fakes)
     rt.get_di()
@@ -676,9 +673,6 @@ def test_refresh_drops_every_cache_and_rebuilds(repo: Path, fakes: FakeAnalyzers
     assert result.complete is False
     assert result.analysis["diagnostics"] == [read_failed()]
     assert result.analysis["analysis_limitations"] == [limitation()], "limitations from both analyzers are deduped"
-
-
-# ── Status ───────────────────────────────────────────────────────────────
 
 
 def test_status_completeness_needs_both_analyzers_fresh(repo: Path, fakes: FakeAnalyzers) -> None:
@@ -837,9 +831,6 @@ def test_status_toolchain_block(repo: Path, fakes: FakeAnalyzers) -> None:
     assert down["problem"]["missing"] == "ts-cache/node_modules/typescript/package.json"
 
 
-# ── Code staleness ───────────────────────────────────────────────────────
-
-
 def test_code_watch_ignores_touch_and_remembers_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """After a touch whose content matches, later calls compare stat only."""
     src = write(tmp_path / "mod.py", "A = 1\n", 1000)
@@ -847,7 +838,7 @@ def test_code_watch_ignores_touch_and_remembers_it(tmp_path: Path, monkeypatch: 
     hashed: list[int] = []
     real = analysis_runtime.source_digest
 
-    def counting(path):
+    def counting(path: Path) -> str | None:
         hashed.append(1)
         return real(path)
 
@@ -872,7 +863,8 @@ def test_code_watch_reports_a_file_modified_around_its_load_as_unconfirmed(tmp_p
     """A module loaded without a record of its bytes was read before the watch
     hashed it: modified within the racy window of that load, it may have been
     loaded with other bytes, so the watch claims neither stale nor current. A
-    real change afterwards is still a confirmed change."""
+    real change afterwards is still a confirmed change.
+    """
     src = write(tmp_path / "mod.py", "A = 1\n", 1000)
     other = write(tmp_path / "other.py", "B = 1\n", 10)
     loaded_at = 1000 * 1_000_000_000 + 1
@@ -894,7 +886,8 @@ def test_code_watch_reports_a_file_modified_around_its_load_as_unconfirmed(tmp_p
 def test_code_watch_trusts_a_recorded_import_digest_whatever_the_mtime(tmp_path: Path) -> None:
     """A digest recorded from the bytes the module was compiled from is exact,
     so a file modified around its import is confirmed, and a later edit is a
-    change."""
+    change.
+    """
     src = write(tmp_path / "mod.py", "A = 1\n", 1000)
     loaded_at = 1000 * 1_000_000_000 + 1
     digest = analysis_runtime.source_digest(src)
@@ -909,7 +902,8 @@ def test_code_watch_trusts_a_recorded_import_digest_whatever_the_mtime(tmp_path:
 
 def test_code_watch_sees_a_reload_that_replaces_a_recorded_digest(tmp_path: Path) -> None:
     """A reload rewrites a record without adding one, so the cached state must
-    follow the record's contents, not its size."""
+    follow the record's contents, not its size.
+    """
     src = write(tmp_path / "mod.py", "A = 1\n", 1000)
     imported = {src: analysis_runtime.source_digest(src) or ""}
     watch = analysis_runtime.CodeWatch([src], clock=Clock(), imported=imported)
@@ -922,7 +916,8 @@ def test_code_watch_sees_a_reload_that_replaces_a_recorded_digest(tmp_path: Path
 
 def test_code_watch_compares_against_the_bytes_imported_not_those_at_start(tmp_path: Path) -> None:
     """An edit between a module's import and the watch's start is a change:
-    the server runs the bytes it imported."""
+    the server runs the bytes it imported.
+    """
     src = write(tmp_path / "mod.py", "A = 2\n", 1000)
     imported = {src: hashlib.sha256(b"A = 1\n").hexdigest()}
     watch = analysis_runtime.CodeWatch([src], clock=Clock(), imported=imported)
@@ -932,7 +927,8 @@ def test_code_watch_compares_against_the_bytes_imported_not_those_at_start(tmp_p
 def test_code_watch_skips_a_module_not_loaded_yet_and_checks_it_once_imported(tmp_path: Path) -> None:
     """Analyzers import lazily: a module with no import record that is not in
     sys.modules runs no old code, so editing it is not stale; once it imports,
-    its recorded bytes are what it is compared with."""
+    its recorded bytes are what it is compared with.
+    """
     src = write(tmp_path / "code_watch_never_imported_module.py", "A = 1\n", 1000)
     imported: dict[Path, str] = {}
     watch = analysis_runtime.CodeWatch([src], clock=Clock(), imported=imported)
@@ -976,7 +972,8 @@ def test_runtime_names_each_unconfirmed_file_and_why(repo: Path, fakes: FakeAnal
 
 def test_code_watch_rereads_a_same_size_edit_in_the_snapshot_tick(tmp_path: Path) -> None:
     """A same-size edit within the snapshot's mtime tick keeps the stat signature;
-    as in git's racy-clean rule, the content is compared while the stamp is racy."""
+    as in git's racy-clean rule, the content is compared while the stamp is racy.
+    """
     src = write(tmp_path / "mod.py", "A = 1\n", 1000)
     watch = analysis_runtime.CodeWatch([src], clock=Clock(1000 * 1_000_000_000))
     write(src, "A = 2\n", 1000)
@@ -994,7 +991,7 @@ def test_code_watch_trusts_stat_once_the_racy_window_has_passed(
     hashed: list[int] = []
     real = analysis_runtime.source_digest
 
-    def counting(path):
+    def counting(path: Path) -> str | None:
         hashed.append(1)
         return real(path)
 
@@ -1009,11 +1006,12 @@ def test_code_watch_trusts_stat_once_the_racy_window_has_passed(
 
 @pytest.mark.real_ctime
 def test_code_watch_sees_a_rewrite_with_its_mtime_restored_after_the_window(
-    tmp_path: Path, rewrite_keeping_mtime
+    tmp_path: Path, rewrite_keeping_mtime: Callable[[Path, str], None]
 ) -> None:
     """Once the window has passed the watch compares stat only, and the
     kernel's ctime in it still shows an analyzer file rewritten with the same
-    size and its old mtime put back."""
+    size and its old mtime put back.
+    """
     src = tmp_path / "mod.py"
     src.write_text("A = 1\n", encoding="utf-8")
     clock = Clock(time.time_ns() + 3 * analysis_runtime.CodeWatch.RACY_WINDOW_NS)
@@ -1034,9 +1032,6 @@ def test_watched_files_are_every_package_module_resolved(tmp_path: Path) -> None
     files = analysis_runtime.watched_files(tmp_path / "link")
     assert [p.relative_to(tmp_path / "pkg").as_posix() for p in files] == ["a.py", "sub/b.py"]
     assert all(p.is_absolute() for p in files)
-
-
-# ── Timing helper ─────────────────────────────────────────────────────────
 
 
 def test_scaling_check_times_with_the_collector_paused() -> None:
@@ -1143,7 +1138,8 @@ def test_scaling_check_keeps_two_warm_samples_beside_a_calibration_sample(
 
 def test_scaling_check_calibrates_past_a_descheduled_first_call(clock: _FakeClock) -> None:
     """A first call that loses the CPU for longer than a sample lasts, here by sleeping, still leaves
-    samples long enough on the CPU to measure, and is not counted as one."""
+    samples long enough on the CPU to measure, and is not counted as one.
+    """
     import scaling_check
 
     calls: list[None] = []
@@ -1234,9 +1230,6 @@ def test_a_scaling_assertion_in_a_test_without_the_scaling_marker_fails_at_once(
         scaling_check.assert_costs_like(2, 1, lambda _: None, max_ratio=3.0)
 
 
-# ── Real analyzers, end to end ───────────────────────────────────────────
-
-
 _API_TS = """\
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   return fetch(path, init);
@@ -1301,9 +1294,12 @@ def _e2e_repo(root: Path) -> Path:
 
 
 @pytest.mark.usefixtures("module_git")
-def test_get_routes_end_to_end_keeps_same_line_calls_in_two_files(tmp_path: Path, typescript_toolchain) -> None:
+def test_get_routes_end_to_end_keeps_same_line_calls_in_two_files(
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
     """The runtime does not dedupe; two files calling the same route on
-    the same line are two frontend calls, and both match."""
+    the same line are two frontend calls, and both match.
+    """
     repo = _e2e_repo(tmp_path / "repo")
     rt = _e2e_runtime(repo, typescript_toolchain)
     routes = rt.get_routes()
@@ -1315,7 +1311,9 @@ def test_get_routes_end_to_end_keeps_same_line_calls_in_two_files(tmp_path: Path
 
 
 @pytest.mark.usefixtures("module_git")
-def test_jsx_edit_in_a_jsx_file_shows_up_on_the_next_call(tmp_path: Path, typescript_toolchain) -> None:
+def test_jsx_edit_in_a_jsx_file_shows_up_on_the_next_call(
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
     """A `.jsx` edit, and a root outside the frontend root, are seen on the next call."""
     repo = git_init(tmp_path / "repo")
     write_config(repo, config_toml(E2E_LAYOUT))
@@ -1330,7 +1328,7 @@ _WRONG_PATHS = '{"compilerOptions": {"paths": {"@c/*": ["./wrong/*"]}}}\n'
 _NO_OPTIONS = '{"compilerOptions": {}}\n'
 
 
-def _items_callers(routes: dict) -> list[str]:
+def _items_callers(routes: dict[str, Any]) -> list[str]:
     return sorted(c["file"] for c in routes["frontend_calls"] if c["path"] == "/items" and not c["is_test"])
 
 
@@ -1358,10 +1356,11 @@ def _write_items_caller(repo: Path, specifier: str) -> None:
     ids=["relative-chain", "package"],
 )
 def test_an_edit_to_a_config_the_tsconfig_extends_shows_up_on_the_next_routes_call(
-    tmp_path: Path, typescript_toolchain, holder: str, fixed: str
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain, holder: str, fixed: str
 ) -> None:
     """The helper reports every config it read, so a file reached only through
-    `extends` (a chain, an array, a package in node_modules) is stamped too."""
+    `extends` (a chain, an array, a package in node_modules) is stamped too.
+    """
     repo = _e2e_repo(tmp_path / "repo")
     _write_items_caller(repo, "@c/consts")
     frontend = repo / "frontend"
@@ -1382,10 +1381,14 @@ def test_an_edit_to_a_config_the_tsconfig_extends_shows_up_on_the_next_routes_ca
 
 
 def _counting_runtime(
-    repo: Path, typescript_toolchain, clock: Clock, after_scan: list[Callable[[], object]] | None = None
+    repo: Path,
+    typescript_toolchain: ts_bridge.Toolchain,
+    clock: Clock,
+    after_scan: list[Callable[[], object]] | None = None,
 ) -> tuple[analysis_runtime.AnalysisRuntime, list[int]]:
     """A runtime on the real analyzers that counts scans and, after the next
-    scans, runs the ``after_scan`` steps in order (one per scan)."""
+    scans, runs the ``after_scan`` steps in order (one per scan).
+    """
     real = analysis_runtime.Analyzers.real()
     scans = [0]
     pending = list(after_scan or [])
@@ -1410,10 +1413,11 @@ def _counting_runtime(
 
 @pytest.mark.usefixtures("module_git")
 def test_an_extended_config_inside_the_racy_window_is_confirmed_by_its_content(
-    tmp_path: Path, typescript_toolchain
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """A racy stamp is never remembered as confirmed, so a rewrite that keeps
-    the stamp (same size, same mtime, same inode) is still caught."""
+    the stamp (same size, same mtime, same inode) is still caught.
+    """
     repo = _e2e_repo(tmp_path / "repo")
     write(repo / "frontend" / "tsconfig.json", '{"extends": "./tsconfig.base.json"}\n', 1000)
     base = write(repo / "frontend" / "tsconfig.base.json", _NO_OPTIONS, 5000)
@@ -1441,7 +1445,7 @@ def test_an_extended_config_inside_the_racy_window_is_confirmed_by_its_content(
     ids=["utf-16-le", "utf-16-be", "utf-8"],
 )
 def test_a_tsconfig_with_a_byte_order_mark_is_decoded_by_it(
-    tmp_path: Path, typescript_toolchain, encoding: str, bom: bytes
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain, encoding: str, bom: bytes
 ) -> None:
     repo = _e2e_repo(tmp_path / "repo")
     _write_items_caller(repo, "@c/consts")
@@ -1456,10 +1460,11 @@ def test_a_tsconfig_with_a_byte_order_mark_is_decoded_by_it(
 @pytest.mark.usefixtures("module_git")
 @pytest.mark.parametrize("change", ["edit", "delete"])
 def test_an_extended_config_changed_during_the_scan_is_rescanned(
-    tmp_path: Path, typescript_toolchain, change: str
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain, change: str
 ) -> None:
     """The scan is checked against what the helper read, not against stamps
-    taken after it: a config edited or deleted while it ran is not trusted."""
+    taken after it: a config edited or deleted while it ran is not trusted.
+    """
     repo = _e2e_repo(tmp_path / "repo")
     _write_items_caller(repo, "@c/consts")
     frontend = repo / "frontend"
@@ -1474,10 +1479,11 @@ def test_an_extended_config_changed_during_the_scan_is_rescanned(
 
 @pytest.mark.usefixtures("module_git")
 def test_a_nearer_package_for_an_extended_config_shows_up_on_the_next_routes_call(
-    tmp_path: Path, typescript_toolchain
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """The node_modules lookups of a package-name `extends` are recorded, so a
-    package installed nearer the frontend counts without a lockfile change."""
+    package installed nearer the frontend counts without a lockfile change.
+    """
     repo = _e2e_repo(tmp_path / "repo")
     _write_items_caller(repo, "@c/consts")
     write(repo / "frontend" / "tsconfig.json", '{"extends": "@acme/tsconfig/base.json"}\n', 1000)
@@ -1496,7 +1502,7 @@ def test_a_nearer_package_for_an_extended_config_shows_up_on_the_next_routes_cal
 
 @pytest.mark.usefixtures("module_git")
 def test_an_edit_to_the_frontend_package_json_shows_up_on_the_next_routes_call(
-    tmp_path: Path, typescript_toolchain
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """Its `imports` field is part of module resolution."""
     repo = _e2e_repo(tmp_path / "repo")
@@ -1520,15 +1526,17 @@ def _with_root(toolchain: ts_bridge.Toolchain, root: Path) -> ts_bridge.Toolchai
 
 def test_the_toolchain_probe_never_waits_on_the_runtime_lock(repo: Path, fakes: FakeAnalyzers) -> None:
     """Symbol search probes the toolchain from a worker thread while the calling
-    thread holds the runtime lock and waits for that worker."""
+    thread holds the runtime lock and waits for that worker.
+    """
     rt = make_runtime(repo, fakes)
-    probed: list = []
+    probed: list[ts_bridge.Toolchain] = []
     with rt._lock:
         worker = threading.Thread(target=lambda: probed.append(rt.toolchain()), daemon=True)
         worker.start()
         worker.join(timeout=10)
         assert not worker.is_alive(), "toolchain() waited on the runtime lock"
-    assert probed and probed[0].available
+    assert probed
+    assert probed[0].available
 
 
 _SEARCH_BOTH_SIDES = """
@@ -1545,9 +1553,12 @@ print(json.dumps({"complete": result.complete, "rows": sorted([c.language, c.fil
 
 
 @pytest.mark.usefixtures("module_git")
-def test_symbol_search_on_both_sides_runs_with_the_real_index(tmp_path: Path, typescript_toolchain) -> None:
+def test_symbol_search_on_both_sides_runs_with_the_real_index(
+    tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
+) -> None:
     """End to end with the real index and facts cache; a subprocess with a
-    timeout, so a deadlock fails the test instead of hanging the suite."""
+    timeout, so a deadlock fails the test instead of hanging the suite.
+    """
     repo = _e2e_repo(tmp_path / "repo")
     write(repo / "backend" / "service_backend" / "items.py", "def list_items():\n    return []\n", 1000)
     write(repo / "frontend" / "lib" / "items.ts", "export function list_items() {\n  return [];\n}\n", 1000)
@@ -1576,7 +1587,8 @@ def test_symbol_search_on_both_sides_runs_with_the_real_index(tmp_path: Path, ty
 def test_backend_rebuilds_reanalyze_only_changed_modules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The real backend analyzer keeps its per-module router facts between
     builds; a reset (no previous sources) or another backend config starts with
-    an empty builder, which reads them back from the fact store."""
+    an empty builder, which reads them back from the fact store.
+    """
     from stack_intel import router_bases, router_facts
 
     repo = _e2e_repo(tmp_path / "repo")
@@ -1621,13 +1633,11 @@ def test_backend_rebuilds_reanalyze_only_changed_modules(tmp_path: Path, monkeyp
     )
 
 
-# ── Status right after an edit, frontend causes, helper crashes ──────────
-
-
 def test_status_right_after_an_edit_keeps_the_caches_it_built(repo: Path, fakes: FakeAnalyzers) -> None:
     """Sources modified within the racy window: status keeps the caches it just
     built (not fresh, so the next call checks them again) instead of reporting
-    "not loaded" beside the run's timing."""
+    "not loaded" beside the run's timing.
+    """
     write(repo / "backend" / "service_backend" / "fresh.py", "x = 1\n", 5000)
     clock = Clock(5000 * 1_000_000_000 + 500_000_000)
     rt = make_runtime(repo, fakes, clock=clock)
@@ -1647,10 +1657,12 @@ def test_status_right_after_an_edit_keeps_the_caches_it_built(repo: Path, fakes:
     assert fakes.calls["build_backend_model"] == builds, "status confirms without rebuilding"
 
 
-def test_git_sha_hides_the_console_window_on_windows(repo: Path, fakes: FakeAnalyzers, monkeypatch) -> None:
-    seen: dict = {}
+def test_git_sha_hides_the_console_window_on_windows(
+    repo: Path, fakes: FakeAnalyzers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, object] = {}
 
-    def fake_run(args, **kwargs):
+    def fake_run(args: list[str], **kwargs: object) -> CompletedProcess[str]:
         seen.update(kwargs)
         return subprocess.CompletedProcess(args, 0, stdout="abc123\n", stderr="")
 
@@ -1676,7 +1688,8 @@ def test_an_unusable_toolchain_without_a_problem_names_the_missing_part(repo: Pa
     problem = ts_bridge.incomplete_toolchain_problem(broken)
     assert (problem.code, problem.missing, problem.fix) == ("toolchain_incomplete", None, ts_bridge.RUNTIME_FIX)
     assert problem.message.startswith("toolchain incomplete: JavaScript runtime not resolved")
-    assert "runtime=None" in problem.message and "typescript_dir=" in problem.message
+    assert "runtime=None" in problem.message
+    assert "typescript_dir=" in problem.message
     assert analysis_runtime.toolchain_status(broken, repo, None)["problem"]["code"] == "toolchain_incomplete"
 
 
@@ -1701,7 +1714,7 @@ def test_routes_frontend_problem_names_each_cause(repo: Path) -> None:
     assert explicit.code == "runtime_too_old", "an explicit code on the diagnostic wins"
 
 
-def _helper_crash_diagnostic() -> dict:
+def _helper_crash_diagnostic() -> dict[str, str | None]:
     return {
         "kind": "frontend_unavailable",
         "category": "content_lost",
@@ -1719,7 +1732,8 @@ def test_a_routes_helper_crash_is_remembered_for_status(repo: Path, fakes: FakeA
     rt = make_runtime(repo, fakes)
     rt.get_routes()
     problem = rt.routes_frontend_problem()
-    assert problem is not None and problem.code == "helper_failed"
+    assert problem is not None
+    assert problem.code == "helper_failed"
     assert rt.status().toolchain["state"] == "helper_failed"
     fakes.routes = routes_result()
     write(repo / "frontend" / "lib" / "more.ts", "export {};\n", 4000)
@@ -1730,12 +1744,14 @@ def test_a_routes_helper_crash_is_remembered_for_status(repo: Path, fakes: FakeA
 
 def test_routes_recover_from_a_helper_crash_without_a_file_edit(repo: Path, fakes: FakeAnalyzers) -> None:
     """A crashed routes helper is not a settled answer: the next call reruns the
-    helper on unchanged sources and returns the recovered result."""
+    helper on unchanged sources and returns the recovered result.
+    """
     fakes.routes = routes_result(complete=False, diagnostics=[_helper_crash_diagnostic()])
     rt = make_runtime(repo, fakes)
     assert rt.get_routes()["complete"] is False
     problem = rt.routes_frontend_problem()
-    assert problem is not None and problem.code == "helper_failed"
+    assert problem is not None
+    assert problem.code == "helper_failed"
     fakes.routes = routes_result()
     recovered = rt.get_routes()
     assert recovered["complete"] is True
@@ -1797,12 +1813,13 @@ def test_a_symbol_helper_crash_on_side_both_is_remembered(repo: Path, fakes: Fak
 
 @pytest.mark.os_dependent
 def test_a_relative_typescript_dir_resolves_against_the_repo_root(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """Not against the server's working directory, which an MCP client chooses."""
     repo = make_repo(tmp_path / "repo")
     vendored = repo / "vendor" / "typescript"
     vendored.parent.mkdir(parents=True)
+    assert typescript_toolchain.typescript_dir is not None
     vendored.symlink_to(typescript_toolchain.typescript_dir, target_is_directory=True)
     monkeypatch.setenv(ts_bridge.TS_DIR_ENV, "vendor/typescript")
     monkeypatch.chdir(tmp_path)
@@ -1812,9 +1829,6 @@ def test_a_relative_typescript_dir_resolves_against_the_repo_root(
     assert toolchain.typescript_dir is not None
     assert toolchain.typescript_dir.resolve() == typescript_toolchain.typescript_dir.resolve()
     assert rt.status().toolchain["typescript"]["source"] == "env"
-
-
-# ── Docs report ──────────────────────────────────────────────────────────
 
 
 def doc_repo(root: Path) -> Path:
@@ -1836,15 +1850,16 @@ def doc_fakes() -> FakeAnalyzers:
     return fakes
 
 
-def count_calls(monkeypatch: pytest.MonkeyPatch, module, name: str) -> list[str]:
+def count_calls(monkeypatch: pytest.MonkeyPatch, module: ModuleType, name: str) -> list[str]:
     """Record the ``rel`` argument of every call to ``module.name``
-    (``read_doc_facts(path, rel)`` or ``code_words_from_bytes(rel, data)``)."""
+    (``read_doc_facts(path, rel)`` or ``code_words_from_bytes(rel, data)``).
+    """
     calls: list[str] = []
     real = getattr(module, name)
     position = 1 if name == "read_doc_facts" else 0
 
-    def wrapper(*args, **kwargs):
-        calls.append(args[position])
+    def wrapper(*args: object, **kwargs: object) -> object:
+        calls.append(cast("str", args[position]))
         return real(*args, **kwargs)
 
     monkeypatch.setattr(module, name, wrapper)
@@ -1860,7 +1875,8 @@ def test_get_doc_report_runs_on_the_injected_analyzers(docs: Path) -> None:
     report = rt.get_doc_report().report
     assert set(report.docs) == {"docs/README.md", "docs/a.md"}
     assert report.findings() == []
-    assert report.complete and report.limitations == []
+    assert report.complete
+    assert report.limitations == []
     assert [(r.kind, r.status) for r in report.docs["docs/a.md"].references] == [("path", "ok"), ("route", "ok")]
     assert [s.name for s in report.symbols] == ["app"]
     assert fakes.calls == {
@@ -2005,7 +2021,8 @@ def test_an_invalid_config_names_its_file_and_key(docs: Path) -> None:
         rt.get_doc_report()
     exc = caught.value
     assert (exc.analyzer, exc.step, exc.missing) == ("doc_refs", "read config", None)
-    assert ".stack-intel/config.toml" in exc.message and "bogus" in exc.message
+    assert ".stack-intel/config.toml" in exc.message
+    assert "bogus" in exc.message
 
 
 def test_a_missing_config_names_the_missing_file(docs: Path) -> None:
@@ -2087,7 +2104,8 @@ def test_typescript_facts_problems_stay_out_of_the_check(docs: Path) -> None:
 
 def test_tracked_di_and_symbol_problems_make_the_report_incomplete(docs: Path) -> None:
     """Problems of an untracked file are dropped, DI ones included: CI's
-    checkout has no such file, so they would make the local report differ."""
+    checkout has no such file, so they would make the local report differ.
+    """
     fakes = doc_fakes()
     untracked = "backend/service_backend/generated_pb2.py"
     fakes.di = di_result(
@@ -2112,7 +2130,8 @@ def test_tracked_di_and_symbol_problems_make_the_report_incomplete(docs: Path) -
 def test_problems_not_tied_to_an_untracked_path_are_kept(docs: Path) -> None:
     """Only a problem whose ``file`` is a real untracked or ignored path is
     dropped: `unresolved_app` names a module, not a file, and a lost app hides
-    every route, so it must still make the report incomplete."""
+    every route, so it must still make the report incomplete.
+    """
     fakes = doc_fakes()
     ignored = "backend/service_backend/ignored_pb2.py"
     fakes.repo_files = repo_files_on_disk(docs)
@@ -2138,7 +2157,8 @@ def _gap(kind: str, file: str = "backend/service_backend/main.py") -> Limitation
 
 def test_only_tracked_route_gaps_reach_the_report_and_decide_a_route_mention(docs: Path) -> None:
     """A "route not found" is not a failure only when a limitation can hide a live route: a DI
-    limitation of another kind, or one in an untracked file, says nothing about the route."""
+    limitation of another kind, or one in an untracked file, says nothing about the route.
+    """
     write(docs / "docs" / "a.md", "# A\n\nRemove one with `DELETE /items/{item_id}`.\n")
     untracked = "backend/service_backend/scratch.py"
     write(docs / untracked, "x = 1\n")
@@ -2164,12 +2184,10 @@ def test_the_runtime_keeps_no_frontend_state_between_doc_reports(docs: Path) -> 
     assert not hasattr(rt, "_doc_frontend")
 
 
-# ── Config edits, pin files and git-visible walks ────────────────────────
-
-
 def test_a_config_edit_changes_the_next_answer_without_a_restart(repo: Path, fakes: FakeAnalyzers) -> None:
     """The config is part of every fingerprint by content: an edit rebuilds
-    with the new settings; rewriting the same bytes rebuilds nothing."""
+    with the new settings; rewriting the same bytes rebuilds nothing.
+    """
     rt = make_runtime(repo, fakes)
     rt.get_di()
     rt.get_routes()
@@ -2215,7 +2233,8 @@ def test_a_broken_config_is_reported_by_status_and_refused_by_the_analyzers(repo
     snapshot = rt.status()
     assert snapshot.config["path"] == ".stack-intel/config.toml"
     assert ".stack-intel/config.toml" in snapshot.config["error"]
-    assert snapshot.runtime_compatible is None and snapshot.python_required is None
+    assert snapshot.runtime_compatible is None
+    assert snapshot.python_required is None
     assert snapshot.cache["di"] == {"loaded": False, "fresh": False}, "nothing can be compared without a config"
 
 
@@ -2229,7 +2248,8 @@ def test_the_backend_floor_follows_the_version_file(repo: Path, fakes: FakeAnaly
 
 def test_a_pin_bump_after_start_marks_the_code_stale(tmp_path: Path) -> None:
     """The pin file is never loaded as code: its content at start is the
-    reference, and only a content change (or its appearing) is stale."""
+    reference, and only a content change (or its appearing) is stale.
+    """
     pin = write(tmp_path / ".stack-intel" / "requirements.txt", "stack-intel @ git+https://example.invalid/x@aaa\n")
     missing = tmp_path / "other" / "requirements.txt"
     watch = analysis_runtime.CodeWatch(
@@ -2279,7 +2299,8 @@ def test_the_runtime_watches_the_pin_file(repo: Path, fakes: FakeAnalyzers) -> N
 @pytest.mark.usefixtures("module_git")
 def test_ignored_files_are_never_fingerprinted_or_read(repo: Path, fakes: FakeAnalyzers) -> None:
     """Every walk is limited to the git-visible files, so ignored build output
-    neither reaches the analyzers nor makes a cache stale when it changes."""
+    neither reaches the analyzers nor makes a cache stale when it changes.
+    """
     git_init(repo)
     write(repo / ".gitignore", "/backend/build/\n/frontend/gen/\n")
     write(repo / "backend" / "build" / "service_backend" / "copy.py", "x = 1\n")
@@ -2323,7 +2344,9 @@ def test_a_new_untracked_file_is_visible_on_the_next_call(repo: Path, fakes: Fak
         ),
     ],
 )
-def test_the_page_provider_follows_the_pages_kind(tmp_path: Path, pages: str, expected: tuple) -> None:
+def test_the_page_provider_follows_the_pages_kind(
+    tmp_path: Path, pages: str, expected: tuple[str, list[str], list[str]]
+) -> None:
     write_config(tmp_path, config_toml() + f"[frontend.pages]\n{pages}\n")
     config = load_config(tmp_path)
     toolchain = ts_bridge.find_toolchain(tmp_path)
@@ -2334,9 +2357,6 @@ def test_the_page_provider_follows_the_pages_kind(tmp_path: Path, pages: str, ex
     assert found.available
     assert [page.display for page in found.pages] == displays
     assert [p.kind for p in found.problems] == kinds
-
-
-# ── Partial configs ──────────────────────────────────────────────────────
 
 
 def partial_runtime(tmp_path: Path, config: str, fakes: FakeAnalyzers) -> Any:
@@ -2379,7 +2399,8 @@ def test_each_analysis_names_the_tables_it_lacks(
     assert not_configured(rt.get_routes) == routes
     if jsx is not None:
         assert not_configured(lambda: rt.get_jsx_usage("W", rt.repo_root / "frontend")) == jsx
-    assert "scan_frontend" not in fakes.calls and "build_routes" not in fakes.calls
+    assert "scan_frontend" not in fakes.calls
+    assert "build_routes" not in fakes.calls
     assert "failed" not in rt.last_state.values(), "a missing table is not a failed analysis"
     if di is not None:
         assert "list_repo_files" not in fakes.calls, "the table is checked before git is asked"
@@ -2410,7 +2431,8 @@ def test_symbol_search_covers_the_configured_side(
     else:
         [note] = notes
         assert note.message.startswith(f"no [{missing}] table: ")
-        assert result.complete is True and result.frontend_problem is None
+        assert result.complete is True
+        assert result.frontend_problem is None
 
 
 @pytest.mark.parametrize(
@@ -2481,13 +2503,16 @@ def test_status_completeness_counts_only_the_configured_analyzers(tmp_path: Path
     snapshot = rt.status()
     assert snapshot.complete is True
     assert snapshot.analyzers["route_map"]["state"] == "not_configured"
-    assert snapshot.fastapi != {} and snapshot.library_capture is None
+    assert snapshot.fastapi != {}
+    assert snapshot.library_capture is None
 
 
 def test_status_counts_name_the_missing_table_per_analyzer(tmp_path: Path, fakes: FakeAnalyzers) -> None:
     rt = partial_runtime(tmp_path, BACKEND_ONLY_CONFIG, fakes)
     snapshot = rt.status(load_counts=True)
-    assert snapshot.counts is not None and snapshot.counts["di"] is not None and snapshot.counts["routes"] is None
+    assert snapshot.counts is not None
+    assert snapshot.counts["di"] is not None
+    assert snapshot.counts["routes"] is None
     assert snapshot.counts_errors == {
         "routes": {
             "error": "not_configured",
@@ -2505,9 +2530,11 @@ def test_refresh_rebuilds_only_what_is_configured(tmp_path: Path, fakes: FakeAna
     rt = partial_runtime(tmp_path, BACKEND_ONLY_CONFIG, fakes)
     result = rt.refresh()
     assert (result.dependency_function_count, result.di_route_count, result.routes_summary) == (0, 0, None)
-    assert result.not_configured is not None and result.not_configured.tables == ("frontend",)
+    assert result.not_configured is not None
+    assert result.not_configured.tables == ("frontend",)
     assert result.complete is True
-    assert fakes.calls["build_di"] == 1 and "scan_frontend" not in fakes.calls
+    assert fakes.calls["build_di"] == 1
+    assert "scan_frontend" not in fakes.calls
     assert rt.toolchain_state["probes"] == 0
 
 
@@ -2521,7 +2548,8 @@ def test_refresh_without_a_backend_rebuilds_nothing(
     rt = partial_runtime(tmp_path, config, fakes)
     result = rt.refresh()
     assert (result.dependency_function_count, result.di_route_count, result.routes_summary) == (None, None, None)
-    assert result.not_configured is not None and result.not_configured.tables == tables
+    assert result.not_configured is not None
+    assert result.not_configured.tables == tables
     assert result.complete is None, "nothing was rebuilt, so nothing is known to be complete"
     assert "build_backend_model" not in fakes.calls
 

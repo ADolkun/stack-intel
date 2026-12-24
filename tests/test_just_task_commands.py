@@ -1,6 +1,7 @@
 """just and task commands in docs, end to end: what a command line mentions, the verdict of every
 form on ``polyglot_fixtures.just_task_repo()`` (each ``ok`` and ``missing`` one the real just and
-task agree with: ``tests/command_oracle.py`` runs them), the layouts, fixes and doc-impact."""
+task agree with: ``tests/command_oracle.py`` runs them), the layouts, fixes and doc-impact.
+"""
 
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from stack_intel.doc_refs import DocReport, build_report
 from stack_intel.repo_files import list_repo_files
 
 Row = tuple[str, str, str | None, str]
-ALL_DOCS = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
+ALL_DOCS: dict[str, object] = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
 
 JUST_FORMS: list[tuple[str, list[Row]]] = [
     ("just build", [("just", "build", None, "check")]),
@@ -444,7 +445,9 @@ def test_a_prefix_rule_may_allow_a_namespaced_name(tmp_path: Path, entry: str, e
         ".claude/settings.json": json.dumps({"permissions": {"allow": [entry]}}),
     }
     entry_refs = _report(tmp_path, files).docs.get(".claude/settings.json")
-    found = [] if entry_refs is None else [(r.text, r.status) for r in entry_refs.references if r.kind == "command"]
+    found: list[tuple[str, str]] = (
+        [] if entry_refs is None else [(r.text, r.status) for r in entry_refs.references if r.kind == "command"]
+    )
     assert found == expected
 
 

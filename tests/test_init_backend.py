@@ -1,5 +1,6 @@
 """``[backend]`` detection: a table is written only when the analyzer resolves exactly one app and every other
-non-test ``FastAPI(...)`` call is that app or one it mounts; anything else is left out with its candidates."""
+non-test ``FastAPI(...)`` call is that app or one it mounts; anything else is left out with its candidates.
+"""
 
 from __future__ import annotations
 
@@ -8,8 +9,10 @@ import io
 import json
 import os
 import subprocess
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fixture_repo import hermetic_git
@@ -64,11 +67,11 @@ LOCK_AFTER = "Without one, the analysis does not know which FastAPI version deci
 IMAGE = "FROM python\nWORKDIR /app\nCOPY . .\n"
 
 
-def rows(repo: Path) -> dict[str, Row]:
+def rows(repo: Path) -> dict[str, Row[Any]]:
     return {row.label: row for row in repo_shape.detect(repo, list_repo_files(repo))}
 
 
-def backend(repo: Path) -> Row:
+def backend(repo: Path) -> Row[BackendConfig]:
     return rows(repo)[shape_backend.LABEL]
 
 
@@ -78,13 +81,15 @@ def proven(repo: Path) -> BackendConfig:
     return finding.value
 
 
-def left_out(repo: Path) -> tuple[LeftOut, tuple[str, ...]]:
+def left_out(repo: Path) -> tuple[LeftOut[BackendConfig], tuple[str, ...]]:
     row = backend(repo)
     assert isinstance(row.finding, LeftOut), row.finding
     return row.finding, (*row.lines, *(note.text for note in row.notes))
 
 
-def config(root: str, app: str, package: str | None = None, lock: str | None = None, pvf: str | None = None):
+def config(
+    root: str, app: str, package: str | None = None, lock: str | None = None, pvf: str | None = None
+) -> BackendConfig:
     return BackendConfig(root=root, package=package, app=app, lock=lock, python_version_file=pvf)
 
 
@@ -93,7 +98,7 @@ def commit(repo: Path) -> None:
     subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
 
 
-def doc_check(repo: Path, config_file: Path, capsys: pytest.CaptureFixture[str]) -> list[dict]:
+def doc_check(repo: Path, config_file: Path, capsys: pytest.CaptureFixture[str]) -> list[dict[str, object]]:
     capsys.readouterr()
     cli.main(["doc-check", "--json", "--repo-root", str(repo), "--config", str(config_file)])
     report = json.loads(capsys.readouterr().out)
@@ -115,9 +120,10 @@ def assert_doc_check_agrees(
     backend: BackendConfig | None,
     prefixes: tuple[str, ...] = (),
     readme: str | None = None,
-) -> list[dict]:
+) -> list[dict[str, object]]:
     """With ``readme`` (when given) committed, ``init --yes`` writes a config under which ``doc-check``
-    reports exactly what it reports under the right config, and ``config-check`` passes."""
+    reports exactly what it reports under the right config, and ``config-check`` passes.
+    """
     if readme is not None:
         scratch_repo(repo, {"README.md": readme})
     commit(repo)
@@ -154,7 +160,7 @@ PROVEN = {
 def test_one_app_the_analyzer_resolves_is_proven(
     isolated: Path,
     capsys: pytest.CaptureFixture[str],
-    build,
+    build: Callable[[Path], Path],
     expected: BackendConfig,
     prefixes: tuple[str, ...],
     route: str,
@@ -287,7 +293,7 @@ def test_tests_that_build_their_own_app_leave_the_backend_proven(isolated: Path)
 
 def test_an_examples_directory_with_its_own_app_is_left_out(isolated: Path) -> None:
     repo = package_backend(isolated / "repo", **{"examples/hello.py": SERVED_APP})
-    finding, notes = left_out(repo)
+    finding, _notes = left_out(repo)
     assert len(finding.candidates) == 2
     assert "2 FastAPI apps or import roots fit" in finding.reason
 
@@ -321,9 +327,11 @@ def test_with_yes_two_services_are_printed_as_candidates(isolated: Path, capsys:
 
 
 @pytest.mark.parametrize("build", [readme_only, router_named_app, apps_in_tests], ids=["none", "router", "tests"])
-def test_no_app_outside_tests_is_absent(isolated: Path, build) -> None:
+def test_no_app_outside_tests_is_absent(isolated: Path, build: Callable[[Path], Path]) -> None:
     row = backend(build(isolated / "repo"))
-    assert isinstance(row.finding, Absent) and not row.notes and not row.lines
+    assert isinstance(row.finding, Absent)
+    assert not row.notes
+    assert not row.lines
 
 
 def test_a_backend_on_a_newer_python_is_left_out(isolated: Path) -> None:
@@ -372,7 +380,10 @@ def test_no_route_prefixes_without_docs_or_a_shared_prefix(isolated: Path) -> No
         repo,
         {
             "README.md": "# Shop\n",
-            "main.py": "from fastapi import FastAPI\nfrom routers.items import router\n\napp = FastAPI()\napp.include_router(router)\n",
+            "main.py": (
+                "from fastapi import FastAPI\nfrom routers.items import router\n\napp = FastAPI()\n"
+                "app.include_router(router)\n"
+            ),
         },
     )
     assert shape_backend.PREFIXES_LABEL not in rows(repo)
@@ -763,7 +774,9 @@ def test_a_console_script_is_not_another_app(isolated: Path) -> None:
 
 
 LIBRARY_APP_WITH_ROUTES = {
-    "src/svc/main.py": 'from lib import make_app\n\napp = make_app()\n\n\n@app.get("/orders")\ndef orders():\n    return []\n'
+    "src/svc/main.py": (
+        'from lib import make_app\n\napp = make_app()\n\n\n@app.get("/orders")\ndef orders():\n    return []\n'
+    )
 }
 
 
@@ -799,7 +812,9 @@ def test_a_function_of_the_same_name_in_another_file_is_not_the_one_handed_the_r
             **FAKE_UPSTREAM,
             "fake_upstream/main.py": fake,
             "fake_upstream/changer.py": "def register(app):\n    app.routes.clear()\n",
-            "src/svc/main.py": "from lib import make_app\n\nfrom svc.plugins import register\n\napp = make_app()\nregister(app)\n",
+            "src/svc/main.py": (
+                "from lib import make_app\n\nfrom svc.plugins import register\n\napp = make_app()\nregister(app)\n"
+            ),
             "src/svc/plugins.py": (
                 "def orders():\n    return []\n\n\ndef register(app):\n"
                 '    app.add_api_route("/orders", orders, methods=["GET"])\n'
@@ -841,7 +856,9 @@ SCANNED_COMMANDS = {
     ),
     "k8s": (
         {
-            "deploy/api.yaml": "spec:\n  containers:\n    - name: api\n      args:\n        - uvicorn\n        - svc.main:app\n"
+            "deploy/api.yaml": (
+                "spec:\n  containers:\n    - name: api\n      args:\n        - uvicorn\n        - svc.main:app\n"
+            )
         },
         "deploy/api.yaml:5",
     ),
@@ -857,25 +874,36 @@ SCANNED_COMMANDS = {
     ),
     "render-after-install": (
         {
-            "render.yaml": "services:\n  - type: web\n    startCommand: pip install -r requirements.txt && uvicorn svc.main:app\n"
+            "render.yaml": (
+                "services:\n  - type: web\n    startCommand: pip install -r requirements.txt && uvicorn svc.main:app\n"
+            )
         },
         "render.yaml:3",
     ),
     "fly-after-install": (
         {
-            "fly.toml": '[processes]\napp = "poetry install && poetry run gunicorn -k uvicorn.workers.UvicornWorker svc.main:app"\n'
+            "fly.toml": (
+                '[processes]\napp = "poetry install && poetry run gunicorn -k uvicorn.workers.UvicornWorker '
+                'svc.main:app"\n'
+            )
         },
         "fly.toml:2",
     ),
     "k8s-command-args": (
         {
-            "deploy/api.yaml": 'spec:\n  containers:\n    - name: api\n      command: ["uvicorn"]\n      args: ["svc.main:app", "--port", "80"]\n'
+            "deploy/api.yaml": (
+                'spec:\n  containers:\n    - name: api\n      command: ["uvicorn"]\n'
+                '      args: ["svc.main:app", "--port", "80"]\n'
+            )
         },
         "deploy/api.yaml:4",
     ),
     "k8s-command-args-block": (
         {
-            "deploy/api.yaml": "spec:\n  containers:\n    - name: api\n      command:\n        - uvicorn\n      args:\n        - svc.main:app\n"
+            "deploy/api.yaml": (
+                "spec:\n  containers:\n    - name: api\n      command:\n        - uvicorn\n      args:\n"
+                "        - svc.main:app\n"
+            )
         },
         "deploy/api.yaml:5",
     ),
@@ -1082,7 +1110,9 @@ LONE_PACKAGES = {
         )
     },
     "ansible": {
-        "deploy/site.yml": "- hosts: web\n  tasks:\n    - pip:\n        name:\n          - uvicorn\n          - gunicorn\n"
+        "deploy/site.yml": (
+            "- hosts: web\n  tasks:\n    - pip:\n        name:\n          - uvicorn\n          - gunicorn\n"
+        )
     },
     "pre-commit": {
         ".pre-commit-config.yaml": (
@@ -1122,19 +1152,25 @@ def test_a_server_named_alone_outside_a_command_is_a_package(isolated: Path, fil
 SPLIT_COMMANDS = {
     "systemd-continuation": (
         {
-            "deploy/api.service": "[Service]\nExecStart=/usr/bin/gunicorn \\\n    -k uvicorn.workers.UvicornWorker svc.main:app\n"
+            "deploy/api.service": (
+                "[Service]\nExecStart=/usr/bin/gunicorn \\\n    -k uvicorn.workers.UvicornWorker svc.main:app\n"
+            )
         },
         "deploy/api.service:2",
     ),
     "yaml-literal-continuation": (
         {
-            ".github/workflows/e2e.yml": "jobs:\n  e2e:\n    steps:\n      - run: |\n          gunicorn \\\n            svc.main:app &\n"
+            ".github/workflows/e2e.yml": (
+                "jobs:\n  e2e:\n    steps:\n      - run: |\n          gunicorn \\\n            svc.main:app &\n"
+            )
         },
         ".github/workflows/e2e.yml:5",
     ),
     "python-m-with-args": (
         {
-            "deploy/api.yaml": 'containers:\n  - name: api\n    command: ["python", "-m", "uvicorn"]\n    args: ["svc.main:app"]\n'
+            "deploy/api.yaml": (
+                'containers:\n  - name: api\n    command: ["python", "-m", "uvicorn"]\n    args: ["svc.main:app"]\n'
+            )
         },
         "deploy/api.yaml:3",
     ),
@@ -1144,7 +1180,9 @@ SPLIT_COMMANDS = {
     ),
     "pm2": (
         {
-            "ecosystem.config.json": '{"apps": [{"name": "api", "script": "uvicorn", "args": "svc.main:app --port 80"}]}\n'
+            "ecosystem.config.json": (
+                '{"apps": [{"name": "api", "script": "uvicorn", "args": "svc.main:app --port 80"}]}\n'
+            )
         },
         "ecosystem.config.json:1",
     ),
@@ -1162,7 +1200,8 @@ def test_a_server_command_split_across_lines_or_keys_leaves_another_app_out(
 
 def task_runner_repo(root: Path, package_dir: str) -> Path:
     """A backend whose only run reference is a poe task in its ``pyproject.toml``, which a root ``package.json``
-    script calls."""
+    script calls.
+    """
     return scratch_repo(
         root,
         {
@@ -1410,7 +1449,8 @@ RUNTIME = (
 
 def venv_image(root: Path, dockerfile: str, **extra: str) -> Path:
     """A ``src/pkg`` project whose image installs it into a venv in one stage and copies only that venv into
-    the stage that runs it, from a ``WORKDIR`` that holds no source."""
+    the stage that runs it, from a ``WORKDIR`` that holds no source.
+    """
     return scratch_repo(
         root,
         {
@@ -1424,7 +1464,7 @@ def venv_image(root: Path, dockerfile: str, **extra: str) -> Path:
     )
 
 
-VENV_IMAGES = {
+VENV_IMAGES: dict[str, tuple[str, dict[str, str]]] = {
     "uv-sync": (BUILDER + RUNTIME, {}),
     "project-environment": (
         BUILDER.replace("WORKDIR /app\n", "WORKDIR /app\nENV UV_PROJECT_ENVIRONMENT=/opt/venv\n")
@@ -1588,7 +1628,7 @@ COMPOSE_API = "services:\n  api:\n    build: .\n    command: uvicorn pkg.main:ap
 UNREAD = "a RUN, ENV or ARG of the image installs or configures in a way init cannot read"
 PIP_BUILDER = "FROM python:3.14-slim AS builder\nRUN python -m venv /app/.venv\nWORKDIR /app\nCOPY . .\n"
 PIP_PATH = 'ENV PATH="/app/.venv/bin:$PATH"\n'
-MORE_VENV_LEFT_OUT = {
+MORE_VENV_LEFT_OUT: dict[str, tuple[str, dict[str, str], str]] = {
     "another-directory-in-src": (
         BUILDER.replace("COPY . .\n", "COPY legacy/ ./src/\n") + RUNTIME,
         {},
@@ -1609,7 +1649,9 @@ MORE_VENV_LEFT_OUT = {
             "compose.yaml": COMPOSE_API.replace(
                 "    build: .\n", "    build: .\n    extends:\n      file: base.yaml\n      service: api\n"
             ),
-            "base.yaml": "services:\n  api:\n    volumes: ['./legacy:/app']\n    environment:\n      PYTHONPATH: /app\n",
+            "base.yaml": (
+                "services:\n  api:\n    volumes: ['./legacy:/app']\n    environment:\n      PYTHONPATH: /app\n"
+            ),
         },
         "the compose service api may be merged with settings from another file",
     ),
@@ -1726,7 +1768,7 @@ def test_a_submodule_that_is_not_checked_out_beside_the_venv(isolated: Path, cop
 GLOB_IMAGE = (
     'FROM python\nWORKDIR /app\nCOPY pyproject.toml uv.lock* ./\nCOPY app ./app\nCMD ["uvicorn", "app.main:app"]\n'
 )
-GLOB_IMAGES = {
+GLOB_IMAGES: dict[str, tuple[dict[str, str], str | None]] = {
     "lock": ({"uv.lock": FASTAPI_LOCK}, "uv.lock"),
     "no-lock": ({}, None),
     "two-requirements-files": (
@@ -1765,7 +1807,10 @@ LEFT_OUT_IMAGES = {
     ),
     "symbolic-link-source": (
         {"Dockerfile": GLOB_IMAGE.replace("COPY app ./app", "COPY app ./app\nCOPY conf ./")},
-        "conf is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY copies what it points to",
+        (
+            "conf is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY "
+            "copies what it points to"
+        ),
     ),
 }
 

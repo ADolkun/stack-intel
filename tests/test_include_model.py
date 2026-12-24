@@ -54,7 +54,8 @@ def test_read_takes_the_version_from_the_backend_lock(tmp_path: Path) -> None:
 def test_a_missing_lock_gives_the_unknown_model_naming_the_lock(tmp_path: Path) -> None:
     model = include_model.read(tmp_path, LOCK)
     assert (model.kind, model.fastapi_version, model.source) == ("unknown", None, "backend/uv.lock")
-    assert model.reason is not None and model.reason.startswith("backend/uv.lock: could not read lockfile")
+    assert model.reason is not None
+    assert model.reason.startswith("backend/uv.lock: could not read lockfile")
     assert str(tmp_path) not in model.reason
 
 
@@ -75,7 +76,8 @@ def test_a_lock_with_two_fastapi_versions_gives_the_unknown_model(tmp_path: Path
 def test_a_malformed_lock_gives_the_unknown_model(tmp_path: Path) -> None:
     model = include_model.read(_lock(tmp_path, "[[package]\n"), LOCK)
     assert model.kind == "unknown"
-    assert model.reason is not None and "TOMLDecodeError" in model.reason
+    assert model.reason is not None
+    assert "TOMLDecodeError" in model.reason
 
 
 def test_describe_names_the_version_and_what_the_model_does() -> None:
@@ -87,7 +89,8 @@ def test_describe_names_the_version_and_what_the_model_does() -> None:
     assert include_model.describe(copy) == (
         "FastAPI 0.135.2 (backend/uv.lock): include_router copies a router's routes when it runs"
     )
-    assert "0.143.0" in include_model.describe(live) and "routes added later" in include_model.describe(live)
+    assert "0.143.0" in include_model.describe(live)
+    assert "routes added later" in include_model.describe(live)
     assert include_model.describe(unknown).startswith("FastAPI version unknown (backend/uv.lock): backend/uv.lock:")
 
 

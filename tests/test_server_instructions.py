@@ -1,10 +1,12 @@
 """The MCP server instructions: they come from the capability registry, name
-every tool in their first 512 characters, and reach the client."""
+every tool in their first 512 characters, and reach the client.
+"""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+from collections.abc import Generator
 from pathlib import Path
 
 import pytest
@@ -27,7 +29,7 @@ WITH_CLIENT = parse_config(
 
 
 @pytest.fixture
-def restore_instructions():
+def restore_instructions() -> Generator[None]:
     saved = mcp_server.mcp.instructions
     yield
     assert saved is not None
@@ -97,7 +99,9 @@ def test_the_route_tools_are_served_only_with_a_client(
     for config in (BACKEND_AND_FRONTEND, WITH_CLIENT):
         assert mcp_server.run(args, cli.Context(tmp_path, config)) == 0
     without, with_client = served
-    assert "route_match" not in without and "route_unmatched" not in without and "`di_deps`" in without
+    assert "route_match" not in without
+    assert "route_unmatched" not in without
+    assert "`di_deps`" in without
     assert "- Frontend call to handler, orphan routes: `route_match`, `route_unmatched`." in with_client
 
 

@@ -163,7 +163,8 @@ def _gaps(model: BackendModel, di: DiResult) -> Gaps:
 
 def static_gaps(repo_root: Path, backend: BackendConfig, library: LibraryView | None = None) -> Gaps:
     """The fillable gaps of the backend, found without importing anything. ``library``
-    is a capture to apply first: what is still a gap with it applied."""
+    is a capture to apply first: what is still a gap with it applied.
+    """
     return _gaps(*_analyze(repo_root, backend, library))
 
 
@@ -211,7 +212,8 @@ def stale_reasons(
     The file is applied as the analysis applies it, so whatever the analysis reports as
     stale is stale here. A gap the file has no entry for is stale unless the file records
     it as unfilled, and so is an unfilled record that matches no gap. With ``keep_routes``,
-    a fresh file leaves the model's route rows in the fact store (`_keep_route_rows`)."""
+    a fresh file leaves the model's route rows in the fact store (`_keep_route_rows`).
+    """
     from stack_intel import analysis_runtime
 
     visible: AbstractSet[str] | None = None
@@ -256,7 +258,8 @@ def _keep_route_rows(
     """Store the rows the docs check reads from DI under the digest of the inputs, as the
     docs check stores them (``analysis_runtime._doc_di``), so the next ``doc-check`` or
     ``doc-impact`` finds them instead of building the model again. Not while a stamp is
-    racy, and only when the inputs are the same after the build as before it."""
+    racy, and only when the inputs are the same after the build as before it.
+    """
     from stack_intel import analysis_runtime, fact_store
 
     rows, storable = analysis_runtime.doc_di_rows(repo_root, di)
@@ -278,7 +281,9 @@ def _request(backend: BackendConfig, gaps: Gaps) -> dict[str, Any]:
 
 @dataclass
 class _Recorded:
-    """What the oracle recorded over one or more runs, and for each gap that is not filled a note and an ``unfilled`` record."""
+    """What the oracle recorded over one or more runs, and for each gap that is not filled a note and an ``unfilled``
+    record.
+    """
 
     includes: list[Any] = field(default_factory=list)
     dependencies: list[Any] = field(default_factory=list)
@@ -319,7 +324,8 @@ class _Recorded:
 
     def move_unapplied(self, left: Gaps) -> bool:
         """Moves each recorded entry that is still among ``left``, the gaps remaining with the record applied,
-        to the unfilled ones: the analysis does not apply it. Whether any moved."""
+        to the unfilled ones: the analysis does not apply it. Whether any moved.
+        """
         keys = _gap_identities(left)
         moved = [entry for entry in (*self.includes, *self.dependencies) if _entry_identity(entry) in keys]
         for entry in moved:
@@ -382,7 +388,8 @@ def check_versions(capture: LibraryCapture, repo_root: Path, backend: BackendCon
 
 def _settle(repo_root: Path, backend: BackendConfig, capture_config: CaptureConfig, recorded: _Recorded) -> Gaps:
     """The gaps left with ``recorded`` applied, after moving to the unfilled ones every entry the analysis
-    does not apply. Moving one can hide a dependency behind it, so the gaps are read again until none moves."""
+    does not apply. Moving one can hide a dependency behind it, so the gaps are read again until none moves.
+    """
     while True:
         left = static_gaps(repo_root, backend, LibraryView(capture_config.file, recorded.capture(backend), ()))
         if not recorded.move_unapplied(left):
@@ -392,7 +399,9 @@ def _settle(repo_root: Path, backend: BackendConfig, capture_config: CaptureConf
 def make_capture(
     repo_root: Path, backend: BackendConfig, capture_config: CaptureConfig, python: Path
 ) -> tuple[LibraryCapture, list[str]]:
-    """Runs the app under ``python`` and returns the capture of the gaps found statically, with notes on the unfilled ones."""
+    """Runs the app under ``python`` and returns the capture of the gaps found statically, with notes on the unfilled
+    ones.
+    """
     arguments = [
         "--import-root",
         str(repo_root / backend.root),
@@ -429,7 +438,8 @@ def make_capture(
 def _app_route(row: Mapping[str, Any], method: str) -> library_capture.AppRoute:
     """A route of the oracle's dump as the table records it: located in the repository when the oracle
     found its ``def`` there (a module the import read, so git lists it, or the capture is refused),
-    and attributed to installed code when the oracle could."""
+    and attributed to installed code when the oracle could.
+    """
     file, line, library = row.get("file"), row.get("line"), row.get("library")
     inside = library is None and isinstance(file, str) and isinstance(line, int)
     handler = str(row["handler_id"])
@@ -491,7 +501,8 @@ def capture_app_routes(
 ) -> LibraryCapture:
     """Runs the app under ``python`` and returns a capture file holding its route table (``app_routes``),
     whose digest reads the work tree, or ``index`` when given: then everything the import read must be
-    staged as it is in the work tree."""
+    staged as it is in the work tree.
+    """
     from stack_intel.repo_files import RepoFilesError, list_repo_files
 
     def work_tree(recorded: app_routes.Recorded) -> tuple[RepoFiles, app_routes.Inputs]:
@@ -608,7 +619,8 @@ def _lock_id(repo_root: Path, lock: str) -> dict[str, str]:
 def check_locked(installed: Mapping[str, str], locks: app_routes.LockInputs, lock: str) -> None:
     """Raises ``CaptureError`` when a distribution of ``installed`` (by normalized name, with its version)
     is not locked, or not at that version. The workspace's own projects are exempt: their code is
-    digested from the repository, so a version bump that was locked and not synced changes nothing."""
+    digested from the repository, so a version bump that was locked and not synced changes nothing.
+    """
     directory = PurePosixPath(lock).parent
     member = set(locks.members)
     if unlocked := sorted(name for name in installed if name not in locks.versions):
@@ -640,7 +652,8 @@ def _bytes(repo_root: Path, rel: str) -> bytes:
 
 def compare(path: Path, capture: LibraryCapture, root: Path) -> list[str]:
     """What differs between the file at ``path``, in the repository ``root``,
-    and ``capture``; empty when they are equal."""
+    and ``capture``; empty when they are equal.
+    """
     expected = library_capture.dumps(capture)
     try:
         committed = read_regular_text(path, root)
@@ -665,7 +678,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help=(
             "write the file only when a static check, which does not start the app, finds it stale "
-            "(it cannot see what a library call depends on beyond its own text, such as an argument from another module; --check can)"
+            "(it cannot see what a library call depends on beyond its own text, such as an argument from "
+            "another module; --check can)"
         ),
     )
     parser.add_argument("--python", type=Path, help="a Python with the app's dependencies (default: the config's)")
@@ -725,7 +739,8 @@ def run(args: argparse.Namespace, context: Context) -> int:
 def installed_stale(reads: app_routes.ImportReads, tree: app_routes.Snapshot) -> str | None:
     """The name of a repository project whose installed metadata the import read and whose entry points
     differ from the static ``[project]`` tables it declares: a leftover ``.egg-info`` could otherwise
-    put routes in the table that a fresh install lacks."""
+    put routes in the table that a fresh install lacks.
+    """
     for project, copies in reads.installed.items():
         source = app_routes.entry_point_source(project, tree)
         if source is not None and source.declared is not None and any(c != source.declared for c in copies):
@@ -737,7 +752,8 @@ def named_files(
     backend: BackendConfig, index: app_routes.Index, visible: AbstractSet[str], read: Iterable[str]
 ) -> list[str]:
     """The module files the index's digest reads by name, and those in a submodule, whose files the index
-    does not list. An untracked one elsewhere does not count: the import found it only if it read it."""
+    does not list. An untracked one elsewhere does not count: the import found it only if it read it.
+    """
     read = tuple(read)
     staged = app_routes.named_paths(backend, index.files, read)
     in_submodules = [rel for rel in app_routes.named_paths(backend, visible, read) if index.submodule_of(rel)]
@@ -753,7 +769,8 @@ def unstaged(
 ) -> list[str]:
     """Which of ``rels``, and of the directories ``listed`` records, the work tree holds otherwise than
     the index: an unstaged edit or deletion, a file git does not track, or other names in a directory.
-    Of ``named``, read by name only, just one that is there on one side alone counts."""
+    Of ``named``, read by name only, just one that is there on one side alone counts.
+    """
     found: list[str] = []
 
     def untracked(rel: str) -> str:
@@ -803,11 +820,13 @@ def check_app_routes(
     one only on some machines), so the lock's fields (``inputs``, ``input_distributions`` and the lock's
     ``input_parts``) are taken from the committed table and everything else is compared byte for byte.
     The committed ``inputs`` must then be the digest of the work tree over what the committed table
-    records, as the analysis computes it."""
+    records, as the analysis computes it.
+    """
     path = repo_root / capture_config.file
     committed = app_routes.read_capture(repo_root, capture_config)
     if isinstance(committed, app_routes.NoTable) or "app_routes" not in made:
         return compare(path, made, repo_root), None
+    assert "app_routes" in committed
     old, new = committed["app_routes"], made["app_routes"]
     table = new.copy()
     table["inputs"] = old["inputs"]
@@ -840,7 +859,8 @@ def check_app_routes(
 def _counted_note(old: library_capture.AppRoutes, new: library_capture.AppRoutes, locks: app_routes.LockInputs) -> str:
     """What ``--check`` says when the import here reads other distributions than the committed table
     counts, each added one with the versions the lock holds (the installed one among them, as the capture
-    checked)."""
+    checked).
+    """
     was, is_ = set(old.get("input_distributions", ())), set(new.get("input_distributions", ()))
     clauses = []
     if added := sorted(is_ - was):
@@ -864,7 +884,8 @@ def _run_app_routes(
 ) -> int:
     """``--if-stale`` decides against the index, the commit being made: a table that matches it is up to
     date whatever else the work tree holds, and a stale one is captured again only from inputs the index
-    holds as they are. ``--check`` and a plain capture read the work tree."""
+    holds as they are. ``--check`` and a plain capture read the work tree.
+    """
     from stack_intel.repo_files import RepoFilesError, list_repo_files
 
     path = repo_root / capture_config.file
@@ -892,6 +913,7 @@ def _run_app_routes(
         capture = capture_app_routes(repo_root, backend, capture_config, python, index if args.if_stale else None)
         different, note = check_app_routes(repo_root, backend, capture_config, capture) if args.check else ([], None)
         if index is not None and not args.if_stale:
+            assert "app_routes" in capture
             recorded = app_routes.Recorded.of(capture["app_routes"])
             read = [*_digested(backend, config_file), *recorded.files, *recorded.project_files]
             warn = unstaged(index, files, read, recorded)

@@ -151,8 +151,10 @@ def test_a_registry_survives_rendering_and_parsing() -> None:
         ),
         (
             "registries = []\n",
-            "the config configures nothing: add at least one of [backend], [frontend], [docs], [agents] "
-            "or [[registries]]",
+            (
+                "the config configures nothing: add at least one of [backend], [frontend], [docs], [agents] "
+                "or [[registries]]"
+            ),
         ),
         (
             'registries = [{ name = "p", constructor = "C", key = "k", extra = 1 }]\n',

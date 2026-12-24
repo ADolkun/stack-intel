@@ -119,7 +119,8 @@ def go_file_from_bytes(rel: str, data: bytes) -> GoFile | Unreadable:
 class GoContext:
     """What go selects from a working directory: ``module``, the directory of
     the nearest ``go.mod`` (None in a workspace outside every module), and
-    ``work``, the ``go.work`` in effect with its modules' directories."""
+    ``work``, the ``go.work`` in effect with its modules' directories.
+    """
 
     module: str | None
     work: str | None
@@ -132,7 +133,8 @@ class GoContext:
 class GoProject:
     """A repository's tracked ``go.mod`` and ``go.work`` files, read through
     ``read``. A method returns a reason string where go's answer depends on
-    something this reading cannot settle."""
+    something this reading cannot settle.
+    """
 
     def __init__(self, tracked: Collection[str], read: GoReader) -> None:
         self._read = read
@@ -178,7 +180,8 @@ class GoProject:
 
     def tools(self, context: GoContext) -> dict[str, str] | str:
         """The names ``go tool`` runs from the selected modules' ``tool``
-        directives (the full package path, and its last element), name → go.mod."""
+        directives (the full package path, and its last element), name → go.mod.
+        """
         out: dict[str, str] = {}
         modules = context.uses if context.work is not None else (context.module,)
         for module in modules:

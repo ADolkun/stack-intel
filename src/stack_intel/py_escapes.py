@@ -17,7 +17,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from stack_intel.ast_nodes import FunctionNode, body_nodes
 
@@ -124,9 +124,13 @@ def collect_escapes(tree: ast.Module) -> Escapes:
     return Escapes(at_import, frozenset(anytime), tuple(dict.fromkeys(refs)))
 
 
-# ── What a name may be bound to ──────────────────────────────────────────
-
-_OTHER: tuple = ("other",)
+_Binding = (
+    tuple[Literal["def", "class", "other"]]
+    | tuple[Literal["import"], str]
+    | tuple[Literal["from"], str | None, str]
+    | tuple[Literal["value"], ast.expr]
+)
+_OTHER: _Binding = ("other",)
 
 
 @dataclass(frozen=True)
@@ -136,14 +140,15 @@ class Names:
     ``("value", expr)`` for ``name = expr``, or ``("other",)``. Deciding from
     every binding in every scope over-approximates which object a use is, so a
     name confirmed to be a builtin, a function, or FastAPI's is one in every
-    scope."""
+    scope.
+    """
 
-    bindings: Mapping[str, tuple[tuple, ...]]
+    bindings: Mapping[str, tuple[_Binding, ...]]
     star: bool  # a star import may bind any name
 
     @staticmethod
     def of(tree: ast.AST, parents: dict[int, ast.AST]) -> Names:
-        found: dict[str, list[tuple]] = {}
+        found: dict[str, list[_Binding]] = {}
         star = False
         for node in ast.walk(tree):
             star |= isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names)
@@ -155,12 +160,12 @@ class Names:
         """Whether ``name`` can only be the builtin of that name."""
         return not self.star and name not in self.bindings
 
-    def only(self, name: str, test: Callable[[tuple], bool]) -> bool:
+    def only(self, name: str, test: Callable[[_Binding], bool]) -> bool:
         bindings = self.bindings.get(name)
         return bool(bindings) and all(test(b) for b in bindings)
 
 
-def _bindings(node: ast.AST, parents: dict[int, ast.AST]) -> list[tuple[str, tuple]]:
+def _bindings(node: ast.AST, parents: dict[int, ast.AST]) -> list[tuple[str, _Binding]]:
     """``(name, binding)`` for each name ``node`` binds."""
     rule = _BINDING_RULES.get(type(node))
     if rule is not None:
@@ -170,43 +175,45 @@ def _bindings(node: ast.AST, parents: dict[int, ast.AST]) -> list[tuple[str, tup
     return []
 
 
-def _def_binding(node: ast.FunctionDef | ast.AsyncFunctionDef, _parents: dict[int, ast.AST]) -> list[tuple[str, tuple]]:
+def _def_binding(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, _parents: dict[int, ast.AST]
+) -> list[tuple[str, _Binding]]:
     return [(node.name, ("def",))]
 
 
-def _class_binding(node: ast.ClassDef, _parents: dict[int, ast.AST]) -> list[tuple[str, tuple]]:
+def _class_binding(node: ast.ClassDef, _parents: dict[int, ast.AST]) -> list[tuple[str, _Binding]]:
     return [(node.name, ("class",))]
 
 
-def _name_binding(node: ast.Name, parents: dict[int, ast.AST]) -> list[tuple[str, tuple]]:
+def _name_binding(node: ast.Name, parents: dict[int, ast.AST]) -> list[tuple[str, _Binding]]:
     if not isinstance(node.ctx, (ast.Store, ast.Del)):
         return []
     return [(node.id, _assigned(node, parents.get(id(node))))]
 
 
-def _import_binding(node: ast.Import, _parents: dict[int, ast.AST]) -> list[tuple[str, tuple]]:
+def _import_binding(node: ast.Import, _parents: dict[int, ast.AST]) -> list[tuple[str, _Binding]]:
     """``import a.b as c`` binds ``c`` to ``a.b``; ``import a.b`` binds ``a`` to ``a``."""
-    out: list[tuple[str, tuple]] = []
+    out: list[tuple[str, _Binding]] = []
     for alias in node.names:
         bound = alias.asname or alias.name.split(".")[0]
         out.append((bound, ("import", alias.name if alias.asname else bound)))
     return out
 
 
-def _from_binding(node: ast.ImportFrom, _parents: dict[int, ast.AST]) -> list[tuple[str, tuple]]:
+def _from_binding(node: ast.ImportFrom, _parents: dict[int, ast.AST]) -> list[tuple[str, _Binding]]:
     module = node.module if not node.level else None
     return [(a.asname or a.name, ("from", module, a.name)) for a in node.names if a.name != "*"]
 
 
 def _other_binding(
     node: ast.arg | ast.ExceptHandler | ast.MatchAs | ast.MatchStar | ast.MatchMapping, _parents: dict[int, ast.AST]
-) -> list[tuple[str, tuple]]:
+) -> list[tuple[str, _Binding]]:
     """Parameters, ``except ... as e``, and ``match`` capture names."""
     name = node.arg if isinstance(node, ast.arg) else node.rest if isinstance(node, ast.MatchMapping) else node.name
     return [(name, _OTHER)] if isinstance(name, str) else []
 
 
-_BINDING_RULES: dict[type, Callable[[Any, dict[int, ast.AST]], list[tuple[str, tuple]]]] = {
+_BINDING_RULES: dict[type, Callable[[Any, dict[int, ast.AST]], list[tuple[str, _Binding]]]] = {
     ast.FunctionDef: _def_binding,
     ast.AsyncFunctionDef: _def_binding,
     ast.ClassDef: _class_binding,
@@ -221,7 +228,7 @@ _BINDING_RULES: dict[type, Callable[[Any, dict[int, ast.AST]], list[tuple[str, t
 }
 
 
-def _assigned(target: ast.Name, parent: ast.AST | None) -> tuple:
+def _assigned(target: ast.Name, parent: ast.AST | None) -> _Binding:
     if isinstance(parent, ast.Assign) and parent.targets == [target]:
         return ("value", parent.value)
     if isinstance(parent, ast.AnnAssign) and parent.target is target and parent.value is not None:
@@ -258,7 +265,8 @@ def _router_name(name: str, names: Names) -> bool:
 
 def is_fastapi_call(call: ast.Call, names: Names) -> bool:
     """A route, include, router or app call confirmed to be FastAPI's: the class
-    by import, or a method on a name bound only to a new router or app."""
+    by import, or a method on a name bound only to a new router or app.
+    """
     func = call.func
     if fastapi_class(func, names):
         return True
@@ -270,12 +278,10 @@ def is_fastapi_call(call: ast.Call, names: Names) -> bool:
     )
 
 
-# ── Uses ─────────────────────────────────────────────────────────────────
-
-
 def _module_name_uses(tree: ast.Module) -> Iterator[tuple[ast.Name, bool]]:
     """``(name load, inside a function body)`` for each use of a module-level
-    name: a name a function binds locally is not one."""
+    name: a name a function binds locally is not one.
+    """
     todo: list[tuple[ast.AST, frozenset[str], bool]] = [(tree, frozenset(), False)]
     while todo:
         node, shadowed, deferred = todo.pop()
@@ -291,7 +297,8 @@ def _function_parts(
     node: FunctionNode, shadowed: frozenset[str], deferred: bool
 ) -> list[tuple[ast.AST, frozenset[str], bool]]:
     """Decorators and defaults run where the ``def`` is; the body later, with
-    the function's own names hiding the module's."""
+    the function's own names hiding the module's.
+    """
     args = node.args
     local = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
     local.update(a.arg for a in (args.vararg, args.kwarg) if a is not None)
@@ -311,7 +318,8 @@ def _function_parts(
 
 def _binds(node: ast.AST, local: set[str]) -> bool:
     """Add the names ``node`` binds in the function's scope to ``local``; False
-    when its children are in a scope of their own."""
+    when its children are in a scope of their own.
+    """
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         local.add(node.name)  # a nested scope's own names are not this function's
         return False
@@ -349,7 +357,8 @@ def reads_only(node: ast.AST, parents: dict[int, ast.AST]) -> bool:
     """Whether the value ``node`` evaluates to is only read where it is used,
     judged within the tree ``parents`` maps: followed up through attribute
     loads, element loads, ``or``/``and`` and calls whose result shares its
-    elements."""
+    elements.
+    """
     cached = _CONTEXTS.get(id(parents))
     if cached is None or cached[0] is not parents:
         root = node
@@ -373,7 +382,8 @@ def _reads_only(node: ast.AST, ctx: _Context) -> bool:
 
 def _use(node: ast.AST, parent: ast.AST | None, ctx: _Context) -> bool | ast.AST:
     """True when ``parent`` only reads ``node``, False when it may change it or
-    hand it on, or the node whose use decides it."""
+    hand it on, or the node whose use decides it.
+    """
     if parent is None or isinstance(parent, _READING_PARENTS):
         return True
     rule = _USE_RULES.get(type(parent))
@@ -438,7 +448,7 @@ def _argument_use(node: ast.AST, call: ast.Call, ctx: _Context) -> bool | ast.AS
     return call if func.id in ELEMENT_BUILTINS else False
 
 
-def _is_def(binding: tuple) -> bool:
+def _is_def(binding: _Binding) -> bool:
     return binding[0] == "def"
 
 
@@ -461,7 +471,8 @@ _USE_RULES: dict[type, Callable[[Any, Any, _Context], bool | ast.AST]] = {
 def mutable_value(value: ast.AST | None) -> bool:
     """Whether a binding's value may be a container changed in place: anything
     but a constant, an f-string, a tuple display, a ``tuple(...)`` or
-    ``frozenset(...)`` copy, or another name (followed to its own binding)."""
+    ``frozenset(...)`` copy, or another name (followed to its own binding).
+    """
     if value is None or isinstance(value, (ast.Constant, ast.JoinedStr, ast.Tuple, ast.Name, ast.Attribute)):
         return False
     if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):

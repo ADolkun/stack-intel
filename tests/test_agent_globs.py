@@ -1,5 +1,6 @@
 """Glob matching under the most lenient reading any known reader uses: a
-verdict is ``no_match`` only when no reading matches a file or directory."""
+verdict is ``no_match`` only when no reading matches a file or directory.
+"""
 
 from __future__ import annotations
 
@@ -226,7 +227,8 @@ _PATH_CHARS = "abzABZ_.-/ 0ßSsİiıKkK"
 
 def test_the_automaton_agrees_with_the_regex() -> None:
     """Both read each glob character through the same one-character regexes
-    (``re``'s per-character case folding), so they agree on every pair."""
+    (``re``'s per-character case folding), so they agree on every pair.
+    """
     rng = random.Random(20261119)
     compared = 0
     for _ in range(4000):

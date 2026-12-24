@@ -1,5 +1,6 @@
 """The ``mcp`` and ``hooks`` pieces of ``init``: the MCP server entry, Claude Code's hooks, what they keep, how
-they move on an upgrade, and each written line through ``sh`` with a fake ``uvx``."""
+they move on an upgrade, and each written line through ``sh`` with a fake ``uvx``.
+"""
 
 from __future__ import annotations
 
@@ -33,8 +34,10 @@ GIT_ALIAS = {
     "command": "git",
     "args": [
         "-c",
-        "alias.stack-intel-mcp=!exec uv run --no-project --python 3.14 --with-requirements "
-        ".stack-intel/requirements.txt stack-intel mcp",
+        (
+            "alias.stack-intel-mcp=!exec uv run --no-project --python 3.14 --with-requirements "
+            ".stack-intel/requirements.txt stack-intel mcp"
+        ),
         "stack-intel-mcp",
     ],
 }
@@ -101,9 +104,6 @@ def servers(at: Launcher) -> dict[str, object]:
     return {"mcpServers": {"stack-intel": wiring_json.mcp_entry(at)}}
 
 
-# ── First run ────────────────────────────────────────────────────────────
-
-
 def test_without_the_files_both_are_created_and_the_server_is_to_be_approved(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -112,15 +112,17 @@ def test_without_the_files_both_are_created_and_the_server_is_to_be_approved(
     assert data(repo, ".mcp.json") == servers(L)
     assert read(repo, ".mcp.json").startswith('{\n  "mcpServers": {\n    "stack-intel": {\n      "command": "sh",')
     assert data(repo, SETTINGS) == wiring_json.settings(L)
-    assert not (repo / ".github").exists() and not (repo / ".vscode").exists()
+    assert not (repo / ".github").exists()
+    assert not (repo / ".vscode").exists()
     agents = parse_config(read(repo, CONFIG_REL)).agents
-    assert agents is not None and agents.tools == "mcp"
+    assert agents is not None
+    assert agents.tools == "mcp"
     assert ".mcp.json new, with the stack-intel MCP server" in flat(out)
     assert ".claude/settings.json new, with 4 agent hooks" in flat(out)
     assert (
-        "In Claude Code, approve the stack-intel MCP server when it asks. Until then, claude mcp list shows it as pending."
-        in flat(out)
-    )
+        "In Claude Code, approve the stack-intel MCP server when it asks. Until then, claude mcp list shows "
+        "it as pending."
+    ) in flat(out)
     assert COPILOT_STEP.format(
         uses="runs the agent hooks (release 1.0.115 or later) and starts the stack-intel MCP server"
     ) in flat(out)
@@ -174,7 +176,10 @@ def test_the_copilot_and_vscode_files_get_the_server_only_when_they_exist(
     assert data(repo, ".vscode/mcp.json") == {"servers": {"stack-intel": wiring_json.vscode_entry(L)}}
 
 
-MOVE_STEP = "Copilot CLI ignores .github/mcp.json because .mcp.json is beside it. Move its servers into .mcp.json and delete it."
+MOVE_STEP = (
+    "Copilot CLI ignores .github/mcp.json because .mcp.json is beside it. Move its servers into .mcp.json and "
+    "delete it."
+)
 IGNORED = (
     "Copilot CLI ignores .github/mcp.json, since the repository root has a .mcp.json, which Claude Code and "
     "Copilot CLI both read; init left it as it is."
@@ -201,7 +206,8 @@ def test_a_copilot_file_beside_mcp_json_is_left_with_the_way_to_keep_its_servers
     assert data(repo, ".mcp.json") == {
         "mcpServers": {"root-srv": {"command": "r"}, "stack-intel": wiring_json.mcp_entry(L)}
     }
-    assert MOVE_STEP in flat(out) and IGNORED not in flat(out)
+    assert MOVE_STEP in flat(out)
+    assert IGNORED not in flat(out)
 
 
 def test_a_copilot_file_beside_mcp_json_holding_only_inits_entry_gets_no_move_step(
@@ -211,7 +217,8 @@ def test_a_copilot_file_beside_mcp_json_holding_only_inits_entry_gets_no_move_st
     repo = repo_with(tmp_path, {".mcp.json": "{}\n", ".github/mcp.json": copilot})
     out = set_up_twice(repo, capsys, "--skip", "hooks")
     assert read(repo, ".github/mcp.json") == copilot, "not even its launcher moves"
-    assert IGNORED in flat(out) and MOVE_STEP not in flat(out)
+    assert IGNORED in flat(out)
+    assert MOVE_STEP not in flat(out)
 
 
 @pytest.mark.os_dependent
@@ -229,8 +236,10 @@ def test_mcp_files_linked_either_way_are_one_file_written_once(
     assert (repo / link).is_symlink()
     assert data(repo, target) == {"mcpServers": {"db": {"command": "db-mcp"}, "stack-intel": wiring_json.mcp_entry(L)}}
     assert read(repo, target).count('"stack-intel"') == 1
-    assert "Copilot CLI ignores" not in flat(out) and "add-json" not in flat(out)
-    assert ".mcp.json the stack-intel MCP server" in flat(out) and ".github/mcp.json (" not in flat(out)
+    assert "Copilot CLI ignores" not in flat(out)
+    assert "add-json" not in flat(out)
+    assert ".mcp.json the stack-intel MCP server" in flat(out)
+    assert ".github/mcp.json (" not in flat(out)
 
 
 @pytest.mark.os_dependent
@@ -244,7 +253,8 @@ def test_a_dangling_mcp_json_link_leaves_copilot_reading_the_copilot_file(
     out = capsys.readouterr().out
     assert init(repo, "--skip", "hooks") == 0
     assert "Nothing to write." in capsys.readouterr().out
-    assert (repo / ".mcp.json").is_symlink() and not (repo / "missing.json").exists()
+    assert (repo / ".mcp.json").is_symlink()
+    assert not (repo / "missing.json").exists()
     assert data(repo, ".github/mcp.json") == {
         "mcpServers": {"db": {"command": "db-mcp"}, "stack-intel": wiring_json.mcp_entry(L)}
     }
@@ -267,7 +277,8 @@ def _claude_line(out: str) -> str:
 def _run_claude_line(line: str, cwd: Path, bin_dir: Path) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """``line`` run by sh from ``cwd`` against a ``claude`` that logs each call, fails to remove a server that is
     not there, as Claude Code's does, and prints what it is asked to add; ``uv run --no-project python`` is
-    this interpreter. The result, and the ``claude`` subcommands called."""
+    this interpreter. The result, and the ``claude`` subcommands called.
+    """
     log = bin_dir / "claude.log"
     claude = (
         f'#!/bin/sh\necho "$2" >> "{log}"\n'
@@ -329,7 +340,8 @@ def test_the_line_removes_nothing_when_it_cannot_read_the_entry(
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     ran, calls = _run_claude_line(_claude_line(out), elsewhere, tmp_path / "fake-bin")
-    assert ran.returncode != 0 and "No such file or directory" in ran.stderr
+    assert ran.returncode != 0
+    assert "No such file or directory" in ran.stderr
     assert calls == [], "no remove before the entry is read"
 
 
@@ -345,7 +357,8 @@ KEYED = {
 
 def _with_mcp_servers(text: str) -> tuple[str, dict[str, object]]:
     """The file as its step says to fix it, its servers in an ``mcpServers`` object in place of ``servers``, and
-    those servers."""
+    those servers.
+    """
     data = json.loads(agent_json.strip_jsonc(text))
     servers = data.pop("servers")
     servers = servers if isinstance(servers, dict) else {}
@@ -360,7 +373,8 @@ def test_a_file_keyed_by_servers_is_left_and_its_step_followed_adds_the_server(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str, rel: str, readers: str
 ) -> None:
     """Copilot CLI 1.0.129 finds such a file malformed ("mcpServers: Required"), Claude Code too ("Missing
-    mcpServers"): init adds nothing to it, never stack-intel at its top level nor an mcpServers beside it."""
+    mcpServers"): init adds nothing to it, never stack-intel at its top level nor an mcpServers beside it.
+    """
     repo = repo_with(tmp_path, {rel: text})
     out = set_up_twice(repo, capsys, "--skip", "hooks")
     assert read(repo, rel) == text
@@ -385,7 +399,8 @@ def test_the_entry_an_earlier_init_put_beside_servers_stays_and_the_rename_follo
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Copilot CLI 1.0.129 reads such a file as a bare map and loads stack-intel from it, so it stays; once the key
-    is renamed, it loads only mcpServers, so init moves stack-intel under it."""
+    is renamed, it loads only mcpServers, so init moves stack-intel under it.
+    """
     text = EARLIER.format(entry=json.dumps(wiring_json.mcp_entry(L), indent=2).replace("\n", "\n  "))
     repo = repo_with(tmp_path, {".github/mcp.json": text})
     out = set_up_twice(repo, capsys, "--skip", "hooks")
@@ -450,7 +465,8 @@ def test_a_servers_list_beside_top_level_servers_gets_no_rename_step(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Copilot CLI 1.0.129 loads the top-level servers and skips ``servers``; renamed, ``mcpServers: []`` would make
-    it reject the whole file (Expected object)."""
+    it reject the whole file (Expected object).
+    """
     text = json.dumps(
         {"servers": [], "other": {"command": "other-mcp"}, "stack-intel": wiring_json.mcp_entry(L)}, indent=2
     )
@@ -475,13 +491,16 @@ def test_a_servers_keyed_copilot_file_beside_mcp_json_is_ignored_and_gets_no_ren
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Copilot CLI reads .mcp.json there and lists the same servers before and after a rename of .github/mcp.json's
-    key (1.0.129)."""
+    key (1.0.129).
+    """
     copilot = KEYED["servers"]
     repo = repo_with(tmp_path, {".mcp.json": OTHER_SERVER, ".github/mcp.json": copilot})
     out = set_up_twice(repo, capsys, "--skip", "hooks")
     assert read(repo, ".github/mcp.json") == copilot
-    assert MOVE_STEP in flat(out) and IGNORED not in flat(out)
-    assert "servers key" not in flat(out) and "add-json" not in flat(out)
+    assert MOVE_STEP in flat(out)
+    assert IGNORED not in flat(out)
+    assert "servers key" not in flat(out)
+    assert "add-json" not in flat(out)
     assert data(repo, ".mcp.json") == {
         "mcpServers": {"db": {"command": "db-mcp", "args": ["--port", "5432"]}, "stack-intel": wiring_json.mcp_entry(L)}
     }
@@ -501,7 +520,8 @@ def test_a_bare_map_mcp_json_gets_the_server_in_the_map_and_claude_code_its_ways
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Copilot CLI loads a bare map from .mcp.json and would drop the team's servers beside an added mcpServers;
-    Claude Code loads no server from a bare map."""
+    Claude Code loads no server from a bare map.
+    """
     db = {"db": {"command": "db-mcp"}}
     repo = repo_with(tmp_path, {".mcp.json": json.dumps(db) + "\n"})
     out = set_up_twice(repo, capsys, "--skip", "hooks")
@@ -547,7 +567,8 @@ def test_a_bare_map_mcp_json_with_comments_gets_the_entry_to_paste_at_its_top_le
     out = set_up_twice(repo, capsys, "--skip", "hooks")
     assert read(repo, ".mcp.json") == text
     assert ".mcp.json was not changed: it is not plain JSON" in flat(out)
-    assert "to the top level by hand" in flat(out) and "to mcpServers by hand" not in flat(out)
+    assert "to the top level by hand" in flat(out)
+    assert "to mcpServers by hand" not in flat(out)
     assert "Claude Code loads no server from .mcp.json while its servers are at the top level" in flat(out)
 
 
@@ -573,13 +594,13 @@ def test_an_entry_beside_servers_that_is_not_inits_is_left_and_the_piece_skipped
     out = capsys.readouterr().out
     assert read(repo, ".github/mcp.json") == text
     assert (
-        "Not set up agent hooks, git hooks this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
-        in flat(out)
-    )
+        "Not set up agent hooks, git hooks this repository already runs stack-intel its own way, so init sets "
+        "up nothing that starts it:"
+    ) in flat(out)
     assert (
-        "Left as it is MCP server this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
-        in flat(out)
-    )
+        "Left as it is MCP server this repository already runs stack-intel its own way, so init sets up "
+        "nothing that starts it:"
+    ) in flat(out)
     assert ".github/mcp.json: the MCP server 'stack-intel' runs stack-intel without init's launcher" in flat(out)
 
 
@@ -597,7 +618,8 @@ def test_a_copilot_file_init_cannot_edit_gets_the_claude_step_with_the_entry(
     copilot = '{\n  // ours\n  "mcpServers": {},\n}\n'
     repo = repo_with(tmp_path, {".github/mcp.json": copilot})
     out = set_up_twice(repo, capsys, "--skip", "hooks")
-    assert read(repo, ".github/mcp.json") == copilot and not (repo / ".mcp.json").exists()
+    assert read(repo, ".github/mcp.json") == copilot
+    assert not (repo / ".mcp.json").exists()
     assert "and init could not add stack-intel to .github/mcp.json" in flat(out)
     assert READ_COMMITTED not in flat(out), "the entry is in no file to read, so it is inline"
     assert _claude_entry(out, repo) == wiring_json.mcp_entry(L)
@@ -612,7 +634,8 @@ def test_a_file_with_comments_is_left_alone_and_the_entry_given(
     out = set_up_twice(repo, capsys)
     assert read(repo, ".vscode/mcp.json") == vscode
     assert ".vscode/mcp.json was not changed: it is not plain JSON (" in flat(out)
-    assert 'add "stack-intel": {' in flat(out) and "to servers by hand" in flat(out)
+    assert 'add "stack-intel": {' in flat(out)
+    assert "to servers by hand" in flat(out)
     assert data(repo, ".mcp.json") == servers(L)
 
 
@@ -623,7 +646,8 @@ def test_an_mcp_json_with_comments_is_left_alone_and_the_entry_given(
     repo = repo_with(tmp_path, {".mcp.json": mcp})
     out = set_up_twice(repo, capsys)
     assert read(repo, ".mcp.json") == mcp
-    assert ".mcp.json was not changed: it is not plain JSON (" in flat(out) and "to mcpServers by hand" in flat(out)
+    assert ".mcp.json was not changed: it is not plain JSON (" in flat(out)
+    assert "to mcpServers by hand" in flat(out)
     assert wiring_json.APPROVE.text not in flat(out)
 
 
@@ -641,7 +665,8 @@ def test_an_mcp_json_symlink_that_escapes_skips_the_piece_and_the_rest_is_writte
     assert outside.read_text() == "{}\n"
     assert data(repo, SETTINGS) == wiring_json.settings(L)
     agents = parse_config(read(repo, CONFIG_REL)).agents
-    assert agents is not None and agents.tools == "cli"
+    assert agents is not None
+    assert agents.tools == "cli"
 
 
 def test_a_dry_run_plans_the_launched_pieces_and_writes_nothing(
@@ -665,7 +690,7 @@ def test_an_unknown_piece_names_every_piece(
     assert "unknown piece 'bogus' (pieces: agents, mcp, hooks, git-hooks, ci)" in capsys.readouterr().err
 
 
-# ── What is kept (D11) ───────────────────────────────────────────────────
+# D11: what init keeps
 
 
 def test_the_documented_git_alias_entry_and_its_pin_keep_every_launched_piece_off(
@@ -678,20 +703,21 @@ def test_the_documented_git_alias_entry_and_its_pin_keep_every_launched_piece_of
     assert read(repo, ".mcp.json") == mcp
     assert not (repo / SETTINGS).exists()
     assert (
-        "Not set up agent hooks, git hooks this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
-        in flat(out)
-    )
+        "Not set up agent hooks, git hooks this repository already runs stack-intel its own way, so init sets "
+        "up nothing that starts it:"
+    ) in flat(out)
     assert (
-        "Left as it is MCP server this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
-        in flat(out)
-    )
+        "Left as it is MCP server this repository already runs stack-intel its own way, so init sets up "
+        "nothing that starts it:"
+    ) in flat(out)
 
 
 def test_an_ignored_foreign_server_is_one_persons_and_kept_beside_inits_lines(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Git ignores the file, so no teammate gets it: it is no evidence, and init writes its hooks; the server
-    is kept and no second one is added beside it."""
+    is kept and no second one is added beside it.
+    """
     mcp = '{"mcpServers": {"stack-intel": {"command": "stack-intel", "args": ["mcp"]}}}\n'
     repo = committed_repo(tmp_path / "repo", {**README, ".gitignore": ".mcp.json\n"})
     write(repo / ".mcp.json", mcp)
@@ -720,16 +746,17 @@ def test_a_server_git_sees_that_runs_stack_intel_its_own_way_keeps_every_launche
     assert read(repo, ".mcp.json") == mcp
     assert not (repo / SETTINGS).exists()
     agents = parse_config(read(repo, CONFIG_REL)).agents
-    assert agents is not None and L.text not in agents.launcher
+    assert agents is not None
+    assert L.text not in agents.launcher
     assert ".mcp.json: the MCP server 'docs' runs stack-intel without init's launcher" in flat(out)
     assert (
-        "Not set up agent hooks, git hooks this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
-        in flat(out)
-    )
+        "Not set up agent hooks, git hooks this repository already runs stack-intel its own way, so init sets "
+        "up nothing that starts it:"
+    ) in flat(out)
     assert (
-        "Left as it is MCP server this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
-        in flat(out)
-    )
+        "Left as it is MCP server this repository already runs stack-intel its own way, so init sets up "
+        "nothing that starts it:"
+    ) in flat(out)
 
 
 def test_tracked_venv_hooks_keep_every_launched_piece_off(
@@ -783,11 +810,12 @@ def test_a_hook_in_settings_local_counts_as_there(
     repo = repo_with(tmp_path, {LOCAL: json.dumps(local)})
     out = set_up_twice(repo, capsys)
     written = data(repo, SETTINGS)
-    assert isinstance(written, dict) and set(written["hooks"]) == {"SessionStart", "SubagentStart", "PostToolUse"}
+    assert isinstance(written, dict)
+    assert set(written["hooks"]) == {"SessionStart", "SubagentStart", "PostToolUse"}
     assert (
-        f"The Stop hook is in {LOCAL}, which is yours only, so init did not add it to {SETTINGS} and teammates do not get it."
-        in flat(out)
-    )
+        f"The Stop hook is in {LOCAL}, which is yours only, so init did not add it to {SETTINGS} and "
+        "teammates do not get it."
+    ) in flat(out)
 
 
 def test_hooks_only_in_settings_local_are_not_listed_as_set_up(
@@ -824,7 +852,8 @@ def test_a_dry_run_prints_no_copilot_step_and_a_run_that_writes_does(
     repo = repo_with(tmp_path)
     assert init(repo, "--dry-run") == 0
     dry = capsys.readouterr().out
-    assert "Would write" in dry and "GitHub Copilot CLI" not in dry
+    assert "Would write" in dry
+    assert "GitHub Copilot CLI" not in dry
     assert init(repo) == 0
     assert "It then runs the agent hooks (release 1.0.115 or later)" in flat(capsys.readouterr().out)
 
@@ -834,12 +863,11 @@ def test_skip_mcp_leaves_the_mcp_files_and_tools_alone(
 ) -> None:
     repo = repo_with(tmp_path)
     set_up_twice(repo, capsys, "--skip", "mcp")
-    assert not (repo / ".mcp.json").exists() and (repo / SETTINGS).exists()
+    assert not (repo / ".mcp.json").exists()
+    assert (repo / SETTINGS).exists()
     agents = parse_config(read(repo, CONFIG_REL)).agents
-    assert agents is not None and agents.tools == "cli"
-
-
-# ── Later runs ───────────────────────────────────────────────────────────
+    assert agents is not None
+    assert agents.tools == "cli"
 
 
 def test_a_later_run_moves_inits_entries_and_adds_nothing_deleted(
@@ -887,9 +915,11 @@ def test_a_later_run_without_the_pieces_lists_them_and_adds_them_only_when_asked
         "Not set up MCP server, agent hooks not set up by stack-intel here. To add them, run: "
         "uvx stack-intel@latest init --add mcp,hooks"
     ) in flat(out)
-    assert not (repo / ".mcp.json").exists() and not (repo / SETTINGS).exists()
+    assert not (repo / ".mcp.json").exists()
+    assert not (repo / SETTINGS).exists()
     out = set_up_twice(repo, capsys, "--add", "mcp,hooks")
-    assert data(repo, ".mcp.json") == servers(L) and data(repo, SETTINGS) == wiring_json.settings(L)
+    assert data(repo, ".mcp.json") == servers(L)
+    assert data(repo, SETTINGS) == wiring_json.settings(L)
     assert wiring_json.APPROVE.text in flat(out)
 
 
@@ -905,9 +935,9 @@ def test_a_hand_edited_entry_has_its_launcher_moved_and_keeps_its_shape(
     out = set_up_twice(repo, capsys)
     assert read(repo, ".mcp.json") == text.replace(L.offline, NEW.offline)
     assert (
-        ".mcp.json: server 'stack-intel' was edited, so init updated its stack-intel command and kept the rest as it is."
-        in flat(out)
-    )
+        ".mcp.json: server 'stack-intel' was edited, so init updated its stack-intel command and kept the "
+        "rest as it is."
+    ) in flat(out)
 
 
 @pytest.mark.parametrize(
@@ -951,7 +981,8 @@ def test_an_entry_equal_to_an_earlier_template_but_reformatted_is_replaced(
     assert data(repo, SETTINGS) == wiring_json.settings(L)
     assert ".mcp.json stack-intel command updated" in flat(out)
     assert f"{SETTINGS} stack-intel command updated" in flat(out)
-    assert "server 'stack-intel' updated" not in flat(out) and "the Stop hook updated" not in flat(out)
+    assert "server 'stack-intel' updated" not in flat(out)
+    assert "the Stop hook updated" not in flat(out)
     assert "was edited" not in flat(out)
 
 
@@ -959,7 +990,8 @@ def test_an_edited_entry_whose_command_an_earlier_release_wrote_takes_todays_com
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """rc6's SessionStart hook and server fetched a newer release only when nothing was cached; with only a
-    timeout or an env edited, each would stay on the cached release for good."""
+    timeout or an env edited, each would stay on the cached release for good.
+    """
     rc6 = json.loads((template_snapshots.DIRECTORY / "0.3.0rc6" / template_snapshots.ENTRIES).read_text())
     start = rc6["SessionStart"]
     start["hooks"][0]["timeout"] = 30
@@ -1001,9 +1033,6 @@ def test_the_documented_mcp_entry_is_what_init_writes() -> None:
     assert entries == [servers(L)]
 
 
-# ── Each written line through sh with a fake uvx ─────────────────────────
-
-
 @pytest.fixture
 def fake_uvx(tmp_path: Path) -> Path:
     return fake_uvx_script.install(tmp_path / "bin")
@@ -1017,10 +1046,12 @@ def lines(release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     capsys.readouterr()
     settings = data(repo, SETTINGS)
     mcp = data(repo, ".mcp.json")
-    assert isinstance(settings, dict) and isinstance(mcp, dict)
+    assert isinstance(settings, dict)
+    assert isinstance(mcp, dict)
     found = {event: groups[0]["hooks"][0]["command"] for event, groups in settings["hooks"].items()}
     server = mcp["mcpServers"]["stack-intel"]
-    assert server["command"] == "sh" and server["args"][0] == "-c"
+    assert server["command"] == "sh"
+    assert server["args"][0] == "-c"
     return {**found, "mcp": server["args"][1]}
 
 
@@ -1186,8 +1217,6 @@ def test_without_uv_the_server_does_not_start(lines: dict[str, str], tmp_path: P
     assert sh(lines["mcp"], tmp_path, None).returncode != 0
 
 
-# ── No `${` in any line ──────────────────────────────────────────────────
-
 # Claude Code's expansion of an MCP entry's command and args
 # (https://code.claude.com/docs/en/mcp#environment-variable-expansion-in-mcp-json, and so 2.1.353 does): `${VAR}`
 # is the variable's value, even an empty one, and stays as written when it is unset; `${VAR:-default}` is the
@@ -1352,7 +1381,8 @@ def test_each_line_runs_after_a_clients_expansion(
 ) -> None:
     """With ``UV_OFFLINE`` set to nothing, which both clients read as empty (``${UV_OFFLINE:-}`` left
     ``case  in``), a cache directory whose path holds a space, and junk in every name a line could have used
-    for a variable of its own, which Copilot CLI would put in place of a bare ``$v``."""
+    for a variable of its own, which Copilot CLI would put in place of a bare ``$v``.
+    """
     cache = tmp_path / "user cache"
     fake_uvx_script.cache(tmp_path / "uvx.log", "locked-1.0.1")
     write(cache / "latest-3.14", "1.0.1 locked\n")
@@ -1380,7 +1410,8 @@ for line in sys.stdin:
     result = {}
     if method == "initialize":
         info = {"name": "stand-in", "version": "1.0.1"}
-        result = {"protocolVersion": message["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": info}
+        result = {"protocolVersion": message["params"]["protocolVersion"], "capabilities": {"tools": {}}, \
+"serverInfo": info}
     elif method == "tools/list":
         result = {"tools": []}
     print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
@@ -1421,9 +1452,6 @@ def test_claude_code_connects_to_the_server_init_writes(
     )
     status = listed.stdout.rpartition(" - ")[2].strip()
     assert status == "✔ Connected", listed.stdout[-500:] + listed.stderr
-
-
-# ── Each "run init again" step, followed as printed ─────────────────────
 
 
 def _rerun(out: str, after: str) -> list[str]:

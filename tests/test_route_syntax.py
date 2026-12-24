@@ -129,7 +129,7 @@ new Holds().run({e});
 
 def in_pattern(pattern: str, names: str, value: str) -> str:
     """The binding pattern ``pattern``, which binds ``names``, where it may take what a request is given."""
-    a, b = names.split()[0], names.split()[-1]
+    a, b = names.split(maxsplit=1)[0], names.rsplit(maxsplit=1)[-1]
     use = (
         f"fetch({a}, {{ method: {b} }}); apiFetch({a}, {{ ...{b} }}); send({{ url: {a}, ...{b} }}); "
         f"client.getJson({a}, {b}); help({a}, {b}); {a}.method = {b};"
@@ -322,7 +322,9 @@ EXPRESSIONS = {
     "object-empty": "{}",
     "object-shorthand": "{ v, o }",
     "object-spread": "{ ...o, ...(o ? { x: v } : {}) }",
-    "object-accessors": '{ get url() { return v; }, set url(next) { this.u = next; }, get ["computed"]() { return 1; } }',
+    "object-accessors": (
+        '{ get url() { return v; }, set url(next) { this.u = next; }, get ["computed"]() { return 1; } }'
+    ),
     "object-methods": '{ url() { return v; }, async a() {}, *g() {}, async *h() {}, [key]() {}, "quoted"() {} }',
     "object-proto": "{ __proto__: o, constructor: f }",
     "json-call": "JSON.stringify(o)",
@@ -471,7 +473,9 @@ DECLARATIONS = {
     "class-extends": "class d extends BaseClient { m() { return super.request(v); } }",
     "class-extends-expression": "class d extends f(BaseClient) {}",
     "class-super-call": "class d extends BaseClient { constructor(url = v) { super(url, o); } }",
-    "replaces-fetch": "const orig = window.fetch;\nfunction d(input, init) { return orig(input, init); }\nwindow.fetch = d;",
+    "replaces-fetch": (
+        "const orig = window.fetch;\nfunction d(input, init) { return orig(input, init); }\nwindow.fetch = d;"
+    ),
     "awaited": "const d = await apiFetch(v);",
 }
 TS_DECLARATIONS = {
@@ -497,7 +501,9 @@ TS_DECLARATIONS = {
     "declare-enum": "declare enum d { A }",
     "namespace": "namespace d { export const url = v; export function get() { return fetch(url); } }",
     "namespace-nested": 'namespace d.e.g { export const url = "/api"; }',
-    "namespace-module-keyword": "namespace Outer { export namespace In { export const x = v; } }\nimport d = Outer.In.x;",
+    "namespace-module-keyword": (
+        "namespace Outer { export namespace In { export const x = v; } }\nimport d = Outer.In.x;"
+    ),
     "abstract-class": "abstract class d { abstract url: string; abstract go(url: string): void; }",
     "class-implements": "interface I { url: string }\nclass d implements I, Partial<I> { url = v; }",
     "class-extends-implements": "interface I { m(): void }\nclass d extends BaseClient implements I { m() {} }",
@@ -550,9 +556,14 @@ TS_CLASS_MEMBERS = {
     "modifiers": "private x = v; protected y = o; public z = 1; override w() {} static readonly s = v;",
     "declare-field": "declare x: any;",
     "index-signature": "[name: string]: any; static [other: number]: string; x = v;",
-    "method-overloads": "x(url: string): void;\n  x(url: string, init: object): void;\n  x(url: any, init?: any) { return apiFetch(url, init); }",
+    "method-overloads": (
+        "x(url: string): void;\n  x(url: string, init: object): void;\n"
+        "  x(url: any, init?: any) { return apiFetch(url, init); }"
+    ),
     "constructor-overloads": "constructor();\n  constructor(x: string);\n  constructor(public x: any = v) {}",
-    "parameter-properties": "constructor(public x = v, private readonly api = new ApiClient(), protected o?: object) {}",
+    "parameter-properties": (
+        "constructor(public x = v, private readonly api = new ApiClient(), protected o?: object) {}"
+    ),
     "this-parameter": "x(this: K, url: string): this is K { return true; }",
     "generic-method": "x<T>(url: T): T { return url; }",
     "optional-method": "x?(url: string): void;",
@@ -663,7 +674,10 @@ TYPE_PROGRAMS = {
     ),
     "unique-symbol": "declare const tag: unique symbol;\nconst held = { [tag]: v };\nfetch(held[tag], o);",
     "intrinsic": "type Upper<S extends string> = intrinsic;\nfetch(v as Upper<string>);",
-    "variance": "interface Box<in out T> { get(): T }\ntype Const<const T> = T;\nfunction g<const T>(x: T) { return x; }\nfetch(g(v));",
+    "variance": (
+        "interface Box<in out T> { get(): T }\ntype Const<const T> = T;\nfunction g<const T>(x: T) { return x; }\n"
+        "fetch(g(v));"
+    ),
     "interface-members": (
         "interface Api<T> extends Array<T>, Record<string, any> {\n  url?: string;\n  readonly init: RequestInit;\n"
         "  get(url: string): T;\n  put?<U>(url: U): void;\n  (url: string): void;\n  new (url: string): Api<T>;\n"
@@ -678,7 +692,9 @@ IMPORTS = {
     "default": 'import d from "../../lib/api";',
     "namespace": 'import * as d from "../../lib/api";\nd.apiFetch(v, o);\nd["apiFetch"](v);',
     "named": 'import { apiFetch as d, send as other } from "../../lib/api";\nother(o);',
-    "mixed": 'import def, { apiFetch as d } from "../../lib/api";\nimport two, * as all from "../../lib/api";\nd(def, two);',
+    "mixed": (
+        'import def, { apiFetch as d } from "../../lib/api";\nimport two, * as all from "../../lib/api";\nd(def, two);'
+    ),
     "string-name": 'import { "apiFetch" as d } from "../../lib/api";',
     "json": 'import d from "../../lib/data.json" with { type: "json" };',
     "require": 'const d = require("../../lib/common");\nd.apiFetch(d.base, o);\nrequire(key);',
@@ -704,7 +720,9 @@ PROGRAMS = {
         "export async function h() {}\nexport class K { m() { return fetch(v); } }"
     ),
     "export-generators": "export function* g() { yield v; }\nexport async function* url() { yield o; }",
-    "export-patterns": "export const { url, ...rest } = o;\nexport const [first, , third] = list;\napiFetch(url, rest);",
+    "export-patterns": (
+        "export const { url, ...rest } = o;\nexport const [first, , third] = list;\napiFetch(url, rest);"
+    ),
     "export-named": 'export { apiFetch, apiFetch as alias, v as "quoted name", o as default, fetch as request };',
     "export-default-expression": "export default { apiFetch, url: v, send: (i) => apiFetch(v, i) };",
     "export-default-function": "export default function (url = v) { return apiFetch(url); }",
@@ -715,7 +733,8 @@ PROGRAMS = {
     "export-default-named-class": "export default class K {}\nnew K();",
     "export-default-identifier": "export default apiFetch;",
     "export-from": (
-        'export { apiFetch as one } from "../../lib/api";\nexport * from "../../lib/api";\nexport * as all from "../../lib/api";\n'
+        'export { apiFetch as one } from "../../lib/api";\nexport * from "../../lib/api";\n'
+        'export * as all from "../../lib/api";\n'
         'export { default } from "../../lib/api";\nexport { default as two } from "../../lib/api";'
     ),
     "export-string-namespace": 'export * as "all of it" from "../../lib/api";',
@@ -771,8 +790,14 @@ JSDOC_PROGRAMS = {
         "/** @typedef {Object} Other\n * @property {string} url\n * @property {string} [method]\n */\n"
         "/** @type {Options} */\nconst options = { url: v };\nfetch(options.url, options);"
     ),
-    "callback": "/** @callback Send\n * @param {string} url\n * @returns {void}\n */\n/** @type {Send} */\nconst s = (u) => fetch(u);\ns(v);",
-    "import-tag": '/** @import { ApiClient as Client } from "../../lib/api-client" */\n/** @type {Client} */\nconst c = client;\nc.getJson(v);',
+    "callback": (
+        "/** @callback Send\n * @param {string} url\n * @returns {void}\n */\n/** @type {Send} */\n"
+        "const s = (u) => fetch(u);\ns(v);"
+    ),
+    "import-tag": (
+        '/** @import { ApiClient as Client } from "../../lib/api-client" */\n/** @type {Client} */\n'
+        "const c = client;\nc.getJson(v);"
+    ),
     "casts": (
         "const a = /** @type {string} */ (v);\nconst b = /** @satisfies {object} */ (o);\n"
         'const c = /** @type {const} */ ({ method: "PUT" });\nfetch(a, b);\nfetch(a, c);'
@@ -793,12 +818,17 @@ JSDOC_PROGRAMS = {
     ),
     "class-tags": (
         "/** @implements {Iterable<string>} @extends {BaseClient} */\nclass K extends BaseClient {\n"
-        "  /** @private */ a = v;\n  /** @readonly */ b = o;\n  /** @protected @override */ c() { return fetch(this.a); }\n"
+        "  /** @private */ a = v;\n  /** @readonly */ b = o;\n"
+        "  /** @protected @override */ c() { return fetch(this.a); }\n"
         "  /** @public */ d;\n}\nnew K().c();"
     ),
     "enum-tag": '/** @enum {string} */\nconst Urls = { a: "/api/a" };\nfetch(Urls.a);',
-    "other-tags": "/** @deprecated see {@link apiFetch} @throws {Error} @see o */\nfunction g() { return fetch(v); }\ng();",
-    "exports": "/** @typedef {string} Url */\nmodule.exports = { url: v };\n/** @type {Url} */\nmodule.exports.other = v;",
+    "other-tags": (
+        "/** @deprecated see {@link apiFetch} @throws {Error} @see o */\nfunction g() { return fetch(v); }\ng();"
+    ),
+    "exports": (
+        "/** @typedef {string} Url */\nmodule.exports = { url: v };\n/** @type {Url} */\nmodule.exports.other = v;"
+    ),
 }
 SCRIPTS = {
     "with": 'fetch("/ok");\nwith (window.app) { fetch(url, init); }',

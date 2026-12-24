@@ -86,7 +86,8 @@ _BASH_RULE = re.compile(r"Bash\((.*)\)", re.DOTALL)
 
 def strip_jsonc(text: str) -> str:
     """``text`` with ``//`` and ``/* */`` comments and trailing commas blanked
-    out, strings untouched and every line kept where it was."""
+    out, strings untouched and every line kept where it was.
+    """
     out = list(text)
     i, in_string = 0, False
     while i < len(out):
@@ -143,7 +144,8 @@ def _key_lines(text: str) -> dict[tuple[str, ...], int]:
     """The line of each object key, by its path of keys from the root; a
     repeated key gets the line of its last occurrence, the value ``json``
     keeps. Keys inside arrays are not recorded. ``text`` is valid JSON, so no
-    string holds a raw newline and one pass counts the lines."""
+    string holds a raw newline and one pass counts the lines.
+    """
     lines: dict[tuple[str, ...], int] = {}
     # Per open container: the key path to it (None inside an array), whether it
     # is an object expecting a key next, and its latest key.
@@ -200,7 +202,8 @@ def _load(
     """The parsed file, or None. ``blank_ok``: a blank file means no servers
     (Claude Code, VS Code). JSON that Python cannot hold (an integer past its
     digit limit, nesting past its recursion limit) is valid for the readers,
-    so it is not checked rather than reported."""
+    so it is not checked rather than reported.
+    """
     if blank_ok and not text.strip():
         return None
     parsed = strip_jsonc(text) if jsonc else text
@@ -230,7 +233,8 @@ def _check_server(
     """``typeless_url``: why a typeless server with only a ``url`` is skipped (Claude Code),
     or None for a reader that takes it as remote (VS Code, Copilot CLI). ``vscode``: a ``type`` that is
     not a string is no type, as VS Code replaces any type but ``stdio`` and ``http`` by ``command ? stdio
-    : http`` (``sanitizeServer``); Claude Code and Copilot CLI skip such a server."""
+    : http`` (``sanitizeServer``); Claude Code and Copilot CLI skip such a server.
+    """
     rel = source.rel
 
     def report(message: str) -> None:
@@ -278,7 +282,8 @@ def _check_servers(
 def bare_map(data: dict[str, object]) -> bool:
     """Whether Copilot CLI reads a file without ``mcpServers`` as a bare map of servers: some top-level
     value is an object with a ``command`` or ``url`` key, of any type. Without one it skips the whole file
-    ("malformed: mcpServers: Required", Copilot CLI 1.0.129)."""
+    ("malformed: mcpServers: Required", Copilot CLI 1.0.129).
+    """
     return any(isinstance(value, dict) and ("command" in value or "url" in value) for value in data.values())
 
 
@@ -286,7 +291,8 @@ def vscode_keyed(data: dict[str, object]) -> bool:
     """Whether a ``.mcp.json`` or ``.github/mcp.json`` keeps its servers in a ``servers`` object, VS Code's
     key, with no ``mcpServers``. Neither Claude Code nor Copilot CLI loads a server from it: Claude Code
     reads only ``mcpServers``, and Copilot CLI reads ``servers`` as a server's name only in a bare map.
-    Renaming the key to ``mcpServers`` makes the servers load."""
+    Renaming the key to ``mcpServers`` makes the servers load.
+    """
     return _vscode_servers(data) is not None
 
 
@@ -299,7 +305,8 @@ def _vscode_servers(data: dict[str, object]) -> dict[str, object] | None:
 
 def _check_vscode_keyed(source: _Source, servers: dict[str, object], findings: list[Finding], readers: str) -> None:
     """The servers are checked by what every reader agrees on: the reader-specific rule for a typeless
-    ``url`` (Claude Code skips it) waits until a reader can load the file."""
+    ``url`` (Claude Code skips it) waits until a reader can load the file.
+    """
     message = f"{readers} from this file: {_VSCODE_KEY}"
     findings.append(finding(source.rel, source.line("servers"), "servers", message))
     _check_servers(source, servers, "servers", findings, None)
@@ -328,7 +335,8 @@ def hides_copilot_mcp(repo_root: Path, claude_mcp_visible: bool) -> bool:
     (a directory too) exists there after links are followed, inside the checkout, and is not
     ``.github/mcp.json`` itself. Copilot CLI 1.0.129 reads ``.github/mcp.json`` beside a dangling link, and
     a clone may lack a target outside the checkout. When one file links to the other, Copilot CLI loads
-    their one content through ``.mcp.json``, so the Copilot CLI rules still hold for it."""
+    their one content through ``.mcp.json``, so the Copilot CLI rules still hold for it.
+    """
     if not claude_mcp_visible:
         return False
     try:
@@ -494,7 +502,8 @@ def hook_commands(node: object) -> list[str]:
 
 class _Lines:
     """The line a string value sits on: arrays keep no key lines, so each
-    value is looked for from the line of its container, one hit after the other."""
+    value is looked for from the line of its container, one hit after the other.
+    """
 
     def __init__(self, text: str) -> None:
         self.lines = text.split("\n")
@@ -512,7 +521,8 @@ class _Lines:
 
 class ProjectPath(NamedTuple):
     """A script a server or hook launches through a project-directory variable.
-    ``unproven``: why its absence would prove nothing (None when it would)."""
+    ``unproven``: why its absence would prove nothing (None when it would).
+    """
 
     line: int
     token: str
@@ -521,7 +531,8 @@ class ProjectPath(NamedTuple):
 
 def _commented(command: str, offset: int) -> bool:
     """Whether ``offset`` is inside a shell comment: a ``#`` that opens a word outside quotes
-    and no newline since."""
+    and no newline since.
+    """
     quote = ""
     commented = False
     i = 0
@@ -546,7 +557,8 @@ def _commented(command: str, offset: int) -> bool:
 
 def _makes(command: str, start: int, end: int) -> bool:
     """Whether the word at ``start:end`` is a file its own command creates: the target of a
-    redirect, of ``tee``, of ``cp``/``mv``/``ln``/``install`` (the last word) or of ``curl -o``."""
+    redirect, of ``tee``, of ``cp``/``mv``/``ln``/``install`` (the last word) or of ``curl -o``.
+    """
     if command[:start].rstrip().endswith(">"):
         return True
     words = _COMMAND_SPLIT.split(command[:start])[-1].split()
@@ -569,7 +581,8 @@ def _project_tokens(command: str, *, argument: bool) -> list[tuple[str, str | No
 
     A script is unproven when it is in a shell comment, is made by the command before
     it runs, is tested for first (``test -x``, ``[ -f``), or may fail without notice
-    (``|| true``)."""
+    (``|| true``).
+    """
     uses: list[tuple[str, int, str | None]] = []
     guarded: set[str] = set()
     made: dict[str, int] = {}
@@ -614,7 +627,8 @@ def project_paths(rel: str, text: str) -> list[ProjectPath]:
     variable (``$CLAUDE_PROJECT_DIR/x``, ``${workspaceFolder}/x``), once per command,
     the path as written from the variable on. A relative command and a
     command found on PATH name no repository path, so they give none.
-    ``text`` that is not JSON gives none."""
+    ``text`` that is not JSON gives none.
+    """
     loaded = _parsed(rel, text)
     if loaded is None:
         return []
@@ -651,7 +665,8 @@ def project_paths(rel: str, text: str) -> list[ProjectPath]:
 
 def split_allowed(command: str) -> tuple[str, bool]:
     """``make lint:*`` or ``make lint *`` → ``("make lint", True)``: a rule that allows the command
-    with any arguments; any other command is allowed as written."""
+    with any arguments; any other command is allowed as written.
+    """
     for suffix in (":*", " *"):
         if command.endswith(suffix):
             return command[: -len(suffix)].rstrip(), True
@@ -662,7 +677,8 @@ def allowed_commands(rel: str, text: str) -> list[tuple[int, str]]:
     """``(line, command)`` of each ``permissions.allow`` entry ``Bash(command)``
     of ``.claude/settings.json`` that names one fixed command, with a trailing
     ``:*`` or `` *`` kept (``split_allowed``). A wildcard anywhere else gives
-    none; nor do ``deny`` and ``ask`` entries and other tools."""
+    none; nor do ``deny`` and ``ask`` entries and other tools.
+    """
     loaded = _parsed(rel, text) if rel == SETTINGS else None
     if loaded is None:
         return []

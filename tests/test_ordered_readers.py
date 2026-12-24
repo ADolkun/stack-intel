@@ -1,5 +1,6 @@
 """The ordered readers of the command definition files: definition order, the
-definition's own description, and what each marks private."""
+definition's own description, and what each marks private.
+"""
 
 from __future__ import annotations
 
@@ -10,8 +11,6 @@ from stack_intel.definition_files import Target, Unreadable
 from stack_intel.make_targets import ordered_targets, read_make_targets
 from stack_intel.mise_tasks import mise_file_from_bytes, ordered_tasks
 from stack_intel.package_manifest import ordered_scripts, package_manager_field
-
-# ── Makefile ─────────────────────────────────────────────────────────────
 
 
 def test_make_targets_keep_the_order_of_their_first_rule() -> None:
@@ -57,9 +56,6 @@ def test_a_target_built_from_a_variable_is_listed_by_its_expansion() -> None:
     assert [t.name for t in ordered_targets("NAME = serve\n$(NAME):\n")] == ["serve"]
 
 
-# ── mise ─────────────────────────────────────────────────────────────────
-
-
 def test_mise_tasks_keep_file_order_with_description_and_hide() -> None:
     data = tomllib.loads(
         '[tasks.zeta]\ndescription = "Last   letter"\n\n[tasks.alpha]\nrun = "x"\n\n[tasks.secret]\nhide = true\n'
@@ -87,9 +83,6 @@ def test_a_parsed_mise_config_carries_its_ordered_tasks_and_still_compares_by_it
     assert read.tasks == frozenset({"a", "b"})
 
 
-# ── package.json ─────────────────────────────────────────────────────────
-
-
 def test_package_scripts_keep_the_order_the_manifest_writes_them() -> None:
     data = json.dumps({"scripts": {"zz": "x", "build": "y", "dev": "z"}}).encode()
     assert ordered_scripts("package.json", data) == [Target("zz"), Target("build"), Target("dev")]
@@ -99,7 +92,8 @@ def test_a_manifest_without_scripts_lists_none_and_a_broken_one_is_unreadable() 
     assert ordered_scripts("package.json", b'{"name": "x"}') == []
     assert ordered_scripts("package.json", b'{"scripts": []}') == []
     broken = ordered_scripts("web/package.json", b"{")
-    assert isinstance(broken, Unreadable) and broken.file == "web/package.json"
+    assert isinstance(broken, Unreadable)
+    assert broken.file == "web/package.json"
 
 
 def test_the_package_manager_is_the_name_before_the_version() -> None:

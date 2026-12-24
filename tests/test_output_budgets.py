@@ -1,4 +1,6 @@
-"""Every tool's default reply stays within its text budget, says what it left out, and `limit=null` still returns everything."""
+"""Every tool's default reply stays within its text budget, says what it left out, and `limit=null` still returns
+everything.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +9,7 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from mcp.types import CallToolResult, TextContent
@@ -43,7 +46,7 @@ ROUTES = 200
 LONG = "x" * 90
 
 
-def j(text: str) -> dict:
+def j(text: str) -> dict[str, Any]:
     return json.loads(text)
 
 
@@ -206,9 +209,6 @@ def test_limit_null_returns_every_row(server: SimpleNamespace, tool: str) -> Non
     assert payload["omitted"] == 0
 
 
-# ── di_reverse ───────────────────────────────────────────────────────────
-
-
 def test_di_reverse_on_200_guarded_routes_stays_within_6000_characters(server: SimpleNamespace) -> None:
     _guarded_app(server)
     text = mcp_server.di_reverse("require_user")
@@ -231,7 +231,8 @@ def test_di_reverse_detail_gives_one_full_line_per_route(server: SimpleNamespace
     text = mcp_server.di_reverse("require_user", detail=True)
     f = "backend/service_backend/api/routes/r.py"
     assert f"    GET /api/area1/items/1  →  handler_1()  [{f}:11]  (direct)" in text
-    assert "    GET /api/area0/items/0  →  handler_0()  [" in text and "(transitive)" in text
+    assert "    GET /api/area0/items/0  →  handler_0()  [" in text
+    assert "(transitive)" in text
 
 
 def test_di_reverse_limit_null_returns_every_route_and_still_compact(server: SimpleNamespace) -> None:
@@ -251,9 +252,6 @@ def test_di_reverse_json_rows_say_which_dependencies_a_transitive_use_goes_throu
     assert by_path["/api/area1/items/1"]["via_path"] == []
 
 
-# ── status ───────────────────────────────────────────────────────────────
-
-
 def test_status_in_a_crowded_repository_still_names_every_kind(server: SimpleNamespace) -> None:
     _crowded_status(server)
     mcp_server.di_deps()
@@ -262,9 +260,6 @@ def test_status_in_a_crowded_repository_still_names_every_kind(server: SimpleNam
     kinds = {k for k in problems.LIMITATION_KINDS if k not in problems.DIAGNOSTIC_KINDS}
     assert all(f"    {kind} ×8:" in text for kind in kinds), "every kind is listed, with the places that fit"
     assert len(j(mcp_server.status(output_format="json"))["analysis_limitations"]) == 8 * len(kinds)
-
-
-# ── Wording ──────────────────────────────────────────────────────────────
 
 
 def test_the_omitted_note_names_what_selects_fewer_rows() -> None:
@@ -286,9 +281,6 @@ def test_a_budget_never_cuts_below_one_row() -> None:
     assert presenters.fit_rows(rows, 1_000) == rows[:1]
     assert presenters.fit_rows(rows, None) == rows
     assert presenters.fit_rows([], 10) == []
-
-
-# ── An explicit limit is never the default ───────────────────────────────
 
 
 @pytest.mark.parametrize("tool", ["route_match", "di_deps", "jsx_usage", "symbol_resolve"])

@@ -43,7 +43,8 @@ def _effective_paths(routes: Sequence[JsxElement]) -> dict[tuple[int, int], str]
     """Each ``<Route>``'s path as React Router resolves it: its own ``path``
     joined onto the nearest enclosing route's, an absolute one standing alone.
     A route without a literal ``path`` (a layout, an index) passes its parent's
-    through to its children."""
+    through to its children.
+    """
     by_position = {(route.line, route.column): route for route in routes}
     resolved: dict[tuple[int, int], str] = {}
 
@@ -64,7 +65,8 @@ def _effective_paths(routes: Sequence[JsxElement]) -> dict[tuple[int, int], str]
 def _segment_variants(path: str) -> list[tuple[str, ...]]:
     """URL segments of a route path. ``:id`` is a parameter, a trailing ``*``
     takes zero or more segments, and an optional ``:id?`` yields the path with
-    and without it."""
+    and without it.
+    """
     variants: list[tuple[str, ...]] = [()]
     for segment in filter(None, path.split("/")):
         marker = CATCH_OPT if segment == "*" else PARAM if segment.startswith(":") else segment
@@ -75,7 +77,8 @@ def _segment_variants(path: str) -> list[tuple[str, ...]]:
 
 def route_pages(rel: str, routes: Iterable[JsxElement]) -> list[FrontendPage]:
     """The pages of the ``<Route>`` elements of one module. A route whose path
-    is only ``*`` is the not-found handler, which no doc names as a page."""
+    is only ``*`` is the not-found handler, which no doc names as a page.
+    """
     elements = list(routes)
     effective = _effective_paths(elements)
     pages: dict[tuple[str, ...], FrontendPage] = {}
@@ -92,9 +95,13 @@ def route_pages(rel: str, routes: Iterable[JsxElement]) -> list[FrontendPage]:
 
 def skipped_routes(rel: str, routes: Iterable[JsxElement]) -> list[str]:
     """The ``<Route>`` elements of one module whose path the facts hold no value for: a path that
-    is not a string literal, or spread props that may set one."""
+    is not a string literal, or spread props that may set one.
+    """
     return [
-        f"{rel}:{route.line} a <Route> whose path is {'set by spread props' if '...' in route.dynamic else 'not a string literal'}"
+        (
+            f"{rel}:{route.line} a <Route> whose path is "
+            f"{'set by spread props' if '...' in route.dynamic else 'not a string literal'}"
+        )
         for route in routes
         if "path" in route.dynamic or "..." in route.dynamic
     ]
@@ -182,7 +189,8 @@ def page_provider(
     store: FactStore | None = None,
 ) -> PageProvider:
     """The provider for ``config.frontend.pages``; public files only (none) without ``[frontend]``.
-    ``store``: where the route modules' facts are kept between processes (default: nowhere)."""
+    ``store``: where the route modules' facts are kept between processes (default: nowhere).
+    """
     if config.frontend is None:
         return NoPages(None)
     pages = config.frontend.pages

@@ -26,14 +26,18 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from types import ModuleType
 
 
-def _load_verdicts() -> Any:
+def _load_verdicts() -> ModuleType:
     spec = importlib.util.spec_from_file_location(
         "audit_routes_verdicts", Path(__file__).with_name("audit-verdicts.py")
     )
-    assert spec is not None and spec.loader is not None
+    assert spec is not None  # noqa: S101 -- tells the type checker what the lookup above guarantees
+    assert spec.loader is not None  # noqa: S101 -- the same
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -41,6 +45,13 @@ def _load_verdicts() -> Any:
 
 
 verdicts = _load_verdicts()
+
+
+class _Side(Protocol):
+    """What this script reads of ``audit-verdicts.py``'s ``Side``, which no import statement can name."""
+
+    python: str
+
 
 # Runs inside a revision's environment. The second argument is the clients to scan with, or null for base, which
 # chooses them for both sides.
@@ -155,7 +166,8 @@ def _paired[K](
     base: Sequence[tuple[K, str]], head: Sequence[tuple[K, str]]
 ) -> tuple[list[tuple[K, str, str]], list[tuple[K, str]], list[tuple[K, str]]]:
     """``(site, value)`` items as ``(changed, removed, added)``: at one site, a value only base has and one only
-    head has are one change from the first to the second."""
+    head has are one change from the first to the second.
+    """
     before, after = Counter(base), Counter(head)
     removed, added = sorted((before - after).elements()), sorted((after - before).elements())
     changed = []
@@ -245,13 +257,13 @@ def report(results: Sequence[RepoResult], sides: Sequence[Any], seconds: float) 
     return payload, "\n".join(lines), status
 
 
-def run_side(side: Any, clone: Path, clients: list[dict[str, Any]] | None) -> dict[str, Any]:
+def run_side(side: _Side, clone: Path, clients: list[dict[str, Any]] | None) -> dict[str, Any]:
     # -I keeps the clone (the working directory) off sys.path.
     argv = [side.python, "-I", "-c", DRIVER, clone, json.dumps(clients)]
     return json.loads(verdicts._run(argv, cwd=clone))
 
 
-def audit_repo(entry: Any, sides: Sequence[Any], work: Path) -> RepoResult:
+def audit_repo(entry: object, sides: Sequence[_Side], work: Path) -> RepoResult:
     result = RepoResult(entry)
     try:
         clone, result.commit = verdicts.prepare_clone(entry, work / "repos")
@@ -305,8 +317,12 @@ def _audit(argv: Sequence[str] | None) -> int:
         except verdicts.AuditError as exc:
             print(f"audit-routes: {exc}", file=sys.stderr)
             return 2
+
+        def audit(entry: object) -> RepoResult:
+            return audit_repo(entry, sides, work)
+
         with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-            results = list(pool.map(lambda e: audit_repo(e, sides, work), entries))
+            results = list(pool.map(audit, entries))
     finally:
         for side in made.values():
             if not verdicts._run_ok(

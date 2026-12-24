@@ -1,6 +1,7 @@
 """A backend-only route is a confirmed orphan only when no call reaches it under
 any reading of its holes and no string names it (the real analyzers behind
-`route_unmatched` and `route_match`)."""
+`route_unmatched` and `route_match`).
+"""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from typing import Any
 import pytest
 from fixture_repo import git_init, hermetic_git, write
 
-from stack_intel import analysis_runtime, tool_answers
+from stack_intel import analysis_runtime, tool_answers, ts_bridge
 from stack_intel import server as mcp_server
 from stack_intel.config import ConfigFile
 
@@ -119,7 +120,7 @@ ORDERS_TEST_TS = 'import { api } from "./client";\nexport const t = () => api.ge
 
 
 @pytest.fixture
-def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain) -> None:
+def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain) -> None:
     hermetic_git(monkeypatch, tmp_path / "home")
     root = git_init(tmp_path / "repo")
     write(root / ".stack-intel" / "config.toml", CONFIG)
@@ -144,7 +145,7 @@ def j(text: str) -> Any:
     return json.loads(text)
 
 
-def named(payload: dict) -> dict[str, list[tuple[str, int]]]:
+def named(payload: dict[str, Any]) -> dict[str, list[tuple[str, int]]]:
     return {
         r["path"]: sorted({(s["file"], s["line"]) for s in r["strings"]})
         for r in payload["backend_only_string_referenced"]

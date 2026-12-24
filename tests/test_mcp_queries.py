@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from mcp_fixtures import (
@@ -29,7 +31,12 @@ from mcp_fixtures import (
 )
 
 from stack_intel import doc_presenters, doc_queries, problems, queries
+from stack_intel.doc_report import DocReport
+from stack_intel.result_types import DiResult, RoutesResult
 from stack_intel.symbol_row import SymbolRow
+
+if TYPE_CHECKING:
+    from stack_intel.doc_report import Reference
 
 GET_DB = "service_backend.core.database:get_db"
 PERM = "service_backend.core.auth:require_any_permission"
@@ -37,7 +44,7 @@ TEL_A = "service_backend.api.routes.squad_heartbeat_ws:_get_heartbeat_manager"
 TEL_B = "service_backend.api.routes.heartbeat_ws:_get_heartbeat_manager"
 
 
-def _di():
+def _di() -> DiResult:
     return di_result(
         [
             dep(GET_DB, line=83),
@@ -74,7 +81,7 @@ def _di():
     )
 
 
-def _routes():
+def _routes() -> RoutesResult:
     return routes_result(
         [pair("/articles/{article_id}", "get_article", "getArticle", def_line=8)],
         backend_only=[
@@ -84,9 +91,6 @@ def _routes():
         ],
         frontend_only=[frontend_side("GET", "/ghost", "ghost", line=3)],
     )
-
-
-# ── Paths and limits ─────────────────────────────────────────────────────
 
 
 def test_path_matches_modes() -> None:
@@ -114,7 +118,8 @@ def test_page_bounds_and_counts() -> None:
 
 def test_page_rejects_negative_limits() -> None:
     """A negative limit is an argument error the tools reject first; the query
-    layer refuses it instead of reading it as 0."""
+    layer refuses it instead of reading it as 0.
+    """
     with pytest.raises(AssertionError, match="limit"):
         queries.page([1, 2, 3], -1)
 
@@ -126,9 +131,6 @@ def test_unknown_name_hint_suggests_close_names() -> None:
     assert queries.unknown_name_hint("handler", "list_users", ["list_users"]) is None
     assert queries.no_match_hints("/x", "exact", [None]) == ["Try match='suffix' for loose path matching."]
     assert queries.no_match_hints(None, "exact", ["hint"]) == ["hint"]
-
-
-# ── DI ───────────────────────────────────────────────────────────────────
 
 
 def test_di_deps_lists_targets_sorted_with_ids_for_colliding_names() -> None:
@@ -236,9 +238,6 @@ def test_di_reverse_unknown_dependency_suggests_names_and_aliases() -> None:
     assert alias.suggestions == ["_require_list_access"]
 
 
-# ── Routes ───────────────────────────────────────────────────────────────
-
-
 def test_route_match_summary_without_a_query() -> None:
     result = queries.route_match(_routes(), path=None, handler=None, frontend_func=None, match="exact", limit=50)
     assert isinstance(result, queries.RouteSummary)
@@ -301,17 +300,16 @@ def test_route_unmatched_only_returns_requested_sides() -> None:
     assert backend.frontend is None
     assert backend.backend == queries.Page([_routes()["backend_only"][0]], 3, 2)
     both = queries.route_unmatched(_routes(), side="both", limit=None)
-    assert both.backend is not None and both.frontend is not None
+    assert both.backend is not None
+    assert both.frontend is not None
 
 
 def test_frontend_unavailable_diagnostic_lookup() -> None:
     assert queries.frontend_unavailable_diagnostic(_routes()) is None
     data = routes_result(complete=False, diagnostics=[frontend_unavailable_diagnostic()])
     found = queries.frontend_unavailable_diagnostic(data)
-    assert found is not None and found["kind"] == "frontend_unavailable"
-
-
-# ── JSX and symbols ──────────────────────────────────────────────────────
+    assert found is not None
+    assert found["kind"] == "frontend_unavailable"
 
 
 def test_jsx_usages_counts_files_across_all_usages_not_the_page() -> None:
@@ -365,10 +363,7 @@ def test_symbol_resolution_carries_completeness_and_frontend_problem() -> None:
     assert result.analysis["diagnostics"][0]["kind"] == "read_failed"
 
 
-# ── Frontend not analyzed and dependency queries ─────────────────────────
-
-
-def _no_frontend():
+def _no_frontend() -> RoutesResult:
     return routes_result(
         backend_only=[backend_side("GET", "/articles", "list_articles"), backend_side("GET", "/health", "health")],
         complete=False,
@@ -444,15 +439,12 @@ def test_di_reverse_route_count_spans_every_group() -> None:
     assert limited.route_count == 2
 
 
-# ── Orphan gaps ──────────────────────────────────────────────────────────
-
-
 def test_orphan_gap_kinds_are_registered_and_the_stage_is_the_routes_scan() -> None:
     from stack_intel import route_map
 
     registered = set(problems.DIAGNOSTIC_KINDS) | set(problems.LIMITATION_KINDS)
-    assert queries.FRONTEND_CALL_GAP_KINDS <= registered
-    assert queries.BACKEND_ROUTE_GAP_KINDS <= registered
+    assert registered >= queries.FRONTEND_CALL_GAP_KINDS
+    assert registered >= queries.BACKEND_ROUTE_GAP_KINDS
     assert queries.FRONTEND_ROUTES_STAGE == route_map.STAGE
 
 
@@ -634,7 +626,7 @@ def _gaps(*effects: str) -> queries.OrphanGaps:
         ),
     ],
 )
-def test_summary_bounds_follow_what_each_finding_can_do(effects: tuple[str, ...], expected: dict) -> None:
+def test_summary_bounds_follow_what_each_finding_can_do(effects: tuple[str, ...], expected: dict[str, str]) -> None:
     assert _gaps(*effects).summary_bounds(_SUMMARY) == expected
 
 
@@ -664,11 +656,8 @@ def test_an_orphan_list_is_confirmed_unless_an_entry_can_leave_it() -> None:
     assert [r["kind"] for r in _gaps("calls_missed", "routes_missed").rows("backend_only", "down")] == ["calls_missed"]
 
 
-# ── Docs lookup ──────────────────────────────────────────────────────────
-
-
 @pytest.fixture
-def doc_report(tmp_path):
+def doc_report(tmp_path: Path) -> DocReport:
     return doc_lookup_report(tmp_path / "repo")
 
 
@@ -677,7 +666,9 @@ def _mentions(result: doc_queries.DocRefs) -> list[tuple[str, int, str, str]]:
     return [(r["file"], r["line"], r["kind"], r["text"]) for r in result.mentions.items]
 
 
-def test_a_file_query_finds_paths_links_routes_it_handles_and_symbols_it_defines(doc_report) -> None:
+def test_a_file_query_finds_paths_links_routes_it_handles_and_symbols_it_defines(
+    doc_report: DocReport,
+) -> None:
     result = doc_queries.doc_refs_lookup(doc_report, file=DOC_LOOKUP_ROUTE_FILE, limit=None)
     assert (result.kind, result.value, result.method) == ("file", DOC_LOOKUP_ROUTE_FILE, None)
     assert _mentions(result) == [
@@ -705,7 +696,7 @@ def test_a_file_query_finds_paths_links_routes_it_handles_and_symbols_it_defines
     assert (result.definitions, result.links, result.inbound, result.reachable) == (None, None, None, None)
 
 
-def test_a_file_query_on_a_directory_or_a_deleted_file(doc_report) -> None:
+def test_a_file_query_on_a_directory_or_a_deleted_file(doc_report: DocReport) -> None:
     directory = doc_queries.doc_refs_lookup(doc_report, file="backend/service_backend", limit=None)
     assert ("docs/a.md", 9, "path", "backend/service_backend/gone.py") in _mentions(directory)
     assert ("docs/a.md", 7, "symbol", "Holder") in _mentions(directory)
@@ -720,7 +711,7 @@ def test_a_file_query_on_a_directory_or_a_deleted_file(doc_report) -> None:
     assert [(r["text"], r["ambiguous"]) for r in other.mentions.items] == [("Holder", True)]
 
 
-def test_a_file_query_on_a_doc_skips_its_own_anchor_links(doc_report) -> None:
+def test_a_file_query_on_a_doc_skips_its_own_anchor_links(doc_report: DocReport) -> None:
     result = doc_queries.doc_refs_lookup(doc_report, file="docs/a.md", limit=None)
     assert _mentions(result) == [
         ("docs/README.md", 3, "link", "a.md"),
@@ -729,7 +720,7 @@ def test_a_file_query_on_a_doc_skips_its_own_anchor_links(doc_report) -> None:
     ]
 
 
-def test_a_route_query_matches_by_path_and_compatible_method(doc_report) -> None:
+def test_a_route_query_matches_by_path_and_compatible_method(doc_report: DocReport) -> None:
     result = doc_queries.doc_refs_lookup(doc_report, route="post /items/{x}/checkout", limit=None)
     assert (result.kind, result.value, result.method) == ("route", "/items/{x}/checkout", "POST")
     assert _mentions(result) == [
@@ -758,7 +749,7 @@ def test_a_route_query_matches_by_path_and_compatible_method(doc_report) -> None
     )
 
 
-def test_a_route_installed_code_defines_names_the_include_and_where_the_library_defines_it(tmp_path) -> None:
+def test_a_route_installed_code_defines_names_the_include_and_where_the_library_defines_it(tmp_path: Path) -> None:
     library = {"dist": "extlib", "version": "1.2.3", "file": "extlib/router.py", "line": 7}
     route = di_route(
         "checkout",
@@ -777,7 +768,7 @@ def test_a_route_installed_code_defines_names_the_include_and_where_the_library_
     assert f"[{DOC_LOOKUP_ROUTE_FILE}:1 · extlib 1.2.3 extlib/router.py:7]" in text
 
 
-def test_a_symbol_query_matches_whole_first_and_last_parts(doc_report) -> None:
+def test_a_symbol_query_matches_whole_first_and_last_parts(doc_report: DocReport) -> None:
     holder = doc_queries.doc_refs_lookup(doc_report, symbol="Holder", limit=None)
     assert holder.mentions is not None
     assert [r["text"] for r in holder.mentions.items] == ["Holder", "Holder.status"]
@@ -797,10 +788,11 @@ def test_a_symbol_query_matches_whole_first_and_last_parts(doc_report) -> None:
         ("status", "Holder", "class")
     ]
     none = doc_queries.doc_refs_lookup(doc_report, symbol="Nope", limit=None).definitions
-    assert none is not None and none.total == 0
+    assert none is not None
+    assert none.total == 0
 
 
-def test_symbol_queries_say_when_definitions_span_owners_or_files(doc_report) -> None:
+def test_symbol_queries_say_when_definitions_span_owners_or_files(doc_report: DocReport) -> None:
     holder = doc_queries.doc_refs_lookup(doc_report, symbol="Holder", limit=None)
     assert (holder.ambiguous, holder.owners) == (True, [DOC_LOOKUP_ROUTE_FILE, DOC_LOOKUP_OTHER_FILE])
     status = doc_queries.doc_refs_lookup(doc_report, symbol="status", limit=None)
@@ -815,7 +807,7 @@ def test_symbol_queries_say_when_definitions_span_owners_or_files(doc_report) ->
         assert (other.ambiguous, other.owners) == (None, None), other.kind
 
 
-def test_a_dotted_symbol_query_matches_only_its_owner(tmp_path) -> None:
+def test_a_dotted_symbol_query_matches_only_its_owner(tmp_path: Path) -> None:
     report = doc_lookup_two_owner_report(tmp_path / "repo")
     status = doc_queries.doc_refs_lookup(report, symbol="status", limit=None)
     assert status.mentions is not None
@@ -858,8 +850,8 @@ def test_a_dotted_symbol_query_finds_definitions_by_the_whole_qualifier_chain() 
 
 
 def test_a_dotted_symbol_query_keeps_longer_names_and_suffixes_without_definitions() -> None:
-    def ref(target: str, *defined_in: str) -> SimpleNamespace:
-        return SimpleNamespace(target=target, defined_in=list(defined_in))
+    def ref(target: str, *defined_in: str) -> Reference:
+        return cast("Reference", SimpleNamespace(target=target, defined_in=list(defined_in)))
 
     holder = frozenset({"app/a.py:3"})
     assert doc_queries._symbol_matches(ref("Holder.status.value"), "Holder.status", holder), (
@@ -878,9 +870,11 @@ def test_a_dotted_symbol_query_keeps_longer_names_and_suffixes_without_definitio
     assert not doc_queries._symbol_matches(ref("xGone.attr"), "Gone.attr", frozenset())
 
 
-def test_a_doc_query_lists_links_references_inbound_reachability_and_checks(doc_report) -> None:
+def test_a_doc_query_lists_links_references_inbound_reachability_and_checks(doc_report: DocReport) -> None:
     result = doc_queries.doc_refs_lookup(doc_report, doc="docs/a.md", limit=None)
-    assert result.links is not None and result.references is not None and result.inbound is not None
+    assert result.links is not None
+    assert result.references is not None
+    assert result.inbound is not None
     assert [(r["line"], r["text"], r["status"]) for r in result.links.items] == [
         (3, "../backend/service_backend/api/routes/r.py", "ok"),
         (9, "#a", "ok"),
@@ -907,13 +901,15 @@ def test_a_doc_query_lists_links_references_inbound_reachability_and_checks(doc_
     assert (missing.in_scope, missing.checks, missing.links.total) == (False, None, 0)
 
 
-def test_doc_lookup_limits_each_list_and_counts_what_it_omits(doc_report) -> None:
+def test_doc_lookup_limits_each_list_and_counts_what_it_omits(doc_report: DocReport) -> None:
     file = doc_queries.doc_refs_lookup(doc_report, file=DOC_LOOKUP_ROUTE_FILE, limit=2)
     assert file.mentions is not None
     assert (len(file.mentions.items), file.mentions.total, file.mentions.omitted) == (2, 8, 6)
     assert file.doc_count == 1, "doc_count counts every mention, not the shown ones"
     doc = doc_queries.doc_refs_lookup(doc_report, doc="docs/a.md", limit=1)
-    assert doc.links is not None and doc.references is not None and doc.inbound is not None
+    assert doc.links is not None
+    assert doc.references is not None
+    assert doc.inbound is not None
     assert [(p.total, p.omitted) for p in (doc.links, doc.references, doc.inbound)] == [(3, 2), (9, 8), (3, 2)]
     route = doc_queries.doc_refs_lookup(doc_report, route="/items/{id}/checkout", limit=0)
     assert route.definitions is not None
@@ -921,7 +917,7 @@ def test_doc_lookup_limits_each_list_and_counts_what_it_omits(doc_report) -> Non
     assert (route.definitions.omitted, route.mentions.omitted) == (1, 3)
 
 
-def test_doc_lookup_analysis_keeps_route_gaps_and_adds_frontend_problems(tmp_path) -> None:
+def test_doc_lookup_analysis_keeps_route_gaps_and_adds_frontend_problems(tmp_path: Path) -> None:
     # The runtime passes only route gaps into the report (tested there).
     report = doc_lookup_report(tmp_path / "repo", route_limitations=[limitation()])
     result = doc_queries.doc_refs_lookup(report, route="/items/{id}/checkout", limit=None)
@@ -948,11 +944,27 @@ def test_doc_lookup_needs_the_frontend_for_symbols_and_frontend_files() -> None:
 
 @pytest.mark.parametrize(
     ("text", "valid"),
-    [("Appointment", True), ("Appointment.status", True), ("$store", True), ("_x", True), ("a b", False)]
-    + [("x()", False), ("$-x", False), ("-x", False), ("/", False), ("/a b", False), (" x-y", False), ("x-y ", False)]
-    # A subagent, skill or command name as an agent file names it.
-    + [("code-review", True), ("frontend:test", True), ("ship.it", True), ("/deploy", True), ("/git:commit", True)]
-    + [("1x", True)],
+    [
+        ("Appointment", True),
+        ("Appointment.status", True),
+        ("$store", True),
+        ("_x", True),
+        ("a b", False),
+        ("x()", False),
+        ("$-x", False),
+        ("-x", False),
+        ("/", False),
+        ("/a b", False),
+        (" x-y", False),
+        ("x-y ", False),
+        # A subagent, skill or command name as an agent file names it.
+        ("code-review", True),
+        ("frontend:test", True),
+        ("ship.it", True),
+        ("/deploy", True),
+        ("/git:commit", True),
+        ("1x", True),
+    ],
 )
 def test_doc_symbol_queries_are_names_dotted_names_or_agent_names(text: str, valid: bool) -> None:
     assert doc_queries.is_doc_symbol(text) is valid
@@ -969,11 +981,11 @@ def test_doc_symbol_queries_are_names_dotted_names_or_agent_names(text: str, val
         ("GET x", None),
     ],
 )
-def test_doc_route_queries_parse_as_docs_write_routes(text: str, parsed) -> None:
+def test_doc_route_queries_parse_as_docs_write_routes(text: str, parsed: tuple[str | None, str] | None) -> None:
     assert doc_queries.parse_doc_route(text) == parsed
 
 
-def test_doc_check_counts_references_and_the_checked_ones(doc_report) -> None:
+def test_doc_check_counts_references_and_the_checked_ones(doc_report: DocReport) -> None:
     result = doc_queries.doc_check(doc_report)
     references = list(doc_report.references())
     assert (
@@ -986,9 +998,10 @@ def test_doc_check_counts_references_and_the_checked_ones(doc_report) -> None:
     assert result.findings == doc_report.findings()
 
 
-def test_doc_lookup_tries_a_route_with_and_without_api_on_both_sides(doc_report) -> None:
+def test_doc_lookup_tries_a_route_with_and_without_api_on_both_sides(doc_report: DocReport) -> None:
     """A query and a mention each match as written or without one leading
-    ``/api``, as the check matches a mention (`doc_rules.route_path_variants`)."""
+    ``/api``, as the check matches a mention (`doc_rules.route_path_variants`).
+    """
     with_api = doc_queries.doc_refs_lookup(doc_report, route="/api/items/{id}/checkout", limit=None)
     without = doc_queries.doc_refs_lookup(doc_report, route="/items/{id}/checkout", limit=None)
     assert _mentions(with_api) == _mentions(without)
@@ -996,4 +1009,5 @@ def test_doc_lookup_tries_a_route_with_and_without_api_on_both_sides(doc_report)
     assert without.definitions is not None
     assert with_api.definitions.items == without.definitions.items
     none = doc_queries.doc_refs_lookup(doc_report, route="/api", limit=None).definitions
-    assert none is not None and none.total == 0
+    assert none is not None
+    assert none.total == 0

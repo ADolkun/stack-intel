@@ -1,6 +1,7 @@
 """Strings that name a route outside the frontend's calls (a deployment file, a
 template, `url_for`), and the findings that keep the backend-only list from
-being confirmed, through the real analyzers behind `route_unmatched`."""
+being confirmed, through the real analyzers behind `route_unmatched`.
+"""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ import pytest
 from fixture_repo import git_init, hermetic_git, write
 from test_orphan_proof import CLIENT_TS, CONFIG
 
-from stack_intel import analysis_runtime, tool_answers
+from stack_intel import analysis_runtime, tool_answers, ts_bridge
 from stack_intel import server as mcp_server
 from stack_intel.config import ConfigFile
 
@@ -74,7 +75,7 @@ def j(text: str) -> Any:
 
 
 @pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain) -> Path:
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain) -> Path:
     hermetic_git(monkeypatch, tmp_path / "home")
     root = git_init(tmp_path / "repo")
     write(root / ".stack-intel" / "config.toml", CONFIG)
@@ -95,11 +96,11 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain) 
     return root
 
 
-def orphans() -> dict:
+def orphans() -> dict[str, Any]:
     return j(mcp_server.route_unmatched(side="both", output_format="json"))
 
 
-def named(data: dict) -> dict[str, list[tuple[str, int, str]]]:
+def named(data: dict[str, Any]) -> dict[str, list[tuple[str, int, str]]]:
     return {
         r["path"]: [(s["file"], s["line"], s["kind"]) for s in r["strings"]]
         for r in data["backend_only_string_referenced"]
@@ -174,7 +175,8 @@ def test_a_call_s_url_is_no_prefix_evidence_but_a_link_is(repo: Path) -> None:
 
 def test_a_call_with_a_fitting_method_keeps_its_prefix_as_evidence(repo: Path) -> None:
     """Matching reports `/budgets/{budget_id}` only, though the hole may hold
-    `copy-month`: the call's own prefix is the route's evidence."""
+    `copy-month`: the call's own prefix is the route's evidence.
+    """
     main = MAIN_PY + (
         '\n\n@app.post("/api/budgets/copy-month")\ndef copy_month():\n    return None\n'
         '\n\n@app.post("/api/budgets/{budget_id}")\ndef update_budget(budget_id: int):\n    return None\n'

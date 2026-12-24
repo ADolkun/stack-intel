@@ -1,5 +1,6 @@
 """A stand-in for ``subprocess.run`` that answers the runtime probe as Node.js or
-Bun, and ``npm ci`` or ``bun install`` with what the real installer would write."""
+Bun, and ``npm ci`` or ``bun install`` with what the real installer would write.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +8,9 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, Unpack
+
+from spawn_options import RunOptions
 
 # A directory no machine has, so no real npm is ever beside the fake node: the installer
 # prefers the npm beside the runtime, and CI images ship one in /usr/local/bin.
@@ -71,7 +75,7 @@ class FakeInstaller:
         runtime: str = NODE,
         works_in: Path | None = None,
     ) -> None:
-        self.calls: list[dict] = []
+        self.calls: list[dict[str, Any]] = []
         self.exit_code = exit_code
         self.version = version
         self.probe_out = probe_out if probe_out is not None else node_probe()
@@ -82,7 +86,7 @@ class FakeInstaller:
         self.before_exit: Callable[[Path], object] = lambda cwd: None
         self.bun_layout: Callable[[Path], object] = lambda cwd: None
 
-    def __call__(self, cmd, **kwargs):
+    def __call__(self, cmd: list[str], **kwargs: Unpack[RunOptions]) -> SimpleNamespace:
         if cmd[0] == self.runtime and cmd[1] == "--print":
             self.probed_in.append(Path(kwargs["cwd"]))
             if self.works_in is not None and Path(kwargs["cwd"]) != self.works_in:
@@ -109,6 +113,7 @@ class FakeInstaller:
             _package(package, "typescript", self.version)
         if bun:
             _package(cwd / "node_modules" / PLATFORM_PACKAGE, PLATFORM_PACKAGE, self.version)
+            assert kwargs["env"] is not None
             (Path(kwargs["env"]["BUN_INSTALL_CACHE_DIR"]) / "typescript.tgz").write_bytes(b"cached")
             self.bun_layout(cwd)
         return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")

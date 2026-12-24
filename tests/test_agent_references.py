@@ -1,6 +1,7 @@
 """Agent instruction files are reference-checked on every run: always in
 scope, never under a default rule, with skill-relative paths and the agent
-and skill names they hand work to resolved."""
+and skill names they hand work to resolved.
+"""
 
 from __future__ import annotations
 
@@ -42,9 +43,6 @@ def findings(root: Path) -> list[str]:
     return run(root)[1]
 
 
-# ── Always in scope ──────────────────────────────────────────────────────
-
-
 def test_without_docs_a_stale_path_in_agents_md_is_a_finding(tmp_path: Path) -> None:
     root = repo(
         tmp_path, NO_DOCS, {"src/app.py": "x = 1\n", "AGENTS.md": "# Agents\n\nEdit `src/app.py`, not `src/gone.py`.\n"}
@@ -52,8 +50,10 @@ def test_without_docs_a_stale_path_in_agents_md_is_a_finding(tmp_path: Path) -> 
     code, out, err = run(root)
     assert code == 1
     assert out == [
-        "AGENTS.md:3: stale path: src/gone.py (not found under the repository root). "
-        "Fix: remove the mention, or restore src/gone.py"
+        (
+            "AGENTS.md:3: stale path: src/gone.py (not found under the repository root). "
+            "Fix: remove the mention, or restore src/gone.py"
+        )
     ]
     assert err.splitlines()[-1].endswith("docs not configured")
 
@@ -79,8 +79,10 @@ def test_without_docs_other_markdown_is_not_checked(tmp_path: Path) -> None:
 def test_with_docs_a_stale_command_in_a_rule_outside_the_scope_is_a_finding(tmp_path: Path) -> None:
     files = {"Makefile": MAKEFILE, ".claude/rules/x.md": "Run `make lnt` before committing.\n", "docs/a.md": "# A\n"}
     assert findings(repo(tmp_path, DOCS, files)) == [
-        ".claude/rules/x.md:1: command not found: make lnt (Makefile defines no target 'lnt'). "
-        "Fix: did you mean make lint?"
+        (
+            ".claude/rules/x.md:1: command not found: make lnt (Makefile defines no target 'lnt'). "
+            "Fix: did you mean make lint?"
+        )
     ]
 
 
@@ -92,12 +94,12 @@ def test_with_docs_a_doc_outside_the_scope_and_not_an_agent_file_is_not_checked(
 def test_an_imported_markdown_file_is_checked(tmp_path: Path) -> None:
     files = {"AGENTS.md": "@notes/style.md\n", "notes/style.md": "Edit `src/gone.py`.\n", "src/app.py": "x = 1\n"}
     assert findings(repo(tmp_path, NO_DOCS, files)) == [
-        "notes/style.md:1: stale path: src/gone.py (not found under the repository root). "
-        "Fix: remove the mention, or restore src/gone.py"
+        (
+            "notes/style.md:1: stale path: src/gone.py (not found under the repository root). "
+            "Fix: remove the mention, or restore src/gone.py"
+        )
     ]
 
-
-# ── Rules ────────────────────────────────────────────────────────────────
 
 REMOVED = "# Changelog\n\nRemoved `LegacyWidget`.\n"
 SKILLS = '[agents]\nskill_dirs = ["skills"]\n'
@@ -161,7 +163,7 @@ def test_a_user_rule_narrows_a_vendored_agent_file(tmp_path: Path) -> None:
 def test_the_rule_of_an_agent_file_is_in_the_json_rule_docs(tmp_path: Path) -> None:
     files = {"vendor/AGENTS.md": "# Vendored\n", "docs/a.md": "# A\n"}
     rule = '\n[[docs.rules]]\npaths = ["vendor/**"]\nchecks = ["links"]\nreason = "vendored"\n'
-    code, out, err = run(repo(tmp_path, DOCS + rule, files), as_json=True)
+    _code, out, _err = run(repo(tmp_path, DOCS + rule, files), as_json=True)
     body = json.loads("\n".join(out))
     assert [row["doc"] for row in body["rule_docs"]] == ["vendor/AGENTS.md"]
     assert body["rule_docs"][0]["default"] is False
@@ -171,8 +173,6 @@ def test_a_default_rule_still_applies_to_a_doc_that_is_not_an_agent_file(tmp_pat
     files = {"docs/CHANGELOG.md": REMOVED, "docs/a.md": "# A\n"}
     assert findings(repo(tmp_path, DOCS, files)) == []
 
-
-# ── A [docs] table with rules only ───────────────────────────────────────
 
 VENDOR_RULE = '\n[[docs.rules]]\npaths = ["vendor/**"]\nchecks = ["links"]\nreason = "vendored"\n'
 STALE = "Edit `src/gone.py`.\n"
@@ -229,8 +229,6 @@ def test_a_rule_with_no_checks_turns_off_the_import_check_of_an_agent_file(
     assert code == (1 if found else 0), err
 
 
-# ── Skill-relative paths ─────────────────────────────────────────────────
-
 GUIDE = ".claude/skills/x/references/guide.md"
 
 
@@ -266,12 +264,17 @@ def test_a_skill_path_missing_from_every_base_is_still_missing(tmp_path: Path) -
         skill_repo(tmp_path, "Run `./scripts/gone.py`, or `scripts/gone.py`.\n", config=NO_DOCS + SKILL_RULE)
     )
     assert out == [
-        f"{GUIDE}:1: stale path: ./scripts/gone.py (not found under .claude/skills/x/, "
-        ".claude/skills/x/references/ or the repository root). "
-        "Fix: remove the mention, or restore .claude/skills/x/scripts/gone.py "
-        "(the check also tried .claude/skills/x/references/scripts/gone.py, scripts/gone.py)",
-        f"{GUIDE}:1: stale path: scripts/gone.py (not found under .claude/skills/x/ or the repository root). "
-        "Fix: remove the mention, or restore .claude/skills/x/scripts/gone.py (the check also tried scripts/gone.py)",
+        (
+            f"{GUIDE}:1: stale path: ./scripts/gone.py (not found under .claude/skills/x/, "
+            ".claude/skills/x/references/ or the repository root). "
+            "Fix: remove the mention, or restore .claude/skills/x/scripts/gone.py "
+            "(the check also tried .claude/skills/x/references/scripts/gone.py, scripts/gone.py)"
+        ),
+        (
+            f"{GUIDE}:1: stale path: scripts/gone.py (not found under .claude/skills/x/ or the repository root). "
+            "Fix: remove the mention, or restore .claude/skills/x/scripts/gone.py (the check also tried "
+            "scripts/gone.py)"
+        ),
     ]
 
 
@@ -283,9 +286,6 @@ def test_the_skill_directory_is_not_a_base_for_a_doc_outside_it(tmp_path: Path) 
     write(root / CONFIG_FILE, DOCS)
     out = findings(root)
     assert [line.split(": ", 1)[0] for line in out] == ["docs/guide.md:1"]
-
-
-# ── A symlinked .claude/rules ────────────────────────────────────────────
 
 
 def linked_rules(root: Path, files: Mapping[str, str]) -> Path:
@@ -319,8 +319,6 @@ def test_a_rules_symlink_that_leaves_the_repository_is_not_followed(tmp_path: Pa
     (root / ".claude/rules").symlink_to(outside, target_is_directory=True)
     assert findings(root) == []
 
-
-# ── A skill may describe another project ─────────────────────────────────
 
 FOREIGN = "a skill may describe another project"
 OTHER_PROJECT = (
@@ -413,8 +411,6 @@ def test_a_rule_file_is_checked_in_full(tmp_path: Path) -> None:
     assert len(findings(root)) == 1
 
 
-# ── Harness vocabulary ───────────────────────────────────────────────────
-
 HARNESS = "Use `WebFetch` and `TodoWrite`; the `PreToolUse` hook; `ThreadPoolExecutor`.\n"
 
 
@@ -481,8 +477,6 @@ def test_a_path_in_a_sample_comment_of_a_doc_is_judged(tmp_path: Path) -> None:
     root = repo(tmp_path, DOCS, {"docs/guide.md": "Allowed: `# Returns 204 per docs/api/responses.md.`\n"})
     assert len(findings(root)) == 1
 
-
-# ── Agent, skill and command names ───────────────────────────────────────
 
 IMPLEMENTER = "---\nname: implementer\ndescription: Builds.\n---\n\n# Implementer\n"
 
@@ -620,7 +614,8 @@ def test_the_lookup_finds_the_definition_and_the_mention_of_each_resolved_name(t
     ]
     for ref in resolved:
         found = doc_queries.doc_refs_lookup(report, symbol=ref.target, limit=None)
-        assert found.definitions is not None and found.mentions is not None
+        assert found.definitions is not None
+        assert found.mentions is not None
         assert [f"{d['file']}:{d['line']}" for d in found.definitions.items] == list(ref.defined_in)
         assert [(m["file"], m["text"]) for m in found.mentions.items] == [("AGENTS.md", ref.text)]
         by_file = doc_queries.doc_refs_lookup(report, file=ref.defined_in[0].rpartition(":")[0], limit=None)
@@ -699,9 +694,6 @@ def test_a_slash_command_span(span: str, name: str | None) -> None:
     assert slash_command(span) == name
 
 
-# ── Report ───────────────────────────────────────────────────────────────
-
-
 def report_repo(root: Path) -> Path:
     hook = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/hooks/gone.sh"}]}]}}
     files = {
@@ -737,7 +729,7 @@ def test_a_docs_table_without_scope_counts_agent_files_not_docs(tmp_path: Path) 
 
 
 def test_the_json_report_counts_the_agent_files(tmp_path: Path) -> None:
-    code, out, err = run(report_repo(tmp_path), as_json=True)
+    _code, out, _err = run(report_repo(tmp_path), as_json=True)
     body = json.loads("\n".join(out))
     assert body["agent_files"] == {"files": 4, "references": 4, "findings": 2}
     assert body["finding_count"] == 3

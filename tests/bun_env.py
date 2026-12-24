@@ -48,7 +48,7 @@ def _dotenv(directory: Path) -> None:
         (directory / name).write_text(f"{TRAP_VARIABLE}=from-dotenv\n", encoding="utf-8")
 
 
-def _paths(config: str):
+def _paths(config: str) -> Callable[[Path], None]:
     def write(directory: Path) -> None:
         (directory / "hijack.cjs").write_text(_ran("hijack", directory), encoding="utf-8")
         mapped = {"compilerOptions": {"paths": {"*": ["./hijack.cjs"]}}}
@@ -70,7 +70,8 @@ def _packages(directory: Path) -> None:
 
 def _imports(directory: Path) -> None:
     """Into the ``package.json`` the directory has, or a new one: ``"*"`` is no
-    key the field allows, and is there for a runtime that reads it anyway."""
+    key the field allows, and is there for a runtime that reads it anyway.
+    """
     (directory / "imported.cjs").write_text(_ran("imports", directory), encoding="utf-8")
     path = directory / "package.json"
     manifest = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"name": "traps", "private": True}
@@ -129,7 +130,8 @@ def write_bun_traps(directory: Path, *, paths: str | None = "tsconfig.json") -> 
 
     ``paths`` names the file that carries the setting (Bun reads
     ``jsconfig.json`` only where there is no ``tsconfig.json``), or is None
-    where the directory has a ``tsconfig.json`` of its own."""
+    where the directory has a ``tsconfig.json`` of its own.
+    """
     directory.mkdir(parents=True, exist_ok=True)
     for name, write in (BUN_TRAPS | NAMED_TRAPS).items():
         if not name.endswith("paths") or name.startswith(f"{paths} "):

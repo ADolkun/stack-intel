@@ -58,7 +58,8 @@ _KEPT_EXTENSIONS = frozenset(
 class ConfigFile:
     """``owner``: the directory a config file configures (``""`` for the
     repository root). ``env``: the environment it belongs to, None for one
-    mise always reads."""
+    mise always reads.
+    """
 
     owner: str
     env: str | None
@@ -82,7 +83,8 @@ def config_owner(rel: str) -> str | None:
 
 def task_dir_entry(rel: str) -> tuple[str, str] | None:
     """``(owning directory, path inside the task directory)`` of a file under
-    a default task directory, None for any other file."""
+    a default task directory, None for any other file.
+    """
     match = _TASK_DIR_RE.search(rel)
     if match is None:
         return None
@@ -94,7 +96,8 @@ def file_task_names(path: str) -> tuple[frozenset[str], frozenset[str]]:
     answers to, and the names it may answer to. ``a/b/c.sh`` is ``a:b:c`` and
     ``a:b:c.sh``; ``README.md`` is only ``README.md``; ``a/_default`` is also
     ``a``. An extension mise is not known to drop or keep leaves the name
-    without it uncertain."""
+    without it uncertain.
+    """
     parts = path.split("/")
     stem, ext = posixpath.splitext(parts[-1])
     ext = ext[1:]
@@ -118,7 +121,8 @@ class MiseFile:
     ``path_aliases``: ``[monorepo.path_aliases]``. ``monorepo_root``: it sets
     ``monorepo_root`` (or ``experimental_monorepo_root``). ``config_roots``:
     ``[monorepo] config_roots``, None when absent or empty (mise then finds
-    the config roots itself)."""
+    the config roots itself).
+    """
 
     tasks: frozenset[str]
     includes: tuple[str, ...] = ()
@@ -132,7 +136,8 @@ class MiseFile:
 
 def ordered_tasks(data: Mapping[str, object]) -> list[Target]:
     """The tasks of a parsed config's ``[tasks]`` table in file order, with their
-    ``description``; ``hide = true`` makes a task private."""
+    ``description``; ``hide = true`` makes a task private.
+    """
     tasks = data.get("tasks")
     if not isinstance(tasks, dict):
         return []
@@ -188,7 +193,8 @@ def _includes(data: Mapping[str, object], where: str) -> tuple[tuple[str, ...], 
 
 def read_mise_file(data: Mapping[str, object], rel: str, *, task_file: bool) -> MiseFile:
     """A parsed config file, or (``task_file``) a TOML task file, whose
-    top-level keys are its tasks."""
+    top-level keys are its tasks.
+    """
     if task_file:
         names, opaque = _task_names(data, rel)
         return MiseFile(frozenset(names), opaque=opaque)
@@ -220,7 +226,8 @@ def read_mise_file(data: Mapping[str, object], rel: str, *, task_file: bool) -> 
 
 def file_task_header(rel: str, text: str) -> MiseFile | Unreadable:
     """The aliases a file task's ``#MISE`` header lines declare. A header that
-    is not TOML, or one that ``extends`` another task, leaves them unknown."""
+    is not TOML, or one that ``extends`` another task, leaves them unknown.
+    """
     lines: list[str] = []
     for line in text.splitlines():
         if (match := _HEADER_RE.match(line)) is not None:
@@ -242,7 +249,8 @@ def file_task_header(rel: str, text: str) -> MiseFile | Unreadable:
 def mise_file_from_bytes(rel: str, data: bytes) -> MiseFile | Unreadable:
     """``rel`` read as a config file when its name is one, as a TOML task file
     when it ends ``.toml``, else as a file task (its header). A file task may
-    be any script or binary, so its bytes are decoded leniently."""
+    be any script or binary, so its bytes are decoded leniently.
+    """
     if config_owner(rel) is None and not rel.endswith(".toml"):
         return file_task_header(rel, data.decode("utf-8", "replace"))
     parsed = toml_from_bytes(rel, data)

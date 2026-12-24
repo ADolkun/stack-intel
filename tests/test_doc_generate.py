@@ -1,6 +1,7 @@
 """The generators of the ``routes``, ``commands``, ``settings`` and ``env`` region
 kinds: what each writes, what it refuses to write because its inputs are not
-complete, and that the bytes are stable and escaped."""
+complete, and that the bytes are stable and escaped.
+"""
 
 from __future__ import annotations
 
@@ -39,7 +40,7 @@ def sources(
 
 
 def route(method: str, path: str, handler: str = "mod:handler") -> RouteRow:
-    return RouteRow(method, path, "route", handler.split(":")[-1], "mod.py", 1, handler_id=handler)
+    return RouteRow(method, path, "route", handler.rsplit(":", maxsplit=1)[-1], "mod.py", 1, handler_id=handler)
 
 
 def lines(text: str | Unavailable) -> list[str]:
@@ -50,9 +51,6 @@ def lines(text: str | Unavailable) -> list[str]:
 def reason(text: str | Unavailable) -> str:
     assert isinstance(text, Unavailable), text
     return text.reason
-
-
-# ── routes ───────────────────────────────────────────────────────────────
 
 
 def test_routes_are_a_table_sorted_by_path_then_method_then_handler(tmp_path: Path) -> None:
@@ -72,7 +70,9 @@ def test_routes_are_a_table_sorted_by_path_then_method_then_handler(tmp_path: Pa
         "| `GET` | `/b` | `m:two` |",
         "| `POST` | `/b` | `m:two` |",
     ]
-    assert isinstance(body, str) and body.startswith("\n") and body.endswith("\n")
+    assert isinstance(body, str)
+    assert body.startswith("\n")
+    assert body.endswith("\n")
 
 
 def test_the_prefix_keeps_the_routes_at_or_below_it(tmp_path: Path) -> None:
@@ -108,7 +108,9 @@ GAP = {"kind": "opaque_router_call", "file": "m.py", "line": 3}
     ],
     ids=["opaque", "include-no-prefix", "include-below", "include-above", "mount-no-path", "mount-root", "no-app"],
 )
-def test_a_gap_that_may_hide_a_route_under_the_prefix_makes_the_region_unavailable(tmp_path: Path, gap: dict) -> None:
+def test_a_gap_that_may_hide_a_route_under_the_prefix_makes_the_region_unavailable(
+    tmp_path: Path, gap: dict[str, object]
+) -> None:
     found = generate(
         region("routes", "prefix=/api/v1"), sources(tmp_path, routes=(route("GET", "/api/v1/x"),), route_gaps=(gap,))
     )
@@ -125,7 +127,9 @@ def test_a_gap_that_may_hide_a_route_under_the_prefix_makes_the_region_unavailab
     ],
     ids=["static-elsewhere", "include-elsewhere", "shadow", "unregistered-kind"],
 )
-def test_a_gap_elsewhere_or_one_that_leaves_every_route_listed_does_not_block(tmp_path: Path, gap: dict) -> None:
+def test_a_gap_elsewhere_or_one_that_leaves_every_route_listed_does_not_block(
+    tmp_path: Path, gap: dict[str, object]
+) -> None:
     found = generate(
         region("routes", "prefix=/api/v1"), sources(tmp_path, routes=(route("GET", "/api/v1/x"),), route_gaps=(gap,))
     )
@@ -171,18 +175,17 @@ def test_frontend_pages_are_a_table_of_path_and_file(tmp_path: Path) -> None:
         ({"pages_kind": "next-app"}, "no page is found"),
     ],
 )
-def test_frontend_pages_that_are_not_known_are_unavailable(tmp_path: Path, kw: dict, message: str) -> None:
+def test_frontend_pages_that_are_not_known_are_unavailable(tmp_path: Path, kw: dict[str, Any], message: str) -> None:
     assert message in reason(generate(region("routes", "side=frontend"), sources(tmp_path, **kw)))
-
-
-# ── commands ─────────────────────────────────────────────────────────────
 
 
 def test_make_commands_keep_definition_order_with_descriptions_and_leave_out_private_ones(tmp_path: Path) -> None:
     src = sources(
         tmp_path,
         {
-            "Makefile": ".PHONY: test\ntest: ## Run   tests\n\tpytest\n_hidden:\n\t:\nlint:\n\truff\nbuild: ## Build <b> now\n"
+            "Makefile": (
+                ".PHONY: test\ntest: ## Run   tests\n\tpytest\n_hidden:\n\t:\nlint:\n\truff\nbuild: ## Build <b> now\n"
+            )
         },
     )
     assert lines(generate(region("commands", "file=Makefile"), src)) == [
@@ -227,7 +230,7 @@ def test_package_scripts_fall_back_to_the_one_lockfile_beside_the_manifest(tmp_p
     [{}, {"deno.lock": ""}],
     ids=["no-lockfile", "unknown-manager"],
 )
-def test_package_scripts_without_a_known_package_manager_are_unavailable(tmp_path: Path, extra: dict) -> None:
+def test_package_scripts_without_a_known_package_manager_are_unavailable(tmp_path: Path, extra: dict[str, str]) -> None:
     files = {"package.json": '{"scripts": {"dev": "x"}}', **extra}
     assert "does not say which package manager" in reason(
         generate(region("commands", "file=package.json"), sources(tmp_path, files))
@@ -255,7 +258,9 @@ def test_mise_tasks_keep_file_order_with_descriptions_and_leave_out_hidden_ones(
         ({"mise.toml": "["}, "could not be read"),
     ],
 )
-def test_a_mise_config_whose_tasks_are_not_all_in_it_is_unavailable(tmp_path: Path, files: dict, message: str) -> None:
+def test_a_mise_config_whose_tasks_are_not_all_in_it_is_unavailable(
+    tmp_path: Path, files: dict[str, str], message: str
+) -> None:
     assert message in reason(generate(region("commands", "file=mise.toml"), sources(tmp_path, files)))
 
 
@@ -292,7 +297,9 @@ def test_just_recipes_keep_file_order_with_descriptions_and_leave_out_private_on
         ({"justfile": "[doc(x)]\na:\n"}, "not a plain string"),
     ],
 )
-def test_a_justfile_whose_recipes_are_not_all_known_is_unavailable(tmp_path: Path, files: dict, message: str) -> None:
+def test_a_justfile_whose_recipes_are_not_all_known_is_unavailable(
+    tmp_path: Path, files: dict[str, str], message: str
+) -> None:
     assert message in reason(generate(region("commands", "file=justfile"), sources(tmp_path, files)))
 
 
@@ -315,7 +322,9 @@ def test_taskfile_tasks_keep_file_order_with_descriptions_and_leave_out_internal
         ({"Taskfile.yml": "version: 2\n"}, "version"),
     ],
 )
-def test_a_taskfile_whose_tasks_are_not_all_known_is_unavailable(tmp_path: Path, files: dict, message: str) -> None:
+def test_a_taskfile_whose_tasks_are_not_all_known_is_unavailable(
+    tmp_path: Path, files: dict[str, str], message: str
+) -> None:
     assert message in reason(generate(region("commands", "file=Taskfile.yml"), sources(tmp_path, files)))
 
 
@@ -328,8 +337,6 @@ def test_a_file_that_is_missing_untracked_unsupported_or_empty_is_unavailable(tm
     )
     assert "defines no public commands" in reason(generate(region("commands", "file=empty/Makefile"), src))
 
-
-# ── settings ─────────────────────────────────────────────────────────────
 
 SETTINGS = """
 from typing import ClassVar
@@ -466,8 +473,6 @@ def test_a_module_that_is_missing_or_ambiguous_is_unavailable(tmp_path: Path) ->
     assert "is app/config.py and src/app/config.py" in reason(found)
 
 
-# ── env ──────────────────────────────────────────────────────────────────
-
 PY_READS = """
 import os
 LEVEL = os.environ.get("LOG_LEVEL", "info")
@@ -540,7 +545,8 @@ def test_a_read_the_scan_cannot_name_makes_the_table_unavailable(
 ) -> None:
     files = {name: text, "ok.py": 'import os\nos.getenv("OK")\n'}
     found = reason(env(tmp_path, files))
-    assert why in found and "narrow the region with under=" in found
+    assert why in found
+    assert "narrow the region with under=" in found
 
 
 def test_a_file_that_never_reads_the_environment_is_never_parsed(tmp_path: Path) -> None:
@@ -551,7 +557,10 @@ def test_a_file_that_never_reads_the_environment_is_never_parsed(tmp_path: Path)
 
 def test_writes_read_nothing_and_a_shadowed_os_is_not_the_environment(tmp_path: Path) -> None:
     files = {
-        "a.py": 'import os\nos.environ["A"] = "1"\nos.environ.setdefault("B", "2")\nos.environ.pop("C", None)\ndel os.environ["D"]\n',
+        "a.py": (
+            'import os\nos.environ["A"] = "1"\nos.environ.setdefault("B", "2")\nos.environ.pop("C", None)\n'
+            'del os.environ["D"]\n'
+        ),
         "b.py": 'import json as os\nos.environ["E"]\n',
         "c.py": 'import os\nimport os.path as p\np.environ["F"]\nos.getenv("G")\n',
     }
@@ -572,8 +581,6 @@ def test_untracked_code_is_not_read(tmp_path: Path) -> None:
 def test_no_reads_at_all_is_unavailable_not_an_empty_table(tmp_path: Path) -> None:
     assert "no environment variable is read through a literal" in reason(env(tmp_path, {"a.py": "x = 1\n"}))
 
-
-# ── escaping ─────────────────────────────────────────────────────────────
 
 NASTY = ["a|b", "a`b", "``", "`lead", "trail`", "a\nb\r\nc", "  spaced   out  ", "x | `y` | z", "a\\|b"]
 
@@ -609,12 +616,18 @@ def test_a_routes_row_with_a_pipe_and_backticks_keeps_three_cells(tmp_path: Path
 
 
 def test_template_text_is_not_code_but_an_expression_in_it_is(tmp_path: Path) -> None:
-    text = "const a = `process.env.IN_TEMPLATE it's ${process.env.REAL} and process.env.AFTER`;\nconst b = process.env.NEXT;\n"
+    text = (
+        "const a = `process.env.IN_TEMPLATE it's ${process.env.REAL} and process.env.AFTER`;\n"
+        "const b = process.env.NEXT;\n"
+    )
     assert lines(env(tmp_path, {"a.ts": text}))[2:] == ["| `NEXT` | `a.ts` |", "| `REAL` | `a.ts` |"]
 
 
 def test_a_regex_literal_with_quotes_and_jsx_text_with_an_apostrophe_do_not_hide_a_read(tmp_path: Path) -> None:
-    text = "const re = /['\"]/g;\nconst t = <p>Don't {process.env.SHOWN}</p>;\nconst u = <i>a</i> {process.env.AFTER_CLOSE} <b>c</b>;\n"
+    text = (
+        "const re = /['\"]/g;\nconst t = <p>Don't {process.env.SHOWN}</p>;\n"
+        "const u = <i>a</i> {process.env.AFTER_CLOSE} <b>c</b>;\n"
+    )
     assert [line.split("|")[1].strip() for line in lines(env(tmp_path, {"a.tsx": text}))[2:]] == [
         "`AFTER_CLOSE`",
         "`SHOWN`",
@@ -645,9 +658,6 @@ def test_the_leftmost_base_wins_where_bases_share_a_field_and_a_config_key(tmp_p
     ]
 
 
-# ── settings: names ──────────────────────────────────────────────────────
-
-
 def table_cells(found: str | Unavailable) -> list[list[str]]:
     html = MarkdownIt("commonmark").enable("table").render("\n".join(lines(found)) + "\n")
     cells = [part.split("</td>")[0] for part in html.split("<td>")[1:]]
@@ -655,7 +665,10 @@ def table_cells(found: str | Unavailable) -> list[list[str]]:
 
 
 def test_a_default_that_starts_with_a_parenthesis_is_one_escaped_cell(tmp_path: Path) -> None:
-    source = 'class Settings(BaseSettings):\n    a: tuple[str, ...] = ("a|b",)\n    b: tuple[int, int] = (1, 2)\n    c: str = "(required)"\n'
+    source = (
+        'class Settings(BaseSettings):\n    a: tuple[str, ...] = ("a|b",)\n    b: tuple[int, int] = (1, 2)\n'
+        '    c: str = "(required)"\n'
+    )
     found = settings(tmp_path, "from pydantic_settings import BaseSettings\n" + source)
     rows = table_cells(found)
     assert [row[0] for row in rows] == ["<code>A</code>", "<code>B</code>", "<code>C</code>"]
@@ -709,12 +722,18 @@ def test_a_case_sensitive_class_keeps_the_case_of_aliases_and_prefixed_names(tmp
 def test_a_config_key_that_adds_or_renames_variables_makes_the_class_unavailable(
     tmp_path: Path, config: str, key: str
 ) -> None:
-    source = f"from pydantic_settings import BaseSettings, SettingsConfigDict\nclass Settings(BaseSettings):\n    model_config = SettingsConfigDict({config})\n    a: int = 1\n"
+    source = (
+        "from pydantic_settings import BaseSettings, SettingsConfigDict\nclass Settings(BaseSettings):\n"
+        f"    model_config = SettingsConfigDict({config})\n    a: int = 1\n"
+    )
     assert f"sets {key} in its model_config" in reason(settings(tmp_path, source))
 
 
 def test_a_config_key_of_a_base_class_makes_the_subclass_unavailable(tmp_path: Path) -> None:
-    base = "from pydantic_settings import BaseSettings, SettingsConfigDict\nclass Base(BaseSettings):\n    model_config = SettingsConfigDict(env_nested_delimiter='__')\n"
+    base = (
+        "from pydantic_settings import BaseSettings, SettingsConfigDict\nclass Base(BaseSettings):\n"
+        "    model_config = SettingsConfigDict(env_nested_delimiter='__')\n"
+    )
     source = "from .base import Base\nclass Settings(Base):\n    a: int = 1\n"
     assert "env_nested_delimiter" in reason(settings(tmp_path, source, **{"app/base.py": base}))
 
@@ -737,11 +756,11 @@ def test_a_class_that_customises_its_sources_is_unavailable(tmp_path: Path) -> N
 
 
 def test_a_pydantic_v1_settings_class_is_unavailable(tmp_path: Path) -> None:
-    source = "from pydantic import BaseSettings\nclass Settings(BaseSettings):\n    a: int = 1\n    class Config:\n        env_prefix = 'X_'\n"
+    source = (
+        "from pydantic import BaseSettings\nclass Settings(BaseSettings):\n    a: int = 1\n    class Config:\n"
+        "        env_prefix = 'X_'\n"
+    )
     assert "pydantic v1 settings are not read" in reason(settings(tmp_path, source))
-
-
-# ── Input that is not UTF-8 never reaches the text ───────────────────────
 
 
 @pytest.mark.parametrize(
@@ -785,9 +804,6 @@ def test_a_name_that_is_a_lone_surrogate_in_the_code_never_becomes_text(tmp_path
     assert "cannot be written as UTF-8" in reason(found)
     found = env(tmp_path / "e", {"a.py": 'import os\nos.getenv("\\ud800")\n'})
     assert "cannot be written as UTF-8" in reason(found)
-
-
-# ── Commands: directories and package managers ───────────────────────────
 
 
 def test_a_directory_with_a_space_is_quoted_in_the_cd(tmp_path: Path) -> None:
@@ -851,9 +867,6 @@ def test_a_description_with_a_character_reference_renders_as_written() -> None:
     assert "Fish &amp;amp; chips" in html
 
 
-# ── Frontend pages that are not all listed ───────────────────────────────
-
-
 def page_problem(kind: str = "read_failed", file: str = "web/App.tsx", line: int | None = None) -> Problem:
     from stack_intel.problems import diagnostic
 
@@ -891,17 +904,15 @@ def test_a_problem_that_names_no_page_still_blocks_a_prefixed_frontend_table(tmp
     assert "parse_failed at web/App.tsx" in reason(found)
 
 
-# ── An analysis that raised ──────────────────────────────────────────────
-
-
 def test_a_route_analysis_that_raised_is_a_failure_not_an_incomplete_input(tmp_path: Path) -> None:
     found = generate(region("routes"), sources(tmp_path, routes_error="bad root"))
-    assert isinstance(found, Unavailable) and found.failed and "the route analysis failed: bad root" in found.reason
+    assert isinstance(found, Unavailable)
+    assert found.failed
+    assert "the route analysis failed: bad root" in found.reason
     other = generate(region("routes"), sources(tmp_path / "o", route_gaps=({"kind": "opaque_router_call"},)))
-    assert isinstance(other, Unavailable) and not other.failed
+    assert isinstance(other, Unavailable)
+    assert not other.failed
 
-
-# ── env: settings classes, other readers, other languages ────────────────
 
 SETTINGS_FILE = """
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -934,7 +945,8 @@ def test_a_settings_subclass_in_another_file_is_found_through_its_base(tmp_path:
         "app/prod.py": "from .base import Settings\n\n\nclass Prod(Settings):\n    token: str = 'x'\n",
     }
     found = lines(env(tmp_path, files))[2:]
-    assert "| `APP_TOKEN` | `app/prod.py` |" in found and "| `APP_URL` | `app/base.py`, `app/prod.py` |" in found
+    assert "| `APP_TOKEN` | `app/prod.py` |" in found
+    assert "| `APP_URL` | `app/base.py`, `app/prod.py` |" in found
 
 
 def test_a_settings_class_the_reader_cannot_read_blocks_the_table(tmp_path: Path) -> None:
@@ -942,13 +954,17 @@ def test_a_settings_class_the_reader_cannot_read_blocks_the_table(tmp_path: Path
     found = reason(
         env(tmp_path, {"app/__init__.py": "", "app/config.py": source, "ok.py": 'import os\nos.getenv("A")\n'})
     )
-    assert "app/config.py" in found and "env_nested_delimiter" in found
+    assert "app/config.py" in found
+    assert "env_nested_delimiter" in found
 
 
 def test_a_class_that_is_not_a_settings_class_is_not_read(tmp_path: Path) -> None:
     files = {
         "app/__init__.py": "",
-        "app/m.py": "from pydantic import BaseModel\nfrom external import BaseSettings as Other\nclass M(BaseModel):\n    a: int = 1\nclass N(Other):\n    b: int = 2\n",
+        "app/m.py": (
+            "from pydantic import BaseModel\nfrom external import BaseSettings as Other\nclass M(BaseModel):\n"
+            "    a: int = 1\nclass N(Other):\n    b: int = 2\n"
+        ),
         "ok.py": 'import os\nos.getenv("A")\n',
     }
     assert lines(env(tmp_path, files))[2:] == ["| `A` | `ok.py` |"]
@@ -980,7 +996,9 @@ def test_a_base_settings_re_exported_through_a_package_is_followed(tmp_path: Pat
         "app/chain/__init__.py": "from .inner import *\n",
         "app/chain/inner.py": "from app.core import BaseSettings as Base\n\n\nclass Chained(Base):\n    chained: int\n",
         "app/viamod.py": "import app.core as core\n\n\nclass ViaModule(core.BaseSettings):\n    via_module: int\n",
-        "app/aliased.py": "from pydantic_settings import BaseSettings\nBase = BaseSettings\n\n\nclass A(Base):\n    aliased: int\n",
+        "app/aliased.py": (
+            "from pydantic_settings import BaseSettings\nBase = BaseSettings\n\n\nclass A(Base):\n    aliased: int\n"
+        ),
     }
     found = [line.split("|")[1].strip() for line in lines(env(tmp_path, files))[2:]]
     assert found == ["`ALIASED`", "`CHAINED`", "`REEXP_VAR`", "`VIA_MODULE`"]
@@ -1000,7 +1018,8 @@ def test_a_settings_class_that_no_module_class_names_blocks_the_table_with_its_l
     tmp_path: Path, source: str
 ) -> None:
     found = reason(env(tmp_path, {"app/__init__.py": "", "app/nested.py": source, "ok.py": PLAIN}))
-    assert "app/nested.py:" in found and "is not at the top of its module" in found
+    assert "app/nested.py:" in found
+    assert "is not at the top of its module" in found
 
 
 @pytest.mark.parametrize(
@@ -1013,7 +1032,10 @@ def test_a_settings_class_that_no_module_class_names_blocks_the_table_with_its_l
         ("import pydantic\n\n\nclass S(pydantic.BaseSettings):\n    a: int\n", "pydantic v1 settings are not read"),
         ("from pydantic.v1 import BaseSettings\n\n\nclass S(BaseSettings):\n    a: int\n", "pydantic v1"),
         (
-            "from shapes import make\nfrom pydantic_settings import BaseSettings\n\n\nclass S(make(BaseSettings)):\n    a: int\n",
+            (
+                "from shapes import make\nfrom pydantic_settings import BaseSettings\n\n\n"
+                "class S(make(BaseSettings)):\n    a: int\n"
+            ),
             "cannot be resolved",
         ),
         ("def build():\n    return object\n\n\nclass S(build()):\n    a: int\n", "cannot be resolved"),
@@ -1030,7 +1052,8 @@ def test_a_settings_class_that_no_module_class_names_blocks_the_table_with_its_l
 )
 def test_a_base_that_cannot_be_followed_blocks_the_table_with_its_line(tmp_path: Path, source: str, why: str) -> None:
     found = reason(env(tmp_path, {"app/__init__.py": "", "app/m.py": source, "ok.py": PLAIN}))
-    assert "app/m.py:" in found and why in found
+    assert "app/m.py:" in found
+    assert why in found
 
 
 def test_a_tracked_class_that_is_not_settings_is_followed_and_blocks_when_its_own_base_cannot_be_resolved(
@@ -1046,18 +1069,25 @@ def test_a_tracked_class_that_is_not_settings_is_followed_and_blocks_when_its_ow
     assert lines(env(tmp_path, files, "under=app"))[2:] == ["| `OK` | `app/ok.py` |"]
     files["app/m.py"] = "from lib.plain import Broken\n\n\nclass Child(Broken):\n    a: int = 1\n"
     found = reason(env(tmp_path, files, "under=app"))
-    assert "lib/plain.py:5" in found and "Missing is not bound" in found
+    assert "lib/plain.py:5" in found
+    assert "Missing is not bound" in found
 
 
 @pytest.mark.parametrize(
     "source",
     [
-        "from sqlalchemy.orm import DeclarativeBase\n\n\nclass Base(DeclarativeBase):\n    pass\n\n\nclass User(Base):\n    id: int\n",
+        (
+            "from sqlalchemy.orm import DeclarativeBase\n\n\nclass Base(DeclarativeBase):\n    pass\n\n\n"
+            "class User(Base):\n    id: int\n"
+        ),
         "from sqlalchemy.orm import declarative_base\nBase = declarative_base()\n\n\nclass User(Base):\n    id: int\n",
         "from typing import Generic, TypeVar\nT = TypeVar('T')\n\n\nclass Box(Generic[T]):\n    pass\n",
         "import enum\n\n\nclass Color(enum.Enum):\n    RED = 1\n\n\nclass E(Exception, dict):\n    pass\n",
         "from pydantic import BaseModel\n\n\nclass M(BaseModel):\n    a: int\n\n\nclass N(M):\n    b: int\n",
-        "from pydantic_settings import PydanticBaseSettingsSource\n\n\nclass Src(PydanticBaseSettingsSource):\n    pass\n",
+        (
+            "from pydantic_settings import PydanticBaseSettingsSource\n\n\n"
+            "class Src(PydanticBaseSettingsSource):\n    pass\n"
+        ),
         "class Plain:\n    pass\n\n\nclass Child(Plain):\n    pass\n",
     ],
     ids=[
@@ -1091,7 +1121,8 @@ def test_a_name_in_a_class_body_is_not_visible_to_a_method(tmp_path: Path) -> No
         "        class Inner(BaseSettings):\n            token: str\n"
     )
     found = reason(env(tmp_path, {"app/__init__.py": "", "app/m.py": source, "ok.py": PLAIN}))
-    assert "app/m.py:8" in found and "is not at the top of its module" in found
+    assert "app/m.py:8" in found
+    assert "is not at the top of its module" in found
 
 
 def test_a_class_passed_to_an_external_call_decides_whether_the_base_is_settings(tmp_path: Path) -> None:
@@ -1138,7 +1169,8 @@ def test_every_other_way_to_read_the_environment_in_scope_blocks_the_table(
     tmp_path: Path, name: str, text: str, why: str
 ) -> None:
     found = reason(env(tmp_path, {name: text, "ok.py": 'import os\nos.getenv("OK")\n'}))
-    assert why in found and "narrow the region with under=" in found
+    assert why in found
+    assert "narrow the region with under=" in found
 
 
 def test_a_blocking_file_outside_under_does_not_block(tmp_path: Path) -> None:

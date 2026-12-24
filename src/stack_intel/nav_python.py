@@ -97,7 +97,8 @@ SitePosition = tuple[str, Position]
 
 class _Deadline:
     """The one deadline of a call. ``tick`` is called once per site by every loop over sites and
-    raises ``LspTimeout`` past the deadline."""
+    raises ``LspTimeout`` past the deadline.
+    """
 
     def __init__(self, seconds: float) -> None:
         self.seconds = seconds
@@ -147,15 +148,13 @@ def engine_environment() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name not in ENVIRONMENT_VARIABLES}
 
 
-# ── Scan ─────────────────────────────────────────────────────────────────
-
-
 @dataclass
 class _FileScan:
     """Where one file spells the name. ``lines`` and every position count lines as LSP does (ended
     by ``\\r\\n``, ``\\n`` or ``\\r``) and leave a byte order mark out of line 1. ``unchecked`` says why
     no site of the file can be proven; its ``identifiers`` are then whole-word matches unless the
-    file tokenized."""
+    file tokenized.
+    """
 
     lines: list[str]
     unchecked: nav.Reason | None = None
@@ -171,7 +170,8 @@ class _FileScan:
 @dataclass
 class _Scan:
     """``unread`` could not be read. ``stopped_after`` is the number of files read when the deadline
-    stopped the scan, out of ``candidates``."""
+    stopped the scan, out of ``candidates``.
+    """
 
     files: dict[str, _FileScan]
     unread: tuple[str, ...]
@@ -209,7 +209,8 @@ def _same_identifier(written: str, leaf: str) -> bool:
 
 def _spells(data: bytes, needle: bytes, leaf: str) -> bool:
     """Whether the file can hold the name: its bytes, or in a file that is not ASCII, any spelling
-    that normalizes to it."""
+    that normalizes to it.
+    """
     if needle in data:
         return True
     return not data.isascii() and leaf in unicodedata.normalize("NFKC", data.decode("utf-8", "replace"))
@@ -311,7 +312,8 @@ def scan(
 ) -> _Scan:
     """Where the sources, stubs, scripts and notebooks among ``files`` spell ``leaf``. ``unparsed``
     are the ``.py`` files the symbol index could not parse; the index reads no other kind, so those
-    are parsed here. ``expired`` is asked before each file."""
+    are parsed here. ``expired`` is asked before each file.
+    """
     needle = leaf.encode()
     word = _word(leaf)
     candidates = sorted(
@@ -354,12 +356,10 @@ def scan(
     return found
 
 
-# ── Engine replies ───────────────────────────────────────────────────────
-
-
 class _Place(NamedTuple):
     """Where the engine points. ``file`` is None outside the repository. ``module`` is an empty
-    range, which is the engine's way of naming a file as a module: never a place a name is written."""
+    range, which is the engine's way of naming a file as a module: never a place a name is written.
+    """
 
     file: str | None
     position: Position
@@ -484,7 +484,8 @@ class _Engine:
 
     def definitions(self, sites: Sequence[SitePosition]) -> list[list[_Place] | None]:
         """Per site, where the engine says the name there is defined; None where it answered with an
-        error or with what is not a result."""
+        error or with what is not a result.
+        """
         method = "textDocument/definition"
         out: list[list[_Place] | None] = []
         for reply in self.session.request_many(method, [self.at(rel, position) for rel, position in sites]):
@@ -524,9 +525,6 @@ class _Engine:
         return found
 
 
-# ── The answer ───────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class _Spelled:
     """Everything the scan found, as sites."""
@@ -547,7 +545,8 @@ def _spelled(
     scans: Mapping[str, _FileScan], until: float, engine_sites: Iterable[nav.Site] = ()
 ) -> tuple[_Spelled, int]:
     """(the sites built before the clock passed ``until``, how many were left out). ``engine_sites``
-    are sites the engine named where the scan found nothing; they come first."""
+    are sites the engine named where the scan found nothing; they come first.
+    """
     built: tuple[list[nav.Site], list[nav.Site]] = (list(engine_sites), [])
     left_out = 0
     for in_string, into in enumerate(built):
@@ -563,7 +562,8 @@ def _spelled(
 
 def spelled_sites(root: Path, visible: Collection[str], name: str, until: float) -> tuple[nav.Site, ...]:
     """Every identifier of the Python files that spells the name, as far as the files are read by
-    ``until`` (``time.monotonic``)."""
+    ``until`` (``time.monotonic``).
+    """
     scanned = scan(root.resolve(), visible, nav.split_name(name)[1], expired=lambda: time.monotonic() >= until)
     return _spelled(scanned.files, until + LISTING_GRACE_S)[0].identifiers
 
@@ -578,7 +578,8 @@ def _overload_names(tree: ast.Module) -> tuple[set[str], set[str]]:
     """The names that mean ``typing.overload`` in the module, and the names that mean the ``typing``
     module (or ``typing_extensions``). A name the module binds in any other way, in any scope, is
     left out: a group joined on a decorator that only looks like ``overload`` would prove wrong sites.
-    A star import from another module may bind any name, so with one there are none."""
+    A star import from another module may bind any name, so with one there are none.
+    """
     functions: set[str] = set()
     modules: set[str] = set()
     other: set[str] = set()
@@ -633,7 +634,8 @@ def _group_lines(source: str, leaf: str, line: int) -> set[int]:
     ``@overload`` siblings of a function and its implementation, or a property and its
     ``@name.setter``, ``.getter`` and ``.deleter``. Only the decorators of the same-named functions
     of one block decide; any other function of the name among them means there is no group.
-    ``overload`` is the one the module imports from ``typing`` or ``typing_extensions``."""
+    ``overload`` is the one the module imports from ``typing`` or ``typing_extensions``.
+    """
     try:
         tree = parse_python(source)
     except SyntaxError, ValueError:
@@ -705,7 +707,8 @@ def navigate(
     lists. ``unparsed``: the Python files among them that the index could not parse, each with why
     (``is over the 5 MiB parse limit``, ``could not be parsed``). ``deadline_s``
     covers the scan, the wait for one of ``MAX_ENGINES`` engines, and the engine; ``until``
-    (``time.monotonic``) is where a deadline that began before this call ends."""
+    (``time.monotonic``) is where a deadline that began before this call ends.
+    """
     root = root.resolve()
     deadline_s = DEADLINE_S if deadline_s is None else deadline_s
     deadline = _Deadline(deadline_s)
@@ -716,12 +719,13 @@ def navigate(
     scanned = scan(root, visible, leaf, unparsed, expired=lambda: left() <= 0)
     scans = scanned.files
 
-    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:
+    def answer(status: nav.Status, **fields: Any) -> nav.NavAnswer:  # noqa: ANN401 - NavAnswer's own fields
         return nav.NavAnswer(name=name, view=view, status=status, **fields)
 
     def not_found(detail: str = "", on: tuple[str, int] | None = None) -> nav.NavAnswer:
         """``not_found``, not checked where a file that does not parse spells the name (on the line
-        ``on`` names): the index sees none of its definitions."""
+        ``on`` names): the index sees none of its definitions.
+        """
         unparsed_spelling = sorted(
             rel
             for rel, found in scans.items()
@@ -864,7 +868,8 @@ def _target_at_use(
     scans: Mapping[str, _FileScan],
 ) -> nav.Target | nav.NavAnswer:
     """The definition of the name used at ``use``: an indexed one with its header, or the place the
-    engine names, when the name is written there."""
+    engine names, when the name is written there.
+    """
     rel, position = use
     leaf = nav.split_name(name)[1]
     definitions = engine.definitions([use])[0]
@@ -883,7 +888,8 @@ def _target_at_use(
     if len(definitions) != 1 or definitions[0].file is None:
         inside = sum(1 for place in definitions if place.file is not None)
         return not_found(
-            f"ty names {len(definitions)} definitions for `{leaf}` on {rel}:{position[0]}, {inside} of them in the repository"
+            f"ty names {len(definitions)} definitions for `{leaf}` on {rel}:{position[0]}, {inside} of them "
+            "in the repository"
         )
     file, (line, column), module = definitions[0]
     assert file is not None
@@ -912,7 +918,8 @@ def _prove(
     """The fields of a proven answer, and under ``unspelled`` the engine's sites where the scan found
     no such name. Raises ``EngineProblem`` when the engine's reply lacks the definition, and
     ``LspTimeout`` past the deadline, which every loop over sites or files looks at. A name can be
-    written millions of times, so no step here holds a second copy of every site."""
+    written millions of times, so no step here holds a second copy of every site.
+    """
     tick = deadline.tick
     scans = scanned.files
     at_target: SitePosition = (target.file, (target.line, target.column - 1))
@@ -1090,12 +1097,15 @@ def _callers(
     stubbed function under the stub. A call where the name is written counts only at a proven
     reference; a call under another name (an import alias) has no such site and counts. Callers
     left with no call, in files git does not list, or in files that are not checked, are counted
-    and not named."""
+    and not named.
+    """
     calls_by_caller: dict[tuple[str, int, str], set[Position]] = {}
     hidden: set[tuple[str | None, int, str]] = set()
     for declaration in declarations:
         for caller, rel, line, calls in engine.callers(*declaration):
-            kept = [] if rel is None else [position for position in calls if not unproven((rel, position))]
+            kept: list[Position] = (
+                [] if rel is None else [position for position in calls if not unproven((rel, position))]
+            )
             if rel is None or rel not in visible or rel in broken or not kept:
                 hidden.add((rel, line, caller))
             else:
@@ -1111,8 +1121,6 @@ def _callers(
     }
 
 
-# ── Enclosing definitions ────────────────────────────────────────────────
-
 _DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
@@ -1120,7 +1128,8 @@ def enclosing_definitions(root: Path, sites: Iterable[nav.Site]) -> dict[tuple[s
     """Where each site (file, line, column) sits (`nav.Enclosing`). A statement holds its decorators,
     its parameters and its body. A site whose file cannot be read or parsed is left out: nothing is
     said about it. Lines are enough: no statement starts on a line a definition ends on, or ends on
-    one it starts on, outside that definition."""
+    one it starts on, outside that definition.
+    """
     by_file: dict[str, list[nav.Site]] = {}
     for site in sites:
         by_file.setdefault(site.file, []).append(site)
@@ -1156,7 +1165,8 @@ def enclosing_definitions(root: Path, sites: Iterable[nav.Site]) -> dict[tuple[s
 
 def _bindings(tree: ast.Module, lines: Sequence[str]) -> dict[tuple[int, int], str]:
     """For each one-line name or attribute assigned to a single name (``_space = deps.current``), where
-    its last name is written (line, column in code points) and the name it is assigned to."""
+    its last name is written (line, column in code points) and the name it is assigned to.
+    """
     out: dict[tuple[int, int], str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and len(node.targets) == 1:

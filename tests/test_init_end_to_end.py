@@ -1,6 +1,7 @@
 """``stack-intel init`` end to end through ``cli.main``, on each repository shape, in a repository with none of
 the files it wires and in one that has each of them already: every piece is set up, what was there is kept, a
-second run writes nothing, and ``doc-check`` on the result finds nothing in what ``init`` wrote."""
+second run writes nothing, and ``doc-check`` on the result finds nothing in what ``init`` wrote.
+"""
 
 from __future__ import annotations
 
@@ -28,8 +29,14 @@ DOCS = {
 PACKAGE = {"name": "web", "private": True, "dependencies": {"react": "19"}, "devDependencies": {"vite": "7"}}
 TSCONFIG = '{"compilerOptions": {"strict": true, "jsx": "react-jsx"}, "include": ["src"]}\n'
 API_TS = 'export const items = () => fetch("/api/items");\nexport const users = () => fetch("/api/users");\n'
-APP_MAIN = 'from fastapi import FastAPI\n\nfrom app.routes import router\n\napp = FastAPI()\napp.include_router(router, prefix="/api")\n'
-BUN_LOCK = '{\n  "lockfileVersion": 1,\n  "workspaces": {\n    "": {\n      "name": "web",\n    },\n  },\n  "packages": {},\n}\n'
+APP_MAIN = (
+    "from fastapi import FastAPI\n\nfrom app.routes import router\n\napp = FastAPI()\n"
+    'app.include_router(router, prefix="/api")\n'
+)
+BUN_LOCK = (
+    '{\n  "lockfileVersion": 1,\n  "workspaces": {\n    "": {\n      "name": "web",\n    },\n  },\n'
+    '  "packages": {},\n}\n'
+)
 
 # What each wired file holds before the run, in the repository that has them all.
 AGENTS_BEFORE = "# Agents\n\nRun the tests before you commit.\n"
@@ -100,7 +107,8 @@ SHAPES: dict[str, tuple[dict[str, str], tuple[str, ...], bool]] = {
 @pytest.fixture
 def machine(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A released stack-intel whose launcher starts, and a ``PATH`` with a ``lefthook`` that logs its calls.
-    The TypeScript install ``stack-intel setup`` made is kept for the shapes that need it."""
+    The TypeScript install ``stack-intel setup`` made is kept for the shapes that need it.
+    """
     needs_typescript = SHAPES[request.node.callspec.params["shape"]][2]
     if needs_typescript:
         request.getfixturevalue("typescript_toolchain")
@@ -141,7 +149,7 @@ def test_init_sets_each_shape_up_once_and_the_check_passes(
 
     assert init(repo) == 0
     first = capsys.readouterr().out
-    assert re.search(r"^Wrote \d+ files\n", first, re.M)
+    assert re.search(r"^Wrote \d+ files\n", first, re.MULTILINE)
     assert "\nThe git hooks are on in this clone (init ran lefthook install).\n" in first
     after = snapshot(repo)
     assert init(repo) == 0
@@ -151,7 +159,9 @@ def test_init_sets_each_shape_up_once_and_the_check_passes(
 
     config = load_config(repo)
     assert config.tables == tables
-    assert config.agents is not None and config.agents.launcher == L.text and config.agents.tools == "mcp"
+    assert config.agents is not None
+    assert config.agents.launcher == L.text
+    assert config.agents.tools == "mcp"
     assert json.loads(read(repo, ".mcp.json"))["mcpServers"]["stack-intel"] == wiring_json.mcp_entry(L)
     settings = json.loads(read(repo, ".claude/settings.json"))
     assert {event: groups[-1] for event, groups in settings["hooks"].items() if event != "PreToolUse"} == {

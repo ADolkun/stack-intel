@@ -54,7 +54,8 @@ class Layout:
     are committed and then deinitialized (path → its files). ``verdicts``:
     each command reference of ``README.md`` with its status. ``run``:
     the shell lines that do what the doc says, in the checkout with its
-    submodules initialized."""
+    submodules initialized.
+    """
 
     name: str
     files: Mapping[str, str]
@@ -427,7 +428,8 @@ def _write(root: Path, files: Mapping[str, str]) -> None:
 
 def write_layout(base: Path, layout: Layout) -> Path:
     """``layout`` as a git repository under ``base`` (its submodules' sources beside it), as the
-    docs check sees it: the submodules are not checked out. Returns the repository's root."""
+    docs check sees it: the submodules are not checked out. Returns the repository's root.
+    """
     root = base / "repo"
     root.mkdir(parents=True)
     _git(root, "init", "-q")

@@ -1,7 +1,8 @@
 """Paths the docs check reads against a real git checkout that the listing alone cannot settle: a
 path through a tracked symlink to a directory, and a shortened path to a file git ignores, which
 code generation makes. Neither is ``missing`` while the repository may have it; a file that is not
-there and that git would not ignore still is."""
+there and that git would not ignore still is.
+"""
 
 from __future__ import annotations
 
@@ -29,7 +30,8 @@ def checkout_report(
     untracked: Mapping[str, str] = {},
 ) -> DocReport:
     """The docs check of a git checkout of ``files``, with ``symlinks`` (path to target) tracked
-    too, ``forced`` added although ignored, and ``untracked`` written but not added."""
+    too, ``forced`` added although ignored, and ``untracked`` written but not added.
+    """
     hermetic_git(monkeypatch, tmp_path / "home")
     root = tmp_path / "git"
     root.mkdir(exist_ok=True)

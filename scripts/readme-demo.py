@@ -78,16 +78,22 @@ THEME = TerminalTheme(
     ],
 )
 
-TEMPLATE = """<svg class="{unique_id}-terminal" viewBox="0 0 {width} {height}" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="{unique_id}-title">
-    <title id="{unique_id}-title">Output of stack-intel doc-check on a repository whose docs drifted from its code</title>
+TEMPLATE = """<svg class="{unique_id}-terminal" viewBox="0 0 {width} {height}" xmlns="http://www.w3.org/2000/svg" \
+role="img" aria-labelledby="{unique_id}-title">
+    <title id="{unique_id}-title">Output of stack-intel doc-check on a repository whose docs drifted from its \
+code</title>
     <style>
-    .{unique_id}-matrix {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; font-size: {char_height}px; line-height: {line_height}px; font-variant-east-asian: full-width; }}
-    .{unique_id}-title {{ font-size: 18px; font-weight: bold; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
+    .{unique_id}-matrix {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; \
+font-size: {char_height}px; line-height: {line_height}px; font-variant-east-asian: full-width; }}
+    .{unique_id}-title {{ font-size: 18px; font-weight: bold; font-family: ui-monospace, SFMono-Regular, Menlo, \
+Consolas, monospace; }}
     {styles}
     </style>
-    <defs><clipPath id="{unique_id}-clip-terminal"><rect x="0" y="0" width="{terminal_width}" height="{terminal_height}" /></clipPath>{lines}</defs>
+    <defs><clipPath id="{unique_id}-clip-terminal"><rect x="0" y="0" width="{terminal_width}" \
+height="{terminal_height}" /></clipPath>{lines}</defs>
     {chrome}
-    <g transform="translate({terminal_x}, {terminal_y})" clip-path="url(#{unique_id}-clip-terminal)">{backgrounds}<g class="{unique_id}-matrix">{matrix}</g></g>
+    <g transform="translate({terminal_x}, {terminal_y})" clip-path="url(#{unique_id}-clip-terminal)">{backgrounds}<g \
+class="{unique_id}-matrix">{matrix}</g></g>
 </svg>
 """
 

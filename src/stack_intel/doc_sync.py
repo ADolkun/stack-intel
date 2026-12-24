@@ -115,7 +115,8 @@ class NotGenerated:
 @dataclass(frozen=True)
 class Plan:
     """One file to write: ``before`` is None when it does not exist yet.
-    ``changes`` are the ``(line, what)`` that differ."""
+    ``changes`` are the ``(line, what)`` that differ.
+    """
 
     rel: str
     target: Path
@@ -207,7 +208,8 @@ def plan_doc(
 ) -> Plan | None:
     """The write that brings the regions of ``doc`` up to date, or None when they are current.
     ``bodies``: the text of the regions of the ``doc_generate`` kinds; a region it holds no text for
-    is added to ``unavailable`` and left as it is."""
+    is added to ``unavailable`` and left as it is.
+    """
     text, changes = _filled(doc.text, doc.regions, _body_of(doc.rel, generated, bodies, unavailable))
     if not changes:
         return None
@@ -220,7 +222,8 @@ def _body_of(
     rel: str, generated: Generated, bodies: Bodies | None, unavailable: list[NotGenerated] | None
 ) -> Callable[[Region], str | None]:
     """The text a region of ``rel`` gets: ``generated``'s for its kind, or ``bodies``' for a ``doc_generate`` kind;
-    None, with the region added to ``unavailable``, when ``bodies`` holds none for it."""
+    None, with the region added to ``unavailable``, when ``bodies`` holds none for it.
+    """
 
     def body(region: Region) -> str | None:
         if region.kind not in doc_generate.KINDS:
@@ -228,7 +231,8 @@ def _body_of(
         found = (bodies or {}).get((rel, region.kind, region.args, region.begin))
         if found is None:
             found = Unavailable(
-                "doc-check reads no text for this region: put the doc in [docs] scope, or run doc-sync again if it changed"
+                "doc-check reads no text for this region: put the doc in [docs] scope, or run doc-sync again "
+                "if it changed"
             )
         if isinstance(found, Unavailable):
             if unavailable is not None:
@@ -243,7 +247,8 @@ def _filled(
     text: str, regions: Iterable[Region], body: Callable[[Region], str | None]
 ) -> tuple[str, list[tuple[int, str]]]:
     """``text`` with each region whose ``body`` differs from what it holds rewritten, and the ``(line, what)``
-    of each rewrite. A region ``body`` gives None for is left as it is."""
+    of each rewrite. A region ``body`` gives None for is left as it is.
+    """
     lines = text.split("\n")
     changes: list[tuple[int, str]] = []
     for region in sorted(regions, key=lambda region: region.begin, reverse=True):
@@ -257,7 +262,8 @@ def _filled(
 
 def regions_of(rel: str, text: str) -> tuple[Region, ...]:
     """The generated regions of ``text``, the whole of ``rel`` (a byte-order mark as ``\ufeff``); ``Refused``
-    when ``doc-sync`` would refuse the file."""
+    when ``doc-sync`` would refuse the file.
+    """
     body = text.removeprefix("\ufeff")
     if _BARE_CR.search(body):
         raise Refused(rel, "has line ends other than LF and CRLF", "convert the file to LF or CRLF line ends")
@@ -275,7 +281,8 @@ def generated_regions(
 ) -> tuple[str, list[str]]:
     """``text``, the whole of ``rel`` (a byte-order mark as ``\ufeff``), with every region brought up to date as
     ``doc-sync`` writes it, and the kinds of the regions that changed. ``bodies`` and ``unavailable`` as for
-    ``plan_doc``; ``Refused`` when ``doc-sync`` would refuse the file."""
+    ``plan_doc``; ``Refused`` when ``doc-sync`` would refuse the file.
+    """
     regions = regions_of(rel, text)
     bom = "\ufeff" if text.startswith("\ufeff") else ""
     filled, changes = _filled(text.removeprefix("\ufeff"), regions, _body_of(rel, generated, bodies, unavailable))
@@ -329,7 +336,8 @@ def _discard(name: str | None) -> None:
 
 def write(plan: Plan) -> None:
     """Write ``plan.after`` over its target atomically. ``ChangedUnderUs`` when the target no longer
-    holds ``before``; ``Refused`` when the directory or the file cannot be written."""
+    holds ``before``; ``Refused`` when the directory or the file cannot be written.
+    """
     name: str | None = None
     try:
         plan.target.parent.mkdir(parents=True, exist_ok=True)
@@ -364,7 +372,8 @@ def sync_candidates(root: Path, files: RepoFiles, config: Config) -> list[str]:
 
 def _checked_cards(root: Path, generated: Generated, files: RepoFiles) -> list[str]:
     """The card files ``--check`` compares: those git sees, as ``doc-check`` has it, and any path that is there but
-    not a regular file (a directory), which git does not list and the write would refuse."""
+    not a regular file (a directory), which git does not list and the write would refuse.
+    """
     present = {rel for rel, _ in generated.present_files(files.files)}
     return [
         rel
@@ -393,7 +402,8 @@ def _generated_bodies(root: Path, config_path: Path | None, docs: Sequence[str])
 @dataclass(frozen=True)
 class Planned:
     """``notes``: what ``--check`` reports as a note rather than a change, by the ``(path, line)`` of the
-    change: text another release generated (``generated_record``), and a record that alone differs."""
+    change: text another release generated (``generated_record``), and a record that alone differs.
+    """
 
     plans: list[Plan]
     refused: list[Refused]
@@ -476,7 +486,8 @@ def _plans(
 
 def _entries(generated: Generated, docs: Iterable[Doc], cards: Iterable[str]) -> dict[str, str]:
     """The record entries of the texts this run brings up to date: each region kind ``generated`` holds that a doc
-    has, and ``cards``."""
+    has, and ``cards``.
+    """
     found: dict[str, str] = {}
     for doc in docs:
         for region in doc.regions:
@@ -496,7 +507,8 @@ def _other_release(
     generated: Generated, record: Mapping[str, str], docs: Iterable[Doc], plans: Iterable[Plan]
 ) -> dict[tuple[str, int], str]:
     """The notes of the texts that differ from what this release generates but that the record proves another
-    release generated for the same inputs."""
+    release generated for the same inputs.
+    """
     notes: dict[tuple[str, int], str] = {}
     for doc in docs:
         for region in doc.regions:
@@ -540,7 +552,8 @@ def budget_warnings(config: Config, python: bool | None) -> list[str]:
     block = agent_card.render_routing(config, python=python)
     if len(block) > agent_card.ROUTING_MAX_CHARS or agent_card.content_lines(block) > agent_card.ROUTING_MAX_LINES:
         out.append(
-            f"the agents region is {len(block)} characters, over its {agent_card.ROUTING_MAX_CHARS} budget; shorten [agents] launcher"
+            f"the agents region is {len(block)} characters, over its {agent_card.ROUTING_MAX_CHARS} budget; "
+            "shorten [agents] launcher"
         )
     return out
 
@@ -556,7 +569,9 @@ def sync(
     config_path: Path | None = None,
     strict: bool = False,
 ) -> int:
-    """``config_path``: the config file the doc report reads, for the regions that need analysis (default: the repository's)."""
+    """``config_path``: the config file the doc report reads, for the regions that need analysis (default: the
+    repository's).
+    """
     with one_listing():
         python = has_python(root)
         generated = agent_card.generated(config, python=python)

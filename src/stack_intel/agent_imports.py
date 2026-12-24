@@ -45,7 +45,8 @@ def import_files(visible: Collection[str]) -> list[str]:
 
 def import_path(token: str) -> str | None:
     """The path ``token`` (the text after ``@``) imports, or None when it is not
-    an import this check can prove."""
+    an import this check can prove.
+    """
     path = token.replace("\\ ", " ").partition("#")[0]
     if path[:1] in ('"', "'", "/", "~") or not path:
         return None
@@ -96,7 +97,8 @@ def _imports(rel: str, text: str) -> list[_Import]:
 
 def claude_imports(rel: str, text: str) -> list[str]:
     """The repository paths the imports in ``text`` (the file ``rel``) name, read as Claude Code reads them:
-    relative to the importing file."""
+    relative to the importing file.
+    """
     found = []
     for item in _imports(rel, text.removeprefix("\ufeff")):
         path = import_path(item.token.removeprefix("@"))

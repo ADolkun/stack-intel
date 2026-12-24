@@ -96,7 +96,8 @@ def ignored_fix(capture_file: str) -> str:
 
 def untracked_reason(capture_file: str, files: AbstractSet[str]) -> tuple[str, str]:
     """Why git does not track the capture file and what makes it tracked. ``files``: the git-visible
-    paths, which leave out an ignored file, so telling the two apart costs no git call."""
+    paths, which leave out an ignored file, so telling the two apart costs no git call.
+    """
     if capture_file in files:
         return f"the route capture {capture_file} is not tracked by git", untracked_fix(capture_file)
     return f"the route capture {capture_file} is ignored by git, so it is not tracked", ignored_fix(capture_file)
@@ -104,7 +105,8 @@ def untracked_reason(capture_file: str, files: AbstractSet[str]) -> tuple[str, s
 
 def is_absent_table(limitation: Mapping[str, Any], capture_file: str) -> bool:
     """Whether ``limitation`` says there is no table a checkout of the commit holds: the capture file is
-    missing, has no table, or git does not track it (ignored or not). A stale table is not absent."""
+    missing, has no table, or git does not track it (ignored or not). A stale table is not absent.
+    """
     return limitation.get("kind") == problems.ROUTES_CAPTURE_STALE and limitation.get("fix") in (
         missing_fix(capture_file),
         untracked_fix(capture_file),
@@ -118,7 +120,8 @@ class InputsUnknown(Exception):
 
 def pyvenv_candidates(python: str) -> tuple[str, str]:
     """Where an interpreter's ``pyvenv.cfg`` may be, beside it or one directory up (PEP 405),
-    as repository-relative paths."""
+    as repository-relative paths.
+    """
     directory = PurePosixPath(python).parent
     return (str(directory / "pyvenv.cfg"), str(directory.parent / "pyvenv.cfg"))
 
@@ -126,7 +129,8 @@ def pyvenv_candidates(python: str) -> tuple[str, str]:
 def interpreter_version(python: Path) -> str:
     """The ``major.minor`` version a virtual environment's ``pyvenv.cfg`` records. uv writes
     ``version_info``, ``venv`` writes ``version``; both reduce to the same text, so a capture
-    made with one tool is fresh for the other."""
+    made with one tool is fresh for the other.
+    """
     for path in (python.parent / "pyvenv.cfg", python.parent.parent / "pyvenv.cfg"):
         try:
             text = path.read_text(encoding="utf-8")
@@ -172,7 +176,8 @@ def _in_package(rel: str, backend: BackendConfig) -> bool:
 def package_modules(backend: BackendConfig, visible: AbstractSet[str]) -> list[str]:
     """The git-visible module files of the backend package, sorted: those under its directory, or the
     module file itself. The digest reads their names, so a module added or removed makes the table
-    stale; their content counts only for the modules the import read."""
+    stale; their content counts only for the modules the import read.
+    """
     package = _package_path(backend)
     inside = sorted(rel for rel in visible if is_module_file(rel) and rel.startswith(package + "/"))
     return inside or sorted(rel for rel in visible if is_module_file(rel) and posixpath.splitext(rel)[0] == package)
@@ -181,7 +186,8 @@ def package_modules(backend: BackendConfig, visible: AbstractSet[str]) -> list[s
 def module_dirs(backend: BackendConfig, read: Iterable[str]) -> list[str]:
     """The directories whose module names the digest reads besides the package's: the import root and
     each directory the import read a module from (a sibling package, one on ``PYTHONPATH``), where a
-    module added later (an optional import, one shadowing a library) would be found."""
+    module added later (an optional import, one shadowing a library) would be found.
+    """
     package = _package_path(backend)
     found = {posixpath.normpath(backend.root), *(posixpath.dirname(rel) or "." for rel in read if is_module_file(rel))}
     return sorted(d for d in found if d != package and not d.startswith(package + "/"))
@@ -189,7 +195,8 @@ def module_dirs(backend: BackendConfig, read: Iterable[str]) -> list[str]:
 
 def module_names(files: AbstractSet[str], dirs: Sequence[str]) -> list[str]:
     """What each of ``dirs`` holds that the import system could load: module files, and directories
-    whose name is an identifier (a namespace package needs no ``__init__.py``), as ``dir/``."""
+    whose name is an identifier (a namespace package needs no ``__init__.py``), as ``dir/``.
+    """
     wanted = set(dirs)
     found: set[str] = set()
     for rel in files:
@@ -216,7 +223,8 @@ def named_paths(backend: BackendConfig, files: AbstractSet[str], read: Iterable[
 class Recorded:
     """What else the import read that a table's digest covers (``input_files``, ``input_dirs`` with
     ``input_module_dirs``, those of them listed only to discover modules, ``entry_points``, and
-    ``input_distributions``, the installed distributions whose lock entries count)."""
+    ``input_distributions``, the installed distributions whose lock entries count).
+    """
 
     files: tuple[str, ...] = ()
     dirs: tuple[str, ...] = ()
@@ -247,7 +255,8 @@ def _under(rel: str, directory: str) -> bool:
 def is_input(rel: str, backend: BackendConfig, recorded: Recorded = Recorded()) -> bool:
     """Whether a change to ``rel`` can make the table stale or replace it: a module file of the
     package, a file the table records reading or in a directory it records listing, or the capture file.
-    Not the lock: a lock change that matters makes the table stale, and one that does not leaves it fresh."""
+    Not the lock: a lock change that matters makes the table stale, and one that does not leaves it fresh.
+    """
     capture = backend.capture
     return (
         _in_package(rel, backend)
@@ -300,7 +309,8 @@ LISTING_JUNK = (
 
 def counts_in_listing(name: str, *, is_dir: bool, modules: bool) -> bool:
     """Whether a name a listing returns is an input: not junk, and, in a listing made to discover
-    modules (``modules``), one that could be a module or package."""
+    modules (``modules``), one that could be a module or package.
+    """
     if any(fnmatch.fnmatchcase(name, pattern) for pattern in LISTING_JUNK):
         return False
     return not modules or inspect.getmodulename(name) is not None or (is_dir and name.isidentifier())
@@ -311,7 +321,8 @@ def listings(
 ) -> dict[str, tuple[str, ...]]:
     """The sorted names each of ``dirs`` holds among ``files`` that count (``counts_in_listing``, with
     ``modules`` the directories listed to discover modules): its files and the directories on the way
-    to one."""
+    to one.
+    """
     names: dict[str, set[str]] = {directory: set() for directory in dirs}
     for rel in files:
         parts = rel.split("/")
@@ -332,7 +343,8 @@ _METADATA_SOURCES = ("pyproject.toml", "setup.cfg", "setup.py")
 def own_project(backend: BackendConfig, tree: Snapshot) -> str | None:
     """The backend's own project: the nearest directory at or above ``backend.root`` that is a project
     (``entry_point_source``). Its entry points always count, since whether the import finds its installed
-    metadata or an ignored ``.egg-info`` left by a build is a matter of the machine."""
+    metadata or an ignored ``.egg-info`` left by a build is a matter of the machine.
+    """
     directory = posixpath.normpath(backend.root)
     while True:
         if entry_point_source(directory, tree) is not None:
@@ -355,7 +367,8 @@ class EntryPointSource:
     """Where the entry points of a repository project come from: ``tables``, the canonical text of what
     its sources declare, where they declare it in a form read here, and ``whole``, the files digested
     whole instead. ``declared``, by group, and ``name`` when they are static ``[project]`` tables, which
-    the installed metadata must match."""
+    the installed metadata must match.
+    """
 
     tables: str | None
     whole: tuple[str, ...] = ()
@@ -369,7 +382,8 @@ def entry_point_source(project: str, tree: Snapshot) -> EntryPointSource | None:
     app installed from a requirements file) and no ``setup.cfg`` or ``setup.py``. Static ``[project]``
     tables count, each falling back to Poetry's ``scripts`` and ``plugins`` as poetry-core does; then, for entry points
     listed in ``dynamic``, ``setup.cfg``'s ``[options.entry_points]`` and the whole ``setup.py``; else
-    every metadata file whole."""
+    every metadata file whole.
+    """
     pyproject_rel, cfg_rel, setup_rel = metadata_sources(project)
     found = tuple(rel for rel in metadata_sources(project) if rel in tree.files)
     if not found:
@@ -475,7 +489,8 @@ def installed_entry_points(text: str) -> EntryPoints | None:
 def blob_ids(repo_root: Path, rels: Sequence[str]) -> dict[str, str]:
     """The blob id git would store for each of ``rels`` that is a file in the work tree, followed through
     symlinks as the import reads it, after the path's attributes (eol, clean filters, LFS) apply: one
-    ``git hash-object`` process. Raises ``InputsUnknown``."""
+    ``git hash-object`` process. Raises ``InputsUnknown``.
+    """
     from stack_intel import git_history
 
     present = [rel for rel in rels if (repo_root / rel).is_file()]
@@ -494,7 +509,8 @@ def blob_ids(repo_root: Path, rels: Sequence[str]) -> dict[str, str]:
 
 class Snapshot:
     """The files a digest reads: those of the work tree git lists (``WorkTree``) or the staged ones (``Index``),
-    each by the blob id git stores for it, so a clean file has the same id on both sides and in a clone."""
+    each by the blob id git stores for it, so a clean file has the same id on both sides and in a clone.
+    """
 
     repo_root: Path
     files: frozenset[str]
@@ -513,7 +529,8 @@ class Snapshot:
 
     def blob(self, rel: str, blob: str) -> bytes:
         """The content of ``rel``, whose blob id ``ids`` gave as ``blob``. Raises ``InputsUnknown`` when it
-        cannot be read, or no longer has that id."""
+        cannot be read, or no longer has that id.
+        """
         raise NotImplementedError
 
 
@@ -562,7 +579,8 @@ class WorkTree(Snapshot):
 
 class Index(Snapshot):
     """The staged files of the repository (not of its submodules: ``gitlinks``), by the blob ids
-    ``git ls-files -s`` gives."""
+    ``git ls-files -s`` gives.
+    """
 
     def __init__(self, repo_root: Path) -> None:
         from stack_intel import git_history
@@ -631,7 +649,8 @@ class Index(Snapshot):
 
     def differing(self, rels: Iterable[str]) -> frozenset[str]:
         """Which of ``rels``, staged, the work tree holds otherwise: edited or deleted. A change of mode
-        alone is not one."""
+        alone is not one.
+        """
         staged = sorted({rel for rel in rels if rel in self.blobs})
         work = blob_ids(self.repo_root, staged)
         return frozenset(rel for rel in staged if work.get(rel) != self.blobs[rel])
@@ -647,7 +666,8 @@ class LockInputs:
     """What the digest reads of a lock: ``names``, every name it locks (normalized, whatever the markers
     or group), ``members``, the workspace's own projects (an ``editable`` or ``virtual`` source), and for
     each name the versions of its entries ("" for one without a version) with ``hashes``, a hash of the
-    entries without what does not change what is installed (``_projection``)."""
+    entries without what does not change what is installed (``_projection``).
+    """
 
     names: tuple[str, ...]
     members: tuple[str, ...]
@@ -671,7 +691,8 @@ def _projection(package: Mapping[str, Any]) -> dict[str, Any]:
     """A ``[[package]]`` table without its requested specifiers and where its artifacts were fetched from.
     The version, the source (a git commit, a url, an editable path), the artifact hashes, the dependency
     edges with their markers and extras, and any field a later uv adds all count. An artifact without a
-    hash keeps its url, which is then all that says what it is."""
+    hash keeps its url, which is then all that says what it is.
+    """
     kept = {key: value for key, value in package.items() if key != "metadata"}
 
     def artifact(value: object) -> object:
@@ -709,7 +730,8 @@ def lock_inputs(data: bytes, where: str) -> LockInputs:
 
 def locked(tree: Snapshot, lock: str, blob: str | None = None) -> LockInputs:
     """``lock_inputs`` of the lock ``lock`` as ``tree`` holds it, kept in the fact store by ``blob``, its blob
-    id (``tree.ids``), so a run that finds the row reads no byte of it. Raises ``InputsUnknown``."""
+    id (``tree.ids``), so a run that finds the row reads no byte of it. Raises ``InputsUnknown``.
+    """
     if blob is None:
         blob = tree.ids([lock]).get(lock)
     if blob is None:
@@ -730,7 +752,8 @@ class Inputs:
     ``listing:DIR`` by the names joined with ``/``, ``entry points:PROJECT`` by a hash of the tables,
     ``lock``, the lock's path, ``locked``, the names it locks joined with ``/``, and ``locked:NAME``,
     each counted distribution's entries by ``LockInputs.entry``), so that a stale table can say what
-    changed (``what_changed``)."""
+    changed (``what_changed``).
+    """
 
     digest: str
     ids: dict[str, str]
@@ -741,7 +764,8 @@ def inputs_digest(
     backend: BackendConfig, capture: CaptureConfig, python: Path, tree: Snapshot, recorded: Recorded = Recorded()
 ) -> Inputs:
     """What can change the table, with ``python`` as the capture interpreter, the files read from ``tree``
-    and ``recorded`` what else the import read. Raises ``InputsUnknown``."""
+    and ``recorded`` what else the import read. Raises ``InputsUnknown``.
+    """
     digest = hashlib.sha256(usedforsecurity=False)
 
     def add(*parts: str | bytes) -> None:
@@ -813,7 +837,8 @@ _PART_LABELS = {"schema": "the table's schema", "app": "app", "package": "packag
 
 def what_changed(table: AppRoutes, now: Inputs, tree: Snapshot) -> str:
     """What differs between the inputs ``table`` was captured from and ``now``, as the user knows it. A
-    new schema is all it says then: the rest of an older table is recorded differently, if at all."""
+    new schema is all it says then: the rest of an older table is recorded differently, if at all.
+    """
     if (old_schema := _schema_of(table)) != now.parts["schema"]:
         return f"the table's schema changed ({old_schema} -> {now.parts['schema']})"
     causes: list[str] = []
@@ -899,7 +924,8 @@ class ImportReads:
     ``installed``, the entry points each copy of that metadata holds (empty without an
     ``entry_points.txt``, None when it does not parse). ``refused``: what the digest cannot cover, as the
     user knows it. ``distributions``: the installed distributions whose lock entries count, with their
-    installed versions, as the oracle counted them."""
+    installed versions, as the oracle counted them.
+    """
 
     files: dict[str, str | None]
     dirs: tuple[str, ...]
@@ -922,7 +948,8 @@ def import_reads(
     interpreter's library directories, the private directories and the operating system's are not
     inputs, whether the path as opened or its realpath lies in one. A listed repository directory
     holding a name git ignores (``ignored`` answers which) is refused, since the digest of its listing
-    cannot see that name come or go; ``__pycache__``, which Python writes, is not one."""
+    cannot see that name come or go; ``__pycache__``, which Python writes, is not one.
+    """
     root = PurePosixPath(repo_root.resolve())
     excluded = [PurePosixPath(p) for p in (*reads["libraries"], *reads["private"], *SYSTEM_DIRS)]
     interpreters = [PurePosixPath(p) for p in reads["interpreters"] if PurePosixPath(p).is_relative_to(root)]
@@ -994,7 +1021,8 @@ def import_reads(
 @dataclass(frozen=True)
 class CapturedApp:
     """The route side of a captured app: what `route_map.build_routes` and the docs check read of a
-    `BackendModel`. ``stale`` says why there are no routes; None when the table is fresh."""
+    `BackendModel`. ``stale`` says why there are no routes; None when the table is fresh.
+    """
 
     app_id: str
     redirect_slashes: bool
@@ -1102,13 +1130,15 @@ def read_capture(repo_root: Path, capture: CaptureConfig) -> LibraryCapture | No
 
 def load(repo_root: Path, backend: BackendConfig, tree: Snapshot) -> CapturedApp:
     """The captured routes of the app, or none with the reason when the table is missing or stale
-    against ``tree``."""
+    against ``tree``.
+    """
     capture = backend.capture
     if capture is None:
         return stale(backend, 'source = "capture" needs [backend.capture]')
     data = read_capture(repo_root, capture)
     if isinstance(data, NoTable):
         return stale(backend, data.reason, data.fix)
+    assert "app_routes" in data
     table = data["app_routes"]
     if not any((repo_root / candidate).is_file() for candidate in pyvenv_candidates(capture.python)):
         return stale(

@@ -49,7 +49,8 @@ def enclosing_function(qualname: str) -> str | None:
 
 def _single_assignments(fn: FunctionNode) -> dict[str, ast.expr]:
     """Names of ``fn``'s own scope bound exactly once, by a ``name = value``
-    statement directly in its body (not under a branch or loop)."""
+    statement directly in its body (not under a branch or loop).
+    """
     counts: dict[str, int] = {}
     todo: list[ast.AST] = list(fn.body)
     while todo:
@@ -132,7 +133,8 @@ class FnInfo:
     @property
     def escaped_locals(self) -> frozenset[str]:
         """Names used in the body where a container they hold may be changed in
-        place or handed on (``py_escapes``)."""
+        place or handed on (``py_escapes``).
+        """
         if self._escaped is None:
             parents = {id(c): p for p in ast.walk(self.node) for c in ast.iter_child_nodes(p)}
             self._escaped = frozenset(
@@ -145,7 +147,8 @@ class FnInfo:
     @property
     def rebound_params(self) -> frozenset[str]:
         """Parameters the body stores to (an assignment, ``del``, a loop or ``with`` target, an import, a
-        walrus) or a nested function rebinds through ``nonlocal``: their argument is not what they hold."""
+        walrus) or a nested function rebinds through ``nonlocal``: their argument is not what they hold.
+        """
         if self._rebound is None:
             params = self.params
             found = router_bases.scope_names(self.node.body)[0] & params
@@ -193,7 +196,7 @@ class Running(Protocol):
     def site(self) -> Located: ...
 
     @property
-    def key(self) -> tuple: ...
+    def key(self) -> tuple[object, ...]: ...
 
 
 class FunctionLocals[R: Running]:
@@ -213,7 +216,7 @@ class FunctionLocals[R: Running]:
         self.ev = ev
         self._info = info
         self._site_lookup = site_lookup
-        self._lookups: dict[tuple, LocalLookup] = {}
+        self._lookups: dict[tuple[str, str, tuple[object, ...] | None], LocalLookup] = {}
 
     def lookup(self, module: str, qualname: str | None, frame: R | None) -> LocalLookup | None:
         """The local-name lookup of function ``qualname``; None for module-level code."""
@@ -222,7 +225,8 @@ class FunctionLocals[R: Running]:
     def function_lookup(self, module: str, qualname: str, frame: R | None) -> LocalLookup:
         """Names local to function ``qualname`` of ``module``, as run by ``frame``
         (when it runs that function): a parameter is the call's argument (or its
-        default), any other local name is unknown."""
+        default), any other local name is unknown.
+        """
         if frame is not None and (frame.module, frame.qualname) != (module, qualname):
             frame = None
         key = (module, qualname, frame.key if frame else None)
@@ -270,7 +274,8 @@ class FunctionLocals[R: Running]:
 
     def argument(self, frame: R, info: FnInfo, name: str) -> Passed | Unknown | None:
         """What ``frame``'s call passes for parameter ``name``; None when it passes
-        nothing (the default applies)."""
+        nothing (the default applies).
+        """
         call = frame.site.node
         assert isinstance(call, ast.Call)
         site_module, site_at = frame.site.module, frame.site.at

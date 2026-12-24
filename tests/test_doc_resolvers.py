@@ -1,7 +1,8 @@
 """The docs check's resolvers (``doc_resolvers``) called directly: the
 per-report context, route-stage precedence, directory landing pages, path
 classes and when the symbol resolver reads code words. ``test_doc_refs``
-covers the same rules end to end through ``build_report``."""
+covers the same rules end to end through ``build_report``.
+"""
 
 from __future__ import annotations
 
@@ -87,9 +88,6 @@ def _facts(anchors: set[str], line_count: int = 0) -> DocFacts:
     )
 
 
-# ── Context ──────────────────────────────────────────────────────────────
-
-
 def test_the_context_drops_untracked_and_config_file_rows_and_is_immutable(tmp_path: Path) -> None:
     ctx = _context(
         tmp_path,
@@ -141,9 +139,6 @@ def test_a_directory_lands_on_its_readme_before_its_index(tmp_path: Path) -> Non
         "docs/i/INDEX.md",
         None,
     )
-
-
-# ── Commands ─────────────────────────────────────────────────────────────
 
 
 def test_the_context_lists_every_tracked_package_json_directory(tmp_path: Path) -> None:
@@ -366,9 +361,6 @@ def test_mise_reads_only_the_directories_from_the_root_down_to_the_named_one(tmp
     assert set(read) == {"mise.toml", "backend/mise.toml"}
 
 
-# ── Routes ───────────────────────────────────────────────────────────────
-
-
 def _resolve_route(ctx: ResolutionContext, text: str) -> Draft:
     method, _, path = text.rpartition(" ")
     mention = RouteMention(text, method or None, path)
@@ -458,8 +450,10 @@ def test_a_route_tail_several_routes_end_with_fails_naming_them(tmp_path: Path) 
         "ambiguous",
         None,
         ("backend/app.py:1", "backend/app.py:2"),
-        "2 live routes end with /approve: POST /api/access-requests/{request_id}/approve, "
-        "POST /scheduled-grants/{grant_id}/approve; write the full path",
+        (
+            "2 live routes end with /approve: POST /api/access-requests/{request_id}/approve, "
+            "POST /scheduled-grants/{grant_id}/approve; write the full path"
+        ),
     )
     # A tail is only as specific as the live routes make it: with one left it
     # passes on that one, whichever route the doc meant.
@@ -541,9 +535,6 @@ def test_a_word_in_a_page_parameter_fails_naming_the_page(tmp_path: Path) -> Non
     assert _resolve_route(ctx, "GET /items/abc").status == "missing", "a method names a backend route"
 
 
-# ── Links ────────────────────────────────────────────────────────────────
-
-
 def test_links_read_facts_only_for_a_fragment_on_a_landing_page(tmp_path: Path) -> None:
     ctx = _context(tmp_path, ["docs/a.md", "docs/g/README.md", "docs/n/x.md"])
     read: list[str] = []
@@ -573,9 +564,6 @@ def test_a_link_keeps_its_href_as_written_when_decoding_changes_it(tmp_path: Pat
     plain = links.link("docs/x.md", Link("x.md", "link", 1, "prose"))
     assert (spaced.text, spaced.raw_text, spaced.target) == ("a b.md", "a%20b.md", "docs/a b.md")
     assert plain.raw_text is None
-
-
-# ── Paths ────────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -654,9 +642,6 @@ def test_a_glob_past_the_length_bound_is_not_checked(tmp_path: Path) -> None:
     draft = paths.path("docs/a.md", "pkg/" + "*a" * 200 + ".py", "span", 1, "code")
     assert draft is not None
     assert (draft.status, draft.detail) == ("not_checked", "a glob longer than 256 characters")
-
-
-# ── Symbols ──────────────────────────────────────────────────────────────
 
 
 def test_code_words_are_read_only_when_the_index_has_no_definition(tmp_path: Path) -> None:
@@ -992,7 +977,8 @@ def test_a_range_that_spans_1_5_leaves_bun_lint_not_checked(tmp_path: Path, spec
     resolver = _resolver(ctx, bun={"package.json": (BunDeclaration("package.json engines.bun", spec),)})
     draft = _built_in(resolver, "lint", "optional")
     assert (draft.status, draft.checked) == ("not_checked", False)
-    assert draft.detail is not None and "does not settle whether it is 1.5 or later" in draft.detail
+    assert draft.detail is not None
+    assert "does not settle whether it is 1.5 or later" in draft.detail
     assert _built_in(resolver, "lint", "forced").status == "ok"
 
 
@@ -1015,8 +1001,10 @@ def test_declarations_that_disagree_or_cannot_be_read_leave_it_not_checked(tmp_p
     draft = _built_in(broken, "lint", "optional")
     assert (draft.status, draft.detail) == (
         "not_checked",
-        "`bun lint` runs the script of that name and, from Bun 1.5 on, the built-in; "
-        "package.json could not be read: Expecting value",
+        (
+            "`bun lint` runs the script of that name and, from Bun 1.5 on, the built-in; "
+            "package.json could not be read: Expecting value"
+        ),
     )
 
 
@@ -1075,9 +1063,11 @@ def test_a_mise_config_and_tool_versions_that_disagree_leave_bun_lint_not_checke
     draft = _built_in(disagree, "lint", "optional")
     assert (draft.status, draft.detail) == (
         "not_checked",
-        "`bun lint` runs the script of that name and, from Bun 1.5 on, the built-in; "
-        ".config/mise/config.toml tools.bun says Bun 1.5.0; .tool-versions says Bun 1.4.5, "
-        "which does not settle whether it is 1.5 or later",
+        (
+            "`bun lint` runs the script of that name and, from Bun 1.5 on, the built-in; "
+            ".config/mise/config.toml tools.bun says Bun 1.5.0; .tool-versions says Bun 1.4.5, "
+            "which does not settle whether it is 1.5 or later"
+        ),
     )
     only_mise = _resolver(ctx, bun={".config/mise/config.toml": bun[".config/mise/config.toml"]})
     assert _built_in(only_mise, "lint", "optional").status == "ok"
@@ -1112,8 +1102,10 @@ def test_a_mise_environment_file_declares_no_bun(tmp_path: Path) -> None:
     draft = _built_in(env_only, "lint", "optional")
     assert (draft.status, draft.detail) == (
         "not_checked",
-        "`bun lint` runs the script of that name and, from Bun 1.5 on, the built-in; "
-        "no tracked file declares which Bun runs it",
+        (
+            "`bun lint` runs the script of that name and, from Bun 1.5 on, the built-in; "
+            "no tracked file declares which Bun runs it"
+        ),
     )
     with_base = _resolver(
         _context(tmp_path, ["mise.toml", "mise.ci.toml"]),

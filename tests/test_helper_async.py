@@ -22,6 +22,7 @@ import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from processes import alive
@@ -243,7 +244,8 @@ def real_typescript(typescript_toolchain: ts_bridge.Toolchain) -> Path:
 @pytest.fixture
 def pid_file(tmp_path: Path) -> Iterator[Path]:
     """Where the wrapped API records its compiler processes. A failing test
-    may leave a stopped one behind, which nothing else would ever end."""
+    may leave a stopped one behind, which nothing else would ever end.
+    """
     path = tmp_path / "compiler-pids.txt"
     yield path
     for pid in _compiler_pids(path):
@@ -289,9 +291,10 @@ def _numbered_sources(root: Path, count: int) -> list[Path]:
     return files
 
 
-def _facts_with_one_fatal_file(runtime: str, fake: Path, root: Path, position: int) -> dict:
+def _facts_with_one_fatal_file(runtime: str, fake: Path, root: Path, position: int) -> dict[str, Any]:
     """Facts of forty files of which the one at `position` kills the compiler.
-    Returns that file's entry, having checked that every other file has its facts."""
+    Returns that file's entry, having checked that every other file has its facts.
+    """
     files = _numbered_sources(root, 40)
     crash = root / "crash.ts"
     crash.write_text("export const crash = 1;\n", encoding="utf-8")
@@ -323,7 +326,8 @@ def test_a_compiler_death_fails_only_the_file_that_caused_it(
 ) -> None:
     """The compiler process dies on one file of forty while other requests are
     in flight. The client leaves all of them pending; the helper must fail
-    them, start a compiler again and report only the file that kills it alone."""
+    them, start a compiler again and report only the file that kills it alone.
+    """
     fake = _wrapped_typescript(tmp_path, real_typescript, _DIES_ON_ONE_FILE)
     failed = _facts_with_one_fatal_file(runtime, fake, tmp_path, position)
     assert failed["error"] == "Error: the compiler process exited (SIGKILL)"
@@ -339,7 +343,8 @@ def test_requests_written_to_a_dead_compiler_fail_only_the_file_that_killed_it(
     compiler's stdout end. The client then raises a write's error a
     second time where nothing can catch it, which must not end the helper.
     Whether the write or the exit is seen first for the file retried alone is
-    the runtime's choice, and so is the wording of a failed write."""
+    the runtime's choice, and so is the wording of a failed write.
+    """
     fake = _wrapped_typescript(tmp_path, real_typescript, _DIES_BEFORE_ITS_REQUESTS_ARE_WRITTEN)
     failed = _facts_with_one_fatal_file(runtime, fake, tmp_path, position)
     assert failed["error"].startswith(("Error: the compiler process exited (", "Error: the compiler process is gone ("))
@@ -351,7 +356,8 @@ def test_a_failed_request_ends_the_helper_and_its_compilers(
 ) -> None:
     """`routes` fails after two compiler processes were started, and neither
     ends when it is closed: the helper still exits at once, with the failure
-    on stderr, and leaves neither behind."""
+    on stderr, and leaves neither behind.
+    """
     fake = _wrapped_typescript(tmp_path, real_typescript, _FAILS_AND_STAYS_BUSY)
     proc = _run(runtime, _request("routes", fake, **_routes_fields(tmp_path)), pid_file)
     assert (proc.returncode, proc.stdout) == (1, b""), proc.stderr.decode()
@@ -374,7 +380,8 @@ def test_an_answered_request_ends_the_helper_and_its_compilers(
 
 def test_a_rejected_request_ends_the_helper(runtime: str, real_typescript: Path) -> None:
     proc = _run(runtime, _request("facts", real_typescript, files="a.ts"))
-    assert proc.returncode == 2 and proc.stderr == b""
+    assert proc.returncode == 2
+    assert proc.stderr == b""
     assert "files must be an array" in json.loads(proc.stdout)["protocol_error"]
 
 
@@ -419,7 +426,8 @@ def test_a_helper_killed_at_the_timeout_leaves_no_idle_compiler(
     """The bridge's timeout kills the helper outright, so the helper cannot
     clean up: a compiler waiting for its next request ends when the pipe from
     the helper closes. (One busy with a request does not; killing it too is
-    for the bridge to do.)"""
+    for the bridge to do.)
+    """
     files = _numbered_sources(tmp_path, 1)
     fake = _wrapped_typescript(tmp_path, real_typescript, _NEVER_ANSWERS)
     monkeypatch.setenv(PIDS_ENV, str(pid_file))
@@ -447,7 +455,8 @@ def test_an_oracle_killed_at_the_timeout_leaves_no_busy_compiler(
 ) -> None:
     """``verify`` kills an oracle that does not finish. Its compiler, stopped
     here as one busy with a request is, does not see its stdin close: only the
-    kill of the oracle's whole process group ends it."""
+    kill of the oracle's whole process group ends it.
+    """
     source = tmp_path / "src"
     source.mkdir()
     _numbered_sources(source, 1)
@@ -481,7 +490,8 @@ def test_an_oracle_pings_its_stalled_compiler_awake(
 ) -> None:
     """An oracle pings its compiler as the helper does, so a compiler stopped
     in its read of stdin goes on, and the oracle's answer is the one it gives
-    with the unwrapped compiler."""
+    with the unwrapped compiler.
+    """
     source = tmp_path / "src"
     source.mkdir()
     for i in range(5):
@@ -489,7 +499,7 @@ def test_an_oracle_pings_its_stalled_compiler_awake(
     fake = _wrapped_typescript(tmp_path, real_typescript, _STALLS_UNTIL_PINGED)
     monkeypatch.setattr(verify, "ORACLE_TIMEOUT_S", _PINGED_AWAKE_WITHIN_S)
 
-    def answer(typescript_dir: Path) -> dict:
+    def answer(typescript_dir: Path) -> dict[str, Any]:
         out = tmp_path / "out.json"
         arguments = {
             "decl_oracle.cjs": [str(typescript_dir), str(source), str(out)],
@@ -543,7 +553,8 @@ def test_a_script_ends_with_its_compiler_when_the_python_process_that_started_it
 
     Behind a wrapper script that does not ``exec`` the runtime, the script's
     parent is the wrapper, which lives on; what tells the script is that the
-    process named in ``STACK_INTEL_PARENT_PID`` is gone."""
+    process named in ``STACK_INTEL_PARENT_PID`` is gone.
+    """
     source = tmp_path / "src"
     source.mkdir()
     files = [str(f) for f in _numbered_sources(source, 1)]
@@ -595,7 +606,8 @@ def test_a_helper_whose_starter_is_already_gone_does_no_work(
     runtime: str, real_typescript: Path, tmp_path: Path
 ) -> None:
     """The process that started the helper can die before the helper has read
-    its parent's id, which then never changes."""
+    its parent's id, which then never changes.
+    """
     gone = subprocess.Popen([sys.executable, "-c", "pass"])
     gone.wait()
     files = _numbered_sources(tmp_path, 1)
@@ -633,7 +645,8 @@ def test_a_lost_rejection_with_a_pipe_error_code_still_fails_the_request(
     """The helper lets pass the errors the client raises a second time for a
     write to a dead compiler. It knows them by identity: any other rejection
     nobody handles is a lost step of the analysis, whatever code it carries,
-    and must fail the request instead of answering without that step."""
+    and must fail the request instead of answering without that step.
+    """
     files = _numbered_sources(tmp_path, 3)
     fake = _wrapped_typescript(tmp_path, real_typescript, _LOSES_A_REJECTION.replace("__CODE__", code))
     proc = _run(runtime, _request("facts", fake, files=[str(f) for f in files]))
@@ -646,7 +659,8 @@ def test_a_compiler_that_cannot_start_fails_the_request_once(
 ) -> None:
     """No file can be parsed without a compiler, so the request fails with the
     reason, as `routes` does, instead of answering with every file
-    `parse_failed` after one attempt to start a compiler per file."""
+    `parse_failed` after one attempt to start a compiler per file.
+    """
     files = _numbered_sources(tmp_path, 5)
     fake = _wrapped_typescript(tmp_path, real_typescript, None, module=_NO_COMPILER)
     attempts = tmp_path / "attempts.txt"
@@ -667,16 +681,19 @@ def test_a_client_without_the_fields_the_helper_reads_is_refused_by_name(
 ) -> None:
     """The helper makes a dead compiler fail its requests through two fields of
     the client that the package does not document. A package without them is
-    refused before any request, not left to hang on the first crash."""
+    refused before any request, not left to hang on the first crash.
+    """
     fake = _wrapped_typescript(tmp_path, real_typescript, None, module=_NO_CLIENT_INTERNALS)
     proc = _run(runtime, _request("facts", fake, files=[]))
     assert proc.returncode == 2, proc.stderr.decode()
     reason = json.loads(proc.stdout)["protocol_error"]
-    assert str(fake) in reason and "typescript/async client without the connect(), process and connection" in reason
-    assert 'run "stack-intel setup"' in reason and "\n" not in reason
+    assert str(fake) in reason
+    assert "typescript/async client without the connect(), process and connection" in reason
+    assert 'run "stack-intel setup"' in reason
+    assert "\n" not in reason
 
 
-def _lost_promises(toolchain: ts_bridge.Toolchain, files: list[Path]) -> list[dict]:
+def _lost_promises(toolchain: ts_bridge.Toolchain, files: list[Path]) -> list[dict[str, object]]:
     proc = subprocess.run(
         [
             *toolchain.runtime_argv(),
@@ -721,7 +738,8 @@ def test_the_helper_loses_no_promise(typescript_toolchain: ts_bridge.Toolchain, 
     promise goes to an array method or a synchronous walk, and no request to
     the compiler or call of an async function is left without ``await`` or
     ``return``. The helper's modules are one unit, each oracle its own, since
-    the check goes by name."""
+    the check goes by name.
+    """
     oracles = ts_bridge.TOOL_DIR / "oracles"
     files = sorted(ts_bridge.HELPER_DIR.glob("*.cjs")) if unit == "ts" else [oracles / f"{unit}.cjs"]
     findings = _lost_promises(typescript_toolchain, files)

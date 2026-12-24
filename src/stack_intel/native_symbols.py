@@ -42,7 +42,8 @@ class _LexError(ValueError):
 class Token(NamedTuple):
     """``kind``: ``ident``, ``punct``, ``lit`` (a string, char or number) or
     ``life`` (a Rust lifetime or label). ``newline``: in Go, a line break separates
-    it from the token before."""
+    it from the token before.
+    """
 
     kind: str
     text: str
@@ -115,7 +116,8 @@ def _block_end(text: str, start: int) -> int:
 
 def _lex(text: str, rust: bool) -> Lexed:
     """One pass of ``finditer``, restarted after each Rust block comment or raw string, whose
-    end no regular expression finds."""
+    end no regular expression finds.
+    """
     finditer = (_RUST_TOKEN if rust else _GO_TOKEN).finditer
     kinds = _TOKEN_KINDS
     tokens: list[Token] = []
@@ -182,7 +184,8 @@ def _lex(text: str, rust: bool) -> Lexed:
 
 def lex(rel: str, text: str) -> Lexed | None:
     """The tokens and comment-free code of a Rust or Go file; None for another
-    file, or one the lexer cannot read."""
+    file, or one the lexer cannot read.
+    """
     if not is_native_file(rel):
         return None
     try:
@@ -201,9 +204,6 @@ def tracks_rust(paths: Collection[str]) -> bool:
 
 def tracks_go(paths: Collection[str]) -> bool:
     return any(rel.endswith(GO_SUFFIX) for rel in paths)
-
-
-# ── Facts of one file ────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -264,15 +264,13 @@ def _ident(tokens: Sequence[Token], index: int) -> str | None:
     return tokens[index].text if index < len(tokens) and tokens[index].kind == "ident" else None
 
 
-# ── Rust ─────────────────────────────────────────────────────────────────
-
 _IMPL_FOLLOWS = frozenset({"}", ";", "{", "]", "unsafe", "default"})
 _CONST_NOT_NAMES = frozenset({"fn", "unsafe", "async", "extern", "_"})
 RUST_PATH_ANCHORS = ("crate", "self", "super")
 
 
 class _Frame:
-    __slots__ = ("kind", "name", "expect")
+    __slots__ = ("expect", "kind", "name")
 
     def __init__(self, kind: str, name: str | None = None, *, expect: bool = False) -> None:
         self.kind = kind
@@ -418,7 +416,8 @@ class _RustWalk:
 
     def _impl(self, index: int) -> int:
         """Where the ``impl`` block's body starts, with its self type as the frame's name:
-        the last name outside angle brackets before the body, after ``for`` when there is one."""
+        the last name outside angle brackets before the body, after ``for`` when there is one.
+        """
         tokens = self.tokens
         at = index + 1
         depth = 0
@@ -442,9 +441,6 @@ class _RustWalk:
 
 
 _TYPE_KEYWORDS = frozenset({"dyn", "mut", "const", "unsafe", "for", "where", "impl"})
-
-
-# ── Go ───────────────────────────────────────────────────────────────────
 
 
 class _GoWalk:
@@ -491,7 +487,8 @@ class _GoWalk:
     def _lines(self, start: int, end: int) -> list[list[int]]:
         """The token indexes of each line between two brackets, each bracketed
         group reduced to its opening bracket. A line break or ``;`` outside
-        nested brackets ends a line, as Go's automatic semicolons do."""
+        nested brackets ends a line, as Go's automatic semicolons do.
+        """
         lines: list[list[int]] = []
         current: list[int] = []
         depth = 0
@@ -596,8 +593,6 @@ class _GoWalk:
                 self._define(line[0], "method", owner)
 
 
-# ── The repository's index ───────────────────────────────────────────────
-
 _RUST_TYPE_KINDS = frozenset({"struct", "enum", "union", "trait", "type"})
 _GO_TYPE_KINDS = frozenset({"struct", "interface", "type"})
 
@@ -606,7 +601,8 @@ _GO_TYPE_KINDS = frozenset({"struct", "interface", "type"})
 class NativeIndex:
     """The Rust and Go definitions of a repository. ``types``: its top-level Rust and Go
     types; ``go_packages``: each Go package by its clause and its directory's name;
-    ``go_file_packages``: those two names of each Go file."""
+    ``go_file_packages``: those two names of each Go file.
+    """
 
     rows: tuple[SymbolRow, ...] = ()
     types: frozenset[str] = frozenset()

@@ -24,8 +24,6 @@ from stack_intel.backend_model import (
 SCHEMA_VERSION = 3
 FACTS_SCHEMA = 1
 
-# ── Problems ─────────────────────────────────────────────────────────────
-
 
 class DiagnosticBase(TypedDict):
     kind: str
@@ -58,8 +56,6 @@ class LimitationDict(TypedDict):
     static_files: NotRequired[bool]  # asgi_mount: the mounted app is StaticFiles, which adds no route
 
 
-# ── Error bodies (presenters.error_body) ─────────────────────────────────
-
 ErrorCode = Literal[
     "invalid_argument",
     "invalid_root",
@@ -85,7 +81,7 @@ ERROR_FIELDS: dict[ErrorCode, tuple[str, ...]] = {
 }
 
 
-# ── DI JSON v3 ───────────────────────────────────────────────────────────
+ProblemDict = DiagnosticDict | LimitationDict
 
 
 class DiApp(TypedDict):
@@ -136,7 +132,8 @@ def library_text(library: LibraryRow) -> str:
 def target_where(entry: Mapping[str, Any]) -> str | None:
     """Where a dependency target is defined: its file and line, the definition a library capture
     recorded, or for an installed callable the analysis knows without a capture (an instance of a
-    FastAPI security class), the module that defines it. None when the target is unresolved."""
+    FastAPI security class), the module that defines it. None when the target is unresolved.
+    """
     if entry.get("file"):
         return f"{entry['file']}:{entry['line']}"
     if entry.get("library"):
@@ -148,7 +145,8 @@ def target_where(entry: Mapping[str, Any]) -> str | None:
 
 def route_where(row: Mapping[str, Any]) -> str:
     """``file:line`` of a route row, and for a route installed code defines, where it does:
-    ``backend/app/main.py:170 · fastapi-users 15.0.5 fastapi_users/router/users.py:46``."""
+    ``backend/app/main.py:170 · fastapi-users 15.0.5 fastapi_users/router/users.py:46``.
+    """
     where = f"{row['file']}:{row['line']}"
     library = row.get("library")
     return f"{where} · {library_text(library)}" if library else where
@@ -252,8 +250,6 @@ class DiResult(TypedDict):
     summary: DiSummary
 
 
-# ── Routes JSON v3 ───────────────────────────────────────────────────────
-
 FrontendCallKind = Literal["call", "options", "instance", "global", "method", "websocket", "builder"]
 FrontendMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "WS", "UNKNOWN"]
 Confidence = Literal["exact", "possible"]
@@ -343,6 +339,8 @@ class MatchRow(TypedDict):
 
 BackendOnlyRow = MatchBackendSide
 FrontendOnlyRow = MatchFrontendSide
+# A route in any of the lists DI and routes JSON hold.
+RouteRow = DiRoute | BackendRouteRow | MatchBackendSide
 
 
 class StringSiteDict(TypedDict):
@@ -392,8 +390,6 @@ class RoutesResult(TypedDict):
     unmounted_routes: list[BackendRouteRow]
     summary: RoutesSummary
 
-
-# ── TypeScript helper protocol 1 ─────────────────────────────────────────
 
 FileStatus = Literal[
     "ok",
@@ -499,7 +495,7 @@ class RoutesRequest(TypedDict):
     frontend_root: str
     tsconfig: str | None
     files: list[RoutesRequestFile]
-    clients: list[dict]  # config.ClientSpec.as_request()
+    clients: list[dict[str, object]]  # config.ClientSpec.as_request()
     builder_modules: list[str]
     packages: list[str]
     websocket_marker: str
@@ -621,6 +617,46 @@ class RoutesConfigReadsJson(TypedDict):
     probes: list[RoutesConfigProbeJson]
 
 
+class RoutesWrapperJson(TypedDict):
+    """A wrapper of a client the helper proved, answered to ``propose_wrappers``."""
+
+    file: str
+    export: str
+    member: str | None
+    kind: str
+    url_arg: int
+    init_arg: int
+    default_method: str
+    base_path: str
+    via: list[str]
+    line: int
+    endpoint_calls: int
+
+
+class RoutesTemplateJson(TypedDict):
+    export: str
+    member: str
+    url_arg: int
+    init_arg: int
+    default_method: str
+    field: str
+
+
+class RoutesRefusedJson(TypedDict):
+    file: str
+    line: int
+    name: str
+    why: str
+    hand: NotRequired[bool]
+    template: NotRequired[RoutesTemplateJson]
+    replaced: NotRequired[bool]
+
+
+class RoutesPatchJson(TypedDict):
+    file: str
+    line: int
+
+
 class RoutesResponse(TypedDict):
     """The ``routes`` response.
 
@@ -645,3 +681,7 @@ class RoutesResponse(TypedDict):
     files_failed: list[RoutesFileFailedJson | RoutesParseFailedJson]
     config_reads: RoutesConfigReadsJson | None
     timings_ms: dict[str, int]
+    # Only in the answer to ``propose_wrappers``.
+    wrappers: NotRequired[list[RoutesWrapperJson]]
+    refused_wrappers: NotRequired[list[RoutesRefusedJson]]
+    unproven_patches: NotRequired[list[RoutesPatchJson]]

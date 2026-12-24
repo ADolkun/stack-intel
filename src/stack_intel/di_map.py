@@ -45,8 +45,6 @@ from stack_intel.terminal import printable, printable_lines
 if TYPE_CHECKING:
     from stack_intel.cli import Context
 
-# ── DI JSON v3 ───────────────────────────────────────────────────────────
-
 
 def _dep_row(use: DepUse) -> DiDepRow:
     return {
@@ -134,7 +132,8 @@ def _registry(
 ) -> tuple[dict[str, DiDependencyFunction], list[problems.Problem]]:
     """The registry entries, and a ``shared_dependency_id`` limitation for each id
     whose forms have different sub-dependencies (the runtime gives a partial,
-    a closure and its factory, the same id), as one entry lists only one form."""
+    a closure and its factory, the same id), as one entry lists only one form.
+    """
     aliases: dict[str, set[str]] = {}
     forms: dict[str, list[DepTarget]] = {}
     pending = list(uses)
@@ -169,7 +168,8 @@ def _registry(
                     message=(
                         f"{where}: dependency {target_id}: {_form(other)} has sub-dependencies "
                         f"[{', '.join(other_subs)}] and {_form(target)} [{', '.join(listed)}], which FastAPI "
-                        f"identifies by the same id; its entry lists {_form(target)}'s; each route's closure uses the form it declares"
+                        f"identifies by the same id; its entry lists {_form(target)}'s; each route's closure "
+                        "uses the form it declares"
                     ),
                 )
             )
@@ -201,7 +201,7 @@ def _dedupe[Row: Mapping[str, object]](
     found: Iterable[problems.Problem], as_row: Callable[[problems.Problem], Row]
 ) -> list[Row]:
     out: list[Row] = []
-    seen: set[tuple] = set()
+    seen: set[tuple[tuple[str, str], ...]] = set()
     for problem in found:
         row = as_row(problem)
         key = tuple(sorted((k, str(v)) for k, v in row.items()))
@@ -302,15 +302,12 @@ def _library_block(model: BackendModel, dep: DependencyResolver) -> DiLibrary | 
     }
 
 
-# ── Text report ──────────────────────────────────────────────────────────
-
-
 def dep_label(row: DiDepRow) -> str:
     """``display`` plus ``[as alias]`` when the dependency is reached through an alias."""
     return f"{row['display']} [as {row['alias']}]" if row["alias"] else row["display"]
 
 
-def _relevant_limitations(result: DiResult) -> Sequence[Mapping]:
+def _relevant_limitations(result: DiResult) -> Sequence[Mapping[str, object]]:
     from stack_intel import queries
 
     types = {queries.ROUTE_LIST, queries.DEPENDENCY, queries.REVERSE_DEPENDENCY}
@@ -386,8 +383,10 @@ def _summary_lines(result: DiResult) -> list[str]:
     lines = [
         "",
         "Summary",
-        f"  {summary['routes']} routes ({summary['http']} HTTP, {summary['websocket']} WebSocket), "
-        f"{summary['dependency_functions']} dependency targets, {summary['files_scanned']} files scanned",
+        (
+            f"  {summary['routes']} routes ({summary['http']} HTTP, {summary['websocket']} WebSocket), "
+            f"{summary['dependency_functions']} dependency targets, {summary['files_scanned']} files scanned"
+        ),
     ]
     if result["complete"]:
         lines.append("  Status: COMPLETE, 0 diagnostics")
@@ -396,12 +395,10 @@ def _summary_lines(result: DiResult) -> list[str]:
     return lines
 
 
-# ── Entry point ──────────────────────────────────────────────────────────
-
-
 def compute(repo_root: Path, backend: BackendConfig) -> DiResult:
     """Build the backend model for ``repo_root`` from its git-visible files and
-    return its DI JSON. Raises ``RepoFilesError`` when git cannot list them."""
+    return its DI JSON. Raises ``RepoFilesError`` when git cannot list them.
+    """
     # Imported here so consumers that bring their own model do not load the graph builder.
     from stack_intel import router_graph
     from stack_intel.repo_files import list_repo_files

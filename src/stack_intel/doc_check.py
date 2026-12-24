@@ -50,7 +50,7 @@ import traceback
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, TextIO
+from typing import TYPE_CHECKING, TextIO, cast
 
 from stack_intel import analysis_runtime, doc_presenters, doc_queries, presenters, repo_files, timings
 from stack_intel.analysis_runtime import AnalysisRuntime
@@ -119,7 +119,8 @@ _HOME_HINT = " (map one with [docs.home_paths])"
 
 def references_text(result: doc_queries.DocCheck, *, breakdown: bool = False) -> str:
     """``8 references, 6 checked, 1 could not be checked``: the last clause counts the ``not_checked`` ones and is
-    left out when there are none. ``breakdown``: every status of the references not checked, in plain words."""
+    left out when there are none. ``breakdown``: every status of the references not checked, in plain words.
+    """
     text = f"{_count(result.reference_count, 'reference')}, {result.checked_count} checked"
     if not breakdown:
         could_not = result.unchecked.get("not_checked", 0)
@@ -158,7 +159,8 @@ def repo_relative(paths: Sequence[str], repo_root: Path, cwd: Path) -> list[str]
     """``--files`` values as repo-relative POSIX paths. A relative one is
     taken from ``cwd``; one outside the repository becomes its absolute path,
     which names no doc (the check says so), whatever doc of the repository
-    its relative spelling would have named."""
+    its relative spelling would have named.
+    """
     root = Path(os.path.realpath(repo_root))
     found: list[str] = []
     for raw in paths:
@@ -173,7 +175,8 @@ def _absent_route_table_fails(runtime: AnalysisRuntime, result: doc_queries.DocC
     """``result`` with the limitation saying a captured app has no route table a checkout of the commit
     holds turned into a diagnostic, which makes it incomplete. Only the full check does this: ``--files``
     and the hooks run on uncommitted work, and a stale table stays a limitation because
-    ``capture --check`` gates it in CI."""
+    ``capture --check`` gates it in CI.
+    """
     from stack_intel import app_routes, problems
 
     backend = runtime.config().backend
@@ -183,13 +186,13 @@ def _absent_route_table_fails(runtime: AnalysisRuntime, result: doc_queries.DocC
     absent = next((lim for lim in result.limitations if app_routes.is_absent_table(lim, file)), None)
     if absent is None:
         return result
-    fix = absent["fix"]
+    fix = cast("str", absent["fix"])
     diagnostic = problems.diagnostic(
         problems.ROUTES_CAPTURE_ABSENT,
-        stage=absent["stage"],
+        stage=cast("str", absent["stage"]),
         step="read route capture",
         file=None,
-        message=f"{absent['message'].removesuffix(f': {fix}')}, so no route mention was checked",
+        message=f"{cast('str', absent['message']).removesuffix(f': {fix}')}, so no route mention was checked",
         fix=fix,
     )
     return dataclasses.replace(
@@ -258,7 +261,8 @@ def check(
     files: Sequence[str] | None = None,
 ) -> int:
     """Run the check on ``runtime``'s checkout and print it; returns the exit
-    code. ``files``: the repo-relative docs and agent files to check, None for all."""
+    code. ``files``: the repo-relative docs and agent files to check, None for all.
+    """
     checked = evaluate(runtime, files)
     if isinstance(checked, CannotRun):
         print(printable(f"{PROG}: {checked.message}"), file=err)

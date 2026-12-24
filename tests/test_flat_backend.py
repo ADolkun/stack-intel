@@ -19,9 +19,9 @@ from pathlib import Path
 import pytest
 from fixture_repo import git_init, hermetic_git
 
-from stack_intel import analysis_runtime, cli, include_model, runner, runtime_check, tool_answers
+from stack_intel import analysis_runtime, cli, include_model, runner, runtime_check, tool_answers, ts_bridge
 from stack_intel import server as mcp_server
-from stack_intel.backend_model import Unknown
+from stack_intel.backend_model import BackendModel, Unknown
 from stack_intel.config import ConfigError, ConfigFile, load_config
 from stack_intel.py_sources import NAMESPACE_REASON, TEST_REASON, PySources, flat_tops, stdlib_reason
 from stack_intel.router_graph import build_backend_model
@@ -68,8 +68,12 @@ FILES = {
     "routers/items.py": ITEMS,
     # A test app and a script app beside the configured one: neither is the app uvicorn serves.
     "tests/__init__.py": "",
-    "tests/test_main.py": "from fastapi import FastAPI\n\nother = FastAPI()\n\n\n@other.get('/test-only')\ndef t():\n    return 1\n",
-    "scripts/mock_server.py": "from fastapi import FastAPI\n\nmock = FastAPI()\n\n\n@mock.get('/mock')\ndef m():\n    return 1\n",
+    "tests/test_main.py": (
+        "from fastapi import FastAPI\n\nother = FastAPI()\n\n\n@other.get('/test-only')\ndef t():\n    return 1\n"
+    ),
+    "scripts/mock_server.py": (
+        "from fastapi import FastAPI\n\nmock = FastAPI()\n\n\n@mock.get('/mock')\ndef m():\n    return 1\n"
+    ),
 }
 
 COPY = include_model.for_version("0.135.2", source=None)
@@ -83,20 +87,17 @@ def write(root: Path, files: dict[str, str]) -> Path:
     return root
 
 
-def model(root: Path, files: dict[str, str]):
+def model(root: Path, files: dict[str, str]) -> BackendModel:
     write(root, files)
     return build_backend_model(root, None, "main:app", root, include_model=COPY)
 
 
-def routes(built) -> list[tuple[str, str, str, str]]:
+def routes(built: BackendModel) -> list[tuple[str, str, str, str]]:
     return [(r.method, r.path, r.handler_id, r.file) for r in built.routes]
 
 
-def unresolved(built) -> list[tuple[str, str]]:
+def unresolved(built: BackendModel) -> list[tuple[str, str]]:
     return [(p.kind, p.message) for p in built.limitations if p.kind.startswith("unresolved")]
-
-
-# ── The model ─────────────────────────────────────────────────────────────
 
 
 def test_the_app_beside_its_routers_is_analyzed_with_include_prefixes_and_dependencies(tmp_path: Path) -> None:
@@ -118,7 +119,8 @@ def test_the_app_beside_its_routers_is_analyzed_with_include_prefixes_and_depend
 def test_only_the_configured_app_serves_routes(tmp_path: Path) -> None:
     built = model(tmp_path, FILES)
     served = {path for _, path, _, _ in routes(built)}
-    assert "/test-only" not in served and "/mock" not in served
+    assert "/test-only" not in served
+    assert "/mock" not in served
     # Test files are not read; scripts/ has no __init__.py, so nothing in it is loaded.
     assert built.unmounted_routes == ()
     assert sorted(built.sources.modules) == ["dependencies", "main", "routers", "routers.items"]
@@ -157,7 +159,9 @@ def test_a_module_named_like_the_standard_library_is_not_the_backend(tmp_path: P
     built = model(
         tmp_path,
         {
-            "main.py": "from fastapi import FastAPI\nfrom queue import router\n\napp = FastAPI()\napp.include_router(router)\n",
+            "main.py": (
+                "from fastapi import FastAPI\nfrom queue import router\n\napp = FastAPI()\napp.include_router(router)\n"
+            ),
             "queue.py": ITEMS,
         },
     )
@@ -165,13 +169,15 @@ def test_a_module_named_like_the_standard_library_is_not_the_backend(tmp_path: P
     ((kind, message),) = unresolved(built)
     assert kind == "unresolved_include"
     assert "queue.py shadows the standard library module queue; rename it" in message
-    assert "queue" not in built.sources.modules and built.sources.in_package("queue")
+    assert "queue" not in built.sources.modules
+    assert built.sources.in_package("queue")
 
 
 def test_a_directory_named_like_the_standard_library_without_init_is_the_standard_library(tmp_path: Path) -> None:
     """Python takes a regular package over a namespace portion, so ``email/`` here is never imported."""
     built = model(tmp_path, {**FILES, "email/items.py": ITEMS})
-    assert not built.sources.in_package("email") and built.sources.unseen_reason("email.items") is None
+    assert not built.sources.in_package("email")
+    assert built.sources.unseen_reason("email.items") is None
     assert built.limitations == ()
 
 
@@ -180,14 +186,18 @@ def test_a_test_named_module_inside_a_package_has_the_test_reason(tmp_path: Path
     sources = PySources(tmp_path, None, tmp_path).load()
     assert sources.unseen_reason("routers.ab_test") == TEST_REASON
     assert sources.unseen_reason("routers.ab_test.router") == TEST_REASON
-    assert sources.unseen_reason("routers") is None and sources.unseen_reason("routers.missing") is None
+    assert sources.unseen_reason("routers") is None
+    assert sources.unseen_reason("routers.missing") is None
 
 
 def test_a_relative_import_from_a_top_level_module_climbs_above_the_package(tmp_path: Path) -> None:
     built = model(
         tmp_path,
         {
-            "main.py": "from fastapi import FastAPI\nfrom . import items\n\napp = FastAPI()\napp.include_router(items.router)\n",
+            "main.py": (
+                "from fastapi import FastAPI\nfrom . import items\n\napp = FastAPI()\n"
+                "app.include_router(items.router)\n"
+            ),
             "items.py": ITEMS,
         },
     )
@@ -201,15 +211,15 @@ def test_a_package_wins_over_a_module_of_the_same_name(tmp_path: Path) -> None:
         {
             "main.py": "from fastapi import FastAPI\nfrom routers import router\n\napp = FastAPI()\n"
             "app.include_router(router)\n",
-            "routers.py": "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get('/module')\ndef m():\n    return 1\n",
+            "routers.py": (
+                "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get('/module')\ndef m():\n"
+                "    return 1\n"
+            ),
             "routers/__init__.py": ITEMS,
         },
     )
     assert routes(built) == [("GET", "/{item_id}", "routers:read_item", "routers/__init__.py")]
     assert [file.rel for file in built.sources.files] == ["main.py", "routers/__init__.py"]
-
-
-# ── PySources ─────────────────────────────────────────────────────────────
 
 
 def test_flat_tops_sorts_the_top_level_names() -> None:
@@ -240,18 +250,25 @@ def test_flat_tops_sorts_the_top_level_names() -> None:
         "test_main": TEST_REASON,
         "tests": TEST_REASON,
     }
-    assert tops.loads(("main.py",)) and tops.loads(("routers", "items.py"))
-    assert not tops.loads(("both.py",)) and tops.loads(("both", "__init__.py"))
-    assert not tops.loads(("api", "v1", "users.py")) and not tops.loads(("json.py",))
-    assert not tops.loads(("routers", "items_test.py")) and not tops.loads(("conftest.py",))
+    assert tops.loads(("main.py",))
+    assert tops.loads(("routers", "items.py"))
+    assert not tops.loads(("both.py",))
+    assert tops.loads(("both", "__init__.py"))
+    assert not tops.loads(("api", "v1", "users.py"))
+    assert not tops.loads(("json.py",))
+    assert not tops.loads(("routers", "items_test.py"))
+    assert not tops.loads(("conftest.py",))
 
 
 def test_in_package_with_a_package_is_unchanged(tmp_path: Path) -> None:
     write(tmp_path, {"pkg/__init__.py": "", "pkg/main.py": "", "other.py": ""})
     sources = PySources(tmp_path, "pkg", tmp_path).load()
-    assert sources.in_package("pkg") and sources.in_package("pkg.anything")
-    assert not sources.in_package("other") and not sources.in_package("pkgx")
-    assert sources.unseen_reason("pkg.main") is None and sources.unseen_reason("other") is None
+    assert sources.in_package("pkg")
+    assert sources.in_package("pkg.anything")
+    assert not sources.in_package("other")
+    assert not sources.in_package("pkgx")
+    assert sources.unseen_reason("pkg.main") is None
+    assert sources.unseen_reason("other") is None
     assert sorted(sources.modules) == ["pkg", "pkg.main"]
 
 
@@ -259,12 +276,13 @@ def test_in_package_without_a_package_names_what_the_import_root_holds(tmp_path:
     write(tmp_path, {"main.py": "", "routers/__init__.py": "", "api/v1/users.py": "", "docs/conf.txt": ""})
     sources = PySources(tmp_path, None, tmp_path).load()
     assert sorted(sources.modules) == ["main", "routers"]
-    assert sources.in_package("main") and sources.in_package("routers.missing") and sources.in_package("api.v1")
-    assert not sources.in_package("fastapi") and not sources.in_package("docs")
-    assert sources.unseen_reason("api.v1.users") == NAMESPACE_REASON and sources.unseen_reason("routers") is None
-
-
-# ── The config ────────────────────────────────────────────────────────────
+    assert sources.in_package("main")
+    assert sources.in_package("routers.missing")
+    assert sources.in_package("api.v1")
+    assert not sources.in_package("fastapi")
+    assert not sources.in_package("docs")
+    assert sources.unseen_reason("api.v1.users") == NAMESPACE_REASON
+    assert sources.unseen_reason("routers") is None
 
 
 def test_package_is_optional_and_source_dir_follows_it(tmp_path: Path) -> None:
@@ -280,8 +298,6 @@ def test_an_empty_package_is_still_refused(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="package"):
         load_config(tmp_path)
 
-
-# ── The commands ──────────────────────────────────────────────────────────
 
 DOC = "# API\n\n`GET /items/{item_id}` is served by `read_item` in `routers/items.py`.\n"
 
@@ -353,8 +369,10 @@ def test_a_test_client_beside_the_app_leaves_route_checks_on(repo: Path, capsys:
     capsys.readouterr()
     assert cli.main(["doc-check", "--repo-root", str(repo)]) == 1
     out = capsys.readouterr().out
-    assert "GET /nope" in out and "POST /health" in out
-    assert "unimported_router_change" not in out and "opaque_router_call" not in out
+    assert "GET /nope" in out
+    assert "POST /health" in out
+    assert "unimported_router_change" not in out
+    assert "opaque_router_call" not in out
 
 
 SIDE_ROUTE = """\
@@ -447,7 +465,8 @@ def _plugin(text: str) -> dict[str, str]:
         # Registrations whose receiver is not provably the module's own.
         (
             _plugin(
-                "import routers.items as shared\n\nr = shared.router\n\n\n@r.get('/extra')\ndef extra():\n    return 1\n"
+                "import routers.items as shared\n\nr = shared.router\n\n\n@r.get('/extra')\ndef extra():\n"
+                "    return 1\n"
             ),
             "plugins/extra.py",
         ),
@@ -455,7 +474,8 @@ def _plugin(text: str) -> dict[str, str]:
             {
                 "routers/factory.py": "from routers.items import router\n\n\ndef get_router():\n    return router\n",
                 **_plugin(
-                    "from routers.factory import get_router\n\nrouter = get_router()\n\n\n@router.get('/extra')\ndef extra():\n    return 1\n"
+                    "from routers.factory import get_router\n\nrouter = get_router()\n\n\n"
+                    "@router.get('/extra')\ndef extra():\n    return 1\n"
                 ),
             },
             "plugins/extra.py",
@@ -470,7 +490,9 @@ def _plugin(text: str) -> dict[str, str]:
         ),
         (
             {
-                "plugins/a.py": "from plugins.b import register\nfrom routers.items import router\n\nregister(router)\n",
+                "plugins/a.py": (
+                    "from plugins.b import register\nfrom routers.items import router\n\nregister(router)\n"
+                ),
                 "plugins/b.py": "def register(r):\n    @r.get('/extra')\n    def extra():\n        return 1\n",
                 **_main("import plugins.a\n"),
             },
@@ -482,13 +504,15 @@ def _plugin(text: str) -> dict[str, str]:
         ),
         (
             _plugin(
-                "from fastapi.routing import APIRoute\n\nfrom routers.items import router\n\nrouter.routes.append(APIRoute('/extra', lambda: 1))\n"
+                "from fastapi.routing import APIRoute\n\nfrom routers.items import router\n\n"
+                "router.routes.append(APIRoute('/extra', lambda: 1))\n"
             ),
             "plugins/extra.py",
         ),
         (
             _plugin(
-                "import importlib\n\nm = importlib.import_module('routers.items')\n\n\n@m.router.get('/extra')\ndef extra():\n    return 1\n"
+                "import importlib\n\nm = importlib.import_module('routers.items')\n\n\n"
+                "@m.router.get('/extra')\ndef extra():\n    return 1\n"
             ),
             "plugins/extra.py",
         ),
@@ -509,7 +533,10 @@ def _plugin(text: str) -> dict[str, str]:
         (
             {
                 "routers/__init__.py": "from routers import ab_test\n",
-                "routers/ab_test.py": "import routers.items as shared\n\nr = shared.router\n\n\n@r.get('/extra')\ndef extra():\n    return 1\n",
+                "routers/ab_test.py": (
+                    "import routers.items as shared\n\nr = shared.router\n\n\n@r.get('/extra')\ndef extra():\n"
+                    "    return 1\n"
+                ),
             },
             "routers/ab_test.py",
         ),
@@ -560,7 +587,9 @@ def test_an_unread_module_that_registers_on_an_analyzed_router_leaves_routes_unc
         # Unread modules that register nothing, whether or not anything imports them.
         {
             "plugins/extra.py": "def helper():\n    return 1\n",
-            "load_test.py": "from fastapi.testclient import TestClient\n\nfrom main import app\n\nTestClient(app).get('/health')\n",
+            "load_test.py": (
+                "from fastapi.testclient import TestClient\n\nfrom main import app\n\nTestClient(app).get('/health')\n"
+            ),
             "profile.py": "def helper():\n    return 1\n",
             **_main("import plugins.extra\nimport profile\n"),
         },
@@ -568,8 +597,11 @@ def test_an_unread_module_that_registers_on_an_analyzed_router_leaves_routes_unc
         {"alembic/env.py": "from main import app\n\nconfig = app.state\n", **_main("from alembic import command\n")},
         # Tests in a directory without __init__.py.
         {
-            "tests/test_api.py": "from fastapi.testclient import TestClient\n\nfrom main import app\n\nclient = TestClient(app)\n\n\n"
-            "def test_health():\n    assert client.get('/health').status_code == 200\n"
+            "tests/test_api.py": (
+                "from fastapi.testclient import TestClient\n\nfrom main import app\n\nclient = TestClient(app)\n\n"
+                "\n"
+                "def test_health():\n    assert client.get('/health').status_code == 200\n"
+            )
         },
         # An import only type checkers run.
         {
@@ -578,8 +610,11 @@ def test_an_unread_module_that_registers_on_an_analyzed_router_leaves_routes_unc
         },
         # A script that mounts an adapter on its own requests session (scripts/mock_server.py serves its own app).
         {
-            "scripts/fetch.py": "import requests\nfrom requests.adapters import HTTPAdapter\n\nsession = requests.Session()\n"
-            "session.mount('https://', HTTPAdapter())\n"
+            "scripts/fetch.py": (
+                "import requests\nfrom requests.adapters import HTTPAdapter\n\n"
+                "session = requests.Session()\n"
+                "session.mount('https://', HTTPAdapter())\n"
+            )
         },
     ],
     ids=["register-nothing", "library-named-directory", "tests-without-init", "type-checking", "own-session"],
@@ -654,7 +689,7 @@ def test_doc_impact_reports_a_renamed_handler(repo: Path, capsys: pytest.Capture
 
 
 def test_di_deps_and_route_match_answer_for_a_flat_backend(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
+    repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     config = CONFIG.replace(
         "[docs]",
@@ -682,16 +717,15 @@ def test_di_deps_and_route_match_answer_for_a_flat_backend(
     ]
 
 
-# ── The running app ───────────────────────────────────────────────────────
-
-
 def test_the_oracle_is_started_with_flat_for_a_backend_without_package(tmp_path: Path) -> None:
     write(tmp_path, {".stack-intel/config.toml": CONFIG})
     backend = load_config(tmp_path).require_backend()
     arguments = runtime_check.oracle_arguments(tmp_path, backend, [], None)
-    assert "--flat" in arguments and "--package" not in arguments
+    assert "--flat" in arguments
+    assert "--package" not in arguments
     packaged = runtime_check.oracle_arguments(tmp_path, dataclasses.replace(backend, package="app"), [], None)
-    assert "--flat" not in packaged and packaged[packaged.index("--package") + 1] == "app"
+    assert "--flat" not in packaged
+    assert packaged[packaged.index("--package") + 1] == "app"
 
 
 @pytest.mark.parametrize("mode", [["--flat"], ["--routes-only"]])

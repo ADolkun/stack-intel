@@ -1,6 +1,7 @@
 """The script names a ``package.json`` defines, its workspace globs, the
 console scripts a ``pyproject.toml`` declares, and whether an ``.npmrc`` sets
-``if-present``, for the docs check's command references."""
+``if-present``, for the docs check's command references.
+"""
 
 from __future__ import annotations
 
@@ -23,7 +24,8 @@ def package_scripts_from_bytes(rel: str, data: bytes) -> frozenset[str] | Unread
 
 def ordered_scripts(rel: str, data: bytes) -> list[Target] | Unreadable:
     """The manifest's ``scripts`` in the order it writes them. A manifest holds no
-    description or privacy for a script, so each is public with none."""
+    description or privacy for a script, so each is public with none.
+    """
     try:
         manifest = json.loads(data)
     except (ValueError, RecursionError) as exc:
@@ -32,7 +34,7 @@ def ordered_scripts(rel: str, data: bytes) -> list[Target] | Unreadable:
     return [Target(name) for name in scripts] if isinstance(scripts, dict) else []
 
 
-def package_manager_field(rel: str, data: bytes) -> str | None | Unreadable:
+def package_manager_field(rel: str, data: bytes) -> str | Unreadable | None:
     """The package manager the manifest's ``packageManager`` names (``bun@1.4.5`` is ``bun``), None without one."""
     try:
         manifest = json.loads(data)
@@ -45,7 +47,8 @@ def package_manager_field(rel: str, data: bytes) -> str | None | Unreadable:
 def npmrc_sets_if_present(rel: str, data: bytes) -> bool | Unreadable:
     """Whether an ``.npmrc`` sets ``if-present``. In npm's ini format a bare
     key (``if-present``) or an array key (``if-present[]=x``) is true, and only
-    ``false`` and ``0`` unset it."""
+    ``false`` and ``0`` unset it.
+    """
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -63,7 +66,8 @@ def npmrc_sets_if_present(rel: str, data: bytes) -> bool | Unreadable:
 class Workspaces:
     """A ``package.json``'s ``name`` (None when it has none) and its workspace
     globs: ``globs`` and ``negated`` (the ``!`` entries, without the ``!``), or
-    ``globs`` None when the manifest declares no workspaces."""
+    ``globs`` None when the manifest declares no workspaces.
+    """
 
     name: str | None
     globs: tuple[str, ...] | None
@@ -72,7 +76,8 @@ class Workspaces:
 
 def workspaces_from_bytes(rel: str, data: bytes) -> Workspaces | Unreadable:
     """``"workspaces"`` as an array or as ``{"packages": [...]}``; an entry
-    that is not a string is dropped."""
+    that is not a string is dropped.
+    """
     try:
         manifest = json.loads(data)
     except (ValueError, RecursionError) as exc:
@@ -96,7 +101,8 @@ def workspaces_from_bytes(rel: str, data: bytes) -> Workspaces | Unreadable:
 def pyproject_scripts_from_bytes(rel: str, data: bytes) -> frozenset[str] | Unreadable:
     """The names under ``[project.scripts]`` and ``[project.gui-scripts]`` that
     ``uv run`` finds installed: none unless the project is packaged, which uv
-    decides from ``tool.uv.package`` and else from a ``[build-system]`` table."""
+    decides from ``tool.uv.package`` and else from a ``[build-system]`` table.
+    """
     try:
         document = tomllib.loads(data.decode("utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, RecursionError) as exc:

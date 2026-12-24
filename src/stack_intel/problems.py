@@ -15,7 +15,7 @@ import traceback
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from stack_intel.file_reads import read_regular_text
 from stack_intel.terminal import printable
@@ -63,15 +63,18 @@ DIAGNOSTIC_KINDS: Mapping[str, tuple[Category, str]] = {
     ),
     "routes_capture_absent": (
         "resolver",
-        'with [backend] source = "capture", the full docs check found no captured route table in the commit (the '
-        "capture file is missing, has no table, or git does not track it), so no route mention was checked",
+        (
+            'with [backend] source = "capture", the full docs check found no captured route table in the commit (the '
+            "capture file is missing, has no table, or git does not track it), so no route mention was checked"
+        ),
     ),
 }
 
 LIMITATION_KINDS: Mapping[str, str] = {
     "unmounted_router": "a router with registrations is not reachable from the app; its routes are not live",
     "unimported_router_change": (
-        "a module that nothing imports when the app is imported changes another module's router; the change is not counted"
+        "a module that nothing imports when the app is imported changes another module's router; the change "
+        "is not counted"
     ),
     "unresolved_include": "an include_router child could not be resolved to a router",
     "unread_router_change": (
@@ -85,7 +88,9 @@ LIMITATION_KINDS: Mapping[str, str] = {
     "unresolved_dependency": (
         "a Depends/Security target could not be resolved to a callable, or FastAPI would reject the declaration"
     ),
-    "opaque_router_call": "a router or app is passed to code that may add routes or dependencies the analyzer cannot see",
+    "opaque_router_call": (
+        "a router or app is passed to code that may add routes or dependencies the analyzer cannot see"
+    ),
     "opaque_router_change": (
         "a router's routes, prefix or dependencies are changed in place, or its route list is handed on, so routes the "
         "analysis counts may be moved or removed"
@@ -97,7 +102,8 @@ LIMITATION_KINDS: Mapping[str, str] = {
     ),
     "unsupported_router_argument": "a router or app is built with routes=, whose routes the analyzer does not read",
     "custom_router_class": (
-        "a router subclass overrides its constructor or a registration method, so its prefix, dependencies or routes may differ"
+        "a router subclass overrides its constructor or a registration method, so its prefix, dependencies or "
+        "routes may differ"
     ),
     "conditional_router_mount": "an include runs under a branch, so it may not happen at runtime",
     "deferred_router_mount": "an include registered inside a function nothing calls at import",
@@ -112,16 +118,19 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "a package decorator returns a wrapper without functools.wraps, so FastAPI reads the wrapper, not the function"
     ),
     "shared_dependency_id": (
-        "callables FastAPI reads with different parameters share one dependency id; one form's sub-dependencies are listed"
+        "callables FastAPI reads with different parameters share one dependency id; one form's "
+        "sub-dependencies are listed"
     ),
     "unresolved_http_method": "a frontend call's HTTP method could not be evaluated; it is reported as UNKNOWN",
     "url_variants_truncated": "a frontend URL has more variants than the evaluator keeps",
     "unresolved_prop_value": "a component prop that feeds a URL receives a non-literal value at some call site",
     "recursive_router_call": (
-        "a function called at import calls itself, directly or through other functions; the recursive call is not followed"
+        "a function called at import calls itself, directly or through other functions; the recursive call is "
+        "not followed"
     ),
     "router_call_limit": (
-        "a function called at import is too many calls deep, or past the call chains the analysis follows; it is not followed"
+        "a function called at import is too many calls deep, or past the call chains the analysis follows; it "
+        "is not followed"
     ),
     "conditional_import": (
         "a module is imported under a branch, loop or handler, or first used through a lazy import in code that may "
@@ -265,7 +274,8 @@ ROUTE_GAPS_KEEPING_ROUTES: frozenset[str] = frozenset({"mount_shadows_route"})
 
 def may_hide_routes(gap: Mapping[str, Any]) -> bool:
     """Whether a route gap (a limitation or diagnostic row) can hide a route from the analysis. A
-    StaticFiles mount serves files and adds no route."""
+    StaticFiles mount serves files and adds no route.
+    """
     kind = gap.get("kind")
     return (
         kind in BACKEND_ROUTE_GAP_KINDS
@@ -377,7 +387,7 @@ class Problem:
         return out
 
 
-ProblemLike = Problem | Mapping
+ProblemLike = Problem | Mapping[str, object]
 
 
 def failure_message(file: str | None, step: str, exc: BaseException) -> str:
@@ -470,7 +480,7 @@ def partition(problems: Iterable[Problem]) -> tuple[list[Problem], list[Problem]
     return diagnostics, limitations
 
 
-def _field(problem: ProblemLike, name: str):
+def _field(problem: ProblemLike, name: str) -> object:
     if isinstance(problem, Problem):
         return getattr(problem, name)
     return problem.get(name)
@@ -539,10 +549,10 @@ def incomplete_banner(diagnostics: Sequence[ProblemLike]) -> str:
     Example: ``⚠ INCOMPLETE — 2 files could not be read, 1 include could not be
     resolved; counts may be undercounts.``
     """
-    groups: dict[tuple[str | None, str | None, str | None], int] = {}
+    groups: dict[tuple[str | None, str | None, object], int] = {}
     for problem in diagnostics:
-        step = _field(problem, "step")
-        kind = _field(problem, "kind")
+        step = cast("str | None", _field(problem, "step"))
+        kind = cast("str | None", _field(problem, "kind"))
         # Kinds with their own phrase group by kind; the rest share a step phrase.
         if (kind, step) in _KIND_STEP_PHRASES:
             key = (step, kind, _field(problem, "category"))
@@ -569,8 +579,10 @@ def limitations_banner(limitations: Sequence[ProblemLike], *, total: int | None 
         f"{len(limitations)} of {total}" if total is not None and total > len(limitations) else str(len(limitations))
     )
     lines = [
-        f"ⓘ {count} analysis limitation(s) — informational, results stay "
-        f"usable but may look more confident than they are:"
+        (
+            f"ⓘ {count} analysis limitation(s) — informational, results stay "
+            f"usable but may look more confident than they are:"
+        )
     ]
     for lim in limitations:
         lines.append(
@@ -585,9 +597,6 @@ def location_prefix(problem: ProblemLike) -> str:
     if not file:
         return ""
     return f"{file}:{line}: " if line else f"{file}: "
-
-
-# ── Interpreter floor ─────────────────────────────────────────────────────
 
 
 # What uv and pyenv write: `3.15`, `3.15.1`, `3.15t`, `3.15+freethreaded`,
@@ -608,7 +617,8 @@ def _parse_min_python(text: str) -> tuple[int, int] | None:
 
 def declared_python_version(version_file: Path | None, root: Path | None = None) -> tuple[int, int] | None:
     """The ``(major, minor)`` a ``.python-version`` file names; None when there is
-    no file, or it cannot be read or parsed. ``root`` as in ``read_min_python``."""
+    no file, or it cannot be read or parsed. ``root`` as in ``read_min_python``.
+    """
     if version_file is None:
         return None
     try:
@@ -654,7 +664,8 @@ def runtime_is_compatible(minimum: tuple[int, int], version_info: tuple[int, ...
 
 def runtime_refusal(repo_root: Path, python_version_file: str | None) -> str | None:
     """The message for refusing to analyze when this interpreter is older than the repo's
-    minimum Python (``python_version_file``, repo-relative), else None."""
+    minimum Python (``python_version_file``, repo-relative), else None.
+    """
     minimum = min_python_version(repo_root / python_version_file if python_version_file else None, repo_root)
     if runtime_is_compatible(minimum):
         return None

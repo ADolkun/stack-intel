@@ -99,7 +99,8 @@ class _Side[T]:
         every sample one call long, too short for either clock to measure. A batch that took that long on the
         wall clock but not on the CPU is timed once more at the same count; if it is short on the CPU again,
         the work waits or leaves the thread, growing it would only stretch the run, and the CPU-share check
-        reports it."""
+        reports it.
+        """
         loops, (wall, cpu) = 1, self._first
         retried = False
         while cpu < _MIN_MEASUREMENT_SECONDS:
@@ -126,7 +127,8 @@ class _Side[T]:
 
     def check_ran_on_this_thread(self) -> None:
         """Judged on the samples that lasted `_MIN_MEASUREMENT_SECONDS` of wall time: at microseconds,
-        timer resolution and one context switch decide the share."""
+        timer resolution and one context switch decide the share.
+        """
         assert self._cpu >= _MIN_CPU_SHARE * self._wall, (
             f"the samples took {self._wall:.3f} s but only {self._cpu:.3f} s of this thread's CPU time: "
             "the work ran in another thread or process, or waited, so thread time cannot measure it"
@@ -189,7 +191,8 @@ def assert_scales_linearly[T](
     max_ratio: float = 3.0,
 ) -> None:
     """Time at size 2n over time at size n stays near 2, well below the 4 of
-    quadratic work. Inputs are built outside the timed part."""
+    quadratic work. Inputs are built outside the timed part.
+    """
     _require_scaling_marker()
     small, large = make(n), make(2 * n)
     ratios = _ratios(lambda rounds: best_ratio(run, large, small, rounds), max_ratio)
@@ -199,7 +202,8 @@ def assert_scales_linearly[T](
 def assert_costs_like[T](hard: T, easy: T, run: Callable[[T], object], max_ratio: float) -> None:
     """Adversarial input costs at most `max_ratio` times a benign input of the
     same size. For regressions where a capped rescan made the work linear but
-    with a large constant."""
+    with a large constant.
+    """
     _require_scaling_marker()
     ratios = _ratios(lambda rounds: best_ratio(run, hard, easy, rounds), max_ratio)
     assert ratios[-1] < max_ratio, f"the adversarial input took {', then '.join(f'{r:.2f}x' for r in ratios)} as long"
@@ -207,7 +211,8 @@ def assert_costs_like[T](hard: T, easy: T, run: Callable[[T], object], max_ratio
 
 def assert_child_costs_like[T](hard: T, easy: T, run: Callable[[T], object], max_ratio: float) -> None:
     """`assert_costs_like` for work done in child processes, such as the Node helper: timed in the CPU time the
-    ones that ran and were waited for used, which includes their startup."""
+    ones that ran and were waited for used, which includes their startup.
+    """
     _require_scaling_marker()
 
     def ratio(rounds: int) -> float:

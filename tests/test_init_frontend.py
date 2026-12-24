@@ -1,6 +1,7 @@
 """``[frontend]`` and ``[[frontend.clients]]`` detection: a table is written only when one TypeScript project and
 its tsconfig are proven, and a client only when every HTTP client the frontend uses is one a config expresses and
-its calls match the proven backend's routes."""
+its calls match the proven backend's routes.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import json
 import subprocess
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import bun_shape
 import pytest
@@ -73,7 +75,9 @@ def frontend_files(root: str = "web", tsconfig: str = TSCONFIG, **sources: str) 
     return files
 
 
-def detect(repo: Path, backend: Row | None = None, existing: Config | None = None) -> dict[str, Row]:
+def detect(
+    repo: Path, backend: Row[BackendConfig] | None = None, existing: Config | None = None
+) -> dict[str, Row[Any]]:
     """The frontend and clients detectors' rows, after ``backend`` when given, beside the ``existing`` config."""
     files = list_repo_files(repo)
     with one_listing():
@@ -89,15 +93,15 @@ def frontend(repo: Path) -> FrontendConfig:
     return finding.value
 
 
-def proven_backend(config: BackendConfig = BACKEND) -> Row:
+def proven_backend(config: BackendConfig = BACKEND) -> Row[BackendConfig]:
     return Row("backend", Proven(config), lambda c, _v: c)
 
 
-def clients(repo: Path, backend: Row | None = None) -> Row:
+def clients(repo: Path, backend: Row[BackendConfig] | None = None) -> Row[tuple[ClientSpec, ...]]:
     return detect(repo, backend if backend is not None else proven_backend())[shape_frontend.CLIENTS_LABEL]
 
 
-def note_texts(row: Row) -> tuple[str, ...]:
+def note_texts(row: Row[Any]) -> tuple[str, ...]:
     return tuple(note.text for note in row.notes)
 
 
@@ -106,9 +110,6 @@ def left_out_clients(repo: Path) -> tuple[str, tuple[str, ...]]:
     assert isinstance(row.finding, LeftOut), row.finding
     assert row.finding.candidates == ()
     return row.finding.reason, row.lines
-
-
-# ── [frontend] ───────────────────────────────────────────────────────────
 
 
 def test_a_plain_tsconfig_is_the_tsconfig(isolated: Path) -> None:
@@ -391,7 +392,9 @@ def test_public_files_without_next_and_the_react_router_note(isolated: Path) -> 
         isolated / "repo",
         {
             **frontend_files(),
-            "web/package.json": '{"dependencies": {"react": "19", "react-router-dom": "7"}, "devDependencies": {"vite": "7"}}\n',
+            "web/package.json": (
+                '{"dependencies": {"react": "19", "react-router-dom": "7"}, "devDependencies": {"vite": "7"}}\n'
+            ),
             "web/public/robots.txt": "x",
         },
     )
@@ -508,9 +511,6 @@ def test_public_without_a_framework_that_serves_it_is_left_out(isolated: Path) -
     assert isinstance(row.finding, Proven)
     assert row.finding.value.pages == PagesConfig()
     assert "web/public/ is not read as pages, because no dependency serves it at the site root." in note_texts(row)
-
-
-# ── [[frontend.clients]] ─────────────────────────────────────────────────
 
 
 def test_fetch_whose_calls_match_routes_is_kept(with_toolchain: Path) -> None:
@@ -699,18 +699,24 @@ PROXY = "a dev proxy or gateway may rewrite the path"
     [
         (
             unread_method(1),
-            "none of its 1 call matches a route for certain "
-            "(init cannot read the method of 1 that reaches a route's path)",
+            (
+                "none of its 1 call matches a route for certain "
+                "(init cannot read the method of 1 that reaches a route's path)"
+            ),
         ),
         (
             unread_method(2),
-            "none of its 2 calls matches a route for certain "
-            "(init cannot read the method of 2 that reach a route's path)",
+            (
+                "none of its 2 calls matches a route for certain "
+                "(init cannot read the method of 2 that reach a route's path)"
+            ),
         ),
         (
             'export const list = () => fetch("/items/", { method: window.name });\n',
-            "none of its 1 call matches a route for certain "
-            "(init cannot read the method of 1 that reaches a route's path)",
+            (
+                "none of its 1 call matches a route for certain "
+                "(init cannot read the method of 1 that reaches a route's path)"
+            ),
         ),
     ],
     ids=["one", "two", "behind-a-trailing-slash-redirect"],
@@ -729,16 +735,20 @@ def test_a_client_dropped_for_an_unknown_method_says_so(with_toolchain: Path, so
         (possible_match(2) + NO_ROUTE, "none of its 3 calls matches a route for certain (2 may match)"),
         (
             unread_method(1) + possible_match(1) + NO_ROUTE,
-            "none of its 3 calls matches a route for certain "
-            "(init cannot read the method of 1 that reaches a route's path; 1 more may match)",
+            (
+                "none of its 3 calls matches a route for certain "
+                "(init cannot read the method of 1 that reaches a route's path; 1 more may match)"
+            ),
         ),
         (
             "export const list = () => fetch(`/${window.name}`, { method: window.name });\n",
             "none of its 1 call matches a route for certain (1 may match)",
         ),
         (
-            "export function Items({ path }: { path: string }) {\n  fetch(path, { method: window.name });\n"
-            '  return null;\n}\nexport const Page = () => <Items path="/items" />;\n',
+            (
+                "export function Items({ path }: { path: string }) {\n  fetch(path, { method: window.name });\n"
+                '  return null;\n}\nexport const Page = () => <Items path="/items" />;\n'
+            ),
             "none of its 1 call matches a route for certain (1 may match)",
         ),
     ],
@@ -935,7 +945,10 @@ def test_a_vitest_config_that_commits_its_build_beside_the_backend_gets_fetch_al
             id="under test",
         ),
         pytest.param(
-            f'export default defineConfig({{ build: {{}}, plugins: [dts({{ outDir: "{OUT}", emptyOutDir: true }})] }});\n',
+            (
+                f'export default defineConfig({{ build: {{}}, plugins: [dts({{ outDir: "{OUT}", emptyOutDir: true '
+                f"}})] }});\n"
+            ),
             id="plugin options",
         ),
         pytest.param(
@@ -1066,11 +1079,17 @@ def test_a_vitest_config_that_commits_its_build_beside_the_backend_gets_fetch_al
             id="let __dirname with dirname",
         ),
         pytest.param(
-            f'export default defineConfig(function resolve() {{ return {{ build: {{ outDir: resolve(__dirname, "{OUT}"), emptyOutDir: true }} }}; }});\n',
+            (
+                f"export default defineConfig(function resolve() {{ return {{ build: {{ outDir: "
+                f'resolve(__dirname, "{OUT}"), emptyOutDir: true }} }}; }});\n'
+            ),
             id="the config function is named resolve",
         ),
         pytest.param(
-            f'export default defineConfig(function path() {{ return {{ build: {{ outDir: path.resolve(__dirname, "{OUT}"), emptyOutDir: true }} }}; }});\n',
+            (
+                f"export default defineConfig(function path() {{ return {{ build: {{ outDir: "
+                f'path.resolve(__dirname, "{OUT}"), emptyOutDir: true }} }}; }});\n'
+            ),
             id="the config function is named path",
         ),
         pytest.param("export default defineConfig({ build: {\n", id="syntax error"),
@@ -1165,8 +1184,10 @@ def test_output_outside_the_build_directory_is_still_a_candidate(with_toolchain:
         == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
     )
     assert [note for note in notes if "outside the frontend root" in note] == [
-        "Found JavaScript outside the frontend root in app/static/other/app.js, "
-        "whose requests the route analysis does not read"
+        (
+            "Found JavaScript outside the frontend root in app/static/other/app.js, "
+            "whose requests the route analysis does not read"
+        )
     ]
 
 
@@ -1253,8 +1274,10 @@ def test_a_static_fetch_beside_an_instance_with_an_environment_base_writes_none(
         == "the frontend uses a client no config can express, so a partial list would show its routes as unreached"
     )
     assert notes == (
-        "Found api = axios.create(…) in web/src/api.ts:3, baseURL is not a path literal (an environment value "
-        "or a full URL)",
+        (
+            "Found api = axios.create(…) in web/src/api.ts:3, baseURL is not a path literal (an environment value "
+            "or a full URL)"
+        ),
         "Found fetch in web/src/config.ts:1, not proposed: its calls were not matched to routes",
         "Add every client by hand. See " + docs_url("configuration.md#frontendclients"),
     )
@@ -1350,7 +1373,10 @@ def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolch
         'export const items = () => apiJson("/items");\n'
         'export const add = () => apiJson("/items", { method: "POST" });\n'
     )
-    test = 'import { apiJson } from "../api";\nexport const t = () => apiJson("/t", {}, { fetch: async () => new Response() });\n'
+    test = (
+        'import { apiJson } from "../api";\nexport const t = () => apiJson("/t", {}, { fetch: async () => new '
+        "Response() });\n"
+    )
     files = {
         **BACKEND_FILES,
         **frontend_files(**{"src/deps.ts": deps, "src/api.ts": api, "src/__tests__/api.test.ts": test}),
@@ -1365,7 +1391,8 @@ def test_a_chain_over_an_injected_fetch_writes_its_outermost_wrapper(with_toolch
 
 def test_a_fetch_held_in_a_let_leaves_every_client_out(with_toolchain: Path) -> None:
     source = (
-        "export function apiFetch(url: string, init?: RequestInit) {\n  let impl = fetch;\n  return impl(url, init);\n}\n"
+        "export function apiFetch(url: string, init?: RequestInit) {\n  let impl = fetch;\n"
+        "  return impl(url, init);\n}\n"
         'export const items = () => apiFetch("/items");\n'
     )
     repo = committed_repo(with_toolchain / "repo", {**BACKEND_FILES, **frontend_files(**{"src/api.ts": source})})
@@ -1429,8 +1456,10 @@ def test_a_refused_wrapper_leaves_every_client_out_with_its_reason(with_toolchai
     assert reason.startswith("a function passes its parameter to a client in a way no client config expresses")
     assert notes == (
         "Found fetch in web/src/api.ts:2, 1 call of its own; add it too",
-        "Found apiPost in web/src/api.ts:4, sets the method (POST) and takes more than its URL, so a client "
-        "config would read its next argument as the init object",
+        (
+            "Found apiPost in web/src/api.ts:4, sets the method (POST) and takes more than its URL, so a client "
+            "config would read its next argument as the init object"
+        ),
         "See " + docs_url("configuration.md#frontendclients"),
     )
 
@@ -1445,7 +1474,9 @@ KEEPING_REPLACEMENTS = {
     "init-over-defaults": 'window.fetch = (input, init) => orig(input, { credentials: "include", ...init });',
     "get-under-the-init": 'window.fetch = (input, init) => orig(input, { method: "GET", ...init });',
     "headers-added": 'window.fetch = (input, init) => orig(input, { ...init, headers: { ...init?.headers, a: "1" } });',
-    "header-written": 'window.fetch = (input, init = {}) => {\n  init.headers = { a: "1" };\n  return orig(input, init);\n};',
+    "header-written": (
+        'window.fetch = (input, init = {}) => {\n  init.headers = { a: "1" };\n  return orig(input, init);\n};'
+    ),
     "method-recased": (
         'window.fetch = (input, init = {}) => orig(input, { ...init, method: (init.method || "GET").toUpperCase() });'
     ),
@@ -1454,10 +1485,12 @@ KEEPING_REPLACEMENTS = {
         "  return orig(input, { ...init, method: method.toUpperCase() });\n};"
     ),
     "method-written-recased": (
-        "window.fetch = (input, init = {}) => {\n  init.method = init.method?.toUpperCase();\n  return orig(input, init);\n};"
+        "window.fetch = (input, init = {}) => {\n  init.method = init.method?.toUpperCase();\n"
+        "  return orig(input, init);\n};"
     ),
     "method-written-default": (
-        'window.fetch = (input, init = {}) => {\n  if (!init.method) init.method = "GET";\n  return orig(input, init);\n};'
+        'window.fetch = (input, init = {}) => {\n  if (!init.method) init.method = "GET";\n'
+        "  return orig(input, init);\n};"
     ),
     "a-default-of-its-own": 'window.fetch = (input, init) => orig(input, { ...init, method: init?.method || "POST" });',
     "init-defaulted": "window.fetch = (input, init) => {\n  init = init || {};\n  return orig(input, init);\n};",
@@ -1466,7 +1499,8 @@ KEEPING_REPLACEMENTS = {
     "init-when-none": "window.fetch = (input, init) => {\n  if (!init) init = {};\n  return orig(input, init);\n};",
     "alias": "window.fetch = (input, init) => {\n  const options = init;\n  return orig(input, options);\n};",
     "init-copied": (
-        "window.fetch = (input, init) => {\n  const options = { ...init, keepalive: true };\n  return orig(input, options);\n};"
+        "window.fetch = (input, init) => {\n  const options = { ...init, keepalive: true };\n"
+        "  return orig(input, options);\n};"
     ),
     "exported": "export async function patched(input, init) {\n  return orig(input, init);\n}\nwindow.fetch = patched;",
     "named": "const patched = (input, init) => orig(input, init);\nwindow.fetch = patched;",
@@ -1483,9 +1517,13 @@ KEEPING_REPLACEMENTS = {
     "applied-list": "window.fetch = function (input, init) {\n  return orig.apply(this, [input, init]);\n};",
     "applied-spread": "window.fetch = function (...args) {\n  return orig.apply(this, [...args]);\n};",
     "request": "window.fetch = (input, init) => orig(new Request(input, init));",
-    "request-beside-an-init": 'window.fetch = (input, init) => orig(new Request(input, init), { credentials: "include" });',
+    "request-beside-an-init": (
+        'window.fetch = (input, init) => orig(new Request(input, init), { credentials: "include" });'
+    ),
     "request-of-every-argument": "window.fetch = (...args) => orig(new Request(...args));",
-    "inner-function": "window.fetch = (input, init) => {\n  const go = (to) => orig(to, init);\n  return go(input);\n};",
+    "inner-function": (
+        "window.fetch = (input, init) => {\n  const go = (to) => orig(to, init);\n  return go(input);\n};"
+    ),
     "let-taken-apart-spread": (
         "window.fetch = async (...args) => {\n"
         "  let [resource, config] = args;\n"
@@ -1609,7 +1647,8 @@ UNPROVEN_REPLACEMENTS = {
     ),
     "init-from-a-package": 'import { sign } from "signer";\nwindow.fetch = (input, init) => orig(input, sign(init));',
     "spread-of-another": (
-        'const forced = () => ({ method: "PUT" });\nwindow.fetch = (input, init) => orig(input, { ...init, ...forced() });'
+        'const forced = () => ({ method: "PUT" });\n'
+        "window.fetch = (input, init) => orig(input, { ...init, ...forced() });"
     ),
     "destructured-parameter": (
         "window.fetch = (input, { headers, ...rest } = {}) => orig(input, { ...rest, headers });"
@@ -1863,7 +1902,8 @@ UNPROVEN_REPLACEMENTS = {
     "original-reflected": ("window.fetch = (...args) => Reflect.apply(orig, window, args);"),
     "never-calls-the-original": ('window.fetch = () => Promise.resolve(new Response("{}"));'),
     "path-after-a-host-for-some-calls": (
-        'window.fetch = (input, init) => orig(input.startsWith("/s") ? "https://stats.example.com/c" + input : input, init);'
+        'window.fetch = (input, init) => orig(input.startsWith("/s") ? "https://stats.example.com/c" + input '
+        ": input, init);"
     ),
     "unread-part-after-a-host": (
         'window.fetch = (input, init) => orig("https://api.example.com/" + window.tenant + input, init);'
@@ -1898,13 +1938,17 @@ CHANGING_REPLACEMENTS = {
     "written": (_METHOD, 'window.fetch = (input, init) => {\n  init.method = "PUT";\n  return orig(input, init);\n};'),
     "written-on-a-copy": (
         _METHOD,
-        'window.fetch = (input, init) => {\n  const options = { ...init };\n  options.method = "PUT";\n'
-        "  return orig(input, options);\n};",
+        (
+            'window.fetch = (input, init) => {\n  const options = { ...init };\n  options.method = "PUT";\n'
+            "  return orig(input, options);\n};"
+        ),
     ),
     "rest-replaced": (
         _METHOD,
-        "window.fetch = (...args) => {\n  let [input, config] = args;\n"
-        '  config = { method: "PUT" };\n  return orig(input, config);\n};',
+        (
+            "window.fetch = (...args) => {\n  let [input, config] = args;\n"
+            '  config = { method: "PUT" };\n  return orig(input, config);\n};'
+        ),
     ),
     "written-by-a-helper": (
         _METHOD,
@@ -1912,13 +1956,17 @@ CHANGING_REPLACEMENTS = {
     ),
     "written-by-the-helper-that-returns-it": (
         _METHOD,
-        'const forced = (options) => {\n  options.method = "PUT";\n  return options;\n};\n'
-        "window.fetch = (input, init) => orig(input, forced(init));",
+        (
+            'const forced = (options) => {\n  options.method = "PUT";\n  return options;\n};\n'
+            "window.fetch = (input, init) => orig(input, forced(init));"
+        ),
     ),
     "written-through-an-alias": (
         _METHOD,
-        'window.fetch = (input, init) => {\n  const options = init;\n  options.method = "PUT";\n'
-        "  return orig(input, options);\n};",
+        (
+            'window.fetch = (input, init) => {\n  const options = init;\n  options.method = "PUT";\n'
+            "  return orig(input, options);\n};"
+        ),
     ),
     "replaced": (
         _METHOD,
@@ -1934,8 +1982,10 @@ CHANGING_REPLACEMENTS = {
     ),
     "rest-written": (
         _METHOD,
-        "window.fetch = (...args) => {\n  const [input, config] = args;\n"
-        '  config.method = "PUT";\n  return orig(...args);\n};',
+        (
+            "window.fetch = (...args) => {\n  const [input, config] = args;\n"
+            '  config.method = "PUT";\n  return orig(...args);\n};'
+        ),
     ),
     "element-replaced": (
         _METHOD,
@@ -1947,8 +1997,10 @@ CHANGING_REPLACEMENTS = {
     ),
     "arguments-written-through-a-name": (
         _METHOD,
-        'window.fetch = function () {\n  const a = arguments;\n  a[1].method = "PUT";\n'
-        "  return orig.apply(this, arguments);\n};",
+        (
+            'window.fetch = function () {\n  const a = arguments;\n  a[1].method = "PUT";\n'
+            "  return orig.apply(this, arguments);\n};"
+        ),
     ),
     "applied-list": (
         _METHOD,
@@ -2003,8 +2055,10 @@ CHANGING_REPLACEMENTS = {
     ),
     "also-called": (
         "",
-        "export function patched(input, init) {\n  return orig(input, init);\n}\n"
-        'window.fetch = patched;\nexport const extra = () => patched("/items");',
+        (
+            "export function patched(input, init) {\n  return orig(input, init);\n}\n"
+            'window.fetch = patched;\nexport const extra = () => patched("/items");'
+        ),
     ),
 }
 _MAY_CHANGE = " replaces `fetch` and may change what is sent; calls are read as their callers write them."
@@ -2134,7 +2188,9 @@ _BESIDE = {
     "another-method": f"window.fetch = (input, init) => orig(input, {_PUT});",
     "no-init": "window.fetch = (input, init) => orig(input);",
     "another-url": 'window.fetch = (input, init) => orig("/proxy" + input, init);',
-    "url-not-read": "window.fetch = (input, init) => {\n  const all = [new Request(input, init)];\n  return orig(all[0]);\n};",
+    "url-not-read": (
+        "window.fetch = (input, init) => {\n  const all = [new Request(input, init)];\n  return orig(all[0]);\n};"
+    ),
     "url-maybe-changed": 'window.fetch = (input, init) => orig(input.replace("/a", "/b"), init);',
 }
 _NOT_THROUGH_FETCH = {
@@ -2185,7 +2241,7 @@ def test_what_a_replaced_fetch_requests_does_not_hide_a_call_that_is_not_read(wi
 _EXPORTING = "(url, init) => fetch(url, init);\n"
 
 
-def _exporting_clients(repo: Path, api: str) -> Row:
+def _exporting_clients(repo: Path, api: str) -> Row[tuple[ClientSpec, ...]]:
     use = 'const { api } = require("./api");\nexport const items = () => api("/items");\n'
     files = {"web/package.json": PACKAGE, "web/src/api.js": api, "web/src/use.js": use}
     return clients(committed_repo(repo, {**BACKEND_FILES, **files}))
@@ -2851,7 +2907,7 @@ def request_json(init: str, *, params: str = "url, options", before: str = "") -
     )
 
 
-def javascript_clients(repo: Path, source: str) -> Row:
+def javascript_clients(repo: Path, source: str) -> Row[tuple[ClientSpec, ...]]:
     files = {"web/package.json": PACKAGE, "web/src/api.js": source}
     return clients(committed_repo(repo, {**BACKEND_FILES, **files}))
 
@@ -3362,7 +3418,8 @@ PROJECT_BACKEND = {
     "app/__init__.py": "",
     "app/main.py": (
         "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n"
-        '@app.get("/projects/{project_id}/items/{item_id}")\ndef item(project_id: str, item_id: str):\n    return {}\n\n\n'
+        '@app.get("/projects/{project_id}/items/{item_id}")\ndef item(project_id: str, item_id: str):\n'
+        "    return {}\n\n\n"
         '@app.post("/projects/{project_id}/items")\ndef add(project_id: str):\n    return {}\n'
     ),
 }
@@ -3382,7 +3439,8 @@ def test_a_method_wrapper_given_a_fetch_in_non_test_code_is_refused_with_its_rea
     )
     files = {**PROJECT_BACKEND, **frontend_files(**{"src/items.ts": ITEMS_CLIENT, "src/make.ts": make})}
     reason, notes = left_out_clients(committed_repo(with_toolchain / "repo", files))
-    assert reason.startswith("init cannot prove every client") and reason.endswith("write the list by hand")
+    assert reason.startswith("init cannot prove every client")
+    assert reason.endswith("write the list by hand")
     assert any("Found ItemsClient.request in web/src/make.ts:3" in note and "fetchImpl" in note for note in notes), (
         notes
     )
@@ -3415,7 +3473,7 @@ POST_ONLY = (
 SEE = "See " + docs_url("configuration.md#frontendclients")
 
 
-def refused_clients(repo: Path) -> Row:
+def refused_clients(repo: Path) -> Row[tuple[ClientSpec, ...]]:
     row = clients(repo)
     assert isinstance(row.finding, LeftOut), row.finding
     return row
@@ -3465,7 +3523,8 @@ def test_a_refused_method_alone_gets_an_entry_to_complete(with_toolchain: Path) 
     [entry] = row.blocks
     assert entry.text == "Add BaseClient.response once its base_path is filled in:"
     assert entry.block[-1] == "base_path = <the prefix this.base holds>"
-    assert entry.block[0] == "[[frontend.clients]]" and 'member = "response"' in entry.block
+    assert entry.block[0] == "[[frontend.clients]]"
+    assert 'member = "response"' in entry.block
 
 
 def test_a_found_client_with_calls_of_its_own_belongs_in_the_list_too(with_toolchain: Path) -> None:
@@ -3500,15 +3559,19 @@ REPLACED_REASONS = {
     "the replacement alone": (_TWO_WRAPPERS, _REPLACED),
     "a wrapper no config expresses too": (
         _TWO_WRAPPERS + POST_ONLY,
-        "a function passes its parameter to a client in a way no client config expresses, so any list leaves its "
-        f"callers' routes unreached; and {_REPLACED}",
+        (
+            "a function passes its parameter to a client in a way no client config expresses, so any list leaves its "
+            f"callers' routes unreached; and {_REPLACED}"
+        ),
     ),
     "a wrapper only a hand-written entry names too": (
         _TWO_WRAPPERS
         + "export function held(path, init) {\n  let impl = fetch;\n  return impl(path, init);\n}\n"
         + 'export const d = () => held("/items");\n',
-        "init cannot prove every client, and a partial list would leave their callers' routes unreached; "
-        f"and {_REPLACED}",
+        (
+            "init cannot prove every client, and a partial list would leave their callers' routes unreached; "
+            f"and {_REPLACED}"
+        ),
     ),
 }
 
@@ -3532,7 +3595,8 @@ def test_a_refusal_no_config_expresses_keeps_its_reason_beside_a_proven_client(w
             {**PROJECT_BACKEND, **frontend_files(**sources, **{"src/base.ts": BASE_CLIENT})},
         )
     )
-    assert isinstance(control.finding, LeftOut) and control.finding.reason.endswith("complete the list below")
+    assert isinstance(control.finding, LeftOut)
+    assert control.finding.reason.endswith("complete the list below")
 
     changed = refused_clients(
         committed_repo(
@@ -3548,7 +3612,8 @@ def test_a_refusal_no_config_expresses_keeps_its_reason_beside_a_proven_client(w
     [apiPost] = [line for line in changed.lines if line.startswith("Found apiPost")]
     assert "hand-written" not in apiPost
     [proved] = changed.blocks
-    assert proved.text == "Add ItemsClient.request, which init proved:" and proved.after == SEE
+    assert proved.text == "Add ItemsClient.request, which init proved:"
+    assert proved.after == SEE
 
 
 def test_a_spread_into_the_options_of_a_method_wrapper_is_named_as_what_may_pass_the_fetch(
@@ -3643,7 +3708,8 @@ def test_init_writes_a_javascript_frontend_and_the_route_analysis_matches_its_fe
     subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
     assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
     text = (repo / CONFIG_REL).read_text(encoding="utf-8")
-    assert '[frontend]\nroot = "frontend"\n' in text and "tsconfig =" not in text
+    assert '[frontend]\nroot = "frontend"\n' in text
+    assert "tsconfig =" not in text
     assert 'kind = "global"\nname = "fetch"' in text
     capsys.readouterr()
     assert cli.main(["config-check", "--repo-root", str(repo)]) == 0
@@ -3664,10 +3730,13 @@ def test_init_keeps_a_wrapper_a_javascript_file_exports_with_module_exports(
         with_toolchain / "repo",
         **{
             "frontend/package.json": REACT_PACKAGE,
-            "frontend/src/api.js": "async function apiJson(url, init) {\n  return fetch(url, init);\n}\nmodule.exports = { apiJson };\n",
+            "frontend/src/api.js": (
+                "async function apiJson(url, init) {\n  return fetch(url, init);\n}\nmodule.exports = { apiJson };\n"
+            ),
             "frontend/src/App.jsx": (
                 'const { apiJson } = require("./api");\n'
-                "export default function App() {\n  apiJson('/api/items');\n  apiJson('/api/users');\n  return <main />;\n}\n"
+                "export default function App() {\n  apiJson('/api/items');\n  apiJson('/api/users');\n"
+                "  return <main />;\n}\n"
             ),
         },
     )
@@ -3675,7 +3744,8 @@ def test_init_keeps_a_wrapper_a_javascript_file_exports_with_module_exports(
     subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
     assert repo_init.main(["--repo-root", str(repo), "--yes"]) == 0
     text = (repo / CONFIG_REL).read_text(encoding="utf-8")
-    assert 'kind = "call"' in text and 'export = "apiJson"' in text
+    assert 'kind = "call"' in text
+    assert 'export = "apiJson"' in text
     capsys.readouterr()
     cli.main(["dump", "routes", "--json", "--repo-root", str(repo)])
     routes = json.loads(capsys.readouterr().out)
@@ -3737,7 +3807,8 @@ def test_init_writes_the_frontend_and_its_client_beside_a_proven_backend(
 
 def stale_route_repo(root: Path) -> Path:
     """A proven backend and frontend whose README names a route the app does not serve, which leaves the
-    backend out, and the client proven against it with it."""
+    backend out, and the client proven against it with it.
+    """
     repo = package_backend(
         root,
         **frontend_files("frontend", **{"src/api.ts": 'export const items = () => fetch("/api/items");\n'}),
@@ -3764,7 +3835,9 @@ def test_with_yes_next_names_the_left_out_backend_its_mention_and_how_it_comes_b
         "and no frontend client is proven."
     ) in flat(out.split("\nNext\n", 1)[1])
     written = load_config(repo)
-    assert written.backend is None and written.frontend is not None and written.frontend.clients == ()
+    assert written.backend is None
+    assert written.frontend is not None
+    assert written.frontend.clients == ()
     assert '# [backend]\n# root = "backend"\n' in (repo / CONFIG_REL).read_text(encoding="utf-8")
 
 
@@ -3778,8 +3851,10 @@ def test_a_backend_picked_at_the_question_gets_the_client_proven_against_it_in_t
     out = capsys.readouterr().out
     assert "\nWith your choice\n" in out
     written = load_config(repo)
-    assert written.backend is not None and written.backend.app == "app.main:app"
-    assert written.frontend is not None and written.frontend.clients == (FETCH_CLIENT,)
+    assert written.backend is not None
+    assert written.backend.app == "app.main:app"
+    assert written.frontend is not None
+    assert written.frontend.clients == (FETCH_CLIENT,)
     assert "[backend] is left out" not in out.split("\nNext\n", 1)[1]
 
 
@@ -3794,11 +3869,10 @@ def test_a_frontend_picked_at_the_question_gets_the_client_proven_against_it_in_
     out = capsys.readouterr().out
     assert "\nWith your choice\n" in out
     written = load_config(repo)
-    assert written.frontend is not None and written.frontend.root == "web"
+    assert written.frontend is not None
+    assert written.frontend.root == "web"
     assert written.frontend.clients == (FETCH_CLIENT,)
 
-
-# ── An existing config ───────────────────────────────────────────────────
 
 HAND_BACKEND = '[backend]\nroot = "."\npackage = "app"\napp = "app.main:app"\n'
 HAND_FRONTEND = '\n[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n'
@@ -3829,7 +3903,8 @@ def test_a_hand_written_backend_and_frontend_get_the_client_to_paste(
     out = capsys.readouterr().out
     assert "\nUsing .stack-intel/config.toml\n" in out
     assert PASTE in out
-    assert "  frontend  web/\n" in out and "init found web/" not in out
+    assert "  frontend  web/\n" in out
+    assert "init found web/" not in out
 
 
 def test_a_hand_written_backend_alone_gets_the_frontend_and_the_client_to_paste(
@@ -3845,7 +3920,8 @@ def test_a_hand_written_backend_alone_gets_the_frontend_and_the_client_to_paste(
         "  frontend  not set\n            init found web/. To use it, add:\n"
         '              [frontend]\n              root = "web"\n              tsconfig = "web/tsconfig.json"\n'
     )
-    assert frontend in out and PASTE in out
+    assert frontend in out
+    assert PASTE in out
 
 
 def test_a_kept_frontend_with_committed_build_output_gets_the_client_to_paste(

@@ -290,8 +290,6 @@ function tables(ts) {
   };
 }
 
-// ── Request ──────────────────────────────────────────────────────────────
-
 function text(request, key, { optional = false } = {}) {
   const value = request[key];
   if (optional && (value === undefined || value === null)) return null;
@@ -350,8 +348,6 @@ function readRequest(request) {
   if (asked !== 1) throw new ProtocolError("exactly one of targets, owners and use must name the definition");
   return read;
 }
-
-// ── Trees ────────────────────────────────────────────────────────────────
 
 // The `param` of `@param`: a word of the comment, where a JSX element's `tagName` is a reference.
 function isTagName(ts, node) {
@@ -630,8 +626,6 @@ function enclosing(ts, t, sf, node) {
   return { name: "<module>", line: 1 };
 }
 
-// ── Projects ─────────────────────────────────────────────────────────────
-
 class Projects {
   constructor(api, opened, repoRoot) {
     this.api = api;
@@ -691,8 +685,6 @@ function declarationKeys(symbol) {
 function placeKey(key, start) {
   return `${key}#${start}`;
 }
-
-// ── The definition ───────────────────────────────────────────────────────
 
 function describe(ts, t, projects, sf, nameNode) {
   const declaration = nameNode.parent;
@@ -1028,8 +1020,6 @@ function publicDefinition(definition) {
   return { file, line, column, kind, container, header };
 }
 
-// ── References ───────────────────────────────────────────────────────────
-
 // What each project that holds the definition says of it. `targets` maps the
 // project to the definition as its checker has it: `keys` (its declarations),
 // `own` (where their names stand) and `apart` (the names of the declarations
@@ -1109,8 +1099,6 @@ async function references(ts, t, projects, definition, name, clock) {
   }
   return { holders, listed, outside: outside.size, targets, everywhere };
 }
-
-// ── Whose each site is ───────────────────────────────────────────────────
 
 class Classifier {
   constructor(ts, t, projects, request, definition, found, clock) {
@@ -1424,8 +1412,6 @@ class Classifier {
 
 const MEMBER_FLAGS = (ts) =>
   ts.SymbolFlags.Property | ts.SymbolFlags.Method | ts.SymbolFlags.GetAccessor | ts.SymbolFlags.SetAccessor;
-
-// ── The answer ───────────────────────────────────────────────────────────
 
 async function answer(ts, request, opened, clock) {
   const t = tables(ts);

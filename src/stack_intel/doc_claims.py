@@ -49,7 +49,8 @@ _LINK_EDGES = "(,:-–— "
 
 def claim_name(text: str) -> str | None:
     """The name a whole code span is: one identifier chain, ``()`` dropped; a file name
-    (``config.py``) is not one."""
+    (``config.py``) is not one.
+    """
     stripped = text.strip()
     if not _NAME_RE.fullmatch(stripped) or has_known_extension(stripped):
         return None
@@ -58,7 +59,8 @@ def claim_name(text: str) -> str | None:
 
 def claim_path(text: str) -> str | None:
     """The repository path a whole code span is (a file name, a path or a directory), with no
-    line suffix, glob or placeholder; ``./`` is dropped."""
+    line suffix, glob or placeholder; ``./`` is dropped.
+    """
     stripped = text.strip()
     if not stripped or any(char in stripped for char in " \t*?{}<>$|"):
         return None
@@ -72,7 +74,8 @@ def claim_path(text: str) -> str | None:
 def split_node_id(text: str) -> tuple[str, str] | None:
     """``(path, name)`` of a whole code span ``path::name`` or ``path:name`` where the path
     ends in a file extension (``app/main:app`` is an import target, not a file); the name
-    keeps its ``::`` and ``.`` parts, and a pytest parameter ``[...]`` is dropped."""
+    keeps its ``::`` and ``.`` parts, and a pytest parameter ``[...]`` is dropped.
+    """
     match = _NODE_ID_RE.fullmatch(text.strip())
     if match is None:
         return None
@@ -86,7 +89,8 @@ def link_form(between: str) -> ClaimForm | None:
     """How the prose between a name's code span and a path's code span ties them:
     ``lives_in`` for lives in / is defined in / declared in, ``in`` for a bare "in",
     ``parens`` for an opening parenthesis. Anything else (a negation, a modal, another
-    verb) is no claim."""
+    verb) is no claim.
+    """
     words = " ".join(between.replace("’", "'").lower().split())
     if words == "(":
         return "parens"
@@ -107,8 +111,6 @@ def last_identifier(name: str) -> str:
 def qualifiers(name: str) -> list[str]:
     return _PARTS_RE.split(name)[:-1]
 
-
-# ── Cues that a sentence is no claim of where a name lives now ───────────
 
 _NEGATIONS = frozenset({"not", "no", "never", "nor", "without", "cannot", "neither", "none", "longer", "instead"})
 _HISTORY = frozenset(
@@ -208,7 +210,8 @@ def sentence_doubt(sentence: str) -> str | None:
     """The word that makes the sentence something other than a plain statement of where a
     name lives now: a negation (``not``, ``no longer``, ``n't``), a time word (``formerly``,
     ``moved``), a condition or modal (``if``, ``should``, ``e.g.``), a question, or a cue that
-    it speaks of another repository (``upstream``, ``fork``, ``vendored``). None for a plain one."""
+    it speaks of another repository (``upstream``, ``fork``, ``vendored``). None for a plain one.
+    """
     text = _CODE_SPAN_RE.sub(" ", sentence.replace("’", "'")).lower()
     if "?" in text:
         return "a question"
@@ -225,7 +228,8 @@ _ALTERNATIVES = frozenset({"either", "depending", "depends", "alternatively", "v
 
 def sentence_alternatives(sentence: str, path: str) -> str | None:
     """Why the sentence may not mean ``path`` alone: it names another file in a code span, or
-    says the place depends (``either``, ``depending``). None for a sentence with one file."""
+    says the place depends (``either``, ``depending``). None for a sentence with one file.
+    """
     for span in _CODE_SPAN_RE.findall(sentence):
         inner = span[1:-1]
         other = None if split_node_id(inner) is not None else claim_path(inner)
@@ -260,7 +264,10 @@ HISTORY_HEADING_WORDS = (
     *("todo", "non-goal", "non-goals", "timeline", "incident", "postmortem", "post-mortem"),
 )
 _HISTORY_HEADING_RE = re.compile(
-    rf"(?<![\w-])(?:{'|'.join(map(re.escape, HISTORY_HEADING_WORDS))})s?(?![\w-])|\bwhat changed\b|\bv\d+\b|\bversion \d+\b",
+    (
+        rf"(?<![\w-])(?:{'|'.join(map(re.escape, HISTORY_HEADING_WORDS))})s?(?![\w-])|\bwhat "
+        r"changed\b|\bv\d+\b|\bversion \d+\b"
+    ),
     re.IGNORECASE,
 )
 
@@ -268,7 +275,8 @@ _HISTORY_HEADING_RE = re.compile(
 def history_doc(doc: str, headings: Sequence[str]) -> str | None:
     """Why a claim in ``doc`` under ``headings`` may describe what was, what is planned or an option:
     the doc sits in an ADR, archive, plan, RFC, proposals or changelog directory, or a heading above
-    the claim has one of ``HISTORY_HEADING_WORDS``, ``what changed``, ``v2`` or ``version 2``. None otherwise."""
+    the claim has one of ``HISTORY_HEADING_WORDS``, ``what changed``, ``v2`` or ``version 2``. None otherwise.
+    """
     for part in doc.lower().split("/")[:-1]:
         if part in _HISTORY_DIRS:
             return f"{part} directory"
@@ -278,7 +286,6 @@ def history_doc(doc: str, headings: Sequence[str]) -> str | None:
     return None
 
 
-# ── The proof that a file does not hold a name ───────────────────────────
 #
 # A name's absence from a file is proof only when the file is closed: nothing in it can expose
 # a name it never spells as a word. The openers below are the constructs that can, per language.
@@ -358,7 +365,8 @@ def opens_names(rel: str, text: str) -> str | None:
     ``exports[...]``, ``Object.assign`` onto ``exports`` or a prototype, ``Object.defineProperty``
     with a computed name, compiled re-exports (``__exportStar``), a computed property of
     ``globalThis``, ``window``, ``global``, ``self`` or ``this``, a ``Proxy``, ``eval`` and
-    ``new Function``."""
+    ``new Function``.
+    """
     if rel.endswith(_PYTHON_SUFFIXES):
         match = _PY_OPEN_RE.search(text)
         found = match.group(0).strip() if match is not None else None
@@ -385,7 +393,8 @@ def _runs_call(body: Sequence[ast.stmt]) -> bool:
 def calls_at_import(rel: str, text: str) -> str | None:
     """Why a Python module may gain names from a call it makes on import: a top-level expression
     statement that calls something (pytest-bdd's ``scenarios("x.feature")`` creates the test
-    functions of its feature files). A module that does not parse counts as one."""
+    functions of its feature files). A module that does not parse counts as one.
+    """
     try:
         tree = parse_python(text, rel)
     except PARSE_ERRORS:
@@ -397,7 +406,8 @@ def calls_at_import(rel: str, text: str) -> str | None:
 
 def implicit_member(name: str) -> bool:
     """Whether every class or module has the last identifier of ``name`` without spelling it: a
-    dunder, or (qualified) a member of every JavaScript object or Python class."""
+    dunder, or (qualified) a member of every JavaScript object or Python class.
+    """
     last = last_identifier(name)
     return (last.startswith("__") and last.endswith("__")) or (last != name and last in _OBJECT_MEMBERS)
 
@@ -419,7 +429,8 @@ def qualifier_open(rel: str, text: str, qualifiers_of: Sequence[str]) -> str | N
     """The first qualifier of a dotted name (``utils`` in ``utils.helper``, ``Version`` in
     ``Version.__le__``) that occurs in the file without being a class the file defines with no base
     class, decorator or ``extends``: an imported module, an alias or a decorated class may supply the
-    name without the file spelling it."""
+    name without the file spelling it.
+    """
     for qualifier in qualifiers_of:
         if holds_word(text, qualifier) and not _plain_class(rel, text, qualifier):
             return f"{qualifier} in {rel} is not a plain class it defines, so it may supply the name"

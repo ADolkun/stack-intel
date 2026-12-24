@@ -39,7 +39,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import yaml
 
@@ -148,13 +148,11 @@ _GENERATED_DIRS = frozenset({"generated", "openapi"})
 _REQUESTS = re.compile(r"\bfetch\s*\(|\baxios\b|\brequest\s*\(")
 
 
-# ── [frontend] ───────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class _Reading:
     """What one TypeScript project directory gives: its config, or why it gives none and the configs a
-    person may pick from."""
+    person may pick from.
+    """
 
     directory: str
     config: FrontendConfig | None
@@ -209,7 +207,8 @@ def _owners(survey: Survey, projects: Sequence[str]) -> dict[str, int]:
 
 def _javascript_sources(survey: Survey, projects: Sequence[str]) -> dict[str, int]:
     """Each JavaScript project that owns source, with the number of files it owns: not tool config, tests,
-    vendored or minified code, files in an auxiliary directory or under the project's build output."""
+    vendored or minified code, files in an auxiliary directory or under the project's build output.
+    """
     deepest = sorted(projects, key=lambda d: d.count("/") + bool(d), reverse=True)
     built: dict[str, str | None] = {}
     owned: dict[str, int] = {}
@@ -255,7 +254,8 @@ def _tooling_only(survey: Survey, rel: str) -> bool:
 def _tsconfigs(survey: Survey, directory: str) -> tuple[list[str], str | None, bool]:
     """The tsconfig files that may hold the project's options: one when it is proven, several for a person to
     pick from, with the reason when it is not one, and whether that reason is about the file itself (it cannot
-    be read, is not an object or has no options) rather than its references."""
+    be read, is not an object or has no options) rather than its references.
+    """
     rel = _join(directory, "tsconfig.json")
     data, problem = _read_json(survey, rel, jsonc=True)
     if problem is not None:
@@ -337,7 +337,8 @@ def _in_workspace(survey: Survey, top: str, directory: str) -> bool:
 def _lockfile(survey: Survey, directory: str) -> tuple[str | None, Item | None]:
     """The lockfile of the nearest directory at or above ``directory`` that has any, when it is the
     frontend's: above it only for a workspace that holds it, and the one ``packageManager`` names when it
-    names one. Otherwise None, with a note why."""
+    names one. Otherwise None, with a note why.
+    """
     current: str | None = directory
     while current is not None:
         found = sorted(rel for name in _LOCKFILES if (rel := _join(current, name)) in survey.files.files)
@@ -412,7 +413,8 @@ def _pages(survey: Survey, directory: str) -> tuple[PagesConfig, list[Item]]:
 
 def _alias_problem(survey: Survey, directory: str, jsconfig: str | None) -> str:
     """Why a JavaScript project's imports may not be read: its Vite config may set ``resolve.alias`` and no
-    jsconfig has no ``compilerOptions.paths``; empty when they may be."""
+    jsconfig has no ``compilerOptions.paths``; empty when they may be.
+    """
     for rel in (_join(directory, name) for name in _VITE_CONFIGS):
         if rel not in survey.files.files:
             continue
@@ -435,12 +437,14 @@ def _alias_problem(survey: Survey, directory: str, jsconfig: str | None) -> str:
 
 def _reading(survey: Survey, directory: str) -> _Reading:
     javascript = _join(directory, "tsconfig.json") not in survey.files.files
-    tsconfigs, why_not, file_level = ([], None, False) if javascript else _tsconfigs(survey, directory)
+    tsconfigs, why_not, file_level = (
+        (cast("list[str]", []), None, False) if javascript else _tsconfigs(survey, directory)
+    )
     lockfile, lock_note = _lockfile(survey, directory)
     pages, notes = _pages(survey, directory)
     kept = survey.existing.frontend if survey.existing is not None else None
     if kept is not None and kept.pages != PagesConfig():
-        notes = []
+        notes = cast("list[Item]", [])
     if lock_note is not None and (kept is None or kept.lockfile is None):
         notes.append(lock_note)
     root = directory or "."
@@ -479,7 +483,8 @@ def _detail(
 
 def _not_the_frontend(survey: Survey, directory: str, manifests: Iterable[str]) -> str | None:
     """Why the one TypeScript project is not shown to be the frontend: no UI framework among its dependencies,
-    or another package outside it with JavaScript, Vue, Svelte or Astro sources."""
+    or another package outside it with JavaScript, Vue, Svelte or Astro sources.
+    """
     if not _names_ui(survey, directory):
         return f"{_join(directory, 'package.json')} names no UI framework, so it is not shown to be a frontend"
     deepest = sorted(
@@ -492,13 +497,17 @@ def _not_the_frontend(survey: Survey, directory: str, manifests: Iterable[str]) 
             continue
         owner = next((d for d in deepest if _under(rel, d)), None)
         if owner is not None and owner != directory and not _under(owner, directory):
-            return f"{_shown(owner)} is another package with JavaScript sources ({rel}), so which is the frontend is not shown"
+            return (
+                f"{_shown(owner)} is another package with JavaScript sources ({rel}), so which is the frontend is "
+                "not shown"
+            )
     return None
 
 
 def _component_counts(survey: Survey, manifests: Iterable[str]) -> dict[str, Counter[str]]:
     """The Vue, Svelte and Astro files outside tests and build output, counted by suffix for the deepest package
-    directory that holds each."""
+    directory that holds each.
+    """
     deepest = sorted(manifests, key=lambda d: d.count("/") + bool(d), reverse=True)
     found: dict[str, Counter[str]] = {}
     for rel in survey.files.files:
@@ -520,7 +529,8 @@ def _files_named(counts: Counter[str]) -> str:
 
 def _unread_frontends(survey: Survey, manifests: Iterable[str]) -> list[str]:
     """One line for each package that names a UI framework and holds Vue, Svelte or Astro sources, when no
-    project holds frontend sources: the route analysis cannot parse those components."""
+    project holds frontend sources: the route analysis cannot parse those components.
+    """
     found = _component_counts(survey, manifests)
     return [
         f"{_shown(directory)} holds a frontend init does not read ({_files_named(found[directory])}), "
@@ -581,9 +591,6 @@ def _frontend_finding(survey: Survey) -> tuple[Row[FrontendConfig], FrontendConf
     if why_not is not None:
         return left_out(why_not, (reading.config,))
     return Row(LABEL, Proven(reading.config), _place_frontend, notes=tuple(notes), lines=tuple(lines)), reading.config
-
-
-# ── [[frontend.clients]] ─────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -664,14 +671,18 @@ def _base_path(arguments: str) -> tuple[str | None, str]:
 
 def _axios_clients(rel: str, text: str, accounted: set[tuple[str, int]]) -> Iterator[_Client]:
     """The axios clients one file uses; ``accounted`` gets the position of each ``baseURL`` a client's own
-    options hold."""
+    options hold.
+    """
     if match := _AXIOS_NAMESPACE.search(text):
         yield _Client("axios namespace import", f"{rel}:{_line(text, match.start())}", None, "not a client init reads")
     names = {m.group(1) or m.group(2) for m in _AXIOS_DEFAULT.finditer(text)}
     for name in sorted(names):
         escaped = re.escape(name)
         bound = re.compile(
-            rf"^[ \t]*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*{escaped}\s*\.\s*create\s*\(",
+            (
+                r"^[ \t]*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n"
+                rf"]+)?=\s*{escaped}\s*\.\s*create\s*\("
+            ),
             re.MULTILINE,
         )
         bound_at = set()
@@ -704,7 +715,8 @@ def _clean_word(word: str) -> str:
 
 def _script_moves_the_build(command: str) -> bool:
     """Whether a script names ``--outDir``, ``emptyOutDir`` or a config file in any position (so
-    ``npm run build -- --outDir x`` counts), or runs ``vite build`` with a root."""
+    ``npm run build -- --outDir x`` counts), or runs ``vite build`` with a root.
+    """
     words = [_clean_word(word) for word in command.split()]
     for word in words:
         if "emptyoutdir" in word.lower().replace("-", ""):
@@ -748,7 +760,8 @@ def _vite_flags_override(survey: Survey, root: str) -> bool:
 def _build_output(survey: Survey, frontend: FrontendConfig) -> str | None:
     """The directory (repository-relative) the Vite config at the frontend root writes its build to, as the
     helper reads it from the config's syntax; None whenever that is not provable, which leaves every file
-    outside the root a candidate."""
+    outside the root a candidate.
+    """
     root = "" if frontend.root == "." else frontend.root
     configs = [rel for rel in (_join(root, name) for name in _VITE_CONFIGS) if rel in survey.files.files]
     if len(configs) != 1:
@@ -786,7 +799,8 @@ def _build_output(survey: Survey, frontend: FrontendConfig) -> str | None:
 
 def _outside_script(survey: Survey, rel: str) -> _Client | None:
     """Script outside the frontend root, whose requests the route analysis never reads: a JavaScript file, or a
-    template with a ``<script>`` element."""
+    template with a ``<script>`` element.
+    """
     if _auxiliary(survey, _dir(rel)) is not None or _TOOL_FILE.search(rel):
         return None
     why = "whose requests the route analysis does not read"
@@ -880,7 +894,8 @@ class _Tally:
     analysis keeps that unconfirmed, or a claim that may be wrong (a match through a catch-all or path
     parameters alone, or a confirmed call to nothing). Two of these are counted again: ``unknown_method`` among the
     ``possible``, whose path is known in full but whose method the analysis cannot read, and ``broad`` among the
-    ``wrong``, which reach a catch-all or path parameters."""
+    ``wrong``, which reach a catch-all or path parameters.
+    """
 
     calls: int = 0
     exact: int = 0
@@ -894,7 +909,8 @@ class _Tally:
 
 def _proves(match: MatchRow) -> bool:
     """Whether a match row shows the call reaches the route: exact, and the route is not a catch-all (a
-    ``{x:path}`` segment) or made of path parameters alone."""
+    ``{x:path}`` segment) or made of path parameters alone.
+    """
     path = match["backend"]["path"]
     segments = [segment for segment in path.split("/") if segment]
     has_literal = any("{" not in segment for segment in segments)
@@ -1033,14 +1049,15 @@ def _refusal_row(
 ) -> Row[tuple[ClientSpec, ...]]:
     """The row for a frontend where a function passes its parameter on to a client init does not prove, or replaces
     ``fetch``: why every client is left out, each client and refusal it found, and the TOML to start the list a person
-    writes by hand, the clients init proved and an entry for each refused method that only lacks its ``base_path``."""
+    writes by hand, the clients init proved and an entry for each refused method that only lacks its ``base_path``.
+    """
     from stack_intel.repo_shape import LeftOut, Row
 
     refused = scan.refused_wrappers
     # A client that goes through a replaced `fetch` would be read wrong, so none is offered beside one.
     replaced = any(r.replaced for r in refused)
-    proved = [] if replaced else [_wrapper_spec(wrapper) for wrapper in scan.wrappers]
-    entries = [] if replaced else [r for r in refused if r.entry is not None]
+    proved: list[ClientSpec] = [] if replaced else [_wrapper_spec(wrapper) for wrapper in scan.wrappers]
+    entries: list[route_map.RefusedWrapper] = [] if replaced else [r for r in refused if r.entry is not None]
     ending = "complete the list below" if proved or entries else "write the list by hand"
     reasons = []
     if others := [r for r in refused if not r.replaced]:
@@ -1295,7 +1312,8 @@ def detect_frontend(survey: Survey) -> Iterable[Row[Any]]:
 def detect_clients(survey: Survey) -> Iterable[Row[Any]]:
     """The ``[[frontend.clients]]`` whose calls match the backend's routes: against the existing config's
     ``[backend]`` and ``[frontend]`` where it has them, else the ones proven before (a pick at a question
-    included). An existing ``[frontend]`` that has clients gets none."""
+    included). An existing ``[frontend]`` that has clients gets none.
+    """
     from stack_intel.repo_shape import Absent, LeftOut, Proven, Row
 
     existing = survey.existing

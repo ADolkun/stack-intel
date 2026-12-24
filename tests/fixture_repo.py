@@ -1,5 +1,6 @@
 """Fixture repositories for the tests: a backend package, a frontend and the consumer config,
-written to a temporary directory, plus hermetic git and a fake clock."""
+written to a temporary directory, plus hermetic git and a fake clock.
+"""
 
 from __future__ import annotations
 
@@ -111,7 +112,8 @@ def hermetic_git(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
     (``$XDG_CONFIG_HOME/git/ignore``, else ``~/.config/git/ignore``), whose
     patterns would change what counts as ignored, so ``HOME`` and
     ``XDG_CONFIG_HOME`` point at an empty directory too. Skips (fails under
-    ``STACK_INTEL_REQUIRE_TOOLCHAIN=1``) when git is missing."""
+    ``STACK_INTEL_REQUIRE_TOOLCHAIN=1``) when git is missing.
+    """
     if shutil.which("git") is None:
         unavailable("git is not on PATH")
     home.mkdir(parents=True, exist_ok=True)
@@ -129,7 +131,8 @@ def git_init(root: Path) -> Path:
 
 def partial_clone(source: Path, dest: Path) -> Path:
     """A ``--filter=blob:none`` clone of ``source`` over ``file://``: it holds every commit and tree and the
-    blobs of ``HEAD``, and fetches any other blob from ``source`` on demand."""
+    blobs of ``HEAD``, and fetches any other blob from ``source`` on demand.
+    """
     subprocess.run(["git", "config", "uploadpack.allowFilter", "true"], cwd=source, check=True)
     subprocess.run(
         ["git", "clone", "-q", "--filter=blob:none", "--no-local", f"file://{source}", str(dest)], check=True

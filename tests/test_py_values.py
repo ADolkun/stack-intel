@@ -1,13 +1,16 @@
 """Tests for py_values.ValueEvaluator: name resolution across modules, barrels and
-star imports, and evaluation of strings, sequences and mappings."""
+star imports, and evaluation of strings, sequences and mappings.
+"""
 
 from __future__ import annotations
 
 import ast
 import textwrap
 from pathlib import Path
+from typing import Unpack
 
 import pytest
+from typing_extensions import TypedDict
 
 from stack_intel.backend_model import Def, External, Located, ModuleRef, Unknown, Value
 from stack_intel.module_changes import ImportCycles
@@ -15,7 +18,11 @@ from stack_intel.py_sources import PySources
 from stack_intel.py_values import ESCAPED_REASON, IMPORT_CYCLE_REASON, ValueEvaluator
 
 
-def evaluator(tmp_path: Path, files: dict[str, str], **kwargs) -> ValueEvaluator:
+class EvaluatorOptions(TypedDict, total=False, closed=True):
+    max_depth: int
+
+
+def evaluator(tmp_path: Path, files: dict[str, str], **kwargs: Unpack[EvaluatorOptions]) -> ValueEvaluator:
     for rel, source in files.items():
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -47,7 +54,8 @@ def reason(result: object) -> str:
     return result.reason
 
 
-def texts(locs) -> list[str]:
+def texts(locs: Unknown | tuple[Located, ...]) -> list[str]:
+    assert not isinstance(locs, Unknown)
     return [ast.unparse(loc.node) for loc in locs]
 
 
@@ -58,9 +66,6 @@ BASE = {
         def audit(): ...
         """,
 }
-
-
-# ── resolve_name / resolve_expr ──────────────────────────────────────────
 
 
 def test_names_resolve_through_imports_aliases_and_barrels(tmp_path: Path) -> None:
@@ -80,14 +85,16 @@ def test_names_resolve_through_imports_aliases_and_barrels(tmp_path: Path) -> No
         },
     )
     [target] = ev.resolve_name("pkg.main", "api_router", None)
-    assert isinstance(target, Value) and target.loc.module == "pkg.api.routes"
+    assert isinstance(target, Value)
+    assert target.loc.module == "pkg.api.routes"
     assert ast.unparse(target.loc.node) == "APIRouter()"
     assert ev.resolve_name("pkg.main", "api", None) == [ModuleRef("pkg.api")]
     assert ev.resolve_name("pkg.main", "routes_mod", None) == [ModuleRef("pkg.api.routes")]
     assert ev.resolve_name("pkg.main", "fastapi", None) == [External("fastapi")]
     # `public = router` is an alias: resolve_expr follows it to the call.
     [alias] = ev.resolve_expr(expr(ev, "pkg.main", "public"))
-    assert isinstance(alias, Value) and ast.unparse(alias.loc.node) == "APIRouter()"
+    assert isinstance(alias, Value)
+    assert ast.unparse(alias.loc.node) == "APIRouter()"
     [via_module] = ev.resolve_expr(expr(ev, "pkg.main", "routes_mod.router"))
     assert via_module == alias
     [via_package] = ev.resolve_expr(expr(ev, "pkg.main", "api.routes.router"))
@@ -145,7 +152,8 @@ def test_a_star_import_keeps_a_name_another_module_adds_to_all(tmp_path: Path) -
 @pytest.mark.parametrize(("init", "count"), [("X = 1\n", 2), ('X = 1\n__all__ = ["X"]\n', 1)], ids=["no-all", "all"])
 def test_a_star_import_of_a_package_without_all_may_bind_a_submodule(tmp_path: Path, init: str, count: int) -> None:
     """Python sets an imported submodule as an attribute of its package, and ``*`` without
-    ``__all__`` binds every public attribute: ``deps`` may now be ``pkg.ns.deps``."""
+    ``__all__`` binds every public attribute: ``deps`` may now be ``pkg.ns.deps``.
+    """
     ev = evaluator(
         tmp_path,
         {
@@ -190,15 +198,20 @@ def test_defs_classes_members_instances_and_lambdas(tmp_path: Path) -> None:
         },
     )
     [svc_class] = ev.resolve_name("pkg.svc", "Svc", None)
-    assert isinstance(svc_class, Def) and svc_class.qualname == "Svc"
+    assert isinstance(svc_class, Def)
+    assert svc_class.qualname == "Svc"
     [static] = ev.resolve_expr(expr(ev, "pkg.svc", "Svc.static_dep"))
-    assert isinstance(static, Def) and static.qualname == "Svc.static_dep"
+    assert isinstance(static, Def)
+    assert static.qualname == "Svc.static_dep"
     [bound] = ev.resolve_expr(expr(ev, "pkg.svc", "svc.get_items"))
-    assert isinstance(bound, Def) and bound.qualname == "Svc.get_items"
+    assert isinstance(bound, Def)
+    assert bound.qualname == "Svc.get_items"
     [inherited] = ev.resolve_expr(expr(ev, "pkg.svc", "Svc.inherited"))
-    assert isinstance(inherited, Def) and inherited.qualname == "Base.inherited"
+    assert isinstance(inherited, Def)
+    assert inherited.qualname == "Base.inherited"
     [lam] = ev.resolve_expr(expr(ev, "pkg.svc", "checker"))
-    assert isinstance(lam, Def) and lam.qualname == "<lambda>@L8"
+    assert isinstance(lam, Def)
+    assert lam.qualname == "<lambda>@L8"
 
 
 def test_a_use_resolves_to_the_binding_live_at_its_position(tmp_path: Path) -> None:
@@ -257,13 +270,15 @@ def test_cycles_and_depth_give_unknown(tmp_path: Path) -> None:
     assert ev.resolve_name("pkg.a", "X", None) == [Unknown("cycle", "X")]
     assert ev.string(expr(ev, "pkg.chain", "A3")) == "/end"
     result = ev.string(expr(ev, "pkg.chain", "A39"))
-    assert isinstance(result, Unknown) and result.reason == "depth"
+    assert isinstance(result, Unknown)
+    assert result.reason == "depth"
 
 
 def test_a_type_alias_is_its_own_value_locally_and_across_imports(tmp_path: Path) -> None:
     """A PEP 695 alias name holds a TypeAliasType at runtime, so resolution stops
     at the ``type`` statement instead of following the aliased expression; an
-    alias of an alias stays two separate aliases even when it is imported."""
+    alias of an alias stays two separate aliases even when it is imported.
+    """
     ev = evaluator(
         tmp_path,
         {
@@ -287,9 +302,6 @@ def test_a_type_alias_is_its_own_value_locally_and_across_imports(tmp_path: Path
         assert isinstance(target.loc.node, ast.TypeAlias) and target.loc.node.name.id == alias, (module, name)
     # The aliased value is never read as the alias's own value.
     assert isinstance(ev.string(expr(ev, "pkg.main", "Inner")), Unknown)
-
-
-# ── string ───────────────────────────────────────────────────────────────
 
 
 def test_strings_from_constants_fstrings_and_concatenation(tmp_path: Path) -> None:
@@ -317,9 +329,6 @@ def test_strings_from_constants_fstrings_and_concatenation(tmp_path: Path) -> No
     assert reason(ev.string(expr(ev, "pkg.m", "UNDEFINED"))) == "unbound"
 
 
-# ── sequence / mapping ───────────────────────────────────────────────────
-
-
 def test_sequences_from_literals_names_concatenation_and_starred(tmp_path: Path) -> None:
     ev = evaluator(
         tmp_path,
@@ -345,7 +354,8 @@ def test_sequences_from_literals_names_concatenation_and_starred(tmp_path: Path)
     assert not isinstance(elements, Unknown)
     [element] = elements
     # Elements keep where they were written, so their names resolve there.
-    assert element.module == "pkg.m" and element.at == 2
+    assert element.module == "pkg.m"
+    assert element.at == 2
     assert reason(ev.sequence(expr(ev, "pkg.m", "make()"))) == "not a sequence"
 
 
@@ -385,13 +395,11 @@ def test_other_expressions_resolve_to_their_own_value(tmp_path: Path, source: st
     assert ev.resolve_expr(loc) == [Value(loc)]
 
 
-# ── Values that may have changed ─────────────────────────────────────────
-
-
 def test_a_value_changed_in_place_has_no_value(tmp_path: Path) -> None:
     """``X.append(...)``, ``X[k] = v`` or ``X.attr = v`` before a use, inside a
     function, or from another module, leaves the evaluator without a value; a
-    change after the use does not."""
+    change after the use does not.
+    """
     ev = evaluator(
         tmp_path,
         {
@@ -537,7 +545,8 @@ def test_a_constant_rebound_out_of_sight_has_no_value(tmp_path: Path, patch: str
     if reason is None:
         assert found == "/p"
     else:
-        assert isinstance(found, Unknown) and found.reason == reason
+        assert isinstance(found, Unknown)
+        assert found.reason == reason
 
 
 @pytest.mark.parametrize(
@@ -637,7 +646,10 @@ FROM_A = "from pkg.a import PREFIX\nuse = PREFIX\n"
         ),
         (
             {
-                "a": 'from typing import TYPE_CHECKING\nPREFIX = "/one"\nif TYPE_CHECKING:\n    import pkg.b\nPREFIX = "/two"\n',
+                "a": (
+                    'from typing import TYPE_CHECKING\nPREFIX = "/one"\nif TYPE_CHECKING:\n    import pkg.b\n'
+                    'PREFIX = "/two"\n'
+                ),
                 "b": FROM_A,
             },
             "pkg.b",
@@ -799,11 +811,12 @@ def test_an_instance_attribute_set_at_runtime_has_no_value(tmp_path: Path) -> No
 
 def test_local_names_come_from_the_lookup_never_the_module(tmp_path: Path) -> None:
     """Code in a function body passes a lookup: a local name is what it gives,
-    never the module name it hides."""
+    never the module name it hides.
+    """
     ev = evaluator(tmp_path, {**BASE, "pkg/m.py": "PATH = '/module'\nITEMS = ['/m']\n"})
     given = Located("pkg.m", ast.Constant("/local"), None)
 
-    def lookup(name: str):
+    def lookup(name: str) -> Unknown | tuple[Located, None] | None:
         if name == "PATH":
             return given, None
         if name == "unknown":
@@ -878,7 +891,7 @@ DECORATORS = """
 
 
 @pytest.mark.parametrize(
-    "decorator,reason",
+    ("decorator", "reason"),
     [
         ("plain", None),
         ("register", None),
@@ -898,7 +911,8 @@ def test_a_decorator_keeps_the_signature_only_through_functools_wraps(
     """A package decorator hands FastAPI the function itself, or a wrapper with
     ``functools.wraps`` (whose signature FastAPI follows); anything else is a
     wrapper FastAPI reads instead. Decorators from outside the package are
-    assumed to keep the signature."""
+    assumed to keep the signature.
+    """
     from stack_intel.py_values import opaque_decorator
 
     ev = evaluator(tmp_path, {**BASE, "pkg/d.py": DECORATORS})

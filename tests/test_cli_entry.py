@@ -1,5 +1,6 @@
 """The console script ``entry()``: a one-shot run leaves with the status and output ``sys.exit(main())``
-gives, keeps the facts it computed, and so do the hooks, whose child ends with ``os._exit``."""
+gives, keeps the facts it computed, and so do the hooks, whose child ends with ``os._exit``.
+"""
 
 from __future__ import annotations
 
@@ -184,7 +185,8 @@ def test_a_closed_read_end_leaves_as_main_does(repo: Path, tmp_path: Path) -> No
 @pytest.mark.parametrize("fd", [1, 2])
 def test_a_closed_standard_stream_leaves_as_main_does(repo: Path, fd: int) -> None:
     """With the descriptor closed at start-up the stream is None, and `_main`'s escaping wrapper raises on it
-    before `entry()` flushes anything, so this covers `_main`'s path, which both entry points share."""
+    before `entry()` flushes anything, so this covers `_main`'s path, which both entry points share.
+    """
     runs = [
         subprocess.run(
             ["sh", "-c", f'exec "$0" -c "$1" doc-check --repo-root "$2" {fd}>&-', sys.executable, script, str(repo)],
@@ -201,7 +203,8 @@ def test_a_closed_standard_stream_leaves_as_main_does(repo: Path, fd: int) -> No
 
 def _past_the_racy_window(repo: Path) -> None:
     """Return once no file in ``repo`` changed within the racy window. A run stores no route rows built
-    from a file that recent, so without the wait whether they are stored depends on how long it took to start."""
+    from a file that recent, so without the wait whether they are stored depends on how long it took to start.
+    """
     paths = [path for path in repo.rglob("*") if ".git" not in path.relative_to(repo).parts]
     newest = max(max(st.st_mtime_ns, st.st_ctime_ns) for st in (path.stat() for path in paths))
     time.sleep(max(0, newest + RACY_WINDOW_NS - time.time_ns()) / 1e9 + 0.1)

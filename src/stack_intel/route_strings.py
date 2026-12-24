@@ -21,11 +21,11 @@ from __future__ import annotations
 import bisect
 import posixpath
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from stack_intel.backend_model import UNRESOLVED_PATH_PART
 from stack_intel.code_paths import is_test_path
@@ -150,7 +150,8 @@ class _Needles:
     def scanners(self) -> tuple[re.Pattern[str], re.Pattern[str] | None]:
         """Where a needle may start: a "/" followed by a first segment some
         needle has (any "/", when a needle starts with a param), and a quote
-        followed by one (for paths written without their leading "/")."""
+        followed by one (for paths written without their leading "/").
+        """
         if self._scanners is not None:
             return self._scanners
         slashed = {k for start, b in self.by_start.items() if start != _RELATIVE for k in b}
@@ -179,7 +180,7 @@ def _segments(path: str) -> list[str]:
 def _body(segments: Sequence[str]) -> str:
     pieces = []
     for seg in segments:
-        out, last = [], 0
+        out, last = cast("list[str]", []), 0
         for m in PARAM_RE.finditer(seg):
             out.append(re.escape(seg[last : m.start()]))
             out.append(_PARAM)
@@ -276,7 +277,8 @@ def _still_open(text: str, after: int) -> bool:
 
 def _opening_quote(text: str, pos: int, start: str) -> int:
     """The quote opening the string a match at ``pos`` sits in: the match's own
-    for a quote opener, else the last quote before it on its line."""
+    for a quote opener, else the last quote before it on its line.
+    """
     if start in (_QUOTE, _RELATIVE):
         return pos
     line_start = text.rfind("\n", 0, pos) + 1
@@ -323,7 +325,8 @@ class _Joined:
 
 def _implicit_concatenations(text: str) -> list[tuple[int, int, str]]:
     """Edits joining Python's adjacent one-line string literals (`"/api/" "devices"`):
-    each removes a closing quote, the whitespace and the next opening quote."""
+    each removes a closing quote, the whitespace and the next opening quote.
+    """
     edits: list[tuple[int, int, str]] = []
     for m in _ADJACENT_RE.finditer(text):
         if _closes_string(text, m.start()):
@@ -367,7 +370,7 @@ def _search_text(
     rel: str,
     text: str,
     needles: _Needles,
-    line_of: Any,
+    line_of: Callable[[int], int],
     hits: _FileHits,
     *,
     python: bool,
@@ -504,7 +507,8 @@ def base_paths(config: Config) -> list[str]:
 
 def search_files(files: Iterable[str], roots: Iterable[str]) -> tuple[list[str], list[str]]:
     """The files under ``roots`` (the frontend root and the backend package),
-    also read for imports and ``url_for``, and the rest."""
+    also read for imports and ``url_for``, and the rest.
+    """
     dirs = {posixpath.normpath(r) for r in roots}
     prefixes = tuple(f"{d}/" for d in dirs)
     everything = "." in dirs
@@ -534,7 +538,8 @@ class Naming:
 
 def _resolve_import(importer: str, spec: str, visible: AbstractSet[str], root: Path) -> tuple[str, bool] | None:
     """(target, exists) for a relative import outside the visible files; None
-    when it resolves to a visible file or names a non-code asset."""
+    when it resolves to a visible file or names a non-code asset.
+    """
     if _NON_CODE_IMPORT.search(spec):
         return None
     base = posixpath.normpath(posixpath.join(posixpath.dirname(importer), spec))
@@ -552,7 +557,8 @@ def _resolve_import(importer: str, spec: str, visible: AbstractSet[str], root: P
 @dataclass
 class Found:
     """What `find` saw: the sites naming each route path or handler, the
-    limitations for what it could not see, and every file it read."""
+    limitations for what it could not see, and every file it read.
+    """
 
     sites: dict[str, list[StringSite]] = field(default_factory=dict)
     limitations: list[dict[str, Any]] = field(default_factory=list)
@@ -573,7 +579,8 @@ def find(
     """Search ``inner`` and ``outer`` files for every form of each path;
     ``names`` are handlers a ``url_for`` in an ``inner`` file may name. With ``visible`` and
     ``frontend_root``, a relative import in a frontend script of a file outside
-    ``visible`` is reported and the file, when present, searched too."""
+    ``visible`` is reported and the file, when present, searched too.
+    """
     paths = list(dict.fromkeys(paths))
     inner_needles = _inner_needles(paths, [b.rstrip("/") for b in base_paths if b.strip("/")])
     found = Found()
@@ -626,7 +633,8 @@ def name_orphans(result: Mapping[str, Any], repo_root: Path, config: Config, vis
     ``backend_only_string_referenced`` (with its ``strings``), the summary
     counts to match, and a limitation for every unread file, every relative
     import of a file the routes scan does not read, and every frontend-only call
-    whose hole may hold "/"."""
+    whose hole may hold "/".
+    """
     rows = list(result["backend_only"])
     capture = config.backend.capture if config.backend else None
     # The capture file records the routes; it names every one of them and uses none.
@@ -693,7 +701,8 @@ def _other_method_prefixes(
     for every such string on the line (a link beside a call keeps its own). A
     call whose method fits keeps its prefix as evidence, since matching may
     report only the route its hole reaches exactly (`/budgets/{budget_id}`) and
-    not a literal segment the hole may hold."""
+    not a literal segment the hole may hold.
+    """
     by_line: dict[tuple[str, int], set[StringSite]] = {}
     for site in sites:
         if site.kind == "prefix":

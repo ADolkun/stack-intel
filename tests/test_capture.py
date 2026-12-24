@@ -1,6 +1,7 @@
 """``stack-intel capture`` over a checkout whose app uses an installed library
 (``library_fixture``), the clean environment the app is imported in, and the
-guarantee that nothing but the three commands runs repository code."""
+guarantee that nothing but the three commands runs repository code.
+"""
 
 from __future__ import annotations
 
@@ -57,9 +58,6 @@ def edit_main(repo: Path, old: str, new: str) -> None:
     path = repo / "backend" / "pkg" / "main.py"
     path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
     test_verify.git(repo, "add", "-A")
-
-
-# ── What is captured ─────────────────────────────────────────────────────
 
 
 def test_the_includes_and_dependencies_the_analysis_cannot_see_are_captured(repo: Path) -> None:
@@ -150,7 +148,8 @@ def test_two_includes_of_one_router_text_are_told_apart_by_occurrence(repo: Path
     code, _, err = run_capture(repo)
     assert code == 0, err
     keys = [(i["router"], i["occurrence"]) for i in captured(repo)["includes"]]
-    assert ("extlib.make_status_router()", 1) in keys and ("extlib.make_status_router()", 2) in keys
+    assert ("extlib.make_status_router()", 1) in keys
+    assert ("extlib.make_status_router()", 2) in keys
 
 
 @pytest.mark.parametrize(
@@ -175,9 +174,6 @@ def test_an_include_that_ran_not_once_stays_a_gap(repo: Path, old: str, new: str
     assert code == 0, err
     assert reason in err
     assert all(i["router"] != "extlib.make_status_router()" for i in captured(repo)["includes"])
-
-
-# ── Reproducibility and --check ──────────────────────────────────────────
 
 
 def test_a_second_capture_writes_the_same_bytes_and_check_passes(repo: Path) -> None:
@@ -210,7 +206,8 @@ def test_a_security_scheme_binding_is_captured_as_before_and_agrees_with_the_kno
     repo: Path, oracle_calls: list[Sequence[str]]
 ) -> None:
     """The entry is the one releases that did not know the leaf wrote, so a file they made stays
-    current for ``--check`` and ``--if-stale``; applied, it gives the id the analysis knows."""
+    current for ``--check`` and ``--if-stale``; applied, it gives the id the analysis knows.
+    """
     bind_security_scheme(repo)
     assert run_capture(repo)[0] == 0
     before = (repo / CAPTURE_FILE).read_bytes()
@@ -240,7 +237,8 @@ def test_a_security_scheme_binding_is_captured_as_before_and_agrees_with_the_kno
 def test_check_writes_nothing_and_exits_1_when_there_is_no_file(repo: Path) -> None:
     code, out, err = run_capture(repo, "--check")
     assert code == 1
-    assert "library-capture.json does not exist" in out and "run stack-intel capture" in err
+    assert "library-capture.json does not exist" in out
+    assert "run stack-intel capture" in err
     assert not (repo / CAPTURE_FILE).exists()
 
 
@@ -258,7 +256,8 @@ def test_check_exits_1_and_names_the_entry_that_changed(repo: Path, tmp_path: Pa
 def test_check_exits_1_for_a_committed_file_that_is_not_a_capture(repo: Path) -> None:
     write(repo / CAPTURE_FILE, "{}\n")
     code, out, _ = run_capture(repo, "--check")
-    assert code == 1 and "the committed file is not valid" in out
+    assert code == 1
+    assert "the committed file is not valid" in out
 
 
 def test_check_exits_2_when_the_app_cannot_be_run(repo: Path) -> None:
@@ -267,8 +266,6 @@ def test_check_exits_2_when_the_app_cannot_be_run(repo: Path) -> None:
     assert (code, out) == (2, "")
     assert "no such file" in err
 
-
-# ── --if-stale ───────────────────────────────────────────────────────────
 
 PASS_THROUGH = """
 
@@ -293,7 +290,9 @@ def oracle_calls(monkeypatch: pytest.MonkeyPatch) -> list[Sequence[str]]:
     calls: list[Sequence[str]] = []
     original = runner.run_oracle
 
-    def spy(python: Path, arguments: Sequence[str], env: Mapping[str, str], *, request: object | None = None) -> dict:
+    def spy(
+        python: Path, arguments: Sequence[str], env: Mapping[str, str], *, request: object | None = None
+    ) -> dict[str, object]:
         calls.append(arguments)
         return original(python, arguments, env, request=request)
 
@@ -302,7 +301,9 @@ def oracle_calls(monkeypatch: pytest.MonkeyPatch) -> list[Sequence[str]]:
 
 
 def bind_unfilled_dependency(repo: Path, argument: str) -> None:
-    """``mine`` is bound to a call of installed code that returns a callable of the backend package, which stays a gap."""
+    """``mine`` is bound to a call of installed code that returns a callable of the backend package, which stays a
+    gap.
+    """
     library = repo.parent / "site" / "extlib" / "__init__.py"
     if "passthrough" not in library.read_text(encoding="utf-8"):
         library.write_text(library.read_text(encoding="utf-8") + PASS_THROUGH, encoding="utf-8")
@@ -346,7 +347,8 @@ def test_the_gaps_a_capture_could_not_fill_are_recorded_by_identity_and_their_re
         "dependencies": [{"binding": "pkg.main:mine", "bound_to": "extlib.passthrough(get_manager)"}],
     }
     first = (repo / CAPTURE_FILE).read_bytes()
-    assert b"defined in the backend package" not in first and b"reason" not in first
+    assert b"defined in the backend package" not in first
+    assert b"reason" not in first
     assert run_capture(repo)[0] == 0
     assert (repo / CAPTURE_FILE).read_bytes() == first
     assert run_capture(repo, "--check")[0] == 0
@@ -409,7 +411,8 @@ def test_an_entry_the_analysis_does_not_apply_is_recorded_as_unfilled_and_not_ca
     repo: Path, oracle_calls: list[Sequence[str]]
 ) -> None:
     """A package function that returns a closure it defines is not read from source, so what the
-    app shows beneath it cannot be applied."""
+    app shows beneath it cannot be applied.
+    """
     deps = repo / "backend" / "pkg" / "deps.py"
     deps.write_text(
         deps.read_text(encoding="utf-8")
@@ -441,7 +444,8 @@ def test_an_entry_the_analysis_does_not_apply_is_recorded_as_unfilled_and_not_ca
 
 def test_a_recorded_include_that_is_still_a_gap_with_the_record_applied_moves_to_the_unfilled_ones() -> None:
     """The analysis applies a captured router only to an include whose router it cannot resolve at all;
-    an include it reports as ambiguous (some routers resolved) stays a gap whatever the app showed."""
+    an include it reports as ambiguous (some routers resolved) stays a gap whatever the app showed.
+    """
     site = library_capture.IncludeSite(line=7, end_line=7, router="chosen", occurrence=1)
     recorded = capture._Recorded()
     recorded.includes.append({"file": "backend/pkg/main.py", "router": "chosen", "occurrence": 1, "routes": []})
@@ -615,16 +619,14 @@ def test_if_stale_and_check_exclude_each_other(repo: Path) -> None:
     assert "argument --check: not allowed with argument --if-stale" in err.getvalue()
 
 
-# ── Refusals ─────────────────────────────────────────────────────────────
-
-
 def test_an_environment_that_differs_from_the_lock_is_refused_and_nothing_is_written(
     repo: Path,
 ) -> None:
     (repo / "backend" / "uv.lock").write_text(lock_text(fastapi="0.141.1", extlib="1.2.0"), encoding="utf-8")
     code, out, err = run_capture(repo)
     assert (code, out) == (2, "")
-    assert "fastapi " in err and "is installed but backend/uv.lock locks 0.141.1" in err
+    assert "fastapi " in err
+    assert "is installed but backend/uv.lock locks 0.141.1" in err
     assert "extlib 1.2.3 is installed but backend/uv.lock locks 1.2.0" in err
     assert "`uv sync --locked` in backend" in err
     assert not (repo / CAPTURE_FILE).exists()
@@ -636,14 +638,16 @@ def test_a_distribution_the_lock_does_not_name_is_refused(repo: Path) -> None:
         lock_text().replace('name = "extlib"', 'name = "other"'), encoding="utf-8"
     )
     code, _, err = run_capture(repo)
-    assert code == 2 and "package 'extlib' not found" in err
+    assert code == 2
+    assert "package 'extlib' not found" in err
 
 
 def test_an_app_that_does_not_import_exits_2_with_its_error(repo: Path) -> None:
     edit_main(repo, "app = FastAPI()", 'app = FastAPI()\nraise RuntimeError("settings missing")')
     code, out, err = run_capture(repo)
     assert (code, out) == (2, "")
-    assert "did not import" in err and "settings missing" in err
+    assert "did not import" in err
+    assert "settings missing" in err
 
 
 def test_capture_needs_the_config_table(repo: Path) -> None:
@@ -651,7 +655,8 @@ def test_capture_needs_the_config_table(repo: Path) -> None:
     text = config.read_text(encoding="utf-8")
     config.write_text(text[: text.index("[backend.capture]")] + text[text.index("[frontend]") :], encoding="utf-8")
     code, _, err = run_capture(repo)
-    assert code == 2 and "needs a [backend.capture] table" in err
+    assert code == 2
+    assert "needs a [backend.capture] table" in err
 
 
 def test_the_configured_python_is_used_without_the_option_and_must_exist(repo: Path) -> None:
@@ -664,11 +669,9 @@ def test_the_lock_is_required_to_check_versions(repo: Path) -> None:
     config = repo / ".stack-intel" / "config.toml"
     config.write_text(config.read_text(encoding="utf-8").replace('lock = "backend/uv.lock"\n', ""), encoding="utf-8")
     code, _, err = run_capture(repo)
-    assert code == 2 and "[backend] lock is not set" in err
+    assert code == 2
+    assert "[backend] lock is not set" in err
     assert "Fix: set lock in [backend] to the uv.lock the capture interpreter is synced from" in err
-
-
-# ── The clean environment ────────────────────────────────────────────────
 
 
 def test_the_app_is_imported_with_the_configured_variables_and_none_of_the_parents(
@@ -736,7 +739,10 @@ def test_a_signal_that_ends_the_caller_kills_the_oracle_group_first(tmp_path: Pa
         [
             sys.executable,
             "-c",
-            f"from pathlib import Path\nfrom stack_intel import runner\nrunner.run_oracle(Path({str(fake)!r}), [], {{}})\n",
+            (
+                "from pathlib import Path\nfrom stack_intel import runner\n"
+                f"runner.run_oracle(Path({str(fake)!r}), [], {{}})\n"
+            ),
         ],
         env={**os.environ, "TMPDIR": str(temp)},
     )
@@ -796,8 +802,6 @@ def test_a_thread_and_a_child_the_app_leaves_running_neither_delay_the_capture_n
     assert out == f"capture: wrote {CAPTURE_FILE}: 3 includes (5 routes), 3 dependencies\n"
     assert_left_nothing(record)
 
-
-# ── Nothing else runs repository code ────────────────────────────────────
 
 NEVER_IMPORTED_BY_THE_SERVER = (
     "stack_intel.runner",
@@ -876,8 +880,10 @@ def test_only_the_library_capture_check_of_verify_starts_the_interpreter(marker_
     out = io.StringIO()
     with redirect_stdout(out), redirect_stderr(io.StringIO()):
         code = cli.main(["verify", "library-capture", "--repo-root", str(marker_repo)])
-    assert code == 2 and started(marker_repo)
-    assert "ERROR   library-capture" in out.getvalue() and "the app did not import" in out.getvalue()
+    assert code == 2
+    assert started(marker_repo)
+    assert "ERROR   library-capture" in out.getvalue()
+    assert "the app did not import" in out.getvalue()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the marker interpreter is a shell script")

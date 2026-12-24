@@ -100,7 +100,8 @@ def _against(
     modules: dict[str, str] | None = None,
 ) -> ProtocolCase:
     """A case of one module ``m``: the prelude, ``protocol``'s text and ``impl``; ``modules`` are more
-    files of the package, by path."""
+    files of the package, by path.
+    """
     text = f"{_PRELUDE}\n{protocol.text}\n{textwrap.dedent(impl)}"
     more = {path: textwrap.dedent(source) for path, source in (modules or {}).items()}
     return ProtocolCase(
@@ -2142,7 +2143,9 @@ UNDECIDED: dict[str, str] = {
     "callable_for_classvar__undecided": "a read-only member against a settable Callable attribute is not compared",
     "callable_for_final__undecided": "a read-only member against a settable Callable attribute is not compared",
     "callable_for_property__undecided": "a read-only member against a settable Callable attribute is not compared",
-    "callable_for_namedtuple_field__undecided": "a read-only member against a settable Callable attribute is not compared",
+    "callable_for_namedtuple_field__undecided": (
+        "a read-only member against a settable Callable attribute is not compared"
+    ),
     "callable_for_frozen_dataclass_field__undecided": (
         "a read-only member against a settable Callable attribute is not compared"
     ),

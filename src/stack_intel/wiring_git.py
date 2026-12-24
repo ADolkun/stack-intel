@@ -26,6 +26,7 @@ import tomllib
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import yaml
 from packaging.version import InvalidVersion, Version
@@ -88,7 +89,8 @@ def _shown(value: Launcher | None) -> str:
 def hooks_text(value: Launcher) -> str:
     """``.stack-intel/lefthook.yml``. Each command stays on one line, so a later ``init`` moves its launcher."""
     return (
-        f"{launcher.HEADER}, which rewrites it on every run, so edits here are lost: run {launcher.UPGRADE} to update it.\n"
+        f"{launcher.HEADER}, which rewrites it on every run, so edits here are lost: run {launcher.UPGRADE} "
+        "to update it.\n"
         "pre-commit:\n"
         "  commands:\n"
         "    stack-intel-doc-impact:\n"
@@ -162,8 +164,9 @@ def _extends_entry(rel: str) -> str:
 
 
 def _hook_managers(root: Path) -> str | None:
-    """What runs the repository's git hooks other than lefthook and pre-commit, as the repository itself configures it. A
-    ``core.hooksPath`` of the user's own config says nothing about the repository."""
+    """What runs the repository's git hooks other than lefthook and pre-commit, as the repository itself configures it.
+    A ``core.hooksPath`` of the user's own config says nothing about the repository.
+    """
     if (root / ".husky").is_dir():
         return "husky (.husky/)"
     if (hooks_path := _git(root, "config", "--local", "--get", "core.hooksPath")) is not None:
@@ -175,7 +178,8 @@ def _configured_hooks(binary: str, root: Path, planned: frozenset[str] | None = 
     """The git hooks ``lefthook install`` may write. Every name, unless ``lefthook dump`` reads the whole config:
     it exits 0, prints one JSON object and names no ``remotes``, which ``install`` fetches and ``dump`` does not.
     ``planned``: hooks the run's own files add, which ``dump`` cannot see before they are written; it reads the
-    config on disk, if any, and these are added to what it names."""
+    config on disk, if any, and these are added to what it names.
+    """
     if planned is not None and not any(os.path.lexists(root / rel) for rel in _LEFTHOOK_CONFIGS):
         return planned
     env = {key: value for key, value in os.environ.items() if key != "LEFTHOOK_VERBOSE"}
@@ -212,10 +216,11 @@ def _turn_on(hooks: Sequence[str], facts: Sequence[str]) -> Item:
 
 def _hook_conflicts(root: Path, binary: str, planned: frozenset[str] | None = None) -> Item | None:
     """The hooks ``lefthook install`` would replace and what it does to each. It leaves a backup
-    (``pre-commit.bak``) alone, and a hook the config does not name."""
+    (``pre-commit.bak``) alone, and a hook the config does not name.
+    """
     shown = _hooks_dir(root)
     hooks = root / shown
-    moves, facts = [], []
+    moves, facts = cast("list[str]", []), cast("list[str]", [])
     for name in sorted(_configured_hooks(binary, root, planned)):
         path = hooks / name
         if not path.is_file():
@@ -248,7 +253,10 @@ def _install_blocker(root: Path, binary: str, planned: frozenset[str] | None = N
         return Item(
             "Turn on the git hooks in this clone once core.hooksPath is unset:",
             block=(f"git config --unset-all --{scope} core.hooksPath", "lefthook install"),
-            after=f"core.hooksPath is {hooks_path} in the {scope} git config, and lefthook does not install while it is set.",
+            after=(
+                f"core.hooksPath is {hooks_path} in the {scope} git config, and lefthook does not install while "
+                "it is set."
+            ),
         )
     if (conflict := _hook_conflicts(root, binary, planned)) is not None:
         return conflict
@@ -288,7 +296,8 @@ _COMMENT = re.compile(r"#[^\n]*")
 def pre_commit_text(value: Launcher, language: str = "system", indent: str = "", newline: str = "\n") -> str:
     """The ``repo: local`` entry, its ``-`` at ``indent``. pre-commit splits ``entry`` with ``shlex`` and runs
     no shell, then appends ``args``: each line is ``sh -c``'s one argument, in a block scalar, so it needs no
-    quoting at either level and stays on one line, where a later ``init`` moves its launcher."""
+    quoting at either level and stays on one line, where a later ``init`` moves its launcher.
+    """
     lines = ["- repo: local", "  hooks:"]
     for name, line, stage in (
         ("doc-impact", value.git_hook(IMPACT_ARGS), "pre-commit"),
@@ -337,7 +346,8 @@ def _one_language(entry: object) -> object:
 
 def pre_commit_state(entry: object, at: Launcher) -> str | None:
     """``"current"`` when ``entry``, its launchers moved to ``at``, is the entry ``init`` writes now,
-    ``"earlier"`` when it is one an earlier release wrote, None when someone edited it."""
+    ``"earlier"`` when it is one an earlier release wrote, None when someone edited it.
+    """
     seen = _one_language(_moved(entry, at))
     if seen == pre_commit_entry(at):
         return "current"
@@ -389,7 +399,8 @@ def _command(hook: dict[object, object]) -> str:
 
 def _is_inits(hook: dict[object, object]) -> bool:
     """A doc-impact hook with ``init``'s launcher, under any id: its line runs ``"$@" doc-impact``, which
-    ``_RUNS`` does not read as stack-intel."""
+    ``_RUNS`` does not read as stack-intel.
+    """
     command = _command(hook)
     return _IMPACT_WORD.search(command) is not None and launcher.without_launchers(command) != command
 
@@ -405,7 +416,8 @@ def _runs_impact(data: dict[object, object]) -> bool:
 
 def _block_repos(text: str) -> yaml.SequenceNode | None:
     """The top-level ``repos`` list of ``text`` when it is a block list ``init`` may edit as text: no flow style,
-    and no anchor, tag or alias on it."""
+    and no anchor, tag or alias on it.
+    """
     try:
         node = yaml.compose(text, Loader=yaml.SafeLoader)
     except yaml.YAMLError:
@@ -449,7 +461,8 @@ def _line_ending(text: str, end: int) -> str:
 
 def _spliced(text: str, data: dict[object, object], at: Launcher, replace: int | None) -> str | None:
     """``text`` with ``init``'s entry added at the end of ``repos``, or in place of the entry at index
-    ``replace``, when the result reads as the old data with only that change and the same top-level keys."""
+    ``replace``, when the result reads as the old data with only that change and the same top-level keys.
+    """
     seq = _block_repos(text)
     if seq is None:
         return None
@@ -501,7 +514,8 @@ def _install_step(setup: Setup, data: dict[object, object], changed: bool) -> No
     """pre-commit installs the hook types ``default_install_hook_types`` names (only ``pre-commit`` by default);
     the entry needs both its pre-commit and its pre-push hook, in each clone. Only this clone's can be seen, so
     teammates are named when the run changes the file. A run that writes nothing adds no step for a change it
-    does not make: the hooks would run an entry the file does not hold yet."""
+    does not make: the hooks would run an entry the file does not hold yet.
+    """
     installed = hooks_installed(setup)
     if (installed and not changed) or (changed and not setup.writing):
         return
@@ -577,7 +591,8 @@ def _pre_commit_plan(setup: Setup) -> list[Change]:
 
 def _pre_commit_update(setup: Setup, text: str, at: Launcher) -> list[Change]:
     """A later run: the launchers in the file move; ``init``'s entry, when an earlier release wrote it, becomes
-    today's; an edited one keeps its shape."""
+    today's; an edited one keeps its shape.
+    """
     moved = launcher.move(text, at)
     data = _pre_commit_data(moved) or {}
     index = _inits_entry(data)
@@ -585,7 +600,7 @@ def _pre_commit_update(setup: Setup, text: str, at: Launcher) -> list[Change]:
     if state == "earlier" and (new := _spliced(moved, data, at, index)) is not None:
         changes = [Change(PRE_COMMIT_REL, new, CURRENT_TEMPLATE)]
     elif moved == text:
-        changes = []
+        changes = cast("list[Change]", [])
     else:
         if state is None:
             setup.notes.append(
@@ -607,7 +622,8 @@ _REFRESH_LINE = "lefthook install again, which refreshes the git hooks in this c
 def _lefthook_install(setup: Setup) -> str | Item | None:
     """What this run does about ``lefthook install``, as the config stands once written: the lefthook binary
     to run it with, the step that stands in for it (lefthook is missing, or something blocks the install), or
-    None when the main config does not extend ours."""
+    None when the main config does not extend ours.
+    """
     main = _main_config(setup)
     text = setup.text(main) if main is not None else None
     if main is None or text is None or not _extends_ours(main, text):
@@ -625,7 +641,8 @@ def _lefthook_install(setup: Setup) -> str | Item | None:
 @dataclass
 class GitHooksPiece:
     """Two git hooks, through lefthook or pre-commit: ``doc-impact --staged`` before a commit, ``doc-check``
-    before a push."""
+    before a push.
+    """
 
     name: str = "git-hooks"
     launched: bool = True
@@ -692,7 +709,8 @@ class GitHooksPiece:
     def finish(self, setup: Setup) -> Sequence[str]:
         """``lefthook install``, when lefthook is on ``PATH``, the config extends ours and the clone's hooks are
         lefthook's to write. Never through ``uvx``: the hook it leaves names a path in uv's cache, and once
-        that is cleaned lefthook's fallbacks (``uv run lefthook``) write files into the work tree."""
+        that is cleaned lefthook's fallbacks (``uv run lefthook``) write files into the work tree.
+        """
         binary = _lefthook_install(setup)
         if isinstance(binary, Item):
             if binary not in setup.next_steps:
@@ -740,7 +758,8 @@ def _branches(branch: str | None) -> str:
 
 def workflow_text(value: Launcher, branch: str | None) -> str:
     """The workflow: ``doc-check`` gates every pull request (and each push to ``branch``), and the change's
-    impacts go to the job summary. No ``${{ }}`` in a ``run:`` line: the base branch comes in through ``env``."""
+    impacts go to the job summary. No ``${{ }}`` in a ``run:`` line: the base branch comes in through ``env``.
+    """
     return (
         f"{launcher.HEADER}: run {launcher.UPGRADE} to update it. "
         "Once edited, init keeps your edits and updates only its stack-intel commands.\n"
@@ -754,7 +773,8 @@ def workflow_text(value: Launcher, branch: str | None) -> str:
         "  contents: read\n"
         "\n"
         "concurrency:\n"
-        "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}\n"
+        "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && "
+        "github.event.pull_request.number || github.ref }}\n"
         "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"
         "\n"
         "jobs:\n"
@@ -788,7 +808,8 @@ def _script(text: str) -> str:
 def _without_push(text: str) -> str:
     """A workflow without the one-branch ``push.branches`` block releases wrote, so workflows that differ only
     in that branch compare equal. Matched by the stored form, not by ``_branches``, so a release that writes the
-    block another way still knows the earlier ones."""
+    block another way still knows the earlier ones.
+    """
     branch = _file_branch(text)
     match = _WRITTEN_PUSH.search(text)
     if branch is None or match is None or match["shown"] != _shown_as_written(branch):
@@ -848,7 +869,8 @@ _PROPERTIES = re.compile(r"(?:[&!]\S*[ \t]+)+")
 def _stale_runs(text: str, at: Launcher) -> str:
     """``text`` with each ``run`` script that equals one an earlier template wrote, launchers aside, replaced
     by the script today's template has in the step of the same name; the rest of the file keeps its bytes. A
-    step someone renamed is still found, by its script."""
+    step someone renamed is still found, by its script.
+    """
     try:
         node = yaml.compose(text)
     except yaml.YAMLError:
@@ -891,7 +913,8 @@ def default_branch(root: Path) -> str | None:
 
 def _push_branch(setup: Setup) -> str | None:
     """The branch a new workflow runs on for a push: the default branch, unless GitHub would read its name
-    as a filter pattern, which then runs the workflow on pull requests only, with a note."""
+    as a filter pattern, which then runs the workflow on pull requests only, with a note.
+    """
     branch = default_branch(setup.root)
     if branch is not None and _FILTER_CHARS.intersection(branch):
         setup.notes.append(

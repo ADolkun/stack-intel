@@ -155,7 +155,8 @@ def site_of(python: Path) -> Path:
 
 def new_venv(where: Path, copy_of: Path) -> Path:
     """A virtual environment at ``where`` whose site-packages holds ``copy_of``'s files as hard links, or as
-    copies where ``copy_of`` is on another volume than the temporary directory."""
+    copies where ``copy_of`` is on another volume than the temporary directory.
+    """
     venv = where / "venv"
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
     python = venv / "bin" / "python"
@@ -175,7 +176,8 @@ def _link_or_copy(source: str, target: str) -> None:
 @pytest.fixture(scope="session")
 def capture_python(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A virtual environment holding fastapi and ``fakehost`` in its own site-packages, as a
-    capture interpreter has them: a package reached any other way is a read the capture refuses."""
+    capture interpreter has them: a package reached any other way is a read the capture refuses.
+    """
     where = tmp_path_factory.mktemp("capture-env")
     python = new_venv(where, Path(sysconfig.get_paths()["purelib"]))
     write_site(site_of(python), where / "linked-store")
@@ -200,7 +202,8 @@ def own_python(capture_python: Path, tmp_path: Path) -> Iterator[Path]:
 
 def install(site: Path, name: str, version: str, files: Mapping[str, str], entry_points: str | None = None) -> None:
     """A distribution as an installer leaves it: its files, and a ``.dist-info`` whose ``RECORD`` lists
-    them and its own files. A file is written anew, never through a hard link into another venv."""
+    them and its own files. A file is written anew, never through a hard link into another venv.
+    """
     for rel, text in files.items():
         (site / rel).parent.mkdir(parents=True, exist_ok=True)
         (site / rel).unlink(missing_ok=True)
@@ -309,7 +312,8 @@ def lock_toml(
 
 def lock_text(**changed: Mapping[str, Any] | None) -> str:
     """The lock of what the capture interpreter installs, with the entry of each of ``changed`` (by its
-    name with ``_`` for ``-``) replaced or added, or removed when None."""
+    name with ``_`` for ``-``) replaced or added, or removed when None.
+    """
     entries = lock_entries(site_of(PYTHON[-1]))
     for key, entry in changed.items():
         name = key.replace("_", "-")
@@ -393,9 +397,6 @@ def write(repo: Path, rel: str, text: str) -> None:
     (repo / rel).write_text(text, encoding="utf-8")
 
 
-# ── What is captured ─────────────────────────────────────────────────────
-
-
 def test_capture_writes_the_route_table_of_an_app_a_factory_builds_through_a_library(repo: Path) -> None:
     code, out, err = run_capture(repo)
     assert code == 0, err
@@ -410,7 +411,8 @@ def test_capture_writes_the_route_table_of_an_app_a_factory_builds_through_a_lib
         ("DELETE", "/api/items/{item_id}", "pkg.api:delete_item", "backend/pkg/api.py", 12),
     ]
     assert table["routes"][1]["library"] == {"dist": "fakehost", "file": "fakehost/__init__.py", "line": 8}
-    assert table["mounts"] == [] and table["redirect_slashes"] is True
+    assert table["mounts"] == []
+    assert table["redirect_slashes"] is True
 
 
 MIXED_SERVER = """\
@@ -683,7 +685,10 @@ def test_a_static_files_subclass_is_static_files_only_while_it_keeps_call_and_ge
     verdicts = route_verdicts(repo)
     assert verdicts["POST /plain/files/upload"] == (
         "not_checked",
-        "under /plain/files, where the app mounts an application that is not a FastAPI app, whose routes are not captured",
+        (
+            "under /plain/files, where the app mounts an application that is not a FastAPI app, whose routes are "
+            "not captured"
+        ),
     )
     assert verdicts["DELETE /plain/a.txt"][0] == "missing"
     assert verdicts["DELETE /plain/kept/a.txt"][0] == "missing"
@@ -736,7 +741,9 @@ def test_if_stale_does_not_start_the_app_while_the_inputs_are_unchanged(repo: Pa
     write(repo, "backend/pkg/api.py", API + "\n# edited\n")
     test_verify.git(repo, "add", "-A")
     code, out, err = run_capture(repo, "--if-stale")
-    assert code == 0 and "route capture is stale" in err and out.startswith("capture: wrote")
+    assert code == 0
+    assert "route capture is stale" in err
+    assert out.startswith("capture: wrote")
 
 
 ROUTE_EDIT = API.replace('"/items/{item_id}"', '"/things/{item_id}"')
@@ -887,7 +894,8 @@ def test_a_plain_capture_of_unstaged_inputs_warns(repo: Path) -> None:
     capture_and_commit(repo)
     write(repo, "backend/pkg/api.py", API + "\n# edited\n")
     code, out, err = run_capture(repo)
-    assert code == 0 and out.startswith("capture: wrote")
+    assert code == 0
+    assert out.startswith("capture: wrote")
     assert "the table reflects changes the index does not hold (backend/pkg/api.py)" in err
     test_verify.git(repo, "add", "-A")
     code, _, err = run_capture(repo)
@@ -1398,7 +1406,8 @@ def test_a_time_zone_the_app_loads_at_import_is_the_systems(repo: Path) -> None:
 @pytest.fixture
 def linked_from_site_packages(capture_python: Path, tmp_path: Path) -> Iterator[str]:
     """A file in a directory of no interpreter, opened through a symlink in the capture interpreter's
-    site-packages (as macOS reaches its time zones through /usr/share)."""
+    site-packages (as macOS reaches its time zones through /usr/share).
+    """
     target = tmp_path / "elsewhere" / "data.txt"
     target.parent.mkdir()
     target.write_text("/linked\n", encoding="utf-8")
@@ -1484,7 +1493,8 @@ def through_a_link(repo: Path, tmp_path: Path) -> Path:
 def installed_editable(repo: Path, capture_python: Path, request: pytest.FixtureRequest) -> Iterator[None]:
     """The repository's ``backend`` project installed in the capture interpreter as ``uv sync`` installs
     a project: its metadata in site-packages, with a ``direct_url.json`` that points at the project, by
-    the symlinked path when the test also asks for ``through_a_link``."""
+    the symlinked path when the test also asks for ``through_a_link``.
+    """
     project = (
         request.getfixturevalue("through_a_link") if "through_a_link" in request.fixturenames else repo
     ) / "backend"
@@ -1719,12 +1729,16 @@ def test_where_a_projects_entry_points_are_read_from(tmp_path: Path) -> None:
     assert source_of(tmp_path / "tools", {"pyproject.toml": "[tool.ruff]\n"}) is None
     scripts = PYPROJECT + '\n[project.scripts]\napp = "pkg.cli:main"\n'
     static = source_of(tmp_path / "static", {"pyproject.toml": scripts, "setup.py": "setup()\n"})
-    assert static is not None and static.whole == () and static.name == "pkg"
+    assert static is not None
+    assert static.whole == ()
+    assert static.name == "pkg"
     installed = "[console_scripts]\napp = pkg.cli:main\n\n[pkg.routers]\nextra = pkg.extra:router\n"
     assert static.declared == app_routes.installed_entry_points(installed)
     assert static.declared == {"console_scripts": {"app": "pkg.cli:main"}, "pkg.routers": {"extra": "pkg.extra:router"}}
     poetry = source_of(tmp_path / "poetry", {"pyproject.toml": POETRY})
-    assert poetry is not None and poetry.whole == () and poetry.declared is None
+    assert poetry is not None
+    assert poetry.whole == ()
+    assert poetry.declared is None
     assert json.loads(poetry.tables or "") == {
         "tool.poetry": {
             "entry-points": {"pkg.routers": {"extra": "pkg.extra:router"}},
@@ -1735,19 +1749,22 @@ def test_where_a_projects_entry_points_are_read_from(tmp_path: Path) -> None:
     dynamic = '[project]\nname = "pkg"\ndynamic = ["entry-points"]\n'
     cfg = "[options.entry_points]\npkg.routers =\n    extra = pkg.extra : router\n"
     by_cfg = source_of(tmp_path / "dynamic", {"pyproject.toml": dynamic, "setup.cfg": cfg, "setup.py": "setup()\n"})
-    assert by_cfg is not None and by_cfg.whole == ("setup.py",)
+    assert by_cfg is not None
+    assert by_cfg.whole == ("setup.py",)
     assert json.loads(by_cfg.tables or "") == {"setup.cfg": {"pkg.routers": {"extra": "pkg.extra:router"}}}
     both = POETRY.replace(
         "[tool.poetry]", '[project]\nname = "pkg"\n\n[project.scripts]\napp = "pkg.cli:main"\n\n[tool.poetry]'
     )
     mixed = source_of(tmp_path / "mixed", {"pyproject.toml": both + '\n[tool.poetry.scripts]\nold = "pkg.cli:old"\n'})
-    assert mixed is not None and mixed.declared == {
+    assert mixed is not None
+    assert mixed.declared == {
         "console_scripts": {"app": "pkg.cli:main"},
         "pkg.routers": {"extra": "pkg.extra:router"},
     }
     file_script = MIXED_POETRY.replace('"pkg.cli:main"', '{ reference = "bin/app", type = "file" }')
     unchecked = source_of(tmp_path / "file", {"pyproject.toml": file_script})
-    assert unchecked is not None and unchecked.declared is None
+    assert unchecked is not None
+    assert unchecked.declared is None
     built = source_of(tmp_path / "built", {"pyproject.toml": '[build-system]\nrequires = ["hatchling"]\n'})
     assert built == app_routes.EntryPointSource(None, ("pyproject.toml",))
     legacy = source_of(tmp_path / "legacy", {"setup.cfg": "[metadata]\nname = pkg\n"})
@@ -1756,7 +1773,7 @@ def test_where_a_projects_entry_points_are_read_from(tmp_path: Path) -> None:
 
 def test_input_files_must_be_sorted_repository_paths() -> None:
     for files in (["b.py", "a.py"], ["/abs.py"], ["../up.py"]):
-        bad = {
+        bad: dict[str, object] = {
             **library_capture.empty("pkg.server:create_app()"),
             "app_routes": {"inputs": "x", "input_files": files, "redirect_slashes": True, "routes": [], "mounts": []},
         }
@@ -1782,7 +1799,7 @@ def test_a_file_outside_the_root_edited_while_the_app_is_imported_writes_nothing
 def test_a_module_added_while_the_app_is_imported_writes_nothing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real = runner.run_oracle
 
-    def editing(python: Path, arguments: Sequence[str], env: Mapping[str, str]) -> dict:
+    def editing(python: Path, arguments: Sequence[str], env: Mapping[str, str]) -> dict[str, object]:
         write(repo, "backend/pkg/late.py", "")
         return real(python, arguments, env)
 
@@ -1829,9 +1846,6 @@ def test_a_python_of_another_version_than_the_configured_one_is_refused(repo: Pa
     assert not (repo / CAPTURE_FILE).exists()
 
 
-# ── Route references against a fresh table ───────────────────────────────
-
-
 def test_route_mentions_resolve_against_the_captured_table(repo: Path) -> None:
     capture_and_commit(repo)
     verdicts = route_verdicts(repo)
@@ -1855,7 +1869,7 @@ def test_without_capture_the_route_mentions_are_not_checked(repo: Path) -> None:
     assert all("there is no route capture" in (detail or "") for _, detail in verdicts.values())
 
 
-def capture_limitation(repo: Path) -> dict[str, Any]:
+def capture_limitation(repo: Path) -> Mapping[str, Any]:
     report = AnalysisRuntime(repo, ConfigFile.locate(repo), []).get_doc_report().report
     [limitation] = [lim for lim in report.route_limitations if lim["kind"] == "routes_capture_stale"]
     return limitation
@@ -1877,9 +1891,6 @@ def test_the_docs_tool_gives_a_missing_table_its_fix(repo: Path, monkeypatch: py
     payload = json.loads(mcp_server.doc_refs(route="GET /api/items", output_format="json"))
     [limitation] = [lim for lim in payload["analysis_limitations"] if lim["kind"] == "routes_capture_stale"]
     assert limitation["fix"] == f"run stack-intel capture and commit {CAPTURE_FILE}"
-
-
-# ── Staleness: no route finding from a stale table ──────────────────────
 
 
 def assert_stale(repo: Path, because: str = "") -> None:
@@ -2068,12 +2079,12 @@ def test_a_job_without_the_capture_interpreter_says_why_the_table_is_not_fresh(r
     (repo / "backend" / ".venv" / "pyvenv.cfg").unlink()
     details = {detail for _, detail in route_verdicts(repo).values()}
     assert details == {
-        "the capture interpreter backend/.venv/bin/python does not exist here (no pyvenv.cfg beside it), so the "
-        "table cannot be shown fresh: run `uv sync` (in CI, before the docs check)"
+        (
+            "the capture interpreter backend/.venv/bin/python does not exist here (no pyvenv.cfg beside it), so the "
+            "table cannot be shown fresh: run `uv sync` (in CI, before the docs check)"
+        )
     }
 
-
-# ── The lock ─────────────────────────────────────────────────────────────
 
 LOCK = "backend/uv.lock"
 # What every capture of the fixture app counts besides the interpreter's own packages.
@@ -2100,7 +2111,7 @@ def with_server(repo: Path, server: str) -> None:
 
 def test_a_bump_of_distributions_the_import_does_not_read_leaves_the_table_fresh(repo: Path) -> None:
     committed_capture(repo)
-    assert FIXTURE_COUNTED <= counted(repo)
+    assert counted(repo) >= FIXTURE_COUNTED
     assert not counted(repo) & {"fakestub", "fakecli", "fakemeta", "fakeplugins", "fakens-a", "fakens-b"}
     relock(repo, fakestub=registry_entry("fakestub", "1.1"), fakecli=registry_entry("fakecli", "1.1"))
     assert is_fresh(repo)
@@ -2173,7 +2184,8 @@ def test_a_missed_optional_import_counts_nothing_and_its_provider_in_the_lock_st
 
 def test_a_namespace_counts_the_portions_read_or_every_one_it_lists(repo: Path) -> None:
     with_server(repo, "import fakens.a\n\n" + SERVER)
-    assert "fakens-a" in counted(repo) and "fakens-b" not in counted(repo)
+    assert "fakens-a" in counted(repo)
+    assert "fakens-b" not in counted(repo)
     listing = "import pkgutil\n\nimport fakens\n\nFOUND = list(pkgutil.iter_modules(fakens.__path__))\n\n"
     with_server(repo, listing + SERVER)
     assert {"fakens-a", "fakens-b"} <= counted(repo)
@@ -2326,7 +2338,8 @@ def test_a_distribution_the_import_read_that_the_lock_does_not_hold_at_its_versi
     code, _, err = run_capture(repo)
     assert code == 2
     assert f"the import read fakehost 2.0.0, which {LOCK} does not lock" in err
-    assert "uv sync --locked" in err and "uv lock" in err
+    assert "uv sync --locked" in err
+    assert "uv lock" in err
     assert not (repo / CAPTURE_FILE).exists()
     # An entry without a version (a dynamic one) holds whatever version is installed.
     host = {"name": "fakehost", "source": {"directory": "../vendor/fakehost"}}
@@ -2353,7 +2366,10 @@ def test_a_table_of_schema_6_says_the_schema_changed_until_captured_again(repo: 
     (repo / CAPTURE_FILE).write_text(json.dumps(data), encoding="utf-8")
     assert_stale(
         repo,
-        because=f"(since .stack-intel/library-capture.json was written: the table's schema changed (6 -> {app_routes.SCHEMA}))",
+        because=(
+            "(since .stack-intel/library-capture.json was written: the table's schema changed (6 -> "
+            f"{app_routes.SCHEMA}))"
+        ),
     )
     capture_and_commit(repo)
     assert is_fresh(repo)
@@ -2520,7 +2536,7 @@ def test_the_lock_is_parsed_once_per_blob(repo: Path, monkeypatch: pytest.Monkey
     assert app_routes.load(repo, backend, tree).stale is None
     parse = toolchain_pins.lock_packages
 
-    def refused(data: bytes, where: str) -> dict[str, list[dict]]:
+    def refused(data: bytes, where: str) -> dict[str, list[dict[str, object]]]:
         raise AssertionError("parsed again")
 
     monkeypatch.setattr(toolchain_pins, "lock_packages", refused)
@@ -2762,10 +2778,13 @@ def test_doc_check_is_incomplete_without_a_table_and_says_how_to_make_one(repo: 
         f"  [routes_capture_absent] there is no route capture ({CAPTURE_FILE} does not exist), so no route mention "
         f"was checked Fix: run stack-intel capture and commit {CAPTURE_FILE}\n"
     ) in err
-    assert err.count("there is no route capture") == 1 and "routes_capture_stale" not in err and "?:" not in err
+    assert err.count("there is no route capture") == 1
+    assert "routes_capture_stale" not in err
+    assert "?:" not in err
     code, out, _ = run_cli("doc-check", "--repo-root", str(repo), "--json")
     payload = json.loads(out)
-    assert code == 2 and payload["complete"] is False
+    assert code == 2
+    assert payload["complete"] is False
     assert [(d["kind"], d["fix"]) for d in payload["diagnostics"]] == [
         ("routes_capture_absent", f"run stack-intel capture and commit {CAPTURE_FILE}")
     ]
@@ -2790,10 +2809,12 @@ def test_an_ignored_capture_file_says_git_ignores_it(repo: Path) -> None:
     code, _, err = run_capture(repo)
     assert code == 0
     fix = f"remove the ignore rule for {CAPTURE_FILE}, or run git add -f {CAPTURE_FILE}"
-    assert f"capture: the route capture {CAPTURE_FILE} is ignored by git, so it is not tracked" in err and fix in err
+    assert f"capture: the route capture {CAPTURE_FILE} is ignored by git, so it is not tracked" in err
+    assert fix in err
     assert capture_limitation(repo)["fix"] == fix
     code, _, err = run_cli("doc-check", "--repo-root", str(repo))
-    assert code == 2 and f"Fix: {fix}" in err
+    assert code == 2
+    assert f"Fix: {fix}" in err
 
 
 def test_a_table_both_untracked_and_stale_is_untracked(repo: Path) -> None:
@@ -2801,7 +2822,8 @@ def test_a_table_both_untracked_and_stale_is_untracked(repo: Path) -> None:
     write(repo, "backend/pkg/api.py", API + "\n")
     assert capture_limitation(repo)["fix"] == f"run git add {CAPTURE_FILE}"
     code, _, err = run_cli("doc-check", "--repo-root", str(repo))
-    assert code == 2 and f"Fix: run git add {CAPTURE_FILE}" in err
+    assert code == 2
+    assert f"Fix: run git add {CAPTURE_FILE}" in err
 
 
 def test_a_missing_table_leaves_the_checks_of_uncommitted_work_passing(repo: Path) -> None:
@@ -2835,10 +2857,14 @@ def test_if_stale_says_to_add_a_table_git_does_not_track(repo: Path) -> None:
     )
     assert note in err
     code, out, err = run_capture(repo, "--if-stale")
-    assert code == 0 and "is up to date" in out and note in err
+    assert code == 0
+    assert "is up to date" in out
+    assert note in err
     test_verify.git(repo, "add", CAPTURE_FILE)
     code, out, err = run_capture(repo, "--if-stale")
-    assert code == 0 and "is up to date" in out and err == ""
+    assert code == 0
+    assert "is up to date" in out
+    assert err == ""
 
 
 def test_capture_without_a_lock_says_how_to_set_one(repo: Path) -> None:
@@ -2856,9 +2882,6 @@ def test_doc_check_exits_0_with_a_stale_table(repo: Path) -> None:
     write(repo, "backend/pkg/api.py", API + "\n")
     code, out, err = run_cli("doc-check", "--repo-root", str(repo))
     assert code == 0, out + err
-
-
-# ── Route tools ──────────────────────────────────────────────────────────
 
 
 def doc_impact_notes(repo: Path) -> dict[str, str]:
@@ -2908,7 +2931,7 @@ def test_verify_names_the_checks_a_captured_app_skips_and_why(repo: Path) -> Non
 
 
 @pytest.fixture
-def frontend_repo(repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain) -> Path:
+def frontend_repo(repo: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain: ts_bridge.Toolchain) -> Path:
     from stack_intel import ts_bridge
 
     monkeypatch.setenv(ts_bridge.TS_DIR_ENV, str(typescript_toolchain.typescript_dir))
@@ -2980,13 +3003,15 @@ def test_a_stale_table_lists_no_route_and_confirms_no_unmatched_call(
     write(frontend_repo, "backend/pkg/api.py", API + "\n")
     runtime = AnalysisRuntime(frontend_repo, ConfigFile.locate(frontend_repo), [])
     routes = runtime.get_routes()
-    assert routes["backend_routes"] == [] and routes["library_routes"] == []
+    assert routes["backend_routes"] == []
+    assert routes["library_routes"] == []
     assert [lim["kind"] for lim in routes["analysis_limitations"]] == ["routes_capture_stale"]
     monkeypatch.setattr(tool_answers, "runtime", runtime)
     text = mcp_server.route_unmatched(side="frontend")
     assert "routes_capture_stale" in text
     payload = json.loads(mcp_server.route_unmatched(side="frontend", output_format="json"))
-    assert payload["frontend_only_count"] == 2 and payload["frontend_only_confirmed"] is False
+    assert payload["frontend_only_count"] == 2
+    assert payload["frontend_only_confirmed"] is False
 
 
 def test_the_dependency_tools_say_dependencies_are_not_analysed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2997,11 +3022,8 @@ def test_the_dependency_tools_say_dependencies_are_not_analysed(repo: Path, monk
     assert "route tools use the captured table" in payload["message"]
 
 
-# ── The file format ──────────────────────────────────────────────────────
-
-
 def capture_with(route: dict[str, Any]) -> dict[str, Any]:
-    table = {"inputs": "x", "redirect_slashes": True, "mounts": [], "routes": [route]}
+    table: dict[str, object] = {"inputs": "x", "redirect_slashes": True, "mounts": [], "routes": [route]}
     return {**library_capture.empty("pkg.server:create_app()"), "app_routes": table}
 
 

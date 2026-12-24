@@ -1,5 +1,6 @@
 """The ``agents`` piece of ``init``: the routing block's markers in ``AGENTS.md``, Claude Code's import of it,
-``[agents]`` in the config, and the block and cards ``doc-sync`` writes after."""
+``[agents]`` in the config, and the block and cards ``doc-sync`` writes after.
+"""
 
 from __future__ import annotations
 
@@ -118,9 +119,11 @@ def test_without_instruction_files_only_agents_md_is_created_and_the_check_is_cl
     repo = repo_with(tmp_path)
     out = set_up_twice(repo, capsys)
     agents = read(repo, "AGENTS.md")
-    assert agents.startswith(f"# Agent instructions\n\n{BEGIN}\n") and agents.endswith(f"\n{END}\n")
+    assert agents.startswith(f"# Agent instructions\n\n{BEGIN}\n")
+    assert agents.endswith(f"\n{END}\n")
     assert block_in(repo, "AGENTS.md")
-    assert not (repo / "CLAUDE.md").exists() and not (repo / ".claude").exists()
+    assert not (repo / "CLAUDE.md").exists()
+    assert not (repo / ".claude").exists()
     assert agents_table(repo) == (L.text, "cli")
     for rel in agent_card.CARD_FILES:
         assert L.text in read(repo, rel)
@@ -128,7 +131,8 @@ def test_without_instruction_files_only_agents_md_is_created_and_the_check_is_cl
     assert ("agent-card.md, agent-card-subagent.json, generated.toml") in flat(out)
     assert out.count("routing block") == 1
     assert out.count("generated.toml") == 1
-    assert "Docs check: no problems" in out and "stale" not in out
+    assert "Docs check: no problems" in out
+    assert "stale" not in out
     assert release.proved == [L.text, L.text]
 
 
@@ -171,7 +175,8 @@ def test_a_region_already_in_agents_md_stays_where_it_is(
     repo = repo_with(tmp_path, {"AGENTS.md": f"{head}{BEGIN}\n{END}\n{tail}"})
     set_up_twice(repo, capsys)
     agents = read(repo, "AGENTS.md")
-    assert agents.startswith(f"{head}{BEGIN}\n") and agents.endswith(f"{END}\n{tail}")
+    assert agents.startswith(f"{head}{BEGIN}\n")
+    assert agents.endswith(f"{END}\n{tail}")
     assert block_in(repo, "AGENTS.md")
 
 
@@ -181,8 +186,10 @@ def test_a_claude_file_alone_gets_the_block_and_no_agents_md(
 ) -> None:
     repo = repo_with(tmp_path, {rel: "# Claude\n\nRun the tests."})
     out = set_up_twice(repo, capsys)
-    assert read(repo, rel).startswith(f"# Claude\n\nRun the tests.\n\n{BEGIN}\n") and block_in(repo, rel)
-    assert not (repo / "AGENTS.md").exists() and no_import(repo)
+    assert read(repo, rel).startswith(f"# Claude\n\nRun the tests.\n\n{BEGIN}\n")
+    assert block_in(repo, rel)
+    assert not (repo / "AGENTS.md").exists()
+    assert no_import(repo)
     assert f"{rel} the routing block" in flat(out)
 
 
@@ -209,8 +216,10 @@ def test_a_file_symlinked_to_the_other_is_written_once(
     os.symlink(target, repo / link)
     out = set_up_twice(repo, capsys)
     assert os.readlink(repo / link) == target
-    assert read(repo, target).startswith(f"# Rules\n\n{BEGIN}\n") and block_in(repo, target)
-    assert no_import(repo) and "changed while" not in out
+    assert read(repo, target).startswith(f"# Rules\n\n{BEGIN}\n")
+    assert block_in(repo, target)
+    assert no_import(repo)
+    assert "changed while" not in out
 
 
 def test_two_unlinked_files_each_get_the_same_block(
@@ -218,7 +227,9 @@ def test_two_unlinked_files_each_get_the_same_block(
 ) -> None:
     repo = repo_with(tmp_path, {"AGENTS.md": "# Agents\n", "CLAUDE.md": "# Claude\n"})
     set_up_twice(repo, capsys)
-    assert block_in(repo, "AGENTS.md") and block_in(repo, "CLAUDE.md") and no_import(repo)
+    assert block_in(repo, "AGENTS.md")
+    assert block_in(repo, "CLAUDE.md")
+    assert no_import(repo)
     assert read(repo, "AGENTS.md").removeprefix("# Agents\n") == read(repo, "CLAUDE.md").removeprefix("# Claude\n")
 
 
@@ -228,7 +239,8 @@ def test_a_claude_local_md_is_never_written_and_its_effect_is_noted(
     repo = repo_with(tmp_path, {"CLAUDE.local.md": "# Mine\n"})
     out = set_up_twice(repo, capsys)
     assert read(repo, "CLAUDE.local.md") == "# Mine\n"
-    assert block_in(repo, "AGENTS.md") and not (repo / "CLAUDE.md").exists()
+    assert block_in(repo, "AGENTS.md")
+    assert not (repo / "CLAUDE.md").exists()
     assert "CLAUDE.local.md stops Claude Code from reading AGENTS.md for whoever has it" in out
 
 
@@ -242,7 +254,8 @@ def test_a_claude_md_git_does_not_see_counts_as_absent(
     else:
         (repo / "CLAUDE.md").mkdir()
     out = set_up_twice(repo, capsys)
-    assert block_in(repo, "AGENTS.md") and not (repo / ".claude").exists()
+    assert block_in(repo, "AGENTS.md")
+    assert not (repo / ".claude").exists()
     if hidden == "ignored":
         assert read(repo, "CLAUDE.md") == "# Mine\n"
         assert "CLAUDE.md is ignored by git, so init does not write it." in out
@@ -256,7 +269,9 @@ def test_a_region_in_copilot_instructions_stays_and_agents_md_gets_one_too(
     copilot = ".github/copilot-instructions.md"
     repo = repo_with(tmp_path, {copilot: f"# Copilot\n\n{BEGIN}\n{END}\n"})
     out = set_up_twice(repo, capsys)
-    assert block_in(repo, copilot) and block_in(repo, "AGENTS.md") and no_import(repo)
+    assert block_in(repo, copilot)
+    assert block_in(repo, "AGENTS.md")
+    assert no_import(repo)
     assert f"{copilot} holds the routing block too, and GitHub Copilot reads both it and AGENTS.md" in flat(out)
 
 
@@ -275,7 +290,8 @@ def test_an_unclosed_code_fence_refuses_the_run(
 def test_skip_agents_writes_no_agent_file(release: Release, tmp_path: Path) -> None:
     repo = repo_with(tmp_path)
     assert init(repo, "--skip", "agents") == 0
-    assert not (repo / "AGENTS.md").exists() and not (repo / "CLAUDE.md").exists()
+    assert not (repo / "AGENTS.md").exists()
+    assert not (repo / "CLAUDE.md").exists()
     assert parse_config(read(repo, CONFIG_REL)).agents is None
     assert not any((repo / rel).exists() for rel in agent_card.CARD_FILES)
 
@@ -321,7 +337,8 @@ def test_a_foreign_launcher_is_kept(release: Release, tmp_path: Path, capsys: py
     out = set_up_twice(repo, capsys)
     assert read(repo, CONFIG_REL) == config
     assert release.proved == []
-    assert own in read(repo, "AGENTS.md") and own in read(repo, agent_card.CARD_SESSION)
+    assert own in read(repo, "AGENTS.md")
+    assert own in read(repo, agent_card.CARD_SESSION)
     assert "This repository already runs stack-intel its own way" in flat(out)
 
 
@@ -337,7 +354,8 @@ def test_an_upgrade_moves_the_launcher_and_syncs_the_block_and_cards(
     assert "config.toml ([agents] launcher updated)" in flat(out)
     for rel in ("AGENTS.md", *agent_card.CARD_FILES):
         text = read(repo, rel)
-        assert new in text and L.text not in text
+        assert new in text
+        assert L.text not in text
     card = json.loads(read(repo, agent_card.CARD_SUBAGENT))
     assert new in card["hookSpecificOutput"]["additionalContext"]
 
@@ -402,7 +420,8 @@ def test_an_import_in_either_claude_file_links_agents_md(
     repo = repo_with(tmp_path, files)
     set_up_twice(repo, capsys)
     assert block_in(repo, "AGENTS.md")
-    assert read(repo, "CLAUDE.md") == "# Claude\n" and read(repo, ".claude/CLAUDE.md") == "@../AGENTS.md\n"
+    assert read(repo, "CLAUDE.md") == "# Claude\n"
+    assert read(repo, ".claude/CLAUDE.md") == "@../AGENTS.md\n"
 
 
 @pytest.mark.parametrize(

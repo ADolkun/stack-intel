@@ -9,7 +9,9 @@ import pytest
 from stack_intel.tracked_ignores import IgnoreRule, TrackedIgnores
 
 FILES = {
-    ".gitignore": "# generated\n*.pb.go\n!keep.pb.go\n*\n*.*\n.*\n**\n?\ndist/\n/build\ninternal/pb/*.json\ndocs/**/*.tmp\n",
+    ".gitignore": (
+        "# generated\n*.pb.go\n!keep.pb.go\n*\n*.*\n.*\n**\n?\ndist/\n/build\ninternal/pb/*.json\ndocs/**/*.tmp\n"
+    ),
     "app/.gitignore": "*_pb2.py\n\\#notes.md\n",
     "tmp/.gitignore": "*\n!.gitignore\n",
 }

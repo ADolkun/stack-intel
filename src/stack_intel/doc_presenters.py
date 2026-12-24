@@ -7,18 +7,19 @@ docs reply has the same banners and JSON shape as every other tool's.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING, Any
 
 from stack_intel import doc_queries, problems
 from stack_intel.presenters import Body, fit_rows, incomplete_banner, omitted_note
 from stack_intel.queries import Page
 from stack_intel.terminal import printable
 
-# ── Docs check ───────────────────────────────────────────────────────────
+if TYPE_CHECKING:
+    from stack_intel.doc_report import Finding
 
 
-def _finding_line(finding: Any) -> str:
+def _finding_line(finding: Finding) -> str:
     fix = f". Fix: {finding.fix}" if finding.fix else ""
     return f"{finding.file}:{finding.line}: {finding.message}{fix}"
 
@@ -27,7 +28,8 @@ def doc_check_lines(result: doc_queries.DocCheck) -> tuple[list[str], list[str]]
     """(finding lines, note lines). A finding line is ``path:line: message``,
     `printable`; the notes are the incomplete banner with every diagnostic,
     then the limitations banner with every limitation. The CLI prints the two
-    apart, so its standard output holds only findings."""
+    apart, so its standard output holds only findings.
+    """
     findings = [printable(_finding_line(f)) for f in result.findings]
     notes: list[str] = []
     if not result.complete:
@@ -42,7 +44,8 @@ def doc_check_lines(result: doc_queries.DocCheck) -> tuple[list[str], list[str]]
 
 def doc_check(result: doc_queries.DocCheck) -> Body:
     """The ``--json`` reply. Its text is only the finding lines: `envelope`
-    adds the banners, and the CLI's text output comes from `doc_check_lines`."""
+    adds the banners, and the CLI's text output comes from `doc_check_lines`.
+    """
     payload = {
         "findings": [
             {
@@ -71,14 +74,11 @@ def doc_check(result: doc_queries.DocCheck) -> Body:
     return Body("\n".join(_finding_line(f) for f in result.findings), payload, relevance=result.relevance)
 
 
-# ── Docs lookup ──────────────────────────────────────────────────────────
-
-
 # What selects fewer rows in a docs lookup.
 _NARROW = "a more specific file, route, symbol or doc"
 
 
-def _doc_ref_line(row: Mapping[str, Any]) -> str:
+def _doc_ref_line(row: Mapping[str, object]) -> str:
     """``  docs/a.md:12  route  GET /x  ok``; a status other than ok carries its detail."""
     detail = f" ({row['detail']})" if row["detail"] and row["status"] != "ok" else ""
     ambiguous = "  [also defined outside it]" if row.get("ambiguous") else ""
@@ -92,7 +92,9 @@ def _page_fields(name: str, rows: Page[Any] | None, *, plural: str | None = None
     return {key: rows.items, f"{name}_count": rows.total, f"{name}_omitted": rows.omitted}
 
 
-def _rows_block(title: str, rows: Page[Any], noun: str, render: Any, budget: int | None = None) -> list[str]:
+def _rows_block[Row](
+    title: str, rows: Page[Row], noun: str, render: Callable[[Row], str], budget: int | None = None
+) -> list[str]:
     shown = fit_rows([render(row) for row in rows.items], budget)
     lines = [f"{title} ({rows.total}):", *shown]
     if len(shown) < rows.total:
@@ -100,7 +102,7 @@ def _rows_block(title: str, rows: Page[Any], noun: str, render: Any, budget: int
     return lines
 
 
-def _definition_line(result: doc_queries.DocRefs, row: Mapping[str, Any]) -> str:
+def _definition_line(result: doc_queries.DocRefs, row: Mapping[str, object]) -> str:
     if result.kind == "route":
         library = f" · {row['library']}" if row.get("library") else ""
         return f"Live route: {row['method']} {row['path']}  {row['handler']}()  [{row['file']}:{row['line']}{library}]"
@@ -137,15 +139,18 @@ _OWNERS_SHOWN = 5
 
 def _ambiguity_note(result: doc_queries.DocRefs) -> list[str]:
     """One line naming the owners a symbol query's definitions span, since
-    its mentions may then be of different symbols."""
+    its mentions may then be of different symbols.
+    """
     if not result.ambiguous or not result.owners:
         return []
     shown = ", ".join(result.owners[:_OWNERS_SHOWN])
     rest = len(result.owners) - _OWNERS_SHOWN
     more = f" and {rest} more" if rest > 0 else ""
     return [
-        f"Ambiguous: {result.value} is defined in {len(result.owners)} places ({shown}{more}), "
-        "so these mentions may name different symbols.",
+        (
+            f"Ambiguous: {result.value} is defined in {len(result.owners)} places ({shown}{more}), "
+            "so these mentions may name different symbols."
+        ),
         "",
     ]
 
@@ -163,7 +168,9 @@ def _doc_refs_mentions(result: doc_queries.DocRefs, budget: int | None) -> list[
 
 
 def _doc_refs_doc(result: doc_queries.DocRefs, budget: int | None) -> list[str]:
-    assert result.links is not None and result.references is not None and result.inbound is not None
+    assert result.links is not None
+    assert result.references is not None
+    assert result.inbound is not None
     if result.in_scope:
         lines = [f"{result.value}: checks {', '.join(result.checks or []) or '(none)'}"]
     else:
@@ -185,7 +192,8 @@ def _doc_refs_doc(result: doc_queries.DocRefs, budget: int | None) -> list[str]:
 
 def doc_refs(result: doc_queries.DocRefs, *, budget: int | None = None) -> Body:
     """Every reply has the same keys whatever the query kind; a list the kind
-    does not use is null, with its count and omitted."""
+    does not use is null, with its count and omitted.
+    """
     if result.kind == "doc":
         lines = _doc_refs_doc(result, budget)
     else:

@@ -265,7 +265,8 @@ def test_every_constructor_call_is_an_entry_or_unresolved(answer: dict[str, regi
             "PluginSpec or SubSpec may be called there: 2 files share the module name (scripts/gen.py, tools/gen.py)",
         ),
     ]
-    assert all(not e.is_test for e in plugin.entries[:-1]) and plugin.entries[-1].is_test
+    assert all(not e.is_test for e in plugin.entries[:-1])
+    assert plugin.entries[-1].is_test
 
 
 def test_a_key_through_a_constant_names_it(answer: dict[str, registries.Resolved]) -> None:
@@ -289,7 +290,8 @@ def test_a_helper_parameter_is_followed_to_each_call(answer: dict[str, registrie
 def test_wiring_is_one_hop_from_the_provider(answer: dict[str, registries.Resolved]) -> None:
     by_key = {e.key: e for e in answer["plugin"].entries}
     assert by_key["alpha"].wiring == (registries.Place(BUILTIN, 29, "REGISTRY = [A, B]"),)
-    assert by_key["gamma"].wiring == () and by_key["gamma"].wiring_count == 0
+    assert by_key["gamma"].wiring == ()
+    assert by_key["gamma"].wiring_count == 0
     assert by_key["zeta"].wiring == (registries.Place(BUILTIN, 35, "return PluginSpec(name=n)"),)
     pdf = next(e for e in answer["exporter"].entries if e.key == "pdf")
     assert pdf.wiring == (registries.Place("pkg/export/__init__.py", 3, "ALL = [PdfExporter()]"),)
@@ -314,7 +316,9 @@ def test_protocol_implementers_provide_their_key_member(answer: dict[str, regist
 def test_a_pattern_matches_a_key_its_holes_can_spell() -> None:
     pattern = registries.Pattern(("x-", None, "-y"), ("pid",))
     assert pattern.text == "x-{pid}-y"
-    assert pattern.matches("x-12-y") and pattern.matches("x--y") and not pattern.matches("x-1")
+    assert pattern.matches("x-12-y")
+    assert pattern.matches("x--y")
+    assert not pattern.matches("x-1")
     assert registries.Pattern(("plugin_", None), ("X",)).matches("plugin_"), "a hole may be empty"
     place = registries.Place("a.py", 1, "")
     entry = registries.Entry(
@@ -422,7 +426,10 @@ def test_config_check_notes_parameters_it_cannot_read(tmp_path: Path, capsys: py
     assert (code, err) == (0, "")
     assert out.splitlines()[1:] == [
         "tables: registries",
-        f'{tmp_path / "cfg.toml"}: [[registries]] #1 "model": not checked: Model\'s parameters come from pydantic.BaseModel',
+        (
+            f'{tmp_path / "cfg.toml"}: [[registries]] #1 "model": not checked: Model\'s parameters come from '
+            "pydantic.BaseModel"
+        ),
     ]
 
 
@@ -461,7 +468,8 @@ def _scaled(root: Path, n: int, *, loose: bool = False) -> tuple[symbol_resolve.
     index = _index(root / f"{n}{'-loose' if loose else ''}", files)
     modules = repo_modules.RepoModules(index, clock=Clock()).load()
     [found] = registries.resolve(index, modules, (PLUGIN,)).registries
-    assert len(found.entries) == n and found.unresolved == ()
+    assert len(found.entries) == n
+    assert found.unresolved == ()
     return index, modules
 
 
@@ -483,9 +491,7 @@ def test_resolution_scales_linearly_beside_files_whose_path_is_no_module_name(tm
     scaling_check.assert_scales_linearly(lambda n: _scaled(tmp_path, n, loose=True), run, 150)
 
 
-# ── Review cases: each binding below was a false entry or a silent drop ──
-
-
+# Each binding below was a false entry or a silent drop.
 def _found(tmp_path: Path, files: dict[str, str], registry: RegistryConfig = PLUGIN) -> registries.Resolved:
     index = _index(tmp_path, {"pkg/__init__.py": "", "pkg/spec.py": SPEC, **files})
     [found] = _resolve(index, registry)
@@ -789,7 +795,10 @@ def test_a_key_set_after_construction_is_unresolved(tmp_path: Path) -> None:
         [
             (
                 12,
-                "may implement Exporter: format: settability depends on metaclass= on Built; Built is built through metaclass=",
+                (
+                    "may implement Exporter: format: settability depends on metaclass= on Built; Built is built "
+                    "through metaclass="
+                ),
             ),
             (16, "format is set at pkg/proto.py:28"),
             (20, "setattr() changes it at pkg/proto.py:29"),
@@ -922,10 +931,16 @@ def test_a_positional_only_key_is_a_parameter_and_an_init_false_field_is_none(
     code, out, err = _config_check(tmp_path, entries + _entry("model", "constructor", "Model", "title"), capsys)
     assert code == 1
     assert err.splitlines() == [
-        f'stack-intel: {tmp_path / "cfg.toml"}: [[registries]] #2 "hidden": key "name" is not a parameter of Hidden (parameters: none)'
+        (
+            f'stack-intel: {tmp_path / "cfg.toml"}: [[registries]] #2 "hidden": key "name" is not a parameter of '
+            "Hidden (parameters: none)"
+        )
     ]
     assert out.splitlines() == [
-        f'{tmp_path / "cfg.toml"}: [[registries]] #3 "model": not checked: Model\'s parameters come from pydantic.BaseModel'
+        (
+            f'{tmp_path / "cfg.toml"}: [[registries]] #3 "model": not checked: Model\'s parameters come from '
+            "pydantic.BaseModel"
+        )
     ]
     index = symbol_resolve.SymbolIndex(tmp_path, ts_facts.FactsCache(tmp_path, _no_toolchain), LAYOUT, clock=Clock())
     [found] = _resolve(index, RegistryConfig("position", "constructor", "ByPosition", "name"))
@@ -966,7 +981,8 @@ def _one_file(root: Path, n: int) -> tuple[symbol_resolve.SymbolIndex, repo_modu
     )
     modules = repo_modules.RepoModules(index, clock=Clock()).load()
     [found] = registries.resolve(index, modules, (PLUGIN,)).registries
-    assert len(found.entries) == n and found.unresolved == ()
+    assert len(found.entries) == n
+    assert found.unresolved == ()
     return index, modules
 
 
@@ -1305,13 +1321,17 @@ def test_a_write_on_an_object_that_is_not_followed_is_one_unresolved_row(tmp_pat
     assert unresolved == [
         (
             10,
-            "name is set on an object that is not followed (spec is a parameter of Holder.rename(), whose callers "
-            "are not followed), which may be any entry",
+            (
+                "name is set on an object that is not followed (spec is a parameter of Holder.rename(), whose callers "
+                "are not followed), which may be any entry"
+            ),
         ),
         (
             13,
-            "name is set on an object that is not followed (self is a parameter of Holder.reset(), whose callers "
-            "are not followed), which may be any entry",
+            (
+                "name is set on an object that is not followed (self is a parameter of Holder.reset(), whose callers "
+                "are not followed), which may be any entry"
+            ),
         ),
         (17, "name is set after construction at pkg/far.py:21"),
         (30, "name is set on an object that is not followed (cached() returns it), which may be any entry"),
@@ -1344,7 +1364,9 @@ def test_writes_of_the_key_on_unrelated_classes_add_no_rows(tmp_path: Path) -> N
         tmp_path,
         {
             "pkg/users.py": unrelated + "".join(f"\ntouch{i}(load())\n" for i in range(20)),
-            "pkg/made.py": f"from pkg.spec import PluginSpec\n\nA = PluginSpec(name='alpha')\n\n{textwrap.dedent(unrelated)}",
+            "pkg/made.py": (
+                f"from pkg.spec import PluginSpec\n\nA = PluginSpec(name='alpha')\n\n{textwrap.dedent(unrelated)}"
+            ),
         },
     )
     assert _summary(found) == (["alpha"], [])
@@ -1371,8 +1393,10 @@ def test_a_write_through_a_parameter_is_relevant_where_its_function_is_handed_on
         [
             (
                 2,
-                "name is set on an object that is not followed (obj is a parameter of retitle(), whose calls are "
-                "not all known), which may be any entry",
+                (
+                    "name is set on an object that is not followed (obj is a parameter of retitle(), whose calls are "
+                    "not all known), which may be any entry"
+                ),
             )
         ],
     )

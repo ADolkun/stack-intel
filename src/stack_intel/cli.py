@@ -128,7 +128,10 @@ class _VersionAction(argparse.Action):
     def __init__(self, option_strings: Sequence[str], dest: str, **kwargs: object) -> None:
         super().__init__(option_strings, dest, nargs=0, default=argparse.SUPPRESS, help="print the version and exit")
 
-    def __call__(self, parser: argparse.ArgumentParser, namespace: object, values: object, option_string=None) -> None:
+    @override
+    def __call__(
+        self, parser: argparse.ArgumentParser, namespace: object, values: object, option_string: str | None = None
+    ) -> None:
         print(version_text())
         parser.exit()
 
@@ -136,7 +139,7 @@ class _VersionAction(argparse.Action):
 class _CommandParser(argparse.ArgumentParser):
     """A subcommand parser that imports its module for the options only when it parses."""
 
-    def __init__(self, *, module: str | None = None, **kwargs: Any) -> None:
+    def __init__(self, *, module: str | None = None, **kwargs: Any) -> None:  # noqa: ANN401 - passed to ArgumentParser
         super().__init__(**kwargs)
         self._module = module
 
@@ -149,7 +152,7 @@ class _CommandParser(argparse.ArgumentParser):
     @overload
     def parse_known_args[N](self, *, namespace: N) -> tuple[N, list[str]]: ...
     @override
-    def parse_known_args(self, args=None, namespace=None):
+    def parse_known_args(self, args: Iterable[str] | None = None, namespace: object = None) -> tuple[object, list[str]]:
         if self._module is not None:
             importlib.import_module(f"stack_intel.{self._module}").add_arguments(self)
             self._module = None
@@ -165,7 +168,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action=_VersionAction)
     commands = parser.add_subparsers(dest="command", required=True, metavar="command", parser_class=_CommandParser)
     commands.add_parser("config-check", parents=[common], help="validate the config file")
-    groups: dict[str, argparse._SubParsersAction] = {}
+    groups: dict[str, argparse._SubParsersAction[_CommandParser]] = {}
     for name, (module, help_text) in _available().items():
         group, _, leaf = name.rpartition(" ")
         if group and group not in groups:
@@ -250,7 +253,8 @@ def entry() -> NoReturn:
     measured commands rose by 4% at most. When ``main`` returns, the run skips
     interpreter teardown after flushing the fact store and the streams. Every
     exception, ``SystemExit`` included, leaves through Python's normal exit, so
-    its status and output are unchanged."""
+    its status and output are unchanged.
+    """
     args = build_parser().parse_args()
     if args.command not in ("hook", "mcp"):
         _note_a_newer_release()
@@ -269,7 +273,8 @@ def entry() -> NoReturn:
 
 def _note_a_newer_release() -> None:
     """One line on standard error when uvx started this release from its cache and the lines ``init`` writes
-    have recorded a newer one. Not for a hook or the server: their lines run the recorded release."""
+    have recorded a newer one. Not for a hook or the server: their lines run the recorded release.
+    """
     from stack_intel import newest_release
 
     line = newest_release.for_this_run(Path(sys.prefix))

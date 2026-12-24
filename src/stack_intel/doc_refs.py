@@ -201,13 +201,11 @@ EVERYTHING = Loaded(True, True)
 class NotLoaded(Exception):
     """A reference reads the routes or the symbol table, and the report was built without them
     (``Loaded``). Resolved anyway it would get the verdict of an empty table: a route or a name that
-    exists would fail."""
+    exists would fail.
+    """
 
     def __init__(self, table: str, doc: str, line: int) -> None:
         super().__init__(f"{doc}:{line} reads the {table}, which were not loaded for this report")
-
-
-# ── Cache ────────────────────────────────────────────────────────────────
 
 
 @dataclass
@@ -219,7 +217,7 @@ class _Entry:
     problems: tuple[Problem, ...]
 
 
-_Loader = Callable[[Path, str], tuple[Any, "str | None", list[Problem], bool]]
+type _Loader[V = Any] = Callable[[Path, str], tuple[V, str | None, list[Problem], bool]]
 
 
 def _load_doc(path: Path, rel: str, store: FactStore) -> tuple[Any, str | None, list[Problem], bool]:
@@ -229,7 +227,8 @@ def _load_doc(path: Path, rel: str, store: FactStore) -> tuple[Any, str | None, 
 
 def _load_words(path: Path, rel: str, store: FactStore) -> tuple[Any, str | None, list[Problem], bool]:
     """A code file's words: a stored row as it reads back plainly (``doc_universe.plain_words``),
-    else ``code_words_from_bytes``."""
+    else ``code_words_from_bytes``.
+    """
     data, digest, problem = read_bytes_with_digest(path, rel, stage=STAGE)
     if data is None:
         return EMPTY, None, [problem] if problem is not None else [], True
@@ -269,7 +268,8 @@ def _load_definition(
     path: Path, rel: str, parse: Callable[[str, bytes], Any]
 ) -> tuple[Any, str | None, list[Problem], bool]:
     """A definition file parsed by ``parse``; a file that cannot be read is
-    ``Unreadable`` (not cached: the failure can clear without a stamp change)."""
+    ``Unreadable`` (not cached: the failure can clear without a stamp change).
+    """
     try:
         data = read_file_bytes(path)
     except OSError as exc:
@@ -356,7 +356,8 @@ class DocIndex:
         self, repo_root: Path, *, clock: Callable[[], int] = time.time_ns, store: FactStore | None = None
     ) -> None:
         """``store``: where parsed docs, code words and what tracked programs' texts give
-        (``doc_commands.program_text``) are kept between processes (default: nowhere)."""
+        (``doc_commands.program_text``) are kept between processes (default: nowhere).
+        """
         self.repo_root = repo_root
         self._clock = clock
         self._lock = threading.RLock()
@@ -494,9 +495,10 @@ class DocIndex:
         with self._lock:
             return self._definition(self._front_slugs, rel, _load_front_slug)
 
-    def _definition(self, cache: dict[str, _Entry], rel: str, load: _Loader) -> Any:
+    def _definition[V](self, cache: dict[str, _Entry], rel: str, load: _Loader[V]) -> V | Unreadable:
         """A definition file's parsed value, or ``Unreadable`` when it cannot
-        be read: a definition file is not a report problem."""
+        be read: a definition file is not a report problem.
+        """
         problems: list[Problem] = []
         value = self._cached(cache, rel, load, problems, None, absent=unreadable)
         if value is None:
@@ -513,9 +515,10 @@ class DocIndex:
     ) -> None:
         """Drop entries for files a report no longer read. ``words`` is None
         when the report needed no words, which says nothing about the files.
-        ``definitions``: the command definition files (package.json, makefile, Cargo.toml, go.mod and so on) it read. ``natives``: the
-        Rust and Go files it read the definitions of, None when it read no symbol table; their words
-        share those entries."""
+        ``definitions``: the command definition files (package.json, makefile, Cargo.toml, go.mod and so on) it read.
+        ``natives``: the Rust and Go files it read the definitions of, None when it read no symbol table; their words
+        share those entries.
+        """
         with self._lock:
             keep_definitions = set(definitions)
             for cache in (
@@ -553,7 +556,8 @@ class DocIndex:
     def seed_words(self, rel: str, stamp: FileStamp, words: CodeWords | PlainWords) -> None:
         """Code words another reader built from this stamp's content (the symbol
         index, from the tree it parsed), unless a valid entry is there already.
-        A package's ``__init__.py`` gets its bindings from the same words."""
+        A package's ``__init__.py`` gets its bindings from the same words.
+        """
         with self._lock:
             entry = self._words.get(rel)
             if entry is None or entry.stamp != stamp:
@@ -568,7 +572,8 @@ class DocIndex:
         finds the docs cached and takes the words, with their problems, from
         ``_report_words``. The loads run on threads only on a free-threaded
         Python (CI's docs check uses one): under the GIL, threads only contend
-        for it. The caller holds the lock for the whole report."""
+        for it. The caller holds the lock for the whole report.
+        """
         jobs = [(self._docs, rel, self._load_doc, None) for rel in docs]
         jobs += [
             (self._natives, rel, self._load_native, _UNREAD_NATIVE)
@@ -594,15 +599,15 @@ class DocIndex:
                 for _ in pool.map(load, jobs):
                     pass
 
-    def _cached(
+    def _cached[V, F](
         self,
         cache: dict[str, _Entry],
         rel: str,
-        load: _Loader,
+        load: _Loader[V],
         problems: list[Problem],
-        failed: Any,
-        absent: Callable[[str, NotRegularFile], Any] | None = None,
-    ) -> Any:
+        failed: F,
+        absent: Callable[[str, NotRegularFile], F] | None = None,
+    ) -> V | F:
         path = self.repo_root / rel
         self.last_read[rel] = None
         try:
@@ -637,7 +642,8 @@ class DocIndex:
 
     def _still_valid(self, entry: _Entry, path: Path, stamp: FileStamp) -> bool:
         """Same stamp, and for an entry stored inside the racy window, same
-        content; an entry confirmed after the window drops its digest."""
+        content; an entry confirmed after the window drops its digest.
+        """
         if entry.stamp != stamp:
             return False
         if not entry.racy:
@@ -683,14 +689,14 @@ class DocIndex:
         or decode failure of a code file whose words the report reads leniently,
         which that file's limitation already reports. ``route_diagnostics`` are the backend analysis's own diagnostics
         (rows with ``kind``, ``file`` and ``line``), which a generated routes table must not
-        hide; ``routes_error`` says the backend analysis raised, so none was built. ``pages`` finds the frontend's pages;
-        without one only the backend routes are known. ``hints=False`` leaves out the removal hints of the
-        names that pass (``FixBuilder.apply``). A code span of ``just`` or ``task`` and plain words
-        (`just works`) is a command only when a recipe or task has its first word; ``prose_commands``
-        keeps it as one anyway, for ``doc-impact``, whose change may have removed that recipe.
-        ``route_refs=False`` leaves out the references that read the routes (route mentions and
-        ``routes`` regions); every other reference is resolved as with them. ``frontend_cause`` is the
-        message and the fix of why ``frontend_available`` is false, when known."""
+        hide; ``routes_error`` says the backend analysis raised, so none was built. ``pages`` finds the frontend's
+        pages; without one only the backend routes are known. ``hints=False`` leaves out the removal hints of the names
+        that pass (``FixBuilder.apply``). A code span of ``just`` or ``task`` and plain words (`just works`) is a
+        command only when a recipe or task has its first word; ``prose_commands`` keeps it as one anyway, for
+        ``doc-impact``, whose change may have removed that recipe. ``route_refs=False`` leaves out the references that
+        read the routes (route mentions and ``routes`` regions); every other reference is resolved as with them.
+        ``frontend_cause`` is the message and the fix of why ``frontend_available`` is false, when known.
+        """
         with self._lock:
             self.last_read = {}
             provider = pages or NoPages()
@@ -753,7 +759,8 @@ class DocIndex:
     ) -> Loaded:
         """Whether a report limited to ``only`` (and to ``lines`` and ``route_refs``, as ``report`` takes them)
         reads the routes and pages and the symbol table with the code words: what the references it resolves
-        read (``_Reads``)."""
+        read (``_Reads``).
+        """
         with self._lock:
             routes = symbols = False
             forms = mention_forms(repo.tracked)
@@ -767,9 +774,6 @@ class DocIndex:
                 symbols = symbols or reads.symbols()
                 routes = routes or (route_refs and reads.routes())
             return Loaded(routes, symbols)
-
-
-# ── Report ───────────────────────────────────────────────────────────────
 
 
 _HISTORY_KINDS = frozenset({"symbol", "path", "route", "command"})
@@ -801,7 +805,8 @@ def _command_mentions(
     document order so each is told what the doc has created before it, in any
     section: a tutorial's later step runs what an earlier one made, and where
     its earlier fences may have left the reader. ``prose``: a code span may be
-    English (``command_mentions``)."""
+    English (``command_mentions``).
+    """
     created = Creations(programs)
     directories = FenceDirectories()
     heading_lines, section_ends = _section_ends(facts.headings)
@@ -849,7 +854,8 @@ class _Examples:
     """What marks a doc's command as an example's rather than one the reader runs here: a code
     block titled with a file outside the repository's tree (the example file's content: no tracked
     directory holds it, and git never had it), or the same command run by the doc's code
-    (``run_from_code``), which makes it the example's subject."""
+    (``run_from_code``), which makes it the example's subject.
+    """
 
     def __init__(
         self,
@@ -897,7 +903,8 @@ class _Examples:
         string or template literal of a JavaScript or TypeScript block (``await $`npm run build```), or
         a string value on a config-example line (``run = "npm run build"`` in a ``toml`` block that no
         tracked file it may quote holds, as ``_EXAMPLE_FENCE`` reads it). A config line a tracked file
-        holds is the repository's own, whose commands are the reader's too."""
+        holds is the repository's own, whose commands are the reader's too.
+        """
         if self._run is None:
             run: dict[tuple[str, str], str] = {}
             for fence in self.facts.fences:
@@ -954,7 +961,8 @@ def first_spellings(files: Iterable[tuple[str, str]], paths: Sequence[str]) -> d
 def spells_path(text: str, path: str) -> bool:
     """Whether ``text`` holds ``path`` with no letter, digit, ``_``, ``.`` or ``-`` right before or after it:
     ``"$HOME/.config/tool"`` and ``./.config/tool/x.toml`` spell ``.config/tool``, ``.config/tool.bak`` does not.
-    One inside a URL or a ref (a token holding ``://`` or ``@``) names another repository's file."""
+    One inside a URL or a ref (a token holding ``://`` or ``@``) names another repository's file.
+    """
     start = text.find(path)
     # The end of the last URL or ref token read: a match before it is inside it, so no token is read twice.
     foreign_end = -1
@@ -986,7 +994,8 @@ def _path_char(char: str) -> bool:
 
 def _section_ends(headings: Sequence[Heading]) -> tuple[list[int], list[int | None]]:
     """The line of each heading, and the line of the next heading of the same or a higher level
-    after it, where its section ends (None: the doc's end)."""
+    after it, where its section ends (None: the doc's end).
+    """
     ends: list[int | None] = [None] * len(headings)
     open_: list[int] = []
     for index, heading in enumerate(headings):
@@ -1001,7 +1010,8 @@ Selected = Callable[[int], bool]
 
 def _selects(lines: Mapping[str, Sequence[range]] | None, doc: str) -> Selected:
     """Whether a report resolves the references at a line of ``doc``: every line, or for a focused report
-    (``lines``) only the doc's lines there."""
+    (``lines``) only the doc's lines there.
+    """
     if lines is None:
         return lambda line: True
     spans = tuple(lines.get(doc, ()))
@@ -1012,7 +1022,8 @@ def _selects(lines: Mapping[str, Sequence[range]] | None, doc: str) -> Selected:
 class _Reads:
     """What resolving the selected references of one doc reads beyond the files. It is the one rule both
     ``DocIndex.needs`` (what the caller loads) and ``_Run`` (the words it reads ahead, the roots the docs
-    declare) go by."""
+    declare) go by.
+    """
 
     facts: DocFacts
     checks: tuple[str, ...]
@@ -1022,7 +1033,8 @@ class _Reads:
 
     def symbol_spans(self) -> bool:
         """A span the symbols check resolves: one shaped like a symbol or, in an agent file, like the
-        name of a subagent, skill or command. Only those spans read the symbol table and the code words."""
+        name of a subagent, skill or command. Only those spans read the symbol table and the code words.
+        """
         return "symbols" in self.checks and any(
             self.forms.mention(span.text) is not None
             or (self.agent_file and (slash_command(span.text) is not None or agent_name(span.text) is not None))
@@ -1052,7 +1064,8 @@ class _Reads:
 
 def _route_mentions(facts: DocFacts) -> Iterator[tuple[RouteMention, int, str, bool]]:
     """Every route mention of a doc as ``(mention, line, context, bare)``: a
-    code span is a bare ``/path`` only when it names no ``METHOD /path``."""
+    code span is a bare ``/path`` only when it names no ``METHOD /path``.
+    """
     for span in facts.code_spans:
         mentions = method_route_mentions(span.text, code=True)
         if mentions:
@@ -1076,7 +1089,8 @@ _INDEX_FAILURES = frozenset({"parse_failed", "decode_failed"})
 
 def _one_per_file(problems: Sequence[Problem]) -> list[Problem]:
     """``problems`` with one leniently read code file's limitation once (its words and its package bindings
-    each report it), and not at all beside a diagnostic of the same file (the backend route analysis's)."""
+    each report it), and not at all beside a diagnostic of the same file (the backend route analysis's).
+    """
     seen = {problem.file for problem in problems if problem.is_diagnostic}
     out: list[Problem] = []
     for problem in problems:
@@ -1093,7 +1107,8 @@ class _Run:
     (``doc_resolvers``), settles the git-ignored paths in one batch, applies
     the ignore entries, finds the orphans and assembles the ``DocReport``.
     It also reads and caches the inputs a resolver asks for (a doc's facts,
-    the code words) through the ``DocIndex``."""
+    the code words) through the ``DocIndex``.
+    """
 
     def __init__(
         self,
@@ -1214,8 +1229,6 @@ class _Run:
             self.task_file,
         )
 
-    # Inputs ----------------------------------------------------------------
-
     def remotes(self) -> frozenset[str]:
         if self._remotes is None:
             self._remotes = remote_slugs(self.repo.repo_root)
@@ -1223,7 +1236,8 @@ class _Run:
 
     def once_had(self, path: str) -> bool:
         """The repository has ``path`` (a file or directory) or git history deleted it, or a file under it.
-        Where the history is unknown (cut off, too long, or unreadable) a deleted path is not known."""
+        Where the history is unknown (cut off, too long, or unreadable) a deleted path is not known.
+        """
         if path in self.repo.files or path in self.repo.dirs:
             return True
         history = self.removed_paths()
@@ -1231,7 +1245,8 @@ class _Run:
 
     def removed_paths(self) -> PathHistory | None:
         """The paths this repository's history deleted, read in one git call on first use. Where the history may
-        be missing (a shallow clone, a partial one whose filter may omit trees) git cannot say, and nothing is known."""
+        be missing (a shallow clone, a partial one whose filter may omit trees) git cannot say, and nothing is known.
+        """
         if not self._removed_read:
             root = self.repo.repo_root
             removed = git_history.removed_paths(root, cache_dir=git_history.history_cache_dir(root))
@@ -1243,7 +1258,9 @@ class _Run:
                         f"HEAD has more than {git_history.MAX_HISTORY_COMMITS:,} commits, so the deleted paths are "
                         "not listed"
                     ),
-                    "history_timeout": f"git did not list the deleted paths within {git_history.REMOVED_PATHS_TIMEOUT_S:g} s",
+                    "history_timeout": (
+                        f"git did not list the deleted paths within {git_history.REMOVED_PATHS_TIMEOUT_S:g} s"
+                    ),
                     "history_unreadable": "git failed to list the deleted paths",
                 }[removed.unknown]
                 self.problems.append(
@@ -1358,7 +1375,8 @@ class _Run:
 
     def code_files(self) -> list[str]:
         """Every tracked code file except the consumer's config
-        (``DocRefsConfig.is_config_file``)."""
+        (``DocRefsConfig.is_config_file``).
+        """
         return [rel for rel in sorted(self.repo.tracked) if is_code_file(rel) and not self.config.is_config_file(rel)]
 
     def words(self) -> CodeWords:
@@ -1389,7 +1407,8 @@ class _Run:
 
     def untracked_words(self) -> Mapping[str, CodeWords | PlainWords]:
         """The identifier words of each git-visible untracked code file, read on first use; their
-        problems are dropped, as the report drops every problem of an untracked file."""
+        problems are dropped, as the report drops every problem of an untracked file.
+        """
         if self._untracked_words is None:
             found: dict[str, CodeWords | PlainWords] = {}
             for rel in sorted(self.repo.files - self.repo.tracked):
@@ -1401,7 +1420,8 @@ class _Run:
 
     def _lenient_file(self, rel: str, kind: str, words: CodeWords | PlainWords) -> LenientFile:
         """``rel`` with the names its text defines; every word of it when it can no longer be read, or is
-        too large to parse, whose tokens would take as much memory as its tree."""
+        too large to parse, whose tokens would take as much memory as its tree.
+        """
         held = CodeWords(frozenset(words.words), frozenset(words.dotted))
         if kind == OVERSIZED:
             return LenientFile(rel, kind, held, held.words)
@@ -1424,7 +1444,8 @@ class _Run:
     def _index_problems(self, found: Sequence[Problem]) -> list[Problem]:
         """``found`` without the parse or decode failures of the code files whose words were read leniently:
         the symbol index does not see their definitions, and their words keep a name it cannot see from
-        passing or failing (`SymbolResolver`)."""
+        passing or failing (`SymbolResolver`).
+        """
         if not any(p.kind in _INDEX_FAILURES for p in found):
             return list(found)
         lenient = {file.rel for file in self.lenient().files}
@@ -1433,7 +1454,8 @@ class _Run:
     def _import_roots(self) -> tuple[str, ...]:
         """Where an absolute import may resolve from: ``IMPORT_ROOTS``, the
         backend root, and each directory holding a tracked ``pyproject.toml``
-        or ``setup.py`` with its ``src/`` (a monorepo's packages)."""
+        or ``setup.py`` with its ``src/`` (a monorepo's packages).
+        """
         backend = [root.prefix for root in self.config.path_roots if root.name == "backend-rel"]
         projects = sorted(
             posixpath.dirname(rel)
@@ -1458,14 +1480,13 @@ class _Run:
         self.words()
         return self._modules
 
-    # Build -----------------------------------------------------------------
-
     @staticmethod
     def _captured_mounts(route_limitations: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
         """The prefix of each application a captured app mounts that is neither a FastAPI app nor
         StaticFiles. Only a captured app's: its prefix is what the running app has, where a static
         mount's may hide a dynamic part. A StaticFiles mount is left out because it adds no route and an
-        SPA served from `/` would otherwise take every path and method; `_static_files_mounts` has it."""
+        SPA served from `/` would otherwise take every path and method; `_static_files_mounts` has it.
+        """
         from stack_intel import app_routes
 
         return tuple(
@@ -1480,7 +1501,8 @@ class _Run:
     def _static_gaps(self, route_limitations: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, Any], ...]:
         """The route gaps of a static analysis that may hide a route: the ones a generated `routes` region
         refuses to list through. A captured app's are left to `_captured_mounts` and the stale-capture
-        verdict."""
+        verdict.
+        """
         from stack_intel import app_routes
 
         return tuple(
@@ -1492,7 +1514,8 @@ class _Run:
     @staticmethod
     def _static_files_mounts(route_limitations: Sequence[Mapping[str, Any]]) -> tuple[tuple[str | None, str], ...]:
         """``(prefix, where)`` of each mount proven to be StaticFiles, static or captured: the prefix, or
-        None when the analysis could not evaluate it, and the text a detail names the mount by."""
+        None when the analysis could not evaluate it, and the text a detail names the mount by.
+        """
         mounts = []
         for lim in route_limitations:
             if lim.get("kind") != "asgi_mount" or lim.get("static_files") is not True:
@@ -1668,7 +1691,8 @@ class _Run:
         route_limitations: Sequence[Mapping[str, Any]],
     ) -> str | doc_regions.Unavailable:
         """What a region of a kind ``doc_generate`` writes should hold: the same for every region
-        of that kind and arguments, generated once per report."""
+        of that kind and arguments, generated once per report.
+        """
         key = (region.kind, region.args)
         if key not in self._bodies:
             if self._generate_sources is None:
@@ -1684,7 +1708,8 @@ class _Run:
     ) -> list[Draft]:
         """One reference per generated region, ``ok`` or ``stale`` (``not_checked`` for a
         region whose generator is unavailable), and one ``invalid_region`` per marker problem.
-        A kind nothing is generated for here is not compared."""
+        A kind nothing is generated for here is not compared.
+        """
         selected = _selects(self.lines, doc)
         out: list[Draft] = []
         for region in facts.regions:
@@ -1764,7 +1789,8 @@ class _Run:
         such as ``mise-toml``), the tracked files it may quote: those its title (``toml [mise.toml]``,
         ``title="x.yml"``), a first-line comment or a code span in the prose just before it names.
         None for any other fence. A tool's manual fills such fences with the reader's own paths, so
-        only a line one of these files holds speaks for this repository."""
+        only a line one of these files holds speaks for this repository.
+        """
         words = fence.info.split()
         if not words or words[0].lower().rsplit("-", 1)[-1] not in _EXAMPLE_FENCE_LANGUAGES:
             return None
@@ -1792,7 +1818,8 @@ class _Run:
 
     def _generated_files(self) -> tuple[Reference, ...]:
         """One reference per generated file that is in the checkout (the agent
-        cards): ``ok`` when it holds what is generated, else ``stale``."""
+        cards): ``ok`` when it holds what is generated, else ``stale``.
+        """
         root = self.repo.repo_root
         found: list[Reference] = []
         for rel, expected in self.config.generated.present_files(self.repo.files):
@@ -1824,7 +1851,8 @@ class _Run:
         self, doc: str, line: int, key: str, entry: str | None, status: doc_regions.RegionState
     ) -> tuple[str, str | None, str | None]:
         """``(status, detail, fix)`` of a generated text whose digest as it stands is ``entry``: a ``stale`` one
-        whose record entry is that digest is ``other_release``, and an ``ok`` one without it gets a note."""
+        whose record entry is that digest is ``other_release``, and an ``ok`` one without it gets a note.
+        """
         if self._record is None:
             self._record = generated_record.read(self.repo.repo_root, self.repo.files)
         recorded = entry is not None and self._record.get(key) == entry
@@ -1858,7 +1886,8 @@ class _Run:
     def _not_configured(self, scope: Sequence[str]) -> list[Problem]:
         """One limitation per side the config lacks, when some doc in ``scope``
         runs a check that side would feed. None for a config without ``[docs]``,
-        which asked for no docs to be checked."""
+        which asked for no docs to be checked.
+        """
         config = self.config
         if not config.docs_configured:
             return []
@@ -1875,8 +1904,10 @@ class _Run:
             notes.append(
                 (
                     "frontend",
-                    "frontend pages and TypeScript definitions are not indexed; "
-                    "frontend names still resolve through tracked code",
+                    (
+                        "frontend pages and TypeScript definitions are not indexed; "
+                        "frontend names still resolve through tracked code"
+                    ),
                 )
             )
         return [
@@ -1894,7 +1925,8 @@ class _Run:
         """The references of ``doc``: every link, and what sits on a selected line (every line, unless the
         report is focused). What a reference is judged by beyond its own line is read from the whole
         doc whatever is selected: what the doc created before a command, which lines of a fence run
-        where the reader is, the host a section shows requests to."""
+        where the reader is, the host a section shows requests to.
+        """
         selected = _selects(self.lines, doc)
         out: list[Draft] = []
         if "links" in checks:
@@ -1994,7 +2026,8 @@ class _Run:
 
     def _spend(self, doc: str, mention: CommandMention, line: int, context: str, spare: _Spare) -> None:
         """Spend of ``spare`` what ``_command`` spends on this mention, without resolving it from the
-        directories it was carried to."""
+        directories it was carried to.
+        """
         draft = self.commands.command(doc, mention, line, context)
         if draft is not None and draft.status == "missing" and len(mention.carried) <= spare.left:
             spare.left -= len(mention.carried)
@@ -2003,7 +2036,8 @@ class _Run:
         """A command's verdict; a failure stays one only when the command also fails from every
         directory an earlier fence may have left the reader in (``CommandMention.carried``).
         ``spare``: how many of those directories the doc may still check a failure from, which this
-        spends."""
+        spends.
+        """
         draft = self.commands.command(doc, mention, line, context)
         if draft is None or draft.status != "missing" or not mention.carried:
             return draft
@@ -2031,7 +2065,8 @@ class _Run:
         """The references of an agent JSON file (it is a doc of the report only
         when it has some): the scripts it launches
         through a project-directory variable (``paths``), and for
-        ``.claude/settings.json`` the commands it allows (``commands``)."""
+        ``.claude/settings.json`` the commands it allows (``commands``).
+        """
         try:
             text = read_regular_text(
                 self.repo.repo_root / doc, self.repo.repo_root, encoding="utf-8-sig", errors="replace"
@@ -2066,7 +2101,8 @@ class _Run:
 
     def _unproven_in_skill(self, doc: str, drafts: Sequence[Draft]) -> None:
         """A skill may describe another project: of its references only a link into the
-        skill's own directory can fail."""
+        skill's own directory can fail.
+        """
         skill = self.config.skill_dir(doc) or ""
         for draft in drafts:
             if draft.status not in BROKEN_STATUSES or draft.kind == "region":
@@ -2079,7 +2115,8 @@ class _Run:
     def _allowed(self, draft: Draft, mention: CommandMention, prefix: bool) -> Draft:
         """A prefix rule may allow longer names (``make lint:*`` and ``lint-all``), so a miss that
         starts a defined name is not proven. A namespaced name counts: ``task db:*`` allows
-        ``db:migrate``."""
+        ``db:migrate``.
+        """
         unfound = draft.status == "missing" or (draft.status == "unresolved" and mention.runner in ("just", "task"))
         if unfound and prefix:
             names, _ = self.commands.definitions(draft.doc, mention)
@@ -2093,7 +2130,8 @@ class _Run:
         ``METHOD /path``, read before any bare ``/path`` is judged so the
         verdict does not depend on the order the docs are walked in. Every
         scope doc counts, also for a scoped report, whose verdicts must be the
-        full report's; one that names no route itself needs none of them, nor one without route references."""
+        full report's; one that names no route itself needs none of them, nor one without route references.
+        """
         if not self.route_refs:
             return frozenset()
         if self.only is not None and not any(
@@ -2116,7 +2154,8 @@ class _Run:
         history or proposal section is ``historical`` (``doc_history``): the
         section may name what no longer exists on purpose. Links are never
         history, and neither agent files nor docs a ``[[docs.rules]]`` entry
-        covers have history roles."""
+        covers have history roles.
+        """
         for draft in drafts:
             if draft.kind not in _HISTORY_KINDS or not (
                 draft.status in BROKEN_STATUSES or draft.status == "unresolved"
@@ -2133,7 +2172,8 @@ class _Run:
         """``not_checked`` for a ``missing`` path this repository never had that is one of the reader's
         project: the doc titles one of its blocks with it (the example's own file), or, when it has two
         segments or more, a code file spells it as a whole path (a place the program reads or writes).
-        A line the doc quotes from a tracked file names this repository's paths."""
+        A line the doc quotes from a tracked file names this repository's paths.
+        """
         spelled: list[tuple[Draft, str]] = []
         for draft in drafts:
             if draft.kind != "path" or draft.status != "missing" or (draft.doc, draft.line) in self._quoted_lines:
@@ -2154,7 +2194,8 @@ class _Run:
 
     def _docs_path(self, draft: Draft, written: str) -> bool:
         """A literal path the docs scope covers: code that points at a doc never written is stale too. A
-        glob names no one doc."""
+        glob names no one doc.
+        """
         return any(
             path and not has_glob(path) and matches_any(path, self.config.scope) for path in (written, draft.target)
         )
@@ -2166,7 +2207,8 @@ class _Run:
 
     def _code_naming(self, paths: Sequence[str]) -> dict[str, str]:
         """For each of ``paths``, the first code file in sorted order (``code_files``) that spells it whole
-        (``spells_path``), comments included. One ``git grep`` finds the files that hold any of them."""
+        (``spells_path``), comments included. One ``git grep`` finds the files that hold any of them.
+        """
         holding = git_history.files_holding(self.repo.repo_root, None, paths)
         if holding is None:
             return {}
@@ -2187,8 +2229,6 @@ class _Run:
             if any(p in ignored or p + "/" in ignored for p in draft.pending):
                 draft.set("local_only", "ignored by git, so it exists only locally")
             draft.pending = ()
-
-    # Reachability ----------------------------------------------------------
 
     def _inbound(self, scope: Sequence[str]) -> dict[str, tuple[tuple[str, int], ...]]:
         inbound: dict[str, list[tuple[str, int]]] = {}
@@ -2221,12 +2261,11 @@ class _Run:
                     queue.append(target)
         return reached
 
-    # Ignore entries --------------------------------------------------------
-
     @staticmethod
     def _names(entry: DocIgnore, draft: Draft) -> bool:
         """Whether the entry's text is the draft's, as written; a file claim is also matched with
-        its whitespace runs folded, as the report writes it."""
+        its whitespace runs folded, as the report writes it.
+        """
         if entry.text in (draft.text, draft.raw_text):
             return True
         return draft.kind == "file_claim" and " ".join(entry.text.split()) == draft.text
@@ -2236,7 +2275,8 @@ class _Run:
         used when it names a failing reference, or one that could not be
         checked here (a link or path into a submodule that is not checked
         out), so a local run without submodules does not call a CI-needed
-        entry unused."""
+        entry unused.
+        """
         findings: list[ConfigFinding] = []
         for index, entry in enumerate(self.config.ignore):
             # Whether an entry for a doc this report did not resolve is used is not known here.

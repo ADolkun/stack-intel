@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -35,7 +36,8 @@ source = {{ registry = "https://pypi.org/simple" }}
 name = "Stack_Intel"
 version = "{version}"
 source = {{ {source} }}
-sdist = {{ url = "https://files.example/s-{version}.tar.gz", hash = "sha256:ff{version}", size = 9, upload-time = 2025-01-01T00:00:00Z }}
+sdist = {{ url = "https://files.example/s-{version}.tar.gz", hash = "sha256:ff{version}", size = 9, upload-time = \
+2025-01-01T00:00:00Z }}
 wheels = [{{ url = "https://files.example/s-{version}.whl", hash = "sha256:aa{version}", size = 7 }}]
 {extras}"""
 
@@ -231,7 +233,7 @@ EDITS = {
 
 
 @pytest.mark.parametrize("edit", EDITS.values(), ids=EDITS.keys())
-def test_a_config_edit_that_leaves_the_launcher_does_not_warn(tmp_path: Path, edit) -> None:
+def test_a_config_edit_that_leaves_the_launcher_does_not_warn(tmp_path: Path, edit: Callable[[str], str]) -> None:
     config, runtime = launcher_repo(tmp_path)
     write(config, edit(config.read_text(encoding="utf-8")), 4000)
     assert runtime.code_state().stale is False

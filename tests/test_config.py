@@ -8,6 +8,7 @@ import importlib.metadata
 import subprocess
 import sys
 import types
+from argparse import Namespace
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -83,17 +84,21 @@ def test_full_config_is_read() -> None:
 
 def test_a_minimal_config_takes_the_defaults() -> None:
     cfg = parse(MINIMAL_CONFIG)
-    assert cfg.require_backend().lock is None and cfg.require_backend().python_version_file is None
+    assert cfg.require_backend().lock is None
+    assert cfg.require_backend().python_version_file is None
     assert cfg.require_frontend().clients == ()
     assert cfg.require_frontend().pages == config.PagesConfig("none", (), None)
     assert cfg.symbols == config.SymbolsConfig(())
-    assert cfg.docs is None and cfg.agents is None
+    assert cfg.docs is None
+    assert cfg.agents is None
 
 
 def test_docs_without_reachability_has_no_orphan_check() -> None:
     cfg = parse(MINIMAL_CONFIG + '\n[docs]\nscope = ["docs/**/*.md"]\n')
     assert cfg.docs is not None
-    assert cfg.docs.reachability is None and cfg.docs.route_prefixes == () and cfg.docs.rules == ()
+    assert cfg.docs.reachability is None
+    assert cfg.docs.route_prefixes == ()
+    assert cfg.docs.rules == ()
 
 
 HOME_PATHS = '\n[docs]\n[docs.home_paths]\n"~/code/sample" = "."\n"~/.config/sample/rules" = "./rules/"\n'
@@ -108,7 +113,8 @@ def test_home_paths_are_read_in_file_order_and_need_no_scope() -> None:
 
 def test_docs_without_home_paths_have_none() -> None:
     cfg = parse(MINIMAL_CONFIG + '\n[docs]\nscope = ["a.md"]\n')
-    assert cfg.docs is not None and cfg.docs.home_paths == ()
+    assert cfg.docs is not None
+    assert cfg.docs.home_paths == ()
 
 
 def test_home_paths_survive_render_and_parse() -> None:
@@ -175,7 +181,8 @@ def test_client_defaults_by_kind() -> None:
     )
     fetch, instance, call = parse(text).require_frontend().clients
     assert (fetch.url_arg, fetch.init_arg, fetch.same_origin_only, fetch.default_method) == (0, 1, False, "GET")
-    assert instance.base_path is None and instance.default_method == "GET"
+    assert instance.base_path is None
+    assert instance.default_method == "GET"
     assert (call.url_arg, call.init_arg, call.base_path) == (0, 1, "/api")
 
 
@@ -271,12 +278,15 @@ def test_a_list_of_clients_tells_entries_of_two_modules_apart(name: str) -> None
 
 def test_an_options_client_may_name_where_its_method_comes_from() -> None:
     [plain] = parse(MINIMAL_CONFIG + OPTIONS_CLIENT).require_frontend().clients
-    assert plain.method_property is None and "method_property" not in plain.as_request()
+    assert plain.method_property is None
+    assert "method_property" not in plain.as_request()
     text = MINIMAL_CONFIG + OPTIONS_CLIENT + 'method_property = "verb"\n'
     [client] = parse(text).require_frontend().clients
-    assert client.method_property == "verb" and client.as_request()["method_property"] == "verb"
+    assert client.method_property == "verb"
+    assert client.as_request()["method_property"] == "verb"
     rendered = config_text.render(parse(text))
-    assert parse(rendered) == parse(text) and 'method_property = "verb"' in rendered
+    assert parse(rendered) == parse(text)
+    assert 'method_property = "verb"' in rendered
     assert "method_property" not in config_text.render(parse(MINIMAL_CONFIG + OPTIONS_CLIENT))
 
 
@@ -360,7 +370,7 @@ def test_the_capture_table_reads_its_file_and_a_sorted_environment() -> None:
 
 
 @pytest.mark.parametrize(
-    "table,expected",
+    ("table", "expected"),
     [
         ("", "missing required key 'python' in [backend.capture]"),
         ('python = "/abs/python"', "'python' in [backend.capture] must be a repository-relative path"),
@@ -395,7 +405,7 @@ def test_missing_required_keys_are_named() -> None:
 
 
 @pytest.mark.parametrize(
-    "text,expected",
+    ("text", "expected"),
     [
         (with_section("backend", "lock = 3"), "'lock' in [backend] must be a non-empty string"),
         (with_section("backend", 'lock = "/abs/uv.lock"'), "'lock' in [backend] must be a repository-relative path"),
@@ -445,7 +455,10 @@ def test_missing_required_keys_are_named() -> None:
         (
             MINIMAL_CONFIG
             + '\n[docs]\nscope = ["a.md"]\n[[docs.rules]]\npaths = ["a.md"]\nchecks = ["spelling"]\nreason = "r"\n',
-            "invalid value for 'checks' in [[docs.rules]] #1: 'spelling' is not one of links, paths, routes, symbols, commands",
+            (
+                "invalid value for 'checks' in [[docs.rules]] #1: 'spelling' is not one of links, paths, routes, "
+                "symbols, commands"
+            ),
         ),
         (
             MINIMAL_CONFIG + '\n[docs]\nscope = ["a.md"]\n[[docs.rules]]\npaths = ["a.md"]\nreason = "r"\n',
@@ -490,7 +503,8 @@ def test_load_config_reads_the_default_file_and_an_explicit_one(tmp_path: Path) 
     other = tmp_path / "other.toml"
     other.write_text(MINIMAL_CONFIG, encoding="utf-8")
     explicit = config.load_config(repo, other)
-    assert explicit.path == other.resolve() and explicit.docs is None
+    assert explicit.path == other.resolve()
+    assert explicit.docs is None
 
 
 NO_CONFIG = (
@@ -536,9 +550,6 @@ def test_load_config_error_names_the_file_as_given(tmp_path: Path) -> None:
     assert str(caught.value) == f"{bad}: unknown key 'colour' in [backend]"
 
 
-# ── config-check ─────────────────────────────────────────────────────────
-
-
 def create_configured_paths(repo: Path, text: str) -> None:
     """A git work tree holding every path ``text`` names: a file, or a file inside a directory key."""
     git_init(repo)
@@ -574,7 +585,8 @@ def test_a_frontend_without_a_tsconfig_parses_renders_and_passes_the_paths_check
     parsed = parse(NO_TSCONFIG)
     assert parsed.require_frontend().tsconfig is None
     rendered = config_text.render(parsed)
-    assert "tsconfig" not in rendered and parse(rendered) == parsed
+    assert "tsconfig" not in rendered
+    assert parse(rendered) == parsed
     assert [key for key, _ in config_paths.configured_paths(parsed)] == ["frontend.root"]
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -689,20 +701,19 @@ def test_outside_a_git_work_tree_needs_a_repo_root(
     assert "pass --repo-root" in capsys.readouterr().err
 
 
-# ── command table ────────────────────────────────────────────────────────
-
-
 class _FakeCommand(types.ModuleType):
     add_arguments: Callable[[argparse.ArgumentParser], object]
     run: Callable[[argparse.Namespace, cli.Context], int]
 
 
-def fake_command(monkeypatch: pytest.MonkeyPatch, name: str, calls: list) -> None:
+def fake_command(monkeypatch: pytest.MonkeyPatch, name: str, calls: list[tuple[str | None, Path, str | None]]) -> None:
     module = _FakeCommand(f"stack_intel.{name}")
     module.__spec__ = importlib.machinery.ModuleSpec(f"stack_intel.{name}", None)
     module.add_arguments = lambda parser: parser.add_argument("--flag")
 
-    def run(args, context) -> int:
+    def run(args: Namespace, context: cli.Context) -> int:
+        assert context.config is not None
+        assert context.config.backend is not None
         calls.append((args.flag, context.repo_root, context.config.backend.package))
         return 7
 
@@ -718,7 +729,8 @@ def test_only_commands_with_a_module_are_offered(
         cli.main(["--help"])
     assert caught.value.code == 0
     out = capsys.readouterr().out
-    assert "config-check" in out and "ghost" not in out
+    assert "config-check" in out
+    assert "ghost" not in out
 
 
 @pytest.mark.parametrize(
@@ -772,7 +784,7 @@ def test_version_without_installed_metadata_says_so(
 def test_a_command_module_gets_its_options_and_the_loaded_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls: list = []
+    calls: list[tuple[str | None, Path, str | None]] = []
     fake_command(monkeypatch, "fake_dump", calls)
     fake_command(monkeypatch, "fake_top", calls)
     monkeypatch.setitem(cli.COMMANDS, "dump fake", ("fake_dump", "a fake dump"))
@@ -788,7 +800,7 @@ def test_an_uncaught_exception_exits_2_with_its_traceback_escaped(
 ) -> None:
     fake_command(monkeypatch, "fake_crash", [])
 
-    def crash(args, context) -> int:
+    def crash(args: Namespace, context: cli.Context) -> int:
         raise ValueError("x\n::error file=a::forged ##[warning]legacy")
 
     monkeypatch.setattr(sys.modules["stack_intel.fake_crash"], "run", crash)
@@ -804,7 +816,7 @@ def test_an_uncaught_exception_exits_2_with_its_traceback_escaped(
 def test_a_command_with_a_bad_config_exits_2(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    calls: list = []
+    calls: list[tuple[str | None, Path, str | None]] = []
     fake_command(monkeypatch, "fake_top", calls)
     monkeypatch.setitem(cli.COMMANDS, "fake", ("fake_top", "a fake command"))
     assert cli.main(["fake", "--repo-root", str(tmp_path)]) == 2
@@ -838,7 +850,8 @@ def test_without_a_config_the_mcp_tools_name_init(tmp_path: Path, monkeypatch: p
     repo = git_init(tmp_path / "repo")
     with pytest.raises(AnalysisFailed) as caught:
         AnalysisRuntime(repo, config.ConfigFile.locate(repo), []).config("doc_refs")
-    assert NO_CONFIG in caught.value.message and caught.value.missing == config.CONFIG_REL
+    assert NO_CONFIG in caught.value.message
+    assert caught.value.missing == config.CONFIG_REL
 
 
 @pytest.mark.parametrize(
@@ -849,8 +862,10 @@ def test_without_a_config_the_mcp_tools_name_init(tmp_path: Path, monkeypatch: p
             "cfg.toml: 'scripts' in [[docs.rules]] #1 was renamed to 'commands' in 0.3",
         ),
         (
-            '[[docs.ignore]]\nfile = "a.md"\nkind = "route"\ntext = "t"\nreason = "r"\n'
-            '[[docs.ignore]]\nfile = "a.md"\nkind = "script"\ntext = "npm run x"\nreason = "r"\n',
+            (
+                '[[docs.ignore]]\nfile = "a.md"\nkind = "route"\ntext = "t"\nreason = "r"\n'
+                '[[docs.ignore]]\nfile = "a.md"\nkind = "script"\ntext = "npm run x"\nreason = "r"\n'
+            ),
             "cfg.toml: 'script' in [[docs.ignore]] #2 was renamed to 'command' in 0.3",
         ),
     ],
@@ -877,9 +892,6 @@ def test_a_rule_may_turn_every_check_off() -> None:
     assert docs.rules[0].checks == ()
 
 
-# ── [agents] ─────────────────────────────────────────────────────────────
-
-
 def test_an_empty_agents_table_takes_the_defaults() -> None:
     assert parse(MINIMAL_CONFIG + "\n[agents]\n").agents == config.AgentsConfig((), False, None)
 
@@ -900,31 +912,41 @@ def test_agents_skill_dirs_are_normalized() -> None:
     [
         (
             'rules_dir = ".claude/rules"',
-            "cfg.toml: 'rules_dir' in [agents] was removed in 0.3: .claude/rules is checked automatically. "
-            "Delete the key; add strict = true to keep requiring 'paths' in every rule.",
+            (
+                "cfg.toml: 'rules_dir' in [agents] was removed in 0.3: .claude/rules is checked automatically. "
+                "Delete the key; add strict = true to keep requiring 'paths' in every rule."
+            ),
         ),
         (
             'rules_dir = ".claude/rules"\nskills_dir = "skills"',
-            "cfg.toml: 'rules_dir' in [agents] was removed in 0.3: .claude/rules is checked automatically. "
-            "Delete the key; add strict = true to keep requiring 'paths' in every rule.",
+            (
+                "cfg.toml: 'rules_dir' in [agents] was removed in 0.3: .claude/rules is checked automatically. "
+                "Delete the key; add strict = true to keep requiring 'paths' in every rule."
+            ),
         ),
         (
             'skills_dir = ".claude/skills"',
-            "cfg.toml: 'skills_dir' in [agents] was removed in 0.3: .claude/skills is checked automatically. "
-            "Delete the key; add strict = true to keep requiring a SKILL.md with a matching name in every "
-            "skill directory.",
+            (
+                "cfg.toml: 'skills_dir' in [agents] was removed in 0.3: .claude/skills is checked automatically. "
+                "Delete the key; add strict = true to keep requiring a SKILL.md with a matching name in every "
+                "skill directory."
+            ),
         ),
         (
             'skills_dir = ".github/skills/"',
-            "cfg.toml: 'skills_dir' in [agents] was removed in 0.3: .github/skills is checked automatically. "
-            "Delete the key; add strict = true to keep requiring a SKILL.md with a matching name in every "
-            "skill directory.",
+            (
+                "cfg.toml: 'skills_dir' in [agents] was removed in 0.3: .github/skills is checked automatically. "
+                "Delete the key; add strict = true to keep requiring a SKILL.md with a matching name in every "
+                "skill directory."
+            ),
         ),
         (
             'skills_dir = ".agents/skills"',
-            "cfg.toml: 'skills_dir' in [agents] was removed in 0.3: .agents/skills is checked automatically. "
-            "Delete the key; add strict = true to keep requiring a SKILL.md with a matching name in every "
-            "skill directory.",
+            (
+                "cfg.toml: 'skills_dir' in [agents] was removed in 0.3: .agents/skills is checked automatically. "
+                "Delete the key; add strict = true to keep requiring a SKILL.md with a matching name in every "
+                "skill directory."
+            ),
         ),
         (
             'skills_dir = "skills"',
@@ -981,8 +1003,6 @@ def test_agents_skill_dirs_reject_the_repository_root(root: str) -> None:
         "cfg.toml: 'skill_dirs' in [agents]: '.' is the repository root; list the directory holding the skills"
     )
 
-
-# ── Partial configs ──────────────────────────────────────────────────────
 
 NOTHING = (
     "cfg.toml: the config configures nothing: add at least one of [backend], [frontend], [docs], [agents] "
@@ -1126,8 +1146,10 @@ def test_config_check_matches_a_path_in_its_own_letter_case(tmp_path: Path, caps
     write(repo / ".stack-intel" / "config.toml", DOCS_READMES)
     write(repo / "docs" / "readme.md", "# Docs\n")
     assert config_check_errors(repo, capsys) == [
-        'docs.reachability.root = "docs/README.md" does not exist in this checkout; '
-        "fix the path in the config or add it"
+        (
+            'docs.reachability.root = "docs/README.md" does not exist in this checkout; '
+            "fix the path in the config or add it"
+        )
     ]
 
 
@@ -1137,8 +1159,10 @@ def test_config_check_treats_a_git_ignored_file_as_missing(tmp_path: Path, capsy
     write(repo / ".gitignore", "docs/README.md\n")
     write(repo / "docs" / "README.md", "# Docs\n")
     assert config_check_errors(repo, capsys) == [
-        'docs.reachability.root = "docs/README.md" does not exist in this checkout; '
-        "fix the path in the config or add it"
+        (
+            'docs.reachability.root = "docs/README.md" does not exist in this checkout; '
+            "fix the path in the config or add it"
+        )
     ]
 
 

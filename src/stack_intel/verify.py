@@ -72,7 +72,9 @@ from stack_intel.ts_bridge import (
 )
 
 if TYPE_CHECKING:
+    from stack_intel.backend_model import BackendModel
     from stack_intel.cli import Context
+    from stack_intel.doc_report import DocReport, Reference
 
 ORACLES_DIR = Path(compare_facts.__file__).resolve().parent
 ORACLE_TIMEOUT_S = 300
@@ -111,7 +113,6 @@ class Skip:
     reason: str
 
 
-# ── Relations over plain data ────────────────────────────────────────────
 #
 # Each function takes rows (the analyzers' JSON, or small readers of the
 # source) and returns the rows that break the relation, so a test can break
@@ -147,7 +148,8 @@ def _read_python(path: Path, repo_root: Path) -> tuple[str, ast.Module] | None:
 
 def find_definitions(backend_dir: Path, module: str, qualname: str, repo_root: Path) -> list[Located]:
     """``(file, node)`` for each definition of ``module:qualname`` under ``backend_dir``;
-    ``<locals>`` steps into a function body and ``Class()`` (an instance) names the class."""
+    ``<locals>`` steps into a function body and ``Class()`` (an instance) names the class.
+    """
     base = backend_dir / Path(*module.split("."))
     path = base / "__init__.py" if base.is_dir() else base.with_suffix(".py")
     if not path.is_file() or (read := _read_python(path, repo_root)) is None:
@@ -164,7 +166,8 @@ def find_definitions(backend_dir: Path, module: str, qualname: str, repo_root: P
 
 def _definitions(body: list[ast.stmt], name: str) -> list[Definition]:
     """The definitions of ``name`` in the scope whose statements are ``body``: in its
-    blocks too (``if``, ``try``, …), but in no other function or class."""
+    blocks too (``if``, ``try``, …), but in no other function or class.
+    """
     found: list[Definition] = []
     pending = list(body)
     while pending:
@@ -179,7 +182,8 @@ def _definitions(body: list[ast.stmt], name: str) -> list[Definition]:
 def find_registrations(path: Path, repo_root: Path) -> dict[int, list[str | None]]:
     """By the line a route registration in ``path`` starts on, the endpoint it passes, as written: of
     ``add_api_route(path, endpoint)`` or of a route decorator applied by hand (``app.get(path)(endpoint)``).
-    None where the call names no endpoint."""
+    None where the call names no endpoint.
+    """
     if (read := _read_python(path, repo_root)) is None:
         return {}
     source, tree = read
@@ -200,7 +204,8 @@ def find_registrations(path: Path, repo_root: Path) -> dict[int, list[str | None
 
 def _is_written(handler: str, endpoint: str | None) -> bool:
     """Whether the route map's ``handler`` for an endpoint it reads to no ``def`` is ``endpoint``:
-    cut short with ``…`` where it is long, ``?`` where there is none."""
+    cut short with ``…`` where it is long, ``?`` where there is none.
+    """
     if endpoint is None:
         return handler == "?"
     return endpoint.startswith(handler[:-1]) if handler.endswith("…") else endpoint == handler
@@ -218,7 +223,8 @@ def handler_location_problems(
     analysis reads to no ``def`` (``unresolved:``, as a callable object) is
     registered by a call that starts on its line; a route installed code defines
     has no ``def`` in the repository, so its line holds the ``include_router``
-    call that mounts it."""
+    call that mounts it.
+    """
     wrong: list[str] = []
     for route in routes:
         where = f"{route['method']} {route['path']}"
@@ -250,7 +256,8 @@ def handler_location_problems(
 
 def _holds_include(file: str, line: int, read_line: Callable[[str, int], str]) -> bool:
     """An ``include_router`` call starts on ``line``: it names the call, or it is the
-    receiver of a method chain whose next line does."""
+    receiver of a method chain whose next line does.
+    """
     text = read_line(file, line)
     if re.search(r"\binclude_router\b", text):
         return True
@@ -344,7 +351,8 @@ def call_site_problems(calls: Iterable[Mapping[str, Any]], read_line: Callable[[
 def _between_backticks(text: str, line: str) -> bool:
     """``text`` sits between two backticks of ``line``. Any two neighbours
     count, not CommonMark's pairing: a span may open on the line before, and
-    an escaped backtick outside a span shifts the pairs."""
+    an escaped backtick outside a span shifts the pairs.
+    """
     return any(text in part for part in line.split("`")[1:-1])
 
 
@@ -365,7 +373,8 @@ def _holds_token(text: str, line: str) -> bool:
 def _starts_on_line(text: str, lines: Sequence[str], line: int) -> bool:
     """``text`` starts on 1-based ``line``, where any whitespace in it may be a
     line break (a code span or link may wrap), after a backslash in a shell
-    command. A shell command may continue over any number of lines."""
+    command. A shell command may continue over any number of lines.
+    """
     if _holds_token(text, lines[line - 1]):
         return True
     words = text.split()
@@ -420,7 +429,8 @@ def _closing_bracket(text: str, start: int) -> int | None:
 def _link_destinations_opened_on(lines: Sequence[str], line: int, definitions: Mapping[str, str]) -> Iterator[str]:
     """Destinations of the links and images whose ``[`` is on 1-based ``line``.
     The link may close on a later line, and a reference-style one takes its
-    destination from a definition elsewhere in the document."""
+    destination from a definition elsewhere in the document.
+    """
     window = "\n".join(lines[line - 1 : line - 1 + WRAP_LINES])
     for opener in re.finditer(r"(?<!\\)\[", window):
         if opener.start() >= len(lines[line - 1]):
@@ -448,7 +458,8 @@ def _link_opens_on_line(text: str, lines: Sequence[str], line: int) -> bool:
 
 class _StartTags(HTMLParser):
     """The attribute values of the tags that open on the first line fed, their
-    character references converted as a browser reads them."""
+    character references converted as a browser reads them.
+    """
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -462,7 +473,8 @@ class _StartTags(HTMLParser):
 
 def _html_attribute_opens_on_line(text: str, lines: Sequence[str], line: int) -> bool:
     """``text`` is an attribute value, percent-decoded or not, of an HTML tag whose ``<`` is on
-    1-based ``line``; the attribute itself may follow on a later line."""
+    1-based ``line``; the attribute itself may follow on a later line.
+    """
     tags = _StartTags()
     try:
         tags.feed("\n".join(lines[line - 1 : line - 1 + WRAP_LINES]))
@@ -491,9 +503,10 @@ def _in_json_string(text: str, line: str) -> bool:
     return False
 
 
-def _region_on_marker(ref: Any, line: str) -> bool:
+def _region_on_marker(ref: Reference, line: str) -> bool:
     """A region's reference sits on a marker: its begin marker for a generated
-    region, a marker the finding names for a marker problem."""
+    region, a marker the finding names for a marker problem.
+    """
     marker = doc_regions.marker_from_html(line.strip(), ref.line, level=0)
     if marker is None:
         return False
@@ -503,13 +516,14 @@ def _region_on_marker(ref: Any, line: str) -> bool:
     return marker.verb == "begin" and ref.text == " ".join((marker.name, *marker.args, "region"))
 
 
-def reference_on_its_line(ref: Any, lines: Sequence[str]) -> bool:
+def reference_on_its_line(ref: Reference, lines: Sequence[str]) -> bool:
     """The reference's text, as written, starts on its reported line. Symbols,
     and paths outside a fence, are read only from code spans, so their text
     must sit between backticks there: the same word in prose would pass a
     wrong line. A link's text is the decoded href, so the line may hold it
     percent-encoded. A Markdown link's line is where its ``[`` opens: its
-    destination may follow on a later line, or sit in a definition."""
+    destination may follow on a later line, or sit in a definition.
+    """
     line = lines[ref.line - 1]
     if ref.kind == "region":
         return _region_on_marker(ref, line)
@@ -553,12 +567,13 @@ def generic_failures(references: Iterable[Any], message: Callable[[Any], str]) -
 
 def stray_route_references(di_routes: Iterable[Mapping[str, Any]], references: Iterable[Any]) -> list[str]:
     """``ok`` route references whose handler locations are not a live route's,
-    or whose target is not one of the routes defined there."""
+    or whose target is not one of the routes defined there.
+    """
     by_location: dict[str, set[str]] = {}
     for r in di_routes:
         by_location.setdefault(f"{r['file']}:{r['line']}", set()).add(f"{r['method']} {r['path']}")
 
-    def live_at(ref: Any) -> bool:
+    def live_at(ref: Reference) -> bool:
         if not ref.defined_in or any(where not in by_location for where in ref.defined_in):
             return False
         return ref.target in set().union(*(by_location[where] for where in ref.defined_in))
@@ -570,10 +585,11 @@ def stray_route_references(di_routes: Iterable[Mapping[str, Any]], references: I
     ]
 
 
-def lookup_disagreements(report: Any) -> list[str]:
+def lookup_disagreements(report: DocReport) -> list[str]:
     """The lookups answer from the report: a checked ``ok`` route and symbol
     mention is found by its own query, and a doc's inbound links include the
-    docs that link to it."""
+    docs that link to it.
+    """
     from stack_intel import doc_queries
 
     out: list[str] = []
@@ -611,9 +627,6 @@ def lookup_disagreements(report: Any) -> list[str]:
     return out
 
 
-# ── The repository under check ───────────────────────────────────────────
-
-
 class Subject:
     """The analyzers' results for one checkout, each computed once."""
 
@@ -634,11 +647,11 @@ class Subject:
         return frozenset(self.runtime.analyzers.list_repo_files(self.repo_root).files)
 
     @cached_property
-    def model(self) -> Any:
+    def model(self) -> BackendModel:
         return self.runtime.get_backend_model()
 
     @cached_property
-    def di(self) -> dict:
+    def di(self) -> Mapping[str, Any]:
         return self.runtime.get_di()
 
     @cached_property
@@ -650,7 +663,7 @@ class Subject:
         return toolchain
 
     @cached_property
-    def routes(self) -> dict:
+    def routes(self) -> Mapping[str, Any]:
         _ = self.toolchain
         result = self.runtime.get_routes()
         missing = self.runtime.routes_frontend_problem()
@@ -659,7 +672,7 @@ class Subject:
         return result
 
     @cached_property
-    def report(self) -> Any:
+    def report(self) -> DocReport:
         return self.runtime.get_doc_report().report
 
     def read_line(self, rel: str, line: int) -> str:
@@ -669,9 +682,6 @@ class Subject:
         return code_paths.split_source_lines(
             read_regular_text(self.repo_root / rel, self.repo_root, encoding="utf-8-sig")
         )
-
-
-# ── The checks ───────────────────────────────────────────────────────────
 
 
 def check_backend_content(s: Subject) -> Verdict:
@@ -696,11 +706,15 @@ def check_handler_locations(s: Subject) -> Verdict:
         }
         for r in s.model.routes
     ]
+
+    def registrations(rel: str) -> dict[int, list[str | None]]:
+        return find_registrations(s.repo_root / rel, s.repo_root)
+
     wrong = handler_location_problems(
         rows,
         s.read_line,
         lambda module, qualname: find_definitions(s.backend_dir, module, qualname, s.repo_root),
-        cache(lambda rel: find_registrations(s.repo_root / rel, s.repo_root)),
+        cache(registrations),
     )
     return Verdict(f"{len(rows)} routes", wrong)
 
@@ -752,7 +766,10 @@ def check_library_capture(s: Subject) -> Verdict:
         detail = f"{configured.file}: {len(made['app_routes']['routes'])} captured app routes"
         return Verdict(detail if note is None else f"{detail}; note: {note}", different)
     routes = sum(len(include["routes"]) for include in made["includes"])
-    detail = f"{configured.file}: {len(made['includes'])} includes ({routes} routes), {len(made['dependencies'])} dependencies"
+    detail = (
+        f"{configured.file}: {len(made['includes'])} includes ({routes} routes), {len(made['dependencies'])} "
+        "dependencies"
+    )
     return Verdict(detail, different)
 
 
@@ -761,7 +778,8 @@ def run_oracle(runtime: Sequence[str], script: Path, args: Sequence[str]) -> Non
 
     An oracle runs the TypeScript compiler as a child, so it gets a session of
     its own and a timeout kills both. Like the helper, it is not started in the
-    repository, where Bun would read settings; its arguments are absolute paths."""
+    repository, where Bun would read settings; its arguments are absolute paths.
+    """
     try:
         proc = run_in_own_session(
             [*runtime, str(script), *args], timeout=ORACLE_TIMEOUT_S, cwd=str(NEUTRAL_DIR), env=neutral_environment()
@@ -773,11 +791,11 @@ def run_oracle(runtime: Sequence[str], script: Path, args: Sequence[str]) -> Non
         raise CannotRun(f"{script.name} exited with code {proc.returncode}: {tail}")
 
 
-def _oracle_rows(path: Path, key: str) -> list[dict]:
+def _oracle_rows(path: Path, key: str) -> list[dict[str, Any]]:
     return json.loads(path.read_text(encoding="utf-8"))[key]
 
 
-def comparison_rows(result: dict) -> list[str]:
+def comparison_rows(result: Mapping[str, Any]) -> list[str]:
     rows = [f"only in the oracle: {k}" for k in result["missing"]]
     rows += [f"only in the tool: {k}" for k in result["extra"]]
     for field_name, items in result["mismatches"].items():
@@ -869,7 +887,8 @@ def python_definitions(path: Path, root: Path) -> list[tuple[str, int]] | None:
     """``(name, line)`` of the module-level functions and classes of one file, read by Python's
     own decoder and parser (PEP 263, BOM), or None when Python rejects the file. A file that
     cannot be read gives ``[]``, so the index's lost content on it still fails the check, and so
-    does source over the parse limit, which the index reports as a limitation."""
+    does source over the parse limit, which the index reports as a limitation.
+    """
     try:
         data = read_regular_file(path, root)
     except OSError:
@@ -889,7 +908,8 @@ def python_definitions(path: Path, root: Path) -> list[tuple[str, int]] | None:
 
 def git_python_files(root: Path) -> list[str]:
     """The ``.py`` and ``.pyi`` files git lists, tracked or untracked and not ignored: a listing
-    of its own, so a walk that misses every file cannot skip the check."""
+    of its own, so a walk that misses every file cannot skip the check.
+    """
     found = subprocess.run(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.py", "*.pyi"],
         cwd=root,
@@ -909,7 +929,8 @@ def unscanned_files(indexed_files: AbstractSet[str], scanned: AbstractSet[str]) 
 
 def lost_python_content(diagnostics: Iterable[Mapping[str, Any]], rejected: AbstractSet[str]) -> list[str]:
     """Lost content of the symbol index, but for files Python itself rejects: the index can do no
-    better there, so those are limitations, not discrepancies."""
+    better there, so those are limitations, not discrepancies.
+    """
     return lost_content(d for d in diagnostics if d.get("file") not in rejected)
 
 
@@ -994,7 +1015,8 @@ def absent_code_words(symbols: Iterable[Any], read: Callable[[str], bytes]) -> l
 
 def check_docs_code_words(s: Subject) -> Verdict:
     """The symbol check's two sources agree: a definition the index holds in a
-    tracked Python file is also an identifier word of that file."""
+    tracked Python file is also an identifier word of that file.
+    """
     files = {row.file for row in s.report.symbols if row.language == "python"}
     return Verdict(
         f"{len(files)} files with Python symbols",

@@ -15,7 +15,8 @@ from stack_intel.repo_files import RepoFiles
 @dataclass(frozen=True)
 class FakeRepoFiles(RepoFiles):
     """``RepoFiles`` without git: ``ignored()`` answers from a fixed set and
-    records each batch it was asked in ``asked``."""
+    records each batch it was asked in ``asked``.
+    """
 
     ignored_paths: frozenset[str] = field(default_factory=frozenset)
     asked: list[set[str]] = field(default_factory=list, compare=False)
@@ -29,7 +30,8 @@ class FakeRepoFiles(RepoFiles):
 
 def repo_files_on_disk(repo_root: Path, *, untracked: Iterable[str] = ()) -> FakeRepoFiles:
     """Every file under ``repo_root`` (``.git`` excluded) as tracked, except
-    ``untracked``, which are git-visible but not tracked."""
+    ``untracked``, which are git-visible but not tracked.
+    """
     files: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(repo_root):
         dirnames[:] = [d for d in dirnames if d != ".git"]

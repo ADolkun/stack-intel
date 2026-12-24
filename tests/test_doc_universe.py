@@ -4,7 +4,8 @@ A reader must accept a stored row exactly when the typed decoder does and give w
 derives from it; the fuzz tests hold them to that on every row the encoder writes for the fixture
 sources and on tens of thousands of mutations of those rows. The cache tests check that a
 long-running process keeps what it read by stamp, under the racy rule, and never keeps a racy
-TypeScript file's rows."""
+TypeScript file's rows.
+"""
 
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from stack_intel import code_paths, code_words, doc_universe, fact_store, symbol
 from stack_intel.code_paths import RACY_WINDOW_NS, FileStamp, SourceFile
 from stack_intel.doc_report import symbol_rows
 from stack_intel.fact_store import DECODE_ERRORS, CodeIdentity, FactStore
+from stack_intel.problems import Problem
 from stack_intel.symbol_resolve import PY_FACTS, SymbolIndex, SymbolLayout
 from stack_intel.ts_bridge import Toolchain
 
@@ -141,14 +143,16 @@ TS_ROWS = {
 @pytest.fixture
 def rows(tmp_path: Path) -> dict[str, list[tuple[str, Any]]]:
     """Every row the encoder writes for the fixture sources, by kind: ``python`` (``PY_FACTS``),
-    ``words`` (``PYTHON_WORDS`` and ``PLAIN_WORDS``) and ``typescript`` (``FileFacts``)."""
+    ``words`` (``PYTHON_WORDS`` and ``PLAIN_WORDS``) and ``typescript`` (``FileFacts``).
+    """
     root = tmp_path / "repo"
     write(root, PYTHON | PLAIN)
     store = store_at(tmp_path / "facts.sqlite")
     found: dict[str, list[tuple[str, Any]]] = {"python": [], "words": [], "typescript": []}
     for rel in PYTHON:
         indexed = symbol_resolve._index_python_file(source_at(root, rel), words=True, store=store)
-        assert indexed.problem is None and indexed.content_hash is not None
+        assert indexed.problem is None
+        assert indexed.content_hash is not None
         found["python"].append((rel, store.get(PY_FACTS.extractor, indexed.content_hash)))
         found["words"].append((rel, store.get(code_words.PYTHON_WORDS.extractor, indexed.content_hash)))
     for rel in PLAIN:
@@ -211,7 +215,8 @@ def nodes(data: Any, at: tuple[int, ...] = ()) -> Iterator[tuple[int, ...]]:
 
 def mutated(data: Any, rng: random.Random) -> Any:
     """``data`` with one node replaced by a value of another shape, or one list shortened, lengthened
-    or given a copy of one of its own items (a group named twice, a symbol listed twice)."""
+    or given a copy of one of its own items (a group named twice, a symbol listed twice).
+    """
     out = json.loads(json.dumps(data))
     at = rng.choice(list(nodes(out)))
     if not at:
@@ -265,11 +270,15 @@ def test_the_fixture_rows_cover_every_field_the_readers_check(rows: dict[str, li
     symbols = [symbol for _, group in core.symbols for symbol in group]
     assert any(symbol.instance_attrs for symbol in symbols)
     assert any(symbol.bases for symbol in symbols)
-    assert any(symbol.container for symbol in symbols) and any(symbol.end_line for symbol in symbols)
+    assert any(symbol.container for symbol in symbols)
+    assert any(symbol.end_line for symbol in symbols)
     init = typed(code_words.CodeWords, dict(rows["words"])["pkg/__init__.py"])
-    assert init.top.stars and init.top.all
+    assert init.top.stars
+    assert init.top.all
     core_words = typed(code_words.CodeWords, dict(rows["words"])["pkg/core.py"])
-    assert core_words.top.all_dynamic and core_words.top.getattr and core_words.dotted
+    assert core_words.top.all_dynamic
+    assert core_words.top.getattr
+    assert core_words.dotted
     assert typed(code_words.CodeWords, dict(rows["words"])["web/app.ts"]).top is None
     assert doc_universe.typescript_rows(TS_ROWS["web/routes.tsx"], "web/routes.tsx")
     assert doc_universe.typescript_rows(TS_ROWS["web/broken.ts"], "web/broken.ts") is None
@@ -277,20 +286,20 @@ def test_the_fixture_rows_cover_every_field_the_readers_check(rows: dict[str, li
 
 
 def test_a_group_named_twice_reads_as_the_typed_path_reads_it() -> None:
-    symbol = ["f", "function", 1, 2, 0, "module", None, [1, 0], [], []]
-    later = ["f", "function", 5, 6, 0, "module", None, [5, 0], [], []]
-    data = [[["f", [symbol]], ["g", [["g", "function", 3, 4, 0, "module", None, [3, 0], [], []]]], ["f", [later]]], []]
+    symbol: list[object] = ["f", "function", 1, 2, 0, "module", None, [1, 0], [], []]
+    later: list[object] = ["f", "function", 5, 6, 0, "module", None, [5, 0], [], []]
+    data: list[object] = [
+        [["f", [symbol]], ["g", [["g", "function", 3, 4, 0, "module", None, [3, 0], [], []]]], ["f", [later]]],
+        [],
+    ]
     python_agrees("m.py", data)
     assert [(row.name, row.line) for row in doc_universe.python_rows(data, "m.py") or []] == [("f", 5), ("g", 3)]
 
 
 def test_a_syntax_error_key_that_is_a_list_is_a_miss_as_for_the_typed_decoder() -> None:
-    data = ["", "ok", None, 0, [[["line"], 2]], [], []]
+    data: list[object] = ["", "ok", None, 0, [[["line"], 2]], [], []]
     assert typed(ts_facts.FileFacts, data) is None
     assert doc_universe.typescript_rows(data, "a.ts") is None
-
-
-# ── The Python index keeps what it read ──────────────────────────────────
 
 
 class Reads:
@@ -335,7 +344,7 @@ def python_index(root: Path, store: FactStore, clock: Callable[[], int] = lambda
 
 
 def universe(index: SymbolIndex) -> tuple[list[tuple[str, int]], list[str]]:
-    problems: list = []
+    problems: list[Problem] = []
     found, words = index.python_universe(problems)
     assert problems == []
     return [(row.name, row.line) for row in found], sorted(rel for rel, _, _ in words)
@@ -376,9 +385,11 @@ def test_a_racy_file_read_from_the_store_is_checked_by_its_bytes(
     now = [NOW]
     server = python_index(python_repo, store, clock=lambda: now[0])
     racy, words = universe(server)
-    assert racy[0] == ("omega", 1) and "pkg/a.py" not in words
+    assert racy[0] == ("omega", 1)
+    assert "pkg/a.py" not in words
     held = server._plain[code_paths.cache_key(path)]
-    assert held.racy and held.content_hash is not None
+    assert held.racy
+    assert held.content_hash is not None
     reads = Reads(monkeypatch)
     # The same size and stamp with other bytes: only the content check can tell.
     path.write_text(other.replace("omega", "gamma"), encoding="utf-8")
@@ -400,9 +411,6 @@ def test_without_a_store_the_universe_is_the_typed_index(python_repo: Path, monk
     assert reads.take()[1] == ["__init__.py", "a.py", "b.py"]
     assert universe(index) == found
     assert reads.take() == ([], [])
-
-
-# ── TypeScript rows are kept by stamp, never for a racy file ─────────────
 
 
 def helper_toolchain() -> Toolchain:
@@ -428,7 +436,7 @@ class DeclHelper:
     def __init__(self) -> None:
         self.files: list[str] = []
 
-    def __call__(self, toolchain: object, mode: str, request: dict, *, timeout_s: float) -> dict:
+    def __call__(self, toolchain: object, mode: str, request: dict[str, Any], *, timeout_s: float) -> dict[str, object]:
         self.files += [Path(path).name for path in request["files"]]
         entries = []
         for path in request["files"]:
@@ -451,7 +459,7 @@ class DeclHelper:
                     "error": None,
                     "syntax_errors": 0,
                     "first_syntax_error": None,
-                    "elements": [],
+                    "elements": list[object](),
                     "decls": [decl],
                 }
             )
@@ -466,11 +474,11 @@ def frontend(tmp_path: Path) -> Path:
 
 
 def decl_names(cache: ts_facts.FactsCache, root: Path) -> list[str]:
-    problems: list = []
+    problems: list[Problem] = []
     files = code_paths.iter_source_files(root / "web", code_paths.TS_SUFFIXES, root, problems)
     assert problems == []
     found = cache.decl_rows_for(files, root=root / "web", suffixes=code_paths.TS_SUFFIXES)
-    names = []
+    names: list[str] = []
     for source in files:
         item = found[source.rel]
         names += [decl.name for decl in item.decls] if isinstance(item, ts_facts.FileFacts) else [r.name for r in item]
@@ -532,7 +540,8 @@ def test_an_edit_right_after_the_read_is_seen_by_the_next_call(
     frontend: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The rows go with the walk's stamp and the digest of the bytes read, so a write after the
-    walk changes the stamp the next call compares."""
+    walk changes the stamp the next call compares.
+    """
     store = store_at(tmp_path / "facts.sqlite")
     now = [NOW]
     helper = DeclHelper()

@@ -1,5 +1,6 @@
 """Tests for the shared foundations: file walking, problems, route paths, lock pins,
-the result shapes and the interpreter floor."""
+the result shapes and the interpreter floor.
+"""
 
 from __future__ import annotations
 
@@ -27,8 +28,6 @@ from stack_intel import (
     route_paths,
     toolchain_pins,
 )
-
-# ── code_paths ───────────────────────────────────────────────────────────
 
 
 def _write(path: Path, text: str = "x\n") -> Path:
@@ -59,7 +58,8 @@ def test_iter_source_files_filters_sorts_and_skips(tmp_path: Path) -> None:
 @pytest.mark.parametrize("walked", ["the repository", "a subdirectory", "a symlinked spelling", "outside"])
 def test_iter_source_files_relative_paths_are_rel_posixs(tmp_path: Path, walked: str) -> None:
     """The walk takes a path spelled under the repository root apart as a string, and leaves every
-    other spelling to ``rel_posix``."""
+    other spelling to ``rel_posix``.
+    """
     repo = tmp_path / "repo"
     for rel in ("frontend/a/z.ts", "frontend/b.tsx", "top.ts"):
         _write(repo / rel)
@@ -74,7 +74,8 @@ def test_iter_source_files_relative_paths_are_rel_posixs(tmp_path: Path, walked:
     found: list[problems.Problem] = []
     plain = code_paths.iter_source_files(root, code_paths.TS_SUFFIXES, repo, found)
     rels = [f.rel for f in plain]
-    assert rels and rels == [code_paths.rel_posix(f.path, repo) for f in plain]
+    assert rels
+    assert rels == [code_paths.rel_posix(f.path, repo) for f in plain]
     seen = code_paths.iter_source_files(root, code_paths.TS_SUFFIXES, repo, found, visible=frozenset(rels))
     assert [f.rel for f in seen] == rels
     assert found == []
@@ -147,7 +148,7 @@ def test_iter_source_files_stat_failure_names_file(tmp_path: Path, monkeypatch: 
     _write(tmp_path / "a.py")
     _write(tmp_path / "b.py")
 
-    def failing_stat(entry: os.DirEntry) -> os.stat_result:
+    def failing_stat(entry: os.DirEntry[str]) -> os.stat_result:
         if entry.name == "a.py":
             raise PermissionError(13, "Permission denied")
         return entry.stat(follow_symlinks=False)
@@ -161,7 +162,7 @@ def test_iter_source_files_stat_failure_names_file(tmp_path: Path, monkeypatch: 
 
 
 @pytest.mark.parametrize(
-    "rel,expected",
+    ("rel", "expected"),
     [
         ("frontend/components/__tests__/Table.tsx", True),
         ("frontend/__mocks__/api.ts", True),
@@ -209,12 +210,15 @@ def test_read_python_source_decodes_like_the_interpreter(tmp_path: Path) -> None
     assert code_paths.read_python_source(utf8) == ("x = 'é'\n", None)
     assert code_paths.read_python_source(bom) == ("x = 1\n", None)
     text, problem = code_paths.read_python_source(latin)
-    assert problem is None and text is not None and "'é'" in text
+    assert problem is None
+    assert text is not None
+    assert "'é'" in text
 
 
 def test_read_python_source_names_read_and_decode_steps(tmp_path: Path) -> None:
     text, problem = code_paths.read_python_source(tmp_path / "missing.py", "backend/missing.py", stage="symbols")
-    assert text is None and problem is not None
+    assert text is None
+    assert problem is not None
     assert (problem.kind, problem.step, problem.file, problem.stage) == (
         "read_failed",
         "read file",
@@ -226,7 +230,8 @@ def test_read_python_source_names_read_and_decode_steps(tmp_path: Path) -> None:
     bad = tmp_path / "bad.py"
     bad.write_bytes(b"x = 1\ny = 2\nz = '\xff\xfe'\n")
     text, problem = code_paths.read_python_source(bad, "bad.py")
-    assert text is None and problem is not None
+    assert text is None
+    assert problem is not None
     assert (problem.kind, problem.step, problem.exception) == ("decode_failed", "decode file", "UnicodeDecodeError")
 
     # Bad bytes in the first two lines fail encoding detection, which raises SyntaxError;
@@ -241,11 +246,10 @@ def test_read_python_source_names_read_and_decode_steps(tmp_path: Path) -> None:
     cookie = tmp_path / "cookie.py"
     cookie.write_bytes(b"# coding: no-such-codec\nx = 1\n")
     text, problem = code_paths.read_python_source(cookie, "cookie.py")
-    assert text is None and problem is not None
+    assert text is None
+    assert problem is not None
     assert (problem.kind, problem.step) == ("decode_failed", "decode file")
 
-
-# ── file_reads ───────────────────────────────────────────────────────────
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="FIFOs, devices and symlinks without privileges are POSIX")
 
@@ -384,7 +388,8 @@ def test_one_listing_resolves_each_root_once(tmp_path: Path, monkeypatch: pytest
 @posix_only
 def test_the_open_itself_never_blocks_on_a_fifo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Past the checks before the open (a path swapped for a FIFO after its
-    stat), O_NONBLOCK keeps the open from waiting for a writer."""
+    stat), O_NONBLOCK keeps the open from waiting for a writer.
+    """
     regular = _write(tmp_path / "regular")
     os.mkfifo(tmp_path / "pipe")
     monkeypatch.setattr(file_reads, "_regular", lambda _path, _root: (str(tmp_path / "pipe"), os.stat(regular)))
@@ -404,7 +409,8 @@ def test_the_open_itself_never_blocks_on_a_fifo(tmp_path: Path, monkeypatch: pyt
             pass
         pytest.fail("opening the FIFO blocked")
     [result] = outcome
-    assert isinstance(result, file_reads.NotRegularFile) and str(result) == "is a FIFO"
+    assert isinstance(result, file_reads.NotRegularFile)
+    assert str(result) == "is a FIFO"
 
 
 def test_a_file_replaced_between_its_stat_and_the_open_is_refused(
@@ -425,7 +431,9 @@ def test_a_file_over_the_read_limit_is_refused(tmp_path: Path, monkeypatch: pyte
     with pytest.raises(file_reads.FileTooLarge, match="9 bytes is over the"):
         file_reads.read_regular_file(tmp_path / "big")
     _, _, problem = code_paths.read_bytes_with_digest(tmp_path / "big", "big")
-    assert problem is not None and problem.kind == "read_failed" and "9 bytes is over the" in problem.message
+    assert problem is not None
+    assert problem.kind == "read_failed"
+    assert "9 bytes is over the" in problem.message
 
 
 def test_read_regular_text_translates_newlines_like_read_text(tmp_path: Path) -> None:
@@ -455,7 +463,8 @@ def test_a_same_size_rewrite_with_its_mtime_restored_changes_the_stamp(
     tmp_path: Path, rewrite_keeping_mtime: Callable[[Path, str], None]
 ) -> None:
     """ctime is set by the kernel on every write and cannot be set back, so the
-    stamp changes even though mtime, size and inode all match again."""
+    stamp changes even though mtime, size and inode all match again.
+    """
     path = _write(tmp_path / "a.py", "x = 1\n")
     stamp = code_paths.FileStamp.from_stat(path.stat())
     rewrite_keeping_mtime(path, "x = 2\n")
@@ -487,9 +496,6 @@ def test_rel_posix_inside_and_outside_repo(tmp_path: Path) -> None:
     assert code_paths.rel_posix(repo / "frontend" / "lib" / "api.ts", repo) == "frontend/lib/api.ts"
     outside = tmp_path / "elsewhere" / "x.ts"
     assert code_paths.rel_posix(outside, repo) == outside.as_posix()
-
-
-# ── problems ─────────────────────────────────────────────────────────────
 
 
 EXPECTED_LIMITATIONS = {
@@ -576,7 +582,7 @@ def test_problem_registries_hold_exactly_the_documented_kinds() -> None:
 
 def test_backend_route_gap_kinds_are_the_keys_of_the_route_gap_effects() -> None:
 
-    assert problems.BACKEND_ROUTE_GAP_KINDS == frozenset(queries.BACKEND_ROUTE_GAPS)
+    assert frozenset(queries.BACKEND_ROUTE_GAPS) == problems.BACKEND_ROUTE_GAP_KINDS
     assert queries.BACKEND_ROUTE_GAP_KINDS is problems.BACKEND_ROUTE_GAP_KINDS
 
 
@@ -610,7 +616,8 @@ def test_diagnostic_and_limitation_json_shapes() -> None:
         "line": 764,
         "message": "app escapes",
     }
-    assert diag.is_diagnostic and not lim.is_diagnostic
+    assert diag.is_diagnostic
+    assert not lim.is_diagnostic
     assert problems.partition([lim, diag, lim]) == ([diag], [lim, lim])
 
 
@@ -633,10 +640,12 @@ def test_syntax_error_on_old_interpreter_names_likely_cause() -> None:
         python_floor=(3, 99),
     )
     assert diag.likely_cause is not None
-    assert "interpreter too old" in diag.likely_cause and "3.99" in diag.likely_cause
+    assert "interpreter too old" in diag.likely_cause
+    assert "3.99" in diag.likely_cause
     assert diag.as_diagnostic()["likely_cause"] == diag.likely_cause
     other = problems.diagnostic("read_failed", stage="s", step="read file", file="x.py", exc=OSError("boom"))
-    assert other.likely_cause is None and "likely_cause" not in other.as_dict()
+    assert other.likely_cause is None
+    assert "likely_cause" not in other.as_dict()
     unconstrained = problems.diagnostic(
         "parse_failed", stage="s", step="parse file", file="x.py", exc=SyntaxError("invalid syntax")
     )
@@ -731,7 +740,7 @@ def test_a_limitation_of_no_file_has_no_location_prefix() -> None:
 
 
 @pytest.mark.parametrize(
-    "running,minimum,expected",
+    ("running", "minimum", "expected"),
     [
         ((3, 14), (3, 14), True),
         ((3, 15), (3, 14), True),
@@ -740,7 +749,7 @@ def test_a_limitation_of_no_file_has_no_location_prefix() -> None:
         ((3, 13), (3, 14), False),
     ],
 )
-def test_runtime_is_compatible_uses_ge(running, minimum, expected) -> None:
+def test_runtime_is_compatible_uses_ge(running: tuple[int, int], minimum: tuple[int, int], expected: bool) -> None:
     assert problems.runtime_is_compatible(minimum, running) is expected
 
 
@@ -795,11 +804,8 @@ def test_an_unreadable_python_version_file_falls_back_and_says_why(tmp_path: Pat
     assert problems.read_min_python(tmp_path / "missing", tmp_path) == (problems._FALLBACK_MIN_PYTHON, None)
 
 
-# ── route_paths ──────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
-    "path,key",
+    ("path", "key"),
     [
         ("/articles/{article_id}", "/articles/{}"),
         ("/articles/{id:int}/files", "/articles/{}/files"),
@@ -818,11 +824,9 @@ def test_split_segments_and_param_re() -> None:
     assert route_paths.split_segments("/a/?x=1") == ["a", ""]
     assert route_paths.split_segments("/") == [""]
     match = route_paths.PARAM_RE.fullmatch("{file_path:path}")
-    assert match is not None and match.groups() == ("file_path", "path")
+    assert match is not None
+    assert match.groups() == ("file_path", "path")
     assert route_paths.PARAM_RE.fullmatch("{1bad}") is None
-
-
-# ── backend_model / result_types ─────────────────────────────────────────
 
 
 def test_backend_model_shapes_are_frozen_and_constructible() -> None:
@@ -919,9 +923,6 @@ def test_error_fields_cover_every_error_code() -> None:
         "not_analysed",
     }
     assert result_types.ERROR_FIELDS["not_configured"] == ("tables", "config", "fix")
-
-
-# ── toolchain_pins ───────────────────────────────────────────────────────
 
 
 def test_backend_pins_reads_both_packages(tmp_path: Path) -> None:

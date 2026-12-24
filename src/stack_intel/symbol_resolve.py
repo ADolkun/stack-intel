@@ -7,9 +7,10 @@ a ranking score for each candidate.
   come from the TypeScript compiler through the helper's ``facts`` mode, cached
   per file by ``ts_facts.FactsCache``. Kinds, scopes and the component rule are
   documented in docs/analysis.md, "Symbols".
-- **Python** (every tracked file; ``backend.root`` decides module names under it): module-level definitions (including bodies of
-  ``if``/``try``/``with``/``for``/``while``/``match`` and module-level loop and
-  walrus targets), class members, and functions and classes nested in functions.
+- **Python** (every tracked file; ``backend.root`` decides module names under it):
+  module-level definitions (including bodies of ``if``/``try``/``with``/``for``/``while``/``match``
+  and module-level loop and walrus targets), class members, and functions and classes nested in
+  functions.
   Function-local variables are not indexed: Python has no declaration keyword,
   so every assignment would become a "definition"; use text search for those.
   Each file's index is cached by ``SymbolIndex`` under the same stamp and
@@ -37,12 +38,12 @@ import threading
 import time
 import typing
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from stack_intel import fact_store
 from stack_intel.cli import Context
@@ -237,16 +238,14 @@ class _PyEntry:
 @dataclass
 class _PlainEntry:
     """A file's symbol rows and code words for the docs check, read from its stored facts
-    (``doc_universe``) and checked by stamp and racy hash as a ``_PyEntry`` is."""
+    (``doc_universe``) and checked by stamp and racy hash as a ``_PyEntry`` is.
+    """
 
     stamp: FileStamp
     racy: bool
     content_hash: str | None
     rows: list[SymbolRow]
     words: PlainWords
-
-
-# ── Python ───────────────────────────────────────────────────────────────
 
 
 def _one_line(text: str, limit: int) -> str:
@@ -368,7 +367,8 @@ def _resolve_base(path: str, module: str, is_package: bool, entry: _PyEntry) -> 
 @dataclass(frozen=True)
 class _PyFacts:
     """What ``_index_python_file`` keeps in a fact store for a file that parsed:
-    its symbols by name and its imports, both in the order they were found."""
+    its symbols by name and its imports, both in the order they were found.
+    """
 
     symbols: tuple[tuple[str, tuple[PySymbol, ...]], ...]
     imports: tuple[tuple[str, Import], ...]
@@ -380,7 +380,8 @@ CLASS_SHAPES = Fact("py_members.class_shapes", FileShapes)
 
 class ModuleWords(NamedTuple):
     """A Python file, the module name Python imports it by (None when its path is no module name), its
-    code words (None when it cannot be read or parsed) and why it could not be."""
+    code words (None when it cannot be read or parsed) and why it could not be.
+    """
 
     source: SourceFile
     module: str | None
@@ -407,7 +408,8 @@ def _index_python_file(
     With a ``store``, the index of a file that parsed is kept there under that
     digest, and its words under the same digest in the row the docs check
     reads (``code_words.PYTHON_WORDS``); a file whose rows are both there is
-    not parsed."""
+    not parsed.
+    """
     if digest or store is not NO_STORE:
         text, content_hash, problem = read_python_source_with_digest(source.path, source.rel, stage=STAGE)
     else:
@@ -457,13 +459,11 @@ def _changed_while_read(rel: str) -> Problem:
     )
 
 
-# ── Ranking ──────────────────────────────────────────────────────────────
-
-
 def file_hint_matches(rel_path: str, file_hint: str) -> bool:
     """True when ``file_hint`` is a substring of the repo-relative POSIX path, or
     a glob matching part of it. Case-sensitive on every platform, so a hint means
-    the same thing on Windows and POSIX."""
+    the same thing on Windows and POSIX.
+    """
     normalized = rel_path.replace("\\", "/")
     hint = file_hint.replace("\\", "/")
     return hint in normalized or fnmatch.fnmatchcase(normalized, f"*{hint}*")
@@ -513,7 +513,8 @@ def configured_side(config: Config, side: str) -> tuple[str, Problem | None]:
     """The side a ``side`` search covers under ``config``, and the
     `not_configured` limitation when ``both`` narrowed to Python because the
     config has no ``[frontend]``. Python needs no table; ``frontend`` without
-    one raises `NotConfigured`."""
+    one raises `NotConfigured`.
+    """
     if side == "frontend":
         config.require("frontend")
     if side != "both" or config.frontend is not None:
@@ -526,9 +527,6 @@ def configured_side(config: Config, side: str) -> tuple[str, Problem | None]:
         message="no [frontend] table: TypeScript definitions were not searched",
     )
     return "backend", note
-
-
-# ── Index ────────────────────────────────────────────────────────────────
 
 
 class SymbolIndex:
@@ -580,8 +578,6 @@ class SymbolIndex:
             self._modules.clear()
             self._generation += 1
 
-    # Python ----------------------------------------------------------------
-
     def _python_entry(self, source: SourceFile, *, words: bool = False) -> _PyEntry:
         key = cache_key(source.path)
         entry = self._py.get(key)
@@ -612,7 +608,8 @@ class SymbolIndex:
 
     def _entry_still_valid(self, entry: _PyEntry | _PlainEntry, source: SourceFile) -> bool:
         """Same stamp, and for an entry stored inside the racy window, same
-        content; an entry confirmed after the window drops its hash."""
+        content; an entry confirmed after the window drops its hash.
+        """
         if entry.stamp != source.stamp:
             return False
         if not entry.racy:
@@ -783,7 +780,8 @@ class SymbolIndex:
 
     def _class_table(self, entries: list[tuple[SourceFile, _PyEntry]]) -> ClassTable:
         """The class table of ``entries``, the result of this index's last walk; built again only when an
-        entry was built, forgotten or renamed since the last one."""
+        entry was built, forgotten or renamed since the last one.
+        """
         if self._table is not None and self._table[0] == self._generation:
             return self._table[1]
         table = ClassTable(
@@ -804,7 +802,8 @@ class SymbolIndex:
         """Set ``protocol_method`` and ``protocols`` on the Python method candidates: the Protocols declaring
         the method that the owning class implements, explicitly or structurally, or may implement
         (``undecided``), since a call typed as one of those may still land on the method. Near misses are
-        left out."""
+        left out.
+        """
         methods = [c for c in candidates if c.kind == "method" and c.scope == "class"]
         if not methods:
             return
@@ -842,7 +841,8 @@ class SymbolIndex:
 
     def module_function(self, file: str, name: str, problems: list[Problem]) -> Function | None:
         """The module-level function ``name`` of ``file``, a file of this index's last walk, read as
-        ``class_shape`` reads classes; None when there is none, or with a problem when it cannot be read."""
+        ``class_shape`` reads classes; None when there is none, or with a problem when it cannot be read.
+        """
         with self._lock:
             entry = self._shaped_entry(file, problems)
             return None if entry is None or entry.functions is None else entry.functions.get(name)
@@ -873,7 +873,9 @@ class SymbolIndex:
         return entry
 
     def _read_shapes(self, path: Path, rel: str, indexed: str | None, problems: list[Problem]) -> FileShapes | None:
-        """The file's shapes, None (with a problem) when it cannot be read or parsed or its digest is not ``indexed``."""
+        """The file's shapes, None (with a problem) when it cannot be read or parsed or its digest is not
+        ``indexed``.
+        """
         text, digest, problem = read_python_source_with_digest(path, rel, stage=STAGE)
         if text is None or digest is None:
             if problem is not None:
@@ -933,7 +935,10 @@ class SymbolIndex:
                                 stage=STAGE,
                                 step="read signatures",
                                 file=source.rel,
-                                message=f"{source.rel} changed while it was read: some signatures are missing; run the query again",
+                                message=(
+                                    f"{source.rel} changed while it was read: some signatures are missing; run "
+                                    "the query again"
+                                ),
                             )
                         )
         return [entry.signatures.get(symbol.node, "") for symbol in symbols]
@@ -970,7 +975,8 @@ class SymbolIndex:
         words)``. Both come from one walk and, for a file not stored yet, one parse.
 
         A file whose stored facts read back plainly (``doc_universe``) builds no ``PySymbol``; its
-        rows and words are kept by stamp beside ``_py``, under the same racy rule."""
+        rows and words are kept by stamp beside ``_py``, under the same racy rule.
+        """
         from stack_intel.doc_report import symbol_rows
 
         with self._lock:
@@ -1000,7 +1006,8 @@ class SymbolIndex:
 
     def _universe_entry(self, source: SourceFile) -> _PyEntry | _PlainEntry | None:
         """The file's entry with its words when one is still valid, else one read from its stored facts;
-        None when it has to be indexed."""
+        None when it has to be indexed.
+        """
         key = cache_key(source.path)
         entry = self._py.get(key)
         if entry is not None and entry.words_attempted and self._entry_still_valid(entry, source):
@@ -1041,7 +1048,8 @@ class SymbolIndex:
 
     def python_words(self, problems: list[Problem]) -> list[ModuleWords]:
         """Every indexed Python file with its module name and code words, files inside git's racy window
-        included (``python_universe`` leaves those out)."""
+        included (``python_universe`` leaves those out).
+        """
         with self._lock:
             return [
                 ModuleWords(source, None if entry.module == source.rel else entry.module, entry.words, entry.problem)
@@ -1070,8 +1078,6 @@ class SymbolIndex:
                     )
                 )
             return out
-
-    # TypeScript ------------------------------------------------------------
 
     def _typescript_files(self, problems: list[Problem]) -> list[tuple[SourceFile, tuple[TsDecl, ...]]]:
         if self.layout.frontend_root is None:
@@ -1138,7 +1144,8 @@ class SymbolIndex:
         """(the definitions of each of ``names`` in the frontend files ``among`` whose facts are
         already held, the files of ``among`` whose facts are not). Starts no helper and waits for
         none: while another thread reads the index, no file is held (`FactsCache.held`). Raises
-        ``ToolchainUnavailable``."""
+        ``ToolchainUnavailable``.
+        """
         if not self._lock.acquire(blocking=False):
             return {name: [] for name in names}, sorted(among)
         try:
@@ -1153,7 +1160,8 @@ class SymbolIndex:
 
     def typescript_universe(self, problems: list[Problem]) -> list[SymbolRow]:
         """``typescript_decls`` as symbol rows, most read straight from stored facts
-        (``FactsCache.decl_rows_for``)."""
+        (``FactsCache.decl_rows_for``).
+        """
         from stack_intel.doc_report import symbol_rows
 
         if self.layout.frontend_root is None:
@@ -1208,8 +1216,6 @@ class SymbolIndex:
         problems.extend(frontend_problems)
         return frontend_problem
 
-    # Query -----------------------------------------------------------------
-
     def resolve(
         self,
         name: str,
@@ -1250,10 +1256,7 @@ class SymbolIndex:
         )
 
 
-# ── CLI ──────────────────────────────────────────────────────────────────
-
-
-def _envelope(problems: list[Problem], **payload: object) -> dict:
+def _envelope(problems: list[Problem], **payload: object) -> dict[str, object]:
     diagnostics, limitations = partition(problems)
     return {
         "schema_version": SCHEMA_VERSION,
@@ -1275,16 +1278,16 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true")
 
 
-def _without_node(symbol: PySymbol) -> dict:
+def _without_node(symbol: PySymbol) -> dict[str, object]:
     return {key: value for key, value in asdict(symbol).items() if key != "node"}
 
 
-def _dump_body(problems: list[Problem], key: str, rows: list[dict]) -> dict:
+def _dump_body(problems: list[Problem], key: str, rows: Sequence[Mapping[str, object]]) -> dict[str, object]:
     counts = Counter(row["kind"] for row in rows)
     return _envelope(problems, counts=dict(sorted(counts.items())), **{key: rows})
 
 
-def _cli_body(args: argparse.Namespace, index: SymbolIndex, config: Config) -> tuple[dict, list[Problem]]:
+def _cli_body(args: argparse.Namespace, index: SymbolIndex, config: Config) -> tuple[dict[str, object], list[Problem]]:
     """The JSON body for the CLI arguments and the problems found building it."""
     problems: list[Problem] = []
     if args.dump_ts:
@@ -1307,7 +1310,7 @@ def _cli_body(args: argparse.Namespace, index: SymbolIndex, config: Config) -> t
     return _envelope(found, candidates=[asdict(c) for c in result.candidates]), found
 
 
-def _print_text(body: dict, problems: list[Problem], *, dump: bool) -> None:
+def _print_text(body: dict[str, Any], problems: list[Problem], *, dump: bool) -> None:
     for problem in problems:
         print(printable(f"warning: {problem.message}"), file=sys.stderr)
     if dump:

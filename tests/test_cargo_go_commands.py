@@ -1,6 +1,7 @@
 """cargo and go commands in docs, end to end on ``polyglot_fixtures.COMMANDS_REPO``:
 the verdict of every form. Each ``missing`` and ``ok`` row is one the real cargo
-1.100 and go 1.27 agree with (``tests/command_oracle.py`` runs them)."""
+1.100 and go 1.27 agree with (``tests/command_oracle.py`` runs them).
+"""
 
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ pytestmark = pytest.mark.os_dependent
 
 Row = tuple[str, str, str | None, str]
 
-ALL_DOCS = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
+ALL_DOCS: dict[str, object] = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}
 
 # Research section 8's cargo rows (cargo 1.100.1) and review S9's options.
 CARGO_FORMS: list[tuple[str, list[Row]]] = [
@@ -138,7 +139,8 @@ def test_a_cargo_subcommand_keeps_the_words_its_alias_runs_with() -> None:
 
 def _report(tmp_path: Path, files: Mapping[str, str], links: Mapping[str, str] | None = None) -> DocReport:
     """The docs check of ``files``; ``links``: tracked symbolic links to the targets given, which
-    git lists as files."""
+    git lists as files.
+    """
     for rel, text in files.items():
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -339,7 +341,7 @@ def test_what_the_reader_cannot_settle_is_not_checked(
     ],
 )
 def test_a_package_an_earlier_command_creates_is_not_checked(tmp_path: Path, doc: str) -> None:
-    (ref,) = [ref for ref in _commands(_report(tmp_path, _cargo_repo(**{"README.md": doc})), "README.md")]
+    (ref,) = list(_commands(_report(tmp_path, _cargo_repo(**{"README.md": doc})), "README.md"))
     assert (ref.status, ref.detail) == ("not_checked", "an earlier command of the doc may create it")
 
 

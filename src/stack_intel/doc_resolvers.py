@@ -213,7 +213,8 @@ RemovedReader = Callable[[], "PathHistory | None"]
 
 class PathHistory:
     """The file paths commits reachable from HEAD deleted (``git_history.removed_paths``), sorted, so a
-    path, a directory, a path's tail or a glob is looked up without another git call."""
+    path, a directory, a path's tail or a glob is looked up without another git call.
+    """
 
     def __init__(self, removed: Iterable[str]) -> None:
         self._paths = sorted(removed)
@@ -250,7 +251,8 @@ class PathHistory:
 
     def matched(self, pattern: str) -> bool:
         """Whether history deleted a file the glob ``pattern`` matches, a bracket read as a class or literally.
-        Only the paths starting with its literal head are read."""
+        Only the paths starting with its literal head are read.
+        """
         head = _GLOB_CHARS.split(pattern, 1)[0]
         start = bisect.bisect_left(self._paths, head)
         for matcher in _glob_readings(pattern):
@@ -265,14 +267,16 @@ class PathHistory:
 
 def _anchored(pattern: str) -> bool:
     """A glob whose matches all sit under its literal first directory: no ``**``, and no wildcard in the
-    first segment."""
+    first segment.
+    """
     return "**" not in pattern and not _is_pattern(pattern.split("/", 1)[0])
 
 
 def _class_reading(path: str) -> bool:
     """Whether ``path``'s brackets may also be read as glob classes: the path has ``*`` or ``?``, or a
     bracket holds a range or a negation, and no bracket is a whole segment. A Next.js dynamic segment
-    (``app/[id]/page.tsx``, ``[...slug]``, ``[[...x]]``) is a name, never a class."""
+    (``app/[id]/page.tsx``, ``[...slug]``, ``[[...x]]``) is a name, never a class.
+    """
     brackets = [match.group(0)[1:-1] for match in _CLASS_RE.finditer(path)]
     if not brackets:
         return False
@@ -283,7 +287,8 @@ def _class_reading(path: str) -> bool:
 
 def _class_syntax(inner: str) -> bool:
     """A bracket holding ``inner`` is a negation (``[!x]``, ``[^x]``) or a range (``[1-9]``); ``[id]`` or
-    ``[locale]`` alone reads as a name."""
+    ``[locale]`` alone reads as a name.
+    """
     return inner[0] in "!^" or "-" in inner[1:-1]
 
 
@@ -341,13 +346,11 @@ def untracked_path(repo: RepoFiles, file: str | None) -> bool:
         return False
 
 
-# ── Drafts ───────────────────────────────────────────────────────────────
-
-
 @dataclass
 class Draft:
     """A reference while it is being resolved; ``freeze`` makes the
-    ``Reference`` the report keeps."""
+    ``Reference`` the report keeps.
+    """
 
     doc: str
     line: int
@@ -408,9 +411,6 @@ class Draft:
         )
 
 
-# ── Context ──────────────────────────────────────────────────────────────
-
-
 def class_heads(rows: Sequence[SymbolRow], backend_prefix: str | None) -> frozenset[str]:
     """The class names whose ``Class.attr`` mentions are tier A, so one that
     resolves nowhere is ``missing``: with ``[backend]`` (``backend_prefix``:
@@ -418,7 +418,8 @@ def class_heads(rows: Sequence[SymbolRow], backend_prefix: str | None) -> frozen
     Without it there are none. The index does not see every way a class gets
     attributes (``obj = cls(); obj.x = 1``, ``setattr``, ``__dict__`` writes,
     ``exec``, argparse namespaces), so without a backend to vouch for a class a
-    miss is never proven."""
+    miss is never proven.
+    """
     if backend_prefix is None:
         return frozenset()
     return frozenset(
@@ -434,7 +435,8 @@ class ResolutionContext:
     and symbols of untracked files are already dropped (``untracked_path``),
     as are symbols of the checker's own files. Those of git-visible untracked
     files are kept apart (``untracked_routes`` and the like): a finding they
-    could overturn is ``not_checked`` (``untracked_files_text``)."""
+    could overturn is ``not_checked`` (``untracked_files_text``).
+    """
 
     repo: RepoFiles
     config: DocRefsConfig
@@ -736,7 +738,8 @@ def _roots(segment_lists: Iterable[Sequence[str]], prefixes: Sequence[str]) -> f
 def drop_english(drafts: Sequence[Draft]) -> list[Draft]:
     """``drafts`` without the commands of a span that reads as English (`just works`) whose first
     word, settled, is ``unresolved``: no recipe or task has it, so the span is prose, not a command.
-    The first draft of a span is its first word's."""
+    The first draft of a span is its first word's.
+    """
     leads: dict[tuple[str, int, str], Draft] = {}
     for draft in drafts:
         if draft.prose_span is not None:
@@ -754,7 +757,8 @@ def mark_missing(
     (``not_checked``), through a tracked symlink the check does not follow
     (``not_checked``), local-only (a SKIP_DIRS segment, or ignored by git,
     settled in one batch by the report, also at the path a tracked symlink
-    leads to), an example name, or ``missing``."""
+    leads to), an example name, or ``missing``.
+    """
     for path in tries:
         sub = ctx.repo.uninitialized_submodule_of(path)
         if sub is not None:
@@ -777,7 +781,8 @@ def mark_missing(
 
 def through_directory_link(repo: RepoFiles, target: str, directory: bool) -> tuple[str, str] | None:
     """``(symlink, path)`` when ``target`` (a directory when ``directory``) reaches an existing
-    file or directory ``path`` through the tracked symlink to a directory ``symlink``."""
+    file or directory ``path`` through the tracked symlink to a directory ``symlink``.
+    """
     reached = repo.through_symlink(target + "/" if directory else target)
     if not isinstance(reached, str):
         return None
@@ -793,14 +798,13 @@ def _repo_path(path: str) -> str | None:
     return "" if posixpath.normpath(path) == "." else normalize_repo_path(path)
 
 
-# ── Links ────────────────────────────────────────────────────────────────
-
 _LINE_FRAGMENT = re.compile(r"L(\d+)(?:C\d+)?(?:-L(\d+)(?:C\d+)?)?")
 
 
 def _is_plain_view(href_path: str) -> bool:
     """Whether the link's query asks GitHub for the source view of a Markdown
-    file (``?plain=1``), where ``#L3`` and ``#L3-L4`` are line links."""
+    file (``?plain=1``), where ``#L3`` and ``#L3-L4`` are line links.
+    """
     return "plain=1" in href_path.partition("?")[2].split("&")
 
 
@@ -812,7 +816,8 @@ class LinkResolver:
     """Links and anchors, and the Markdown file a link reaches (for
     reachability and inbound links). A link is read as GitHub renders it; one
     that misses there, on a page a docs site renders (``doc_sites``), is read
-    again as the site renders it."""
+    again as the site renders it.
+    """
 
     def __init__(self, ctx: ResolutionContext, facts: FactsReader, sites: SiteReader = _no_site) -> None:
         self.ctx = ctx
@@ -821,7 +826,8 @@ class LinkResolver:
 
     def _resolve_href(self, doc: str, path_part: str) -> str | None:
         """The repository path a link reaches; ``""`` is the repository root
-        (``/``, or ``../`` from a top-level directory), None when it escapes."""
+        (``/``, or ``../`` from a top-level directory), None when it escapes.
+        """
         joined = posixpath.join("" if path_part.startswith("/") else posixpath.dirname(doc), path_part.lstrip("/"))
         return _repo_path(joined)
 
@@ -874,8 +880,11 @@ class LinkResolver:
                 symlink, found = linked
                 missed.set(
                     "missing",
-                    f"GitHub does not follow a directory symlink in a link ({symlink} -> {self.ctx.repo.symlinks[symlink]});"
-                    f" the file is at {found}",
+                    (
+                        f"GitHub does not follow a directory symlink in a link ({symlink} -> "
+                        f"{self.ctx.repo.symlinks[symlink]});"
+                        f" the file is at {found}"
+                    ),
                 )
             return missed
         if has_fragment and is_dir:
@@ -945,7 +954,8 @@ class LinkResolver:
 
     def markdown_target(self, doc: str, link: Link) -> str | None:
         """The Markdown file a link reaches: the file itself, or a linked
-        directory's README.md, else its index.md (case-insensitive)."""
+        directory's README.md, else its index.md (case-insensitive).
+        """
         href = link.href
         if not href or is_external_href(href):
             return None
@@ -965,9 +975,6 @@ class LinkResolver:
         except Exception:  # noqa: BLE001 - a link the site's reading cannot follow reaches no doc
             return None
         return hit.path if hit is not None and hit.page and is_markdown(hit.path) else None
-
-
-# ── Paths ────────────────────────────────────────────────────────────────
 
 
 # An instruction file quotes sample comments (`// Lock order: ...`) as examples of its advice.
@@ -1006,7 +1013,8 @@ def _protoc_language(suffix: str) -> str:
 class PathResolver:
     """Repository paths in a code span, a span with spaces (a command) or a
     fence line. A file inside a skill directory may also name a path relative
-    to that directory (``scripts/run.py``), as the Agent Skills format reads it."""
+    to that directory (``scripts/run.py``), as the Agent Skills format reads it.
+    """
 
     def __init__(
         self, ctx: ResolutionContext, remotes: RemotesReader = frozenset, history: RemovedReader = lambda: None
@@ -1036,7 +1044,8 @@ class PathResolver:
         that the path is another repository's, an example, conditional, generated
         or removed) or one line of a fence. ``command``: ``text``'s first word is a
         command that runs where the doc's reader is (``command_lines``). ``doubt``:
-        why the fence may show another project's file rather than this one's."""
+        why the fence may show another project's file rather than this one's.
+        """
         if span is not None and doc in self.ctx.config.agent_files and _COMMENT_SPAN.match(text):
             return []
         if span is not None:
@@ -1078,7 +1087,8 @@ class PathResolver:
     ) -> tuple[list[Draft], str]:
         """The paths with a space in them that ``text`` names and that exist: a quoted word, or a
         span with spaces as a whole (``test/fast/Unit tests/``), and ``text`` without them. A
-        quoted word with a space that names no existing path is read word by word, as before."""
+        quoted word with a space that names no existing path is read word by word, as before.
+        """
         found: list[Draft] = []
         candidates = [
             (match.group(0), match.group(2))
@@ -1096,7 +1106,8 @@ class PathResolver:
 
     def _doubt(self, draft: Draft, token: str, doubt: str | None, span: CodeSpan | None) -> None:
         """``not_checked`` for a failing path the prose or its fence casts doubt on, unless the path is,
-        or once was, this repository's. A sentence saying it was removed counts only when history shows it."""
+        or once was, this repository's. A sentence saying it was removed counts only when history shows it.
+        """
         if doubt is not None and not self._belongs_here(draft, token):
             draft.pending = ()
             draft.set("not_checked", doubt, checked=False)
@@ -1107,7 +1118,8 @@ class PathResolver:
     @staticmethod
     def spread_removals(drafts: Sequence[Draft]) -> None:
         """A path one sentence says was removed is not checked in the other sentences of its line
-        (a paragraph or list item) either: "… which were `x`. Both were removed."."""
+        (a paragraph or list item) either: "… which were `x`. Both were removed.".
+        """
         said = {
             (draft.line, draft.target) for draft in drafts if draft.kind == "path" and draft.detail == _SAID_REMOVED
         }
@@ -1120,7 +1132,8 @@ class PathResolver:
         """A script named through a project-directory variable (``token`` is
         ``$CLAUDE_PROJECT_DIR/tools/x.py`` as written): a repository path from
         the root, so it exists or it is ``missing``. None when it leaves the
-        repository."""
+        repository.
+        """
         path = _repo_path(token.partition("/")[2])
         if not path:
             return None
@@ -1134,7 +1147,8 @@ class PathResolver:
         """A ``~/`` path a ``[docs.home_paths]`` key maps: the repository path under the key's directory,
         read from the root alone (the shell's directory, the doc's and a skill's play no part, and no
         tail matches). One no key maps, or ``~name/``, is ``not_checked``: nothing reads ``HOME``. None when
-        what follows is not path-shaped, or the token is a bare key."""
+        what follows is not path-shaped, or the token is a bare key.
+        """
         entry = self.ctx.config.home_key(token)
         if entry is None:
             return self._unmapped_home_path(doc, token, line, context)
@@ -1175,7 +1189,8 @@ class PathResolver:
     def _home_unread(self, form: PathForm, rest: str, value: str) -> Literal["none", "skip"] | None:
         """What ``classify`` does with the same path written from the root, in a fence or a command, whose
         lines also name files they write: nothing unless the path lies under a directory the repository
-        has (``"none"``: no reference; ``"skip"``: skipped). None: the path is checked."""
+        has (``"none"``: no reference; ``"skip"``: skipped). None: the path is checked.
+        """
         first = rest.partition("/")[0]
         if "/" not in rest or (form == "fence" and first == ".."):
             return "none"
@@ -1198,7 +1213,8 @@ class PathResolver:
 
     def _home_pattern(self, draft: Draft, expansions: Sequence[str]) -> Draft:
         """``ok`` when every brace alternative exists and a glob matches a file; else ``not_checked``, as a
-        pattern the check cannot enumerate is never proof that a file is missing."""
+        pattern the check cannot enumerate is never proof that a file is missing.
+        """
         literal = [e for e in expansions if not _is_pattern(e)]
         patterns = [e for e in expansions if _is_pattern(e)]
         groups = [[e] for e in literal] + ([patterns] if patterns else [])
@@ -1226,7 +1242,8 @@ class PathResolver:
         repository does not explain it away. A brace path or a glob counts only through history, for an
         alternative the tree lacks: one that exists says nothing of the missing one. An unanchored glob
         (``**`` or a wildcard in its first segment) may match a deleted file anywhere, so it never counts.
-        ``any_case``: history counts in any letter case (``src/Utils.py`` for ``src/utils.py``)."""
+        ``any_case``: history counts in any letter case (``src/Utils.py`` for ``src/utils.py``).
+        """
         history = self.history()
         if history is not None and any_case:
             history = history.folded()
@@ -1259,7 +1276,8 @@ class PathResolver:
     def never_here(self, draft: Draft) -> str | None:
         """The path as written, without a leading ``./``, a trailing ``/`` or a line, ref or node-id
         suffix, when it is not and never was a file or directory of this repository, history read in
-        any letter case (``_belongs_here``)."""
+        any letter case (``_belongs_here``).
+        """
         parsed = split_path_token(draft.text, self.ctx.extensions, self.ctx.file_names)
         if draft.home is not None or parsed is None or self._belongs_here(draft, draft.text, any_case=True):
             return None
@@ -1267,7 +1285,8 @@ class PathResolver:
 
     def _removed_here(self, draft: Draft, token: str) -> bool:
         """History deleted the path as written, at a place it was looked for, or, for a path found
-        by its tail, at a path ending with it."""
+        by its tail, at a path ending with it.
+        """
         history = self.history()
         if history is None:
             return False
@@ -1280,7 +1299,8 @@ class PathResolver:
         """Which lines of a shell fence start a command that runs where the
         reader is: not output below a ``$`` prompt, not the body of a heredoc,
         not a continuation line, and not anything after a line that changed
-        directory (the reader cannot tell where it runs)."""
+        directory (the reader cannot tell where it runs).
+        """
         prompted = any(_PROMPT_LINE_RE.match(line) for line in lines)
         out: list[bool] = []
         moved = heredoc = continued = False
@@ -1304,7 +1324,8 @@ class PathResolver:
     @staticmethod
     def _parts(text: str, form: PathForm) -> list[tuple[str, str | None]]:
         """``text`` cut where a ``cd`` earlier on the line moves the commands
-        after it, each part with that directory (None: no ``cd``)."""
+        after it, each part with that directory (None: no ``cd``).
+        """
         if form == "span":
             return [(text, None)]
         cuts = command_directories(text)
@@ -1364,7 +1385,8 @@ class PathResolver:
         """``./x`` as a command's first word runs from a directory the doc
         does not name: its own, a ``cd`` target, or the repository root
         (commands are usually run from there). A class other than a
-        doc-relative one keeps its bases."""
+        doc-relative one keeps its bases.
+        """
         if cls not in (None, "doc-rel"):
             return cls, bases
         if cls is None and "/" in path:
@@ -1374,7 +1396,8 @@ class PathResolver:
     def _cd_dirs(self, doc: str, cwd: str) -> list[str]:
         """The repository directories a ``cd`` may have reached, taken from
         the repository root and from the doc's directory, as the command
-        check takes them; none when it named no literal repository directory."""
+        check takes them; none when it named no literal repository directory.
+        """
         if cwd == UNKNOWN_DIR:
             return []
         doc_dir = posixpath.dirname(doc)
@@ -1393,7 +1416,8 @@ class PathResolver:
         command_word: bool = False,
     ) -> Draft | None:
         """The verdict on one path token. One that also reads as a Go name qualified by an import
-        path is that name, a symbol, only where the path would be ``missing`` or no reference."""
+        path is that name, a symbol, only where the path would be ``missing`` or no reference.
+        """
         draft = self._path(doc, token, form, line, context, cwd, command_word=command_word)
         parsed = split_path_token(token, self.ctx.extensions, self.ctx.file_names)
         if parsed is None or go_import_name(parsed.path, self.ctx.go_dirs) is None:
@@ -1406,7 +1430,8 @@ class PathResolver:
     def names_existing_path(self, doc: str, token: str, line: int, context: str) -> bool:
         """Whether a code span that reads as a Go name qualified by an import path names an existing
         file or directory, as the path check would read it: a doc whose rule checks no paths still takes
-        the span for that path, not for a Go name."""
+        the span for that path, not for a Go name.
+        """
         draft = self._path(doc, token, "span", line, context, None, command_word=False)
         return draft is not None and draft.status == "ok" and draft.checked
 
@@ -1491,7 +1516,8 @@ class PathResolver:
         """The first of ``alternatives`` found by ``resolve_in``, else, for a
         root or other path, the first that ends a repository path:
         ``skills/builder.py`` may be written relative to ``app/`` although
-        ``skills/`` is also a top-level directory. Also every path tried."""
+        ``skills/`` is also a top-level directory. Also every path tried.
+        """
         tries: list[str] = []
         for alternative in alternatives:
             found, tried = self.resolve_in(bases, alternative)
@@ -1506,7 +1532,8 @@ class PathResolver:
 
     def _ending_with(self, path: str) -> str | None:
         """The first git-visible path that is ``path`` or ends with ``/path``,
-        trying ``path_variants`` in turn."""
+        trying ``path_variants`` in turn.
+        """
         if has_glob(path):
             return self._first_match("**/" + path)
         if (found := self._ending_literally(path)) is not None or not _is_pattern(path):
@@ -1572,7 +1599,8 @@ class PathResolver:
         """``unresolved`` for a ``missing`` path that git history never had, under a directory that is
         neither in the repository nor in its history: most likely a path in the reader's own project,
         as a tool's manual writes them. A path tried by its tail (class ``other``) has its directory
-        wherever a repository directory ends with it."""
+        wherever a repository directory ends with it.
+        """
         history = self.history()
         if draft.status != "missing" or history is None:
             return draft
@@ -1605,20 +1633,23 @@ class PathResolver:
 
     def _under_symlink(self, directory: str) -> bool:
         """``directory`` is, or is under, a tracked symlink: this repository's, though a checkout without
-        symlink support holds it as a file."""
+        symlink support holds it as a file.
+        """
         parts = directory.split("/")
         return any("/".join(parts[:end]) in self.ctx.repo.symlinks for end in range(1, len(parts) + 1))
 
     def _once_tracked_version_file(self, name: str) -> bool:
         """A version file history deleted at the root was this repository's, so a doc that still names it is
-        stale. One deleted deeper (a test fixture's) says nothing about the root."""
+        stale. One deleted deeper (a test fixture's) says nothing about the root.
+        """
         history = self.history()
         return name in VERSION_FILE_NAMES and history is not None and history.had(name)
 
     def _tool_named(self, written: str) -> str | None:
         """The repository's name (from its remotes), when the path as written starts with a file or
         directory named after it that the repository root does not have: ``.config/mise.toml``,
-        ``.mise/``, ``mise-tasks/x.sh`` or ``.config/miserc.toml`` in the repository ``mise``."""
+        ``.mise/``, ``mise-tasks/x.sh`` or ``.config/miserc.toml`` in the repository ``mise``.
+        """
         parts = written.removeprefix("./").split("/")
         if parts[0] == ".config" and len(parts) > 1:
             parts = parts[1:]
@@ -1646,7 +1677,8 @@ class PathResolver:
         """Why the file may be one the build writes: protoc names the output of a tracked ``.proto`` file in
         the same directory so (``api/hello.proto`` → ``api/hello_grpc.pb.go``, as ``paths=source_relative``
         and ``--python_out`` place it), and the repository tracks no protoc output in that language, so it
-        commits none of it."""
+        commits none of it.
+        """
         suffix = next((suffix for suffix in _PROTOC_OUTPUTS if path.endswith(suffix)), None)
         if suffix is None or _protoc_language(suffix) in self._protoc_committed:
             return None
@@ -1667,7 +1699,8 @@ class PathResolver:
     def _may_be_generated(self, shortened: str) -> str | None:
         """Why a shortened path's file may exist once code is generated: a specific rule of a
         tracked ``.gitignore`` ignores it, or a directory on its way, where it would be. It would
-        be at the path as written, or under the parent of each directory named like its first one."""
+        be at the path as written, or under the parent of each directory named like its first one.
+        """
         if self._ignores is None:
             self._ignores = TrackedIgnores(self.ctx.repo.tracked, self.ctx.repo.tracked_text)
         head = shortened.split("/", 1)[0]
@@ -1683,7 +1716,8 @@ class PathResolver:
         """The ``bases`` under which the first directory ``path`` names (after
         its leading ``..``) is there. Under another base a command's path may
         name output it writes (``> out/data.json``), or a sibling checkout
-        outside the repository (``uv pip install -e ../sibling``)."""
+        outside the repository (``uv pip install -e ../sibling``).
+        """
         parts = path.split("/")
         ups = next((i for i, part in enumerate(parts) if part != ".."), len(parts))
         anchor = "/".join(parts[: ups + 1])
@@ -1694,7 +1728,8 @@ class PathResolver:
         """The first git-visible path, in sorted order, that glob ``pattern``
         matches. Only the paths starting with its literal head are read, and
         the regex runs only on those holding its longest literal piece (less
-        its edge slashes, which ``**/`` may consume)."""
+        its edge slashes, which ``**/`` may consume).
+        """
         paths = self.ctx.paths
         head = _GLOB_CHARS.split(pattern, 1)[0]
         piece = max((part.strip("/") for part in _GLOB_CHARS.split(pattern)), key=len)
@@ -1727,7 +1762,8 @@ class PathResolver:
 
     def _exact(self, path: str) -> str | None:
         """``path`` when git sees it as written (a trailing ``/``: a directory), read through a tracked
-        symlink it looks into; no ``path_variants``, so ``scripts/run`` is not ``scripts/run.py``."""
+        symlink it looks into; no ``path_variants``, so ``scripts/run`` is not ``scripts/run.py``.
+        """
         repo = self.ctx.repo
         if (path.rstrip("/") in repo.dirs) if path.endswith("/") else repo.exists(path):
             return path.rstrip("/")
@@ -1736,7 +1772,8 @@ class PathResolver:
 
     def _existing(self, path: str) -> str | None:
         """The git-visible path ``path`` names (a trailing ``/``: a directory), the first of its
-        ``path_variants`` for a file, read through a tracked symlink it looks into."""
+        ``path_variants`` for a file, read through a tracked symlink it looks into.
+        """
         repo = self.ctx.repo
         if path.endswith("/"):
             if path.rstrip("/") in repo.dirs:
@@ -1753,7 +1790,8 @@ def _ends_inside(path: str, sub: str) -> bool:
     """Whether a file under ``sub`` could end with ``path``: ``path`` starts
     with a trailing part of ``sub`` (``core_security/x.py`` or
     ``packages/core_security`` for ``backend/packages/core_security``), whole
-    segments only."""
+    segments only.
+    """
     parts = sub.split("/")
     return any(is_under(path, "/".join(parts[start:])) for start in range(len(parts)))
 
@@ -1768,8 +1806,6 @@ def _join_or(items: Sequence[str]) -> str:
     return ", ".join(items[:-1]) + " or " + items[-1]
 
 
-# ── File claims ──────────────────────────────────────────────────────────
-
 _SHOWN_DEFINITIONS = 3
 
 
@@ -1781,7 +1817,8 @@ class FileClaimResolver:
     not spell). A sentence that denies the claim, puts it in the past or in a condition, offers
     other files, or speaks of another repository, a decision record's context or a history
     section is ``not_checked``, as is a path that is not exactly one file. Where the name is
-    defined elsewhere, the finding says where."""
+    defined elsewhere, the finding says where.
+    """
 
     def __init__(
         self,
@@ -1855,7 +1892,8 @@ class FileClaimResolver:
         """Why the doc or the section of the claim may describe what was, what is planned or an option: an
         ADR, whatever its status, or a section ``doc_history`` gives a history or proposal role (neither
         applies to an agent file or a doc a ``[[docs.rules]]`` entry covers, as for the other kinds), else
-        ``history_doc``'s directories and headings, which apply to every doc."""
+        ``history_doc``'s directories and headings, which apply to every doc.
+        """
         config = self.ctx.config
         facts = self.facts(doc) if doc not in config.agent_files and config.user_rule(doc) is None else None
         if facts is not None:
@@ -1868,7 +1906,8 @@ class FileClaimResolver:
     def _locate(self, doc: str, path: str) -> tuple[str | None, str]:
         """The one tracked file ``path`` names, read from the repository root, the doc's directory, a
         path root or the doc's skill, or as the end of a longer path, and the same for each path a
-        tracked directory symlink leads to; else None and why. Two files that fit are no file."""
+        tracked directory symlink leads to; else None and why. Two files that fit are no file.
+        """
         repo = self.ctx.repo
         config = self.ctx.config
         skill = config.skill_dir(doc)
@@ -1900,13 +1939,11 @@ class FileClaimResolver:
         return next(iter(files)), ""
 
 
-# ── Routes ───────────────────────────────────────────────────────────────
-
-
 class _RouteStage(NamedTuple):
     """One step of route matching: whether it applies to this mention, the
     rows it searches, the test a row must pass against one path variant, and
-    the status it gives with its detail (from the rows that fit)."""
+    the status it gives with its detail (from the rows that fit).
+    """
 
     applies: bool
     rows: Sequence[RouteRow]
@@ -1924,7 +1961,8 @@ def _route_hit(draft: Draft, rows: Sequence[RouteRow], status: str, detail: str 
 
 def _route_stages(draft: Draft, variants: Sequence[tuple[str, ...]], stages: Sequence[_RouteStage]) -> Draft | None:
     """The first stage, in order, with rows that fit one of the path's
-    variants, tried in order; None when no stage applies."""
+    variants, tried in order; None when no stage applies.
+    """
     for stage in stages:
         if not stage.applies:
             continue
@@ -1933,6 +1971,22 @@ def _route_stages(draft: Draft, variants: Sequence[tuple[str, ...]], stages: Seq
             if rows:
                 return _route_hit(draft, rows, stage.status, stage.detail(rows))
     return None
+
+
+def _no_detail(_rows: Sequence[RouteRow]) -> None:
+    return None
+
+
+def _start_of_route(_rows: Sequence[RouteRow]) -> str:
+    return "the start of a live route"
+
+
+def _fits_by_word(rows: Sequence[RouteRow]) -> str:
+    return f"only {' or '.join(sorted({r.path for r in rows}))} fits, by a word in a parameter"
+
+
+def _ends_by_word(rows: Sequence[RouteRow]) -> str:
+    return f"only {' or '.join(sorted({r.path for r in rows}))} ends that way, by a word in a parameter"
 
 
 def _served(rows: Sequence[RouteRow]) -> str:
@@ -1947,7 +2001,8 @@ def _ambiguous_tail(
 ) -> Draft:
     """A ``.../tail`` several routes or pages end with: it fails, naming the
     first few, because it cannot say which one the doc means. ``literal``: the routes end with it
-    in literal segments, which a catch-all or a page never outranks."""
+    in literal segments, which a catch-all or a page never outranks.
+    """
     draft.literal = literal
     draft.defined_in = tuple(dict.fromkeys(locations))
     shown = ", ".join(names[:_AMBIGUOUS_SHOWN])
@@ -1989,7 +2044,8 @@ _OUTSIDE_PREFIX_OVERTURNS = frozenset({"missing", "unmounted", "ambiguous"})
 @dataclass(frozen=True)
 class _Reach:
     """What of a route mention decides whether a scope could serve it. ``suffix_stage``: `match` would
-    try the mention as the end of a longer route. ``above``: it would try it as the start of one."""
+    try the mention as the end of a longer route. ``above``: it would try it as the start of one.
+    """
 
     tail: bool = False
     variants: tuple[tuple[str, ...], ...] = ()
@@ -2005,7 +2061,8 @@ def _is_under_prefix(mention: Sequence[str], prefix: Sequence[str], glob: bool, 
     on either side matches any segment, a catch-all in the prefix covers the rest, and a wildcard or
     catch-all in the mention leaves the rest open. A mention above the prefix is under it only with
     ``above`` (a route below the prefix could start with it). ``glob``: the mention ends in a word with
-    a wildcard glued to it, which may be the start of the prefix's segment."""
+    a wildcard glued to it, which may be the start of the prefix's segment.
+    """
     stem = mention[:-1] if above and mention[-1:] == ("",) else mention
     for index, wanted in enumerate(prefix):
         if wanted == CATCH_OPT:
@@ -2046,7 +2103,8 @@ class RouteResolver:
     ``GET`` and ``HEAD``, which no mode can list: a ``missing``, ``method_differs`` or ``weak_param``
     mention with such a method (or none) that one covers is ``not_checked``. A mount covers a path
     under its prefix, any path when its prefix is None, and every ``.../tail``. Any other method keeps
-    its failing status, since the mount answers 405 to it."""
+    its failing status, since the mount answers 405 to it.
+    """
 
     def __init__(
         self,
@@ -2077,7 +2135,8 @@ class RouteResolver:
 
     def _missing(self, draft: Draft, method: str | None, detail: str) -> Draft:
         """``missing``, unless the frontend pages could not be read and a page
-        might be what the doc names (only a mention without a method can be one)."""
+        might be what the doc names (only a mention without a method can be one).
+        """
         if method is None and not self.ctx.pages_available:
             return draft.set("not_checked", "frontend pages could not be read", checked=False)
         return draft.set("missing", detail)
@@ -2098,7 +2157,8 @@ class RouteResolver:
         A failing verdict that the routes and pages of git-visible untracked
         files would make pass is ``not_checked``: the work tree may serve the
         route, and CI's checkout lacks those files only until they are added.
-        One that still fails with them keeps its verdict."""
+        One that still fails with them keeps its verdict.
+        """
         draft = self._route(doc, mention, line, context, bare=bare, external_host=external_host)
         ctx = self.ctx
         if draft.status not in BROKEN_STATUSES or not (
@@ -2197,7 +2257,8 @@ class RouteResolver:
     def declared_root(mention: RouteMention, *, bare: bool, prefixes: Sequence[str]) -> str | None:
         """The root a mention declares an API root: one checked without the
         gate (a ``METHOD /path`` with an upper-case or canonical method, not
-        a ``.../tail`` and not a placeholder), else None."""
+        a ``.../tail`` and not a placeholder), else None.
+        """
         if bare or mention.gated or route_tail(mention.path) is not None or has_route_placeholder(mention.path):
             return None
         return route_root(mention_segments(mention.path), prefixes)
@@ -2230,7 +2291,8 @@ class RouteResolver:
         route, or be the longer route a mention is the end of. A StaticFiles mount (not ``hidden``)
         serves what a route ``<prefix>/{path:path}`` would. A scope whose prefix has the mention's own
         known root is no cover for the end of a route: a route under it would make that root a backend
-        root, and the suffix stage does not run for one."""
+        root, and the suffix stage does not run for one.
+        """
         prefixes = self.ctx.config.route_prefixes
         found = []
         for prefix, served in scopes:
@@ -2260,7 +2322,8 @@ class RouteResolver:
 
     def _variants(self, path: str) -> tuple[list[tuple[str, ...]], list[tuple[str, ...]]]:
         """``path`` as written and without a configured prefix it starts with,
-        then under the prefixes it lacks, as segments."""
+        then under the prefixes it lacks, as segments.
+        """
         prefixes = self.ctx.config.route_prefixes
         written = [mention_segments(variant) for variant in (path, *omitted_prefix_variants(path, prefixes))]
         added = [mention_segments(variant) for variant in added_prefix_variants(path, prefixes)]
@@ -2285,7 +2348,8 @@ class RouteResolver:
     def _defer_to_catch_all(self, draft: Draft, method: str | None, path: str) -> Draft:
         """A route that fits only with another method or a word in a parameter
         is no failure when a catch-all with the mention's method takes the
-        path: the server answers it, and the doc may mean that."""
+        path: the server answers it, and the doc may mean that.
+        """
         if draft.status not in ("method_differs", "weak_param"):
             return draft
         compatible = [row for row in self.catching(path) if methods_compatible(method, row.method)]
@@ -2300,7 +2364,8 @@ class RouteResolver:
         """The last stage, when no other route fits: a route that starts with a
         catch-all takes the path, so the server answers it, but no route proves
         what the doc says. With a compatible method it is ``not_checked``; with
-        another one the server answers 405, which is ``missing``."""
+        another one the server answers 405, which is ``missing``.
+        """
         ordered = self._catching(variants)
         if not ordered:
             return None
@@ -2336,7 +2401,7 @@ class RouteResolver:
         # so explicitly, also with a method (`GET /appointments/*`).
         wild = bool(segments) and segments[-1] == WILD
         exact_stages = (
-            _RouteStage(True, self.live_routes, fits, "ok", lambda rows: None),
+            _RouteStage(True, self.live_routes, fits, "ok", _no_detail),  # noqa: FBT003 -- a stage row, read by position
             _RouteStage(method is not None, self.live_routes, any_method, "method_differs", _served),
         )
         found = _route_stages(draft, written, exact_stages)
@@ -2358,9 +2423,7 @@ class RouteResolver:
         if found is not None:
             return found
         variants = [*written, *added]
-        starts = _RouteStage(
-            method is None or wild, self.live_routes, prefix, "prefix", lambda rows: "the start of a live route"
-        )
+        starts = _RouteStage(method is None or wild, self.live_routes, prefix, "prefix", _start_of_route)
         hidden = bool(self.gaps or self.mounts)
         found = _route_stages(
             draft,
@@ -2371,7 +2434,7 @@ class RouteResolver:
                     self.live_routes,
                     weak,
                     "weak_param",
-                    lambda rows: f"only {' or '.join(sorted({r.path for r in rows}))} fits, by a word in a parameter",
+                    _fits_by_word,
                 ),
                 # A hidden include may mount the unmounted router elsewhere, after which a mention that starts a
                 # live route is that start: the live routes decide first then.
@@ -2407,7 +2470,8 @@ class RouteResolver:
 
     def match_tail(self, draft: Draft, method: str | None, tail: str) -> Draft:
         """A ``.../tail`` mention: the stages of ``match`` that a tail can
-        meet, each fitting the end of a route instead of the whole of it."""
+        meet, each fitting the end of a route instead of the whole of it.
+        """
         ctx = self.ctx
         segments = mention_segments(tail)
 
@@ -2470,9 +2534,7 @@ class RouteResolver:
                     self.live_routes,
                     weak,
                     "weak_param",
-                    lambda rows: (
-                        f"only {' or '.join(sorted({r.path for r in rows}))} ends that way, by a word in a parameter"
-                    ),
+                    _ends_by_word,
                 ),
                 _RouteStage(True, ctx.unmounted, fits, "unmounted", _unmounted),
             ),
@@ -2490,9 +2552,6 @@ class RouteResolver:
         if found is not None:
             return found
         return self._missing(draft, method, f"no live route ends with {tail}")
-
-
-# ── Symbols ──────────────────────────────────────────────────────────────
 
 
 # What every class has without defining it, the same on 3.13 to 3.15: the members of `type` and `object`
@@ -2580,7 +2639,8 @@ class SymbolResolver:
 
     A name nothing in the repository defines or uses is no finding when its
     code span places it elsewhere (``_elsewhere``): a link to another site, or a
-    code block of the doc (or of the doc the span links to) that declares it."""
+    code block of the doc (or of the doc the span links to) that declares it.
+    """
 
     def __init__(
         self,
@@ -2645,7 +2705,8 @@ class SymbolResolver:
         """The git-visible untracked code files, when the mention resolves with their symbol rows and
         words added to the tracked ones (each check of `_symbol` applies, its qualifier rules too):
         those that define a part of the name or use its last part, else all of them. Empty when it
-        still fails."""
+        still fails.
+        """
         untracked = self.untracked_words()
         if not untracked and not self.ctx.untracked_symbols:
             return set()
@@ -2694,7 +2755,8 @@ class SymbolResolver:
 
     def agent_name(self, doc: str, text: str, line: int, context: str, lead: str = "", trail: str = "") -> Draft | None:
         """A span no symbol mention takes (``/deploy``, ``code-review``): a reference
-        only when it names a subagent, skill or command of the repository."""
+        only when it names a subagent, skill or command of the repository.
+        """
         if doc not in self.ctx.config.agent_files:
             return None
         if (name := slash_command(text)) is not None:
@@ -2725,7 +2787,10 @@ class SymbolResolver:
             other := self._shown_as_other(doc, linked, span.link, mention.name, mention.call)
         ):
             label, slug = other
-            why = f"the section it links to uses it only in code blocks labelled {label}, which the page links to ({slug})"
+            why = (
+                f"the section it links to uses it only in code blocks labelled {label}, which the page links to "
+                f"({slug})"
+            )
             return draft.set("not_checked", why, checked=False)
         return draft
 
@@ -2736,7 +2801,8 @@ class SymbolResolver:
         code: a code block of that section uses it, and each one that does opens with a comment that is
         only the name of a repository the page links to (``// zx`` beside ``[zx](https://github.com/google/zx)``),
         not one of this repository's remotes. A repository without a remote cannot tell another repository
-        from itself, and a label that is this repository's own name never counts (``_own_names``)."""
+        from itself, and a label that is this repository's own name never counts (``_own_names``).
+        """
         if not self.remotes():
             return None
         path, _, fragment = link.partition("#")
@@ -2773,7 +2839,8 @@ class SymbolResolver:
         name, the package name of each tracked ``package.json`` (its scope dropped), ``pyproject.toml``
         ``[project]`` and ``Cargo.toml`` ``[package]``, and each tracked ``go.mod``'s module path, both its
         last segment (before a ``/vN``) and, on a repository host, its ``repository_slug``. A renamed fork
-        keeps its upstream's name only in what it tracks."""
+        keeps its upstream's name only in what it tracks.
+        """
         names = {slug.rsplit("/", 1)[-1] for slug in self.remotes()}
         names.add(self.ctx.repo.repo_root.name)
         for rel in self.ctx.repo.tracked:
@@ -2792,7 +2859,8 @@ class SymbolResolver:
 
     def _repository_names(self, parts: Sequence[str]) -> bool:
         """Whether the repository defines the name or its head, in any language the index reads, or has a
-        module of the head's name: a doc's excerpt of that code does not excuse a misspelled member."""
+        module of the head's name: a doc's excerpt of that code does not excuse a misspelled member.
+        """
         head = parts[0]
         return head in self.ctx.by_name or parts[-1] in self.ctx.by_name or bool(self.modules().get((head,)))
 
@@ -2831,7 +2899,8 @@ class SymbolResolver:
         serves it, to the page without its extension or a directory's index; a site-root link
         (``/reference/configuration/#badgeconfig``) to the page the doc's docs site serves there (``doc_sites``),
         in or out of scope, else to the one scope doc whose path ends with it. A relative link that misses on
-        GitHub also reaches the page the site serves."""
+        GitHub also reaches the page the site serves.
+        """
         if not link or is_external_href(link):
             return []
         path = unquote(link.partition("#")[0].split("?", 1)[0])
@@ -2870,7 +2939,8 @@ class SymbolResolver:
     def _platform(self, mention: SymbolMention) -> bool:
         """A JavaScript global, or a member of a global or Node.js core module whose members the
         platform fixes (``URL.createObjectURL``, ``https.ServerOptions``); never a member of an open
-        namespace (``window.AppConfig``)."""
+        namespace (``window.AppConfig``).
+        """
         parts = mention.parts
         head = parts[0]
         if mention.jsx or not self._javascript or self._other_language_head(parts):
@@ -2895,7 +2965,8 @@ class SymbolResolver:
         nothing about which one the value is. Never for a CamelCase last part
         or a JSX tag: a nested class, an object property or any class's method
         of that name says nothing about ``oldorder.LineItem`` or
-        ``<oldicons.ArrowLeft />``."""
+        ``<oldicons.ArrowLeft />``.
+        """
         parts = mention.parts
         head = parts[0]
         if len(parts) < 2 or not head[:1].islower() or self.modules().get((head,)):
@@ -2918,7 +2989,8 @@ class SymbolResolver:
         when a definition has that container or module, or tracked code uses its last part, and
         otherwise ``unresolved``, never ``missing``. A crate, a trait from outside the repository,
         a derive or a macro may give any path a definition no file shows, and a path's head may be
-        another language's (``Widget::resizeTo``) or a crate named like a directory."""
+        another language's (``Widget::resizeTo``) or a crate named like a directory.
+        """
         draft = Draft(doc, line, "symbol", mention.text, context, target=mention.name, checked=False)
         parts = list(mention.parts)
         while len(parts) > 1 and parts[0] in RUST_PATH_ANCHORS:
@@ -2951,7 +3023,8 @@ class SymbolResolver:
         is a package path (``net/http``) and code uses the name qualified by its last element
         (``http.Client``); else None.
         A Go definition counts whatever else the head names (a Python module ``foo`` beside a Go
-        ``package foo``); the use of the last name does not when the head is a Python or TypeScript name."""
+        ``package foo``); the use of the last name does not when the head is a Python or TypeScript name.
+        """
         rows = [row for row in self.ctx.by_name.get(parts[-1], ()) if self._in_go_package(row, parts[:-1])]
         if rows:
             ordered = sorted(rows, key=lambda r: (r.file, r.line))
@@ -2980,7 +3053,8 @@ class SymbolResolver:
     def _in_go_package(self, row: SymbolRow, qualifier: Sequence[str]) -> bool:
         """``pkg.Name``, ``pkg.Type.Member`` or ``Type.Member``, with ``pkg`` the package clause
         or the directory of the Go file that defines the name, or a directory path that ends with
-        its directory (``internal/server.NewServer``)."""
+        its directory (``internal/server.NewServer``).
+        """
         if row.language != "go":
             return False
         packages = self.ctx.native.go_file_packages.get(row.file, frozenset())
@@ -3091,7 +3165,8 @@ class _Tasks:
     """The mise tasks some directories' files define. ``maybe``: names a file
     task may answer to; ``env_only``: names only an environment config the
     command does not select defines; ``unreadable`` and ``opaque``: why the
-    set may be incomplete."""
+    set may be incomplete.
+    """
 
     names: dict[str, str] = field(default_factory=dict)
     maybe: dict[str, str] = field(default_factory=dict)
@@ -3117,7 +3192,8 @@ class _Tasks:
 class _Monorepo:
     """A root mise config with ``monorepo_root``: ``config_roots`` are its
     patterns, None when mise finds the roots itself (every directory with mise
-    files); ``aliases`` its ``[monorepo.path_aliases]``."""
+    files); ``aliases`` its ``[monorepo.path_aliases]``.
+    """
 
     config_roots: tuple[str, ...] | None
     aliases: Mapping[str, str]
@@ -3126,7 +3202,8 @@ class _Monorepo:
 @dataclass(frozen=True)
 class _Lookup:
     """One way mise may read a task name: ``task`` in ``tasks``; ``missing``
-    says where it was looked for."""
+    says where it was looked for.
+    """
 
     tasks: _Tasks
     task: str
@@ -3153,7 +3230,8 @@ class _Selection(NamedTuple):
     """What a command does run from one directory: ``ok`` (for a bun run,
     ``detail`` is the package.json defining the script; for cargo and go, it
     says what defines the name and ``target`` is that file), ``fail``
-    (``detail`` says why) or ``unknown`` (``detail`` says why not)."""
+    (``detail`` says why) or ``unknown`` (``detail`` says why not).
+    """
 
     state: Literal["ok", "fail", "unknown"]
     detail: str
@@ -3198,7 +3276,8 @@ def _workspace_glob_matches(glob: str, relative: str) -> bool:
 def _filter_matches(pattern: str, member: _Member, cwd: str) -> bool:
     """Whether bun's ``--filter pattern`` selects ``member`` when run from ``cwd``:
     a path form (``./dir``, ``./dir/*``, relative to ``cwd``) takes any workspace
-    package, a name form only those with a name."""
+    package, a name form only those with a name.
+    """
     if pattern.startswith("./"):
         rest = pattern[2:].rstrip("/")
         target = posixpath.normpath(posixpath.join(cwd, rest.removesuffix("/*")))
@@ -3284,7 +3363,8 @@ class CommandResolver:
     def command(self, doc: str, mention: CommandMention, line: int, context: str) -> Draft | None:
         """The verdict on one mention. One of a span that reads as English (``prose_span``) is no
         reference where the repository has no file of its runner; where it has one, the report drops
-        the span once its first word is ``unresolved`` (``drop_english``)."""
+        the span once its first word is ``unresolved`` (``drop_english``).
+        """
         if mention.prose_span is not None:
             if not (self._just_repo().justfiles if mention.runner == "just" else self._task_repo().taskfiles):
                 return None
@@ -3327,7 +3407,8 @@ class CommandResolver:
     def definitions(self, doc: str, mention: CommandMention) -> tuple[dict[str, str], str | None]:
         """Every name the mention's runner defines in a readable tracked file
         (name → file), and the file a new one would go in: the nearest
-        definition file to where the doc runs the command."""
+        definition file to where the doc runs the command.
+        """
         ctx = self.ctx
         near = self._named_dirs(doc, mention.directory) if mention.directory is not None else self._near(doc)
         names: dict[str, str] = {}
@@ -3389,7 +3470,8 @@ class CommandResolver:
 
     def _named_dirs(self, doc: str, directory: str) -> list[str]:
         """Where a named directory may be: under the repository root, or under
-        the doc's directory when the doc's commands run from there."""
+        the doc's directory when the doc's commands run from there.
+        """
         out = [directory]
         base = posixpath.dirname(doc)
         if base:
@@ -3457,7 +3539,8 @@ class CommandResolver:
     def _bun_built_in(self, draft: Draft, mention: CommandMention) -> Draft:
         """``bun lint`` and ``bun compile``: the script when there is one, else the built-in Bun 1.5 added,
         which only a declared Bun of 1.5 or later runs. Before 1.5 ``--no-script`` is an ignored flag, so
-        the forced form reads as the bare one there."""
+        the forced form reads as the bare one there.
+        """
         draft = self._package_command(draft, mention)
         if draft.status in ("ok", "skipped"):
             return draft
@@ -3478,7 +3561,8 @@ class CommandResolver:
 
     def _declared_bun(self, doc: str, mention: CommandMention) -> tuple[str, str]:
         """``new``, ``old`` or ``unknown`` for the Bun the repository declares where the command runs, and the
-        sentence that says why: a file's declaration, or what leaves the Bun open."""
+        sentence that says why: a file's declaration, or what leaves the Bun open.
+        """
         directories: dict[str, None] = {}
         for start in self._working_directories(doc, mention):
             for directory in (start, *_parents(start), ""):
@@ -3508,7 +3592,8 @@ class CommandResolver:
 
     def _manifests(self, directories: Sequence[str], runner: str) -> list[str]:
         """The package.json directories a command run in ``directories`` reads:
-        theirs, or for ``node --run`` the nearest one at or above each."""
+        theirs, or for ``node --run`` the nearest one at or above each.
+        """
         dirs = self.ctx.manifest_dirs
         if runner != "node":
             return [d for d in directories if d in dirs]
@@ -3521,7 +3606,8 @@ class CommandResolver:
     def _default_script(self, mention: CommandMention, dirs: Sequence[str]) -> str | None:
         """Why the run may pass without the script: npm supplies ``start``
         beside a ``server.js`` and ``install`` beside a ``*.gyp`` file, and a
-        tracked ``.npmrc`` may set ``if-present``."""
+        tracked ``.npmrc`` may set ``if-present``.
+        """
         for directory in dirs:
             names = self.ctx.files_by_dir.get(directory, ())
             if mention.name == "start" and "server.js" in names:
@@ -3547,7 +3633,8 @@ class CommandResolver:
         doc's directory and the frontend root. Directories the repository does
         not have are dropped. A runner's definition files elsewhere are the
         places it may *also* be defined, which the caller reports as
-        ``not_checked``."""
+        ``not_checked``.
+        """
         if mention.directory is not None:
             candidates = self._named_dirs(doc, mention.directory)
         else:
@@ -3595,7 +3682,8 @@ class CommandResolver:
     def _file_sites(self, name: str, extensions: Sequence[str], entries: Sequence[str]) -> dict[str, str]:
         """Directory → the path of a file ``name`` may run as there: the name
         itself, the name with one of ``extensions``, or a directory of that name
-        holding one of ``entries``."""
+        holding one of ``entries``.
+        """
         repo = self.ctx.repo
         sites: dict[str, str] = {}
         for leaf in (name, *(name + e for e in extensions)):
@@ -3634,7 +3722,8 @@ class CommandResolver:
         directory the command may run from (the filter's ``./dir`` forms depend
         on it). ``ok`` where a near directory runs it, ``not_checked`` where
         only another directory does or one cannot be settled, ``missing`` when
-        every near directory fails."""
+        every near directory fails.
+        """
         places = self._working_directories(draft.doc, mention)
         if mention.directory is not None and not places:
             return draft.set("skipped", f"no directory {mention.directory} in the repository", checked=False)
@@ -3658,7 +3747,8 @@ class CommandResolver:
     def _selection(self, cwd: str, mention: CommandMention) -> _Selection:
         """What ``mention`` selects when run from ``cwd``: ``ok`` (``detail``
         is the package.json defining the script), ``fail`` (``detail`` says why)
-        or ``unknown``."""
+        or ``unknown``.
+        """
         found = self._root(cwd)
         if found is None:
             detail = (
@@ -3677,7 +3767,10 @@ class CommandResolver:
                 )
             scripted = [m for m in named if m.scripts]
             if (lacking := next((m for m in scripted if name not in m.scripts), None)) is not None:
-                missing = f"{lacking.manifest} defines no script {name!r}; bun run --workspaces fails on the first package without it"
+                missing = (
+                    f"{lacking.manifest} defines no script {name!r}; bun run --workspaces fails on the first "
+                    "package without it"
+                )
                 return _Selection("fail", missing)
             if not scripted:
                 return _Selection("unknown", f"no workspace package of {found.root or 'the root'} has scripts")
@@ -3698,7 +3791,8 @@ class CommandResolver:
     def _root(self, cwd: str) -> _Root | _Selection | None:
         """The workspace root bun finds from ``cwd`` (the nearest package.json
         at or above it that declares workspaces) with its members, why they
-        cannot be told, or None when no root exists."""
+        cannot be told, or None when no root exists.
+        """
         if cwd not in self._roots:
             self._roots[cwd] = self._find_root(cwd)
         return self._roots[cwd]
@@ -3785,7 +3879,7 @@ class CommandResolver:
                     "not_checked", f"{rel} {targets.opaque}, so its targets are not all known", checked=False
                 )
             if mention.overrides and targets.variables:
-                detail = f"the command sets {sorted(mention.overrides)[0]}, and {rel} names targets with variables"
+                detail = f"the command sets {min(mention.overrides)}, and {rel} names targets with variables"
                 return draft.set("not_checked", detail, checked=False)
         if not candidates:
             return draft.set("not_checked", "no makefile where the doc runs it", checked=False)
@@ -3798,7 +3892,8 @@ class CommandResolver:
     def _buildable(self, directory: str, name: str) -> str | None:
         """Why make may succeed on a target no rule names: a file of that name
         exists (in any letter case, as a case-insensitive file system finds it),
-        or a built-in rule may make it from a file beside it."""
+        or a built-in rule may make it from a file beside it.
+        """
         path = posixpath.normpath(posixpath.join(directory, name))
         if path.startswith(("..", "/")):
             return f"{name} names a path outside the repository, which may exist where the command runs"
@@ -3822,11 +3917,10 @@ class CommandResolver:
             self._folded = {path.lower(): path for path in sorted({*repo.files, *repo.dirs})}
         return self._folded
 
-    # mise ------------------------------------------------------------------
-
     def _owner_tasks(self, owner: str, envs: frozenset[str]) -> _Tasks:
         """The tasks one directory's own config files, file tasks and includes
-        define, with ``envs`` the environments the command selects."""
+        define, with ``envs`` the environments the command selects.
+        """
         key = (owner, envs)
         if key in self._tasks:
             return self._tasks[key]
@@ -3882,7 +3976,8 @@ class CommandResolver:
 
     def _include(self, tasks: _Tasks, owner: str, config: str, entry: str) -> None:
         """A local ``[task_config] includes`` entry, taken from the config
-        root and from the config file's own directory alike."""
+        root and from the config file's own directory alike.
+        """
         if "[" in entry:
             tasks.opaque.append(f"{config} includes {entry!r}, a pattern the docs check does not expand")
             return
@@ -3892,7 +3987,8 @@ class CommandResolver:
             return
         if any(has_glob(expanded) and len(expanded) > MAX_GLOB_LENGTH for expanded in expansions):
             tasks.opaque.append(
-                f"{config} includes a glob longer than {MAX_GLOB_LENGTH} characters, which the docs check does not expand"
+                f"{config} includes a glob longer than {MAX_GLOB_LENGTH} characters, which the docs check "
+                "does not expand"
             )
             return
         patterns = {
@@ -3916,7 +4012,8 @@ class CommandResolver:
 
     def _visible(self, directory: str, envs: frozenset[str]) -> _Tasks:
         """Every task mise sees from ``directory`` without a monorepo root:
-        those of each directory from the root down to it."""
+        those of each directory from the root down to it.
+        """
         tasks = _Tasks()
         for owner in _chain(directory):
             tasks.merge(self._owner_tasks(owner, envs))
@@ -3956,7 +4053,8 @@ class CommandResolver:
     def _nearest(self, directory: str, monorepo: _Monorepo) -> str:
         """The project ``directory`` is in: the nearest directory at or above
         it with a mise config file, or with file tasks when ``config_roots``
-        lists it."""
+        lists it.
+        """
         for owner in reversed(_chain(directory)):
             if self.ctx.mise_configs.get(owner):
                 return owner
@@ -3976,7 +4074,8 @@ class CommandResolver:
         config root, or a directory the command runs in or under; ``p:t``
         is also ``//p:t`` (after path aliases, when ``p`` has no ``/``) from
         the root project or a directory above config root ``p`` (an alias may
-        name a nested one), or from inside ``p``."""
+        name a nested one), or from inside ``p``.
+        """
         if name.startswith("//"):
             if monorepo is None:
                 return _NEEDS_MONOREPO.format(form="//path:task")
@@ -4068,8 +4167,6 @@ class CommandResolver:
     def _has_mise(self, owner: str) -> bool:
         return bool(self.ctx.mise_configs.get(owner) or self.ctx.mise_task_files.get(owner))
 
-    # cargo and go -----------------------------------------------------------
-
     def _settle(
         self,
         draft: Draft,
@@ -4085,7 +4182,8 @@ class CommandResolver:
         the doc may mean runs it; ``not_checked`` when only another project
         directory (``projects``) does, with ``fix`` saying how to select it, or
         when a directory cannot be settled; ``missing`` only when every
-        directory with a project fails."""
+        directory with a project fails.
+        """
         places = self._working_directories(draft.doc, mention)
         if mention.directory is not None and not places:
             return draft.set("skipped", f"no directory {mention.directory} in the repository", checked=False)
@@ -4110,7 +4208,8 @@ class CommandResolver:
 
     def _looked_where_meant(self, draft: Draft, mention: CommandMention, tried: Mapping[str, list[str]]) -> list[str]:
         """The paths the tool would have found the name at, run from a directory the doc may mean; git is
-        asked whether it ignores them. Another project directory's paths are not where the doc runs it."""
+        asked whether it ignores them. Another project directory's paths are not where the doc runs it.
+        """
         places = self._working_directories(draft.doc, mention)
         return list(dict.fromkeys(path for cwd in places for path in tried.get(cwd, ())))
 
@@ -4163,7 +4262,8 @@ class CommandResolver:
         when no package of the repository defines the name, so cargo's
         not-found error is certain wherever it runs; ``aliases`` are those
         being expanded, and ``tried`` takes the paths where cargo would have
-        found the missing target or package."""
+        found the missing target or package.
+        """
         if (unseen := project.unseen(cwd)) is not None:
             return _Selection("unknown", f"cargo runs in {cwd}, and {unseen}")
         if mention.kind == "subcommand":
@@ -4175,7 +4275,10 @@ class CommandResolver:
                 return None if packages is None else _Selection("unknown", packages)
             for package in packages:
                 if name in (package.sure_bins if kind == "bin" else package.sure_examples):
-                    detail = f"{'an' if kind == 'example' else 'a'} {kind} target of package {package.name} ({package.manifest})"
+                    detail = (
+                        f"{'an' if kind == 'example' else 'a'} {kind} target of package {package.name} "
+                        f"({package.manifest})"
+                    )
                     return _Selection("ok", detail, package.manifest)
             tried.extend(path for package in packages for path in project.target_paths(package, kind, name))
             searched = ", ".join(package.name for package in packages) or "none"
@@ -4200,7 +4303,8 @@ class CommandResolver:
         self, project: CargoProject, mention: CommandMention, cwd: str, aliases: tuple[str, ...], tried: list[str]
     ) -> _Selection | None:
         """``cargo X``: a repository alias (recursively expanded and its expansion
-        checked), else a built-in alias, else a ``cargo-X`` on PATH."""
+        checked), else a built-in alias, else a ``cargo-X`` on PATH.
+        """
         name = mention.name
         if name in aliases:
             return _Selection("unknown", f"the alias {name!r} expands into itself, which cargo rejects")
@@ -4231,13 +4335,14 @@ class CommandResolver:
     def _just_repo(self) -> JustProject:
         if self._just_project is None:
             repo = self.ctx.repo
-            on_disk = functools.cache(lambda directory: repo.named_in(directory, JUSTFILE_LOWER_NAMES))
+            on_disk = functools.cache(functools.partial(repo.named_in, names=JUSTFILE_LOWER_NAMES))
             self._just_project = JustProject(repo.files, repo.tracked, repo.dirs, self.just, on_disk)
         return self._just_project
 
     def _hidden_dir(self, directory: str) -> str | None:
         """The directory at or above ``directory`` whose content the repository does not show: a
-        nested repository git lists as one entry, or a submodule with no file checked out."""
+        nested repository git lists as one entry, or a submodule with no file checked out.
+        """
         if self._hidden is None:
             repo = self.ctx.repo
             parents = {posixpath.dirname(path) for path in (*repo.files, *repo.dirs)}
@@ -4246,7 +4351,8 @@ class CommandResolver:
 
     def _hidden_places(self, draft: Draft, mention: CommandMention, tool: str) -> Draft | None:
         """``skipped`` when every directory a named directory may be is one the repository does not
-        show: the tool reads that repository's files, as make does."""
+        show: the tool reads that repository's files, as make does.
+        """
         places = self._working_directories(draft.doc, mention)
         if mention.directory is None or not places:
             return None
@@ -4267,7 +4373,8 @@ class CommandResolver:
     def _just(self, draft: Draft, mention: CommandMention) -> Draft | None:
         """``just`` with the recipe words before this one (``mention.args``), as just's invocation
         parser reads them from each directory the command may run from. A word that is an argument of
-        an earlier recipe, or comes after one just stops at, is no reference."""
+        an earlier recipe, or comes after one just stops at, is no reference.
+        """
         project = self._just_repo()
         if not project.justfiles:
             return draft.set("not_checked", "the repository has no justfile", checked=False)
@@ -4323,7 +4430,8 @@ class CommandResolver:
     @staticmethod
     def _searches_outside(places: Iterable[str], find: Callable[[str], str | None], tool: str) -> str | None:
         """Why a name may run after all: from a directory with no definition file at or above it in
-        the repository, the tool searches the directories above the repository."""
+        the repository, the tool searches the directories above the repository.
+        """
         for cwd in places:
             try:
                 if find(cwd) is None:
@@ -4335,13 +4443,14 @@ class CommandResolver:
     def _task_repo(self) -> TaskProject:
         if self._task_project is None:
             repo = self.ctx.repo
-            on_disk = functools.cache(lambda directory: repo.named_in(directory, TASK_LOWER_NAMES))
+            on_disk = functools.cache(functools.partial(repo.named_in, names=TASK_LOWER_NAMES))
             self._task_project = TaskProject(repo.files, repo.tracked, repo.dirs, self.task, on_disk)
         return self._task_project
 
     def _taskfile(self, draft: Draft, mention: CommandMention) -> Draft:
         """``task NAME`` as Task looks it up from each directory the command may run from: an exact
-        name, an alias, then a wildcard, across the Taskfile's includes."""
+        name, an alias, then a wildcard, across the Taskfile's includes.
+        """
         project = self._task_repo()
         if not project.taskfiles:
             return draft.set("not_checked", "the repository has no Taskfile", checked=False)
@@ -4386,7 +4495,8 @@ class CommandResolver:
         """A go package path, under the rules of a path the doc names: ``skipped``
         when its first directory is in none of the directories it may run
         from, and, run by a bare name with no directory named, ``not_checked``
-        when missing, since the doc may create it."""
+        when missing, since the doc may create it.
+        """
         project = self._go_repo()
         if not project.mods and not project.works:
             return draft.set("not_checked", "the repository has no go.mod", checked=False)
@@ -4426,7 +4536,8 @@ class CommandResolver:
     ) -> _Selection | None:
         """What go does with a package path or tool run from ``cwd``. ``fail``
         only when the path is missing and nothing in the repository ends with
-        it, so go's not-found error is certain wherever it runs."""
+        it, so go's not-found error is certain wherever it runs.
+        """
         if (unseen := self.ctx.repo.uninitialized_submodule_of(cwd)) is not None and cwd:
             return _Selection("unknown", f"go runs in {cwd}, and the submodule {unseen} is not checked out")
         context = project.context(cwd)
@@ -4490,8 +4601,9 @@ _TASK_UNPROVEN = "the Taskfile reader is not proven to match task in every case"
 
 def _unfound(draft: Draft, why: str) -> Draft:
     """A cargo, go, just or task name the repository's files do not define is never ``missing``: the
-    tool may find what the files do not show, or read them otherwise, which ``why`` names. It is ``unresolved``, or ``local_only``
-    once git says it ignores a path the tool would find it at (``draft.pending``)."""
+    tool may find what the files do not show, or read them otherwise, which ``why`` names. It is ``unresolved``, or
+    ``local_only`` once git says it ignores a path the tool would find it at (``draft.pending``).
+    """
     if draft.status != "missing":
         return draft
     return draft.set("unresolved", f"{draft.detail}; not proof it is gone: {why}", checked=False)

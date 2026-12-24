@@ -2,7 +2,8 @@
 indexed and import roots follow ``__init__.py`` chains. A docs-only
 ``Class.attr`` is ``ok`` when the index defines it and ``unresolved``
 otherwise, never ``missing``; with ``[backend]`` the classes under its root
-still prove a miss."""
+still prove a miss.
+"""
 
 from __future__ import annotations
 
@@ -78,9 +79,6 @@ def index_over(repo: Path, layout: symbol_resolve.SymbolLayout | None = None) ->
 
 def modules_of(index: symbol_resolve.SymbolIndex) -> dict[str, str]:
     return {source.rel: entry.module for source, entry in index._python_files([])}
-
-
-# ── Docs-only: defined or unresolved, never missing ──────────────────────
 
 
 def test_a_docs_only_config_finds_what_a_package_defines_and_leaves_the_rest_unresolved(tmp_path: Path) -> None:
@@ -175,9 +173,6 @@ def test_a_backend_root_makes_every_class_under_it_a_head_and_none_without_one()
     assert class_heads(rows, None) == frozenset()
 
 
-# ── Import roots and module names ────────────────────────────────────────
-
-
 def test_the_src_layout_names_modules_from_the_package(tmp_path: Path) -> None:
     repo = make_checkout(
         tmp_path / "repo", {**PACKAGE, "src/plainpkg/sub/__init__.py": "", "src/plainpkg/sub/leaf.py": ""}
@@ -241,7 +236,8 @@ def test_adding_an_init_file_renames_the_modules_below_it(tmp_path: Path) -> Non
 
 def test_a_module_name_follows_the_listing_and_is_forgotten_with_its_file(tmp_path: Path) -> None:
     """Module names are kept by path and import root: one call after another, an ``__init__.py``
-    git stops listing renames the module back, and a deleted file's name is not kept."""
+    git stops listing renames the module back, and a deleted file's name is not kept.
+    """
     repo = make_checkout(tmp_path / "repo", {"lib/__init__.py": "", "lib/mod.py": "", "lib/gone.py": ""})
     index = index_over(repo)
     assert modules_of(index) == {"lib/__init__.py": "lib", "lib/mod.py": "lib.mod", "lib/gone.py": "lib.gone"}
@@ -250,9 +246,6 @@ def test_a_module_name_follows_the_listing_and_is_forgotten_with_its_file(tmp_pa
     write(repo / ".gitignore", "lib/__init__.py\n")
     assert modules_of(index) == {"lib/mod.py": "mod"}
     assert {Path(path).name for path, _, _ in index._modules.values()} == {"mod.py"}
-
-
-# ── symbol_resolve without [backend] ─────────────────────────────────────
 
 
 def test_the_backend_side_answers_without_a_backend_table(tmp_path: Path) -> None:
@@ -293,16 +286,11 @@ def test_primary_prefixes_rank_first_without_a_backend() -> None:
     assert (scored("pkg/mod.py"), scored("scripts/tool.py")) == (0.5, 0.4)
 
 
-# ── verify ───────────────────────────────────────────────────────────────
-
-
 def test_the_python_index_check_runs_with_a_docs_only_config(tmp_path: Path) -> None:
     runtime = runtime_for(make_checkout(tmp_path / "repo", PACKAGE))
     outcome = next(o for o in verify.verify(runtime, [c for c in verify.CHECKS if c.name == "python-index"]))
     assert (outcome.status, outcome.detail) == ("pass", "2 module-level definitions")
 
-
-# ── One parse per file ───────────────────────────────────────────────────
 
 PARSE_ONCE_FILES = {
     **PACKAGE,
@@ -325,7 +313,7 @@ def test_the_index_and_the_docs_check_parse_each_file_once(tmp_path: Path, monke
 
     monkeypatch.setattr(ast, "parse", counting)
     runtime_for(repo).get_doc_report()
-    assert {rel: n for rel, n in parses.items() if rel.endswith(".py")} == {rel: 1 for rel in PARSE_ONCE_FILES}
+    assert {rel: n for rel, n in parses.items() if rel.endswith(".py")} == dict.fromkeys(PARSE_ONCE_FILES, 1)
 
 
 @pytest.mark.usefixtures("ctime_follows_mtime")
@@ -343,9 +331,6 @@ def test_the_words_the_index_hands_over_are_the_ones_the_docs_check_would_read(t
     )
 
 
-# ── The other readers of the index ───────────────────────────────────────
-
-
 def test_a_docs_only_doc_refs_symbol_query_finds_the_definition(tmp_path: Path) -> None:
     repo = make_checkout(tmp_path / "repo", PACKAGE, doc="`Config.PRESENT`.")
     report = runtime_for(repo).get_doc_report().report
@@ -360,8 +345,6 @@ def test_a_docs_only_summary_counts_the_python_symbols(tmp_path: Path) -> None:
     assert not failed
     assert "### Python symbols\n\n| Metric | Value |\n| --- | --- |\n| Python symbols | 4 (" in text
 
-
-# ── Heads under the backend root ─────────────────────────────────────────
 
 BACKEND_CONFIG = """\
 [backend]
@@ -430,8 +413,6 @@ def test_a_package_class_outside_the_backend_root_never_turns_unresolved_into_mi
         "Settings.__name__": "unresolved",
     }
 
-
-# ── Classes whose attributes the index cannot list ───────────────────────
 
 ADVERSARIAL_SHAPES = """\
 import collections
@@ -658,8 +639,6 @@ def test_a_file_that_does_not_parse_is_read_once_until_it_changes(
     assert builds.count("tools/broken.py") == 1
 
 
-# ── Attributes set out of the index's sight ─────────────────────────────
-
 OUT_OF_SIGHT = """\
 class Factory:
     @classmethod
@@ -783,15 +762,19 @@ def test_no_attribute_set_through_a_variable_a_rebinding_or_a_dynamic_write_is_m
         ("Box.anything", 'def load(box, data):\n    getattr(box, "__dict__").update(data)\n'),
         (
             "Box.anything",
-            "import operator\n\n\ndef load(box, data):\n"
-            "    for k, v in data.items():\n        operator.setitem(box.__dict__, k, v)\n",
+            (
+                "import operator\n\n\ndef load(box, data):\n"
+                "    for k, v in data.items():\n        operator.setitem(box.__dict__, k, v)\n"
+            ),
         ),
         ("Box.anything", 'def load(box, data):\n    for k, v in data.items():\n        exec(f"box.{k} = v")\n'),
         ("Box.anything", "def load(box, data):\n    box.__dict__ |= data\n"),
         (
             "Options.log_level",
-            "import argparse\n\n\ndef parse(argv):\n    parser = argparse.ArgumentParser()\n"
-            '    parser.add_argument("--log-level")\n    return parser.parse_args(argv, namespace=Options())\n',
+            (
+                "import argparse\n\n\ndef parse(argv):\n    parser = argparse.ArgumentParser()\n"
+                '    parser.add_argument("--log-level")\n    return parser.parse_args(argv, namespace=Options())\n'
+            ),
         ),
         ("Box.made", "def create():\n    obj = Box()\n    obj.made = 1\n"),
         ("Box.in_new", "def make(cls):\n    inst = object.__new__(cls)\n    inst.in_new = 1\n"),
@@ -802,7 +785,7 @@ def test_no_attribute_set_through_a_variable_a_rebinding_or_a_dynamic_write_is_m
     ],
 )
 def test_no_class_attr_shape_is_missing_without_a_backend(tmp_path: Path, mention: str, source: str) -> None:
-    owner = mention.split(".")[0]
+    owner = mention.split(".", maxsplit=1)[0]
     files = {**PACKAGE_WITHOUT_CONFIG, "src/plainpkg/head.py": f"class {owner}:\n    PRESENT = 1\n\n\n{source}"}
     repo = make_checkout(tmp_path / "repo", files, doc=f"`{mention}`")
     assert cli.main(["doc-check", "--repo-root", str(repo)]) == 0

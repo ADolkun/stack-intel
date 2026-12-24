@@ -67,7 +67,8 @@ def _pyc_header(source: bytes) -> bytes:
 
 def _with_filename(code: CodeType, filename: str) -> CodeType:
     """A pyc keeps the path it was compiled from, which is stale once the
-    package moved; the code of a nested function or class has its own."""
+    package moved; the code of a nested function or class has its own.
+    """
     if code.co_filename == filename:
         return code
     consts = tuple(_with_filename(c, filename) if isinstance(c, CodeType) else c for c in code.co_consts)
@@ -76,7 +77,8 @@ def _with_filename(code: CodeType, filename: str) -> CodeType:
 
 def load_cached_code(pyc: str, source: bytes, filename: str) -> CodeType | None:
     """The code in the checked hash-based ``pyc`` when its header says it was
-    compiled from exactly ``source`` by this interpreter, else None."""
+    compiled from exactly ``source`` by this interpreter, else None.
+    """
     try:
         with open(pyc, "rb") as f:
             raw = f.read()
@@ -92,7 +94,8 @@ def store_cached_code(pyc: str, source_path: str, source: bytes, code: CodeType)
     """Writes ``pyc`` atomically, so a process importing at the same time reads
     the old file or the whole new one, with the source's permissions as the
     default loader gives them. Failing to write only costs the next import a
-    compile."""
+    compile.
+    """
     if sys.dont_write_bytecode:
         return
     temp = f"{pyc}.{os.getpid()}.{time.time_ns()}"
@@ -138,7 +141,8 @@ class _RecordingLoader(importlib.machinery.SourceFileLoader):
         leaves nothing loaded (the import system drops the module), so it
         leaves no record. A reload that fails while running leaves the module
         half old, half new, which no digest describes, so it is recorded as
-        changed; one that fails to compile leaves the old code and its record."""
+        changed; one that fails to compile leaves the old code and its record.
+        """
         path = Path(self.get_filename(module.__name__)).resolve()
         reloading = path in IMPORTED
         self._compiled_digest = None
@@ -156,7 +160,8 @@ class _RecordingLoader(importlib.machinery.SourceFileLoader):
 
 class _RecordingFinder:
     """Gives this package's submodules the recording loader; every other
-    import is left to the finders after it."""
+    import is left to the finders after it.
+    """
 
     @classmethod
     def find_spec(
@@ -181,7 +186,8 @@ def record_running_source(file: str, code: CodeType) -> None:
     digest when ``code``, its running module code, equals the code compiled
     from the file on disk now: equal code objects run the same, so the disk
     bytes stand for the ones loaded. Unequal code, or a file that no longer
-    reads or compiles, means it changed after it was read."""
+    reads or compiles, means it changed after it was read.
+    """
     path = Path(file).resolve()
     try:
         data = path.read_bytes()
@@ -193,7 +199,8 @@ def record_running_source(file: str, code: CodeType) -> None:
 
 def install(init_file: str, init_code: CodeType) -> None:
     """Placed just before the path finder, so earlier hooks (a test runner's
-    import rewriting) keep their modules, and only once per process."""
+    import rewriting) keep their modules, and only once per process.
+    """
     record_running_source(__file__, _OWN_CODE)
     record_running_source(init_file, init_code)
     if any(finder is _RecordingFinder for finder in sys.meta_path):

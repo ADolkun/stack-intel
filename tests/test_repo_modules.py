@@ -219,7 +219,8 @@ def test_python_words_include_racy_files(tmp_path: Path) -> None:
     found = {entry.source.rel: entry for entry in index.python_words([])}
     assert found[f"{BILLING}/consts.py"].module == "billing.consts"
     words = found[f"{BILLING}/consts.py"].words
-    assert words is not None and "PREFIX" in words.words
+    assert words is not None
+    assert "PREFIX" in words.words
     assert found["loose-script.py"].module is None
 
 
@@ -283,7 +284,8 @@ def test_change_through_a_namespace_package_name_is_seen(tmp_path: Path, patch: 
     modules = _modules(root)
     assert modules.source("billing.consts") is not None
     found = _string(modules, "billing.consts", "PREFIX")
-    assert isinstance(found, Unknown) and found.reason == reason
+    assert isinstance(found, Unknown)
+    assert found.reason == reason
 
 
 @pytest.mark.parametrize("broken", ["def broken(:\n", "PREFIX = 1\0"], ids=["syntax", "null_byte"])
@@ -392,7 +394,8 @@ def test_module_looked_up_by_a_computed_name(tmp_path: Path, patch: str, reason:
     if reason is None:
         assert found == "/billing"
     else:
-        assert isinstance(found, Unknown) and found.reason == reason
+        assert isinstance(found, Unknown)
+        assert found.reason == reason
 
 
 @pytest.mark.parametrize(
@@ -430,7 +433,8 @@ def test_answers_do_not_depend_on_query_order(tmp_path: Path) -> None:
     modules = _modules(root)
     backward = [_string(modules, "api.routes", e) for e in reversed(exprs)]
     assert forward == list(reversed(backward))
-    assert forward[0] == "/billing" and isinstance(forward[1], Unknown)
+    assert forward[0] == "/billing"
+    assert isinstance(forward[1], Unknown)
 
 
 @pytest.mark.scaling
@@ -495,7 +499,8 @@ def test_spellers_match_a_scan_of_every_file_before_and_after_the_word_index_is_
             modules = _modules(root)
         finally:
             (root / "gen/big0_locked.py").chmod(0o644)
-        assert modules._loose and any(s is None for _, s in modules._opaque)
+        assert modules._loose
+        assert any(s is None for _, s in modules._opaque)
         assert modules._opaque[-1][1] is not None, "the unreadable file sorts between oversized ones"
         for _ in range(30):
             words = frozenset(rng.sample([*vocabulary, "absent"], rng.randint(1, 3)))
