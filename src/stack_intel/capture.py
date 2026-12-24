@@ -475,8 +475,7 @@ def _route_table(
         methods = ["WS"] if row["kind"] == "WebSocketRoute" else row["methods"]
         if not methods:
             mounts.append({"path": row["path"], "app": f"{row['kind']} of any method"})
-        for method in methods:
-            ordered.append(((row["order"], 0, index), _app_route(row, method)))
+        ordered.extend(((row["order"], 0, index), _app_route(row, method)) for method in methods)
     return {
         "inputs": inputs.digest,
         "input_ids": inputs.ids,

@@ -150,8 +150,8 @@ def engine_environment() -> dict[str, str]:
 
 @dataclass
 class _FileScan:
-    """Where one file spells the name. ``lines`` and every position count lines as LSP does (ended
-    by ``\\r\\n``, ``\\n`` or ``\\r``) and leave a byte order mark out of line 1. ``unchecked`` says why
+    r"""Where one file spells the name. ``lines`` and every position count lines as LSP does (ended
+    by ``\r\n``, ``\n`` or ``\r``) and leave a byte order mark out of line 1. ``unchecked`` says why
     no site of the file can be proven; its ``identifiers`` are then whole-word matches unless the
     file tokenized.
     """
@@ -184,7 +184,7 @@ def _word(leaf: str) -> re.Pattern[str]:
 
 
 def _source(data: bytes) -> tuple[bytes, bool]:
-    """(the bytes with every line end as ``\\n`` and without a byte order mark, whether it had one)."""
+    r"""(the bytes with every line end as ``\n`` and without a byte order mark, whether it had one)."""
     bom = data.startswith(_BOM)
     return data.removeprefix(_BOM).replace(b"\r\n", b"\n").replace(b"\r", b"\n"), bom
 

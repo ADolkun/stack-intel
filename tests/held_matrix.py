@@ -301,7 +301,8 @@ def judged(
         repo = trees.write(numbers, "run")
         ran = run_cases(root, repo, trees.table, toolchain)
         scanned = trees.scan(source, numbers, "scan")
-        assert not scanned.crashed and not scanned.together, (scanned.crashed, scanned.together)
+        assert not scanned.crashed, (scanned.crashed, scanned.together)
+        assert not scanned.together, (scanned.crashed, scanned.together)
         rows: dict[tuple[str, int], list[Row]] = {}
         for call in scanned.calls:
             parts = call["file"].split("/")

@@ -6,7 +6,6 @@ the verdict of every form. Each ``missing`` and ``ok`` row is one the real cargo
 from __future__ import annotations
 
 import dataclasses
-import os
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -146,7 +145,7 @@ def _report(tmp_path: Path, files: Mapping[str, str], links: Mapping[str, str] |
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     for rel, target in (links or {}).items():
-        os.symlink(target, tmp_path / rel)
+        (tmp_path / rel).symlink_to(target)
     repo = repo_files_on_disk(tmp_path)
     linked = frozenset(links or ())
     repo = dataclasses.replace(repo, files=repo.files | linked, tracked=repo.tracked | linked)

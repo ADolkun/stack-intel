@@ -155,9 +155,8 @@ class _Lookup[F: ModuleFile]:
             if named in objects:
                 return True
             for o in objects:
-                if o.startswith(named + "."):
-                    if self.attr is None or o[len(named) + 1 :].split(".")[0] == self.attr:
-                        return True
+                if o.startswith(named + ".") and (self.attr is None or o[len(named) + 1 :].split(".")[0] == self.attr):
+                    return True
         return False
 
 

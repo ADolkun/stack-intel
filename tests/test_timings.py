@@ -74,9 +74,8 @@ def test_while_disabled_a_span_records_nothing_and_a_report_prints_nothing() -> 
 def test_repeated_and_nested_spans_are_one_line_each_in_first_seen_order_and_repeats_sum() -> None:
     timings.enable()
     for _ in range(3):
-        with timings.span("fixes"):
-            with timings.span("renames"):
-                timings.count("renames", 2)
+        with timings.span("fixes"), timings.span("renames"):
+            timings.count("renames", 2)
     with timings.span("facts"):
         pass
     err = io.StringIO()

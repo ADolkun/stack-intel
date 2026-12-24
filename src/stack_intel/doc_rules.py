@@ -9,6 +9,7 @@ run), and route/path/symbol matching works on plain strings and sets, so
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import posixpath
 import re
@@ -206,10 +207,8 @@ class DocRefsConfig:
         roots = tuple(root for index, root in enumerate(candidates) if root.prefix and root not in candidates[:index])
         text = ""
         if docs is not None:
-            try:
+            with contextlib.suppress(OSError, UnicodeDecodeError):
                 text = read_regular_text(config.path, encoding="utf-8-sig")
-            except OSError, UnicodeDecodeError:
-                pass
         return cls(
             scope=docs.scope if docs is not None else (),
             route_prefixes=docs.route_prefixes if docs is not None else (),
@@ -746,7 +745,7 @@ def match_segments(mention: Sequence[str], route: Sequence[str], *, root: bool =
         m, r = mention[i], route[j]
         if m == r:
             return go(i + 1, j + 1, weak)
-        if r == PARAM and m != PARAM and m != "":
+        if r == PARAM and m not in (PARAM, ""):
             return go(i + 1, j + 1, weak or not any(ch.isdigit() for ch in m))
         return None
 
@@ -1189,8 +1188,9 @@ def expand_braces(path: str, limit: int = MAX_BRACE_EXPANSIONS) -> list[str] | N
 
 
 def path_variants(path: str, extensions: frozenset[str] = KNOWN_EXTENSIONS) -> list[str]:
-    """The path, then the files it may stand for: ``pkg/mod.attr`` →
-    ``pkg/mod.py``…; an import specifier without extension → ``x.ts``…
+    """The path, then the files it may stand for.
+
+    ``pkg/mod.attr`` → ``pkg/mod.py``…; an import specifier without extension → ``x.ts``…
     """
     out = [path]
     name = path.rsplit("/", 1)[-1]

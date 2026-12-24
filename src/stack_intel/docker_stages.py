@@ -407,11 +407,11 @@ class Image:
         return placed
 
     def _matches(self, context: str, source: str) -> list[str]:
-        """The git-visible files and directories under ``context`` that the wildcard ``source`` names, sorted.
+        r"""The git-visible files and directories under ``context`` that the wildcard ``source`` names, sorted.
         BuildKit and the classic builder match it with Go's ``filepath.Match`` against each path's name under
         the context, so ``*`` and ``?`` stay within one path segment (``**`` is two ``*``), and a pattern that
         matches nothing copies nothing. Raises ``_Unread`` for a pattern init does not match exactly (a
-        ``[`` class, a ``\\`` escape, a variable, an absolute path or ``..``), one that may match inside an
+        ``[`` class, a ``\`` escape, a variable, an absolute path or ``..``), one that may match inside an
         uninitialized submodule or a symbolic link, and a match a ``.dockerignore`` may leave out of the
         context. Not seen: a file or directory git ignores, which a local build context holds and a checkout
         does not.
@@ -464,7 +464,7 @@ class Image:
             path = self.checkout.root / rel
             try:
                 if path.is_symlink():
-                    target = os.readlink(path)
+                    target = os.readlink(path)  # noqa: PTH115 -- `Path` would tidy the link's text
                 elif rel in self.checkout.links:
                     target = path.read_text(encoding="utf-8")
                 else:
@@ -477,7 +477,7 @@ class Image:
                 if target.startswith("/")
                 else posixpath.join(posixpath.dirname(inner), target)
             )
-            if not rel.startswith(prefix) or joined == "." or joined == ".." or joined.startswith("../"):
+            if not rel.startswith(prefix) or joined in {".", ".."} or joined.startswith("../"):
                 return None
             rel = prefix + joined
         return None
@@ -689,9 +689,9 @@ def _segment(segment: str) -> re.Pattern[str]:
 
 
 def _ignore_rules(text: str) -> Iterator[re.Pattern[str] | None]:
-    """The exclusions of a ``.dockerignore`` as BuildKit reads it (``moby/patternmatcher``), each widened to a
+    r"""The exclusions of a ``.dockerignore`` as BuildKit reads it (``moby/patternmatcher``), each widened to a
     pattern that matches at least what it matches: ``**`` as any text. None for one init cannot widen: a
-    ``[`` class, a ``\\`` escape, or a ``^``, which patternmatcher leaves unescaped in its regular expression
+    ``[`` class, a ``\`` escape, or a ``^``, which patternmatcher leaves unescaped in its regular expression
     (it escapes ``.+()|{}$``).
     """
     for written in text.removeprefix("\ufeff").split("\n"):

@@ -390,7 +390,7 @@ def _check_instructions(rel: str, text: str, checkout: _Checkout, strict: bool, 
     if strict:
         findings.extend(meta.repeat_findings(rel))
         value = meta.data.get("applyTo")
-        if value is not None and value != "" and value != [] and not _is_glob_value(value):
+        if value is not None and value not in ("", []) and not _is_glob_value(value):
             message = "frontmatter 'applyTo' must be a string or a list of non-blank strings (strict)"
             findings.append(finding(rel, meta.line("applyTo"), "applyTo", message))
     _check_globs(rel, "applyTo", _glob_items(meta, "applyTo"), checkout, findings)
@@ -485,8 +485,10 @@ def _check_map(
                     f"(only in the map: {only_map}; only in the rule: {only_rule})",
                 )
             )
-    for label in sorted(set(rule_paths) - seen):
-        findings.append(finding(rel, heading.line, label, f"instruction map has no entry for {RULES_DIR}/{label}.md"))
+    findings.extend(
+        finding(rel, heading.line, label, f"instruction map has no entry for {RULES_DIR}/{label}.md")
+        for label in sorted(set(rule_paths) - seen)
+    )
 
 
 def check(repo_root: Path, agents: AgentsConfig, files: RepoFiles) -> AgentReport:

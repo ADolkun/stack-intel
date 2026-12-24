@@ -328,9 +328,7 @@ def _implicit_concatenations(text: str) -> list[tuple[int, int, str]]:
     each removes a closing quote, the whitespace and the next opening quote.
     """
     edits: list[tuple[int, int, str]] = []
-    for m in _ADJACENT_RE.finditer(text):
-        if _closes_string(text, m.start()):
-            edits.append((m.start(), m.end(), ""))
+    edits.extend((m.start(), m.end(), "") for m in _ADJACENT_RE.finditer(text) if _closes_string(text, m.start()))
     return edits
 
 

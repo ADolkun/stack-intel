@@ -141,8 +141,8 @@ _RESIDUAL_ORDER: tuple[tuple[nav.ResidualStatus, nav.Reason], ...] = (
 
 @dataclass
 class _File:
-    """One file that spells the name, as this module reads it: lines end at ``\\r\\n``, ``\\n`` or
-    ``\\r`` and a byte order mark is no character, which is how the helper counts. ``unchecked`` says
+    r"""One file that spells the name, as this module reads it: lines end at ``\r\n``, ``\n`` or
+    ``\r`` and a byte order mark is no character, which is how the helper counts. ``unchecked`` says
     why the engine is not asked about it.
     """
 
@@ -199,8 +199,8 @@ def _escaped_words(text: str, word: str) -> Iterator[int]:
 
 
 def _line_words(text: str, word: str) -> list[int]:
-    """The columns where ``text`` holds ``word`` as a whole word, also when it is written with
-    ``\\u`` escapes, which an identifier may be. An escape is part of the word it touches.
+    r"""The columns where ``text`` holds ``word`` as a whole word, also when it is written with
+    ``\u`` escapes, which an identifier may be. An escape is part of the word it touches.
     """
     found = []
     at = text.find(word)
@@ -248,16 +248,16 @@ def _decode(data: bytes) -> tuple[str, bool]:
 
 
 def _may_spell(data: bytes, needle: bytes) -> bool:
-    """Whether the file can hold the name: its bytes, a ``\\u`` escape that could write any of
+    r"""Whether the file can hold the name: its bytes, a ``\u`` escape that could write any of
     them, or an encoding in which the bytes say nothing.
     """
     return needle in data or b"\\u" in data or data.startswith(_UTF16_BOMS)
 
 
 def words(found: _File, leaf: str) -> list[Position]:
-    if found._words is None:
-        found._words = _positions(found.lines, leaf)
-    return found._words
+    if found._words is None:  # noqa: SLF001 -- _File's cache, filled here
+        found._words = _positions(found.lines, leaf)  # noqa: SLF001 -- _File's cache, filled here
+    return found._words  # noqa: SLF001 -- _File's cache, filled here
 
 
 def _read(root: Path, rel: str, needle: bytes | None = None) -> _File | None:
@@ -303,11 +303,11 @@ def scan(root: Path, files: Collection[str], leaf: str, expired: Callable[[], bo
             unread.append(rel)
             continue
         try:
-            entry._words = _positions(entry.lines, leaf, expired)
+            entry._words = _positions(entry.lines, leaf, expired)  # noqa: SLF001 -- _File's cache, filled here
         except _Expired:
             found.stopped_after = number
             break
-        if entry._words:
+        if entry._words:  # noqa: SLF001 -- _File's cache, filled here
             found.files[rel] = entry
     found.unread = tuple(unread)
     return found

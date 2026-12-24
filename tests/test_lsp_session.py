@@ -11,7 +11,7 @@ import sys
 import textwrap
 import time
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -98,10 +98,9 @@ def test_a_server_that_never_answers_is_ended_at_the_deadline(tmp_path: Path) ->
 
 
 def test_a_server_that_stops_reading_cannot_hold_the_caller_past_the_deadline(tmp_path: Path) -> None:
-    with session_near_its_deadline(tmp_path, 0.5, actions={"stuck": "stall"}) as opened:
+    with session_near_its_deadline(tmp_path, 0.5, actions={"stuck": "stall"}) as opened, pytest.raises(LspTimeout):
         # More than a pipe holds, so a blocking write would never return.
-        with pytest.raises(LspTimeout):
-            opened.request_many("stuck", [{"text": "x" * 100_000}] * 20)
+        opened.request_many("stuck", [{"text": "x" * 100_000}] * 20)
     assert_nothing_left(opened)
 
 
@@ -195,7 +194,7 @@ def test_a_clean_exchange_leaves_no_process(tmp_path: Path) -> None:
 
 def test_a_command_that_cannot_start_leaves_no_guard(tmp_path: Path) -> None:
     before = set(children())
-    with pytest.raises(OSError):
+    with pytest.raises(FileNotFoundError):
         LspSession([str(tmp_path / "missing-binary")], tmp_path, deadline_s=1.0)
     assert set(children()) == before
 
@@ -310,9 +309,7 @@ def test_a_killed_caller_takes_a_stuck_server_with_it(tmp_path: Path, sig: signa
         assert gone(group), "the guard outlived its caller"
     finally:
         for pid in (server, group):
-            try:
+            with suppress(OSError):
                 os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
         caller.kill()
         caller.wait()

@@ -1110,11 +1110,12 @@ def _backend_finding(survey: Survey) -> tuple[Row[BackendConfig], _Reading | Non
         reason, advice = newer
         return Row(LABEL, LeftOut(reason), _place_backend, notes=(*notes, advice)), None
     lines: list[str] = []
-    for rel in unreadable:
-        lines.append(f"{rel} creates a FastAPI app but cannot be read as Python")
-    for reading in readings:
-        if reading.why_not is not None:
-            lines.append(f"{reading.config.app} under {reading.config.root}: {reading.why_not}")
+    lines.extend(f"{rel} creates a FastAPI app but cannot be read as Python" for rel in unreadable)
+    lines.extend(
+        f"{reading.config.app} under {reading.config.root}: {reading.why_not}"
+        for reading in readings
+        if reading.why_not is not None
+    )
     top = _outermost([r for r in readings if r.accepted])
     blocked = [r for r in readings if r.namespace_dirs and r.why_not is None]
     shown = [*top, *blocked]

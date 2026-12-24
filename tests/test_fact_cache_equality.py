@@ -1057,7 +1057,7 @@ def odd(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.Monk
     outside = tmp_path / "outside.py"
     outside.write_text(OUTSIDE, encoding="utf-8")
     for rel, target in ODD_LINKS.items():
-        os.symlink(outside if target == "outside" else target, checkout.root / rel)
+        (checkout.root / rel).symlink_to(outside if target == "outside" else target)
     keep_racy(checkout)
     git(checkout.root, "add", "-A")
     return checkout
@@ -1076,10 +1076,10 @@ def odd_changes(checkout: Checkout) -> dict[str, Callable[[Callable[[], None]], 
 
     def retarget_the_links(between: Callable[[], None]) -> None:
         (root / "tools/link_inside.py").unlink()
-        os.symlink("d_fine.py", root / "tools/link_inside.py")
+        (root / "tools/link_inside.py").symlink_to("d_fine.py")
         checkout.write("tools/nowhere.py", "def linked_name():\n    return 8\n")
         (root / "tools/link_outside.py").unlink()
-        os.symlink("linked_target.py", root / "tools/link_outside.py")
+        (root / "tools/link_outside.py").symlink_to("linked_target.py")
 
     def delete_a_tracked_file(between: Callable[[], None]) -> None:
         (root / "tools/b_fine.py").unlink()

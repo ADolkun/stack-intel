@@ -1767,8 +1767,9 @@ def framework_lines(found: queries.Framework) -> list[str]:
         lines.append(f"FastAPI route handler: handles {_route_text(row, counted)}")
     if len(found.handles) > _FRAMEWORK_ROWS:
         lines.append(f"  {_more(len(found.handles) - _FRAMEWORK_ROWS, 'route')}")
-    for row in found.calls[:_FRAMEWORK_ROWS]:
-        lines.append(f"calls {_route_text(row)} → {row.handler}() {row.file}:{row.line}")
+    lines.extend(
+        f"calls {_route_text(row)} → {row.handler}() {row.file}:{row.line}" for row in found.calls[:_FRAMEWORK_ROWS]
+    )
     hidden = found.calls[_FRAMEWORK_ROWS:]
     if hidden:
         possible = sum(1 for row in hidden if row.possible)
@@ -2758,8 +2759,10 @@ def _unresolved_payload(u: registries.Unresolved) -> dict[str, Any]:
 
 
 def _entry_block(e: registries.Entry, *, named: bool, budget: int | None) -> str:
-    """An entry as up to three lines: the key with the provider's place and the provider, where the value is
-    written with the constant it comes from, and the wiring::
+    """An entry as up to three lines.
+
+    The key with the provider's place and the provider, where the value is written with the constant it comes from,
+    and the wiring::
 
         exporter "csv"  pkg/export/csv.py:14  CsvExporter
           pkg/export/csv.py:15  (constant CSV  pkg/export/names.py:3)  format = CSV

@@ -424,8 +424,10 @@ def _chained(tmp_path: Path, n: int) -> tuple[Matcher, ClassRec]:
     """A chain of ``n`` subclasses, each redefining ``run`` and inheriting ``stop`` and ``name``."""
     body = [PROTOCOLS, "\n\nclass Chain0:\n    def run(self, request: int) -> int:\n        return request\n"]
     body.append("\n    def stop(self) -> None:\n        return None\n\n    def name(self) -> str:\n        return ''\n")
-    for i in range(1, n):
-        body.append(f"\n\nclass Chain{i}(Chain{i - 1}):\n    def run(self, request: int) -> int:\n        return {i}\n")
+    body.extend(
+        f"\n\nclass Chain{i}(Chain{i - 1}):\n    def run(self, request: int) -> int:\n        return {i}\n"
+        for i in range(1, n)
+    )
     index = index_of(tmp_path / f"chain{n}", {"pkg/__init__.py": "", "pkg/protocols.py": "".join(body)})
     matcher, table, problems = matcher_of(index)
     protocol = cls(table, "pkg.protocols:Runner")

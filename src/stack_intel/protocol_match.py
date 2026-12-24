@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Which classes implement a Protocol, as ty decides it, and which Protocols a class implements.
 
 Python language servers resolve a call on a variable typed as a ``typing.Protocol`` to the
@@ -359,9 +358,12 @@ class ClassTable:
                 module, _, name = ref.id.partition(":")
                 if self._leads_to_protocol(module, name, _REEXPORT_HOPS):
                     return True
-            elif "." not in ref.name and (names := self._modules.get(rec.module)) is not None:
-                if any(self._leads_to_protocol(star, ref.name, _REEXPORT_HOPS) for star in names.stars):
-                    return True
+            elif (
+                "." not in ref.name
+                and (names := self._modules.get(rec.module)) is not None
+                and any(self._leads_to_protocol(star, ref.name, _REEXPORT_HOPS) for star in names.stars)
+            ):
+                return True
         return False
 
     def _leads_to_protocol(self, module: str, name: str, hops: int) -> bool:
@@ -537,9 +539,11 @@ class ClassTable:
                     continue
                 on_path.add(node.key)
                 pending.append((node, True))
-                for base in reversed(self.bases(node)):
-                    if isinstance(base, ClassRec) and base.key not in self._ancestry and base.key not in on_path:
-                        pending.append((base, False))
+                pending.extend(
+                    (base, False)
+                    for base in reversed(self.bases(node))
+                    if isinstance(base, ClassRec) and base.key not in self._ancestry and base.key not in on_path
+                )
             return self._ancestry[rec.key]
 
     def _built(self, rec: ClassRec) -> Ancestry:
@@ -1716,7 +1720,7 @@ class _World:
         rec, protocol = table.by_id(class_id), table.by_id(protocol_id)
         if rec is None or protocol is None:
             return _undecided(f"{class_id} or {protocol_id} is not a class of the repository")
-        if (rec.key, protocol.key) in self.matcher._checking:
+        if (rec.key, protocol.key) in self.matcher._checking:  # noqa: SLF001 -- the matcher's own open pairs
             return _undecided(f"whether {rec.name} implements {protocol.name} depends on itself")
         found = self.matcher.raw_verdict(rec, protocol)
         if found.match in ("explicit", "extending"):

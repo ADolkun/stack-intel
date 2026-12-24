@@ -73,7 +73,7 @@ else:
     def _exclusive(path: Path) -> Generator[None]:
         """Hold an exclusive lock on ``path`` (created when missing) until the block ends or the process dies."""
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a") as handle:
+        with path.open("a") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
             yield
 
@@ -131,7 +131,7 @@ def _find_installer(toolchain: ts_bridge.Toolchain, which: Callable[[str], str |
     the install runs in the cache. npm on PATH is a script that starts ``node``
     from PATH, so it counts only when PATH has a Node.js. Bun installs as the
     runtime itself, run under the name ``bun`` (``_named_bun``).
-    """
+    """  # noqa: D403 -- the first word is a command or an identifier
     runtime, kind = toolchain.runtime, toolchain.runtime_kind
     if runtime is not None and kind == "node":
         found = toolchain.runtime_found if toolchain.runtime_source == "env" else None
@@ -269,7 +269,7 @@ def _build(target: Path, installer: _Installer, platform: str, run: Callable[...
         lock_sha256 = hashlib.sha256((stage / LOCKFILE).read_bytes()).hexdigest()
         ts_bridge.InstallRecord(installer.name, version, lock_sha256).write(stage)
         try:
-            os.rename(stage, target)
+            stage.rename(target)
         except OSError:
             # Another run installed it first; theirs stays.
             if not target.exists():

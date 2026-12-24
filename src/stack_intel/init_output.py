@@ -242,9 +242,13 @@ def kept_tables(
             # Only the docs row's detail is about the kept table: the others describe what detection proposed.
             kept_detail = _details(row) if verbose and row is not None and label == "docs" else ()
             # What proves a detected value holds for the kept one only when the two read alike.
-            if row is not None and row.source and isinstance(row.finding, Proven):
-                if describe(row.place(existing, row.finding.value)) == text:
-                    text = _sourced(text, row)
+            if (
+                row is not None
+                and row.source
+                and isinstance(row.finding, Proven)
+                and describe(row.place(existing, row.finding.value)) == text
+            ):
+                text = _sourced(text, row)
             tables.append(Table(label, (Item(text), *kept_detail, *evidence)))
             continue
         if row is None or (label == PREFIXES_LABEL and existing.docs is None):

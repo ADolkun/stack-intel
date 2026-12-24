@@ -212,11 +212,9 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
             os._exit(0)
     os.close(held)
     os.close(lifeline)
-    try:
-        # Both set the group, so it exists whichever runs first.
+    # Both set the group, so it exists whichever runs first.
+    with suppress(OSError):
         os.setpgid(child, child)
-    except OSError:
-        pass
 
     def forward(_signum: int, _frame: object) -> None:
         for sig in _FORWARDED:
@@ -450,7 +448,7 @@ class Session:
         temporary.write_text(json.dumps(start.as_json()), encoding="utf-8")
         try:
             if replace:
-                os.replace(temporary, self._start_path)
+                temporary.replace(self._start_path)
             else:
                 # A hard link either creates the file whole or finds one there.
                 os.link(temporary, self._start_path)
@@ -512,10 +510,8 @@ def view(session: Session) -> Generator[None]:
     scratch = Path(tempfile.mkdtemp(prefix="stack-intel-hook-"))
     try:
         index = scratch / "index"
-        try:
+        with suppress(FileNotFoundError):
             shutil.copyfile(session.repo.index, index)
-        except FileNotFoundError:
-            pass
         env = {
             "GIT_INDEX_FILE": str(index),
             "GIT_OBJECT_DIRECTORY": str(objects),

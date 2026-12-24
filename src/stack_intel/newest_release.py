@@ -30,8 +30,8 @@ def cache_dir(env: Mapping[str, str] = os.environ) -> Path:
 
 
 def uv_cache_dirs(env: Mapping[str, str] = os.environ) -> list[Path]:
-    """Where uv keeps its cache: ``$UV_CACHE_DIR``, else ``$XDG_CACHE_HOME/uv``, ``~/.cache/uv`` or, on Windows,
-    ``%LOCALAPPDATA%\\uv\\cache`` (https://docs.astral.sh/uv/concepts/cache/#cache-directory). A
+    r"""Where uv keeps its cache: ``$UV_CACHE_DIR``, else ``$XDG_CACHE_HOME/uv``, ``~/.cache/uv`` or, on Windows,
+    ``%LOCALAPPDATA%\uv\cache`` (https://docs.astral.sh/uv/concepts/cache/#cache-directory). A
     ``cache-dir`` in ``uv.toml`` is not read. Raises ``RuntimeError`` when there is no home directory.
     """
     if override := env.get("UV_CACHE_DIR"):

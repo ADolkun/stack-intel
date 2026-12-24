@@ -473,7 +473,8 @@ def _failed_bun_install(tmp_path: Path, layout: Callable[..., object]) -> str:
     with pytest.raises(setup.SetupError) as failed:
         setup.install(_env(tmp_path), which=which_bun, run=bun)
     target = ts_bridge.install_dir(_env(tmp_path))
-    assert not target.exists() and _entries(target) == [], "nothing is renamed into place"
+    assert not target.exists(), "nothing is renamed into place"
+    assert _entries(target) == [], "nothing is renamed into place"
     return str(failed.value)
 
 

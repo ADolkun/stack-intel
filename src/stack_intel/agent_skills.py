@@ -141,10 +141,10 @@ def _missing_skill_files(root: str, visible: Collection[str], findings: list[Fin
     prefix = root + "/"
     below = [rel[len(prefix) :] for rel in visible if rel.startswith(prefix)]
     skills = {rel.split("/", 1)[0] for rel in below if rel.count("/") == 1 and rel.endswith("/" + SKILL_FILE)}
-    for directory in sorted({rel.split("/", 1)[0] for rel in below if "/" in rel} - skills):
-        findings.append(
-            finding(f"{prefix}{directory}", 1, directory, f"skill directory {directory!r} has no SKILL.md (strict)")
-        )
+    findings.extend(
+        finding(f"{prefix}{directory}", 1, directory, f"skill directory {directory!r} has no SKILL.md (strict)")
+        for directory in sorted({rel.split("/", 1)[0] for rel in below if "/" in rel} - skills)
+    )
 
 
 def check_root(

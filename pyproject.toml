@@ -111,43 +111,43 @@ ignore = [
     "EM101", "EM102", "TRY003",  # An error carries its message at the raise site.
     "RUF001", "RUF002", "RUF003",  # Text in other scripts is data.
     "S603",  # Subprocess calls pass an argv list; S602 and S604 still refuse shell=True.
-    "TC001", "TC002", "TC003",  # Annotations are read at run time, so imports stay real.
+    # An import a type alone needs may sit inside `TYPE_CHECKING` or not. What must stay a real import is what a hint read
+    # at run time names: of the classes `fact_store` and `router_facts` store, and of the functions `server.py` registers
+    # as tools.
+    "TC001", "TC002", "TC003",
     # Dropped from the shared set: none is about what the code does.
     "D205", "D401", "FURB157", "PLR2004", "SIM905",
+    # An exception's name says what happened, and a user catches the public ones by it: an `Error` suffix changes nothing.
+    "N818",
     # Limits on size hold on new lines only: splitting an old function changes its logic.
     "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917",
     # Not met by the old code yet; the strict run (.standards/new_lines.py) checks them on new lines.
-    "A002", "D301", "D400", "D403", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003", "N802", "N806", "N818", "PERF203",
-    "PERF401", "PLC0206", "PLC0415", "PLR1714", "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105",
-    "PTH108", "PTH109", "PTH113", "PTH114", "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123",
-    "PTH208", "PTH211", "PYI034", "RET504", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000",
-    "T201",
+    "FBT001", "FBT002", "FBT003", "PLC0415",
 ]
 # The rules that only the strict run checks (.standards/new_lines.py): without this, RUF100 calls a `noqa` for one of
 # them unused.
 external = [
-    "C90", "PLR09", "A002", "D301", "D400", "D403", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003", "N802", "N806",
-    "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714", "PT011", "PT018", "PTH100", "PTH101", "PTH103",
-    "PTH104", "PTH105", "PTH108", "PTH109", "PTH113", "PTH114", "PTH115", "PTH116", "PTH117", "PTH118", "PTH120",
-    "PTH121", "PTH123", "PTH208", "PTH211", "PYI034", "RET504", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117",
-    "SLF001", "SLOT000", "T201",
+    "C90", "PLR09",
+    "FBT001", "FBT002", "FBT003", "PLC0415",
 ]
 
 [tool.ruff.lint.per-file-ignores]
 # An assert in the package states what the type checker cannot see.
 "src/**" = ["S101"]
 # The oracle's stand-ins pass FastAPI's arguments through unchanged, and an app may read their hints at run time.
-"src/stack_intel/oracles/fastapi_oracle.py" = ["ANN401", "S101"]
-# pytest asserts, fixture secrets and paths, stand-ins that keep names, calls to private helpers.
-"**/tests/**" = ["ANN401", "ARG", "D", "FBT", "INP001", "PLC0415", "S101", "S105", "S108", "S311", "S607", "SLF001"]
+"src/stack_intel/oracles/fastapi_oracle.py" = ["ANN401", "PTH", "S101", "T201"]
+# pytest asserts, fixture secrets and paths, stand-ins that keep names, calls to private helpers, printed measurements.
+"**/tests/**" = [
+    "ANN401", "ARG", "D", "FBT", "INP001", "PLC0415", "S101", "S105", "S108", "S311", "S607", "SLF001", "T201",
+]
 # Command-line tools print, run outside the package, and take git and uv from the user's PATH.
 "**/scripts/**" = ["INP001", "S607", "T201"]
 # git and sh are the ones on the user's PATH, as their own shell finds them; scripts/ runs uv the same way.
 "src/stack_intel/analysis_runtime.py" = ["S607"]
-"src/stack_intel/cli.py" = ["S607"]
+"src/stack_intel/cli.py" = ["S607", "T201"]
 "src/stack_intel/git_history.py" = ["S607"]
 "src/stack_intel/launcher.py" = ["S607"]
-"src/stack_intel/verify.py" = ["S607"]
+"src/stack_intel/verify.py" = ["S607", "T201"]
 # A `raise` inside a `try` that its own `except` answers: that `try`'s handlers answer the block's failures, raised
 # there or by a call, and a raise moved into a helper would only hide where it comes from.
 "scripts/audit-verdicts.py" = ["TRY301"]
@@ -156,6 +156,31 @@ external = [
 "src/stack_intel/lsp_session.py" = ["TRY301"]
 "src/stack_intel/nav_python.py" = ["TRY301"]
 "src/stack_intel/nav_ts.py" = ["TRY301"]
+# A command prints.
+"src/stack_intel/capture.py" = ["T201"]
+"src/stack_intel/di_map.py" = ["T201"]
+"src/stack_intel/doc_impact.py" = ["T201"]
+"src/stack_intel/jsx_usage.py" = ["T201"]
+"src/stack_intel/nav.py" = ["T201"]
+"src/stack_intel/oracles/compare_facts.py" = ["T201"]
+"src/stack_intel/repo_init.py" = ["T201"]
+"src/stack_intel/route_map.py" = ["T201"]
+"src/stack_intel/runtime_check.py" = ["T201"]
+"src/stack_intel/setup.py" = ["T201"]
+"src/stack_intel/summary.py" = ["T201"]
+"src/stack_intel/symbol_resolve.py" = ["T201"]
+"src/stack_intel/terminal.py" = ["T201"]
+"src/stack_intel/tool_commands.py" = ["T201"]
+# Its classes work on each other's private state: one module's design.
+"src/stack_intel/router_graph.py" = ["SLF001"]
+# A resolver reads another resolver, an instance of its own class.
+"src/stack_intel/doc_resolvers.py" = ["SLF001"]
+# The test names mirror the flag they test, `-C`.
+"tests/test_doc_commands.py" = ["N802"]
+# Paths handled on every run stay strings: `pathlib` would rewrite a path or a link's target, and costs more.
+"src/stack_intel/file_reads.py" = ["PTH1"]
+"src/stack_intel/loaded_code.py" = ["PTH1"]
+"src/stack_intel/repo_files.py" = ["PTH1", "PTH208"]
 
 # The convention the shared rules use.
 [tool.ruff.lint.pydocstyle]

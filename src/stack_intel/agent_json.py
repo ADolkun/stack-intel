@@ -38,7 +38,6 @@ unknown ``type`` gets only the checks that do not depend on it.
 from __future__ import annotations
 
 import json
-import os
 import posixpath
 import re
 from collections.abc import Collection
@@ -346,7 +345,7 @@ def hides_copilot_mcp(repo_root: Path, claude_mcp_visible: bool) -> bool:
     if not target.is_relative_to(repo_root.resolve()):
         return False
     try:
-        return not os.path.samefile(target, repo_root / COPILOT_MCP)
+        return not target.samefile(repo_root / COPILOT_MCP)
     except OSError:
         return True
 
@@ -426,16 +425,16 @@ def check_vscode_mcp(text: str, findings: list[Finding]) -> None:
         _check_server(source, name, server, line, findings, typeless_url=None, vscode=True)
         if not isinstance(server, dict):
             continue
-        for ref in dict.fromkeys(_input_refs(server)):
-            if ref not in declared:
-                findings.append(
-                    finding(
-                        VSCODE_MCP,
-                        line,
-                        f"${{input:{ref}}}",
-                        f"MCP server {name!r} uses ${{input:{ref}}} but 'inputs' has no entry with id {ref!r}",
-                    )
-                )
+        findings.extend(
+            finding(
+                VSCODE_MCP,
+                line,
+                f"${{input:{ref}}}",
+                f"MCP server {name!r} uses ${{input:{ref}}} but 'inputs' has no entry with id {ref!r}",
+            )
+            for ref in dict.fromkeys(_input_refs(server))
+            if ref not in declared
+        )
 
 
 def check_hooks(rel: str, text: str, findings: list[Finding]) -> None:

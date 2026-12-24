@@ -134,9 +134,12 @@ def _claude_has_block(setup: Setup, claude: Sequence[str]) -> bool:
     for rel in _region_files(setup):
         if rel in claude or rel in imported:
             return True
-        if rel.startswith(f"{agent_files.RULES_DIR}/") and (text := setup.text(rel)) is not None:
-            if _loaded_always(text):
-                return True
+        if (
+            rel.startswith(f"{agent_files.RULES_DIR}/")
+            and (text := setup.text(rel)) is not None
+            and _loaded_always(text)
+        ):
+            return True
     return False
 
 

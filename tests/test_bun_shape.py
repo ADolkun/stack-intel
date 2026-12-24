@@ -204,7 +204,8 @@ def test_verify_passes_with_both_oracles_run_by_bun(shape: Shape) -> None:
     lines = shape.bun.cli["verify"]["stdout"].splitlines()
     verdicts = {line.split()[1]: line.split()[0] for line in lines[:-1]}
     assert verdicts.pop("library-capture") == "SKIPPED"
-    assert len(verdicts) == 15 and set(verdicts.values()) == {"PASS"}, lines
+    assert len(verdicts) == 15, lines
+    assert set(verdicts.values()) == {"PASS"}, lines
     assert "jsx-oracle" in verdicts
     assert "declaration-oracle" in verdicts
 

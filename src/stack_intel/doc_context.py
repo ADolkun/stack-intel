@@ -130,9 +130,13 @@ def other_repository(lead: str, links_before: Iterable[str], own: Callable[[], C
         return True
     for before, word, following in zip(["", *words], words, words[1:], strict=False):
         owner = word.removesuffix("'s").removesuffix("’s")
-        if owner != word and owner not in _OWN_POSSESSIVES and before not in _OWN_POSSESSIVES:
-            if following in _REPOSITORY_NOUNS:
-                return True
+        if (
+            owner != word
+            and owner not in _OWN_POSSESSIVES
+            and before not in _OWN_POSSESSIVES
+            and following in _REPOSITORY_NOUNS
+        ):
+            return True
     return False
 
 

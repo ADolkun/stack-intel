@@ -314,7 +314,7 @@ def worktree_state(clone: Path) -> dict[str, str]:
         rel = os.fsdecode(entry[3:])
         path = clone / rel
         if path.is_symlink():
-            state[rel] = "link " + os.readlink(path)
+            state[rel] = "link " + os.readlink(path)  # noqa: PTH115 -- `Path` would tidy the link's text
         elif path.is_file():
             state[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
         else:

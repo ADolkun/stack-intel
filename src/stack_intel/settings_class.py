@@ -138,8 +138,10 @@ class SettingsClasses:
         sensitive = found.config.get("case_sensitive") is True
         settings = []
         for field_name, (annotation, default, aliases) in found.fields.items():
-            for variable in aliases if aliases is not None else (f"{prefix}{field_name}",):
-                settings.append(Setting(variable if sensitive else variable.upper(), annotation, default))
+            settings.extend(
+                Setting(variable if sensitive else variable.upper(), annotation, default)
+                for variable in (aliases if aliases is not None else (f"{prefix}{field_name}",))
+            )
         if not settings:
             return Unavailable(f"{spec} has no fields")
         return settings
@@ -364,8 +366,7 @@ class SettingsClasses:
             module = alias.name if alias.asname else alias.name.split(".")[0]
             return self._module_ref(where, 0, module)
         if isinstance(node, ast.ImportFrom) and alias is not None:
-            found_ref = self._member(self._module_ref(where, node.level, node.module), alias.name, depth)
-            return found_ref
+            return self._member(self._module_ref(where, node.level, node.module), alias.name, depth)
         if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
             return self._expr(where, scopes, node.value, depth + 1)
         return _unknown(f"{name} is not a class, an import or a plain assignment in {where.rel}")

@@ -590,7 +590,9 @@ def test_a_table_cell_holds_its_text_as_one_code_span_whatever_it_contains(text:
     html = MarkdownIt("commonmark").enable("table").render(f"| H | I |\n| --- | --- |\n| {cell(text)} | x |\n")
     assert html.count("<td>") == 2, html
     inner = html.split("<td>")[1].split("</td>")[0]
-    assert inner.startswith("<code>") and inner.endswith("</code>") and inner.count("<code>") == 1, inner
+    assert inner.startswith("<code>"), inner
+    assert inner.endswith("</code>"), inner
+    assert inner.count("<code>") == 1, inner
     shown = (
         inner.removeprefix("<code>")
         .removesuffix("</code>")

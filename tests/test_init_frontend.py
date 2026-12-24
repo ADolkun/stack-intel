@@ -3609,8 +3609,8 @@ def test_a_refusal_no_config_expresses_keeps_its_reason_beside_a_proven_client(w
         "a function passes its parameter to a client in a way no client config expresses, so any list leaves "
         "its callers' routes unreached"
     )
-    [apiPost] = [line for line in changed.lines if line.startswith("Found apiPost")]
-    assert "hand-written" not in apiPost
+    [found] = [line for line in changed.lines if line.startswith("Found apiPost")]
+    assert "hand-written" not in found
     [proved] = changed.blocks
     assert proved.text == "Add ItemsClient.request, which init proved:"
     assert proved.after == SEE

@@ -139,7 +139,12 @@ class Uv:
         out = self.hook(event, session, file)
         took = time.monotonic() - began
         after = self.started(session)
-        assert out.returncode == 0 and (after if event == "SessionStart" else out.stdout), (
+        assert out.returncode == 0, (
+            f"the {event} line exited {out.returncode} after {took:.2f} s (the hook gives up at {limit} s); "
+            f"start recorded before it: {before}, after it: {after}; stdout: {out.stdout!r}; "
+            f"stderr: {out.stderr[-2000:]}"
+        )
+        assert after if event == "SessionStart" else out.stdout, (
             f"the {event} line exited {out.returncode} after {took:.2f} s (the hook gives up at {limit} s); "
             f"start recorded before it: {before}, after it: {after}; stdout: {out.stdout!r}; "
             f"stderr: {out.stderr[-2000:]}"
@@ -528,7 +533,8 @@ def test_the_lines_run_the_newest_stand_in_unlocked_when_its_locked_pin_is_refus
     assert stand_in.run(at.session_start("--version")).returncode == 0
     _wait_for(tmp_path / "cache" / "latest-3.14", "1.0.1 unlocked\n")
     for name, out in _each_alone(stand_in.run, _lines(at, "--version"), tmp_path / "cache" / "latest-3.14"):
-        assert out.stdout.endswith("stack-intel 1.0.1\n") and "1.0.0" not in out.stdout, (name, out.stderr)
+        assert out.stdout.endswith("stack-intel 1.0.1\n"), (name, out.stderr)
+        assert "1.0.0" not in out.stdout, (name, out.stderr)
         assert note in out.stdout + out.stderr, name
 
 
@@ -768,7 +774,8 @@ def test_the_agents_locked_launcher_fails_rather_than_run_an_older_release(stand
     """
     _refused_newest(stand_in, tmp_path / "constraints.txt")
     out = stand_in.run(f"{Launcher().text} --version")
-    assert out.returncode != 0 and "1.0.0" not in out.stdout, out.stdout
+    assert out.returncode != 0, out.stdout
+    assert "1.0.0" not in out.stdout, out.stdout
     assert stand_in.run(f"{Launcher().unlocked} --version").stdout == "stack-intel 1.0.1\n"
 
 

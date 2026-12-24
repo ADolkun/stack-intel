@@ -6,7 +6,7 @@ orphans and the per-file caches, over fixture repositories in tmp dirs.
 from __future__ import annotations
 
 import json
-import os
+import posixpath
 import subprocess
 import textwrap
 import time
@@ -61,10 +61,10 @@ PAGES = NextAppPages("frontend", "frontend/public")
 
 def _parents(path: str) -> set[str]:
     out = set()
-    parent = os.path.dirname(path)
+    parent = posixpath.dirname(path)
     while parent:
         out.add(parent)
-        parent = os.path.dirname(parent)
+        parent = posixpath.dirname(parent)
     return out
 
 
@@ -3938,7 +3938,7 @@ def test_read_failures_are_never_cached(tmp_path: Path, monkeypatch: pytest.Monk
 def test_racy_entries_are_checked_by_content(tmp_path: Path) -> None:
     path = tmp_path / "x.md"
     path.write_text("# X\n", encoding="utf-8")
-    stamp = FileStamp.from_stat(os.stat(path))
+    stamp = FileStamp.from_stat(Path(path).stat())
     now = [stamp.changed_ns]
     index = DocIndex(tmp_path, clock=lambda: now[0])
     digest = code_paths.content_digest(path)

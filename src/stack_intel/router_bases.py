@@ -391,9 +391,7 @@ def _calls_in(roots: list[ast.AST], ctx: ExprCtx) -> Iterator[tuple[ast.Call | a
     while stack:
         node, node_ctx, expanded = stack.pop()
         if expanded:
-            if isinstance(node, ast.Call):
-                yield node, node_ctx
-            elif (
+            if isinstance(node, ast.Call) or (
                 isinstance(node, ast.Attribute)
                 and node.attr in METHOD_REFERENCES
                 and isinstance(node.ctx, ast.Load)
@@ -576,7 +574,7 @@ class RouterBases:
                 self.returns[scope.qualname] = _join_known(self.returns.get(scope.qualname), _OTHER) or _OTHER
 
     def _scan_writes(self, tree: ast.Module) -> None:
-        """Find the names written from a scope other than their own:
+        """Find the names written from a scope other than their own.
 
         - ``_rebound``: module names a function (or a class inside one) assigns
           under ``global``, so they may change whenever it runs;
@@ -594,8 +592,7 @@ class RouterBases:
             inner = chain
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 inner = self._scope_writes(node, chain)
-            for child in ast.iter_child_nodes(node):
-                todo.append((child, inner))
+            todo.extend((child, inner) for child in ast.iter_child_nodes(node))
 
     def _scope_writes(
         self,
@@ -670,10 +667,7 @@ class RouterBases:
         if verdict is None:
             verdict = _UNRESOLVED  # Not bound yet, or only later.
         if (s is self._module and name in self._rebound) or (s.node_id, name) in self._nonlocal_written:
-            if now and verdict[0] == "router":
-                verdict = ("router_rebound", verdict[1])
-            else:
-                verdict = _join(verdict, _UNRESOLVED)
+            verdict = ("router_rebound", verdict[1]) if now and verdict[0] == "router" else _join(verdict, _UNRESOLVED)
         return verdict
 
     def _reachable(self, scope: _Scope, name: str, seq: int, at_def: dict[str, _Verdict | None]) -> _Verdict | None:
@@ -840,7 +834,7 @@ class RouterBases:
         """
         if attr in HTTP_METHOD_DECORATORS:
             return (HTTP_METHOD_DECORATORS[attr],)
-        if attr == WEBSOCKET or attr == "add_api_websocket_route":
+        if attr in (WEBSOCKET, "add_api_websocket_route"):
             return ("WS",)
         for kw in call.keywords:
             if kw.arg != "methods":

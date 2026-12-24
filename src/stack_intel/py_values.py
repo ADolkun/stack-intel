@@ -448,7 +448,7 @@ class ValueEvaluator:
         for stmt in node.body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and stmt.name == attr:
                 found = Def(cls.module, f"{cls.qualname}.{attr}", stmt)
-            elif isinstance(stmt, ast.Assign) and any(isinstance(t, ast.Name) and t.id == attr for t in stmt.targets):
+            elif isinstance(stmt, ast.Assign) and any(isinstance(t, ast.Name) and t.id == attr for t in stmt.targets):  # noqa: SIM114 -- each branch narrows its own
                 found = Value(Located(cls.module, stmt.value, None))
             elif (
                 isinstance(stmt, ast.AnnAssign)
@@ -939,9 +939,11 @@ def _nested_def(fn: ast.AST, name: str) -> ast.FunctionDef | ast.AsyncFunctionDe
             continue
         if isinstance(stmt, ast.ClassDef):
             continue
-        for child in reversed(list(ast.iter_child_nodes(stmt))):
-            if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case)):
-                stack.append(child)
+        stack.extend(
+            child
+            for child in reversed(list(ast.iter_child_nodes(stmt)))
+            if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case))
+        )
     return found[-1] if found else None
 
 

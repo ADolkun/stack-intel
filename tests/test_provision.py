@@ -339,7 +339,7 @@ def test_the_cli_provisions_on_first_use_and_succeeds(
     monkeypatch.delenv(ts_bridge.TS_DIR_ENV, raising=False)
     monkeypatch.delenv(ts_bridge.NODE_ENV, raising=False)
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(cache))
-    node_dir = os.path.dirname(typescript_toolchain.runtime)
+    node_dir = str(Path(typescript_toolchain.runtime).parent)
     monkeypatch.setenv(
         "PATH",
         os.pathsep.join(

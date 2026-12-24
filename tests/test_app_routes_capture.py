@@ -569,7 +569,9 @@ def test_an_endpoint_with_no_name_of_its_own_is_captured_by_what_it_runs(repo: P
             assert ("library" in route) == (on_line == "installed"), path
         else:
             file, line = where
-            assert file == "backend/pkg/odd.py" and line is not None and on_line in lines[line - 1], path
+            assert file == "backend/pkg/odd.py", path
+            assert line is not None, path
+            assert on_line in lines[line - 1], path
     assert run_capture(repo, "--check")[0] == 0
 
 
@@ -808,7 +810,8 @@ def test_if_stale_captures_again_when_an_input_only_changed_its_mode(repo: Path)
     test_verify.git(repo, "add", "-A")
     (repo / "backend/pkg/server.py").chmod(0o755)
     code, out, err = run_capture(repo, "--if-stale")
-    assert code == 0 and out.startswith("capture: wrote"), err
+    assert code == 0, err
+    assert out.startswith("capture: wrote"), err
 
 
 def captured_then_cloned_check(repo: Path, tmp_path: Path) -> None:
@@ -876,7 +879,8 @@ def test_if_stale_captures_a_stale_table_again_when_the_index_holds_its_inputs(r
     write(repo, "backend/pkg/scratch.py", "x = 1\n")
     write(repo, "docs/guide.md", GUIDE + "\nA draft.\n")
     code, out, err = run_capture(repo, "--if-stale")
-    assert code == 0 and out.startswith("capture: wrote"), err
+    assert code == 0, err
+    assert out.startswith("capture: wrote"), err
     assert "route capture is stale" in err
     assert "DELETE /api/things/{item_id}" in {f"{r['method']} {r['path']}" for r in captured(repo)["routes"]}
     # The digest is the index's: it holds no scratch.py, which the work tree's digest reads.
@@ -948,7 +952,8 @@ def test_a_module_outside_the_root_that_the_import_reads_is_part_of_the_digest(r
     assert_stale(repo)
     test_verify.git(repo, "add", "-A")
     code, out, err = run_capture(repo, "--if-stale")
-    assert code == 0 and out.startswith("capture: wrote"), err
+    assert code == 0, err
+    assert out.startswith("capture: wrote"), err
     assert "GET /api/beta" in {f"{r['method']} {r['path']}" for r in captured(repo)["routes"]}
 
 
@@ -1221,7 +1226,9 @@ def test_a_directory_a_plugin_loader_lists_is_an_input(repo: Path) -> None:
     )
     test_verify.git(repo, "add", "-A")
     code, out, err = run_capture(repo, "--if-stale")
-    assert code == 0 and out.startswith("capture: wrote") and "route capture is stale" in err, err
+    assert code == 0, err
+    assert out.startswith("capture: wrote"), err
+    assert "route capture is stale" in err, err
     assert "GET /plugin/b" in {f"{r['method']} {r['path']}" for r in captured(repo)["routes"]}
 
 
@@ -1968,7 +1975,8 @@ def test_a_module_an_optional_import_missed_at_the_import_root_makes_the_table_s
     write(repo, "backend/extra_routes.py", SHARED.replace("/alpha", "/beta"))
     test_verify.git(repo, "add", "-A")
     code, out, err = run_capture(repo, "--if-stale")
-    assert code == 0 and out.startswith("capture: wrote"), err
+    assert code == 0, err
+    assert out.startswith("capture: wrote"), err
     assert "backend/extra_routes.py changed" in err
 
 
@@ -2116,11 +2124,13 @@ def test_a_bump_of_distributions_the_import_does_not_read_leaves_the_table_fresh
     relock(repo, fakestub=registry_entry("fakestub", "1.1"), fakecli=registry_entry("fakecli", "1.1"))
     assert is_fresh(repo)
     code, out, err = run_capture(repo, "--check")
-    assert code == 0 and "note" not in err, out + err
+    assert code == 0, out + err
+    assert "note" not in err, out + err
     assert "routes_captured" not in doc_impact_notes(repo)
     test_verify.git(repo, "add", LOCK)
     code, out, err = run_capture(repo, "--if-stale")
-    assert code == 0 and "is up to date" in out, out + err
+    assert code == 0, out + err
+    assert "is up to date" in out, out + err
 
 
 def test_a_bump_of_a_distribution_the_import_ran_makes_the_table_stale(repo: Path) -> None:
@@ -2381,7 +2391,8 @@ def test_if_stale_decides_on_the_staged_lock(repo: Path) -> None:
     test_verify.git(repo, "add", LOCK)
     relock(repo, fakestub=registry_entry("fakestub", "1.1"), fakehost=registry_entry("fakehost", "2.0.1"))
     code, out, err = run_capture(repo, "--if-stale")
-    assert code == 0 and "is up to date" in out, out + err
+    assert code == 0, out + err
+    assert "is up to date" in out, out + err
     test_verify.git(repo, "add", LOCK)
     relock(
         repo,
@@ -2692,7 +2703,8 @@ def test_a_warm_run_reads_no_byte_of_the_lock(repo: Path, monkeypatch: pytest.Mo
     )
     assert is_fresh(repo)
     code, out, err = run_capture(repo, "--if-stale")
-    assert code == 0 and "is up to date" in out, out + err
+    assert code == 0, out + err
+    assert "is up to date" in out, out + err
     assert reads == []
     relock(repo, fakestub=registry_entry("fakestub", "1.1"))
     assert is_fresh(repo)
@@ -2982,7 +2994,8 @@ def test_symbol_refs_on_a_captured_app_keeps_route_lines_and_adds_no_fastapi_lin
     for name in ("current_space", "list_items"):
         text = mcp_server.symbol_refs(name=name)
         assert "backend/pkg/api.py" in text, text
-        assert "FastAPI" not in text and "not checked" not in text, text
+        assert "FastAPI" not in text, text
+        assert "not checked" not in text, text
     lines = mcp_server.symbol_refs(name="items")
     assert "calls GET /api/items → list_items() backend/pkg/api.py:" in lines, lines
 

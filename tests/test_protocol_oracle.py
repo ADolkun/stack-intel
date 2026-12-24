@@ -60,7 +60,8 @@ def matched(tmp_path_factory: pytest.TempPathFactory, module_git: None) -> dict[
     for case_id, case in PROTOCOL_CASES.items():
         package = case_package(case_id)
         cls, protocol = (table.by_id(f"{package}.{target}") for target in (case.implementer, case.protocol))
-        assert cls is not None and protocol is not None, case_id
+        assert cls is not None, case_id
+        assert protocol is not None, case_id
         out[case_id] = matcher.verdict(cls, protocol)
     assert problems == []
     return out

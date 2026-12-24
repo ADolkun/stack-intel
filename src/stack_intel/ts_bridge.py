@@ -432,7 +432,7 @@ def _runtime_probe_key(runtime: str, directory: Path) -> ProbeKey | None:
     one copied over with its modification time preserved (the stamp has ctime).
     """
     try:
-        st = os.stat(runtime)
+        st = Path(runtime).stat()
     except OSError:
         return None
     return (runtime, FileStamp.from_stat(st), str(directory), version_files(directory))
@@ -713,7 +713,7 @@ def find_toolchain(
 
 def _executable(runtime: str | None, probe: RuntimeProbe | None) -> str | None:
     binary = probe.binary if probe is not None else None
-    if binary is not None and os.path.isabs(binary) and os.path.isfile(binary) and os.access(binary, os.X_OK):
+    if binary is not None and os.path.isabs(binary) and os.path.isfile(binary) and os.access(binary, os.X_OK):  # noqa: PTH113, PTH117 -- a trailing slash is not a file
         return binary
     return runtime
 
@@ -864,7 +864,7 @@ def _find_runtime(
     """
     override = env.get(NODE_ENV, "")
     if not override:
-        found = [os.path.abspath(path) for name in ("node", "bun") if (path := which(name)) is not None]
+        found = [os.path.abspath(path) for name in ("node", "bun") if (path := which(name)) is not None]  # noqa: PTH100 -- `resolve` would follow links
         if not found:
             return (
                 [],
@@ -876,7 +876,7 @@ def _find_runtime(
     if os.sep in override or (os.altsep and os.altsep in override) or candidate.is_absolute():
         if not candidate.is_absolute():
             candidate = repo_root / candidate
-        resolved = os.path.abspath(candidate)
+        resolved = os.path.abspath(candidate)  # noqa: PTH100 -- `resolve` would follow links
         where = _env_label(NODE_ENV, override, resolved)
         if not candidate.is_file():
             return (
@@ -900,7 +900,7 @@ def _find_runtime(
                 "runtime_not_found", f"{NODE_ENV}={override}: command not found on PATH", override, RUNTIME_ENV_FIX
             ),
         )
-    return [os.path.abspath(found)], "env", None
+    return [os.path.abspath(found)], "env", None  # noqa: PTH100 -- `resolve` would follow links
 
 
 def helper_files() -> list[Path]:
@@ -932,7 +932,7 @@ def neutral_environment(env: Mapping[str, str] = os.environ) -> dict[str, str]:
 def run_in_own_session(
     cmd: list[str],
     *,
-    input: bytes | None = None,
+    input: bytes | None = None,  # noqa: A002 -- `subprocess.run` names it so
     timeout: float,
     cwd: str | None = None,
     creationflags: int = 0,

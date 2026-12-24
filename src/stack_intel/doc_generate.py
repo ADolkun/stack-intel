@@ -1,11 +1,11 @@
-"""The generators of the ``routes``, ``commands``, ``settings`` and ``env`` region
+r"""The generators of the ``routes``, ``commands``, ``settings`` and ``env`` region
 kinds (``doc_regions``): ``generate(region, sources)`` is the text a region of
 one of them holds, or ``Unavailable`` when what it reads is not complete.
 
 The text is a function of the region's arguments and the tracked code, so two
 runs on one tree give the same bytes: LF line ends, rows in a documented order,
 no timestamps, absolute paths or tool versions, and table cells escaped (a pipe
-is ``\\|``, a code span is fenced with more backticks than its text holds, a
+is ``\|``, a code span is fenced with more backticks than its text holds, a
 newline is a space). A generator never writes a table it knows to be partial:
 
 - ``routes``: the table of the backend routes under ``prefix=`` (all of them
@@ -87,7 +87,7 @@ class Sources:
 
 
 def generate(region: Region, sources: Sources) -> str | Unavailable:
-    """The body of ``region`` (a region of a kind this module generates), lines joined with ``\\n``,
+    r"""The body of ``region`` (a region of a kind this module generates), lines joined with ``\n``,
     with one blank line inside each marker.
     """
     body = _GENERATORS[region.kind](options(region.args), sources)

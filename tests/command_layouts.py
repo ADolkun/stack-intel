@@ -436,7 +436,7 @@ def write_layout(base: Path, layout: Layout) -> Path:
     _write(root, layout.files)
     for rel, target in layout.links.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        os.symlink(target, root / rel)
+        (root / rel).symlink_to(target)
     for index, (path, files) in enumerate(layout.submodules.items()):
         source = base / f"submodule-{index}"
         source.mkdir()

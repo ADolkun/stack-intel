@@ -709,7 +709,7 @@ def _join(base: str, path: str) -> str:
 
 
 def _at_or_under(directory: str, path: str) -> bool:
-    return directory == path or path == "" or is_under(directory, path)
+    return path in (directory, "") or is_under(directory, path)
 
 
 def _glob_matches(pattern: str, directory: str) -> bool:

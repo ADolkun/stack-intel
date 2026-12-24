@@ -162,8 +162,8 @@ def _unquote(token: str) -> str:
 
 
 def continues(line: str) -> bool:
-    """The line ends in an unescaped backslash, an odd run of them, that no
-    comment holds: in `make lint # build \\` the backslash is part of the comment.
+    r"""The line ends in an unescaped backslash, an odd run of them, that no
+    comment holds: in `make lint # build \` the backslash is part of the comment.
     """
     if (len(line) - len(line.rstrip("\\"))) % 2 == 0:
         return False
@@ -436,7 +436,7 @@ class Creations:
             return True
         where = directory or ""
         if any(
-            (only is None or only == runner) and (tree == "" or where == tree or where.startswith(tree + "/"))
+            (only is None or only == runner) and (tree in ("", where) or where.startswith(tree + "/"))
             for tree, only in self._trees
         ):
             return True
@@ -2543,12 +2543,13 @@ def _in_environment(mention: CommandMention, env: Mapping[str, str | None], list
         set_here := sorted(name for name in env if name.lower().startswith("npm_config_"))
     ):
         return replace(mention, verdict="unproven", reason=f"the command sets {set_here[0]}")
-    elif mention.runner in ("just", "task") and (
-        set_here := sorted(name for name in env if name.startswith(f"{mention.runner.upper()}_"))
-    ):
-        return replace(mention, verdict="unchecked", reason=f"the command sets {set_here[0]}")
-    elif (mention.runner == "cargo" and (set_here := sorted(n for n in env if n.startswith(_CARGO_ENVIRONMENT)))) or (
-        mention.runner == "go" and (set_here := sorted(env.keys() & _GO_ENVIRONMENT))
+    elif (
+        (
+            mention.runner in ("just", "task")
+            and (set_here := sorted(name for name in env if name.startswith(f"{mention.runner.upper()}_")))
+        )
+        or (mention.runner == "cargo" and (set_here := sorted(n for n in env if n.startswith(_CARGO_ENVIRONMENT))))
+        or (mention.runner == "go" and (set_here := sorted(env.keys() & _GO_ENVIRONMENT)))
     ):
         return replace(mention, verdict="unchecked", reason=f"the command sets {set_here[0]}")
     if listing and mention.verdict == "check":

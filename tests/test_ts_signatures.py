@@ -344,4 +344,5 @@ def test_a_jsx_value_cut_at_eighty_characters_ends_with_an_ellipsis(signatures: 
     """Whitespace text between elements lands at every offset, so one value ends on it."""
     for n in range(8):
         value = signatures["frontend/cut.tsx"][f"jsx{n}"].partition(" = ")[2]
-        assert 79 <= len(value) <= 80 and value.endswith(" …"), n
+        assert 79 <= len(value) <= 80, n
+        assert value.endswith(" …"), n

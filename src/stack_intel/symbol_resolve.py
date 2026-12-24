@@ -308,9 +308,7 @@ def _binds(node: ast.AST, name: str) -> bool:
         return isinstance(node.name, ast.Name) and node.name.id == name
     if isinstance(node, ast.Assign):
         targets = node.targets
-    elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
-        targets = [node.target]
-    elif isinstance(node, (ast.For, ast.AsyncFor)):
+    elif isinstance(node, (ast.AnnAssign, ast.NamedExpr, ast.For, ast.AsyncFor)):
         targets = [node.target]
     else:
         return False
@@ -658,7 +656,7 @@ class SymbolIndex:
                 return diagnostic("analysis_failed", stage=STAGE, step="index symbols", file=source.rel, exc=exc)
 
         # Threads only on a free-threaded Python: under the GIL the parse and walk are serial anyway.
-        if sys._is_gil_enabled():
+        if sys._is_gil_enabled():  # noqa: SLF001 -- the stdlib names it so
             return list(map(build, files))
         with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
             return list(pool.map(build, files))

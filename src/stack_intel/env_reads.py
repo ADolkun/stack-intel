@@ -281,11 +281,15 @@ class _PythonReads:
             module = _literal(node.args[0])
             if isinstance(module, str) and module.split(".")[0] in _OS_MODULES:
                 self.whole(node, f"imports {module} by a call, which this reader does not follow")
-        elif isinstance(node.func, ast.Attribute) and node.func.attr in ("get", "pop") and node.args:
-            if self.qualified(node.func.value) == "sys.modules":
-                module = _literal(node.args[0])
-                if isinstance(module, str) and module in _OS_MODULES:
-                    self.whole(node, f"takes {module} out of sys.modules, which this reader does not follow")
+        elif (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("get", "pop")
+            and node.args
+            and self.qualified(node.func.value) == "sys.modules"
+        ):
+            module = _literal(node.args[0])
+            if isinstance(module, str) and module in _OS_MODULES:
+                self.whole(node, f"takes {module} out of sys.modules, which this reader does not follow")
 
     def expand(self, node: ast.Call) -> None:
         """``os.path.expandvars("$A/${B}")``: the names in a literal string are variables it reads."""
@@ -339,9 +343,13 @@ class _PythonReads:
         """``environ`` or ``getenv`` when ``node`` names that source of the environment."""
         if isinstance(node, ast.Name):
             return self.bare.get(node.id)
-        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in self.os:
-            if node.attr in _ENVIRON | _GETENV:
-                return node.attr
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id in self.os
+            and node.attr in _ENVIRON | _GETENV
+        ):
+            return node.attr
         return None
 
     def visit(self, node: ast.Name | ast.Attribute) -> None:
@@ -389,9 +397,7 @@ class _PythonReads:
     def environ(self, node: ast.AST) -> None:
         parent = self.parents.get(id(node))
         if isinstance(parent, ast.Subscript) and parent.value is node:
-            if isinstance(parent.ctx, ast.Load):
-                self.name(parent, parent.slice)
-            elif isinstance(self.parents.get(id(parent)), ast.AugAssign):
+            if isinstance(parent.ctx, ast.Load) or isinstance(self.parents.get(id(parent)), ast.AugAssign):
                 self.name(parent, parent.slice)
         elif isinstance(parent, ast.Attribute) and parent.value is node:
             call = self.parents.get(id(parent))
@@ -399,9 +405,9 @@ class _PythonReads:
                 self.whole(node)
             elif parent.attr in ("get", "pop", "setdefault"):
                 self.name(call, call.args[0] if call.args else None)
-            elif parent.attr in ("update", "clear"):
-                return
-            elif parent.attr == "copy" and not call.args and self.handed_on(call):
+            elif parent.attr in ("update", "clear") or (
+                parent.attr == "copy" and not call.args and self.handed_on(call)
+            ):
                 return
             else:
                 self.whole(node)
@@ -414,12 +420,10 @@ class _PythonReads:
             self.name(parent, parent.left)
         elif self.child_env(node) or self.patch_dict(parent, node):
             return
-        elif isinstance(parent, ast.Dict) and any(
-            k is None and v is node for k, v in zip(parent.keys, parent.values, strict=True)
-        ):
-            if not self.handed_on(parent):
-                self.whole(node)
         elif (
+            isinstance(parent, ast.Dict)
+            and any(k is None and v is node for k, v in zip(parent.keys, parent.values, strict=True))
+        ) or (
             isinstance(parent, ast.Call)
             and isinstance(parent.func, ast.Name)
             and parent.func.id == "dict"
@@ -511,11 +515,10 @@ class _PythonReads:
         parent = self.parents.get(id(node))
         if self.is_child_env(node):
             return
-        if isinstance(parent, ast.Subscript) and parent.value is node:
-            if isinstance(parent.ctx, ast.Store | ast.Del):
-                if isinstance(self.parents.get(id(parent)), ast.AugAssign):
-                    self.name(parent, parent.slice)
-                return
+        if isinstance(parent, ast.Subscript) and parent.value is node and isinstance(parent.ctx, ast.Store | ast.Del):
+            if isinstance(self.parents.get(id(parent)), ast.AugAssign):
+                self.name(parent, parent.slice)
+            return
         if isinstance(parent, ast.Attribute) and parent.value is node:
             call = self.parents.get(id(parent))
             if isinstance(call, ast.Call) and call.func is parent:

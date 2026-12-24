@@ -3183,7 +3183,11 @@ def test_rows_agree_with_the_runtime(
     new = {name: kind for name, kind in result.violations.items() if expected.get(name) != kind}
     gone = sorted(set(expected) - set(result.violations))
     shown = "\n".join(f"{name}: {kind}\n{result.shown[name]}" for name, kind in list(new.items())[:12])
-    assert not new and not gone, (
+    assert not new, (
+        f"{len(gone)} expected but gone, take them off the list: {gone}\n"
+        f"{len(new)} new violations: {sorted(new)}\n{shown}"
+    )
+    assert not gone, (
         f"{len(gone)} expected but gone, take them off the list: {gone}\n"
         f"{len(new)} new violations: {sorted(new)}\n{shown}"
     )

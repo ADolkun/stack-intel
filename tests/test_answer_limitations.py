@@ -685,7 +685,8 @@ def test_a_route_under_nested_mounts_names_every_branch_and_keeps_every_limitati
         j(mcp_server.di_deps(path="/render", output_format="json")),
     ):
         flags = {(x["kind"], x["file"], x["line"]): x["relevant"] for x in payload["analysis_limitations"]}
-        assert flags and all(flags.values()), flags
+        assert flags, flags
+        assert all(flags.values()), flags
         mounts = {(kind, file) for kind, file, _ in flags if kind == "conditional_router_mount"}
         assert mounts == {
             ("conditional_router_mount", "pkg/widgets/__init__.py"),

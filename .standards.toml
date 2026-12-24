@@ -40,12 +40,71 @@ paths = [
 ]
 reason = "The handler of the same `try` answers the block's failures, raised there or by a call."
 
+[[off]]
+rules = ["N818"]
+reason = "An exception's name says what happened, and a user catches the public ones by it: an `Error` suffix changes nothing."
+
+[[off]]
+rules = ["T201"]
+paths = [
+    "src/stack_intel/capture.py",
+    "src/stack_intel/cli.py",
+    "src/stack_intel/di_map.py",
+    "src/stack_intel/doc_impact.py",
+    "src/stack_intel/jsx_usage.py",
+    "src/stack_intel/nav.py",
+    "src/stack_intel/oracles/compare_facts.py",
+    "src/stack_intel/oracles/fastapi_oracle.py",
+    "src/stack_intel/repo_init.py",
+    "src/stack_intel/route_map.py",
+    "src/stack_intel/runtime_check.py",
+    "src/stack_intel/setup.py",
+    "src/stack_intel/summary.py",
+    "src/stack_intel/symbol_resolve.py",
+    "src/stack_intel/terminal.py",
+    "src/stack_intel/tool_commands.py",
+    "src/stack_intel/verify.py",
+]
+reason = "A command prints."
+
+[[off]]
+rules = ["T201"]
+paths = ["tests/**"]
+reason = "A test prints what it measured, and the test scripts what they found."
+
+[[off]]
+rules = ["SLF001"]
+paths = ["src/stack_intel/router_graph.py"]
+reason = "Its classes work on each other's private state: one module's design."
+
+[[off]]
+rules = ["SLF001"]
+paths = ["src/stack_intel/doc_resolvers.py"]
+reason = "A resolver reads another resolver, an instance of its own class."
+
+[[off]]
+rules = ["N802"]
+paths = ["tests/test_doc_commands.py"]
+reason = "The test names mirror the flag they test, `-C`."
+
+[[off]]
+rules = ["PTH"]
+paths = ["src/stack_intel/oracles/fastapi_oracle.py"]
+reason = "`os.path` keeps the symlinks and the string results that `pathlib` would change in what is recorded."
+
+[[off]]
+rules = ["PTH1", "PTH208"]
+paths = ["src/stack_intel/file_reads.py", "src/stack_intel/loaded_code.py", "src/stack_intel/repo_files.py"]
+reason = "Paths handled on every run stay strings: `pathlib` would rewrite a path or a link's target, and costs more."
+
+# Temporary: the strict cleanup edits these lines and fixes FBT in its next change, which deletes this entry.
+[[off]]
+rules = ["FBT001", "FBT002", "FBT003", "PLC0415"]
+paths = ["src/stack_intel/py_members.py"]
+reason = "The old-code cleanup moves old lines before it reaches their arguments and imports."
+
 # Old lines count too. These are the rules they do not meet yet; a change deletes a rule once the whole tree meets it.
 [old_lines]
 may_miss = [
-    "A002", "D301", "D400", "D403", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003", "N802", "N806", "N818", "PERF203",
-    "PERF401", "PLC0206", "PLC0415", "PLR1714", "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105",
-    "PTH108", "PTH109", "PTH113", "PTH114", "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123",
-    "PTH208", "PTH211", "PYI034", "RET504", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000",
-    "T201",
+    "FBT001", "FBT002", "FBT003", "PLC0415",
 ]

@@ -119,7 +119,7 @@ def _split_z(data: bytes) -> list[str]:
 
 
 def _staged(data: bytes) -> list[tuple[str, str]]:
-    """``(mode, path)`` from ``ls-files -s -z`` lines ``<mode> <sha> <stage>\\t<path>``."""
+    r"""``(mode, path)`` from ``ls-files -s -z`` lines ``<mode> <sha> <stage>\t<path>``."""
     entries: list[tuple[str, str]] = []
     for item in _split_z(data):
         meta, _, path = item.partition("\t")

@@ -329,9 +329,12 @@ def listings(
         for depth in range(len(parts)):
             directory = "/".join(parts[:depth]) or "."
             name = parts[depth]
-            if directory in names and name not in names[directory]:
-                if counts_in_listing(name, is_dir=depth < len(parts) - 1, modules=directory in modules):
-                    names[directory].add(name)
+            if (
+                directory in names
+                and name not in names[directory]
+                and counts_in_listing(name, is_dir=depth < len(parts) - 1, modules=directory in modules)
+            ):
+                names[directory].add(name)
     return {directory: tuple(sorted(found)) for directory, found in names.items()}
 
 

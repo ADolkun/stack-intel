@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """FastAPI runtime oracle: import an app and dump what FastAPI actually built.
 
 Run modes:
@@ -867,18 +866,18 @@ class _Recording:
                     )
                 else:
                     route_deps.append(self.node(dependant, via=layer))
-            for method in ["WS"] if is_ws else sorted(route.methods or ()):
-                rows.append(
-                    {
-                        "method": method,
-                        "path": route.path,
-                        "kind": "websocket" if is_ws else "http",
-                        "handler_id": endpoint_id(endpoint),
-                        "location": location,
-                        "route_deps": route_deps,
-                        "param_deps": param_deps,
-                    }
-                )
+            rows.extend(
+                {
+                    "method": method,
+                    "path": route.path,
+                    "kind": "websocket" if is_ws else "http",
+                    "handler_id": endpoint_id(endpoint),
+                    "location": location,
+                    "route_deps": route_deps,
+                    "param_deps": param_deps,
+                }
+                for method in (["WS"] if is_ws else sorted(route.methods or ()))
+            )
         if not rows:
             raise _NotCapturable("the router has no routes")
         return rows
@@ -994,10 +993,10 @@ class _Reads:
             record = self._add_file
         elif event in ("os.listdir", "os.scandir"):
             path = args[0] if args else None
-            if isinstance(path, int) or sys._getframe(1).f_globals.get("__name__") in self._FINDERS:
+            if isinstance(path, int) or sys._getframe(1).f_globals.get("__name__") in self._FINDERS:  # noqa: SLF001 -- the stdlib's way to the caller
                 return
             path = "." if path is None else path
-            record = functools.partial(self._add_dir, discovery=self._by_discovery(sys._getframe(1)))
+            record = functools.partial(self._add_dir, discovery=self._by_discovery(sys._getframe(1)))  # noqa: SLF001 -- the stdlib's way to the caller
         else:
             return
         self._local.busy = True

@@ -584,10 +584,10 @@ def limitations_banner(limitations: Sequence[ProblemLike], *, total: int | None 
             f"usable but may look more confident than they are:"
         )
     ]
-    for lim in limitations:
-        lines.append(
-            printable(f"  • [{_field(lim, 'kind') or '?'}] {location_prefix(lim)}{_field(lim, 'message') or ''}")
-        )
+    lines.extend(
+        printable(f"  • [{_field(lim, 'kind') or '?'}] {location_prefix(lim)}{_field(lim, 'message') or ''}")
+        for lim in limitations
+    )
     return "\n".join(lines)
 
 

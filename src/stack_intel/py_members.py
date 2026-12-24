@@ -576,11 +576,14 @@ class _ClassMembers:
         if isinstance(last, (ast.FunctionDef, ast.AsyncFunctionDef)):
             defs = [s for s in statements if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))]
             return self.function_member(name, defs)
-        if isinstance(last, ast.Assign) and isinstance(last.value, ast.Call):
-            if self.module.resolve(last.value.func) in _PROPERTY:
-                call = last.value
-                settable = len(call.args) >= 2 or any(kw.arg == "fset" for kw in call.keywords)
-                return Member("property", last.lineno, property=Property(None, settable, False, ()))
+        if (
+            isinstance(last, ast.Assign)
+            and isinstance(last.value, ast.Call)
+            and self.module.resolve(last.value.func) in _PROPERTY
+        ):
+            call = last.value
+            settable = len(call.args) >= 2 or any(kw.arg == "fset" for kw in call.keywords)
+            return Member("property", last.lineno, property=Property(None, settable, False, ()))
         return Member("attribute", last.lineno, attribute=self.attribute(name, statements, instance=False))
 
     def function_member(self, name: str, defs: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> Member:

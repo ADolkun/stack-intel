@@ -207,7 +207,7 @@ class NavAnswer:
 
 
 def counts_add_up(answer: NavAnswer) -> bool:
-    """proven + other definition + not proven + not checked = identifier sites."""
+    """proven + other definition + not proven + not checked = identifier sites."""  # noqa: D403 -- the first word is a command or an identifier
     return (
         answer.proven_identifiers
         + answer.residual_count("other_definition")

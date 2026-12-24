@@ -36,6 +36,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import IO, Any
 
 CAPABILITIES = {
@@ -215,13 +216,13 @@ class Fake:
 
 def write_pid(path: str, pid: int) -> None:
     # Tests poll for the file to exist; the rename makes it appear with its content.
-    with open(f"{path}.tmp", "w", encoding="utf-8") as pid_file:
+    with Path(f"{path}.tmp").open("w", encoding="utf-8") as pid_file:
         pid_file.write(str(pid))
-    os.replace(f"{path}.tmp", path)
+    Path(f"{path}.tmp").replace(path)
 
 
 if __name__ == "__main__":
-    with open(sys.argv[1], encoding="utf-8") as spec_file:
+    with Path(sys.argv[1]).open(encoding="utf-8") as spec_file:
         loaded = json.load(spec_file)
     if "pidfile" in loaded:
         write_pid(loaded["pidfile"], os.getpid())

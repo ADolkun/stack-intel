@@ -228,9 +228,7 @@ def _walrus_targets(node: ast.AST) -> Iterator[ast.NamedExpr]:
         current = stack.pop()
         if isinstance(current, ast.NamedExpr):
             yield current
-        for child in ast.iter_child_nodes(current):
-            if not isinstance(child, (ast.Lambda, *_DEFS)):
-                stack.append(child)
+        stack.extend(child for child in ast.iter_child_nodes(current) if not isinstance(child, (ast.Lambda, *_DEFS)))
 
 
 def _control_flow_headers(node: ast.stmt) -> list[ast.AST]:

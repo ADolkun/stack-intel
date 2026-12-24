@@ -1,9 +1,9 @@
-"""``@path`` imports in the instruction files Claude Code and Copilot CLI expand.
+r"""``@path`` imports in the instruction files Claude Code and Copilot CLI expand.
 
 Files: every git-visible ``CLAUDE.md`` and ``AGENTS.md``, ``.claude/CLAUDE.md``
 and ``.github/copilot-instructions.md``. Tokens come from Markdown text only
 (code spans, fences and table cells are not scanned): ``@`` at the start of a
-text run or after whitespace, not escaped as ``\\@``, then a path whose last
+text run or after whitespace, not escaped as ``\@``, then a path whose last
 segment ends in ``.md``, or that starts with ``./`` or ``../`` and names a
 Markdown or text file or has no extension. A ``#fragment`` is dropped.
 Quoted, absolute and ``~`` paths, other extensions (Claude Code skips
@@ -146,9 +146,9 @@ def check(repo_root: Path, files: RepoFiles, findings: list[Finding]) -> Imports
                 continue
             unresolved.append(found)
     ignored = files.ignored({c for found in unresolved for c in found.candidates})
-    for found in unresolved:
-        if not ignored.intersection(found.candidates):
-            findings.append(
-                finding(found.rel, found.line, found.token, f"{found.token} imports a file that does not exist")
-            )
+    findings.extend(
+        finding(found.rel, found.line, found.token, f"{found.token} imports a file that does not exist")
+        for found in unresolved
+        if not ignored.intersection(found.candidates)
+    )
     return Imports(read, sorted(imported))

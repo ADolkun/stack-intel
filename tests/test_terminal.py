@@ -203,9 +203,8 @@ def test_progress_erases_its_line_when_the_block_raises(monkeypatch: pytest.Monk
     err = RecordingStream(events, "err", tty=True)
     monkeypatch.setattr(sys, "stdout", out)
     monkeypatch.setattr(sys, "stderr", err)
-    with pytest.raises(RuntimeError, match="boom"):
-        with progress("working"):
-            raise RuntimeError("boom")
+    with pytest.raises(RuntimeError, match="boom"), progress("working"):
+        raise RuntimeError("boom")
     assert err.text == "working…\r        \r"
 
 

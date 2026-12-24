@@ -195,7 +195,12 @@ def test_the_reply_does_not_depend_on_the_order_of_the_files(
     for label, order in (("reversed", listed[::-1]), ("shuffled", random.Random(0).sample(listed, len(listed)))):
         other = scan(order)
         gone, new = sorted(first - other), sorted(other - first)
-        assert not gone and not new, "\n".join(
+        assert not gone, "\n".join(
+            [f"{label}: {len(gone)} only as listed, {len(new)} only {label}"]
+            + [f"- {line[:400]}" for line in gone[:12]]
+            + [f"+ {line[:400]}" for line in new[:12]]
+        )
+        assert not new, "\n".join(
             [f"{label}: {len(gone)} only as listed, {len(new)} only {label}"]
             + [f"- {line[:400]}" for line in gone[:12]]
             + [f"+ {line[:400]}" for line in new[:12]]
