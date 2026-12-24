@@ -59,7 +59,7 @@ check:
       fail_text: "Fix each line it names; after a change to tools/oxlint/package.json, update its lock."
     - name: new-lines
       run: uv run --locked python .standards/new_lines.py
-      fail_text: "Fix each line it names, or keep it with its code and a reason."
+      fail_text: "Fix each line it names. Only a ruff finding can stay with `# noqa: CODE -- why`; others need an [[off]] in .standards.toml."
     - name: shared-copy
       run: cd .standards && shasum -a 256 -c --quiet SHA256
       fail_text: "Do not edit .standards/: change the source and sync it."

@@ -109,7 +109,7 @@ select = [
 # Families that only the run on added lines checks (.standards/new_lines.py): without this, RUF100 calls a `noqa`
 # for one of them unused.
 external = [
-    "A0", "AIR", "ANN", "ARG", "BLE", "C4", "C90", "D1", "D2", "D3", "D4", "DOC", "EM", "E1", "E2", "E3", "E5", "ERA",
+    "A0", "AIR", "ANN", "ARG", "BLE", "C4", "C90", "COM", "D1", "D2", "D3", "D4", "DJ", "DOC", "EM", "E1", "E2", "E3", "E5", "ERA",
     "EXE", "FAST", "FBT", "FLY", "FURB", "INP", "ISC", "N", "NPY", "PD", "PERF", "PIE", "PLC", "PLR", "PLW", "PT", "PYI",
     "RET", "RUF0", "RUF2", "S1", "S2", "S3", "S4", "S5", "S601", "S603", "S604", "S605", "S606", "S607", "S609", "S61",
     "S7", "SIM", "SLF", "SLOT", "T20", "TC", "TRY", "W",

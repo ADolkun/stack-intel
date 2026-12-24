@@ -181,7 +181,7 @@ def test_the_push_script_drops_what_could_narrow_the_checks(tmp_path: Path) -> N
 
 
 # lefthook skips every pre-push command in both: a push that only deletes files, and one made while the branch stood on
-# equals its upstream.
+# equals its upstream. The script then refuses the other branch, whose commit the checks cannot read.
 @pytest.mark.parametrize(
     ("pushed", "said"),
     [("a-deletion", "the checks ran"), ("another-branch", "the checks read what is checked out here")],
