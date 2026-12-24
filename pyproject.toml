@@ -122,7 +122,6 @@ ignore = [
     "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714",
     "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108", "PTH109", "PTH113", "PTH114",
     "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123", "PTH208", "PTH211", "PYI034", "RET504",
-    "S102", "S104", "S105", "S302", "S310", "S506", "S607",
     "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000", "T201", "TRY004", "TRY300", "TRY301",
 ]
 # The rules that only the strict run checks (.standards/new_lines.py): without this, RUF100 calls a `noqa` for one of
@@ -133,7 +132,6 @@ external = [
     "N806", "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714",
     "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108", "PTH109", "PTH113", "PTH114",
     "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123", "PTH208", "PTH211", "PYI034", "RET504",
-    "S102", "S104", "S105", "S302", "S310", "S506", "S607",
     "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000", "T201", "TRY004", "TRY300", "TRY301",
 ]
 
@@ -145,7 +143,13 @@ external = [
 # pytest asserts, fixture secrets and paths, stand-ins that keep names, calls to private helpers.
 "**/tests/**" = ["ANN401", "ARG", "D", "FBT", "INP001", "PLC0415", "S101", "S105", "S108", "S311", "S607", "SLF001"]
 # Command-line tools print and run outside the package.
-"**/scripts/**" = ["INP001", "T201"]
+"**/scripts/**" = ["INP001", "S607", "T201"]
+# git and sh are the ones on the user's PATH, as their own shell finds them; scripts/ runs uv the same way.
+"src/stack_intel/analysis_runtime.py" = ["S607"]
+"src/stack_intel/cli.py" = ["S607"]
+"src/stack_intel/git_history.py" = ["S607"]
+"src/stack_intel/launcher.py" = ["S607"]
+"src/stack_intel/verify.py" = ["S607"]
 
 # The convention the shared rules use.
 [tool.ruff.lint.pydocstyle]

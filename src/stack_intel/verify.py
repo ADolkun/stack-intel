@@ -358,8 +358,8 @@ def _between_backticks(text: str, line: str) -> bool:
 
 # A reference's text is a whole token of its line: what a doc writes next to it
 # is white space, a quote, a bracket or punctuation, never more of a word, URL or path.
-_TOKEN_BEFORE = r"(?<![^\s\"'`<>()\[\]{},;=|])"
-_TOKEN_AFTER = r"(?![^\s\"'`<>()\[\]{},;:.!?|\\])"
+_TOKEN_BEFORE = r"(?<![^\s\"'`<>()\[\]{},;=|])"  # noqa: S105 -- a pattern over a doc's text
+_TOKEN_AFTER = r"(?![^\s\"'`<>()\[\]{},;:.!?|\\])"  # noqa: S105 -- a pattern over a doc's text
 
 
 def _token_pattern(text: str) -> re.Pattern[str]:

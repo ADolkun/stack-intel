@@ -235,7 +235,7 @@ def _parse(body: str) -> Frontmatter:
     """
     try:
         root = yaml.compose(body, Loader=_Loader)
-        data = yaml.load(body, Loader=_Loader)
+        data = yaml.load(body, Loader=_Loader)  # noqa: S506 -- _Loader is a SafeLoader
     except yaml.YAMLError, _Unreadable:
         raise
     except Exception as exc:  # PyYAML raises ValueError, OverflowError, RecursionError

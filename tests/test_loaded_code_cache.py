@@ -53,7 +53,7 @@ def refuse(*args: object, **kwargs: object) -> None:
 def run_code(code: CodeType | None) -> dict[str, object]:
     assert code is not None
     namespace: dict[str, object] = {}
-    exec(code, namespace)
+    exec(code, namespace)  # noqa: S102 -- runs the code object under test
     return namespace
 
 

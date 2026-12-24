@@ -20,6 +20,14 @@ rules = ["not-required-key-access"]
 paths = ["tests/**"]
 reason = "A test that reads a key that is not there fails, which is what it is for."
 
+[[off]]
+rules = ["S607"]
+paths = [
+    "**/scripts/**", "src/stack_intel/analysis_runtime.py", "src/stack_intel/cli.py", "src/stack_intel/git_history.py",
+    "src/stack_intel/launcher.py", "src/stack_intel/verify.py",
+]
+reason = "git, sh and uv are the ones on the user's PATH, as their own shell finds them."
+
 # Old lines count too. These are the rules they do not meet yet; a change deletes a rule once the whole tree meets it.
 [old_lines]
 may_miss = [
@@ -28,7 +36,6 @@ may_miss = [
     "N806", "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714",
     "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108", "PTH109", "PTH113", "PTH114",
     "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123", "PTH208", "PTH211", "PYI034", "RET504",
-    "S102", "S104", "S105", "S302", "S310",
-    "S506", "S607", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000", "T201", "TRY004", "TRY300",
+    "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000", "T201", "TRY004", "TRY300",
     "TRY301",
 ]
