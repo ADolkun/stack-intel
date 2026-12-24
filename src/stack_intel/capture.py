@@ -826,6 +826,7 @@ def check_app_routes(
     committed = app_routes.read_capture(repo_root, capture_config)
     if isinstance(committed, app_routes.NoTable) or "app_routes" not in made:
         return compare(path, made, repo_root), None
+    assert "app_routes" in committed
     old, new = committed["app_routes"], made["app_routes"]
     table = new.copy()
     table["inputs"] = old["inputs"]
@@ -912,6 +913,7 @@ def _run_app_routes(
         capture = capture_app_routes(repo_root, backend, capture_config, python, index if args.if_stale else None)
         different, note = check_app_routes(repo_root, backend, capture_config, capture) if args.check else ([], None)
         if index is not None and not args.if_stale:
+            assert "app_routes" in capture
             recorded = app_routes.Recorded.of(capture["app_routes"])
             read = [*_digested(backend, config_file), *recorded.files, *recorded.project_files]
             warn = unstaged(index, files, read, recorded)

@@ -169,7 +169,14 @@ implicit-any-lambda = false
 # "error", not `true`: `true` keeps a kind's own level, and `unreachable`'s is a hint, which fails nothing.
 redundant-cast = "error"
 unreachable = "error"
-# `not-required-key-access` is off: 55 findings, not fixed yet.
+not-required-key-access = "error"
+
+# A test that reads a key that is not there fails, which is what it is for.
+[[tool.pyrefly.sub-config]]
+matches = "tests/**"
+
+[tool.pyrefly.sub-config.errors]
+not-required-key-access = false
 
 # The oracle runs in the analyzed app's interpreter, down to Python 3.10, which has no `typing.override`. It also
 # records an app's routes by replacing `APIRouter`'s methods, with `*args, **kwargs` wrappers that strict callable
