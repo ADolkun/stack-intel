@@ -43,7 +43,8 @@ RegionState = Literal["ok", "stale"]
 class Kind:
     """A region kind and the arguments it accepts (``key=value`` words after the kind).
     ``required`` are the ones it needs; ``check`` says what is wrong with a set of
-    them, None when they are fine."""
+    them, None when they are fine.
+    """
 
     arguments: tuple[str, ...] = ()
     required: tuple[str, ...] = ()
@@ -101,7 +102,8 @@ KINDS: dict[str, Kind] = {
 class Unavailable:
     """What a generator answers when what it reads is incomplete: ``reason`` completes
     "not generated: ..." and says what to do about it. ``failed`` is for an analysis that raised,
-    which ``doc-sync`` reports as a failure, unlike an input that is incomplete by nature."""
+    which ``doc-sync`` reports as a failure, unlike an input that is incomplete by nature.
+    """
 
     reason: str
     failed: bool = False
@@ -110,7 +112,8 @@ class Unavailable:
 @dataclass(frozen=True)
 class Marker:
     """One marker comment. ``verb`` is the word after ``stack-intel:``, ``name``
-    the kind, ``args`` the rest."""
+    the kind, ``args`` the rest.
+    """
 
     verb: str
     name: str
@@ -121,7 +124,8 @@ class Marker:
 @dataclass(frozen=True)
 class Region:
     """A valid pair of markers. ``begin`` and ``end`` are the lines of the markers;
-    ``body`` is the text between them, lines joined with ``\\n``."""
+    ``body`` is the text between them, lines joined with ``\\n``.
+    """
 
     kind: str
     args: tuple[str, ...]
@@ -143,7 +147,8 @@ class Generated:
     kind (lines joined with ``\\n``, no final newline), each whole generated
     file by repository-relative path, ``fix``, what to run when one is stale, ``record_fix``, what writes
     the record when it is missing or git ignores it, and ``inputs``, what of the config the texts depend on
-    (``generated_record``), which ``doc-sync`` records with them."""
+    (``generated_record``), which ``doc-sync`` records with them.
+    """
 
     regions: tuple[tuple[str, str], ...] = ()
     files: tuple[tuple[str, str], ...] = ()
@@ -159,7 +164,8 @@ class Generated:
 
     def present_files(self, visible: Collection[str]) -> tuple[tuple[str, str], ...]:
         """The generated files git sees (``visible``: ``RepoFiles.files``). A generated file is optional, so one
-        that is not there is checked by neither ``doc-check`` nor ``doc-sync --check``; once there, it must be current."""
+        that is not there is checked by neither ``doc-check`` nor ``doc-sync --check``; once there, it must be current.
+        """
         return tuple((rel, text) for rel, text in self.files if rel in visible)
 
 
@@ -206,7 +212,8 @@ def marker_from_html(content: str, line: int, *, level: int) -> Marker | None:
     """The marker an HTML block is, or None when the block is anything else: a
     marker is ``begin`` or ``end``, shares its block with nothing else, starts
     its line and sits outside lists and quotes (``level`` is the block's
-    nesting); anything else that looks like one is ordinary HTML."""
+    nesting); anything else that looks like one is ordinary HTML.
+    """
     text = content.strip()
     if level or not content.startswith("<") or "\n" in text or not (text.startswith("<!--") and text.endswith("-->")):
         return None
@@ -222,7 +229,8 @@ def marker_from_html(content: str, line: int, *, level: int) -> Marker | None:
 
 def misplaced_marker_lines(content: str, line: int) -> tuple[int, ...]:
     """The lines of an HTML block that is no marker but holds a ``begin`` or
-    ``end`` comment of its own line, which is not read as one."""
+    ``end`` comment of its own line, which is not read as one.
+    """
     return tuple(line + offset for offset, text in enumerate(content.split("\n")) if _MARKER_LINE.match(text))
 
 
@@ -240,8 +248,10 @@ def _begin_problem(marker: Marker) -> tuple[str, str] | None:
     if kind is None:
         return (
             f"unknown region kind {marker.name!r}",
-            f"stack-intel {_version()} knows: {', '.join(KINDS)}; a newer stack-intel may know `{marker.name}`. "
-            "Upgrade stack-intel, or change the kind",
+            (
+                f"stack-intel {_version()} knows: {', '.join(KINDS)}; a newer stack-intel may know `{marker.name}`. "
+                "Upgrade stack-intel, or change the kind"
+            ),
         )
     unknown = [word for word in marker.args if word.partition("=")[0] not in kind.arguments]
     if unknown:
@@ -288,7 +298,8 @@ def find_regions(
     """Pair ``markers`` into regions of the document whose lines are ``lines``.
     A pair with any problem is no region; each problem is reported once.
     ``misplaced`` are the lines of marker comments that sit inside an HTML block, a list or a
-    quote and so are not markers; an unpaired marker's fix points at them."""
+    quote and so are not markers; an unpaired marker's fix points at them.
+    """
     regions: list[Region] = []
     problems: list[RegionProblem] = []
     opened: Marker | None = None

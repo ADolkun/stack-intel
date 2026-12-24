@@ -114,7 +114,8 @@ def test_page_bounds_and_counts() -> None:
 
 def test_page_rejects_negative_limits() -> None:
     """A negative limit is an argument error the tools reject first; the query
-    layer refuses it instead of reading it as 0."""
+    layer refuses it instead of reading it as 0.
+    """
     with pytest.raises(AssertionError, match="limit"):
         queries.page([1, 2, 3], -1)
 
@@ -301,14 +302,16 @@ def test_route_unmatched_only_returns_requested_sides() -> None:
     assert backend.frontend is None
     assert backend.backend == queries.Page([_routes()["backend_only"][0]], 3, 2)
     both = queries.route_unmatched(_routes(), side="both", limit=None)
-    assert both.backend is not None and both.frontend is not None
+    assert both.backend is not None
+    assert both.frontend is not None
 
 
 def test_frontend_unavailable_diagnostic_lookup() -> None:
     assert queries.frontend_unavailable_diagnostic(_routes()) is None
     data = routes_result(complete=False, diagnostics=[frontend_unavailable_diagnostic()])
     found = queries.frontend_unavailable_diagnostic(data)
-    assert found is not None and found["kind"] == "frontend_unavailable"
+    assert found is not None
+    assert found["kind"] == "frontend_unavailable"
 
 
 # ── JSX and symbols ──────────────────────────────────────────────────────
@@ -797,7 +800,8 @@ def test_a_symbol_query_matches_whole_first_and_last_parts(doc_report) -> None:
         ("status", "Holder", "class")
     ]
     none = doc_queries.doc_refs_lookup(doc_report, symbol="Nope", limit=None).definitions
-    assert none is not None and none.total == 0
+    assert none is not None
+    assert none.total == 0
 
 
 def test_symbol_queries_say_when_definitions_span_owners_or_files(doc_report) -> None:
@@ -880,7 +884,9 @@ def test_a_dotted_symbol_query_keeps_longer_names_and_suffixes_without_definitio
 
 def test_a_doc_query_lists_links_references_inbound_reachability_and_checks(doc_report) -> None:
     result = doc_queries.doc_refs_lookup(doc_report, doc="docs/a.md", limit=None)
-    assert result.links is not None and result.references is not None and result.inbound is not None
+    assert result.links is not None
+    assert result.references is not None
+    assert result.inbound is not None
     assert [(r["line"], r["text"], r["status"]) for r in result.links.items] == [
         (3, "../backend/service_backend/api/routes/r.py", "ok"),
         (9, "#a", "ok"),
@@ -913,7 +919,9 @@ def test_doc_lookup_limits_each_list_and_counts_what_it_omits(doc_report) -> Non
     assert (len(file.mentions.items), file.mentions.total, file.mentions.omitted) == (2, 8, 6)
     assert file.doc_count == 1, "doc_count counts every mention, not the shown ones"
     doc = doc_queries.doc_refs_lookup(doc_report, doc="docs/a.md", limit=1)
-    assert doc.links is not None and doc.references is not None and doc.inbound is not None
+    assert doc.links is not None
+    assert doc.references is not None
+    assert doc.inbound is not None
     assert [(p.total, p.omitted) for p in (doc.links, doc.references, doc.inbound)] == [(3, 2), (9, 8), (3, 2)]
     route = doc_queries.doc_refs_lookup(doc_report, route="/items/{id}/checkout", limit=0)
     assert route.definitions is not None
@@ -988,7 +996,8 @@ def test_doc_check_counts_references_and_the_checked_ones(doc_report) -> None:
 
 def test_doc_lookup_tries_a_route_with_and_without_api_on_both_sides(doc_report) -> None:
     """A query and a mention each match as written or without one leading
-    ``/api``, as the check matches a mention (`doc_rules.route_path_variants`)."""
+    ``/api``, as the check matches a mention (`doc_rules.route_path_variants`).
+    """
     with_api = doc_queries.doc_refs_lookup(doc_report, route="/api/items/{id}/checkout", limit=None)
     without = doc_queries.doc_refs_lookup(doc_report, route="/items/{id}/checkout", limit=None)
     assert _mentions(with_api) == _mentions(without)
@@ -996,4 +1005,5 @@ def test_doc_lookup_tries_a_route_with_and_without_api_on_both_sides(doc_report)
     assert without.definitions is not None
     assert with_api.definitions.items == without.definitions.items
     none = doc_queries.doc_refs_lookup(doc_report, route="/api", limit=None).definitions
-    assert none is not None and none.total == 0
+    assert none is not None
+    assert none.total == 0

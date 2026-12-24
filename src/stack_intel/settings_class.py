@@ -82,7 +82,8 @@ class _Ref:
     """What a name or expression stands for: ``settings`` (pydantic_settings' ``BaseSettings``), ``v1``
     (``pydantic.BaseSettings``), ``external`` (anything from a package this repository does not hold),
     ``module`` (``rel`` when tracked, else the dotted ``origin``), ``class`` (a tracked class, with the
-    scopes it sits in), ``missing`` (bound nowhere) or ``unknown`` (``why`` it cannot be followed)."""
+    scopes it sits in), ``missing`` (bound nowhere) or ``unknown`` (``why`` it cannot be followed).
+    """
 
     kind: str
     why: str = ""
@@ -103,7 +104,8 @@ def _unknown(why: str) -> _Ref:
 @dataclass(frozen=True)
 class Scan:
     """The pydantic-settings classes of one file: ``settings`` are ``(name, line)`` of those at the top of
-    the module, ``problems`` what stops the file from being read, each starting with ``file:line``."""
+    the module, ``problems`` what stops the file from being read, each starting with ``file:line``.
+    """
 
     settings: tuple[tuple[str, int], ...] = ()
     problems: tuple[str, ...] = ()
@@ -154,7 +156,8 @@ class SettingsClasses:
         to reach ``pydantic_settings.BaseSettings`` is a settings class (listed when it sits at the top of the
         module, else a problem, as no ``module:Class`` names it); a base that is a tracked class is
         followed, one from a package this repository does not hold is not settings; a base that cannot
-        be resolved or is pydantic v1's ``BaseSettings`` is a problem."""
+        be resolved or is pydantic v1's ``BaseSettings`` is a problem.
+        """
         try:
             where = self._load(rel)
         except _Stop as stop:

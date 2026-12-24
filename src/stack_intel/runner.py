@@ -51,7 +51,8 @@ ENDING_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 
 def clean_environment(env: Mapping[str, str], temp: Path) -> dict[str, str]:
     """The inherited names, the temporary directory ``temp`` and ``env``, which wins. The oracle exits
-    without running the app's exit handlers, so what the app creates in ``temp`` is removed with it."""
+    without running the app's exit handlers, so what the app creates in ``temp`` is removed with it.
+    """
     inherited = {name: os.environ[name] for name in INHERITED_ENV if name in os.environ}
     return {**inherited, **dict.fromkeys(TEMP_ENV, str(temp)), **env}
 
@@ -59,7 +60,8 @@ def clean_environment(env: Mapping[str, str], temp: Path) -> dict[str, str]:
 def resolve_python(value: Path, repo_root: Path, *, label: str, from_cwd: bool) -> Path:
     """``value`` as an absolute path, taken from the repository root (and first
     from the current directory when ``from_cwd``). The path is not resolved: a
-    virtual environment's interpreter is found through the link's own location."""
+    virtual environment's interpreter is found through the link's own location.
+    """
     path = value.expanduser()
     bases = [] if path.is_absolute() else [*([Path.cwd()] if from_cwd else []), repo_root]
     for candidate in [path] if path.is_absolute() else [base / path for base in bases]:
@@ -83,7 +85,8 @@ def _run(command: Sequence[str], cwd: Path, logs: Path, env: Mapping[str, str]) 
     for that process alone, not for EOF on its output, so a thread or child the app leaves running
     cannot keep this call waiting. Once it exits or times out, its process group is killed: a child
     the app started in it does not outlive the run (one that left the group, through ``setsid``,
-    ``setpgid`` or a double fork, does)."""
+    ``setpgid`` or a double fork, does).
+    """
     pending: list[int] = []
     try:
         with ExitStack() as restore:
@@ -112,7 +115,8 @@ def _defer_ending_signals(pending: list[int], restore: ExitStack) -> None:
     `_Interrupted` where the group is sure to be killed on the way out; `run_oracle` then delivers it
     again. A handler that raised could fire between the fork and the ``try`` that kills the group.
     A signal this process ignores (SIGHUP under ``nohup``) ends nothing and stays ignored. Only the
-    main thread can set handlers."""
+    main thread can set handlers.
+    """
     if threading.current_thread() is not threading.main_thread():
         return
     for signum in ENDING_SIGNALS:
@@ -133,7 +137,8 @@ def _raise_pending(pending: list[int]) -> None:
 def _wait_unreaped(pid: int, command: Sequence[str], pending: list[int]) -> None:
     """Waits for ``pid`` to exit, or for a signal in ``pending``, without reaping it: while it is
     unreaped its id, which is also the process group's, cannot be reused, so the group kill cannot
-    reach an unrelated process."""
+    reach an unrelated process.
+    """
     deadline = time.monotonic() + TIMEOUT_S
     delay = 0.001
     while os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is None:

@@ -50,7 +50,8 @@ class _Unreadable(Exception):
 class _Loader(yaml.SafeLoader):
     """Refuses aliases that loop or expand to more than ``_MAX_ALIAS_NODES``
     nodes in all: a few lines of nested aliases hold billions of nodes, and a
-    self-alias holds infinitely many."""
+    self-alias holds infinitely many.
+    """
 
     yaml_implicit_resolvers = {  # noqa: RUF012 -- PyYAML declares it on instances, so ClassVar does not type-check
         first: [(tag, regex) for tag, regex in resolvers if tag not in (_BOOL, _TIMESTAMP)]
@@ -167,7 +168,8 @@ class FrontmatterRead:
     that made the YAML invalid, when known. ``unreadable``: this check could
     not parse it (a value the YAML library rejects though the YAML may be
     valid), so nothing about it is known. ``cut``: the line and key whose value
-    holds the ``---`` that ended a Claude Code block mid-line."""
+    holds the ``---`` that ended a Claude Code block mid-line.
+    """
 
     present: bool
     meta: Frontmatter | None = None
@@ -195,7 +197,8 @@ def _left_alone(value: str) -> bool:
 
 def _retry_body(body: str) -> tuple[str, frozenset[str]]:
     """The body as Claude Code's retry rewrites it, and the keys whose
-    ``[...]`` value it turned into a string."""
+    ``[...]`` value it turned into a string.
+    """
     as_text: set[str] = set()
 
     def quote(line: str) -> str:
@@ -228,7 +231,8 @@ def _culprit(body: str, line: int) -> Culprit | None:
 def _parse(body: str) -> Frontmatter:
     """Raises ``yaml.YAMLError`` for invalid YAML and ``_Unreadable`` when the
     library fails for another reason (an out-of-range date, a huge integer,
-    deep nesting, aliases that loop or expand too far)."""
+    deep nesting, aliases that loop or expand too far).
+    """
     try:
         root = yaml.compose(body, Loader=_Loader)
         data = yaml.load(body, Loader=_Loader)
@@ -266,7 +270,8 @@ def _error(exc: yaml.YAMLError) -> FrontmatterError:
 
 def _body(text: str, *, claude: bool) -> tuple[str, bool] | None:
     """The text between the opening ``---`` line and the closing marker, and
-    whether the marker sits inside a line; None when unclosed."""
+    whether the marker sits inside a line; None when unclosed.
+    """
     rest = text.partition("\n")[2]
     if claude:
         end = rest.find("---")
@@ -281,7 +286,8 @@ def _body(text: str, *, claude: bool) -> tuple[str, bool] | None:
 def parse_frontmatter(text: str, *, claude: bool, retry: bool | None = None) -> FrontmatterRead:
     """``claude``: end the block as Claude Code does. ``retry`` (default:
     ``claude``): apply Claude Code's retry before calling the YAML broken,
-    for readers whose parser is not known to be stricter."""
+    for readers whose parser is not known to be stricter.
+    """
     retry = claude if retry is None else retry
     if text.partition("\n")[0].rstrip() != "---":
         return FrontmatterRead(present=False)
@@ -328,7 +334,8 @@ def parse_frontmatter(text: str, *, claude: bool, retry: bool | None = None) -> 
 def strict_parse_findings(rel: str, read: FrontmatterRead) -> list[Finding]:
     """Strict-mode findings for frontmatter that is not clean YAML: invalid
     YAML Claude Code's retry reads, YAML the library cannot load,
-    and a body that is not a mapping of keys."""
+    and a body that is not a mapping of keys.
+    """
     if read.recovered is not None:
         message = f"{read.recovered.message}; Claude Code recovers by quoting the value"
         return [finding(rel, read.recovered.line, "frontmatter", message)]

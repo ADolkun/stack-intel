@@ -219,7 +219,8 @@ def test_the_matcher_claims_nothing_ty_does_not_decide(
     """The comparison rules: an implementer is one ty accepts, a near miss one ty rejects for a member the
     near miss names; a class ty accepts is never a near miss, and one below the listing threshold is one
     ty rejects unless the case says ty accepts it through a base outside the repository; an undecided
-    pair is in ``UNDECIDED``, and an unlisted one is never accepted silently."""
+    pair is in ``UNDECIDED``, and an unlisted one is never accepted silently.
+    """
     case = PROTOCOL_CASES[case_id]
     ty = oracle.verdicts[case_id]
     found = matched[case_id]

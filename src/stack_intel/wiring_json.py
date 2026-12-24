@@ -65,7 +65,8 @@ def vscode_entry(at: Launcher) -> dict[str, object]:
 @dataclass(frozen=True)
 class Hook:
     """A Claude Code hook ``init`` writes. ``args``: the ``stack-intel`` arguments it runs (None for the
-    subagent hook, which prints the card)."""
+    subagent hook, which prints the card).
+    """
 
     event: str
     matcher: str | None
@@ -140,7 +141,8 @@ def _normalised(value: object) -> object:
 
 def template_state(kind: str, value: object) -> str | None:
     """``"current"`` when ``value`` is the current template of ``kind``, ``"earlier"`` when it is a form an
-    earlier release wrote, None when it is neither (someone edited it)."""
+    earlier release wrote, None when it is neither (someone edited it).
+    """
     seen = _normalised(value)
     if seen == TEMPLATES[kind](_REFERENCE):
         return "current"
@@ -163,7 +165,8 @@ def _leaves(value: object, path: json_splice.Path = ()) -> Iterator[tuple[json_s
 def _stale_commands(kind: str, value: object, at: Launcher) -> list[tuple[json_splice.Path, str]]:
     """Each string of an edited entry that holds a launcher and equals, launchers aside, the string an earlier
     template has at the same place (its command, or its ``sh`` script), with the current template's string
-    there: the line an earlier release wrote, which the edit (a timeout, say) did not touch."""
+    there: the line an earlier release wrote, which the edit (a timeout, say) did not touch.
+    """
     current = TEMPLATES[kind](at)
     stale = []
     for path, text in _leaves(value):
@@ -180,7 +183,8 @@ def _stale_commands(kind: str, value: object, at: Launcher) -> list[tuple[json_s
 class _Edit:
     """One file's text as the piece changes it, and what the summary says about it: ``what``, each a change to
     what the file holds, and ``added``, the noun phrases of what the run puts in (for a new file, ``new, with``
-    names them; for one that exists, ``added`` follows them)."""
+    names them; for one that exists, ``added`` follows them).
+    """
 
     rel: str
     before: str | None
@@ -200,7 +204,8 @@ class _Edit:
 
 def _moved(rel: str, before: str | None, at: Launcher) -> _Edit:
     """``rel`` with every ``init`` launcher in it moved to ``at``, whatever entry holds it; a missing or blank
-    file is an empty object."""
+    file is an empty object.
+    """
     text = before if before is not None and before.strip() else "{}\n"
     new = launcher.move(text, at)
     return _Edit(rel, before, new, [_COMMAND_UPDATED] if new != text else [])
@@ -209,7 +214,8 @@ def _moved(rel: str, before: str | None, at: Launcher) -> _Edit:
 def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kind: str, label: str) -> None:
     """Bring ``init``'s entry at ``path`` up to date: replaced when it is an earlier template; when someone
     edited it, its launcher moves, a command an earlier template wrote is replaced by the current one, the
-    rest stays, and a note says so."""
+    rest stays, and a note says so.
+    """
     value = json_splice.at(edit.text, path)
     state = template_state(kind, value)
     if state == "earlier":
@@ -243,7 +249,8 @@ def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kin
 
 def _unwritable(setup: Setup, rels: Sequence[str]) -> Item | None:
     """Why the piece cannot write one of ``rels`` that exists: a symlink that leads outside the repository or
-    nowhere, or a file that is not UTF-8 text. None when it can write them all."""
+    nowhere, or a file that is not UTF-8 text. None when it can write them all.
+    """
     for rel in rels:
         if rel in setup.pending or not os.path.lexists(setup.root / rel) or setup.text(rel) is not None:
             continue
@@ -313,7 +320,8 @@ ENTRY_FILES = (*(file.rel for file in MCP_FILES), SETTINGS)
 
 def foreign_entry(rel: str, text: str) -> str | None:
     """What in ``rel`` runs stack-intel without ``init``'s launcher, an MCP server or a Claude Code hook;
-    None when nothing does. Such an entry says the repository runs stack-intel its own way."""
+    None when nothing does. Such an entry says the repository runs stack-intel its own way.
+    """
     file = next((file for file in MCP_FILES if file.rel == rel), None)
     if file is not None:
         for name, server in _servers(text, file).items():
@@ -329,7 +337,8 @@ def foreign_entry(rel: str, text: str) -> str | None:
 
 def _one_file(setup: Setup) -> bool:
     """Whether ``.mcp.json`` and ``.github/mcp.json`` are one file, through a symlink either way: Copilot CLI
-    loads it through ``.mcp.json``, and ``init`` writes it once, there."""
+    loads it through ``.mcp.json``, and ``init`` writes it once, there.
+    """
     claude, copilot = (setup.root / file.rel for file in MCP_FILES[:2])
     return claude.exists() and copilot.exists() and os.path.realpath(claude) == os.path.realpath(copilot)
 
@@ -359,7 +368,8 @@ def _team_servers(text: str | None) -> bool:
 def _hides_copilot(setup: Setup) -> bool:
     """Whether a new ``.mcp.json`` would hide ``.github/mcp.json``: Copilot CLI reads a directory's
     ``.github/mcp.json`` only when that directory has no ``.mcp.json``, so creating one drops every server
-    the team keeps there."""
+    the team keeps there.
+    """
     return setup.text(agent_json.COPILOT_MCP) is not None
 
 
@@ -368,7 +378,8 @@ def _add_line(at: Launcher, file: _McpFile, text: str | None) -> str:
     the entry as plain JSON, the line reads it from there, so a teammate who runs it later gets the launcher
     committed then; else the entry is inline. The entry is read before anything is removed, so a read that fails
     (not at the repository root, no uv) changes nothing; the remove then makes the line a re-run too (``add-json``
-    refuses a name that is there; ``remove`` of one that is not fails, silenced)."""
+    refuses a name that is there; ``remove`` of one that is not fails, silenced).
+    """
     data = json_splice.at(text, ()) if text is not None else None
     keys = (*file.servers_path(data), SERVER)
     if json_splice.lookup(data, keys) is not None:
@@ -387,7 +398,8 @@ def _claude_step(setup: Setup, at: Launcher, copilot: str | None, in_copilot: bo
     """How each person gives Claude Code, which reads only ``.mcp.json``, the server when that file does not
     hold it beside a ``.github/mcp.json`` (``copilot``, as the run leaves it): their own entry, or one
     ``.mcp.json`` both read. ``in_copilot``: Copilot CLI reads a stack-intel server in ``.github/mcp.json``;
-    ``unread``: it loads nothing there, the file being keyed by ``servers``."""
+    ``unread``: it loads nothing there, the file being keyed by ``servers``.
+    """
     command = _add_line(at, _COPILOT, copilot)
     again = f"{launcher.UPGRADE} --add mcp"
     claude = setup.text(agent_json.CLAUDE_MCP)
@@ -425,7 +437,8 @@ def _claude_step(setup: Setup, at: Launcher, copilot: str | None, in_copilot: bo
 
 def _bare_claude(setup: Setup, at: Launcher, text: str | None) -> None:
     """The way for Claude Code when ``.mcp.json`` is a bare map of servers, which Copilot CLI loads and Claude
-    Code does not; ``init`` keeps the team's servers where Copilot CLI finds them."""
+    Code does not; ``init`` keeps the team's servers where Copilot CLI finds them.
+    """
     setup.next_steps.append(
         Item(
             f"Claude Code loads no server from {agent_json.CLAUDE_MCP} while its servers are at the top level, "
@@ -443,7 +456,8 @@ def _parsed(text: str | None) -> object:
 
 def _ignored(setup: Setup, text: str) -> None:
     """The way to keep the servers a ``.github/mcp.json`` that Copilot CLI ignores beside ``.mcp.json`` holds that
-    are not ``init``'s. Without any, the note says it is ignored."""
+    are not ``init``'s. Without any, the note says it is ignored.
+    """
     rel = _COPILOT.rel
     if _team_servers(text):
         setup.next_steps.append(
@@ -465,7 +479,8 @@ def _servers_unloaded(data: object) -> bool:
     """Whether an MCP file keeps its servers under VS Code's ``servers`` key, so that neither Claude Code nor
     Copilot CLI loads any (Copilot CLI 1.0.129: "malformed: mcpServers: Required"). ``agent_json.vscode_keyed``
     decides for a ``servers`` object; one that holds anything else (``null``, a string, a list) loads nothing
-    either, unless Copilot CLI reads the file as a bare map."""
+    either, unless Copilot CLI reads the file as a bare map.
+    """
     if not isinstance(data, dict) or "servers" not in data:
         return False
     if isinstance(data["servers"], dict):
@@ -490,7 +505,8 @@ def _servers_keyed(setup: Setup, rel: str) -> None:
 
 def _beside_servers_key(data: object) -> bool:
     """Whether Copilot CLI reads a file as a bare map that also has a ``servers`` key that is not a server's
-    name, whose servers it skips."""
+    name, whose servers it skips.
+    """
     return (
         isinstance(data, dict)
         and isinstance(data.get("servers"), dict)
@@ -504,7 +520,8 @@ def _beside_servers(setup: Setup, rel: str, plain: bool) -> None:
     """The way back for a ``.github/mcp.json`` Copilot CLI reads as a bare map beside a ``servers`` key, as an
     earlier ``init`` left it: Copilot CLI loads the servers at its top level, stack-intel among them, and skips
     those under ``servers``. Once the key is renamed it loads only ``mcpServers``. ``plain``: the file is plain
-    JSON, which ``init`` edits."""
+    JSON, which ``init`` edits.
+    """
     head = f"Copilot CLI loads the servers at the top level of {rel} but none under its servers key."
     if plain:
         step = Item(
@@ -523,7 +540,8 @@ def _misplaced(setup: Setup, edit: _Edit) -> None:
     """Remove ``init``'s ``stack-intel`` from the top level of an MCP file that has an ``mcpServers`` object,
     where Copilot CLI no longer reads it (1.0.129 loads only ``mcpServers`` then): ``init`` put it in a bare map,
     or beside a ``servers`` key, whose servers have since moved under ``mcpServers``. In a file that is not plain
-    JSON it stays, with a note."""
+    JSON it stays, with a note.
+    """
     data = _parsed(edit.text)
     if not isinstance(data, dict) or not isinstance(data.get("mcpServers"), dict):
         return
@@ -593,7 +611,8 @@ class McpPiece:
 
     def applies(self, setup: Setup) -> Item | None:
         """A ``.mcp.json`` that leads nowhere is skipped beside a ``.github/mcp.json``, which Copilot CLI then
-        reads: ``init`` writes no ``.mcp.json`` there."""
+        reads: ``init`` writes no ``.mcp.json`` there.
+        """
         rels = [file.rel for file in MCP_FILES]
         if _dangling(setup) and setup.text(_COPILOT.rel) is not None:
             rels.remove(agent_json.CLAUDE_MCP)
@@ -632,7 +651,8 @@ class McpPiece:
     def finish(self, setup: Setup) -> Sequence[str]:
         """The approval Claude Code asks for before it starts a server from ``.mcp.json``: when this run added it
         there, and on ``--add mcp``, which every way that gives Claude Code the server from ``.mcp.json`` ends with
-        (``init`` keeps no record of the file's earlier shape to tell whether Claude Code has seen it)."""
+        (``init`` keeps no record of the file's earlier shape to tell whether Claude Code has seen it).
+        """
         change = setup.pending.get(agent_json.CLAUDE_MCP)
         added = agent_json.CLAUDE_MCP in setup.added_servers
         text = change.text if change is not None else setup.text(agent_json.CLAUDE_MCP)
@@ -661,7 +681,8 @@ def _own(group: object, hook: Hook) -> bool:
 
 def shared_hooks(setup: Setup) -> bool:
     """Whether ``SETTINGS``, which teammates get, holds one of the hooks: ``HooksPiece.present`` also counts
-    ``LOCAL_SETTINGS``, which is one person's."""
+    ``LOCAL_SETTINGS``, which is one person's.
+    """
     text = setup.text(SETTINGS)
     return any(_runs(text, hook) for hook in HOOKS)
 
@@ -724,7 +745,8 @@ class HooksPiece:
 def copilot_step(setup: Setup) -> Item | None:
     """What GitHub Copilot CLI needs to use what this run adds for it: the agent hooks in
     ``.claude/settings.json``, which need a release, and the stack-intel MCP server in ``.mcp.json``, or in
-    ``.github/mcp.json`` where no ``.mcp.json`` hides it. None when the run adds neither."""
+    ``.github/mcp.json`` where no ``.mcp.json`` hides it. None when the run adds neither.
+    """
     claude = agent_json.CLAUDE_MCP in setup.pending or setup.text(agent_json.CLAUDE_MCP) is not None
     read = agent_json.CLAUDE_MCP if claude else agent_json.COPILOT_MCP
     from_file = f" from {read}" if read == agent_json.COPILOT_MCP else ""

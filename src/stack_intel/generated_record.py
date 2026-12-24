@@ -54,7 +54,8 @@ def region_key(path: str, kind: str) -> str:
 
 def read(root: Path, visible: Collection[str]) -> dict[str, str]:
     """The entries of the record at ``root``; none when git does not see it (``visible``: ``RepoFiles.files``),
-    or it is missing or cannot be read, so every text that differs from this release's is stale."""
+    or it is missing or cannot be read, so every text that differs from this release's is stale.
+    """
     if RECORD_REL not in visible:
         return {}
     try:

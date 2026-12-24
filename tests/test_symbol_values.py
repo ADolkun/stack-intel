@@ -1,6 +1,7 @@
 """Identifier values, case-style placeholders and the dotted member fallback
 (``doc_rules``, ``SymbolResolver``); and names the prose describes, or the
-module qualifies, that resolve nowhere and never fail on that alone."""
+module qualifies, that resolve nowhere and never fail on that alone.
+"""
 
 from __future__ import annotations
 

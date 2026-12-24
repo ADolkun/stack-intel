@@ -61,7 +61,8 @@ def git_environment(overrides: Mapping[str, str] | None = None) -> dict[str, str
     """The environment of every ``git`` stack-intel starts: messages in English (some are matched), and
     no lazy fetch from a promisor remote, so an object a partial clone lacks reads as absent instead
     of starting a download. Git older than 2.45 ignores ``GIT_NO_LAZY_FETCH``, which is why a partial
-    clone is also treated as limited history (``git_history.history_state``)."""
+    clone is also treated as limited history (``git_history.history_state``).
+    """
     return {**os.environ, **(overrides or {}), "LC_ALL": "C", "GIT_NO_LAZY_FETCH": "1"}
 
 
@@ -80,7 +81,8 @@ _DECODE_ERRORS: tuple[type[Exception], ...] = (SyntaxError, LookupError, Unicode
 
 class SourceTooLarge(ValueError):
     """Python source over ``MAX_PARSE_SIZE``, which is not parsed. A ``ValueError``, as ``ast.parse``
-    raises for a null byte, so every reader handles it as source that does not parse."""
+    raises for a null byte, so every reader handles it as source that does not parse.
+    """
 
     def __init__(self) -> None:
         super().__init__(f"the source is over the {MAX_PARSE_SIZE // (1024 * 1024)} MiB parse limit")
@@ -88,7 +90,8 @@ class SourceTooLarge(ValueError):
 
 def parse_python(source: str, filename: str = "<unknown>") -> ast.Module:
     """``ast.parse`` of a repository's Python source, refusing source over ``MAX_PARSE_SIZE``
-    characters (bytes, for ASCII) with ``SourceTooLarge``. Bytes go through ``decode_python`` first."""
+    characters (bytes, for ASCII) with ``SourceTooLarge``. Bytes go through ``decode_python`` first.
+    """
     if len(source) > MAX_PARSE_SIZE:
         raise SourceTooLarge
     return ast.parse(source, filename=filename)
@@ -101,7 +104,8 @@ class FileStamp:
     change and nothing can set it back (``os.utime``, ``touch -r`` and
     ``cp -p`` restore mtime only), so a same-size rewrite with its mtime
     restored still changes the stamp, as with git's ``core.trustctime``. On
-    Windows it is the creation time, which adds nothing but costs nothing."""
+    Windows it is the creation time, which adds nothing but costs nothing.
+    """
 
     mtime_ns: int
     size: int
@@ -115,7 +119,8 @@ class FileStamp:
     @property
     def changed_ns(self) -> int:
         """When the file last changed as far as the stamp can tell: the newer of
-        mtime and ctime, so a restored mtime cannot make a fresh write look old."""
+        mtime and ctime, so a restored mtime cannot make a fresh write look old.
+        """
         return max(self.mtime_ns, self.ctime_ns)
 
 
@@ -141,7 +146,8 @@ def rel_posix(path: Path, repo_root: Path) -> str:
 def is_under(path: str, base: str) -> bool:
     """Repo-relative POSIX ``path`` is ``base`` or inside the directory ``base``
     (a trailing slash on ``base`` is ignored), by whole segments: ``vendor/subway``
-    is not under ``vendor/sub``."""
+    is not under ``vendor/sub``.
+    """
     base = base.rstrip("/")
     return path == base or path.startswith(base + "/")
 
@@ -153,7 +159,8 @@ def cache_key(path: Path | str) -> str:
 
 def _real_key(path: Path | str) -> str:
     """``cache_key`` of the real path, so a relative or symlinked spelling of
-    the same directory compares equal."""
+    the same directory compares equal.
+    """
     return cache_key(os.path.realpath(path))
 
 
@@ -260,7 +267,8 @@ def iter_source_files(
 def directories_of(rels: Iterable[str], found: set[str] | None = None) -> set[str]:
     """Every directory above the repo-relative POSIX paths ``rels``, added to ``found`` when given.
     ``found`` must already hold the parents of each directory in it, since a climb stops at the
-    first parent it holds."""
+    first parent it holds.
+    """
     found = set() if found is None else found
     for rel in rels:
         parent = posixpath.dirname(rel)
@@ -318,7 +326,8 @@ def read_python_source_with_digest(
     """``read_python_source`` plus the SHA-256 of exactly the bytes it decoded,
     from the same read: a cache that stores the digest beside what it derived
     from the text can never pair it with other bytes. The digest is None only
-    when the read failed."""
+    when the read failed.
+    """
     return _read_python(path, rel, stage=stage, digest=True)
 
 
@@ -329,7 +338,8 @@ def read_bytes_with_digest(
     stage: str = "read file",
 ) -> tuple[bytes | None, str | None, Problem | None]:
     """``(bytes, SHA-256 of those bytes, None)`` from one read, or ``(None,
-    None, problem)`` with a ``read_failed`` diagnostic (step ``read file``)."""
+    None, problem)`` with a ``read_failed`` diagnostic (step ``read file``).
+    """
     try:
         data = read_file_bytes(path)
     except OSError as exc:
@@ -356,7 +366,8 @@ def _read_python(
 def decode_python(data: bytes) -> str:
     """Python bytes decoded as the interpreter does (PEP 263, BOM), so ``parse_python`` measures them in
     characters as it does text. Raises ``SyntaxError`` (a bad coding cookie), ``LookupError`` (an
-    unknown codec) or ``UnicodeDecodeError``."""
+    unknown codec) or ``UnicodeDecodeError``.
+    """
     encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
     return data.decode(encoding)
 
@@ -364,7 +375,8 @@ def decode_python(data: bytes) -> str:
 def read_file_bytes(path: Path) -> bytes:
     """Every source read goes through here, so a test can change a file right
     after it was read and check that no cache keeps the old result. Refuses
-    what ``file_reads.read_regular_file`` refuses, with an ``OSError``."""
+    what ``file_reads.read_regular_file`` refuses, with an ``OSError``.
+    """
     return read_regular_file(path)
 
 
@@ -376,7 +388,8 @@ def is_racy(stamp: FileStamp, now_ns: int, window_ns: int = RACY_WINDOW_NS) -> b
     """True when ``stamp`` is too recent (or in the future) to trust alone.
 
     Measured from ``changed_ns``: a write in the same tick as the stamp changes
-    neither mtime nor ctime, so either one being recent makes the stamp racy."""
+    neither mtime nor ctime, so either one being recent makes the stamp racy.
+    """
     return now_ns - stamp.changed_ns < window_ns
 
 
@@ -384,7 +397,8 @@ def content_digest(path: Path) -> str:
     """Hex SHA-256 of the file's bytes, for change detection only. To store a
     digest beside data derived from the file, take both from one read
     (``read_python_source_with_digest``, ``read_bytes_with_digest``), or take
-    the digest before that read, so a later edit can only force a re-read."""
+    the digest before that read, so a later edit can only force a re-read.
+    """
     return bytes_digest(read_file_bytes(path))
 
 

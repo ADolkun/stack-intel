@@ -853,7 +853,8 @@ def use(name: str, body: str, *, requests: bool = True, ts: bool = False, others
 class Target:
     """An object one client call reads. ``holder``: the path from the object to the one that holds ``member``,
     which a write gives ``value``; ``replacement``: the statement that puts another object in that one's place;
-    ``reads``: each way the call reads it, the first being the usual one."""
+    ``reads``: each way the call reads it, the first being the usual one.
+    """
 
     literal: str
     holder: str
@@ -1217,7 +1218,8 @@ CHOSEN = [
 
 def global_scripts(name: str, files: dict[str, str], runs: tuple[str, ...], *, kept: bool = False) -> Case:
     """Global scripts, ``runs`` of them in the order a page would load them. Their names are one scope over the whole
-    repository, so each case declares its own."""
+    repository, so each case declares its own.
+    """
     loader = (
         'const vm = require("node:vm");\nconst { readFileSync } = require("node:fs");\n'
         f'for (const file of {json.dumps(runs)}) vm.runInThisContext(readFileSync(`${{__dirname}}/${{file}}`, "utf8"));\n'
@@ -1840,14 +1842,18 @@ ENTRY_WRITES = [
         ),
         (
             "nested",
-            'const all = { g: { save: {} } };\nconst i = ["g"].join("");\nconst j = ["save"].join("");\n'
-            'all[i][j].method = "PUT";',
+            (
+                'const all = { g: { save: {} } };\nconst i = ["g"].join("");\nconst j = ["save"].join("");\n'
+                'all[i][j].method = "PUT";'
+            ),
             "{ ...all.g.save }",
         ),
         (
             "of-a-spread",
-            'const base = { save: {} };\nconst presets = { ...base };\nconst n = ["save"].join("");\n'
-            'presets[n].method = "PUT";',
+            (
+                'const base = { save: {} };\nconst presets = { ...base };\nconst n = ["save"].join("");\n'
+                'presets[n].method = "PUT";'
+            ),
             "{ ...base.save }",
         ),
         (
@@ -2749,8 +2755,10 @@ def expected_violations() -> list[tuple[str, str, list[str]]]:
     return [
         (
             FALSE_ROW,
-            "limit: a write through a container, a return value, a class, a destructured parameter, a callback or "
-            "a variable assigned later is not followed",
+            (
+                "limit: a write through a container, a return value, a class, a destructured parameter, a callback or "
+                "a variable assigned later is not followed"
+            ),
             [case.name for case in LIMITS if case.name not in ("limit eval", "limit replaced-global-fetch")],
         ),
         (FALSE_ROW, "limit: a write by `eval` is not read", ["limit eval"]),
@@ -2883,7 +2891,8 @@ def tree(table: list[Case], library: dict[str, str] = LIBRARY) -> dict[str, str]
 
 def run_cases(root: Path, repo: Path, table: list[Case], toolchain: ts_bridge.Toolchain) -> dict:
     """What the runtime does with each case of ``tree(table)`` written to ``repo``: its ``requests`` and ``errors``,
-    by ``c<number>``."""
+    by ``c<number>``.
+    """
     driver = root / "driver.cjs"
     driver.write_text(DRIVER, encoding="utf-8")
     entries = [
@@ -3078,8 +3087,10 @@ _OTHER_GIVEN = [
 ] + [
     (
         f"a helper's rest of {given}",
-        f"const cfg = {{ o: {_HARMLESS} }};\nconst strip = ({{ token, ...rest }} = {{}}) => rest;\n"
-        f"export const api = (path, init) => fetch(path, {{ ...strip({given}), ...init }});",
+        (
+            f"const cfg = {{ o: {_HARMLESS} }};\nconst strip = ({{ token, ...rest }} = {{}}) => rest;\n"
+            f"export const api = (path, init) => fetch(path, {{ ...strip({given}), ...init }});"
+        ),
         True,
     )
     for given in (_HARMLESS, "cfg.o")
@@ -3092,7 +3103,8 @@ def _assert_methods_sent(
     toolchain: ts_bridge.Toolchain, tmp_path: Path, table: list[Case], written: list[tuple[str, str, bool]]
 ) -> None:
     """Judge each case's ``api`` as a configured client by the methods the runtime sends: a row says the method or
-    ``UNKNOWN`` with its limitation, and ``UNKNOWN`` is allowed only where the case is not marked exact."""
+    ``UNKNOWN`` with its limitation, and ``UNKNOWN`` is allowed only where the case is not marked exact.
+    """
     repo = git_init(tmp_path / "repo")
     write_tree(repo, tree(table))
     clients = tuple(
@@ -3316,8 +3328,10 @@ _OTHER_REPLACED = {
     "through-a-loop-over-a-written-out-array": ("for (const o of [req]) o.init = V;", "req.init", True),
     "through-a-callback-over-a-written-out-array": ("[req].forEach((o) => { o.init = V; });", "req.init", True),
     "the-name-written-on-other-objects": (
-        "class B { set(x) { this.init = x; } }\nnew B().set({ method: 'POST' });\n"
-        "const other = { init: {} };\nother.init = { method: 'POST' };",
+        (
+            "class B { set(x) { this.init = x; } }\nnew B().set({ method: 'POST' });\n"
+            "const other = { init: {} };\nother.init = { method: 'POST' };"
+        ),
         "req.init",
         True,
     ),
@@ -3649,13 +3663,17 @@ _HANDED_ELSEWHERE = {
         "req.a.options",
     ),
     "its-member-handed-on-two-in": (
-        "const req = { a: { options: {} } };\nfunction put(a) { a.options.method = 'POST'; }\n"
-        "function set(c) { put(c.a); }\nset(req);\n",
+        (
+            "const req = { a: { options: {} } };\nfunction put(a) { a.options.method = 'POST'; }\n"
+            "function set(c) { put(c.a); }\nset(req);\n"
+        ),
         "req.a.options",
     ),
     "a-circle": (
-        "const ctx = { options: {} };\nfunction set(c, n) { if (n) set(c.options, 0); else c.method = 'POST'; }\n"
-        "set(ctx, 1);\n",
+        (
+            "const ctx = { options: {} };\nfunction set(c, n) { if (n) set(c.options, 0); else c.method = 'POST'; }\n"
+            "set(ctx, 1);\n"
+        ),
         "ctx.options",
     ),
     "an-element": ("const list = [{}];\nfunction set(c) { c[0].method = 'POST'; }\nset(list);\n", "list[0]"),
@@ -3891,8 +3909,10 @@ _INSTANCE_GIVEN = {
     "typed-field": ("class Store {{ {M}: object = {{ k: 1 }}; }}", True),
     "a-field-merged": ("class Store {{ {M} = {{ k: 1 }}; set() {{ this.{M} = {{ ...this.{M}, a: 1 }}; }} }}", False),
     "declared-merged": (
-        "class Store {{ {M}: any; constructor() {{ this.{M} = {{ k: 1 }}; }} "
-        "set() {{ this.{M} = {{ ...this.{M}, a: 1 }}; }} }}",
+        (
+            "class Store {{ {M}: any; constructor() {{ this.{M} = {{ k: 1 }}; }} "
+            "set() {{ this.{M} = {{ ...this.{M}, a: 1 }}; }} }}"
+        ),
         True,
     ),
     "nothing-at-first": ("class Store {{ constructor() {{ this.{M} = null; }} }}", False),
@@ -4232,9 +4252,11 @@ _OVERRIDDEN = {
         False,
     ),
     "returned-to-a-member": (
-        "class {C} {{ constructor() {{ this.{A} = this.{I}(); }} {I}() {{ return {{}}; }} }}"
-        "\nclass {K} extends {C} {{ {I}() {{ return {{ method: 'POST' }}; }} }}\nconst {S} = new {K}();"
-        "\n/*call*/fetch('/y', {{ ...{S}.{A} }});",
+        (
+            "class {C} {{ constructor() {{ this.{A} = this.{I}(); }} {I}() {{ return {{}}; }} }}"
+            "\nclass {K} extends {C} {{ {I}() {{ return {{ method: 'POST' }}; }} }}\nconst {S} = new {K}();"
+            "\n/*call*/fetch('/y', {{ ...{S}.{A} }});"
+        ),
         False,
         False,
     ),
@@ -4306,9 +4328,11 @@ _OVERRIDDEN = {
         False,
     ),
     "hook-of-the-instance": (
-        "class {C} {{ constructor() {{ this.{A} = {{}}; }} {I}(o) {{}} go() {{ this.{I}(this.{A}); "
-        "return /*call*/fetch('/y', {{ ...this.{A} }}); }} }}\nconst {S} = new {C}();"
-        "\n{S}.{I} = (o) => {{ o.method = 'POST'; }};\n{S}.go();",
+        (
+            "class {C} {{ constructor() {{ this.{A} = {{}}; }} {I}(o) {{}} go() {{ this.{I}(this.{A}); "
+            "return /*call*/fetch('/y', {{ ...this.{A} }}); }} }}\nconst {S} = new {C}();"
+            "\n{S}.{I} = (o) => {{ o.method = 'POST'; }};\n{S}.go();"
+        ),
         False,
         False,
     ),
@@ -4325,23 +4349,29 @@ _OVERRIDDEN = {
         False,
     ),
     "hook-optional": (
-        "const {D}: any = {{}};\nclass {C} {{ {I}?(o: any): void; go() {{ this.{I}?.({D}); "
-        "return /*call*/fetch('/y', {D}); }} }}"
-        "\nclass {K} extends {C} {{ {I}(o: any) {{ o.method = 'POST'; }} }}\nnew {K}().go();",
+        (
+            "const {D}: any = {{}};\nclass {C} {{ {I}?(o: any): void; go() {{ this.{I}?.({D}); "
+            "return /*call*/fetch('/y', {D}); }} }}"
+            "\nclass {K} extends {C} {{ {I}(o: any) {{ o.method = 'POST'; }} }}\nnew {K}().go();"
+        ),
         True,
         False,
     ),
     "a-replaced-member-handed": (
-        "function noop(o) {{}}\nfunction patch(o) {{ o.method = 'POST'; }}\nconst {A} = {{ {I}: noop }};"
-        "\n{A}.{I} = patch;\nclass {C} {{ constructor() {{ this.{K} = {{}}; }} }}\nconst {S} = new {C}();"
-        "\n{A}.{I}({S}.{K});\n/*call*/fetch('/y', {{ ...{S}.{K} }});",
+        (
+            "function noop(o) {{}}\nfunction patch(o) {{ o.method = 'POST'; }}\nconst {A} = {{ {I}: noop }};"
+            "\n{A}.{I} = patch;\nclass {C} {{ constructor() {{ this.{K} = {{}}; }} }}\nconst {S} = new {C}();"
+            "\n{A}.{I}({S}.{K});\n/*call*/fetch('/y', {{ ...{S}.{K} }});"
+        ),
         False,
         False,
     ),
     "handed-after-a-spread": (
-        "class {C} {{ constructor() {{ this.{A} = {{}}; }} }}\nconst {S} = new {C}();"
-        "\nfunction put(x, y, z) {{ z.method = 'POST'; }}\nconst xs = [1, 2];\nput(...xs, {S}.{A});"
-        "\n/*call*/fetch('/y', {{ ...{S}.{A} }});",
+        (
+            "class {C} {{ constructor() {{ this.{A} = {{}}; }} }}\nconst {S} = new {C}();"
+            "\nfunction put(x, y, z) {{ z.method = 'POST'; }}\nconst xs = [1, 2];\nput(...xs, {S}.{A});"
+            "\n/*call*/fetch('/y', {{ ...{S}.{A} }});"
+        ),
         False,
         False,
     ),
@@ -4352,8 +4382,10 @@ _OVERRIDDEN = {
         True,
     ),
     "super-called": (
-        "class {C} {{ {I}() {{ return {{}}; }} }}\nclass {K} extends {C} {{ {I}() {{ return {{ method: 'POST' }}; }} "
-        "go() {{ return /*call*/fetch('/y', {{ ...super.{I}() }}); }} }}\nnew {K}().go();",
+        (
+            "class {C} {{ {I}() {{ return {{}}; }} }}\nclass {K} extends {C} {{ {I}() {{ return {{ method: 'POST' }}; }} "
+            "go() {{ return /*call*/fetch('/y', {{ ...super.{I}() }}); }} }}\nnew {K}().go();"
+        ),
         False,
         True,
     ),

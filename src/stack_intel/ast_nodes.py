@@ -32,7 +32,8 @@ def body_nodes(fn: FunctionNode) -> list[ast.AST]:
 class ExprCtx:
     """Where an expression runs inside its statement: maybe skipped (``conditional``),
     maybe never or later (``lazy``), and the names bound by enclosing lambdas and
-    comprehensions there (``shadow``), which hide the scope's own bindings."""
+    comprehensions there (``shadow``), which hide the scope's own bindings.
+    """
 
     conditional: bool = False
     lazy: bool = False

@@ -1,6 +1,7 @@
 """``stack-intel runtime-check``: which differences between the running app and
 the static analysis are explained, the report, and the command over a real
-checkout that imports a real FastAPI app."""
+checkout that imports a real FastAPI app.
+"""
 
 from __future__ import annotations
 
@@ -345,10 +346,12 @@ def test_render_counts_each_class_and_lists_unexplained_rows_first() -> None:
     assert lines[0] == "route_missing: 2 (2 explained)"
     assert lines[1] == "  explained (2): because"
     assert lines[2:4] == ["    ~ GET /a", "    ~ GET /b"]
-    assert "route_extra: 1" in lines and "  ! GET /c" in lines
+    assert "route_extra: 1" in lines
+    assert "  ! GET /c" in lines
     assert lines[-1] == "runtime-check: 4 differences, 3 explained, 1 unexplained"
     clipped = next(line for line in lines if line.startswith("    ~ xxx"))
-    assert clipped.endswith("…") and len(clipped) == 6 + runtime_check.CLIP
+    assert clipped.endswith("…")
+    assert len(clipped) == 6 + runtime_check.CLIP
 
 
 def test_render_caps_long_lists_and_says_how_many_it_left_out() -> None:
@@ -363,7 +366,9 @@ def test_render_caps_long_lists_and_says_how_many_it_left_out() -> None:
 def test_a_version_note_appears_only_when_the_versions_differ() -> None:
     di = {"app": {"fastapi_version": "0.162.0", "include_model": "live"}}
     note = runtime_check.version_note({"fastapi_version": "0.141.1"}, di)
-    assert note is not None and "FastAPI 0.141.1" in note and "locked 0.162.0" in note
+    assert note is not None
+    assert "FastAPI 0.141.1" in note
+    assert "locked 0.162.0" in note
     assert runtime_check.version_note({"fastapi_version": "0.162.0"}, di) is None
     assert runtime_check.version_note({"fastapi_version": "0.141.1"}, {"app": {"fastapi_version": None}}) is None
 
@@ -444,7 +449,8 @@ def test_a_route_the_analysis_cannot_see_is_an_unexplained_difference(repo: Path
     git(repo, "add", "-A")
     code, out, _ = run_cli(repo)
     assert code == 1
-    assert "route_missing: 1" in out and "  ! GET /hidden" in out
+    assert "route_missing: 1" in out
+    assert "  ! GET /hidden" in out
     assert out.splitlines()[-1] == "runtime-check: 1 differences, 0 explained, 1 unexplained"
 
 
@@ -490,7 +496,8 @@ def test_an_endpoint_the_analysis_reads_to_no_def_is_not_a_difference_by_itself(
     git(repo, "add", "-A")
     code, out, err = run_cli(repo)
     assert code == 0, out + err
-    assert "handler_mismatch: 4 (4 explained)" in out and "location_mismatch: 4 (4 explained)" in out
+    assert "handler_mismatch: 4 (4 explained)" in out
+    assert "location_mismatch: 4 (4 explained)" in out
     assert out.splitlines()[-1] == "runtime-check: 8 differences, 8 explained, 0 unexplained"
 
 
@@ -505,7 +512,8 @@ def test_set_and_env_file_reach_the_app_before_it_is_imported(repo: Path, tmp_pa
     main.write_text("import os\n" + gated, encoding="utf-8")
     git(repo, "add", "-A")
     code, out, _ = run_cli(repo)
-    assert code == 1 and "route_extra: 1" in out
+    assert code == 1
+    assert "route_extra: 1" in out
     assert run_cli(repo, "--set", "EXTRA_ROUTES=1")[0] == 0
     env_file = tmp_path / "app.env"
     env_file.write_text("# comment\nEXTRA_ROUTES=1\n", encoding="utf-8")
@@ -518,14 +526,16 @@ def test_an_app_that_does_not_import_exits_2_with_its_error(repo: Path) -> None:
     git(repo, "add", "-A")
     code, out, err = run_cli(repo)
     assert (code, out) == (2, "")
-    assert "did not import" in err and "settings missing" in err
+    assert "did not import" in err
+    assert "settings missing" in err
 
 
 def test_a_python_that_does_not_exist_exits_2(repo: Path) -> None:
     out, err = io.StringIO(), io.StringIO()
     with redirect_stdout(out), redirect_stderr(err):
         code = cli.main(["runtime-check", "--repo-root", str(repo), "--python", str(repo / "no-python")])
-    assert code == 2 and "no such file" in err.getvalue()
+    assert code == 2
+    assert "no such file" in err.getvalue()
 
 
 def test_the_command_exits_2_without_a_python_from_the_option_or_the_config(repo: Path) -> None:
@@ -582,7 +592,8 @@ def test_the_app_is_imported_with_a_clean_environment(repo: Path, monkeypatch: p
     git(repo, "add", "-A")
     code, out, _ = run_cli(repo)
     assert code == 1
-    assert "2 runtime routes, 3 analyzed" in out and "  ! GET /ambient" in out
+    assert "2 runtime routes, 3 analyzed" in out
+    assert "  ! GET /ambient" in out
 
 
 LEFTOVERS = """\
@@ -601,7 +612,8 @@ with open({record!r}, "a") as record:
 
 def assert_left_nothing(record: Path) -> None:
     """Every child the app started (one per run, as ``LEFTOVERS`` records) is gone, and so is the
-    temporary directory it never removed."""
+    temporary directory it never removed.
+    """
     runs = [line.split(" ", 1) for line in record.read_text(encoding="utf-8").splitlines()]
     assert runs
     for pid, scratch in runs:
@@ -651,7 +663,8 @@ def test_an_app_that_fails_after_starting_a_thread_and_a_child_reports_its_error
     code, out, err = run_cli(repo)
     assert time.monotonic() - began < 60
     assert (code, out) == (2, "")
-    assert "did not import" in err and "settings missing" in err
+    assert "did not import" in err
+    assert "settings missing" in err
     assert_left_nothing(record)
 
 

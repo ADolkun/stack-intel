@@ -1,6 +1,7 @@
 """Generated regions: marker parsing and every invalid form (``doc_regions``,
 ``markdown_facts``), and how the docs check reports a region or a card file
-that differs from what is generated."""
+that differs from what is generated.
+"""
 
 from __future__ import annotations
 
@@ -58,7 +59,8 @@ def test_what_a_region_holds_is_not_extracted() -> None:
     text = f"{BEGIN}\n- see `docs/gone.md` and [x](gone.md) and `GET /nothing`\n\n```sh\nmake gone\n```\n{END}\n`kept.py`\n"
     facts = parse_markdown(text)
     assert [span.text for span in facts.code_spans] == ["kept.py"]
-    assert facts.links == () and facts.fences == ()
+    assert facts.links == ()
+    assert facts.fences == ()
     assert [run.text for run in facts.text_runs] == []
 
 
@@ -109,9 +111,11 @@ def test_marker_spacing_inside_the_comment_is_free() -> None:
 
 def test_a_list_item_or_a_table_row_before_the_end_marker_does_not_swallow_it() -> None:
     regions, problems = regions_of(f"{BEGIN}\n## T\n- a\n- b\n{END}\n")
-    assert problems == [] and [region.body for region in regions] == ["## T\n- a\n- b"]
+    assert problems == []
+    assert [region.body for region in regions] == ["## T\n- a\n- b"]
     regions, problems = regions_of(f"{BEGIN}\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n{END}\n")
-    assert problems == [] and len(regions) == 1
+    assert problems == []
+    assert len(regions) == 1
 
 
 def test_two_regions_and_a_broken_one_between_them() -> None:
@@ -191,7 +195,8 @@ def test_an_unpaired_marker_points_at_the_marker_inside_an_html_block_or_list(
 ) -> None:
     (problem,) = problems_of(text)
     assert (problem.line, problem.message) == (line, message)
-    assert MISPLACED_FIX in problem.fix and "is inside an HTML block, list or quote" in problem.fix
+    assert MISPLACED_FIX in problem.fix
+    assert "is inside an HTML block, list or quote" in problem.fix
 
 
 def test_a_marker_inside_a_block_alone_is_text_and_a_plain_unpaired_marker_gets_no_such_hint() -> None:
@@ -212,7 +217,8 @@ def test_a_pair_with_a_problem_is_no_region() -> None:
     markers = [marker_from_html("<!-- stack-intel:begin agents x=1 -->\n", 1, level=0)]
     markers.append(marker_from_html("<!-- stack-intel:end agents -->\n", 3, level=0))
     regions, problems = find_regions([m for m in markers if m], ["", "x", ""])
-    assert regions == () and len(problems) == 1
+    assert regions == ()
+    assert len(problems) == 1
 
 
 # ── Comparing with what is generated ─────────────────────────────────────

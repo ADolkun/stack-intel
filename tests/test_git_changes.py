@@ -1,5 +1,6 @@
 """``git_history``'s reading of a change: the files each scope touched, the lines they
-wrote and the content a path had before, over real git in a temporary repository."""
+wrote and the content a path had before, over real git in a temporary repository.
+"""
 
 from __future__ import annotations
 

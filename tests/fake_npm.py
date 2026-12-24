@@ -1,5 +1,6 @@
 """A stand-in for ``subprocess.run`` that answers the runtime probe as Node.js or
-Bun, and ``npm ci`` or ``bun install`` with what the real installer would write."""
+Bun, and ``npm ci`` or ``bun install`` with what the real installer would write.
+"""
 
 from __future__ import annotations
 

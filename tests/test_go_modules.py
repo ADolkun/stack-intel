@@ -1,5 +1,6 @@
 """``go.mod`` and ``go.work`` as ``go_modules`` reads them (go 1.27), and a
-repository's module files put together from a working directory."""
+repository's module files put together from a working directory.
+"""
 
 from __future__ import annotations
 

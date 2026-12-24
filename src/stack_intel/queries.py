@@ -80,7 +80,8 @@ def unknown_name_hint(label: str, name: str | None, known: Iterable[str]) -> str
 
 def slash_hint(path: str | None, match: str, known_paths: Iterable[str]) -> str | None:
     """Trailing slashes are significant (the app sets ``redirect_slashes=False``),
-    so say when the other spelling exists instead of silently matching it."""
+    so say when the other spelling exists instead of silently matching it.
+    """
     if not path or match != "exact":
         return None
     key = route_paths.path_key(path)
@@ -352,7 +353,8 @@ def path_under_prefix(path: str, prefix: str) -> bool:
     prefix and a route path as text, and accepts a route path with no leading ``/``, so the last prefix
     segment only has to start the path segment (``/api`` and a route ``s/x`` serve ``/apis/x``); the segments
     before it must match whole. A parameter on either side matches any segment, and a path with a part the
-    analysis could not evaluate may be anywhere."""
+    analysis could not evaluate may be anywhere.
+    """
     if not prefix or UNRESOLVED_PATH_PART in path:
         return True
     wanted, found = route_paths.split_segments(prefix), route_paths.split_segments(path)
@@ -434,7 +436,8 @@ def route_scope(
 
 def condition_places(data: Mapping) -> set[tuple[str, int]]:
     """The places whose branch a reply may name (``limitation_sites.read_conditions``): the mount sites of
-    ``data``'s conditional and deferred routes, and its limitations of a conditional or deferred mount."""
+    ``data``'s conditional and deferred routes, and its limitations of a conditional or deferred mount.
+    """
     places = {
         (site["file"], site["line"])
         for row in every_route(data)
@@ -549,7 +552,8 @@ class DiRouteQuery:
 @dataclass(frozen=True)
 class DiRouteSelection:
     """Routes matching a handler/path/method query. ``hints`` explain an empty or
-    method-filtered result."""
+    method-filtered result.
+    """
 
     query: DiRouteQuery
     routes: Page[dict]
@@ -664,7 +668,8 @@ _FACTORY_CALL_RE = re.compile(r"(?P<name>[^\s()]+)\((?P<args>.*)\)", re.DOTALL)
 def is_dep_id(dep: str) -> bool:
     """Whether ``dep`` is a ``module:qualname`` id as `di_deps` prints
     it: a ``:`` before any ``(``, so ``pkg:C()`` and ``pkg:Svc().get`` are ids
-    while a factory call with a ``:`` in its arguments is not."""
+    while a factory call with a ``:`` in its arguments is not.
+    """
     return ":" in dep.partition("(")[0]
 
 
@@ -714,7 +719,8 @@ def dep_via(route: Mapping, dep_id: str) -> tuple[str, Mapping | None]:
 
 def dependency_path(functions: Mapping[str, Mapping], route: Mapping, dep_id: str) -> list[str]:
     """The dependency ids from one a route declares to ``dep_id``, the target excluded: the way a
-    transitive use goes. Empty for a use the route declares itself."""
+    transitive use goes. Empty for a use the route declares itself.
+    """
     declared = [d["id"] for d in route["deps"]]
     if dep_id in declared:
         return []
@@ -811,7 +817,8 @@ def frontend_unavailable_diagnostic(data: Mapping) -> Mapping | None:
 
 def frontend_problem_text(diag: Mapping) -> str:
     """``"<message> (missing: <path>). Fix: <fix>"`` for a `frontend_unavailable`
-    diagnostic, naming the missing path when the message does not already."""
+    diagnostic, naming the missing path when the message does not already.
+    """
     fix = diag.get("fix")
     message = problems.strip_fix(
         str(diag.get("message") or f"frontend_unavailable diagnostic for {diag.get('file')!r} has no message"), fix
@@ -1058,7 +1065,8 @@ class OrphanGaps:
     under it. For a figure, ``down_paths`` are the paths of the entries the
     finding could take off the list and ``up_paths`` the paths it could add;
     a finding whose prefix covers none of them is left out of that direction.
-    A figure with no paths is not narrowed."""
+    A figure with no paths is not narrowed.
+    """
 
     found: tuple[Gap, ...] = ()
     down_paths: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -1136,7 +1144,8 @@ BOUND_WORDS = {"at_least": "at least", "at_most": "at most", "unbounded": "not b
 def direction_bound(count: float | None, moves: frozenset[str] | set[str]) -> str | None:
     """`exact`, `at_least`, `at_most` or `unbounded`: what a figure taken despite
     findings that can move it says about the app's figure; null for a figure
-    not taken. Nothing falls below 0."""
+    not taken. Nothing falls below 0.
+    """
     if count is None:
         return None
     up, down = UP in moves, DOWN in moves and count > 0
@@ -1153,7 +1162,8 @@ _GAPS_BY_STAGE: Mapping[str, Mapping[str, frozenset[str]]] = {
 
 def orphan_gaps(data: Mapping) -> OrphanGaps:
     """`OrphanGaps` from a routes result's diagnostics and limitations, plus
-    one for the backend-only routes listed apart because a string names them."""
+    one for the backend-only routes listed apart because a string names them.
+    """
     found: list[Gap] = []
     for problem in [*data.get("diagnostics", []), *data.get("analysis_limitations", [])]:
         kind = problem.get("kind")
@@ -1225,7 +1235,8 @@ class RouteNoMatch:
 @dataclass(frozen=True)
 class RouteFrontendMissing:
     """A query when the frontend was not analyzed: the backend routes that fit
-    it, with no claim either way about their frontend consumers."""
+    it, with no claim either way about their frontend consumers.
+    """
 
     query: RouteQuery
     backend: Page[dict]
@@ -1329,7 +1340,8 @@ def _asked(query: RouteQuery, found: Sequence[str]) -> list[str] | None:
     """The paths a path query is about, for an unresolved include's prefix to be checked against: the paths
     found, or the asked path itself when nothing was found and it is exact. None for a query that names no
     path, and for a loose one, whose path may be any part of a route's, so that a route the analysis does not
-    see could fit the query whatever the routes found say."""
+    see could fit the query whatever the routes found say.
+    """
     if query.path is None or query.match != "exact":
         return None
     return list(found) or [query.path]
@@ -1383,7 +1395,8 @@ def _route_no_match_hints(data: Mapping, query: RouteQuery) -> list[str]:
 @dataclass(frozen=True)
 class UnmatchedRoutes:
     """Orphans per requested side; a side that was not requested is None.
-    ``string_referenced`` holds the backend-only routes some string names."""
+    ``string_referenced`` holds the backend-only routes some string names.
+    """
 
     side: str
     backend: Page[dict] | None
@@ -1525,7 +1538,8 @@ def symbol_resolution(
     limit: int | None,
 ) -> SymbolResolution:
     """``result`` is a `symbol_resolve.SymbolResult`: candidates, complete,
-    problems and frontend_problem (set when ``side="both"`` lost the frontend)."""
+    problems and frontend_problem (set when ``side="both"`` lost the frontend).
+    """
     candidates = list(result.candidates)
     visible, omitted = bounded(candidates, limit)
     rows = [SymbolRow(c, bool(file_hint) and file_hint_matches(c.file, file_hint)) for c in visible]
@@ -1548,7 +1562,8 @@ def symbol_resolution(
 @dataclass(frozen=True)
 class ProtocolEntry:
     """A Protocol with its members (``protocol_match.ProtocolMember``, nearest declaration first). ``open``
-    says why its members may be more than these, as ``ProtocolSpec.open`` does."""
+    says why its members may be more than these, as ``ProtocolSpec.open`` does.
+    """
 
     rec: Any  # protocol_match.ClassRec
     type_params: tuple[str, ...]
@@ -1560,7 +1575,8 @@ class ProtocolEntry:
 class ProtocolFound:
     """What the runtime found for a `protocol_implementers` question. ``status`` is ``listing`` (no
     Protocol named), ``found``, ``ambiguous``, ``not_found`` or ``not_a_protocol``; ``candidates`` are the
-    classes the name picks for the last two of those that list any."""
+    classes the name picks for the last two of those that list any.
+    """
 
     status: str
     protocol: ProtocolEntry | None = None
@@ -1584,7 +1600,8 @@ def listed_protocols(records: Iterable[Any], file_hint: str | None) -> list[Any]
 
 def named_classes(records: Iterable[Any], name: str, file_hint: str | None) -> tuple[list[Any], list[Any]]:
     """The Protocols and the other classes ``name`` names, as a bare name, a qualname or a
-    ``module:qualname`` id, in files ``file_hint`` matches."""
+    ``module:qualname`` id, in files ``file_hint`` matches.
+    """
     named = sorted(
         (
             rec
@@ -1620,7 +1637,8 @@ class ProtocolListing:
 class ProtocolAnswer:
     """One Protocol's answer, each list paged by the same ``limit``. ``need`` is the listing threshold:
     how many of its members a class must define to be listed as a near miss or undecided; ``explicit``
-    counts the explicit implementers among all of them."""
+    counts the explicit implementers among all of them.
+    """
 
     query: str
     file_hint: str | None
@@ -1689,7 +1707,8 @@ def protocol_implementers(
 @dataclass(frozen=True)
 class NavResult:
     """A navigation answer and how much of it to list. ``limit`` counts files (callers in the
-    callers view); None lists everything."""
+    callers view); None lists everything.
+    """
 
     answer: Any  # nav.NavAnswer
     limit: int | None
@@ -1700,7 +1719,8 @@ class NavResult:
         """``complete`` is true only when every place that spells the name is a proven reference:
         false with any site not proven, not checked or of another definition, with a file that was
         not read, with anything else the engine could not look at, and for an engine failure. The
-        limitations are the symbol index's and those that can change the framework lines."""
+        limitations are the symbol index's and those that can change the framework lines.
+        """
         found = problem_dicts(self.answer.problems)
         diagnostics = [p for p in found if p.get("category")]
         answer = self.answer
@@ -1737,7 +1757,8 @@ CONSUMER_WRAPPERS = 10
 class Guarded:
     """A dependency and the routes it guards, as `di_reverse` counts them: ``via`` is its breakdown
     of how the routes get the dependency (``direct``, ``route decorator``, ``router``, ``app``,
-    ``transitive``), sorted by label."""
+    ``transitive``), sorted by label.
+    """
 
     dep_id: str
     label: str
@@ -1753,7 +1774,8 @@ class DependencyLines:
     its decorator's ``dependencies=[…]`` (the DI model's direct and route-decorator uses), in the
     signature of a dependency that has it as a sub-dependency (each with the sites in it), in a
     router or app ``dependencies=[…]`` list, or a module-level alias (``_space = target``, with the
-    routes of its file that use it through the alias)."""
+    routes of its file that use it through the alias).
+    """
 
     guarded: Guarded
     handler_sites: int
@@ -1768,7 +1790,8 @@ class RouteLine:
     """A route the target handles or calls. ``calls``: the frontend calls matched exactly to a route
     the target handles, None when they were not counted; ``more_possible``: the calls that may reach
     it besides (possible pairs, and those a hole holding its literal sends to it,
-    `CompiledRoutes.readings`)."""
+    `CompiledRoutes.readings`).
+    """
 
     method: str
     path: str
@@ -1785,7 +1808,8 @@ class RouteLine:
 class Framework:
     """The framework lines of a proven navigation answer. ``not_checked`` names each side that could
     not be joined, with its cause; ``limitations`` are the analysis limitations that can change these
-    lines, by U17's relevance rule."""
+    lines, by U17's relevance rule.
+    """
 
     dependencies: tuple[DependencyLines, ...] = ()
     handles: tuple[RouteLine, ...] = ()
@@ -1846,7 +1870,8 @@ def _dependency_lines(
     conditions: Conditions,
 ) -> tuple[DependencyLines, Relevance]:
     """``enclosing``: where each site (file, line, column) sits, a `nav.Enclosing`; a site of a file
-    that was not read is absent, and nothing is said about it."""
+    that was not read is absent, and nothing is said about it.
+    """
     functions = di["dependency_functions"]
     labels = dep_labels(functions)
     guarded, relevance = _guarded(di, dep_id, labels, conditions)
@@ -1920,7 +1945,8 @@ class Wrapper:
 class CallIndex:
     """The frontend calls behind the routes JSON's pairs. A pair names its call by file, line, method
     and path, so calls that share all four (`{ a: () => api.get("/x"), b: () => api.get("/x") }`)
-    are one pair's calls together."""
+    are one pair's calls together.
+    """
 
     def __init__(self, routes: Mapping) -> None:
         self._calls: dict[tuple, list[Mapping]] = {}
@@ -1953,7 +1979,8 @@ class CallIndex:
 
 def _holds(target: Any, m: Mapping, calls: CallIndex) -> bool:
     """Whether the frontend call of pair ``m`` is in the body of ``target`` (a `nav.Target`): the
-    function that holds it has its name where the target's is."""
+    function that holds it has its name where the target's is.
+    """
     held = calls.holder(m)
     return isinstance(held, Wrapper) and (held.file, held.line, held.column) == (
         target.file,
@@ -1973,7 +2000,8 @@ def framework(
     """The framework lines of ``answer``, a proven `nav.NavAnswer`: for a Python target the DI model
     knows as a dependency, the routes it guards and what its sites are; for a route handler, its
     routes and their matched frontend calls; for a TypeScript target, the routes of the matched calls
-    in its body. Each line joins the answer's proven sites with a model's own answer."""
+    in its body. Each line joins the answer's proven sites with a model's own answer.
+    """
     target = answer.target
     if target is None:
         return Framework()
@@ -2075,7 +2103,8 @@ class Consumers:
     literal reaches it (`CompiledRoutes.readings`), with ``relevance`` for their routes; ``calls``
     names the function of each pair; ``answers``: the functions followed (the first
     `CONSUMER_WRAPPERS` the pairs name, in order), each with its `nav.NavAnswer` in the callers view;
-    ``not_checked``: why none was followed."""
+    ``not_checked``: why none was followed.
+    """
 
     earlier: tuple[Mapping, ...] = ()
     relevance: Relevance = field(default_factory=Relevance)
@@ -2107,7 +2136,8 @@ def consumers_plan(result: RouteMatchResult, data: Mapping, conditions: Conditio
 @dataclass(frozen=True)
 class RegistryMatch:
     """A registry entry (`registries.Entry`) and how it matched the key asked: ``exact``, ``pattern``, or None
-    in a listing."""
+    in a listing.
+    """
 
     entry: Any
     match: str | None
@@ -2127,7 +2157,8 @@ class RegistryAnswer:
     ``listing`` (a registry and no key: its entries and unresolved bindings), ``found`` (an entry's key is the
     key asked), ``pattern_only`` (only patterns can spell it) or ``not_found``. ``registries`` are the
     `registries.Resolved` in scope, each with every binding; ``entries`` and ``unresolved`` are paged by the
-    same ``limit``, test files last."""
+    same ``limit``, test files last.
+    """
 
     status: str
     query: str | None
@@ -2164,7 +2195,8 @@ class RegistryAnswer:
 def registry_lookup(key: str | None, registry: str | None, found: Any, *, limit: int | None) -> RegistryAnswer:
     """``found`` (a `registries.Answer`) narrowed to ``registry`` and ``key``. An entry holds ``key`` when its key
     equals it or its pattern can spell it; an unresolved binding may hold it unless its key is proven to be
-    another."""
+    another.
+    """
     from stack_intel.registries import key_match
 
     scope = [r for r in found.registries if registry is None or r.checked.registry.name == registry]

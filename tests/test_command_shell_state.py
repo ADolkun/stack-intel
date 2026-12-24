@@ -1,6 +1,7 @@
 """What an earlier command of a fence or doc changes for the commands after it: a directory change
 the reader cannot follow leaves them where it cannot tell, and a command that may write a definition
-file leaves the names its runner reads there unproven, so neither gives a false ``missing``."""
+file leaves the names its runner reads there unproven, so neither gives a false ``missing``.
+"""
 
 from __future__ import annotations
 
@@ -768,7 +769,8 @@ def test_a_failure_after_many_fences_that_moved_is_resolved_from_each(
 
 def _many_moves(root: Path, n: int, *, back: bool = False) -> Path:
     """A doc of ``n`` fences that each end in another directory (``back``: where they started), then
-    ``n`` failing commands."""
+    ``n`` failing commands.
+    """
     moves = [f"cd d{index}" + (" && cd .." if back else "") for index in range(n)]
     fences = [moves[0], *(move.replace("cd ", "cd ../", not back) for move in moves[1:])]
     fences += [f"npm run gone{index}" for index in range(n)]
@@ -789,7 +791,8 @@ def test_a_doc_checks_its_failures_from_a_bounded_number_of_carried_directories(
 
 def test_a_report_focused_on_one_line_spends_the_carry_budget_of_the_lines_before_it(tmp_path: Path) -> None:
     """The budget runs out over the commands before the last one, which the whole report leaves
-    ``not_checked``; a report focused on the last line must give it the same verdict."""
+    ``not_checked``; a report focused on the last line must give it the same verdict.
+    """
     from stack_intel.doc_refs import DocIndex
 
     root = _many_moves(tmp_path, 100)

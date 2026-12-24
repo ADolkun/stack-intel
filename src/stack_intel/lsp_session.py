@@ -121,7 +121,9 @@ class LspSession:
         self.pid = self._proc.pid
         self.group = self._guard.pid
         try:
-            assert self._proc.stdin and self._proc.stdout and self._proc.stderr
+            assert self._proc.stdin
+            assert self._proc.stdout
+            assert self._proc.stderr
             self._stdin = self._proc.stdin.fileno()
             self._stdout = self._proc.stdout.fileno()
             for stream in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
@@ -147,7 +149,8 @@ class LspSession:
 
     def initialize(self, root: Path, capabilities: Mapping[str, Any]) -> Mapping[str, Any]:
         """The ``initialize`` result. Sets ``encoding`` to the negotiated position encoding, which LSP
-        defines as ``utf-16`` when the server names none."""
+        defines as ``utf-16`` when the server names none.
+        """
         uri = root.as_uri()
         result = self.request(
             "initialize",
@@ -174,7 +177,8 @@ class LspSession:
 
     def request_many(self, method: str, params: Sequence[object]) -> list[Any]:
         """One result per item of ``params``, in order; an ``LspReplyError`` where the server answered
-        with an error."""
+        with an error.
+        """
         ids = []
         for item in params:
             self._next_id += 1
@@ -315,7 +319,8 @@ class LspSession:
     def close(self) -> None:
         """Shut the server down, or end it when it failed or does not leave within ``SHUTDOWN_S`` or
         the deadline, whichever is sooner. Whatever is raised on the way, no process of the session
-        is left, and none unreaped."""
+        is left, and none unreaped.
+        """
         if self._closed:
             return
         exited = False

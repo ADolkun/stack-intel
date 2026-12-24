@@ -1,6 +1,7 @@
 """The fact store: what a key is made of (each part changed alone is a miss),
 two processes sharing one file, and every way the file can be damaged, none
-of which may crash a reader or hand it a row that is not its own."""
+of which may crash a reader or hand it a row that is not its own.
+"""
 
 from __future__ import annotations
 
@@ -345,12 +346,14 @@ def test_what_is_stored_reads_back_equal_with_the_same_types(path: Path, tp: Any
     assert loaded == value
     assert repr(loaded) == repr(value) or isinstance(value, (frozenset, dict))
     if isinstance(value, dict):
-        assert isinstance(loaded, dict) and list(loaded) == list(value)
+        assert isinstance(loaded, dict)
+        assert list(loaded) == list(value)
 
 
 def test_every_fact_of_this_repository_is_stored_and_reads_back_equal(path: Path) -> None:
     """The real fact types on real files: each one passes the typed encoder
-    (a hit for every file) and comes back equal to what an uncached read gives."""
+    (a hit for every file) and comes back equal to what an uncached read gives.
+    """
     root = Path(__file__).resolve().parent.parent
     sources = sorted((root / "src" / "stack_intel").glob("*.py")) + sorted((root / "tests").glob("test_*.py"))
     docs = sorted((root / "docs").glob("*.md"))
@@ -425,7 +428,8 @@ def test_adr_marks_and_a_type_alias_binding_are_stored_and_read_back_equal(path:
 
     expected = read(NO_STORE)
     (words, _), (facts, _, _) = expected
-    assert words.top is not None and "RowId" in words.top.names
+    assert words.top is not None
+    assert "RowId" in words.top.names
     assert (facts.adr.structured, facts.adr.status) == (True, "superseded")
     cold = open_store(path)
     assert read(cold) == expected
@@ -629,7 +633,8 @@ def test_a_database_that_stays_locked_on_open_is_not_used_by_the_process(path: P
 
 def test_a_flush_asked_for_while_waiting_after_a_busy_open_writes_the_rows(path: Path) -> None:
     """A short process, such as a hook, that found the database busy on its
-    first open still writes its rows at exit, without waiting out the pause."""
+    first open still writes its rows at exit, without waiting out the pause.
+    """
     written(path)
     now = Clock(1_000.0)
     holder = sqlite3.connect(path, isolation_level=None)
@@ -651,7 +656,8 @@ def test_a_flush_asked_for_while_waiting_after_a_busy_open_writes_the_rows(path:
 
 def test_flushes_asked_for_during_the_pause_do_not_turn_the_store_off(path: Path) -> None:
     """A process that flushes in a loop tries an open each time while the lock
-    is held, and none of those tries counts toward ``MAX_BUSY_OPENS``."""
+    is held, and none of those tries counts toward ``MAX_BUSY_OPENS``.
+    """
     written(path)
     now = Clock(1_000.0)
     holder = sqlite3.connect(path, isolation_level=None)
@@ -836,7 +842,8 @@ def test_beyond_the_size_cap_the_least_recently_read_rows_go_first(path: Path) -
 
 def test_growth_past_the_cap_within_a_day_is_trimmed_and_the_file_shrinks(path: Path) -> None:
     """The case the daily collection missed: worktrees filling the store in one
-    day kept it growing until the next, and the file never gave space back."""
+    day kept it growing until the next, and the file never gave space back.
+    """
     clock = Clock()
     unbounded = open_store(path, clock=clock, max_bytes=10**12)
     for i in range(30):
@@ -857,7 +864,8 @@ def test_growth_past_the_cap_within_a_day_is_trimmed_and_the_file_shrinks(path: 
     assert max(sizes) <= 1_100 * KB + len(PAD), sizes
     assert after < before / 2
     kept = sorted(int(content.removeprefix("row-")) for _, content in rows(path))
-    assert kept == list(range(60 - len(kept), 60)) and len(kept) >= 7
+    assert kept == list(range(60 - len(kept), 60))
+    assert len(kept) >= 7
     for i in kept:
         assert capped.get("x", f"row-{i}") == {"pad": PAD, "i": i}
 
@@ -937,7 +945,8 @@ def is_trim(transaction: list[str]) -> bool:
 def assert_bounded_steps(statements: list[str], sizes: dict[int, int], flushes: int) -> None:
     """Every write transaction of a trim is within its budget: at most
     ``TRIM_BYTES`` of values beyond its last row, or one ``VACUUM_PAGES`` step,
-    and no read of a value under the lock; a flush takes at most ``TRIM_STEPS``."""
+    and no read of a value under the lock; a flush takes at most ``TRIM_STEPS``.
+    """
     trims = [t for t in write_transactions(statements) if is_trim(t)]
     for transaction in trims:
         assert not any("value" in s for s in transaction if not s.startswith("PRAGMA")), transaction
@@ -984,7 +993,8 @@ def test_collection_deletes_in_short_transactions(path: Path, monkeypatch: pytes
     swept = [rowid for t in write_transactions(statements) for rowid in deleted_rowids(t) if rowid in old]
     assert sorted(swept) == sorted(old), "ten unused rows, in steps of 150 KB"
     kept = sorted(int(c.removeprefix("new-")) for x, c in rows(path) if c.startswith("new-"))
-    assert kept == list(range(10 - len(kept), 10)) and len(kept) >= 2
+    assert kept == list(range(10 - len(kept), 10))
+    assert len(kept) >= 2
     assert used_bytes(path) <= 300 * KB
 
 
@@ -1016,7 +1026,8 @@ def test_two_processes_trimming_at_once_delete_the_excess_once(path: Path) -> No
     written(path, {("x", f"row-{i}"): {"pad": "p" * 9_000, "i": i} for i in range(300)}, max_bytes=10**12)
     first, second = open_store(path), open_store(path)
     first.get("x", "open"), second.get("x", "open")
-    assert first._db is not None and second._db is not None
+    assert first._db is not None
+    assert second._db is not None
     page_size = fact_store._pragma(first._db, "page_size")
 
     def excess_of(db: sqlite3.Connection) -> int:
@@ -1028,20 +1039,23 @@ def test_two_processes_trimming_at_once_delete_the_excess_once(path: Path) -> No
 
     def other_trims_meanwhile() -> int:
         """The second trimmer chooses its rows while the first deletes its own."""
-        assert first._db is not None and second._db is not None
+        assert first._db is not None
+        assert second._db is not None
         asked.append(excess_of(second._db))
         if len(asked) == 1:
             assert fact_store._delete_rows(first._db, fact_store._LEAST_USED, (), lambda: excess_of(first._db)) > 0
         return asked[-1]
 
     assert fact_store._delete_rows(second._db, fact_store._LEAST_USED, (), other_trims_meanwhile) == 0
-    assert len(asked) == 2 and asked[0] > 0 >= asked[1]
+    assert len(asked) == 2
+    assert asked[0] > 0 >= asked[1]
     assert used_bytes(path) <= 2_000 * KB
 
 
 def test_a_trim_step_s_work_stays_within_its_designed_bounds() -> None:
     """The trace tests check the steps against these constants; raising one is
-    a decision about how long a step may hold the write lock, not a tweak."""
+    a decision about how long a step may hold the write lock, not a tweak.
+    """
     assert fact_store.TRIM_BYTES <= 1024 * 1024
     assert fact_store.VACUUM_PAGES <= 256
     assert fact_store.COLLECT_ROWS <= 500
@@ -1204,7 +1218,8 @@ def test_writers_and_a_trimming_process_share_the_file_without_long_locks(path: 
     deschedule any one step for longer, so its wall time has only the hang
     guard. Giving way can leave the trimmer no step at all while the writers
     run, so the size is checked once they are done and its flushes, each a
-    bounded trim, have brought the file within a tenth of the cap."""
+    bounded trim, have brought the file within a tenth of the cap.
+    """
     written(path, {("x", f"row-{i}"): {"pad": "p" * 9_000, "i": i} for i in range(5_500)}, max_bytes=10**12)
     assert used_bytes(path) > 48 * 1024 * KB
     cap = 20 * 1024 * KB
@@ -1299,7 +1314,8 @@ def test_an_old_store_file_another_process_holds_is_kept_until_another_day(path:
     holder = subprocess.Popen(
         [sys.executable, "-c", HOLDER, str(old)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
     )
-    assert holder.stdout is not None and holder.stdout.readline() == "open\n"
+    assert holder.stdout is not None
+    assert holder.stdout.readline() == "open\n"
     clock = days_later(fact_store.OLD_FILE_DAYS)
     try:
         written(path, clock=clock)
@@ -1332,13 +1348,15 @@ print(db.execute("SELECT value FROM facts").fetchall())
 def test_a_process_that_opened_the_old_file_before_it_was_deleted_cannot_write_it(path: Path) -> None:
     """Between its connect and its first statement the file is deleted: SQLite
     refuses its writes, as the version that used the file turns its store off on
-    such an error, and it reads the rows that were folded in."""
+    such an error, and it reads the rows that were folded in.
+    """
     path.parent.mkdir(parents=True)
     old = old_store(path.parent)
     opener = subprocess.Popen(
         [sys.executable, "-c", LATE_OPENER, str(old)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
     )
-    assert opener.stdout is not None and opener.stdout.readline() == "connected\n"
+    assert opener.stdout is not None
+    assert opener.stdout.readline() == "connected\n"
     try:
         written(path, clock=days_later(fact_store.OLD_FILE_DAYS))
         assert store_files(path.parent) == set()
@@ -1406,7 +1424,8 @@ def test_a_cache_directory_inside_the_repository_is_not_used(tmp_path: Path, mon
 
 def test_no_key_can_name_a_file_outside_the_cache_directory(tmp_path: Path) -> None:
     """Keys are column values, never path parts: whatever a repository's file
-    names and bytes are, the only files written are the database's own."""
+    names and bytes are, the only files written are the database's own.
+    """
     cache = tmp_path / "cache"
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -1620,7 +1639,8 @@ def test_the_real_helper_reads_a_declaration_file_the_same_cold_and_warm(
     tmp_path: Path, path: Path, typescript_toolchain: ts_bridge.Toolchain, ctime_follows_mtime: None
 ) -> None:
     """The same bytes as ``mod.ts`` and then as ``mod.d.ts``: in a declaration
-    file a function without a body is a definition."""
+    file a function without a body is a definition.
+    """
     repo = tmp_path / "repo"
     source = repo / "frontend" / "src" / "mod.ts"
     source.parent.mkdir(parents=True)
@@ -1814,7 +1834,8 @@ def test_a_same_size_rewrite_with_its_mtime_restored_is_read_again(
 def test_the_clock_is_read_before_the_digest(stored: Path, path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The file is rewritten right after its digest is read, within its stamp's tick, and time moves
     on past the racy window. Measured before the read the stamp was racy, so the store hit is not
-    kept; measured after it, the old facts would be served for the new bytes."""
+    kept; measured after it, the old facts would be served for the new bytes.
+    """
     source = stored / "frontend" / "a.tsx"
     mtime = source.stat().st_mtime_ns
     clock = {"now": mtime + RACY_WINDOW_NS // 2}

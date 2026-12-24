@@ -2,7 +2,8 @@
 that tracks Rust or Go, a symbol nothing proves is ``unresolved``, never ``missing``: macros,
 derives, outside traits and generated code define names no file shows. JSX and names headed by a
 Python or TypeScript symbol keep the rules of every repository, paths stay checked, and the Rust
-and Go file names and extensions are paths only where that language's code is tracked."""
+and Go file names and extensions are paths only where that language's code is tracked.
+"""
 
 from __future__ import annotations
 
@@ -335,7 +336,8 @@ def test_with_rust_a_path_is_a_symbol() -> None:
     assert mention is not None
     assert (mention.parts, mention.call, mention.rust_path) == (["crate", "config", "load"], True, True)
     macro = symbol_mention("make!", rust_paths=True)
-    assert macro is not None and (macro.name, macro.call) == ("make", False)
+    assert macro is not None
+    assert (macro.name, macro.call) == ("make", False)
     assert symbol_mention("app.handler()", rust_paths=True) == symbol_mention("app.handler()")
 
 

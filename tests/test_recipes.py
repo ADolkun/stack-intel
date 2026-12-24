@@ -1,5 +1,6 @@
 """The lefthook, pre-commit and CI recipes in docs/agents.md, the templates ``init`` writes, and this repository's own copies
-of them."""
+of them.
+"""
 
 from __future__ import annotations
 

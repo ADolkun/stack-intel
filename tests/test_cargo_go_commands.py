@@ -1,6 +1,7 @@
 """cargo and go commands in docs, end to end on ``polyglot_fixtures.COMMANDS_REPO``:
 the verdict of every form. Each ``missing`` and ``ok`` row is one the real cargo
-1.100 and go 1.27 agree with (``tests/command_oracle.py`` runs them)."""
+1.100 and go 1.27 agree with (``tests/command_oracle.py`` runs them).
+"""
 
 from __future__ import annotations
 
@@ -136,7 +137,8 @@ def test_a_cargo_subcommand_keeps_the_words_its_alias_runs_with() -> None:
 
 def _report(tmp_path: Path, files: Mapping[str, str], links: Mapping[str, str] | None = None) -> DocReport:
     """The docs check of ``files``; ``links``: tracked symbolic links to the targets given, which
-    git lists as files."""
+    git lists as files.
+    """
     for rel, text in files.items():
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)

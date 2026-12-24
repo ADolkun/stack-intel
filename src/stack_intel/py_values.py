@@ -91,7 +91,8 @@ class ValueSources(Protocol):
 
     def import_cycle(self, reader: str, module: str) -> bool:
         """Whether ``reader`` may run while ``module`` is still being imported, so it may read a name of
-        ``module`` before its last binding has run."""
+        ``module`` before its last binding has run.
+        """
         ...
 
     def text(self, module: str, node: ast.AST, limit: int = 200) -> str: ...
@@ -203,7 +204,8 @@ class ValueEvaluator:
 
     def _changed(self, module: str, name: str, reaching, at: int | None, node: ast.AST | None) -> Unknown | None:
         """Why the value bound to ``name`` may have been changed in place by the
-        time ``at`` runs, if it may."""
+        time ``at`` runs, if it may.
+        """
         if any(b.kind not in _IMPORT_KINDS for b in reaching) and self.sources.scope(module).mutated(name, at, node):
             return Unknown("changed in place", name)
         if (reason := self.sources.changed_elsewhere(module, name)) is not None:
@@ -214,7 +216,8 @@ class ValueEvaluator:
 
     def _container_escaped(self, module: str, name: str, reaching, at: int | None, node: ast.AST | None) -> bool:
         """Whether a container bound to ``name`` may have been changed in place
-        through a use of the name that does not only read it (``py_escapes``)."""
+        through a use of the name that does not only read it (``py_escapes``).
+        """
         if not any(
             (b.kind in ("assign", "annotated_assign", "walrus") and py_escapes.mutable_value(b.value))
             or b.kind == "class"
@@ -299,7 +302,8 @@ class ValueEvaluator:
     def resolve_expr(self, loc: Located) -> list[Target]:
         """Targets of an expression: names and attribute chains are resolved and
         aliases followed; any other expression is ``Value`` of itself (a call
-        result, a literal), and a lambda is a ``Def``."""
+        result, a literal), and a lambda is a ``Def``.
+        """
         try:
             with self._enter(("expr", loc.module, id(loc.node), loc.at)):
                 return self._resolve_expr(loc)
@@ -338,7 +342,8 @@ class ValueEvaluator:
     def _read_early(self, reader: str, module: str, name: str) -> Unknown | None:
         """A name ``module`` binds more than once (a star import that may export it counts), read by a
         module of its import cycle: which binding it sees at import depends on which of them Python imports
-        first. A read after import is held to it too, since a function body or class body may run at import."""
+        first. A read after import is held to it too, since a function body or class body may run at import.
+        """
         scope = self.sources.scope(module)
         stars = sum(1 for star in scope.star_imports if self.star_exports(star.imported_from, name) != "no")
         if len(scope.bindings.get(name, ())) + stars > 1 and self.sources.import_cycle(reader, module):
@@ -354,7 +359,8 @@ class ValueEvaluator:
         its own star imports surely bind, and, as maybe, one it binds only on some paths,
         one its star imports may bind, and a submodule, which is a public attribute of its
         package once anything has imported it, which cannot be known statically. A name the
-        module deletes anywhere is maybe at best."""
+        module deletes anywhere is maybe at best.
+        """
         return self._star_exports(source, name, frozenset())
 
     def _star_exports(self, source: str | None, name: str, seen: frozenset[str]) -> StarExport:
@@ -456,7 +462,8 @@ class ValueEvaluator:
     def _instance_attribute_set(self, cls: Def, attr: str, seen: set[str]) -> str | None:
         """Why an instance of ``cls`` may hold an ``attr`` other than the class's:
         a method assigns ``self.<attr>`` (or calls ``setattr``), or, for values, a
-        class decorator or a base outside the package builds the instance."""
+        class decorator or a base outside the package builds the instance.
+        """
         key = f"{cls.module}:{cls.qualname}"
         if key in seen:
             return None
@@ -484,7 +491,8 @@ class ValueEvaluator:
 
     def local_value(self, node: ast.AST, local: LocalLookup | None) -> LocalFound | Unknown | None:
         """What a name, or the root name of an attribute chain, local to the
-        running function holds; None for module names."""
+        running function holds; None for module names.
+        """
         if local is None:
             return None
         if isinstance(node, ast.Name):
@@ -520,7 +528,8 @@ class ValueEvaluator:
 
     def string(self, loc: Located, local: LocalLookup | None = None) -> str | Unknown:
         """A ``str`` value: literals, names and attributes bound to one, ``+``,
-        and f-strings whose every part is known (no conversion or format spec)."""
+        and f-strings whose every part is known (no conversion or format spec).
+        """
         try:
             with self._enter(("string", loc.module, id(loc.node), loc.at, id(local))), self._value_mode():
                 return self._string(loc, local)
@@ -565,7 +574,8 @@ class ValueEvaluator:
 
     def _named(self, loc: Located, local: LocalLookup | None, what: str, evaluate: Callable[..., Any]) -> Any:
         """A name or attribute evaluated with ``evaluate``: what the running
-        function's local holds, else the one value the module binds to it."""
+        function's local holds, else the one value the module binds to it.
+        """
         found = self.local_value(loc.node, local)
         if isinstance(found, Unknown):
             return found
@@ -581,7 +591,8 @@ class ValueEvaluator:
     def sequence(self, loc: Located, local: LocalLookup | None = None) -> tuple[Located, ...] | Unknown:
         """Elements of a list or tuple: literals, ``+`` concatenation, ``*starred``
         known sequences, ``list(...)``/``tuple(...)`` of one, and names bound to
-        those. Each element keeps the module and statement index it was written at."""
+        those. Each element keeps the module and statement index it was written at.
+        """
         try:
             with self._enter(("sequence", loc.module, id(loc.node), loc.at, id(local))), self._value_mode(True):
                 return self._sequence(loc, local)
@@ -651,7 +662,8 @@ class ValueEvaluator:
 
     def mapping(self, loc: Located, local: LocalLookup | None = None) -> dict[str, Located] | Unknown:
         """Items of a mapping with string keys, for ``**kwargs``: dict literals
-        (``**`` merges included), ``dict(k=v, **m)``, and names bound to those."""
+        (``**`` merges included), ``dict(k=v, **m)``, and names bound to those.
+        """
         items = self.mapping_items(loc, local)
         return items if isinstance(items, Unknown) else {key: value[0] for key, value in items.items()}
 
@@ -744,7 +756,8 @@ class ValueEvaluator:
 
 def _method_sets(cls: Def, method: ast.FunctionDef | ast.AsyncFunctionDef, attr: str) -> str | None:
     """Why ``method`` may set instance attribute ``attr``: it assigns
-    ``self.<attr>`` or calls ``setattr``."""
+    ``self.<attr>`` or calls ``setattr``.
+    """
     params = [*method.args.posonlyargs, *method.args.args]
     first = params[0].arg if params else None
     for sub in ast.walk(method):
@@ -771,7 +784,8 @@ def opaque_decorator(resolver, module: str, expr: ast.expr, at: int | None) -> s
     instead of the decorated function, or None when it returns the function
     itself or a wrapper made with ``functools.wraps`` (FastAPI then reads the
     wrapped signature). Decorators from outside the package are assumed to
-    keep the signature; ``resolver`` is a ``NameResolver``."""
+    keep the signature; ``resolver`` is a ``NameResolver``.
+    """
     if isinstance(expr, ast.Call):
         targets = resolver.resolve_expr(Located(module, expr.func, at))
         if len(targets) != 1:
@@ -875,7 +889,8 @@ def _is_wraps(resolver, module: str, node: ast.expr) -> bool:
 def _updates_wrapper(resolver, module: str, fn: ast.AST, name: str) -> bool:
     """Whether ``fn``'s own body copies the wrapped function's metadata onto
     ``name`` (``functools.update_wrapper(name, f)`` or ``functools.wraps(f)(name)``),
-    which sets ``__wrapped__``, so FastAPI reads the wrapped signature."""
+    which sets ``__wrapped__``, so FastAPI reads the wrapped signature.
+    """
     stack = list(getattr(fn, "body", []))
     while stack:
         node = stack.pop()
@@ -895,7 +910,8 @@ def _updates_wrapper(resolver, module: str, fn: ast.AST, name: str) -> bool:
 
 def _class_updates_wrapper(resolver, cls: Def) -> bool:
     """Whether a decorator class's ``__init__`` copies the wrapped function's
-    metadata onto the instance."""
+    metadata onto the instance.
+    """
     assert isinstance(cls.node, ast.ClassDef)
     for stmt in cls.node.body:
         if isinstance(stmt, ast.FunctionDef) and stmt.name == "__init__":

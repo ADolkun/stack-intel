@@ -1,7 +1,8 @@
 """The `registry_lookup` tool and its command: the summary, listing and key modes, the stable keys of every
 mode, pattern matches, the unresolved bindings a key may be among, `not_configured`, an unknown registry, the
 text budget and its truncation notes, the command's exit codes and the refusal on an old interpreter. Which
-binding holds which key is the resolver's (``tests/test_registries.py``)."""
+binding holds which key is the resolver's (``tests/test_registries.py``).
+"""
 
 from __future__ import annotations
 
@@ -347,7 +348,8 @@ def test_two_full_lists_with_long_rows_stay_within_the_budget(tmp_path: Path, mo
     lost = sum(1 for line in lines[unresolved:] if line.startswith("  pkg/many.py"))
     assert lines[unresolved - 1] == f"  … {94 - shown} more entries; pass limit=94 (or null) to see all"
     assert lines[-1] == f"  … {91 - lost} more unresolved bindings; pass limit=91 (or null) to see all"
-    assert shown >= 1 and lost >= 1
+    assert shown >= 1
+    assert lost >= 1
 
     payload = j(tool_answers.registry_lookup(registry="plugin", output_format="json"))
     assert (len(payload["entries"]), payload["entry_count"]) == (50, 94)
@@ -413,7 +415,10 @@ def test_a_long_row_keeps_its_places_key_and_reason_and_cuts_the_source_text() -
     lines = presenters.registry_lookup(answer, budget=4_000).text.splitlines()
     assert all(len(line) <= 300 for line in lines)
     head, value, unread, cut = lines[2], lines[3], lines[5], lines[6]
-    assert head.startswith('  "search"  pkg/a.py:3  BOUNDxxx') and head.endswith("…")
-    assert value.startswith("    pkg/a.py:4  (constant SEARCH  pkg/names.py:1)  name=xxx") and value.endswith("…")
-    assert cut.startswith('  pkg/b.py:9  key "odd"  [test]  a reason  PluginSpec(xxx') and cut.endswith("…")
+    assert head.startswith('  "search"  pkg/a.py:3  BOUNDxxx')
+    assert head.endswith("…")
+    assert value.startswith("    pkg/a.py:4  (constant SEARCH  pkg/names.py:1)  name=xxx")
+    assert value.endswith("…")
+    assert cut.startswith('  pkg/b.py:9  key "odd"  [test]  a reason  PluginSpec(xxx')
+    assert cut.endswith("…")
     assert unread == "  pkg/unread.py  PluginSpec may be called there"

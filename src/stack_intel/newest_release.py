@@ -23,7 +23,8 @@ CACHE_ENV = "STACK_INTEL_CACHE_DIR"
 
 def cache_dir(env: Mapping[str, str] = os.environ) -> Path:
     """``$STACK_INTEL_CACHE_DIR``, else ``~/.cache/stack-intel``: ``ts_bridge.cache_dir``, without its imports.
-    Raises ``RuntimeError`` when there is no home directory."""
+    Raises ``RuntimeError`` when there is no home directory.
+    """
     override = env.get(CACHE_ENV, "")
     return Path(override).expanduser().absolute() if override else Path.home() / ".cache" / "stack-intel"
 
@@ -31,7 +32,8 @@ def cache_dir(env: Mapping[str, str] = os.environ) -> Path:
 def uv_cache_dirs(env: Mapping[str, str] = os.environ) -> list[Path]:
     """Where uv keeps its cache: ``$UV_CACHE_DIR``, else ``$XDG_CACHE_HOME/uv``, ``~/.cache/uv`` or, on Windows,
     ``%LOCALAPPDATA%\\uv\\cache`` (https://docs.astral.sh/uv/concepts/cache/#cache-directory). A
-    ``cache-dir`` in ``uv.toml`` is not read. Raises ``RuntimeError`` when there is no home directory."""
+    ``cache-dir`` in ``uv.toml`` is not read. Raises ``RuntimeError`` when there is no home directory.
+    """
     if override := env.get("UV_CACHE_DIR"):
         return [Path(override).expanduser().absolute()]
     found = [Path.home() / ".cache" / "uv"]
@@ -48,7 +50,8 @@ def running_python() -> str:
 
 def note(running: str, python: str, cache: Path) -> str | None:
     """The line to print when the record for ``python`` names a release newer than ``running``; None when
-    there is no such record, it cannot be read, it is not newer, or ``running`` is a local or dev build."""
+    there is no such record, it cannot be read, it is not newer, or ``running`` is a local or dev build.
+    """
     try:
         newest, how = (cache / f"{RECORD_PREFIX}{python}").read_text(encoding="utf-8").split()
         if Version(newest) <= (current := Version(running)):

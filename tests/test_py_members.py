@@ -309,7 +309,8 @@ def test_attribute_inference() -> None:
         "total": (Inferred("literal", "int"), Inferred("other", None)),
         "flag": (Inferred("parameter", None),),
     }
-    assert found["count"].attribute is not None and found["count"].attribute.annotation == "int"
+    assert found["count"].attribute is not None
+    assert found["count"].attribute.annotation == "int"
     assert found["name"].line == 6
 
 
@@ -422,7 +423,8 @@ def test_the_last_def_decides_between_property_and_method() -> None:
     )
     found = members(source)
     assert (found["y"].kind, found["y"].line) == ("method", 5)
-    assert found["p"].property is not None and (found["p"].property.returns, found["p"].property.settable) == (
+    assert found["p"].property is not None
+    assert (found["p"].property.returns, found["p"].property.settable) == (
         "str",
         True,
     )
@@ -433,7 +435,8 @@ def test_the_last_def_decides_between_property_and_method() -> None:
 def test_a_property_stacked_on_another_decorator_keeps_it() -> None:
     source = "class C:\n    @classmethod\n    @property\n    def kind(cls) -> str: ...\n"
     found = members(source)["kind"].property
-    assert found is not None and [d.resolved for d in found.decorators] == ["builtins.classmethod", "builtins.property"]
+    assert found is not None
+    assert [d.resolved for d in found.decorators] == ["builtins.classmethod", "builtins.property"]
 
 
 @pytest.mark.parametrize(
@@ -579,7 +582,8 @@ def test_shapes_hold_exactly_the_names_class_records_hold(tmp_path: Path) -> Non
     assert [rec.qualname for rec in records] == ["Base", "Base.Inner", "Echo", "Listener", "Local"]
     for rec in records:
         shape = index.class_shape(rec, problems)
-        assert shape is not None and (shape.qualname, shape.line) == (rec.qualname, rec.line)
+        assert shape is not None
+        assert (shape.qualname, shape.line) == (rec.qualname, rec.line)
         assert set(shape.members) == set(rec.members), rec.qualname
     assert problems == []
     base = next(rec for rec in records if rec.qualname == "Base")

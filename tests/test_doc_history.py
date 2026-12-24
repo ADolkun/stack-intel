@@ -190,7 +190,8 @@ def test_a_past_adr_is_history_from_its_preamble_to_its_last_section(status: str
     facts = parse_markdown(text)
     for line in (5, 9):
         context = history_context("docs/adr/0004-cache.md", facts, line)
-        assert context is not None and context.role == "history"
+        assert context is not None
+        assert context.role == "history"
         assert status in context.reason
 
 

@@ -76,7 +76,8 @@ class OracleRun:
 
 def parse(output: str) -> list[Diagnostic]:
     """The diagnostics of ``ty check --output-format full``, each with the lines that follow its
-    header up to the next one or the closing summary."""
+    header up to the next one or the closing summary.
+    """
     blocks: list[list[str]] = []
     for line in output.splitlines():
         if _SUMMARY.match(line):

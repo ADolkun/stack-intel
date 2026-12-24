@@ -1,7 +1,8 @@
 """The stages of a Dockerfile, as far as a run reference needs them: the repository directory each stage's
 ``WORKDIR`` holds through its ``COPY`` instructions, its ``ENV``, what it copies from other stages, and the
 ``RUN`` instructions that install a project into a venv, so that a stage running a venv another stage built
-gets that project's installed root."""
+gets that project's installed root.
+"""
 
 from __future__ import annotations
 
@@ -33,7 +34,8 @@ from stack_intel.shell_words import (
 
 class Install(NamedTuple):
     """A ``RUN`` that installs the project WORKDIR holds (``project``, None when that cannot be told) into the
-    venv at ``venv`` (None when that cannot be told)."""
+    venv at ``venv`` (None when that cannot be told).
+    """
 
     project: str | None
     venv: str | None
@@ -85,7 +87,8 @@ def _under(path: str, directory: str) -> bool:
 
 class Image:
     """One Dockerfile stage: its ``WORKDIR``, the directories its ``COPY`` instructions place, its ``ENV``,
-    what it copies from other stages and images, and the ``RUN`` instructions that install a project."""
+    what it copies from other stages and images, and the ``RUN`` instructions that install a project.
+    """
 
     def __init__(
         self,
@@ -160,7 +163,8 @@ class Image:
 
     def _may_unpack(self, source: str) -> bool:
         """Whether ``ADD`` may unpack ``source``: BuildKit unpacks a file whose content is a tar archive,
-        compressed or not, whatever its name."""
+        compressed or not, whatever its name.
+        """
         if source not in self._unpacks:
             self._unpacks[source] = source.lower().endswith(_ARCHIVES) or any(
                 repo is not None and repo in self.files and _archive_bytes(self.checkout.root / repo)
@@ -200,7 +204,8 @@ class Image:
 
     def _install(self, command: list[str], env: dict[str, str]) -> list[Install | None]:
         """What one simple command that names an installer installs: the project, nothing but packages from
-        an index (``[]``), or what init cannot read (``[None]``)."""
+        an index (``[]``), or what init cannot read (``[None]``).
+        """
         names = [posixpath.basename(word) for word in command]
         if "$" in "".join(command[:3]):
             return [None]
@@ -217,7 +222,8 @@ class Image:
 
     def _pip_install(self, launcher: str, args: list[str], env: dict[str, str]) -> list[Install | None]:
         """``pip install``: of the project in ``WORKDIR`` (``.``, ``.[extras]``, ``-e .`` or ``-e`` and the
-        ``WORKDIR`` itself) and of packages by name; any other source or option is not read."""
+        ``WORKDIR`` itself) and of packages by name; any other source or option is not read.
+        """
         project = editable = False
         at = 0
         while at < len(args):
@@ -271,7 +277,8 @@ class Image:
     def _project(self) -> str | None:
         """The repository directory of the project a ``RUN`` installs from ``WORKDIR``: the one ``WORKDIR``
         holds, when every repository ``COPY`` at, under or around it maps each path to the same path under
-        that directory and no archive is unpacked there."""
+        that directory and no archive is unpacked there.
+        """
         project, workdir, placed = self.cwd(), self.workdir, self._resolved()
         if project is None or placed is None or "$" in workdir:
             return None
@@ -290,7 +297,8 @@ class Image:
 
     def _venv_of(self, launcher: str, env: dict[str, str]) -> str | None:
         """The venv a ``pip`` or ``python`` runs from: the one its path names, else the one whose ``bin`` is
-        first on ``PATH``."""
+        first on ``PATH``.
+        """
         bin_dir = posixpath.dirname(launcher) if "/" in launcher else env.get("PATH", "").split(":")[0]
         if not bin_dir or "$" in bin_dir or posixpath.basename(bin_dir) != "bin":
             return None
@@ -299,7 +307,8 @@ class Image:
     def installed(self, checkout: Checkout) -> Env | None:
         """The environment of the venv this stage copies from an earlier stage at the same path, for the
         command it runs from its ``WORKDIR``; None when it copies nothing from an earlier stage. A
-        ``PYTHONPATH`` the external base image sets is not seen."""
+        ``PYTHONPATH`` the external base image sets is not seen.
+        """
         stages = {str(index): stage for index, stage in enumerate(self.earlier)}
         stages.update((stage.name.lower(), stage) for stage in self.earlier if stage.name)
         copied = [(stages[name], source, dest) for name, source, dest in self.stage_copies if name in stages]
@@ -403,7 +412,8 @@ class Image:
         ``[`` class, a ``\\`` escape, a variable, an absolute path or ``..``), one that may match inside an
         uninitialized submodule or a symbolic link, and a match a ``.dockerignore`` may leave out of the
         context. Not seen: a file or directory git ignores, which a local build context holds and a checkout
-        does not."""
+        does not.
+        """
         pattern = posixpath.normpath(source)
         segments = pattern.split("/")
         if any(char in source for char in "[\\$") or pattern.startswith("/") or ".." in segments:
@@ -427,7 +437,8 @@ class Image:
 
     def _regular(self, rel: str) -> bool:
         """Whether the file ``rel`` is no symbolic link, in git or in the work tree, which BuildKit follows to
-        what may be a directory."""
+        what may be a directory.
+        """
         if rel in self.checkout.links:
             return False
         try:
@@ -444,7 +455,8 @@ class Image:
         """The tracked regular file the file ``rel`` is, or the symbolic link ``rel`` leads to, which ``COPY``
         copies as a file; None for a directory, a target outside the build ``context`` (BuildKit resolves a
         link inside it: an absolute target from its root), or a link init cannot read. A checkout that writes
-        links as plain files holds the target as the file's text."""
+        links as plain files holds the target as the file's text.
+        """
         prefix = f"{context}/" if context else ""
         for _ in range(40):
             path = self.checkout.root / rel
@@ -471,7 +483,8 @@ class Image:
     def _ignore_rules(self, context: str) -> list[re.Pattern[str] | None]:
         """The exclusions of the build's ``.dockerignore`` files: the context's, and the one beside the
         Dockerfile named for it, which BuildKit reads instead. ``[None]`` when one cannot be read, or is a
-        Git LFS pointer, whose file the build context holds instead."""
+        Git LFS pointer, whose file the build context holds instead.
+        """
         if context not in self._rules:
             self._rules[context] = self._read_ignore_rules(context)
         return self._rules[context]
@@ -493,12 +506,14 @@ class Image:
 
     def _may_ignore(self, context: str, paths: Iterable[str]) -> bool:
         """Whether a ``.dockerignore`` of the build may exclude one of ``paths`` or a directory above it.
-        Exceptions (``!``) are not read: they only bring paths back."""
+        Exceptions (``!``) are not read: they only bring paths back.
+        """
         return any(_excluded(self._ignore_rules(context), context, path) for path in paths)
 
     def _may_drop(self, context: str, placed: list[tuple[str, str, bool]]) -> str | None:
         """Why a ``.dockerignore`` may leave out every file a directory source places in the directory
-        ``WORKDIR`` holds, which a reading of ``WORKDIR`` counts on; None when it cannot."""
+        ``WORKDIR`` holds, which a reading of ``WORKDIR`` counts on; None when it cannot.
+        """
         rules = self._ignore_rules(context)
         for repo, at, file in placed if rules else ():
             held = _held(repo, at, self.workdir) if not file and _under(self.workdir, at) else None
@@ -512,7 +527,8 @@ class Image:
     def dropped(self, paths: Sequence[str] | None) -> str | None:
         """Why a ``.dockerignore`` may leave one of the repository files ``paths`` out of the image: the files
         a command's module resolves to from ``WORKDIR``. With None, for a command whose files init cannot
-        tell, any module file a directory source places in or under ``WORKDIR``."""
+        tell, any module file a directory source places in or under ``WORKDIR``.
+        """
         chosen = self._chosen()
         if not isinstance(chosen, tuple) or not (rules := self._ignore_rules(chosen[0])):
             return None
@@ -555,7 +571,8 @@ class Image:
     def cwd(self) -> str | None:
         """The repository directory the stage's ``WORKDIR`` holds, when every ``COPY`` that places it agrees.
         An uninitialized submodule copied strictly inside ``WORKDIR`` places it like any directory; one
-        copied at or above it fills ``WORKDIR`` with files init cannot see, so the directory is unknown."""
+        copied at or above it fills ``WORKDIR`` with files init cannot see, so the directory is unknown.
+        """
         placed = self._resolved()
         if placed is None:
             return None
@@ -576,7 +593,8 @@ class Image:
 
     def unplaced(self) -> str | None:
         """Why `cwd` is None, for a symbolic link or a remote source, an ``ADD`` that may unpack an archive
-        there, or a ``.dockerignore`` that may leave out what ``WORKDIR`` holds; None for every other cause."""
+        there, or a ``.dockerignore`` that may leave out what ``WORKDIR`` holds; None for every other cause.
+        """
         chosen = self._chosen()
         if not isinstance(chosen, tuple):
             return chosen
@@ -589,7 +607,8 @@ def _flat(words: Sequence[str]) -> list[str]:
 
 def _names_installer(words: Sequence[str]) -> bool:
     """Whether ``words`` run an installer: one named first, after a wrapper or an assignment, or by
-    ``python -m``."""
+    ``python -m``.
+    """
     for index, word in enumerate(words):
         before = words[index - 1] if index else ""
         if posixpath.basename(word) in _INSTALLERS and (
@@ -632,7 +651,8 @@ _COMPRESSED = (b"\x1f\x8b\x08", b"BZh", b"\xfd7zXZ\x00", b"\x28\xb5\x2f\xfd")
 
 def _archive_bytes(path: Path) -> bool:
     """Whether the file at ``path`` may be what BuildKit's ``ADD`` unpacks (``isArchivePath``): a compressed
-    stream, or a tar header whose checksum holds. True when it cannot be read, or is a Git LFS pointer."""
+    stream, or a tar header whose checksum holds. True when it cannot be read, or is a Git LFS pointer.
+    """
     try:
         with path.open("rb") as file:
             head = file.read(512)
@@ -670,7 +690,8 @@ def _ignore_rules(text: str) -> Iterator[re.Pattern[str] | None]:
     """The exclusions of a ``.dockerignore`` as BuildKit reads it (``moby/patternmatcher``), each widened to a
     pattern that matches at least what it matches: ``**`` as any text. None for one init cannot widen: a
     ``[`` class, a ``\\`` escape, or a ``^``, which patternmatcher leaves unescaped in its regular expression
-    (it escapes ``.+()|{}$``)."""
+    (it escapes ``.+()|{}$``).
+    """
     for line in text.removeprefix("\ufeff").split("\n"):
         line = line.strip() if not line.startswith("#") else ""
         if not line or line.startswith("!"):
@@ -740,7 +761,8 @@ def dockerfile_stages(
     text: str, contexts: Sequence[str], checkout: Checkout, dockerfile: str
 ) -> Iterator[tuple[tuple[int, ...], list[str] | None, Image]]:
     """Each ``RUN`` (lines, words, its stage) as it comes, and each finished stage ((), None, the stage), of
-    the Dockerfile at ``dockerfile``."""
+    the Dockerfile at ``dockerfile``.
+    """
     image = Image(contexts, checkout, dockerfile)
     built: list[Image] = []
     started = False

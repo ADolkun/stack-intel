@@ -289,7 +289,9 @@ def test_a_long_condition_is_cut_and_a_try_alone_names_none(tmp_path: Path) -> N
         4,
     )
     cut = found[("app.py", 2)]
-    assert cut is not None and cut.endswith("…") and len(cut) == 60
+    assert cut is not None
+    assert cut.endswith("…")
+    assert len(cut) == 60
     assert found[("app.py", 4)] is None
 
 
@@ -304,8 +306,11 @@ def test_a_hostile_environment_variable_name_is_escaped_and_cut(tmp_path: Path) 
         2,
     )
     text = found[("app.py", 2)]
-    assert text is not None and len(text) <= limitation_sites.CONDITION_CHARS
-    assert "\x1b" not in text and "\n" not in text and text.startswith("\\u001b")
+    assert text is not None
+    assert len(text) <= limitation_sites.CONDITION_CHARS
+    assert "\x1b" not in text
+    assert "\n" not in text
+    assert text.startswith("\\u001b")
 
 
 def test_a_file_that_does_not_parse_leaves_the_place_unread(tmp_path: Path) -> None:
@@ -316,7 +321,9 @@ def test_a_very_long_expression_is_read_without_recursion(tmp_path: Path) -> Non
     terms = " + ".join(["x"] * 1200)
     found = _conditions(tmp_path, f"if {terms}:\n    app.include_router(r)\n", 2)
     text = found[("app.py", 2)]
-    assert text is not None and text.endswith("…") and len(text) == limitation_sites.CONDITION_CHARS
+    assert text is not None
+    assert text.endswith("…")
+    assert len(text) == limitation_sites.CONDITION_CHARS
 
 
 def test_an_expression_too_deep_for_the_parser_leaves_the_place_unread(
@@ -348,13 +355,15 @@ def test_a_route_under_a_conditional_mount_names_its_condition(server: SimpleNam
 def test_the_other_flags_route_names_the_other_condition(server: SimpleNamespace) -> None:
     _app(server)
     text = mcp_server.route_match(path="/reports/export")
-    assert "(mounted only when FEATURE_Y_ENABLED)" in text and "FEATURE_X_ENABLED" not in text
+    assert "(mounted only when FEATURE_Y_ENABLED)" in text
+    assert "FEATURE_X_ENABLED" not in text
 
 
 def test_a_route_that_is_always_mounted_has_no_limitation_line(server: SimpleNamespace) -> None:
     _app(server)
     text = mcp_server.route_match(path="/items")
-    assert "ⓘ" not in text and "limitation" not in text
+    assert "ⓘ" not in text
+    assert "limitation" not in text
     assert text.splitlines()[0] == "GET /items"
 
 
@@ -369,9 +378,11 @@ def test_a_place_that_could_not_be_read_says_only_that_the_mount_is_conditional(
     _app(server)
     write(server.repo / MAIN_FILE, "def (:\n")
     text = mcp_server.route_match(path=WIDGETS_PATH)
-    assert "mounted conditionally" in text and "FEATURE_X_ENABLED" not in text
+    assert "mounted conditionally" in text
+    assert "FEATURE_X_ENABLED" not in text
     first = text.splitlines()[0]
-    assert f"conditional_router_mount at {MAIN_FILE}:8" in first and "conditional_import at" in first
+    assert f"conditional_router_mount at {MAIN_FILE}:8" in first
+    assert "conditional_import at" in first
 
 
 def test_a_conditional_limitation_no_route_lists_is_kept_with_any_conditional_route(server: SimpleNamespace) -> None:
@@ -381,7 +392,8 @@ def test_a_conditional_limitation_no_route_lists_is_kept_with_any_conditional_ro
         (x["kind"], x["line"]): x["relevant"]
         for x in j(mcp_server.route_match(path=WIDGETS_PATH, output_format="json"))["analysis_limitations"]
     }
-    assert flags[("conditional_router_mount", 30)] and flags[("conditional_router_mount", 8)]
+    assert flags[("conditional_router_mount", 30)]
+    assert flags[("conditional_router_mount", 8)]
     assert not flags[("conditional_router_mount", 12)], "the other flag's include is another route's"
     assert "ⓘ" not in mcp_server.route_match(path="/items")
 
@@ -406,8 +418,10 @@ def test_the_line_is_one_line_of_at_most_two_hundred_characters() -> None:
         lim(kind, "backend/service_backend/" + "d" * 30 + ".py", n) for n, kind in enumerate(queries.RELEVANT_KINDS)
     ]
     note = presenters.limitations_note(many)
-    assert "\n" not in note and len(note) <= presenters.NOTE_CHARS
-    assert note.startswith("ⓘ may affect this answer: ") and note.endswith("more in status")
+    assert "\n" not in note
+    assert len(note) <= presenters.NOTE_CHARS
+    assert note.startswith("ⓘ may affect this answer: ")
+    assert note.endswith("more in status")
     three = [lim("unresolved_include", "a.py", n) for n in (1, 5, 9)]
     single = presenters.limitations_note(three, in_status=False)
     assert single == "ⓘ may affect this answer: unresolved_include ×3 at a.py:1, :5, :9"
@@ -430,7 +444,8 @@ def test_a_place_is_named_once_and_two_conditions_are_named_apart() -> None:
 
 def test_the_note_escapes_what_the_repository_names() -> None:
     note = presenters.limitations_note([lim("unresolved_include", "a\x1b[2J\nb.py", 1)])
-    assert "\x1b" not in note and "\n" not in note
+    assert "\x1b" not in note
+    assert "\n" not in note
 
 
 def test_several_includes_are_one_kind_with_their_places() -> None:
@@ -475,7 +490,8 @@ def test_a_handler_without_a_dependency_chain_names_them_too(server: SimpleNames
 def test_a_route_that_is_not_found_without_a_hiding_limitation_says_only_that(server: SimpleNamespace) -> None:
     server.fakes.routes = routes_result([], limitations=[lim("unresolved_http_method", "f.ts", 1)])
     text = mcp_server.route_match(handler="me")
-    assert "Fix:" not in text and "ⓘ" not in text
+    assert "Fix:" not in text
+    assert "ⓘ" not in text
 
 
 # ── Other tools ──────────────────────────────────────────────────────────
@@ -489,7 +505,8 @@ def test_di_reverse_shows_what_can_hide_a_user_of_the_dependency(server: SimpleN
     )
     first = mcp_server.di_reverse("guard").splitlines()[0]
     assert first.startswith("ⓘ may affect this answer: unresolved_include ×3")
-    assert "unresolved_dependency" in first and "unresolved_http_method" not in first
+    assert "unresolved_dependency" in first
+    assert "unresolved_http_method" not in first
 
 
 def test_symbol_and_jsx_replies_keep_only_what_concerns_them(server: SimpleNamespace) -> None:
@@ -534,7 +551,8 @@ def test_the_dump_banner_leaves_out_what_cannot_affect_the_map() -> None:
     result = di_result([dep("m:guard")], [di_route("a", "/a")], limitations=[kept, left])
     text = di_map.format_text(result)
     assert text.startswith("ⓘ 1 of 2 analysis limitation(s)")
-    assert "unresolved_include" in text and "frontend_pages_unavailable" not in text
+    assert "unresolved_include" in text
+    assert "frontend_pages_unavailable" not in text
 
 
 def test_the_dump_banner_names_a_conditional_mount_only_when_a_route_sits_under_one() -> None:
@@ -581,7 +599,8 @@ def frontend_call(path: str, *, method: str = "GET", line: int = 1) -> dict[str,
 
 def real_app(server: SimpleNamespace, files: dict[str, str], *called: str) -> None:
     """Serve what the real analyzer finds in the package ``pkg`` (app ``pkg.main:app``) of ``files``,
-    with one frontend call to each of ``called``."""
+    with one frontend call to each of ``called``.
+    """
     for rel, source in {"pkg/__init__.py": "", **files}.items():
         write(server.repo / rel, textwrap.dedent(source))
     model = build_backend_model(server.repo, "pkg", "pkg.main:app", server.repo, include_model=COPY)
@@ -639,7 +658,8 @@ def widgets(): ...
 def test_a_route_under_its_own_branch_names_that_branch_not_another_mount(server: SimpleNamespace) -> None:
     real_app(server, OWN_BRANCH, "/beta", "/me", "/widgets")
     beta = mcp_server.route_match(path="/beta")
-    assert "(mounted only when BETA)" in beta and "FEATURE_X_ENABLED" not in beta
+    assert "(mounted only when BETA)" in beta
+    assert "FEATURE_X_ENABLED" not in beta
     assert "(mounted only when FEATURE_X_ENABLED)" in mcp_server.route_match(path="/widgets")
     assert "ⓘ" not in mcp_server.route_match(path="/me")
     assert "(mounted only when BETA)" in mcp_server.di_deps(path="/beta")

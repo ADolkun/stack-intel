@@ -53,7 +53,8 @@ def is_taskfile_name(name: str) -> bool:
 
 def is_task_file(rel: str) -> bool:
     """A Taskfile, its override, or a ``.taskrc`` that configures Task. A file an include names
-    under another name is not one."""
+    under another name is not one.
+    """
     name = posixpath.basename(rel)
     return is_taskfile_name(name) or name in TASKRC_NAMES
 
@@ -104,7 +105,8 @@ _BOOLS = {"true": True, "True": True, "TRUE": True, "false": False, "False": Fal
 
 def _scalar(node: yaml.Node, what: str) -> yaml.ScalarNode:
     """A scalar as written. Values are never constructed: PyYAML's constructors raise on a timestamp
-    or number Go reads differently or not at all, and only the tag PyYAML resolves is needed."""
+    or number Go reads differently or not at all, and only the tag PyYAML resolves is needed.
+    """
     if not isinstance(node, yaml.ScalarNode):
         raise _Opaque(f"line {_line(node)}: {what} is not a scalar")
     return node
@@ -281,7 +283,8 @@ class Unsettled(Exception):
 class TaskProject:
     """A repository's Taskfiles read through ``read``; ``files`` are every file the repository
     shows and ``tracked`` the ones it tracks, ``dirs`` its directories; ``on_disk`` lists a directory
-    of the work tree, where a file git ignores may sit."""
+    of the work tree, where a file git ignores may sit.
+    """
 
     def __init__(
         self,
@@ -309,7 +312,8 @@ class TaskProject:
     def candidates(self, directory: str, taskfile: str) -> list[str]:
         """Where a Taskfile, override or ``.taskrc`` git ignores would change what ``task`` reads from
         ``directory``: before ``taskfile`` in the search, beside it, or before the Taskfile of a
-        directory an include names. A case variant in the work tree is one too."""
+        directory an include names. A case variant in the work tree is one too.
+        """
         stop = posixpath.dirname(taskfile)
         out: list[str] = []
         for current in (directory, *_parents(directory)):
@@ -327,7 +331,8 @@ class TaskProject:
 
     def taskfile(self, directory: str) -> str | None:
         """The Taskfile ``task`` finds from ``directory``, None for none in the repository (Task then
-        looks above the repository root). Raises ``Unsettled``."""
+        looks above the repository root). Raises ``Unsettled``.
+        """
         for current in (directory, *_parents(directory)):
             names = self._names.get(current, set())
             rc = sorted(names & set(TASKRC_NAMES))
@@ -363,7 +368,8 @@ class TaskProject:
 
     def names(self, rel: str) -> dict[str, str] | None:
         """Every task name and alias ``task`` finds from the Taskfile ``rel``, includes merged under their
-        namespaces, each with the file that defines it; None when ``rel`` is not settled."""
+        namespaces, each with the file that defines it; None when ``rel`` is not settled.
+        """
         merged = self.merged(rel)
         if isinstance(merged, str):
             return None
@@ -409,7 +415,8 @@ class TaskProject:
 
     def _include_file(self, rel: str, include: TaskInclude) -> str:
         """The file an include reads. Raises ``Unsettled``. An include the repository does not
-        track is opaque even when optional: it may exist outside the repository's view."""
+        track is opaque even when optional: it may exist outside the repository's view.
+        """
         path = include.taskfile
         where = f"{rel} line {include.line}: include {include.namespace}"
         if re.search(r"\{\{|\$|`|~|\\|:|//|\.git\b|/_git/", path) or path.startswith("/") or not path.strip():

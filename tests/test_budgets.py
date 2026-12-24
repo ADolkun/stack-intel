@@ -3,7 +3,8 @@ files: a warm check runs no extractor and builds no backend model, an edit
 costs its own file, and a scoped check reads only what its docs name.
 
 Counts gate every run. The wall-clock limits (D9) depend on the machine, so
-they run only when asked for: ``pytest -m budget``."""
+they run only when asked for: ``pytest -m budget``.
+"""
 
 from __future__ import annotations
 
@@ -104,7 +105,8 @@ def computed(counts: Counts) -> tuple[int, int, int, int, int]:
 
 def test_a_warm_check_computes_nothing_and_an_edit_costs_its_own_file(checkout: Checkout) -> None:
     cold = checkout.counted(checkout.check)
-    assert cold.python_indexes >= MODULES and cold.doc_facts >= DOCS
+    assert cold.python_indexes >= MODULES
+    assert cold.doc_facts >= DOCS
     # A Python file's words come from the parse that indexed it: only the other files are read for words.
     assert FRONTEND_FILES <= cold.code_words < FRONTEND_FILES + 20
     assert (cold.backend_models, cold.di_builds) == (1, 1)
@@ -127,7 +129,8 @@ def test_a_warm_check_computes_nothing_and_an_edit_costs_its_own_file(checkout: 
 
 def test_a_warm_scoped_check_reads_every_files_symbols_and_words_plainly(checkout: Checkout) -> None:
     """A doc that names symbols needs every code file's symbols and words: a warm run reads them
-    from the store without decoding a row into dataclasses, and an edit derives its own file only."""
+    from the store without decoding a row into dataclasses, and an edit derives its own file only.
+    """
     doc = "docs/pages/page_3.md"
     checkout.check()
     warm = checkout.counted(lambda: checkout.check(doc))
@@ -229,7 +232,8 @@ def test_a_walk_enters_only_directories_that_hold_a_visible_source(
     assert problems == []
     entered.clear()
     everything = code_paths.iter_source_files(root / "backend", code_paths.PY_SUFFIXES, root, problems)
-    assert len(everything) == 3 and len(entered) > 100
+    assert len(everything) == 3
+    assert len(entered) > 100
 
 
 # ── The routing block, the cards and the MCP instructions with init's launcher ──
@@ -258,9 +262,8 @@ def test_every_generated_text_fits_its_budget_with_inits_launcher(
     entry = '\n[[registries]]\nname = "plugin"\nconstructor = "PluginSpec"\nkey = "name"\n' if registries else ""
     config = parse_config(f'{SHAPES[shape]}\n[agents]\nlauncher = "{launcher}"\ntools = "{tools}"\n{entry}')
     block = agent_card.render_routing(config, python=python)
-    assert (
-        len(block) <= agent_card.ROUTING_MAX_CHARS and agent_card.content_lines(block) <= agent_card.ROUTING_MAX_LINES
-    )
+    assert len(block) <= agent_card.ROUTING_MAX_CHARS
+    assert agent_card.content_lines(block) <= agent_card.ROUTING_MAX_LINES
     for form, limit in agent_card.CARD_MAX_CHARS.items():
         assert len(agent_card.card_text(config, form, python=python)) <= limit, form
     instructions = agent_card.render_instructions(config, python=python)

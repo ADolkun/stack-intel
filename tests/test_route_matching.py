@@ -233,7 +233,8 @@ def test_mixed_segments() -> None:
 
 def test_a_hole_glued_mid_path_may_be_empty_or_span_segments() -> None:
     """`/articles${suffix}/files` reaches `/articles/{id}/files` when the
-    suffix is "/1" and `/articlesX/files` when it is "X"; neither shadows."""
+    suffix is "/1" and `/articlesX/files` when it is "X"; neither shadows.
+    """
     compiled = compile_(
         routes(
             ("GET", "/articles/{id}/files"),
@@ -280,7 +281,8 @@ def test_a_hole_glued_mid_path_may_be_empty_or_span_segments() -> None:
 def test_character_matching_agrees_with_starlettes_regex(path: str, parts: list[dict]) -> None:
     """Brute force over every string of "/a" plus up to 5 characters from a
     small alphabet: the token search finds a common string exactly when one
-    exists."""
+    exists.
+    """
     u = url(*parts)
     front = "".join(
         re.escape(p) if isinstance(p, str) else (".*" if p.glued else "[^/]+")

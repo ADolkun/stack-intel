@@ -70,7 +70,8 @@ def _language(rel: str) -> str:
 
 class PlainWords(NamedTuple):
     """One file's ``code_words.CodeWords`` as stored: lists where the dataclass has sets.
-    The docs check only unions them, which lists serve as well."""
+    The docs check only unions them, which lists serve as well.
+    """
 
     words: list[str]
     dotted: list[str]
@@ -106,7 +107,8 @@ def plain_words(data: Any) -> PlainWords | None:
 def python_rows(data: Any, rel: str) -> list[SymbolRow] | None:
     """A ``symbol_resolve.PY_FACTS`` row as the symbol rows ``doc_report.symbol_rows`` makes of
     its symbols. Like the typed path, which reads the groups into a dict by name, a later group
-    of the same name replaces an earlier one in the earlier one's place."""
+    of the same name replaces an earlier one in the earlier one's place.
+    """
     groups: dict[str, list[tuple[str, str, int, str | None, str, list[str]]]] = {}
     try:
         symbols, imports = _list(data, 2)
@@ -142,7 +144,8 @@ _FACT_STATUSES = frozenset({"ok", "read_failed", "decode_failed", "parse_failed"
 def typescript_rows(data: Any, rel: str) -> list[SymbolRow] | None:
     """A ``ts_facts.FileFacts`` row with status ``ok`` and no syntax errors, as its declarations'
     symbol rows. Any other row is None, also one the typed decoder accepts: such a file has
-    problems to report, which only the typed path gives."""
+    problems to report, which only the typed path gives.
+    """
     language = _language(rel)
     out: list[SymbolRow] = []
     try:

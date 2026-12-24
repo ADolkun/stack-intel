@@ -175,7 +175,8 @@ class ClientSpec:
 
 def client_labels(clients: Sequence[ClientSpec]) -> list[str]:
     """Each entry's name in a list of clients: its ``label``, with its module where an entry of another module or of a
-    package has that label too. The calls' names are the route scan's, which knows which entries name one function."""
+    package has that label too. The calls' names are the route scan's, which knows which entries name one function.
+    """
     modules: dict[str, set[str | None]] = {}
     for spec in clients:
         modules.setdefault(spec.label, set()).add(spec.module)
@@ -267,7 +268,8 @@ class RegistryConfig:
     """One ``[[registries]]`` entry: the values of ``key`` passed to the class ``target`` (``constructor``), or
     held by the classes implementing the Protocol ``target`` (``protocol``). ``target`` is a class qualname
     matched anywhere in the repository (``PluginSpec``, ``Outer.Inner``), or ``module:Qualname``; a dotted name
-    without ``:`` is never a module path."""
+    without ``:`` is never a module path.
+    """
 
     name: str
     kind: RegistryKind
@@ -334,14 +336,16 @@ class Config:
     @property
     def tables(self) -> tuple[str, ...]:
         """The configured tables of ``[backend]``, ``[frontend]``, ``[docs]``, ``[agents]`` and
-        ``[[registries]]``."""
+        ``[[registries]]``.
+        """
         present = (("backend", self.backend), ("frontend", self.frontend), ("docs", self.docs), ("agents", self.agents))
         listed = tuple(name for name, table in present if table is not None)
         return (*listed, "registries") if self.registries else listed
 
     def missing(self, *tables: str) -> tuple[str, ...]:
         """Those of ``tables`` (``backend.capture`` and ``frontend.clients`` included) the config lacks, in
-        the order given. A sub-table whose parent is missing is named as the parent, the table to add first."""
+        the order given. A sub-table whose parent is missing is named as the parent, the table to add first.
+        """
         capture = self.backend.capture if self.backend is not None else None
         clients = self.frontend.clients if self.frontend is not None else ()
         present = {

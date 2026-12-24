@@ -121,7 +121,8 @@ class Constant:
 @dataclass(frozen=True)
 class Pattern:
     """An f-string with unknown parts: ``parts`` holds its literal text, None for each unknown part,
-    whose source text is in ``holes``."""
+    whose source text is in ``holes``.
+    """
 
     parts: tuple[str | None, ...]
     holes: tuple[str, ...]
@@ -167,7 +168,8 @@ class Unresolved:
 @dataclass(frozen=True)
 class Checked:
     """What the config's ``[[registries]]`` entry ``number`` (from 1) names. ``error`` says why it names
-    nothing usable; ``note`` says what could not be checked."""
+    nothing usable; ``note`` says what could not be checked.
+    """
 
     registry: RegistryConfig
     number: int
@@ -217,7 +219,8 @@ def resolve(index: SymbolIndex, modules: RepoModules, registries: Iterable[Regis
 class _Ctx:
     """Where code runs: ``owner`` is the innermost function whose body holds it; ``class_names`` the names
     of the class body it sits in directly; ``hidden`` the comprehension and lambda variables in scope;
-    ``deferred`` marks a lambda body at module level, which does not run on import."""
+    ``deferred`` marks a lambda body at module level, which does not run on import.
+    """
 
     owner: str | None = None
     class_names: frozenset[str] = frozenset()
@@ -240,7 +243,8 @@ class _Use:
 class _Code:
     """One module's code, indexed once: calls by the last name of their callee, loads and attribute
     stores by their last name, the names an assignment or ``import ... as`` binds to a name, the target
-    of each single-target assignment by its value, and the classes by line and name."""
+    of each single-target assignment by its value, and the classes by line and name.
+    """
 
     module: str
     rel: str
@@ -262,7 +266,8 @@ class _Code:
 @dataclass(frozen=True)
 class _Hit:
     """A use found in a file that spells a name; ``code`` is None, and ``unread`` says why, for a file
-    that is not read."""
+    that is not read.
+    """
 
     rel: str
     code: _Code | None
@@ -381,7 +386,8 @@ def _is_generic(dotted: str) -> bool:
 
 def _type_arguments(call: ast.Call) -> list[ast.expr]:
     """The arguments a call reads as types: ``cast``'s first, ``TypeVar``'s constraints and ``bound=``,
-    ``NewType``'s second."""
+    ``NewType``'s second.
+    """
     name = _last_name(call.func)
     if name == "cast":
         return call.args[:1]
@@ -398,7 +404,8 @@ def _mark_types(
     """Mark the names in what may be a type expression, through tuples and lists (``Callable[[str], X]``),
     with the subscripts and ``|`` unions holding them: each is a type expression only if what it subscripts
     or joins is a type, checked when a name is read. ``None`` among them: an attribute of the expression
-    is read (``Union[X, int].__args__``), so it is handed on."""
+    is read (``Union[X, int].__args__``), so it is handed on.
+    """
     todo = list(nodes)
     while todo:
         node = todo.pop()
@@ -484,7 +491,8 @@ class _Frame:
 class _Params:
     """What a class's constructor takes: ``names`` by keyword, ``order`` by position (None: not known),
     each default with the module it is evaluated in and the class whose body holds it (None for a
-    function default)."""
+    function default).
+    """
 
     names: frozenset[str]
     order: tuple[str, ...] | None
@@ -538,7 +546,8 @@ class _Store:
     whose instance the object may be, ``callees`` the last names of their callees, and ``names`` the
     ``(module, function, name)`` of the name the write goes through. ``raw`` marks a write that bypasses
     the class's ``__setattr__`` (``object.__setattr__``, ``vars(x)``, ``x.__dict__``), which a frozen
-    dataclass does not refuse."""
+    dataclass does not refuse.
+    """
 
     place: Place
     raw: bool
@@ -726,7 +735,8 @@ class Registries:
 
     def _spelled(self, seeds: frozenset[str]) -> frozenset[str]:
         """``seeds`` and every name bound to one of them by an assignment of the bare name or attribute
-        (``Spec = PluginSpec``, ``P = plugins.PluginSpec``) or by ``import ... as``, in any file, closed."""
+        (``Spec = PluginSpec``, ``P = plugins.PluginSpec``) or by ``import ... as``, in any file, closed.
+        """
         held = self._words.get(seeds)
         if held is not None:
             return held
@@ -748,7 +758,8 @@ class Registries:
 
     def _uses(self, seeds: frozenset[str], kind: Literal["calls", "loads", "stores"]) -> Iterator[_Hit]:
         """Each call (or load) whose callee (or name) spells one of ``seeds`` or a name bound to one, in the
-        files that spell it, and each such file that is not read."""
+        files that spell it, and each such file that is not read.
+        """
         words = self._spelled(seeds)
         seen: set[str] = set()
         for spellers in self.modules.spellers(words).values():
@@ -835,7 +846,8 @@ class Registries:
         """A binding for each use of a target class other than a call of it or a read that cannot call it
         (an attribute of it, ``isinstance``, a comparison, a base, a type argument, an ``except`` or
         ``case`` pattern): handed on (``partial(PluginSpec)``, ``[PluginSpec]``, a default), it may be
-        called anywhere."""
+        called anywhere.
+        """
         keys = {rec.key for rec in targets}
         for hit in self._uses(frozenset(rec.name for rec in targets), "loads"):
             code, use = hit.code, hit.use
@@ -851,7 +863,8 @@ class Registries:
 
     def _is_type(self, code: _Code, node: ast.expr, ctx: _Ctx) -> bool:
         """Whether ``node`` is a type: a class, a generic of ``typing``, ``collections.abc`` or the builtins,
-        ``None``, a string, a subscript of a type or a ``|`` of types."""
+        ``None``, a string, a subscript of a type or a ``|`` of types.
+        """
         if isinstance(node, ast.Constant):
             return node.value is None or isinstance(node.value, str)
         if isinstance(node, ast.Subscript):
@@ -874,7 +887,8 @@ class Registries:
     def _built_inside(self, registry: RegistryConfig, targets: list[ClassRec]) -> Iterator[Unresolved]:
         """A binding for each call in a target's lineage that builds an instance without naming the class
         (``cls(...)``, ``type(self)(...)``, ``self.__class__(...)``), and for each ``replace()`` of a
-        dataclass instance, which copies one with other field values."""
+        dataclass instance, which copies one with other field values.
+        """
         seen: set[tuple[str, int]] = set()
         for rec in targets:
             for owner in self.table.lineage(rec):
@@ -911,7 +925,8 @@ class Registries:
     def _param_for(self, rec: ClassRec, base: ClassRec, param: str) -> str | Unknown:
         """The parameter of ``rec``'s constructor that stands for ``base``'s parameter ``param``: the same
         name while ``rec`` inherits ``base``'s ``__init__``, else the parameter of ``rec``'s own
-        ``__init__`` that it passes on unchanged to ``super().__init__`` as ``param``."""
+        ``__init__`` that it passes on unchanged to ``super().__init__`` as ``param``.
+        """
         if rec.key == base.key:
             return param
         for node in self.table.ancestry(rec).order:
@@ -978,7 +993,8 @@ class Registries:
     def _resets(self, rec: ClassRec, key: str) -> str | None:
         """Why ``rec``'s instances may hold another ``key`` than the one the call passes: a method of its
         lineage other than ``__init__`` sets ``self.<key>`` (``__post_init__``, a setter), or an
-        ``__init__`` sets it to anything but one of its own parameters."""
+        ``__init__`` sets it to anything but one of its own parameters.
+        """
         for owner in self.table.lineage(rec):
             class_node = self._class_node(owner)
             if class_node is None:
@@ -992,7 +1008,8 @@ class Registries:
 
     def _constructor(self, rec: ClassRec) -> _Params:
         """The parameters of ``rec``'s constructor: the nearest ``__init__`` of its lineage, or the fields of a
-        dataclass, NamedTuple or ``dataclass_transform`` class."""
+        dataclass, NamedTuple or ``dataclass_transform`` class.
+        """
         held = self._params.get(rec.key)
         if held is None:
             held = self._params[rec.key] = self._read_constructor(rec)
@@ -1058,7 +1075,8 @@ class Registries:
         """The ``__init__`` parameters a dataclass-like class gets: the annotated class attributes of its
         lineage, base first, each keyword-only as its own class decides (``kw_only=``, ``KW_ONLY``,
         ``field(kw_only=)``); a ``field(init=False)`` is none. Keyword-only fields come after the others,
-        as dataclasses orders them. Under ``dataclass_transform`` the order is not known."""
+        as dataclasses orders them. Under ``dataclass_transform`` the order is not known.
+        """
         fields: dict[str, bool | None] = {}  # name -> keyword-only (None: not known)
         defaults: dict[str, tuple[str, ast.expr, ast.ClassDef | None, int | None]] = {}
         classes = [node for node in lineage if isinstance(node, ClassRec)]
@@ -1115,7 +1133,8 @@ class Registries:
         self, site: _Site, rec: ClassRec, param: str, local: LocalLookup | None
     ) -> tuple[Located, LocalLookup | None, str] | Unknown:
         """The expression ``site`` passes for ``param`` of ``rec``'s constructor, with the lookup to evaluate
-        it in and its text; else its default."""
+        it in and its text; else its default.
+        """
         call = site.node
         at = self._at(site.module, call, site.ctx)
         params = self._constructor(rec)
@@ -1159,7 +1178,8 @@ class Registries:
         provider_class: ClassRec | None,
     ) -> _Found:
         """The binding of the constructor call ``inner``, run through the helper calls ``chain`` (innermost
-        first); a key that is a parameter of the outermost helper is followed to each of its calls."""
+        first); a key that is a parameter of the outermost helper is followed to each of its calls.
+        """
         out = _Found()
         frame = self._frames(inner, chain)
         argument = self._argument(inner, rec, param, self._lookup(inner.module, inner.ctx, frame))
@@ -1263,7 +1283,8 @@ class Registries:
     def _recursion(self, registry: RegistryConfig, module: str, helper: str) -> list[tuple[str, _Site]] | None:
         """When ``helper`` calls itself, directly or through other module-level functions, each call of it
         and of the functions that reach it (with the function called): what one call builds then depends
-        on how deep it goes, so no call's argument is the key. None when it does not."""
+        on how deep it goes, so no call's argument is the key. None when it does not.
+        """
         if (module, helper) not in self._recursive:
             seen = {(module, helper)}
             todo = [(module, helper)]
@@ -1302,7 +1323,8 @@ class Registries:
         self, registry: RegistryConfig, module: str, qualname: str
     ) -> tuple[list[_Site], list[Unresolved]]:
         """The calls of the module-level function ``qualname``, and an unresolved binding for each use of it
-        that is no call (it is handed on, so its callers are not all known) or a call that does not resolve."""
+        that is no call (it is handed on, so its callers are not all known) or a call that does not resolve.
+        """
         sites: list[_Site] = []
         unresolved: list[Unresolved] = []
         seeds = frozenset({qualname})
@@ -1383,7 +1405,8 @@ class Registries:
 
     def _enum_member(self, loc: Located, local: LocalLookup | None, *, direct: bool, depth: int = 0) -> str | None:
         """Why a value the expression reads is an Enum member's, if one is: its value is the member, not
-        the string written in the class body. A ``StrEnum`` member that is the whole key is that string."""
+        the string written in the class body. A ``StrEnum`` member that is the whole key is that string.
+        """
         if depth > _ALIAS_DEPTH:
             return None
         for node in _value_names(loc.node):
@@ -1478,7 +1501,8 @@ class Registries:
 
     def _call_wiring(self, site: _Site, provider: Provider) -> tuple[Place, ...]:
         """Where the call's value is used: the loads of the module-level name it is bound to, else the
-        call's own statement."""
+        call's own statement.
+        """
         own = self._place(site.module, site.stmt)
         if provider.bound is None:
             return (own,)
@@ -1525,7 +1549,8 @@ class Registries:
 
     def _changed_after(self, site: _Site, rec: ClassRec, key: str) -> str | None:
         """Where code may set ``key`` on the instance the call ``site`` builds: a write through the name the
-        call is assigned to, or on an object that resolves to the call or to a value holding it."""
+        call is assigned to, or on an object that resolves to the call or to a value holding it.
+        """
         stmt = site.stmt
         bound = None
         if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is site.node:
@@ -1551,7 +1576,8 @@ class Registries:
 
     def _frozen(self, rec: ClassRec) -> bool:
         """Whether ``rec`` is a ``@dataclass(frozen=True)`` and no class of its lineage defines ``__setattr__``
-        or ``__delattr__``, so a plain write of an attribute raises."""
+        or ``__delattr__``, so a plain write of an attribute raises.
+        """
         shape = self.matcher.shape(rec)
         class_node = self._class_node(rec)
         if shape is None or class_node is None or not shape.dataclass:
@@ -1570,7 +1596,8 @@ class Registries:
     def _instance_stores(self, key: str) -> list[_Store]:
         """Every write of attribute ``key`` that is not a class's own: ``x.key = v``, ``del x.key``,
         ``setattr(x, "key", v)``, ``x.__setattr__("key", v)``, ``object.__setattr__(x, "key", v)`` and
-        writes through ``vars(x)`` or ``x.__dict__``. A computed attribute name counts as ``key``."""
+        writes through ``vars(x)`` or ``x.__dict__``. A computed attribute name counts as ``key``.
+        """
         held = self._stores.get(key)
         if held is not None:
             return held
@@ -1658,7 +1685,8 @@ class Registries:
     def _reach(self, module: str, ctx: _Ctx, node: ast.expr, out: _Reached, depth: int, *, whole: bool) -> None:
         """What the expression ``node`` may be: the calls whose results it may hold (through names,
         attributes, items, loops, parameters and the containers it is read from), and, when ``whole``, why
-        some of it is not followed."""
+        some of it is not followed.
+        """
         if depth > MAX_HELPERS:
             if whole:
                 out.opaque.append((f"{self._text(module, node, 60)} is followed too far", None))
@@ -1685,7 +1713,8 @@ class Registries:
     def _reach_value(self, loc: Located, out: _Reached, depth: int, *, whole: bool) -> None:
         """The calls a value may hold: the call itself (a class's instance, or a function's result, which is
         not followed), the items of a container and every value written into it later, and the arguments
-        of a class call, any of which its instance may hold."""
+        of a class call, any of which its instance may hold.
+        """
         node = loc.node
         if isinstance(node, ast.Call):
             out.reaches.add(id(node))
@@ -1725,7 +1754,8 @@ class Registries:
 
     def _reach_writes(self, loc: Located, out: _Reached, depth: int, *, whole: bool) -> None:
         """The values written into the container ``loc`` after it is built, through any name that holds it:
-        ``append``, ``extend``, ``insert``, ``add``, ``setdefault``, ``update`` and ``x[k] = v``."""
+        ``append``, ``extend``, ``insert``, ``add``, ``setdefault``, ``update`` and ``x[k] = v``.
+        """
         code = self._module_code(loc.module)
         if code is None:
             return
@@ -1770,7 +1800,8 @@ class Registries:
         self, module: str, ctx: _Ctx, node: ast.Name, unknown: Unknown | None, out: _Reached, depth: int, *, whole: bool
     ) -> None:
         """A name the evaluator cannot read: a loop variable is what the loop's iterable holds, and a parameter
-        of a module-level function what each of its calls passes; anything else is not followed."""
+        of a module-level function what each of its calls passes; anything else is not followed.
+        """
         code = self._module_code(module)
         fn = code.functions.get(ctx.owner) if code is not None and ctx.owner is not None else None
         scope: ast.AST | None = fn if ctx.owner is not None else (code.tree if code is not None else None)
@@ -1816,7 +1847,8 @@ class Registries:
     def _returns(self, target: object) -> list[tuple[str, _Ctx, ast.expr]] | None:
         """What a call of a plain module-level function (not async or decorated) may give: its ``return`` and
         ``yield`` values and the iterables of its ``yield from``, each with the module and the function it runs
-        in; None when they cannot be read."""
+        in; None when they cannot be read.
+        """
         if not isinstance(target, Def) or not isinstance(target.node, ast.FunctionDef) or "." in target.qualname:
             return None
         fn = target.node
@@ -1834,7 +1866,8 @@ class Registries:
 
     def _callers_of(self, module: str, qualname: str) -> tuple[list[_Site], bool, frozenset[str]]:
         """The calls of the module-level function ``qualname``, whether they are all its calls, and the files
-        that call it or hand it on."""
+        that call it or hand it on.
+        """
         key = (module, qualname)
         if key not in self._callers:
             sites, escapes = self._helper_calls(_ANY_REGISTRY, module, qualname)
@@ -1846,7 +1879,8 @@ class Registries:
         """A binding for each write of the key on an object that is not followed, so any instance may be
         the one it changes; writes on ``self``, through a parameter annotated with an unrelated class, or in a
         file that spells neither a target, a module-level name a binding is assigned to, nor a binding's
-        module are left out."""
+        module are left out.
+        """
         if registry.kind == "protocol":
             lists = self.matcher.implementers(target)
             seeds = [target, *(v.cls for v in lists.implementers), *(v.cls for v in lists.undecided)]
@@ -2127,7 +2161,8 @@ def _odd_decorator(decorators) -> str | None:
 
 def _is_alias(use: _Use) -> bool:
     """A use that only binds another name to the value (``make = plugin``), whose own uses ``_spelled``
-    reaches."""
+    reaches.
+    """
     stmt = use.stmt
     if isinstance(stmt, ast.Assign):
         return stmt.value is use.node and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
@@ -2202,7 +2237,8 @@ def _unique[T](items: list[T]) -> list[T]:
 def _reads_only(use: _Use, code: _Code) -> bool:
     """A load of a class that does not hand it on: a call of it (read apart), its alias, a base, an
     attribute of it other than one that reaches its subclasses or methods' raw functions, a type check or
-    comparison, a type expression, an ``except`` or ``case`` pattern."""
+    comparison, a type expression, an ``except`` or ``case`` pattern.
+    """
     node, parent = use.node, use.parent
     if id(node) in code.callees or id(node) in code.bases or id(node) in code.type_checks or _is_alias(use):
         return True
@@ -2300,7 +2336,8 @@ def _is_namespace(node: ast.AST) -> bool:
 
 def _writes_any_attribute(node: ast.AST) -> bool:
     """Whether ``node`` may set an attribute by a name it computes: ``setattr``, ``delattr``,
-    ``__setattr__``, ``__delattr__``, or a write through ``vars()`` or ``__dict__``."""
+    ``__setattr__``, ``__delattr__``, or a write through ``vars()`` or ``__dict__``.
+    """
     if isinstance(node, ast.Call):
         if _last_name(node.func) in _SETTERS | _RAW_SETTERS:
             return True
@@ -2339,7 +2376,8 @@ def _binds(stmt: ast.AST, key: str) -> bool:
 
 def _nested_class_statements(class_node: ast.ClassDef) -> Iterator[ast.stmt]:
     """The statements under the control flow of ``class_node``'s body (``if``, ``try``, loops), which run
-    in the class scope but may not run."""
+    in the class scope but may not run.
+    """
     todo: list[ast.stmt] = [
         s for s in class_node.body if not isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
     ]

@@ -1,6 +1,7 @@
 """The ``git-hooks`` and ``ci`` pieces of ``init``: lefthook's commands added to the repository's own config
 and turned on where that is safe, or pre-commit's entry, and the GitHub workflow, with what each line does when uv cannot start the
-release."""
+release.
+"""
 
 from __future__ import annotations
 
@@ -37,7 +38,8 @@ YANKED = "  × No solution found when resolving tool dependencies:\n"
 
 class Machine:
     """The release ``init`` runs as, and a ``PATH`` of fakes: a ``uvx`` and (unless removed) a ``lefthook``,
-    each logging its calls."""
+    each logging its calls.
+    """
 
     def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.version = "1.0.0"
@@ -127,7 +129,8 @@ def test_without_lefthook_on_path_nothing_runs_and_the_step_is_printed(
     machine.without_lefthook()
     repo = repo_with(tmp_path)
     assert init(repo) == 0
-    assert (repo / "lefthook.yml").is_file() and (repo / OURS).is_file()
+    assert (repo / "lefthook.yml").is_file()
+    assert (repo / OURS).is_file()
     assert not machine.uvx_log.exists(), "never uvx lefthook"
     assert not [path for path in (repo / ".git" / "hooks").iterdir() if not path.name.endswith(".sample")]
     out = capsys.readouterr().out
@@ -231,7 +234,8 @@ def test_another_hook_manager_skips_the_piece_with_the_commands(
     if setup is not None:
         setup(repo)
     assert init(repo) == 0
-    assert not (repo / "lefthook.yml").exists() and not (repo / OURS).exists()
+    assert not (repo / "lefthook.yml").exists()
+    assert not (repo / OURS).exists()
     assert machine.installs() == []
     out = capsys.readouterr().out
     assert (
@@ -281,11 +285,13 @@ def test_a_pre_commit_config_gets_the_entry_and_keeps_every_other_byte(
     assert init(repo) == 0
     split = COMMENTED.index("\nci:")
     assert read(repo, PRE_COMMIT) == COMMENTED[:split] + wiring_git.pre_commit_text(L, indent="  ") + COMMENTED[split:]
-    assert not (repo / "lefthook.yml").exists() and not (repo / OURS).exists()
+    assert not (repo / "lefthook.yml").exists()
+    assert not (repo / OURS).exists()
     assert machine.installs() == []
     out = capsys.readouterr().out
     assert ".pre-commit-config.yaml stack-intel's git hooks added" in flat(out)
-    assert INSTALL_STEP in lines(out) and ALSO not in flat(out)
+    assert INSTALL_STEP in lines(out)
+    assert ALSO not in flat(out)
     after = snapshot(repo)
     assert init(repo) == 0
     assert snapshot(repo) == after
@@ -329,7 +335,8 @@ def test_a_minimum_before_the_stage_names_refuses_with_the_entry(
     text = "minimum_pre_commit_version: 3.1.0\nrepos:\n  - repo: local\n    hooks: []\n"
     repo = repo_with(tmp_path, {PRE_COMMIT: text})
     assert init(repo) == 0
-    assert read(repo, PRE_COMMIT) == text and not (repo / "lefthook.yml").exists()
+    assert read(repo, PRE_COMMIT) == text
+    assert not (repo / "lefthook.yml").exists()
     out = capsys.readouterr().out
     assert (
         "git hooks .pre-commit-config.yaml declares minimum_pre_commit_version 3.1.0, older than 3.2.0, "
@@ -349,11 +356,13 @@ def test_a_pre_commit_config_init_cannot_edit_is_untouched_and_the_entry_printed
 ) -> None:
     repo = repo_with(tmp_path, {PRE_COMMIT: text})
     assert init(repo) == 0
-    assert read(repo, PRE_COMMIT) == text and not (repo / "lefthook.yml").exists()
+    assert read(repo, PRE_COMMIT) == text
+    assert not (repo / "lefthook.yml").exists()
     out = capsys.readouterr().out
     assert "Add stack-intel's entry under repos in .pre-commit-config.yaml:\n" in out
     assert "init leaves the file to you because " in flat(out)
-    assert "  - repo: local\n" in out and "- id: stack-intel-doc-check" in out
+    assert "  - repo: local\n" in out
+    assert "- id: stack-intel-doc-check" in out
 
 
 def test_a_foreign_doc_impact_hook_is_kept_with_a_note(
@@ -487,7 +496,8 @@ def test_a_run_that_leaves_the_file_alone_adds_no_install_step_where_this_clone_
 ) -> None:
     repo = repo_with(tmp_path, {PRE_COMMIT: COMMENTED})
     out = set_up_twice(repo, capsys, "pre-commit", "pre-push")
-    assert INSTALL_STEP not in lines(out) and "teammate" not in out
+    assert INSTALL_STEP not in lines(out)
+    assert "teammate" not in out
     assert re.search(r"^Already set up: .*git hooks.* Nothing to write\.$", out, re.M)
 
 
@@ -496,7 +506,8 @@ def test_a_run_that_leaves_the_file_alone_still_asks_for_the_hooks_this_clone_la
 ) -> None:
     repo = repo_with(tmp_path, {PRE_COMMIT: COMMENTED})
     out = set_up_twice(repo, capsys, "pre-commit")
-    assert "Turn on the git hooks in this clone:\n" in out and "teammate" not in out
+    assert "Turn on the git hooks in this clone:\n" in out
+    assert "teammate" not in out
     assert INSTALL_STEP in lines(out)
     assert "git hooks" not in re.findall(r"^Already set up: .*$", out, re.M)[0]
 
@@ -507,8 +518,10 @@ def test_a_dry_run_that_would_add_the_entry_prints_no_install_step(
     repo = repo_with(tmp_path, {PRE_COMMIT: COMMENTED})
     assert init(repo, "--dry-run") == 0
     out = capsys.readouterr().out
-    assert ".pre-commit-config.yaml" in out and "install" not in out
-    assert "Turn on the git hooks" not in out and "teammate" not in out
+    assert ".pre-commit-config.yaml" in out
+    assert "install" not in out
+    assert "Turn on the git hooks" not in out
+    assert "teammate" not in out
 
 
 @pytest.mark.parametrize("installed", [False, True])
@@ -559,7 +572,8 @@ def test_the_listing_before_the_prompt_says_will_run(
     repo = repo_with(tmp_path)
     assert repo_init.main(["--repo-root", str(repo), "--skip", "agents"]) == 0
     out = capsys.readouterr().out
-    assert WOULD_INSTALL.replace("Would", "Will") in out and "Would run" not in out
+    assert WOULD_INSTALL.replace("Would", "Will") in out
+    assert "Would run" not in out
     assert machine.installs() == []
 
 
@@ -569,7 +583,8 @@ def test_a_run_that_writes_prints_no_install_preview(
     repo = repo_with(tmp_path)
     assert init(repo) == 0
     out = capsys.readouterr().out
-    assert "Would run" not in out and "Will run" not in out
+    assert "Would run" not in out
+    assert "Will run" not in out
     assert machine.installs() == [f"{repo.resolve()} install"]
 
 
@@ -665,7 +680,8 @@ def test_a_global_hooks_path_writes_the_piece_but_does_not_install(
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
     repo = repo_with(tmp_path)
     assert init(repo) == 0
-    assert (repo / "lefthook.yml").is_file() and (repo / OURS).is_file()
+    assert (repo / "lefthook.yml").is_file()
+    assert (repo / OURS).is_file()
     assert machine.installs() == []
     out = capsys.readouterr().out
     assert (
@@ -708,7 +724,8 @@ def test_a_foreign_hook_beside_its_old_file_is_named_as_the_failure_it_is(
     old = fake(hooks_dir(repo) / "pre-commit.old", "make older\n")
     assert init(repo) == 0
     assert hook_names(repo) == ["pre-commit", "pre-commit.old"]
-    assert hook.read_text() == "#!/bin/sh\nmake lint\n" and old.read_text() == "#!/bin/sh\nmake older\n"
+    assert hook.read_text() == "#!/bin/sh\nmake lint\n"
+    assert old.read_text() == "#!/bin/sh\nmake older\n"
     assert ("pre-commit and pre-commit.old both exist, so lefthook install would fail renaming pre-commit.") in flat(
         capsys.readouterr().out
     )
@@ -724,14 +741,15 @@ def test_a_foreign_hook_that_mentions_lefthook_is_overwritten_so_the_note_says_s
     repo = repo_with(tmp_path)
     hook = fake(hooks_dir(repo) / "pre-commit", "LEFTHOOK=0 make lint\n")
     assert init(repo) == 0
-    assert hook_names(repo) == ["pre-commit"] and "make lint" in hook.read_text()
+    assert hook_names(repo) == ["pre-commit"]
+    assert "make lint" in hook.read_text()
     assert "pre-commit mentions LEFTHOOK, so lefthook install would take it for its own and overwrite it." in (
         flat(capsys.readouterr().out)
     )
     run = subprocess.run([real_lefthook(), "install"], cwd=repo, capture_output=True, text=True, check=False)
-    assert (
-        run.returncode == 0 and "make lint" not in hook.read_text() and hook_names(repo) == ["pre-commit", "pre-push"]
-    )
+    assert run.returncode == 0
+    assert "make lint" not in hook.read_text()
+    assert hook_names(repo) == ["pre-commit", "pre-push"]
 
 
 def test_a_foreign_hook_git_would_not_run_blocks_only_beside_its_old_file(
@@ -761,7 +779,8 @@ def test_a_hook_git_would_not_run_that_mentions_lefthook_still_blocks(
     hook = fake(hooks_dir(repo) / "pre-commit", "LEFTHOOK=0 keepme\n")
     hook.chmod(0o644)
     assert init(repo) == 0
-    assert "keepme" in hook.read_text() and hook_names(repo) == ["pre-commit"]
+    assert "keepme" in hook.read_text()
+    assert hook_names(repo) == ["pre-commit"]
     assert "pre-commit mentions LEFTHOOK" in capsys.readouterr().out
 
 
@@ -814,7 +833,8 @@ def test_every_hook_counts_when_the_config_has_remotes_dump_does_not_fetch(
     repo = repo_with(tmp_path, {"lefthook.yml": config})
     hook = fake(hooks_dir(repo) / "post-merge", "make sync\n")
     assert init(repo) == 0
-    assert hook_names(repo) == ["post-merge"] and "make sync" in hook.read_text()
+    assert hook_names(repo) == ["post-merge"]
+    assert "make sync" in hook.read_text()
     assert "lefthook install would rename post-merge to post-merge.old" in flat(capsys.readouterr().out)
 
 
@@ -840,7 +860,8 @@ def test_a_verbose_lefthook_still_dumps_the_config(
     repo = repo_with(tmp_path)
     hook = fake(hooks_dir(repo) / "pre-commit", "make lint\n")
     assert init(repo) == 0
-    assert hook_names(repo) == ["pre-commit"] and "make lint" in hook.read_text()
+    assert hook_names(repo) == ["pre-commit"]
+    assert "make lint" in hook.read_text()
     assert "lefthook install would rename pre-commit to pre-commit.old" in flat(capsys.readouterr().out)
 
 
@@ -1016,7 +1037,8 @@ def test_a_hook_line_passes_with_a_note_that_names_the_cause(uvx: Path, tmp_path
 
 def test_a_finding_fails_the_hook(uvx: Path, tmp_path: Path) -> None:
     """The record is there before both lines: each line's detached refresh rewrites it, so a line run after
-    another reads it whether or not that refresh has finished."""
+    another reads it whether or not that refresh has finished.
+    """
     fake_uvx.cache(tmp_path / "uvx.log", "locked-1.0.1")
     write(tmp_path / "user-cache" / "latest-3.14", "1.0.1 locked\n")
     named = "--offline -p 3.14 stack-intel[locked]==1.0.1"
@@ -1231,7 +1253,8 @@ def test_an_edited_workflow_keeps_its_shape_and_its_launchers_move(
     capsys.readouterr()
     assert init(repo) == 0
     assert read(repo, WORKFLOW) == launcher.move(edited, NEW)
-    assert "runs-on: self-hosted" in read(repo, WORKFLOW) and L.text not in read(repo, WORKFLOW)
+    assert "runs-on: self-hosted" in read(repo, WORKFLOW)
+    assert L.text not in read(repo, WORKFLOW)
     out = capsys.readouterr().out
     assert f"{WORKFLOW} was edited, so init keeps it as it is" in flat(out)
     assert ".github/workflows/stack-intel.yml stack-intel command updated" in flat(out)
@@ -1303,7 +1326,8 @@ def test_an_unchanged_edited_workflow_is_not_noted(
     capsys.readouterr()
     assert init(repo) == 0
     out = capsys.readouterr().out
-    assert "was edited" not in out and "Nothing to write." in out
+    assert "was edited" not in out
+    assert "Nothing to write." in out
 
 
 def test_a_reformatted_workflow_still_upgrades_with_every_piece(
@@ -1326,7 +1350,8 @@ def test_a_reformatted_workflow_still_upgrades_with_every_piece(
     assert init(repo) == 0
     out = capsys.readouterr().out
     assert "already runs stack-intel its own way" not in out
-    assert "git-hooks:" not in out and "  ci:" not in out
+    assert "git-hooks:" not in out
+    assert "  ci:" not in out
     assert read(repo, WORKFLOW) == reformatted.replace("-p 3.14", "-p 3.15").replace(
         "--python-version 3.14", "--python-version 3.15"
     )
@@ -1337,7 +1362,8 @@ def test_an_edited_rc6_workflow_takes_todays_run_scripts_and_keeps_the_rest(
     machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """rc6's scripts ran `'stack-intel[locked]@latest'` once moved, which uv can resolve to an older release;
-    an edit elsewhere in the file must not keep them."""
+    an edit elsewhere in the file must not keep them.
+    """
     repo = repo_with(tmp_path)
     github_remote(repo)
     origin_head(repo, "main")
@@ -1352,7 +1378,9 @@ def test_an_edited_rc6_workflow_takes_todays_run_scripts_and_keeps_the_rest(
     out = capsys.readouterr().out
     assert "replaces only the run scripts an earlier release wrote" in flat(out)
     text = read(repo, WORKFLOW)
-    assert "@0.3.0rc6" not in text and text.endswith(lint) and "name: Docs gate\n" in text
+    assert "@0.3.0rc6" not in text
+    assert text.endswith(lint)
+    assert "name: Docs gate\n" in text
     steps = yaml.safe_load(text)["jobs"]["docs"]["steps"]
     today = yaml.safe_load(wiring_git.workflow_text(L, "main"))["jobs"]["docs"]["steps"]
     assert [step.get("name") for step in steps] == [None, None, "Check docs", "Doc impact", "Lint"]
@@ -1425,7 +1453,8 @@ def test_a_file_an_older_template_wrote_without_p_is_inits_and_gains_it(
     capsys.readouterr()
     assert init(repo) == 0
     out = capsys.readouterr().out
-    assert "already runs stack-intel its own way" not in out and "was edited" not in out
+    assert "already runs stack-intel its own way" not in out
+    assert "was edited" not in out
     assert read(repo, WORKFLOW) == wiring_git.workflow_text(L, "main")
     assert read(repo, OURS) == wiring_git.hooks_text(L)
     assert f"-p {launcher.BASE} " in read(repo, rel)

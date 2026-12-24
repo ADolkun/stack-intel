@@ -1,5 +1,6 @@
 """The commands named after the tools answer exactly as the tools do: the
-same reply on stdout for the same arguments, and exit 2 for an error body."""
+same reply on stdout for the same arguments, and exit 2 for an error body.
+"""
 
 from __future__ import annotations
 

@@ -1,5 +1,6 @@
 """``[backend]`` detection: a table is written only when the analyzer resolves exactly one app and every other
-non-test ``FastAPI(...)`` call is that app or one it mounts; anything else is left out with its candidates."""
+non-test ``FastAPI(...)`` call is that app or one it mounts; anything else is left out with its candidates.
+"""
 
 from __future__ import annotations
 
@@ -117,7 +118,8 @@ def assert_doc_check_agrees(
     readme: str | None = None,
 ) -> list[dict]:
     """With ``readme`` (when given) committed, ``init --yes`` writes a config under which ``doc-check``
-    reports exactly what it reports under the right config, and ``config-check`` passes."""
+    reports exactly what it reports under the right config, and ``config-check`` passes.
+    """
     if readme is not None:
         scratch_repo(repo, {"README.md": readme})
     commit(repo)
@@ -323,7 +325,9 @@ def test_with_yes_two_services_are_printed_as_candidates(isolated: Path, capsys:
 @pytest.mark.parametrize("build", [readme_only, router_named_app, apps_in_tests], ids=["none", "router", "tests"])
 def test_no_app_outside_tests_is_absent(isolated: Path, build) -> None:
     row = backend(build(isolated / "repo"))
-    assert isinstance(row.finding, Absent) and not row.notes and not row.lines
+    assert isinstance(row.finding, Absent)
+    assert not row.notes
+    assert not row.lines
 
 
 def test_a_backend_on_a_newer_python_is_left_out(isolated: Path) -> None:
@@ -1161,7 +1165,8 @@ def test_a_server_command_split_across_lines_or_keys_leaves_another_app_out(
 
 def task_runner_repo(root: Path, package_dir: str) -> Path:
     """A backend whose only run reference is a poe task in its ``pyproject.toml``, which a root ``package.json``
-    script calls."""
+    script calls.
+    """
     return scratch_repo(
         root,
         {
@@ -1409,7 +1414,8 @@ RUNTIME = (
 
 def venv_image(root: Path, dockerfile: str, **extra: str) -> Path:
     """A ``src/pkg`` project whose image installs it into a venv in one stage and copies only that venv into
-    the stage that runs it, from a ``WORKDIR`` that holds no source."""
+    the stage that runs it, from a ``WORKDIR`` that holds no source.
+    """
     return scratch_repo(
         root,
         {

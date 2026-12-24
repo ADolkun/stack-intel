@@ -43,7 +43,8 @@ def test_install_runs_npm_ci_once_in_the_shared_cache(tmp_path: Path) -> None:
     npm = FakeInstaller()
     toolchain, ran = setup.install(_env(tmp_path), which=which, run=npm)
     target = ts_bridge.install_dir(_env(tmp_path))
-    assert ran and toolchain.available
+    assert ran
+    assert toolchain.available
     assert toolchain.typescript_dir == target / "node_modules" / "typescript"
     [call] = npm.calls
     assert call["cmd"] == [NPM, "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
@@ -57,21 +58,24 @@ def test_install_runs_npm_ci_once_in_the_shared_cache(tmp_path: Path) -> None:
         "installer_version": NPM_VERSION,
         "lock_sha256": record.lock_sha256,
     }
-    assert toolchain.install == record and record.lock_sha256.startswith(target.name)
+    assert toolchain.install == record
+    assert record.lock_sha256.startswith(target.name)
 
 
 def test_a_second_run_does_not_call_npm(tmp_path: Path) -> None:
     npm = FakeInstaller()
     setup.install(_env(tmp_path), which=which, run=npm)
     toolchain, ran = setup.install(_env(tmp_path), which=which, run=npm)
-    assert not ran and toolchain.available
+    assert not ran
+    assert toolchain.available
     assert len(npm.calls) == 1
 
 
 def test_the_install_directory_is_named_by_the_lock_digest(tmp_path: Path) -> None:
     target = ts_bridge.install_dir(_env(tmp_path))
     assert target.parent == tmp_path / "cache" / "ts"
-    assert len(target.name) == 16 and set(target.name) <= set("0123456789abcdef")
+    assert len(target.name) == 16
+    assert set(target.name) <= set("0123456789abcdef")
     assert ts_bridge.cache_dir({}) == Path.home() / ".cache" / "stack-intel"
 
 
@@ -116,8 +120,10 @@ def test_the_install_is_refused_inside_the_repository_with_the_probe_message(
     npm = FakeInstaller()
     with pytest.raises(setup.SetupError, match="neither installs nor runs TypeScript from it") as refused:
         setup.install(env, which=which, run=npm, repo_root=repo)
-    assert ts_bridge.CACHE_ENV in str(refused.value) and ts_bridge.TS_DIR_ENV in str(refused.value)
-    assert npm.calls == [] and not (repo / ".cache").exists()
+    assert ts_bridge.CACHE_ENV in str(refused.value)
+    assert ts_bridge.TS_DIR_ENV in str(refused.value)
+    assert npm.calls == []
+    assert not (repo / ".cache").exists()
 
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     (repo / "sub").mkdir()
@@ -133,7 +139,8 @@ def test_the_typescript_dir_override_does_not_redirect_the_install(tmp_path: Pat
     other.mkdir()
     env = {**_env(tmp_path), ts_bridge.TS_DIR_ENV: str(other)}
     toolchain, ran = setup.install(env, which=which, run=FakeInstaller())
-    assert ran and toolchain.typescript_dir == ts_bridge.install_dir(env) / "node_modules" / "typescript"
+    assert ran
+    assert toolchain.typescript_dir == ts_bridge.install_dir(env) / "node_modules" / "typescript"
 
 
 def test_a_failing_npm_leaves_nothing_behind(tmp_path: Path) -> None:
@@ -183,7 +190,8 @@ def test_a_real_node_with_no_npm_beside_it_or_on_path_is_a_missing_installer(
         (node.parent / "npm").symlink_to(real_npm)
         toolchain = ts_bridge.find_toolchain(tmp_path, env=_env(tmp_path), which={"node": str(node)}.get)
         installer = setup._find_installer(toolchain, lambda name: None)
-        assert installer is not None and installer.path == str(node.parent / "npm")
+        assert installer is not None
+        assert installer.path == str(node.parent / "npm")
 
 
 def test_an_install_that_is_not_usable_is_reported(tmp_path: Path) -> None:
@@ -197,7 +205,9 @@ def test_a_damaged_install_is_replaced(tmp_path: Path) -> None:
     (target / "leftover").write_text("x")
     npm = FakeInstaller()
     toolchain, ran = setup.install(_env(tmp_path), which=which, run=npm)
-    assert ran and toolchain.available and not (target / "leftover").exists()
+    assert ran
+    assert toolchain.available
+    assert not (target / "leftover").exists()
 
 
 def test_a_run_that_loses_the_race_keeps_the_winners_install(tmp_path: Path) -> None:
@@ -211,7 +221,8 @@ def test_a_run_that_loses_the_race_keeps_the_winners_install(tmp_path: Path) -> 
 
     npm.before_exit = winner_finishes_first
     toolchain, ran = setup.install(_env(tmp_path), which=which, run=npm)
-    assert ran and toolchain.available
+    assert ran
+    assert toolchain.available
     assert _entries(target) == [target.name]
 
 
@@ -246,7 +257,8 @@ def test_an_interrupted_install_leaves_nothing_the_probe_accepts(tmp_path: Path)
     npm.before_exit = interrupted
     with pytest.raises(KeyboardInterrupt):
         setup.install(_env(tmp_path), which=which, run=npm)
-    assert not target.exists() and _entries(target) == []
+    assert not target.exists()
+    assert _entries(target) == []
     assert not setup._toolchain(_env(tmp_path), which, FakeInstaller(), tmp_path).available
 
 
@@ -338,8 +350,10 @@ def test_npm_beside_an_explicit_node_comes_first(tmp_path: Path) -> None:
     node = _executable(tmp_path / "bin" / "node")
     npm = _executable(tmp_path / "bin" / "npm")
     installer = setup._find_installer(_runtime(node, "node", "env"), {"node": NODE, "npm": NPM, "bun": BUN}.get)
-    assert installer is not None and (installer.name, installer.path) == ("npm", str(npm))
-    assert installer.env is not None and installer.env["PATH"].split(os.pathsep)[0] == str(tmp_path / "bin")
+    assert installer is not None
+    assert (installer.name, installer.path) == ("npm", str(npm))
+    assert installer.env is not None
+    assert installer.env["PATH"].split(os.pathsep)[0] == str(tmp_path / "bin")
     # The npm beside a Bun is not Bun's: Bun installs with itself.
     bun = _executable(tmp_path / "bun-bin" / "bun")
     _executable(tmp_path / "bun-bin" / "npm")
@@ -349,14 +363,17 @@ def test_npm_beside_an_explicit_node_comes_first(tmp_path: Path) -> None:
 def test_the_installer_is_beside_the_binary_a_version_manager_s_shim_started(tmp_path: Path) -> None:
     """A version manager's npm or bun on PATH is a shim that works only where its config pins a
     version, and the install runs in the cache, so the installer is the one beside the binary the
-    runtime reported when it was probed in the repository."""
+    runtime reported when it was probed in the repository.
+    """
     shims = {name: str(tmp_path / "shims" / name) for name in ("node", "npm", "bun")}
     node = _executable(tmp_path / "node" / "bin" / "node")
     npm = _executable(tmp_path / "node" / "bin" / "npm")
     from_shim = dataclasses.replace(_runtime(node, "node", "path"), runtime_found=shims["node"])
     installer = setup._find_installer(from_shim, shims.get)
-    assert installer is not None and (installer.name, installer.path) == ("npm", str(npm))
-    assert installer.env is not None and installer.env["PATH"].split(os.pathsep)[0] == str(node.parent)
+    assert installer is not None
+    assert (installer.name, installer.path) == ("npm", str(npm))
+    assert installer.env is not None
+    assert installer.env["PATH"].split(os.pathsep)[0] == str(node.parent)
     bun = _executable(tmp_path / "bun" / "bin" / "bun")
     from_bun_shim = dataclasses.replace(_runtime(bun, "bun", "path"), runtime_found=shims["bun"])
     assert _chosen(from_bun_shim, shims) == ("bun", str(bun))
@@ -410,7 +427,9 @@ def test_bun_installs_from_the_packaged_lock_with_a_cache_of_its_own(tmp_path: P
     bun = _bun()
     toolchain, ran = setup.install(_env(tmp_path), which=which_bun, run=bun)
     target = ts_bridge.install_dir(_env(tmp_path))
-    assert ran and toolchain.available and (toolchain.runtime_kind, toolchain.runtime_version) == ("bun", BUN_VERSION)
+    assert ran
+    assert toolchain.available
+    assert (toolchain.runtime_kind, toolchain.runtime_version) == ("bun", BUN_VERSION)
     [call] = bun.calls
     cache = call["cwd"] / ".bun-cache"
     assert call["cmd"] == [
@@ -424,7 +443,8 @@ def test_bun_installs_from_the_packaged_lock_with_a_cache_of_its_own(tmp_path: P
     ]
     assert call["env"]["BUN_INSTALL_CACHE_DIR"] == str(cache)
     assert call["env"]["PATH"] == os.environ["PATH"]
-    assert call["cwd"].parent == target.parent and call["cwd"].name.startswith(".stage-")
+    assert call["cwd"].parent == target.parent
+    assert call["cwd"].name.startswith(".stage-")
     assert call["files"] == [".bun-cache", "package-lock.json", "package.json"], "the cache starts empty, in the stage"
     assert sorted(p.name for p in target.iterdir()) == [
         "install.json",

@@ -1,7 +1,8 @@
 """The docs check's resolvers (``doc_resolvers``) called directly: the
 per-report context, route-stage precedence, directory landing pages, path
 classes and when the symbol resolver reads code words. ``test_doc_refs``
-covers the same rules end to end through ``build_report``."""
+covers the same rules end to end through ``build_report``.
+"""
 
 from __future__ import annotations
 
@@ -458,8 +459,10 @@ def test_a_route_tail_several_routes_end_with_fails_naming_them(tmp_path: Path) 
         "ambiguous",
         None,
         ("backend/app.py:1", "backend/app.py:2"),
-        "2 live routes end with /approve: POST /api/access-requests/{request_id}/approve, "
-        "POST /scheduled-grants/{grant_id}/approve; write the full path",
+        (
+            "2 live routes end with /approve: POST /api/access-requests/{request_id}/approve, "
+            "POST /scheduled-grants/{grant_id}/approve; write the full path"
+        ),
     )
     # A tail is only as specific as the live routes make it: with one left it
     # passes on that one, whichever route the doc meant.
@@ -992,7 +995,8 @@ def test_a_range_that_spans_1_5_leaves_bun_lint_not_checked(tmp_path: Path, spec
     resolver = _resolver(ctx, bun={"package.json": (BunDeclaration("package.json engines.bun", spec),)})
     draft = _built_in(resolver, "lint", "optional")
     assert (draft.status, draft.checked) == ("not_checked", False)
-    assert draft.detail is not None and "does not settle whether it is 1.5 or later" in draft.detail
+    assert draft.detail is not None
+    assert "does not settle whether it is 1.5 or later" in draft.detail
     assert _built_in(resolver, "lint", "forced").status == "ok"
 
 
@@ -1015,8 +1019,10 @@ def test_declarations_that_disagree_or_cannot_be_read_leave_it_not_checked(tmp_p
     draft = _built_in(broken, "lint", "optional")
     assert (draft.status, draft.detail) == (
         "not_checked",
-        "`bun lint` runs the script of that name and, from Bun 1.5 on, the built-in; "
-        "package.json could not be read: Expecting value",
+        (
+            "`bun lint` runs the script of that name and, from Bun 1.5 on, the built-in; "
+            "package.json could not be read: Expecting value"
+        ),
     )
 
 
@@ -1075,9 +1081,11 @@ def test_a_mise_config_and_tool_versions_that_disagree_leave_bun_lint_not_checke
     draft = _built_in(disagree, "lint", "optional")
     assert (draft.status, draft.detail) == (
         "not_checked",
-        "`bun lint` runs the script of that name and, from Bun 1.5 on, the built-in; "
-        ".config/mise/config.toml tools.bun says Bun 1.5.0; .tool-versions says Bun 1.4.5, "
-        "which does not settle whether it is 1.5 or later",
+        (
+            "`bun lint` runs the script of that name and, from Bun 1.5 on, the built-in; "
+            ".config/mise/config.toml tools.bun says Bun 1.5.0; .tool-versions says Bun 1.4.5, "
+            "which does not settle whether it is 1.5 or later"
+        ),
     )
     only_mise = _resolver(ctx, bun={".config/mise/config.toml": bun[".config/mise/config.toml"]})
     assert _built_in(only_mise, "lint", "optional").status == "ok"
@@ -1112,8 +1120,10 @@ def test_a_mise_environment_file_declares_no_bun(tmp_path: Path) -> None:
     draft = _built_in(env_only, "lint", "optional")
     assert (draft.status, draft.detail) == (
         "not_checked",
-        "`bun lint` runs the script of that name and, from Bun 1.5 on, the built-in; "
-        "no tracked file declares which Bun runs it",
+        (
+            "`bun lint` runs the script of that name and, from Bun 1.5 on, the built-in; "
+            "no tracked file declares which Bun runs it"
+        ),
     )
     with_base = _resolver(
         _context(tmp_path, ["mise.toml", "mise.ci.toml"]),

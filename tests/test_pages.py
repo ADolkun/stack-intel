@@ -1,6 +1,7 @@
 """Frontend pages for the docs check: react-router paths from ``<Route>`` facts
 (joined, parameterized, deduplicated), the provider's failure modes, and the
-provider each ``[frontend.pages] kind`` gets."""
+provider each ``[frontend.pages] kind`` gets.
+"""
 
 from __future__ import annotations
 
@@ -170,7 +171,8 @@ def test_the_pages_are_the_routes_then_the_public_files(repo: Path) -> None:
         ("/items", MODULE, 4),
         ("/robots.txt", "frontend/public/robots.txt", 1),
     ]
-    assert found.available and found.problems == ()
+    assert found.available
+    assert found.problems == ()
 
 
 def test_a_second_call_reads_the_helper_cache(repo: Path) -> None:

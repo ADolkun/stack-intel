@@ -152,7 +152,8 @@ def _serve(event: str, *, experimental: bool) -> None:
 def _git_settings(env: Mapping[str, str]) -> dict[str, str]:
     """``GIT_CONFIG_PARAMETERS`` with ``_GIT_SETTINGS`` after the entries it holds. It is where ``git -c``
     writes, and git reads it after ``GIT_CONFIG_COUNT``, so a later entry wins over both; the values here
-    contain no character git's quoting escapes."""
+    contain no character git's quoting escapes.
+    """
     entries = [env.get("GIT_CONFIG_PARAMETERS", "")]
     entries += [f"'{key}'='{value}'" for key, value in _GIT_SETTINGS.items()]
     return {"GIT_CONFIG_PARAMETERS": " ".join(entry for entry in entries if entry)}
@@ -171,7 +172,8 @@ def _watch(seconds: float, work: Callable[[], None]) -> None:
     The group also ends when this process does, SIGKILL included: the child's lifeline thread reads a
     pipe only this process writes to, and kills the group when it closes. A child stuck in one call
     that holds the GIL, where that thread cannot run, is ended by its alarm (and runs no git then).
-    Without ``fork`` (Windows) the run only exits at ``seconds``."""
+    Without ``fork`` (Windows) the run only exits at ``seconds``.
+    """
     if not hasattr(os, "fork"):
         timer = threading.Timer(seconds, os._exit, args=(0,))
         timer.daemon = True
@@ -263,7 +265,8 @@ def _end_group(group: int) -> None:
 @contextmanager
 def _uninterrupted() -> Generator[None]:
     """Hold SIGTERM back while the block runs, so a run ended at its limit has shown its reply and
-    recorded it, or neither; only the SIGKILL ``GRACE_S`` later can cut the block."""
+    recorded it, or neither; only the SIGKILL ``GRACE_S`` later can cut the block.
+    """
     if not hasattr(signal, "pthread_sigmask"):
         yield
         return
@@ -283,7 +286,8 @@ def respond(
 ) -> dict[str, Any] | None:
     """What the hook prints for ``payload``, None for nothing. ``emit`` prints it; what the session
     records about it (a block, a reported finding, the changes a Stop answered) is written right
-    after, with SIGTERM held back, so what is recorded as shown is what was shown."""
+    after, with SIGTERM held back, so what is recorded as shown is what was shown.
+    """
     repo = Repo.find(payload.get("cwd"))
     if repo is None:
         return None
@@ -370,7 +374,8 @@ class Start:
     """Where a session started in one work tree: ``commit``, a commit in the session's objects whose
     tree is the work tree then (``HEAD`` with the changed files as they were); ``head``, ``HEAD`` then;
     ``reflog``, the last line of the ``HEAD`` reflog then (None: it had none); ``out``, the changed
-    files the snapshot left out."""
+    files the snapshot left out.
+    """
 
     commit: str
     head: str | None
@@ -394,7 +399,8 @@ class Start:
 
 def _hooks_dir(root: Path) -> Path | None:
     """The sessions' folder: in the cache directory, or in the default one when the configured one is
-    inside the repository, and None when that is too."""
+    inside the repository, and None when that is too.
+    """
     from stack_intel.ts_bridge import repo_cache_dir
 
     return repo_cache_dir(root, "hooks") or repo_cache_dir(root, "hooks", {})
@@ -429,14 +435,16 @@ class Session:
 
     def start(self, config: Config) -> None:
         """Record the start unless one exists (SessionStart fires again on resume and compaction),
-        and delete the folders of sessions older than ``SESSION_DAYS``."""
+        and delete the folders of sessions older than ``SESSION_DAYS``.
+        """
         if self.read_start() is None:
             self.record_start(config, replace=False)
         _delete_old_sessions(self.folder.parent, keep=self.folder)
 
     def record_start(self, config: Config, *, replace: bool) -> None:
         """Take the start now. ``replace``: over the one there (the session moved), else only when there is none.
-        The file appears whole or not at all, so a run killed while taking it leaves none."""
+        The file appears whole or not at all, so a run killed while taking it leaves none.
+        """
         with view(self):
             start = _take_start(self.repo, config)
         if start is None:
@@ -498,7 +506,8 @@ class Session:
 @contextmanager
 def view(session: Session) -> Generator[None]:
     """Run this module's and ``git_history``'s git commands on a copy of the index, with the session's
-    object directory in front of the repository's, so nothing they do writes the repository."""
+    object directory in front of the repository's, so nothing they do writes the repository.
+    """
     from stack_intel import git_history
 
     objects = session.folder / "objects"
@@ -524,7 +533,8 @@ def view(session: Session) -> Generator[None]:
 
 def _worktree_changes(root: Path) -> tuple[list[str], list[str]] | None:
     """``(changed, untracked)``: the tracked paths whose work tree differs from the index, deleted
-    ones included, and the untracked paths. None when git cannot say."""
+    ones included, and the untracked paths. None when git cannot say.
+    """
     from concurrent.futures import ThreadPoolExecutor
 
     from stack_intel import git_history
@@ -543,7 +553,8 @@ def _worktree_changes(root: Path) -> tuple[list[str], list[str]] | None:
 
 def _stage(root: Path, paths: Sequence[str]) -> bool:
     """Put ``paths`` as the work tree has them into the (copied) index; ``--sparse`` takes a path
-    outside a sparse checkout's cone too, which git otherwise refuses with the whole command."""
+    outside a sparse checkout's cone too, which git otherwise refuses with the whole command.
+    """
     from stack_intel import git_history
 
     if not paths:
@@ -565,7 +576,8 @@ def _stage(root: Path, paths: Sequence[str]) -> bool:
 def _select(root: Path, config: Config, paths: Iterable[str]) -> tuple[list[str], set[str], set[str]]:
     """``(staged, past, other)`` of the changed ``paths``: the docs, code and definition files within
     ``SNAPSHOT_FILES`` and ``SNAPSHOT_BYTES`` (and the deleted paths, which cost nothing to stage), the
-    ones past that, and the other files, which a comparison sees by name only."""
+    ones past that, and the other files, which a comparison sees by name only.
+    """
     from stack_intel.definition_files import is_definition_file
     from stack_intel.doc_impact import Relevance
 
@@ -594,7 +606,8 @@ def _select(root: Path, config: Config, paths: Iterable[str]) -> tuple[list[str]
 def _take_start(repo: Repo, config: Config) -> Start | None:
     """The work tree now, as a commit: the changed and untracked docs, code and definition files within
     the snapshot's limits, staged over a copy of the index and committed with ``HEAD`` as parent. Every
-    other changed file is left out of the session's reports."""
+    other changed file is left out of the session's reports.
+    """
     from stack_intel import git_history
 
     root = repo.root
@@ -642,7 +655,8 @@ def _delete_old_sessions(hooks_dir: Path, *, keep: Path) -> None:
 
 def _current_start(session: Session, config: Config) -> Start | None:
     """The session's start in this work tree, None after taking one: there was none (the first hook
-    there), or the session moved off it (a branch switch, a merge of older commits, a reset)."""
+    there), or the session moved off it (a branch switch, a merge of older commits, a reset).
+    """
     start = session.read_start()
     if start is None or _moved(session.repo, start):
         session.record_start(config, replace=start is not None)
@@ -653,7 +667,8 @@ def _current_start(session: Session, config: Config) -> Start | None:
 def _moved(repo: Repo, start: Start) -> bool:
     """Whether ``HEAD`` holds a commit the session did not make. The session's commits are those the
     ``HEAD`` reflog records since the start as made in this work tree, each on the start or on another
-    of them (an amend on the start's parents); without a reflog to tell, it moved."""
+    of them (an amend on the start's parents); without a reflog to tell, it moved.
+    """
     from stack_intel import git_history
 
     root = repo.root
@@ -693,7 +708,8 @@ _MADE_HERE = frozenset({"commit", "commit (initial)", "commit (amend)", "commit 
 
 def _made_since(repo: Repo, start: Start) -> dict[str, str] | None:
     """The commits the ``HEAD`` reflog records as made in the work tree since the start, with the
-    entry's kind; None when the reflog cannot tell (none, unreadable, or its start line is gone)."""
+    entry's kind; None when the reflog cannot tell (none, unreadable, or its start line is gone).
+    """
     lines = repo.read_reflog()
     if lines is None:
         return None
@@ -720,7 +736,8 @@ def session_changes(session: Session, config: Config, start: Start) -> list[File
     """What the session changed since ``start`` (committed, staged, unstaged and untracked), less every
     change that touches a file the start left out or one past the snapshot's limits now. Only docs, code
     and definition files are staged; the others are compared by name. Runs inside ``view``. None when
-    git cannot say."""
+    git cannot say.
+    """
     from stack_intel import git_history
 
     listed = _worktree_changes(session.root)
@@ -778,7 +795,8 @@ def _key(impact: Impact) -> str:
 
 def _occurrence_keys(impacts: Sequence[Impact]) -> list[str]:
     """A key per impact that tells apart the same text failing twice in one doc (its occurrence number),
-    and stays when an edit above it moves its line."""
+    and stays when an edit above it moves its line.
+    """
     seen: dict[str, int] = {}
     keys = []
     for impact in sorted(impacts, key=lambda i: (i.doc, i.line)):
@@ -802,7 +820,8 @@ def _finding(impact: Impact) -> str:
 
 def _fit(head: str, lines: Sequence[str], max_lines: int, max_chars: int, command: str) -> str:
     """``head`` and the leading ``lines`` within ``max_lines`` lines and ``max_chars`` characters,
-    with a line that gives the count left out and the ``command`` that lists them, when some are."""
+    with a line that gives the count left out and the ``command`` that lists them, when some are.
+    """
 
     def more(count: int) -> str:
         return f"- … {count} more: `{command}` lists them"

@@ -166,7 +166,8 @@ def _runtime_sub_deps(results, case_id: str) -> dict[str, set[tuple[str, ...]]]:
 def test_registry_sub_deps_match_the_fastapi_runtime(fastapi_oracle_results, case_id: str) -> None:
     """Each registry entry lists the sub-dependencies FastAPI built for that id (an
     entry with a ``runtime_id``, for the id FastAPI reports); an id FastAPI built
-    with different ones is reported, naming the id."""
+    with different ones is reported, naming the id.
+    """
     di = _di(fastapi_oracle_results, case_id)
     registry = di["dependency_functions"]
     runtime_ids = {dep_id: entry.get("runtime_id", dep_id) for dep_id, entry in registry.items()}
@@ -185,7 +186,8 @@ def test_registry_sub_deps_match_the_fastapi_runtime(fastapi_oracle_results, cas
 
 def test_class_and_instance_are_distinct_targets(fastapi_oracle_results) -> None:
     """d24: ``Depends(C)`` and ``Depends(C())`` keep their own entries, reverse
-    index rows and text labels."""
+    index rows and text labels.
+    """
     di = _di(fastapi_oracle_results, "d24")
     registry = di["dependency_functions"]
     cls, inst = registry["case_d24.checkers:Checker"], registry["case_d24.checkers:Checker()"]
@@ -266,7 +268,8 @@ def test_an_external_object_is_one_reverse_group(fastapi_oracle_results) -> None
 
 def test_bound_methods_are_distinct_from_functions(fastapi_oracle_results) -> None:
     """d25: a plain method bound to an instance is ``C().m`` without its first
-    parameter; static and class methods are ``C.m`` either way."""
+    parameter; static and class methods are ``C.m`` either way.
+    """
     routes = _routes(fastapi_oracle_results, "d25")
     assert routes[("GET", "/bound")]["closure"] == ["case_d25.svc:Svc().method", "case_d25.deps:verify_key"]
     assert routes[("GET", "/inherited-bound")]["closure"] == ["case_d25.svc:Base().inherited", "case_d25.deps:get_db"]
@@ -279,7 +282,8 @@ def test_bound_methods_are_distinct_from_functions(fastapi_oracle_results) -> No
 
 def test_one_id_read_differently_is_reported(fastapi_oracle_results) -> None:
     """d26: a partial, a class partial and a factory share their target's id at
-    runtime; each such id is named in a ``shared_dependency_id`` limitation."""
+    runtime; each such id is named in a ``shared_dependency_id`` limitation.
+    """
     di = _di(fastapi_oracle_results, "d26")
     messages = [lim["message"] for lim in di["analysis_limitations"] if lim["kind"] == "shared_dependency_id"]
     for dep_id in (

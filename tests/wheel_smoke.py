@@ -4,7 +4,8 @@ that has only the wheel and its dependencies installed:
     <venv>/bin/python tests/wheel_smoke.py <the wheel it installed>
 
 Uses the stdlib and ``mcp`` only, so it runs without dev dependencies and
-without ``src/`` on the path. Not collected by pytest."""
+without ``src/`` on the path. Not collected by pytest.
+"""
 
 from __future__ import annotations
 
@@ -142,7 +143,8 @@ def check_ok(proc: subprocess.CompletedProcess[str], what: str) -> None:
 
 def check_installed_wheel(wheel: Path) -> None:
     """The installed package is ``wheel``'s, not a copy of the same version from an index: every package file
-    has the hash ``wheel``'s RECORD gives it."""
+    has the hash ``wheel``'s RECORD gives it.
+    """
     with zipfile.ZipFile(wheel) as archive:
         record = next(name for name in archive.namelist() if name.endswith(".dist-info/RECORD"))
         rows = csv.reader(io.StringIO(archive.read(record).decode("utf-8")))
@@ -184,7 +186,8 @@ def canonical(name: str) -> str:
 def check_locked_set() -> None:
     """Every installed distribution is one the locked extra pins, at a version uv.lock holds for it.
 
-    Compared in this direction, the check needs no marker evaluation."""
+    Compared in this direction, the check needs no marker evaluation.
+    """
     metadata = importlib.metadata.metadata("stack-intel")
     check("locked" in (metadata.get_all("Provides-Extra") or []), "the wheel has no locked extra")
     pinned = {

@@ -1,7 +1,8 @@
 """``stack-intel doc-check``: exit codes, the exact ``path:line: message`` lines
 for a stale path, a broken anchor, a removed route, an orphaned doc and a
 broken agent file, and the same failures caused by editing a real git
-checkout end to end."""
+checkout end to end.
+"""
 
 from __future__ import annotations
 
@@ -119,23 +120,31 @@ def _plant_make_typo(repo: Path) -> None:
     [
         (
             lambda repo: append(repo / "docs" / "a.md", "\nOld code was in `backend/gone.py`.\n"),
-            "docs/a.md:9: stale path: backend/gone.py (not found under the repository root). "
-            "Fix: remove the mention, or restore backend/gone.py",
+            (
+                "docs/a.md:9: stale path: backend/gone.py (not found under the repository root). "
+                "Fix: remove the mention, or restore backend/gone.py"
+            ),
         ),
         (
             lambda repo: append(repo / "docs" / "a.md", "\nSee [x](b.md#nope).\n"),
-            "docs/a.md:9: broken anchor: b.md#nope (no heading or id in docs/b.md). "
-            "Fix: the target's headings are: #reference, #the-part",
+            (
+                "docs/a.md:9: broken anchor: b.md#nope (no heading or id in docs/b.md). "
+                "Fix: the target's headings are: #reference, #the-part"
+            ),
         ),
         (
             lambda repo: append(repo / "docs" / "a.md", "\nRemove one with `DELETE /items/{item_id}`.\n"),
-            "docs/a.md:9: route not found: DELETE /items/{item_id} (not in the analyzed backend routes). "
-            "Fix: remove the mention, or add the route",
+            (
+                "docs/a.md:9: route not found: DELETE /items/{item_id} (not in the analyzed backend routes). "
+                "Fix: remove the mention, or add the route"
+            ),
         ),
         (
             lambda repo: write(repo / "docs" / "orphan.md", "# Orphan\n"),
-            "docs/orphan.md:1: orphaned doc: not reachable from docs/README.md. "
-            "Fix: link docs/orphan.md from docs/README.md or from a page reachable from it",
+            (
+                "docs/orphan.md:1: orphaned doc: not reachable from docs/README.md. "
+                "Fix: link docs/orphan.md from docs/README.md or from a page reachable from it"
+            ),
         ),
         (
             _plant_make_typo,
@@ -178,7 +187,8 @@ def test_a_diagnostic_of_an_untracked_file_does_not_count(repo: Path) -> None:
 
 def test_a_diagnostic_not_tied_to_a_repository_path_still_exits_2(repo: Path) -> None:
     """`unresolved_app` names a module, not a file: no untracked file explains
-    it away, and a lost app hides every route."""
+    it away, and a lost app hides every route.
+    """
     fakes = fixture_fakes()
     fakes.di = di_result(routes=[], complete=False, diagnostics=[unresolved_app()])
     code, out, err = check(repo, fakes)
@@ -198,7 +208,8 @@ def test_an_incomplete_report_with_findings_still_exits_2(repo: Path) -> None:
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
 def test_a_dangling_code_symlink_is_an_absent_file_not_a_diagnostic(repo: Path) -> None:
     """A tracked symlink into an uninitialized submodule or ignored build output
-    has no content here; the run stays complete."""
+    has no content here; the run stays complete.
+    """
     (repo / "backend" / "service_backend" / "local.py").symlink_to("../gone/local.py")
     code, out, err = check(repo, fixture_fakes())
     assert (code, out) == (0, ""), err
@@ -225,9 +236,11 @@ def test_the_summary_says_what_the_references_not_checked_are(repo: Path) -> Non
     code, out, err = check(repo, fixture_fakes(), as_json=True)
     assert code == 0, out + err
     counts = json.loads(out)["reference_counts"]["link"]
-    assert counts["not_checked"] == 1 and counts["skipped"] == 1
+    assert counts["not_checked"] == 1
+    assert counts["skipped"] == 1
     assert "checked, 1 could not be checked); " in err.splitlines()[-1]
-    assert "skipped" not in err.splitlines()[-1] and "Tier B" not in err
+    assert "skipped" not in err.splitlines()[-1]
+    assert "Tier B" not in err
 
 
 def test_a_summary_with_every_reference_checked_has_no_not_checked_clause(repo: Path) -> None:
@@ -244,8 +257,10 @@ def test_a_doc_symlinked_inside_the_repository_is_checked_under_its_own_name(rep
     assert (code, out.splitlines()) == (
         1,
         [
-            "docs/shared.md:3: stale path: backend/gone.py (not found under the repository root). "
-            "Fix: remove the mention, or restore backend/gone.py"
+            (
+                "docs/shared.md:3: stale path: backend/gone.py (not found under the repository root). "
+                "Fix: remove the mention, or restore backend/gone.py"
+            )
         ],
     ), err
 
@@ -258,7 +273,8 @@ def test_a_missing_typescript_toolchain_is_only_a_note(repo: Path) -> None:
     assert "ⓘ 1 analysis limitation(s)" in err
     assert "[frontend_definitions_unavailable] frontend:" in err
     problem = missing_typescript()
-    assert f"not indexed ({problem.message}), so" in err and f"tracked code. Fix: {problem.fix}" in err
+    assert f"not indexed ({problem.message}), so" in err
+    assert f"tracked code. Fix: {problem.fix}" in err
 
 
 def test_route_gap_limitations_are_notes_and_others_are_not(repo: Path) -> None:
@@ -368,8 +384,10 @@ def test_agent_findings_print_with_the_docs_findings_in_file_order(tmp_path: Pat
         1,
         [
             ".claude/rules/api.md:3: paths glob 'backend/gone/**' matches no git-visible file",
-            "AGENTS.md:7: instruction map globs for 'api' differ from the paths in .claude/rules/api.md "
-            "(only in the map: backend/**; only in the rule: backend/gone/**)",
+            (
+                "AGENTS.md:7: instruction map globs for 'api' differ from the paths in .claude/rules/api.md "
+                "(only in the map: backend/**; only in the rule: backend/gone/**)"
+            ),
             f"docs/orphan.md:1: orphaned doc: not reachable from docs/README.md{ORPHAN_FIX}",
         ],
     )
@@ -392,8 +410,10 @@ def test_agent_files_are_checked_without_an_agents_table(repo: Path) -> None:
     assert (code, out.splitlines()) == (
         1,
         [
-            ".mcp.json:3: MCP server 'docs' has a url but no type; Claude Code reads it as a stdio server and skips "
-            'it (add "type": "http")'
+            (
+                ".mcp.json:3: MCP server 'docs' has a url but no type; Claude Code reads it as a stdio server and skips "
+                'it (add "type": "http")'
+            )
         ],
     )
     assert (
@@ -559,7 +579,8 @@ def _unlink_doc(repo: Path) -> None:
 def _hermetic_git(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Git, and the CLI's git, see no user or system config (an excludes file
     there would change what is ignored); a missing git fails under
-    ``STACK_INTEL_REQUIRE_TOOLCHAIN=1``."""
+    ``STACK_INTEL_REQUIRE_TOOLCHAIN=1``.
+    """
     hermetic_git(monkeypatch, tmp_path / "home")
 
 
@@ -579,28 +600,38 @@ def test_end_to_end_a_clean_checkout_exits_0(tmp_path: Path) -> None:
     [
         (
             _delete_named_file,
-            "docs/a.md:3: stale path: backend/service_backend/items.py (not found under the repository root). "
-            "Fix: remove the mention, or restore backend/service_backend/items.py",
+            (
+                "docs/a.md:3: stale path: backend/service_backend/items.py (not found under the repository root). "
+                "Fix: remove the mention, or restore backend/service_backend/items.py"
+            ),
         ),
         (
             _rename_linked_heading,
-            "docs/a.md:7: broken anchor: b.md#the-part (no heading or id in docs/b.md). "
-            "Fix: the target's headings are: #reference, #another-part",
+            (
+                "docs/a.md:7: broken anchor: b.md#the-part (no heading or id in docs/b.md). "
+                "Fix: the target's headings are: #reference, #another-part"
+            ),
         ),
         (
             _delete_named_route,
-            "docs/a.md:5: route not found: DELETE /items/{item_id} (not in the analyzed backend routes). "
-            "Fix: remove the mention, or add the route",
+            (
+                "docs/a.md:5: route not found: DELETE /items/{item_id} (not in the analyzed backend routes). "
+                "Fix: remove the mention, or add the route"
+            ),
         ),
         (
             _rename_named_route,
-            "docs/a.md:5: route not found: DELETE /items/{item_id} (not in the analyzed backend routes). "
-            "Fix: remove the mention, or add the route",
+            (
+                "docs/a.md:5: route not found: DELETE /items/{item_id} (not in the analyzed backend routes). "
+                "Fix: remove the mention, or add the route"
+            ),
         ),
         (
             _unlink_doc,
-            "docs/c.md:1: orphaned doc: not reachable from docs/README.md. "
-            "Fix: link docs/c.md from docs/README.md or from a page reachable from it",
+            (
+                "docs/c.md:1: orphaned doc: not reachable from docs/README.md. "
+                "Fix: link docs/c.md from docs/README.md or from a page reachable from it"
+            ),
         ),
     ],
     ids=["deleted-file", "renamed-heading", "deleted-route", "renamed-route", "unlinked-doc"],
@@ -682,7 +713,8 @@ def test_end_to_end_untracked_backend_files_leave_their_routes_and_names_not_che
 ) -> None:
     """``dump di`` serves `GET /items` from the untracked package; CI's checkout lacks it until it is added, so
     the docs check neither passes nor fails what only that package could satisfy. A route it does not serve
-    still fails."""
+    still fails.
+    """
     repo = untracked_backend_repo(tmp_path / "repo")
     assert cli.main(["dump", "di", "--repo-root", str(repo), "--json"]) == 0
     assert [(r["method"], r["path"]) for r in json.loads(capsys.readouterr().out)["routes"]] == [("GET", "/items")]
@@ -717,8 +749,10 @@ def test_end_to_end_a_rule_glob_matching_nothing_fails(tmp_path: Path) -> None:
         1,
         [
             ".claude/rules/api.md:3: paths glob 'backend/old/**' matches no git-visible file",
-            "AGENTS.md:7: stale path: backend/old/** (the pattern matches no file). "
-            "Fix: remove the mention, or add a file that matches backend/old/**",
+            (
+                "AGENTS.md:7: stale path: backend/old/** (the pattern matches no file). "
+                "Fix: remove the mention, or add a file that matches backend/old/**"
+            ),
         ],
     ), err
 
@@ -742,8 +776,10 @@ def test_end_to_end_react_router_pages_resolve_bare_paths(
     code, out, err = run_cli(repo, env)
     assert code == 1, err
     assert out.splitlines() == [
-        "docs/a.md:9: route not found: /groups/{id}/edit (not in the analyzed backend routes). "
-        "Fix: remove the mention, or add the route"
+        (
+            "docs/a.md:9: route not found: /groups/{id}/edit (not in the analyzed backend routes). "
+            "Fix: remove the mention, or add the route"
+        )
     ]
 
 
@@ -752,7 +788,8 @@ def test_end_to_end_the_check_writes_nothing_in_the_repository(
     tmp_path: Path, typescript_toolchain: ts_bridge.Toolchain
 ) -> None:
     """With the TypeScript helper, the backend analysis and the command checks all running: no tracked,
-    untracked or ignored file is added, changed or removed."""
+    untracked or ignored file is added, changed or removed.
+    """
     assert typescript_toolchain.typescript_dir is not None
     repo = e2e_repo(tmp_path / "repo")
     write(repo / "frontend/package.json", '{"name": "web", "private": true, "scripts": {"build": "vite build"}}\n')
@@ -819,8 +856,10 @@ def test_docs_only_a_broken_link_exits_1_with_its_line(tmp_path: Path) -> None:
     assert (code, out.splitlines()) == (
         1,
         [
-            "docs/a.md:9: broken anchor: b.md#nope (no heading or id in docs/b.md). "
-            "Fix: the target's headings are: #reference, #the-part"
+            (
+                "docs/a.md:9: broken anchor: b.md#nope (no heading or id in docs/b.md). "
+                "Fix: the target's headings are: #reference, #the-part"
+            )
         ],
     )
 
@@ -832,9 +871,11 @@ def test_a_line_break_in_a_link_target_cannot_start_a_workflow_command(tmp_path:
     assert (code, out.splitlines()) == (
         1,
         [
-            "docs/a.md:9: broken link: gone\\n::error file=README.md,line=1::Injected "
-            "(docs/gone\\n::error file=README.md,line=1::Injected does not exist). "
-            "Fix: remove the mention, or restore docs/gone\\n::error file=README.md,line=1::Injected"
+            (
+                "docs/a.md:9: broken link: gone\\n::error file=README.md,line=1::Injected "
+                "(docs/gone\\n::error file=README.md,line=1::Injected does not exist). "
+                "Fix: remove the mention, or restore docs/gone\\n::error file=README.md,line=1::Injected"
+            )
         ],
     )
     assert not [line for line in (out + err).splitlines() if line.lstrip().startswith("::")]
@@ -849,7 +890,8 @@ def test_a_legacy_workflow_command_in_a_finding_is_broken_up(tmp_path: Path) -> 
     code, out, _ = check(repo, FakeAnalyzers())
     assert code == 1
     assert "##[" not in out
-    assert "##\\u005berror]x" in out and "##\\u005badd-mask]y" in out
+    assert "##\\u005berror]x" in out
+    assert "##\\u005badd-mask]y" in out
 
 
 @pytest.mark.usefixtures("_hermetic_git")
@@ -866,7 +908,8 @@ def test_the_cli_prints_no_workflow_command_from_doc_text(
     captured = capsys.readouterr()
     printed = captured.out + captured.err
     assert "##[" not in printed
-    assert "##\\u005berror]x" in captured.out and "##\\u005badd-mask]y" in captured.out
+    assert "##\\u005berror]x" in captured.out
+    assert "##\\u005badd-mask]y" in captured.out
     assert "gone\\n::error::z" in captured.out
     assert not [line for line in printed.splitlines() if line.lstrip().startswith("::")]
 
@@ -878,8 +921,10 @@ def test_control_characters_in_a_doc_name_are_printed_escaped(tmp_path: Path) ->
     assert (code, out.splitlines()) == (
         1,
         [
-            "docs/c\\u001b[31m\\n::warning::x.md:3: broken anchor: b.md#nope (no heading or id in docs/b.md). "
-            "Fix: the target's headings are: #reference, #the-part"
+            (
+                "docs/c\\u001b[31m\\n::warning::x.md:3: broken anchor: b.md#nope (no heading or id in docs/b.md). "
+                "Fix: the target's headings are: #reference, #the-part"
+            )
         ],
     )
 
@@ -905,8 +950,10 @@ def test_a_full_config_fails_on_the_same_route(repo: Path) -> None:
     assert (code, out.splitlines()) == (
         1,
         [
-            "docs/a.md:9: route not found: GET /api/x (not in the analyzed backend routes). "
-            "Fix: remove the mention, or add the route"
+            (
+                "docs/a.md:9: route not found: GET /api/x (not in the analyzed backend routes). "
+                "Fix: remove the mention, or add the route"
+            )
         ],
     )
 
@@ -974,8 +1021,10 @@ def test_without_docs_the_agent_files_found_without_a_table_decide_the_exit_code
     assert (code, out.splitlines()) == (
         1,
         [
-            ".mcp.json:1: MCP server 'docs' has a url but no type; Claude Code reads it as a stdio server and skips "
-            'it (add "type": "http")'
+            (
+                ".mcp.json:1: MCP server 'docs' has a url but no type; Claude Code reads it as a stdio server and skips "
+                'it (add "type": "http")'
+            )
         ],
     )
 
@@ -1036,10 +1085,12 @@ def test_end_to_end_a_docs_only_checkout_needs_no_toolchain(tmp_path: Path) -> N
     git(root, "add", "-A")
     code, out, err = run_cli(root)
     assert (code, out) == (0, ""), err
-    assert "not_configured" in err and "frontend_definitions_unavailable" not in err
+    assert "not_configured" in err
+    assert "frontend_definitions_unavailable" not in err
     write(root / "docs" / "guide.md", "# Guide\n\n[gone](gone.md)\n")
     code, out, _ = run_cli(root)
-    assert code == 1 and out.startswith("docs/guide.md:3: ")
+    assert code == 1
+    assert out.startswith("docs/guide.md:3: ")
 
 
 @pytest.mark.usefixtures("_hermetic_git")

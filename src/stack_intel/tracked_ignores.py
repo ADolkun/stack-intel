@@ -49,7 +49,8 @@ class _Rule:
 
 def _translate(glob: str) -> str | None:
     """``glob`` as a regular expression, None for what this reading does not take: a POSIX class
-    (``[[:digit:]]``), a ``/`` or ``\\`` inside brackets, an unclosed ``[`` or a trailing ``\\``."""
+    (``[[:digit:]]``), a ``/`` or ``\\`` inside brackets, an unclosed ``[`` or a trailing ``\\``.
+    """
     out: list[str] = []
     at = 0
     while at < len(glob):
@@ -131,7 +132,8 @@ def _parse(source: str, text: str) -> list[_Rule]:
 class _Placements:
     """Where a shortened path's directory part lands: under an ignored directory (``blocked``),
     else the directories with rules above them, one per distinct set of name-only rules
-    (``by_rules``) and every one with a rule that reads the whole path (``anchored``)."""
+    (``by_rules``) and every one with a rule that reads the whole path (``anchored``).
+    """
 
     blocked: tuple[str, IgnoreRule] | None = None
     by_rules: dict[tuple[tuple[bool, bool, str], ...], str] = field(default_factory=dict)
@@ -140,7 +142,8 @@ class _Placements:
 
 class TrackedIgnores:
     """The specific rules of every tracked ``.gitignore``, each parsed on first use. ``read``
-    gives a tracked file's text, None when it cannot be read."""
+    gives a tracked file's text, None when it cannot be read.
+    """
 
     def __init__(self, tracked: Iterable[str], read: Callable[[str], str | None]) -> None:
         self._sources = {posixpath.dirname(path): path for path in tracked if posixpath.basename(path) == ".gitignore"}
@@ -161,7 +164,8 @@ class TrackedIgnores:
 
     def rule_for(self, path: str) -> IgnoreRule | None:
         """The rule that ignores the file ``path``, or a directory above it, None when none
-        does. A rule of ``X/.gitignore`` applies only under ``X/``."""
+        does. A rule of ``X/.gitignore`` applies only under ``X/``.
+        """
         parent = posixpath.dirname(path)
         if parent and (above := self._directory_rule(parent)) is not None:
             return above
@@ -172,7 +176,8 @@ class TrackedIgnores:
         a rule ignores, with that rule. The directories' own verdicts are kept for the next path
         with the same directory part, and directories whose rules above them read the same and
         only read the file name are asked once, so a name thousands of directories hold costs
-        about what one does."""
+        about what one does.
+        """
         part, name = posixpath.split(shortened)
         key = (directories, part)
         if key not in self._placements:
@@ -213,7 +218,8 @@ class TrackedIgnores:
 
     def _decided(self, path: str, *, directory: bool) -> IgnoreRule | None:
         """The last rule that matches ``path`` itself, the deepest ``.gitignore`` last, when it
-        ignores rather than re-includes."""
+        ignores rather than re-includes.
+        """
         name = posixpath.basename(path)
         decided: _Rule | None = None
         for base, rules in self._chain(posixpath.dirname(path)):
@@ -227,7 +233,8 @@ class TrackedIgnores:
 
     def _chain(self, directory: str) -> tuple[tuple[str, list[_Rule]], ...]:
         """The rules of ``directory``'s ``.gitignore`` and of those above it, the root's first,
-        leaving out the files with none."""
+        leaving out the files with none.
+        """
         if directory not in self._chains:
             above = self._chain(posixpath.dirname(directory)) if directory else ()
             rules = self._rules_in(directory)

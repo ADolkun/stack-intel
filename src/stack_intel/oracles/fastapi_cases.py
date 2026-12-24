@@ -63,7 +63,8 @@ def _chain(length: int) -> str:
 
 def _fan_out(width: int, depth: int) -> str:
     """``l1()`` at import; each of ``l1``..``l{depth}`` calls the next ``width``
-    times, and ``l{depth + 1}()`` registers ``/leaf``: ``width ** depth`` routes."""
+    times, and ``l{depth + 1}()`` registers ``/leaf``: ``width ** depth`` routes.
+    """
     lines = ["from fastapi import APIRouter, FastAPI", "router = APIRouter()"]
     lines += [f"def l{depth + 1}():", "    router.add_api_route('/leaf', lambda: 1)"]
     for k in range(depth, 0, -1):

@@ -1,5 +1,6 @@
 """A table row with more or fewer cells than its header. GitHub drops the extra ones, and a `|` in a code span splits
-a cell, so write it as `\\|`."""
+a cell, so write it as `\\|`.
+"""
 
 import re
 import subprocess

@@ -1,5 +1,6 @@
 """The scripts agent JSON files launch and the commands ``.claude/settings.json``
-allows are references of the docs check, each with a positive and a negative case."""
+allows are references of the docs check, each with a positive and a negative case.
+"""
 
 from __future__ import annotations
 
@@ -221,8 +222,10 @@ def test_the_missing_script_is_a_finding_with_a_fix(tmp_path: Path) -> None:
     code = doc_check.check(make_runtime(root, FakeAnalyzers(), code_files=[]), out, err)
     assert code == 1
     assert out.getvalue().splitlines() == [
-        f".claude/settings.json:9: stale path: {PROJECT}/.claude/hooks/gone.sh "
-        "(.claude/hooks/gone.sh does not exist). Fix: remove the mention, or restore .claude/hooks/gone.sh"
+        (
+            f".claude/settings.json:9: stale path: {PROJECT}/.claude/hooks/gone.sh "
+            "(.claude/hooks/gone.sh does not exist). Fix: remove the mention, or restore .claude/hooks/gone.sh"
+        )
     ]
 
 
@@ -455,8 +458,10 @@ def test_an_allowed_command_that_misses_is_a_finding_with_a_fix(tmp_path: Path) 
     out, err = io.StringIO(), io.StringIO()
     assert doc_check.check(make_runtime(root, FakeAnalyzers(), code_files=[]), out, err) == 1
     assert out.getvalue().splitlines() == [
-        ".claude/settings.json:4: command not found: make lnt (Makefile defines no target 'lnt'). "
-        "Fix: did you mean make lint?"
+        (
+            ".claude/settings.json:4: command not found: make lnt (Makefile defines no target 'lnt'). "
+            "Fix: did you mean make lint?"
+        )
     ]
 
 

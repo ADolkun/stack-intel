@@ -1,5 +1,6 @@
 """The ordered readers of the command definition files: definition order, the
-definition's own description, and what each marks private."""
+definition's own description, and what each marks private.
+"""
 
 from __future__ import annotations
 
@@ -99,7 +100,8 @@ def test_a_manifest_without_scripts_lists_none_and_a_broken_one_is_unreadable() 
     assert ordered_scripts("package.json", b'{"name": "x"}') == []
     assert ordered_scripts("package.json", b'{"scripts": []}') == []
     broken = ordered_scripts("web/package.json", b"{")
-    assert isinstance(broken, Unreadable) and broken.file == "web/package.json"
+    assert isinstance(broken, Unreadable)
+    assert broken.file == "web/package.json"
 
 
 def test_the_package_manager_is_the_name_before_the_version() -> None:

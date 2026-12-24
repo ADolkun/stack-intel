@@ -66,7 +66,8 @@ class MakeTargets:
     """``targets``: every name a rule line (or a special target's
     prerequisite list) defines, without a leading ``./``. ``opaque``: why the
     set may be incomplete, None when it is complete. ``variables``: the
-    variables the expanded target names were built from."""
+    variables the expanded target names were built from.
+    """
 
     targets: frozenset[str]
     opaque: str | None = None
@@ -116,7 +117,8 @@ def _strip_comment(line: str) -> str:
 class _Split:
     """A line split at its first ``:`` or assignment operator outside ``$(...)``:
     an assignment (``head`` is the variable, ``op`` the operator) or a rule
-    (``head`` the targets, ``op`` ``:`` or ``::``); ``rest`` follows the operator."""
+    (``head`` the targets, ``op`` ``:`` or ``::``); ``rest`` follows the operator.
+    """
 
     kind: Literal["assign", "rule"]
     head: str
@@ -162,7 +164,8 @@ class _Variables:
     its text (a recursive one expands on use), or None when its value is not
     known: assigned more than once in the file, appended to, assigned in a
     conditional or by a shell. ``assignments`` counts every assignment line
-    of the file, tab-indented ones included."""
+    of the file, tab-indented ones included.
+    """
 
     def __init__(self, assignments: dict[str, int]) -> None:
         self.values: dict[str, tuple[str, bool] | None] = {}
@@ -180,7 +183,8 @@ class _Variables:
 
     def expand(self, text: str, used: set[str], depth: int = 0) -> str | None:
         """``text`` with every variable reference replaced, None when one is
-        not known or the expansion budget is spent."""
+        not known or the expansion budget is spent.
+        """
         if depth > _MAX_DEPTH or self.budget < 0:
             return None
         out: list[str] = []
@@ -231,7 +235,8 @@ class _Reader:
 
     def _scan(self, number: int, raw: str, assignments: dict[str, int]) -> None:
         """What every line counts for, recipe or not: hidden definitions,
-        assignment counts and ``.SUFFIXES`` additions."""
+        assignment counts and ``.SUFFIXES`` additions.
+        """
         words = _words(raw)
         if not words:
             return
@@ -363,5 +368,6 @@ def ordered_targets(text: str) -> list[Target]:
 
 def make_targets_from_bytes(data: bytes) -> MakeTargets:
     """The targets of a makefile. make reads bytes, so a byte that is not
-    UTF-8 (a Latin-1 comment) is kept as it is rather than failing the file."""
+    UTF-8 (a Latin-1 comment) is kept as it is rather than failing the file.
+    """
     return read_make_targets(data.decode("utf-8", "surrogateescape"))

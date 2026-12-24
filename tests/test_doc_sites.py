@@ -1,5 +1,6 @@
 """Links and anchors on the pages of a docs site (``doc_sites``): read as GitHub does, then as
-VitePress or Starlight does, and `not_checked` where the site's reading cannot be modeled."""
+VitePress or Starlight does, and `not_checked` where the site's reading cannot be modeled.
+"""
 
 from __future__ import annotations
 
@@ -123,7 +124,8 @@ def test_a_vitepress_config_the_check_cannot_follow_makes_a_miss_not_checked(
 ) -> None:
     [(_, status, detail)] = _vitepress(tmp_path, "[x](/guide/gone)", config)
     assert status == "not_checked"
-    assert detail is not None and reason in detail
+    assert detail is not None
+    assert reason in detail
 
 
 def test_vitepress_rewrites_move_the_route_relative_links_are_read_from(tmp_path: Path) -> None:
@@ -239,7 +241,8 @@ def test_starlight_redirects_and_custom_slugs_make_a_miss_not_checked(
         tmp_path, {**STARLIGHT, **change}, "site/src/content/docs/guides/sidebar.md", "# S\n\n[x](/elsewhere/moved/)\n"
     )
     assert status == "not_checked"
-    assert detail is not None and reason in detail
+    assert detail is not None
+    assert reason in detail
 
 
 def test_an_astro_project_without_starlight_is_not_a_site(tmp_path: Path) -> None:
@@ -702,7 +705,8 @@ def test_a_rewrite_that_would_backtrack_is_a_doubt_and_builds_fast() -> None:
     started = time.monotonic()
     site = build_site(".vitepress/config.ts", config, ["/".join(["d"] * 30) + "/page.md"], lambda _rel: False)
     assert time.monotonic() - started < 1
-    assert site is not None and site.link_doubt == "a rewrite pattern uses more than :name parameters"
+    assert site is not None
+    assert site.link_doubt == "a rewrite pattern uses more than :name parameters"
 
 
 @pytest.mark.parametrize(

@@ -66,7 +66,8 @@ def _parser() -> MarkdownIt:
 
 def _vitepress_parser() -> MarkdownIt:
     """The inline syntax of VitePress's markdown-it (its default preset with HTML), stopped before
-    the text join, which VitePress replaces with its own."""
+    the text join, which VitePress replaces with its own.
+    """
     parser = getattr(_LOCAL, "vitepress", None)
     if parser is None:
         parser = _LOCAL.vitepress = MarkdownIt("js-default", {"html": True}).disable("text_join")
@@ -96,7 +97,8 @@ class Heading:
 @dataclass(frozen=True)
 class Link:
     """``href`` is the destination as markdown-it normalized it (percent-encoded,
-    reference-style links already resolved); decode it before using it as a path."""
+    reference-style links already resolved); decode it before using it as a path.
+    """
 
     href: str
     kind: LinkKind
@@ -114,7 +116,8 @@ class CodeSpan:
     span directly follows (only spaces and light punctuation between), and the
     last link of an earlier cell of the same table row.
     ``headings``: the texts of the enclosing headings, outermost first.
-    ``link``: the destination of the link whose text holds the span."""
+    ``link``: the destination of the link whose text holds the span.
+    """
 
     text: str
     line: int
@@ -137,7 +140,8 @@ class FileClaim:
     span's opening backtick to the last span's closing one, whitespace runs as one space (a node id
     is its span's content). ``sentence`` and
     ``headings`` are those of the span holding the path (the node id for a ``node_id``);
-    ``links_before`` are the links directly before that span and before the one holding the name."""
+    ``links_before`` are the links directly before that span and before the one holding the name.
+    """
 
     name: str
     path: str
@@ -154,7 +158,8 @@ class FileClaim:
 class Fence:
     """A fenced (``indented=False``) or indented code block. ``line`` is the
     opening fence line, ``content_line`` the line of ``lines[0]``; for an
-    indented block both are its first line."""
+    indented block both are its first line.
+    """
 
     info: str
     line: int
@@ -167,7 +172,8 @@ class Fence:
 class TextRun:
     """Adjacent plain-text children of one block on one line. Code spans, HTML,
     images and line breaks end a run; emphasis and link boundaries do not, so
-    ``**GET** /api/x`` reads as one run."""
+    ``**GET** /api/x`` reads as one run.
+    """
 
     text: str
     line: int
@@ -181,7 +187,8 @@ class Section:
     service the doc is showing requests to here (``Host:`` header, ``curl``
     URL, an absolute URL before a ``METHOD /path``). A ``Host:`` header holds
     to the end of the top-level section holding it, the others to the end of
-    their own section and its subsections; a local host ends either."""
+    their own section and its subsections; a local host ends either.
+    """
 
     headings: tuple[str, ...]
     start_line: int
@@ -205,7 +212,8 @@ class DocFacts:
     ``regions`` are the valid generated regions (``doc_regions``) and
     ``region_problems`` the marker problems; the links, code spans, fences and
     text runs inside a region are not collected, since the region's text is
-    compared as a whole."""
+    compared as a whole.
+    """
 
     headings: tuple[Heading, ...]
     anchors: frozenset[str]
@@ -234,7 +242,8 @@ class DocFacts:
 def github_slug(text: str) -> str:
     """GitHub's heading id (github-slugger): lowercase, keep letters, marks,
     numbers, connector punctuation, ``-`` and spaces, then each space becomes
-    ``-`` without collapsing, so ``Audit & Analytics`` → ``audit--analytics``."""
+    ``-`` without collapsing, so ``Audit & Analytics`` → ``audit--analytics``.
+    """
     kept = [
         ch
         for ch in text.lower()
@@ -246,7 +255,8 @@ def github_slug(text: str) -> str:
 class Slugger:
     """Duplicate slugs as github-slugger numbers them: a taken slug tries
     ``slug-1``, ``slug-2``, … per original slug until one is free, so a literal
-    ``Foo 1`` heading before a second ``Foo`` pushes it to ``foo-2``."""
+    ``Foo 1`` heading before a second ``Foo`` pushes it to ``foo-2``.
+    """
 
     def __init__(self) -> None:
         self._occurrences: dict[str, int] = {}
@@ -394,7 +404,8 @@ def _md_punct(ch: str) -> bool:
 def _maybe_cjk(ch: str) -> bool:
     """Whether markdown-it-cjk-friendly may count ``ch`` as CJK: a fullwidth, halfwidth or wide
     character from U+1100 on (an emoji too, which it leaves out), Hangul, an ideographic variation
-    selector, or a character this Python does not know."""
+    selector, or a character this Python does not know.
+    """
     code = ord(ch)
     if code < 0x1100:
         return False
@@ -412,7 +423,8 @@ def _emphasis_differs(text: str) -> bool:
     before any run, and lets a ``*`` or ``~`` run beside a CJK character flank on both sides, which
     changes the reading where punctuation is on one side only (a ``_`` run flanks as markdown-it's
     does); VitePress 1's markdown-it reads a character beyond U+FFFF as two UTF-16 halves, never as
-    punctuation or a symbol."""
+    punctuation or a symbol.
+    """
     for run in _DELIMITER_RUN.finditer(text):
         start, pos = run.span()
         last = text[start - 1] if start else " "
@@ -432,27 +444,31 @@ def _emphasis_differs(text: str) -> bool:
 
 def _recoded_url(word: str) -> bool:
     """Whether ``word`` may be a URL or email markdown-it's linkify links with text it decodes
-    (``%41``, an ``xn--`` host), which the check does not link."""
+    (``%41``, an ``xn--`` host), which the check does not link.
+    """
     lowered = word.lower()
     return ("%" in word or "xn--" in lowered) and any(mark in lowered for mark in ("://", "www.", "@"))
 
 
 def _quoted_attrs(text: str) -> bool:
     """Whether a quote follows a ``{`` in ``text``: VitePress 2 skips a ``}`` inside quotes in an
-    attribute block, and VitePress 1 does not."""
+    attribute block, and VitePress 1 does not.
+    """
     start = text.find("{")
     return start >= 0 and any(quote in text[start:] for quote in "\"'")
 
 
 def _ends_element(token: Token) -> bool:
     """Whether an attribute block right after ``token`` is the attributes plugin's: after an image,
-    a code span or the end of a link or emphasis."""
+    a code span or the end of a link or emphasis.
+    """
     return token.type in ("image", "code_inline") or token.nesting == -1
 
 
 def _leading_attrs_end(text: str) -> int:
     """Where an attribute block at the start of ``text`` ends, as markdown-it-attrs finds one (a ``}``
-    from the third character on, not doubled, with a name after ``#`` or ``.``); 0 without one."""
+    from the third character on, not doubled, with a name after ``#`` or ``.``); 0 without one.
+    """
     end = text.find("}", 2) if text.startswith("{") else -1
     if end < 0 or text[end + 1 : end + 2] == "}" or (text[1] in "#." and end < 3):
         return 0
@@ -474,7 +490,8 @@ def vitepress_titles(children: Sequence[Token], *, cut: bool) -> tuple[str, str,
     emphasis, which ``cut`` leaves out. VitePress joins runs of text, writing each entity as it is
     written unless it stands alone; version 1 then reads the text and code spans, version 2
     everything but inline HTML (an image's alt text too). Its two attribute plugins do not cut the
-    same blocks, so a caller reads a heading both ways."""
+    same blocks, so a caller reads a heading both ways.
+    """
     parts: list[tuple[str, str]] = []
     run: list[Token] = []
     start = blocks = 0
@@ -501,7 +518,8 @@ def vitepress_titles(children: Sequence[Token], *, cut: bool) -> tuple[str, str,
 
 class VitePressSlugger:
     """Heading ids as @mdit/plugin-anchor assigns them on one page: a ``{#id}``
-    attribute is taken as written, a taken slug becomes ``slug-1``, ``slug-2``, …"""
+    attribute is taken as written, a taken slug becomes ``slug-1``, ``slug-2``, …
+    """
 
     def __init__(self) -> None:
         self.taken: set[str] = set()
@@ -528,7 +546,8 @@ _ATTR_ID = re.compile(r"(?:^|\s)#([^\s{}]+)")
 def _trailing_attrs(text: str) -> tuple[int, str] | None:
     """``(start, inside)`` of a ``{...}`` block that ends ``text`` but for white space, ``start``
     taking the white space before it; None without one. String methods, not a regex: a regex that
-    lets white space run before and after the block takes quadratic time on a long run of it."""
+    lets white space run before and after the block takes quadratic time on a long run of it.
+    """
     stripped = text.rstrip()
     if not stripped.endswith("}"):
         return None
@@ -541,7 +560,8 @@ def _trailing_attrs(text: str) -> tuple[int, str] | None:
 def inline_attr_ids(children: Sequence[Token]) -> set[str]:
     """The ``#id`` of each attribute block markdown-it-attrs reads in one inline run: right after an
     image, a code span or the end of a link or emphasis (``[text](url){#id}``), or at the run's end,
-    where it names the block (``A paragraph {#id}``)."""
+    where it names the block (``A paragraph {#id}``).
+    """
     curlies: list[str] = []
     for index, child in enumerate(children):
         if child.type != "text":
@@ -582,7 +602,8 @@ def match_anchor(fragment: str, anchors: Iterable[str]) -> bool:
     """Whether a link fragment (without ``#``), URL-decoded, is exactly one of
     ``anchors``. Case counts: how GitHub treats a fragment in another case is
     unverified, and a lenient reading could only hide a broken anchor. An
-    empty fragment never matches."""
+    empty fragment never matches.
+    """
     wanted = unquote(fragment)
     return bool(wanted) and wanted in (anchors if isinstance(anchors, (set, frozenset)) else set(anchors))
 
@@ -592,7 +613,8 @@ def match_anchor(fragment: str, anchors: Iterable[str]) -> bool:
 
 class _HtmlScan(HTMLParser):
     """Collects ``href``/``src`` and ``id``/``name`` attribute values with their
-    1-based line within the fed snippet. Comments yield nothing."""
+    1-based line within the fed snippet. Comments yield nothing.
+    """
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -641,7 +663,8 @@ def _scan_html(snippet: str) -> _HtmlScan:
 def _code_span_pattern(child: Token) -> re.Pattern[str]:
     """Locates an already-parsed code span in its block's source. markdown-it
     turns a newline inside a code span into a space and strips one padding
-    space, so the content's words are matched with any whitespace between them."""
+    space, so the content's words are matched with any whitespace between them.
+    """
     fence = re.escape(child.markup or "`")
     words = r"\s+".join(re.escape(word) for word in child.content.split())
     return re.compile(rf"{fence}\s*{words}\s*{fence}")
@@ -712,7 +735,8 @@ class _SpanContext(NamedTuple):
 def _flow(children: Sequence[Token]) -> list[tuple[int, _Piece]]:
     """The inline children that carry prose, as ``(child index, piece)``: text
     (a break counts as a space), code spans, link destinations and ends (zero
-    width) and the images and HTML that end a run. Emphasis and link markers drop out."""
+    width) and the images and HTML that end a run. Emphasis and link markers drop out.
+    """
     out: list[tuple[int, _Piece]] = []
     for index, child in enumerate(children):
         kind = child.type
@@ -778,7 +802,8 @@ _JOINING = " \t:,-–—("
 def _link_just_before(flow: Sequence[tuple[int, _Piece]], position: int) -> tuple[str, ...]:
     """The destination of the link the code span at ``position`` follows
     directly: nothing but spaces and a colon, comma, dash or parenthesis
-    stands between the link's text and the span."""
+    stands between the link's text and the span.
+    """
     at = position - 1
     while at >= 0 and flow[at][1].kind == "text" and not flow[at][1].text.strip(_JOINING):
         at -= 1
@@ -791,7 +816,8 @@ def _link_just_before(flow: Sequence[tuple[int, _Piece]], position: int) -> tupl
 
 def _edge_words(flow: Sequence[tuple[int, _Piece]], position: int, step: int) -> str:
     """The up-to-three words of adjacent text before (``step`` -1) or after (1)
-    the code span at ``position``, up to sentence punctuation."""
+    the code span at ``position``, up to sentence punctuation.
+    """
     pieces: list[str] = []
     at = position + step
     while 0 <= at < len(flow):
@@ -835,7 +861,8 @@ class _Found(NamedTuple):
 
 def _code_extents(source: str, children: Sequence[Token]) -> dict[int, tuple[int, int]]:
     """Where each code span child sits in its block's source, as ``(start, end)``, searched forward
-    like ``_child_lines``; a span that is not found has no entry."""
+    like ``_child_lines``; a span that is not found has no entry.
+    """
     out: dict[int, tuple[int, int]] = {}
     cursor = 0
     for index, child in enumerate(children):
@@ -854,7 +881,8 @@ def _code_extents(source: str, children: Sequence[Token]) -> dict[int, tuple[int
 def _claims_at(flow: Sequence[tuple[int, _Piece]], position: int) -> list[_Found]:
     """The file claims the code span at ``position`` takes part in. A claim joins a name's span and
     a path's span with nothing but plain text between them (no link, image or HTML), so a name
-    inside a link or a path in another cell is no claim."""
+    inside a link or a path in another cell is no claim.
+    """
     span = flow[position][1].text
     if (node := split_node_id(span)) is not None:
         return [_Found(node[1], node[0], "node_id", span.strip())]
@@ -1163,7 +1191,8 @@ def parse_markdown(text: str) -> DocFacts:
 
 def decode_markdown(rel: str, data: bytes, *, stage: str = STAGE) -> tuple[str | None, Problem | None]:
     """UTF-8 with a leading BOM dropped, or a ``decode_failed`` diagnostic that
-    names the line of the first bad byte."""
+    names the line of the first bad byte.
+    """
     try:
         return data.decode("utf-8-sig"), None
     except UnicodeDecodeError as exc:
@@ -1175,7 +1204,8 @@ def doc_facts_from_text(rel: str, text: str, *, stage: str = STAGE) -> tuple[Doc
     """``parse_markdown`` with a parser failure reported as ``parse_failed``:
     RecursionError on deep nesting, html.parser's AssertionError on a malformed
     marked section, or a parser bug is reported for this document instead of
-    stopping the whole check."""
+    stopping the whole check.
+    """
     try:
         return parse_markdown(text), None
     except Exception as exc:  # noqa: BLE001 - one document must not stop the check
@@ -1203,7 +1233,8 @@ def read_doc_facts(
     (``read_failed``), which a caller must not cache.
 
     With a ``store``, facts read without a problem are kept there under that
-    digest and taken from it the next time."""
+    digest and taken from it the next time.
+    """
     data, digest, problem = read_bytes_with_digest(path, rel, stage=stage)
     if data is None or digest is None:
         return None, None, problem

@@ -1,5 +1,6 @@
 """No comment may switch a type check off: pyrefly honors none (``enabled-ignores``), so one that is there only
-misleads its reader. A lint suppression in a ``.cjs`` file covers one line, names its rules and gives its reason."""
+misleads its reader. A lint suppression in a ``.cjs`` file covers one line, names its rules and gives its reason.
+"""
 
 from __future__ import annotations
 

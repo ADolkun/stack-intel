@@ -158,7 +158,8 @@ def check_root(
     strict: bool,
 ) -> list[str]:
     """Check the skills under ``root``: ``claude`` for ``.claude/skills``,
-    ``spec`` for the Agent Skills rules. Returns the ``SKILL.md`` files read."""
+    ``spec`` for the Agent Skills rules. Returns the ``SKILL.md`` files read.
+    """
     files = skill_files(root, visible)
     for rel in files:
         text = read_text(repo_root, rel, findings)

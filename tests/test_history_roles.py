@@ -1,6 +1,7 @@
 """History roles over a real git repository: a history or proposal section
 passes what fails or resolves nowhere as ``historical``, and a name git shows
-removed gets the removing commit as a hint, never a failing status."""
+removed gets the removing commit as a hint, never a failing status.
+"""
 
 from __future__ import annotations
 
@@ -47,7 +48,8 @@ class Repo:
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repo:
     """``widgetly``: a first commit defines ``fetch_report_rows`` and
-    ``app/legacy.py``; a second removes the function and deletes the file."""
+    ``app/legacy.py``; a second removes the function and deletes the file.
+    """
     hermetic_git(monkeypatch, tmp_path / "home")
     root = git_init(tmp_path / "widgetly")
     reports = "def fetch_report_rows(day):\n    return [day]\n\n\ndef kept_report(day):\n    return [day]\n"
@@ -214,7 +216,8 @@ def test_a_failing_name_after_a_cut_short_hint_at_the_same_head_gets_the_cold_fi
     repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The hint search runs out before it starts and marks every group; a fix
-    for a name that fails later at the same HEAD still searches them."""
+    for a name that fails later at the same HEAD still searches them.
+    """
     failing = {HOWTO: "Call `fetch_report_rows()` for a day.\n"}
     monkeypatch.setattr(git_history, "history_cache_dir", lambda root: tmp_path / "cold")
     cold = _refs(_report(repo.root, failing), HOWTO)["fetch_report_rows()"]

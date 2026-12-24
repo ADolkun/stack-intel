@@ -1,5 +1,6 @@
 """An installed project as an import root: the ``src`` directory a command imports its app from when the
-environment it runs in installs the project, and the names an import may get from outside the repository."""
+environment it runs in installs the project, and the names an import may get from outside the repository.
+"""
 
 from __future__ import annotations
 
@@ -38,7 +39,8 @@ _OWN_SOURCES = frozenset({"editable", "virtual"})
 class Checkout:
     """The git-visible ``files`` of the repository at ``root``, its ``uninitialized`` submodules (no file
     checked out) and the ``links`` git tracks as symbolic links, with each project's ``pyproject.toml`` and
-    installed root read at most once."""
+    installed root read at most once.
+    """
 
     root: Path
     files: frozenset[str]
@@ -76,7 +78,8 @@ class Env:
     directory that project gives the command, else ``why`` not. ``project``: the directory the command must
     run from (a task's, a runner's); None when the caller placed its working directory (an image). ``bin``:
     the venv's ``bin`` directory, from which a command named by path must start; ``on_path``: it is first on
-    ``PATH``, so a bare name runs from it."""
+    ``PATH``, so a bare name runs from it.
+    """
 
     root: str | None
     why: str | None = None
@@ -98,7 +101,8 @@ def dotted(data: object, path: str) -> object:
 def importable_elsewhere(root: Path, files: frozenset[str], directory: str) -> frozenset[str]:
     """The top-level names, normalized, an import may get from elsewhere than the repository: the standard
     library and the packages the nearest ``uv.lock`` at or above ``directory`` installs from an index (its
-    own projects are the repository's)."""
+    own projects are the repository's).
+    """
     names = set(_STDLIB_NAMES)
     while True:
         rel = posixpath.join(directory, "uv.lock") if directory else "uv.lock"
@@ -135,7 +139,8 @@ def _src_default(path: str, key: str, value: object, package: str) -> bool:
 
 def _setup_cfg_ships(checkout: Checkout, rel: str) -> bool:
     """Whether a ``setup.cfg`` may say what the build ships: ``[options]`` ``packages``, ``package_dir`` or
-    ``py_modules``, or ``[options.packages.find]``; one that does not parse may."""
+    ``py_modules``, or ``[options.packages.find]``; one that does not parse may.
+    """
     parser = configparser.ConfigParser(interpolation=None)
     try:
         parser.read_string(checkout.read(rel) or "")
@@ -149,7 +154,8 @@ def _setup_cfg_ships(checkout: Checkout, rel: str) -> bool:
 
 def _project_package(checkout: Checkout, project: str) -> tuple[str, str] | str:
     """``(<project>/src, P)`` when building the project at ``project`` ships exactly the package ``src/P``
-    and nothing else can be imported as ``P`` instead; else why not."""
+    and nothing else can be imported as ``P`` instead; else why not.
+    """
     rel = posixpath.join(project, "pyproject.toml") if project else "pyproject.toml"
     data = checkout.pyproject(project)
     if isinstance(data, str):
@@ -214,7 +220,8 @@ def installed_root(
     the working directory is ``project``, whose ``P`` the project's own conditions already exclude.
 
     Not seen: an installed dependency that ships a top-level module or package named ``P`` under another
-    distribution name, which may shadow the project's, since the lock names distributions, not modules."""
+    distribution name, which may shadow the project's, since the lock names distributions, not modules.
+    """
     found = checkout.packages.get(project)
     if found is None:
         found = checkout.packages[project] = _project_package(checkout, project)

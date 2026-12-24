@@ -1,5 +1,6 @@
 """A template hole that fills its segment may hold "/", so it may stand for
-several consecutive param segments, never for a literal one."""
+several consecutive param segments, never for a literal one.
+"""
 
 from __future__ import annotations
 

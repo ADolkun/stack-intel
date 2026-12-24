@@ -69,7 +69,8 @@ class Sources:
     one, or ``routes_error`` when that analysis raised; ``pages`` are the frontend's pages with the
     ``page_problems`` and ``page_skipped`` that say what the reader could not list, ``pages_kind``
     its ``[frontend.pages] kind`` (None without ``[frontend]``); ``import_roots`` are the directories
-    an absolute import resolves from."""
+    an absolute import resolves from.
+    """
 
     root: Path
     files: RepoFiles
@@ -87,7 +88,8 @@ class Sources:
 
 def generate(region: Region, sources: Sources) -> str | Unavailable:
     """The body of ``region`` (a region of a kind this module generates), lines joined with ``\\n``,
-    with one blank line inside each marker."""
+    with one blank line inside each marker.
+    """
     body = _GENERATORS[region.kind](options(region.args), sources)
     if isinstance(body, Unavailable):
         return body
@@ -118,7 +120,8 @@ def cell(text: str) -> str:
 
 def prose(text: str) -> str:
     """A definition's own sentence as one line of Markdown that cannot open a comment or a tag
-    or turn an ``&name;`` into a character."""
+    or turn an ``&name;`` into a character.
+    """
     return _CHARACTER_REFERENCE.sub("&amp;", " ".join(text.split())).replace("<", "&lt;")
 
 
@@ -137,7 +140,8 @@ def _segments(path: str) -> list[str]:
 
 def _overlaps(first: str, second: str) -> bool:
     """Whether a route at one path may be under the other: one is a prefix of the other by whole
-    segments, and a ``{parameter}`` matches any segment."""
+    segments, and a ``{parameter}`` matches any segment.
+    """
     return all(a == b or "{" in a or "{" in b for a, b in zip(_segments(first), _segments(second), strict=False))
 
 
@@ -311,7 +315,8 @@ def _package(rel: str, data: bytes, sources: Sources) -> tuple[str, list[Target]
 
 def _manager(rel: str, declared: str | None, sources: Sources) -> str | Unavailable:
     """The package manager of ``rel``: the ``packageManager`` field or the one lockfile of its own
-    directory, else of the nearest directory above it (a workspace package) that has either."""
+    directory, else of the nearest directory above it (a workspace package) that has either.
+    """
     start = directory = posixpath.dirname(rel)
     while True:
         field = declared
@@ -427,7 +432,8 @@ def env(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
 
 def _settings_reads(sources: Sources, contents: Mapping[str, bytes], read_in: dict[str, set[str]]) -> list[str]:
     """Adds the variables of the pydantic-settings classes of the Python files in ``contents`` to
-    ``read_in``, with the file that defines each; what stops a class from being read is returned."""
+    ``read_in``, with the file that defines each; what stops a class from being read is returned.
+    """
     classes = SettingsClasses(sources.root, sources.files.tracked, sources.import_roots)
     problems: list[str] = []
     for rel, data in contents.items():

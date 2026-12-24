@@ -113,7 +113,8 @@ class Pairing:
 
 def pair_tree(node: Node, have_id: str, functions: Mapping[str, Any], opaque: frozenset[str]) -> Pairing:
     """A runtime dependency and everything beneath it against the analyzer's
-    dependency ``have_id`` and its ``sub_deps``."""
+    dependency ``have_id`` and its ``sub_deps``.
+    """
     if have_id in opaque:
         return Pairing(frozenset(subtree(node)), True)
     if node["id"] != runtime_id(functions, have_id):

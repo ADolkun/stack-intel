@@ -376,7 +376,8 @@ def test_build_di_routers_summary_and_app() -> None:
         "files_scanned": len(FILES),
     }
     assert data["complete"] is True
-    assert data["diagnostics"] == [] and data["analysis_limitations"] == []
+    assert data["diagnostics"] == []
+    assert data["analysis_limitations"] == []
 
 
 def test_build_di_merges_model_and_resolver_problems() -> None:
@@ -568,7 +569,8 @@ def test_cli_runs_end_to_end_on_a_small_backend(tmp_path) -> None:
     data = json.loads(proc.stdout)
     (route,) = data["routes"]
     assert (route["method"], route["path"], route["handler_id"]) == ("GET", "/items", "service_backend.main:items")
-    assert route["decorator_deps"] == ["verify_key"] and route["direct_deps"] == ["get_db"]
+    assert route["decorator_deps"] == ["verify_key"]
+    assert route["direct_deps"] == ["get_db"]
     assert route["all_deps"] == ["service_backend.deps:verify_key", "service_backend.deps:get_db"]
     assert data["dependency_functions"]["service_backend.deps:get_db"]["file"] == "backend/service_backend/deps.py"
     assert data["summary"]["files_scanned"] == 3

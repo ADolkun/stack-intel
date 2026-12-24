@@ -1,6 +1,7 @@
 """``[docs.home_paths]``: a ``~/`` path that a key maps is read as the repository path under the key's
 directory, from the repository root alone. Each control keeps a lookup the docs check makes for other paths
-(a tail match, a ``cd``, a skill's directory, the reader-path softening) from reaching a home path."""
+(a tail match, a ``cd``, a skill's directory, the reader-path softening) from reaching a home path.
+"""
 
 from __future__ import annotations
 
@@ -302,7 +303,8 @@ def test_a_path_a_fence_or_command_writes_in_a_directory_the_repository_lacks_is
 ) -> None:
     markdown, _, text = WRITES[case]
     found = verdicts(tmp_path, monkeypatch, markdown, {"scripts/x.py": ""})
-    assert (text, "missing") not in found and not [f for f in found if f[0] == text]
+    assert (text, "missing") not in found
+    assert not [f for f in found if f[0] == text]
 
 
 def test_a_command_span_path_with_an_extension_in_a_directory_the_repository_lacks_is_skipped(
@@ -487,6 +489,8 @@ def test_the_rename_fix_of_a_home_mention_is_written_under_the_key(repo: Path, r
     (repo / "scripts/x.py").rename(repo / "scripts/y.py")
     _, out, _ = run()
     assert _lines(out) == [
-        "docs/api.md:3: broken: `~/code/sample/scripts/x.py` (scripts/x.py was renamed to scripts/y.py). "
-        "Fix: renamed to ~/code/sample/scripts/y.py; point the mention at ~/code/sample/scripts/y.py"
+        (
+            "docs/api.md:3: broken: `~/code/sample/scripts/x.py` (scripts/x.py was renamed to scripts/y.py). "
+            "Fix: renamed to ~/code/sample/scripts/y.py; point the mention at ~/code/sample/scripts/y.py"
+        )
     ]

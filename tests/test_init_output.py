@@ -1,5 +1,6 @@
 """What ``init`` prints: the renderer's rules (``init_output``) and, for each state of a repository, the whole of
-standard output (and standard error where it matters), word for word."""
+standard output (and standard error where it matters), word for word.
+"""
 
 from __future__ import annotations
 
@@ -36,7 +37,8 @@ LONG = " ".join(["word"] * 60)
 def test_prose_wraps_at_100_columns_under_its_hanging_indent() -> None:
     lines = init_output.wrap(LONG, "  1. ", 5)
     assert len(lines) > 2
-    assert lines[0].startswith("  1. word") and all(line.startswith("     word") for line in lines[1:])
+    assert lines[0].startswith("  1. word")
+    assert all(line.startswith("     word") for line in lines[1:])
     assert all(len(line) <= init_output.WIDTH for line in lines)
     assert " ".join(line.strip() for line in lines).removeprefix("1. ") == LONG
 
@@ -52,7 +54,8 @@ def test_a_block_line_is_never_wrapped_and_an_url_never_broken() -> None:
 def test_a_control_character_is_escaped_before_the_text_is_wrapped() -> None:
     text = "before\x1b[31m " + LONG
     lines = init_output.wrap(text, "  ", 2)
-    assert "\x1b" not in "\n".join(lines) and lines[0].startswith("  before\\u001b[31m word")
+    assert "\x1b" not in "\n".join(lines)
+    assert lines[0].startswith("  before\\u001b[31m word")
     assert all(len(line) <= init_output.WIDTH for line in lines)
 
 
@@ -181,7 +184,8 @@ def test_only_the_first_ten_findings_are_shown() -> None:
 def test_an_incomplete_check_says_so_and_why() -> None:
     lines = init_output.check_lines(checked(2, complete=False), proposed=False, verbose=False)
     assert lines[1] == "Docs check: incomplete, 2 problems so far (3 docs, 2 agent files)"
-    assert lines[4].startswith("  ") and "b.md could not be read" in "\n".join(lines[4:])
+    assert lines[4].startswith("  ")
+    assert "b.md could not be read" in "\n".join(lines[4:])
     clean = init_output.check_lines(checked(complete=False), proposed=False, verbose=False)
     assert clean[1] == "Docs check: incomplete, no problems so far (3 docs, 2 agent files)"
 
@@ -233,7 +237,8 @@ def test_every_count_agrees_with_its_noun(count: int, mention: str, name: str, r
     )
     text = doc_check.references_text(result, breakdown=True)
     assert text.startswith(f"{count + 5} {'references' if count + 5 > 1 else 'reference'}, 5 checked")
-    assert f"{count} {mention} not found in this repository" in text and f"{count} {name} found in the code" in text
+    assert f"{count} {mention} not found in this repository" in text
+    assert f"{count} {name} found in the code" in text
     line = doc_check.summary(result)
     assert f"{count} {'doc' if count == 1 else 'docs'} (" in line
     assert f"{count} {'agent file' if count == 1 else 'agent files'} ({count} {reference}, {count} " in line
@@ -371,7 +376,8 @@ def normalised(text: str, repo: Path) -> str:
 @pytest.fixture
 def with_toolchain(typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Hermetic git, keeping the TypeScript install ``stack-intel setup`` made, the release as 1.0.0 and a launcher
-    that starts."""
+    that starts.
+    """
     cache = ts_bridge.cache_dir()
     hermetic_git(monkeypatch, tmp_path / "home")
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(cache))
@@ -589,7 +595,8 @@ def test_a_dry_run(with_toolchain: Path, monkeypatch: pytest.MonkeyPatch, capsys
     repo = shop(with_toolchain / "shop")
     before = snapshot(repo)
     code, out, err = run(repo, capsys, "--dry-run")
-    assert code == 0 and snapshot(repo) == before
+    assert code == 0
+    assert snapshot(repo) == before
     assert out == DRY_RUN
 
 
@@ -634,7 +641,8 @@ def test_without_a_terminal_and_without_yes(
     repo = shop(with_toolchain / "shop")
     before = snapshot(repo)
     code, out, err = run(repo, capsys)
-    assert code == 2 and snapshot(repo) == before
+    assert code == 2
+    assert snapshot(repo) == before
     assert out == NO_TERMINAL
     assert (
         err
@@ -902,7 +910,8 @@ def test_a_refusal_before_anything_is_written(with_toolchain: Path, capsys: pyte
     repo = notes_app(with_toolchain / "notes-app", **{"AGENTS.md": "# Agents\n\n```sh\nmake test\n"})
     before = snapshot(repo)
     code, out, err = run(repo, capsys, "--yes")
-    assert code == 2 and snapshot(repo) == before
+    assert code == 2
+    assert snapshot(repo) == before
     assert out == "stack-intel <version> · <repo>\n"
     assert err == (
         "stack-intel init: AGENTS.md: the routing block added at its end would not read as a generated block; "
@@ -1016,7 +1025,8 @@ def test_a_kept_config_gets_what_it_lacks_with_its_toml(
     repo = notes_app(with_toolchain / "notes-app", **ROUTES_UNDER_API, **{CONFIG_REL: DOCS_ONLY})
     before = snapshot(repo)[CONFIG_REL]
     code, out, err = run(repo, capsys, "--yes", "--skip", "agents,mcp,hooks,git-hooks,ci")
-    assert code == 0 and snapshot(repo)[CONFIG_REL] == before
+    assert code == 0
+    assert snapshot(repo)[CONFIG_REL] == before
     assert out == KEPT_WITH_SUGGESTIONS
 
 
@@ -1078,7 +1088,8 @@ def test_a_kept_config_without_docs_has_no_route_prefix_row(
     code, out, err = run(repo, capsys, "--dry-run", "--skip", "agents,mcp,hooks,git-hooks,ci")
     assert code == 0
     assert out == KEPT_WITHOUT_DOCS
-    assert "route prefixes" not in out and "route_prefixes" not in out
+    assert "route prefixes" not in out
+    assert "route_prefixes" not in out
 
 
 LOOK_ALIKE = """\
@@ -1208,7 +1219,8 @@ def test_on_a_terminal_a_left_out_table_is_a_question_and_the_choice_is_shown(
     monkeypatch.setattr(repo_init, "_interactive", lambda: True)
     monkeypatch.setattr(builtins, "input", answer)
     code, out, err = run(repo, capsys)
-    assert code == 0 and err == ""
+    assert code == 0
+    assert err == ""
     assert out == INTERACTIVE
     assert 'root = "services/shop"' in (repo / CONFIG_REL).read_text(encoding="utf-8").split("\n#")[0]
 

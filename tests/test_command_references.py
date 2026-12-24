@@ -1,6 +1,7 @@
 """Command references end to end, one case per form whose verdict real npm,
 pnpm, GNU make or mise settles: a repository on disk, every Markdown file in
-scope, and the status (and where it matters, the reason) of each reference."""
+scope, and the status (and where it matters, the reason) of each reference.
+"""
 
 from __future__ import annotations
 
@@ -833,8 +834,10 @@ def test_a_filter_that_only_another_directory_selects_is_not_checked(tmp_path: P
             [
                 (
                     "not_checked",
-                    "bun runs a script, then a source file (also X.ts or X/index.ts), then a package "
-                    "binary, then (for bun run) a system command",
+                    (
+                        "bun runs a script, then a source file (also X.ts or X/index.ts), then a package "
+                        "binary, then (for bun run) a system command"
+                    ),
                 ),
                 ("ok", "defined in package.json"),
             ],

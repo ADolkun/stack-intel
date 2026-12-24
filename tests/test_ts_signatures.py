@@ -332,7 +332,8 @@ def test_a_header_cut_early_counts_code_points_and_ends_with_an_ellipsis(signatu
     assert header.endswith(" …")
     value = cut["emojiValue"].partition(" = ")[2]
     assert len(value) == 80
-    assert value.startswith('["😀😀') and value.endswith(" …")
+    assert value.startswith('["😀😀')
+    assert value.endswith(" …")
 
 
 def test_a_jsx_value_cut_at_eighty_characters_ends_with_an_ellipsis(signatures) -> None:

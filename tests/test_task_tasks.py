@@ -1,5 +1,6 @@
 """Taskfiles as Task reads them: which tasks a file defines, and how a repository's Taskfiles and
-their includes settle ``task NAME``."""
+their includes settle ``task NAME``.
+"""
 
 from __future__ import annotations
 

@@ -1,6 +1,7 @@
 """The generated region kinds end to end: ``doc-sync`` writes a region, ``doc-check``
 finds it fresh, a code change makes it ``stale``, ``doc-sync`` fixes it, and a
-region whose inputs are incomplete is left alone and never fails the check."""
+region whose inputs are incomplete is left alone and never fails the check.
+"""
 
 from __future__ import annotations
 
@@ -153,7 +154,8 @@ def test_a_generated_region_is_fresh_then_stale_after_a_code_change_and_doc_sync
     root = make_repo(tmp_path)
     code, out, err = sync(root)
     assert code == 0 and err.count("not generated") == 0, err
-    assert "docs/api.md: updated" in out and region_text(root, kind).strip()
+    assert "docs/api.md: updated" in out
+    assert region_text(root, kind).strip()
     assert check(root)[:1] == (0,)
     assert sync(root, check=True)[0] == 0
 
@@ -173,7 +175,8 @@ def test_each_region_holds_its_table_or_list(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     sync(root)
     routes = region_text(root, "routes")
-    assert routes.startswith("\n\n| Method |") and routes.endswith("|\n\n")
+    assert routes.startswith("\n\n| Method |")
+    assert routes.endswith("|\n\n")
     assert routes.strip().splitlines() == [
         "| Method | Path | Handler |",
         "| --- | --- | --- |",
@@ -203,7 +206,8 @@ def test_doc_sync_writes_nothing_outside_the_markers_and_keeps_bom_and_crlf(tmp_
     after = (root / "docs/api.md").read_bytes()
     assert after.startswith(b"\xef\xbb\xbf# API\r\n\r\nBefore.\r\n\r\n")
     assert after.endswith(b"\r\nAfter.\r\n")
-    assert b"\r\n" in after and after.replace(b"\r\n", b"").count(b"\n") == 0
+    assert b"\r\n" in after
+    assert after.replace(b"\r\n", b"").count(b"\n") == 0
     kept = after
     for kind in REGIONS:
         begin, end = BEGIN.format(REGIONS[kind]).encode(), END.format(kind).encode()
@@ -218,10 +222,13 @@ def test_an_unavailable_region_is_left_as_it_is_and_named_on_stderr_without_fail
     code, out, err = sync(root, "docs/api.md")
     after = (root / "docs/api.md").read_bytes()
     assert code == 0
-    assert "docs/api.md:" in err and "env region not generated: the table would leave out reads it cannot name" in err
-    assert region_text(root, "env") == "\n" and b"LOG_LEVEL" not in after
+    assert "docs/api.md:" in err
+    assert "env region not generated: the table would leave out reads it cannot name" in err
+    assert region_text(root, "env") == "\n"
+    assert b"LOG_LEVEL" not in after
     assert [k for k in REGIONS if region_text(root, k).strip()] == ["routes", "commands", "settings"]
-    assert after != before and "updated" in out
+    assert after != before
+    assert "updated" in out
     assert sync(root, "docs/api.md")[0] == 0
     assert sync(root, "docs/api.md", check=True)[0] == 0
 
@@ -263,13 +270,12 @@ def test_an_incomplete_analysis_never_fails_the_check_and_never_looks_fresh(tmp_
         "app.include_router(router)\napp.include_router(unknown())",
     )
     code, out, err = check(root)
-    assert code == 0 and findings(out) == []
+    assert code == 0
+    assert findings(out) == []
     assert "stale" not in out
     result = sync(root, "docs/api.md", check=True)
-    assert (
-        result[0] == 0
-        and "routes region not generated: the route analysis cannot see every route under /api/v1" in result[2]
-    )
+    assert result[0] == 0
+    assert "routes region not generated: the route analysis cannot see every route under /api/v1" in result[2]
     assert sync(root, "docs/api.md", check=True, strict=True)[0] == 3
 
 
@@ -293,7 +299,8 @@ def test_a_doc_check_of_one_doc_builds_the_routes_for_its_routes_region(tmp_path
     sync(root)
     edit(root, "backend/service_backend/main.py", "def list_items", "def list_things")
     code, out, _ = check(root, "docs/api.md")
-    assert code == 1 and "routes prefix=/api/v1 region" in out
+    assert code == 1
+    assert "routes prefix=/api/v1 region" in out
 
 
 def test_a_doc_without_a_region_of_these_kinds_runs_no_generator(
@@ -313,7 +320,8 @@ def test_a_rule_that_lists_other_checks_still_has_its_regions_compared_and_writt
     rule = '\n[[docs.rules]]\npaths = ["docs/api.md"]\nchecks = ["links"]\nreason = "r"\n'
     root = make_repo(tmp_path, {CONFIG_REL: CONFIG + rule})
     code, out, _ = check(root)
-    assert code == 1 and "stale generated text" in out
+    assert code == 1
+    assert "stale generated text" in out
     assert sync(root, "docs/api.md")[0] == 0
     assert all(region_text(root, kind).strip() for kind in REGIONS)
     assert check(root)[:2] == (0, "")
@@ -324,7 +332,8 @@ def test_an_agents_region_is_compared_whatever_checks_the_rule_lists(tmp_path: P
     doc = f"{BEGIN.format('agents')}\nstale\n{END.format('agents')}\n"
     root = make_repo(tmp_path, {CONFIG_REL: CONFIG + rule, "docs/api.md": doc})
     code, out, _ = check(root)
-    assert code == 1 and "agents region" in out
+    assert code == 1
+    assert "agents region" in out
     assert sync(root, "docs/api.md", check=True)[0] == 1
 
 
@@ -334,7 +343,8 @@ def test_a_routes_region_makes_the_backend_model_be_built_whatever_the_rule_chec
     sync(root)
     edit(root, "backend/service_backend/main.py", "def list_items", "def list_things")
     code, out, _ = check(root, "docs/api.md")
-    assert code == 1 and "routes prefix=/api/v1 region" in out
+    assert code == 1
+    assert "routes prefix=/api/v1 region" in out
 
 
 @pytest.mark.parametrize(
@@ -358,16 +368,20 @@ def test_a_marker_with_a_missing_or_malformed_argument_is_an_invalid_region_with
     kind = marker.split()[0]
     root = make_repo(tmp_path, {"docs/api.md": f"{BEGIN.format(marker)}\n{END.format(kind)}\n"})
     code, out, _ = check(root)
-    assert code == 1 and "invalid generated region" in out and message in out
+    assert code == 1
+    assert "invalid generated region" in out
+    assert message in out
     assert "Fix:" in out
     code, _, err = sync(root, "docs/api.md")
-    assert code == 2 and message in err
+    assert code == 2
+    assert message in err
 
 
 def test_a_doc_outside_the_scope_has_no_text_and_is_named_not_written(tmp_path: Path) -> None:
     root = make_repo(tmp_path, {"notes/api.md": "x\n" + BEGIN.format("env") + "\n" + END.format("env") + "\n"})
     code, out, err = sync(root, "notes/api.md")
-    assert code == 0 and "notes/api.md:2: env region not generated: doc-check reads no text for this region" in err
+    assert code == 0
+    assert "notes/api.md:2: env region not generated: doc-check reads no text for this region" in err
     assert sync(root, "notes/api.md", strict=True)[0] == 3
     assert (root / "notes/api.md").read_text().count("LOG_LEVEL") == 0
 
@@ -377,13 +391,15 @@ def test_a_symlinked_doc_is_written_once_through_its_target(tmp_path: Path) -> N
     (root / "docs/link.md").symlink_to("api.md")
     stage(root)
     code, out, _ = sync(root, "docs/link.md", "docs/api.md")
-    assert code == 0 and out.count("updated") == 1
+    assert code == 0
+    assert out.count("updated") == 1
 
 
 def test_the_new_kinds_are_known_to_the_marker_core() -> None:
     from stack_intel.doc_regions import KINDS
 
-    assert doc_generate.KINDS == set(REGIONS) and set(REGIONS) <= set(KINDS)
+    assert doc_generate.KINDS == set(REGIONS)
+    assert set(REGIONS) <= set(KINDS)
 
 
 # ── What the report hands the routes generator ───────────────────────────
@@ -425,7 +441,8 @@ def test_a_gap_or_a_diagnostic_of_the_route_analysis_makes_the_routes_region_not
     for report in (report_of(tmp_path, gaps=(gap,)), report_of(tmp_path, diagnostics=(read_failed,))):
         (ref,) = report.docs["docs/api.md"].references
         assert (ref.status, ref.checked, ref.fix) == ("not_checked", False, None)
-        assert ref.detail is not None and ref.detail.startswith("not generated: the route analysis cannot see")
+        assert ref.detail is not None
+        assert ref.detail.startswith("not generated: the route analysis cannot see")
         assert [f for f in report.findings() if f.kind == "region"] == []
 
 
@@ -464,7 +481,8 @@ def test_a_backend_that_cannot_be_analyzed_fails_its_region_only_and_the_rest_is
     root = make_repo(tmp_path, {CONFIG_REL: bad})
     code, out, err = sync(root, "docs/api.md")
     assert code == 2
-    assert "docs/api.md:" in err and "routes region not generated: the route analysis failed" in err
+    assert "docs/api.md:" in err
+    assert "routes region not generated: the route analysis failed" in err
     assert region_text(root, "routes") == "\n"
     assert all(region_text(root, kind).strip() for kind in ("commands", "env"))
     assert "updated" in out
@@ -474,7 +492,8 @@ def test_a_backend_that_cannot_be_analyzed_fails_its_region_only_and_the_rest_is
 def test_a_backend_that_cannot_be_analyzed_still_writes_the_cards(tmp_path: Path) -> None:
     root = make_repo(tmp_path, {CONFIG_REL: CONFIG.replace('root = "backend"', 'root = "missing"')})
     code, out, _ = sync(root)
-    assert code == 2 and ".stack-intel/agent-card.md: updated file" in out
+    assert code == 2
+    assert ".stack-intel/agent-card.md: updated file" in out
     assert (root / ".stack-intel/agent-card.md").is_file()
 
 
@@ -487,7 +506,8 @@ def test_a_bad_backend_root_without_a_routes_region_does_not_fail_the_sync(tmp_p
 def test_a_makefile_that_is_not_utf8_is_not_generated_and_nothing_crashes(tmp_path: Path) -> None:
     root = make_repo(tmp_path, {"Makefile": b"lint: ## Caf\xe9\n\truff check\n"})
     code, out, err = sync(root, "docs/api.md")
-    assert code == 0 and "commands region not generated: Makefile is not UTF-8" in err
+    assert code == 0
+    assert "commands region not generated: Makefile is not UTF-8" in err
     assert region_text(root, "commands") == "\n"
     assert check(root)[0] == 0
     assert sync(root, "docs/api.md", strict=True)[0] == 3
@@ -506,7 +526,9 @@ def test_the_full_check_the_one_doc_check_and_doc_sync_agree_on_every_kind(tmp_p
     doc = f"{BEGIN.format(REGIONS[kind])}\n{END.format(kind)}\n"
     root = make_repo(tmp_path, {**UNRELATED, "docs/api.md": doc})
     full, one = bodies(root), bodies(root, "docs/api.md")
-    assert full == one and len(full) == 1 and isinstance(next(iter(full.values())), str)
+    assert full == one
+    assert len(full) == 1
+    assert isinstance(next(iter(full.values())), str)
     assert sync(root, "docs/api.md", check=True)[0] == 1
     assert sync(root, "docs/api.md")[0] == 0
     written = region_text(root, kind)
@@ -516,7 +538,8 @@ def test_the_full_check_the_one_doc_check_and_doc_sync_agree_on_every_kind(tmp_p
     assert sync(root, "docs/api.md", check=True)[0] == 0
     edit(root, *CHANGES[kind])
     full_check, one_check = check(root), check(root, "docs/api.md")
-    assert full_check[1] == one_check[1] and f"{kind} " in full_check[1]
+    assert full_check[1] == one_check[1]
+    assert f"{kind} " in full_check[1]
     assert sync(root, "docs/api.md", check=True)[0] == 1
 
 
@@ -530,7 +553,8 @@ def test_a_parse_failure_in_a_file_the_backend_reads_blocks_all_three_the_same_w
     )
     full, one = bodies(root), bodies(root, "docs/api.md")
     key = next(k for k in full if k[1] == "routes")
-    assert full[key] == one[key] and not isinstance(full[key], str)
+    assert full[key] == one[key]
+    assert not isinstance(full[key], str)
     assert "routes region not generated" in sync(root, "docs/api.md", check=True)[2]
 
 
@@ -543,7 +567,8 @@ def test_a_static_files_mount_at_the_root_does_not_block_a_routes_region(tmp_pat
         'app.mount("/", StaticFiles(directory="x", html=True))',
     )
     code, _, err = sync(root, "docs/api.md")
-    assert code == 0 and "routes region not generated" not in err
+    assert code == 0
+    assert "routes region not generated" not in err
     assert "`/api/v1/items`" in region_text(root, "routes")
     assert sync(root, "docs/api.md") == (0, "", "")
     assert check(root)[:2] == (0, "")
@@ -558,7 +583,8 @@ def test_a_mount_that_is_not_static_files_still_blocks_the_routes_region(tmp_pat
         'app.mount("/", other_app())',
     )
     code, _, err = sync(root, "docs/api.md")
-    assert code == 0 and "routes region not generated: the route analysis cannot see every route" in err
+    assert code == 0
+    assert "routes region not generated: the route analysis cannot see every route" in err
     assert sync(root, "docs/api.md", strict=True)[0] == 3
 
 
@@ -585,7 +611,8 @@ def test_the_frontend_pages_of_a_next_app_are_a_table_that_doc_sync_writes_and_t
     root = make_repo(tmp_path, files)
     assert sync(root, "docs/api.md")[0] == 0
     text = (root / "docs/api.md").read_text()
-    assert "| `/items` | `frontend/app/items/page.tsx` |" in text and "| Path | File |" in text
+    assert "| `/items` | `frontend/app/items/page.tsx` |" in text
+    assert "| Path | File |" in text
     assert check(root)[:2] == (0, "")
 
 
@@ -607,7 +634,8 @@ def test_the_pages_under_src_app_are_listed_and_app_wins_when_both_exist(tmp_pat
     both = make_repo(tmp_path / "both", {**files, "frontend/app/items/page.tsx": page})
     assert sync(both, "docs/api.md")[0] == 0
     text = region_text_of(both, "routes side=frontend")
-    assert "frontend/app/items/page.tsx" in text and "src/app" not in text
+    assert "frontend/app/items/page.tsx" in text
+    assert "src/app" not in text
 
 
 def test_a_page_root_under_src_app_gates_a_bare_path_into_the_check(tmp_path: Path) -> None:
@@ -618,7 +646,8 @@ def test_a_page_root_under_src_app_gates_a_bare_path_into_the_check(tmp_path: Pa
         "frontend/src/app/dashboard/page.tsx": "export default function P() { return null }\n",
     }
     code, out, _ = check(make_repo(tmp_path, files))
-    assert code == 1 and "route not found: /dashboard/profile" in out
+    assert code == 1
+    assert "route not found: /dashboard/profile" in out
 
 
 def git(root: Path, *args: str) -> None:
@@ -665,14 +694,17 @@ def test_a_react_router_module_that_is_not_tracked_means_the_pages_are_not_gener
     config = CONFIG + FRONTEND.format(pages='kind = "react-router"\nmodules = ["frontend/src/App.tsx"]')
     root = make_repo(tmp_path, {CONFIG_REL: config, "docs/api.md": PAGES_DOC})
     code, _, err = sync(root, "docs/api.md")
-    assert code == 0 and "routes region not generated: the frontend's pages cannot all be listed (read_failed at" in err
+    assert code == 0
+    assert "routes region not generated: the frontend's pages cannot all be listed (read_failed at" in err
     assert sync(root, "docs/api.md", strict=True)[0] == 3
 
 
 def test_doc_check_still_fails_on_a_backend_that_cannot_be_analyzed(tmp_path: Path) -> None:
     root = make_repo(tmp_path, {CONFIG_REL: CONFIG.replace('root = "backend"', 'root = "missing"')})
     code, out, err = check(root)
-    assert code == 2 and out == "" and "failed" in err
+    assert code == 2
+    assert out == ""
+    assert "failed" in err
 
 
 def test_a_python_older_than_the_backends_fails_the_routes_region_only(
@@ -682,8 +714,11 @@ def test_a_python_older_than_the_backends_fails_the_routes_region_only(
     monkeypatch.setattr(AnalysisRuntime, "runtime_compatible", lambda self: False)
     monkeypatch.setattr(AnalysisRuntime, "runtime_versions", lambda self: ("3.12", "3.14"))
     code, out, err = sync(root, "docs/api.md")
-    assert code == 2 and "the route analysis failed: Python 3.12 is older than the backend's 3.14" in err
-    assert region_text(root, "routes") == "\n" and region_text(root, "commands").strip() and "updated" in out
+    assert code == 2
+    assert "the route analysis failed: Python 3.12 is older than the backend's 3.14" in err
+    assert region_text(root, "routes") == "\n"
+    assert region_text(root, "commands").strip()
+    assert "updated" in out
 
 
 ROUTER_APP = """\
@@ -722,10 +757,12 @@ def test_a_react_router_route_with_a_computed_path_means_the_pages_are_not_gener
     root = router_repo(tmp_path, monkeypatch, typescript_toolchain)
     code, out, err = sync(root, "docs/api.md")
     assert code == 0 and "docs/api.md" in err and "routes region not generated" in err and "App.tsx" in err, err
-    assert region_text_of(root, "routes side=frontend") == "\n" and "updated" not in out
+    assert region_text_of(root, "routes side=frontend") == "\n"
+    assert "updated" not in out
     assert sync(root, "docs/api.md", strict=True)[0] == 3
     code, out, _ = check(root)
-    assert code == 0 and "stale" not in out
+    assert code == 0
+    assert "stale" not in out
 
 
 def sources_of(root: Path, monkeypatch: pytest.MonkeyPatch) -> doc_generate.Sources:

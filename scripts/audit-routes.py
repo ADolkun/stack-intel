@@ -33,7 +33,8 @@ def _load_verdicts() -> Any:
     spec = importlib.util.spec_from_file_location(
         "audit_routes_verdicts", Path(__file__).with_name("audit-verdicts.py")
     )
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -155,7 +156,8 @@ def _paired[K](
     base: Sequence[tuple[K, str]], head: Sequence[tuple[K, str]]
 ) -> tuple[list[tuple[K, str, str]], list[tuple[K, str]], list[tuple[K, str]]]:
     """``(site, value)`` items as ``(changed, removed, added)``: at one site, a value only base has and one only
-    head has are one change from the first to the second."""
+    head has are one change from the first to the second.
+    """
     before, after = Counter(base), Counter(head)
     removed, added = sorted((before - after).elements()), sorted((after - before).elements())
     changed = []

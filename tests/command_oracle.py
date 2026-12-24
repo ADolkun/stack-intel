@@ -174,7 +174,8 @@ def _just_task(base: Path, config: Any, env: Mapping[str, str], failures: list[s
     """Each ``ok`` and ``unresolved`` just and task reference of ``just_task_repo()``, run from the
     doc's directory and the repository root: an ``ok`` one must run without the missing-name error
     naming it from one of them, an ``unresolved`` one must fail with it from both. None may be
-    ``missing``."""
+    ``missing``.
+    """
     files = just_task_repo()
     analysed, ran = base / "analysed", base / "ran"
     _write(analysed, files)

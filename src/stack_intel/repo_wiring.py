@@ -109,7 +109,8 @@ def _block_files(setup: Setup) -> list[str]:
     """The instruction files the routing block goes into. Claude Code reads a root ``AGENTS.md`` by itself only
     when no ``CLAUDE.md``, ``.claude/CLAUDE.md`` or ``CLAUDE.local.md`` exists, so the block goes into the
     files that exist: ``AGENTS.md`` (created when there is no instruction file), and the Claude file unless it
-    already loads ``AGENTS.md``. Two unlinked files each get the block, and ``doc_sync`` keeps them equal."""
+    already loads ``AGENTS.md``. Two unlinked files each get the block, and ``doc_sync`` keeps them equal.
+    """
     claude = [rel for rel in CLAUDE_FILES if _seen(setup, rel)]
     has_agents = _seen(setup, AGENTS_REL)
     if has_agents and any(_loads_agents(setup, rel) for rel in claude):
@@ -122,7 +123,8 @@ def _claude_has_block(setup: Setup, claude: Sequence[str]) -> bool:
     """Whether a file Claude Code loads at the start of a session at the root already holds the block: a Claude
     file, a file a Claude file imports, or a rule under ``.claude/rules/`` without ``paths``. A nested
     ``CLAUDE.md`` loads only once Claude reads a file below it, a rule with ``paths`` only once it reads a file
-    they match, and a nested ``AGENTS.md`` never, so none of them serves a session at the root."""
+    they match, and a nested ``AGENTS.md`` never, so none of them serves a session at the root.
+    """
     imported = {
         target
         for rel in claude
@@ -141,7 +143,8 @@ def _claude_has_block(setup: Setup, claude: Sequence[str]) -> bool:
 def _loaded_always(rule: str) -> bool:
     """Whether Claude Code loads a ``.claude/rules`` file into every session: it has no frontmatter, or
     frontmatter that parses without a ``paths`` key. Frontmatter that does not parse counts as scoped, so a
-    block it may not load gets a copy where it is loaded."""
+    block it may not load gets a copy where it is loaded.
+    """
     read = agent_frontmatter.parse_frontmatter(rule.removeprefix("\ufeff"), claude=True)
     if not read.present:
         return True
@@ -218,7 +221,8 @@ def _serves_mcp(setup: Setup) -> bool:
 
 def _with_agents_key(text: str, key: str, value: str, after: str | None = None) -> str | None:
     """``text`` with ``key = "value"`` in its ``[agents]`` table: the key's line replaced, else a line added
-    after ``after``'s line or the header. None when the text has no ``[agents]`` header line."""
+    after ``after``'s line or the header. None when the text has no ``[agents]`` header line.
+    """
     lines = text.splitlines(keepends=True)
     start = next((i for i, line in enumerate(lines) if _AGENTS_HEADER.fullmatch(line.rstrip("\r\n"))), None)
     if start is None:
@@ -243,7 +247,8 @@ def _with_agents_key(text: str, key: str, value: str, after: str | None = None) 
 
 def _before_comments(text: str, table: str) -> str:
     """The config ``init`` creates, with ``table`` after its tables and before the left-out candidates,
-    the comment lines that end it."""
+    the comment lines that end it.
+    """
     lines = text.splitlines(keepends=True)
     cut = len(lines)
     while cut and (not lines[cut - 1].strip() or lines[cut - 1].lstrip().startswith("#")):
@@ -256,7 +261,8 @@ def _agents_config(setup: Setup) -> list[Change]:
     """``[agents]`` with the launcher this run proved: a table appended when there is none, its ``tools``
     what something serves; in one ``init`` wrote (its launcher is ``init``'s form), the launcher moved and
     ``tools`` turned to ``"mcp"`` once the ``mcp`` piece is set up, never back. A table of the repository's
-    own is left as it is."""
+    own is left as it is.
+    """
     tools: AgentTools = "mcp" if _serves_mcp(setup) else "cli"
     proved = setup.launcher.text if setup.launcher is not None else DEFAULT_LAUNCHER
     text = setup.text(CONFIG_REL)
@@ -318,7 +324,8 @@ def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[
     """Every file ``doc-sync`` writes, from the config the run leaves, so the plan names each file the run writes:
     the generated regions brought up to date in each doc and agent file that holds one or gets the routing block
     (``marked``), the two cards, and the record of what they are generated from. Only ``marked`` when that
-    config does not parse, with a note saying why."""
+    config does not parse, with a note saying why.
+    """
     text = config_changes[-1].text if config_changes else setup.text(CONFIG_REL)
     try:
         config = parse_config(text.removeprefix("\ufeff")) if text is not None else setup.config
@@ -387,7 +394,8 @@ def _generated(setup: Setup, config_changes: Sequence[Change], marked: Sequence[
 def _region_bodies(setup: Setup, config: str | None, docs: Mapping[str, Sequence[Region]]) -> doc_sync.Bodies:
     """The text of the regions of ``docs`` the doc report writes, read with the config the run leaves (written
     outside the repository, as the dry run's first check reads it). When an analysis a region needs raised,
-    each such region answers with that failure and stays as it is, as ``doc-sync`` leaves it."""
+    each such region answers with that failure and stays as it is, as ``doc-sync`` leaves it.
+    """
     analysed = {rel: [r for r in regions if r.kind in doc_generate.KINDS] for rel, regions in docs.items()}
     analysed = {rel: regions for rel, regions in analysed.items() if regions}
     if not analysed or config is None:
@@ -436,7 +444,8 @@ PIECES: tuple[Piece, ...] = (
 
 def recorded_version(root: Path) -> str | None:
     """The release ``init`` recorded (``launcher.RECORD_REL``), which makes a run a later one; None when
-    ``init`` has not set the repository up. ``Stop`` when the record cannot be read."""
+    ``init`` has not set the repository up. ``Stop`` when the record cannot be read.
+    """
     try:
         return launcher.read_record(root)
     except launcher.RecordError as exc:

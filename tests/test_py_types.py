@@ -527,10 +527,12 @@ def test_a_name_from_two_star_imports_is_not_one_type(tmp_path: Path) -> None:
 def test_no_carries_the_pair_that_decided_it() -> None:
     verdict = assignable(parse("list[Ev]", resolve), parse("AsyncIterator[Ev]", resolve), WORLD)
     assert verdict.answer is Answer.NO
-    assert verdict.sub is not None and verdict.sup is not None
+    assert verdict.sub is not None
+    assert verdict.sup is not None
     assert (render(verdict.sub), render(verdict.sup)) == ("list[Ev]", "AsyncIterator[Ev]")
     inner = assignable(parse("str | None", resolve), parse("str", resolve), WORLD)
-    assert inner.sub is not None and inner.sup is not None
+    assert inner.sub is not None
+    assert inner.sup is not None
     assert (render(inner.sub), render(inner.sup)) == ("None", "str")
 
 
@@ -595,9 +597,11 @@ def test_parse_scopes_type_parameters() -> None:
 
 def test_parse_keeps_why_a_name_is_unresolved() -> None:
     term = parse("Star", resolve)
-    assert isinstance(term, Unresolved) and term.reason == "the file binds it only through import *"
+    assert isinstance(term, Unresolved)
+    assert term.reason == "the file binds it only through import *"
     bare = parse("Final", resolve)
-    assert isinstance(bare, Unresolved) and "assigned value" in bare.reason
+    assert isinstance(bare, Unresolved)
+    assert "assigned value" in bare.reason
 
 
 @pytest.mark.parametrize(

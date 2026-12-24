@@ -142,7 +142,8 @@ class Fake:
                 self.scripted(message)
 
     def relay_upstream(self) -> None:
-        assert self.upstream is not None and self.upstream.stdout is not None
+        assert self.upstream is not None
+        assert self.upstream.stdout is not None
         while (message := read_message(self.upstream.stdout)) is not None:
             if "id" in message and "method" not in message and "result" in message:
                 method = self.methods.pop(message["id"], "")
@@ -181,7 +182,8 @@ class Fake:
             self.scripted(message)
 
     def forward(self, message: dict[str, Any]) -> None:
-        assert self.upstream is not None and self.upstream.stdin is not None
+        assert self.upstream is not None
+        assert self.upstream.stdin is not None
         body = json.dumps(message).encode()
         self.upstream.stdin.write(b"Content-Length: %d\r\n\r\n%b" % (len(body), body))
         self.upstream.stdin.flush()

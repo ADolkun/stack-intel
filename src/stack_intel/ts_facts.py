@@ -314,7 +314,8 @@ class FactsCache:
 
         Those come only from the row stored under the digest of the bytes read here. They are kept
         in memory by stamp, but never for a racy file, which can change again without changing its
-        stamp: its rows are read again on every call."""
+        stamp: its rows are read again on every call.
+        """
         with self._lock:
             toolchain = self.toolchain()
             self._follow(toolchain)
@@ -366,7 +367,8 @@ class FactsCache:
     def held(self, files: Sequence[SourceFile]) -> dict[str, FileFacts]:
         """The facts this cache or the store already has for ``files``, keyed by ``SourceFile.rel``;
         a file without them is left out. Starts no helper and waits for none: while another thread
-        fetches, nothing is held. Raises ``ToolchainUnavailable``."""
+        fetches, nothing is held. Raises ``ToolchainUnavailable``.
+        """
         if not self._lock.acquire(blocking=False):
             return {}
         try:
@@ -470,7 +472,8 @@ class FactsCache:
         options and ``toolchain``'s runtime, TypeScript and helper code. None
         when facts are not kept: without a store, and for a TypeScript that
         is not the helper's own pinned install, since only that one is
-        identified by its version, and for a compiler file that has no stamp."""
+        identified by its version, and for a compiler file that has no stamp.
+        """
         if self._store is NO_STORE or toolchain.typescript_source != "helper":
             return None
         if not toolchain.typescript_version or toolchain.typescript_version != toolchain.lockfile_typescript_version:
@@ -514,7 +517,8 @@ class FactsCache:
         """Keeps ``facts`` under ``digest`` when the helper provably read the
         bytes that digest was taken from: the file was not racy before the
         run, so any write since has changed its stamp, and its stamp now is
-        still the one it had. Only complete facts are kept."""
+        still the one it had. Only complete facts are kept.
+        """
         if facts.status != "ok":
             return
         try:
@@ -570,7 +574,8 @@ def _name_kind(name: str) -> str:
     one, where a function without a body is a definition. TypeScript and the
     helper (``tsapi.cjs`` ``DECLARATION_FILE_RE``) each have their own rule for
     which names those are, so this is everything from the first ``.d.`` on,
-    which both rules read, and the extension alone for a name without one."""
+    which both rules read, and the extension alone for a name without one.
+    """
     start = name.lower().find(".d.")
     return name[start:] if start >= 0 else Path(name).suffix
 

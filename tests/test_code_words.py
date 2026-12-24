@@ -281,7 +281,8 @@ def test_c_words_drop_comments_and_keep_literals() -> None:
         assert not {"removed_helper", "old_call"} & words.words
     # A comment or raw string that never closes runs to the end of the file, as a compiler reads it.
     words = code_words("src/a.c", "int kept; /* tail\nint more;")[0].words
-    assert "kept" in words and not {"tail", "more"} & words
+    assert "kept" in words
+    assert not {"tail", "more"} & words
     assert {"kept", "tail"} <= code_words("src/a.cxx", 'int kept; auto s = R"(tail')[0].words
 
 

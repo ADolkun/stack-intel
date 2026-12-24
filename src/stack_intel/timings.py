@@ -100,7 +100,8 @@ def enable() -> None:
 
 def report(err: TextIO) -> None:
     """Print one line per phase and the total to ``err`` and stop recording, at the outermost
-    `enable`'s report; any other call prints nothing."""
+    `enable`'s report; any other call prints nothing.
+    """
     with _RECORDER.lock:
         if _RECORDER.depth == 0:
             return

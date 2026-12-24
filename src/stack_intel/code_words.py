@@ -124,7 +124,8 @@ MAX_DOTTED_PARTS = 10
 class CodeWords:
     """``words``: single identifiers. ``dotted``: dotted texts of two or more
     parts. ``top``: what a Python file binds at top level; None for a file
-    that is not Python or does not parse, and for a union of files."""
+    that is not Python or does not parse, and for a union of files.
+    """
 
     words: frozenset[str]
     dotted: frozenset[str]
@@ -134,7 +135,8 @@ class CodeWords:
         """Whether a dotted text is used as written. One of more than
         ``MAX_DOTTED_PARTS`` parts is stored only as windows, so it counts when
         each of its windows of that length is stored; one window absent means
-        the whole chain is in no file."""
+        the whole chain is in no file.
+        """
         parts = name.split(".")
         if len(parts) <= MAX_DOTTED_PARTS:
             return name in self.dotted
@@ -182,7 +184,8 @@ def plain_words(text: str) -> CodeWords:
 
 def _chain(node: ast.Attribute) -> list[str]:
     """``a.b.c`` → ``["a", "b", "c"]``; a chain on a call or subscript stops
-    there (``f().b.c`` → ``["b", "c"]``)."""
+    there (``f().b.c`` → ``["b", "c"]``).
+    """
     parts: list[str] = []
     current: ast.expr = node
     while isinstance(current, ast.Attribute):
@@ -247,7 +250,8 @@ def native_read_from_bytes(
 def native_words(rel: str, text: str) -> CodeWords:
     """Words of a Rust or Go file with its comments removed; a Rust path
     (``config::Settings``) also counts as the dotted text ``config.Settings``.
-    A file the lexer cannot read gives every word of its text."""
+    A file the lexer cannot read gives every word of its text.
+    """
     return _native_words(rel, text, native_symbols.lex(rel, text))
 
 
@@ -269,7 +273,8 @@ def python_tree_words(tree: ast.AST) -> CodeWords:
     One walk over the tree, parents before children, so a docstring and an
     inner link of an attribute chain are known before they are reached; the
     load/store context nodes, which name nothing, are not visited. This is
-    the docs check's cold-run hot spot (every tracked Python file)."""
+    the docs check's cold-run hot spot (every tracked Python file).
+    """
     words: set[str] = set()
     dotted: set[str] = set()
     docstrings: set[int] = set()
@@ -321,7 +326,8 @@ def python_tree_words(tree: ast.AST) -> CodeWords:
 def python_tree_facts(tree: ast.Module) -> CodeWords:
     """``python_tree_words`` plus what the module binds at top level: everything
     ``python_words`` returns for source that parses, from a tree another reader
-    already built."""
+    already built.
+    """
     words = python_tree_words(tree)
     return CodeWords(words.words, words.dotted, top_level(tree))
 
@@ -330,7 +336,8 @@ def python_words(rel: str, text: str, *, stage: str = STAGE) -> tuple[CodeWords,
     """Words of Python source. A file that does not parse falls back to
     ``plain_words``, which also reads comments and docstrings, with an
     ``unparsable_code_file`` limitation: the docs check keeps a verdict that
-    only such a file's words support from passing (``LenientWords``)."""
+    only such a file's words support from passing (``LenientWords``).
+    """
     try:
         tree = parse_python(text, rel)
     except PARSE_ERRORS as exc:
@@ -369,7 +376,8 @@ def python_text(rel: str, data: bytes, *, stage: str = STAGE) -> tuple[str | Non
     that do not decode are read as UTF-8 with the undecodable ones replaced, so
     their ASCII names still count, with an ``undecodable_code_file``
     limitation. Bytes with a NUL (UTF-16, UTF-32 or binary) give no text, so
-    that lossy reading cannot miss a name: a ``decode_failed`` diagnostic."""
+    that lossy reading cannot miss a name: a ``decode_failed`` diagnostic.
+    """
     try:
         encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
         return data.decode(encoding), None
@@ -410,7 +418,8 @@ def code_words_from_bytes(
     ``data``, taken here when not given) and read from it the next time. Each
     reader has its own rows (``words_fact``), so the same bytes under ``.py``
     and under another suffix never share one, and a result with a problem is
-    not kept."""
+    not kept.
+    """
     if native_symbols.is_native_file(rel):
         return native_read_from_bytes(rel, data, store=store, digest=digest).words, []
     fact = words_fact(rel)
@@ -459,7 +468,8 @@ _FAILED: Mapping[str, str] = {
 @dataclass(frozen=True)
 class LenientFile:
     """A code file whose words were read leniently: ``kind`` is one of ``LENIENT_KINDS``. ``defined``: the
-    names its text spells as a definition (``definition_names``)."""
+    names its text spells as a definition (``definition_names``).
+    """
 
     rel: str
     kind: str
@@ -482,7 +492,8 @@ class LenientWords:
     its words may come from comments, so a name only its words support is not
     proven, and a name it holds or may bind is not proven absent.
     ``modules``: every trailing run of each such Python file's module path
-    (``_module_key``), to the first file it names."""
+    (``_module_key``), to the first file it names.
+    """
 
     strict: CodeWords
     files: tuple[LenientFile, ...] = ()
@@ -513,7 +524,8 @@ class LenientWords:
         hold: the last name, or a qualifier it spells as a definition (a class whose attributes the index does
         not see). A qualifier
         that only modules which parse and bind no unseen name (``modules``) answer to rules out every
-        definition but theirs."""
+        definition but theirs.
+        """
         module = next((m for k in range(1, len(parts)) if (m := self.modules.get(tuple(parts[:k]))) is not None), None)
         if module is not None:
             return f"{module.failed}, so what it binds is not known"
@@ -544,7 +556,8 @@ def definition_names(text: str) -> frozenset[str]:
     attribute, call or subscript follows), the name before ``:=``, ``for`` targets, ``global`` and
     ``nonlocal`` names, ``class``, ``def``, ``async def`` and ``type`` names, and a name that starts a line before
     ``:``. Text that does not tokenize gives every word: the names may be more than the file binds, never
-    fewer."""
+    fewer.
+    """
     try:
         tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
     except tokenize.TokenError, SyntaxError:
@@ -572,7 +585,8 @@ def _bound_in_line(line: Sequence[tokenize.TokenInfo], names: set[str]) -> None:
 
 def _statements(line: Sequence[tokenize.TokenInfo]) -> Iterator[Sequence[tokenize.TokenInfo]]:
     """A logical line's simple statements: split at a top-level ``;``, and after the top-level ``:`` of a
-    compound statement's header (kept with the header) when a statement follows on the line."""
+    compound statement's header (kept with the header) when a statement follows on the line.
+    """
     depth = 0
     start = 0
     header = bool(line) and line[0].string in _COMPOUND_KEYWORDS
@@ -647,7 +661,8 @@ class TopLevel:
     ``all_dynamic``: ``__all__`` is also built some way that is not a literal
     list, so what a star import of the module takes is unknown. ``stars``: the
     ``(level, module)`` of each star import, which ``module_bindings``
-    follows. ``getattr``: a module ``__getattr__`` may serve any other name."""
+    follows. ``getattr``: a module ``__getattr__`` may serve any other name.
+    """
 
     names: frozenset[str] = frozenset()
     all: frozenset[str] | None = None
@@ -719,7 +734,8 @@ def _scan(body: Sequence[ast.stmt], scan: _Scan) -> None:
 
 def top_level(tree: ast.Module) -> TopLevel:
     """``TopLevel`` of a parsed module, also under a top-level ``if``
-    (``TYPE_CHECKING``) or ``try``."""
+    (``TYPE_CHECKING``) or ``try``.
+    """
     scan = _Scan()
     _scan(tree.body, scan)
     names = scan.names | (scan.all or set())
@@ -751,7 +767,8 @@ def words_fact(rel: str) -> Fact:
 def package_bindings_from_bytes(rel: str, data: bytes, *, stage: str = STAGE) -> tuple[frozenset[str], list[Problem]]:
     """``TopLevel.names`` of a package's ``__init__.py``; star imports are not
     followed. A file that cannot be decoded or parsed binds nothing, with the
-    problem its words have (``python_text``, ``python_words``)."""
+    problem its words have (``python_text``, ``python_words``).
+    """
     text, problem = python_text(rel, data, stage=stage)
     if problem is not None:
         return frozenset(), [problem]
@@ -767,7 +784,8 @@ class BoundModule(NamedTuple):
     """A Python module's file, the names it binds at top level with its star
     imports followed, and whether it may bind names those do not show
     (``open``): a module ``__getattr__``, or a star import of a module that
-    is not tracked, is ambiguous or builds its ``__all__`` at run time."""
+    is not tracked, is ambiguous or builds its ``__all__`` at run time.
+    """
 
     file: str
     names: frozenset[str]
@@ -797,7 +815,8 @@ def _star_targets(
     level is not known). A relative import resolves from the file's
     package; an absolute one only from an import root (``roots``), so a
     tracked ``lib/enum.py`` does not stand in for the standard library's
-    ``enum``."""
+    ``enum``.
+    """
     exact: dict[tuple[str, ...], str | None] = {}
     # A package's `__init__.py` first: the import system picks the package
     # over a same-named `.py` beside it.
@@ -825,7 +844,8 @@ def _star_targets(
 
 def _components(nodes: Sequence[str], edges: Mapping[str, Sequence[str]]) -> list[list[str]]:
     """Tarjan's strongly connected components, each after every component it
-    reaches; iterative, so a long import chain does not exhaust the stack."""
+    reaches; iterative, so a long import chain does not exhaust the stack.
+    """
     index: dict[str, int] = {}
     low: dict[str, int] = {}
     on_stack: set[str] = set()
@@ -871,7 +891,8 @@ def _resolved(
     """Each file's names with its star imports followed, and whether it is
     open (``BoundModule.open``). Modules that star-import each other share
     what they export, settled by iterating to a fixed point; the work is
-    linear in modules and imports otherwise."""
+    linear in modules and imports otherwise.
+    """
     targets = _star_targets(tops, roots, unread)
     files = sorted(tops)
     edges = {file: sorted({t for t in targets[file] if t is not None}) for file in files}
@@ -916,7 +937,8 @@ def module_bindings(
     """``ModuleBindings`` from each tracked Python file's ``TopLevel``; a
     package's ``__init__.py`` stands for its directory. ``roots``: the
     directories an absolute import resolves from. ``unread``: the tracked
-    Python files whose top level is not known; a star import of one is open."""
+    Python files whose top level is not known; a star import of one is open.
+    """
     resolved = _resolved(tops, roots, unread)
     index: dict[tuple[str, ...], list[BoundModule]] = {}
     for file in sorted(tops):
@@ -931,11 +953,13 @@ def bound_by_module(parts: Sequence[str], modules: ModuleBindings) -> str | None
     """The first file of a module whose dotted path ends with ``parts[:-1]``
     and that binds ``parts[-1]`` at top level: ``pkg.errors.AuthState`` is
     bound by ``pkg/errors.py`` when it imports ``AuthState``, wherever that
-    class is defined."""
+    class is defined.
+    """
     return next((m.file for m in modules.get(tuple(parts[:-1]), ()) if parts[-1] in m.names), None)
 
 
 def open_module(parts: Sequence[str], modules: ModuleBindings) -> str | None:
     """The first file of a module whose dotted path ends with ``parts[:-1]``
-    and that may bind names it does not show (``BoundModule.open``)."""
+    and that may bind names it does not show (``BoundModule.open``).
+    """
     return next((m.file for m in modules.get(tuple(parts[:-1]), ()) if m.open), None)

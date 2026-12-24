@@ -41,7 +41,8 @@ _OWN_POSSESSIVES = frozenset({"this", "our"})
 def normalized_host(raw: str) -> str | None:
     """The lower-case host of a ``Host:`` value or URL authority, without
     userinfo, port or brackets; None for an empty or placeholder host
-    (``<host>``, ``${HOST}``)."""
+    (``<host>``, ``${HOST}``).
+    """
     authority = raw.rsplit("@", 1)[-1]
     if authority.startswith("["):
         host = authority[1:].partition("]")[0]
@@ -68,7 +69,8 @@ def is_local_host(host: str) -> bool:
 class HostCue(NamedTuple):
     """``whole_top_section``: the cue holds to the end of the top-level section
     (a ``Host:`` header names the service every later request is for); else
-    only for its own section and its subsections."""
+    only for its own section and its subsections.
+    """
 
     host: str
     whole_top_section: bool
@@ -81,7 +83,8 @@ def _hosts(raw: Iterable[str]) -> list[str]:
 def fence_hosts(info: str, lines: Iterable[str]) -> list[HostCue]:
     """Hosts a code block names as the server it talks to: the ``Host:`` header
     of an ``http`` block, the URL host of a ``curl`` line in a shell block that
-    neither downloads nor pipes into a shell."""
+    neither downloads nor pipes into a shell.
+    """
     words = info.split()
     kind = words[0].lower() if words else ""
     if kind == "http":
@@ -116,7 +119,8 @@ def other_repository(lead: str, links_before: Iterable[str], own: Callable[[], C
     """Whether the sentence places a name in a repository other than this one:
     a link to another repository earlier in it (``own`` reads this repository's
     own remotes, only when a link names a repository), the word ``upstream``, or ``<name>'s repo`` for a name that
-    is not ``this`` or ``our``."""
+    is not ``this`` or ``our``.
+    """
     for href in links_before:
         slug = repository_slug(href)
         if slug is not None and slug not in own():
@@ -196,7 +200,8 @@ def _example(before: str, trail: str) -> bool:
 
 def _generated_list(before: str) -> bool:
     """The span, or the list of spans it is in, follows the word "generated" (``generated
-    manifest files (`a`, `b`)``)."""
+    manifest files (`a`, `b`)``).
+    """
     last = _words(before[: _list_start(before)])[-3:]
     return any(
         word == "generated" and not set(last[at + 1 : at + 2]) & _GENERATOR_FOLLOWERS for at, word in enumerate(last)
@@ -205,7 +210,8 @@ def _generated_list(before: str) -> bool:
 
 def _list_start(text: str) -> int:
     """Where the code spans that end ``text`` start, with their separators (``,``, ``and``, ``or``) and an
-    opening parenthesis: ``generated files (`a`, `b`, `` ends its list at ``(``. One backward scan."""
+    opening parenthesis: ``generated files (`a`, `b`, `` ends its list at ``(``. One backward scan.
+    """
     start = at = len(text)
     while True:
         at = _space_before(text, at)
@@ -237,7 +243,8 @@ def span_doubt(text: str, lead: str, trail: str, sentence: str) -> str | None:
     ("if `x` exists"), a generated file, or a file in the reader's own project ("in your
     repository at `x`", "in a project"). None when it does not. ``lead`` and ``trail`` are
     ``CodeSpan``'s; the span is looked up in ``sentence``, and ``lead`` stands in for the
-    sentence before it when it is not there."""
+    sentence before it when it is not there.
+    """
     at = sentence.find(f"`{text}`")
     before = sentence[:at] if at >= 0 else lead
     if _example(before, trail):
@@ -255,7 +262,8 @@ def relatively_imported(path: str, sentence: str) -> bool:
     """A JavaScript import in a code span of the sentence, or in the span itself, names ``path`` by a relative
     specifier (``./x`` or ``../x``), as written or without its extension: ``import `./Component.jsx` with
     `import './Component'```. A relative specifier is read from the importing module's directory, not from
-    the doc's, so the check cannot place it."""
+    the doc's, so the check cannot place it.
+    """
     if not path.startswith(("./", "../")):
         return False
     stem = posixpath.splitext(path)[0]

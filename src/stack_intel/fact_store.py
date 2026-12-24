@@ -132,7 +132,8 @@ class CodeIdentity:
     loaded was compiled from those bytes (``describes``, against
     ``loaded_code.IMPORTED``). After an edit a long-lived server still runs
     what it loaded, and a module it imports later comes from the new bytes:
-    that mix has no digest, so the store is not used."""
+    that mix has no digest, so the store is not used.
+    """
 
     digest: str
     files: Mapping[Path, str]
@@ -178,7 +179,8 @@ class FactStore:
 
     ``identity`` and ``imported`` say which code is running (``CodeIdentity``);
     ``python`` which interpreter. The database is opened on first use.
-    Safe to share between threads."""
+    Safe to share between threads.
+    """
 
     def __init__(
         self,
@@ -262,7 +264,8 @@ class FactStore:
         WAL mode a writer does not block them). A flush is only started when
         the wait is over or when it was asked for, so it opens the database
         whatever the wait; a read or a queued row does not, or a database busy
-        on open would cost a wait per row."""
+        on open would cost a wait per row.
+        """
         if self.state == "off" or not self._running_code_is_described():
             return None
         now = self._monotonic()
@@ -279,7 +282,8 @@ class FactStore:
         a lock held for a whole run costs a few such waits, not one per row.
         An open tried during the wait (only a flush that was asked for tries
         one) does not count toward ``MAX_BUSY_OPENS``: a process flushing in a
-        loop would otherwise reach it within a fraction of a second."""
+        loop would otherwise reach it within a fraction of a second.
+        """
         self.busy += 1
         now = self._monotonic()
         waiting = now < self._busy_until
@@ -358,7 +362,8 @@ class FactStore:
 
     def _move_aside(self) -> None:
         """Start again without the corrupt file. Another process may have done
-        so already, so a file that is gone is not an error."""
+        so already, so a file that is gone is not an error.
+        """
         assert self.path is not None
         self.resets += 1
         aside = self.path.with_name(self.path.name + ".corrupt")
@@ -370,7 +375,8 @@ class FactStore:
 
     def _failed(self, exc: sqlite3.Error, *, read: bool = False) -> None:
         """Busy or locked is the caller's miss and nothing more; a corrupt file is
-        moved aside for the next process; anything else ends the store's use here."""
+        moved aside for the next process; anything else ends the store's use here.
+        """
         if _is_busy(exc):
             self._was_busy(read=read)
             return
@@ -384,7 +390,8 @@ class FactStore:
 
     def get(self, extractor: str, content: str) -> Any | None:
         """The stored value for ``content`` (the SHA-256 hex digest of a file's
-        bytes) under ``extractor``, or None. A value is never None."""
+        bytes) under ``extractor``, or None. A value is never None.
+        """
         with self._lock:
             pending = self._pending.get((extractor, content))
             if pending is not None:
@@ -426,7 +433,8 @@ class FactStore:
 
     def put(self, extractor: str, content: str, value: Any) -> None:
         """Queue ``value`` (JSON types, not None) for the next batch; a value
-        JSON cannot hold is dropped."""
+        JSON cannot hold is dropped.
+        """
         try:
             text = json.dumps(value, separators=(",", ":"), allow_nan=False)
         except DECODE_ERRORS:
@@ -514,7 +522,8 @@ class FactStore:
         takes at most ``TRIM_STEPS`` of them, so no other process finds the
         database locked for long; the next flush goes on, and the day's sweep
         is marked done only once it found nothing left. At the end the log is
-        folded into the file, which truncates it."""
+        folded into the file, which truncates it.
+        """
         steps = TRIM_STEPS
         swept = False
         row = db.execute("SELECT value FROM meta WHERE name = 'collected'").fetchone()
@@ -551,7 +560,8 @@ class FactStore:
         tried again another day. The switch to DELETE mode is what protects a
         process that opened the file but has not read it yet: its first read
         goes through SQLite's check that the file was not moved or deleted
-        (``SQLITE_READONLY_DBMOVED``), which a WAL connection would skip."""
+        (``SQLITE_READONLY_DBMOVED``), which a WAL connection would skip.
+        """
         assert self.path is not None
         for name in OLD_FILE_NAMES:
             old = self.path.with_name(name)
@@ -624,7 +634,8 @@ def _delete_rows(db: sqlite3.Connection, query: str, params: tuple[int, ...], ne
 
     A page is freed only once every row on it is gone, so where small rows
     of different ages share pages, a trim deletes more rows than the bytes
-    alone need. That costs only misses."""
+    alone need. That costs only misses.
+    """
     budget = min(needed(), TRIM_BYTES)
     if budget <= 0:
         return 0
@@ -659,7 +670,8 @@ def _delete_rows(db: sqlite3.Connection, query: str, params: tuple[int, ...], ne
 def _release_free_pages(db: sqlite3.Connection) -> bool:
     """Move up to ``VACUUM_PAGES`` pages from the file's end into free ones, in
     one transaction. Whether any page was freed: a file created without
-    incremental auto-vacuum frees none."""
+    incremental auto-vacuum frees none.
+    """
     free = _pragma(db, "freelist_count")
     if not free:
         return False
@@ -721,7 +733,8 @@ def shared(repo_root: Path | None = None) -> FactStore:
     For an analysis of ``repo_root`` it is off when the cache directory is
     inside that repository: the store's files would be the repository's own
     untracked files (a checkout could plant them, and writing them changes
-    what git lists), so nothing there is read or written."""
+    what git lists), so nothing there is read or written.
+    """
     path = default_path()
     inside = repo_root is not None and ts_bridge.inside_repository(path.parent, repo_root)
     with _shared_lock:
@@ -803,7 +816,8 @@ def _pair(data: Any) -> tuple[Any, Any]:
 @functools.cache
 def decoder(tp: Any) -> Decoder:
     """The function that turns ``encoder(tp)``'s output back into a ``tp``. Raises
-    ``TypeError`` for a type the store has no form for, when it is built."""
+    ``TypeError`` for a type the store has no form for, when it is built.
+    """
     if tp is Any:
         return lambda data: data
     if tp is None or tp is type(None):
@@ -891,7 +905,8 @@ def _typed(kind: type, value: Any) -> Any:
 @functools.cache
 def encoder(tp: Any) -> Encoder:
     """The function that writes a ``tp`` in the form ``decoder(tp)`` reads,
-    or raises one of ``DECODE_ERRORS`` for a value that is not exactly a ``tp``."""
+    or raises one of ``DECODE_ERRORS`` for a value that is not exactly a ``tp``.
+    """
     if tp is Any:
         return _json_value
     if tp is None or tp is type(None):
@@ -958,7 +973,8 @@ class Fact:
 
     def save(self, store: FactStore, content: str, value: Any) -> None:
         """Stores ``value`` when it is exactly of this fact's type, so that a
-        stored row always reads back as what was computed (``encoder``)."""
+        stored row always reads back as what was computed (``encoder``).
+        """
         if store is NO_STORE:
             return
         try:

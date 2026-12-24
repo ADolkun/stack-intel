@@ -1,5 +1,6 @@
 """An analysis that fails stops ``doc-impact`` only when a reference it checks reads the failing part:
-the symbol index, or the backend model with the routes."""
+the symbol index, or the backend model with the routes.
+"""
 
 from __future__ import annotations
 
@@ -56,14 +57,16 @@ def test_the_command_says_the_analysis_failed_when_the_edited_doc_reads_it_on_an
     corpus.write(FORMS, FORMS_MD.replace("Paths: ", f"{BROKEN_PATH} Paths: "))
     code, out, err = _staged_impact(corpus, capsys)
     assert (code, out) == (0, "")
-    assert "doc-impact: analysis_unavailable: " in err and f"{part} failed" in err
+    assert "doc-impact: analysis_unavailable: " in err
+    assert f"{part} failed" in err
 
 
 def test_the_command_resolves_only_the_edited_lines_and_reads_what_the_whole_doc_reads(
     corpus: Checkout, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """With the test above, which fails on what the doc's other lines read, this shows the focus
-    leaves the command's output as it is."""
+    leaves the command's output as it is.
+    """
     from stack_intel import analysis_runtime
 
     asked: list[tuple[Any, bool]] = []
@@ -76,7 +79,8 @@ def test_the_command_resolves_only_the_edited_lines_and_reads_what_the_whole_doc
     monkeypatch.setattr(analysis_runtime.AnalysisRuntime, "get_doc_report", spy)
     corpus.write(FORMS, FORMS_MD.replace("Paths: ", f"{BROKEN_PATH} Paths: "))
     code, out, _ = _staged_impact(corpus, capsys)
-    assert code == 1 and "backend/never_there.py" in out
+    assert code == 1
+    assert "backend/never_there.py" in out
     assert asked == [({FORMS: (range(27, 28),)}, True)]
 
 

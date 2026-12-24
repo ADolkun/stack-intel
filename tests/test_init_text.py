@@ -1,5 +1,6 @@
 """``init_text.docs_url``: the link to a page of the docs at the release that is running, and a check that every
-page and anchor the sources link to exists in ``docs/``."""
+page and anchor the sources link to exists in ``docs/``.
+"""
 
 from __future__ import annotations
 

@@ -1,5 +1,6 @@
 """The tool answers live outside the MCP module: the server's tool list is
-unchanged by the move, and the answers load without the SDK."""
+unchanged by the move, and the answers load without the SDK.
+"""
 
 from __future__ import annotations
 
@@ -43,7 +44,8 @@ def test_route_match_without_clients_answers_the_backend_and_claims_no_orphan(
         ("frontend_unavailable", "no_clients", NO_CLIENTS)
     ]
     assert payload["summary"]["backend_routes"] == 1
-    assert payload["summary"]["backend_only"] is None and payload["backend_only_confirmed"] is None
+    assert payload["summary"]["backend_only"] is None
+    assert payload["backend_only_confirmed"] is None
     text = mcp_server.route_match(path="/items")
     assert "GET /items  →  list_items()  [backend/service_backend/main.py:7]" in text
     assert "No frontend consumer can be confirmed or ruled out until the frontend is analyzed." in text
@@ -75,7 +77,8 @@ def test_route_match_consumers_without_clients_name_the_missing_clients(
 def test_status_without_clients_reports_the_routes_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     no_clients_server(tmp_path, monkeypatch)
     payload = json.loads(mcp_server.status(load_counts=True, output_format="json"))
-    assert payload["complete"] is False and payload["counts"]["routes"] is None
+    assert payload["complete"] is False
+    assert payload["counts"]["routes"] is None
     assert payload["counts"]["di"]["routes"] == 1
     error = payload["counts_errors"]["routes"]
     assert (error["error"], error["problem"], error["message"], error["fix"]) == (

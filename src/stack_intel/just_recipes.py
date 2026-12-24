@@ -87,7 +87,8 @@ class _Lexer:
 
     def dedents_after_blank_lines(self) -> bool:
         """just's ``[ \t\r\n]*\n[^ \t\r\n]`` from here: the blank lines end at column 0. The end of a
-        blank run is found once for all its lines, so a long run stays linear."""
+        blank run is found once for all its lines, so a long run stays linear.
+        """
         if self.solid < self.end:
             found = _SOLID_RE.search(self.src, self.end)
             self.solid = found.start() if found is not None else len(self.src)
@@ -389,7 +390,8 @@ class _Lexer:
 @dataclass(frozen=True)
 class JustRecipe:
     """``parameters``: it takes any, so the words after it on a command line are its arguments.
-    ``systems``: an OS attribute enables it on some systems only."""
+    ``systems``: an OS attribute enables it on some systems only.
+    """
 
     name: str
     parameters: bool
@@ -408,7 +410,8 @@ class JustAlias:
 @dataclass(frozen=True)
 class JustInclusion:
     """An ``import`` (``name`` None) or a ``mod``: ``path`` is the literal path, None for a ``mod``
-    without one."""
+    without one.
+    """
 
     name: str | None
     path: str | None
@@ -717,7 +720,8 @@ def _literal(text: str) -> str | None:
 
 def _doc_argument(tokens: Sequence[_Token]) -> tuple[bool, str | None]:
     """Whether the reader knows the text of ``[doc]``, ``[doc('x')]`` or ``[doc: 'x']``, and the text
-    (None for none). An argument that is not a plain string is not known."""
+    (None for none). An argument that is not a plain string is not known.
+    """
     kinds = [token.kind for token in tokens]
     if not kinds:
         return True, None
@@ -766,7 +770,8 @@ def ordered_recipes_of(found: JustFile) -> list[Target]:
 @dataclass(frozen=True)
 class _Callable:
     """A recipe or an alias as the command line finds it: its definition file, and whether it takes parameters
-    (None: not known, for a duplicated recipe whose definitions differ and whose winner is not settled)."""
+    (None: not known, for a duplicated recipe whose definitions differ and whose winner is not settled).
+    """
 
     file: str
     parameters: bool | None
@@ -793,7 +798,8 @@ class Step(NamedTuple):
     unknown-recipe error), ``other`` (another error: a missing module, a recipe where a module
     should be), ``unknown``, or ``module``, ``argument`` and ``after``, which give the word no
     verdict of its own: a module on the way to a recipe, an argument of the recipe before it, or a word
-    after one just stops at. ``parameters``: the recipe takes some, so the words after it are its."""
+    after one just stops at. ``parameters``: the recipe takes some, so the words after it are its.
+    """
 
     outcome: Outcome
     detail: str
@@ -806,7 +812,8 @@ class JustProject:
     ``tracked`` the ones it tracks (only those are read) and ``dirs`` its directories; ``on_disk``
     lists a directory of the work tree, where a file git ignores may sit. Where just's answer depends
     on something this reading cannot settle, a method raises ``Unsettled`` or returns the reason as a
-    string."""
+    string.
+    """
 
     def __init__(
         self,
@@ -837,7 +844,8 @@ class JustProject:
 
     def justfile(self, directory: str) -> str | None:
         """The justfile just finds from ``directory``: the nearest at or above it, None for none in the
-        repository (just then looks above the repository root). Raises ``Unsettled``."""
+        repository (just then looks above the repository root). Raises ``Unsettled``.
+        """
         for current in (directory, *_parents(directory)):
             found = self.justfiles.get(current, [])
             folders = [name for name in self._dir_names.get(current, []) if is_justfile_name(name)]
@@ -853,7 +861,8 @@ class JustProject:
     def candidates(self, directory: str, justfile: str) -> list[str]:
         """Where a justfile git ignores would be read before or beside ``justfile``, searched from
         ``directory``, and the module files a ``mod`` it reaches would also find. just matches the
-        name in any letter case, so each case variant in the work tree is one."""
+        name in any letter case, so each case variant in the work tree is one.
+        """
         stop = posixpath.dirname(justfile)
         out: list[str] = []
         for current in (directory, *_parents(directory)):
@@ -905,7 +914,8 @@ class JustProject:
 
     def names(self, rel: str) -> dict[str, str] | None:
         """Every name the command line reaches from the justfile ``rel`` (``db``, ``db::migrate``),
-        each with the file that defines it (a module, its file), None when ``rel`` is not settled."""
+        each with the file that defines it (a module, its file), None when ``rel`` is not settled.
+        """
         root = self.module(rel)
         if isinstance(root, str):
             return None
@@ -1015,7 +1025,8 @@ class JustProject:
 
     def _module_shadows(self, rel: str, inclusion: JustInclusion, target: str) -> list[str]:
         """The other files just would look at for a ``mod``: one git ignores there makes just fail
-        before it looks up a recipe."""
+        before it looks up a recipe.
+        """
         parent = posixpath.dirname(rel)
         if inclusion.path is not None:
             full = _join(parent, inclusion.path) or ""
@@ -1029,7 +1040,8 @@ class JustProject:
 
     def _module_file(self, rel: str, inclusion: JustInclusion) -> str:
         """just's ``find_module_file``: the file of a ``mod``. Raises ``Unsettled``, also for an absent
-        ``mod?``, whose file may exist outside the repository's view."""
+        ``mod?``, whose file may exist outside the repository's view.
+        """
         parent = posixpath.dirname(rel)
         candidates: list[tuple[str, bool]]
         if inclusion.path is not None:
@@ -1076,7 +1088,8 @@ class Unsettled(Exception):
 def _winner(definitions: Sequence[tuple[int, str, bool]]) -> _Callable:
     """The definition just keeps of a recipe ``set allow-duplicate-recipes`` lets several files or lines
     define: the one at the shallowest import depth, the last there. Which file comes last at one depth
-    follows just's import stack, which is not modelled, so there it is settled only within one file."""
+    follows just's import stack, which is not modelled, so there it is settled only within one file.
+    """
     shallowest = min(depth for depth, _, _ in definitions)
     kept = [(path, parameters) for depth, path, parameters in definitions if depth == shallowest]
     path, parameters = kept[-1]

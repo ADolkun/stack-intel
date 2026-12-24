@@ -1,7 +1,8 @@
 """Tests for router_graph: nodes, include edges, Starlette order, snapshot
 semantics, factories, mounts, escapes, limitations, the prefilter and the
 per-module cache. Scenarios FastAPI can import also run as oracle cases
-(test_fastapi_routes_oracle.py); these pin the analyzer's own rules."""
+(test_fastapi_routes_oracle.py); these pin the analyzer's own rules.
+"""
 
 from __future__ import annotations
 
@@ -70,7 +71,8 @@ def audit(): ...
 def test_two_routers_in_one_file_keep_their_own_mounts(tmp_path: Path) -> None:
     """With ``router`` and ``open_router`` in one file, ``/public`` stays under
     ``/open`` without the ``verify_key`` guard: each route follows its own
-    router's include, never a mount inferred per file."""
+    router's include, never a mount inferred per file.
+    """
     model = build(
         tmp_path,
         {
@@ -100,7 +102,8 @@ def test_two_routers_in_one_file_keep_their_own_mounts(tmp_path: Path) -> None:
         ("GET", "/admin/guarded", "guarded", ["verify_key"]),
         ("GET", "/open/public", "public", []),
     ]
-    assert model.limitations == () and model.diagnostics == ()
+    assert model.limitations == ()
+    assert model.diagnostics == ()
     assert [r.chain for r in model.routes] == [
         ("pkg.main:app", "pkg.routes.a:router"),
         ("pkg.main:app", "pkg.routes.a:open_router"),
@@ -109,7 +112,8 @@ def test_two_routers_in_one_file_keep_their_own_mounts(tmp_path: Path) -> None:
 
 def test_a_router_nested_in_the_same_file_gets_both_includes(tmp_path: Path) -> None:
     """``sub`` included into ``router`` in the same file gets the
-    app's include guard, then the inner include's guard, in FastAPI's order."""
+    app's include guard, then the inner include's guard, in FastAPI's order.
+    """
     model = build(
         tmp_path,
         {
@@ -140,7 +144,8 @@ def test_a_router_nested_in_the_same_file_gets_both_includes(tmp_path: Path) -> 
 
 def test_no_mount_is_inferred_per_file(tmp_path: Path) -> None:
     """A router nobody includes is not live, even when a sibling router in the
-    same file is: its routes are listed as unmounted with a limitation."""
+    same file is: its routes are listed as unmounted with a limitation.
+    """
     model = build(
         tmp_path,
         {
@@ -175,7 +180,8 @@ def test_no_mount_is_inferred_per_file(tmp_path: Path) -> None:
 
 def test_same_module_include_copies_only_earlier_registrations(tmp_path: Path) -> None:
     """FastAPI copies a child's routes when include_router runs: in the child's
-    own module, registrations after the include are not part of it."""
+    own module, registrations after the include are not part of it.
+    """
     model = build(
         tmp_path,
         {
@@ -485,7 +491,8 @@ def test_programmatic_registration_and_app_router_alias(tmp_path: Path) -> None:
 
 def test_a_lambda_endpoint_is_located_at_its_own_line(tmp_path: Path) -> None:
     """The id's ``@L`` number and the route's line are both the lambda's line,
-    even when the registration call starts on an earlier line."""
+    even when the registration call starts on an earlier line.
+    """
     model = build(
         tmp_path,
         {
@@ -511,7 +518,8 @@ def test_a_lambda_endpoint_is_located_at_its_own_line(tmp_path: Path) -> None:
 
 def test_mounted_fastapi_app_starts_its_own_layers_and_sees_later_routes(tmp_path: Path) -> None:
     """``mount`` keeps a reference to the sub-app (unlike include_router's copy),
-    so routes added to it later are live too."""
+    so routes added to it later are live too.
+    """
     model = build(
         tmp_path,
         {
@@ -649,7 +657,8 @@ def test_conditional_and_deferred_includes_are_marked(tmp_path: Path) -> None:
 
 def test_a_local_flag_name_guards_nothing_in_its_function(tmp_path: Path) -> None:
     """A parameter named ``TYPE_CHECKING`` is that function's own value: its
-    block may run. The module-level block still never does."""
+    block may run. The module-level block still never does.
+    """
     model = build(
         tmp_path,
         {
@@ -707,7 +716,8 @@ def test_branch_routers_merge_only_when_neither_was_used_on_its_branch(tmp_path:
     them, so routes registered on the other on its own branch vanished from the
     include (listed as an unmounted router). The merge now stands only while the
     dropped router has no use of its own; otherwise the name is unresolved and
-    the include and later routes are reported."""
+    the include and later routes are reported.
+    """
     model = build(
         tmp_path,
         {
@@ -778,7 +788,8 @@ def test_an_unresolvable_include_is_reported(tmp_path: Path) -> None:
 def test_include_cycles_are_cut(tmp_path: Path) -> None:
     """Includes across modules copy every registration, so two routers that
     include each other would recurse; the closing edge is cut and reported.
-    (In one module the copy-at-include snapshot already ends the recursion.)"""
+    (In one module the copy-at-include snapshot already ends the recursion.)
+    """
     model = build(
         tmp_path,
         {
@@ -1058,7 +1069,8 @@ def test_the_prefilter_reaches_modules_that_only_import_a_router(tmp_path: Path)
     write(tmp_path, files)
     sources = router_graph.PySources(tmp_path, "pkg", tmp_path).load()
     uses_module, plain_module = sources.module("pkg.uses"), sources.module("pkg.plain")
-    assert uses_module is not None and plain_module is not None
+    assert uses_module is not None
+    assert plain_module is not None
     uses = router_bases.prefilter_facts(uses_module)
     assert not uses.direct
     assert uses.touches(frozenset({("pkg.r", "router")}))
@@ -1136,15 +1148,19 @@ def _include_site(tmp_path: Path, main: str) -> tuple[list[tuple[str, str]], lis
         # app that imports at all took it; the module it imports is still one
         # imported under a branch, so what that module registers is conditional.
         (
-            "from fastapi import FastAPI\nimport os\nif os.environ.get('X') is None:\n    from pkg.r import orig as child\n"
-            "app = FastAPI()\napp.include_router(child)\n",
+            (
+                "from fastapi import FastAPI\nimport os\nif os.environ.get('X') is None:\n    from pkg.r import orig as child\n"
+                "app = FastAPI()\napp.include_router(child)\n"
+            ),
             [("/orig/x", "conditional")],
             ["conditional_import"],
         ),
         # The last unconditional import wins.
         (
-            "from fastapi import FastAPI\nfrom pkg.r import orig as child\nfrom pkg.r import other as child\n"
-            "app = FastAPI()\napp.include_router(child)\n",
+            (
+                "from fastapi import FastAPI\nfrom pkg.r import orig as child\nfrom pkg.r import other as child\n"
+                "app = FastAPI()\napp.include_router(child)\n"
+            ),
             [("/other/x", "static")],
             [],
         ),
@@ -1166,8 +1182,10 @@ def _include_site(tmp_path: Path, main: str) -> tuple[list[tuple[str, str]], lis
             ["deferred_router_mount"],
         ),
         (
-            "from fastapi import FastAPI\napp = FastAPI()\ndef install():\n    app.include_router(child)\n"
-            "from pkg.r import orig as child\n",
+            (
+                "from fastapi import FastAPI\napp = FastAPI()\ndef install():\n    app.include_router(child)\n"
+                "from pkg.r import orig as child\n"
+            ),
             [("/orig/x", "deferred")],
             ["deferred_router_mount"],
         ),
@@ -1179,9 +1197,11 @@ def _include_site(tmp_path: Path, main: str) -> tuple[list[tuple[str, str]], lis
         # A function's own import is what its include sees; other functions'
         # imports and deeper scopes do not touch it.
         (
-            "from fastapi import FastAPI\nfrom pkg.r import other as child\napp = FastAPI()\n"
-            "def a():\n    from pkg.r import orig as child\n    app.include_router(child)\n"
-            "def b():\n    from pkg.r import other as child\n",
+            (
+                "from fastapi import FastAPI\nfrom pkg.r import other as child\napp = FastAPI()\n"
+                "def a():\n    from pkg.r import orig as child\n    app.include_router(child)\n"
+                "def b():\n    from pkg.r import other as child\n"
+            ),
             [("/orig/x", "deferred")],
             ["deferred_router_mount"],
         ),
@@ -1312,7 +1332,8 @@ def test_an_include_sees_only_the_binding_live_when_it_runs(
 def test_an_include_is_marked_by_when_it_may_run(tmp_path: Path, statement: str, mount: str) -> None:
     """Code that may be skipped is conditional; code that runs later or never
     (a function or lambda body, a generator, an annotation) is deferred; an
-    include that may not run is listed and reported, never dropped."""
+    include that may not run is listed and reported, never dropped.
+    """
     routes, kinds = _include_site(tmp_path, _HEAD + statement)
     assert routes == [("/orig/x", mount)]
     expected = {"static": [], "conditional": ["conditional_router_mount"], "deferred": ["deferred_router_mount"]}
@@ -1325,7 +1346,8 @@ def test_an_include_is_marked_by_when_it_may_run(tmp_path: Path, statement: str,
 def test_a_registration_that_can_only_run_after_an_include_is_left_out_of_it(tmp_path: Path) -> None:
     """A function nothing calls at import registers on a router the app included
     at import: if it ever runs, FastAPI has already copied the router's routes,
-    so the route is not the app's. It is left out and reported, naming the include."""
+    so the route is not the app's. It is left out and reported, naming the include.
+    """
     model = build(
         tmp_path,
         {
@@ -1352,7 +1374,8 @@ def test_a_registration_whose_order_is_unknown_is_listed_as_deferred(tmp_path: P
     """A lambda may run at import before or after the include, and a function
     nothing calls registers on a router included in another function nothing
     calls: the analysis cannot order them, so the routes are listed as deferred
-    and reported."""
+    and reported.
+    """
     model = build(
         tmp_path,
         {
@@ -1404,7 +1427,8 @@ def test_a_recursive_factory_is_reported_not_followed(tmp_path: Path) -> None:
 
 def test_mutually_recursive_functions_run_once_per_call_chain(tmp_path: Path) -> None:
     """FastAPI registers /done once; following ping -> pong -> ping again would
-    register it once per round."""
+    register it once per round.
+    """
     model = build(
         tmp_path,
         {
@@ -1448,7 +1472,8 @@ def test_a_call_chain_past_the_depth_limit_is_reported(tmp_path: Path) -> None:
 
 def _fan_out(root: Path, calls: int, levels: int = 5) -> Path:
     """Functions f0..f{levels} where each calls the next ``calls`` times: the
-    call chains grow as ``calls ** levels``."""
+    call chains grow as ``calls ** levels``.
+    """
     body = "".join(f"def f{i}():\n" + "".join(f"    f{i + 1}()\n" for _ in range(calls)) for i in range(levels))
     write(
         root,
@@ -1492,7 +1517,8 @@ def test_fan_out_past_the_call_chain_budget_is_reported(tmp_path: Path) -> None:
 def test_the_work_of_running_functions_at_import_is_bounded(tmp_path: Path, make) -> None:
     """Each call chain runs its function's body again: without the recursion
     check and the call chain budget, doubling the calls per body multiplies the
-    work by 2 ** depth."""
+    work by 2 ** depth.
+    """
     import scaling_check
 
     def made(n: int) -> Path:
@@ -1508,7 +1534,8 @@ def test_the_work_of_running_functions_at_import_is_bounded(tmp_path: Path, make
 def test_the_work_per_route_registration_does_not_grow_with_the_routes(tmp_path: Path) -> None:
     """Each registration asks whether the functions on its call chain are used
     only through followed calls: that lookup is kept up to date as call chains
-    are added, not rebuilt over every call chain for each registration."""
+    are added, not rebuilt over every call chain for each registration.
+    """
     import scaling_check
 
     def made(routes: int) -> Path:
@@ -1545,7 +1572,8 @@ def test_calls_past_the_budget_are_one_limitation(tmp_path: Path) -> None:
 @pytest.mark.scaling
 def test_calls_past_the_budget_cost_no_more_than_the_ones_within_it(tmp_path: Path) -> None:
     """Three times the calls, most of them past the budget, take at most about
-    three times as long: a skipped call is not re-read or reported on its own."""
+    three times as long: a skipped call is not re-read or reported on its own.
+    """
     import scaling_check
 
     small, large = _many_calls(tmp_path / "small", 4000), _many_calls(tmp_path / "large", 12000)
@@ -1568,15 +1596,18 @@ def test_a_deferred_route_reached_by_several_chains_is_listed_once(tmp_path: Pat
 @pytest.mark.parametrize(
     "imports",
     [
-        "if os.environ.get('X'):\n    from . import b  # noqa\napp = FastAPI()\napp.include_router(router)\n"
-        "from . import b as b2  # noqa\n",
+        (
+            "if os.environ.get('X'):\n    from . import b  # noqa\napp = FastAPI()\napp.include_router(router)\n"
+            "from . import b as b2  # noqa\n"
+        ),
         "if os.environ.get('X'): from . import b  # noqa\napp = FastAPI()\napp.include_router(router)\n",
     ],
     ids=["imported-again-after-the-include", "one-line-if"],
 )
 def test_a_module_first_imported_under_a_branch_is_conditional(tmp_path: Path, imports: str) -> None:
     """Whether its routes exist when the include runs depends on the branch,
-    so they are conditional even if the module is imported again later."""
+    so they are conditional even if the module is imported again later.
+    """
     model = build(
         tmp_path,
         {
@@ -1592,7 +1623,8 @@ def test_a_module_first_imported_under_a_branch_is_conditional(tmp_path: Path, i
 
 def build_lazy(tmp_path: Path, files: dict[str, str], lazy: dict[str, set[int]], **kwargs):
     """``build`` with the imports on the given lines of each module marked lazy,
-    as Python 3.15 parses ``lazy import`` (PEP 810)."""
+    as Python 3.15 parses ``lazy import`` (PEP 810).
+    """
     write(tmp_path, {"pkg/__init__.py": "", **files})
     sources = PySources(tmp_path, "pkg", tmp_path).load()
     for name, lines in lazy.items():
@@ -1611,7 +1643,8 @@ _LAZY_ROUTER = "from fastapi import APIRouter\nrouter = APIRouter()\n@router.get
 @pytest.mark.parametrize("model", [COPY, LIVE], ids=["copy", "live"])
 def test_a_lazy_import_nothing_uses_at_import_is_deferred(tmp_path: Path, model) -> None:
     """The module, and what it imports first, runs at the first use of the name,
-    later or never: its routes are deferred, and the message names the import."""
+    later or never: its routes are deferred, and the message names the import.
+    """
     built = build_lazy(
         tmp_path,
         {
@@ -1636,7 +1669,8 @@ def test_a_lazy_import_nothing_uses_at_import_is_deferred(tmp_path: Path, model)
 
 def test_a_lazy_import_used_at_import_runs_its_module_there(tmp_path: Path) -> None:
     """Used before the include, its routes are copied; used after it, FastAPI before
-    0.137 never copies them, and a live include serves them."""
+    0.137 never copies them, and a live include serves them.
+    """
     files = {
         "pkg/a.py": _LAZY_ROUTER,
         "pkg/admin.py": "from fastapi import APIRouter\nrouter = APIRouter()\n@router.get('/panel')\ndef panel(): ...\n",
@@ -1713,7 +1747,8 @@ _USERS = "from fastapi import APIRouter\nrouter = APIRouter()\n@router.get('/use
 )
 def test_reading_a_lazy_binding_from_another_module_runs_its_import(tmp_path: Path, barrel: str, main: str) -> None:
     """A from-import of the name, a star import that binds it, or an attribute
-    read of it at import runs the lazy import there, through barrels of barrels."""
+    read of it at import runs the lazy import there, through barrels of barrels.
+    """
     model = build_lazy(
         tmp_path,
         {
@@ -1745,7 +1780,8 @@ def test_lazy_modules_follow_the_python_the_backend_declares(tmp_path: Path, ver
 
 def test_a_lazy_read_inside_a_statement_runs_after_what_the_statement_did_before_it(tmp_path: Path) -> None:
     """FastAPI before 0.137 copies at the include, so a module the with-body runs
-    after it adds nothing to that include."""
+    after it adds nothing to that include.
+    """
     model = build_lazy(
         tmp_path,
         {
@@ -1785,7 +1821,8 @@ def test_an_eager_import_inside_a_statement_after_an_include_is_not_copied(tmp_p
 )
 def test_an_import_inside_a_loop_body_runs_before_the_loop(tmp_path: Path, loop: str) -> None:
     """The next pass runs the code before the import again, after the import:
-    FastAPI before 0.137 copies the module's routes on that pass."""
+    FastAPI before 0.137 copies the module's routes on that pass.
+    """
     indent = "        " if loop.startswith("with") else "    "
     model = build(
         tmp_path,
@@ -1820,7 +1857,8 @@ def test_an_import_in_a_loop_else_runs_after_the_loop_body(tmp_path: Path) -> No
 
 def test_a_lazy_read_in_a_def_header_runs_before_its_decorator_registers(tmp_path: Path) -> None:
     """Defaults and decorator expressions are evaluated before the decorator is
-    applied, so the lazily imported module registers first."""
+    applied, so the lazily imported module registers first.
+    """
     model = build_lazy(
         tmp_path,
         {
@@ -1869,7 +1907,8 @@ _CLASS_BODY_ADMIN = "from .api import api\n@api.get('/admin/me')\ndef me(): ...\
 )
 def test_a_lazy_read_in_a_class_body_runs_at_the_statement_holding_it(tmp_path: Path, body: str, served: bool) -> None:
     """A class body runs in order, after the class's bases; a loop in it runs its
-    body again, so a read there runs before the loop."""
+    body again, so a read there runs before the loop.
+    """
     model = build_lazy(
         tmp_path,
         {
@@ -2040,7 +2079,8 @@ def test_a_star_import_of_a_package_without_an_analyzed_init_imports_nothing(
 ) -> None:
     """A namespace package has no ``__init__.py`` and so no ``__all__``: Python imports none of
     its submodules for ``*``, so ``pkg.ns.users`` stays unreached. A package whose ``__init__.py``
-    does not parse is not an analyzed module either, and is read the same way."""
+    does not parse is not an analyzed module either, and is read the same way.
+    """
     model = build(
         tmp_path,
         {
@@ -2067,7 +2107,8 @@ def test_a_name_such_a_star_import_may_bind_is_unresolved_not_missing(
     tmp_path: Path, init: dict[str, str], diagnostics: list[tuple[str, str, str]]
 ) -> None:
     """``users`` is bound by the star import only because ``import pkg.ns.users`` set it as an
-    attribute of ``pkg.ns``; the analysis does not track that, so the include is reported."""
+    attribute of ``pkg.ns``; the analysis does not track that, so the include is reported.
+    """
     model = build(
         tmp_path,
         {
@@ -2093,7 +2134,8 @@ def test_an_app_passed_to_an_outside_library_is_one_limitation(tmp_path: Path) -
     """The Echo shape: under a setting, the app is handed to a package function
     that hands it to an outside library's object. That call is the one place
     routes may come from that the analysis cannot see, so it is reported once,
-    at the call in the app module."""
+    at the call in the app module.
+    """
     model = build(
         tmp_path,
         {
@@ -2146,7 +2188,8 @@ def test_an_app_passed_to_an_outside_library_is_one_limitation(tmp_path: Path) -
 def test_every_way_to_reach_a_function_keeps_its_route_deferred(tmp_path: Path, reaches_it: str, reason: str) -> None:
     """A string naming the function, its module object used as a value, or a
     dynamic lookup (also through an import alias or an attribute call) may run
-    it at import before the include, so its route is never left out."""
+    it at import before the include, so its route is never left out.
+    """
     model = build(
         tmp_path,
         {
@@ -2169,7 +2212,8 @@ def test_every_way_to_reach_a_function_keeps_its_route_deferred(tmp_path: Path, 
 
 def test_a_module_read_only_through_constant_attributes_does_not_hide_its_functions(tmp_path: Path) -> None:
     """``hooks.child`` and ``import_module("pkg.hooks").child`` read one name
-    each, so ``later`` still provably runs only after the include."""
+    each, so ``later`` still provably runs only after the include.
+    """
     model = build(
         tmp_path,
         {
@@ -2215,7 +2259,8 @@ def test_a_module_read_only_through_constant_attributes_does_not_hide_its_functi
 def test_an_entry_point_lookup_keeps_a_route_deferred(tmp_path: Path, lookup: str, reason: str) -> None:
     """Entry points name their target (``late = pkg.hooks:later``) in package
     metadata, outside the source, so loading them may run any function at
-    import: the route stays listed, and the reason names the lookup."""
+    import: the route stays listed, and the reason names the lookup.
+    """
     model = build(
         tmp_path,
         {
@@ -2238,7 +2283,8 @@ def test_an_entry_point_lookup_keeps_a_route_deferred(tmp_path: Path, lookup: st
 
 def test_a_call_in_an_evaluated_string_annotation_is_a_use(tmp_path: Path) -> None:
     """``def g(x: "later()")`` runs ``later()`` when the annotation is evaluated
-    (typing.get_type_hints, FastAPI reading a signature), so the route stays listed."""
+    (typing.get_type_hints, FastAPI reading a signature), so the route stays listed.
+    """
     model = build(
         tmp_path,
         {
@@ -2261,7 +2307,8 @@ def test_a_call_in_an_evaluated_string_annotation_is_a_use(tmp_path: Path) -> No
 
 def test_methods_none_is_fastapis_default_get(tmp_path: Path) -> None:
     """``methods=None``, written out, through a name or from ``**`` arguments,
-    is FastAPI's default: GET, not ANY, and nothing is reported."""
+    is FastAPI's default: GET, not ANY, and nothing is reported.
+    """
     model = build(
         tmp_path,
         {
@@ -2364,13 +2411,15 @@ def test_a_route_added_after_the_include_is_served_only_by_the_live_model(tmp_pa
         ("GET", "/v1/items/early", "early", ["verify_key"]),
         ("GET", "/v1/items/late", "late", ["verify_key"]),
     ]
-    assert live.limitations == () and live.include_model is LIVE
+    assert live.limitations == ()
+    assert live.include_model is LIVE
 
 
 def test_an_unknown_fastapi_version_lists_a_late_route_as_deferred_naming_the_lock(tmp_path: Path) -> None:
     """With no ``backend/uv.lock`` to read, the late route is neither dropped
     (the copy model) nor served (the live model): it is listed as deferred,
-    and the limitation says why the version is unknown."""
+    and the limitation says why the version is unknown.
+    """
     model = build(tmp_path, LATE, include_model=None, lock="backend/uv.lock")
     assert model.include_model.kind == "unknown"
     assert [(r.path, r.mount) for r in model.routes] == [("/v1/items/early", "static"), ("/v1/items/late", "deferred")]
@@ -2414,7 +2463,8 @@ NEVER_CALLED = {
 def test_a_registration_that_may_never_run_stays_deferred(tmp_path: Path) -> None:
     """``register()`` is never called at import but an importer may call it:
     the copy model drops the route (the include ran first) and says so; the
-    live model would serve it if it ever ran, so it is listed as deferred."""
+    live model would serve it if it ever ran, so it is listed as deferred.
+    """
     copy = build(tmp_path / "copy", NEVER_CALLED, include_model=COPY)
     assert copy.routes == ()
     assert [k for k, _, _ in limits(copy)] == ["deferred_route_registration"]
@@ -2504,7 +2554,8 @@ def test_mutually_recursive_escapes_are_reported_at_every_call_site(tmp_path: Pa
 
 def test_a_change_past_the_escape_depth_is_a_change_whichever_site_comes_first(tmp_path: Path) -> None:
     """`a1` reaches `k` past the depth limit and `h` within it; the first
-    answer must not decide the second site's."""
+    answer must not decide the second site's.
+    """
     body = """
         from fastapi import FastAPI
         def k(app):
@@ -2968,7 +3019,8 @@ def test_a_star_import_of_a_package_may_bind_a_submodule(
     tmp_path: Path, ns_init: str, expected: list[str] | None
 ) -> None:
     """Without ``__all__``, ``from pkg.ns import *`` binds every public attribute of the package,
-    which includes ``pkg.ns.deps`` once anything has imported it."""
+    which includes ``pkg.ns.deps`` once anything has imported it.
+    """
     model = build(
         tmp_path,
         {
@@ -3065,7 +3117,8 @@ def test_a_star_import_of_a_module_that_deletes_the_name_may_not_rebind_it(tmp_p
 
 def test_a_star_import_of_a_module_that_imports_the_name_back_keeps_it(tmp_path: Path) -> None:
     """The circular-views layout: ``views`` reads ``app`` from ``main`` while ``main`` runs its
-    star import, so the name ``views`` exports is ``main``'s own, as bound before the star."""
+    star import, so the name ``views`` exports is ``main``'s own, as bound before the star.
+    """
     model = build(
         tmp_path,
         {
@@ -3101,7 +3154,8 @@ def test_a_relative_star_import_rebinds_too(tmp_path: Path) -> None:
 @pytest.mark.parametrize("event", ["route", "include"])
 def test_an_event_on_a_router_that_may_be_one_of_several_is_reported(tmp_path: Path, event: str) -> None:
     """``router`` may be the star import's or its own; the app includes the one ``mine`` holds,
-    so what is registered on ``router`` may or may not be served there."""
+    so what is registered on ``router`` may or may not be served there.
+    """
     use = "@router.get('/r')\ndef r(): ...\n" if event == "route" else "router.include_router(extra)\n"
     model = build(
         tmp_path,
@@ -3121,7 +3175,8 @@ def test_an_event_on_a_router_that_may_be_one_of_several_is_reported(tmp_path: P
 
 def test_a_module_that_read_the_name_part_way_through_may_star_export_a_later_value(tmp_path: Path) -> None:
     """``views`` ran while ``main`` had bound ``router`` once of twice: the star import may
-    put back either value, so the include is not certain."""
+    put back either value, so the include is not certain.
+    """
     files = {
         **_star_main("", ""),
         "pkg/ns/__init__.py": "from pkg.ns.users import router\n",

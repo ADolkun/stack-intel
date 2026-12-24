@@ -63,8 +63,10 @@ DIAGNOSTIC_KINDS: Mapping[str, tuple[Category, str]] = {
     ),
     "routes_capture_absent": (
         "resolver",
-        'with [backend] source = "capture", the full docs check found no captured route table in the commit (the '
-        "capture file is missing, has no table, or git does not track it), so no route mention was checked",
+        (
+            'with [backend] source = "capture", the full docs check found no captured route table in the commit (the '
+            "capture file is missing, has no table, or git does not track it), so no route mention was checked"
+        ),
     ),
 }
 
@@ -265,7 +267,8 @@ ROUTE_GAPS_KEEPING_ROUTES: frozenset[str] = frozenset({"mount_shadows_route"})
 
 def may_hide_routes(gap: Mapping[str, Any]) -> bool:
     """Whether a route gap (a limitation or diagnostic row) can hide a route from the analysis. A
-    StaticFiles mount serves files and adds no route."""
+    StaticFiles mount serves files and adds no route.
+    """
     kind = gap.get("kind")
     return (
         kind in BACKEND_ROUTE_GAP_KINDS
@@ -569,8 +572,10 @@ def limitations_banner(limitations: Sequence[ProblemLike], *, total: int | None 
         f"{len(limitations)} of {total}" if total is not None and total > len(limitations) else str(len(limitations))
     )
     lines = [
-        f"ⓘ {count} analysis limitation(s) — informational, results stay "
-        f"usable but may look more confident than they are:"
+        (
+            f"ⓘ {count} analysis limitation(s) — informational, results stay "
+            f"usable but may look more confident than they are:"
+        )
     ]
     for lim in limitations:
         lines.append(
@@ -608,7 +613,8 @@ def _parse_min_python(text: str) -> tuple[int, int] | None:
 
 def declared_python_version(version_file: Path | None, root: Path | None = None) -> tuple[int, int] | None:
     """The ``(major, minor)`` a ``.python-version`` file names; None when there is
-    no file, or it cannot be read or parsed. ``root`` as in ``read_min_python``."""
+    no file, or it cannot be read or parsed. ``root`` as in ``read_min_python``.
+    """
     if version_file is None:
         return None
     try:
@@ -654,7 +660,8 @@ def runtime_is_compatible(minimum: tuple[int, int], version_info: tuple[int, ...
 
 def runtime_refusal(repo_root: Path, python_version_file: str | None) -> str | None:
     """The message for refusing to analyze when this interpreter is older than the repo's
-    minimum Python (``python_version_file``, repo-relative), else None."""
+    minimum Python (``python_version_file``, repo-relative), else None.
+    """
     minimum = min_python_version(repo_root / python_version_file if python_version_file else None, repo_root)
     if runtime_is_compatible(minimum):
         return None

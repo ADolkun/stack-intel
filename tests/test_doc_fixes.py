@@ -1,6 +1,7 @@
 """``doc_fixes``: the one change that makes each failing reference pass, over the
 fixture repository of ``test_doc_refs`` with a fake git reader, and over a real
-git repository for the renames."""
+git repository for the renames.
+"""
 
 from __future__ import annotations
 
@@ -257,8 +258,10 @@ def test_a_broken_anchor_names_the_closest_heading_or_the_headings(tmp_path: Pat
         ),
         (
             "POST /appointments/checkout",
-            "only /appointments/{appointment_id} fits, by filling {appointment_id} with a word; "
-            "write a value or the template",
+            (
+                "only /appointments/{appointment_id} fits, by filling {appointment_id} with a word; "
+                "write a value or the template"
+            ),
         ),
         (
             "GET /legacy/thing",
@@ -593,7 +596,8 @@ def test_a_partial_clone_without_its_remote_gives_the_fix_without_git_and_never_
         "remove the mention, or ignore it with a reason in [[docs.ignore]]",
     ]
     assert statuses(full) == statuses(partial)
-    assert trace.read_text() and not re.search(r"\bfetch\b", trace.read_text())
+    assert trace.read_text()
+    assert not re.search(r"\bfetch\b", trace.read_text())
 
 
 def test_the_history_cache_lives_outside_the_repository(

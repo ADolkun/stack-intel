@@ -480,9 +480,11 @@ def test_query_suffix_from_a_helper_is_stripped_not_a_hole(calls: Scan) -> None:
 def test_evaluator_cycles_become_holes_and_variants_are_capped(calls: Scan) -> None:
     assert _paths(calls, "`/loop/${LOOP_A}`") == ["/loop/{param:LOOP_A}"]
     many = _paths(calls, "`/v${a ?")
-    assert len(many) == route_map.MAX_URL_VARIANTS and many[0] == "/v11111"
+    assert len(many) == route_map.MAX_URL_VARIANTS
+    assert many[0] == "/v11111"
     lims = [p for p in calls.kinds("url_variants_truncated") if p.line == _calls_line("`/v${a ?")]
-    assert len(lims) == 1 and not lims[0].is_diagnostic
+    assert len(lims) == 1
+    assert not lims[0].is_diagnostic
 
 
 def test_calls_through_helpers_conditionals_generics_optional_chaining_and_aliases(calls: Scan) -> None:
@@ -510,7 +512,8 @@ def test_unreadable_client_uses_are_diagnostics(calls: Scan) -> None:
         (_calls_line("export const handlers"), True)
     ]
     wrapper = [p for p in calls.kinds("unresolved_frontend_path") if p.line == _calls_line("objectWrapper = {")]
-    assert len(wrapper) == 1 and "apiJson<T>(p)" in wrapper[0].message
+    assert len(wrapper) == 1
+    assert "apiJson<T>(p)" in wrapper[0].message
     assert all(p.file == "frontend/lib/api.ts" for p in unparsed + wrapper)
 
 
@@ -523,7 +526,8 @@ def test_two_calls_on_one_line_are_both_read(calls: Scan) -> None:
 
 def test_client_names_in_strings_templates_and_regexes_are_not_calls(calls: Scan) -> None:
     raws = " ".join(c["raw"] for c in calls.calls)
-    assert "/fake" not in raws and "FAKE_PATH" not in raws
+    assert "/fake" not in raws
+    assert "FAKE_PATH" not in raws
     assert not [p for p in calls.problems if "fake" in p.message.lower()]
 
 
@@ -793,7 +797,8 @@ def test_non_literal_prop_site_is_a_limitation_and_keeps_the_hole(frontend: Scan
     ]
     lims = frontend.kinds("unresolved_prop_value")
     assert [(lim.file, lim.line) for lim in lims] == [("frontend/app/x/hooks.tsx", _hooks_line("DYNAMIC });"))]
-    assert "exportPath" in lims[0].message and "useTab" in lims[0].message
+    assert "exportPath" in lims[0].message
+    assert "useTab" in lims[0].message
 
 
 def test_prop_flow_ignores_nested_keys_strings_jsx_text_and_test_sites(frontend: Scan) -> None:
@@ -1114,7 +1119,8 @@ def test_prop_flow_follows_const_aliases_and_memo_and_flags_untraceable_sites(re
     # `observe(...)` is not a known wrapper: its site's value stays unknown and is
     # named, and the URL that is only that value is a diagnostic.
     [lim] = [p for p in resolution.kinds("unresolved_prop_value") if p.file == "frontend/app/page2.tsx"]
-    assert "Observed" in lim.message and "ExportBtn2" in lim.message
+    assert "Observed" in lim.message
+    assert "ExportBtn2" in lim.message
     [lost] = [p for p in resolution.kinds("unresolved_frontend_path") if p.file == "frontend/components/Btn2.tsx"]
     assert "(url_not_static)" in lost.message
 
@@ -1180,7 +1186,8 @@ WRAPPED_DEFAULTS = {
 def test_prop_flow_reaches_sites_of_a_wrapped_default_export(scan_tree, rel: str, line: int, paths: list[str]) -> None:
     """`export default memo(X)`, `React.memo(X)`, `forwardRef(function X ...)`,
     nested wrappers and an anonymous inline component all reach their default
-    imports and `lazy()` loads; nothing is dropped or left unexplained."""
+    imports and `lazy()` loads; nothing is dropped or left unexplained.
+    """
     scan = scan_tree(base_tree(**WRAPPED_DEFAULTS))
     assert sorted(scan.paths(rel, line)) == paths
     assert scan.problems == []
@@ -1249,7 +1256,8 @@ DEEP_FILES = {
 def test_deeply_nested_files_are_parsed_and_analyzed_like_any_other(scan_tree) -> None:
     """These shapes overflowed the TypeScript 6 parser (a RangeError, reported
     as parse_failed); the native parser handles them, and so does the analysis
-    (a 20,000-term `+` chain, 3,000 nested arrays, 2,000 nested JSX elements)."""
+    (a 20,000-term `+` chain, 3,000 nested arrays, 2,000 nested JSX elements).
+    """
     scan = scan_tree(base_tree(EXPORTED_CLIENTS, **DEEP_FILES))
     assert scan.paths("app/ok.ts", 2) == ["/ok"]
     assert not scan.kinds("parse_failed")
@@ -1364,7 +1372,8 @@ def test_build_routes_summary_separates_routes_calls_and_rows() -> None:
     s = result["summary"]
     assert (s["match_rows"], s["matched_routes"], s["matched_calls"], s["backend_only"]) == (2, 1, 2, 1)
     assert (s["frontend_calls"], s["frontend_only"], s["coverage_pct"]) == (2, 0, 50.0)
-    assert result["complete"] is True and result["schema_version"] == 3
+    assert result["complete"] is True
+    assert result["schema_version"] == 3
     assert [r["path"] for r in result["backend_only"]] == ["/b"]
     assert result["matches"][0]["backend"] == {
         "method": "GET",
@@ -1931,7 +1940,8 @@ def test_a_request_through_an_instance_is_a_row_or_is_said(member_uses: Scan, li
 def test_patching_an_instance_by_a_key_is_quiet(scan_tree, line: str) -> None:
     tree = {"tsconfig.json": TSCONFIG, "app/setup.ts": f'import axios from "axios";\n{line}\n'}
     scan = scan_tree(tree, PACKAGES)
-    assert scan.calls == [] and scan.problems == []
+    assert scan.calls == []
+    assert scan.problems == []
 
 
 # The built-in `fetch` reached other than as `fetch(…)`, outside any client: the rows of a tree whose two `lib` files
@@ -2331,8 +2341,10 @@ INJECTED_FETCH_CLIENTS = {
     ),
     "call-through-call": (
         ClientSpec(kind="call", module="frontend/lib/api.ts", export="api", url_arg=0),
-        "declare const o: { fetch?: typeof fetch };\n"
-        "export function api(path: string) { const send = o.fetch ?? fetch; return send.call(globalThis, `${base}${path}`); }",
+        (
+            "declare const o: { fetch?: typeof fetch };\n"
+            "export function api(path: string) { const send = o.fetch ?? fetch; return send.call(globalThis, `${base}${path}`); }"
+        ),
         'import { api } from "../lib/api";\napi("/a");',
     ),
     "method-direct": (
@@ -2412,7 +2424,8 @@ def test_a_long_chain_of_helpers_that_pass_input_on_is_read(scan_tree, monkeypat
     helpers = "".join(f"function h{n}(u: any): any {{ return u.ok ? h{n + 1}(u) : h{n + 1}(u); }}\n" for n in range(40))
     patch = f"{_ORIG}{helpers}function h40(u: any) {{ return u; }}\nwindow.fetch = (input: any) => orig(h0(input));\n"
     scan = scan_tree({"tsconfig.json": TSCONFIG, "app/patch.ts": patch}, replace(FRONTEND, clients=(FETCH_SPEC,)))
-    assert scan.calls == [] and scan.problems == []
+    assert scan.calls == []
+    assert scan.problems == []
 
 
 # The other branch is another service's URL: nothing is left to say, so neither is the method.
@@ -2420,7 +2433,8 @@ def test_a_replacement_with_nothing_to_say_says_no_method(scan_tree) -> None:
     line = 'declare const n: any; window.fetch = (i: string) => orig(i.startsWith("/api") ? `https://x.io${i}` : i, n);'
     tree = {"tsconfig.json": TSCONFIG, "app/patch.ts": f"{_ORIG}{line}\nexport {{}};\n"}
     scan = scan_tree(tree, replace(FRONTEND, clients=(FETCH_SPEC,)))
-    assert scan.calls == [] and scan.problems == []
+    assert scan.calls == []
+    assert scan.problems == []
 
 
 # A function assigned to the global `fetch`, and what it passes its own arguments to: nothing, since those URLs are
@@ -2593,7 +2607,8 @@ def test_what_a_fetch_replacement_requests_itself_is_a_call(patched_fetch: Scan)
     }
     assert [p.message for p in patched_fetch.problems if p.file == "frontend/app/side.ts"] == []
     said = [p.message for p in patched_fetch.problems if p.is_diagnostic and p.file == "frontend/app/shared.ts"]
-    assert len(said) == 1 and "(url_not_static): orig(to)" in said[0]
+    assert len(said) == 1
+    assert "(url_not_static): orig(to)" in said[0]
     assert [c["urls"] != [] for c in patched_fetch.calls if c["file"] == "frontend/app/rewrites.ts"] == [True]
 
 
@@ -2789,8 +2804,10 @@ BASE_PATH_ASKED = {
         "/v1",
     ),
     "through a helper": (
-        "const send = (url, options) => fetch(url, options);\n"
-        "export function api(url, init) {\n  const path = `/v1${url}`;\n  return send(path, init);\n}",
+        (
+            "const send = (url, options) => fetch(url, options);\n"
+            "export function api(url, init) {\n  const path = `/v1${url}`;\n  return send(path, init);\n}"
+        ),
         "/v1",
     ),
     "the URL as it is": ("export const api = (url) => fetch(url);", None),
@@ -2808,8 +2825,10 @@ BASE_PATH_ASKED = {
         None,
     ),
     "a retry of itself": (
-        "export function api(url, retry = true) {\n"
-        '  return fetch("/v1" + url).then((r) => (r.status === 401 && retry ? api(url, false) : r));\n}',
+        (
+            "export function api(url, retry = true) {\n"
+            '  return fetch("/v1" + url).then((r) => (r.status === 401 && retry ? api(url, false) : r));\n}'
+        ),
         "/v1",
     ),
     "a made client": (
@@ -2913,8 +2932,10 @@ PATHS_UNDER = {
         {"base": "/api", "api": "/api/admin"},
     ),
     "three layers": (
-        'export const base = (u) => fetch("/api" + u);\nexport const mid = (u) => base("/v1" + u);\n'
-        'export const api = (u) => mid("/admin" + u);',
+        (
+            'export const base = (u) => fetch("/api" + u);\nexport const mid = (u) => base("/v1" + u);\n'
+            'export const api = (u) => mid("/admin" + u);'
+        ),
         ("base", "mid", "api"),
         {"base": "/api", "mid": "/api/v1", "api": "/api/v1/admin"},
     ),
@@ -3003,8 +3024,10 @@ PATHS_UNDER = {
         {"api": "/api/admin"},
     ),
     "a client under it that chooses its path": (
-        'export const base = (u) => fetch(globalThis.MOCK ? "/mock" + u : u);\n'
-        'export const api = (u) => base("/admin" + u);',
+        (
+            'export const base = (u) => fetch(globalThis.MOCK ? "/mock" + u : u);\n'
+            'export const api = (u) => base("/admin" + u);'
+        ),
         ("base", "api"),
         {"api": "differ"},
     ),
@@ -3019,14 +3042,18 @@ PATHS_UNDER = {
         {"api": "differ"},
     ),
     "two clients under it that add different paths": (
-        'export const admin = (u) => fetch("/admin" + u);\nexport const plain = (u) => fetch("/api" + u);\n'
-        "export const api = (u) => (globalThis.ADMIN ? admin(u) : plain(u));",
+        (
+            'export const admin = (u) => fetch("/admin" + u);\nexport const plain = (u) => fetch("/api" + u);\n'
+            "export const api = (u) => (globalThis.ADMIN ? admin(u) : plain(u));"
+        ),
         ("admin", "plain", "api"),
         {"admin": "/admin", "plain": "/api", "api": "differ"},
     ),
     "a path before different paths": (
-        'const send = (u) => (globalThis.ADMIN ? fetch("/admin" + u) : fetch("/api" + u));\n'
-        'export const api = (u) => send("/v1" + u);',
+        (
+            'const send = (u) => (globalThis.ADMIN ? fetch("/admin" + u) : fetch("/api" + u));\n'
+            'export const api = (u) => send("/v1" + u);'
+        ),
         ("api",),
         {"api": "differ"},
     ),
@@ -3042,8 +3069,10 @@ PATHS_UNDER = {
         {"api": "?"},
     ),
     "helpers that call each other": (
-        'const a = (u, n) => (n ? b(u, n - 1) : fetch("/v1" + u));\nconst b = (u, n) => a(u, n);\n'
-        "export const api = (u) => b(u, 1);",
+        (
+            'const a = (u, n) => (n ? b(u, n - 1) : fetch("/v1" + u));\nconst b = (u, n) => a(u, n);\n'
+            "export const api = (u) => b(u, 1);"
+        ),
         ("api",),
         {"api": "/v1"},
     ),
@@ -3066,7 +3095,8 @@ NONE_FITS = 'give each path a client of its own, or set `base_path = ""` to have
 
 def _asked(problems) -> dict[str, str]:
     """The ``base_path`` each client is asked for, "?" where the message names no value, "differ" where it says that
-    no one value fits."""
+    no one value fits.
+    """
     found = {}
     for problem in problems:
         if "(base_path_missing)" not in problem.message:
@@ -3370,7 +3400,8 @@ def test_missing_client_module_keeps_the_other_clients_and_the_backend(scan_tree
     assert [(p.file, p.is_diagnostic) for p in missing] == [("frontend/lib/api.ts", True)]
     assert "frontend/lib/api.ts" in missing[0].message
     result = route_map.build_routes(model(live("GET", "/a/export", 0), live("GET", "/b", 1)), scan.result)
-    assert result["complete"] is False and result["summary"]["coverage_pct"] is None
+    assert result["complete"] is False
+    assert result["summary"]["coverage_pct"] is None
     assert [m["backend"]["path"] for m in result["matches"]] == ["/a/export"]
     assert [r["path"] for r in result["backend_routes"]] == ["/a/export", "/b"]
 
@@ -3379,7 +3410,8 @@ def test_missing_frontend_root_returns_the_backend_as_partial(tmp_path: Path, ty
     scan = route_map.scan_frontend(tmp_path, FRONTEND, typescript_toolchain)
     assert isinstance(scan, route_map.FrontendUnavailable)
     result = route_map.build_routes(model(live("GET", "/a", 0)), scan)
-    assert result["complete"] is False and result["frontend_calls"] == []
+    assert result["complete"] is False
+    assert result["frontend_calls"] == []
     assert [r["path"] for r in result["backend_only"]] == ["/a"]
     diag = result["diagnostics"][0]
     assert (diag["kind"], diag["file"], diag["missing"]) == ("frontend_unavailable", "frontend", "frontend")
@@ -3402,7 +3434,8 @@ def test_a_frontend_without_clients_is_not_scanned_and_claims_no_orphan(tmp_path
     assert (scan.code, scan.missing, scan.fix) == (ts_bridge.NO_CLIENTS, None, CLIENTS_FIX)
     assert "[[frontend.clients]]" in scan.message
     result = route_map.build_routes(model(live("GET", "/a", 0)), scan)
-    assert result["complete"] is False and result["summary"]["coverage_pct"] is None
+    assert result["complete"] is False
+    assert result["summary"]["coverage_pct"] is None
     assert [d["problem"] for d in result["diagnostics"]] == [ts_bridge.NO_CLIENTS]
 
 
@@ -3428,11 +3461,14 @@ def test_cli_dump_without_clients_lists_the_routes_and_no_orphan(
     out = capsys.readouterr().out
     assert "Backend routes (1)\n  GET     /items  list_items()  [backend/service_backend/main.py:7]\n" in out
     assert f"  Frontend:        not analyzed: {NO_CLIENTS}. Fix: {CLIENTS_FIX}\n" in out
-    assert "Backend only" not in out and "Frontend only" not in out and "Matched" not in out
+    assert "Backend only" not in out
+    assert "Frontend only" not in out
+    assert "Matched" not in out
     assert _dump_routes("--json", "--repo-root", repo) == 2
     data = json.loads(capsys.readouterr().out)
     assert (data["backend_only"], data["frontend_only"], data["backend_only_string_referenced"]) == (None, None, None)
-    assert data["summary"]["backend_only"] is None and data["summary"]["backend_routes"] == 1
+    assert data["summary"]["backend_only"] is None
+    assert data["summary"]["backend_routes"] == 1
     assert [r["path"] for r in data["backend_routes"]] == ["/items"]
 
 
@@ -3449,9 +3485,8 @@ def test_unavailable_toolchain_names_the_missing_piece_and_the_fix(tmp_path: Pat
     scan = route_map.scan_frontend(tmp_path, FRONTEND, toolchain)
     assert isinstance(scan, route_map.FrontendUnavailable)
     diag = scan.diagnostic()
-    assert (
-        diag.kind == "frontend_unavailable" and diag.file == "tools/stack-intel/ts/node_modules/typescript/package.json"
-    )
+    assert diag.kind == "frontend_unavailable"
+    assert diag.file == "tools/stack-intel/ts/node_modules/typescript/package.json"
     assert diag.message == "tools/stack-intel/ts/node_modules/typescript/package.json not found"
     assert scan.code == "typescript_not_found"
     row = diag.as_diagnostic()
@@ -3472,7 +3507,8 @@ def test_helper_failure_is_frontend_unavailable_not_a_crash(tmp_path: Path, type
     assert isinstance(scan, route_map.FrontendUnavailable)
     # The helper lives outside this fixture repo, so it is named by absolute path.
     assert scan.message.startswith(f"{ts_bridge.HELPER.as_posix()}: ")
-    assert "step 'exit'" in scan.message and "boom" in scan.message
+    assert "step 'exit'" in scan.message
+    assert "boom" in scan.message
     assert (scan.code, scan.missing, scan.fix) == ("helper_failed", None, ts_bridge.HELPER_FIX)
 
 
@@ -3486,13 +3522,15 @@ def test_routes_protocol_rejects_a_malformed_request(typescript_toolchain) -> No
     }
     with pytest.raises(ts_bridge.HelperError) as err:
         ts_bridge.run_helper(typescript_toolchain, "routes", request, timeout_s=60)
-    assert err.value.step == "protocol" and "clients[0].export" in err.value.detail
+    assert err.value.step == "protocol"
+    assert "clients[0].export" in err.value.detail
 
 
 def test_helper_reports_unreadable_paths_with_the_real_reason(tmp_path: Path, typescript_toolchain) -> None:
     """A path the compiler's JSON requests cannot carry (a lone surrogate) and a
     directory named like a source file are each one read failure; the rest of
-    the frontend is still scanned."""
+    the frontend is still scanned.
+    """
     write_tree(tmp_path, base_tree())
     problems: list[Problem] = []
     files = iter_source_files(tmp_path / "frontend", TS_SUFFIXES, tmp_path, problems)
@@ -3519,20 +3557,23 @@ def test_helper_read_failures_and_syntax_errors_are_named_diagnostics(tmp_path: 
     assert "frontend/app/ghost.ts: could not read file" in read.message
     syntax = by_kind["typescript_syntax_error"]
     assert (syntax.file, syntax.step) == ("frontend/lib/api.ts", "parse file")
-    assert syntax.message.startswith("TypeScript reported") and "frontend/lib/api.ts" in syntax.message
+    assert syntax.message.startswith("TypeScript reported")
+    assert "frontend/lib/api.ts" in syntax.message
     assert "recovered tree" in syntax.message
 
 
 def test_a_per_file_extraction_failure_is_analysis_failed_and_keeps_the_other_files(tmp_path: Path) -> None:
     """The helper catches an exception while reading one file's calls and reports
-    it under step "extract calls"; that file's calls are lost, the rest stand."""
+    it under step "extract calls"; that file's calls are lost, the rest stand.
+    """
     page = 'import { apiJson } from "../lib/api";\nexport const a = () => apiJson("/a");\n'
     write_tree(tmp_path, base_tree(**{"app/page.ts": page}))
     files = iter_source_files(tmp_path / "frontend", TS_SUFFIXES, tmp_path, [])
     broken = str(tmp_path / "frontend" / "app" / "page.ts")
 
     def helper(_toolchain, mode, request, *, timeout_s):
-        assert mode == "routes" and request["files"]
+        assert mode == "routes"
+        assert request["files"]
         return {
             "protocol": 1,
             "mode": "routes",
@@ -3565,7 +3606,8 @@ def test_a_per_file_extraction_failure_is_analysis_failed_and_keeps_the_other_fi
     )
     assert problem.message == "frontend/app/page.ts: could not extract calls (RangeError: x)"
     result = route_map.build_routes(model(live("GET", "/a", 0)), scan)
-    assert result["complete"] is False and result["summary"]["coverage_pct"] is None
+    assert result["complete"] is False
+    assert result["summary"]["coverage_pct"] is None
 
 
 # Every declaration and pattern that binds a name, or leaves one out: an array pattern's hole is a binding element
@@ -3766,13 +3808,17 @@ ASKED_IN_A_CIRCLE = {
         "GET",
     ),
     "a signal filled": (
-        "if (!c.signal) c.signal = AbortSignal.timeout(5);\n  if (c.signal) c.signal = c.signal;\n"
-        '  if (c.signal) c.method = "POST";',
+        (
+            "if (!c.signal) c.signal = AbortSignal.timeout(5);\n  if (c.signal) c.signal = c.signal;\n"
+            '  if (c.signal) c.method = "POST";'
+        ),
         "UNKNOWN",
     ),
     "headers filled": (
-        "if (!c.headers) c.headers = {};\n  if (c.headers) c.headers = { ...c.headers };\n"
-        '  if (c.headers) c.method = "POST";',
+        (
+            "if (!c.headers) c.headers = {};\n  if (c.headers) c.headers = { ...c.headers };\n"
+            '  if (c.headers) c.method = "POST";'
+        ),
         "UNKNOWN",
     ),
     "constants that read each other": (
@@ -3980,8 +4026,10 @@ PATTERN_ASSIGNED = {
         _CHANGED,
     ),
     "then-forced-by-a-test": (
-        "let method; ({ method } = o); method ||= 'GET'; if (method === 'POST') method = 'PATCH'; "
-        "return fetch(url, { method });",
+        (
+            "let method; ({ method } = o); method ||= 'GET'; if (method === 'POST') method = 'PATCH'; "
+            "return fetch(url, { method });"
+        ),
         _CHANGED,
     ),
     "assigned-before-the-pattern": (
@@ -4163,8 +4211,10 @@ CALL_WRAPPERS = {
     "build-init-helper-spread": (_BUILD_INIT, "return fetch(url, { ...buildInit(init), credentials: 'include' });"),
     "defaults-merged": (
         "const DEFAULTS = { headers: { a: 'b' } };\n",
-        "const config = { ...DEFAULTS, ...init, headers: { ...DEFAULTS.headers, ...init.headers } }; "
-        "return fetch(url, config);",
+        (
+            "const config = { ...DEFAULTS, ...init, headers: { ...DEFAULTS.headers, ...init.headers } }; "
+            "return fetch(url, config);"
+        ),
     ),
     "defaults-merged-then-spread": (
         "const config = { method: 'GET', ...init }; return fetch(url, { ...config, credentials: 'include' });"
@@ -4233,19 +4283,25 @@ CALL_WRAPPERS = {
 OTHER_WRAPPERS = {
     "options-object": (
         "options",
-        "export function api({ url, ...options }) { "
-        "const config = { method: options.method || 'GET', body: options.body }; return fetch(url, { ...config }); }",
+        (
+            "export function api({ url, ...options }) { "
+            "const config = { method: options.method || 'GET', body: options.body }; return fetch(url, { ...config }); }"
+        ),
     ),
     "options-object-destructured": (
         "options",
-        "export function api({ url, method = 'GET', body }) { const config = { method, body }; "
-        "return fetch(url, { ...config, headers: { a: 't' } }); }",
+        (
+            "export function api({ url, method = 'GET', body }) { const config = { method, body }; "
+            "return fetch(url, { ...config, headers: { a: 't' } }); }"
+        ),
     ),
     "class-request": (
         "method",
-        "export class Api { headers = { a: 't' }; async request(url, init = {}) { "
-        "const config = { method: init.method || 'GET', headers: this.headers }; "
-        "return fetch(url, { ...config }); } }\nexport const client = new Api();",
+        (
+            "export class Api { headers = { a: 't' }; async request(url, init = {}) { "
+            "const config = { method: init.method || 'GET', headers: this.headers }; "
+            "return fetch(url, { ...config }); } }\nexport const client = new Api();"
+        ),
     ),
     "class-request-with-refresh": (
         "method",
@@ -4254,8 +4310,10 @@ OTHER_WRAPPERS = {
     ),
     "instance-request": (
         "instance",
-        "export const http = { request({ url, ...o }) { const config = { method: o.method || 'GET', body: o.body }; "
-        "return fetch(url, { ...config }); } };",
+        (
+            "export const http = { request({ url, ...o }) { const config = { method: o.method || 'GET', body: o.body }; "
+            "return fetch(url, { ...config }); } };"
+        ),
     ),
 }
 # Clients that change what a caller passes through a spread: (body, methods of the three calls).
@@ -4316,18 +4374,24 @@ _WRAPPER_CALLS = {
     "call": ("api", "api('/a'); api('/b', { method: 'POST', body: 'x' }); api('/c', { method: 'PUT', body: 'x' });"),
     "method": (
         "client",
-        "client.request('/a'); client.request('/b', { method: 'POST', body: 'x' }); "
-        "client.request('/c', { method: 'PUT', body: 'x' });",
+        (
+            "client.request('/a'); client.request('/b', { method: 'POST', body: 'x' }); "
+            "client.request('/c', { method: 'PUT', body: 'x' });"
+        ),
     ),
     "options": (
         "api",
-        "api({ url: '/a' }); api({ url: '/b', method: 'POST', body: 'x' }); "
-        "api({ url: '/c', method: 'PUT', body: 'x' });",
+        (
+            "api({ url: '/a' }); api({ url: '/b', method: 'POST', body: 'x' }); "
+            "api({ url: '/c', method: 'PUT', body: 'x' });"
+        ),
     ),
     "instance": (
         "http",
-        "http.request({ url: '/a' }); http.request({ url: '/b', method: 'POST', data: 'x' }); "
-        "http.request({ url: '/c', method: 'PUT', data: 'x' });",
+        (
+            "http.request({ url: '/a' }); http.request({ url: '/b', method: 'POST', data: 'x' }); "
+            "http.request({ url: '/c', method: 'PUT', data: 'x' });"
+        ),
     ),
 }
 _WRAPPER_CLIENTS = {
@@ -4423,8 +4487,10 @@ HELPER_SENDS = {
     "a-side-request": (_SEND_ON, "send('/log', { method: 'POST' }); return fetch(url, init);", _AS_CALLED),
     # The only request of a helper, made on every run of it.
     "awaited-and-checked": (
-        "async function send(url, options) { const r = await fetch(url, options); if (!r.ok) throw new Error(); "
-        "return r.json(); }\n",
+        (
+            "async function send(url, options) { const r = await fetch(url, options); if (!r.ok) throw new Error(); "
+            "return r.json(); }\n"
+        ),
         "return send(url, { ...init, method: 'PUT' });",
         _PUT_STAYS,
     ),
@@ -4439,21 +4505,27 @@ HELPER_SENDS = {
         _PUT_STAYS,
     ),
     "beside-a-refresh-and-a-log": (
-        "const refresh = () => fetch('/auth', { method: 'POST' }); const log = (url) => console.log(url);\n"
-        "async function send(url, options) { log(url); await refresh(); const r = await fetch(url, options); "
-        "return r; }\n",
+        (
+            "const refresh = () => fetch('/auth', { method: 'POST' }); const log = (url) => console.log(url);\n"
+            "async function send(url, options) { log(url); await refresh(); const r = await fetch(url, options); "
+            "return r; }\n"
+        ),
         "return send(url, { method: 'PUT' });",
         _PUT_STAYS,
     ),
     "after-a-guard-and-in-a-try": (
-        "async function send(url, options) { if (!url) throw new Error(); try { const r = await fetch(url, options); "
-        "return r; } catch (error) { console.log(error); throw error; } }\n",
+        (
+            "async function send(url, options) { if (!url) throw new Error(); try { const r = await fetch(url, options); "
+            "return r; } catch (error) { console.log(error); throw error; } }\n"
+        ),
         "return send(url, { method: 'PUT' });",
         _PUT_STAYS,
     ),
     "that-calls-itself-again": (
-        "async function send(url, options) { const r = await fetch(url, options); "
-        "if (r.status === 429) return send(url, options); return r; }\n",
+        (
+            "async function send(url, options) { const r = await fetch(url, options); "
+            "if (r.status === 429) return send(url, options); return r; }\n"
+        ),
         "return send(url, { method: 'PUT' });",
         _PUT_STAYS,
     ),
@@ -4470,15 +4542,19 @@ HELPER_SENDS = {
     ),
     # Three that all call each other, one passing on by the call it returns, which leaves its others unread.
     "asked-after-one-whose-circle-was-not-read": (
-        "async function first(u, o) { await fetch(u, o); await second(u, o); await first(u, o); return third(u, o); }\n"
-        "async function second(u, o) { await second(u, o); await fetch(u, o); await first(u, o); }\n"
-        "async function third(u, o) { await first(u, o); await fetch(u, o); }\n",
+        (
+            "async function first(u, o) { await fetch(u, o); await second(u, o); await first(u, o); return third(u, o); }\n"
+            "async function second(u, o) { await second(u, o); await fetch(u, o); await first(u, o); }\n"
+            "async function third(u, o) { await first(u, o); await fetch(u, o); }\n"
+        ),
         "await first(url, init); await second(url, init); return third(url, { ...init, method: 'PUT' });",
         _PUT_STAYS,
     ),
     "a-helper-of-an-awaiting-helper": (
-        "async function send(url, options) { const r = await fetch(url, options); return r; }\n"
-        "async function outer(u, o) { const r = await send(u, o); return r.json(); }\n",
+        (
+            "async function send(url, options) { const r = await fetch(url, options); return r; }\n"
+            "async function outer(u, o) { const r = await send(u, o); return r.json(); }\n"
+        ),
         "return outer(url, { method: 'PUT' });",
         _PUT_STAYS,
     ),
@@ -4488,8 +4564,10 @@ HELPER_SENDS = {
         _AS_CALLED,
     ),
     "two-requests": (
-        "async function send(url, options) { await fetch('/log', { method: 'POST' }); const r = await fetch(url, options); "
-        "return r; }\n",
+        (
+            "async function send(url, options) { await fetch('/log', { method: 'POST' }); const r = await fetch(url, options); "
+            "return r; }\n"
+        ),
         "return send(url, { method: 'PUT' });",
         _AS_CALLED,
     ),
@@ -5169,7 +5247,8 @@ def test_cli_matches_a_configured_repository_from_any_cwd(typescript_toolchain, 
     )
     assert proc.returncode == 0, proc.stderr
     payload = json.loads(proc.stdout)
-    assert payload["schema_version"] == 3 and payload["complete"] is True
+    assert payload["schema_version"] == 3
+    assert payload["complete"] is True
     assert [(m["backend"]["path"], m["frontend"]["function"]) for m in payload["matches"]] == [("/a", "getA")]
     assert [r["path"] for r in payload["backend_only"]] == ["/unused"]
 
@@ -5177,7 +5256,8 @@ def test_cli_matches_a_configured_repository_from_any_cwd(typescript_toolchain, 
 def test_matching_uses_the_include_snapshot_reachability(tmp_path: Path) -> None:
     """A route registered on an included router by a function nothing calls at
     import is not served through that include, so a call to it is frontend-only;
-    a lambda the analysis cannot order keeps its route, listed as deferred and reported."""
+    a lambda the analysis cannot order keeps its route, listed as deferred and reported.
+    """
     import textwrap
 
     from stack_intel.router_graph import build_backend_model
@@ -5231,7 +5311,8 @@ def test_matching_uses_the_include_snapshot_reachability(tmp_path: Path) -> None
 )
 def test_a_function_run_at_import_other_than_by_a_followed_call_keeps_its_route(tmp_path: Path, runs_it: str) -> None:
     """Code the analysis does not follow may run the function at import before
-    the include, so its route stays listed (deferred) and matched, never dropped."""
+    the include, so its route stays listed (deferred) and matched, never dropped.
+    """
     source = (
         "from fastapi import APIRouter, FastAPI\n"
         "child = APIRouter()\n"
@@ -5304,8 +5385,10 @@ def test_report_names_the_summary_figures_findings_can_move() -> None:
         ),
         (
             DOCS_ONLY_CONFIG,
-            "the [backend] and [frontend] tables, and .stack-intel/config.toml has neither. "
-            "Fix: add [backend] with root and app; add [frontend] with root and tsconfig.",
+            (
+                "the [backend] and [frontend] tables, and .stack-intel/config.toml has neither. "
+                "Fix: add [backend] with root and app; add [frontend] with root and tsconfig."
+            ),
         ),
     ],
 )
@@ -5553,8 +5636,10 @@ def test_wrappers_no_config_expresses_are_refused_with_their_call(propose_tree) 
         "get": (6, "passes its URL parameter to fetch, but is a method, which a client config cannot name"),
         "apiPost": (
             10,
-            "sets the method (POST) and takes more than its URL, so a client config would read its next argument "
-            "as the init object",
+            (
+                "sets the method (POST) and takes more than its URL, so a client config would read its next argument "
+                "as the init object"
+            ),
         ),
         "envFetch": (
             13,
@@ -5564,8 +5649,10 @@ def test_wrappers_no_config_expresses_are_refused_with_their_call(propose_tree) 
         "moved": (20, "assigns to its parameter `url` before passing it on"),
         "an unnamed function": (
             23,
-            "passes its URL parameter to fetch, but is a nested function or a returned closure, which a client "
-            "config cannot name",
+            (
+                "passes its URL parameter to fetch, but is a nested function or a returned closure, which a client "
+                "config cannot name"
+            ),
         ),
     }
     assert scan.wrappers == ()
@@ -6063,13 +6150,17 @@ def test_a_default_on_a_carried_injected_parameter_refuses_the_outer_wrapper(pro
     assert [(r.name, r.why) for r in scan.refused_wrappers] == [
         (
             "apiJson",
-            "gives `deps` the default `{ fetch: proxyFetch }`, which may hand apiRequest another client than the "
-            "one it falls back to when `fetch` is not given",
+            (
+                "gives `deps` the default `{ fetch: proxyFetch }`, which may hand apiRequest another client than the "
+                "one it falls back to when `fetch` is not given"
+            ),
         ),
         (
             "apiRequest",
-            "passes `deps` to apiRequest, which may hand it another client than the one it falls back to when "
-            "`fetch` is not given",
+            (
+                "passes `deps` to apiRequest, which may hand it another client than the one it falls back to when "
+                "`fetch` is not given"
+            ),
         ),
     ]
 
@@ -6205,8 +6296,10 @@ def assert_client_refused(
 ) -> route_map.RefusedWrapper:
     control = client_scan(propose_tree)
     changed = client_scan(propose_tree, edit(CLIENT_TS, *changes), **files)
-    assert control.refused_wrappers == () and "ItemsClient.request" in method_wrappers(control)
-    assert set(method_wrappers(changed)) == set(proven) and len(changed.wrappers) == len(proven)
+    assert control.refused_wrappers == ()
+    assert "ItemsClient.request" in method_wrappers(control)
+    assert set(method_wrappers(changed)) == set(proven)
+    assert len(changed.wrappers) == len(proven)
     [refusal] = changed.refused_wrappers
     assert refusal.name == name and why in refusal.why, refusal
     return refusal
@@ -6395,7 +6488,8 @@ def test_a_constructor_that_hands_its_options_on_before_the_write_refuses(propos
     refusal = assert_client_refused(
         propose_tree, "passes `options` to `normalize`", (CLIENT_WRITE, "    normalize(options);\n" + CLIENT_WRITE)
     )
-    assert refusal.why.endswith("which may hand it another client") and refusal.line == 6
+    assert refusal.why.endswith("which may hand it another client")
+    assert refusal.line == 6
     assert_client_refused(
         propose_tree,
         "assigns to a member of `options`",
@@ -6481,7 +6575,8 @@ def test_a_static_member_that_builds_the_class_from_a_parameter_refuses(propose_
     assert_client_refused(propose_tree, R3, (CLIENT_FIELD, "  static self = this;\n" + CLIENT_FIELD))
     literal = "  static create(projectId: string) {\n    return new this({ projectId });\n  }\n"
     scan = client_scan(propose_tree, edit(CLIENT_TS, (CLIENT_FIELD, literal + CLIENT_FIELD)))
-    assert scan.refused_wrappers == () and set(method_wrappers(scan)) == {"ItemsClient.request"}
+    assert scan.refused_wrappers == ()
+    assert set(method_wrappers(scan)) == {"ItemsClient.request"}
 
 
 def test_an_injected_fetch_whose_url_starts_with_a_this_field_refuses_naming_the_method_client(propose_tree) -> None:
@@ -6541,7 +6636,8 @@ export class BaseClient {
 def test_a_proven_method_wrapper_is_kept_beside_the_refusal_of_another_function(propose_tree) -> None:
     control = client_scan(propose_tree)
     changed = client_scan(propose_tree, **{"lib/base.ts": CLIENT_BASE})
-    assert control.refused_wrappers == () and set(method_wrappers(control)) == {"ItemsClient.request"}
+    assert control.refused_wrappers == ()
+    assert set(method_wrappers(control)) == {"ItemsClient.request"}
     assert set(method_wrappers(changed)) == {"ItemsClient.request"}
     [refusal] = changed.refused_wrappers
     assert (refusal.name, refusal.hand) == ("BaseClient.response", True)
@@ -6780,7 +6876,9 @@ def test_a_configured_class_or_member_that_is_not_declared_is_a_diagnostic(scan_
     assert [p.message for p in klass.kinds("frontend_client_module_missing")] == [
         "frontend/lib/items.ts: client Missing is not declared in the module, so its calls were not found"
     ]
-    assert len(control.calls) == 2 and member.calls == [] and klass.calls == []
+    assert len(control.calls) == 2
+    assert member.calls == []
+    assert klass.calls == []
 
 
 def test_a_function_is_not_a_class_for_a_method_client(scan_tree) -> None:
@@ -6821,7 +6919,8 @@ def test_a_class_with_a_static_and_an_instance_member_of_the_name_is_ambiguous(s
     control = scan_tree(items_tree(), ITEMS_FRONTEND)
     static_too = ITEMS_TS.replace("  async request(", "  static async request(url: string) {}\n  async request(")
     scan = scan_tree(items_tree(static_too), ITEMS_FRONTEND)
-    assert len(control.calls) == 2 and unparsed(control, "client_ambiguous") == []
+    assert len(control.calls) == 2
+    assert unparsed(control, "client_ambiguous") == []
     assert scan.calls == []
     [problem] = unparsed(scan, "client_ambiguous")
     assert (problem.file, problem.step) == ("frontend/lib/items.ts", "resolve client")
@@ -6841,11 +6940,13 @@ export class Sub extends Base {
 def test_a_subclass_of_a_method_client_refuses_its_calls(scan_tree) -> None:
     control = scan_tree(items_tree(), ITEMS_FRONTEND)
     scan = scan_tree(items_tree(**{"app/sub.ts": SUBCLASS_TS}), ITEMS_FRONTEND)
-    assert len(control.calls) == 2 and unparsed(control, "client_subclassed") == []
+    assert len(control.calls) == 2
+    assert unparsed(control, "client_subclassed") == []
     assert scan.calls == []
     [problem] = unparsed(scan, "client_subclassed")
     assert (problem.file, problem.line, problem.step) == ("frontend/app/sub.ts", 2, "resolve client")
-    assert "ItemsClient.request" in problem.message and "a subclass may change the requests it makes" in problem.message
+    assert "ItemsClient.request" in problem.message
+    assert "a subclass may change the requests it makes" in problem.message
 
 
 INDIRECT_SUBCLASSES = {
@@ -6858,8 +6959,10 @@ INDIRECT_SUBCLASSES = {
         [4],
     ),
     "mixin": (
-        'import { ItemsClient } from "../lib/items";\ndeclare function mixin<T>(base: T): T;\n'
-        "const Mixed = mixin(ItemsClient);\nexport class Sub extends Mixed {}\n",
+        (
+            'import { ItemsClient } from "../lib/items";\ndeclare function mixin<T>(base: T): T;\n'
+            "const Mixed = mixin(ItemsClient);\nexport class Sub extends Mixed {}\n"
+        ),
         [3, 4],
     ),
 }
@@ -6873,7 +6976,8 @@ def reported(scan: Scan) -> list[tuple[str, int | None]]:
 def test_a_subclass_through_a_const_refuses_the_client(scan_tree, sub: str, lines: list[int]) -> None:
     control = scan_tree(items_tree(), ITEMS_FRONTEND)
     scan = scan_tree(items_tree(**{"app/sub.ts": sub}), ITEMS_FRONTEND)
-    assert len(control.calls) == 2 and unparsed(control, "client_subclassed") == []
+    assert len(control.calls) == 2
+    assert unparsed(control, "client_subclassed") == []
     assert scan.calls == []
     assert reported(scan) == [("frontend/app/sub.ts", n) for n in lines]
 
@@ -6884,7 +6988,8 @@ def test_a_type_argument_of_a_base_class_is_not_a_subclass(scan_tree) -> None:
         "export class ItemStore extends Store<ItemsClient> {}\n"
     )
     scan = scan_tree(items_tree(**{"app/store.ts": store}), ITEMS_FRONTEND)
-    assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
+    assert len(scan.calls) == 2
+    assert unparsed(scan, "client_subclassed") == []
 
 
 OVERRIDE = '    async request(url: string, init?: RequestInit) {\n      return fetch("/other" + url, init);\n    }\n'
@@ -6912,7 +7017,8 @@ def sub_file(body: str, items: str) -> str:
 def test_a_subclass_through_an_opaque_base_refuses_the_client(scan_tree, body: str) -> None:
     control = scan_tree(items_tree(), ITEMS_FRONTEND)
     scan = scan_tree(items_tree(**{"app/sub.ts": sub_file(body, "../lib/items")}), ITEMS_FRONTEND)
-    assert len(control.calls) == 2 and unparsed(control, "client_subclassed") == []
+    assert len(control.calls) == 2
+    assert unparsed(control, "client_subclassed") == []
     assert scan.calls == []
     assert {p.file for p in unparsed(scan, "client_subclassed")} == {"frontend/app/sub.ts"}
 
@@ -6921,8 +7027,10 @@ def test_a_subclass_through_an_opaque_base_refuses_the_client(scan_tree, body: s
 def test_a_subclass_through_an_opaque_base_refuses_the_field_client(scan_tree, body: str) -> None:
     control = scan_tree(items_tree(FIELDS_TS), ITEMS_FRONTEND)
     changed = scan_tree(items_tree(FIELDS_TS, **{"lib/sub.ts": sub_file(body, "./items")}), ITEMS_FRONTEND)
-    assert field_rows(control) and unparsed(control, "client_subclassed") == []
-    assert changed.calls == [] and {p.file for p in unparsed(changed, "client_subclassed")} == {"frontend/lib/sub.ts"}
+    assert field_rows(control)
+    assert unparsed(control, "client_subclassed") == []
+    assert changed.calls == []
+    assert {p.file for p in unparsed(changed, "client_subclassed")} == {"frontend/lib/sub.ts"}
 
 
 def test_a_value_use_of_a_client_without_an_opaque_base_keeps_the_rows(scan_tree) -> None:
@@ -6933,7 +7041,8 @@ def test_a_value_use_of_a_client_without_an_opaque_base_keeps_the_rows(scan_tree
         "package.json": json.dumps({"dependencies": {"react": "^19.0.0"}}),
     }
     scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
-    assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
+    assert len(scan.calls) == 2
+    assert unparsed(scan, "client_subclassed") == []
 
 
 BASE_URL_TSCONFIG = json.dumps({"compilerOptions": {"module": "esnext", "moduleResolution": "bundler", "baseUrl": "."}})
@@ -6948,7 +7057,8 @@ def test_a_declared_package_stays_a_package_when_a_base_url_is_the_only_mapping(
         "app/get.ts": 'import { request } from "lodash";\nexport const probe = () => request("/x");\n',
     }
     scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
-    assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
+    assert len(scan.calls) == 2
+    assert unparsed(scan, "client_subclassed") == []
     assert [f for f, _ in not_resolved(scan) if f != "frontend/app/use.ts"] == []
 
 
@@ -6965,7 +7075,8 @@ def test_a_standard_global_base_beside_a_value_use_of_a_client_keeps_the_rows(sc
         "app/failure.ts": f"export class Failure extends {base} {{}}\n",
     }
     scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
-    assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
+    assert len(scan.calls) == 2
+    assert unparsed(scan, "client_subclassed") == []
 
 
 def test_an_html_looking_base_that_lib_dom_does_not_declare_is_opaque(scan_tree) -> None:
@@ -7047,7 +7158,8 @@ def test_a_client_name_imported_from_an_undeclared_specifier_is_not_resolved(sca
 )
 def test_a_client_name_imported_from_a_declared_package_is_never_a_client(scan_tree, manifests: dict) -> None:
     scan = _import_use(scan_tree, "ui-kit", **manifests)
-    assert scan.at("app/use.ts", 2) == [] and _use_problems(scan) == []
+    assert scan.at("app/use.ts", 2) == []
+    assert _use_problems(scan) == []
 
 
 @pytest.mark.parametrize(
@@ -7063,7 +7175,8 @@ def test_a_client_name_imported_from_a_declared_package_is_never_a_client(scan_t
 )
 def test_a_workspace_or_local_dependency_is_not_a_package(scan_tree, manifests: dict) -> None:
     scan = _import_use(scan_tree, "ui-kit", **manifests)
-    assert scan.at("app/use.ts", 2) == [] and _use_problems(scan) == ["unparsed_frontend_callsite"]
+    assert scan.at("app/use.ts", 2) == []
+    assert _use_problems(scan) == ["unparsed_frontend_callsite"]
 
 
 def test_only_a_node_specifier_is_a_built_in(scan_tree) -> None:
@@ -7110,7 +7223,8 @@ def test_a_value_use_of_a_client_beside_an_opaque_base_refuses_it(scan_tree) -> 
 def test_the_allowed_value_uses_of_a_client_stay_clear_beside_an_opaque_base(scan_tree, body: str) -> None:
     files = {"app/use2.ts": sub_file(body, "../lib/items"), "app/wrap.ts": OPAQUE_ELSEWHERE}
     scan = scan_tree(items_tree(**files), ITEMS_FRONTEND)
-    assert len(scan.calls) == 2 and unparsed(scan, "client_subclassed") == []
+    assert len(scan.calls) == 2
+    assert unparsed(scan, "client_subclassed") == []
 
 
 def test_a_subclass_in_a_test_file_keeps_the_rows(scan_tree) -> None:
@@ -7189,7 +7303,8 @@ def test_a_call_client_exported_with_module_exports_is_one_row_or_one_diagnostic
     at_call = scan.at("app/use.js", 2)
     diagnostics = [p for p in scan.problems if (p.file, p.line) == ("frontend/app/use.js", 2)]
     assert len(at_call) + len(diagnostics) == 1
-    assert [c["method"] for c in at_call] == ["GET"] and scan.paths("app/use.js", 2) == ["/api/items"]
+    assert [c["method"] for c in at_call] == ["GET"]
+    assert scan.paths("app/use.js", 2) == ["/api/items"]
 
 
 APIJSON_CLIENTS = (
@@ -7457,7 +7572,8 @@ def test_a_call_through_a_reassigned_require_is_reported(scan_tree, take: str) -
     api = CJS_REQUEST_JSON + ("module.exports = requestJson;\n" if whole else "exports.requestJson = requestJson;\n")
     scan = _cjs_scan(scan_tree, api, "app/use.js", "require = () => (u) => u;\n" + REASSIGNED_TAKES[take])
     rows, reported = _outcomes(scan, "app/use.js", 2)
-    assert rows == [] and reported >= 1
+    assert rows == []
+    assert reported >= 1
 
 
 @pytest.mark.parametrize(
@@ -7757,10 +7873,14 @@ def test_a_rewritten_receiver_of_a_named_member_gives_no_row(scan_tree, rewrite:
     "use",
     [
         "interface R { json(): Promise<unknown>; }\nexport async function f(r: R) { r = r; return r.json(); }\n",
-        "class S { requestJson(u: string) { return u; } }\n"
-        'export function f(s?: S) { s = s || new S(); return s.requestJson("/x"); }\n',
-        "class S { requestJson(u: string) { return u; } }\n"
-        'export function f() { let s = new S(); s = new S(); return s.requestJson("/x"); }\n',
+        (
+            "class S { requestJson(u: string) { return u; } }\n"
+            'export function f(s?: S) { s = s || new S(); return s.requestJson("/x"); }\n'
+        ),
+        (
+            "class S { requestJson(u: string) { return u; } }\n"
+            'export function f() { let s = new S(); s = new S(); return s.requestJson("/x"); }\n'
+        ),
         "export function h(ctx: { api: { get(u: string): void } }) { ctx = { ...ctx }; return ctx.api.get('/x'); }\n",
     ],
 )
@@ -8172,24 +8292,30 @@ def test_a_proven_require_still_gives_its_row(scan_tree, head: str) -> None:
         'export const f = () => require.resolve("../lib/rj.js");\n',
         'export const f = typeof require === "function" && require.main === module;\n',
         "export const m = factory(require, exports);\n",
-        "(function (root, factory) {\n"
-        '  if (typeof define === "function" && define.amd) define(["require", "exports"], factory);\n'
-        '  else if (typeof exports === "object") factory(require, exports);\n'
-        "})(this, function (require, exports) {\n"
-        '  const dep = require("../lib/other.js");\n'
-        "  exports.a = dep.a;\n"
-        "});\n",
+        (
+            "(function (root, factory) {\n"
+            '  if (typeof define === "function" && define.amd) define(["require", "exports"], factory);\n'
+            '  else if (typeof exports === "object") factory(require, exports);\n'
+            "})(this, function (require, exports) {\n"
+            '  const dep = require("../lib/other.js");\n'
+            "  exports.a = dep.a;\n"
+            "});\n"
+        ),
         'export const e = () => window.require("electron");\n',
         'export const g = (rule) => rule.require("../lib/rj.js");\n',
         "export const h = (o) => { o.require = true; };\n",
         "export const i = (need, f) => f({ require: need });\n",
         'require = (function outer(modules) { return (name) => modules[name]; })({});\nrequire("../lib/other.js");\n',
-        'var __require = ((x) => (typeof require !== "undefined" ? require : x))((x) => x);\n'
-        'var fs = __require("fs");\n'
-        'var p = __require("../lib/other.js");\n',
+        (
+            'var __require = ((x) => (typeof require !== "undefined" ? require : x))((x) => x);\n'
+            'var fs = __require("fs");\n'
+            'var p = __require("../lib/other.js");\n'
+        ),
         "exports.requestJson = (u) => u;\n",
-        'export const j = () => {\n  navigate("./api");\n  navigate("..");\n  join("../lib", "x");\n'
-        '  readFileSync("../lib/rj.js");\n  resolve("../lib/rj.js");\n};\n',
+        (
+            'export const j = () => {\n  navigate("./api");\n  navigate("..");\n  join("../lib", "x");\n'
+            '  readFileSync("../lib/rj.js");\n  resolve("../lib/rj.js");\n};\n'
+        ),
         'export const k = ({ load }) => load("../lib/rj.js");\n',
         'export const l = (go) => {\n  go(".");\n  go("..");\n};\n',
     ],
@@ -8328,8 +8454,10 @@ FUNCTIONS_HEAD = 'import * as api from "../lib/request-json.js";\n'
         ),
         (
             "use.ts",
-            'import * as lib from "../lib/api-client";\nlib.shared.getJson = lib.shared.getJson.bind(lib.shared);\n'
-            'lib.shared.getJson("/api/users");\n',
+            (
+                'import * as lib from "../lib/api-client";\nlib.shared.getJson = lib.shared.getJson.bind(lib.shared);\n'
+                'lib.shared.getJson("/api/users");\n'
+            ),
         ),
     ],
     ids=[
@@ -8700,8 +8828,10 @@ DEFAULT_IMPORTS = [
         ('exports.default = require("./request-json.js").requestJson;\n', False),
         (MARKED, True),
         (
-            'import { requestJson } from "./request-json.js";\nexport default requestJson;\n'
-            'if (typeof module !== "undefined") module.exports = requestJson;\n',
+            (
+                'import { requestJson } from "./request-json.js";\nexport default requestJson;\n'
+                'if (typeof module !== "undefined") module.exports = requestJson;\n'
+            ),
             True,
         ),
     ],
@@ -9382,9 +9512,11 @@ export class ItemsClient {
 """
     hashed = fields.replace("/** @readonly */\n  itemsUrl;", "#itemsUrl;").replace("this.itemsUrl", "this.#itemsUrl")
     control = scan_tree(js_items_tree(hashed), JS_ITEMS_FRONTEND)
-    assert [c["function"] for c in control.calls] == ["getItem"] and not_static(control) == []
+    assert [c["function"] for c in control.calls] == ["getItem"]
+    assert not_static(control) == []
     scan = scan_tree(js_items_tree(fields), JS_ITEMS_FRONTEND)
-    assert scan.calls == [] and not_static(scan) == [8]
+    assert scan.calls == []
+    assert not_static(scan) == [8]
 
 
 def test_a_private_typescript_member_called_from_javascript_is_not_resolved(scan_tree) -> None:
@@ -9453,13 +9585,16 @@ def assert_field_refused(scan_tree, *changes: tuple[str, str], function: str = "
     changed = scan_tree(items_tree(source, **files), ITEMS_FRONTEND)
     call = FIELDS_GET_ITEM if function == "getItem" else FIELDS_LIST_ALL
     line = source.splitlines().index(call) + 1
-    assert function in field_rows(control) and line not in not_static(control)
-    assert function not in field_rows(changed) and line in not_static(changed)
+    assert function in field_rows(control)
+    assert line not in not_static(control)
+    assert function not in field_rows(changed)
+    assert line in not_static(changed)
 
 
 def assert_field_kept(scan_tree, *changes: tuple[str, str], function: str = "getItem", **files: str) -> Scan:
     scan = scan_tree(items_tree(edit(FIELDS_TS, *changes), **files), ITEMS_FRONTEND)
-    assert function in field_rows(scan) and not_static(scan) == []
+    assert function in field_rows(scan)
+    assert not_static(scan) == []
     return scan
 
 
@@ -9500,8 +9635,10 @@ def test_a_hash_private_field_written_through_another_instance_is_not_read(scan_
     source = edit(FIELDS_TS, *hashed, retarget)
     changed = scan_tree(items_tree(source), ITEMS_FRONTEND)
     line = source.splitlines().index(FIELDS_GET_ITEM.replace("this.itemsUrl", "this.#itemsUrl")) + 1
-    assert "getItem" in field_rows(control) and not_static(control) == []
-    assert "getItem" not in field_rows(changed) and line in not_static(changed)
+    assert "getItem" in field_rows(control)
+    assert not_static(control) == []
+    assert "getItem" not in field_rows(changed)
+    assert line in not_static(changed)
 
 
 def test_a_field_that_is_neither_readonly_nor_hash_private_is_not_read(scan_tree) -> None:
@@ -9562,16 +9699,20 @@ def test_a_subclass_in_a_non_test_file_refuses_the_client_even_through_an_alias(
     sub = 'import { ItemsClient as Parent } from "./items";\nexport class Sub extends Parent {}\n'
     control = scan_tree(items_tree(FIELDS_TS), ITEMS_FRONTEND)
     changed = scan_tree(items_tree(FIELDS_TS, **{"lib/sub.ts": sub}), ITEMS_FRONTEND)
-    assert field_rows(control) and unparsed(control, "client_subclassed") == []
-    assert changed.calls == [] and [p.file for p in unparsed(changed, "client_subclassed")] == ["frontend/lib/sub.ts"]
+    assert field_rows(control)
+    assert unparsed(control, "client_subclassed") == []
+    assert changed.calls == []
+    assert [p.file for p in unparsed(changed, "client_subclassed")] == ["frontend/lib/sub.ts"]
 
 
 @pytest.mark.parametrize(("sub", "lines"), INDIRECT_SUBCLASSES.values(), ids=INDIRECT_SUBCLASSES)
 def test_a_subclass_through_a_const_refuses_the_field_client(scan_tree, sub: str, lines: list[int]) -> None:
     control = scan_tree(items_tree(FIELDS_TS), ITEMS_FRONTEND)
     changed = scan_tree(items_tree(FIELDS_TS, **{"lib/sub.ts": sub.replace("../lib/items", "./items")}), ITEMS_FRONTEND)
-    assert field_rows(control) and unparsed(control, "client_subclassed") == []
-    assert changed.calls == [] and reported(changed) == [("frontend/lib/sub.ts", n) for n in lines]
+    assert field_rows(control)
+    assert unparsed(control, "client_subclassed") == []
+    assert changed.calls == []
+    assert reported(changed) == [("frontend/lib/sub.ts", n) for n in lines]
 
 
 def test_a_subclass_in_a_test_file_keeps_the_row(scan_tree) -> None:
@@ -9680,8 +9821,10 @@ def assert_forward_refused(scan_tree, *changes: tuple[str, str], callee: str = "
     source = edit(FORWARD_TS, *changes)
     changed = scan_tree(items_tree(source), ITEMS_FRONTEND)
     line = source.splitlines().index(FORWARD_INNER) + 1
-    assert callee in {c["callee"] for c in control.calls} and not_static(control) == []
-    assert callee not in {c["callee"] for c in changed.calls} and line in not_static(changed)
+    assert callee in {c["callee"] for c in control.calls}
+    assert not_static(control) == []
+    assert callee not in {c["callee"] for c in changed.calls}
+    assert line in not_static(changed)
 
 
 def test_a_private_forwarder_is_read_at_each_call_of_it(scan_tree) -> None:
@@ -9709,7 +9852,8 @@ def test_a_private_forwarder_that_is_never_called_gives_no_row(scan_tree) -> Non
         ("    return this.postForm(`${this.itemsUrl}/${id}/name`, {}, undefined);", "    return {};"),
     )
     scan = scan_tree(items_tree(source), ITEMS_FRONTEND)
-    assert scan.calls == [] and not_static(scan) == []
+    assert scan.calls == []
+    assert not_static(scan) == []
 
 
 def test_a_hash_private_forwarder_is_followed_and_refused_as_a_value(scan_tree) -> None:
@@ -9819,7 +9963,8 @@ def test_two_private_levels_are_read_at_the_outermost_call(scan_tree) -> None:
     assert (row["callee"], row["function"], row["method"], row["raw"]) == ("getJson", "list", "GET", "this.listUrl")
     assert row["line"] == PAGES_TS.splitlines().index(PAGES_SITE) + 1
     assert [render(u) for u in row["urls"]] == ["/projects/p/pages", "/projects/p/pages?after={query:next}"]
-    assert scan.kinds("unresolved_http_method") == [] and not_static(scan) == []
+    assert scan.kinds("unresolved_http_method") == []
+    assert not_static(scan) == []
 
 
 def test_a_conditional_init_whose_branches_agree_gives_that_method(scan_tree) -> None:
@@ -9843,7 +9988,8 @@ def test_a_conditional_init_with_different_methods_is_unknown(scan_tree) -> None
             '    return this.getJson(this.listUrl, next, signal === undefined ? { method: "POST" } : { method: "PUT" });',
         ),
     )
-    assert [c["method"] for c in control.calls] == ["GET"] and control.kinds("unresolved_http_method") == []
+    assert [c["method"] for c in control.calls] == ["GET"]
+    assert control.kinds("unresolved_http_method") == []
     assert [c["method"] for c in changed.calls] == ["UNKNOWN"]
     [limit] = changed.kinds("unresolved_http_method")
     assert "has several values" in limit.message
@@ -9867,16 +10013,20 @@ def test_a_chain_that_calls_back_into_itself_is_not_followed(scan_tree) -> None:
         ),
     )
     line = PAGES_TS.splitlines().index(PAGES_INNER) + 1
-    assert len(control.calls) == 1 and not_static(control) == []
-    assert changed.calls == [] and line in not_static(changed)
+    assert len(control.calls) == 1
+    assert not_static(control) == []
+    assert changed.calls == []
+    assert line in not_static(changed)
 
 
 def test_a_chain_through_a_forwarder_used_as_a_value_is_not_followed(scan_tree) -> None:
     control = pages(scan_tree)
     changed = pages(scan_tree, (PAGES_SITE + "\n", PAGES_SITE + "\n    [1].map(this.send);\n"))
     line = PAGES_TS.splitlines().index(PAGES_INNER) + 2
-    assert len(control.calls) == 1 and not_static(control) == []
-    assert changed.calls == [] and line in not_static(changed)
+    assert len(control.calls) == 1
+    assert not_static(control) == []
+    assert changed.calls == []
+    assert line in not_static(changed)
 
 
 JSON_TS = """\
@@ -9929,8 +10079,10 @@ def test_an_untyped_reference_to_the_forwarders_name_still_blocks_following(scan
     changed_source = edit(JSON_TS, (JSON_LOAD, JSON_LOAD + "\n    (this as any).json;"))
     changed = scan_tree(items_tree(changed_source), JSON_FRONTEND)
     line = changed_source.splitlines().index(JSON_INNER) + 1
-    assert len(control.calls) == 1 and not_static(control) == []
-    assert changed.calls == [] and line in not_static(changed)
+    assert len(control.calls) == 1
+    assert not_static(control) == []
+    assert changed.calls == []
+    assert line in not_static(changed)
 
 
 PEER = '  async peer(other: {type}) {\n    return {receiver}.json("/projects/p/other");\n  }\n  async request('
@@ -9957,8 +10109,10 @@ def test_a_receiver_that_is_not_a_platform_value_blocks_following(scan_tree, typ
     control = scan_tree(items_tree(control_source), JSON_FRONTEND)
     changed = scan_tree(items_tree(changed_source), JSON_FRONTEND)
     line = changed_source.splitlines().index("    const response = await this.send(path);") + 1
-    assert len(control.calls) == 1 and not_static(control) == []
-    assert changed.calls == [] and line in not_static(changed)
+    assert len(control.calls) == 1
+    assert not_static(control) == []
+    assert changed.calls == []
+    assert line in not_static(changed)
 
 
 GLOBAL_TS = """\
@@ -9982,10 +10136,12 @@ def test_a_global_client_inside_a_private_method_is_read_at_its_calls(scan_tree)
     assert not_static(scan) == []
     public = edit(GLOBAL_TS, ("private get", "get"))
     changed = scan_tree({"tsconfig.json": TSCONFIG, "lib/loader.ts": public}, FETCH_FRONTEND)
-    assert changed.calls == [] and not_static(changed) == [6]
+    assert changed.calls == []
+    assert not_static(changed) == [6]
     static = edit(GLOBAL_TS, ("private get", "private static get"), ("this.get(", "Loader.get("))
     changed = scan_tree({"tsconfig.json": TSCONFIG, "lib/loader.ts": static}, FETCH_FRONTEND)
-    assert changed.calls == [] and not_static(changed) == [6]
+    assert changed.calls == []
+    assert not_static(changed) == [6]
 
 
 # ── an init object written after it is made ──────────────────────────────
@@ -10663,7 +10819,8 @@ def test_a_namespace_of_a_package_whose_default_is_no_instance_stays_a_namespace
     spec = ClientSpec(kind="instance", package="superagent", export="default", base_path="")
     source = 'import * as agent from "superagent";\nagent.get("/a");\n'
     scan = scan_tree({"app/use.js": source}, replace(JS_FRONTEND, clients=(FETCH_SPEC, spec)))
-    assert not scan.calls and not scan.problems
+    assert not scan.calls
+    assert not scan.problems
 
 
 # What a client makes of the URL-first call inside it, and the method its caller then gets.
@@ -11136,8 +11293,10 @@ LONG_CHAINS = {
     ),
     "a-url-object": (f'const e = {{ a: "/a" }};\n{_handed_on("g", "e", 40)}\nfetch(g40.a);\n', ["GET"], ["/a"]),
     "a-deep-member": (
-        'const o = { a: { b: { c: { d: { e: { f: { g: { h: { i: { method: "GET" } } } } } } } } } };\n'
-        'o.a.b.c.d.e.f.g.h.i.method = "PUT";\nfetch("/a", o.a.b.c.d.e.f.g.h.i);\n',
+        (
+            'const o = { a: { b: { c: { d: { e: { f: { g: { h: { i: { method: "GET" } } } } } } } } } };\n'
+            'o.a.b.c.d.e.f.g.h.i.method = "PUT";\nfetch("/a", o.a.b.c.d.e.f.g.h.i);\n'
+        ),
         ["UNKNOWN"],
         ["/a"],
     ),
@@ -11427,7 +11586,8 @@ def _spread_often(read: str) -> str:
 
 def _handed_often(handed: str) -> str:
     """`handed` given to 3,000 functions, and as many requests that spread a member of `ctx`, which one other function
-    writes on another object."""
+    writes on another object.
+    """
     functions = "".join(f"function s{i}(c) {{ return c; }}\ns{i}({handed});\n" for i in range(3000))
     requests = "fetch('/q', { ...ctx.options });\n" * 3000
     head = "const ctx = { options: {} };\nconst other = { options: {} };\n"
@@ -11922,7 +12082,8 @@ def test_finding_the_names_of_fetch_costs_what_the_program_does(
 
 def _minified(holder: str) -> str:
     """As a minifier writes a bundle: 3000 functions that name their own variables with the same letters and copy them
-    into one another, and one more whose `holder` is `fetch`."""
+    into one another, and one more whose `holder` is `fetch`.
+    """
     body = "var n=e,r=n,t=r;e();n();r();t();"
     functions = "".join(f"function f{i}(e){{{body}}}\n" for i in range(3000))
     return f"{functions}function g(){{const {holder}=window.fetch;{holder}('/q')}}\n"
@@ -11948,7 +12109,8 @@ def test_a_letter_that_holds_fetch_in_one_scope_costs_nothing_in_the_others(
 
 def _replaced_bundle(helper: str) -> str:
     """A bundle that replaces `fetch` through a `helper`, among 3000 functions that copy their own one-letter variables
-    into one another."""
+    into one another.
+    """
     body = "var n=e,r=n,t=r;" + "[e,n,r,t];" * 10
     functions = "".join(f"function f{i}(e){{{body}}}\n" for i in range(3000))
     patch = (
@@ -11968,14 +12130,16 @@ def test_a_helper_named_like_a_bundles_variables_costs_nothing_in_them(
     def scan(repo: Path) -> None:
         result = route_map.scan_frontend(repo, JS_FRONTEND, typescript_toolchain)
         assert isinstance(result, route_map.FrontendScan), result
-        assert not result.calls and not result.problems
+        assert not result.calls
+        assert not result.problems
 
     assert_child_costs_like(written("hard", "e"), written("easy", "send"), scan, max_ratio=1.5)
 
 
 def _entries_bundle(member: str, size: int) -> str:
     """An object of ``size`` members, the first an object and each other ``member``, as many writes on an entry picked by
-    a key, and a request that spreads the first member."""
+    a key, and a request that spreads the first member.
+    """
     members = ", ".join(f"k{i}: {member if i else '{}'}" for i in range(size))
     writes = "".join(f"export function w{i}(n) {{ table[n].method = 'PUT'; }}\n" for i in range(size))
     return f"const table = {{ {members} }};\n{writes}export const get = () => fetch('/a', {{ ...table.k0 }});\n"

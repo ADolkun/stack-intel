@@ -174,7 +174,8 @@ def _passes_parameter(event: Event) -> bool:
     """A parameter handed to another call: recorded so a router passed through
     several functions can be followed. The caller's own escape check already
     follows the callee's use of it, so it is not checked again, and it does not
-    make the function one that changes routes."""
+    make the function one that changes routes.
+    """
     return isinstance(event, RouterEscape) and event.router[0] == "param"
 
 
@@ -204,7 +205,8 @@ def _always_runs(run: ImportRun | None) -> bool:
 class _ImportFrame:
     """A module being run by ``import_order``: what its statement ``index`` runs
     next (``steps``: a part of the statement, or the imports inside it), and
-    what is ``pending`` before that."""
+    what is ``pending`` before that.
+    """
 
     module: str | None
     count: int
@@ -245,7 +247,8 @@ _Entry = tuple
 @dataclass(eq=False)
 class _Frame:
     """A function body as run by one call chain: ``site`` is the call, run in
-    ``parent``'s body (None: at module level)."""
+    ``parent``'s body (None: at module level).
+    """
 
     module: str  # module defining the function
     qualname: str
@@ -290,7 +293,8 @@ class _LibraryNode:
     """A router that installed code builds, standing in for the child of an
     ``include_router`` call the analysis cannot resolve: its routes are the
     capture's. Mounted like any router by the include's own prefix, dependencies
-    and place in the execution order."""
+    and place in the execution order.
+    """
 
     key: tuple  # ("library", id(include call), frame key or None)
     id: str
@@ -363,7 +367,8 @@ _EVALUATED_STRING_MAX = 300
 
 def _evaluated_names(text: str) -> set[str]:
     """Names and attributes a string would read if evaluated, when it holds a
-    call (a string annotation such as ``"later()"``)."""
+    call (a string annotation such as ``"later()"``).
+    """
     if "(" not in text or len(text) > _EVALUATED_STRING_MAX:
         return set()
     try:
@@ -380,7 +385,8 @@ class _NameUses:
     """Every way a module-level function object can be reached in the package,
     to prove a function runs only through the calls the analysis follows: its
     name read or an attribute of that name, a string naming it, its module's
-    object used as a value, and lookups that read names dynamically."""
+    object used as a value, and lookups that read names dynamically.
+    """
 
     # name -> (file:line, id(call) when the use is that call's callee, else None),
     # for a name read, an attribute of that name, or a string whose last
@@ -633,7 +639,8 @@ class _Builder:
 
     def _router_names(self, modules: Iterable[str]) -> set[tuple[str, str]]:
         """(module, name) pairs another module could import to reach a router,
-        or to call a function that changes routes when it runs."""
+        or to call a function that changes routes when it runs.
+        """
         out: set[tuple[str, str]] = set()
         analyses = [(m, self._analyses[m]) for m in modules if m in self._analyses]
         for module, analysis in analyses:
@@ -657,7 +664,8 @@ class _Builder:
         such a name, matched by the callee's last name. The match only picks
         which calls are worth resolving; each picked call is then resolved to
         its exact definition before its body runs, so a same-named function
-        elsewhere costs a lookup, never a wrong frame."""
+        elsewhere costs a lookup, never a wrong frame.
+        """
         names = {
             event.context.deferred_in.rsplit(".", 1)[-1]
             for _module, analysis in analyses
@@ -749,7 +757,8 @@ class _Builder:
         attribute; one that nothing reads at import runs them later or never, so
         once every other import has run they are walked without a position, and
         what they and the modules they import first change is deferred
-        (``_lazy_imports``)."""
+        (``_lazy_imports``).
+        """
         started: set[str] = set()
         self._order = {}
         self._conditional_imports = {}
@@ -815,7 +824,8 @@ class _Builder:
 
     def _reify(self, item: _Reify) -> list[_ImportItem]:
         """What reading a name ``item.module`` binds runs, when it binds it lazily:
-        the lazy import's modules, and the lazy bindings its own from-import reads."""
+        the lazy import's modules, and the lazy bindings its own from-import reads.
+        """
         bindings = self._lazy_bindings.get(item.module, {})
         if item.name == "*":
             exports = self._exports(item.module) if self.sources.module(item.module) is not None else None
@@ -852,7 +862,8 @@ class _Builder:
         that ran the first import (``from pkg.a.b import x`` runs ``pkg.a``, whose conditional import of
         ``pkg.a.b`` may or may not run first, and then ``pkg.a.b``). An import in a later statement does
         not count: code between the two may use what the module registers. The modules only a settled
-        module made conditional are settled from their own first import."""
+        module made conditional are settled from their own first import.
+        """
         edges = self._import_edges
         always = {e.target for e in edges if e.importer is None}
         grew = True
@@ -888,7 +899,8 @@ class _Builder:
         runs at: the modules an import runs, each dotted import preceded by its
         parent packages, and the lazy bindings of other modules a from-import or
         an attribute read reaches. A lazy import nothing in its module reads at
-        import goes to ``unused``."""
+        import goes to ``unused``.
+        """
         by_index: dict[int, dict[tuple[int, int], list[_ImportItem]]] = {}
         for run in self._import_runs(module):
             targets = [t for dotted in run.modules for t in _module_chain(dotted)]
@@ -947,7 +959,8 @@ class _Builder:
         registers is not counted, so it is reported: in a test file, a registration on a router or app it
         imports from the analyzed modules; elsewhere, any registration or change of a route list whose
         receiver is not provably the module's own (``_own_names``). A test-named module an analyzed module
-        imports is not a test file."""
+        imports is not a test file.
+        """
         imported_tests = self._imported_tests()
         for name, (file, reason) in self.sources.unread_files.items():
             text, problem = code_paths.read_python_source(file.path, file.rel, stage=STAGE)
@@ -1019,7 +1032,8 @@ class _Builder:
 
     def _read_owner(self, dotted: str) -> str | None:
         """``module:name`` when ``dotted`` names a router, an app or anything unresolved that an analyzed
-        module binds."""
+        module binds.
+        """
         parts = dotted.split(".")
         for depth in range(len(parts) - 1, 0, -1):
             module = ".".join(parts[:depth])
@@ -1045,7 +1059,8 @@ class _Builder:
     def _level(self, module: str, at: int | None, pos: tuple[int, int]) -> tuple:
         """Execution key of code at source position ``pos`` in top-level statement
         ``at`` of ``module``: the part of the statement before or after each
-        import that runs inside it."""
+        import that runs inside it.
+        """
         segments = self._order.get((module, at)) if at is not None else None
         if segments:
             return (next(order for start, order in reversed(segments) if start <= pos),)
@@ -1061,7 +1076,8 @@ class _Builder:
 
     def _rank(self, module: str, owner: str | None, call: ast.AST) -> float:
         """Where a call runs among the events of its function (or module level):
-        just after the last event that took effect before the call returned."""
+        just after the last event that took effect before the call returned.
+        """
         key = (module, owner, id(call))
         found = self._ranks.get(key)
         if found is None:
@@ -1104,7 +1120,8 @@ class _Builder:
         the emitter places them after the include (``_Emitter._copied_before``); an event whose order
         the analysis cannot place (a module nothing imports on import) counts as
         earlier, as a child module finishes importing before another module can
-        include its router."""
+        include its router.
+        """
         if key[0] == INF and key[1] == 1:
             return True
         comparable = (key[0] != INF and upto[0] != INF) or (
@@ -1123,7 +1140,8 @@ class _Builder:
         it, is never used at import except through calls the analysis follows
         (``escape``), no unfollowed call reaches it, and the event is not in lazy
         code. None when the event may run at import at a place the analysis does
-        not know."""
+        not know.
+        """
         if event.context.lazy or self._origin(module, frame) in self._lazy_imports:
             return None
         unplaced = self._unplaced()
@@ -1152,7 +1170,8 @@ class _Builder:
         resolved to it, decorated only by route decorators or an app's or
         router's ``on_event`` (run after import), qualifies; any other use (an
         alias, an argument, a container, a string naming it, an aliased import, a
-        name read dynamically) may run it at import."""
+        name read dynamically) may run it at import.
+        """
         key = (module, qualname)
         if key in self._escapes:
             return self._escapes[key]
@@ -1191,7 +1210,8 @@ class _Builder:
         the analysis follows: a decorator that receives it, or its name read
         another way (an alias, an argument, a container, a string naming it).
         Unlike ``escape``, package-wide lookups are not counted: this asks
-        whether the function may run more often than the followed calls say."""
+        whether the function may run more often than the followed calls say.
+        """
         if "." in qualname:
             return None
         mod = self.sources.module(module)
@@ -1216,7 +1236,8 @@ class _Builder:
 
     def _is_on_event(self, module: str, dec: ast.expr) -> bool:
         """``@app.on_event(...)`` on an app or router: FastAPI runs the function
-        at startup or shutdown, after the import."""
+        at startup or shutdown, after the import.
+        """
         if not (isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute) and dec.func.attr == "on_event"):
             return False
         base = dec.func.value
@@ -1249,7 +1270,8 @@ class _Builder:
 
     def _unplaced(self) -> set[tuple[str, str]]:
         """Functions a call the analysis does not follow may run, directly or
-        through the functions they call: they may run at import, at a place unknown."""
+        through the functions they call: they may run at import, at a place unknown.
+        """
         if self._unplaced_functions is None:
             found = set(self._refused_targets)
             calls: list[tuple[tuple[str, str], tuple[str, str]]] = []
@@ -1369,7 +1391,8 @@ class _Builder:
     def _reexports(self, module: str, name: str) -> list[tuple[str, str]]:
         """``(module, name)`` hops through plain ``from x import name`` re-exports,
         followed in a loop so a long chain of them does not nest calls; the last
-        hop is the first one that is not a plain re-export."""
+        hop is the first one that is not a plain re-export.
+        """
         hops = [(module, name)]
         seen = {(module, name)}
         while True:
@@ -1388,7 +1411,8 @@ class _Builder:
 
     def _deleted(self, module: str, name: str) -> bool:
         """Whether ``module`` may ``del`` the name, which the replay's verdicts do not show:
-        the evaluator then answers, with the submodule the package falls back to."""
+        the evaluator then answers, with the submodule the package falls back to.
+        """
         return self.sources.module(module) is not None and name in self.sources.scope(module).deleted()
 
     def _reexports_back(self, source: str, name: str, module: str) -> bool:
@@ -1478,7 +1502,8 @@ class _Builder:
 
     def _call_target(self, target, loc: Located, frame: _Frame | None, owner: str | None) -> list[_Res]:
         """What calling one resolved callee gives: what a package function
-        returns (its body run by this call), or the router a router class builds."""
+        returns (its body run by this call), or the router a router class builds.
+        """
         call = loc.node
         assert isinstance(call, ast.Call)
         if isinstance(target, Def) and isinstance(target.node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1507,7 +1532,8 @@ class _Builder:
 
     def _site(self, target: Def, loc: Located, frame: _Frame | None, owner: str | None) -> _Frame | str:
         """The frame for running ``target``'s body from call ``loc`` (made once),
-        or why the analysis does not run it (reported as a limitation)."""
+        or why the analysis does not run it (reported as a limitation).
+        """
         call = loc.node
         parent = frame if frame is not None and owner == frame.qualname else None
         key = (id(call), *(parent.key if parent else ()))
@@ -1565,7 +1591,8 @@ class _Builder:
 
     def _site_refusal(self, target: Def, loc: Located, parent: _Frame | None, key: tuple) -> tuple[str, str] | None:
         """``(kind, reason)`` when the analysis does not run ``target``'s body from
-        call ``loc``: the call is recursive, too deep, or past the call chain budget."""
+        call ``loc``: the call is recursive, too deep, or past the call chain budget.
+        """
         chain = parent
         while chain is not None:
             if (chain.module, chain.qualname) == (target.module, target.qualname):
@@ -1581,7 +1608,8 @@ class _Builder:
 
     def _report_skipped_calls(self) -> None:
         """One ``router_call_limit`` per calling function past the depth limit,
-        and one for every call past the call chain budget."""
+        and one for every call past the call chain budget.
+        """
         for group, (count, loc, callee) in self._skipped_calls.items():
             mod = self.sources.module(loc.module)
             where = f"{mod.rel if mod else loc.module}:{getattr(loc.node, 'lineno', '?')}"
@@ -1620,7 +1648,8 @@ class _Builder:
     def _is_static_files_class(self, cls: Def, seen: frozenset[int] = frozenset()) -> bool:
         """Whether a package class is StaticFiles in everything it adds to it: every base is StaticFiles or such a
         class, and nothing in it can rebind ``__call__`` or ``get_response``, so Starlette's 405 to every method
-        but ``GET`` and ``HEAD`` still answers."""
+        but ``GET`` and ``HEAD`` still answers.
+        """
         node = cls.node
         assert isinstance(node, ast.ClassDef)
         if id(node) in seen or not node.bases or node.keywords or node.decorator_list:
@@ -1643,7 +1672,8 @@ class _Builder:
 
     def _router_class_overrides(self, module: str, call: ast.Call) -> tuple[str, list[str]] | None:
         """``(class qualname, overridden methods)`` when ``call`` builds a router
-        through a package subclass that overrides how FastAPI builds or fills it."""
+        through a package subclass that overrides how FastAPI builds or fills it.
+        """
         found: list[str] = []
         name: str | None = None
         todo = [t for t in self.ev.resolve_expr(Located(module, call.func, None)) if isinstance(t, Def)]
@@ -1676,7 +1706,8 @@ class _Builder:
 
     def why(self, module: str, expr: ast.expr | None, at: int | None, rest: list[_Res]) -> str:
         """Why an expression is not one known router, for messages: the reasons
-        the resolution gave, else what the expression is."""
+        the resolution gave, else what the expression is.
+        """
         reasons = sorted({str(r[1]) for r in rest if r[0] in ("unresolved", "external") and len(r) > 1 and r[1]})
         if reasons:
             return "; ".join(reasons)
@@ -1775,7 +1806,8 @@ class _Builder:
 
     def _place(self, node: _Node, module: str) -> str:
         """Set where a router is built; the label of its id (the name it is bound
-        to, else its line)."""
+        to, else its line).
+        """
         ctor = node.ctor
         ctor_mod = self.sources.module(module)
         node.ctor_file = ctor_mod.rel if ctor_mod else module
@@ -1884,7 +1916,8 @@ class _Builder:
     ) -> tuple[Located, LocalLookup | None] | Unknown | None:
         """The ``name=`` argument of ``call`` with the lookup to evaluate it in,
         looking through ``**mapping`` expansions and a function's ``**kwargs``;
-        None when absent."""
+        None when absent.
+        """
         for kw in call.keywords:
             if kw.arg == name:
                 return Located(module, kw.value, at), lookup
@@ -1904,7 +1937,8 @@ class _Builder:
         self, value: ast.expr, module: str, frame: _Frame | None
     ) -> dict[str, tuple[Located, LocalLookup | None]] | Unknown | None:
         """The keywords in ``**kwargs`` when ``value`` is the ``**kwargs``
-        parameter of the function ``frame`` runs; None for any other value."""
+        parameter of the function ``frame`` runs; None for any other value.
+        """
         if frame is None or frame.module != module or not isinstance(value, ast.Name):
             return None
         info = self._fn_info(module, frame.qualname)
@@ -1931,7 +1965,8 @@ class _Builder:
         self, name: str, given: tuple[Located, LocalLookup | None] | Located | Unknown | None, value: Unknown
     ) -> str:
         """``prefix=<source> could not be evaluated (<why>)`` for messages, naming
-        the part that failed when it is not the whole argument."""
+        the part that failed when it is not the whole argument.
+        """
         if isinstance(given, tuple):
             given = given[0]
         if isinstance(given, Located):
@@ -1975,7 +2010,8 @@ class _Builder:
 
     def _event_frames(self, module: str, event: Event) -> list[tuple[_Frame | None, bool]]:
         """(frame, executed) pairs an event runs in: once at import, once per
-        call chain of its function, or once deferred (a function nothing runs)."""
+        call chain of its function, or once deferred (a function nothing runs).
+        """
         ctx = event.context
         if ctx.deferred_in is None:
             return [(None, True)]
@@ -2005,7 +2041,8 @@ class _Builder:
 
     def resolve_at(self, ref, module: str, frame: _Frame | None, expr: ast.expr | None, at: int | None) -> list[_Res]:
         """``resolve``, then, for a name the replay could not pin because it may
-        come from a star import, the evaluator's star-import resolution."""
+        come from a star import, the evaluator's star-import resolution.
+        """
         results = self.resolve(ref, module, frame)
         if (
             results == [("unresolved", "")]
@@ -2029,7 +2066,8 @@ class _Builder:
 
     def _run_context(self, module: str, owner: str | None, frame: _Frame | None) -> None:
         """Resolve what one module level or function body (as run by ``frame``)
-        refers to, so the function calls it makes are known."""
+        refers to, so the function calls it makes are known.
+        """
         for event in self._events_by_owner.get((module, owner), ()):
             self._event_owners(module, event, frame)
             if isinstance(event, IncludeCall):
@@ -2048,7 +2086,8 @@ class _Builder:
     def discover(self, app_module: str, app_name: str) -> list[_Res]:
         """Resolve the app, and run every module level and every function body
         called at import, until no new call chain appears; then the bodies of
-        functions nothing runs at import (their calls are deferred)."""
+        functions nothing runs at import (their calls are deferred).
+        """
         self._callable_names = frozenset(self._route_changing_functions(list(self._analyses.items())))
         root = self._name(app_module, app_name)
         done: set[tuple] = set()
@@ -2130,7 +2169,8 @@ class _Builder:
     def _not_imported(self, module: str, event: Event, frame: _Frame | None, owner: _Node) -> bool:
         """Report and skip a change to the router of a module the app imports,
         made by a module that importing the app never runs. Between two modules
-        nothing imports, the change is kept: it shows under unmounted routes."""
+        nothing imports, the change is kept: it shows under unmounted routes.
+        """
         origin = self._origin(module, frame)
         if origin in self._imported or origin == owner.module or owner.module not in self._imported:
             return False
@@ -2362,7 +2402,8 @@ class _Builder:
 
     def _capture_fix(self, module: str, event: IncludeCall, at: int | None) -> str | None:
         """What fills an include whose router an installed library builds: the capture, unless it
-        already tried this include. None for a router the library does not build."""
+        already tried this include. None for a router the library does not build.
+        """
         if not self._library_built(module, router_bases.call_argument(event.call, 0, "router"), at):
             return None
         if self.library is None:
@@ -2374,7 +2415,8 @@ class _Builder:
 
     def _library_built(self, module: str, expr: ast.expr | None, at: int | None, depth: int = 0) -> bool:
         """Whether ``expr`` is made by a call or attribute chain that starts at an installed library:
-        the library's own name, or an instance of one of its classes."""
+        the library's own name, or an instance of one of its classes.
+        """
         root = expr
         while isinstance(root, (ast.Call, ast.Attribute, ast.Subscript)):
             root = root.func if isinstance(root, ast.Call) else root.value
@@ -2453,7 +2495,8 @@ class _Builder:
     def mount_state(self, module: str, ctx: ExecContext, frame: _Frame | None, executed: bool) -> MountState:
         """Whether code of ``module`` (run by ``frame``) runs for sure, maybe, or
         later or never: its own branch, its call chain, and whether the module
-        whose import runs it is imported under a branch or lazily."""
+        whose import runs it is imported under a branch or lazily.
+        """
         state: MountState = "static"
         origin = self._origin(module, frame)
         if ctx.lazy or not executed or origin in self._lazy_imports:
@@ -2616,7 +2659,8 @@ class _Emitter:
     ) -> None:
         """Routes of ``node`` in dispatch order. ``upto``: the key of the include
         (``include``) reaching them; under the ``copy`` model only events that
-        ran before it count. ``included``: reached through an include."""
+        ran before it count. ``included``: reached through an include.
+        """
         own = DepLayer(own_via, node.id, node.dependencies)
         node_prefix = self._prefix_text(node.prefix)
         for key, event, frame, executed in node.events:
@@ -2710,7 +2754,8 @@ class _Emitter:
 
     def _record_include_prefix(self, event: IncludeCall, frame_key: tuple | None, above: str) -> None:
         """Note the full prefix an unresolved include has on this emission: what the includes above it and its
-        router give, then its own. None when any part is not known, or the router is not reached from the app."""
+        router give, then its own. None when any part is not known, or the router is not reached from the app.
+        """
         pending = self.b._unresolved_includes.get((id(event), frame_key))
         if pending is None:
             return
@@ -2742,7 +2787,8 @@ class _Emitter:
         sites: tuple[MountSite, ...],
     ) -> None:
         """The captured routes of a library router, mounted at ``edge``'s include. A route's
-        file and line are that include call: installed code has no place in the repository."""
+        file and line are that include call: installed code has no place in the repository.
+        """
         for route in node.routes:
             out.append(
                 LiveRoute(
@@ -2781,7 +2827,8 @@ class _Emitter:
         """How an event on a router reached through ``include`` is listed, or
         None when that include does not serve it. Under ``copy`` the include
         serves only what ran before it; under ``live`` it serves everything;
-        under ``unknown`` what only ``live`` serves is listed as deferred."""
+        under ``unknown`` what only ``live`` serves is listed as deferred.
+        """
         if include is None or upto is None:
             return mount
         kind = self.b.include_model.kind
@@ -2808,7 +2855,8 @@ class _Emitter:
     def _extra_runs(self, module: str, event: Event, frame: _Frame | None) -> None:
         """Report a registration in a function the analysis runs from a followed
         call that code it does not follow may run again: the route may be
-        registered more than once, or with other arguments."""
+        registered more than once, or with other arguments.
+        """
         if frame is None or not frame.executed or not isinstance(event, (RouteReg, IncludeCall)):
             return
         b = self.b
@@ -2875,7 +2923,8 @@ class _Emitter:
     ) -> None:
         """A mount on an included router: FastAPI up to 0.136 drops it, 0.137 and
         later serves it under the include's prefix (not the router's own, which
-        Starlette's ``mount`` never applies)."""
+        Starlette's ``mount`` never applies).
+        """
         kind = self.b.include_model.kind
         if kind == "copy":
             return
@@ -2887,7 +2936,8 @@ class _Emitter:
     def _may_run_before(self, include: _Edge, module: str, event: Event, frame: _Frame | None) -> bool:
         """Whether an event the call chains place after ``include`` may also run
         before it: a function of its chain can be reached other than through the
-        calls the analysis follows. It is then kept, as deferred, and reported."""
+        calls the analysis follows. It is then kept, as deferred, and reported.
+        """
         b = self.b
         if frame is None or not isinstance(event, (RouteReg, IncludeCall)):
             return False
@@ -2924,7 +2974,8 @@ class _Emitter:
         self, include: _Edge, key: tuple, module: str, event: Event, frame: _Frame | None
     ) -> str | None:
         """The function a deferred event runs in, when it can only run after
-        ``include``, which runs at import; None otherwise."""
+        ``include``, which runs at import; None otherwise.
+        """
         b = self.b
         if not isinstance(event, (RouteReg, IncludeCall, MountCall)):
             return None
@@ -2937,7 +2988,8 @@ class _Emitter:
         on the child can run: the include runs at import and the event only after
         it. FastAPI does not serve what the event adds through that include, so it
         is left out, and reported, since a call the analysis cannot see could
-        still run it at import."""
+        still run it at import.
+        """
         b = self.b
         function = self._runs_only_after(include, key, module, event, frame)
         if function is None:
@@ -3025,7 +3077,8 @@ class _Emitter:
         self, module: str, event: RouteReg, call: Located, lookup: LocalLookup | None
     ) -> tuple[Located | None, str | None, str]:
         """``(methods value, why it is unknown, the text read)`` from the
-        registration's ``**`` arguments; no value when none sets ``methods``."""
+        registration's ``**`` arguments; no value when none sets ``methods``.
+        """
         b = self.b
         found: Located | None = None
         source = ""
@@ -3264,7 +3317,8 @@ class _Emitter:
         """Starlette serves a request from the first route that matches, and a
         mount matches every path under its own: a route registered after it
         that the mount's pattern overlaps is not reached for those requests.
-        Matching does not model this, so it is reported."""
+        Matching does not model this, so it is reported.
+        """
         for out, end, path, label, file, line in self.mounts:
             for route in out[end:]:
                 caught = _mount_catches(path, route.path)
@@ -3290,7 +3344,8 @@ class _Emitter:
 class _Effect(NamedTuple):
     """Why handing a router on may change routes. ``changes``: by changing its
     routes, prefix or dependencies in place, which can move or remove routes the
-    analysis counts; otherwise only by adding routes or includes."""
+    analysis counts; otherwise only by adding routes or includes.
+    """
 
     text: str
     changes: bool = False
@@ -3308,7 +3363,8 @@ class _Escapes:
     """Whether a router handed to other code can change routes: the callee is
     followed into the package (up to ``ESCAPE_MAX_DEPTH`` calls deep); a use
     that only reads attributes or compares is harmless; anything that registers,
-    includes, mounts, mutates or passes the router on to unknown code is not."""
+    includes, mounts, mutates or passes the router on to unknown code is not.
+    """
 
     def __init__(self, builder: _Builder) -> None:
         self.b = builder
@@ -3385,7 +3441,8 @@ class _Escapes:
     def _hands_on(self, module: str, value: ast.expr, parents: dict[int, ast.AST]) -> bool:
         """Whether a router's list, read as ``value``, is bound, stored or passed
         to code that is not known to only read it, as at module level: an index,
-        a loop, an unpacking copy or a reading builtin is a read."""
+        a loop, an unpacking copy or a reading builtin is a read.
+        """
         child: ast.AST = value
         parent = parents.get(id(value))
         if isinstance(parent, (ast.keyword, ast.Starred)):
@@ -3413,7 +3470,8 @@ class _Escapes:
         When ``call`` runs at import, the graph runs the callee's body with this
         argument, so the registrations and includes it makes there are counted.
         Code the analysis does not follow is taken to use FastAPI's registration
-        API, which only adds routes."""
+        API, which only adds routes.
+        """
         b = self.b
         func = call.func
         if isinstance(func, ast.Name) and func.id in router_bases.SAFE_ARGUMENT_CALLS:
@@ -3534,7 +3592,8 @@ class _Escapes:
     ) -> _Effect | None:
         """Why ``<router>.<attr>`` used in a callee may change routes: a call of a
         registration, include or mount method, or a change to its prefix,
-        dependencies or routes."""
+        dependencies or routes.
+        """
         attr = parent.attr
         grand = parents.get(id(parent))
         if isinstance(grand, ast.Call) and grand.func is parent:
@@ -3582,7 +3641,8 @@ _ANY_SEGMENT = re.compile(r"\{[^{}:]+(?::str)?\}")
 def _mount_catches(mount: str, route: str) -> str | None:
     """Whether requests for ``route`` fall under ``mount``, which Starlette
     matches as ``{mount}/{anything}``: ``always``, ``sometimes`` (a parameter on
-    either side may or may not overlap) or None."""
+    either side may or may not overlap) or None.
+    """
     mount_segments = mount.split("/")[1:] if mount else []
     route_segments = route.split("/")[1:]
     always = True
@@ -3704,7 +3764,8 @@ def _base_name(expr: ast.expr) -> str | None:
 
 def _own_names(tree: ast.Module, outside: Callable[[str], bool], name: str, is_package: bool) -> frozenset[str]:
     """The names ``tree`` binds only to a call of a constructor imported from outside the backend
-    (``app = FastAPI()``, ``session = requests.Session()``): never a parameter, an import or anything else."""
+    (``app = FastAPI()``, ``session = requests.Session()``): never a parameter, an import or anything else.
+    """
     imported: dict[str, list[str | None]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -3770,7 +3831,8 @@ def _own_names(tree: ast.Module, outside: Callable[[str], bool], name: str, is_p
 
 def _registrations(tree: ast.Module, name: str, is_package: bool) -> Iterator[tuple[int, str]]:
     """``(line, dotted receiver)`` of each registration in ``tree`` (the unread module ``name``) on a name
-    one of its imports binds: ``@x.get(...)``, ``x.include_router(...)``, ``mod.router.add_api_route(...)``."""
+    one of its imports binds: ``@x.get(...)``, ``x.include_router(...)``, ``mod.router.add_api_route(...)``.
+    """
     bound: dict[str, str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -3810,7 +3872,8 @@ class BackendBuilder:
     With a ``store`` the facts are kept by content (``router_facts``): in this
     builder for every build, including one of another checkout (``build_at``),
     and in the store for other processes. While the store cannot be used, a
-    build keeps them by module as it does without one."""
+    build keeps them by module as it does without one.
+    """
 
     def __init__(
         self,
@@ -3836,7 +3899,8 @@ class BackendBuilder:
         code builds. ``python_version_file``: the backend's ``.python-version``,
         read on every build; below 3.15 ``__lazy_modules__`` makes nothing lazy.
         ``store``: the fact store of the repository being analyzed, which the
-        caller resolves against that repository's own root."""
+        caller resolves against that repository's own root.
+        """
         self.sources = sources or PySources(import_root, package, repo_root, clock=clock)
         self.app = app
         self.prefilter = prefilter
@@ -3887,7 +3951,8 @@ class BackendBuilder:
         """The model of another checkout of the same package (a commit written out
         under ``repo_root``), built as ``build`` builds this one: its lock, library
         capture and version file are read there. A module with the same name, package
-        flag and bytes as one of this builder's is not parsed or analyzed again."""
+        flag and bytes as one of this builder's is not parsed or analyzed again.
+        """
         other = self._uncached(import_root, repo_root)
         other._modules = self._modules
         return other._build_shared(visible)
@@ -3970,7 +4035,8 @@ def build_backend_model(
     ``include_model`` defaults to the one ``<repo_root>/<lock>`` gives;
     ``library`` is the library capture file to apply, or a ``LibraryView``; ``visible``
     limits the files read (``PySources.load``); ``store`` keeps per-module facts
-    between processes (``BackendBuilder``)."""
+    between processes (``BackendBuilder``).
+    """
     return BackendBuilder(
         import_root,
         package,
@@ -4155,7 +4221,8 @@ def _check_escapes(builder: _Builder, escapes: list[tuple[str, RouterEscape, _Fr
 def _without_repeated_deferred(routes: list[LiveRoute]) -> list[LiveRoute]:
     """Drop a deferred route equal to an earlier one: a function nothing calls at
     import may be reached through several call chains, and each would list the
-    same route that may run later or never."""
+    same route that may run later or never.
+    """
     seen: set[tuple] = set()
     out: list[LiveRoute] = []
     for route in routes:
@@ -4245,7 +4312,8 @@ _STATIC_FILES_DISPATCH = frozenset({"__call__", "get_response"})
 def _binds_dispatch(node: ast.AST) -> bool:
     """Whether ``node``, inside a class body or its methods, binds ``__call__`` or ``get_response``: a
     ``def``, an assignment to the name or to the attribute (``self.get_response = f``), or an import
-    under that name."""
+    under that name.
+    """
     if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
         return node.name in _STATIC_FILES_DISPATCH
     if isinstance(node, ast.Import | ast.ImportFrom):
@@ -4263,7 +4331,8 @@ def _sets_dispatch_attribute(tree: ast.AST) -> bool:
     ``self`` or ``cls`` in a method, a function defined directly in a class body, is left out: only a class
     that is, or mixes into, a StaticFiles subclass can override it there, and ``_is_static_files_class``
     reads those bodies, so middleware that keeps ``self.get_response = get_response`` overrides nothing.
-    The same write in any other function may reach any instance (``install(files)``, ``__init__ = _init``)."""
+    The same write in any other function may reach any instance (``install(files)``, ``__init__ = _init``).
+    """
 
     def visit(node: ast.AST, in_method: bool) -> bool:
         for child in ast.iter_child_nodes(node):

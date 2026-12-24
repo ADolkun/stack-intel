@@ -75,7 +75,7 @@ def dep(
     if library is not None:
         optional["library"] = library
     return cast(
-        DiDependencyFunction,
+        "DiDependencyFunction",
         {
             "id": dep_id,
             "name": qualname.split(".")[-1].removesuffix("()"),
@@ -94,7 +94,7 @@ def dep(
 
 def use(dep_id: str, display: str, via: str, *, alias: str | None = None, param: str | None = None) -> DiDepRow:
     return cast(
-        DiDepRow,
+        "DiDepRow",
         {
             "id": dep_id,
             "display": display,
@@ -126,7 +126,7 @@ def di_route(
         return [d["display"] for d in rows if d["via"] == via]
 
     return cast(
-        DiRoute,
+        "DiRoute",
         {
             "method": method,
             "path": path,
@@ -163,12 +163,12 @@ def di_result(
         r["order"] = i
     ws = sum(1 for r in route_rows if r["kind"] == "websocket")
     return cast(
-        DiResult,
+        "DiResult",
         {
             "schema_version": 3,
             "complete": complete,
-            "diagnostics": [cast(DiagnosticDict, d) for d in diagnostics],
-            "analysis_limitations": [cast(LimitationDict, lim) for lim in limitations],
+            "diagnostics": [cast("DiagnosticDict", d) for d in diagnostics],
+            "analysis_limitations": [cast("LimitationDict", lim) for lim in limitations],
             "app": {"id": "service_backend.main:app", "redirect_slashes": False},
             "library": None,
             "dependency_functions": {f["id"]: f for f in funcs},
@@ -208,7 +208,7 @@ def frontend_side(
     raw_path: str | None = None,
 ) -> MatchFrontendSide:
     return cast(
-        MatchFrontendSide,
+        "MatchFrontendSide",
         {
             "method": method,
             "path": path,
@@ -225,7 +225,7 @@ def frontend_side(
 def match(
     backend: MatchBackendSide, frontend: MatchFrontendSide, *, confidence: str = "exact", reason: str = "literal"
 ) -> MatchRow:
-    return cast(MatchRow, {"backend": backend, "frontend": frontend, "confidence": confidence, "reason": reason})
+    return cast("MatchRow", {"backend": backend, "frontend": frontend, "confidence": confidence, "reason": reason})
 
 
 def pair(path: str, handler: str, function: str | None, *, method: str = "GET", **frontend: Any) -> MatchRow:
@@ -262,7 +262,7 @@ def routes_result(
         rows = library_routes if b["library"] else backend_routes
         rows.append(
             cast(
-                BackendRouteRow,
+                "BackendRouteRow",
                 {
                     **b,
                     "kind": "websocket" if b["method"] == "WS" else "http",
@@ -276,7 +276,7 @@ def routes_result(
     for f in [m["frontend"] for m in match_rows] + f_only:
         calls.append(
             cast(
-                FrontendCallRow,
+                "FrontendCallRow",
                 {
                     **f,
                     "kind": "websocket" if f["method"] == "WS" else "client",
@@ -296,12 +296,12 @@ def routes_result(
     )
     matched_calls = len({(m["frontend"]["file"], m["frontend"]["line"]) for m in match_rows})
     return cast(
-        RoutesResult,
+        "RoutesResult",
         {
             "schema_version": 3,
             "complete": complete,
-            "diagnostics": [cast(DiagnosticDict, d) for d in diagnostics],
-            "analysis_limitations": [cast(LimitationDict, lim) for lim in limitations],
+            "diagnostics": [cast("DiagnosticDict", d) for d in diagnostics],
+            "analysis_limitations": [cast("LimitationDict", lim) for lim in limitations],
             "backend_routes": backend_routes,
             "library_routes": library_routes,
             "frontend_calls": calls,
@@ -363,7 +363,8 @@ def read_failed(file: str = "backend/service_backend/x.py") -> dict:
 
 def unresolved_app(module: str = "service_backend.main") -> dict:
     """The DI diagnostic for an app that did not resolve: its ``file`` is the
-    module name when the module itself was not found, not a repository path."""
+    module name when the module itself was not found, not a repository path.
+    """
     return dict(
         problems.diagnostic(
             "unresolved_app",
@@ -712,7 +713,8 @@ def write_config(root: Path, text: str, mtime: int = 1000) -> Path:
 
 def write_doc_config(root: Path, **overrides: Any) -> Path:
     """The fixture repo's config with every doc under ``docs/`` in scope,
-    reachable from ``docs/README.md``, and ``overrides`` for the docs tables."""
+    reachable from ``docs/README.md``, and ``overrides`` for the docs tables.
+    """
     return write_config(root, config_toml(**overrides))
 
 
@@ -729,7 +731,8 @@ def make_repo(root: Path) -> Path:
 
 class FixtureRuntime(analysis_runtime.AnalysisRuntime):
     """A runtime whose fake toolchain probe tests can switch: ``toolchain_state``
-    holds ``available`` (read by every probe) and ``probes`` (their count)."""
+    holds ``available`` (read by every probe) and ``probes`` (their count).
+    """
 
     toolchain_state: dict[str, Any]
 

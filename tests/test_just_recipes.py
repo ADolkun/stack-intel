@@ -1,5 +1,6 @@
 """Justfiles as just 1.59 reads them: which names a file defines, and how a repository's
-justfiles, imports and modules settle the words of a command line."""
+justfiles, imports and modules settle the words of a command line.
+"""
 
 from __future__ import annotations
 

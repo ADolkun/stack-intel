@@ -42,7 +42,8 @@ class SelfTerm:
 class Nominal:
     """A class. ``name`` is a ``BUILTINS`` key (``origin="builtin"``), an in-repo
     ``module:qualname`` (``"repo"``) or a dotted name from outside the repository
-    (``"external"``). ``args`` is None when the class is not subscripted."""
+    (``"external"``). ``args`` is None when the class is not subscripted.
+    """
 
     name: str
     origin: Literal["builtin", "repo", "external"]
@@ -70,7 +71,8 @@ class Union:
 @dataclass(frozen=True)
 class TypeParam:
     """A type variable. One of the Protocol's own type parameters (``scope="protocol"``)
-    compares as ``Any``, since an implementer is one assignable to ``P[Any, ...]``."""
+    compares as ``Any``, since an implementer is one assignable to ``P[Any, ...]``.
+    """
 
     name: str
     scope: Literal["protocol", "method"]
@@ -79,7 +81,8 @@ class TypeParam:
 @dataclass(frozen=True)
 class Opaque:
     """A type compared only for identity: ``Callable[...]``, an in-repo alias, ``TypedDict``
-    or ``NewType``, and the special forms this module does not model."""
+    or ``NewType``, and the special forms this module does not model.
+    """
 
     kind: Literal["callable", "alias", "typeddict", "newtype", "special", "literal"]
     name: str
@@ -89,7 +92,8 @@ class Opaque:
 @dataclass(frozen=True)
 class Unresolved:
     """A name or expression the resolver could not place, with why. Two of them are never
-    the same type, even when spelled alike: the same name can mean two things in two files."""
+    the same type, even when spelled alike: the same name can mean two things in two files.
+    """
 
     text: str
     reason: str = field(compare=False)
@@ -124,7 +128,8 @@ class InRepo:
 @dataclass(frozen=True)
 class External:
     """A fully qualified name outside the repository; a name the file neither binds nor
-    imports is ``builtins.<name>``."""
+    imports is ``builtins.<name>``.
+    """
 
     name: str
 
@@ -148,7 +153,8 @@ class Builtin:
     covariant, ``-`` contravariant, ``i`` invariant, ``u`` compared only for identity.
     ``supers`` are the direct supertypes, each argument an index into this class's own
     arguments or a fixed term. ``needs`` is None for a nominal class; for a typeshed
-    Protocol, the members a class needs to satisfy it."""
+    Protocol, the members a class needs to satisfy it.
+    """
 
     variance: str = ""
     supers: tuple[tuple[str, tuple[int | Term, ...]], ...] = ()
@@ -529,7 +535,8 @@ class Answer(Enum):
 class Verdict:
     """``gradual`` marks a yes that rests on a missing annotation, ``Any`` or a Protocol's type
     parameter. ``sub`` and ``sup`` are the innermost pair of terms that decided a no or
-    left the answer undecided, and ``reason`` says why it is undecided."""
+    left the answer undecided, and ``reason`` says why it is undecided.
+    """
 
     answer: Answer
     gradual: bool = False
@@ -568,7 +575,8 @@ def _all(verdicts: Iterable[Verdict]) -> Verdict:
 @dataclass(frozen=True)
 class Lineage:
     """``ids``: the class and its in-repo ancestors, nearest first. ``complete``: every
-    base resolved to an in-repo class or to ``object``, ``Generic``, ``Protocol`` or ``ABC``."""
+    base resolved to an in-repo class or to ``object``, ``Generic``, ``Protocol`` or ``ABC``.
+    """
 
     ids: tuple[str, ...]
     complete: bool
@@ -594,13 +602,15 @@ class World(Protocol):
 
 def assignable(sub: Term, sup: Term, world: World, self_id: str | None = None) -> Verdict:
     """Whether a value of ``sub`` is assignable to ``sup``. ``self_id`` is the class that
-    ``Self`` stands for on either side: the class checked against a Protocol."""
+    ``Self`` stands for on either side: the class checked against a Protocol.
+    """
     return _Rules(world).assignable(_bind_self(sub, self_id), _bind_self(sup, self_id))
 
 
 def equivalent(a: Term, b: Term, world: World, self_id: str | None = None) -> Verdict:
     """Whether ``a`` and ``b`` are one type, as a settable attribute or an invariant
-    type argument needs: each assignable to the other."""
+    type argument needs: each assignable to the other.
+    """
     return _Rules(world).equivalent(_bind_self(a, self_id), _bind_self(b, self_id))
 
 
@@ -726,7 +736,8 @@ class _Rules:
             if isinstance(sub, NoneTerm) or isinstance(sup, NoneTerm):
                 return _no(sub, sup)
             return _undecided(sub, sup, "a fixed-length tuple is compared only when identical")
-        assert isinstance(sub, (Nominal, NoneTerm)) and isinstance(sup, (Nominal, NoneTerm))
+        assert isinstance(sub, (Nominal, NoneTerm))
+        assert isinstance(sup, (Nominal, NoneTerm))
         if isinstance(sub, NoneTerm) or isinstance(sup, NoneTerm):
             return self.none(sub, sup)
         if sub.origin == "external" or sup.origin == "external":

@@ -25,7 +25,8 @@ RIGHT, UNKNOWN, MISSING, WRONG = "right", "unknown", "missing", "wrong"
 @dataclass(frozen=True)
 class Holder:
     """Where the object is held. ``expr`` reads it; ``@C`` is what it holds. A holder of ``members`` is a field of the
-    client's own class where the client is a method, and of another class's instance for the other kinds."""
+    client's own class where the client is a method, and of another class's instance for the other kinds.
+    """
 
     expr: str
     head: str = ""
@@ -269,7 +270,8 @@ def _status(truth: list[tuple[str, str]], rows: list[Row]) -> str:
 
 def reads_unknown(cell: Cell, call: str) -> bool:
     """Whether ``call``'s method is ``UNKNOWN`` by intent: the object is a package's, or the client writes a ``method``
-    over the caller's own."""
+    over the caller's own.
+    """
     over = cell.join in ("over", "both", "helper-or")
     if cell.content == "package":
         return cell.join != "members" and (call == "none" or over)
@@ -288,7 +290,8 @@ def judged(
     programs: Sequence[Callable[[int], Rendered]], toolchain: ts_bridge.Toolchain, source: Path, *, work: Path
 ) -> list[Outcome]:
     """Each program, rendered as the case of its number in a tree, with the calls of ``CALLS`` on the lines after its
-    ``use.js``'s import."""
+    ``use.js``'s import.
+    """
     out: list[Outcome] = []
     for start in range(0, len(programs), CHUNK):
         root = Path(tempfile.mkdtemp(dir=work))

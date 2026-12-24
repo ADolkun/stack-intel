@@ -72,7 +72,8 @@ def runtime_rows(result: dict) -> list[tuple]:
 
 def check_case(case_id: str, results: dict, root: Path, inexact: dict[str, frozenset[str]]) -> None:
     """The analyzer, told the FastAPI version that built ``results``, gives the
-    same live routes, or reports the limitations ``inexact`` lists for the case."""
+    same live routes, or reports the limitations ``inexact`` lists for the case.
+    """
     case = CASES[case_id]
     result = results["cases"][case_id]
     if case_id in IMPORT_ERRORS_ON_NEWER_FASTAPI and "error" in result:
@@ -143,7 +144,8 @@ def test_every_route_case_runs_under_the_runtime(fastapi_oracle_results) -> None
 
 def test_runtime_truths_the_analyzer_relies_on(fastapi_oracle_results) -> None:
     """Pins the runtime findings the analyzer's rules rest on, so a FastAPI upgrade that
-    changes them fails loudly instead of quietly moving the expectations."""
+    changes them fails loudly instead of quietly moving the expectations.
+    """
     results = fastapi_oracle_results.results["cases"]
 
     def paths(case_id: str) -> list[str]:

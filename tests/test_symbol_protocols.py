@@ -1,5 +1,6 @@
 """`symbol_resolve`'s Protocols of a method follow the matcher's verdicts: implementers and undecided
-classes are listed, near misses that only share the method's name are not."""
+classes are listed, near misses that only share the method's name are not.
+"""
 
 from __future__ import annotations
 

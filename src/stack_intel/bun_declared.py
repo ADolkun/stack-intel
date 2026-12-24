@@ -5,7 +5,8 @@
 Read: ``packageManager`` and ``engines.bun`` of a package.json, ``.bun-version``,
 ``bun`` under ``[tools]`` of a mise config, ``bun`` in ``.tool-versions`` and in a
 ``.prototools``: every file a version manager reads (``ts_bridge.VERSION_MANAGER_FILES``)
-that can name a Bun, and mise's ``conf.d`` files; a ``mise.<env>.toml`` is left out by the caller."""
+that can name a Bun, and mise's ``conf.d`` files; a ``mise.<env>.toml`` is left out by the caller.
+"""
 
 from __future__ import annotations
 
@@ -151,7 +152,8 @@ def _interval(alternative: str) -> tuple[_Version, _Version] | None:
 
 def era_of(spec: str) -> Era:
     """``new``: every version ``spec`` allows has the built-in commands; ``old``: none does; ``span``: some do, or
-    ``spec`` is not a version or range this reads (``latest``, a prerelease)."""
+    ``spec`` is not a version or range this reads (``latest``, a prerelease).
+    """
     intervals = [_interval(alternative) for alternative in spec.split("||")]
     if not intervals or any(interval is None for interval in intervals):
         return "span"

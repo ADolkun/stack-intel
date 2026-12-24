@@ -1,6 +1,7 @@
 """A report built from stored facts is the report built without them, byte for
 byte: cold, warm, after the store is lost, and after each kind of change to
-the checkout. The scoped report gives each doc what the full report gives it."""
+the checkout. The scoped report gives each doc what the full report gives it.
+"""
 
 from __future__ import annotations
 
@@ -135,7 +136,8 @@ def test_rows_swapped_between_files_change_nothing(checkout: Checkout) -> None:
     """One file's stored facts under another file's key: the checksum covers the key, so both are misses.
     Rows of one reader are swapped whatever its parameters (after a space: a module's name and flag). A
     reader's only row has nothing to swap with and is deleted, so the readers behind it are reached: without
-    the docs check's route row, the backend is built from the swapped router rows."""
+    the docs check's route row, the backend is built from the swapped router rows.
+    """
     cold = checkout.check()
     fact_store.close_shared()
     db = sqlite3.connect(fact_store.default_path())
@@ -263,7 +265,8 @@ def test_a_server_sees_each_change_too(checkout: Checkout, name: str) -> None:
 
 def test_tracking_an_untracked_router_adds_its_routes(checkout: Checkout) -> None:
     """Nothing the backend model reads changes, only what git lists: the
-    stored DI rows are the same and the report is not."""
+    stored DI rows are the same and the report is not.
+    """
     changes(checkout)["add-untracked-router"][0]()
     with checkout.process() as server:
         untracked = checkout.check()
@@ -322,7 +325,8 @@ def route_digest(checkout: Checkout) -> str | None:
 
 def test_the_route_digest_follows_untracked_files_renames_and_the_backend_table(checkout: Checkout) -> None:
     seen = [route_digest(checkout)]
-    assert seen[0] is not None and route_digest(checkout) == seen[0]
+    assert seen[0] is not None
+    assert route_digest(checkout) == seen[0]
 
     def changed() -> bool:
         seen.append(route_digest(checkout))
@@ -365,7 +369,8 @@ def with_lock(checkout: Checkout) -> Path:
 
 def test_the_route_digest_reads_the_lock_as_the_model_does(checkout: Checkout, tmp_path: Path) -> None:
     """A lock the model refuses (a symlink out of the repository) or cannot
-    read is neither the file's content nor an absent file."""
+    read is neither the file's content nor an absent file.
+    """
     lock = with_lock(checkout)
     outside = tmp_path / "outside.lock"
     outside.write_text(LOCK, encoding="utf-8")
@@ -515,7 +520,8 @@ OTHER_APP_LINE = 'app = "service_backend.api.extra:router"'
 @contextlib.contextmanager
 def _config_edited_by_the_version_check(checkout: Checkout) -> Generator[None]:
     """``runtime_compatible``, which ``keep_going`` asks before the routes, reads the config again;
-    the first call writes another ``app`` first, so the report goes on with a config read after its own."""
+    the first call writes another ``app`` first, so the report goes on with a config read after its own.
+    """
     config = checkout.root / CONFIG_FILE
     original = config.read_text(encoding="utf-8")
     assert APP_LINE in original
@@ -739,7 +745,8 @@ def with_generated_text(checkout: Checkout) -> None:
         generated = agent_card.generated(runtime.config("doc_refs"))
     body = generated.body(agent_card.ROUTING_KIND)
     card = generated.file(agent_card.CARD_SESSION)
-    assert body is not None and card is not None
+    assert body is not None
+    assert card is not None
     agents = (checkout.root / "AGENTS.md").read_text(encoding="utf-8")
     checkout.write("AGENTS.md", agents + "\n" + doc_regions.wrap(agent_card.ROUTING_KIND, body))
     checkout.write(agent_card.CARD_SESSION, card)
@@ -852,7 +859,8 @@ def test_a_cache_directory_inside_the_checkout_leaves_it_untouched(
 
 def test_another_threads_listing_is_its_own(checkout: Checkout, monkeypatch: pytest.MonkeyPatch) -> None:
     """The shared listing belongs to the check's own call chain: a thread that
-    lists meanwhile asks git itself, and so sees a file written since."""
+    lists meanwhile asks git itself, and so sees a file written since.
+    """
     listings: list[str] = []
     real = repo_files._list_repo_files
 
@@ -874,7 +882,8 @@ def test_another_threads_listing_is_its_own(checkout: Checkout, monkeypatch: pyt
         worker = threading.Thread(target=run, args=(lambda: shared.append(repo_files.list_repo_files(checkout.root)),))
         worker.start()
         worker.join()
-    assert "new.txt" in seen[0].files and "new.txt" not in first.files
+    assert "new.txt" in seen[0].files
+    assert "new.txt" not in first.files
     assert shared[0] is first
     assert listings == ["MainThread", "other"]
     assert "new.txt" in repo_files.list_repo_files(checkout.root).files
@@ -908,7 +917,8 @@ BESIDE_CHANGES = {
 def beside(request: pytest.FixtureRequest) -> Checkout:
     """The checkout with ``BESIDE``, analyzed without a TypeScript and with the real one, stored as the pinned install's.
 
-    The real install is found before ``checkout`` moves ``HOME``, under which it lives."""
+    The real install is found before ``checkout`` moves ``HOME``, under which it lives.
+    """
     found: ts_bridge.Toolchain | None = (
         request.getfixturevalue("typescript_toolchain") if request.param == "typescript" else None
     )
@@ -974,7 +984,8 @@ HISTORY_FILES = {
 @pytest.fixture
 def history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Checkout:
     """A first commit defines ``sync_ledger``, which a how-to and a
-    superseded ADR name; ``remove_sync`` commits its removal."""
+    superseded ADR name; ``remove_sync`` commits its removal.
+    """
     hermetic_git(monkeypatch, tmp_path / "home")
     checkout = make_checkout(tmp_path / "repo", monkeypatch, HISTORY_FILES, layout=BACKEND_LAYOUT)
     git(checkout.root, "commit", "-q", "-m", "first")
@@ -1038,7 +1049,8 @@ def keep_racy(checkout: Checkout) -> None:
 @pytest.fixture
 def odd(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Checkout:
     """``ODD_FILES`` and ``ODD_LINKS`` beside the fixture, analyzed with the real TypeScript stored as the
-    pinned install's. The install is found before ``hermetic_git`` moves ``HOME``, under which it lives."""
+    pinned install's. The install is found before ``hermetic_git`` moves ``HOME``, under which it lives.
+    """
     found: ts_bridge.Toolchain = request.getfixturevalue("typescript_toolchain")
     hermetic_git(monkeypatch, tmp_path / "home")
     checkout = make_checkout(tmp_path / "repo", monkeypatch, {**FILES, **ODD_FILES})
@@ -1099,7 +1111,8 @@ def odd_changes(checkout: Checkout) -> dict[str, Callable[[Callable[[], None]], 
         before = racy.stat()
         racy.write_text(steady.replace("steadyWidget", "steadyGadget"), encoding="utf-8")
         os.utime(racy, ns=(before.st_atime_ns, before.st_mtime_ns))
-        assert racy.stat().st_mtime_ns == before.st_mtime_ns and racy.stat().st_size == before.st_size
+        assert racy.stat().st_mtime_ns == before.st_mtime_ns
+        assert racy.stat().st_size == before.st_size
 
     def narrow_the_doc_scope(between: Callable[[], None]) -> None:
         checkout.write(CONFIG_FILE, config_toml(E2E_LAYOUT, scope=["docs/odd.md", "docs/a.md"]))
@@ -1138,7 +1151,8 @@ ODD_CHANGES = [
 def test_the_odd_files_reach_the_report(odd: Checkout) -> None:
     """Each kind of odd file shows in the report, so the equality below compares something. A code file
     that does not parse or decode is one limitation of the word index, and the symbol index's failure on
-    it is not listed again."""
+    it is not listed again.
+    """
     analysis = json.loads(odd.uncached().out)
     broken = {"tools/a_broken.py", "tools/c_undecodable.py", "tools/broken_pkg/__init__.py"}
     found = [
@@ -1153,7 +1167,8 @@ def test_the_odd_files_reach_the_report(odd: Checkout) -> None:
     with odd.process(store=False) as runtime:
         refs = symbol_refs(runtime.get_doc_report().report, "docs/odd.md")
     assert refs["racyWidget"][0] == refs["steadyWidget"][0] == refs["linked_name"][0] == "ok"
-    assert refs["outside_name"][0] != "ok" and refs["gone_name"][0] != "ok"
+    assert refs["outside_name"][0] != "ok"
+    assert refs["gone_name"][0] != "ok"
 
 
 @pytest.mark.parametrize("name", ODD_CHANGES)
@@ -1233,7 +1248,8 @@ def served(
 
     Without ``every_call`` the report is built for ``doc_refs(doc=)`` and the first name, and the other
     names are looked up in the second build: a build starts some 25 git processes, and the tree does not
-    change within one pass."""
+    change within one pass.
+    """
     build = runtime.get_doc_report
     reports: list[analysis_runtime.DocReportResult] = []
 
@@ -1256,7 +1272,8 @@ def test_a_server_answers_symbol_resolve_and_doc_refs_as_an_uncached_process(
     odd: Checkout, name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cold, warm, between the steps of a change and after it, a server's replies are those of a
-    process that keeps nothing; so are a new process's from the warm store."""
+    process that keeps nothing; so are a new process's from the warm store.
+    """
     odd.write("frontend/src/uses.ts", USES_TS)
     git(odd.root, "add", "-A")
     every_call = name == BUILDS_EVERY_CALL

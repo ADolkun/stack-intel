@@ -152,7 +152,8 @@ def _git(repo: Path, *args: str) -> None:
 @pytest.fixture
 def stale_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Two renamed files, one renamed twice, a deleted one, a path never committed, a path named twice
-    and four missing names."""
+    and four missing names.
+    """
     hermetic_git(monkeypatch, tmp_path / "home")
     monkeypatch.setenv(ts_bridge.CACHE_ENV, str(tmp_path / "cache"))
     repo = tmp_path / "repo"
