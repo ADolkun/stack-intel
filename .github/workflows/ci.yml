@@ -41,8 +41,8 @@ jobs:
 
       - run: uv sync --locked
 
-      # The list is the `check` group of lefthook.yml, which the pre-push hook runs too. With a token zizmor adds the
-      # online audits (impostor commits, known-vulnerable actions).
+      # The list is the `check` group of lefthook.yml, which the pre-push hook runs too; it holds `stack-intel doc-check`.
+      # With a token zizmor adds the online audits (impostor commits, known-vulnerable actions).
       - name: Check
         env:
           GH_TOKEN: ${{ github.token }}
@@ -152,9 +152,6 @@ jobs:
           command -v sh
           command -v uv
           command -v bun
-
-      # The init tests of the git hooks run the real lefthook, from PATH as init does.
-      - run: uv tool install lefthook
 
       - run: uv sync --locked --no-default-groups --group dev --group "$FASTAPI_GROUP"
 
