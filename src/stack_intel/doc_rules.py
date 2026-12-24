@@ -730,7 +730,7 @@ def match_segments(mention: Sequence[str], route: Sequence[str], *, root: bool =
         if j < len(route) and route[j] in (CATCH, CATCH_OPT):
             start = i if route[j] == CATCH_OPT else i + 1
             for end in range(start, len(mention) + 1):
-                fit = go(end, j + 1, weak)
+                fit = go(end, j + 1, weak=weak)
                 if fit is not None and root and j == 0 and any(_is_literal(seg) for seg in mention[i:end]):
                     fit = "catch_all"
                 found = _better(found, fit)
@@ -738,15 +738,15 @@ def match_segments(mention: Sequence[str], route: Sequence[str], *, root: bool =
         if i < len(mention) and mention[i] in (CATCH, CATCH_OPT):
             start = j if mention[i] == CATCH_OPT else j + 1
             for end in range(start, len(route) + 1):
-                found = _better(found, go(i + 1, end, weak))
+                found = _better(found, go(i + 1, end, weak=weak))
             return found
         if i == len(mention) or j == len(route):
             return None
         m, r = mention[i], route[j]
         if m == r:
-            return go(i + 1, j + 1, weak)
+            return go(i + 1, j + 1, weak=weak)
         if r == PARAM and m not in (PARAM, ""):
-            return go(i + 1, j + 1, weak or not any(ch.isdigit() for ch in m))
+            return go(i + 1, j + 1, weak=weak or not any(ch.isdigit() for ch in m))
         return None
 
     best = go(0, 0, weak=False)

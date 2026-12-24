@@ -1114,7 +1114,7 @@ class _Builder:
             self._frame_keys[frame.key] = found
         return found
 
-    def key(self, module: str, event: Event, frame: _Frame | None, executed: bool) -> _ExecKey:  # noqa: FBT001 -- its callers pass it by position
+    def key(self, module: str, event: Event, frame: _Frame | None, *, executed: bool) -> _ExecKey:
         """Execution key of an event: keys compare in the order the events run."""
         if not executed or event.context.lazy or self._origin(module, frame) in self._lazy_imports:
             return (INF, 1, module, event.seq)
@@ -2168,13 +2168,13 @@ class _Builder:
                 continue
             if executed and not isinstance(event, RouterEscape):
                 self._conditional_import(module, event, frame)
-            key = self.key(module, event, frame, executed)
+            key = self.key(module, event, frame, executed=executed)
             owner.events.append((key, event, frame, executed))
             line = getattr(event.call, "lineno", None)
             if line is not None:
                 self.registered.add((owner.id, module, line))
             if isinstance(event, IncludeCall):
-                edges.extend(self._edges(module, owner, event, frame, executed, key))
+                edges.extend(self._edges(module, owner, event, frame, executed=executed, key=key))
             elif isinstance(event, RouterEscape) and not _passes_parameter(event):
                 escapes.append((module, event, frame, owner))
 
@@ -2323,7 +2323,8 @@ class _Builder:
         parent: _Node,
         event: IncludeCall,
         frame: _Frame | None,
-        executed: bool,  # noqa: FBT001 -- its callers pass it by position
+        *,
+        executed: bool,
         key: _ExecKey,
     ) -> list[_Edge]:
         mod = self.sources.module(module)

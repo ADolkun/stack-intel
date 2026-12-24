@@ -2405,7 +2405,7 @@ class RouteResolver:
         # so explicitly, also with a method (`GET /appointments/*`).
         wild = bool(segments) and segments[-1] == WILD
         exact_stages = (
-            _RouteStage(True, self.live_routes, fits, "ok", _no_detail),  # noqa: FBT003 -- a stage row, read by position
+            _RouteStage(applies=True, rows=self.live_routes, fits=fits, status="ok", detail=_no_detail),
             _RouteStage(method is not None, self.live_routes, any_method, "method_differs", _served),
         )
         found = _route_stages(draft, written, exact_stages)
