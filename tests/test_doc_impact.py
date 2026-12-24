@@ -501,7 +501,10 @@ def test_a_partial_clone_without_its_remote_reads_the_base_as_limited_and_never_
 
     plain = {key: value for key, value in os.environ.items() if key != "GIT_NO_LAZY_FETCH"}
     lazy = subprocess.run(
-        ["git", "-C", str(clone), "cat-file", "blob", f"{first}:backend/svc/models.py"], env=plain, capture_output=True
+        ["git", "-C", str(clone), "cat-file", "blob", f"{first}:backend/svc/models.py"],
+        env=plain,
+        capture_output=True,
+        check=False,
     )
     assert lazy.returncode != 0
     assert re.search(r"\bfetch\b", trace.read_text())

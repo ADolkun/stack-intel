@@ -347,7 +347,7 @@ def test_a_missing_package_is_not_downloaded_at_run_time(
         'try { require("is-odd"); process.stdout.write("LOADED"); } catch (e) { process.stdout.write(e.code); }\n'
     )
     proc = subprocess.run(
-        [*toolchain.runtime_argv(), str(script)], cwd=tmp_path, capture_output=True, text=True, timeout=60
+        [*toolchain.runtime_argv(), str(script)], cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False
     )
     assert (proc.returncode, proc.stdout) == (0, "MODULE_NOT_FOUND")
     assert list(home.iterdir()) == [], "nothing was downloaded into Bun's cache"

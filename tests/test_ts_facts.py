@@ -615,6 +615,7 @@ def _run_probe(toolchain: ts_bridge.Toolchain, tmp_path: Path, script: str, *arg
         [toolchain.runtime, str(probe), str(ts_bridge.HELPER_DIR), *map(str, args)],
         capture_output=True,
         timeout=60,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr.decode()
     return json.loads(proc.stdout)
