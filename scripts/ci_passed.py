@@ -56,7 +56,7 @@ def refusal(commit: str, runs: list[Run], jobs_of: Callable[[int], list[Job]]) -
     return "\n".join([f"CI has not passed on {commit}: {WORKFLOW} run {newest['id']} is {state}.", *jobs, again])
 
 
-def _actions(path: str) -> Any:
+def _actions(path: str) -> dict[str, Any]:
     command = ["gh", "api", f"repos/{REPOSITORY}/actions/{path}"]
     return json.loads(subprocess.run(command, stdout=subprocess.PIPE, text=True, check=True).stdout)
 
