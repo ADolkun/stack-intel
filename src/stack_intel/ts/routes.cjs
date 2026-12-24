@@ -1543,7 +1543,7 @@ class RoutesAnalyzer {
   }
 
   // Where the row of a callee with no name of its own points, as in `axios[method]` or `(0, fetch)`: the first name or
-  // `this` written in it, types aside.
+  // `this` written in it, types aside, or the callee itself where it holds none.
   firstName(callee) {
     const ts = this.ts;
     let first = null;
@@ -1553,7 +1553,7 @@ class RoutesAnalyzer {
       if ((ts.isIdentifier(n) || n.kind === ts.SyntaxKind.ThisKeyword) && (!first || n.pos < first.pos)) first = n;
       return true;
     });
-    return first;
+    return first ?? callee;
   }
 
   // The node naming what a callee denotes: `f`, the `f` of `a.f`, or the
