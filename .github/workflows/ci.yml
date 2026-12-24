@@ -48,7 +48,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           # Name every check in the log, not only a failing one.
           LEFTHOOK_OUTPUT: summary,success,failure,execution_out
-        run: uv run --locked lefthook run check
+        run: |
+          unset LEFTHOOK LEFTHOOK_EXCLUDE LEFTHOOK_CONFIG
+          uv run --locked lefthook run check
 
       # Advisory: a failure of the step itself must not block the pull request. It runs after a failed check too,
       # because that is when a pull request most needs the list of what it broke.
