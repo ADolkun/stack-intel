@@ -18,9 +18,9 @@ from fixture_repo import DOCS_ONLY_CONFIG, hermetic_git, write
 from stack_intel import cli, code_words, doc_queries, summary, symbol_resolve, ts_facts, verify
 from stack_intel.analysis_runtime import AnalysisRuntime
 from stack_intel.config import ConfigFile, NotConfigured, parse_config
-from stack_intel.doc_report import SymbolRow
 from stack_intel.doc_resolvers import class_heads
 from stack_intel.provision import find_toolchain
+from stack_intel.symbol_row import SymbolRow
 
 DOC = "docs/guide.md"
 
