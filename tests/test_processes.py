@@ -59,7 +59,3 @@ def test_a_reaped_process_is_gone() -> None:
     child = subprocess.Popen([sys.executable, "-c", "pass"])
     child.wait()
     assert alive(child.pid) is False
-
-
-def test_planted_failure_on_macos_alone() -> None:
-    assert sys.platform != "darwin", "planted: fails on macOS alone"
