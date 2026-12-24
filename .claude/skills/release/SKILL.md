@@ -47,7 +47,8 @@ It builds with `uv run scripts/build_locked.py`, which adds the `locked` extra (
    - Run `gh workflow run release.yml --ref main`.
    - TestPyPI skips a version it already has (`skip-existing`), so a second rehearsal needs a new version.
    - Done when `uv run scripts/verify-release.py <version> --index testpypi` exits 0.
-6. **Tag the merge commit.** `git tag -a v<version> -m "stack-intel <version>" <merge commit>`, then `git push origin v<version>`.
+6. **Tag the merge commit**, once CI on main has passed on it. `git tag -a v<version> -m "stack-intel <version>" <merge commit>`, then `git push origin v<version>`.
+   - The `Release` run refuses, before it builds, a commit no `ci.yml` run succeeded on, and names the missing or red check. Once CI passes, re-run that job (`gh run rerun <run> --failed`). Where CI has no run on the commit, or only a cancelled one, start one with `gh workflow run ci.yml --ref v<version>`.
 7. **Approve the publish.** The tag's `Release` run waits on the `pypi` environment. Approve it once the run's `headSha` is the merge commit:
    ```sh
    gh run list --workflow release.yml --event push --branch v<version> --json databaseId,headSha,status
