@@ -86,6 +86,7 @@ function stringAttributes(ts, sf, opening) {
 }
 
 // Stack entry that opens the scope of an element's children.
+// oxlint-disable-next-line typescript/no-extraneous-class -- the walk tells this entry from a node by `instanceof`
 class Enter {
   constructor(tag, line, column) {
     this.tag = tag;

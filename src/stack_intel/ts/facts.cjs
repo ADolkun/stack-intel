@@ -131,7 +131,7 @@ class Session {
 // settle, and each file that failed is parsed again, alone, on a compiler
 // that has not failed: only a file that fails alone is `parse_failed`.
 async function factsForFiles(ts, session, files, ctx) {
-  const out = new Array(files.length);
+  const out = Array.from({ length: files.length });
   let next = 0;
   while (next < files.length) {
     const failed = [];

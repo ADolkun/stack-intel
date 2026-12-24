@@ -1,5 +1,5 @@
 """No comment may switch a type check off: pyrefly honors none (``enabled-ignores``), so one that is there only
-misleads its reader."""
+misleads its reader. A lint suppression in a ``.cjs`` file covers one line, names its rules and gives its reason."""
 
 from __future__ import annotations
 
@@ -12,6 +12,17 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 _SUPPRESSION = re.compile(r"#\s*(?:(?:type|pyrefly|ty|pyright|mypy)\s*:\s*ignore|pyre-(?:ignore|fixme))(?![a-z])")
+_JS_DISABLE = re.compile(r"(?:oxlint|eslint)-disable")
+_JS_REASONED = re.compile(r"(?:oxlint|eslint)-disable(?:-next)?-line [\w@/-]+(?:, ?[\w@/-]+)* -- (?!\*/)\S")
+
+
+def _wide_js_suppressions(source: str) -> list[int]:
+    """The lines of ``source`` with a lint suppression that is not one line's, by rule, with a reason."""
+    return [
+        number
+        for number, line in enumerate(source.splitlines(), 1)
+        if len(_JS_DISABLE.findall(line)) > len(_JS_REASONED.findall(line))
+    ]
 
 
 def _suppressions(source: str) -> list[int]:
@@ -54,6 +65,50 @@ def test_a_suppression_comment_is_found(source: str) -> None:
 )
 def test_other_comments_and_fixture_strings_are_not(source: str) -> None:
     assert not _suppressions(source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "/* oxlint-disable */\n",
+        "/* eslint-disable no-empty -- why */\n",
+        "// oxlint-disable-next-line\n",
+        "// oxlint-disable-next-line -- why\n",
+        "// oxlint-disable-next-line no-empty\n",
+        "x(); // eslint-disable-line no-empty --\n",
+        "/* eslint-disable-next-line no-empty -- */\n",
+    ],
+)
+def test_a_wide_or_unexplained_lint_suppression_is_found(source: str) -> None:
+    assert _wide_js_suppressions(source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "// oxlint-disable-next-line typescript/no-extraneous-class -- the walk tells it by `instanceof`\n",
+        "x(); // eslint-disable-line no-empty, unicorn/no-array-sort -- why\n",
+        "// a rule the lint leaves disabled\n",
+    ],
+)
+def test_a_reasoned_one_line_lint_suppression_is_not(source: str) -> None:
+    assert not _wide_js_suppressions(source)
+
+
+def test_the_javascript_has_no_wide_lint_suppression() -> None:
+    paths = [
+        path
+        for folder in ("src", "tests", "scripts")
+        for path in sorted((ROOT / folder).rglob("*.cjs"))
+        if "node_modules" not in path.parts
+    ]
+    assert paths
+    found = [
+        f"{path.relative_to(ROOT)}:{line}: write `oxlint-disable-next-line <rule> -- <reason>`"
+        for path in paths
+        for line in _wide_js_suppressions(path.read_text(encoding="utf-8"))
+    ]
+    assert found == []
 
 
 def test_the_code_has_no_type_check_suppression() -> None:
