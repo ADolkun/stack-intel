@@ -1692,9 +1692,11 @@ class _Builder:
                 continue
             seen.add(id(cls.node))
             name = name or cls.qualname
-            for stmt in cls.node.body:
-                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name in _ROUTER_OVERRIDES:
-                    found.append(f"{cls.qualname}.{stmt.name}")
+            found.extend(
+                f"{cls.qualname}.{stmt.name}"
+                for stmt in cls.node.body
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name in _ROUTER_OVERRIDES
+            )
             for base in cls.node.bases:
                 todo.extend(t for t in self.ev.resolve_expr(Located(cls.module, base, None)) if isinstance(t, Def))
         return (name, found) if name is not None and found else None
@@ -2808,30 +2810,30 @@ class _Emitter:
         """The captured routes of a library router, mounted at ``edge``'s include. A route's
         file and line are that include call: installed code has no place in the repository.
         """
-        for route in node.routes:
-            out.append(
-                LiveRoute(
-                    method=route.method,
-                    path=prefix + route.path,
-                    kind=route.kind,
-                    handler=route.handler,
-                    handler_id=route.handler_id,
-                    file=edge.file,
-                    line=edge.line,
-                    registered_file=edge.file,
-                    registered_line=edge.line,
-                    chain=chain,
-                    mount=mount,
-                    layers=(
-                        *layers,
-                        DepLayer("router", node.id, (), route.router_deps),
-                        DepLayer("route decorator", f"{node.id}:{route.handler}", (), route.decorator_deps),
-                    ),
-                    order=0,
-                    endpoint=CapturedEndpoint(route.handler_id, route.library, route.params),
-                    sites=sites if mount != "static" else (),
-                )
+        out.extend(
+            LiveRoute(
+                method=route.method,
+                path=prefix + route.path,
+                kind=route.kind,
+                handler=route.handler,
+                handler_id=route.handler_id,
+                file=edge.file,
+                line=edge.line,
+                registered_file=edge.file,
+                registered_line=edge.line,
+                chain=chain,
+                mount=mount,
+                layers=(
+                    *layers,
+                    DepLayer("router", node.id, (), route.router_deps),
+                    DepLayer("route decorator", f"{node.id}:{route.handler}", (), route.decorator_deps),
+                ),
+                order=0,
+                endpoint=CapturedEndpoint(route.handler_id, route.library, route.params),
+                sites=sites if mount != "static" else (),
             )
+            for route in node.routes
+        )
 
     def _event_mount(
         self,
@@ -3166,26 +3168,26 @@ class _Emitter:
                 event.call.lineno,
                 f"{b._reg_label(module, event)} {where}; its routes are reported as deferred",
             )
-        for method in self._methods(module, event, lookup, file):
-            out.append(
-                LiveRoute(
-                    method=method,
-                    path=prefix + path_text,
-                    kind=event.kind,
-                    handler=handler,
-                    handler_id=handler_id,
-                    file=def_file,
-                    line=def_line,
-                    registered_file=file,
-                    registered_line=event.call.lineno,
-                    chain=chain,
-                    mount=route_mount,
-                    layers=route_layers,
-                    order=0,
-                    endpoint=endpoint,
-                    sites=self._route_sites(route_mount, sites, module, file, event.call.lineno, frame, where),
-                )
+        out.extend(
+            LiveRoute(
+                method=method,
+                path=prefix + path_text,
+                kind=event.kind,
+                handler=handler,
+                handler_id=handler_id,
+                file=def_file,
+                line=def_line,
+                registered_file=file,
+                registered_line=event.call.lineno,
+                chain=chain,
+                mount=route_mount,
+                layers=route_layers,
+                order=0,
+                endpoint=endpoint,
+                sites=self._route_sites(route_mount, sites, module, file, event.call.lineno, frame, where),
             )
+            for method in self._methods(module, event, lookup, file)
+        )
 
     def _endpoint(
         self, module: str, event: RouteReg, file: str, lookup: LocalLookup | None

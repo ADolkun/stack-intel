@@ -866,18 +866,18 @@ class _Recording:
                     )
                 else:
                     route_deps.append(self.node(dependant, via=layer))
-            for method in ["WS"] if is_ws else sorted(route.methods or ()):
-                rows.append(
-                    {
-                        "method": method,
-                        "path": route.path,
-                        "kind": "websocket" if is_ws else "http",
-                        "handler_id": endpoint_id(endpoint),
-                        "location": location,
-                        "route_deps": route_deps,
-                        "param_deps": param_deps,
-                    }
-                )
+            rows.extend(
+                {
+                    "method": method,
+                    "path": route.path,
+                    "kind": "websocket" if is_ws else "http",
+                    "handler_id": endpoint_id(endpoint),
+                    "location": location,
+                    "route_deps": route_deps,
+                    "param_deps": param_deps,
+                }
+                for method in (["WS"] if is_ws else sorted(route.methods or ()))
+            )
         if not rows:
             raise _NotCapturable("the router has no routes")
         return rows

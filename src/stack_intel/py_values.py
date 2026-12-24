@@ -939,9 +939,11 @@ def _nested_def(fn: ast.AST, name: str) -> ast.FunctionDef | ast.AsyncFunctionDe
             continue
         if isinstance(stmt, ast.ClassDef):
             continue
-        for child in reversed(list(ast.iter_child_nodes(stmt))):
-            if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case)):
-                stack.append(child)
+        stack.extend(
+            child
+            for child in reversed(list(ast.iter_child_nodes(stmt)))
+            if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case))
+        )
     return found[-1] if found else None
 
 

@@ -1767,8 +1767,9 @@ def framework_lines(found: queries.Framework) -> list[str]:
         lines.append(f"FastAPI route handler: handles {_route_text(row, counted)}")
     if len(found.handles) > _FRAMEWORK_ROWS:
         lines.append(f"  {_more(len(found.handles) - _FRAMEWORK_ROWS, 'route')}")
-    for row in found.calls[:_FRAMEWORK_ROWS]:
-        lines.append(f"calls {_route_text(row)} → {row.handler}() {row.file}:{row.line}")
+    lines.extend(
+        f"calls {_route_text(row)} → {row.handler}() {row.file}:{row.line}" for row in found.calls[:_FRAMEWORK_ROWS]
+    )
     hidden = found.calls[_FRAMEWORK_ROWS:]
     if hidden:
         possible = sum(1 for row in hidden if row.possible)

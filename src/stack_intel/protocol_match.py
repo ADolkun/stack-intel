@@ -539,9 +539,11 @@ class ClassTable:
                     continue
                 on_path.add(node.key)
                 pending.append((node, True))
-                for base in reversed(self.bases(node)):
-                    if isinstance(base, ClassRec) and base.key not in self._ancestry and base.key not in on_path:
-                        pending.append((base, False))
+                pending.extend(
+                    (base, False)
+                    for base in reversed(self.bases(node))
+                    if isinstance(base, ClassRec) and base.key not in self._ancestry and base.key not in on_path
+                )
             return self._ancestry[rec.key]
 
     def _built(self, rec: ClassRec) -> Ancestry:

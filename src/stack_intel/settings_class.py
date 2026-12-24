@@ -138,8 +138,10 @@ class SettingsClasses:
         sensitive = found.config.get("case_sensitive") is True
         settings = []
         for field_name, (annotation, default, aliases) in found.fields.items():
-            for variable in aliases if aliases is not None else (f"{prefix}{field_name}",):
-                settings.append(Setting(variable if sensitive else variable.upper(), annotation, default))
+            settings.extend(
+                Setting(variable if sensitive else variable.upper(), annotation, default)
+                for variable in (aliases if aliases is not None else (f"{prefix}{field_name}",))
+            )
         if not settings:
             return Unavailable(f"{spec} has no fields")
         return settings

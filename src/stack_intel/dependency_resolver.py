@@ -372,8 +372,7 @@ class DependencyResolver:
         if callable_ is not None:
             for params in callable_.params:
                 uses.extend(self._param_uses(params))
-        for node in self._captured.get(key, ()):
-            uses.append(self._captured_use(node, "direct", node.param, "", 0))
+        uses.extend(self._captured_use(node, "direct", node.param, "", 0) for node in self._captured.get(key, ()))
         self._sub_deps[key] = uses
         return uses
 
@@ -1406,9 +1405,11 @@ class DependencyResolver:
                 continue
             if isinstance(node, _ScopeNode):
                 continue
-            for child in ast.iter_child_nodes(node):
-                if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case)):
-                    stack.append(child)
+            stack.extend(
+                child
+                for child in ast.iter_child_nodes(node)
+                if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case))
+            )
         out.sort(key=lambda n: (getattr(n, "lineno", 0), getattr(n, "col_offset", 0)))
         return out
 

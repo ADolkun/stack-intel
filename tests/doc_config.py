@@ -53,10 +53,8 @@ def docs_toml(docs: Mapping[str, Any]) -> str:
     out = [_table("[docs]", top)]
     if docs.get("reachability") is not None:
         out.append(_table("[docs.reachability]", docs["reachability"]))
-    for rule in docs.get("rules", ()):
-        out.append(_table("[[docs.rules]]", rule))
-    for entry in docs.get("ignore", ()):
-        out.append(_table("[[docs.ignore]]", entry))
+    out.extend(_table("[[docs.rules]]", rule) for rule in docs.get("rules", ()))
+    out.extend(_table("[[docs.ignore]]", entry) for entry in docs.get("ignore", ()))
     if docs.get("home_paths"):
         out.append(_table("[docs.home_paths]", {_value(key): value for key, value in docs["home_paths"].items()}))
     return "".join(out)

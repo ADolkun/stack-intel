@@ -270,21 +270,21 @@ def routes_result(
             )
         )
     calls: list[FrontendCallRow] = []
-    for f in [m["frontend"] for m in match_rows] + f_only:
-        calls.append(
-            cast(
-                "FrontendCallRow",
-                {
-                    **f,
-                    "kind": "websocket" if f["method"] == "WS" else "client",
-                    "builder": None,
-                    "column": 3,
-                    "confidence": "exact",
-                    "origin": "literal",
-                    "is_test": False,
-                },
-            )
+    calls.extend(
+        cast(
+            "FrontendCallRow",
+            {
+                **f,
+                "kind": "websocket" if f["method"] == "WS" else "client",
+                "builder": None,
+                "column": 3,
+                "confidence": "exact",
+                "origin": "literal",
+                "is_test": False,
+            },
         )
+        for f in [m["frontend"] for m in match_rows] + f_only
+    )
     matched_routes = len(
         {(m["backend"]["method"], m["backend"]["path"]) for m in match_rows if not m["backend"]["library"]}
     )

@@ -592,8 +592,7 @@ class RouterBases:
             inner = chain
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 inner = self._scope_writes(node, chain)
-            for child in ast.iter_child_nodes(node):
-                todo.append((child, inner))
+            todo.extend((child, inner) for child in ast.iter_child_nodes(node))
 
     def _scope_writes(
         self,

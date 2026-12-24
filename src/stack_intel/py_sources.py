@@ -1573,9 +1573,11 @@ def _changes_in(
             continue
         found_receivers = [_receiver(target) for target in _changed(node)]
         found_receivers.append(_set_attribute(node, shadowed))
-        for found_receiver in found_receivers:
-            if found_receiver is not None and found_receiver[0] not in shadowed:
-                changes.append((found_receiver, deferred, start_position(node) or (0, 0)))
+        changes.extend(
+            (found_receiver, deferred, start_position(node) or (0, 0))
+            for found_receiver in found_receivers
+            if found_receiver is not None and found_receiver[0] not in shadowed
+        )
         todo.extend((child, shadowed, deferred) for child in ast.iter_child_nodes(node))
     return changes, rebound
 

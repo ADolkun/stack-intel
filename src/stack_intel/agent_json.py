@@ -425,16 +425,16 @@ def check_vscode_mcp(text: str, findings: list[Finding]) -> None:
         _check_server(source, name, server, line, findings, typeless_url=None, vscode=True)
         if not isinstance(server, dict):
             continue
-        for ref in dict.fromkeys(_input_refs(server)):
-            if ref not in declared:
-                findings.append(
-                    finding(
-                        VSCODE_MCP,
-                        line,
-                        f"${{input:{ref}}}",
-                        f"MCP server {name!r} uses ${{input:{ref}}} but 'inputs' has no entry with id {ref!r}",
-                    )
-                )
+        findings.extend(
+            finding(
+                VSCODE_MCP,
+                line,
+                f"${{input:{ref}}}",
+                f"MCP server {name!r} uses ${{input:{ref}}} but 'inputs' has no entry with id {ref!r}",
+            )
+            for ref in dict.fromkeys(_input_refs(server))
+            if ref not in declared
+        )
 
 
 def check_hooks(rel: str, text: str, findings: list[Finding]) -> None:

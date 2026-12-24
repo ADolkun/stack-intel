@@ -485,8 +485,10 @@ def _check_map(
                     f"(only in the map: {only_map}; only in the rule: {only_rule})",
                 )
             )
-    for label in sorted(set(rule_paths) - seen):
-        findings.append(finding(rel, heading.line, label, f"instruction map has no entry for {RULES_DIR}/{label}.md"))
+    findings.extend(
+        finding(rel, heading.line, label, f"instruction map has no entry for {RULES_DIR}/{label}.md")
+        for label in sorted(set(rule_paths) - seen)
+    )
 
 
 def check(repo_root: Path, agents: AgentsConfig, files: RepoFiles) -> AgentReport:

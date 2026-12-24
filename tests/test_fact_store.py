@@ -385,8 +385,7 @@ def test_every_fact_of_this_repository_is_stored_and_reads_back_equal(path: Path
             found.append(
                 symbol_resolve._index_python_file(code_paths.SourceFile(source, rel, stamp), digest=True, store=store)
             )
-        for doc in docs:
-            found.append(markdown_facts.read_doc_facts(doc, doc.relative_to(root).as_posix(), store=store))
+        found.extend(markdown_facts.read_doc_facts(doc, doc.relative_to(root).as_posix(), store=store) for doc in docs)
         return found
 
     expected = read(NO_STORE)

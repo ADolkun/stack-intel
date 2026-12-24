@@ -146,9 +146,9 @@ def check(repo_root: Path, files: RepoFiles, findings: list[Finding]) -> Imports
                 continue
             unresolved.append(found)
     ignored = files.ignored({c for found in unresolved for c in found.candidates})
-    for found in unresolved:
-        if not ignored.intersection(found.candidates):
-            findings.append(
-                finding(found.rel, found.line, found.token, f"{found.token} imports a file that does not exist")
-            )
+    findings.extend(
+        finding(found.rel, found.line, found.token, f"{found.token} imports a file that does not exist")
+        for found in unresolved
+        if not ignored.intersection(found.candidates)
+    )
     return Imports(read, sorted(imported))
