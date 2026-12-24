@@ -271,8 +271,10 @@ def test_every_test_that_reaches_into_the_system_is_marked() -> None:
         "import os\nclass TestA:\n    def test_a(self):\n        os.fork()\n",
         "import os\nclass TestA:\n    class TestB:\n        def test_a(self):\n            os.fork()\n",
         "import os\nclass TestA:\n    def _end(self):\n        os.fork()\n    def test_a(self):\n        self._end()\n",
-        "import os\nclass TestA:\n    def setup_method(self):\n        os.fork()\n    def test_a(self):\n        pass\n",
-        "import os, pytest\n@pytest.fixture\ndef c():\n    os.fork()\n@pytest.mark.usefixtures('c')\ndef test_a():\n    pass\n",
+        "import os\nclass TestA:\n    def setup_method(self):\n        os.fork()\n"
+        "    def test_a(self):\n        pass\n",
+        "import os, pytest\n@pytest.fixture\ndef c():\n    os.fork()\n@pytest.mark.usefixtures('c')\n"
+        "def test_a():\n    pass\n",
         "import os, pytest\n@pytest.fixture(name='c')\ndef _c():\n    os.fork()\ndef test_a(c):\n    pass\n",
         "def test_a(child):\n    child.send_signal(2)\n",
         "import os\ndef test_a(tmp_path):\n    os.mkfifo(tmp_path / 'pipe')\n",
@@ -288,7 +290,8 @@ def test_an_unmarked_test_that_reaches_into_the_system_is_refused(source: str) -
     [
         "import sys\nif sys.platform == 'darwin':\n    pass\ndef test_a():\n    pass\n",
         "import os, pytest\n@pytest.fixture(autouse=True)\ndef group():\n    os.setsid()\ndef test_a():\n    pass\n",
-        "import os, pytest\n@pytest.fixture\ndef c():\n    os.fork()\npytestmark = pytest.mark.usefixtures('c')\ndef test_a():\n    pass\n",
+        "import os, pytest\n@pytest.fixture\ndef c():\n    os.fork()\npytestmark = pytest.mark.usefixtures('c')\n"
+        "def test_a():\n    pass\n",
     ],
 )
 def test_code_that_runs_for_every_test_needs_the_module_marked(source: str) -> None:
