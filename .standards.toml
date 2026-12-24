@@ -1,4 +1,4 @@
-# What the run on added lines (.standards/new_lines.py) leaves off here, beyond .standards/rules.toml.
+# What the strict run (.standards/new_lines.py) leaves off here, beyond .standards/rules.toml.
 
 [[off]]
 rules = ["bad-assignment", "method-assign"]
@@ -6,25 +6,20 @@ paths = ["src/stack_intel/oracles/fastapi_oracle.py"]
 reason = "The oracle replaces FastAPI's methods on purpose, to record an app's routes."
 
 [[off]]
-rules = ["implicit-any-lambda"]
-paths = ["tests/**"]
-reason = "A lambda's parameter cannot be annotated, and pytest.param and a module loaded by path give it no type."
-
-[[off]]
-rules = ["D205", "D401", "FURB157", "PLR2004", "SIM905"]
-reason = "Dropped from the rules: none is about what the code does, and most need work by hand."
-
-[[off]]
 rules = ["S101"]
 paths = ["src/**"]
 reason = "An assert in the package states what the type checker cannot see."
 
-[[off]]
-rules = ["D413"]
-paths = ["src/stack_intel/server.py", "src/stack_intel/tool_answers.py"]
-reason = "A tool's docstring is its description over MCP, byte for byte."
-
-[[off]]
-rules = ["ANN401", "PLC0415"]
-paths = ["tests/**"]
-reason = "Dropped for tests: a fixture's value is often anything, and a test imports where it uses."
+# Old lines count too. These are the rules they do not meet yet; a change deletes a rule once the whole tree meets it.
+[old_lines]
+may_miss = [
+    "A002", "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN401", "ARG001", "ARG002",
+    "ARG005", "BLE001", "D301", "D400", "D403", "E501", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003", "N802",
+    "N806", "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714", "PLW0108", "PLW0603", "PLW1510", "PLW2901",
+    "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108", "PTH109", "PTH113", "PTH114",
+    "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123", "PTH208", "PTH211", "PYI034", "RET504",
+    "RUF007", "RUF009", "RUF017", "RUF024", "RUF043", "RUF100", "S102", "S104", "S105", "S110", "S302", "S310",
+    "S506", "S607", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000", "T201", "TRY004", "TRY300",
+    "TRY301", "implicit-any-empty-container", "implicit-any-lambda", "implicit-any-parameter",
+    "implicit-any-type-argument", "not-required-key-access", "section-banner",
+]
