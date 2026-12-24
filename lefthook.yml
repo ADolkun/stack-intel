@@ -25,6 +25,8 @@ check:
       run: uv run --locked pyrefly check --min-severity warn --python-version 3.10 src/stack_intel/oracles/fastapi_oracle.py
     - name: imports
       run: uv run --locked lint-imports --no-cache
+    - name: dependencies
+      run: uv run --locked deptry .
     - name: lock
       run: uv lock --check
     # Rules only a test can check, in this list so that they are refused before a push and not only in CI.

@@ -30,6 +30,7 @@ dependencies = [
     "packaging>=26.4",
     "PyYAML>=6.0.4",
     "ty==1.2.0",
+    "pydantic>=2.12.0",
 ]
 
 [project.urls]
@@ -54,6 +55,7 @@ dev = [
     "pre-commit>=4.7.0",
     "lefthook>=2.3.3",
     "import-linter>=2.18",
+    "deptry>=0.25.1",
 ]
 # The oracle tests run the locked FastAPI of the repository under analysis; its
 # include_router model depends on the version (live from 0.137, copy before).
@@ -172,3 +174,10 @@ name = "only the command line imports the entry points"
 type = "protected"
 protected_modules = ["stack_intel.server", "stack_intel.tool_commands", "stack_intel.hooks"]
 allowed_importers = ["stack_intel.cli"]
+
+[tool.deptry]
+# `combinations` is the test helper that scripts/combine-wrappers.py puts on its path.
+known_first_party = ["stack_intel", "combinations"]
+# The oracle runs in the analyzed app's interpreter and imports that app's FastAPI and Starlette, not the tool's.
+# readme-demo.py declares its own dependencies in its header, which deptry does not read.
+extend_exclude = ["src/stack_intel/oracles/fastapi_oracle\\.py", "scripts/readme-demo\\.py"]
