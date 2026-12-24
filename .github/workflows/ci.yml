@@ -190,8 +190,8 @@ jobs:
         run: uv run --no-sync pytest -n auto --dist worksteal -m slow
 
   # The whole suite on macOS, on main and by hand only: GitHub has few macOS runners, so a pull request runs one macOS
-  # job (mac). scripts/ci_passed.py refuses to release a commit these did not pass on. macOS runners have 3 cores to
-  # Ubuntu's 4 and start processes, git above all, much more slowly.
+  # job (mac). scripts/ci_passed.py refuses to release a commit these did not pass on. Two shards, because macOS runners
+  # have 3 cores to Ubuntu's 4 and start processes, git above all, much more slowly.
   test-macos:
     # No matrix value in the name: GitHub does not fill one in for a skipped job.
     name: macOS suite
@@ -254,6 +254,7 @@ jobs:
           uv run --no-sync stack-intel setup
           uv run --no-sync pytest -n auto --dist worksteal -m "os_dependent and not scaling" \
             --ignore=tests/test_launch_lines.py --durations=20
+          uv run --no-sync pytest -m "os_dependent and scaling"
 
       # Builds the sdist with the locked extra, then the wheel from it: a complete wheel proves the sdist complete.
       - run: uv run scripts/build_locked.py
