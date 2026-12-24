@@ -58,7 +58,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 
 from stack_intel import agent_card, agent_files, doc_generate, generated_record, markdown_facts
-from stack_intel.config import AgentsConfig, Config
+from stack_intel.config import AgentsConfig, Config, ConfigError, ConfigFile, NotConfigured
 from stack_intel.doc_regions import (
     DEFAULT_STALE_FIX,
     MARKER_PREFIX,
@@ -393,7 +393,6 @@ def holds_markers(root: Path, rel: str) -> bool:
 def _generated_bodies(root: Path, config_path: Path | None, docs: Sequence[str]) -> Bodies:
     """The text of the regions of ``docs`` that ``doc_generate`` writes, from the doc report ``doc-check`` builds."""
     from stack_intel.analysis_runtime import AnalysisRuntime
-    from stack_intel.config import ConfigFile
 
     runtime = AnalysisRuntime(root, ConfigFile.locate(root, config_path), [])
     return runtime.get_doc_report(docs, keep_going=True, hints=False).report.region_bodies
@@ -628,7 +627,6 @@ def sync(
 
 def _is_analysis_failure(exc: Exception) -> bool:
     from stack_intel.analysis_runtime import AnalysisFailed
-    from stack_intel.config import ConfigError, NotConfigured
 
     return isinstance(exc, AnalysisFailed | ConfigError | NotConfigured)
 

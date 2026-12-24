@@ -44,11 +44,13 @@ from stack_intel import (
     code_paths,
     doc_rules,
     fact_store,
+    git_history,
     library_view,
     loaded_code,
     nav,
     problems,
     provision,
+    repo_files,
     route_strings,
     timings,
     ts_bridge,
@@ -351,8 +353,6 @@ def _real_symbol_index(
 
 
 def _real_list_repo_files(repo_root: Path) -> RepoFiles:
-    from stack_intel import repo_files
-
     return repo_files.list_repo_files(repo_root)
 
 
@@ -913,8 +913,6 @@ def _git_state(repo_root: Path) -> tuple[str, str] | None:
     asks git which paths and names the history holds and which hosts are the
     repository's own.
     """
-    from stack_intel import git_history
-
     head = git_history.run_git(repo_root, "rev-parse", "--is-shallow-repository", "HEAD")
     remotes = git_history.git(repo_root, "config", "--get-regexp", r"^remote\..*\.url$")
     if head is None or remotes[0] is None:

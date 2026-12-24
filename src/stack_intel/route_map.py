@@ -797,8 +797,6 @@ def print_report(result: RoutesResult, *, unmatched_only: bool = False, out: Tex
 
     if result["diagnostics"]:
         print(incomplete_banner(result["diagnostics"]), file=out)
-    from stack_intel import queries
-
     shown = queries.report_limitations(result, {queries.ROUTE_LIST}, result["backend_routes"])
     if shown:
         print(limitations_banner(shown, total=len(result["analysis_limitations"])), file=out)

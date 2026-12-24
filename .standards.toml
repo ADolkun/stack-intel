@@ -42,7 +42,8 @@ reason = "The handler of the same `try` answers the block's failures, raised the
 
 [[off]]
 rules = ["N818"]
-reason = "An exception's name says what happened, and a user catches the public ones by it: an `Error` suffix changes nothing."
+reason = """An exception's name says what happened, and a user catches the public ones by it: an `Error` suffix changes \
+nothing."""
 
 [[off]]
 rules = ["T201"]
@@ -125,7 +126,8 @@ paths = [
     "src/stack_intel/ts_facts.py",  # 24 ms
     "src/stack_intel/verify.py",  # 85 ms
 ]
-reason = "Start-up: the imports inside these functions would add the milliseconds beside each path (CPU, median of 21) to loading it, and every command, hook or server that loads it would pay."
+reason = """Start-up: the imports inside these functions would add the milliseconds beside each path (CPU, median of 21) \
+to loading it, and every command, hook or server that loads it would pay."""
 
 [[off]]
 rules = ["PLC0415"]
@@ -140,8 +142,14 @@ reason = "Each of these imports, at the top, would close a cycle."
 
 [[off]]
 rules = ["PLC0415"]
-paths = ["src/stack_intel/nav_python.py", "src/stack_intel/oracles/fastapi_oracle.py"]
-reason = "An import that may fail: the analyzed app has FastAPI, and `nav_python` says how to install a missing ty."
+paths = ["src/stack_intel/nav_python.py"]
+reason = "An import that may fail: `engine_command` answers a missing ty with how to install it."
+
+[[off]]
+rules = ["PLC0415"]
+paths = ["src/stack_intel/oracles/fastapi_oracle.py"]
+reason = """The analyzed app's interpreter runs it: FastAPI and Starlette are the app's, and the standard-library \
+imports inside its functions would add 17 ms before the app is imported."""
 
 # Old lines count too, under every rule on; only the shared size limits stay on new lines alone.
 [old_lines]
