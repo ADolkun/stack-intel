@@ -880,8 +880,11 @@ class LinkResolver:
                 symlink, found = linked
                 missed.set(
                     "missing",
-                    f"GitHub does not follow a directory symlink in a link ({symlink} -> {self.ctx.repo.symlinks[symlink]});"
-                    f" the file is at {found}",
+                    (
+                        f"GitHub does not follow a directory symlink in a link ({symlink} -> "
+                        f"{self.ctx.repo.symlinks[symlink]});"
+                        f" the file is at {found}"
+                    ),
                 )
             return missed
         if has_fragment and is_dir:
@@ -2772,7 +2775,10 @@ class SymbolResolver:
             other := self._shown_as_other(doc, linked, span.link, mention.name, mention.call)
         ):
             label, slug = other
-            why = f"the section it links to uses it only in code blocks labelled {label}, which the page links to ({slug})"
+            why = (
+                f"the section it links to uses it only in code blocks labelled {label}, which the page links to "
+                f"({slug})"
+            )
             return draft.set("not_checked", why, checked=False)
         return draft
 
@@ -3749,7 +3755,10 @@ class CommandResolver:
                 )
             scripted = [m for m in named if m.scripts]
             if (lacking := next((m for m in scripted if name not in m.scripts), None)) is not None:
-                missing = f"{lacking.manifest} defines no script {name!r}; bun run --workspaces fails on the first package without it"
+                missing = (
+                    f"{lacking.manifest} defines no script {name!r}; bun run --workspaces fails on the first "
+                    "package without it"
+                )
                 return _Selection("fail", missing)
             if not scripted:
                 return _Selection("unknown", f"no workspace package of {found.root or 'the root'} has scripts")
@@ -3966,7 +3975,8 @@ class CommandResolver:
             return
         if any(has_glob(expanded) and len(expanded) > MAX_GLOB_LENGTH for expanded in expansions):
             tasks.opaque.append(
-                f"{config} includes a glob longer than {MAX_GLOB_LENGTH} characters, which the docs check does not expand"
+                f"{config} includes a glob longer than {MAX_GLOB_LENGTH} characters, which the docs check "
+                "does not expand"
             )
             return
         patterns = {
@@ -4253,7 +4263,10 @@ class CommandResolver:
                 return None if packages is None else _Selection("unknown", packages)
             for package in packages:
                 if name in (package.sure_bins if kind == "bin" else package.sure_examples):
-                    detail = f"{'an' if kind == 'example' else 'a'} {kind} target of package {package.name} ({package.manifest})"
+                    detail = (
+                        f"{'an' if kind == 'example' else 'a'} {kind} target of package {package.name} "
+                        f"({package.manifest})"
+                    )
                     return _Selection("ok", detail, package.manifest)
             tried.extend(path for package in packages for path in project.target_paths(package, kind, name))
             searched = ", ".join(package.name for package in packages) or "none"
@@ -4576,8 +4589,8 @@ _TASK_UNPROVEN = "the Taskfile reader is not proven to match task in every case"
 
 def _unfound(draft: Draft, why: str) -> Draft:
     """A cargo, go, just or task name the repository's files do not define is never ``missing``: the
-    tool may find what the files do not show, or read them otherwise, which ``why`` names. It is ``unresolved``, or ``local_only``
-    once git says it ignores a path the tool would find it at (``draft.pending``).
+    tool may find what the files do not show, or read them otherwise, which ``why`` names. It is ``unresolved``, or
+    ``local_only`` once git says it ignores a path the tool would find it at (``draft.pending``).
     """
     if draft.status != "missing":
         return draft

@@ -919,7 +919,7 @@ process.stdout.write(JSON.stringify({
 }));
 await api.close();
 })();
-"""
+"""  # noqa: E501 -- the lines are the script under test
 
 
 def test_common_helpers(typescript_toolchain, tmp_path: Path) -> None:
@@ -1538,7 +1538,8 @@ class TestHelperSession:
     def test_the_helper_is_told_which_process_started_it(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         script = (
             "import json, os\n"
-            f'print(json.dumps({{"protocol": 1, "mode": "facts", "parent": os.environ[{ts_bridge.PARENT_PID_ENV!r}]}}))\n'
+            f'print(json.dumps({{"protocol": 1, "mode": "facts", "parent": '
+            f"os.environ[{ts_bridge.PARENT_PID_ENV!r}]}}))\n"
         )
         response = ts_bridge.run_helper(self._toolchain(tmp_path, monkeypatch, script), "facts", {}, timeout_s=30)
         assert response["parent"] == str(os.getpid())

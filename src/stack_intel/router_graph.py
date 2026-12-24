@@ -1770,8 +1770,11 @@ class _Builder:
             self._limit(
                 "custom_router_class",
                 *where,
-                f"router {node.id} is built by class {override[0]}, which overrides {', '.join(override[1])}; its prefix, "
-                "dependencies and routes may differ from what the analysis reads",
+                (
+                    f"router {node.id} is built by class {override[0]}, which overrides {', '.join(override[1])}; "
+                    "its prefix, "
+                    "dependencies and routes may differ from what the analysis reads"
+                ),
             )
         changed_init = override is not None and any(
             m.rsplit(".", 1)[-1] in ("__init__", "__new__") for m in override[1]
@@ -1977,7 +1980,9 @@ class _Builder:
         return key
 
     def with_include_prefixes(self) -> list[Problem]:
-        """The problems, with the full prefix on each unresolved include and each ASGI mount that every emission of it agrees on."""
+        """The problems, with the full prefix on each unresolved include and each ASGI mount that every emission of
+        it agrees on.
+        """
         out = []
         # An override made outside a class body can reach any StaticFiles instance or class, so none is proven.
         static_mounts = self.static_mounts

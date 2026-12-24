@@ -502,8 +502,8 @@ def render_instructions(
 
 def inputs(config: Config | None, *, python: bool | None = None) -> str:
     """What of ``config`` and the repository the routing block and the cards depend on, scheme v1 of
-    ``generated_record``. Every value shows in the texts, so a change that moves one also changes them. ``launcher`` and ``tools``
-    are what the config sets, None when it sets nothing, so a release that changes a default words the text
+    ``generated_record``. Every value shows in the texts, so a change that moves one also changes them. ``launcher`` and
+    ``tools`` are what the config sets, None when it sets nothing, so a release that changes a default words the text
     differently for the same inputs. A renderer that starts reading anything else needs a new scheme.
     """
     tables = _tables(config, python)

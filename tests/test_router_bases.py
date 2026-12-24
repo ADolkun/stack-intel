@@ -168,7 +168,10 @@ def test_an_imported_router_takes_its_own_modules_prefix(tmp_path: Path) -> None
             False,
         ),
         (
-            "router = APIRouter(prefix='/a') if FLAG else APIRouter(prefix='/b')\n@router.get('/x')\ndef ifexp(): ...\n",
+            (
+                "router = APIRouter(prefix='/a') if FLAG else APIRouter(prefix='/b')\n@router.get('/x')\n"
+                "def ifexp(): ...\n"
+            ),
             [],
             True,
         ),
@@ -178,12 +181,18 @@ def test_an_imported_router_takes_its_own_modules_prefix(tmp_path: Path) -> None
             False,
         ),
         (
-            "from typing import cast\nrouter = cast(APIRouter, APIRouter(prefix='/c'))\n@router.get('/a')\ndef casted(): ...\n",
+            (
+                "from typing import cast\nrouter = cast(APIRouter, APIRouter(prefix='/c'))\n@router.get('/a')\n"
+                "def casted(): ...\n"
+            ),
             [("GET", "/c/a", "casted")],
             False,
         ),
         (
-            "router = 3\nclass C:\n    router = APIRouter(prefix='/k')\n    @router.get('/c')\n    def klass(self): ...\n",
+            (
+                "router = 3\nclass C:\n    router = APIRouter(prefix='/k')\n    @router.get('/c')\n"
+                "    def klass(self): ...\n"
+            ),
             [("GET", "/k/c", "klass")],
             False,
         ),

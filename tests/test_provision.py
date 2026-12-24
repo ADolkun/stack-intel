@@ -1,4 +1,6 @@
-"""Provisioning TypeScript on first use: the fake installer and a private cache, then the real helper through the CLI and the MCP tools."""
+"""Provisioning TypeScript on first use: the fake installer and a private cache, then the real helper through the CLI
+and the MCP tools.
+"""
 
 from __future__ import annotations
 

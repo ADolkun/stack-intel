@@ -407,7 +407,10 @@ def test_a_second_report_reuses_the_definitions_and_sees_an_edit(tmp_path: Path)
     assert status_of(tmp_path, "Server.ResetAll", edited, index=index) == "ok"
 
 
-FOO_GO = "package foo\n\ntype Client struct{}\n\nfunc NewClient() *Client { return nil }\n\nfunc (c *Client) DoRequest() {}\n"
+FOO_GO = (
+    "package foo\n\ntype Client struct{}\n\nfunc NewClient() *Client { return nil }\n\n"
+    "func (c *Client) DoRequest() {}\n"
+)
 
 
 @pytest.mark.parametrize(

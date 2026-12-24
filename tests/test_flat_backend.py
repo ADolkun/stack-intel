@@ -68,8 +68,12 @@ FILES = {
     "routers/items.py": ITEMS,
     # A test app and a script app beside the configured one: neither is the app uvicorn serves.
     "tests/__init__.py": "",
-    "tests/test_main.py": "from fastapi import FastAPI\n\nother = FastAPI()\n\n\n@other.get('/test-only')\ndef t():\n    return 1\n",
-    "scripts/mock_server.py": "from fastapi import FastAPI\n\nmock = FastAPI()\n\n\n@mock.get('/mock')\ndef m():\n    return 1\n",
+    "tests/test_main.py": (
+        "from fastapi import FastAPI\n\nother = FastAPI()\n\n\n@other.get('/test-only')\ndef t():\n    return 1\n"
+    ),
+    "scripts/mock_server.py": (
+        "from fastapi import FastAPI\n\nmock = FastAPI()\n\n\n@mock.get('/mock')\ndef m():\n    return 1\n"
+    ),
 }
 
 COPY = include_model.for_version("0.135.2", source=None)
@@ -155,7 +159,9 @@ def test_a_module_named_like_the_standard_library_is_not_the_backend(tmp_path: P
     built = model(
         tmp_path,
         {
-            "main.py": "from fastapi import FastAPI\nfrom queue import router\n\napp = FastAPI()\napp.include_router(router)\n",
+            "main.py": (
+                "from fastapi import FastAPI\nfrom queue import router\n\napp = FastAPI()\napp.include_router(router)\n"
+            ),
             "queue.py": ITEMS,
         },
     )
@@ -188,7 +194,10 @@ def test_a_relative_import_from_a_top_level_module_climbs_above_the_package(tmp_
     built = model(
         tmp_path,
         {
-            "main.py": "from fastapi import FastAPI\nfrom . import items\n\napp = FastAPI()\napp.include_router(items.router)\n",
+            "main.py": (
+                "from fastapi import FastAPI\nfrom . import items\n\napp = FastAPI()\n"
+                "app.include_router(items.router)\n"
+            ),
             "items.py": ITEMS,
         },
     )
@@ -202,7 +211,10 @@ def test_a_package_wins_over_a_module_of_the_same_name(tmp_path: Path) -> None:
         {
             "main.py": "from fastapi import FastAPI\nfrom routers import router\n\napp = FastAPI()\n"
             "app.include_router(router)\n",
-            "routers.py": "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get('/module')\ndef m():\n    return 1\n",
+            "routers.py": (
+                "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get('/module')\ndef m():\n"
+                "    return 1\n"
+            ),
             "routers/__init__.py": ITEMS,
         },
     )
@@ -453,7 +465,8 @@ def _plugin(text: str) -> dict[str, str]:
         # Registrations whose receiver is not provably the module's own.
         (
             _plugin(
-                "import routers.items as shared\n\nr = shared.router\n\n\n@r.get('/extra')\ndef extra():\n    return 1\n"
+                "import routers.items as shared\n\nr = shared.router\n\n\n@r.get('/extra')\ndef extra():\n"
+                "    return 1\n"
             ),
             "plugins/extra.py",
         ),
@@ -461,7 +474,8 @@ def _plugin(text: str) -> dict[str, str]:
             {
                 "routers/factory.py": "from routers.items import router\n\n\ndef get_router():\n    return router\n",
                 **_plugin(
-                    "from routers.factory import get_router\n\nrouter = get_router()\n\n\n@router.get('/extra')\ndef extra():\n    return 1\n"
+                    "from routers.factory import get_router\n\nrouter = get_router()\n\n\n"
+                    "@router.get('/extra')\ndef extra():\n    return 1\n"
                 ),
             },
             "plugins/extra.py",
@@ -476,7 +490,9 @@ def _plugin(text: str) -> dict[str, str]:
         ),
         (
             {
-                "plugins/a.py": "from plugins.b import register\nfrom routers.items import router\n\nregister(router)\n",
+                "plugins/a.py": (
+                    "from plugins.b import register\nfrom routers.items import router\n\nregister(router)\n"
+                ),
                 "plugins/b.py": "def register(r):\n    @r.get('/extra')\n    def extra():\n        return 1\n",
                 **_main("import plugins.a\n"),
             },
@@ -488,13 +504,15 @@ def _plugin(text: str) -> dict[str, str]:
         ),
         (
             _plugin(
-                "from fastapi.routing import APIRoute\n\nfrom routers.items import router\n\nrouter.routes.append(APIRoute('/extra', lambda: 1))\n"
+                "from fastapi.routing import APIRoute\n\nfrom routers.items import router\n\n"
+                "router.routes.append(APIRoute('/extra', lambda: 1))\n"
             ),
             "plugins/extra.py",
         ),
         (
             _plugin(
-                "import importlib\n\nm = importlib.import_module('routers.items')\n\n\n@m.router.get('/extra')\ndef extra():\n    return 1\n"
+                "import importlib\n\nm = importlib.import_module('routers.items')\n\n\n"
+                "@m.router.get('/extra')\ndef extra():\n    return 1\n"
             ),
             "plugins/extra.py",
         ),
@@ -515,7 +533,10 @@ def _plugin(text: str) -> dict[str, str]:
         (
             {
                 "routers/__init__.py": "from routers import ab_test\n",
-                "routers/ab_test.py": "import routers.items as shared\n\nr = shared.router\n\n\n@r.get('/extra')\ndef extra():\n    return 1\n",
+                "routers/ab_test.py": (
+                    "import routers.items as shared\n\nr = shared.router\n\n\n@r.get('/extra')\ndef extra():\n"
+                    "    return 1\n"
+                ),
             },
             "routers/ab_test.py",
         ),
@@ -566,7 +587,9 @@ def test_an_unread_module_that_registers_on_an_analyzed_router_leaves_routes_unc
         # Unread modules that register nothing, whether or not anything imports them.
         {
             "plugins/extra.py": "def helper():\n    return 1\n",
-            "load_test.py": "from fastapi.testclient import TestClient\n\nfrom main import app\n\nTestClient(app).get('/health')\n",
+            "load_test.py": (
+                "from fastapi.testclient import TestClient\n\nfrom main import app\n\nTestClient(app).get('/health')\n"
+            ),
             "profile.py": "def helper():\n    return 1\n",
             **_main("import plugins.extra\nimport profile\n"),
         },
@@ -574,8 +597,11 @@ def test_an_unread_module_that_registers_on_an_analyzed_router_leaves_routes_unc
         {"alembic/env.py": "from main import app\n\nconfig = app.state\n", **_main("from alembic import command\n")},
         # Tests in a directory without __init__.py.
         {
-            "tests/test_api.py": "from fastapi.testclient import TestClient\n\nfrom main import app\n\nclient = TestClient(app)\n\n\n"
-            "def test_health():\n    assert client.get('/health').status_code == 200\n"
+            "tests/test_api.py": (
+                "from fastapi.testclient import TestClient\n\nfrom main import app\n\nclient = TestClient(app)\n\n"
+                "\n"
+                "def test_health():\n    assert client.get('/health').status_code == 200\n"
+            )
         },
         # An import only type checkers run.
         {
@@ -584,8 +610,11 @@ def test_an_unread_module_that_registers_on_an_analyzed_router_leaves_routes_unc
         },
         # A script that mounts an adapter on its own requests session (scripts/mock_server.py serves its own app).
         {
-            "scripts/fetch.py": "import requests\nfrom requests.adapters import HTTPAdapter\n\nsession = requests.Session()\n"
-            "session.mount('https://', HTTPAdapter())\n"
+            "scripts/fetch.py": (
+                "import requests\nfrom requests.adapters import HTTPAdapter\n\n"
+                "session = requests.Session()\n"
+                "session.mount('https://', HTTPAdapter())\n"
+            )
         },
     ],
     ids=["register-nothing", "library-named-directory", "tests-without-init", "type-checking", "own-session"],

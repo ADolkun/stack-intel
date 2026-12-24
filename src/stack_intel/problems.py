@@ -73,7 +73,8 @@ DIAGNOSTIC_KINDS: Mapping[str, tuple[Category, str]] = {
 LIMITATION_KINDS: Mapping[str, str] = {
     "unmounted_router": "a router with registrations is not reachable from the app; its routes are not live",
     "unimported_router_change": (
-        "a module that nothing imports when the app is imported changes another module's router; the change is not counted"
+        "a module that nothing imports when the app is imported changes another module's router; the change "
+        "is not counted"
     ),
     "unresolved_include": "an include_router child could not be resolved to a router",
     "unread_router_change": (
@@ -87,7 +88,9 @@ LIMITATION_KINDS: Mapping[str, str] = {
     "unresolved_dependency": (
         "a Depends/Security target could not be resolved to a callable, or FastAPI would reject the declaration"
     ),
-    "opaque_router_call": "a router or app is passed to code that may add routes or dependencies the analyzer cannot see",
+    "opaque_router_call": (
+        "a router or app is passed to code that may add routes or dependencies the analyzer cannot see"
+    ),
     "opaque_router_change": (
         "a router's routes, prefix or dependencies are changed in place, or its route list is handed on, so routes the "
         "analysis counts may be moved or removed"
@@ -99,7 +102,8 @@ LIMITATION_KINDS: Mapping[str, str] = {
     ),
     "unsupported_router_argument": "a router or app is built with routes=, whose routes the analyzer does not read",
     "custom_router_class": (
-        "a router subclass overrides its constructor or a registration method, so its prefix, dependencies or routes may differ"
+        "a router subclass overrides its constructor or a registration method, so its prefix, dependencies or "
+        "routes may differ"
     ),
     "conditional_router_mount": "an include runs under a branch, so it may not happen at runtime",
     "deferred_router_mount": "an include registered inside a function nothing calls at import",
@@ -114,16 +118,19 @@ LIMITATION_KINDS: Mapping[str, str] = {
         "a package decorator returns a wrapper without functools.wraps, so FastAPI reads the wrapper, not the function"
     ),
     "shared_dependency_id": (
-        "callables FastAPI reads with different parameters share one dependency id; one form's sub-dependencies are listed"
+        "callables FastAPI reads with different parameters share one dependency id; one form's "
+        "sub-dependencies are listed"
     ),
     "unresolved_http_method": "a frontend call's HTTP method could not be evaluated; it is reported as UNKNOWN",
     "url_variants_truncated": "a frontend URL has more variants than the evaluator keeps",
     "unresolved_prop_value": "a component prop that feeds a URL receives a non-literal value at some call site",
     "recursive_router_call": (
-        "a function called at import calls itself, directly or through other functions; the recursive call is not followed"
+        "a function called at import calls itself, directly or through other functions; the recursive call is "
+        "not followed"
     ),
     "router_call_limit": (
-        "a function called at import is too many calls deep, or past the call chains the analysis follows; it is not followed"
+        "a function called at import is too many calls deep, or past the call chains the analysis follows; it "
+        "is not followed"
     ),
     "conditional_import": (
         "a module is imported under a branch, loop or handler, or first used through a lazy import in code that may "

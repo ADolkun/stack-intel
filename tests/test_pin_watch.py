@@ -35,7 +35,8 @@ source = {{ registry = "https://pypi.org/simple" }}
 name = "Stack_Intel"
 version = "{version}"
 source = {{ {source} }}
-sdist = {{ url = "https://files.example/s-{version}.tar.gz", hash = "sha256:ff{version}", size = 9, upload-time = 2025-01-01T00:00:00Z }}
+sdist = {{ url = "https://files.example/s-{version}.tar.gz", hash = "sha256:ff{version}", size = 9, upload-time = \
+2025-01-01T00:00:00Z }}
 wheels = [{{ url = "https://files.example/s-{version}.whl", hash = "sha256:aa{version}", size = 7 }}]
 {extras}"""
 

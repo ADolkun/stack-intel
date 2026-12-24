@@ -29,8 +29,14 @@ DOCS = {
 PACKAGE = {"name": "web", "private": True, "dependencies": {"react": "19"}, "devDependencies": {"vite": "7"}}
 TSCONFIG = '{"compilerOptions": {"strict": true, "jsx": "react-jsx"}, "include": ["src"]}\n'
 API_TS = 'export const items = () => fetch("/api/items");\nexport const users = () => fetch("/api/users");\n'
-APP_MAIN = 'from fastapi import FastAPI\n\nfrom app.routes import router\n\napp = FastAPI()\napp.include_router(router, prefix="/api")\n'
-BUN_LOCK = '{\n  "lockfileVersion": 1,\n  "workspaces": {\n    "": {\n      "name": "web",\n    },\n  },\n  "packages": {},\n}\n'
+APP_MAIN = (
+    "from fastapi import FastAPI\n\nfrom app.routes import router\n\napp = FastAPI()\n"
+    'app.include_router(router, prefix="/api")\n'
+)
+BUN_LOCK = (
+    '{\n  "lockfileVersion": 1,\n  "workspaces": {\n    "": {\n      "name": "web",\n    },\n  },\n'
+    '  "packages": {},\n}\n'
+)
 
 # What each wired file holds before the run, in the repository that has them all.
 AGENTS_BEFORE = "# Agents\n\nRun the tests before you commit.\n"

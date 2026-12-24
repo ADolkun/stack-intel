@@ -244,7 +244,8 @@ def commands(given: Mapping[str, str], sources: Sources) -> str | Unavailable:
         result = _task(rel, data, sources)
     else:
         return Unavailable(
-            f"{rel} is not a Makefile, a package.json, a mise config, a justfile or a Taskfile, the files this kind reads"
+            f"{rel} is not a Makefile, a package.json, a mise config, a justfile or a Taskfile, the files "
+            "this kind reads"
         )
     if isinstance(result, Unavailable):
         return result

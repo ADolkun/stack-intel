@@ -132,7 +132,9 @@ _CONDITIONS_KEPT = 2
 
 
 def _conditions(data: Mapping[str, Any]) -> limitation_sites.Conditions:
-    """The branches ``data``'s conditional routes and mount limitations sit under, read from the source once per analysis."""
+    """The branches ``data``'s conditional routes and mount limitations sit under, read from the source once per
+    analysis.
+    """
     found = _conditions_of.get(id(data))
     if found is None:
         found = (data, limitation_sites.read_conditions(current_runtime().repo_root, queries.condition_places(data)))

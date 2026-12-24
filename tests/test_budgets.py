@@ -199,7 +199,8 @@ def test_wall_clock_budgets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         f"\ncold {cold:.2f}s, uncached {uncached:.2f}s, warm {warm:.2f}s, scoped {scoped:.2f}s, "
         f"symbol lookup {lookup * 1000:.0f}ms, kept report {kept * 1000:.0f}ms"
     )
-    # D9's 10% is for the audit repositories; a generated file is smaller than theirs, so a row's fixed cost weighs more.
+    # D9's 10% is for the audit repositories; a generated file is smaller than theirs, so a row's fixed cost weighs
+    # more.
     assert cold <= uncached * 1.20
     assert warm <= 2.5
     assert lookup <= 0.05

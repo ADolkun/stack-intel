@@ -280,7 +280,10 @@ def _paths_cut_inside(
         left = f"{names}, which matches no git-visible file"
     else:
         left = "no glob, so it loads the rule for every file"
-    message = f"Claude Code ends the frontmatter at the '---' inside 'paths', which leaves {left}; quote the value or avoid '---' in it"
+    message = (
+        f"Claude Code ends the frontmatter at the '---' inside 'paths', which leaves {left}; quote the value or "
+        "avoid '---' in it"
+    )
     findings.append(finding(rel, read.cut[0], "paths", message))
     return True
 

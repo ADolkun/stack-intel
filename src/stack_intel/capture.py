@@ -281,7 +281,9 @@ def _request(backend: BackendConfig, gaps: Gaps) -> dict[str, Any]:
 
 @dataclass
 class _Recorded:
-    """What the oracle recorded over one or more runs, and for each gap that is not filled a note and an ``unfilled`` record."""
+    """What the oracle recorded over one or more runs, and for each gap that is not filled a note and an ``unfilled``
+    record.
+    """
 
     includes: list[Any] = field(default_factory=list)
     dependencies: list[Any] = field(default_factory=list)
@@ -397,7 +399,9 @@ def _settle(repo_root: Path, backend: BackendConfig, capture_config: CaptureConf
 def make_capture(
     repo_root: Path, backend: BackendConfig, capture_config: CaptureConfig, python: Path
 ) -> tuple[LibraryCapture, list[str]]:
-    """Runs the app under ``python`` and returns the capture of the gaps found statically, with notes on the unfilled ones."""
+    """Runs the app under ``python`` and returns the capture of the gaps found statically, with notes on the unfilled
+    ones.
+    """
     arguments = [
         "--import-root",
         str(repo_root / backend.root),
@@ -674,7 +678,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help=(
             "write the file only when a static check, which does not start the app, finds it stale "
-            "(it cannot see what a library call depends on beyond its own text, such as an argument from another module; --check can)"
+            "(it cannot see what a library call depends on beyond its own text, such as an argument from "
+            "another module; --check can)"
         ),
     )
     parser.add_argument("--python", type=Path, help="a Python with the app's dependencies (default: the config's)")

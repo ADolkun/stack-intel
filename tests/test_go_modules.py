@@ -84,7 +84,9 @@ def test_which_files_are_go_module_files(rel: str, expected: bool) -> None:
 WORKSPACE = {
     "go.work": "go 1.27\nuse (\n\t.\n\t./plugins/extra\n)\n",
     "go.mod": "module example.com/shop\ngo 1.27\ntool example.com/shop/cmd/gen\n",
-    "plugins/extra/go.mod": "module example.com/extra\ngo 1.26\ntoolchain go1.27.1\ntool golang.org/x/tools/cmd/stringer\n",
+    "plugins/extra/go.mod": (
+        "module example.com/extra\ngo 1.26\ntoolchain go1.27.1\ntool golang.org/x/tools/cmd/stringer\n"
+    ),
     "services/api/go.mod": "module example.com/api\ngo 1.27\n",
 }
 

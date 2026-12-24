@@ -48,9 +48,9 @@ def test_the_launcher_forms() -> None:
     assert P.unlocked == "uvx -p 3.15 stack-intel@latest"
     assert P.learned() == "uvx -p 3.15 'stack-intel[locked]=='\"$_si_v\""
     assert P.learned(offline=True, locked=False) == 'uvx --offline -p 3.15 stack-intel=="$_si_v"'
-    assert (
-        P.record
-        == '_si_d="$STACK_INTEL_CACHE_DIR"; [ -n "$_si_d" ] || _si_d="$HOME/.cache/stack-intel"; _si_m="$_si_d/latest-3.15"'
+    assert P.record == (
+        '_si_d="$STACK_INTEL_CACHE_DIR"; [ -n "$_si_d" ] || _si_d="$HOME/.cache/stack-intel"; '
+        '_si_m="$_si_d/latest-3.15"'
     )
     assert P.learn() == (
         "_si_v=$(printf '%s\\n' stack-intel | uv --directory / pip compile --no-cache --no-deps --no-header "
@@ -59,12 +59,14 @@ def test_the_launcher_forms() -> None:
         "case $_si_v in ''|*[!0-9A-Za-z.+!-]*) false;; esac"
     )
     assert P.fetch == (
-        'command -v uv >/dev/null 2>&1 && case "$UV_OFFLINE" in [Yy]|[Yy][Ee][Ss]|[Tt]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) false;; esac && '
+        'command -v uv >/dev/null 2>&1 && case "$UV_OFFLINE" in '
+        "[Yy]|[Yy][Ee][Ss]|[Tt]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) false;; esac && "
         f"{P.learn()} && "
         "{ _si_e=$(uvx -p 3.15 'stack-intel[locked]=='\"$_si_v\" --version 2>&1 >/dev/null) && _si_how=locked || "
         'case $_si_e in *"network was disabled"*) false;; '
         '*"No solution found"*) case $_si_e in *"no version of stack-intel"*|*"no versions of stack-intel"*) '
-        "{ _si_e=$(uvx -p 3.15 --refresh-package stack-intel 'stack-intel[locked]=='\"$_si_v\" --version 2>&1 >/dev/null) "
+        "{ _si_e=$(uvx -p 3.15 --refresh-package stack-intel 'stack-intel[locked]=='\"$_si_v\" --version 2>&1 "
+        ">/dev/null) "
         "&& _si_how=locked || "
         'case $_si_e in *"network was disabled"*) false;; '
         '*"No solution found"*) uvx -p 3.15 stack-intel=="$_si_v" --version >/dev/null 2>&1 && _si_how=unlocked;; '
@@ -105,14 +107,16 @@ def test_the_lines_per_site_kind() -> None:
     )
     probe = '"$@" --version >/dev/null 2>&1'
     ready = (
-        f'_si_r=; {pick} && {probe} || {{ _si_r=$_si_v; _si_v= _si_how=; {{ {L.fetch}; }} >/dev/null || [ -z "$_si_how" ] || '
+        f"_si_r=; {pick} && {probe} || {{ _si_r=$_si_v; _si_v= _si_how=; {{ {L.fetch}; }} >/dev/null || [ -z "
+        '"$_si_how" ] || '
         'echo "stack-intel: could not write $_si_m; running stack-intel $_si_v without recording it" >&2; '
         f"{use} && {probe}; }}"
     )
     assert L.ready == ready
     why = (
         'if [ -n "$_si_how" ]; then echo "stack-intel: $_si_v was fetched but does not start from uv\'s cache{end}"; '
-        'elif [ -n "$_si_r" ]; then echo "stack-intel: $_si_r, the recorded release, does not start from uv\'s cache and '
+        'elif [ -n "$_si_r" ]; then echo "stack-intel: $_si_r, the recorded release, does not start from '
+        "uv's cache and "
         'could not be fetched; one online run fetches it{end}"; else echo "stack-intel: no release is recorded '
         'yet and the newest could not be fetched; one online run records it{end}"; fi'
     )

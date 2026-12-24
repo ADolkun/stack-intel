@@ -1095,7 +1095,8 @@ if len(sys.argv) > 4:
         time.sleep(0.01)
     for i in range(64):
         with closing(sqlite3.connect(path)) as db:
-            pages, page_size = db.execute("PRAGMA page_count").fetchone()[0], db.execute("PRAGMA page_size").fetchone()[0]
+            pages, page_size = db.execute("PRAGMA page_count").fetchone()[0], db.execute("PRAGMA \
+page_size").fetchone()[0]
         if pages * page_size <= cap + cap // 10:
             break
         store.put("x", f"{name}-after-{i}", {"pad": "p" * 9_000})

@@ -120,7 +120,8 @@ CORPUS_TS: dict[str, str | bytes] = {
         "const t = cond ? a : (b);\n"
         "const o = { offset: (page - 1) * size };\n"
         "interface Props { onClose: (v: string) => void }\n"
-        "class Klass { field = 1; method() {} static sm() {} get acc() { return 1; } onEvt: ((e: Event) => void) | null = null; }\n"
+        "class Klass { field = 1; method() {} static sm() {} get acc() { return 1; } onEvt: ((e: Event) => "
+        "void) | null = null; }\n"
         "const re = /class Fake/;\n"
         "const tpl = `${(() => { const inTpl = 1; return inTpl; })()}`;\n"
         "let a = 1, b\n"
@@ -149,7 +150,8 @@ CORPUS_TS: dict[str, str | bytes] = {
         "  if (!a) {\n"
         "    return null;\n"
         "  }\n"
-        "  const one = 1;\n  const two = 2;\n  const three = 3;\n  const four = 4;\n  const five = 5;\n  const six = 6;\n"
+        "  const one = 1;\n  const two = 2;\n  const three = 3;\n  const four = 4;\n  const five = 5;\n"
+        "  const six = 6;\n"
         "  return (\n"
         "    <div />\n"
         "  );\n"
@@ -280,10 +282,12 @@ BEHAVIOUR_TS: dict[str, str | bytes] = {
         "export const AlsoLost = 1;\n"
     ),
     "gaps/glob.tsx": (
-        "export const Glob = () => <p>Matches src/*.ts</p>;\nexport function GlobLost() {}\nexport const GlobAlsoLost = 1;\n"
+        "export const Glob = () => <p>Matches src/*.ts</p>;\nexport function GlobLost() {}\n"
+        "export const GlobAlsoLost = 1;\n"
     ),
     "gaps/phantoms.tsx": (
-        "/*\nconst Phantom = 1;\n*/\nconst sql = `\nconst Fake: number = 1\n`;\nexport const Real = () => <p>{sql}</p>;\n"
+        "/*\nconst Phantom = 1;\n*/\nconst sql = `\nconst Fake: number = 1\n`;\n"
+        "export const Real = () => <p>{sql}</p>;\n"
     ),
     "gaps/multiline.tsx": (
         "export const Help = () => (\n"
@@ -489,7 +493,8 @@ EDGE_TS = {
     ),
     "edges/enums.ts": "const enum E7 { A }\ndeclare enum F7 { B }\nenum G7 { C }\n",
     "edges/reexports.ts": (
-        "export { a8 as b8 } from './x';\nexport * as ns8 from './y';\nconst local8 = 1;\nexport { local8 as renamed8 };\n"
+        "export { a8 as b8 } from './x';\nexport * as ns8 from './y';\nconst local8 = 1;\n"
+        "export { local8 as renamed8 };\n"
     ),
     "edges/namespaces.ts": (
         "namespace A9.B9 { export const x9 = 1; }\ndeclare global { interface Window9 {} }\n"

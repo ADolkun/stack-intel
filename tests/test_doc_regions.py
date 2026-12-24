@@ -53,7 +53,10 @@ def test_a_region_body_is_read_with_line_ends_normalized() -> None:
 
 
 def test_what_a_region_holds_is_not_extracted() -> None:
-    text = f"{BEGIN}\n- see `docs/gone.md` and [x](gone.md) and `GET /nothing`\n\n```sh\nmake gone\n```\n{END}\n`kept.py`\n"
+    text = (
+        f"{BEGIN}\n- see `docs/gone.md` and [x](gone.md) and `GET /nothing`\n\n```sh\nmake gone\n```\n{END}\n"
+        "`kept.py`\n"
+    )
     facts = parse_markdown(text)
     assert [span.text for span in facts.code_spans] == ["kept.py"]
     assert facts.links == ()

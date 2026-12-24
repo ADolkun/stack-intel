@@ -3,8 +3,8 @@
 The ``locked`` extra pins the dependency set a release was built and tested with. No line names a version, so
 a new release reaches a repository without ``init``. What starts by itself on a person's machine (the hooks,
 the MCP server, the git hooks) runs the version a fetch last recorded, from uv's cache, and never waits on the
-network once it is there; a detached ``REFRESH`` fetches the latest one for the next run. CI and the agent's shell run the
-latest release online. ``init`` writes a launcher only when it can stand behind it:
+network once it is there; a detached ``REFRESH`` fetches the latest one for the next run. CI and the agent's shell run
+the latest release online. ``init`` writes a launcher only when it can stand behind it:
 
 - the repository does not already say how stack-intel runs (``evidence``);
 - the launcher starts (``prove``: one ``L --version``, which also fills uv's cache, so the hooks work from the
@@ -12,9 +12,10 @@ latest release online. ``init`` writes a launcher only when it can stand behind 
 
 The line builders give each caller's behaviour when uv is missing, or when the release to run is neither
 recorded and in uv's cache nor fetchable: hooks stay silent, git hooks pass with a note, the MCP server exits
-with one, CI fails. None of them then runs a release it merely finds in uv's cache, which may be older. When the newest release's locked set cannot be installed (a yanked pin, a pin with no wheel for the
-Python, or the user's own ``UV_CONSTRAINT``), every line runs that release unlocked, with a note.
-``.stack-intel/init.toml`` records the release that last ran ``init``; no line runs it.
+with one, CI fails. None of them then runs a release it merely finds in uv's cache, which may be older. When the newest
+release's locked set cannot be installed (a yanked pin, a pin with no wheel for the Python, or the user's own
+``UV_CONSTRAINT``), every line runs that release unlocked, with a note. ``.stack-intel/init.toml`` records the release
+that last ran ``init``; no line runs it.
 """
 
 from __future__ import annotations
@@ -231,7 +232,9 @@ class Launcher:
 
     @property
     def record(self) -> str:
-        """``$_si_m``: the file that records the newest version this ``-p`` runs, and how, in the directory ``$_si_d``."""
+        """``$_si_m``: the file that records the newest version this ``-p`` runs, and how, in the directory
+        ``$_si_d``.
+        """
         return (
             '_si_d="$STACK_INTEL_CACHE_DIR"; [ -n "$_si_d" ] || _si_d="$HOME/.cache/stack-intel"; '
             f'_si_m="$_si_d/{RECORD_PREFIX}{self.python or BASE}"'
@@ -317,13 +320,15 @@ class Launcher:
 
     @staticmethod
     def _cannot_start(end: str) -> str:
-        """Says why ``ready`` failed: the fetch downloaded ``$_si_v`` (``$_si_how`` is set) but it does not start from uv's
-        cache; or no fetch succeeded and the recorded release ``$_si_r`` does not start from the cache, or nothing
+        """Says why ``ready`` failed: the fetch downloaded ``$_si_v`` (``$_si_how`` is set) but it does not start from
+        uv's cache; or no fetch succeeded and the recorded release ``$_si_r`` does not start from the cache, or nothing
         is recorded. Never a release found in the cache without a record, which may be older than the newest.
         """
         return (
-            f'if [ -n "$_si_how" ]; then echo "stack-intel: $_si_v was fetched but does not start from uv\'s cache{end}"; '
-            'elif [ -n "$_si_r" ]; then echo "stack-intel: $_si_r, the recorded release, does not start from uv\'s cache '
+            'if [ -n "$_si_how" ]; then echo "stack-intel: $_si_v was fetched but does not start from uv\'s '
+            f'cache{end}"; '
+            'elif [ -n "$_si_r" ]; then echo "stack-intel: $_si_r, the recorded release, does not start from '
+            "uv's cache "
             f'and could not be fetched; one online run fetches it{end}"; '
             'else echo "stack-intel: no release is recorded yet and the newest could not be fetched; '
             f'one online run records it{end}"; fi'
@@ -395,12 +400,15 @@ class Launcher:
             f'elif [ -n "$_si_how" ]; then {self.use} && {{ {_NOTE}; {run}}}; '
             f"else {shown}{skipped}; fi;; esac; "
         )
+        succeeded = "[ $_si_rc -eq 0 ] && exit 0; "
+        leave = succeeded + shown if quiet else '[ -z "$_si_out" ] || ' + shown + succeeded
         return (
             "command -v uvx >/dev/null 2>&1 || { echo 'stack-intel: uv is not installed (https://docs.astral.sh/uv/); "
             f"skipped'; exit 0; }}; {self.record}; {self.ready} || {{ {self._cannot_start('; skipped')}; exit 0; }}; "
             f"{self.refresh}; {_NOTE}; {run}{newest}"
-            f"{'[ $_si_rc -eq 0 ] && exit 0; ' + shown if quiet else '[ -z "$_si_out" ] || ' + shown + '[ $_si_rc -eq 0 ] && exit 0; '}"
-            f'case {first} in error:*) echo "stack-intel: uv could not start stack-intel $_si_v; skipped"; exit 0;; esac; '
+            f"{leave}"
+            f'case {first} in error:*) echo "stack-intel: uv could not start stack-intel $_si_v; skipped"; '
+            "exit 0;; esac; "
             "exit $_si_rc"
         )
 
@@ -415,7 +423,8 @@ class Launcher:
         """
         return (
             'command -v uv >/dev/null 2>&1 || { echo "::error::stack-intel: uv is not on PATH"; exit 1; }\n'
-            f'{self.learn(own="")} || {{ echo "::error::stack-intel: could not learn the newest version from the index"; exit 1; }}\n'
+            f'{self.learn(own="")} || {{ echo "::error::stack-intel: could not learn the newest version from '
+            f'the index"; exit 1; }}\n'
             f"if e=$({self.learned(own='')} --version 2>&1 >/dev/null) || "
             '{ case $e in *"network was disabled"*) false;; '
             f"{_NO_SUCH_VERSION}) e=$({self.learned(refresh=True, own='')} --version 2>&1 >/dev/null);; "
@@ -591,13 +600,13 @@ def _on_inits_lines(
     text: str, replacement: Callable[[re.Match[str]], str], python: str, first: Callable[[str], str] = str
 ) -> str:
     """``text`` with each launcher replaced, in the units that hold one naming no release (a locked one,
-    ``@latest``, or a learned version) or the step that learns it: each string of a JSON (or JSONC) file, each line of any other file; in
-    a file that starts with ``HEADER``, everywhere. Elsewhere every line ``init`` generates (each caller's line,
-    with its fallback) must stay in one unit: an unlocked launcher at a version, wrapped onto a line of its
-    own, would read as someone else's pin, and would not move. In a JSON
-    file a unit is one value, so a pin of the user's on the same physical line as ``init``'s entry (a one-line
-    file) stays theirs, and a launcher is read and written unescaped (the lines hold double quotes). In those
-    units a record file's ``-p`` becomes ``python``, after ``first`` has replaced what it replaces.
+    ``@latest``, or a learned version) or the step that learns it: each string of a JSON (or JSONC) file, each line of
+    any other file; in a file that starts with ``HEADER``, everywhere. Elsewhere every line ``init`` generates (each
+    caller's line, with its fallback) must stay in one unit: an unlocked launcher at a version, wrapped onto a line of
+    its own, would read as someone else's pin, and would not move. In a JSON file a unit is one value, so a pin of the
+    user's on the same physical line as ``init``'s entry (a one-line file) stays theirs, and a launcher is read and
+    written unescaped (the lines hold double quotes). In those units a record file's ``-p`` becomes ``python``, after
+    ``first`` has replaced what it replaces.
     """
 
     def replaced(unit: str) -> str:

@@ -669,7 +669,10 @@ class DependencyResolver:
                 self.report_stale(
                     view.not_applied(
                         f"dependency {binding.id}",
-                        f"it was captured for {entry['bound_to']}, but the package binds the name to {binding.bound_to}",
+                        (
+                            f"it was captured for {entry['bound_to']}, but the package binds the name to "
+                            f"{binding.bound_to}"
+                        ),
                     )
                 )
             else:
@@ -697,7 +700,9 @@ class DependencyResolver:
         return filled
 
     def _usable(self, entry: str, nodes: list[DepNode]) -> tuple[CapturedNode, ...] | None:
-        """The captured nodes, or None (reporting why) when one names a callable of the package the analysis cannot find."""
+        """The captured nodes, or None (reporting why) when one names a callable of the package the analysis cannot
+        find.
+        """
         view = self._library
         assert view is not None
         missing = self.missing_leaf(nodes)

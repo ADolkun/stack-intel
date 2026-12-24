@@ -179,7 +179,9 @@ def test_make_commands_keep_definition_order_with_descriptions_and_leave_out_pri
     src = sources(
         tmp_path,
         {
-            "Makefile": ".PHONY: test\ntest: ## Run   tests\n\tpytest\n_hidden:\n\t:\nlint:\n\truff\nbuild: ## Build <b> now\n"
+            "Makefile": (
+                ".PHONY: test\ntest: ## Run   tests\n\tpytest\n_hidden:\n\t:\nlint:\n\truff\nbuild: ## Build <b> now\n"
+            )
         },
     )
     assert lines(generate(region("commands", "file=Makefile"), src)) == [
@@ -545,7 +547,10 @@ def test_a_file_that_never_reads_the_environment_is_never_parsed(tmp_path: Path)
 
 def test_writes_read_nothing_and_a_shadowed_os_is_not_the_environment(tmp_path: Path) -> None:
     files = {
-        "a.py": 'import os\nos.environ["A"] = "1"\nos.environ.setdefault("B", "2")\nos.environ.pop("C", None)\ndel os.environ["D"]\n',
+        "a.py": (
+            'import os\nos.environ["A"] = "1"\nos.environ.setdefault("B", "2")\nos.environ.pop("C", None)\n'
+            'del os.environ["D"]\n'
+        ),
         "b.py": 'import json as os\nos.environ["E"]\n',
         "c.py": 'import os\nimport os.path as p\np.environ["F"]\nos.getenv("G")\n',
     }
@@ -601,12 +606,18 @@ def test_a_routes_row_with_a_pipe_and_backticks_keeps_three_cells(tmp_path: Path
 
 
 def test_template_text_is_not_code_but_an_expression_in_it_is(tmp_path: Path) -> None:
-    text = "const a = `process.env.IN_TEMPLATE it's ${process.env.REAL} and process.env.AFTER`;\nconst b = process.env.NEXT;\n"
+    text = (
+        "const a = `process.env.IN_TEMPLATE it's ${process.env.REAL} and process.env.AFTER`;\n"
+        "const b = process.env.NEXT;\n"
+    )
     assert lines(env(tmp_path, {"a.ts": text}))[2:] == ["| `NEXT` | `a.ts` |", "| `REAL` | `a.ts` |"]
 
 
 def test_a_regex_literal_with_quotes_and_jsx_text_with_an_apostrophe_do_not_hide_a_read(tmp_path: Path) -> None:
-    text = "const re = /['\"]/g;\nconst t = <p>Don't {process.env.SHOWN}</p>;\nconst u = <i>a</i> {process.env.AFTER_CLOSE} <b>c</b>;\n"
+    text = (
+        "const re = /['\"]/g;\nconst t = <p>Don't {process.env.SHOWN}</p>;\n"
+        "const u = <i>a</i> {process.env.AFTER_CLOSE} <b>c</b>;\n"
+    )
     assert [line.split("|")[1].strip() for line in lines(env(tmp_path, {"a.tsx": text}))[2:]] == [
         "`AFTER_CLOSE`",
         "`SHOWN`",
@@ -644,7 +655,10 @@ def table_cells(found: str | Unavailable) -> list[list[str]]:
 
 
 def test_a_default_that_starts_with_a_parenthesis_is_one_escaped_cell(tmp_path: Path) -> None:
-    source = 'class Settings(BaseSettings):\n    a: tuple[str, ...] = ("a|b",)\n    b: tuple[int, int] = (1, 2)\n    c: str = "(required)"\n'
+    source = (
+        'class Settings(BaseSettings):\n    a: tuple[str, ...] = ("a|b",)\n    b: tuple[int, int] = (1, 2)\n'
+        '    c: str = "(required)"\n'
+    )
     found = settings(tmp_path, "from pydantic_settings import BaseSettings\n" + source)
     rows = table_cells(found)
     assert [row[0] for row in rows] == ["<code>A</code>", "<code>B</code>", "<code>C</code>"]
@@ -698,12 +712,18 @@ def test_a_case_sensitive_class_keeps_the_case_of_aliases_and_prefixed_names(tmp
 def test_a_config_key_that_adds_or_renames_variables_makes_the_class_unavailable(
     tmp_path: Path, config: str, key: str
 ) -> None:
-    source = f"from pydantic_settings import BaseSettings, SettingsConfigDict\nclass Settings(BaseSettings):\n    model_config = SettingsConfigDict({config})\n    a: int = 1\n"
+    source = (
+        "from pydantic_settings import BaseSettings, SettingsConfigDict\nclass Settings(BaseSettings):\n"
+        f"    model_config = SettingsConfigDict({config})\n    a: int = 1\n"
+    )
     assert f"sets {key} in its model_config" in reason(settings(tmp_path, source))
 
 
 def test_a_config_key_of_a_base_class_makes_the_subclass_unavailable(tmp_path: Path) -> None:
-    base = "from pydantic_settings import BaseSettings, SettingsConfigDict\nclass Base(BaseSettings):\n    model_config = SettingsConfigDict(env_nested_delimiter='__')\n"
+    base = (
+        "from pydantic_settings import BaseSettings, SettingsConfigDict\nclass Base(BaseSettings):\n"
+        "    model_config = SettingsConfigDict(env_nested_delimiter='__')\n"
+    )
     source = "from .base import Base\nclass Settings(Base):\n    a: int = 1\n"
     assert "env_nested_delimiter" in reason(settings(tmp_path, source, **{"app/base.py": base}))
 
@@ -726,7 +746,10 @@ def test_a_class_that_customises_its_sources_is_unavailable(tmp_path: Path) -> N
 
 
 def test_a_pydantic_v1_settings_class_is_unavailable(tmp_path: Path) -> None:
-    source = "from pydantic import BaseSettings\nclass Settings(BaseSettings):\n    a: int = 1\n    class Config:\n        env_prefix = 'X_'\n"
+    source = (
+        "from pydantic import BaseSettings\nclass Settings(BaseSettings):\n    a: int = 1\n    class Config:\n"
+        "        env_prefix = 'X_'\n"
+    )
     assert "pydantic v1 settings are not read" in reason(settings(tmp_path, source))
 
 
@@ -928,7 +951,10 @@ def test_a_settings_class_the_reader_cannot_read_blocks_the_table(tmp_path: Path
 def test_a_class_that_is_not_a_settings_class_is_not_read(tmp_path: Path) -> None:
     files = {
         "app/__init__.py": "",
-        "app/m.py": "from pydantic import BaseModel\nfrom external import BaseSettings as Other\nclass M(BaseModel):\n    a: int = 1\nclass N(Other):\n    b: int = 2\n",
+        "app/m.py": (
+            "from pydantic import BaseModel\nfrom external import BaseSettings as Other\nclass M(BaseModel):\n"
+            "    a: int = 1\nclass N(Other):\n    b: int = 2\n"
+        ),
         "ok.py": 'import os\nos.getenv("A")\n',
     }
     assert lines(env(tmp_path, files))[2:] == ["| `A` | `ok.py` |"]
@@ -960,7 +986,9 @@ def test_a_base_settings_re_exported_through_a_package_is_followed(tmp_path: Pat
         "app/chain/__init__.py": "from .inner import *\n",
         "app/chain/inner.py": "from app.core import BaseSettings as Base\n\n\nclass Chained(Base):\n    chained: int\n",
         "app/viamod.py": "import app.core as core\n\n\nclass ViaModule(core.BaseSettings):\n    via_module: int\n",
-        "app/aliased.py": "from pydantic_settings import BaseSettings\nBase = BaseSettings\n\n\nclass A(Base):\n    aliased: int\n",
+        "app/aliased.py": (
+            "from pydantic_settings import BaseSettings\nBase = BaseSettings\n\n\nclass A(Base):\n    aliased: int\n"
+        ),
     }
     found = [line.split("|")[1].strip() for line in lines(env(tmp_path, files))[2:]]
     assert found == ["`ALIASED`", "`CHAINED`", "`REEXP_VAR`", "`VIA_MODULE`"]
@@ -994,7 +1022,10 @@ def test_a_settings_class_that_no_module_class_names_blocks_the_table_with_its_l
         ("import pydantic\n\n\nclass S(pydantic.BaseSettings):\n    a: int\n", "pydantic v1 settings are not read"),
         ("from pydantic.v1 import BaseSettings\n\n\nclass S(BaseSettings):\n    a: int\n", "pydantic v1"),
         (
-            "from shapes import make\nfrom pydantic_settings import BaseSettings\n\n\nclass S(make(BaseSettings)):\n    a: int\n",
+            (
+                "from shapes import make\nfrom pydantic_settings import BaseSettings\n\n\n"
+                "class S(make(BaseSettings)):\n    a: int\n"
+            ),
             "cannot be resolved",
         ),
         ("def build():\n    return object\n\n\nclass S(build()):\n    a: int\n", "cannot be resolved"),
@@ -1035,12 +1066,18 @@ def test_a_tracked_class_that_is_not_settings_is_followed_and_blocks_when_its_ow
 @pytest.mark.parametrize(
     "source",
     [
-        "from sqlalchemy.orm import DeclarativeBase\n\n\nclass Base(DeclarativeBase):\n    pass\n\n\nclass User(Base):\n    id: int\n",
+        (
+            "from sqlalchemy.orm import DeclarativeBase\n\n\nclass Base(DeclarativeBase):\n    pass\n\n\n"
+            "class User(Base):\n    id: int\n"
+        ),
         "from sqlalchemy.orm import declarative_base\nBase = declarative_base()\n\n\nclass User(Base):\n    id: int\n",
         "from typing import Generic, TypeVar\nT = TypeVar('T')\n\n\nclass Box(Generic[T]):\n    pass\n",
         "import enum\n\n\nclass Color(enum.Enum):\n    RED = 1\n\n\nclass E(Exception, dict):\n    pass\n",
         "from pydantic import BaseModel\n\n\nclass M(BaseModel):\n    a: int\n\n\nclass N(M):\n    b: int\n",
-        "from pydantic_settings import PydanticBaseSettingsSource\n\n\nclass Src(PydanticBaseSettingsSource):\n    pass\n",
+        (
+            "from pydantic_settings import PydanticBaseSettingsSource\n\n\n"
+            "class Src(PydanticBaseSettingsSource):\n    pass\n"
+        ),
         "class Plain:\n    pass\n\n\nclass Child(Plain):\n    pass\n",
     ],
     ids=[

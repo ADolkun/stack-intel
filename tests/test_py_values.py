@@ -639,7 +639,10 @@ FROM_A = "from pkg.a import PREFIX\nuse = PREFIX\n"
         ),
         (
             {
-                "a": 'from typing import TYPE_CHECKING\nPREFIX = "/one"\nif TYPE_CHECKING:\n    import pkg.b\nPREFIX = "/two"\n',
+                "a": (
+                    'from typing import TYPE_CHECKING\nPREFIX = "/one"\nif TYPE_CHECKING:\n    import pkg.b\n'
+                    'PREFIX = "/two"\n'
+                ),
                 "b": FROM_A,
             },
             "pkg.b",

@@ -551,7 +551,10 @@ SCORE = {"score/motif.ts": ""}
 def test_a_path_the_sentence_says_was_removed_is_not_checked_when_history_shows_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    markdown = "- The splices, which were `score/song.ts`. Both the recording and `score/song.ts` were removed on 2026-10-02.\n"
+    markdown = (
+        "- The splices, which were `score/song.ts`. Both the recording and `score/song.ts` were removed on "
+        "2026-10-02.\n"
+    )
     root = checkout(tmp_path, monkeypatch, {**SCORE, "docs/a.md": markdown}, removed=["score/song.ts"])
     report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
     assert [ref.status for ref in report.docs["docs/a.md"].references if ref.kind == "path"] == [

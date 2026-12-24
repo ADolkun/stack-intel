@@ -612,7 +612,10 @@ INSTRUCTIONS = ".github/instructions/py.instructions.md"
         ('---\napplyTo:\n  - "*.rs"\n---\n', f"{INSTRUCTIONS}:3: applyTo glob '*.rs' matches no git-visible file"),
         (
             '---\napplyTo: "**"\nexcludeAgent: reviewer\n---\n',
-            f"{INSTRUCTIONS}:3: excludeAgent 'reviewer' must be 'code-review', 'cloud-agent' or 'coding-agent' (Copilot)",
+            (
+                f"{INSTRUCTIONS}:3: excludeAgent 'reviewer' must be 'code-review', 'cloud-agent' or "
+                "'coding-agent' (Copilot)"
+            ),
         ),
         (
             '---\napplyTo: "**"\napplyTo: "lib/**"\n---\n',

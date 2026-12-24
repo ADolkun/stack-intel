@@ -1298,12 +1298,12 @@ class HistoryReader:
         self._abbreviate({answer.sha for answer in answers if answer is not None})
 
     def _answer(self, path: str) -> Rename | None:
-        """``renamed_path`` with the commit's full name. From the map of every deletion (``renames``), read within ``_RENAME_PASS_SHARE`` of the budget.
-        In a history with merges, the walk's newest deletion of a path deleted more than once can be one
-        on a side branch that ``git log -- <path>`` simplifies away, so there the map answers only a path
-        one commit deleted, and only once complete. Any other path is asked on its own while
-        ``_HISTORY_RESERVE_SHARE`` of the budget is left for the searches after it, and the answer git
-        gave is kept at HEAD.
+        """``renamed_path`` with the commit's full name. From the map of every deletion (``renames``), read within
+        ``_RENAME_PASS_SHARE`` of the budget. In a history with merges, the walk's newest deletion of a path deleted
+        more than once can be one on a side branch that ``git log -- <path>`` simplifies away, so there the map answers
+        only a path one commit deleted, and only once complete. Any other path is asked on its own while
+        ``_HISTORY_RESERVE_SHARE`` of the budget is left for the searches after it, and the answer git gave is kept at
+        HEAD.
         """
         if not self.full:
             return None
@@ -1650,7 +1650,9 @@ def changed_files(repo_root: Path, scope: Scope, *, budget: Budget | None = None
 
 
 def _unquote(name: str) -> str:
-    """A path as ``git diff`` writes it: quoted with C escapes when it holds a quote, a backslash or a control character."""
+    """A path as ``git diff`` writes it: quoted with C escapes when it holds a quote, a backslash or a control
+    character.
+    """
     if not (name.startswith('"') and name.endswith('"') and len(name) >= 2):
         return name.removesuffix("\t")
     raw = bytearray()

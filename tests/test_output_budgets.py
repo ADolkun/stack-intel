@@ -1,4 +1,6 @@
-"""Every tool's default reply stays within its text budget, says what it left out, and `limit=null` still returns everything."""
+"""Every tool's default reply stays within its text budget, says what it left out, and `limit=null` still returns
+everything.
+"""
 
 from __future__ import annotations
 

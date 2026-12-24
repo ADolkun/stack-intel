@@ -145,8 +145,11 @@ ROUTING_FULL = """\
 - Which classes implement a Python Protocol, and the near misses: stack-intel `protocol_implementers`.
 - Whether docs and agent files still match the code: `stack-intel doc-check`.
 - What a change touches in docs and agent files: `stack-intel doc-impact`.
-- Definitions, references and callers of a Python or TypeScript name in repository files: stack-intel `symbol_resolve`, `symbol_refs`. Rename impact, types of expressions, errors while editing, every other language and installed packages: LSP.
-- LSP needs the Claude Code code-intelligence plugins for Python and TypeScript; confirm a no-references answer with `rg`.
+- Definitions, references and callers of a Python or TypeScript name in repository files: stack-intel \
+`symbol_resolve`, `symbol_refs`. Rename impact, types of expressions, errors while editing, every other language and \
+installed packages: LSP.
+- LSP needs the Claude Code code-intelligence plugins for Python and TypeScript; confirm a no-references answer with \
+`rg`.
 - A known identifier or literal: `rg` with a path.
 
 <!-- stack-intel:end agents -->
@@ -585,8 +588,11 @@ ROUTING_FULL_CLI = """\
 - Which classes implement a Python Protocol, and the near misses: `protocol-implementers --protocol <protocol>`.
 - Whether docs and agent files still match the code: `doc-check`.
 - What a change touches in docs and agent files: `doc-impact`.
-- Definitions, references and callers of a Python or TypeScript name in repository files: `symbol-resolve <name>`, `refs <name>`, `refs <name> --callers`. Rename impact, types of expressions, errors while editing, every other language and installed packages: LSP.
-- LSP needs the Claude Code code-intelligence plugins for Python and TypeScript; confirm a no-references answer with `rg`.
+- Definitions, references and callers of a Python or TypeScript name in repository files: `symbol-resolve <name>`, \
+`refs <name>`, `refs <name> --callers`. Rename impact, types of expressions, errors while editing, every other \
+language and installed packages: LSP.
+- LSP needs the Claude Code code-intelligence plugins for Python and TypeScript; confirm a no-references answer with \
+`rg`.
 - A known identifier or literal: `rg` with a path.
 
 <!-- stack-intel:end agents -->
@@ -720,22 +726,34 @@ def test_two_configs_render_the_same_texts_exactly_when_their_v1_inputs_are_equa
         (
             "docs-only",
             "",
-            '{"backend": false, "frontend": false, "python": false, "registries": false, "routes": false, "launcher": null, "tools": null}',
+            (
+                '{"backend": false, "frontend": false, "python": false, "registries": false, "routes": false, '
+                '"launcher": null, "tools": null}'
+            ),
         ),
         (
             "backend-only",
             '\n[agents]\ntools = "cli"\n',
-            '{"backend": true, "frontend": false, "python": true, "registries": false, "routes": false, "launcher": null, "tools": "cli"}',
+            (
+                '{"backend": true, "frontend": false, "python": true, "registries": false, "routes": false, '
+                '"launcher": null, "tools": "cli"}'
+            ),
         ),
         (
             "no-clients",
             '\n[agents]\nlauncher = "uv run stack-intel"\n',
-            '{"backend": true, "frontend": true, "python": true, "registries": false, "routes": false, "launcher": "uv run stack-intel", "tools": null}',
+            (
+                '{"backend": true, "frontend": true, "python": true, "registries": false, "routes": false, '
+                '"launcher": "uv run stack-intel", "tools": null}'
+            ),
         ),
         (
             "backend-and-frontend",
             '\n[agents]\nlauncher = "stack-intel"\ntools = "mcp"\n',
-            '{"backend": true, "frontend": true, "python": true, "registries": false, "routes": true, "launcher": "stack-intel", "tools": "mcp"}',
+            (
+                '{"backend": true, "frontend": true, "python": true, "registries": false, "routes": true, '
+                '"launcher": "stack-intel", "tools": "mcp"}'
+            ),
         ),
     ],
 )

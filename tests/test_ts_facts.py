@@ -500,7 +500,9 @@ def test_helper_facts_lines_columns_snippets_and_encodings(facts_helper) -> None
     """
     run = facts_helper(
         {
-            "frontend/lines.tsx": "const a = 1;\u2028const B = () => <Kid />;\r\nconst c = '\U0001f600'; const D = () => <Kid />;\n",
+            "frontend/lines.tsx": (
+                "const a = 1;\u2028const B = () => <Kid />;\r\nconst c = '\U0001f600'; const D = () => <Kid />;\n"
+            ),
             "frontend/crlf.tsx": "export function Crlf() {\r\n  return <Kid />;\r\n}\r\n",
         }
     )
@@ -612,7 +614,7 @@ const ts = { version: "7.1.0-test", openApi, ScriptKind: { TS: 3, TSX: 4, JS: 1,
 facts.run(ts, { files: [process.argv[3], process.argv[4], process.argv[5]] }).then((response) => {
   process.stdout.write(JSON.stringify({ apis, files: response.files.map((f) => [f.status, f.error]) }));
 });
-"""
+"""  # noqa: E501 -- the lines are the script under test
 
 
 def test_helper_reports_a_parser_crash_as_one_parse_failed_file_and_carries_on(

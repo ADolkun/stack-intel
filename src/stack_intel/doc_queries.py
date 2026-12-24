@@ -141,8 +141,8 @@ def doc_check(
     """``report`` is a `doc_refs.DocReport`, or None without ``[docs]`` and
     without agent files to read (then ``config_path`` names the config the
     limitation points at); ``extra_findings`` (the agent files') are merged into
-    its findings in the same order, but for a file a rule turns every check off for. ``agent_files``: the agent files the
-    structure check read.
+    its findings in the same order, but for a file a rule turns every check off for. ``agent_files``: the agent files
+    the structure check read.
     """
     if report is None:
         findings = sorted(extra_findings, key=lambda f: (f.file, f.line, f.kind, f.text))

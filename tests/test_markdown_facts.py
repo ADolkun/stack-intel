@@ -451,7 +451,10 @@ def test_a_non_local_host_header_marks_its_section_and_the_sections_that_follow_
 
 
 def test_a_host_in_a_deep_subsection_holds_to_the_end_of_the_top_level_section() -> None:
-    text = f"# API\n\n## Authentication\n\n### Required headers\n\n{HTTP_HOST}\n## Endpoints\n\n# Another doc\n\n## Local\n"
+    text = (
+        f"# API\n\n## Authentication\n\n### Required headers\n\n{HTTP_HOST}\n## Endpoints\n\n# Another doc\n\n"
+        "## Local\n"
+    )
     assert hosts_by_section(text) == [None, None, "api.example.org", "api.example.org", None, None]
 
 

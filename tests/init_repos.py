@@ -126,7 +126,10 @@ OTHER_LOCK = 'version = 1\n\n[[package]]\nname = "httpx"\nversion = "0.28.1"\n'
 
 
 def _main(importing: str, include: str = "router", prefix: str = "/api") -> str:
-    return f'from fastapi import FastAPI\n{importing}\n\napp = FastAPI()\napp.include_router({include}, prefix="{prefix}")\n'
+    return (
+        f"from fastapi import FastAPI\n{importing}\n\napp = FastAPI()\n"
+        f'app.include_router({include}, prefix="{prefix}")\n'
+    )
 
 
 def package_backend(root: Path, **extra: str) -> Path:

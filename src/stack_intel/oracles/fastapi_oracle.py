@@ -1196,7 +1196,9 @@ def compare(runtime: dict, di: Mapping) -> dict[str, list[str]]:
 
 
 def _where(row: Mapping) -> tuple:
-    """Where a handler is defined: its ``def`` in the repository, or in installed code (dist, file in the dist, line)."""
+    """Where a handler is defined: its ``def`` in the repository, or in installed code (dist, file in the dist,
+    line).
+    """
     library = row.get("library")
     if library:
         return (row.get("kind"), library["dist"], library["file"], library["line"])

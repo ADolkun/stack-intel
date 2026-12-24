@@ -50,7 +50,8 @@ type Finding[T] = Proven[T] | LeftOut[T] | Absent
 @dataclass(frozen=True)
 class Row[T]:
     """One table, or one part of one. ``detail``: what was found, a line per part, shown with ``--verbose``.
-    ``lines``: the evidence shown under the row, ``blocks`` the evidence that has TOML or a command in it. ``notes``: facts shown under Worth a look. ``place(config, value)``:
+    ``lines``: the evidence shown under the row, ``blocks`` the evidence that has TOML or a command in it. ``notes``:
+    facts shown under Worth a look. ``place(config, value)``:
     ``config`` with ``value`` in it. ``source``: what proves a proven value, in a few words, shown beside it where
     ``detail``, which says it in full, is not shown.
     """

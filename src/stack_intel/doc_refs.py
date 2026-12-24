@@ -515,8 +515,8 @@ class DocIndex:
     ) -> None:
         """Drop entries for files a report no longer read. ``words`` is None
         when the report needed no words, which says nothing about the files.
-        ``definitions``: the command definition files (package.json, makefile, Cargo.toml, go.mod and so on) it read. ``natives``: the
-        Rust and Go files it read the definitions of, None when it read no symbol table; their words
+        ``definitions``: the command definition files (package.json, makefile, Cargo.toml, go.mod and so on) it read.
+        ``natives``: the Rust and Go files it read the definitions of, None when it read no symbol table; their words
         share those entries.
         """
         with self._lock:
@@ -689,14 +689,13 @@ class DocIndex:
         or decode failure of a code file whose words the report reads leniently,
         which that file's limitation already reports. ``route_diagnostics`` are the backend analysis's own diagnostics
         (rows with ``kind``, ``file`` and ``line``), which a generated routes table must not
-        hide; ``routes_error`` says the backend analysis raised, so none was built. ``pages`` finds the frontend's pages;
-        without one only the backend routes are known. ``hints=False`` leaves out the removal hints of the
-        names that pass (``FixBuilder.apply``). A code span of ``just`` or ``task`` and plain words
-        (`just works`) is a command only when a recipe or task has its first word; ``prose_commands``
-        keeps it as one anyway, for ``doc-impact``, whose change may have removed that recipe.
-        ``route_refs=False`` leaves out the references that read the routes (route mentions and
-        ``routes`` regions); every other reference is resolved as with them. ``frontend_cause`` is the
-        message and the fix of why ``frontend_available`` is false, when known.
+        hide; ``routes_error`` says the backend analysis raised, so none was built. ``pages`` finds the frontend's
+        pages; without one only the backend routes are known. ``hints=False`` leaves out the removal hints of the names
+        that pass (``FixBuilder.apply``). A code span of ``just`` or ``task`` and plain words (`just works`) is a
+        command only when a recipe or task has its first word; ``prose_commands`` keeps it as one anyway, for
+        ``doc-impact``, whose change may have removed that recipe. ``route_refs=False`` leaves out the references that
+        read the routes (route mentions and ``routes`` regions); every other reference is resolved as with them.
+        ``frontend_cause`` is the message and the fix of why ``frontend_available`` is false, when known.
         """
         with self._lock:
             self.last_read = {}
@@ -1259,7 +1258,9 @@ class _Run:
                         f"HEAD has more than {git_history.MAX_HISTORY_COMMITS:,} commits, so the deleted paths are "
                         "not listed"
                     ),
-                    "history_timeout": f"git did not list the deleted paths within {git_history.REMOVED_PATHS_TIMEOUT_S:g} s",
+                    "history_timeout": (
+                        f"git did not list the deleted paths within {git_history.REMOVED_PATHS_TIMEOUT_S:g} s"
+                    ),
                     "history_unreadable": "git failed to list the deleted paths",
                 }[removed.unknown]
                 self.problems.append(

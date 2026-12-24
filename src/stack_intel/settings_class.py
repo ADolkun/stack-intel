@@ -112,7 +112,9 @@ class Scan:
 
 
 class SettingsClasses:
-    """Reads classes of the tracked modules under ``root``; ``import_roots`` are the directories an absolute import resolves from."""
+    """Reads classes of the tracked modules under ``root``; ``import_roots`` are the directories an absolute import
+    resolves from.
+    """
 
     def __init__(self, root: Path, tracked: Collection[str], import_roots: Sequence[str]) -> None:
         self.root = root

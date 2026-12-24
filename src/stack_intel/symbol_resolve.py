@@ -7,9 +7,10 @@ a ranking score for each candidate.
   come from the TypeScript compiler through the helper's ``facts`` mode, cached
   per file by ``ts_facts.FactsCache``. Kinds, scopes and the component rule are
   documented in docs/analysis.md, "Symbols".
-- **Python** (every tracked file; ``backend.root`` decides module names under it): module-level definitions (including bodies of
-  ``if``/``try``/``with``/``for``/``while``/``match`` and module-level loop and
-  walrus targets), class members, and functions and classes nested in functions.
+- **Python** (every tracked file; ``backend.root`` decides module names under it):
+  module-level definitions (including bodies of ``if``/``try``/``with``/``for``/``while``/``match``
+  and module-level loop and walrus targets), class members, and functions and classes nested in
+  functions.
   Function-local variables are not indexed: Python has no declaration keyword,
   so every assignment would become a "definition"; use text search for those.
   Each file's index is cached by ``SymbolIndex`` under the same stamp and
@@ -872,7 +873,9 @@ class SymbolIndex:
         return entry
 
     def _read_shapes(self, path: Path, rel: str, indexed: str | None, problems: list[Problem]) -> FileShapes | None:
-        """The file's shapes, None (with a problem) when it cannot be read or parsed or its digest is not ``indexed``."""
+        """The file's shapes, None (with a problem) when it cannot be read or parsed or its digest is not
+        ``indexed``.
+        """
         text, digest, problem = read_python_source_with_digest(path, rel, stage=STAGE)
         if text is None or digest is None:
             if problem is not None:
@@ -932,7 +935,10 @@ class SymbolIndex:
                                 stage=STAGE,
                                 step="read signatures",
                                 file=source.rel,
-                                message=f"{source.rel} changed while it was read: some signatures are missing; run the query again",
+                                message=(
+                                    f"{source.rel} changed while it was read: some signatures are missing; run "
+                                    "the query again"
+                                ),
                             )
                         )
         return [entry.signatures.get(symbol.node, "") for symbol in symbols]

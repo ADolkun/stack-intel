@@ -21,7 +21,9 @@ from stack_intel.markdown_facts import parse_markdown, vitepress_slug
 LINKS_ONLY = {"scope": ["**/*.md", "**/*.mdx"], "route_prefixes": [], "reachability": None}
 
 VITEPRESS = {
-    "docs/.vitepress/config.ts": 'import { defineConfig } from "vitepress";\nexport default defineConfig({ cleanUrls: true });\n',
+    "docs/.vitepress/config.ts": (
+        'import { defineConfig } from "vitepress";\nexport default defineConfig({ cleanUrls: true });\n'
+    ),
     "docs/index.md": "# Home\n",
     "docs/guide/index.md": "# Guide\n\n## Global Flags\n",
     "docs/guide/intro.md": "# Intro\n\n## build.target\n\n## Installing the tool {#install}\n",

@@ -392,7 +392,8 @@ def _scaled(tmp_path: Path, n: int) -> tuple[Matcher, ClassRec]:
             f"    def stop(self) -> None:\n        return None\n\n    def name(self) -> str:\n        return ''\n"
         )
         body.append(
-            f"\n\nclass Miss{i}:\n    def run(self, request: str) -> int:\n        return 1\n\n    def stop(self): ...\n"
+            f"\n\nclass Miss{i}:\n    def run(self, request: str) -> int:\n        return 1\n\n"
+            "    def stop(self): ...\n"
         )
         body.append(f"\n\nclass Other{i}:\n    def unrelated(self) -> int:\n        return 1\n")
     index = index_of(tmp_path / str(n), {"pkg/__init__.py": "", "pkg/protocols.py": "".join(body)})

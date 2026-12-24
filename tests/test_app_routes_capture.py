@@ -685,7 +685,10 @@ def test_a_static_files_subclass_is_static_files_only_while_it_keeps_call_and_ge
     verdicts = route_verdicts(repo)
     assert verdicts["POST /plain/files/upload"] == (
         "not_checked",
-        "under /plain/files, where the app mounts an application that is not a FastAPI app, whose routes are not captured",
+        (
+            "under /plain/files, where the app mounts an application that is not a FastAPI app, whose routes are "
+            "not captured"
+        ),
     )
     assert verdicts["DELETE /plain/a.txt"][0] == "missing"
     assert verdicts["DELETE /plain/kept/a.txt"][0] == "missing"
@@ -2345,7 +2348,10 @@ def test_a_table_of_schema_6_says_the_schema_changed_until_captured_again(repo: 
     (repo / CAPTURE_FILE).write_text(json.dumps(data), encoding="utf-8")
     assert_stale(
         repo,
-        because=f"(since .stack-intel/library-capture.json was written: the table's schema changed (6 -> {app_routes.SCHEMA}))",
+        because=(
+            "(since .stack-intel/library-capture.json was written: the table's schema changed (6 -> "
+            f"{app_routes.SCHEMA}))"
+        ),
     )
     capture_and_commit(repo)
     assert is_fresh(repo)

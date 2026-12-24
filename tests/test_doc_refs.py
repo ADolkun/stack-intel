@@ -1323,7 +1323,8 @@ def test_a_sentence_that_gives_a_name_to_another_project_keeps_the_normal_verdic
 
         Acme provides `TaskRunnr`. Backend exposes `HandlerFactry`.
 
-        [zx](https://github.com/google/zx) is a shell library. zx includes many builtin utilities: [`spinner()`](#spinner).
+        [zx](https://github.com/google/zx) is a shell library. zx includes many builtin utilities: \
+[`spinner()`](#spinner).
         """
     files = {
         **BASE_FILES,
@@ -1480,7 +1481,8 @@ def test_a_block_labelled_with_a_name_the_page_links_to_no_repository_under_excu
 
 def test_a_name_the_doc_declares_in_its_own_code_block_is_not_checked(tmp_path: Path) -> None:
     markdown = """\
-        **type:** [`HeroConfig`](#heroconfig), `ssrReload()`, `defaultTheme`, `BadgeText`, `AppointmentService` and `UsedOnly`.
+        **type:** [`HeroConfig`](#heroconfig), `ssrReload()`, `defaultTheme`, `BadgeText`, `AppointmentService` and \
+`UsedOnly`.
 
         #### `HeroConfig`
 
@@ -1552,7 +1554,8 @@ def test_a_name_the_linked_doc_declares_in_its_own_code_block_is_not_checked(
 
 _STARLIGHT_CONFIG = (
     "import starlight from '@astrojs/starlight';\n"
-    "export default { integrations: [starlight({ title: 'Docs', locales: { root: { label: 'English' }, de: {} } })] };\n"
+    "export default { integrations: [starlight({ title: 'Docs', locales: { root: { label: 'English' }, de: {} "
+    "} })] };\n"
 )
 _PAGES = "docs/src/content/docs"
 
@@ -2153,7 +2156,10 @@ def test_a_package_json_without_scripts_defines_none(tmp_path: Path, content: st
         assert [(r.status, r.detail) for r in refs(report, kind="command")] == [
             (
                 "not_checked",
-                "frontend/package.json could not be read: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+                (
+                    "frontend/package.json could not be read: Expecting property name enclosed in double quotes: "
+                    "line 1 column 2 (char 1)"
+                ),
             )
         ]
     else:
@@ -2342,7 +2348,9 @@ REVIEWED_CASES = [
     pytest.param(
         "`make mac-build`",
         {
-            "Makefile": "PREFIX = app\nifeq ($(shell uname),Darwin)\n\tPREFIX = mac\nendif\n$(PREFIX)-build:\n\t@echo b\n"
+            "Makefile": (
+                "PREFIX = app\nifeq ($(shell uname),Darwin)\n\tPREFIX = mac\nendif\n$(PREFIX)-build:\n\t@echo b\n"
+            )
         },
         [("make mac-build", "not_checked")],
         id="tab assign in cond",
@@ -2350,7 +2358,9 @@ REVIEWED_CASES = [
     pytest.param(
         "`make mac-build`",
         {
-            "Makefile": "PREFIX = app\nifeq ($(shell uname),Darwin)\n  PREFIX = mac\nendif\n$(PREFIX)-build:\n\t@echo b\n"
+            "Makefile": (
+                "PREFIX = app\nifeq ($(shell uname),Darwin)\n  PREFIX = mac\nendif\n$(PREFIX)-build:\n\t@echo b\n"
+            )
         },
         [("make mac-build", "not_checked")],
         id="tab assign in cond nontab",
@@ -2496,7 +2506,10 @@ REVIEWED_CASES = [
     ),
     pytest.param("`make x/y`", {"Makefile": "./x/y:\n\t@echo\n"}, [("make x/y", "ok")], id="dot slash target"),
     pytest.param(
-        "`make TARGET` `make …` `make {target}` `make my-target` `make example` `npm run SCRIPT` `mise run TASK` `make target-name` `make foo...`",
+        (
+            "`make TARGET` `make …` `make {target}` `make my-target` `make example` `npm run SCRIPT` `mise run "
+            "TASK` `make target-name` `make foo...`"
+        ),
         {
             "Makefile": "build:\n\t@echo\n",
             "package.json": '{"scripts":{"build":"x"}}',
@@ -3470,7 +3483,9 @@ def test_a_qualifier_an_unparsable_file_binds_over_several_lines_may_have_the_at
 def test_a_qualifier_an_unparsable_file_only_uses_does_not_hide_a_missing_name(tmp_path: Path) -> None:
     files = {
         "app/models.py": "import shlex\n\nclass Order:\n    def total(self):\n        return shlex.quote('a')\n",
-        "tests/fixtures/py2_sample.py": 'import shlex\nclass Thing(object):\n    def run(self):\n        print "hi", shlex.quote("b")\n',
+        "tests/fixtures/py2_sample.py": (
+            'import shlex\nclass Thing(object):\n    def run(self):\n        print "hi", shlex.quote("b")\n'
+        ),
     }
     report = _broken_report(tmp_path, "`self.MissingThing` and `shlex.MissingThing`\n", files)
     assert [(p.kind, p.file) for p in report.limitations] == [("unparsable_code_file", "tests/fixtures/py2_sample.py")]
@@ -4193,7 +4208,9 @@ def test_the_own_remote_is_read_only_when_a_link_names_a_repository(
     build(
         tmp_path,
         {
-            "docs/a.md": "See [x](https://github.com/o/n) and `docs/gone.md` and [y](https://github.com/o/m) `docs/g2.md`.\n"
+            "docs/a.md": (
+                "See [x](https://github.com/o/n) and `docs/gone.md` and [y](https://github.com/o/m) `docs/g2.md`.\n"
+            )
         },
     )
     assert len(calls) == 1

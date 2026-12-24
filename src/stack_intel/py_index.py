@@ -344,7 +344,9 @@ def _instance_attributes(node: ast.ClassDef, loops: Iterable[tuple[int, str]]) -
 
 
 def loop_receivers(text: str) -> tuple[tuple[int, str], ...]:
-    """``(line, name)`` of each ``for name.attr`` in ``text``: a superset of the comprehension targets that store on a name."""
+    """``(line, name)`` of each ``for name.attr`` in ``text``: a superset of the comprehension targets that store on
+    a name.
+    """
     found: list[tuple[int, str]] = []
     line, previous = 1, 0
     for match in _LOOP_RECEIVERS.finditer(text):

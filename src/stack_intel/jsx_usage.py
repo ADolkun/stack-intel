@@ -163,9 +163,9 @@ def find_jsx_usage(
     written, whitespace removed (``DataTable``, ``Ctx.Provider``, ``svg:rect``).
     ``frontend_root`` is the configured frontend root, repo-relative: the generated
     directories directly under it are not walked. ``visible`` (``RepoFiles.files``)
-    limits the walk to git-visible files; None walks every file. Test files are skipped unless ``include_tests``; each usage carries
-    ``is_test``. Unreadable files, files the helper could not analyze and files
-    with TypeScript syntax errors are appended to ``problems`` as diagnostics.
+    limits the walk to git-visible files; None walks every file. Test files are skipped unless ``include_tests``; each
+    usage carries ``is_test``. Unreadable files, files the helper could not analyze and files with TypeScript syntax
+    errors are appended to ``problems`` as diagnostics.
 
     Raises ``JsxRootError`` for a root outside the repo or not a directory,
     ``ToolchainUnavailable`` when the JavaScript runtime or TypeScript is missing, and
@@ -352,7 +352,8 @@ def run(args: argparse.Namespace, context: Context) -> int:
             else:
                 print(
                     printable(
-                        f"{row.file}:{row.line}:{row.column} {row.tag_kind} in {row.parent_function or '-'}: {row.snippet}"
+                        f"{row.file}:{row.line}:{row.column} {row.tag_kind} in {row.parent_function or '-'}: "
+                        f"{row.snippet}"
                     )
                 )
     return 0

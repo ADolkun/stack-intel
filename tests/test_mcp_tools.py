@@ -1182,7 +1182,8 @@ def test_status_names_a_failed_analyzer_instead_of_zero_diagnostics(server: Simp
     assert j(mcp_server.route_match(output_format="json"))["error"] == "analysis_failed"
     text = mcp_server.status()
     assert text.startswith(
-        "⚠ INCOMPLETE — route_map failed (route_map failed at step 'run typescript helper (routes mode)': FileNotFoundError"
+        "⚠ INCOMPLETE — route_map failed (route_map failed at step 'run typescript helper (routes mode)': "
+        "FileNotFoundError"
     )
     assert "its results are missing" in text
     assert "0 diagnostic" not in text

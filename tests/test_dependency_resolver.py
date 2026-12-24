@@ -1246,7 +1246,8 @@ def test_a_factory_result_is_identified_as_what_it_returns(analyze) -> None:
                 return Checker()
             def lam(role):
                 return lambda user=Depends(get_user): user
-            def h(a=Depends(closure("x")), b=Depends(module_function("x")), c=Depends(instance("x")), d=Depends(lam("x"))): ...
+            def h(a=Depends(closure("x")), b=Depends(module_function("x")), c=Depends(instance("x")), \
+d=Depends(lam("x"))): ...
             """
         }
     )

@@ -82,7 +82,10 @@ def fix_index(leaf: str, *, kept: bool) -> str:
     )
 
 
-FIX_UNSUPPORTED = f'run "stack-intel setup": the helper is tested with the TypeScript it installs ({ts_bridge.TS_DIR_ENV} overrides it)'
+FIX_UNSUPPORTED = (
+    f'run "stack-intel setup": the helper is tested with the TypeScript it installs ({ts_bridge.TS_DIR_ENV} '
+    "overrides it)"
+)
 
 FLAG_ATTRIBUTE, FLAG_IMPORT, FLAG_CALL, FLAG_LISTED = 1, 2, 4, 8
 LINES_PER_CHECK = 4096

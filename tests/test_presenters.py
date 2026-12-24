@@ -222,9 +222,9 @@ def test_dependency_listing_text_shows_kind_aliases_and_sub_deps() -> None:
     result = queries.di_deps(_di(), handler=None, path=None, method=None, match="exact", limit=None)
     text = presenters.di_deps(result).text
     assert (
-        "  require_any_permission (factory_result)  [backend/service_backend/deps.py:1]  [as _require_list_access]  -> get_db"
-        in text
-    )
+        "  require_any_permission (factory_result)  [backend/service_backend/deps.py:1]  [as "
+        "_require_list_access]  -> get_db"
+    ) in text
     assert "  get_db  [backend/service_backend/deps.py:83]  -> (leaf)" in text
 
 

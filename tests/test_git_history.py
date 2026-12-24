@@ -1050,8 +1050,10 @@ def test_each_language_group_is_searched_in_turn_for_the_names_still_unfound(
 STALLS_IN_THE_SECOND_COMMIT = (
     "import sys, time\n"
     "head = sys.argv[1]\n"
-    "sys.stdout.write(f'\\x01abc1234\\t2026-01-01\\t{head}\\ndiff --git a/a.py b/a.py\\n@@ -1 +0,0 @@\\n-def early():\\n')\n"
-    "sys.stdout.write('\\x01def5678\\t2025-12-31\\t' + '0' * 40 + '\\ndiff --git a/a.py b/a.py\\n@@ -3 +0,0 @@\\n-def other():\\n')\n"
+    "sys.stdout.write(f'\\x01abc1234\\t2026-01-01\\t{head}\\ndiff --git a/a.py b/a.py\\n@@ -1 +0,0 @@\\n-def "
+    "early():\\n')\n"
+    "sys.stdout.write('\\x01def5678\\t2025-12-31\\t' + '0' * 40 + '\\ndiff --git a/a.py b/a.py\\n@@ -3 +0,0 "
+    "@@\\n-def other():\\n')\n"
     "sys.stdout.flush()\n"
     "time.sleep(60)\n"
 )

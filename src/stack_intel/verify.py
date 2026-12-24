@@ -760,7 +760,10 @@ def check_library_capture(s: Subject) -> Verdict:
         detail = f"{configured.file}: {len(made['app_routes']['routes'])} captured app routes"
         return Verdict(detail if note is None else f"{detail}; note: {note}", different)
     routes = sum(len(include["routes"]) for include in made["includes"])
-    detail = f"{configured.file}: {len(made['includes'])} includes ({routes} routes), {len(made['dependencies'])} dependencies"
+    detail = (
+        f"{configured.file}: {len(made['includes'])} includes ({routes} routes), {len(made['dependencies'])} "
+        "dependencies"
+    )
     return Verdict(detail, different)
 
 

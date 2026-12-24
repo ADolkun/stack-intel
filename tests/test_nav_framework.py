@@ -221,7 +221,8 @@ def test_a_dependency_counts_its_routes_and_groups_its_sites_by_what_holds_them(
     assert (
         "current_space  api/app/deps.py:4\n"
         "  def current_space():\n"
-        'FastAPI dependency: guards 6 routes (2 direct, 3 router, 1 transitive); di_reverse "current_space" lists them\n'
+        'FastAPI dependency: guards 6 routes (2 direct, 3 router, 1 transitive); di_reverse "current_space" '
+        "lists them\n"
         "  route handlers: 2 sites, 2 routes\n"
         "  dependencies using it: writable_space api/app/deps.py:8 (1 site, 2 routes)\n"
         "  router or app dependencies=[…]: api/app/main.py:6\n"
@@ -245,9 +246,9 @@ def test_the_route_count_and_its_breakdown_are_di_reverses_own(repo: Path) -> No
 def test_a_dependency_used_only_by_handlers_has_no_other_group(repo: Path) -> None:
     text = refs("writable_space")
     assert (
-        'guards 2 routes (2 direct); di_reverse "writable_space" lists them\n  route handlers: 2 sites, 2 routes\n3 references'
-        in text
-    )
+        'guards 2 routes (2 direct); di_reverse "writable_space" lists them\n'
+        "  route handlers: 2 sites, 2 routes\n3 references"
+    ) in text
 
 
 def test_a_site_in_a_function_the_di_model_does_not_know_is_in_no_group(repo: Path) -> None:
@@ -384,7 +385,8 @@ def test_two_calls_on_one_line_count_as_two(repo: Path) -> None:
 def test_a_frontend_function_lists_the_routes_of_the_calls_in_its_body(repo: Path) -> None:
     text = refs("loadAll")
     assert (
-        "calls GET /api/notes → list_notes() api/app/main.py:11\ncalls GET /api/items → list_items() api/app/main.py:26\n"
+        "calls GET /api/notes → list_notes() api/app/main.py:11\n"
+        "calls GET /api/items → list_items() api/app/main.py:26\n"
     ) in text
 
 
@@ -460,8 +462,14 @@ def test_more_routes_than_shown_are_counted_without_a_pointer(repo: Path) -> Non
 
 def test_a_literal_route_registered_after_the_parameter_route_is_shadowed(repo: Path) -> None:
     moved = MAIN_PY.replace(
-        '@items.post("/copy-month")\ndef copy_month():\n    return {}\n\n\n@items.post("/{item_id}")\ndef act_on_item(item_id: str):\n    return {}\n',
-        '@items.post("/{item_id}")\ndef act_on_item(item_id: str):\n    return {}\n\n\n@items.post("/copy-month")\ndef copy_month():\n    return {}\n',
+        (
+            '@items.post("/copy-month")\ndef copy_month():\n    return {}\n\n\n@items.post("/{item_id}")\n'
+            "def act_on_item(item_id: str):\n    return {}\n"
+        ),
+        (
+            '@items.post("/{item_id}")\ndef act_on_item(item_id: str):\n    return {}\n\n\n'
+            '@items.post("/copy-month")\ndef copy_month():\n    return {}\n'
+        ),
     )
     assert moved != MAIN_PY
     write(repo / "api" / "app" / "main.py", moved)
@@ -627,7 +635,10 @@ def test_consumers_follow_a_wrapper_used_in_two_files(repo: Path) -> None:
 def test_a_wrapper_site_that_is_not_proven_is_counted_apart(repo: Path) -> None:
     write(
         repo / "web" / "pages" / "c.ts",
-        'import * as calls from "../lib/calls";\nconst loose: any = calls;\nexport const viaAny = () => loose.getItem(3);\n',
+        (
+            'import * as calls from "../lib/calls";\nconst loose: any = calls;\n'
+            "export const viaAny = () => loose.getItem(3);\n"
+        ),
     )
     text = mcp_server.route_match(path="/api/items/{item_id}", consumers=True)
     assert (

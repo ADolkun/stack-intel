@@ -888,7 +888,8 @@ def _target_at_use(
     if len(definitions) != 1 or definitions[0].file is None:
         inside = sum(1 for place in definitions if place.file is not None)
         return not_found(
-            f"ty names {len(definitions)} definitions for `{leaf}` on {rel}:{position[0]}, {inside} of them in the repository"
+            f"ty names {len(definitions)} definitions for `{leaf}` on {rel}:{position[0]}, {inside} of them "
+            "in the repository"
         )
     file, (line, column), module = definitions[0]
     assert file is not None

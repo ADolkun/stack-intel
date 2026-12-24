@@ -98,7 +98,10 @@ def skipped_routes(rel: str, routes: Iterable[JsxElement]) -> list[str]:
     is not a string literal, or spread props that may set one.
     """
     return [
-        f"{rel}:{route.line} a <Route> whose path is {'set by spread props' if '...' in route.dynamic else 'not a string literal'}"
+        (
+            f"{rel}:{route.line} a <Route> whose path is "
+            f"{'set by spread props' if '...' in route.dynamic else 'not a string literal'}"
+        )
         for route in routes
         if "path" in route.dynamic or "..." in route.dynamic
     ]

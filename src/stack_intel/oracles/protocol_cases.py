@@ -2143,7 +2143,9 @@ UNDECIDED: dict[str, str] = {
     "callable_for_classvar__undecided": "a read-only member against a settable Callable attribute is not compared",
     "callable_for_final__undecided": "a read-only member against a settable Callable attribute is not compared",
     "callable_for_property__undecided": "a read-only member against a settable Callable attribute is not compared",
-    "callable_for_namedtuple_field__undecided": "a read-only member against a settable Callable attribute is not compared",
+    "callable_for_namedtuple_field__undecided": (
+        "a read-only member against a settable Callable attribute is not compared"
+    ),
     "callable_for_frozen_dataclass_field__undecided": (
         "a read-only member against a settable Callable attribute is not compared"
     ),

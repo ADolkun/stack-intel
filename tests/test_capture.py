@@ -299,7 +299,9 @@ def oracle_calls(monkeypatch: pytest.MonkeyPatch) -> list[Sequence[str]]:
 
 
 def bind_unfilled_dependency(repo: Path, argument: str) -> None:
-    """``mine`` is bound to a call of installed code that returns a callable of the backend package, which stays a gap."""
+    """``mine`` is bound to a call of installed code that returns a callable of the backend package, which stays a
+    gap.
+    """
     library = repo.parent / "site" / "extlib" / "__init__.py"
     if "passthrough" not in library.read_text(encoding="utf-8"):
         library.write_text(library.read_text(encoding="utf-8") + PASS_THROUGH, encoding="utf-8")
@@ -733,7 +735,10 @@ def test_a_signal_that_ends_the_caller_kills_the_oracle_group_first(tmp_path: Pa
         [
             sys.executable,
             "-c",
-            f"from pathlib import Path\nfrom stack_intel import runner\nrunner.run_oracle(Path({str(fake)!r}), [], {{}})\n",
+            (
+                "from pathlib import Path\nfrom stack_intel import runner\n"
+                f"runner.run_oracle(Path({str(fake)!r}), [], {{}})\n"
+            ),
         ],
         env={**os.environ, "TMPDIR": str(temp)},
     )

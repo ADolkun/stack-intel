@@ -290,9 +290,15 @@ app = FastAPI()
 app.include_router(items_router)
 app.include_router(extra_router)
 """
-SHARED = 'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/shared")\ndef shared() -> str:\n    return "s"\n'
+SHARED = (
+    'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/shared")\ndef shared() -> str:\n'
+    '    return "s"\n'
+)
 MORE = EXTRA_ROUTER.replace("prefix=PREFIX", 'prefix="/more"')
-LATER = 'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/later")\ndef later() -> str:\n    return "l"\n'
+LATER = (
+    'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/later")\ndef later() -> str:\n'
+    '    return "l"\n'
+)
 # The include runs before `later` adds its route: copied, FastAPI before 0.137 never serves it.
 LATE_MAIN = MAIN + "from service_backend.api.later import router as later_router\napp.include_router(later_router)\n"
 LATE_EXTRA = EXTRA_ROUTER.replace(

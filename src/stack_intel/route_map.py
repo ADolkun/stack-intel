@@ -134,7 +134,10 @@ def _unresolved_message(rel: str, item: dict, why: str, reason: str) -> str:
         value = item.get("base_path")
         add = f"base_path = {json.dumps(value)}" if value else "base_path with the whole path"
         stripped = 'or `base_path = ""` where something strips that path before the backend'
-        return f"{where}: {item.get('client')}: {why}, so its calls are listed without it: add {add}, {stripped} ({reason})"
+        return (
+            f"{where}: {item.get('client')}: {why}, so its calls are listed without it: add {add}, {stripped} "
+            f"({reason})"
+        )
     return f"{where}: {item.get('client')} call not matched: {why} ({reason}): {text}"
 
 
@@ -824,7 +827,8 @@ def print_report(result: RoutesResult, *, unmatched_only: bool = False, out: Any
         w(f"Backend only, but named by a string ({len(named)})")
         for r in named:
             w(
-                f"  {r['method']:<7} {r['path']}  {r['handler']}()  [{r['file']}:{r['line']}]  named at {route_strings.site_labels(r['strings'])}"
+                f"  {r['method']:<7} {r['path']}  {r['handler']}()  [{r['file']}:{r['line']}]  named at "
+                f"{route_strings.site_labels(r['strings'])}"
             )
     w()
     w(f"Frontend only ({len(result['frontend_only'])})")

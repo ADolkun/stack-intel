@@ -495,7 +495,10 @@ def _not_the_frontend(survey: Survey, directory: str, manifests: Iterable[str]) 
             continue
         owner = next((d for d in deepest if _under(rel, d)), None)
         if owner is not None and owner != directory and not _under(owner, directory):
-            return f"{_shown(owner)} is another package with JavaScript sources ({rel}), so which is the frontend is not shown"
+            return (
+                f"{_shown(owner)} is another package with JavaScript sources ({rel}), so which is the frontend is "
+                "not shown"
+            )
     return None
 
 
@@ -674,7 +677,10 @@ def _axios_clients(rel: str, text: str, accounted: set[tuple[str, int]]) -> Iter
     for name in sorted(names):
         escaped = re.escape(name)
         bound = re.compile(
-            rf"^[ \t]*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*{escaped}\s*\.\s*create\s*\(",
+            (
+                r"^[ \t]*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n"
+                rf"]+)?=\s*{escaped}\s*\.\s*create\s*\("
+            ),
             re.MULTILINE,
         )
         bound_at = set()

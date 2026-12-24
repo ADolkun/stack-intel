@@ -292,7 +292,8 @@ def static(prefix: str | None, **extra: Any) -> dict[str, Any]:
 def served_by_static(found: Reference, where: str) -> None:
     assert (found.status, found.checked, found.target, found.defined_in) == ("not_checked", False, None, ())
     assert found.detail == (
-        f"the StaticFiles mount at {where} serves any file in its directory to GET and HEAD, and its files are not checked"
+        f"the StaticFiles mount at {where} serves any file in its directory to GET and HEAD, and its files "
+        "are not checked"
     )
 
 

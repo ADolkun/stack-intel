@@ -1402,7 +1402,8 @@ _YARN_COMMANDS = frozenset(
 _YARN_REASON = "yarn runs a dependency's binary of that name too"
 _BUN_COMMANDS = frozenset(
     """test check fmt x exec repl install i add a remove rm update outdated audit dedupe prune link unlink publish
-    patch pm info why build init create c upgrade help completions ci getcompletes discord whoami login logout""".split()
+    patch pm info why build init create c upgrade help completions ci getcompletes discord whoami login \
+logout""".split()
 )
 # Built-in commands Bun 1.5 added that a package.json script of the same name still wins over.
 _BUN_LATE_BUILT_INS = frozenset({"lint", "compile"})
@@ -1692,7 +1693,9 @@ _NODE_NO_SCRIPT = frozenset(
     --completion-bash --v8-options""".split()
 )
 _NODE_VALUED = frozenset(
-    "-r --require --import --loader --experimental-loader --conditions -C --input-type --title --stack-trace-limit".split()
+    (
+        "-r --require --import --loader --experimental-loader --conditions -C --input-type --title --stack-trace-limit"
+    ).split()
 )
 _NODE_ENV_FILE = frozenset({"--env-file", "--env-file-if-exists"})
 _NODE_FLAGS = frozenset(

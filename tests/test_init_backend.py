@@ -376,7 +376,10 @@ def test_no_route_prefixes_without_docs_or_a_shared_prefix(isolated: Path) -> No
         repo,
         {
             "README.md": "# Shop\n",
-            "main.py": "from fastapi import FastAPI\nfrom routers.items import router\n\napp = FastAPI()\napp.include_router(router)\n",
+            "main.py": (
+                "from fastapi import FastAPI\nfrom routers.items import router\n\napp = FastAPI()\n"
+                "app.include_router(router)\n"
+            ),
         },
     )
     assert shape_backend.PREFIXES_LABEL not in rows(repo)
@@ -766,7 +769,9 @@ def test_a_console_script_is_not_another_app(isolated: Path) -> None:
 
 
 LIBRARY_APP_WITH_ROUTES = {
-    "src/svc/main.py": 'from lib import make_app\n\napp = make_app()\n\n\n@app.get("/orders")\ndef orders():\n    return []\n'
+    "src/svc/main.py": (
+        'from lib import make_app\n\napp = make_app()\n\n\n@app.get("/orders")\ndef orders():\n    return []\n'
+    )
 }
 
 
@@ -802,7 +807,9 @@ def test_a_function_of_the_same_name_in_another_file_is_not_the_one_handed_the_r
             **FAKE_UPSTREAM,
             "fake_upstream/main.py": fake,
             "fake_upstream/changer.py": "def register(app):\n    app.routes.clear()\n",
-            "src/svc/main.py": "from lib import make_app\n\nfrom svc.plugins import register\n\napp = make_app()\nregister(app)\n",
+            "src/svc/main.py": (
+                "from lib import make_app\n\nfrom svc.plugins import register\n\napp = make_app()\nregister(app)\n"
+            ),
             "src/svc/plugins.py": (
                 "def orders():\n    return []\n\n\ndef register(app):\n"
                 '    app.add_api_route("/orders", orders, methods=["GET"])\n'
@@ -844,7 +851,9 @@ SCANNED_COMMANDS = {
     ),
     "k8s": (
         {
-            "deploy/api.yaml": "spec:\n  containers:\n    - name: api\n      args:\n        - uvicorn\n        - svc.main:app\n"
+            "deploy/api.yaml": (
+                "spec:\n  containers:\n    - name: api\n      args:\n        - uvicorn\n        - svc.main:app\n"
+            )
         },
         "deploy/api.yaml:5",
     ),
@@ -860,25 +869,36 @@ SCANNED_COMMANDS = {
     ),
     "render-after-install": (
         {
-            "render.yaml": "services:\n  - type: web\n    startCommand: pip install -r requirements.txt && uvicorn svc.main:app\n"
+            "render.yaml": (
+                "services:\n  - type: web\n    startCommand: pip install -r requirements.txt && uvicorn svc.main:app\n"
+            )
         },
         "render.yaml:3",
     ),
     "fly-after-install": (
         {
-            "fly.toml": '[processes]\napp = "poetry install && poetry run gunicorn -k uvicorn.workers.UvicornWorker svc.main:app"\n'
+            "fly.toml": (
+                '[processes]\napp = "poetry install && poetry run gunicorn -k uvicorn.workers.UvicornWorker '
+                'svc.main:app"\n'
+            )
         },
         "fly.toml:2",
     ),
     "k8s-command-args": (
         {
-            "deploy/api.yaml": 'spec:\n  containers:\n    - name: api\n      command: ["uvicorn"]\n      args: ["svc.main:app", "--port", "80"]\n'
+            "deploy/api.yaml": (
+                'spec:\n  containers:\n    - name: api\n      command: ["uvicorn"]\n'
+                '      args: ["svc.main:app", "--port", "80"]\n'
+            )
         },
         "deploy/api.yaml:4",
     ),
     "k8s-command-args-block": (
         {
-            "deploy/api.yaml": "spec:\n  containers:\n    - name: api\n      command:\n        - uvicorn\n      args:\n        - svc.main:app\n"
+            "deploy/api.yaml": (
+                "spec:\n  containers:\n    - name: api\n      command:\n        - uvicorn\n      args:\n"
+                "        - svc.main:app\n"
+            )
         },
         "deploy/api.yaml:5",
     ),
@@ -1085,7 +1105,9 @@ LONE_PACKAGES = {
         )
     },
     "ansible": {
-        "deploy/site.yml": "- hosts: web\n  tasks:\n    - pip:\n        name:\n          - uvicorn\n          - gunicorn\n"
+        "deploy/site.yml": (
+            "- hosts: web\n  tasks:\n    - pip:\n        name:\n          - uvicorn\n          - gunicorn\n"
+        )
     },
     "pre-commit": {
         ".pre-commit-config.yaml": (
@@ -1125,19 +1147,25 @@ def test_a_server_named_alone_outside_a_command_is_a_package(isolated: Path, fil
 SPLIT_COMMANDS = {
     "systemd-continuation": (
         {
-            "deploy/api.service": "[Service]\nExecStart=/usr/bin/gunicorn \\\n    -k uvicorn.workers.UvicornWorker svc.main:app\n"
+            "deploy/api.service": (
+                "[Service]\nExecStart=/usr/bin/gunicorn \\\n    -k uvicorn.workers.UvicornWorker svc.main:app\n"
+            )
         },
         "deploy/api.service:2",
     ),
     "yaml-literal-continuation": (
         {
-            ".github/workflows/e2e.yml": "jobs:\n  e2e:\n    steps:\n      - run: |\n          gunicorn \\\n            svc.main:app &\n"
+            ".github/workflows/e2e.yml": (
+                "jobs:\n  e2e:\n    steps:\n      - run: |\n          gunicorn \\\n            svc.main:app &\n"
+            )
         },
         ".github/workflows/e2e.yml:5",
     ),
     "python-m-with-args": (
         {
-            "deploy/api.yaml": 'containers:\n  - name: api\n    command: ["python", "-m", "uvicorn"]\n    args: ["svc.main:app"]\n'
+            "deploy/api.yaml": (
+                'containers:\n  - name: api\n    command: ["python", "-m", "uvicorn"]\n    args: ["svc.main:app"]\n'
+            )
         },
         "deploy/api.yaml:3",
     ),
@@ -1147,7 +1175,9 @@ SPLIT_COMMANDS = {
     ),
     "pm2": (
         {
-            "ecosystem.config.json": '{"apps": [{"name": "api", "script": "uvicorn", "args": "svc.main:app --port 80"}]}\n'
+            "ecosystem.config.json": (
+                '{"apps": [{"name": "api", "script": "uvicorn", "args": "svc.main:app --port 80"}]}\n'
+            )
         },
         "ecosystem.config.json:1",
     ),
@@ -1614,7 +1644,9 @@ MORE_VENV_LEFT_OUT = {
             "compose.yaml": COMPOSE_API.replace(
                 "    build: .\n", "    build: .\n    extends:\n      file: base.yaml\n      service: api\n"
             ),
-            "base.yaml": "services:\n  api:\n    volumes: ['./legacy:/app']\n    environment:\n      PYTHONPATH: /app\n",
+            "base.yaml": (
+                "services:\n  api:\n    volumes: ['./legacy:/app']\n    environment:\n      PYTHONPATH: /app\n"
+            ),
         },
         "the compose service api may be merged with settings from another file",
     ),
@@ -1770,7 +1802,10 @@ LEFT_OUT_IMAGES = {
     ),
     "symbolic-link-source": (
         {"Dockerfile": GLOB_IMAGE.replace("COPY app ./app", "COPY app ./app\nCOPY conf ./")},
-        "conf is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY copies what it points to",
+        (
+            "conf is a symbolic link to a directory or to a path init cannot resolve to a tracked file, and COPY "
+            "copies what it points to"
+        ),
     ),
 }
 

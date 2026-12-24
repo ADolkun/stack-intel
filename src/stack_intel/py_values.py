@@ -478,7 +478,10 @@ class ValueEvaluator:
                     if why is not None:
                         return why
                 elif self._values and not (isinstance(base, External) and base.dotted == "builtins.object"):
-                    return f"instance attribute of {cls.qualname}, whose base {self._text(cls.module, base_expr)} is outside the package"
+                    return (
+                        f"instance attribute of {cls.qualname}, whose base {self._text(cls.module, base_expr)} is "
+                        "outside the package"
+                    )
         return None
 
     def local_value(self, node: ast.AST, local: LocalLookup | None) -> LocalFound | Unknown | None:

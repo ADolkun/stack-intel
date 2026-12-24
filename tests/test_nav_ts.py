@@ -1121,8 +1121,11 @@ def test_a_site_the_projects_disagree_about_is_not_proven(fresh: Callable[..., P
     files = {
         "tsconfig.json": f'{{ "compilerOptions": {{ {options}, "paths": {{ "@/*": {paths["tsconfig.json"]} }} }}, '
         '"include": ["src"] }\n',
-        "tsconfig.test.json": f'{{ "compilerOptions": {{ {options}, "paths": {{ "@/*": {paths["tsconfig.test.json"]} }} }}, '
-        '"include": ["src", "extra"] }\n',
+        "tsconfig.test.json": (
+            f'{{ "compilerOptions": {{ {options}, "paths": {{ "@/*": '
+            f"{paths['tsconfig.test.json']} }} }}, "
+            '"include": ["src", "extra"] }\n'
+        ),
         "shim/def.ts": "export function target(): void {}\n",
         "extra/a.ts": "export const a = 1;\n",
         "extra/b.ts": "export const b = 2;\n",
@@ -1328,7 +1331,9 @@ SCRIPTS = {
     "src/page-a.js": "function init() { return 'a'; }\ninit();\n",
     "src/page-b.js": "function init() { return 'b'; }\ninit();\nvar shared = 1;\n",
     "src/page-c.js": "var shared = 2;\nshared;\n",
-    "src/loops.js": "export function loops() {\n  for (var i = 0; i < 1; i++) {}\n  for (var i = 0; i < 2; i++) {}\n}\n",
+    "src/loops.js": (
+        "export function loops() {\n  for (var i = 0; i < 1; i++) {}\n  for (var i = 0; i < 2; i++) {}\n}\n"
+    ),
 }
 
 
@@ -1433,7 +1438,9 @@ def test_a_script_declaration_no_other_script_repeats_is_proven(fresh: Callable[
     """A `const` in a block or a function, and a module's own top-level `const`, are no globals."""
     files = {
         "src/page-a.js": "const init = () => 1;\ninit();\n",
-        "src/page-b.js": "init();\nfunction other() { const init = 2; return init; }\nif (other()) { const init = 3; }\n",
+        "src/page-b.js": (
+            "init();\nfunction other() { const init = 2; return init; }\nif (other()) { const init = 3; }\n"
+        ),
         "src/mod.js": "export const init = 3;\ninit;\n",
     }
     ask = asker(fresh(files))
@@ -2218,7 +2225,9 @@ def test_helpers_of_every_mode_share_the_slots(
 
 
 BOTH = {
-    "app/store.py": "class Store:\n    def call(self):\n        return 1\n\n\ndef helper():\n    return Store().call()\n",
+    "app/store.py": (
+        "class Store:\n    def call(self):\n        return 1\n\n\ndef helper():\n    return Store().call()\n"
+    ),
     "src/store.ts": "export interface Store { items: string[] }\n",
     "src/words.ts": "// helper is a word here\nexport const words = 1;\n",
 }

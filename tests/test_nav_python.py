@@ -642,7 +642,10 @@ def test_a_name_used_everywhere_fits_the_default_budgets(repo: Path, ask: Callab
         uses = "\n".join(f"    total_price([{line}])" for line in range(40))
         untyped = "\n".join(f"    value.total_price({line})" for line in range(5))
         (repo / "shop" / f"bulk_{number:02}.py").write_text(
-            f'from shop.pricing import total_price\n\n\ndef many(value):\n{uses}\n{untyped}\n    return "total_price"\n',
+            (
+                f"from shop.pricing import total_price\n\n\ndef many(value):\n{uses}\n{untyped}\n"
+                '    return "total_price"\n'
+            ),
             encoding="utf-8",
         )
     answer = ask("total_price")

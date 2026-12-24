@@ -88,7 +88,8 @@ def _shown(value: Launcher | None) -> str:
 def hooks_text(value: Launcher) -> str:
     """``.stack-intel/lefthook.yml``. Each command stays on one line, so a later ``init`` moves its launcher."""
     return (
-        f"{launcher.HEADER}, which rewrites it on every run, so edits here are lost: run {launcher.UPGRADE} to update it.\n"
+        f"{launcher.HEADER}, which rewrites it on every run, so edits here are lost: run {launcher.UPGRADE} "
+        "to update it.\n"
         "pre-commit:\n"
         "  commands:\n"
         "    stack-intel-doc-impact:\n"
@@ -162,8 +163,8 @@ def _extends_entry(rel: str) -> str:
 
 
 def _hook_managers(root: Path) -> str | None:
-    """What runs the repository's git hooks other than lefthook and pre-commit, as the repository itself configures it. A
-    ``core.hooksPath`` of the user's own config says nothing about the repository.
+    """What runs the repository's git hooks other than lefthook and pre-commit, as the repository itself configures it.
+    A ``core.hooksPath`` of the user's own config says nothing about the repository.
     """
     if (root / ".husky").is_dir():
         return "husky (.husky/)"
@@ -251,7 +252,10 @@ def _install_blocker(root: Path, binary: str, planned: frozenset[str] | None = N
         return Item(
             "Turn on the git hooks in this clone once core.hooksPath is unset:",
             block=(f"git config --unset-all --{scope} core.hooksPath", "lefthook install"),
-            after=f"core.hooksPath is {hooks_path} in the {scope} git config, and lefthook does not install while it is set.",
+            after=(
+                f"core.hooksPath is {hooks_path} in the {scope} git config, and lefthook does not install while "
+                "it is set."
+            ),
         )
     if (conflict := _hook_conflicts(root, binary, planned)) is not None:
         return conflict
@@ -768,7 +772,8 @@ def workflow_text(value: Launcher, branch: str | None) -> str:
         "  contents: read\n"
         "\n"
         "concurrency:\n"
-        "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}\n"
+        "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && "
+        "github.event.pull_request.number || github.ref }}\n"
         "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"
         "\n"
         "jobs:\n"

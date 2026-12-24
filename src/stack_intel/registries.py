@@ -467,7 +467,9 @@ class _Site:
 
 @dataclass(eq=False)
 class _Frame:
-    """Function ``qualname`` of ``module`` run by the call ``site``, which runs in ``parent`` (``py_locals.Running``)."""
+    """Function ``qualname`` of ``module`` run by the call ``site``, which runs in ``parent``
+    (``py_locals.Running``).
+    """
 
     module: str
     qualname: str

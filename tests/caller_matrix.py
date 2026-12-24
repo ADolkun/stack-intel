@@ -381,13 +381,19 @@ def render(cell: Cell, number: int) -> Rendered:
     if h.wrapper == "method":
         code = f"class Store {{\n  k = {first};\n  async run(on) {{\n{body}\n  }}\n}}\n{on}\nawait new Store().run(on);"
     elif h.wrapper == "options":
-        code = f"class Store {{\n  options = {{ k: {first} }};\n  async run(on) {{\n{body}\n  }}\n}}\n{on}\nawait new Store().run(on);"
+        code = (
+            f"class Store {{\n  options = {{ k: {first} }};\n  async run(on) {{\n{body}\n  }}\n}}\n{on}\n"
+            "await new Store().run(on);"
+        )
     elif h.wrapper == "parameter":
         code = f"async function run(v, on) {{\n{body}\n}}\n{on}\nawait run({first}, on);"
     elif h.wrapper == "default":
         code = f'async function run(v = {first}, on = Boolean(localStorage.getItem("t"))) {{\n{body}\n}}\nawait run();'
     elif h.wrapper == "closure":
-        code = f"const make = () => {{\nlet v = {first};\nreturn async (on) => {{\n{body}\n}};\n}};\n{on}\nawait make()(on);"
+        code = (
+            f"const make = () => {{\nlet v = {first};\nreturn async (on) => {{\n{body}\n}};\n}};\n{on}\n"
+            "await make()(on);"
+        )
     else:
         code = "\n".join(line for line in (h.decl.replace("@V", first), on, body) if line)
     use = "\n".join([*imports, code, "export {};"]) + "\n"

@@ -178,7 +178,10 @@ def test_a_declared_function_that_resolves_nowhere_is_not_failed_by_the_noun(tmp
         "Register `DOMPurify's` hook: DOMPurify's `afterSanitize` hook runs last.\n",
         "Flask's `Config.DEBUG` setting turns on the debugger.\n",
         "Flask's `debug_mode` function turns on the debugger.\n",
-        "# Guide\n\n## Upstream\n\n```sh\ncurl https://api.example.com/v1/items\n```\n\nThe `remote_compute` function runs there.\n",
+        (
+            "# Guide\n\n## Upstream\n\n```sh\ncurl https://api.example.com/v1/items\n```\n\n"
+            "The `remote_compute` function runs there.\n"
+        ),
         "The [vendor repo](https://github.com/vendor/tool): `vendor_helper` function does it.\n",
         "Name it in `PascalCase`, or `UPPER_SNAKE_CASE` for a constant.\n",
     ],
@@ -200,19 +203,25 @@ REVIEWED = {
     "app/logger.py": "import logging\n\nlog = logging.getLogger('x')\n",
     "mods/__init__.py": "",
     "mods/alias.py": "type UserId = int\n",
-    "mods/matched.py": "import sys\n\nmatch sys.platform:\n    case 'win32':\n        def helper():\n            return 1\n",
+    "mods/matched.py": (
+        "import sys\n\nmatch sys.platform:\n    case 'win32':\n        def helper():\n            return 1\n"
+    ),
     "mods/walrus.py": "import os\n\nif (HOME_DIR := os.environ.get('HOME')):\n    pass\n",
     "mods/comp.py": "DATA = [last := n for n in range(3)]\n",
     "mods/local.py": "locals()['made'] = 1\n",
     "mods/sysalias.py": "import sys as _sys\n\n_sys.modules[__name__].made = 1\n",
     "mods/fromsys.py": "from sys import modules\n\nsetattr(modules[__name__], 'made', 1)\n",
     "mods/builtin_exec.py": "import builtins\n\nbuiltins.exec('made = 1')\n",
-    "mods/lazy_attach.py": "import lazy_loader as lazy\n\n__getattr__, __dir__, __all__ = lazy.attach(__name__, submodules=['a'])\n",
+    "mods/lazy_attach.py": (
+        "import lazy_loader as lazy\n\n__getattr__, __dir__, __all__ = lazy.attach(__name__, submodules=['a'])\n"
+    ),
     "mods/patched.py": "X = 1\n",
     "mods/patcher.py": "import mods.patched as target\n\ntarget.injected = 1\nsetattr(target, 'also_injected', 2)\n",
     "mods/fast.pyx": "def compute():\n    return 1\n",
     "mods/_native.c": "/* an extension module */\n",
-    "mods/exc.py": "try:\n    import ujson as json_impl\nexcept ImportError as import_error:\n    import json as json_impl\n",
+    "mods/exc.py": (
+        "try:\n    import ujson as json_impl\nexcept ImportError as import_error:\n    import json as json_impl\n"
+    ),
 }
 
 

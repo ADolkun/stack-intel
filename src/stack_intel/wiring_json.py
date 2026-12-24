@@ -242,7 +242,8 @@ def _update(setup: Setup, edit: _Edit, at: Launcher, path: json_splice.Path, kin
         elif edit.before is not None and json_splice.at(edit.before, path) != value:
             setup.notes.append(
                 Item(
-                    f"{edit.rel}: {label} was edited, so init updated its stack-intel command and kept the rest as it is."
+                    f"{edit.rel}: {label} was edited, so init updated its stack-intel command and kept the "
+                    "rest as it is."
                 )
             )
 

@@ -72,7 +72,10 @@ def describe(model: IncludeModel) -> str:
     if model.kind == "copy":
         return f"FastAPI {model.fastapi_version}{where}: include_router copies a router's routes when it runs"
     if model.kind == "live":
-        return f"FastAPI {model.fastapi_version}{where}: include_router serves the router live, routes added later included"
+        return (
+            f"FastAPI {model.fastapi_version}{where}: include_router serves the router live, routes added later "
+            "included"
+        )
     return (
         f"FastAPI version unknown{where}: {model.reason}; routes only one include model serves are listed as deferred"
     )

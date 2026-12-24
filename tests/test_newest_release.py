@@ -18,7 +18,10 @@ from stack_intel import newest_release, ts_bridge
     [
         (
             "0.3.0rc8 locked\n",
-            "stack-intel 0.3.0rc7 is running; the newest release is 0.3.0rc8: uvx -p 3.14 'stack-intel[locked]==0.3.0rc8'",
+            (
+                "stack-intel 0.3.0rc7 is running; the newest release is 0.3.0rc8: uvx -p 3.14 "
+                "'stack-intel[locked]==0.3.0rc8'"
+            ),
         ),
         (
             "0.3.0 unlocked\n",

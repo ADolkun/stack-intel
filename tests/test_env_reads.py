@@ -190,7 +190,10 @@ JS_IGNORED = [
     "delete process.env['A'];",
     "process.env.A=1;",
     "import { spawn, execFile } from 'node:child_process'; spawn('x', [], { env: process.env });",
-    "import { spawn, execFile } from 'node:child_process'; spawn('x', [], { cwd: '.', env: process.env, stdio: 'inherit' });",
+    (
+        "import { spawn, execFile } from 'node:child_process'; spawn('x', [], { cwd: '.', env: process.env, "
+        "stdio: 'inherit' });"
+    ),
     "import { spawn, execFile } from 'node:child_process'; spawn('x', { env: { ...process.env, A: '1' } });",
     "import { spawn, execFile } from 'node:child_process'; spawn('x', { env: { A: '1', ...process.env } });",
     "import { spawn, execFile } from 'node:child_process'; spawn('x', { 'env': process.env });",
@@ -372,12 +375,18 @@ CLICK_NAMES = [
     ('import click\nclick.Option(["--a"], envvar="A")\nclick.Argument(["a"], envvar="B")\n', ["A", "B"]),
     ('import click as c\n@c.option("--a", envvar="A")\ndef f(a): ...\n', ["A"]),
     (
-        'from click import option as opt, argument\n@opt("--a", envvar="A")\n@argument("b", envvar="B")\ndef f(a, b): ...\n',
+        (
+            'from click import option as opt, argument\n@opt("--a", envvar="A")\n@argument("b", envvar="B")\n'
+            "def f(a, b): ...\n"
+        ),
         ["A", "B"],
     ),
     ('from click.core import Option\nOption(["--a"], envvar="A")\n', ["A"]),
     (
-        'import typer\ndef f(a: str = typer.Option("x", envvar="A"), b: str = typer.Argument(..., envvar=["B"])): ...\n',
+        (
+            'import typer\ndef f(a: str = typer.Option("x", envvar="A"), b: str = typer.Argument(..., '
+            'envvar=["B"])): ...\n'
+        ),
         ["A", "B"],
     ),
     ('from typer import Option\ndef f(a: str = Option(envvar="A")): ...\n', ["A"]),
@@ -474,7 +483,10 @@ def test_a_copy_of_the_environment_used_only_for_writes_and_env_arguments_is_a_h
         ("import os, subprocess\nenv = os.environ.copy()\nsubprocess.run(['x'], env=env)\nenv.items()\n", 4),
         ("import os, subprocess\nenv = os.environ.copy()\nsubprocess.run(['x'], env=env)\nx = env.pop('A')\n", 4),
         (
-            "import os, subprocess\nenv = os.environ.copy()\nsubprocess.run(['x'], env=env)\nx = env.setdefault('A', '')\n",
+            (
+                "import os, subprocess\nenv = os.environ.copy()\nsubprocess.run(['x'], env=env)\n"
+                "x = env.setdefault('A', '')\n"
+            ),
             4,
         ),
     ],
@@ -489,9 +501,18 @@ def test_any_other_use_of_a_copy_blocks_the_table_at_that_line(source: str, line
         "import os, subprocess\nenv = os.environ.copy()\nenv = {}\nsubprocess.run(['x'], env=env)\n",
         "import os, subprocess\nenv = os.environ.copy()\nfor env in x: ...\nsubprocess.run(['x'], env=env)\n",
         "import os, subprocess\nenv = os.environ.copy()\ndef f(env): ...\nsubprocess.run(['x'], env=env)\n",
-        "import os, subprocess\ndef f():\n    global env\n    env = os.environ.copy()\n    subprocess.run(['x'], env=env)\n",
-        "import os, subprocess\nenv = None\ndef f():\n    global env\n    env = os.environ.copy()\n    subprocess.run(['x'], env=env)\n",
-        "import os, subprocess\ndef f():\n    env = os.environ.copy()\n    def g():\n        nonlocal env\n        env = {}\n    subprocess.run(['x'], env=env)\n",
+        (
+            "import os, subprocess\ndef f():\n    global env\n    env = os.environ.copy()\n"
+            "    subprocess.run(['x'], env=env)\n"
+        ),
+        (
+            "import os, subprocess\nenv = None\ndef f():\n    global env\n    env = os.environ.copy()\n"
+            "    subprocess.run(['x'], env=env)\n"
+        ),
+        (
+            "import os, subprocess\ndef f():\n    env = os.environ.copy()\n    def g():\n        nonlocal env\n"
+            "        env = {}\n    subprocess.run(['x'], env=env)\n"
+        ),
         "import os\nenv = os.environ.copy()\n",
         "import os\nenv = os.environ.copy()\nenv['A'] = '1'\n",
         "import os\nenv, other = os.environ.copy(), 1\n",
@@ -549,11 +570,26 @@ def test_other_modules_by_name_are_fine(source: str) -> None:
 
 JS_COPIES = [
     'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", [], { env });\n',
-    'import { spawn, execFile } from "node:child_process"; const env = { ...process.env, A: "1" };\nspawn("x", [], { env: env });\n',
-    'import { spawn, execFile } from "node:child_process"; let childEnv = { ...process.env };\nchildEnv.PATH = "x";\nchildEnv["B"] = "y";\ndelete childEnv.C;\nexecFile("x", { env: childEnv, cwd });\n',
-    'import { spawn, execFile } from "node:child_process"; const env: Record<string, string | undefined> = { ...process.env };\nspawn("x", { env });\n',
-    'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nenv.A = "1";\nspawn("x", { cwd, env }, cb);\nspawn("y", { env });\n',
-    'import { spawn, execFile } from "node:child_process"; var env = { ...globalThis.process.env };\nspawn("x", { env });\n',
+    (
+        'import { spawn, execFile } from "node:child_process"; const env = { ...process.env, A: "1" };\n'
+        'spawn("x", [], { env: env });\n'
+    ),
+    (
+        'import { spawn, execFile } from "node:child_process"; let childEnv = { ...process.env };\n'
+        'childEnv.PATH = "x";\nchildEnv["B"] = "y";\ndelete childEnv.C;\nexecFile("x", { env: childEnv, cwd });\n'
+    ),
+    (
+        'import { spawn, execFile } from "node:child_process"; const env: Record<string, string | undefined> = { '
+        '...process.env };\nspawn("x", { env });\n'
+    ),
+    (
+        'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nenv.A = "1";\n'
+        'spawn("x", { cwd, env }, cb);\nspawn("y", { env });\n'
+    ),
+    (
+        'import { spawn, execFile } from "node:child_process"; var env = { ...globalThis.process.env };\n'
+        'spawn("x", { env });\n'
+    ),
 ]
 
 
@@ -566,39 +602,66 @@ def test_a_copy_of_process_env_used_only_for_writes_and_as_a_childs_env_is_a_han
     ("source", "line"),
     [
         (
-            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nconsole.log(env.A);\n',
+            (
+                'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+                'spawn("x", { env });\nconsole.log(env.A);\n'
+            ),
             3,
         ),
         (
-            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nconst a = env["A"];\n',
+            (
+                'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+                'spawn("x", { env });\nconst a = env["A"];\n'
+            ),
             3,
         ),
         (
-            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nreturn env;\n',
+            (
+                'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+                'spawn("x", { env });\nreturn env;\n'
+            ),
             3,
         ),
         (
-            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nf(env);\n',
+            (
+                'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+                'spawn("x", { env });\nf(env);\n'
+            ),
             3,
         ),
         (
-            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nObject.keys(env);\n',
+            (
+                'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+                'spawn("x", { env });\nObject.keys(env);\n'
+            ),
             3,
         ),
         (
-            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nenv.A += "x";\n',
+            (
+                'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+                'spawn("x", { env });\nenv.A += "x";\n'
+            ),
             3,
         ),
         (
-            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nconst { A } = env;\n',
+            (
+                'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+                'spawn("x", { env });\nconst { A } = env;\n'
+            ),
             3,
         ),
         (
-            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nspawn("x", { env });\nconst x = `${env}`;\n',
+            (
+                'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+                'spawn("x", { env });\nconst x = `${env}`;\n'
+            ),
             3,
         ),
         (
-            'import { spawn, execFile } from "node:child_process"; const base = { ...process.env };\nspawn("x", { env: base });\nlog(base);\n',
+            (
+                'import { spawn, execFile } from "node:child_process"; const base = { ...process.env };\n'
+                'spawn("x", { env: base });\nlog(base);\n'
+            ),
             3,
         ),
     ],
@@ -612,12 +675,24 @@ def test_any_other_use_of_a_copy_in_javascript_blocks_the_table_at_that_line(sou
     [
         "const env = { ...process.env };\n",
         'const env = { ...process.env };\nenv.A = "1";\n',
-        'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nconst env2 = { ...process.env };\nspawn("x", { env });\n',
-        'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nfunction f() { const env = {}; }\nspawn("x", { env });\n',
+        (
+            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+            'const env2 = { ...process.env };\nspawn("x", { env });\n'
+        ),
+        (
+            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+            'function f() { const env = {}; }\nspawn("x", { env });\n'
+        ),
         "const env = { ...process.env };\nconst f = ({ env }) => 1;\n",
-        'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\nfunction g({ env }) { return env; }\nspawn("x", { env });\n',
+        (
+            'import { spawn, execFile } from "node:child_process"; const env = { ...process.env };\n'
+            'function g({ env }) { return env; }\nspawn("x", { env });\n'
+        ),
         'import { spawn, execFile } from "node:child_process"; x = { ...process.env };\nspawn("y", { env: x });\n',
-        'import { spawn, execFile } from "node:child_process"; const a = 1\nb = { ...process.env };\nspawn("y", { env: b });\n',
+        (
+            'import { spawn, execFile } from "node:child_process"; const a = 1\nb = { ...process.env };\n'
+            'spawn("y", { env: b });\n'
+        ),
     ],
 )
 def test_a_copy_that_is_declared_twice_or_never_handed_on_blocks_the_table_in_javascript(source: str) -> None:
@@ -770,13 +845,21 @@ def test_dynaconf_blocks_the_table(source: str) -> None:
 JS_STARTERS = [
     'import { spawn } from "node:child_process";\nspawn("x", [], { env: process.env });',
     'import { spawnSync } from "child_process";\nspawnSync("x", { env: { ...process.env, A: "1" } });',
-    'import { exec, execSync, execFile, execFileSync, fork } from "child_process";\nexec("x", { env: process.env });\nexecSync("x", { env: process.env });\nexecFile("x", [], { env: process.env });\nexecFileSync("x", { env: process.env });\nfork("m", [], { env: process.env });',
+    (
+        'import { exec, execSync, execFile, execFileSync, fork } from "child_process";\n'
+        'exec("x", { env: process.env });\nexecSync("x", { env: process.env });\n'
+        'execFile("x", [], { env: process.env });\nexecFileSync("x", { env: process.env });\n'
+        'fork("m", [], { env: process.env });'
+    ),
     'import * as cp from "node:child_process";\ncp.spawn("x", { env: process.env });',
     'import cp from "child_process";\ncp.execSync("x", { env: process.env });',
     'const cp = require("child_process");\ncp.spawn("x", { env: process.env });',
     'const { spawn: run } = require("node:child_process");\nrun("x", { env: process.env });',
     'const { exec } = require("child_process");\nexec("x", { env: process.env });',
-    'import { execa, execaSync } from "execa";\nawait execa("x", [], { env: process.env });\nexecaSync("x", { env: process.env });',
+    (
+        'import { execa, execaSync } from "execa";\nawait execa("x", [], { env: process.env });\n'
+        'execaSync("x", { env: process.env });'
+    ),
     'import execa from "execa";\nawait execa("x", { env: process.env });',
     'const { execa } = require("execa");\nexeca("x", { env: process.env });',
     'Bun.spawn(["x"], { env: process.env });',

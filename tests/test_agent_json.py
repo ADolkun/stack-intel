@@ -87,7 +87,10 @@ NO_SERVERS = (
     [
         (
             "{",
-            ".mcp.json:1: invalid JSON: Expecting property name enclosed in double quotes; Claude Code cannot read the file",
+            (
+                ".mcp.json:1: invalid JSON: Expecting property name enclosed in double quotes; Claude Code cannot "
+                "read the file"
+            ),
         ),
         (
             '{\n  "mcpServers": {\n    "a": {"command": "x"},\n  }\n}\n',
@@ -95,7 +98,10 @@ NO_SERVERS = (
         ),
         (
             '{\n  // ours\n  "mcpServers": {}\n}\n',
-            ".mcp.json:2: invalid JSON: Expecting property name enclosed in double quotes; Claude Code cannot read the file",
+            (
+                ".mcp.json:2: invalid JSON: Expecting property name enclosed in double quotes; Claude Code cannot "
+                "read the file"
+            ),
         ),
         ("[]", NO_SERVERS),
         ('{"mcpServers": []}', NO_SERVERS),
@@ -228,7 +234,10 @@ def test_a_valid_copilot_mcp_json_has_no_findings(tmp_path: Path, text: str) -> 
         ),
         (
             "{\n",
-            ".github/mcp.json:2: invalid JSON: Expecting property name enclosed in double quotes; Copilot CLI cannot read the file",
+            (
+                ".github/mcp.json:2: invalid JSON: Expecting property name enclosed in double quotes; Copilot CLI "
+                "cannot read the file"
+            ),
         ),
         (
             '{\n  "servers": {"a": {"command": "x"}},\n  "b": {"command": "y"}\n}',
@@ -556,7 +565,10 @@ def test_a_valid_vscode_mcp_json_has_no_findings(tmp_path: Path) -> None:
         ("[1, // x\n2,]", ".vscode/mcp.json:1: the file must be a JSON object"),
         (
             '{"servers": {',
-            ".vscode/mcp.json:1: invalid JSON: Expecting property name enclosed in double quotes; VS Code cannot read the file",
+            (
+                ".vscode/mcp.json:1: invalid JSON: Expecting property name enclosed in double quotes; VS Code "
+                "cannot read the file"
+            ),
         ),
     ],
     ids=[

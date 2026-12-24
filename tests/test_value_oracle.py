@@ -82,17 +82,24 @@ CHANGING_CLIENTS = {
     "putHelper": '  init = init || {};\n  init.method = upper(init.method || "GET");\n  return fetch(url, init);',
     "putHelperCopy": "  return fetch(url, { ...init, method: upper(init?.method) });",
     "putHelperForced": "  init.method = pick(init.method);\n  return fetch(url, init);",
-    "putIfBody": '  init = init || {};\n  if (init.body && !init.method) init.method = "POST";\n  return fetch(url, init);',
-    "putBodyFirst": """  init.body = "{}";\n  if (init.body && !init.method) init.method = "PUT";\n  return fetch(url, init);""",
+    "putIfBody": (
+        '  init = init || {};\n  if (init.body && !init.method) init.method = "POST";\n  return fetch(url, init);'
+    ),
+    "putBodyFirst": (
+        '  init.body = "{}";\n  if (init.body && !init.method) init.method = "PUT";\n  return fetch(url, init);'
+    ),
     "putAgain": '  let o = { ...init };\n  o = { ...o, method: "PUT" };\n  return fetch(url, o);',
     "putLater": '  let o;\n  o = { ...init, method: "PUT" };\n  return fetch(url, o);',
     "putKeptLet": "  let o = { ...init };\n  o = { ...o, headers: {} };\n  return fetch(url, o);",
     # The rest of the init.
     "putSkip": "  const { skipAuth, ...rest } = init || {};\n  return fetch(url, { ...rest });",
     "putParamRest": "  return fetch(url, { ...rest });",
-    "putRestSet": '  const { skipAuth, ...rest } = init || {};\n  rest.method = "PUT";\n  return fetch(url, { ...rest });',
+    "putRestSet": (
+        '  const { skipAuth, ...rest } = init || {};\n  rest.method = "PUT";\n  return fetch(url, { ...rest });'
+    ),
     "putRestOver": (
-        '  const { skipAuth, ...rest } = init || {};\n  Object.assign(rest, { method: "PUT" });\n  return fetch(url, rest);'
+        '  const { skipAuth, ...rest } = init || {};\n  Object.assign(rest, { method: "PUT" });\n'
+        "  return fetch(url, rest);"
     ),
     "putRestHanded": "  const { skipAuth, ...rest } = init || {};\n  force(rest);\n  return fetch(url, rest);",
     # Two clients that call each other.
@@ -114,7 +121,8 @@ BUILT_CLIENTS = {
     "putBuilt": '  const options = { method: "PUT", headers: init?.headers };\n  return fetch(url, options);',
     "putBuiltLater": """  const options = { headers: {} };\n  options.method = "PUT";\n  return fetch(url, options);""",
     "passBuilt": (
-        "  const options = { headers: {} };\n  if (init?.method) options.method = init.method;\n  return fetch(url, options);"
+        "  const options = { headers: {} };\n  if (init?.method) options.method = init.method;\n"
+        "  return fetch(url, options);"
     ),
     "passOnto": "  const options = {};\n  Object.assign(options, init);\n  return fetch(url, options);",
     "passDefaulted": (
@@ -165,7 +173,9 @@ BUILT_CLIENTS = {
         "  const { body, ...rest } = init || {};\n"
         '  return fetch(url, { method: body ? "POST" : "GET", ...rest, body });'
     ),
-    "bodyFilled": '  init = init || {};\n  if (init.body) init.method = init.method || "POST";\n  return fetch(url, init);',
+    "bodyFilled": (
+        '  init = init || {};\n  if (init.body) init.method = init.method || "POST";\n  return fetch(url, init);'
+    ),
     "bodyFilledShort": '  init = init || {};\n  if (init.body) init.method ||= "POST";\n  return fetch(url, init);',
     "lowered": '  return fetch(url, { ...init, method: (init?.method || "get").toLowerCase() });',
     "testedIf": (
@@ -182,7 +192,8 @@ BUILT_CLIENTS = {
     ),
     "testedMethod": (
         '  const method = (init?.method || "GET").toUpperCase();\n'
-        '  if (method === "GET") return fetch(url, { headers: init?.headers });\n  return fetch(url, { ...init, method });'
+        '  if (method === "GET") return fetch(url, { headers: init?.headers });\n'
+        "  return fetch(url, { ...init, method });"
     ),
     "testedList": (
         '  if (["POST", "PUT"].includes(init?.method)) return fetch(url, { ...init, method: init.method });\n'
@@ -192,7 +203,9 @@ BUILT_CLIENTS = {
         '  if (init?.method && init.method.toUpperCase() !== "GET") return fetch(url, { ...init, headers: {} });\n'
         "  return fetch(url, { headers: init?.headers });"
     ),
-    "testedForced": '  if (init?.method === "DELETE") return fetch(url, { method: "PUT" });\n  return fetch(url, init);',
+    "testedForced": (
+        '  if (init?.method === "DELETE") return fetch(url, { method: "PUT" });\n  return fetch(url, init);'
+    ),
     # The same through `async` helpers.
     "putAsync": "  return fetch(url, await putLater(init));",
     "putAsyncNew": "  return fetch(url, await newLater(init));",
@@ -209,8 +222,12 @@ BUILT_CLIENTS = {
     ),
     "passAfterDefault": '  return fetch(url, { method: "GET", ...init });',
     # Members taken out that cannot be the method.
-    "passDeleteList": '  const o = { ...init };\n  for (const k of ["json", "timeout"]) delete o[k];\n  return fetch(url, o);',
-    "passDeleteEach": '  const o = { ...init };\n  ["json", "timeout"].forEach((k) => delete o[k]);\n  return fetch(url, o);',
+    "passDeleteList": (
+        '  const o = { ...init };\n  for (const k of ["json", "timeout"]) delete o[k];\n  return fetch(url, o);'
+    ),
+    "passDeleteEach": (
+        '  const o = { ...init };\n  ["json", "timeout"].forEach((k) => delete o[k]);\n  return fetch(url, o);'
+    ),
     "passDeleteUnset": (
         "  const o = { ...init };\n  Object.keys(o).forEach((k) => o[k] === undefined && delete o[k]);\n"
         "  return fetch(url, o);"
@@ -258,7 +275,9 @@ BUILT_CLIENTS = {
         '  let r;\n  if (!globalThis.unset) r = await fetch(url, { method: "HEAD" });\n'
         "  if (r) return r;\n  return fetch(url, init);"
     ),
-    "probeChained": '  if (!globalThis.unset) return fetch(url, { method: "HEAD" }).then((r) => r);\n  return fetch(url, init);',
+    "probeChained": (
+        '  if (!globalThis.unset) return fetch(url, { method: "HEAD" }).then((r) => r);\n  return fetch(url, init);'
+    ),
     "headOnly": '  return fetch(url, { ...init, method: "HEAD" });',
 }
 # A spread of what a function or a variable of the program gives, or of nothing the analysis can read, over the caller's
@@ -347,8 +366,13 @@ REWRITTEN_CLIENTS = FILLED_CLIENTS | {
     ),
     # The write itself stands under a test of the method.
     "rwUnder": '  if (init?.method === "DELETE") init.method = "POST";\n  return fetch(url, init);',
-    "rwUnderNested": '  if (init?.method) {\n    if (init.method === "DELETE") init.method = "POST";\n  }\n  return fetch(url, init);',
-    "rwUnderSwitch": '  switch (init?.method) {\n    case "DELETE":\n      init.method = "POST";\n  }\n  return fetch(url, init);',
+    "rwUnderNested": (
+        '  if (init?.method) {\n    if (init.method === "DELETE") init.method = "POST";\n  }\n'
+        "  return fetch(url, init);"
+    ),
+    "rwUnderSwitch": (
+        '  switch (init?.method) {\n    case "DELETE":\n      init.method = "POST";\n  }\n  return fetch(url, init);'
+    ),
     "rwUnderAnd": '  init?.method === "DELETE" && (init = { ...init, method: "POST" });\n  return fetch(url, init);',
     "rwUnderOr": '  init?.method !== "DELETE" || (init = { ...init, method: "POST" });\n  return fetch(url, init);',
     # Two clients: the inner one tests what the outer one passes it.
@@ -374,7 +398,10 @@ REWRITTEN_HEADS = (
 # method only for some caller, so the callers it leaves alone keep their row.
 _SENT = "  return fetch(url, o);"
 _POSTED = 'return fetch(url, { ...o, method: "POST" });'
-_PICK = '  const { body, json, method, ...others } = init || {};\n  const c = { method: body || json ? "POST" : "GET", ...others };\n'
+_PICK = (
+    "  const { body, json, method, ...others } = init || {};\n"
+    '  const c = { method: body || json ? "POST" : "GET", ...others };\n'
+)
 READ_CLIENTS = {
     name: f"  const o = init || {{}};\n{lines}"
     for name, lines in {
@@ -500,7 +527,9 @@ MADE_CLIENTS = {
             name="NAME", params="options", init="{ ...init, ...options.init }", args='{ init: { method: "PUT" } }'
         ),
         # A thunk, as `useMemo` takes: the function it returns is the client.
-        "madeThunkPass": "const memo = (make) => make();\nexport const NAME = memo(() => (url, init) => fetch(url, init), []);\n",
+        "madeThunkPass": (
+            "const memo = (make) => make();\nexport const NAME = memo(() => (url, init) => fetch(url, init), []);\n"
+        ),
         "madeThunkPut": (
             "const memo = (make) => make();\n"
             'export const NAME = memo(() => (url, init) => fetch(url, { ...init, method: "PUT" }), []);\n'
@@ -512,7 +541,8 @@ MADE_CLIENTS = {
         + 'export const forced = createClient({ method: "PUT" });\n',
         "madeUnset": MAKER.format(name="NAME", params="defaults", init="{ ...defaults, ...init }", args=""),
         "madeNamed": (
-            'function createClient() {\n  async function request(url, init) {\n    return fetch(url, { ...init, method: "PUT" });\n'
+            "function createClient() {\n  async function request(url, init) {\n"
+            '    return fetch(url, { ...init, method: "PUT" });\n'
             "  }\n  return request;\n}\nexport const NAME = createClient();\n"
         ),
     }.items()
@@ -534,9 +564,13 @@ _MUTATES = '  return fetch(url, { ...o, headers: { ...o.headers, a: "1" } });'
 _PLAIN = "  return fetch(url, o);"
 _SPELLED = {
     "ordMutating": f'  if (o.method && o.method !== "GET") {_MUTATES.strip()}\n{_PLAIN}',
-    "ordMutatingConst": f'  const mutating = o.method && o.method !== "GET";\n  if (mutating) {_MUTATES.strip()}\n{_PLAIN}',
+    "ordMutatingConst": (
+        f'  const mutating = o.method && o.method !== "GET";\n  if (mutating) {_MUTATES.strip()}\n{_PLAIN}'
+    ),
     "ordMutatingEarly": f'  if (!o.method || o.method === "GET") {{\n  {_PLAIN}\n  }}\n{_MUTATES}',
-    "ordForm": '  return fetch(url, { ...o, headers: o.body instanceof FormData ? o.headers : { ...o.headers, a: "1" } });',
+    "ordForm": (
+        '  return fetch(url, { ...o, headers: o.body instanceof FormData ? o.headers : { ...o.headers, a: "1" } });'
+    ),
     "ordFormConst": (
         "  const isForm = o.body instanceof FormData;\n"
         '  return fetch(url, { ...o, headers: isForm ? o.headers : { ...o.headers, a: "1" } });'
@@ -555,7 +589,10 @@ ORDINARY = {
     ),
     "ordHeaders": _wrapper(
         "ordHeaders",
-        '  const headers = new Headers(init?.headers);\n  headers.set("x-a", "1");\n  return fetch(url, { ...init, headers });',
+        (
+            '  const headers = new Headers(init?.headers);\n  headers.set("x-a", "1");\n'
+            "  return fetch(url, { ...init, headers });"
+        ),
     ),
     "ordTimeout": _wrapper(
         "ordTimeout",
@@ -693,7 +730,8 @@ ORDINARY = {
 PACKAGES = {
     "ky": "export default (url, options) => fetch(url, options);\n",
     "axios": (
-        'const axios = (first, config) => (typeof first === "string" ? fetch(first, config) : fetch(first.url, first));\n'
+        'const axios = (first, config) => (typeof first === "string" ? fetch(first, config) : '
+        "fetch(first.url, first));\n"
         "axios.request = axios;\naxios.create = () => axios;\n"
         'for (const verb of ["get", "post", "put", "patch", "delete", "head", "options"]) {\n'
         "  axios[verb] = (url, config) => fetch(url, { ...config, method: verb.toUpperCase() });\n}\n"
@@ -706,13 +744,17 @@ LIBRARY = {
     "package.json": '{ "dependencies": { "axios": "1", "ky": "1" } }\n',
     "lib/request-json.js": ALIAS_REQUEST_JSON + "export default requestJson;\n",
     "lib/api-client.ts": API_CLIENT,
-    "lib/http.js": "export const http = { get: (url) => fetch(url), request: (o) => fetch(o.url, { method: o.method }) };\n",
+    "lib/http.js": (
+        "export const http = { get: (url) => fetch(url), request: (o) => fetch(o.url, { method: o.method }) };\n"
+    ),
     # Instances whose second argument is their own: each posts whatever it is told.
     "lib/own-post.js": (
         "export const ownPost = {\n  get: (url) => fetch(url),\n"
         '  request: (url, data) => fetch(url, { method: "POST", body: data }),\n};\n'
     ),
-    "lib/own-call.js": 'export function ownCall(url, data) {\n  return fetch(url, { method: "POST", body: data });\n}\n',
+    "lib/own-call.js": (
+        'export function ownCall(url, data) {\n  return fetch(url, { method: "POST", body: data });\n}\n'
+    ),
     "lib/own-class.js": (
         "class OwnClass {\n  request(url, init) {\n"
         '    return fetch(url, { ...init, method: "POST" });\n  }\n}\nexport const ownClass = new OwnClass();\n'
@@ -733,7 +775,8 @@ LIBRARY = {
     "lib/putter.js": "export class Putter {\n  send(url, init) {\n"
     '    return fetch(url, { ...init, method: "PUT" });\n  }\n}\n',
     "lib/picked.js": (
-        'const presets = { save: {} };\nexport const kept = presets[["sa", "ve"].join("")];\nexport const read = presets.save;\n'
+        'const presets = { save: {} };\nexport const kept = presets[["sa", "ve"].join("")];\n'
+        "export const read = presets.save;\n"
     ),
     "lib/putting.js": 'export const putting = { request: (o) => fetch(o.url, { ...o, method: "PUT" }) };\n',
     "lib/marking.js": "export const marking = {\n  request(o) {\n"
@@ -1058,7 +1101,10 @@ OTHER_WRITES = [
     ),
     use(
         "written setter-called",
-        'import { config, configure } from "./cfg.js";\nconfigure({ base: "/v2" });\n/*call*/fetch(`${config.base}/users`);',
+        (
+            'import { config, configure } from "./cfg.js";\nconfigure({ base: "/v2" });\n'
+            "/*call*/fetch(`${config.base}/users`);"
+        ),
         others={"cfg.js": CONFIGURE},
     ),
     # Nothing calls the setter, so a diagnostic here is as good as the row.
@@ -1083,7 +1129,10 @@ OTHER_WRITES = [
     # since both cases run against it.
     use(
         "instance-member written-here",
-        f'{PATCHED}const get = patched.get;\npatched.get = () => {{}};\n/*call*/patched.get("/api/x");\npatched.get = get;',
+        (
+            f'{PATCHED}const get = patched.get;\npatched.get = () => {{}};\n/*call*/patched.get("/api/x");\n'
+            "patched.get = get;"
+        ),
         requests=False,
     ),
     use(
@@ -1118,7 +1167,10 @@ PARAMS = [
     ),
     use(
         "param slash-added",
-        'const u = (p) => {\n  if (!p.startsWith("/")) p = "/" + p;\n  return `/api${p}`;\n};\n/*call*/fetch(u("items"));',
+        (
+            'const u = (p) => {\n  if (!p.startsWith("/")) p = "/" + p;\n  return `/api${p}`;\n};\n'
+            '/*call*/fetch(u("items"));'
+        ),
     ),
     use("param declared-again", 'function u(p) {\n  var p = "/api/b";\n  return p;\n}\n/*call*/fetch(u("/api/a"));'),
     use(
@@ -1149,7 +1201,10 @@ PARAMS = [
     ),
     use(
         "param ternary-slash-added",
-        'const u = (p) => {\n  p = p.startsWith("/") ? p : "/" + p;\n  return `/api${p}`;\n};\n/*call*/fetch(u("items"));',
+        (
+            'const u = (p) => {\n  p = p.startsWith("/") ? p : "/" + p;\n  return `/api${p}`;\n};\n'
+            '/*call*/fetch(u("items"));'
+        ),
     ),
     use(
         "param prefixed-by-a-hook",
@@ -1169,14 +1224,28 @@ CHOSEN = [
         "ternary-element": 'const go = (f) => /*call*/fetch((f ? A : Z)["url"]);\ngo(true);\ngo(false);',
         "ternary-nested": "const go = (f) => /*call*/fetch((f ? A : Z).v1.url);\ngo(true);\ngo(false);",
         "ternary-of-members": "const go = (f) => /*call*/fetch((f ? A.v1 : Z.v1).url);\ngo(true);\ngo(false);",
-        "const-holding-a-ternary": "const go = (f) => {\n  const C = f ? A : Z;\n  /*call*/fetch(C.url);\n};\ngo(true);\ngo(false);",
+        "const-holding-a-ternary": (
+            "const go = (f) => {\n  const C = f ? A : Z;\n  /*call*/fetch(C.url);\n};\ngo(true);\ngo(false);"
+        ),
         "or": "const go = (flag) => /*call*/fetch(((flag && A) || Z).url);\ngo(true);\ngo(false);",
         "or-nothing": "const go = (flag) => /*call*/fetch((flag ? A : null).url);\ngo(true);",
-        "member-holding-a-ternary": "const go = (f) => {\n  const H = { v1: f ? A : Z };\n  /*call*/fetch(H.v1.url);\n};\ngo(true);\ngo(false);",
-        "member-holding-a-ternary-deep": "const go = (f) => {\n  const H = { a: { b: f ? A : Z } };\n  /*call*/fetch(H.a.b.v1.url);\n};\ngo(true);\ngo(false);",
-        "let-holding-a-ternary": "const go = (f) => {\n  let C = f ? A : Z;\n  /*call*/fetch(C.url);\n};\ngo(true);\ngo(false);",
-        "let-assigned-a-ternary": "const go = (f) => {\n  let C;\n  C = f ? A : Z;\n  /*call*/fetch(C.url);\n};\ngo(true);\ngo(false);",
-        "function-member": 'const B = { u: () => "/api/b" };\nconst C = { u: () => "/api/c" };\nconst go = (f) => /*call*/fetch((f ? B : C).u());\ngo(true);\ngo(false);',
+        "member-holding-a-ternary": (
+            "const go = (f) => {\n  const H = { v1: f ? A : Z };\n  /*call*/fetch(H.v1.url);\n};\ngo(true);\ngo(false);"
+        ),
+        "member-holding-a-ternary-deep": (
+            "const go = (f) => {\n  const H = { a: { b: f ? A : Z } };\n  /*call*/fetch(H.a.b.v1.url);\n};\n"
+            "go(true);\ngo(false);"
+        ),
+        "let-holding-a-ternary": (
+            "const go = (f) => {\n  let C = f ? A : Z;\n  /*call*/fetch(C.url);\n};\ngo(true);\ngo(false);"
+        ),
+        "let-assigned-a-ternary": (
+            "const go = (f) => {\n  let C;\n  C = f ? A : Z;\n  /*call*/fetch(C.url);\n};\ngo(true);\ngo(false);"
+        ),
+        "function-member": (
+            'const B = { u: () => "/api/b" };\nconst C = { u: () => "/api/c" };\n'
+            "const go = (f) => /*call*/fetch((f ? B : C).u());\ngo(true);\ngo(false);"
+        ),
     }.items()
 ] + [
     # A choice with no object literal in it keeps the member the checker types.
@@ -1206,12 +1275,15 @@ CHOSEN = [
     ),
     use(
         "chosen written-through-a-member",
-        OBJECTS
-        + 'const go = (f) => {\n  const H = { v1: f ? A : Z };\n  H.v1.url = "/api/y";\n  /*call*/fetch(H.v1.url);\n};\ngo(true);\ngo(false);',
+        OBJECTS + 'const go = (f) => {\n  const H = { v1: f ? A : Z };\n  H.v1.url = "/api/y";\n'
+        "  /*call*/fetch(H.v1.url);\n};\ngo(true);\ngo(false);",
     ),
     use(
         "chosen function-or-another-value",
-        'const B = { u: () => "/api/b" };\nconst go = (f) => /*call*/fetch((f ? B : { u: String }).u());\ngo(true);\ngo(false);',
+        (
+            'const B = { u: () => "/api/b" };\nconst go = (f) => /*call*/fetch((f ? B : { u: String }).u());\n'
+            "go(true);\ngo(false);"
+        ),
     ),
 ]
 
@@ -1222,7 +1294,8 @@ def global_scripts(name: str, files: dict[str, str], runs: tuple[str, ...], *, k
     """
     loader = (
         'const vm = require("node:vm");\nconst { readFileSync } = require("node:fs");\n'
-        f'for (const file of {json.dumps(runs)}) vm.runInThisContext(readFileSync(`${{__dirname}}/${{file}}`, "utf8"));\n'
+        f"for (const file of {json.dumps(runs)}) vm.runInThisContext(readFileSync(`${{__dirname}}/${{file}}`, "
+        '"utf8"));\n'
         "module.exports = {};\n"
     )
     return Case(f"scripts {name}", {**files, "use.js": loader}, kept=kept)
@@ -1741,8 +1814,12 @@ FROZEN_WRITES = [
     for name, body in {
         "nested": 'const E = Object.freeze({ v1: { a: "/api/a" } });\nE.v1.a = "/api/b";\n/*call*/fetch(E.v1.a);',
         "before": 'const E = { a: "/api/a" };\nE.a = "/api/b";\nObject.freeze(E);\n/*call*/fetch(E.a);',
-        "before-by-another-name": 'const E = { a: "/api/a" };\nE.a = "/api/b";\nconst F = Object.freeze(E);\n/*call*/fetch(F.a);',
-        "replaced-let": 'let P = Object.freeze({ u: () => "/api/a" });\nP = { u: () => "/api/b" };\n/*call*/fetch(P.u());',
+        "before-by-another-name": (
+            'const E = { a: "/api/a" };\nE.a = "/api/b";\nconst F = Object.freeze(E);\n/*call*/fetch(F.a);'
+        ),
+        "replaced-let": (
+            'let P = Object.freeze({ u: () => "/api/a" });\nP = { u: () => "/api/b" };\n/*call*/fetch(P.u());'
+        ),
     }.items()
 ]
 
@@ -1769,7 +1846,9 @@ ARGUMENT_WRITES = [
         "rest": 'const fix = (...a) => {\n  a[0].method = "POST";\n};\nfix(o);',
         "rest-after-a-parameter": 'function f(a, ...rest) {\n  rest[0].method = "POST";\n}\nf(1, o);',
         "rest-alias": 'function f(...rest) {\n  const x = rest[0];\n  x.method = "POST";\n}\nf(o);',
-        "rest-handed-on": 'const g = (y) => {\n  y.method = "POST";\n};\nfunction f(...rest) {\n  g(rest[0]);\n}\nf(o);',
+        "rest-handed-on": (
+            'const g = (y) => {\n  y.method = "POST";\n};\nfunction f(...rest) {\n  g(rest[0]);\n}\nf(o);'
+        ),
         "arguments-beside-a-rest": 'function f(a, ...rest) {\n  arguments[1].method = "POST";\n}\nf(1, o);',
     }.items()
 ] + [
@@ -1795,7 +1874,10 @@ OTHER_NAMES = [
 ] + [
     use(
         "other-name member-of-a-parameters-member",
-        'const E = { v1: { a: "/api/a" } };\nconst p = (e) => {\n  e.v1.a = "/api/b";\n};\np(E);\n/*call*/fetch(E.v1.a);',
+        (
+            'const E = { v1: { a: "/api/a" } };\nconst p = (e) => {\n  e.v1.a = "/api/b";\n};\np(E);\n'
+            "/*call*/fetch(E.v1.a);"
+        ),
     ),
 ]
 
@@ -1816,11 +1898,16 @@ ENTRY_WRITES = [
         "callback-literal": '[presets[name]].forEach((p) => {\n  p.method = "PUT";\n});',
         "kept-in-a-literal": 'const box = { held: presets[name] };\nbox.held.method = "PUT";',
         "taken-from-a-literal": 'const { w } = { w: presets[name] };\nw.method = "PUT";',
-        "held-in-a-closure": 'function arm() {\n  const p = presets[name];\n  [1].forEach(() => {\n    p.method = "PUT";\n  });\n}\narm();',
+        "held-in-a-closure": (
+            'function arm() {\n  const p = presets[name];\n  [1].forEach(() => {\n    p.method = "PUT";\n  });\n'
+            "}\narm();"
+        ),
         "assigned-onto": 'Object.assign(presets[name], { method: "PUT" });',
         "unread-member": 'const m = ["meth", "od"].join("");\npresets[name][m] = "PUT";',
         "handed": 'function patch(x) {\n  x.method = "PUT";\n}\npatch(presets[name]);',
-        "handed-to-a-constructor": 'class Patch {\n  constructor(x) {\n    x.method = "PUT";\n  }\n}\nnew Patch(presets[name]);',
+        "handed-to-a-constructor": (
+            'class Patch {\n  constructor(x) {\n    x.method = "PUT";\n  }\n}\nnew Patch(presets[name]);'
+        ),
         "held-and-handed": 'function patch(x) {\n  x.method = "PUT";\n}\nconst p = presets[name];\npatch(p);',
         "values-each": 'Object.values(presets).forEach((p) => {\n  p.method = "PUT";\n});',
         "values-of": 'for (const p of Object.values(presets)) p.method = "PUT";',
@@ -1872,7 +1959,10 @@ ENTRY_WRITES = [
 ENTRY_WRITES.append(
     use(
         "entry held-in-another-file",
-        'import { kept, read } from "../../lib/picked.js";\nkept.method = "PUT";\n/*call*/fetch("/api/x", { ...read });',
+        (
+            'import { kept, read } from "../../lib/picked.js";\nkept.method = "PUT";\n'
+            '/*call*/fetch("/api/x", { ...read });'
+        ),
     )
 )
 
@@ -1916,7 +2006,9 @@ LIMITS = [
     for name, write in {
         "assigned-later": 'let x;\nx = o;\nx.method = "POST";',
         "destructured-param": 'const fix = ({ init }) => {\n  init.method = "POST";\n};\nfix({ init: o });',
-        "spread-arguments": 'const g = (y) => {\n  y.method = "POST";\n};\nfunction f() {\n  g(...arguments);\n}\nf(o);',
+        "spread-arguments": (
+            'const g = (y) => {\n  y.method = "POST";\n};\nfunction f() {\n  g(...arguments);\n}\nf(o);'
+        ),
         "callback-param": 'const run = (f) => f(o);\nrun((i) => {\n  i.method = "POST";\n});',
         "eval": "eval('o.method = \"POST\"');",
     }.items()
@@ -1940,7 +2032,9 @@ def kept_script(name: str, use: str, api: str) -> Case:
 def kept_commonjs(name: str, api: str) -> Case:
     files = {
         "api.js": api,
-        "use.js": 'const { requestJson } = require("./api.js");\n/*call*/requestJson("/api/x");\nmodule.exports = {};\n',
+        "use.js": (
+            'const { requestJson } = require("./api.js");\n/*call*/requestJson("/api/x");\nmodule.exports = {};\n'
+        ),
     }
     return Case(f"kept {name}", files, kept=True)
 
@@ -1964,7 +2058,10 @@ KEPT = [
     *(
         kept(f"own-object-{name}", body)
         for name, body in {
-            "literal": 'const make = () => ({});\nconst a = make();\na.method = "POST";\n/*call*/fetch("/api/x", { ...make() });',
+            "literal": (
+                'const make = () => ({});\nconst a = make();\na.method = "POST";\n'
+                '/*call*/fetch("/api/x", { ...make() });'
+            ),
             "local": 'function make() {\n  const o = {};\n  return o;\n}\nmake().method = "POST";\n'
             '/*call*/fetch("/api/x", { ...make() });',
             "another-element": 'const o = {};\nconst spare = {};\nfor (const x of [spare]) x.method = "POST";\n'
@@ -2061,8 +2158,11 @@ KEPT = [
     ),
     kept(
         "another-member-set-by-a-setter",
-        'const config = { base: "/api", token: null };\nconst setToken = (t) => {\n  config.token = t;\n};\nsetToken("1");\n'
-        'const u = (p) => `${config.base}/${p}`;\n/*call*/fetch(u("items"));',
+        (
+            'const config = { base: "/api", token: null };\nconst setToken = (t) => {\n  config.token = t;\n};\n'
+            'setToken("1");\n'
+            'const u = (p) => `${config.base}/${p}`;\n/*call*/fetch(u("items"));'
+        ),
     ),
     # Objects handed on to code that writes no member a request reads.
     kept(
@@ -2077,13 +2177,19 @@ KEPT = [
     ),
     kept(
         "handed-to-a-header-helper",
-        'function auth(o) {\n  o.headers = { ...o.headers, a: "1" };\n  return o;\n}\nconst opts = { method: "PATCH" };\n'
-        'auth(opts);\n/*call*/fetch("/api/x", opts);',
+        (
+            'function auth(o) {\n  o.headers = { ...o.headers, a: "1" };\n  return o;\n}\n'
+            'const opts = { method: "PATCH" };\n'
+            'auth(opts);\n/*call*/fetch("/api/x", opts);'
+        ),
     ),
     kept(
         "handed-to-a-reducer",
-        'const initial = { url: "/api/users", items: [] };\nconst reducer = (state, items) => {\n  state.items = items;\n'
-        "  return state;\n};\nreducer(initial, []);\n/*call*/fetch(initial.url);",
+        (
+            'const initial = { url: "/api/users", items: [] };\nconst reducer = (state, items) => {\n'
+            "  state.items = items;\n"
+            "  return state;\n};\nreducer(initial, []);\n/*call*/fetch(initial.url);"
+        ),
     ),
     kept(
         "copied-before-a-write",
@@ -2109,7 +2215,10 @@ KEPT = [
     ),
     kept(
         "parameter-with-the-objects-name",
-        'function set(E) {\n  E.users = "/no";\n}\nset({});\nconst E = { users: "/api/users" };\n/*call*/fetch(E.users);',
+        (
+            'function set(E) {\n  E.users = "/no";\n}\nset({});\nconst E = { users: "/api/users" };\n'
+            "/*call*/fetch(E.users);"
+        ),
     ),
     kept(
         "mock-in-a-test-file",
@@ -2207,7 +2316,10 @@ KEPT = [
     ),
     kept(
         "param-slash-already-there",
-        'const u = (p) => {\n  if (!p.startsWith("/")) p = "/" + p;\n  return `/api${p}`;\n};\n/*call*/fetch(u("/items"));',
+        (
+            'const u = (p) => {\n  if (!p.startsWith("/")) p = "/" + p;\n  return `/api${p}`;\n};\n'
+            '/*call*/fetch(u("/items"));'
+        ),
     ),
     *(
         kept(f"param-{name}", f"const u = (p) => {{\n  {body}\n  return p;\n}};\n/*call*/fetch(u({argument}));")
@@ -2239,38 +2351,64 @@ KEPT = [
             "never-reassigned": "let api = A;\n/*call*/fetch(api.url);",
             "assigned-once": "let api = null;\napi = A;\n/*call*/fetch(api.url);",
             "a-new-one-each-time": "let api = A;\napi = A;\n/*call*/fetch(api.url);",
-            "assigned-the-same": "let api = A;\nconst reset = () => {\n  api = A;\n};\nreset();\n/*call*/fetch(api.url);",
+            "assigned-the-same": (
+                "let api = A;\nconst reset = () => {\n  api = A;\n};\nreset();\n/*call*/fetch(api.url);"
+            ),
             "cleared": "let api = A;\n/*call*/fetch(api.url);\napi = null;",
         }.items()
     ),
     kept(
         "variable-instance-renewed",
-        'class Service {\n  url() {\n    return "/api/s";\n  }\n}\nlet service = new Service();\nservice = new Service(true);\n/*call*/fetch(service.url());',
+        (
+            'class Service {\n  url() {\n    return "/api/s";\n  }\n}\nlet service = new Service();\n'
+            "service = new Service(true);\n/*call*/fetch(service.url());"
+        ),
     ),
     kept(
         "variable-instance",
-        'class Service {\n  url() {\n    return "/api/s";\n  }\n}\nlet service;\nservice = new Service();\n/*call*/fetch(service.url());',
+        (
+            'class Service {\n  url() {\n    return "/api/s";\n  }\n}\nlet service;\nservice = new Service();\n'
+            "/*call*/fetch(service.url());"
+        ),
     ),
     # A frozen object is the object: what it is given to reads it, and no write changes its members.
     *(
         kept(f"frozen-{name}", body)
         for name, body in {
             "nested-endpoints": 'const E = Object.freeze({ v1: { users: "/api/users" } });\n/*call*/fetch(E.v1.users);',
-            "twice": 'const E = Object.freeze({ v1: Object.freeze({ users: "/api/users" }) });\nconst F = E;\n/*call*/fetch(F.v1.users);',
+            "twice": (
+                'const E = Object.freeze({ v1: Object.freeze({ users: "/api/users" }) });\nconst F = E;\n'
+                "/*call*/fetch(F.v1.users);"
+            ),
             "inner-object": 'const E = { v1: Object.freeze({ users: "/api/users" }) };\n/*call*/fetch(E.v1.users);',
-            "held-by-name": 'const raw = { users: "/api/users" };\nconst E = Object.freeze(raw);\n/*call*/fetch(E.users);',
+            "held-by-name": (
+                'const raw = { users: "/api/users" };\nconst E = Object.freeze(raw);\n/*call*/fetch(E.users);'
+            ),
             "base": 'const config = Object.freeze({ base: "/api" });\n/*call*/fetch(`${config.base}/users`);',
             "destructured": 'const { users } = Object.freeze({ users: "/api/users" });\n/*call*/fetch(users);',
-            "builder": 'const E = Object.freeze({ item: (id) => `/api/users/${id}` });\nconst get = (id) => E.item(id);\n/*call*/fetch(get("1"));',
+            "builder": (
+                "const E = Object.freeze({ item: (id) => `/api/users/${id}` });\nconst get = (id) => E.item(id);\n"
+                '/*call*/fetch(get("1"));'
+            ),
             "method": 'const M = Object.freeze({ put: "PUT" });\n/*call*/fetch("/api/x", { method: M.put });',
             "init": 'const opts = Object.freeze({ method: "PUT" });\n/*call*/fetch("/api/x", opts);',
             "inline-init": '/*call*/fetch("/api/x", Object.freeze({ method: "PUT" }));',
-            "spread-beside-the-method": 'const extra = Object.freeze({ headers: {} });\n/*call*/fetch("/api/x", { method: "PUT", ...extra });',
+            "spread-beside-the-method": (
+                'const extra = Object.freeze({ headers: {} });\n/*call*/fetch("/api/x", { method: "PUT", ...extra });'
+            ),
             "options": f'{DOWNLOAD}const o = Object.freeze({{ url: "/api/a" }});\n/*call*/download(o);',
-            "written-after": 'const E = Object.freeze({ a: "/api/a" });\ntry {\n  E.a = "/api/b";\n} catch {}\n/*call*/fetch(E.a);',
-            "assigned-after": 'const E = Object.freeze({ a: "/api/a" });\ntry {\n  Object.assign(E, { a: "/api/b" });\n} catch {}\n/*call*/fetch(E.a);',
+            "written-after": (
+                'const E = Object.freeze({ a: "/api/a" });\ntry {\n  E.a = "/api/b";\n} catch {}\n/*call*/fetch(E.a);'
+            ),
+            "assigned-after": (
+                'const E = Object.freeze({ a: "/api/a" });\ntry {\n  Object.assign(E, { a: "/api/b" });\n'
+                "} catch {}\n/*call*/fetch(E.a);"
+            ),
             "by-a-bracket": 'const E = Object["freeze"]({ users: "/api/users" });\n/*call*/fetch(E.users);',
-            "handed-to-a-writer": 'const E = Object.freeze({ a: "/api/a" });\nconst patch = (o) => {\n  o.a = "/api/b";\n};\ntry {\n  patch(E);\n} catch {}\n/*call*/fetch(E.a);',
+            "handed-to-a-writer": (
+                'const E = Object.freeze({ a: "/api/a" });\nconst patch = (o) => {\n  o.a = "/api/b";\n};\ntry {\n'
+                "  patch(E);\n} catch {}\n/*call*/fetch(E.a);"
+            ),
         }.items()
     ),
 ]
@@ -2278,7 +2416,10 @@ KEPT = [
 
 # URL helpers as applications write them: each call keeps the start of its argument.
 URL_HELPERS = {
-    "query": 'function f(path, params) {\n  if (params) {\n    path += "?" + new URLSearchParams(params);\n  }\n  return path;\n}',
+    "query": (
+        'function f(path, params) {\n  if (params) {\n    path += "?" + new URLSearchParams(params);\n  }\n'
+        "  return path;\n}"
+    ),
     "id": "function f(path, id) {\n  if (id) path = `${path}/${id}`;\n  return path;\n}",
     "slash": 'function f(p) {\n  if (p[0] !== "/") p = "/" + p;\n  return p;\n}',
     "trailing": 'function f(p) {\n  if (!p.endsWith("/")) p += "/";\n  return p;\n}',
@@ -2318,7 +2459,9 @@ def _url_helpers() -> list[Case]:
 INSTANCE_CALLS = {
     "key-chosen": 'const m = Math.random() < 2 ? "put" : "post";\n/*call*/axios[m]("/api/x");',
     "key-listed": 'for (const m of ["get", "delete"]) /*call*/axios[m]("/api/x");',
-    "key-request": 'const m = Math.random() < 2 ? "request" : "get";\n/*call*/axios[m]({ url: "/api/x", method: "put" });',
+    "key-request": (
+        'const m = Math.random() < 2 ? "request" : "get";\n/*call*/axios[m]({ url: "/api/x", method: "put" });'
+    ),
     "destructured": 'const { get } = axios; /*call*/get("/api/x");',
     "destructured-renamed": 'const { post: send } = axios; /*call*/send("/api/x");',
     "rest": 'const { defaults, ...client } = axios; /*call*/client.put("/api/x");',
@@ -2334,9 +2477,12 @@ INSTANCE_ROWS = {
     "key-literal": 'const m = "post";\n/*call*/axios[m]("/api/x");',
     "copy": 'const c = axios;\n/*call*/c.post("/api/x");',
     "copy-called": 'const c = axios;\nconst d = c;\n/*call*/d("/api/x");',
-    "setup": 'const name = "a";\naxios.defaults.headers.common[name] = "1";\naxios.interceptors.request.use((c) => c);\n'
-    "const { defaults, interceptors } = axios;\n"
-    'for (const key of ["b"]) axios[key] = axios[key];\n/*call*/axios.get("/api/x");',
+    "setup": (
+        'const name = "a";\naxios.defaults.headers.common[name] = "1";\n'
+        "axios.interceptors.request.use((c) => c);\n"
+        "const { defaults, interceptors } = axios;\n"
+        'for (const key of ["b"]) axios[key] = axios[key];\n/*call*/axios.get("/api/x");'
+    ),
     "passed-whole": 'const setUp = (instance) => instance;\nsetUp(axios);\n/*call*/axios.get("/api/x");',
 }
 
@@ -2395,13 +2541,19 @@ PARAMS_READ_FIRST = [
     ),
     _before(
         "then-paged",
-        "const useThing = (url, next) => {\n  /*call*/fetch(url);\n  while (next) {\n    url = next;\n    next = null;\n  }\n};\n"
-        'useThing("/api/a", null);',
+        (
+            "const useThing = (url, next) => {\n  /*call*/fetch(url);\n  while (next) {\n    url = next;\n"
+            "    next = null;\n  }\n};\n"
+            'useThing("/api/a", null);'
+        ),
     ),
     _before(
         "then-paged-by-a-builder",
-        "const u = (url, next) => {\n  const first = url;\n  while (next) {\n    url = next;\n    next = null;\n  }\n  return first;\n};\n"
-        '/*call*/fetch(u("/api/a", "/api/b"));',
+        (
+            "const u = (url, next) => {\n  const first = url;\n  while (next) {\n    url = next;\n"
+            "    next = null;\n  }\n  return first;\n};\n"
+            '/*call*/fetch(u("/api/a", "/api/b"));'
+        ),
     ),
     _before(
         "by-a-builder",
@@ -2428,11 +2580,25 @@ PARAMS_READ_FIRST = [
 PARAMS_READ_LATE = [
     use(f"param-read {name}", body)
     for name, body in {
-        "in-a-loop": 'const useThing = (url) => {\n  for (const i of [1, 2]) {\n    /*call*/fetch(url);\n    url = `/api/${i}`;\n  }\n};\nuseThing("/api/a");',
-        "after-a-hoisted-assignment": 'const useThing = (url) => {\n  set();\n  /*call*/fetch(url);\n  function set() {\n    url = "/api/b";\n  }\n};\nuseThing("/api/a");',
-        "by-a-closure": 'const useThing = (url) => {\n  const get = () => /*call*/fetch(url);\n  url = "/api/b";\n  get();\n};\nuseThing("/api/a");',
-        "after-its-own-assignment": 'const useThing = (p) => {\n  p = "/api" + p;\n  p = p + "/x";\n  /*call*/fetch(p);\n};\nuseThing("/a");',
-        "by-a-class-field": 'const useThing = (p) => {\n  class K {\n    f = /*call*/fetch(p);\n  }\n  p = "/api/b";\n  new K();\n};\nuseThing("/api/a");',
+        "in-a-loop": (
+            "const useThing = (url) => {\n  for (const i of [1, 2]) {\n    /*call*/fetch(url);\n"
+            '    url = `/api/${i}`;\n  }\n};\nuseThing("/api/a");'
+        ),
+        "after-a-hoisted-assignment": (
+            "const useThing = (url) => {\n  set();\n  /*call*/fetch(url);\n  function set() {\n"
+            '    url = "/api/b";\n  }\n};\nuseThing("/api/a");'
+        ),
+        "by-a-closure": (
+            'const useThing = (url) => {\n  const get = () => /*call*/fetch(url);\n  url = "/api/b";\n  get();\n'
+            '};\nuseThing("/api/a");'
+        ),
+        "after-its-own-assignment": (
+            'const useThing = (p) => {\n  p = "/api" + p;\n  p = p + "/x";\n  /*call*/fetch(p);\n};\nuseThing("/a");'
+        ),
+        "by-a-class-field": (
+            'const useThing = (p) => {\n  class K {\n    f = /*call*/fetch(p);\n  }\n  p = "/api/b";\n  new K();\n'
+            '};\nuseThing("/api/a");'
+        ),
     }.items()
 ]
 
@@ -2446,7 +2612,9 @@ VARIABLES = [
     use(f"variable {name}", SWAPPED + body)
     for name, body in {
         "reassigned": "let L = A;\nL = Z;\n/*call*/fetch(L.url);",
-        "reassigned-in-a-branch": "let L = A;\nconst go = (f) => {\n  if (f) L = Z;\n  /*call*/fetch(L.url);\n};\ngo(false);\ngo(true);",
+        "reassigned-in-a-branch": (
+            "let L = A;\nconst go = (f) => {\n  if (f) L = Z;\n  /*call*/fetch(L.url);\n};\ngo(false);\ngo(true);"
+        ),
         "reassigned-in-a-function": "let L = A;\nconst swap = () => {\n  L = Z;\n};\nswap();\n/*call*/fetch(L.url);",
         "declared-again": "var L = A;\nvar L = Z;\n/*call*/fetch(L.url);",
         "destructured-into": "let L = A;\n[L] = [Z];\n/*call*/fetch(L.url);",
@@ -2459,8 +2627,11 @@ VARIABLES = [
         "builder": "let L = A;\nL = Z;\n/*call*/fetch(L.u());",
         "method": 'let L = A;\nL = Z;\n/*call*/fetch("/api/x", { method: L.m });',
         "init": 'let L = A;\nL = Z;\n/*call*/fetch("/api/x", L.o);',
-        "instance": 'class P {\n  url() {\n    return "/api/p";\n  }\n}\nclass Q {\n  url() {\n    return "/api/q";\n  }\n}\n'
-        "let s = new P();\ns = new Q();\n/*call*/fetch(s.url());",
+        "instance": (
+            'class P {\n  url() {\n    return "/api/p";\n  }\n}\nclass Q {\n  url() {\n    return "/api/q";\n  }\n'
+            "}\n"
+            "let s = new P();\ns = new Q();\n/*call*/fetch(s.url());"
+        ),
     }.items()
 ] + [
     use(
@@ -2599,7 +2770,10 @@ def _circles() -> list[Case]:
             ("url", f'[{key}]: "/api/x", name: "/api/y"', "fetch(a.name)"),
         ):
             make = "Object.freeze" if name == "frozen" else ""
-            body = f'const c = globalThis.unset;\nconst d = {{ name: "x" }};\n{needs}\nconst a = {make}({{ {members} }});\n/*call*/{call};'
+            body = (
+                f'const c = globalThis.unset;\nconst d = {{ name: "x" }};\n{needs}\n'
+                f"const a = {make}({{ {members} }});\n/*call*/{call};"
+            )
             cases.append(use(f"circle {name} {what}", body))
     return cases
 
@@ -2707,7 +2881,8 @@ def _entry_circles() -> list[Case]:
             )
             body = (
                 "const presets = { save: { save: { k: {} }, k: {} }, load: { k: {} } };\n"
-                f'const key = ["sa", "ve"].join("");\nconst steps = [{steps}];\nfor (const s of steps) {{\n{declared}}}\n'
+                f'const key = ["sa", "ve"].join("");\nconst steps = [{steps}];\nfor (const s of steps) {{\n'
+                f"{declared}}}\n"
                 f'({target} || {{}}).method = "PUT";\n/*call*/fetch("/q", {{ ...{read} }});'
             )
             cases.append(use(f"circle value entry {number}{' flipped' if flipped else ''}", body))
@@ -3284,7 +3459,10 @@ def _replaced_case(owner: str, read: str, write: str, value: str, reader: str) -
         body = "import { api } from './api.js';\n/*call*/api('/a');"
     else:
         imports = {"axios": "import axios from 'axios';\n", "options": "import { send } from '../../lib/send.js';\n"}
-        body = f"{imports.get(reader, '')}{head}function run({filled(parameters)}) {{\n  {prelude}/*call*/{request};\n}}\nrun();"
+        body = (
+            f"{imports.get(reader, '')}{head}function run({filled(parameters)}) {{\n"
+            f"  {prelude}/*call*/{request};\n}}\nrun();"
+        )
     name = f"{owner} {read} {write} {value} {reader}"
     case = use(name, body, others=others)
     # A plain function's parameter is whatever its callers pass.
@@ -3335,7 +3513,10 @@ _OTHER_REPLACED = {
         True,
     ),
     "in-a-class-by-this": (
-        f"class A {{ defaults = {{ init: {_FIRST} }}; use() {{ this.defaults.init = V; }} }}\nconst a = new A();\na.use();",
+        (
+            f"class A {{ defaults = {{ init: {_FIRST} }}; use() {{ this.defaults.init = V; }} }}\n"
+            "const a = new A();\na.use();"
+        ),
         "a.defaults.init",
         False,
     ),
@@ -3532,7 +3713,9 @@ _EMPTY_WRITTEN_THROUGH = {
 # Writes that give the member without naming it in a way the scan reads.
 _EMPTY_UNREAD = {
     "the-object-assigned-onto": "Object.assign(state, { M: { method: 'POST' } });",
-    "the-object-assigned-from-a-parameter": "const set = (o) => Object.assign(state, o);\nset({ M: { method: 'POST' } });",
+    "the-object-assigned-from-a-parameter": (
+        "const set = (o) => Object.assign(state, o);\nset({ M: { method: 'POST' } });"
+    ),
     "a-computed-key": "const k = [...'M'].join('');\nstate[k] = { method: 'POST' };",
     "a-class-field": (
         "class Client { constructor(c) { this.c = c; } use(v) { this.c.M = v; } }\n"
@@ -3574,7 +3757,8 @@ def _empty_cases() -> list[Case]:
     body = "import { api, login } from './api.js';\nlogin('x');\n/*call*/api('/a');"
     cases.append(replace(use("a-wrapper", body, others={"api.js": api}), kept=True))
     typed = (
-        "const kept: { req: RequestInit | null } = { req: null };\nfunction login(t: string) { kept.req = { headers: { a: t } }; }\n"
+        "const kept: { req: RequestInit | null } = { req: null };\n"
+        "function login(t: string) { kept.req = { headers: { a: t } }; }\n"
         "login('x');\n/*call*/fetch('/a', { ...kept.req });"
     )
     cases.append(replace(use("a-typed-store", typed, ts=True), kept=True))
@@ -3632,7 +3816,9 @@ _HANDED_TO = {
     "its-member-handed-twice": (
         "function put(o) { {A} }\nfunction mid(o) { put(o); }\nfunction set(c) { mid(c.options); }\nset(ctx);"
     ),
-    "its-member-handed-by-a-method": "class Api { set(c) { this.put(c.options); } put(o) { {A} } }\nnew Api().set(ctx);",
+    "its-member-handed-by-a-method": (
+        "class Api { set(c) { this.put(c.options); } put(o) { {A} } }\nnew Api().set(ctx);"
+    ),
     "its-member-taken-by-a-pattern": "function put(o) { {A} }\nconst set = ({ options }) => put(options);\nset(ctx);",
     "its-member-handed-to-a-constructor": (
         "class Put { constructor(o) { {A} } }\nfunction set(c) { new Put(c.options); }\nset(ctx);"
@@ -3677,11 +3863,17 @@ _HANDED_ELSEWHERE = {
     ),
     "an-element": ("const list = [{}];\nfunction set(c) { c[0].method = 'POST'; }\nset(list);\n", "list[0]"),
     "an-unread-key": (
-        "const ctx = { options: {} };\nfunction set(c, k) { c.options[k] = 'POST'; }\nset(ctx, [...'method'].join(''));\n",
+        (
+            "const ctx = { options: {} };\nfunction set(c, k) { c.options[k] = 'POST'; }\n"
+            "set(ctx, [...'method'].join(''));\n"
+        ),
         "ctx.options",
     ),
     "an-unread-source": (
-        "const ctx = { options: {} };\nfunction set(c, o) { Object.assign(c.options, o); }\nset(ctx, { method: 'POST' });\n",
+        (
+            "const ctx = { options: {} };\nfunction set(c, o) { Object.assign(c.options, o); }\n"
+            "set(ctx, { method: 'POST' });\n"
+        ),
         "ctx.options",
     ),
 }
@@ -3722,7 +3914,8 @@ def _handed_cases() -> list[Case]:
         owner = "c" if name == "a-member-of-this-handed" else "c.holder"
         body = (
             f"function patch(c) {{ {owner}.options.method = 'POST'; }}\nclass Api {{ holder = {{ options: {{}} }}; "
-            f"run() {{ {handed} /*call*/fetch('/a', {{ ...this.holder.options, headers: {{}} }}); }} }}\nnew Api().run();"
+            f"run() {{ {handed} /*call*/fetch('/a', {{ ...this.holder.options, headers: {{}} }}); }} }}\n"
+            "new Api().run();"
         )
         cases.append(use(name, body))
     return cases
@@ -3840,7 +4033,10 @@ def test_a_write_counts_the_same_wherever_it_is_made(typescript_toolchain: ts_br
 
 
 # A member a constructor assigns, read through a `const` that holds the instance: {M} is the member.
-_INSTANCE = "class Store {{ constructor() {{ this.{M} = {{ credentials: 'include' }}; }} {members} }}\nconst store = new Store();\n"
+_INSTANCE = (
+    "class Store {{ constructor() {{ this.{M} = {{ credentials: 'include' }}; }} {members} }}\n"
+    "const store = new Store();\n"
+)
 # Writes that change what `store.{M}` gives, from outside the class.
 _INSTANCE_WRITES = {
     "replaced": "store.{M} = { method: 'POST' };",
@@ -3888,16 +4084,20 @@ _INSTANCE_PROGRAMS = {
         "const other = { {M}: { method: 'POST' } };\nclass Store { constructor() { this.{M} = {}; return other; } }\n"
         "const store = new Store();"
     ),
-    "a-constructor-parameter": "class Store { constructor(d) { this.{M} = d; } }\nconst store = new Store({ method: 'POST' });",
+    "a-constructor-parameter": (
+        "class Store { constructor(d) { this.{M} = d; } }\nconst store = new Store({ method: 'POST' });"
+    ),
     "a-second-object": (
         "class Store { constructor(p) { this.{M} = {}; if (p) this.{M} = { a: 1 }; this.{M}.method = 'POST'; } }\n"
         "const store = new Store(true);"
     ),
     "a-let-given-another": (
-        "class Store { constructor() { this.{M} = {}; } }\nlet store = new Store();\nstore = { {M}: { method: 'POST' } };"
+        "class Store { constructor() { this.{M} = {}; } }\nlet store = new Store();\n"
+        "store = { {M}: { method: 'POST' } };"
     ),
     "exported": (
-        "class Store { constructor() { this.{M} = {}; } }\nexport const store = new Store();\nstore.{M}.method = 'POST';"
+        "class Store { constructor() { this.{M} = {}; } }\nexport const store = new Store();\n"
+        "store.{M}.method = 'POST';"
     ),
 }
 # Other ways a class gives the member, and reads of the instance: the row stays. (the program, typed)
@@ -4590,7 +4790,9 @@ _UNRELATED = {
     "onto-a-literal": "export const {A} = () => Object.assign({{}}, {{ {I}() {{}} }});",
     "onto-a-constant-literal": "const {S} = {{}};\nexport const {A} = (f) => {{ {S}.{I} = f; }};",
     "on-another-class": "class {K} {{}}\nexport const {A} = (f) => {{ new {K}().{I} = f; }};",
-    "on-another-class's-instance": "class {K} {{}}\nconst {S} = new {K}();\nexport const {A} = (f) => {{ {S}.{I} = f; }};",
+    "on-another-class's-instance": (
+        "class {K} {{}}\nconst {S} = new {K}();\nexport const {A} = (f) => {{ {S}.{I} = f; }};"
+    ),
     "on-another-prototype": "class {K} {{}}\nObject.assign({K}.prototype, {{ {I}() {{}} }});",
     "on-a-subclass-of-another": "class {K} {{}}\nclass {S} extends {K} {{}}\n{S}.prototype.{I} = () => 1;",
     "on-this-of-another": "class {K} {{ constructor(f) {{ this.{I} = f; }} }}\nnew {K}(1);",
@@ -4615,8 +4817,8 @@ _OVERRIDDEN.update(
             True,
         ),
         "unrelated-typed-class": (
-            _PLAIN.replace("{I}", "defaults")
-            + "new {C}().go();\nclass {K} {{ defaults: any; }}\nexport const {A} = (o: {K}, v: any) => {{ o.defaults = v; }};",
+            _PLAIN.replace("{I}", "defaults") + "new {C}().go();\nclass {K} {{ defaults: any; }}\n"
+            "export const {A} = (o: {K}, v: any) => {{ o.defaults = v; }};",
             True,
             True,
         ),
@@ -4677,10 +4879,14 @@ _UNREPLACED = {
     for name, write in {
         "a-spread-before": "export const {A} = (el, more) => Object.assign(el, {{ ...more, {I}: [] }});",
         "a-source-before": "export const {A} = (el, more) => Object.assign(el, more, {{ {I}: [] }});",
-        "a-described-value-after": "export const {A} = (el, more) => Object.defineProperty(el, '{I}', {{ ...more, value: [] }});",
+        "a-described-value-after": (
+            "export const {A} = (el, more) => Object.defineProperty(el, '{I}', {{ ...more, value: [] }});"
+        ),
         "a-list-and-assigned": "export const {A} = (el) => {{ el.{I} &&= []; }};",
         "this-by-another-prototype-function": "class {K} {{}}\n{K}.prototype.set = function (f) {{ this.{I} = f; }};",
-        "on-what-a-constructor-function-makes": "function {K}() {{ return; }}\nconst {S} = new {K}();\n{S}.{I} = (v) => v;",
+        "on-what-a-constructor-function-makes": (
+            "function {K}() {{ return; }}\nconst {S} = new {K}();\n{S}.{I} = (v) => v;"
+        ),
     }.items()
 }
 _OVERRIDDEN.update({f"unrelated-{name}": (program, False, True) for name, program in _UNREPLACED.items()})

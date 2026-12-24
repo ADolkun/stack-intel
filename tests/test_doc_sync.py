@@ -303,9 +303,9 @@ def test_a_file_that_is_not_utf8_is_refused_and_left_alone(tmp_path: Path) -> No
     code, out, err = run(root, "AGENTS.md")
     assert code == 2
     assert out == ""
-    assert (
-        err
-        == "AGENTS.md:2: is not UTF-8 text, so doc-sync does not touch it. Fix: save it as UTF-8, or keep generated regions out of it\n"
+    assert err == (
+        "AGENTS.md:2: is not UTF-8 text, so doc-sync does not touch it. Fix: save it as UTF-8, or keep "
+        "generated regions out of it\n"
     )
     assert (root / "AGENTS.md").read_bytes() == raw
 
@@ -491,9 +491,9 @@ def test_a_hand_edit_inside_a_region_makes_the_docs_check_fail_and_doc_sync_rest
     capsys.readouterr()
     assert cli.main(["doc-check", *args]) == 1
     assert (
-        f"AGENTS.md:3: stale generated text: agents region (differs from what stack-intel generates for this repository). Fix: {FIX}"
-        in capsys.readouterr().out
-    )
+        "AGENTS.md:3: stale generated text: agents region (differs from what stack-intel generates for this "
+        f"repository). Fix: {FIX}"
+    ) in capsys.readouterr().out
     assert cli.main(["doc-sync", *args]) == 0
     assert agents.read_text() == synced
     capsys.readouterr()

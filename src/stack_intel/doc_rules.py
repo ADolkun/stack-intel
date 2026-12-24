@@ -1065,8 +1065,8 @@ def _literal_words(token: str) -> list[str]:
 
 
 def shell_words(text: str) -> list[tuple[int, str]]:
-    """The words of ``text`` split at unescaped whitespace, as ``path_tokens`` splits a command or a fence line, each with
-    where it starts.
+    """The words of ``text`` split at unescaped whitespace, as ``path_tokens`` splits a command or a fence line, each
+    with where it starts.
     """
     words: list[tuple[int, str]] = []
     start = 0
@@ -1580,7 +1580,8 @@ def is_shell_fence(info: str) -> bool:
 
 # A code block's title naming the file it shows: VitePress ```` ```sh [mise-tasks/build] ````, or `title="path"`.
 _FENCE_TITLE_RE = re.compile(r"""\[([^\]\s]+)\]|\btitle=(["'])([^"'\s]+)\2""")
-# A code tab's label is also bracketed (```` ```sh [npm] ````); only a path or a file name with an extension names a file.
+# A code tab's label is also bracketed (```` ```sh [npm] ````); only a path or a file name with an extension names a
+# file.
 _FILE_TITLE_RE = re.compile(r"[^/]*/.*|[^.]+\.\w+")
 _LITERAL_RE = re.compile(r"""`([^`]*)`|"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'""")
 

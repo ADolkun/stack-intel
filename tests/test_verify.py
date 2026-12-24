@@ -1093,7 +1093,10 @@ def test_calls_whose_callee_has_no_name_pass_the_call_sites_check(repo: Path) ->
 
 def test_a_handler_defined_inside_a_block_passes_the_handler_locations_check(repo: Path) -> None:
     main = repo / "backend" / "service_backend" / "main.py"
-    block = 'if Path("dist").is_dir():\n\n    @app.get("/{path:path}")\n    def frontend(path: str) -> None:\n        pass\n'
+    block = (
+        'if Path("dist").is_dir():\n\n    @app.get("/{path:path}")\n    def frontend(path: str) -> None:\n'
+        "        pass\n"
+    )
     main.write_text("from pathlib import Path\n" + MAIN + "\n\n" + block, encoding="utf-8")
     code, text = run_cli(repo, "handler-locations")
     assert code == 0, text

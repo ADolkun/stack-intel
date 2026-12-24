@@ -168,7 +168,8 @@ def _registry(
                     message=(
                         f"{where}: dependency {target_id}: {_form(other)} has sub-dependencies "
                         f"[{', '.join(other_subs)}] and {_form(target)} [{', '.join(listed)}], which FastAPI "
-                        f"identifies by the same id; its entry lists {_form(target)}'s; each route's closure uses the form it declares"
+                        f"identifies by the same id; its entry lists {_form(target)}'s; each route's closure "
+                        "uses the form it declares"
                     ),
                 )
             )

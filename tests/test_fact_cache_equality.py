@@ -904,7 +904,8 @@ BESIDE_CHANGES = {
 
 @pytest.fixture(params=["no-typescript", "typescript"])
 def beside(request: pytest.FixtureRequest) -> Checkout:
-    """The checkout with ``BESIDE``, analyzed without a TypeScript and with the real one, stored as the pinned install's.
+    """The checkout with ``BESIDE``, analyzed without a TypeScript and with the real one, stored as the pinned
+    install's.
 
     The real install is found before ``checkout`` moves ``HOME``, under which it lives.
     """

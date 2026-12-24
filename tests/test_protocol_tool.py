@@ -426,7 +426,10 @@ def crowded() -> dict[str, str]:
         for i in range(30)
     )
     near = "\n\n".join(
-        f"class Near{LONG}{i:02}:\n    def first(self, request: int) -> {LONG}Result:\n        return None\n\n{ok_second}"
+        (
+            f"class Near{LONG}{i:02}:\n    def first(self, request: int) -> {LONG}Result:\n        return None\n\n"
+            f"{ok_second}"
+        )
         for i in range(30)
     )
     header = "from typing import Protocol\n\nfrom .wide import Wide\n\n\n"

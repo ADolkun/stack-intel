@@ -1108,13 +1108,19 @@ def _include_site(tmp_path: Path, main: str) -> tuple[list[tuple[str, str]], lis
         ),
         (_HEAD + "type child = other\napp.include_router(child)\n", [], ["unresolved_include"]),
         (
-            "from fastapi import FastAPI\nfrom .......r import orig as child\napp = FastAPI()\napp.include_router(child)\n",
+            (
+                "from fastapi import FastAPI\nfrom .......r import orig as child\napp = FastAPI()\n"
+                "app.include_router(child)\n"
+            ),
             [],
             ["unresolved_include"],
         ),
         # A later import does not reach an include that already ran.
         (
-            "from fastapi import FastAPI\napp = FastAPI()\napp.include_router(child)\nfrom pkg.r import orig as child\n",
+            (
+                "from fastapi import FastAPI\napp = FastAPI()\napp.include_router(child)\n"
+                "from pkg.r import orig as child\n"
+            ),
             [],
             ["unresolved_include"],
         ),
@@ -1645,7 +1651,9 @@ def test_a_lazy_import_used_at_import_runs_its_module_there(tmp_path: Path) -> N
     """
     files = {
         "pkg/a.py": _LAZY_ROUTER,
-        "pkg/admin.py": "from fastapi import APIRouter\nrouter = APIRouter()\n@router.get('/panel')\ndef panel(): ...\n",
+        "pkg/admin.py": (
+            "from fastapi import APIRouter\nrouter = APIRouter()\n@router.get('/panel')\ndef panel(): ...\n"
+        ),
         "pkg/late.py": "from .a import router\n@router.get('/late')\ndef late(): ...\n",
         "pkg/main.py": "from fastapi import FastAPI\nfrom .a import router\nfrom . import admin, late\n"
         "app = FastAPI()\napp.include_router(admin.router, prefix='/admin')\napp.include_router(router)\n"
@@ -2215,11 +2223,17 @@ def test_a_module_read_only_through_constant_attributes_does_not_hide_its_functi
     ("lookup", "reason"),
     [
         (
-            'import importlib.metadata\nfor ep in importlib.metadata.entry_points(group="pkg.plugins"):\n    ep.load()()\n',
+            (
+                'import importlib.metadata\nfor ep in importlib.metadata.entry_points(group="pkg.plugins"):\n'
+                "    ep.load()()\n"
+            ),
             "importlib.metadata.entry_points() at pkg/main.py:3",
         ),
         (
-            'from importlib.metadata import entry_points\nfor ep in entry_points(group="pkg.plugins"):\n    ep.load()()\n',
+            (
+                'from importlib.metadata import entry_points\nfor ep in entry_points(group="pkg.plugins"):\n'
+                "    ep.load()()\n"
+            ),
             "importlib.metadata.entry_points() at pkg/main.py:3",
         ),
         (
@@ -2720,7 +2734,9 @@ def test_an_unresolved_include_carries_a_fix_only_for_a_router_a_library_builds(
                 app = FastAPI()
                 app.include_router({child})
                 """,
-            "pkg/plugins.py": "ROUTERS = []\n\ndef load_router():\n    return ROUTERS[0]\n\ndef make():\n    return ROUTERS\n",
+            "pkg/plugins.py": (
+                "ROUTERS = []\n\ndef load_router():\n    return ROUTERS[0]\n\ndef make():\n    return ROUTERS\n"
+            ),
         },
     )
     assert [(p.kind, p.fix) for p in model.limitations] == [("unresolved_include", fix)]
@@ -3207,10 +3223,16 @@ def test_a_del_of_a_local_name_leaves_the_module_name_alone(tmp_path: Path) -> N
     model = build(
         tmp_path,
         {
-            "pkg/deps.py": "from fastapi import APIRouter\nrouter = APIRouter(prefix='/d')\n@router.get('/x')\ndef x(): ...\n"
-            "def cleanup(items):\n    for router in items:\n        del router\n"
-            "class Holder:\n    router = 1\n    del router\n",
-            "pkg/main.py": "from fastapi import FastAPI\nfrom pkg.deps import router\napp = FastAPI()\napp.include_router(router)\n",
+            "pkg/deps.py": (
+                "from fastapi import APIRouter\nrouter = APIRouter(prefix='/d')\n"
+                "@router.get('/x')\ndef x(): ...\n"
+                "def cleanup(items):\n    for router in items:\n        del router\n"
+                "class Holder:\n    router = 1\n    del router\n"
+            ),
+            "pkg/main.py": (
+                "from fastapi import FastAPI\nfrom pkg.deps import router\napp = FastAPI()\n"
+                "app.include_router(router)\n"
+            ),
         },
     )
     assert [(r.method, r.path) for r in model.routes] == [("GET", "/d/x")]
@@ -3244,9 +3266,12 @@ def test_a_del_at_module_level_or_under_global_may_remove_the_name(tmp_path: Pat
     model = build(
         tmp_path,
         {
-            "pkg/deps.py": "from fastapi import APIRouter\nrouter = APIRouter(prefix='/d')\n@router.get('/x')\ndef x(): ...\n"
-            + deleter,
-            "pkg/main.py": "from fastapi import FastAPI\nfrom pkg.deps import router\napp = FastAPI()\napp.include_router(router)\n",
+            "pkg/deps.py": "from fastapi import APIRouter\nrouter = APIRouter(prefix='/d')\n"
+            "@router.get('/x')\ndef x(): ...\n" + deleter,
+            "pkg/main.py": (
+                "from fastapi import FastAPI\nfrom pkg.deps import router\napp = FastAPI()\n"
+                "app.include_router(router)\n"
+            ),
         },
     )
     assert ("unresolved_include", "pkg/main.py", 4) in limits(model)

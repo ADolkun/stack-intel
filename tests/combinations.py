@@ -251,7 +251,10 @@ PIECES = (
     ),
     Piece(
         "auth-storage",
-        '@D stored = localStorage.getItem("token");\nif (stored) @O.headers = { ...@O.headers, Authorization: stored };',
+        (
+            '@D stored = localStorage.getItem("token");\n'
+            "if (stored) @O.headers = { ...@O.headers, Authorization: stored };"
+        ),
         object=True,
         phase=4,
     ),
@@ -269,7 +272,10 @@ PIECES = (
     ),
     Piece(
         "test-const",
-        'const mutating = @O.method && @O.method !== "GET";\nif (mutating) @O.headers = { ...@O.headers, "x-csrf": "1" };',
+        (
+            'const mutating = @O.method && @O.method !== "GET";\n'
+            'if (mutating) @O.headers = { ...@O.headers, "x-csrf": "1" };'
+        ),
         object=True,
         phase=4,
     ),

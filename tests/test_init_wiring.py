@@ -120,9 +120,9 @@ def test_without_the_files_both_are_created_and_the_server_is_to_be_approved(
     assert ".mcp.json new, with the stack-intel MCP server" in flat(out)
     assert ".claude/settings.json new, with 4 agent hooks" in flat(out)
     assert (
-        "In Claude Code, approve the stack-intel MCP server when it asks. Until then, claude mcp list shows it as pending."
-        in flat(out)
-    )
+        "In Claude Code, approve the stack-intel MCP server when it asks. Until then, claude mcp list shows "
+        "it as pending."
+    ) in flat(out)
     assert COPILOT_STEP.format(
         uses="runs the agent hooks (release 1.0.115 or later) and starts the stack-intel MCP server"
     ) in flat(out)
@@ -176,7 +176,10 @@ def test_the_copilot_and_vscode_files_get_the_server_only_when_they_exist(
     assert data(repo, ".vscode/mcp.json") == {"servers": {"stack-intel": wiring_json.vscode_entry(L)}}
 
 
-MOVE_STEP = "Copilot CLI ignores .github/mcp.json because .mcp.json is beside it. Move its servers into .mcp.json and delete it."
+MOVE_STEP = (
+    "Copilot CLI ignores .github/mcp.json because .mcp.json is beside it. Move its servers into .mcp.json and "
+    "delete it."
+)
 IGNORED = (
     "Copilot CLI ignores .github/mcp.json, since the repository root has a .mcp.json, which Claude Code and "
     "Copilot CLI both read; init left it as it is."
@@ -589,13 +592,13 @@ def test_an_entry_beside_servers_that_is_not_inits_is_left_and_the_piece_skipped
     out = capsys.readouterr().out
     assert read(repo, ".github/mcp.json") == text
     assert (
-        "Not set up agent hooks, git hooks this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
-        in flat(out)
-    )
+        "Not set up agent hooks, git hooks this repository already runs stack-intel its own way, so init sets "
+        "up nothing that starts it:"
+    ) in flat(out)
     assert (
-        "Left as it is MCP server this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
-        in flat(out)
-    )
+        "Left as it is MCP server this repository already runs stack-intel its own way, so init sets up "
+        "nothing that starts it:"
+    ) in flat(out)
     assert ".github/mcp.json: the MCP server 'stack-intel' runs stack-intel without init's launcher" in flat(out)
 
 
@@ -684,7 +687,7 @@ def test_an_unknown_piece_names_every_piece(
     assert "unknown piece 'bogus' (pieces: agents, mcp, hooks, git-hooks, ci)" in capsys.readouterr().err
 
 
-# What is kept (D11)
+# D11: what init keeps
 
 
 def test_the_documented_git_alias_entry_and_its_pin_keep_every_launched_piece_off(
@@ -697,13 +700,13 @@ def test_the_documented_git_alias_entry_and_its_pin_keep_every_launched_piece_of
     assert read(repo, ".mcp.json") == mcp
     assert not (repo / SETTINGS).exists()
     assert (
-        "Not set up agent hooks, git hooks this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
-        in flat(out)
-    )
+        "Not set up agent hooks, git hooks this repository already runs stack-intel its own way, so init sets "
+        "up nothing that starts it:"
+    ) in flat(out)
     assert (
-        "Left as it is MCP server this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
-        in flat(out)
-    )
+        "Left as it is MCP server this repository already runs stack-intel its own way, so init sets up "
+        "nothing that starts it:"
+    ) in flat(out)
 
 
 def test_an_ignored_foreign_server_is_one_persons_and_kept_beside_inits_lines(
@@ -744,13 +747,13 @@ def test_a_server_git_sees_that_runs_stack_intel_its_own_way_keeps_every_launche
     assert L.text not in agents.launcher
     assert ".mcp.json: the MCP server 'docs' runs stack-intel without init's launcher" in flat(out)
     assert (
-        "Not set up agent hooks, git hooks this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
-        in flat(out)
-    )
+        "Not set up agent hooks, git hooks this repository already runs stack-intel its own way, so init sets "
+        "up nothing that starts it:"
+    ) in flat(out)
     assert (
-        "Left as it is MCP server this repository already runs stack-intel its own way, so init sets up nothing that starts it:"
-        in flat(out)
-    )
+        "Left as it is MCP server this repository already runs stack-intel its own way, so init sets up "
+        "nothing that starts it:"
+    ) in flat(out)
 
 
 def test_tracked_venv_hooks_keep_every_launched_piece_off(
@@ -807,9 +810,9 @@ def test_a_hook_in_settings_local_counts_as_there(
     assert isinstance(written, dict)
     assert set(written["hooks"]) == {"SessionStart", "SubagentStart", "PostToolUse"}
     assert (
-        f"The Stop hook is in {LOCAL}, which is yours only, so init did not add it to {SETTINGS} and teammates do not get it."
-        in flat(out)
-    )
+        f"The Stop hook is in {LOCAL}, which is yours only, so init did not add it to {SETTINGS} and "
+        "teammates do not get it."
+    ) in flat(out)
 
 
 def test_hooks_only_in_settings_local_are_not_listed_as_set_up(
@@ -929,9 +932,9 @@ def test_a_hand_edited_entry_has_its_launcher_moved_and_keeps_its_shape(
     out = set_up_twice(repo, capsys)
     assert read(repo, ".mcp.json") == text.replace(L.offline, NEW.offline)
     assert (
-        ".mcp.json: server 'stack-intel' was edited, so init updated its stack-intel command and kept the rest as it is."
-        in flat(out)
-    )
+        ".mcp.json: server 'stack-intel' was edited, so init updated its stack-intel command and kept the "
+        "rest as it is."
+    ) in flat(out)
 
 
 @pytest.mark.parametrize(
@@ -1404,7 +1407,8 @@ for line in sys.stdin:
     result = {}
     if method == "initialize":
         info = {"name": "stand-in", "version": "1.0.1"}
-        result = {"protocolVersion": message["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": info}
+        result = {"protocolVersion": message["params"]["protocolVersion"], "capabilities": {"tools": {}}, \
+"serverInfo": info}
     elif method == "tools/list":
         result = {"tools": []}
     print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)

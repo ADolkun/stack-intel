@@ -333,7 +333,10 @@ def omitted_note(
     needed = total if limit_for_all is None else limit_for_all
     narrow = f", or narrow with {narrow_with}" if narrow_with else ""
     left = total - shown
-    return f"{indent}… {left} more {noun if left != 1 else _singular(noun)}; pass limit={needed} (or null) to see all{narrow}"
+    return (
+        f"{indent}… {left} more {noun if left != 1 else _singular(noun)}; pass limit={needed} (or null) to see "
+        f"all{narrow}"
+    )
 
 
 def _singular(noun: str) -> str:
@@ -1026,7 +1029,10 @@ def _used_by(m: Mapping[str, Any], consumers: queries.Consumers) -> tuple[str | 
     unproven = answer.residual_count("not_proven") + answer.residual_count("not_checked")
     rest = ""
     if unproven:
-        rest = f'; {_plural(unproven, "more site")} not proven (symbol_refs "{held.function}" at="{held.file}:{held.line}")'
+        rest = (
+            f'; {_plural(unproven, "more site")} not proven (symbol_refs "{held.function}" '
+            f'at="{held.file}:{held.line}")'
+        )
     texts = []
     for count in range(min(len(callers), _CONSUMER_CALLERS), -1, -1):
         named = ", ".join(f"{c.name}() {c.file}:{c.lines[0]}" for c in callers[:count])
@@ -1541,7 +1547,10 @@ def _nav_left_out(sites: Sequence[Any], shown: int) -> str | None:
     if shown >= len(grouped):
         return None
     rest = grouped[shown:]
-    return f"    … {_plural(len(rest), 'more file')}, {_plural(sum(len(lines) for _, lines in rest), 'site')} (limit=null lists all)"
+    return (
+        f"    … {_plural(len(rest), 'more file')}, {_plural(sum(len(lines) for _, lines in rest), 'site')} "
+        "(limit=null lists all)"
+    )
 
 
 def _nav_residual_lines(answer: Any, files: int | None, capped: bool) -> list[str]:
@@ -1912,7 +1921,10 @@ def _toolchain_text(t: Mapping[str, Any]) -> str:
         # Each mode serves different tools and recovers on its own, so each
         # outstanding failure is listed with what it breaks.
         parts = [
-            f"the last TypeScript helper run in {mode} mode failed: {_problem_detail(failure)} {_HELPER_MODE_IMPACT[mode]}"
+            (
+                f"the last TypeScript helper run in {mode} mode failed: {_problem_detail(failure)} "
+                f"{_HELPER_MODE_IMPACT[mode]}"
+            )
             for mode, failure in t["helper_failures"].items()
         ]
         return f"Frontend toolchain: {found}, but " + " Also, ".join(parts)

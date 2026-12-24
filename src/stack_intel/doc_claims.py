@@ -264,7 +264,10 @@ HISTORY_HEADING_WORDS = (
     *("todo", "non-goal", "non-goals", "timeline", "incident", "postmortem", "post-mortem"),
 )
 _HISTORY_HEADING_RE = re.compile(
-    rf"(?<![\w-])(?:{'|'.join(map(re.escape, HISTORY_HEADING_WORDS))})s?(?![\w-])|\bwhat changed\b|\bv\d+\b|\bversion \d+\b",
+    (
+        rf"(?<![\w-])(?:{'|'.join(map(re.escape, HISTORY_HEADING_WORDS))})s?(?![\w-])|\bwhat "
+        r"changed\b|\bv\d+\b|\bversion \d+\b"
+    ),
     re.IGNORECASE,
 )
 

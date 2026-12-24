@@ -1034,7 +1034,10 @@ def test_a_stop_that_gives_up_before_replying_records_nothing(repo: Path, tmp_pa
     hung = tmp_path / "hung"
     # The analysis's `git grep` hangs; everything else is git.
     fake.write_text(
-        f'#!/bin/sh\ncase " $* " in *" grep "*) echo $$ >> "{hung}"; exec sleep 30;; esac\nexec "{shutil.which("git")}" "$@"\n',
+        (
+            f'#!/bin/sh\ncase " $* " in *" grep "*) echo $$ >> "{hung}"; exec sleep 30;; esac\n'
+            f'exec "{shutil.which("git")}" "$@"\n'
+        ),
         encoding="utf-8",
     )
     fake.chmod(0o755)
@@ -1074,7 +1077,10 @@ def test_route_context_is_off_without_the_flag(repo: Path, monkeypatch: pytest.M
     assert hooks.respond("route-context", payload) is None
 
 
-FRONTEND_WITH_CLIENT = '\n[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n\n[[frontend.clients]]\nkind = "global"\nname = "fetch"\n'
+FRONTEND_WITH_CLIENT = (
+    '\n[frontend]\nroot = "web"\ntsconfig = "web/tsconfig.json"\n\n[[frontend.clients]]\nkind = "global"\n'
+    'name = "fetch"\n'
+)
 
 
 def test_route_context_is_off_without_a_client(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1492,7 +1498,8 @@ def test_a_post_edit_of_a_code_file_loads_neither_the_symbol_index_nor_the_backe
         "import json, sys\n"
         "from stack_intel import cli, hooks\n"
         f"print(json.dumps(hooks.respond('post-edit', {payload!r})))\n"
-        "print(json.dumps(sorted(m for m in sys.modules if m.startswith('stack_intel.') or m == 'importlib.metadata')))\n"
+        "print(json.dumps(sorted(m for m in sys.modules if m.startswith('stack_intel.') or m == "
+        "'importlib.metadata')))\n"
     )
     done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
     reply, loaded = (json.loads(line) for line in done.stdout.splitlines())

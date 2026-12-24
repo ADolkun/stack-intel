@@ -789,8 +789,12 @@ def test_every_field_of_the_sources_is_filled_from_the_report(
     no_backend = make_repo(
         tmp_path / "bare",
         {
-            CONFIG_REL: '[docs]\nscope = ["docs/**/*.md"]\n[frontend]\nroot = "frontend"\ntsconfig = "frontend/tsconfig.json"\n'
-            'lockfile = "frontend/package-lock.json"\n[frontend.pages]\nkind = "react-router"\nmodules = ["frontend/src/App.tsx"]\n',
+            CONFIG_REL: (
+                '[docs]\nscope = ["docs/**/*.md"]\n[frontend]\nroot = "frontend"\n'
+                'tsconfig = "frontend/tsconfig.json"\n'
+                'lockfile = "frontend/package-lock.json"\n[frontend.pages]\nkind = "react-router"\n'
+                'modules = ["frontend/src/App.tsx"]\n'
+            ),
             "docs/api.md": PAGES_DOC,
             "frontend/src/App.tsx": ROUTER_APP,
         },
