@@ -1716,7 +1716,7 @@ class _World:
         rec, protocol = table.by_id(class_id), table.by_id(protocol_id)
         if rec is None or protocol is None:
             return _undecided(f"{class_id} or {protocol_id} is not a class of the repository")
-        if (rec.key, protocol.key) in self.matcher._checking:
+        if (rec.key, protocol.key) in self.matcher._checking:  # noqa: SLF001 -- the matcher's own open pairs
             return _undecided(f"whether {rec.name} implements {protocol.name} depends on itself")
         found = self.matcher.raw_verdict(rec, protocol)
         if found.match in ("explicit", "extending"):

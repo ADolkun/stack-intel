@@ -40,7 +40,7 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 # recorder, so the code watch can tell which files may have changed between
 # their load and its digest.
 LOADED_AT_NS = time.time_ns()
-_OWN_CODE = sys._getframe(0).f_code
+_OWN_CODE = sys._getframe(0).f_code  # noqa: SLF001 -- the stdlib's only way to the running code
 
 IMPORTED: dict[Path, str] = {}
 # Recorded for a module whose running code differs from its file on disk.

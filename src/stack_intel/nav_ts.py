@@ -255,9 +255,9 @@ def _may_spell(data: bytes, needle: bytes) -> bool:
 
 
 def words(found: _File, leaf: str) -> list[Position]:
-    if found._words is None:
-        found._words = _positions(found.lines, leaf)
-    return found._words
+    if found._words is None:  # noqa: SLF001 -- _File's cache, filled here
+        found._words = _positions(found.lines, leaf)  # noqa: SLF001 -- _File's cache, filled here
+    return found._words  # noqa: SLF001 -- _File's cache, filled here
 
 
 def _read(root: Path, rel: str, needle: bytes | None = None) -> _File | None:
@@ -303,11 +303,11 @@ def scan(root: Path, files: Collection[str], leaf: str, expired: Callable[[], bo
             unread.append(rel)
             continue
         try:
-            entry._words = _positions(entry.lines, leaf, expired)
+            entry._words = _positions(entry.lines, leaf, expired)  # noqa: SLF001 -- _File's cache, filled here
         except _Expired:
             found.stopped_after = number
             break
-        if entry._words:
+        if entry._words:  # noqa: SLF001 -- _File's cache, filled here
             found.files[rel] = entry
     found.unread = tuple(unread)
     return found

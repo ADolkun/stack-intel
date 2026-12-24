@@ -123,7 +123,7 @@ ignore = [
     "A002", "D301", "D400", "D403", "EXE001", "FBT001", "FBT002", "FBT003", "N802", "N806", "PERF401", "PLC0206",
     "PLC0415", "PLR1714", "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108", "PTH109",
     "PTH113", "PTH114", "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123", "PTH208", "PTH211",
-    "PYI034", "RET504", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000",
+    "PYI034", "RET504", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLOT000",
 ]
 # The rules that only the strict run checks (.standards/new_lines.py): without this, RUF100 calls a `noqa` for one of
 # them unused.
@@ -132,7 +132,7 @@ external = [
     "A002", "D301", "D400", "D403", "EXE001", "FBT001", "FBT002", "FBT003", "N802", "N806", "PERF401", "PLC0206",
     "PLC0415", "PLR1714", "PT011", "PT018", "PTH100", "PTH101", "PTH103", "PTH104", "PTH105", "PTH108", "PTH109",
     "PTH113", "PTH114", "PTH115", "PTH116", "PTH117", "PTH118", "PTH120", "PTH121", "PTH123", "PTH208", "PTH211",
-    "PYI034", "RET504", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000",
+    "PYI034", "RET504", "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLOT000",
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -175,6 +175,10 @@ external = [
 "src/stack_intel/symbol_resolve.py" = ["T201"]
 "src/stack_intel/terminal.py" = ["T201"]
 "src/stack_intel/tool_commands.py" = ["T201"]
+# Its classes work on each other's private state: one module's design.
+"src/stack_intel/router_graph.py" = ["SLF001"]
+# A resolver reads another resolver, an instance of its own class.
+"src/stack_intel/doc_resolvers.py" = ["SLF001"]
 
 # The convention the shared rules use.
 [tool.ruff.lint.pydocstyle]

@@ -591,7 +591,7 @@ class DocIndex:
             elif cache is self._words:
                 self._report_words[rel] = (value, found)
 
-        if sys._is_gil_enabled():
+        if sys._is_gil_enabled():  # noqa: SLF001 -- the stdlib names it so
             for job in jobs:
                 load(job)
         else:

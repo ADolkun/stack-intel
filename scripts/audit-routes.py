@@ -260,7 +260,7 @@ def report(results: Sequence[RepoResult], sides: Sequence[Any], seconds: float) 
 def run_side(side: _Side, clone: Path, clients: list[dict[str, Any]] | None) -> dict[str, Any]:
     # -I keeps the clone (the working directory) off sys.path.
     argv = [side.python, "-I", "-c", DRIVER, clone, json.dumps(clients)]
-    return json.loads(verdicts._run(argv, cwd=clone))
+    return json.loads(verdicts._run(argv, cwd=clone))  # noqa: SLF001 -- the audit script this one extends
 
 
 def audit_repo(entry: object, sides: Sequence[_Side], work: Path) -> RepoResult:
@@ -325,7 +325,7 @@ def _audit(argv: Sequence[str] | None) -> int:
             results = list(pool.map(audit, entries))
     finally:
         for side in made.values():
-            if not verdicts._run_ok(
+            if not verdicts._run_ok(  # noqa: SLF001 -- the audit script this one extends
                 ["git", "-C", verdicts.SCRIPT_REPO, "worktree", "remove", "--force", side.checkout]
             ):
                 print(f"audit-routes: could not remove the worktree {side.checkout}", file=sys.stderr)

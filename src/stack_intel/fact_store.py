@@ -743,7 +743,7 @@ def shared(repo_root: Path | None = None) -> FactStore:
                 atexit.register(close_shared)
             store = _shared[(path, inside)] = FactStore(path)
             if inside:
-                store._turn_off(
+                store._turn_off(  # noqa: SLF001 -- the module that owns FactStore
                     f"the cache directory {path.parent} is inside the repository; "
                     f"set {ts_bridge.CACHE_ENV} to a directory outside it"
                 )

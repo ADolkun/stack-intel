@@ -994,10 +994,10 @@ class _Reads:
             record = self._add_file
         elif event in ("os.listdir", "os.scandir"):
             path = args[0] if args else None
-            if isinstance(path, int) or sys._getframe(1).f_globals.get("__name__") in self._FINDERS:
+            if isinstance(path, int) or sys._getframe(1).f_globals.get("__name__") in self._FINDERS:  # noqa: SLF001 -- the stdlib's way to the caller
                 return
             path = "." if path is None else path
-            record = functools.partial(self._add_dir, discovery=self._by_discovery(sys._getframe(1)))
+            record = functools.partial(self._add_dir, discovery=self._by_discovery(sys._getframe(1)))  # noqa: SLF001 -- the stdlib's way to the caller
         else:
             return
         self._local.busy = True
