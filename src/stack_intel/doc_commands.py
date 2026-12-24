@@ -2543,12 +2543,13 @@ def _in_environment(mention: CommandMention, env: Mapping[str, str | None], list
         set_here := sorted(name for name in env if name.lower().startswith("npm_config_"))
     ):
         return replace(mention, verdict="unproven", reason=f"the command sets {set_here[0]}")
-    elif mention.runner in ("just", "task") and (
-        set_here := sorted(name for name in env if name.startswith(f"{mention.runner.upper()}_"))
-    ):
-        return replace(mention, verdict="unchecked", reason=f"the command sets {set_here[0]}")
-    elif (mention.runner == "cargo" and (set_here := sorted(n for n in env if n.startswith(_CARGO_ENVIRONMENT)))) or (
-        mention.runner == "go" and (set_here := sorted(env.keys() & _GO_ENVIRONMENT))
+    elif (
+        (
+            mention.runner in ("just", "task")
+            and (set_here := sorted(name for name in env if name.startswith(f"{mention.runner.upper()}_")))
+        )
+        or (mention.runner == "cargo" and (set_here := sorted(n for n in env if n.startswith(_CARGO_ENVIRONMENT))))
+        or (mention.runner == "go" and (set_here := sorted(env.keys() & _GO_ENVIRONMENT)))
     ):
         return replace(mention, verdict="unchecked", reason=f"the command sets {set_here[0]}")
     if listing and mention.verdict == "check":

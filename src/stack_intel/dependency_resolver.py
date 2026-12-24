@@ -1571,7 +1571,7 @@ class DependencyResolver:
         for stmt in self._block_statements(body):
             if isinstance(stmt, _FUNCTION_NODES | ast.ClassDef) and stmt.name == name:
                 found.append(Def(module, self._qualname(index, stmt), stmt))
-            elif isinstance(stmt, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in stmt.targets):
+            elif isinstance(stmt, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in stmt.targets):  # noqa: SIM114 -- each branch narrows its own
                 found.append(Value(Located(module, stmt.value)))
             elif (
                 isinstance(stmt, ast.AnnAssign)

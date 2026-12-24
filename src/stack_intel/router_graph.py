@@ -3806,9 +3806,7 @@ def _own_names(tree: ast.Module, outside: Callable[[str], bool], name: str, is_p
             other.add(node.name)
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
             other.update(node.names)
-        elif isinstance(node, ast.ExceptHandler) and node.name:
-            other.add(node.name)
-        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
             other.add(node.name)
         elif isinstance(node, ast.MatchMapping) and node.rest:
             other.add(node.rest)

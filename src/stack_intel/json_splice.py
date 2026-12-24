@@ -169,7 +169,7 @@ def _with(data: object, path: Path, value: object) -> object:
     for key in path[:-1]:
         parent = _child(parent, key)
     key = path[-1]
-    if isinstance(parent, dict) and isinstance(key, str):
+    if isinstance(parent, dict) and isinstance(key, str):  # noqa: SIM114 -- each branch narrows its own
         parent[key] = value
     elif isinstance(parent, list) and isinstance(key, int):
         parent[key] = value

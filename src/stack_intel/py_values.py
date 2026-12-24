@@ -448,7 +448,7 @@ class ValueEvaluator:
         for stmt in node.body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and stmt.name == attr:
                 found = Def(cls.module, f"{cls.qualname}.{attr}", stmt)
-            elif isinstance(stmt, ast.Assign) and any(isinstance(t, ast.Name) and t.id == attr for t in stmt.targets):
+            elif isinstance(stmt, ast.Assign) and any(isinstance(t, ast.Name) and t.id == attr for t in stmt.targets):  # noqa: SIM114 -- each branch narrows its own
                 found = Value(Located(cls.module, stmt.value, None))
             elif (
                 isinstance(stmt, ast.AnnAssign)

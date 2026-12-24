@@ -308,9 +308,7 @@ def _binds(node: ast.AST, name: str) -> bool:
         return isinstance(node.name, ast.Name) and node.name.id == name
     if isinstance(node, ast.Assign):
         targets = node.targets
-    elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
-        targets = [node.target]
-    elif isinstance(node, (ast.For, ast.AsyncFor)):
+    elif isinstance(node, (ast.AnnAssign, ast.NamedExpr, ast.For, ast.AsyncFor)):
         targets = [node.target]
     else:
         return False

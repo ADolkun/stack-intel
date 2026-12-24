@@ -391,9 +391,7 @@ def _calls_in(roots: list[ast.AST], ctx: ExprCtx) -> Iterator[tuple[ast.Call | a
     while stack:
         node, node_ctx, expanded = stack.pop()
         if expanded:
-            if isinstance(node, ast.Call):
-                yield node, node_ctx
-            elif (
+            if isinstance(node, ast.Call) or (
                 isinstance(node, ast.Attribute)
                 and node.attr in METHOD_REFERENCES
                 and isinstance(node.ctx, ast.Load)

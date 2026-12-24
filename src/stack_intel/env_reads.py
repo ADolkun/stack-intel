@@ -397,9 +397,7 @@ class _PythonReads:
     def environ(self, node: ast.AST) -> None:
         parent = self.parents.get(id(node))
         if isinstance(parent, ast.Subscript) and parent.value is node:
-            if isinstance(parent.ctx, ast.Load):
-                self.name(parent, parent.slice)
-            elif isinstance(self.parents.get(id(parent)), ast.AugAssign):
+            if isinstance(parent.ctx, ast.Load) or isinstance(self.parents.get(id(parent)), ast.AugAssign):
                 self.name(parent, parent.slice)
         elif isinstance(parent, ast.Attribute) and parent.value is node:
             call = self.parents.get(id(parent))
@@ -407,9 +405,9 @@ class _PythonReads:
                 self.whole(node)
             elif parent.attr in ("get", "pop", "setdefault"):
                 self.name(call, call.args[0] if call.args else None)
-            elif parent.attr in ("update", "clear"):
-                return
-            elif parent.attr == "copy" and not call.args and self.handed_on(call):
+            elif parent.attr in ("update", "clear") or (
+                parent.attr == "copy" and not call.args and self.handed_on(call)
+            ):
                 return
             else:
                 self.whole(node)
@@ -422,12 +420,10 @@ class _PythonReads:
             self.name(parent, parent.left)
         elif self.child_env(node) or self.patch_dict(parent, node):
             return
-        elif isinstance(parent, ast.Dict) and any(
-            k is None and v is node for k, v in zip(parent.keys, parent.values, strict=True)
-        ):
-            if not self.handed_on(parent):
-                self.whole(node)
         elif (
+            isinstance(parent, ast.Dict)
+            and any(k is None and v is node for k, v in zip(parent.keys, parent.values, strict=True))
+        ) or (
             isinstance(parent, ast.Call)
             and isinstance(parent.func, ast.Name)
             and parent.func.id == "dict"

@@ -121,14 +121,14 @@ ignore = [
     "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917",
     # Not met by the old code yet; the strict run (.standards/new_lines.py) checks them on new lines.
     "A002", "FBT001", "FBT002", "FBT003", "N806", "PERF401", "PLC0206", "PLC0415", "PLR1714", "PT011", "PYI034",
-    "RET504", "SIM105", "SIM108", "SIM114", "SIM117", "SLOT000",
+    "RET504", "SIM105", "SIM108", "SIM117", "SLOT000",
 ]
 # The rules that only the strict run checks (.standards/new_lines.py): without this, RUF100 calls a `noqa` for one of
 # them unused.
 external = [
     "C90", "PLR09",
     "A002", "FBT001", "FBT002", "FBT003", "N806", "PERF401", "PLC0206", "PLC0415", "PLR1714", "PT011", "PYI034",
-    "RET504", "SIM105", "SIM108", "SIM114", "SIM117", "SLOT000",
+    "RET504", "SIM105", "SIM108", "SIM117", "SLOT000",
 ]
 
 [tool.ruff.lint.per-file-ignores]
