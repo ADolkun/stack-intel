@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Which classes implement a Protocol, as ty decides it, and which Protocols a class implements.
 
 Python language servers resolve a call on a variable typed as a ``typing.Protocol`` to the

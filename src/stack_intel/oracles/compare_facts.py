@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Compare TypeScript facts from the tools against the AST oracles, exactly.
 
     python compare_facts.py jsx ORACLE.json TOOL.json

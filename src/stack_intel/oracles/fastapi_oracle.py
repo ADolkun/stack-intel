@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """FastAPI runtime oracle: import an app and dump what FastAPI actually built.
 
 Run modes:
