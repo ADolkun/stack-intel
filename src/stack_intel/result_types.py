@@ -622,7 +622,8 @@ class RoutesWrapperJson(TypedDict):
 
     file: str
     export: str
-    member: NotRequired[str | None]
+    member: str | None
+    kind: str
     url_arg: int
     init_arg: int
     default_method: str

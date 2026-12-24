@@ -235,29 +235,29 @@ class _Registrations:
         registrations = self
 
         def add_api_route(
-            router: APIRouter,
+            router: Any,
             path: str,
             endpoint: Callable[..., object],
-            *args: Any,  # noqa: ANN401 -- passed through to FastAPI unchanged
-            **kwargs: Any,  # noqa: ANN401 -- passed through to FastAPI unchanged
+            *args: Any,
+            **kwargs: Any,
         ) -> None:
             registrations.record(endpoint, kwargs.get("dependencies"), path, kwargs.get("methods"))
             return original_add(router, path, endpoint, *args, **kwargs)
 
         def add_api_websocket_route(
-            router: APIRouter,
+            router: Any,
             path: str,
             endpoint: Callable[..., object],
-            *args: Any,  # noqa: ANN401 -- passed through to FastAPI unchanged
-            **kwargs: Any,  # noqa: ANN401 -- passed through to FastAPI unchanged
+            *args: Any,
+            **kwargs: Any,
         ) -> None:
             registrations.record(endpoint, kwargs.get("dependencies"), path, None)
             return original_ws(router, path, endpoint, *args, **kwargs)
 
         def include_router(
-            router: APIRouter,
-            *args: Any,  # noqa: ANN401 -- passed through to FastAPI unchanged
-            **kwargs: Any,  # noqa: ANN401 -- passed through to FastAPI unchanged
+            router: Any,
+            *args: Any,
+            **kwargs: Any,
         ) -> None:
             registrations.depth += 1
             try:
@@ -688,9 +688,9 @@ class _IncludeSites:
         sites = self
 
         def include_router(
-            router: APIRouter,
-            *args: Any,  # noqa: ANN401 -- passed through to FastAPI unchanged
-            **kwargs: Any,  # noqa: ANN401 -- passed through to FastAPI unchanged
+            router: Any,
+            *args: Any,
+            **kwargs: Any,
         ) -> None:
             sites.record(sys._getframe(1), cast("APIRouter", args[0] if args else kwargs.get("router")))  # noqa: SLF001 -- the one way to the caller's frame
             return original(router, *args, **kwargs)

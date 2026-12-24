@@ -6,6 +6,11 @@ paths = ["src/stack_intel/oracles/fastapi_oracle.py"]
 reason = "The oracle replaces FastAPI's methods on purpose, to record an app's routes."
 
 [[off]]
+rules = ["ANN401"]
+paths = ["src/stack_intel/oracles/fastapi_oracle.py"]
+reason = "The oracle's stand-ins pass FastAPI's arguments through unchanged, and an app may read their hints."
+
+[[off]]
 rules = ["S101"]
 paths = ["src/**"]
 reason = "An assert in the package states what the type checker cannot see."

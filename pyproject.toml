@@ -140,6 +140,8 @@ external = [
 [tool.ruff.lint.per-file-ignores]
 # An assert in the package states what the type checker cannot see.
 "src/**" = ["S101"]
+# The oracle's stand-ins pass FastAPI's arguments through unchanged, and an app may read their hints at run time.
+"src/stack_intel/oracles/fastapi_oracle.py" = ["ANN401", "S101"]
 # pytest asserts, fixture secrets and paths, stand-ins that keep names, calls to private helpers.
 "**/tests/**" = ["ANN401", "ARG", "D", "FBT", "INP001", "PLC0415", "S101", "S105", "S108", "S311", "S607", "SLF001"]
 # Command-line tools print and run outside the package.

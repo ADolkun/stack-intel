@@ -11,7 +11,7 @@ import subprocess
 import time
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import cast
 
 import pytest
 from fixture_repo import hermetic_git
@@ -520,9 +520,10 @@ def test_a_makefile_that_is_not_utf8_is_not_generated_and_nothing_crashes(tmp_pa
 UNRELATED = {"tests/broken_fixture.py": "def (:\n"}
 
 
-def bodies(root: Path, *docs: str) -> dict[str, Any]:
+def bodies(root: Path, *docs: str) -> dict[tuple[str, str, tuple[str, ...], int], str]:
     runtime = AnalysisRuntime(root, ConfigFile.locate(root), [])
-    return dict(runtime.get_doc_report(list(docs) or None).report.region_bodies)
+    found = runtime.get_doc_report(list(docs) or None).report.region_bodies
+    return cast("dict[tuple[str, str, tuple[str, ...], int], str]", dict(found))
 
 
 @pytest.mark.parametrize("kind", REGIONS)

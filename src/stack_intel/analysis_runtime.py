@@ -80,6 +80,7 @@ if TYPE_CHECKING:
     from stack_intel.app_routes import CapturedApp
     from stack_intel.backend_model import BackendModel
     from stack_intel.doc_refs import DocIndex
+    from stack_intel.doc_report import DocReport
     from stack_intel.doc_rules import DocRefsConfig
     from stack_intel.jsx_usage import JsxUsage
     from stack_intel.protocol_match import ClassRec
@@ -704,7 +705,7 @@ class DocReportResult:
     answer needs frontend definition locations adds them to its own analysis.
     """
 
-    report: Any  # doc_refs.DocReport
+    report: DocReport
     frontend_problems: list[problems.Problem]
 
 
@@ -1513,8 +1514,7 @@ class AnalysisRuntime:
             self._symbols_layout = layout
         return self._symbols
 
-    # `summary` counts file statuses into a `Counter[str]`, which the exact type refuses.
-    def facts_cache(self) -> Any:  # noqa: ANN401 -- see above
+    def facts_cache(self) -> FactsCache:
         """The per-file TypeScript facts cache every frontend analysis here shares."""
         with self._lock:
             return self._facts_cache()
@@ -2607,9 +2607,8 @@ class AnalysisRuntime:
         return self._pages
 
     def get_agent_report(self) -> AgentReport:
-        """The agent-file report for the current
-        checkout. The conventional locations are checked with or without an
-        ``[agents]`` table.
+        """The agent-file report for the current checkout. The conventional locations are checked with or
+        without an ``[agents]`` table.
         """
         with self._lock:
             from stack_intel import agent_files

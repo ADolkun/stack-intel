@@ -1304,7 +1304,7 @@ class _Builder:
         if kind in ("router", "router_rebound"):
             return [self._ctor_res(module, cast("ast.Call", ref[1]), frame)]
         if kind == "import":
-            # The source is None for a relative import above the package.
+            # A guard only: `RouterRef` types the source `str`, and nothing builds it as None.
             _, source, dotted = cast("tuple[str, str | None, str]", ref)
             if source is None:
                 return [("unresolved", "relative import above the package")]

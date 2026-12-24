@@ -1853,7 +1853,7 @@ def test_without_capture_the_route_mentions_are_not_checked(repo: Path) -> None:
     assert all("there is no route capture" in (detail or "") for _, detail in verdicts.values())
 
 
-def capture_limitation(repo: Path) -> dict[str, Any]:
+def capture_limitation(repo: Path) -> Mapping[str, Any]:
     report = AnalysisRuntime(repo, ConfigFile.locate(repo), []).get_doc_report().report
     [limitation] = [lim for lim in report.route_limitations if lim["kind"] == "routes_capture_stale"]
     return limitation

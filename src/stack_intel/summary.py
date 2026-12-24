@@ -163,8 +163,8 @@ def frontend_facts_section(runtime: AnalysisRuntime) -> Rows:
     elapsed = milliseconds(started)
     elements = [rel for rel, f in by_rel.items() for _ in f.elements]
     tests = sum(1 for rel in elements if code_paths.is_test_path(rel))
-    decls = Counter(d.kind for f in by_rel.values() for d in f.decls)
-    failed = Counter(f.status for f in by_rel.values() if f.status != "ok")
+    decls: Counter[str] = Counter(d.kind for f in by_rel.values() for d in f.decls)
+    failed: Counter[str] = Counter(f.status for f in by_rel.values() if f.status != "ok")
     return [
         ("Frontend files", len(files)),
         ("JSX elements", f"{len(elements)} ({len(elements) - tests} non-test, {tests} test)"),

@@ -73,7 +73,6 @@ from stack_intel.library_view import LibraryView, package_ids
 from stack_intel.problems import Problem
 from stack_intel.py_values import opaque_decorator
 
-# `_key`'s result.
 _Key = tuple[str, str, str, str | None, int | None, str]
 
 STAGE = "resolve dependencies"
