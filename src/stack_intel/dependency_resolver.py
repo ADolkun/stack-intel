@@ -293,6 +293,9 @@ class DependencyResolver:
         self._sources = sources
         self._stage = stage
         self._library = library
+        # id() of the decorator calls that register a route, which the router graph finds. Each returns what
+        # it decorates, so on a class it leaves the constructor as written.
+        self.route_decorators: set[int] = set()
         self._captured: dict[tuple, tuple[CapturedNode, ...]] = {}
         self._filled: dict[str, DepTarget | None] = {}
         self._matched: set[tuple[str, str]] = set()
@@ -1266,9 +1269,10 @@ class DependencyResolver:
         analysis cannot read."""
         node = cls.node
         assert isinstance(node, ast.ClassDef)
-        if not node.decorator_list:
+        decorators = [dec for dec in node.decorator_list if id(dec) not in self.route_decorators]
+        if not decorators:
             return None
-        for dec in node.decorator_list:
+        for dec in decorators:
             expr = dec.func if isinstance(dec, ast.Call) else dec
             if not self._is_external(cls.module, expr, dec, DATACLASS_DECORATORS):
                 return f"class decorator @{_text(dec)} may change its constructor"

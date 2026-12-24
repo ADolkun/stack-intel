@@ -2096,6 +2096,8 @@ class _Builder:
         """Add one event, as run by ``frame``, to every router it acts on."""
         owners, rest = self.nodes_of(self._event_owners(module, event, frame))
         if isinstance(event, RouteReg):
+            if owners and event.decorator:
+                self.dependencies.route_decorators.add(id(event.call))
             self._route_reg_problems(module, event, frame, owners, rest)
         elif isinstance(event, IncludeCall) and not owners:
             self._unresolved_parent(module, event, frame, rest)
