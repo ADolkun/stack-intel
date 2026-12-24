@@ -21,6 +21,8 @@ from fixture_repo import GIT_ENV
 
 from stack_intel import ts_bridge
 
+pytestmark = pytest.mark.os_dependent
+
 # Runs in a process of its own, whose PATH holds one runtime and git: every
 # command through `cli.main`, then the MCP tools on one server.
 _DRIVER = r"""

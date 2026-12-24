@@ -200,6 +200,7 @@ def test_a_claude_md_that_imports_agents_md_leaves_the_block_to_agents_md(
     assert block_in(repo, "AGENTS.md")
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize(("link", "target"), [("CLAUDE.md", "AGENTS.md"), ("AGENTS.md", "CLAUDE.md")])
 def test_a_file_symlinked_to_the_other_is_written_once(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], link: str, target: str

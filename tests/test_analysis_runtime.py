@@ -637,6 +637,7 @@ def test_resolve_root_rejects_paths_outside_or_not_directories(repo: Path, fakes
     assert repr(root) in str(info.value)
 
 
+@pytest.mark.os_dependent
 def test_resolve_root_accepts_directories_in_the_repo(repo: Path, fakes: FakeAnalyzers) -> None:
     rt = make_runtime(repo, fakes)
     assert rt.resolve_root("frontend") == (repo / "frontend").resolve()
@@ -1024,6 +1025,7 @@ def test_code_watch_sees_a_rewrite_with_its_mtime_restored_after_the_window(
     assert watch.stale() is True
 
 
+@pytest.mark.os_dependent
 def test_watched_files_are_every_package_module_resolved(tmp_path: Path) -> None:
     write(tmp_path / "pkg" / "a.py", "")
     write(tmp_path / "pkg" / "sub" / "b.py", "")
@@ -1793,6 +1795,7 @@ def test_a_symbol_helper_crash_on_side_both_is_remembered(repo: Path, fakes: Fak
     assert rt.status().toolchain["state"] == "ok"
 
 
+@pytest.mark.os_dependent
 def test_a_relative_typescript_dir_resolves_against_the_repo_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typescript_toolchain
 ) -> None:
@@ -2243,6 +2246,7 @@ def test_a_pin_bump_after_start_marks_the_code_stale(tmp_path: Path) -> None:
     assert watch.state().changed == (missing,)
 
 
+@pytest.mark.os_dependent
 @pytest.mark.skipif(os.name == "nt", reason="FIFOs are POSIX")
 def test_a_pin_file_symlinked_to_a_fifo_is_watched_without_being_read(tmp_path: Path) -> None:
     os.mkfifo(tmp_path / "pipe")

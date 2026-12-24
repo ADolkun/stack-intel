@@ -343,6 +343,7 @@ def test_find_toolchain_env_override(tmp_path: Path) -> None:
     assert unset.problem is not None and unset.problem.code == "typescript_not_found"
 
 
+@pytest.mark.os_dependent
 def test_find_toolchain_node_override(tmp_path: Path) -> None:
     repo = _fake_repo(tmp_path)
     node = _write(tmp_path / "bin" / "node", "#!/bin/sh\n")
@@ -1404,6 +1405,7 @@ class TestHelperSession:
         monkeypatch.setattr(ts_bridge, "HELPER", _write(tmp_path / "helper.py", script))
         return dataclasses.replace(_available_toolchain(tmp_path), runtime=sys.executable)
 
+    @pytest.mark.os_dependent
     def test_a_timeout_kills_the_processes_the_helper_started(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1448,6 +1450,7 @@ class TestHelperSession:
         ), info.value.stopped
         assert info.value.detail == f"no response within 2 s: the helper was stopped {info.value.stopped}"
 
+    @pytest.mark.os_dependent
     def test_a_helper_that_answers_takes_what_it_started_with_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

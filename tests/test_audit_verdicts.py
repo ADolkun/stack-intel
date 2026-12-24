@@ -284,6 +284,7 @@ def _audit(monkeypatch, tmp_path, run_side):
     return audit.audit_repo(ENTRY, SIDES, tmp_path, tmp_path / "config.toml")
 
 
+@pytest.mark.os_dependent
 def test_a_checkout_that_differs_from_its_commit_before_the_runs_is_not_a_write(monkeypatch, tmp_path):
     assert _audit(monkeypatch, tmp_path, _clean_run).error is None
 

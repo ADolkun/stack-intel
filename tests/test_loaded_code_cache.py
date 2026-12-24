@@ -363,6 +363,7 @@ def test_a_pycache_prefix_holds_the_pyc_and_nothing_goes_beside_the_source(
     assert flags_and_hash(pyc)[1] == HASH_CHECKED and len(pyc.read_bytes()) > 20
 
 
+@pytest.mark.os_dependent
 @pytest.mark.skipif(os.name == "nt", reason="needs symlinks")
 def test_a_symlinked_package_gets_the_path_it_is_imported_by(tmp_path: Path) -> None:
     real = module(tmp_path / "real").parent

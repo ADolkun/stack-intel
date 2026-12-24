@@ -295,6 +295,7 @@ def linked_rules(root: Path, files: Mapping[str, str]) -> Path:
     return root
 
 
+@pytest.mark.os_dependent
 def test_a_rule_behind_a_symlinked_rules_directory_is_reference_checked(tmp_path: Path) -> None:
     root = linked_rules(
         tmp_path, {"shared-rules/style.md": "Edit `src/gone.py`.\n", "shared-rules/ok.md": "`src/app.py`\n"}
@@ -302,6 +303,7 @@ def test_a_rule_behind_a_symlinked_rules_directory_is_reference_checked(tmp_path
     assert [line.split(": ", 1)[0] for line in findings(root)] == ["shared-rules/style.md:1"]
 
 
+@pytest.mark.os_dependent
 def test_a_rule_that_is_also_imported_is_one_file(tmp_path: Path) -> None:
     root = linked_rules(
         tmp_path, {"shared-rules/style.md": "Edit `src/gone.py`.\n", "CLAUDE.md": "@shared-rules/style.md\n"}
@@ -311,6 +313,7 @@ def test_a_rule_that_is_also_imported_is_one_file(tmp_path: Path) -> None:
     assert json.loads("\n".join(out))["agent_files"] == {"files": 2, "references": 1, "findings": 1}
 
 
+@pytest.mark.os_dependent
 def test_a_rules_symlink_that_leaves_the_repository_is_not_followed(tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     write(outside / "style.md", "Edit `src/gone.py`.\n")

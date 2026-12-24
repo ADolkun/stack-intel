@@ -363,6 +363,7 @@ def with_lock(checkout: Checkout) -> Path:
     return checkout.root / "uv.lock"
 
 
+@pytest.mark.os_dependent
 def test_the_route_digest_reads_the_lock_as_the_model_does(checkout: Checkout, tmp_path: Path) -> None:
     """A lock the model refuses (a symlink out of the repository) or cannot
     read is neither the file's content nor an absent file."""
@@ -390,6 +391,7 @@ def test_the_route_digest_reads_the_lock_as_the_model_does(checkout: Checkout, t
     assert len(set(states.values())) == len(states), states
 
 
+@pytest.mark.os_dependent
 def test_a_lock_symlinked_out_of_the_repository_then_made_a_file_is_read_again(
     checkout: Checkout, tmp_path: Path
 ) -> None:
@@ -639,6 +641,7 @@ def test_a_scoped_check_names_a_file_that_is_not_checked(checkout: Checkout) -> 
     assert findings(result) == [("docs/notes.md", "path")]
 
 
+@pytest.mark.os_dependent
 def test_files_arguments_become_repository_paths(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     (repo / "docs" / "deep").mkdir(parents=True)
@@ -1135,6 +1138,7 @@ ODD_CHANGES = [
 ]
 
 
+@pytest.mark.os_dependent
 def test_the_odd_files_reach_the_report(odd: Checkout) -> None:
     """Each kind of odd file shows in the report, so the equality below compares something. A code file
     that does not parse or decode is one limitation of the word index, and the symbol index's failure on

@@ -60,6 +60,7 @@ def _is_real_directory(path: Path) -> bool:
     return path.is_dir() and not path.is_symlink()
 
 
+@pytest.mark.os_dependent
 def test_the_probe_names_bun_and_reads_nothing_from_the_repository(bun: str, tmp_path: Path, monkeypatch) -> None:
     """Probed for a repository full of traps, and from inside it, the answer is still clean JSON."""
     repo = tmp_path / "repo"
@@ -157,6 +158,7 @@ def test_a_lock_whose_hash_does_not_match_fails_even_with_the_package_in_bun_s_c
     assert not ts_bridge.find_toolchain(repo, env=env, which=_only(bun)).available
 
 
+@pytest.mark.os_dependent
 def test_a_home_bunfig_asking_for_linked_installs_still_gets_real_directories(
     bun: str, home: Path, tmp_path: Path
 ) -> None:
@@ -194,6 +196,7 @@ def test_a_home_bunfig_that_leaves_the_compiler_out_fails_the_install_and_is_nam
     assert not ts_bridge.install_dir(env).exists()
 
 
+@pytest.mark.os_dependent
 def test_bun_behind_a_wrapper_script_named_node_installs_as_the_binary_it_is(bun: str, tmp_path: Path) -> None:
     """The script's own path leads to no Bun; the probe asks the runtime which binary runs."""
     wrapper = tmp_path / "bin" / "node"
@@ -240,6 +243,7 @@ def _as_node(bun: str, tmp_path: Path) -> str:
     return str(link)
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize("trap", sorted(BUN_TRAPS))
 def test_each_thing_bun_reads_from_its_directory_is_kept_out_by_the_runtime_command(
     trap: str, installed: tuple[ts_bridge.Toolchain, Path], bun: str, tmp_path: Path

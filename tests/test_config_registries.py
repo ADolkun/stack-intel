@@ -191,6 +191,7 @@ def test_each_mistake_names_its_key_and_entry(text: str, message: str) -> None:
     assert error_of(text) == f"cfg.toml: {message}"
 
 
+@pytest.mark.os_dependent
 def test_config_check_lists_registries_among_the_tables(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (tmp_path / "spec.py").write_text("class PluginSpec:\n    def __init__(self, name: str) -> None: ...\n")
     git_init(tmp_path)

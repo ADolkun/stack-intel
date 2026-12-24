@@ -12,6 +12,8 @@ from pathlib import Path
 import pytest
 from oracle_group import outlived
 
+pytestmark = pytest.mark.os_dependent
+
 _BETWEEN_FORK_AND_WAIT = """
 import signal, subprocess, sys, time
 from pathlib import Path

@@ -448,6 +448,7 @@ def test_a_latin_1_rule_is_read_with_replacement_characters(tmp_path: Path) -> N
     assert lines(tmp_path, DEFAULT) == []
 
 
+@pytest.mark.os_dependent
 def test_a_symlinked_rules_directory_is_followed(tmp_path: Path) -> None:
     put(tmp_path, "src/a.ts", "x\n")
     put(tmp_path, "shared/rules/api.md", '---\npaths: ["lib/**"]\n---\n')
@@ -869,6 +870,7 @@ def test_a_glob_for_ignored_files_is_not_reported(repo: Path) -> None:
     assert rule_lines(repo, '["**/.env*"]', files) == []
 
 
+@pytest.mark.os_dependent
 def test_a_glob_through_a_symlinked_directory_is_not_reported(repo: Path, tmp_path: Path) -> None:
     put(tmp_path / "elsewhere", "shared/a.ts", "export {};\n")
     (repo / "linked").symlink_to(tmp_path / "elsewhere" / "shared", target_is_directory=True)

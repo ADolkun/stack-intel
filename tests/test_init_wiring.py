@@ -214,6 +214,7 @@ def test_a_copilot_file_beside_mcp_json_holding_only_inits_entry_gets_no_move_st
     assert IGNORED in flat(out) and MOVE_STEP not in flat(out)
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize("link", [".mcp.json", ".github/mcp.json"])
 def test_mcp_files_linked_either_way_are_one_file_written_once(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], link: str
@@ -232,6 +233,7 @@ def test_mcp_files_linked_either_way_are_one_file_written_once(
     assert ".mcp.json the stack-intel MCP server" in flat(out) and ".github/mcp.json (" not in flat(out)
 
 
+@pytest.mark.os_dependent
 def test_a_dangling_mcp_json_link_leaves_copilot_reading_the_copilot_file(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -625,6 +627,7 @@ def test_an_mcp_json_with_comments_is_left_alone_and_the_entry_given(
     assert wiring_json.APPROVE.text not in flat(out)
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize("target", ["outside", "nowhere"])
 def test_an_mcp_json_symlink_that_escapes_skips_the_piece_and_the_rest_is_written(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], target: str
@@ -1385,6 +1388,7 @@ for line in sys.stdin:
 """
 
 
+@pytest.mark.os_dependent
 @pytest.mark.skipif(shutil.which("claude") is None, reason="Claude Code is not installed")
 @pytest.mark.parametrize("offline", [None, "", "1"], ids=["unset", "empty", "set"])
 def test_claude_code_connects_to_the_server_init_writes(

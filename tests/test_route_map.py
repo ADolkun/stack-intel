@@ -7960,6 +7960,7 @@ def test_an_empty_specifier_fails_no_file(scan_tree, lib: str) -> None:
     assert [p.message for p in scan.problems if p.kind == "analysis_failed"] == []
 
 
+@pytest.mark.os_dependent
 def test_a_bare_specifier_is_resolved_from_the_importing_directory(typescript_toolchain, tmp_path: Path) -> None:
     tree = {
         **DEFAULT_LIB,

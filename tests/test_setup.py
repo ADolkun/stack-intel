@@ -75,6 +75,7 @@ def test_the_install_directory_is_named_by_the_lock_digest(tmp_path: Path) -> No
     assert ts_bridge.cache_dir({}) == Path.home() / ".cache" / "stack-intel"
 
 
+@pytest.mark.os_dependent
 def test_a_cache_directory_inside_the_repository_is_not_the_repository_cache_directory(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     (repo / "sub").mkdir(parents=True)
@@ -167,6 +168,7 @@ def test_a_missing_runtime_or_installer_stops_before_installing(tmp_path: Path) 
     assert npm.calls == []
 
 
+@pytest.mark.os_dependent
 def test_a_real_node_with_no_npm_beside_it_or_on_path_is_a_missing_installer(
     typescript_toolchain: ts_bridge.Toolchain, tmp_path: Path
 ) -> None:
@@ -371,6 +373,7 @@ def test_npm_on_path_needs_a_node_on_path(tmp_path: Path) -> None:
     assert _chosen(_runtime(node, "node", "env"), {"npm": NPM}) is None
 
 
+@pytest.mark.os_dependent
 def test_bun_installs_as_itself_only_under_its_own_name(tmp_path: Path) -> None:
     bun = _executable(tmp_path / "opt" / "bun")
     assert _chosen(_runtime(bun, "bun", "path"), {"bun": BUN}) == ("bun", str(bun))
@@ -448,6 +451,7 @@ def _failed_bun_install(tmp_path: Path, layout) -> str:
     return str(failed.value)
 
 
+@pytest.mark.os_dependent
 def test_a_linked_typescript_package_fails_the_bun_install(tmp_path: Path) -> None:
     """The isolated linker with a global store leaves links into the cache, which is deleted."""
 
@@ -461,6 +465,7 @@ def test_a_linked_typescript_package_fails_the_bun_install(tmp_path: Path) -> No
     )
 
 
+@pytest.mark.os_dependent
 def test_a_linked_or_missing_platform_package_fails_the_bun_install(tmp_path: Path) -> None:
     def link(cwd: Path) -> None:
         package = cwd / "node_modules" / PLATFORM_PACKAGE

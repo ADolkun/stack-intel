@@ -37,6 +37,8 @@ from fixture_repo import git_init, write
 from stack_intel import hooks, wiring_json
 from stack_intel.launcher import Launcher
 
+pytestmark = pytest.mark.os_dependent
+
 WHEEL_DIR_ENV = "STACK_INTEL_TEST_WHEEL_DIR"
 # Absolute, since the lines run in a scratch repository.
 WHEEL_DIR = str(Path(os.environ[WHEEL_DIR_ENV]).resolve()) if os.environ.get(WHEEL_DIR_ENV) else ""

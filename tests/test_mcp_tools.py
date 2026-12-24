@@ -92,6 +92,7 @@ def _raise_unexpected(*_args: object, **_kwargs: object) -> NoReturn:
 # ── Server wiring ────────────────────────────────────────────────────────
 
 
+@pytest.mark.os_dependent
 def test_configure_watches_the_package_and_the_pin_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = make_repo(tmp_path / "repo")
     monkeypatch.setattr(tool_answers, "runtime", None)
@@ -127,6 +128,7 @@ def test_tools_run_the_runtime_s_injected_analyzers(server: SimpleNamespace) -> 
     assert server.fakes.calls["build_routes"] == 1
 
 
+@pytest.mark.os_dependent
 def test_code_watch_covers_every_module_the_server_imports() -> None:
     """Every package module loaded by the server is watched, so editing any of
     them raises the restart warning, and each has an exact record."""
@@ -1022,6 +1024,7 @@ def test_jsx_usage_json_carries_complete_and_problems(server: SimpleNamespace) -
     assert mcp_server.jsx_usage("Widget").startswith("⚠ INCOMPLETE — 1 file could not be read")
 
 
+@pytest.mark.os_dependent
 def test_jsx_usage_passes_filters_and_root(server: SimpleNamespace) -> None:
     mcp_server.jsx_usage("Widget", root="frontend/components", include_self_close=False, include_tests=True)
     call = server.fakes.jsx_calls[-1]
@@ -1084,6 +1087,7 @@ def test_status_reports_caches_git_sha_runtime_and_toolchain(server: SimpleNames
     assert payload["analyzers"]["route_map"]["state"] == "not_run"
 
 
+@pytest.mark.os_dependent
 @pytest.mark.skipif(os.name == "nt", reason="FIFOs are POSIX")
 def test_status_reports_a_python_version_file_symlinked_to_a_fifo_without_reading_it(
     server: SimpleNamespace,
@@ -1103,6 +1107,7 @@ def test_status_reports_a_python_version_file_symlinked_to_a_fifo_without_readin
     ) in mcp_server.status()
 
 
+@pytest.mark.os_dependent
 def test_status_renders_a_lock_and_a_capture_nested_past_the_parsers(
     server: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2258,6 +2263,7 @@ def test_a_pin_bump_after_start_puts_the_restart_banner_on_every_reply(
     assert j(mcp_server.status(output_format="json"))["analyzer_code_stale"] is True
 
 
+@pytest.mark.os_dependent
 def test_a_config_edit_changes_the_next_reply_without_a_restart(server: SimpleNamespace) -> None:
     server.fakes.usages = [FakeUsage("frontend/a.tsx", 4)]
     mcp_server.jsx_usage("Widget")

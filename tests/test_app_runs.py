@@ -562,6 +562,7 @@ def test_an_image_workdir_holds_what_its_copies_place(
     assert ref.anchor == holds
 
 
+@pytest.mark.os_dependent
 def test_a_glob_through_a_symbolic_link_is_unknown(tmp_path: Path) -> None:
     (tmp_path / "lib").symlink_to("svc")
     files = {**IMAGE_FILES, "Dockerfile": f"FROM python\nWORKDIR /app\nCOPY lib/*.py ./svc/\nCOPY svc/ svc/\n{SERVE}"}
@@ -590,6 +591,7 @@ def symlinked_image(root: Path, copy: str, *, on_disk: bool) -> list[RunRef]:
     return run_refs(root, frozenset({*files, "conf"}), frozenset(), frozenset(), links)
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize("copy", ["COPY conf ./svc\n", "COPY con* ./svc/\n"], ids=["plain", "glob"])
 @pytest.mark.parametrize("on_disk", [True, False], ids=["work-tree", "git-only"])
 def test_a_symbolic_link_copied_as_a_source_leaves_the_workdir_unknown(
@@ -631,6 +633,7 @@ def test_a_dockerignore_counts_only_for_the_files_the_command_imports(
         assert (ref.unplaced or "").startswith("a .dockerignore may leave "), ref.unplaced
 
 
+@pytest.mark.os_dependent
 def test_a_glob_matching_a_symbolic_link_does_not_read_it_as_a_file(tmp_path: Path) -> None:
     dockerfile = f"FROM python\nWORKDIR /app\nCOPY lin* ./\n{SERVE}"
     files = {"svc/__init__.py": "", "svc/main.py": "", "backend/svc/__init__.py": "", "backend/svc/main.py": ""}
@@ -760,6 +763,7 @@ def test_fastapi_run_alone_counts_the_file_fastapi_cli_discovers(
     assert (ref.anchor, ref.unplaced) == (None if dropped else "", reason)
 
 
+@pytest.mark.os_dependent
 def test_a_link_resolves_inside_the_build_context(tmp_path: Path) -> None:
     dockerfile = f"FROM python\nWORKDIR /app\nCOPY cfg.txt ./\nCOPY svc/ svc/\n{SERVE}"
     files = {
@@ -774,6 +778,7 @@ def test_a_link_resolves_inside_the_build_context(tmp_path: Path) -> None:
     assert (ref.anchor, ref.unplaced) == (None, f"backend/cfg.txt {LINK}")
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize(
     ("ignore", "link", "reason"),
     [

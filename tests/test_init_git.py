@@ -26,6 +26,8 @@ from init_repos import committed_repo, earlier_release, flat, scratch_repo, snap
 from stack_intel import launcher, repo_init, template_snapshots, ts_bridge, wiring_git
 from stack_intel.launcher import Launcher
 
+pytestmark = pytest.mark.os_dependent
+
 L = Launcher()
 NEW = Launcher("3.15")
 OURS = wiring_git.LEFTHOOK_REL

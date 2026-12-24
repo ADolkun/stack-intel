@@ -179,6 +179,7 @@ def test_the_requirements_file_still_warns_in_a_project_environment(tmp_path: Pa
     assert runtime.code_state().changed == (pin,)
 
 
+@pytest.mark.os_dependent
 def test_an_environment_with_no_project_adds_nothing_to_watch(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "repo")
     write(tmp_path / "env" / "uv.lock", lock_text())
@@ -200,6 +201,7 @@ def launcher_repo(tmp_path: Path, launcher: str | None = LOCKED) -> tuple[Path, 
     return config, mcp_server.configure(repo, ConfigFile.locate(repo), prefix=Path(sys.base_prefix))
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize(
     ("before", "after"),
     [(RC6, LOCKED), (LOCKED, LOCKED.replace("3.14", "3.15"))],
@@ -213,6 +215,7 @@ def test_a_moved_launcher_in_the_config_warns(tmp_path: Path, before: str, after
     assert runtime.status().code_stale is True
 
 
+@pytest.mark.os_dependent
 def test_a_launcher_added_to_the_config_warns(tmp_path: Path) -> None:
     config, runtime = launcher_repo(tmp_path, None)
     write(config, config.read_text(encoding="utf-8") + f'\n[agents]\nlauncher = "{LOCKED}"\n', 4000)

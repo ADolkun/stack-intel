@@ -368,6 +368,7 @@ def test_a_version_note_appears_only_when_the_versions_differ() -> None:
     assert runtime_check.version_note({"fastapi_version": "0.141.1"}, {"app": {"fastapi_version": None}}) is None
 
 
+@pytest.mark.os_dependent
 def test_python_is_taken_from_the_current_directory_then_the_repository_without_following_links(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -618,6 +619,7 @@ def assert_left_nothing(record: Path) -> None:
             pytest.fail(f"process {pid} the app started outlived the run")
 
 
+@pytest.mark.os_dependent
 @pytest.mark.skipif(os.name == "nt", reason="the app starts a POSIX sleep")
 def test_a_thread_and_a_child_the_app_leaves_running_neither_delay_the_result_nor_outlive_it(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -635,6 +637,7 @@ def test_a_thread_and_a_child_the_app_leaves_running_neither_delay_the_result_no
     assert_left_nothing(record)
 
 
+@pytest.mark.os_dependent
 @pytest.mark.skipif(os.name == "nt", reason="the app starts a POSIX sleep")
 def test_an_app_that_fails_after_starting_a_thread_and_a_child_reports_its_error_at_once(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -175,6 +175,7 @@ def test_a_removed_function_is_found_with_the_names_its_commit_added(repo: Path)
     assert found["old_name"].date == _git(repo, "log", "-1", "--format=%cs")
 
 
+@pytest.mark.os_dependent
 def test_several_names_are_found_in_one_git_pass(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _put(repo, "a.py", "def first():\n    pass\n\n\nclass Second:\n    pass\n\n\nTHIRD = 3\n")
     _commit(repo)
@@ -328,6 +329,7 @@ def test_the_latest_removal_wins_and_a_name_matches_whole_words_only(repo: Path)
     assert found["run"].sha == last != sha
 
 
+@pytest.mark.os_dependent
 def test_the_answer_is_kept_and_only_new_commits_are_read_again(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -375,6 +377,7 @@ def _passes(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     return runs
 
 
+@pytest.mark.os_dependent
 def test_a_name_history_never_removed_a_definition_of_is_answered_without_git(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -392,6 +395,7 @@ def test_a_name_history_never_removed_a_definition_of_is_answered_without_git(
     assert _removed(repo, "gone", "first_seen", cache_dir=tmp_path / "other") == _removed(repo, "gone", "first_seen")
 
 
+@pytest.mark.os_dependent
 def test_a_name_added_and_removed_after_its_negative_answer_was_kept_is_found(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -470,6 +474,7 @@ def test_a_removal_on_a_side_branch_a_merge_took_nothing_from_stays_in_the_kept_
     assert _removed(repo, "gone", cache_dir=cache) == alone
 
 
+@pytest.mark.os_dependent
 def test_a_kept_answer_extended_past_a_merge_finds_the_removal_on_the_side_branch(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -530,6 +535,7 @@ def test_a_removal_on_gits_walk_wins_over_a_newer_one_on_a_side_branch_a_merge_t
     assert _removed(repo, "name", "never_there", cache_dir=tmp_path / "cache")["name"].sha == walked
 
 
+@pytest.mark.os_dependent
 def test_a_history_that_removed_more_names_than_the_list_keeps_greps_for_each_name(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -921,6 +927,7 @@ def test_a_blob_a_sparse_partial_clone_lacks_is_still_a_blob_and_never_an_absent
     assert git_history.object_type(clone, "HEAD", "") == "tree"
 
 
+@pytest.mark.os_dependent
 def test_every_git_stack_intel_starts_refuses_a_lazy_fetch(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -983,6 +990,7 @@ def test_a_name_that_is_not_an_identifier_is_not_searched(repo: Path) -> None:
     assert _removed(repo, "a.b", "x y", "", "(", ".*") == {}
 
 
+@pytest.mark.os_dependent
 def test_a_git_pass_that_outlives_the_budget_is_killed_and_leaves_only_a_partial_marker(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1005,6 +1013,7 @@ def test_a_git_pass_that_outlives_the_budget_is_killed_and_leaves_only_a_partial
     assert '"partial": true' in cached.read_text().replace('":true', '": true')
 
 
+@pytest.mark.os_dependent
 def test_each_language_group_is_searched_in_turn_for_the_names_still_unfound(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1065,6 +1074,7 @@ def _seed_defined(
         git_history._save_defined(git_history._cache_path(cache, repo, pathspecs, "defined"), head, names)
 
 
+@pytest.mark.os_dependent
 def test_a_cut_short_pass_keeps_what_it_found_and_is_not_paid_for_again_at_the_same_head(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1089,6 +1099,7 @@ def test_a_cut_short_pass_keeps_what_it_found_and_is_not_paid_for_again_at_the_s
     assert len(runs) == 2
 
 
+@pytest.mark.os_dependent
 def test_a_changed_line_outside_any_files_diff_is_not_read(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _put(repo, "a.py", "def early():\n    pass\n")
     _commit(repo)
@@ -1107,6 +1118,7 @@ PRINTS_A_FILE_AND_STALLS = (
 )
 
 
+@pytest.mark.os_dependent
 def test_a_commit_the_budget_cut_short_is_no_removal(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1142,6 +1154,7 @@ def test_a_commit_the_budget_cut_short_is_no_removal(
     assert _removed(repo, "moved", cache_dir=cache) == {}
 
 
+@pytest.mark.os_dependent
 def test_a_capped_search_stops_at_its_cap_and_is_tried_once_per_head(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1168,6 +1181,7 @@ def test_a_capped_search_stops_at_its_cap_and_is_tried_once_per_head(
     assert len(runs) == 2
 
 
+@pytest.mark.os_dependent
 def test_the_scan_never_runs_a_text_conversion_or_an_external_diff(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _put(repo, "a.py", "def x():\n    pass\n")
     _commit(repo)
@@ -1353,6 +1367,7 @@ def test_a_side_branch_deletion_newer_than_the_mainline_rename_keeps_the_rename(
     assert _answers(repo, ["X.md"], cache) == {"X.md": git_history.Rename("X.md", "Y.md", ANY, 100)}
 
 
+@pytest.mark.os_dependent
 def test_a_map_extended_past_a_merge_of_an_older_side_branch_gives_what_a_whole_pass_gives(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1378,6 +1393,7 @@ def test_a_map_extended_past_a_merge_of_an_older_side_branch_gives_what_a_whole_
     assert extended["X.md"] is not None
 
 
+@pytest.mark.os_dependent
 def test_the_rename_map_is_read_once_per_head_and_then_only_for_the_new_commits(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1441,6 +1457,7 @@ def _cut_after_the_newest(repo: Path, tmp_path: Path) -> tuple[Path, str]:
     return printed_by_then, first.partition(b" ")[0].decode()
 
 
+@pytest.mark.os_dependent
 def test_a_rename_map_cut_short_leaves_budget_for_the_lookups_and_searches_after_it(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1473,6 +1490,7 @@ def test_a_rename_map_cut_short_leaves_budget_for_the_lookups_and_searches_after
     assert _answers(repo, paths, cache) == _alone(repo, paths)
 
 
+@pytest.mark.os_dependent
 def test_a_rename_map_cut_short_carries_over_to_a_head_that_descends_from_it(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1494,6 +1512,7 @@ def test_a_rename_map_cut_short_carries_over_to_a_head_that_descends_from_it(
     assert _answers(repo, [*paths, "f.md"], cache) == _alone(repo, [*paths, "f.md"])
 
 
+@pytest.mark.os_dependent
 def test_the_git_calls_of_the_rename_hints_do_not_grow_with_the_stale_paths(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1557,6 +1576,7 @@ def test_a_rename_chain_through_a_side_branch_keeps_the_mainline_rename(
     assert _answers(repo, ["X.md", "Z.md"], tmp_path / "cache") == expected
 
 
+@pytest.mark.os_dependent
 def test_a_rename_map_cut_short_asks_a_path_a_side_branch_deleted_on_its_own(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1002,6 +1002,7 @@ def _reap(*children: subprocess.Popen) -> None:
         child.wait()
 
 
+@pytest.mark.os_dependent
 def test_another_process_with_another_hash_seed_reads_what_one_wrote(tmp_path: Path) -> None:
     empty_store()
     root = write_tree(tmp_path / "tree", LAZY_BASE)
@@ -1012,6 +1013,7 @@ def test_another_process_with_another_hash_seed_reads_what_one_wrote(tmp_path: P
     assert warm[1] > 0
 
 
+@pytest.mark.os_dependent
 def test_a_process_killed_while_writing_changes_nothing(tmp_path: Path) -> None:
     empty_store()
     root = write_tree(tmp_path / "tree", BASE)
@@ -1029,6 +1031,7 @@ def test_a_process_killed_while_writing_changes_nothing(tmp_path: Path) -> None:
     assert stats.summaries_loaded > 0
 
 
+@pytest.mark.os_dependent
 def test_two_writers_at_once(tmp_path: Path) -> None:
     empty_store()
     root = write_tree(tmp_path / "tree", BASE)
