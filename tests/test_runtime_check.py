@@ -23,6 +23,8 @@ from stack_intel import cli, runner, runtime_check
 from stack_intel.config import CaptureConfig
 from stack_intel.oracles import fastapi_oracle
 
+pytestmark = pytest.mark.os_dependent
+
 LIB = "backend/.venv/lib/python3.14/site-packages/extlib/router.py"
 INSTALLED = {"dist": "extlib", "file": "extlib/router.py", "line": 3}
 

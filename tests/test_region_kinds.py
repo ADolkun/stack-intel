@@ -390,6 +390,7 @@ def test_a_doc_outside_the_scope_has_no_text_and_is_named_not_written(tmp_path: 
     assert (root / "notes/api.md").read_text().count("LOG_LEVEL") == 0
 
 
+@pytest.mark.os_dependent
 def test_a_symlinked_doc_is_written_once_through_its_target(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     (root / "docs/link.md").symlink_to("api.md")

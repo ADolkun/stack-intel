@@ -17,7 +17,7 @@
         "conclusion": "success"
       },
       {
-        "name": "test (macos-latest, shard 2 of 2)",
+        "name": "macOS suite (2)",
         "status": "completed",
         "conclusion": "success"
       },
@@ -27,7 +27,7 @@
         "conclusion": "success"
       },
       {
-        "name": "test (macos-latest, shard 1 of 2)",
+        "name": "macOS suite (1)",
         "status": "completed",
         "conclusion": "cancelled"
       },
@@ -52,7 +52,7 @@
         "conclusion": "success"
       },
       {
-        "name": "wheel (macos-latest)",
+        "name": "macOS wheel",
         "status": "completed",
         "conclusion": "cancelled"
       },

@@ -209,6 +209,7 @@ def test_an_incomplete_report_with_findings_still_exits_2(repo: Path) -> None:
     assert f"docs/orphan.md:1: orphaned doc: not reachable from docs/README.md{ORPHAN_FIX}" in out.splitlines()
 
 
+@pytest.mark.os_dependent
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
 def test_a_dangling_code_symlink_is_an_absent_file_not_a_diagnostic(repo: Path) -> None:
     """A tracked symlink into an uninitialized submodule or ignored build output
@@ -220,6 +221,7 @@ def test_a_dangling_code_symlink_is_an_absent_file_not_a_diagnostic(repo: Path) 
     assert "INCOMPLETE" not in err
 
 
+@pytest.mark.os_dependent
 @pytest.mark.skipif(os.name == "nt", reason="devices and symlinks are POSIX here")
 def test_a_doc_symlinked_to_a_device_or_outside_the_repository_is_not_read(repo: Path, tmp_path: Path) -> None:
     write(tmp_path / "secret.md", "# Secret\n\nSee `backend/gone.py`.\n")
@@ -233,6 +235,7 @@ def test_a_doc_symlinked_to_a_device_or_outside_the_repository_is_not_read(repo:
     assert body["reference_counts"]["link"] == {"ok": 4, "not_checked": 1}
 
 
+@pytest.mark.os_dependent
 @pytest.mark.skipif(os.name == "nt", reason="devices and symlinks are POSIX here")
 def test_the_summary_says_what_the_references_not_checked_are(repo: Path) -> None:
     (repo / "docs" / "zero.md").symlink_to("/dev/zero")
@@ -252,6 +255,7 @@ def test_a_summary_with_every_reference_checked_has_no_not_checked_clause(repo: 
     assert "not checked" not in err
 
 
+@pytest.mark.os_dependent
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
 def test_a_doc_symlinked_inside_the_repository_is_checked_under_its_own_name(repo: Path) -> None:
     write(repo / "notes" / "shared.md", "# Shared\n\nOld code was in `backend/gone.py`.\n")

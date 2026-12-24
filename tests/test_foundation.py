@@ -54,6 +54,7 @@ def test_iter_source_files_filters_sorts_and_skips(tmp_path: Path) -> None:
     assert first.stamp == code_paths.FileStamp(st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize("walked", ["the repository", "a subdirectory", "a symlinked spelling", "outside"])
 def test_iter_source_files_relative_paths_are_rel_posixs(tmp_path: Path, walked: str) -> None:
     """The walk takes a path spelled under the repository root apart as a string, and leaves every
@@ -253,6 +254,7 @@ def test_read_python_source_names_read_and_decode_steps(tmp_path: Path) -> None:
 posix_only = pytest.mark.skipif(os.name == "nt", reason="FIFOs, devices and symlinks without privileges are POSIX")
 
 
+@pytest.mark.os_dependent
 def test_a_regular_file_and_an_in_repo_symlink_to_one_are_read(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     real = _write(repo / "notes" / "real.md", "# Real\n")
@@ -263,6 +265,7 @@ def test_a_regular_file_and_an_in_repo_symlink_to_one_are_read(tmp_path: Path) -
     assert file_reads.regular_file_stat(repo / "docs" / "link.md", repo).st_size == 7
 
 
+@pytest.mark.os_dependent
 @posix_only
 @pytest.mark.parametrize(
     ("target", "reason"),
@@ -288,6 +291,7 @@ def test_a_symlink_to_anything_but_a_regular_file_in_the_repo_is_refused_without
         file_reads.regular_file_stat(repo / "link", repo)
 
 
+@pytest.mark.os_dependent
 @posix_only
 def test_without_a_root_a_symlink_may_leave_the_directory_but_must_reach_a_regular_file(tmp_path: Path) -> None:
     outside = _write(tmp_path / "outside.txt", "out\n")
@@ -301,6 +305,7 @@ def test_without_a_root_a_symlink_may_leave_the_directory_but_must_reach_a_regul
         file_reads.read_regular_file(tmp_path / "repo" / "zero")
 
 
+@pytest.mark.os_dependent
 @posix_only
 def test_a_fifo_is_refused_without_blocking(tmp_path: Path) -> None:
     os.mkfifo(tmp_path / "pipe")
@@ -308,6 +313,7 @@ def test_a_fifo_is_refused_without_blocking(tmp_path: Path) -> None:
         code_paths.read_file_bytes(tmp_path / "pipe")
 
 
+@pytest.mark.os_dependent
 @posix_only
 def test_a_symlinked_parent_directory_cannot_lead_out_of_the_repository(tmp_path: Path) -> None:
     _write(tmp_path / "outside" / "s.txt", "secret\n")
@@ -327,6 +333,7 @@ def test_a_symlinked_parent_directory_cannot_lead_out_of_the_repository(tmp_path
     assert file_reads.read_regular_file(repo / "alias" / "s.txt", repo) == b"inside\n"
 
 
+@pytest.mark.os_dependent
 @posix_only
 def test_a_root_is_resolved_once_per_block_and_again_in_the_next(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -364,6 +371,7 @@ def test_a_root_is_resolved_once_per_block_and_again_in_the_next(
     assert len(resolved) == 4
 
 
+@pytest.mark.os_dependent
 def test_one_listing_resolves_each_root_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = tmp_path / "repo"
     _write(root / "x.txt")
@@ -376,6 +384,7 @@ def test_one_listing_resolves_each_root_once(tmp_path: Path, monkeypatch: pytest
     assert calls.count(os.fspath(root)) == 1
 
 
+@pytest.mark.os_dependent
 @posix_only
 def test_the_open_itself_never_blocks_on_a_fifo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Past the checks before the open (a path swapped for a FIFO after its
@@ -783,6 +792,7 @@ def test_a_version_too_long_to_be_one_falls_back(tmp_path: Path) -> None:
     assert problems.read_min_python(path, tmp_path) == (problems._FALLBACK_MIN_PYTHON, None)
 
 
+@pytest.mark.os_dependent
 @pytest.mark.skipif(os.name == "nt", reason="FIFOs are POSIX")
 def test_an_unreadable_python_version_file_falls_back_and_says_why(tmp_path: Path) -> None:
     os.mkfifo(tmp_path / "pipe")

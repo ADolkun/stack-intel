@@ -23,7 +23,10 @@ from processes import alive
 from stack_intel import lsp_session, process_group
 from stack_intel.lsp_session import LspDied, LspReplyError, LspSession, LspTimeout
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="the session uses POSIX process groups")
+pytestmark = [
+    pytest.mark.skipif(os.name == "nt", reason="the session uses POSIX process groups"),
+    pytest.mark.os_dependent,
+]
 
 
 def session(tmp_path: Path, deadline_s: float = 5.0, **spec: object) -> LspSession:

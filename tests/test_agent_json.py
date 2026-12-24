@@ -425,6 +425,7 @@ def test_a_git_ignored_mcp_json_does_not_hide_the_copilot_mcp_json(
     ]
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize(
     ("link", "target"),
     [(".mcp.json", ".github/mcp.json"), (".github/mcp.json", "../.mcp.json")],
@@ -445,6 +446,7 @@ def test_an_mcp_json_linked_with_the_copilot_mcp_json_does_not_hide_it(tmp_path:
     ]
 
 
+@pytest.mark.os_dependent
 @pytest.mark.parametrize("target", ["missing.json", "../outside.json"], ids=["dangling", "outside-the-checkout"])
 def test_an_mcp_json_link_to_no_file_in_the_checkout_does_not_hide_the_copilot_mcp_json(
     tmp_path: Path, target: str
@@ -460,6 +462,7 @@ def test_an_mcp_json_link_to_no_file_in_the_checkout_does_not_hide_the_copilot_m
     assert IGNORED not in lines(root)
 
 
+@pytest.mark.os_dependent
 def test_an_mcp_json_link_to_a_file_in_the_checkout_hides_the_copilot_mcp_json(tmp_path: Path) -> None:
     write(tmp_path / "config/mcp.json", CLAUDE_OK)
     write(tmp_path / ".github/mcp.json", '{"servers": {"a": {"command": "uv"}}}')

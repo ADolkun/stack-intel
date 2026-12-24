@@ -1,4 +1,5 @@
-"""The rule release.yml holds a tag to, on the runs and jobs GitHub listed for two commits of main."""
+"""The rule release.yml holds a tag to, on the runs and jobs GitHub listed for two commits of main, with the macOS
+jobs under the names ci.yml gives them now."""
 
 import importlib.util
 import json
@@ -40,7 +41,8 @@ def test_a_red_commit_is_refused_and_its_red_checks_are_named() -> None:
     assert refusal is not None
     assert "is failure." in refusal
     assert "  test (macos-latest): failure" in refusal
-    assert "  test (macos-latest, shard 1 of 2): cancelled" in refusal
+    assert "  macOS suite (1): cancelled" in refusal
+    assert "  macOS wheel: cancelled" in refusal
     assert "lint" not in refusal
 
 
@@ -78,12 +80,49 @@ def test_a_commit_without_a_successful_run_is_refused(
         assert words in refusal
 
 
+def _macos(**states: str) -> list[dict[str, object]]:
+    """The macOS jobs of a run, all passed but those ``states`` names as ``first``, ``second`` or ``wheel``."""
+    return [
+        {"name": name, "status": "completed", "conclusion": states.get(short, "success")}
+        for short, name in zip(("first", "second", "wheel"), ci_passed.MACOS_JOBS, strict=True)
+    ]
+
+
 def test_a_successful_run_counts_beside_a_newer_red_one() -> None:
-    assert ci_passed.refusal("abc", [_run(2, "failure"), _run(1, "success")], lambda _: []) is None
+    assert ci_passed.refusal("abc", [_run(2, "failure"), _run(1, "success")], lambda _: _macos()) is None
 
 
 def test_a_run_started_by_hand_counts() -> None:
-    assert ci_passed.refusal("abc", [_run(1, "success", event="workflow_dispatch")], lambda _: []) is None
+    assert ci_passed.refusal("abc", [_run(1, "success", event="workflow_dispatch")], lambda _: _macos()) is None
+
+
+@pytest.mark.parametrize(
+    ("jobs", "said"),
+    [
+        pytest.param(_macos(first="cancelled"), "  macOS suite (1): cancelled", id="a-shard-cancelled"),
+        pytest.param(_macos(first="skipped", second="skipped"), "  macOS suite (2): skipped", id="shards-skipped"),
+        pytest.param(_macos(wheel="skipped"), "  macOS wheel: skipped", id="wheel-skipped"),
+        # A pull request's jobs: only the one that runs the system-dependent tests and the wheel steps.
+        pytest.param(_macos()[2:], "  macOS suite (1): missing", id="reduced"),
+        pytest.param([], "  macOS wheel: missing", id="no-macos-job"),
+    ],
+)
+def test_a_successful_run_without_the_whole_macos_suite_is_refused(jobs: list[dict[str, object]], said: str) -> None:
+    refusal = ci_passed.refusal("abc", [_run(1, "success")], lambda _: jobs)
+    assert refusal is not None
+    assert "run 1 is success." in refusal
+    assert said in refusal
+
+
+def test_an_older_whole_run_counts_beside_a_newer_reduced_one() -> None:
+    runs = [_run(2, "success"), _run(1, "success")]
+    assert ci_passed.refusal("abc", runs, lambda run: [] if run != 1 else _macos()) is None
+
+
+def test_the_macos_jobs_asked_for_are_the_ones_ci_yml_runs() -> None:
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+    suite = [f"{jobs['test-macos']['name']} ({shard})" for shard in jobs["test-macos"]["strategy"]["matrix"]["shard"]]
+    assert (*suite, jobs["mac"]["name"]) == ci_passed.MACOS_JOBS
 
 
 def test_release_yml_asks_before_it_builds_a_tag() -> None:

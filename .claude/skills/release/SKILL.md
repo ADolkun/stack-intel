@@ -17,7 +17,7 @@ It builds with `uv run scripts/build_locked.py`, which adds the `locked` extra (
 - **The Python floor (O16).** Every line asks for `-p 3.14` (or the backend's newer Python), and a repository's `-p` changes only when `init` runs there. A `requires-python` that drops a line's Python leaves the lines on the last release that supports it, and `[agents] launcher` fails outright once a final release exists. So the floor rises only after a release whose `init` writes the new `-p` has been out for as long as the owner decides. `tests/test_launcher.py` holds that `requires-python` admits `launcher.BASE`.
 
 1. **Main holds the release.** Every pull request meant for it is merged, including the fix for every CI failure on main since `v<previous>`: a flaky test is fixed before the release, not after it.
-   - `gh run list -R ADolkun/stack-intel --workflow CI --branch main --status failure --limit 200 --created ">=$(git log -1 --format=%cI v<previous>)"` lists the failures; `gh run view <id> --log-failed` shows each.
+   - `gh run list -R ADolkun/stack-intel --workflow CI --branch main --status failure --limit 200 --created ">=$(git log -1 --format=%cI v<previous>)"` lists the failures; `gh run view <id> --log-failed` shows each. A run whose only red jobs are macOS ones a newer push cancelled, and the two checks standing for them, needs no fix.
    - Done when main's CI is green on its head, each failure has a merged fix, and no open pull request fixes something the release ships.
 2. **Open the release pull request** from `chore/release-<version>`, branched from origin/main.
    - `uv version <version>`, then `uv lock`. The diff touches only the project's own version in `pyproject.toml` and `uv.lock`.
@@ -48,7 +48,7 @@ It builds with `uv run scripts/build_locked.py`, which adds the `locked` extra (
    - TestPyPI skips a version it already has (`skip-existing`), so a second rehearsal needs a new version.
    - Done when `uv run scripts/verify-release.py <version> --index testpypi` exits 0.
 6. **Tag the merge commit**, once CI on main has passed on it. `git tag -a v<version> -m "stack-intel <version>" <merge commit>`, then `git push origin v<version>`.
-   - The `Release` run refuses, before it builds, a commit no `ci.yml` run of its own tree succeeded on (a pull request's run does not count), and names the missing or red check. Once CI passes, re-run that job (`gh run rerun <run> --failed`). Where CI has no run on the commit, or only a cancelled one, start one with `gh workflow run ci.yml --ref v<version>`.
+   - The `Release` run refuses, before it builds, a commit no `ci.yml` run of its own tree succeeded on with `macOS suite (1)`, `macOS suite (2)` and `macOS wheel` passed (a pull request's run does not count), and names the missing or red check. Once CI passes, re-run that job (`gh run rerun <run> --failed`). Where CI has no run on the commit, or a newer push cancelled its macOS jobs, start one with `gh workflow run ci.yml --ref v<version>`; re-running the old run would cancel the newer commit's macOS jobs.
 7. **Approve the publish.** The tag's `Release` run waits on the `pypi` environment. Approve it once the run's `headSha` is the merge commit:
    ```sh
    gh run list --workflow release.yml --event push --branch v<version> --json databaseId,headSha,status

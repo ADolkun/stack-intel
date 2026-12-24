@@ -21,6 +21,8 @@ from stack_intel.doc_commands import command_mentions
 from stack_intel.doc_refs import DocReport, Reference, build_report
 from stack_intel.repo_files import list_repo_files
 
+pytestmark = pytest.mark.os_dependent
+
 Row = tuple[str, str, str | None, str]
 
 ALL_DOCS: dict[str, object] = {"scope": ["**/*.md"], "reachability": None, "rules": [], "ignore": []}

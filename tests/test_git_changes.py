@@ -310,6 +310,7 @@ def test_what_a_commit_held_is_read_without_the_work_tree(repo: Path) -> None:
     ]
 
 
+@pytest.mark.os_dependent
 def test_tree_paths_that_leave_a_directory_are_rejected_and_symlinks_are_not_files(repo: Path) -> None:
     assert [git_history.safe_path(p) for p in ("a/b.py", "a/../b", "..", "/a", "a//b", "./a", "a\\b", "a\0b", "")] == [
         True,

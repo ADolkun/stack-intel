@@ -15,6 +15,8 @@ from stack_intel.app_runs import RunRef, command_refs, run_refs
 from stack_intel.docker_stages import Image, dockerfile_stages
 from stack_intel.installed_project import Checkout
 
+pytestmark = pytest.mark.os_dependent
+
 APP = "svc.main:app"
 
 

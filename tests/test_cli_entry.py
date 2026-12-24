@@ -216,6 +216,7 @@ def _past_the_racy_window(repo: Path) -> None:
     time.sleep(max(0, newest + RACY_WINDOW_NS - time.time_ns()) / 1e9 + 0.1)
 
 
+@pytest.mark.os_dependent
 def test_a_run_keeps_the_rows_it_computed(repo: Path, tmp_path: Path) -> None:
     _past_the_racy_window(repo)
     _both("doc-check", "--repo-root", str(repo), tmp_path=tmp_path)

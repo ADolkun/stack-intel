@@ -17,6 +17,8 @@ from fixture_repo import hermetic_git
 from stack_intel.doc_refs import DocIndex, DocReport
 from stack_intel.repo_files import list_repo_files
 
+pytestmark = pytest.mark.os_dependent
+
 
 def checkout_report(
     tmp_path: Path,
