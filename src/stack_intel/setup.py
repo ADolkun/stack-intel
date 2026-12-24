@@ -73,7 +73,7 @@ else:
     def _exclusive(path: Path) -> Generator[None]:
         """Hold an exclusive lock on ``path`` (created when missing) until the block ends or the process dies."""
         path.parent.mkdir(parents=True, exist_ok=True)
-        with Path(path).open("a") as handle:
+        with path.open("a") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
             yield
 
@@ -269,7 +269,7 @@ def _build(target: Path, installer: _Installer, platform: str, run: Callable[...
         lock_sha256 = hashlib.sha256((stage / LOCKFILE).read_bytes()).hexdigest()
         ts_bridge.InstallRecord(installer.name, version, lock_sha256).write(stage)
         try:
-            Path(stage).rename(target)
+            stage.rename(target)
         except OSError:
             # Another run installed it first; theirs stays.
             if not target.exists():

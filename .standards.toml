@@ -93,7 +93,7 @@ paths = ["src/stack_intel/oracles/fastapi_oracle.py"]
 reason = "`os.path` keeps the symlinks and the string results that `pathlib` would change in what is recorded."
 
 [[off]]
-rules = ["PTH"]
+rules = ["PTH1", "PTH208"]
 paths = ["src/stack_intel/file_reads.py", "src/stack_intel/loaded_code.py", "src/stack_intel/repo_files.py"]
 reason = "Paths handled on every run stay strings: `pathlib` would rewrite a path or a link's target, and costs more."
 

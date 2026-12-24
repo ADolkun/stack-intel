@@ -178,9 +178,9 @@ external = [
 # The test names mirror the flag they test, `-C`.
 "tests/test_doc_commands.py" = ["N802"]
 # Paths handled on every run stay strings: `pathlib` would rewrite a path or a link's target, and costs more.
-"src/stack_intel/file_reads.py" = ["PTH"]
-"src/stack_intel/loaded_code.py" = ["PTH"]
-"src/stack_intel/repo_files.py" = ["PTH"]
+"src/stack_intel/file_reads.py" = ["PTH1"]
+"src/stack_intel/loaded_code.py" = ["PTH1"]
+"src/stack_intel/repo_files.py" = ["PTH1", "PTH208"]
 
 # The convention the shared rules use.
 [tool.ruff.lint.pydocstyle]
