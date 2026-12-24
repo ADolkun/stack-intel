@@ -52,7 +52,7 @@ def _links(tmp_path: Path, files: Mapping[str, str], doc: str, body: str) -> lis
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     repo = repo_files_on_disk(root)
-    report = DocIndex(root).report(repo, [], [], [], [], True, doc_config(LINKS_ONLY))
+    report = DocIndex(root).report(repo, [], [], [], [], frontend_available=True, config=doc_config(LINKS_ONLY))
     refs: list[Reference] = [r for r in report.docs[doc].references if r.kind == "link"]
     return sorted((r.text, r.status, r.detail) for r in refs)
 

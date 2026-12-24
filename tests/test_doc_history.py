@@ -181,7 +181,7 @@ def test_a_version_heading_under_breaking_changes_is_history() -> None:
     ],
 )
 def test_the_innermost_heading_with_a_role_decides(headings: tuple[str, ...], adr: bool, role: str) -> None:
-    assert section_role(headings, adr) == role
+    assert section_role(headings, is_adr=adr) == role
 
 
 @pytest.mark.parametrize("status", ["superseded", "deprecated", "rejected"])

@@ -1363,7 +1363,7 @@ def _pnpm(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMenti
         else:
             later = words[index + 1 :]
             selected = selected or any(w.split("=", 1)[0] in _PNPM_SELECTORS for w in later)
-            mention = _pnpm_mention(word, directory, text, selected, if_present)
+            mention = _pnpm_mention(word, directory, text, selected=selected, if_present=if_present)
             if unknown_long is not None and mention.verdict != "skipped":
                 return [replace(mention, verdict="unchecked", reason=_option_reason(unknown_long))]
             if unknown is not None and mention.verdict == "check":
@@ -1387,7 +1387,7 @@ def _pnpm(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMenti
     return [_named("pnpm", command, directory, text, "unproven", "pnpm runs `pnpm exec` when no script has that name")]
 
 
-def _pnpm_mention(name: str, directory: str | None, text: str, selected: bool, if_present: bool) -> CommandMention:
+def _pnpm_mention(name: str, directory: str | None, text: str, *, selected: bool, if_present: bool) -> CommandMention:
     if selected:
         return _named("pnpm", name, directory, text, "unchecked", "runs in the selected workspace projects")
     if len(name) > 1 and name.startswith("/") and name.endswith("/"):
@@ -1634,7 +1634,13 @@ def _bun(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMentio
         names = [words[index]]
     out: list[CommandMention] = []
     for name in names:
-        mention = _bun_mention(args, name, text, command == "run" and selected_before, spaced_before_run)
+        mention = _bun_mention(
+            args,
+            name,
+            text,
+            run_after_selection=command == "run" and selected_before,
+            spaced_before_run=spaced_before_run,
+        )
         if mention is not None:
             if name == command and name in _BUN_LATE_BUILT_INS and not args.parallel and mention.verdict == "unproven":
                 mention = replace(mention, bun_built_in="optional")
@@ -1643,7 +1649,7 @@ def _bun(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMentio
 
 
 def _bun_mention(
-    args: _BunArgs, name: str, text: str, run_after_selection: bool, spaced_before_run: bool
+    args: _BunArgs, name: str, text: str, *, run_after_selection: bool, spaced_before_run: bool
 ) -> CommandMention | None:
     bare = name.removeprefix("./")
     if "/" in bare or (not name.startswith("./") and posixpath.splitext(name)[1] not in ("", *_BUN_EXTENSIONS)):
@@ -2303,7 +2309,7 @@ def _go_package(word: str, directory: str | None, text: str, unknown: str | None
     return _named("go", word, directory, text, "unchecked", reason)
 
 
-def _short_option(cluster: str, attached: bool, flags: str, valued: frozenset[str]) -> tuple[str | None, bool]:
+def _short_option(cluster: str, *, attached: bool, flags: str, valued: frozenset[str]) -> tuple[str | None, bool]:
     """A cluster of short options (``-nv``, ``-fjustfile``) as its first option that is not one of
     ``flags``, None when every one is, and whether that option's value is attached to it.
     """
@@ -2356,7 +2362,7 @@ def _just(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMenti
             break
         flag, attached = word.split("=", 1)[0], "=" in word
         if not flag.startswith("--"):
-            flag, attached = _short_option(flag, attached, _JUST_SHORT_FLAGS, _JUST_VALUED)
+            flag, attached = _short_option(flag, attached=attached, flags=_JUST_SHORT_FLAGS, valued=_JUST_VALUED)
             if flag is None:
                 continue
         if flag in _JUST_INFO:
@@ -2461,7 +2467,7 @@ def _task(words: Sequence[str], cwd: str | None, text: str) -> list[CommandMenti
         if word.startswith("-") and word != "-":
             flag, attached = word.split("=", 1)[0], "=" in word
             if not flag.startswith("--"):
-                flag, attached = _short_option(flag, attached, _TASK_SHORT_FLAGS, _TASK_VALUED)
+                flag, attached = _short_option(flag, attached=attached, flags=_TASK_SHORT_FLAGS, valued=_TASK_VALUED)
                 if flag is None:
                     continue
             if flag in _TASK_INFO:
@@ -2517,7 +2523,7 @@ _CARGO_ENVIRONMENT = ("CARGO_", "RUSTUP_")
 _GO_ENVIRONMENT = frozenset({"GOFLAGS", "GOWORK", "GO111MODULE"})
 
 
-def _in_environment(mention: CommandMention, env: Mapping[str, str | None], listing: bool) -> CommandMention:
+def _in_environment(mention: CommandMention, env: Mapping[str, str | None], *, listing: bool) -> CommandMention:
     """``mention`` once the variables the command line exports are known, and
     whether its line may be a listing (an unprompted fence line).
     """
@@ -2587,7 +2593,7 @@ def _line_mentions(
         out.extend(
             (
                 command.spans[index][0],
-                _after_creation(_in_environment(mention, {**state.env, **assigned}, listing), created),
+                _after_creation(_in_environment(mention, {**state.env, **assigned}, listing=listing), created),
             )
             for mention in mentions
         )

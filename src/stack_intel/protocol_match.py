@@ -558,7 +558,7 @@ class ClassTable:
                 continue
             found = self._ancestry.get(base.key)
             if found is None or base.key == rec.key:
-                found = Ancestry(base, None, (), False, None, ())
+                found = Ancestry(base, None, (), consistent=False, guessed=None, outside=())
             consistent = consistent and found.consistent
             guessed = guessed or found.guessed
             inherited.append(found)
@@ -1304,13 +1304,13 @@ class Matcher:
             verdict = py_types.equivalent(given, expected, self.world, self_id)
             return [
                 _Part(
-                    _inexact(verdict, exact),
+                    _inexact(verdict, exact=exact),
                     f"{shown}, protocol's ClassVar is {render(expected)} (they must match exactly)",
                 )
             ]
         if requirement == "read":
             verdict = py_types.assignable(given, expected, self.world, self_id)
-            return [_Part(_inexact(verdict, exact), f"{shown}, protocol's property is {render(expected)}")]
+            return [_Part(_inexact(verdict, exact=exact), f"{shown}, protocol's property is {render(expected)}")]
         if requirement in ("final", "callable"):
             attribute = member.attribute
             plain = attribute is not None and not attribute.classvar
@@ -1341,7 +1341,7 @@ class Matcher:
                 return [_Part(_undecided(), "the protocol's property setter type is not read")]
             if (cause := self._settability(ancestry)) is not None:
                 return [_Part(_undecided(), f"settability depends on {cause}")]
-        return [_Part(_inexact(verdict, exact), text)]
+        return [_Part(_inexact(verdict, exact=exact), text)]
 
     def _requirement(self, wanted: Member, side: _Side) -> tuple[str, Term, str]:
         """What a non-method member of the Protocol asks for: ``read`` (a read-only property),
@@ -1496,7 +1496,7 @@ class Matcher:
         return sorted(out, key=lambda v: (v.protocol.file, v.protocol.members[method].line, v.protocol.id))
 
 
-def _inexact(verdict: py_types.Verdict, exact: bool) -> py_types.Verdict:
+def _inexact(verdict: py_types.Verdict, *, exact: bool) -> py_types.Verdict:
     """A no about a type wider than the class's own (a ``Final`` literal) proves nothing."""
     if verdict.answer is Answer.NO and not exact:
         return _undecided("the value's literal type is not read")

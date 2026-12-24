@@ -150,7 +150,7 @@ def _bool(node: yaml.Node, what: str) -> bool:
 
 def _task(name: str, node: yaml.Node) -> TaskDef:
     if isinstance(node, yaml.ScalarNode | yaml.SequenceNode):
-        return TaskDef(name, (), False, None)
+        return TaskDef(name, (), internal=False, description=None)
     aliases: tuple[str, ...] = ()
     internal = False
     description: str | None = None
@@ -169,7 +169,16 @@ def _task(name: str, node: yaml.Node) -> TaskDef:
 
 def _include(namespace: str, node: yaml.Node, line: int) -> TaskInclude:
     if isinstance(node, yaml.ScalarNode):
-        return TaskInclude(namespace, _string(node, f"include {namespace}"), False, False, False, (), (), line)
+        return TaskInclude(
+            namespace,
+            _string(node, f"include {namespace}"),
+            optional=False,
+            internal=False,
+            flatten=False,
+            aliases=(),
+            excludes=(),
+            line=line,
+        )
     fields: dict[str, yaml.Node] = {}
     for key, value, key_line in _mapping(node, f"include {namespace}"):
         if key not in _INCLUDE_KEYS:

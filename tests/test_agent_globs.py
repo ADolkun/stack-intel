@@ -234,7 +234,10 @@ def test_the_automaton_agrees_with_the_regex() -> None:
     for _ in range(4000):
         pattern = "".join(rng.choice(_ATOMS) for _ in range(rng.randint(1, 6)))
         try:
-            fast, slow = _matcher(pattern, True, "regex"), _matcher(pattern, True, "automaton")
+            fast, slow = (
+                _matcher(pattern, classes=True, engine="regex"),
+                _matcher(pattern, classes=True, engine="automaton"),
+            )
         except re.error:
             continue
         for _ in range(60):
@@ -312,7 +315,10 @@ def test_a_path_glob_with_many_wildcards_does_not_backtrack() -> None:
 def test_the_automaton_memo_stays_bounded_without_changing_results(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(agent_globs, "_MAX_MOVES", 500)
     pattern = "*a" + "?" * 30 + "*b*c"
-    automaton, regex = _matcher(pattern, False, "automaton"), _matcher(pattern, False, "regex")
+    automaton, regex = (
+        _matcher(pattern, classes=False, engine="automaton"),
+        _matcher(pattern, classes=False, engine="regex"),
+    )
     rng = random.Random(20261205)
     for _ in range(60):
         path = "".join(rng.choice("ab") for _ in range(120)) + rng.choice(["c", "x"])

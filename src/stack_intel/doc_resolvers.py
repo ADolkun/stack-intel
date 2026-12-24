@@ -778,7 +778,7 @@ def mark_missing(
     return draft.set("missing", detail)
 
 
-def through_directory_link(repo: RepoFiles, target: str, directory: bool) -> tuple[str, str] | None:
+def through_directory_link(repo: RepoFiles, target: str, *, directory: bool) -> tuple[str, str] | None:
     """``(symlink, path)`` when ``target`` (a directory when ``directory``) reaches an existing
     file or directory ``path`` through the tracked symlink to a directory ``symlink``.
     """
@@ -874,7 +874,7 @@ class LinkResolver:
         is_dir = self._is_dir(target)
         if not (is_dir or (target in self.ctx.repo.files and not path_part.endswith("/"))):
             missed = mark_missing(self.ctx, draft, [target], f"{target} does not exist")
-            linked = through_directory_link(self.ctx.repo, target, path_part.endswith("/"))
+            linked = through_directory_link(self.ctx.repo, target, directory=path_part.endswith("/"))
             if missed.status == "missing" and linked is not None:
                 symlink, found = linked
                 missed.set(
@@ -1336,7 +1336,7 @@ class PathResolver:
             *((text[start:end], cwd) for (start, cwd), end in zip(cuts, ends, strict=True)),
         ]
 
-    def classify(self, doc: str, path: str, relative: bool, form: PathForm) -> tuple[str | None, list[str]]:
+    def classify(self, doc: str, path: str, *, relative: bool, form: PathForm) -> tuple[str | None, list[str]]:
         """``(class, base directories)``; class None means "not a path to check here".
 
         A doc's own directory is the last base for the relative classes: a
@@ -1355,7 +1355,7 @@ class PathResolver:
             # usually written from the repository or a code root (`./infra/…`).
             # Only a whole span is relative: in a command or a fence `./x` is
             # relative to the shell's directory, so `path` never asks.
-            _, fallback = self.classify(doc, path, False, form) if "/" in path else (None, [])
+            _, fallback = self.classify(doc, path, relative=False, form=form) if "/" in path else (None, [])
             return "doc-rel", [doc_dir, *(base for base in fallback if base != doc_dir)]
         if "/" not in path:
             # Wherever the repository has such a file: a Makefile or .nvmrc may sit in any project directory.
@@ -1454,7 +1454,7 @@ class PathResolver:
         if parsed is None or go_qualified(parsed.path, self.ctx.go_dirs) is not None:
             return None
         path = parsed.path
-        cls, bases = self.classify(doc, path, relative, form)
+        cls, bases = self.classify(doc, path, relative=relative, form=form)
         unchecked_before = script and cls is None
         if script:
             cls, bases = self._script_bases(doc, path, cls, bases)
@@ -1846,7 +1846,7 @@ class FileClaimResolver:
             return unchecked(
                 'only a node id (path::name) or "lives in" / "defined in" / "declared in" says where a name is'
             )
-        mention = SymbolMention(claim.name, claim.name.replace("::", "."), False, False)
+        mention = SymbolMention(claim.name, claim.name.replace("::", "."), call=False, jsx=False)
         if is_placeholder_path(claim.path) or has_glob(claim.path):
             return draft.set("skipped", "placeholder", checked=False)
         if is_example_path(claim.path) or is_example_symbol(mention):
@@ -2059,7 +2059,7 @@ class _Reach:
     root: str | None = None
 
 
-def _is_under_prefix(mention: Sequence[str], prefix: Sequence[str], glob: bool, above: bool = False) -> bool:
+def _is_under_prefix(mention: Sequence[str], prefix: Sequence[str], *, glob: bool, above: bool = False) -> bool:
     """Whether a mention's path could lie at or under ``prefix``, by whole segments: a parameter
     on either side matches any segment, a catch-all in the prefix covers the rest, and a wildcard or
     catch-all in the mention leaves the rest open. A mention above the prefix is under it only with
@@ -2307,7 +2307,8 @@ class RouteResolver:
                 found.append(served)
                 continue
             if (not hidden and reach.suffix_stage and strict_suffix(reach.segments, (*wanted, CATCH))) or any(
-                _is_under_prefix(variant, wanted, reach.glob, hidden and reach.above) for variant in reach.variants
+                _is_under_prefix(variant, wanted, glob=reach.glob, above=hidden and reach.above)
+                for variant in reach.variants
             ):
                 found.append(served)
         return found
@@ -2433,16 +2434,16 @@ class RouteResolver:
             variants,
             (
                 _RouteStage(
-                    True,
-                    self.live_routes,
-                    weak,
-                    "weak_param",
-                    _fits_by_word,
+                    applies=True,
+                    rows=self.live_routes,
+                    fits=weak,
+                    status="weak_param",
+                    detail=_fits_by_word,
                 ),
                 # A hidden include may mount the unmounted router elsewhere, after which a mention that starts a
                 # live route is that start: the live routes decide first then.
                 *((starts,) if hidden else ()),
-                _RouteStage(True, ctx.unmounted, fits, "unmounted", _unmounted),
+                _RouteStage(applies=True, rows=ctx.unmounted, fits=fits, status="unmounted", detail=_unmounted),
                 starts,
             ),
         )
@@ -2533,13 +2534,13 @@ class RouteResolver:
             [segments],
             (
                 _RouteStage(
-                    True,
-                    self.live_routes,
-                    weak,
-                    "weak_param",
-                    _ends_by_word,
+                    applies=True,
+                    rows=self.live_routes,
+                    fits=weak,
+                    status="weak_param",
+                    detail=_ends_by_word,
                 ),
-                _RouteStage(True, ctx.unmounted, fits, "unmounted", _unmounted),
+                _RouteStage(applies=True, rows=ctx.unmounted, fits=fits, status="unmounted", detail=_unmounted),
             ),
         )
         if found is not None:
@@ -2787,7 +2788,7 @@ class SymbolResolver:
                 owner = "the doc" if where == doc else where
                 return draft.set("not_checked", f"{owner} declares {head} in its own example", checked=False)
         if span.link is not None and (
-            other := self._shown_as_other(doc, linked, span.link, mention.name, mention.call)
+            other := self._shown_as_other(doc, linked, span.link, mention.name, call=mention.call)
         ):
             label, slug = other
             why = (
@@ -2798,7 +2799,7 @@ class SymbolResolver:
         return draft
 
     def _shown_as_other(
-        self, doc: str, linked: Sequence[str], link: str, name: str, call: bool
+        self, doc: str, linked: Sequence[str], link: str, name: str, *, call: bool
     ) -> tuple[str, str] | None:
         """``(label, repository)`` when the section the span links to shows ``name`` as another repository's
         code: a code block of that section uses it, and each one that does opens with a comment that is

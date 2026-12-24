@@ -593,7 +593,7 @@ class _Parser:
             self.index += 1
             optional = self.accept("QuestionMark") is not None
             line = self.peek().line + 1
-            self.imports.append(JustInclusion(None, self.path(systems), optional, line))
+            self.imports.append(JustInclusion(None, self.path(systems=systems), optional, line))
             self.items.append(("import", ""))
             return "import"
         if keyword == "mod" and (
@@ -606,7 +606,7 @@ class _Parser:
             optional = self.accept("QuestionMark") is not None
             name_token = self.expect("Identifier")
             path = (
-                self.path(systems)
+                self.path(systems=systems)
                 if self.next_are("StringToken") or self.next_are("Identifier", "StringToken")
                 else None
             )
@@ -626,7 +626,7 @@ class _Parser:
             return self.assignment()
         return self.recipe(attributes)
 
-    def path(self, systems: bool) -> str:
+    def path(self, *, systems: bool) -> str:
         if self.peek().kind == "Identifier":
             raise _Rejected(f"line {self.peek().line + 1}: a path just expands, which the docs check does not")
         token = self.expect("StringToken")
@@ -1119,7 +1119,7 @@ def _walk(root: _Module, words: Sequence[str]) -> list[Step]:
         start = len(steps)
         word = words[start]
         if ":" in word:
-            found = _module_path(root, word, start + 1 == len(words))
+            found = _module_path(root, word, last=start + 1 == len(words))
             steps.append(found)
         else:
             steps.extend(_spaced(root, words[start:]))
@@ -1138,7 +1138,7 @@ def _found(callable_: _Callable) -> Step:
     return Step("ok", f"defined in {callable_.file}", callable_.file, callable_.parameters)
 
 
-def _module_path(root: _Module, word: str, last: bool) -> Step:
+def _module_path(root: _Module, word: str, *, last: bool) -> Step:
     path = word.removesuffix("::") if last else word
     if path.startswith(":") or path.endswith(":") or ":::" in path:
         return Step("fail", f"no recipe {word!r} in {root.root}")

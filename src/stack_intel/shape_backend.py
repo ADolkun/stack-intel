@@ -324,7 +324,7 @@ def _dynamic_module(tree: ast.Module) -> bool:
     return False
 
 
-def _module_constant(files: _Files, rel: str, name: str, follow: bool = True) -> tuple[str, ast.AST] | None:
+def _module_constant(files: _Files, rel: str, name: str, *, follow: bool = True) -> tuple[str, ast.AST] | None:
     """The statement that binds ``name`` in ``rel``'s module scope, when it is the only binding there (and,
     for a ``from ... import``, the only binding of the imported name in its module).
     """
@@ -671,7 +671,7 @@ def _layouts(files: _Files, rel: str) -> tuple[list[tuple[str, str | None]], str
         module = _module_name(other, root)
         is_package = other.endswith("/__init__.py")
         for node in facts.relative if facts is not None else ():
-            if resolve_relative(module, is_package, node.level, node.module) is None:
+            if resolve_relative(module, is_package=is_package, level=node.level, target=node.module) is None:
                 return layouts, f"{other}:{node.lineno}: a relative import climbs above the package {package_dir}/"
     package = (root, posixpath.basename(package_dir))
     return [*layouts, package] if package not in layouts else layouts, None

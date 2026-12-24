@@ -383,7 +383,9 @@ def analyze(
     relevant = [change for change in listed if relevance.relevant(change)]
     if not relevant:
         return ImpactReport(kind, scope.base)
-    report = _Analysis(repo_root, config, scope, head, relevance, relevant, broken_only, focus).run(kind)
+    report = _Analysis(repo_root, config, scope, head, relevance, relevant, broken_only=broken_only, focused=focus).run(
+        kind
+    )
     skipped = sum(1 for change in listed if change.unpaired)
     if not skipped:
         return report
@@ -434,6 +436,7 @@ class _Analysis:
         head: Head,
         relevance: Relevance,
         changes: list[FileChange],
+        *,
         broken_only: bool = False,
         focused: bool = False,
     ) -> None:
@@ -529,13 +532,13 @@ class _Analysis:
             return sorted(found | set(every))
         for terms, whole_words in ((sorted(words), True), (sorted(literals), False)):
             for start in range(0, len(terms), _GREP_CHUNK):
-                matched = self._grep(terms[start : start + _GREP_CHUNK], every, whole_words)
+                matched = self._grep(terms[start : start + _GREP_CHUNK], every, whole_words=whole_words)
                 if matched is None:
                     return sorted(found | set(every))
                 found |= matched
         return sorted(found)
 
-    def _grep(self, terms: Sequence[str], docs: Sequence[str], whole_words: bool) -> set[str] | None:
+    def _grep(self, terms: Sequence[str], docs: Sequence[str], *, whole_words: bool) -> set[str] | None:
         if not terms or not docs:
             return set()
         argv = ["--literal-pathspecs", "grep", "-l", "-z", "-F", "-I", "--untracked"]
@@ -677,7 +680,7 @@ def _names_dir(written: str, directory: str) -> bool:
     return directory == tail or directory.endswith("/" + tail) if tail else True
 
 
-def _settled(value: bool) -> Callable[[], bool]:
+def _settled(*, value: bool) -> Callable[[], bool]:
     return lambda: value
 
 
@@ -897,7 +900,7 @@ class _Classifier:
                 # A bare name resolved at the base as a word of the code file that defined it; a
                 # qualified one only through the symbol index, which lists the definition when indexed.
                 cause = f"{definition.qualified} was removed from {definition.file}"
-                return _Cause(cause, None, _settled(len(parts) == 1 or definition.indexed))
+                return _Cause(cause, None, _settled(value=len(parts) == 1 or definition.indexed))
         if ref.kind == "route" and ref.broken and ref.route is not None and self.delta.fragments:
             path = ref.route[1]
             tail = route_tail(path)
@@ -956,9 +959,9 @@ class _Classifier:
             return None
         cause = f"{ref.doc} was moved from {old_doc}, where {written} resolved"
         if old_target in self.gone or not (self.analysis.repo_root / old_target).exists():
-            return _Cause(cause, None, _settled(True))
+            return _Cause(cause, None, _settled(value=True))
         fixed = posixpath.relpath(old_target, posixpath.dirname(ref.doc) or ".")
-        return _Cause(cause, f"point the link at {fixed}", _settled(True))
+        return _Cause(cause, f"point the link at {fixed}", _settled(value=True))
 
     def _removed_command(self, ref: Reference) -> _Cause | None:
         """A command whose definition the change removed. The name is looked up as the docs check looks
@@ -1009,10 +1012,10 @@ class _Classifier:
             noun = {"script": "script", "make": "make target", "mise": "mise task"}[family]
             cause = f"{noun} `{command.name}` was removed from {command.file}"
             if family == "mise":
-                return _Cause(cause, None, _settled(mention.directory is None))
+                return _Cause(cause, None, _settled(value=mention.directory is None))
             if family == "make":
                 return _Cause(cause, None, partial(self._read_first, command.file))
-            return _Cause(cause, None, _settled(True))
+            return _Cause(cause, None, _settled(value=True))
         return None
 
     def _touched(self, mention: CommandMention) -> _Cause | None:
@@ -1029,10 +1032,12 @@ class _Classifier:
                 and command.name in (mention.name, *_namespace_parts(mention))
             ):
                 if command.runner.endswith(" removed"):
-                    return _Cause(f"the change removes `{command.name}` from {command.file}", None, _settled(False))
+                    return _Cause(
+                        f"the change removes `{command.name}` from {command.file}", None, _settled(value=False)
+                    )
                 if command.runner.endswith(" unread"):
                     unread = f"the change leaves {command.file} unreadable to the docs check"
-                    return _Cause(unread, None, _settled(False))
+                    return _Cause(unread, None, _settled(value=False))
                 what = f"`{command.name}`"
             elif command.runner == "go module" and mention.runner == "go":
                 what = "the module"
@@ -1048,7 +1053,7 @@ class _Classifier:
                 what = command.name or "the root package"
             else:
                 continue
-            return _Cause(f"the change touches {what} ({command.file})", None, _settled(False))
+            return _Cause(f"the change touches {what} ({command.file})", None, _settled(value=False))
         return None
 
     def _read_first(self, makefile: str) -> bool:

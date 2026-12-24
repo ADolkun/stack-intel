@@ -562,7 +562,7 @@ def di_reverse(
     heads = [_dependency_group_head(group) for group in result.groups]
     left = None if budget is None else budget - sum(len(h) for h in heads) - len("\n".join(lines))
     for group, head in zip(result.groups, heads, strict=True):
-        rows = _dependency_group_rows(group, result.relevance, detail)
+        rows = _dependency_group_rows(group, result.relevance, detail=detail)
         shown = fit_rows([text for text, _route in rows], left)
         while len(shown) > 1 and not rows[len(shown) - 1][1]:
             shown.pop()
@@ -648,7 +648,7 @@ def _dependency_group_head(group: queries.DependencyGroup) -> str:
 
 
 def _dependency_group_rows(
-    group: queries.DependencyGroup, relevance: queries.Relevance, detail: bool
+    group: queries.DependencyGroup, relevance: queries.Relevance, *, detail: bool
 ) -> list[tuple[str, bool]]:
     """Lines with whether each is a route. With ``detail``, one line per route with its handler and
     `def` line; otherwise compact rows (``METHOD /path  ← via <dependency path>``) under a line per router.
@@ -832,7 +832,7 @@ _INCOMPLETE = ("at_least", "unbounded")
 _BOUND_WORDS = queries.BOUND_WORDS
 
 
-def _orphan_heading(title: str, count: int, confirmed: bool | None, bound: str | None) -> str:
+def _orphan_heading(title: str, count: int, *, confirmed: bool | None, bound: str | None) -> str:
     flags = ["not confirmed"] if confirmed is False else []
     if bound in _INCOMPLETE:
         flags.append("may be incomplete")
@@ -1245,7 +1245,7 @@ def _route_orphans(result: queries.RouteOrphans, budget: int | None) -> Body:
     if backend.total:
         confirmed, bound = gap_fields["backend_only_confirmed"], gap_fields["backend_only_count_bound"]
         title = "Backend routes with no frontend consumer" + ("" if confirmed else " found")
-        lines.append("\n" + _orphan_heading(title, backend.total, confirmed, bound))
+        lines.append("\n" + _orphan_heading(title, backend.total, confirmed=confirmed, bound=bound))
         lines.extend(_orphan_notes(result.gaps, "backend_only", backend.total))
         rows = [
             f"  {r['method']} {r['path']}  →  {r['handler']}()  [{route_where(r)}]{_mounted(result.relevance, r)}"
@@ -1257,7 +1257,7 @@ def _route_orphans(result: queries.RouteOrphans, budget: int | None) -> Body:
     if frontend.total:
         confirmed, bound = gap_fields["frontend_only_confirmed"], gap_fields["frontend_only_count_bound"]
         title = "Frontend calls with no backend route" + ("" if confirmed else " found")
-        lines.append("\n" + _orphan_heading(title, frontend.total, confirmed, bound))
+        lines.append("\n" + _orphan_heading(title, frontend.total, confirmed=confirmed, bound=bound))
         lines.extend(_orphan_notes(result.gaps, "frontend_only", frontend.total))
         rows = [f"  {c['method']} {c['path']}  ←  {_frontend_line(c)}" for c in frontend.items]
         lines.extend(_list_rows(rows, frontend.total, "calls", share, _ROUTE_NARROW))
@@ -1328,7 +1328,7 @@ def route_unmatched(result: queries.UnmatchedRoutes, *, budget: int | None = Non
     if result.backend is not None:
         bo = result.backend
         confirmed, bound = payload["backend_only_confirmed"], payload["backend_only_count_bound"]
-        lines.append(_orphan_heading("Backend-only routes", bo.total, confirmed, bound))
+        lines.append(_orphan_heading("Backend-only routes", bo.total, confirmed=confirmed, bound=bound))
         lines.extend(_orphan_notes(result.gaps, "backend_only", bo.total))
         rows = [
             f"  {r['method']:<6} {r['path']:<50} {r['handler']}()  [{route_where(r)}]{_mounted(result.relevance, r)}"
@@ -1351,7 +1351,7 @@ def route_unmatched(result: queries.UnmatchedRoutes, *, budget: int | None = Non
     if result.frontend is not None:
         fo = result.frontend
         confirmed, bound = payload["frontend_only_confirmed"], payload["frontend_only_count_bound"]
-        lines.append(_orphan_heading("Frontend-only calls", fo.total, confirmed, bound))
+        lines.append(_orphan_heading("Frontend-only calls", fo.total, confirmed=confirmed, bound=bound))
         lines.extend(_orphan_notes(result.gaps, "frontend_only", fo.total))
         rows = [f"  {c['method']:<6} {c['path']:<50} {_frontend_line(c)}" for c in fo.items]
         lines.extend(_list_rows(rows, fo.total, "calls", share, "side"))
@@ -1566,7 +1566,7 @@ def _nav_site(site: nav.Site) -> dict[str, Any]:
     }
 
 
-def _nav_file_rows(sites: Sequence[Any], files: int | None, capped: bool) -> list[str]:
+def _nav_file_rows(sites: Sequence[Any], files: int | None, *, capped: bool) -> list[str]:
     """`file: lines` rows, most sites first, and a last row counting what ``files`` left out."""
     grouped = queries.sites_by_file(sites)
     shown = grouped if files is None else grouped[:files]
@@ -1615,7 +1615,7 @@ def _nav_residual_lines(answer: nav.NavAnswer, files: int | None, *, capped: boo
         if files == 0:
             lines.append(title)
             continue
-        rows = _nav_file_rows(residual.sites, files, capped)
+        rows = _nav_file_rows(residual.sites, files, capped=capped)
         lines.append(f"{title}:")
         lines.extend(rows)
         if (left_out := _nav_left_out(residual.sites, len(rows))) is not None:
@@ -1897,7 +1897,7 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
                 head.append(f"  under another name: {_plural(sum(aliases.values()), 'site')}: {named}{more}")
             if answer.sites:
                 head.append("  files:")
-            rows = _nav_file_rows(answer.sites, result.limit, capped)
+            rows = _nav_file_rows(answer.sites, result.limit, capped=capped)
     else:
         spelled = [site for residual in answer.residuals if residual.reason == "engine" for site in residual.sites]
         files = _plural(len({site.file for site in spelled}), "file")
@@ -1905,7 +1905,7 @@ def navigation(result: queries.NavResult, *, budget: int | None = None) -> Body:
         head.append(
             f"{_plural(len(spelled), 'site')} {verb} `{answer.name.rpartition('.')[2]}` in {files}; none is proven:"
         )
-        rows = _nav_file_rows(spelled, result.limit, capped)
+        rows = _nav_file_rows(spelled, result.limit, capped=capped)
     # Under a budget the blocks after the proven sites give way first: fewer files each, then counts only.
     tail: list[str] = []
     shown: list[str] = []
@@ -2172,10 +2172,10 @@ def _status_counts_lines(s: StatusSnapshot) -> list[str]:
 def _complete_text(s: StatusSnapshot) -> str:
     if s.complete is None and all(info["state"] == "not_configured" for info in s.analyzers.values()):
         return "n/a (no analyzer configured)"
-    return _tri(s.complete)
+    return _tri(value=s.complete)
 
 
-def _tri(value: bool | None) -> str:
+def _tri(*, value: bool | None) -> str:
     return "unknown (an analysis has not run on the current sources)" if value is None else str(value).lower()
 
 

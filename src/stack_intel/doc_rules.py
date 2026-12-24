@@ -460,7 +460,7 @@ def _brace_segment(seg: str) -> str | None:
     return PARAM if PARAM_RE.search(seg) else None
 
 
-def _mention_segment(seg: str, last: bool) -> str:
+def _mention_segment(seg: str, *, last: bool) -> str:
     if last and seg in ("*", "**"):
         return WILD
     brace = _brace_segment(seg)
@@ -486,7 +486,7 @@ def mention_segments(path: str) -> tuple[str, ...]:
     trailing slash stays as an empty last segment because it is significant.
     """
     parts = _strip_route_extras(path).split("/")[1:]
-    segments = tuple(_mention_segment(seg, index == len(parts) - 1) for index, seg in enumerate(parts))
+    segments = tuple(_mention_segment(seg, last=index == len(parts) - 1) for index, seg in enumerate(parts))
     if has_segment_glob(path):
         # `/actions*` names `/actions` and the routes under it, as `/actions/*` does.
         return (*segments[:-1], parts[-1].rstrip("*"), WILD)
@@ -723,7 +723,7 @@ def match_segments(mention: Sequence[str], route: Sequence[str], *, root: bool =
         return "weak" if weak_fill else "exact"
 
     @functools.cache
-    def go(i: int, j: int, weak: bool) -> MatchKind | None:
+    def go(i: int, j: int, *, weak: bool) -> MatchKind | None:
         if i == len(mention) and j == len(route):
             return "weak" if weak else "exact"
         found: MatchKind | None = None
@@ -749,7 +749,7 @@ def match_segments(mention: Sequence[str], route: Sequence[str], *, root: bool =
             return go(i + 1, j + 1, weak or not any(ch.isdigit() for ch in m))
         return None
 
-    best = go(0, 0, False)
+    best = go(0, 0, weak=False)
     go.cache_clear()
     return best
 
@@ -1303,7 +1303,7 @@ def symbol_mention(span: str, *, rust_paths: bool = False) -> SymbolMention | No
     if rust_paths and (rust := _RUST_PATH_RE.fullmatch(text)) is not None:
         name, suffix = rust.group(1), rust.group(2)
         if "::" in name or suffix == "!":
-            return SymbolMention(text, name, suffix == "()", False, rust_path=True)
+            return SymbolMention(text, name, suffix == "()", jsx=False, rust_path=True)
     match = _SYMBOL_RE.fullmatch(text)
     if match is None:
         return None
@@ -1375,10 +1375,10 @@ class MentionForms:
                 return None
             if (qualified := go_qualified(text, self.go_dirs)) is not None:
                 directory, name, call = qualified
-                return SymbolMention(text, f"{directory}.{name}", call, False)
+                return SymbolMention(text, f"{directory}.{name}", call, jsx=False)
             if (imported := go_import_name(text, self.go_dirs)) is not None:
                 written, name, call = imported
-                return SymbolMention(text, f"{written}.{name}", call, False, go_import=True)
+                return SymbolMention(text, f"{written}.{name}", call, jsx=False, go_import=True)
         return symbol_mention(span, rust_paths=self.rust_paths)
 
 

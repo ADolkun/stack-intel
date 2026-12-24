@@ -113,9 +113,9 @@ def pair_tree(node: Node, have_id: str, functions: Mapping[str, Any], opaque: fr
     dependency ``have_id`` and its ``sub_deps``.
     """
     if have_id in opaque:
-        return Pairing(frozenset(subtree(node)), True)
+        return Pairing(frozenset(subtree(node)), agrees=True)
     if node["id"] != runtime_id(functions, have_id):
-        return Pairing(frozenset(), False)
+        return Pairing(frozenset(), agrees=False)
     children = list(node.get("sub", ()))
     pending: list[str] = []
     covered: set[str] = set()
@@ -151,7 +151,7 @@ def pair_route_deps(
 ) -> Pairing:
     """Route-level dependencies pair by position."""
     if len(runtime_nodes) != len(analyzer_ids):
-        return Pairing(frozenset(), False)
+        return Pairing(frozenset(), agrees=False)
     return _merge(
         pair_tree(node, have, functions, opaque) for node, have in zip(runtime_nodes, analyzer_ids, strict=True)
     )
@@ -169,7 +169,7 @@ def pair_param_deps(
     for param, have in analyzer:
         match = next((n for n in left if n["param"] == param), None)
         if match is None:
-            return Pairing(frozenset(), False)
+            return Pairing(frozenset(), agrees=False)
         left.remove(match)
         pairings.append(pair_tree(match, have, functions, opaque))
     merged = _merge(pairings)

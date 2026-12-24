@@ -340,7 +340,7 @@ def _code(module: str, rel: str, tree: ast.Module) -> _Code:
             children = [(child, ctx) for child in outer] + [(child, inner) for child in node.body]
         elif isinstance(node, ast.Lambda):
             names = {a.arg for a in ast.walk(node.args) if isinstance(a, ast.arg)}
-            inner = _Ctx(ctx.owner, frozenset(), ctx.hidden | names, True)
+            inner = _Ctx(ctx.owner, frozenset(), ctx.hidden | names, deferred=True)
             outer = [*node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)]
             children = [(child, ctx) for child in outer] + [(node.body, inner)]
         elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
@@ -1092,7 +1092,7 @@ class Registries:
                     keywords = {k.arg: k.value for k in value.keywords}
                     if None in keywords or value.args:
                         return _note(f"{owner.name}.{name} is a field() whose options are not read")
-                    init = _literal(keywords.get("init", ast.Constant(True)))
+                    init = _literal(keywords.get("init", ast.Constant(value=True)))
                     if init not in (True, False):
                         return _note(f"{owner.name}.{name} is a field() whose init= is not a literal")
                     if init is False:

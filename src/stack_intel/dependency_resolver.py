@@ -569,7 +569,7 @@ class DependencyResolver:
                 return replace(binding, runtime_id=leaf), None
             if view is None or view.binding(binding.id) is not None:
                 return binding, ""
-            return binding, view.absent(view.attempted_binding(binding.id, binding.bound_to))
+            return binding, view.absent(attempted=view.attempted_binding(binding.id, binding.bound_to))
         if leaf is not None:
             return self._library_target(CapturedNode(leaf, None, None, ())), None
         dotted = self._external_name(expr_module, expr, ctx)
@@ -588,7 +588,7 @@ class DependencyResolver:
         )
         absent = ""
         if view is not None and dotted and view.external(dotted) is None:
-            absent = view.absent(view.attempted_external(dotted))
+            absent = view.absent(attempted=view.attempted_external(dotted))
         return target, absent
 
     def _security_leaf(self, module: str, expr: ast.expr | None, ctx: ast.AST, depth: int = 0) -> str | None:

@@ -241,7 +241,7 @@ def _results(tmp_path: Path, doc: str, text: str, files: Mapping[str, str] = MON
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
     cfg = doc_config(COMMANDS_ONLY)
-    report = build_report(repo_files_on_disk(tmp_path), [], [], [], [], True, cfg)
+    report = build_report(repo_files_on_disk(tmp_path), [], [], [], [], frontend_available=True, config=cfg)
     return [(r.text, r.status, r.detail or "") for r in report.docs[doc].references if r.kind == "command"]
 
 

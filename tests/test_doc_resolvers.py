@@ -582,7 +582,7 @@ def test_a_link_keeps_its_href_as_written_when_decoding_changes_it(tmp_path: Pat
 )
 def test_path_classes_and_bases(tmp_path: Path, path: str, relative: bool, form: Any, expected: Any) -> None:
     ctx = _context(tmp_path, ["backend/service_backend/x.py", "docs/a.md"])
-    assert PathResolver(ctx).classify("docs/a.md", path, relative, form) == expected
+    assert PathResolver(ctx).classify("docs/a.md", path, relative=relative, form=form) == expected
 
 
 @pytest.mark.parametrize(

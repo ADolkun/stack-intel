@@ -97,14 +97,8 @@ rules = ["PTH1", "PTH208"]
 paths = ["src/stack_intel/file_reads.py", "src/stack_intel/loaded_code.py", "src/stack_intel/repo_files.py"]
 reason = "Paths handled on every run stay strings: `pathlib` would rewrite a path or a link's target, and costs more."
 
-# Temporary: the strict cleanup edits these lines and fixes FBT in its next change, which deletes this entry.
-[[off]]
-rules = ["FBT001", "FBT002", "FBT003", "PLC0415"]
-paths = ["src/stack_intel/py_members.py"]
-reason = "The old-code cleanup moves old lines before it reaches their arguments and imports."
-
 # Old lines count too. These are the rules they do not meet yet; a change deletes a rule once the whole tree meets it.
 [old_lines]
 may_miss = [
-    "FBT001", "FBT002", "FBT003", "PLC0415",
+    "PLC0415",
 ]

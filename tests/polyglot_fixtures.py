@@ -142,8 +142,10 @@ def report(
         [],
         [],
         symbols,
-        True,
-        dataclasses.replace(doc_config(layout="", **{**DOCS_ONLY, "rules": list(rules)}), agent_files=agent_files),
+        frontend_available=True,
+        config=dataclasses.replace(
+            doc_config(layout="", **{**DOCS_ONLY, "rules": list(rules)}), agent_files=agent_files
+        ),
         pages=NoPages(),
     )
 

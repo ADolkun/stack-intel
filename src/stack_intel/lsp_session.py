@@ -210,7 +210,7 @@ class LspSession:
                 remaining = self._deadline - self._clock()
                 if remaining <= 0:
                     raise LspTimeout
-                self._set_writing(bool(self._outbox))
+                self._set_writing(wanted=bool(self._outbox))
                 ready = self._selector.select(remaining)
                 if not ready:
                     raise LspTimeout
@@ -232,7 +232,7 @@ class LspSession:
             self._outbox += frame
             self.requests += 1
 
-    def _set_writing(self, wanted: bool) -> None:
+    def _set_writing(self, *, wanted: bool) -> None:
         registered = self._stdin in self._selector.get_map()
         if wanted and not registered:
             self._selector.register(self._stdin, selectors.EVENT_WRITE)
@@ -323,7 +323,7 @@ class LspSession:
             exited = self._shut_down()
         finally:
             self._closed = True
-            self._release(exited)
+            self._release(exited=exited)
 
     def _shut_down(self) -> bool:
         """Whether the server left on being asked."""
@@ -339,7 +339,7 @@ class LspSession:
             return False
         return True
 
-    def _release(self, exited: bool) -> None:
+    def _release(self, *, exited: bool) -> None:
         try:
             self._selector.close()
             for stream in (self._proc.stdin, self._proc.stdout, self._proc.stderr):

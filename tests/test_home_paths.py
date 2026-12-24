@@ -27,7 +27,7 @@ CONFIG = doc_config({"home_paths": ROOT})
 
 
 def report_of(root: Path, config: DocRefsConfig = CONFIG) -> DocReport:
-    return DocIndex(root).report(list_repo_files(root), [], [], [], [], True, config)
+    return DocIndex(root).report(list_repo_files(root), [], [], [], [], frontend_available=True, config=config)
 
 
 def verdicts(

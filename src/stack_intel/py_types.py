@@ -750,7 +750,7 @@ class _Rules:
     def into_union(self, sub: Term, sup: Union) -> Verdict:
         if (
             sub == Nominal("bool", "builtin")
-            and {LiteralValue("bool", True), LiteralValue("bool", False)} <= sup.members
+            and {LiteralValue("bool", value=True), LiteralValue("bool", value=False)} <= sup.members
         ):
             return YES
         found: Verdict | None = None

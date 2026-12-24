@@ -73,7 +73,9 @@ def _report(root: Path, docs: dict[str, str], **kw: Any) -> doc_refs.DocReport:
     config = doc_config({"reachability": None, "rules": kw.pop("rules", [])})
     if agent_files := kw.pop("agent_files", None):
         config = dataclasses.replace(config, agent_files=frozenset(agent_files))
-    return DocIndex(root).report(list_repo_files(root), ROUTES, UNMOUNTED, [], [], True, config, pages=PAGES)
+    return DocIndex(root).report(
+        list_repo_files(root), ROUTES, UNMOUNTED, [], [], frontend_available=True, config=config, pages=PAGES
+    )
 
 
 def _refs(report: doc_refs.DocReport, doc: str) -> dict[str, tuple[str, str | None, str | None]]:

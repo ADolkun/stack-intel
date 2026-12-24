@@ -47,7 +47,7 @@ def checkout_report(
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(text, encoding="utf-8")
     config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": []})
-    return DocIndex(root).report(list_repo_files(root), [], [], [], [], True, config)
+    return DocIndex(root).report(list_repo_files(root), [], [], [], [], frontend_available=True, config=config)
 
 
 def path_verdicts(report: DocReport, doc: str = "docs/guide.md") -> dict[str, tuple[str, str | None]]:
@@ -214,7 +214,7 @@ def test_a_checkout_without_symlinks_reads_each_target_from_its_file(
     subprocess.run(["git", "clone", "-q", "-c", "core.symlinks=false", str(source), str(clone)], check=True)
     assert (clone / "alias").is_file()
     config = doc_config({"scope": ["**/*.md"], "reachability": None, "rules": []})
-    report = DocIndex(clone).report(list_repo_files(clone), [], [], [], [], True, config)
+    report = DocIndex(clone).report(list_repo_files(clone), [], [], [], [], frontend_available=True, config=config)
     found = {r.text: r for r in report.docs["docs/guide.md"].references}
     assert (found["alias/mod.py"].status, found["alias/mod.py"].target) == ("ok", "real/mod.py")
     assert found["alias/gone.py"].status == "missing"

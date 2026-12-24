@@ -1589,7 +1589,7 @@ def _pair_moves(repo_root: Path, base: str, changes: list[FileChange], budget: B
     paired = _pairs(before, after)
     gone = {old for old, _ in paired.values()}
     return [
-        FileChange("R", change.path, paired[change.path][0], paired[change.path][1], True)
+        FileChange("R", change.path, paired[change.path][0], paired[change.path][1], untracked=True)
         if change.path in paired and change.untracked
         else change
         for change in changes

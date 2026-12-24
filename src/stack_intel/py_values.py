@@ -141,7 +141,7 @@ class ValueEvaluator:
         self._containers: list[bool] = []
 
     @contextmanager
-    def _value_mode(self, container: bool = False) -> Generator[None]:
+    def _value_mode(self, *, container: bool = False) -> Generator[None]:
         self._values += 1
         self._containers.append(container)
         try:
@@ -603,7 +603,10 @@ class ValueEvaluator:
         those. Each element keeps the module and statement index it was written at.
         """
         try:
-            with self._enter(("sequence", loc.module, id(loc.node), loc.at, id(local))), self._value_mode(True):
+            with (
+                self._enter(("sequence", loc.module, id(loc.node), loc.at, id(local))),
+                self._value_mode(container=True),
+            ):
                 return self._sequence(loc, local)
         except _Limit as limit:
             if self._depth:
@@ -681,7 +684,10 @@ class ValueEvaluator:
     ) -> dict[str, tuple[Located, LocalLookup | None]] | Unknown:
         """``mapping``, each value with the lookup to evaluate it in."""
         try:
-            with self._enter(("mapping", loc.module, id(loc.node), loc.at, id(local))), self._value_mode(True):
+            with (
+                self._enter(("mapping", loc.module, id(loc.node), loc.at, id(local))),
+                self._value_mode(container=True),
+            ):
                 return self._mapping(loc, local)
         except _Limit as limit:
             if self._depth:

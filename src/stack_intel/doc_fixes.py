@@ -341,7 +341,7 @@ class FixBuilder:
         """
         written = draft.raw_text or draft.text
         directory = written.split("#", 1)[0].split("?", 1)[0].endswith("/")
-        linked = through_directory_link(self.ctx.repo, path, directory)
+        linked = through_directory_link(self.ctx.repo, path, directory=directory)
         if linked is None:
             return None
         link, found = linked

@@ -58,7 +58,7 @@ class LibraryView:
     capture: LibraryCapture | None
     problems: tuple[Problem, ...]
 
-    def absent(self, attempted: bool) -> str:
+    def absent(self, *, attempted: bool) -> str:
         """What a gap's message adds when the capture has no entry for it. A gap the capture
         recorded as unfilled is not helped by capturing again.
         """

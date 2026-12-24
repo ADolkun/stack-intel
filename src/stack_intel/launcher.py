@@ -190,7 +190,7 @@ class Launcher:
 
     python: str | None = BASE
 
-    def _options(self, offline: bool, refresh: bool) -> list[str]:
+    def _options(self, *, offline: bool, refresh: bool) -> list[str]:
         return [
             *(["--offline"] if offline else []),
             *(["-p", self.python] if self.python else []),
@@ -204,14 +204,14 @@ class Launcher:
             package = f"'{PACKAGE}[{EXTRA}]'"
         else:
             package = f"'{PACKAGE}[{EXTRA}]@{LATEST}'"
-        return " ".join(["uvx", *self._options(offline, refresh), package])
+        return " ".join(["uvx", *self._options(offline=offline, refresh=refresh), package])
 
     def learned(self, *, offline: bool = False, locked: bool = True, refresh: bool = False, own: str = _OWN) -> str:
         """The version a line learned, in ``$_si_v`` (``$v`` with ``own`` empty), locked or unlocked; ``refresh``
         revalidates uv's cached index page for stack-intel first.
         """
         package = f"'{PACKAGE}[{EXTRA}]=='\"${own}v\"" if locked else f'{PACKAGE}=="${own}v"'
-        return " ".join(["uvx", *self._options(offline, refresh), package])
+        return " ".join(["uvx", *self._options(offline=offline, refresh=refresh), package])
 
     @property
     def text(self) -> str:

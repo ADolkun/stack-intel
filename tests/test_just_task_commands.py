@@ -175,7 +175,9 @@ def _report(root: Path, files: Mapping[str, str]) -> DocReport:
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-    report = build_report(repo_files_on_disk(root), [], [], [], [], True, doc_config(ALL_DOCS))
+    report = build_report(
+        repo_files_on_disk(root), [], [], [], [], frontend_available=True, config=doc_config(ALL_DOCS)
+    )
     assert report.diagnostics == []
     return report
 
@@ -282,7 +284,7 @@ def test_a_word_one_place_reads_as_an_argument_is_not_missing_where_another_fail
 def test_layout_verdicts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: Layout) -> None:
     hermetic_git(monkeypatch, tmp_path / "home")
     root = write_layout(tmp_path / "layout", layout)
-    report = build_report(list_repo_files(root), [], [], [], [], True, doc_config(ALL_DOCS))
+    report = build_report(list_repo_files(root), [], [], [], [], frontend_available=True, config=doc_config(ALL_DOCS))
     assert sorted(_verdicts(report, "README.md")) == sorted(layout.verdicts)
 
 
@@ -373,7 +375,7 @@ def test_an_ignored_justfile_near_the_doc_is_local_only(tmp_path: Path, monkeypa
         tmp_path / "repo", {"justfile": "build:\n    echo\n", "sub/README.md": "`just local`\n"}, "/sub/Justfile\n"
     )
     _put(root, "sub/Justfile", "local:\n    echo\n")
-    report = build_report(list_repo_files(root), [], [], [], [], True, doc_config(ALL_DOCS))
+    report = build_report(list_repo_files(root), [], [], [], [], frontend_available=True, config=doc_config(ALL_DOCS))
     assert _verdicts(report, "sub/README.md") == [("just local", "local_only")]
 
 
@@ -391,7 +393,7 @@ def test_a_nested_repository_is_skipped(tmp_path: Path, monkeypatch: pytest.Monk
     nested = git_init(root / "nested")
     _put(nested, "justfile", "y:\n    echo\n")
     _put(nested, "Taskfile.yml", "version: '3'\ntasks:\n  y: echo\n")
-    report = build_report(list_repo_files(root), [], [], [], [], True, doc_config(ALL_DOCS))
+    report = build_report(list_repo_files(root), [], [], [], [], frontend_available=True, config=doc_config(ALL_DOCS))
     assert [status for _, status in _verdicts(report, "README.md")] == ["skipped", "skipped", "skipped"]
 
 

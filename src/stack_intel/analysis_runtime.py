@@ -1542,7 +1542,7 @@ class AnalysisRuntime:
         self._helper_failures[exc.mode] = problem
         return HelperFailed(analyzer, problem)
 
-    def _record_success(self, name: str, started: float, complete: bool) -> None:
+    def _record_success(self, name: str, started: float, *, complete: bool) -> None:
         self.last_runtime_ms[name] = round((time.perf_counter() - started) * 1000)
         self.last_success_at[name] = time.time()
         self.last_errors.pop(name, None)
@@ -1604,7 +1604,7 @@ class AnalysisRuntime:
         root = self.repo_root / frontend.root
         with self._step(analyzer, STEP_WALK_FRONTEND):
             if not root.is_dir():
-                return _Fingerprint(f"missing:{self._config_digest()}", False, (), present=False)
+                return _Fingerprint(f"missing:{self._config_digest()}", racy=False, files=(), present=False)
             walk = walk_sources(
                 self.repo_root,
                 root,
@@ -2451,9 +2451,9 @@ class AnalysisRuntime:
                         di["unmounted_routes"],
                         route_gaps,
                         symbol_rows,
-                        unindexed is None,
-                        doc_config,
-                        list(dict.fromkeys(extra)),
+                        frontend_available=unindexed is None,
+                        config=doc_config,
+                        extra_problems=list(dict.fromkeys(extra)),
                         pages=self._page_provider(config) if needs_routes else None,
                         only=only,
                         route_diagnostics=route_diagnostics,
@@ -2840,7 +2840,7 @@ class AnalysisRuntime:
             self.last_state.pop("route_map", None)
         return fresh
 
-    def status(self, load_counts: bool = False) -> StatusSnapshot:
+    def status(self, *, load_counts: bool = False) -> StatusSnapshot:
         """Cache health, completeness, toolchain and diagnostics, revalidated
         before reading. The probe never runs the TypeScript helper. A config
         that cannot be read is reported, not raised: status is how to see why.
@@ -2901,7 +2901,9 @@ class AnalysisRuntime:
                 python_required=required,
                 diagnostics=diagnostics,
                 limitations=limitations,
-                analyzers={name: self._analyzer_status(name, name not in unconfigured) for name in ANALYZERS},
+                analyzers={
+                    name: self._analyzer_status(name, configured=name not in unconfigured) for name in ANALYZERS
+                },
                 cache={
                     "backend_model": {"loaded": self._model is not None},
                     "di": {"loaded": self._di is not None, "fresh": di_fresh},
@@ -2966,7 +2968,7 @@ class AnalysisRuntime:
             "stale": [lim["message"] for lim in limitations if lim["kind"] == "library_capture_stale"],
         }
 
-    def _analyzer_status(self, name: str, configured: bool) -> dict[str, Any]:
+    def _analyzer_status(self, name: str, *, configured: bool) -> dict[str, Any]:
         state = self.last_state.get(name, "not_run") if configured else "not_configured"
         return {
             "state": state,

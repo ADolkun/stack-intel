@@ -165,7 +165,7 @@ def _tool(fn: Callable[..., str]) -> None:
     mcp.tool(structured_output=False)(registered)
 
 
-def status(load_counts: bool = False, output_format: OutputFormat = "text") -> str:
+def status(load_counts: bool = False, output_format: OutputFormat = "text") -> str:  # noqa: FBT001, FBT002 -- a tool's parameters are public
     """Is the server healthy and its analysis complete? Reports completeness,
     cache freshness, stale analyzer code, git SHA, Python, the config, the
     frontend toolchain (Node.js or Bun, and TypeScript), diagnostics and

@@ -56,7 +56,7 @@ def checkout(
 
 
 def paths(root: Path, doc: str = "docs/a.md") -> dict[str, str]:
-    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], frontend_available=True, config=CONFIG)
     return {ref.text: ref.status for ref in report.docs[doc].references if ref.kind == "path"}
 
 
@@ -185,7 +185,7 @@ def test_a_path_the_repository_code_names_is_not_checked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rel: str, text: str
 ) -> None:
     root = checkout(tmp_path, monkeypatch, {**CODE_FILES, rel: text, "docs/a.md": CODE_DOC})
-    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], frontend_available=True, config=CONFIG)
     [ref] = [ref for ref in report.docs["docs/a.md"].references if ref.kind == "path"]
     assert (ref.status, ref.detail) == (
         "not_checked",
@@ -347,7 +347,7 @@ def test_a_path_a_block_of_the_doc_is_titled_with_is_not_checked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, title: str
 ) -> None:
     root = checkout(tmp_path, monkeypatch, {**TITLED_FILES, "docs/a.md": TITLED_DOC.format(title=title)})
-    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], frontend_available=True, config=CONFIG)
     [ref] = [ref for ref in report.docs["docs/a.md"].references if ref.kind == "path"]
     assert (ref.status, ref.detail) == (
         "not_checked",
@@ -464,7 +464,7 @@ def test_a_path_the_sentence_does_not_claim_for_this_repository_is_not_checked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, markdown: str, text: str, detail: str
 ) -> None:
     root = checkout(tmp_path, monkeypatch, {**CUE_FILES, "docs/a.md": markdown + "\n"})
-    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], frontend_available=True, config=CONFIG)
     found = {ref.text: ref for ref in report.docs["docs/a.md"].references if ref.kind == "path"}
     assert found[text].status == "not_checked"
     assert detail in (found[text].detail or "")
@@ -556,7 +556,7 @@ def test_a_path_the_sentence_says_was_removed_is_not_checked_when_history_shows_
         "2026-10-02.\n"
     )
     root = checkout(tmp_path, monkeypatch, {**SCORE, "docs/a.md": markdown}, removed=["score/song.ts"])
-    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], frontend_available=True, config=CONFIG)
     assert [ref.status for ref in report.docs["docs/a.md"].references if ref.kind == "path"] == [
         "not_checked",
         "not_checked",
@@ -790,7 +790,7 @@ def test_a_history_scan_that_times_out_reads_as_cut_off_and_says_so(
     monkeypatch.setattr(
         git_history, "removed_paths", lambda repo_root, **_: git_history.RemovedPaths(None, "history_timeout")
     )
-    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], frontend_available=True, config=CONFIG)
     assert [ref.status for ref in report.docs["docs/a.md"].references if ref.kind == "path"] == ["missing"]
     assert [problem.kind for problem in report.limitations] == ["history_timeout"]
 
@@ -815,7 +815,7 @@ def test_a_history_longer_than_the_commit_limit_reads_as_cut_off_and_says_so(
 ) -> None:
     root = checkout(tmp_path, monkeypatch, {**NEVER_HAD, "docs/a.md": "It loads `.config/tool/config.toml`.\n"})
     monkeypatch.setattr(git_history, "MAX_HISTORY_COMMITS", 0)
-    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], frontend_available=True, config=CONFIG)
     assert [ref.status for ref in report.docs["docs/a.md"].references if ref.kind == "path"] == ["missing"]
     assert [problem.kind for problem in report.limitations] == ["history_too_long"]
 
@@ -869,7 +869,7 @@ def test_a_block_titled_with_a_file_reads_the_deleted_paths_history(
         "docs/a.md": f"```sh [{title}]\nnpm run setp\n```\n",
     }
     root = checkout(tmp_path, monkeypatch, files, removed=removed)
-    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], frontend_available=True, config=CONFIG)
     commands = [(ref.text, ref.status) for ref in report.docs["docs/a.md"].references if ref.kind == "command"]
     assert commands == [("npm run setp", status)]
 
@@ -979,7 +979,7 @@ def test_a_path_read_and_written_on_one_line_is_checked_where_it_is_read(
 ) -> None:
     markdown = "```sh\ncat backend/app/gone.py | tee backend/app/gone.py\n```\n"
     root = checkout(tmp_path, monkeypatch, {"backend/app/a.py": "", "docs/a.md": markdown})
-    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], True, CONFIG)
+    report = DocIndex(root).report(list_repo_files(root), [], [], [], [], frontend_available=True, config=CONFIG)
     found = [(ref.text, ref.status) for ref in report.docs["docs/a.md"].references if ref.kind == "path"]
     assert sorted(found) == [("backend/app/gone.py", "missing"), ("backend/app/gone.py", "skipped")]
 

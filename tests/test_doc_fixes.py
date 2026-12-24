@@ -494,7 +494,14 @@ GUIDE = "".join(f"line {n} of the install guide\n" for n in range(1, 11))
 
 def _real_report(root: Path) -> doc_refs.DocReport:
     return DocIndex(root).report(
-        list_repo_files(root), ROUTES, UNMOUNTED, [], [], True, doc_config({"reachability": None}), pages=PAGES
+        list_repo_files(root),
+        ROUTES,
+        UNMOUNTED,
+        [],
+        [],
+        frontend_available=True,
+        config=doc_config({"reachability": None}),
+        pages=PAGES,
     )
 
 

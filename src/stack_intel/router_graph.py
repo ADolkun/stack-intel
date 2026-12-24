@@ -468,9 +468,9 @@ class _NameUses:
                     # The module object itself is the value: whatever it reaches, its names are reachable.
                     self.modules.setdefault(target, f"module {target} is used as a value at {where}")
             if isinstance(node, ast.Call):
-                self._scan_call(node, dotted(node.func), module, where, id(node) in bases)
+                self._scan_call(node, dotted(node.func), module, where, read_at_once=id(node) in bases)
 
-    def _scan_call(self, call: ast.Call, called: str | None, module: str, where: str, read_at_once: bool) -> None:
+    def _scan_call(self, call: ast.Call, called: str | None, module: str, where: str, *, read_at_once: bool) -> None:
         if called is None:
             return
         called = called.removeprefix("builtins.")
@@ -953,7 +953,7 @@ class _Builder:
     def _import_runs(self, module: str) -> Iterable[ImportRun]:
         summary = self._summary(self.sources.modules[module])
         if summary is not None:
-            return summary.import_runs(self._lazy_modules_apply)
+            return summary.import_runs(lazy_modules=self._lazy_modules_apply)
         return self.sources.scope(module).import_targets(lazy_modules=self._lazy_modules_apply)
 
     def _attribute_reads(self, module: str) -> Iterable[AttributeRead]:
@@ -999,12 +999,14 @@ class _Builder:
             why = _unread_reason_text(name, reason, locked)
             is_package = file.path.name == "__init__.py"
             if test:
-                for line, dotted in _registrations(tree, name, is_package):
+                for line, dotted in _registrations(tree, name, is_package=is_package):
                     owner = self._read_owner(dotted)
                     if owner is not None:
                         self._unread_change(file.rel, line, f"{name} changes {owner}", name, why)
                 continue
-            own = _own_names(tree, lambda source: not self.sources.in_package(source), name, is_package)
+            own = _own_names(
+                tree, outside=lambda source: not self.sources.in_package(source), name=name, is_package=is_package
+            )
             for line, receiver in _route_changes(tree):
                 if _base_name(receiver) not in own:
                     text_of = ast.unparse(receiver)[:60]
@@ -2134,7 +2136,7 @@ class _Builder:
         for module, analysis in list(self._analyses.items()):
             for event in analysis.facts.events:
                 for frame, executed in self._event_frames(module, event):
-                    self._attach_event(module, event, frame, executed, edges, escapes)
+                    self._attach_event(module, event, frame, executed=executed, edges=edges, escapes=escapes)
         for node in self.nodes.values():
             node.events.sort(key=lambda item: item[0])
         return edges, escapes
@@ -2144,6 +2146,7 @@ class _Builder:
         module: str,
         event: Event,
         frame: _Frame | None,
+        *,
         executed: bool,
         edges: list[_Edge],
         escapes: list[tuple[str, RouterEscape, _Frame | None, _Node]],
@@ -2372,7 +2375,7 @@ class _Builder:
             line,
             f"{parent.id}.include_router({child_text})",
         )
-        mount = self.mount_state(module, event.context, frame, executed)
+        mount = self.mount_state(module, event.context, frame, executed=executed)
         why = None
         if mount != "static":
             where = self._mount_limit(module, file, line, parent, child_text, event.context, frame, mount)
@@ -2405,11 +2408,11 @@ class _Builder:
             return ""
         located = self._library_site(module, event)
         if located is None:
-            return self.library.absent(False)
+            return self.library.absent(attempted=False)
         key = (located[0], located[1].router, located[1].occurrence)
         if self.library.include(*key):
             return ""
-        return self.library.absent(self.library.attempted_include(*key))
+        return self.library.absent(attempted=self.library.attempted_include(*key))
 
     def _include_prefix(
         self, event: IncludeCall, module: str, at: int | None, lookup: LocalLookup | None, frame: _Frame | None
@@ -2516,7 +2519,7 @@ class _Builder:
         child = router_bases.call_argument(event.call, 0, "router")
         return self.sources.text(module, child, 60) if child is not None else "?"
 
-    def mount_state(self, module: str, ctx: ExecContext, frame: _Frame | None, executed: bool) -> MountState:
+    def mount_state(self, module: str, ctx: ExecContext, frame: _Frame | None, *, executed: bool) -> MountState:
         """Whether code of ``module`` (run by ``frame``) runs for sure, maybe, or
         later or never: its own branch, its call chain, and whether the module
         whose import runs it is imported under a branch or lazily.
@@ -2694,14 +2697,14 @@ class _Emitter:
                     node,
                     event,
                     frame,
-                    executed,
-                    module,
-                    path_prefix + node_prefix,
-                    (*layers, own),
-                    chain,
-                    event_mount,
-                    out,
-                    sites,
+                    executed=executed,
+                    module=module,
+                    prefix=path_prefix + node_prefix,
+                    layers=(*layers, own),
+                    chain=chain,
+                    mount=event_mount,
+                    out=out,
+                    sites=sites,
                 )
             elif isinstance(event, IncludeCall):
                 frame_key = frame.key if frame else None
@@ -2745,18 +2748,29 @@ class _Emitter:
                     node,
                     event,
                     frame,
-                    executed,
-                    module,
-                    path_prefix + node_prefix,
-                    chain,
-                    event_mount,
-                    out,
-                    stack,
-                    sites,
+                    executed=executed,
+                    module=module,
+                    prefix=path_prefix + node_prefix,
+                    chain=chain,
+                    mount=event_mount,
+                    out=out,
+                    stack=stack,
+                    sites=sites,
                 )
             elif isinstance(event, MountCall) and include is not None:
                 self._included_mount(
-                    include, node, event, frame, executed, module, path_prefix, chain, event_mount, out, stack, sites
+                    include,
+                    node,
+                    event,
+                    frame,
+                    executed=executed,
+                    module=module,
+                    path_prefix=path_prefix,
+                    chain=chain,
+                    mount=event_mount,
+                    out=out,
+                    stack=stack,
+                    sites=sites,
                 )
 
     def _route_sites(
@@ -2933,6 +2947,7 @@ class _Emitter:
         node: _Node,
         event: MountCall,
         frame: _Frame | None,
+        *,
         executed: bool,
         module: str,
         path_prefix: str,
@@ -2952,7 +2967,19 @@ class _Emitter:
         if kind == "unknown":
             self._unknown_model(include, module, event)
             mount = "deferred"
-        self._mount(node, event, frame, executed, module, path_prefix, chain, mount, out, stack, sites)
+        self._mount(
+            node,
+            event,
+            frame,
+            executed=executed,
+            module=module,
+            prefix=path_prefix,
+            chain=chain,
+            mount=mount,
+            out=out,
+            stack=stack,
+            sites=sites,
+        )
 
     def _may_run_before(self, include: _Edge, module: str, event: Event, frame: _Frame | None) -> bool:
         """Whether an event the call chains place after ``include`` may also run
@@ -3121,6 +3148,7 @@ class _Emitter:
         node: _Node,
         event: RouteReg,
         frame: _Frame | None,
+        *,
         executed: bool,
         module: str,
         prefix: str,
@@ -3157,7 +3185,7 @@ class _Emitter:
             b._reg_label(module, event),
         )
         route_layers = (*layers, DepLayer("route decorator", f"{node.id}:{handler}", dec_deps))
-        own_state = b.mount_state(module, event.context, frame, executed)
+        own_state = b.mount_state(module, event.context, frame, executed=executed)
         route_mount = _worst(mount, own_state)
         where = None
         if own_state == "deferred":
@@ -3270,6 +3298,7 @@ class _Emitter:
         node: _Node,
         event: MountCall,
         frame: _Frame | None,
+        *,
         executed: bool,
         module: str,
         prefix: str,
@@ -3317,7 +3346,7 @@ class _Emitter:
         sub.included = True
         if sub.key in stack:
             return
-        own_state = b.mount_state(module, event.context, frame, executed)
+        own_state = b.mount_state(module, event.context, frame, executed=executed)
         why = b.where_text(module, event.context, frame, own_state) if own_state == "deferred" else None
         self.emit(
             sub,
@@ -3783,7 +3812,7 @@ def _base_name(expr: ast.expr) -> str | None:
             return expr.id if isinstance(expr, ast.Name) else None
 
 
-def _own_names(tree: ast.Module, outside: Callable[[str], bool], name: str, is_package: bool) -> frozenset[str]:
+def _own_names(tree: ast.Module, *, outside: Callable[[str], bool], name: str, is_package: bool) -> frozenset[str]:  # noqa: C901 -- an old function, edited only in its signature
     """The names ``tree`` binds only to a call of a constructor imported from outside the backend
     (``app = FastAPI()``, ``session = requests.Session()``): never a parameter, an import or anything else.
     """
@@ -3793,7 +3822,7 @@ def _own_names(tree: ast.Module, outside: Callable[[str], bool], name: str, is_p
             for alias in node.names:
                 imported.setdefault(alias.asname or alias.name.split(".")[0], []).append(alias.name)
         elif isinstance(node, ast.ImportFrom):
-            source = resolve_relative(name, is_package, node.level or 0, node.module)
+            source = resolve_relative(name, is_package=is_package, level=node.level or 0, target=node.module)
             for alias in node.names:
                 imported.setdefault(alias.asname or alias.name, []).append(source)
     stored: dict[str, int] = {}
@@ -3848,7 +3877,7 @@ def _own_names(tree: ast.Module, outside: Callable[[str], bool], name: str, is_p
     return frozenset(n for n, count in own.items() if count == stored.get(n) and n not in other and n not in imported)
 
 
-def _registrations(tree: ast.Module, name: str, is_package: bool) -> Iterator[tuple[int, str]]:
+def _registrations(tree: ast.Module, name: str, *, is_package: bool) -> Iterator[tuple[int, str]]:
     """``(line, dotted receiver)`` of each registration in ``tree`` (the unread module ``name``) on a name
     one of its imports binds: ``@x.get(...)``, ``x.include_router(...)``, ``mod.router.add_api_route(...)``.
     """
@@ -3860,7 +3889,7 @@ def _registrations(tree: ast.Module, name: str, is_package: bool) -> Iterator[tu
                     alias.name if alias.asname else alias.name.split(".")[0]
                 )
         elif isinstance(node, ast.ImportFrom):
-            source = resolve_relative(name, is_package, node.level or 0, node.module)
+            source = resolve_relative(name, is_package=is_package, level=node.level or 0, target=node.module)
             for alias in node.names:
                 if source is not None and alias.name != "*":
                     bound[alias.asname or alias.name] = f"{source}.{alias.name}"
@@ -4119,7 +4148,7 @@ def _build(
     router_nodes = tuple(
         sorted(
             (
-                *(_router_node(n, n.key in served) for n in builder.nodes.values()),
+                *(_router_node(n, served=n.key in served) for n in builder.nodes.values()),
                 *(_library_router_node(n) for n in builder._library_nodes.values()),
             ),
             key=lambda n: (n.file, n.line, n.id),
@@ -4278,7 +4307,7 @@ def _with_order(route: LiveRoute, order: int) -> LiveRoute:
     return replace(route, order=order)
 
 
-def _router_node(node: _Node, served: bool) -> RouterNode:
+def _router_node(node: _Node, *, served: bool) -> RouterNode:
     return RouterNode(
         id=node.id,
         module=node.module,
@@ -4356,10 +4385,10 @@ def _sets_dispatch_attribute(tree: ast.AST) -> bool:
     The same write in any other function may reach any instance (``install(files)``, ``__init__ = _init``).
     """
 
-    def visit(node: ast.AST, in_method: bool) -> bool:
+    def visit(node: ast.AST, *, in_method: bool) -> bool:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
-                if visit(child, isinstance(node, ast.ClassDef) and not isinstance(child, ast.Lambda)):
+                if visit(child, in_method=isinstance(node, ast.ClassDef) and not isinstance(child, ast.Lambda)):
                     return True
                 continue
             if isinstance(child, ast.Attribute):
@@ -4379,11 +4408,11 @@ def _sets_dispatch_attribute(tree: ast.AST) -> bool:
                     and child.args[1].value in _STATIC_FILES_DISPATCH
                 ):
                     return True
-            if visit(child, in_method):
+            if visit(child, in_method=in_method):
                 return True
         return False
 
-    return visit(tree, False)
+    return visit(tree, in_method=False)
 
 
 def _nested_defs(fn: ast.AST, name: str) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:

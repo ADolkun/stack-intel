@@ -226,7 +226,7 @@ _UNLOCKED = "If uv finds no solution for `stack-intel[locked]`, use `{unlocked}`
 _SUBAGENT_REST = "Else: LSP (other languages, packages); names or strings: `rg`."
 
 
-def _tables(config: Config | None, python: bool | None) -> frozenset[str]:
+def _tables(config: Config | None, *, python: bool | None) -> frozenset[str]:
     """The config tables rows may require (``frontend.clients`` included), and ``python`` when the repository
     has Python; None stands for a repository that has them all. ``python`` None follows ``[backend]``, for a
     caller that has no repository to look at.
@@ -367,7 +367,7 @@ def _lines(
     navigation lines (``nav`` says which parts) where the first navigation row
     stands. ``answered_by``: only the rows an MCP tool answers, or only those only a command answers.
     """
-    tables = _tables(config, python)
+    tables = _tables(config, python=python)
     lines: list[str] = []
     navigated = False
     for row in CAPABILITIES:
@@ -388,7 +388,7 @@ def tool_names(
     config: Config | None, provides: Mapping[str, Mapping[str, Provider]] = PROVIDES, *, python: bool | None = None
 ) -> tuple[str, ...]:
     """The MCP tools the instructions name for ``config``."""
-    tables = _tables(config, python)
+    tables = _tables(config, python=python)
     languages = [language for language in NAV_LANGUAGES if LANGUAGE_TABLES[language] in tables]
     names: list[str] = []
     for row in CAPABILITIES:
@@ -454,7 +454,7 @@ def card_text(
     if form == "session":
         lines = [*_cli_lead(config), *_lines(config, provides, "card", spelling, python=python), _RG_BRIEF]
         return "\n".join([_ROUTING_TITLE, "", *(f"- {line}" for line in lines), ""])
-    tables = _tables(config, python)
+    tables = _tables(config, python=python)
     navigates = any(LANGUAGE_TABLES[language] in tables for language in NAV_LANGUAGES)
     spelling = replace(spelling, launcher_once=True)
     lines = [
@@ -488,14 +488,14 @@ def render_instructions(
     """The MCP server instructions. ``config`` None names every tool."""
     spelling = _spelling(config, prefix="", brief=True, tools="mcp")
     tools = _lines(config, provides, "instructions", spelling, python=python, answered_by="tool", nav="stack-intel")
-    stays = _navigation(_tables(config, python), provides, spelling, parts="lsp")
+    stays = _navigation(_tables(config, python=python), provides, spelling, parts="lsp")
     commands = _lines(config, provides, "instructions", spelling, python=python, answered_by="command")
     lines = [
         _INSTRUCTIONS_LEAD,
         *(f"- {line}" for line in tools),
         *(f"- {line}" for line in (*stays, _RG_BRIEF, *commands)),
     ]
-    tables = _tables(config, python)
+    tables = _tables(config, python=python)
     caveats = [text for needs, text in _INSTRUCTIONS_CAVEATS if all(table in tables for table in needs)]
     return "\n".join([*lines, *caveats])
 
@@ -506,7 +506,7 @@ def inputs(config: Config | None, *, python: bool | None = None) -> str:
     ``tools`` are what the config sets, None when it sets nothing, so a release that changes a default words the text
     differently for the same inputs. A renderer that starts reading anything else needs a new scheme.
     """
-    tables = _tables(config, python)
+    tables = _tables(config, python=python)
     routes = next(row for row in CAPABILITIES if row.key == "routes.match")
     launcher, tools = launcher_of(config), tools_of(config)
     given = config.agents.given if config is not None and config.agents is not None else frozenset()

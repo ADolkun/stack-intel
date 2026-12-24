@@ -96,7 +96,7 @@ def test_module_names_follow_the_import_system(tmp_path: Path) -> None:
 def test_relative_imports_resolve_against_the_package(
     module: str, is_package: bool, level: int, target: str | None, expected: str | None
 ) -> None:
-    assert resolve_relative(module, is_package, level, target) == expected
+    assert resolve_relative(module, is_package=is_package, level=level, target=target) == expected
 
 
 def test_load_names_every_module_and_counts_files(tmp_path: Path) -> None:

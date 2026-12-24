@@ -1045,7 +1045,13 @@ def stale_limitation(reason: str, fix: str = FIX) -> Problem:
 
 
 def stale(backend: BackendConfig, reason: str, fix: str = FIX) -> CapturedApp:
-    return CapturedApp(backend.app, True, (), (stale_limitation(reason, fix),), stale=f"{reason}: {fix}")
+    return CapturedApp(
+        backend.app,
+        redirect_slashes=True,
+        routes=(),
+        limitations=(stale_limitation(reason, fix),),
+        stale=f"{reason}: {fix}",
+    )
 
 
 def _library(route: AppRoute, versions: dict[str, str]) -> Library:

@@ -320,32 +320,34 @@ def _match_segment(front: Sequence[Part], back: BackendSegment) -> _SegmentResul
     if not holes:
         text = _plain(front)
         if back.kind == "literal":
-            return _SegmentResult(EXACT, "literal", True) if text == back.text else None
-        return _SegmentResult(EXACT, "literal_on_param", True) if back.regex.fullmatch(text) else None
+            return _SegmentResult(EXACT, "literal", total=True) if text == back.text else None
+        return _SegmentResult(EXACT, "literal_on_param", total=True) if back.regex.fullmatch(text) else None
     if len(front) == 1:  # one param hole fills the segment
         if back.kind in ("param", "path"):
             return _SegmentResult(EXACT, "param", back.total)
         if back.kind == "literal":
-            return _SegmentResult(POSSIBLE, "hole_on_literal", False)
-        return _SegmentResult(POSSIBLE, "mixed_segment", False)
+            return _SegmentResult(POSSIBLE, "hole_on_literal", total=False)
+        return _SegmentResult(POSSIBLE, "mixed_segment", total=False)
     # A mixed frontend segment: text and holes, e.g. `${y}-${m}` or `${id}.csv`.
     if back.kind in ("param", "path"):
         if back.convertor in (None, "str", "path"):
-            return _SegmentResult(EXACT, "mixed_segment", True)
-        return _SegmentResult(POSSIBLE, "mixed_segment", False) if _fits(back.regex, front) else None
+            return _SegmentResult(EXACT, "mixed_segment", total=True)
+        return _SegmentResult(POSSIBLE, "mixed_segment", total=False) if _fits(back.regex, front) else None
     if back.kind == "mixed" and _shape(front) == back.shape:
         return _SegmentResult(EXACT, "mixed_segment", back.total)
     if back.kind == "literal":
-        return _SegmentResult(POSSIBLE, "mixed_segment", False) if re.fullmatch(front_pattern, back.text) else None
-    return _SegmentResult(POSSIBLE, "mixed_segment", False) if _fits(back.regex, front) else None
+        return (
+            _SegmentResult(POSSIBLE, "mixed_segment", total=False) if re.fullmatch(front_pattern, back.text) else None
+        )
+    return _SegmentResult(POSSIBLE, "mixed_segment", total=False) if _fits(back.regex, front) else None
 
 
 def _path_param_tail(front: Sequence[Sequence[Part]], back: BackendSegment) -> _SegmentResult | None:
     """A ``{name:path}`` backend segment against the frontend segments it absorbs."""
     if any(isinstance(p, Hole) for seg in front for p in seg):
-        return _SegmentResult(EXACT, "param", True)
+        return _SegmentResult(EXACT, "param", total=True)
     text = "/".join(_plain(seg) for seg in front)
-    return _SegmentResult(EXACT, "literal_on_param", True) if back.regex.fullmatch(text) else None
+    return _SegmentResult(EXACT, "literal_on_param", total=True) if back.regex.fullmatch(text) else None
 
 
 def _is_path_param(segment: BackendSegment) -> bool:
@@ -400,7 +402,7 @@ def _may_span(front: Sequence[Part]) -> bool:
     return len(front) == 1 and isinstance(front[0], Hole) and not front[0].slash_free
 
 
-def _spans(front: Sequence[Sequence[Part]], back: Sequence[BackendSegment], spanned: bool = False) -> bool:
+def _spans(front: Sequence[Sequence[Part]], back: Sequence[BackendSegment], *, spanned: bool = False) -> bool:
     """Whether some reading in which a hole stands for two or more consecutive
     param segments matches the route. A ``{name:path}`` segment already absorbs
     any number of segments, so a reading only counts once a hole has spanned
@@ -413,14 +415,14 @@ def _spans(front: Sequence[Sequence[Part]], back: Sequence[BackendSegment], span
     bseg = back[0]
     if _is_path_param(bseg):
         return spanned and _match_path_param(front, bseg, back[1:], []) is not None
-    if _match_segment(front[0], bseg) is not None and _spans(front[1:], back[1:], spanned):
+    if _match_segment(front[0], bseg) is not None and _spans(front[1:], back[1:], spanned=spanned):
         return True
     if not _may_span(front[0]) or bseg.kind != "param":
         return False
     end = 1
     while end < len(back) and back[end].kind == "param":
         end += 1
-        if _spans(front[1:], back[end:], True):
+        if _spans(front[1:], back[end:], spanned=True):
             return True
     return False
 

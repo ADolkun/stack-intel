@@ -476,11 +476,13 @@ def _params(args: ast.arguments, binding: Binding) -> tuple[Param, ...]:
             kind = "positional_or_keyword"
         out.append(Param(arg.arg, kind, index >= defaults, _text(arg.annotation)))
     if args.vararg is not None:
-        out.append(Param(args.vararg.arg, "var_positional", False, _text(args.vararg.annotation)))
+        out.append(
+            Param(args.vararg.arg, "var_positional", has_default=False, annotation=_text(args.vararg.annotation))
+        )
     for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True):
         out.append(Param(arg.arg, "keyword_only", default is not None, _text(arg.annotation)))
     if args.kwarg is not None:
-        out.append(Param(args.kwarg.arg, "var_keyword", False, _text(args.kwarg.annotation)))
+        out.append(Param(args.kwarg.arg, "var_keyword", has_default=False, annotation=_text(args.kwarg.annotation)))
     return tuple(out)
 
 
@@ -583,7 +585,7 @@ class _ClassMembers:
         ):
             call = last.value
             settable = len(call.args) >= 2 or any(kw.arg == "fset" for kw in call.keywords)
-            return Member("property", last.lineno, property=Property(None, settable, False, ()))
+            return Member("property", last.lineno, property=Property(None, settable, cached=False, decorators=()))
         return Member("attribute", last.lineno, attribute=self.attribute(name, statements, instance=False))
 
     def function_member(self, name: str, defs: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> Member:

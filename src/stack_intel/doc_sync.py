@@ -541,7 +541,7 @@ def _normalize_docs(root: Path, docs: list[str]) -> list[str]:
     return out
 
 
-def budget_warnings(config: Config, python: bool | None) -> list[str]:
+def budget_warnings(config: Config, *, python: bool | None) -> list[str]:
     cards = agent_card.generated(config, python=python).files
     out: list[str] = []
     for rel, text in cards:
@@ -608,7 +608,7 @@ def sync(
             print(printable(f"{gap.rel}:{gap.line}: {gap.kind} region not generated: {gap.reason}"), file=err)
         if planned.ignored is not None:
             print(planned.ignored, file=err)
-        for warning in budget_warnings(config, python):
+        for warning in budget_warnings(config, python=python):
             print(f"{PROG}: {warning}", file=err)
         if plans and not docs and not check and not planned.has_agents_region and not refused:
             root_doc = next((rel for rel in ("AGENTS.md", "CLAUDE.md") if (root / rel).is_file()), None)

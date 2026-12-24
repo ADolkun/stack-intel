@@ -487,7 +487,15 @@ def walk_app(
                 is_ws = isinstance(original, routing.APIWebSocketRoute)
                 routes.extend(
                     _api_route_rows(
-                        route, is_ws, prefix, n_app, app_id, repo_root, len(routes), installed, dependencies
+                        route,
+                        is_ws=is_ws,
+                        prefix=prefix,
+                        n_app=n_app,
+                        app_id=app_id,
+                        repo_root=repo_root,
+                        order=len(routes),
+                        installed=installed,
+                        dependencies=dependencies,
                     )
                 )
             elif isinstance(route, Mount):
@@ -542,6 +550,7 @@ def _keeps_static_files_dispatch(app: object) -> bool:
 
 def _api_route_rows(
     route: _ServedRoute,
+    *,
     is_ws: bool,
     prefix: str,
     n_app: int,

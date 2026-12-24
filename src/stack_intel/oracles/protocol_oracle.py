@@ -184,7 +184,9 @@ def run(root: Path, cases: Mapping[str, ProtocolCase] = PROTOCOL_CASES) -> Oracl
     for case_id in cases:
         found = rejected.get(case_id)
         result.verdicts[case_id] = (
-            TyVerdict(False, found.member, found.failure, found.text) if found else TyVerdict(True)
+            TyVerdict(accepts=False, member=found.member, failure=found.failure, explanation=found.text)
+            if found
+            else TyVerdict(accepts=True)
         )
     return result
 

@@ -89,7 +89,7 @@ def fence_hosts(info: str, lines: Iterable[str]) -> list[HostCue]:
     kind = words[0].lower() if words else ""
     if kind == "http":
         headers = [m.group(1) for line in lines if (m := _HOST_HEADER_RE.match(line))]
-        return [HostCue(host, True) for host in _hosts(headers)]
+        return [HostCue(host, whole_top_section=True) for host in _hosts(headers)]
     if is_shell_fence(info):
         urls = [
             m.group(1)
@@ -97,7 +97,7 @@ def fence_hosts(info: str, lines: Iterable[str]) -> list[HostCue]:
             if _CURL_RE.search(line) and not _INSTALL_CURL_RE.search(line)
             for m in _URL_HOST_RE.finditer(line)
         ]
-        return [HostCue(host, False) for host in _hosts(urls)]
+        return [HostCue(host, whole_top_section=False) for host in _hosts(urls)]
     return []
 
 
