@@ -115,7 +115,7 @@ ignore = [
     "D205", "D401", "FURB157", "PLR2004", "SIM905",
     # Limits on size hold on new lines only: splitting an old function changes its logic.
     "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917",
-    # Not met by the old code yet; the run on added lines checks them.
+    # Not met by the old code yet; the strict run (.standards/new_lines.py) checks them on new lines.
     "A002", "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN401", "ARG001", "ARG002",
     "ARG005", "BLE001", "D301", "D400", "D403", "E501", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003", "N802",
     "N806", "N818", "PERF203", "PERF401", "PLC0206", "PLC0415", "PLR1714", "PLW0108", "PLW0603", "PLW1510", "PLW2901",
@@ -124,8 +124,8 @@ ignore = [
     "RUF007", "RUF009", "RUF017", "RUF024", "RUF043", "S102", "S104", "S105", "S110", "S302", "S310", "S506", "S607",
     "SIM102", "SIM105", "SIM108", "SIM114", "SIM117", "SLF001", "SLOT000", "T201", "TRY004", "TRY300", "TRY301",
 ]
-# The rules that only the run on added lines checks (.standards/new_lines.py): without this, RUF100 calls a `noqa`
-# for one of them unused.
+# The rules that only the strict run checks (.standards/new_lines.py): without this, RUF100 calls a `noqa` for one of
+# them unused.
 external = [
     "C90", "PLR09", "A002", "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN401", "ARG001",
     "ARG002", "ARG005", "BLE001", "D301", "D400", "D403", "E501", "ERA001", "EXE001", "FBT001", "FBT002", "FBT003",
