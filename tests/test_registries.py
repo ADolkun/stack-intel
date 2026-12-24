@@ -491,6 +491,7 @@ def test_resolution_scales_linearly_beside_files_whose_path_is_no_module_name(tm
     scaling_check.assert_scales_linearly(lambda n: _scaled(tmp_path, n, loose=True), run, 150)
 
 
+# Each binding below was a false entry or a silent drop.
 def _found(tmp_path: Path, files: dict[str, str], registry: RegistryConfig = PLUGIN) -> registries.Resolved:
     index = _index(tmp_path, {"pkg/__init__.py": "", "pkg/spec.py": SPEC, **files})
     [found] = _resolve(index, registry)

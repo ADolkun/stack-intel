@@ -699,9 +699,6 @@ def test_a_copy_that_is_declared_twice_or_never_handed_on_blocks_the_table_in_ja
     assert unseen("a.ts", source)
 
 
-# ── JavaScript and TypeScript: other ways to reach process or import.meta ─
-
-
 @pytest.mark.parametrize(
     "source",
     [
