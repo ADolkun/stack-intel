@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,8 @@ from typing import Any
 
 import pytest
 import yaml
+from conftest import unavailable
+from fixture_repo import git_init, hermetic_git
 from markdown_it import MarkdownIt
 
 from stack_intel import cli, launcher, wiring_git
@@ -21,9 +24,10 @@ from stack_intel.launcher import Launcher
 ROOT = Path(__file__).resolve().parent.parent
 AGENTS_DOC = ROOT / "docs" / "agents.md"
 LEFTHOOK = ROOT / "lefthook.yml"
+PUSH_SCRIPT = ROOT / ".lefthook" / "pre-push" / "check.sh"
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 
-REPO_LAUNCHER = "uv run stack-intel"
+REPO_LAUNCHER = "uv run --locked stack-intel"
 REPO_CI_LAUNCHER = "uv run --no-sync stack-intel"
 
 
@@ -61,9 +65,15 @@ def _commands(hooks: dict[str, Any]) -> dict[str, str]:
     return {
         name: command["run"]
         for hook in hooks.values()
-        if isinstance(hook, dict)
+        if isinstance(hook, dict) and "commands" in hook
         for name, command in hook["commands"].items()
     }
+
+
+def _own_stack_intel_commands() -> dict[str, str]:
+    """This repository's copies of the commands ``init`` owns; its hooks run its own checks beside them."""
+    commands = _commands(yaml.safe_load(LEFTHOOK.read_text()))
+    return {name: run for name, run in commands.items() if name.startswith("stack-intel-")}
 
 
 def test_the_documented_recipes_are_the_templates() -> None:
@@ -95,7 +105,7 @@ def test_hook_commands_are_stack_intel_commands_with_real_flags() -> None:
     template = {
         name: _argv(run, '"$@"') for name, run in _commands(yaml.safe_load(wiring_git.hooks_text(shown))).items()
     }
-    repo = {name: _argv(run, REPO_LAUNCHER) for name, run in _commands(yaml.safe_load(LEFTHOOK.read_text())).items()}
+    repo = {name: _argv(run, REPO_LAUNCHER) for name, run in _own_stack_intel_commands().items()}
     assert repo == template, "this repository's hooks run the template's commands"
     parsed = {argv[0]: cli.build_parser().parse_args(argv) for argv in template.values()}
     assert set(parsed) == {"doc-impact", "doc-check"}
@@ -104,7 +114,7 @@ def test_hook_commands_are_stack_intel_commands_with_real_flags() -> None:
 
 
 def test_the_repository_holds_back_a_clean_doc_check_as_the_template_does() -> None:
-    repo = _commands(yaml.safe_load(LEFTHOOK.read_text()))["stack-intel-doc-check"]
+    repo = _own_stack_intel_commands()["stack-intel-doc-check"]
     template = _commands(yaml.safe_load(wiring_git.hooks_text(Launcher())))["stack-intel-doc-check"]
     assert repo.endswith("doc-check 2>&1) || { printf '%s\\n' \"$out\"; exit 1; }")
     assert '_si_out=$("$@" doc-check 2>&1); _si_rc=$?; ' in template
@@ -126,11 +136,96 @@ def test_ci_lint_job_runs_the_template_steps() -> None:
     assert impact.pop("run") == shown.ci(wiring_git.IMPACT_SUMMARY) + "\n"
     assert own_impact.pop("run") == f"{REPO_CI_LAUNCHER} {wiring_git.IMPACT_SUMMARY}"
     assert own_impact == impact
-    assert _step(actual, "stack-intel doc-check")["run"] == f"{REPO_CI_LAUNCHER} doc-check"
+    assert _step(actual, "lefthook run check")["run"] == (
+        "unset LEFTHOOK LEFTHOOK_EXCLUDE LEFTHOOK_CONFIG\nuv run --locked lefthook run check\n"
+    )
+    assert _check_jobs()["docs"].endswith(f" {REPO_LAUNCHER} doc-check")
+    # `init` reads a workflow's text for this, and adds its own workflow to a repository where none says it.
+    assert "stack-intel doc-check" in WORKFLOW.read_text(encoding="utf-8")
     assert _step(template, "doc-check")["run"] == shown.ci("doc-check") + "\n"
     for steps in (actual, template):
         checkout = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
         assert [step["with"]["fetch-depth"] for step in checkout] == [0]
+
+
+def _check_jobs() -> dict[str, str]:
+    return {job["name"]: job["run"] for job in yaml.safe_load(LEFTHOOK.read_text())["check"]["jobs"]}
+
+
+def test_one_list_of_checks_runs_before_a_push_and_in_ci() -> None:
+    config = yaml.safe_load(LEFTHOOK.read_text())
+    assert (config["assert_lefthook_installed"], config["no_auto_install"]) == (True, True)
+    assert config["lefthook"] == "uv run --locked lefthook"
+    assert config["pre-push"]["scripts"] == {PUSH_SCRIPT.name: {"runner": "sh"}}
+    assert PUSH_SCRIPT.read_text().splitlines()[-1] == "exec uv run --locked lefthook run check --no-auto-install"
+    # A job that narrows itself to some files, or skips, would leave a check out of a push or of CI.
+    assert set(config["check"]) == {"parallel", "fail_on_changes", "jobs"}
+    assert config["check"]["fail_on_changes"] == "always"
+    assert all(set(job) == {"name", "run"} for job in config["check"]["jobs"])
+
+
+def test_the_push_script_drops_what_could_narrow_the_checks(tmp_path: Path) -> None:
+    variables = ("LEFTHOOK", "LEFTHOOK_EXCLUDE", "LEFTHOOK_CONFIG")
+    uv = tmp_path / "uv"
+    uv.write_text("#!/bin/sh\n" + "".join(f'echo "{name}=${{{name}-unset}}"\n' for name in variables))
+    uv.chmod(0o755)
+    env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"} | dict.fromkeys(variables, "lint")
+
+    out = subprocess.run(["sh", str(PUSH_SCRIPT)], env=env, capture_output=True, text=True, check=True).stdout
+
+    assert out.splitlines() == [f"{name}=unset" for name in variables]
+
+
+# lefthook skips every pre-push command in both: a push that only deletes files, and one made while the branch stood on
+# equals its upstream.
+@pytest.mark.parametrize("pushed", ["a-deletion", "another-branch"])
+def test_the_checks_run_before_a_push(pushed: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lefthook = shutil.which("lefthook")
+    if lefthook is None:
+        unavailable("lefthook is not on PATH")
+    hermetic_git(monkeypatch, tmp_path / "home")
+    repo = git_init(tmp_path / "repo")
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
+
+    # The repository here has no uv project to start lefthook from.
+    (repo / "lefthook.yml").write_text(LEFTHOOK.read_text().replace("\nlefthook: uv run --locked lefthook\n", "\n"))
+    script = repo / PUSH_SCRIPT.relative_to(ROOT)
+    script.parent.mkdir(parents=True)
+    script.write_text("echo the checks ran\nexit 1\n")
+    script.chmod(0o755)
+    (repo / "gone.txt").write_text("gone\n")
+    subprocess.run(["git", "init", "-q", "--bare", str(tmp_path / "remote.git")], check=True)
+    for args in (
+        ("add", "."),
+        ("commit", "-qm", "base"),
+        ("remote", "add", "origin", str(tmp_path / "remote.git")),
+        ("push", "-qu", "origin", "HEAD"),
+    ):
+        git(*args).check_returncode()
+    changes = {
+        "a-deletion": [("rm", "-q", "gone.txt"), ("commit", "-qm", "delete")],
+        "another-branch": [
+            ("switch", "-qc", "other"),
+            ("commit", "-qm", "more", "--allow-empty"),
+            ("switch", "-q", "-"),
+        ],
+    }
+    for args in changes[pushed]:
+        git(*args).check_returncode()
+    subprocess.run([lefthook, "install"], cwd=repo, check=True, capture_output=True)
+
+    push = git("push", "origin", "other" if pushed == "another-branch" else "HEAD")
+
+    assert push.returncode != 0
+    assert "the checks ran" in push.stdout + push.stderr
+
+
+def test_no_hook_or_check_can_rewrite_a_stale_lock() -> None:
+    config = yaml.safe_load(LEFTHOOK.read_text())
+    for run in [*_commands(config).values(), *_check_jobs().values()]:
+        assert len(re.findall(r"\buv run\b", run)) == len(re.findall(r"\buv run --locked\b", run)), run
 
 
 def _jobs() -> dict[str, Any]:
