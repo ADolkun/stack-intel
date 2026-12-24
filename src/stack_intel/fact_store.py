@@ -369,10 +369,10 @@ class FactStore:
         self.resets += 1
         aside = self.path.with_name(self.path.name + ".corrupt")
         with contextlib.suppress(OSError):
-            os.replace(self.path, aside)
+            self.path.replace(aside)
         for suffix in ("-wal", "-shm"):
             with contextlib.suppress(OSError):
-                os.unlink(self.path.with_name(self.path.name + suffix))
+                self.path.with_name(self.path.name + suffix).unlink()
 
     def _failed(self, exc: sqlite3.Error, *, read: bool = False) -> None:
         """Busy or locked is the caller's miss and nothing more; a corrupt file is
@@ -565,7 +565,7 @@ class FactStore:
         for name in OLD_FILE_NAMES:
             old = self.path.with_name(name)
             with contextlib.suppress(OSError):
-                os.unlink(old.with_name(name + ".corrupt"))
+                old.with_name(name + ".corrupt").unlink()
             files = [old.with_name(name + suffix) for suffix in ("", "-wal", "-shm", "-journal")]
             if not old.is_file() or any(file.is_symlink() for file in files):
                 continue

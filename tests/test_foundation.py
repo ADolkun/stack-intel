@@ -383,7 +383,7 @@ def test_the_open_itself_never_blocks_on_a_fifo(tmp_path: Path, monkeypatch: pyt
     """
     regular = _write(tmp_path / "regular")
     os.mkfifo(tmp_path / "pipe")
-    monkeypatch.setattr(file_reads, "_regular", lambda _path, _root: (str(tmp_path / "pipe"), os.stat(regular)))
+    monkeypatch.setattr(file_reads, "_regular", lambda _path, _root: (str(tmp_path / "pipe"), regular.stat()))
     outcome: list[BaseException | bytes] = []
 
     def read() -> None:
@@ -396,7 +396,7 @@ def test_the_open_itself_never_blocks_on_a_fifo(tmp_path: Path, monkeypatch: pyt
     worker.start()
     worker.join(timeout=5)
     if worker.is_alive():
-        with open(tmp_path / "pipe", "wb"):  # unblocks the reader so the thread can end
+        with (tmp_path / "pipe").open("wb"):  # unblocks the reader so the thread can end
             pass
         pytest.fail("opening the FIFO blocked")
     [result] = outcome
@@ -409,7 +409,7 @@ def test_a_file_replaced_between_its_stat_and_the_open_is_refused(
 ) -> None:
     first = _write(tmp_path / "first")
     second = _write(tmp_path / "second")
-    monkeypatch.setattr(file_reads, "_regular", lambda _path, _root: (str(second), os.stat(first)))
+    monkeypatch.setattr(file_reads, "_regular", lambda _path, _root: (str(second), first.stat()))
     with pytest.raises(file_reads.RefusedFile, match="replaced while it was opened"):
         file_reads.read_regular_file(first)
 

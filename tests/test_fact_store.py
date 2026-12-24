@@ -1447,7 +1447,7 @@ def test_no_key_can_name_a_file_outside_the_cache_directory(tmp_path: Path) -> N
     assert {entry.name for entry in tmp_path.iterdir()} == {"cache", "outside"}
     names = {entry.name for entry in cache.iterdir()}
     assert names <= {fact_store.FILE_NAME, fact_store.FILE_NAME + "-wal", fact_store.FILE_NAME + "-shm"}
-    assert not any(os.path.islink(cache / name) for name in names)
+    assert not any((cache / name).is_symlink() for name in names)
 
 
 NOW_NS = 1_000_000_000_000_000_000

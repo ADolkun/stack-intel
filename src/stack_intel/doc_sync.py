@@ -214,7 +214,7 @@ def plan_doc(
     if not changes:
         return None
     after = (codecs.BOM_UTF8 if doc.bom else b"") + text.encode()
-    mode = stat.S_IMODE(os.stat(doc.target).st_mode)
+    mode = stat.S_IMODE(doc.target.stat().st_mode)
     return Plan(doc.rel, doc.target, doc.data, after, mode, tuple(sorted(changes)), generated.fix)
 
 
@@ -318,7 +318,7 @@ def plan_card(root: Path, rel: str, expected: str, fix: str = DEFAULT_STALE_FIX)
     target, data = _locate(root, rel)
     if same_file(data, expected):
         return None
-    return Plan(rel, target, data, after, stat.S_IMODE(os.stat(target).st_mode), ((1, "file"),), fix)
+    return Plan(rel, target, data, after, stat.S_IMODE(target.stat().st_mode), ((1, "file"),), fix)
 
 
 def _current(target: Path) -> bytes | None:
@@ -331,7 +331,7 @@ def _current(target: Path) -> bytes | None:
 def _discard(name: str | None) -> None:
     if name is not None:
         with contextlib.suppress(OSError):
-            os.unlink(name)
+            Path(name).unlink()
 
 
 def write(plan: Plan) -> None:
@@ -346,10 +346,10 @@ def write(plan: Plan) -> None:
             handle.write(plan.after)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(name, plan.mode)
+        Path(name).chmod(plan.mode)
         if _current(plan.target) != plan.before:
             raise ChangedUnderUs(plan.rel, plan.fix)
-        os.replace(name, plan.target)
+        Path(name).replace(plan.target)
     except OSError as exc:
         _discard(name)
         raise Refused(

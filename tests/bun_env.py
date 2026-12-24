@@ -27,7 +27,7 @@ def bun_binary() -> str:
     if not path:
         pytest.skip(f"{TEST_BUN_ENV} does not name a Bun binary")
     assert Path(path).is_file(), f"{TEST_BUN_ENV}={path}: no such file"
-    return os.path.abspath(path)
+    return os.path.abspath(path)  # noqa: PTH100 -- `resolve` would follow links
 
 
 def _ran(name: str, directory: Path) -> str:

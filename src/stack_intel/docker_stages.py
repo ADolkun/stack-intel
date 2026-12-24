@@ -464,7 +464,7 @@ class Image:
             path = self.checkout.root / rel
             try:
                 if path.is_symlink():
-                    target = os.readlink(path)
+                    target = os.readlink(path)  # noqa: PTH115 -- `Path` would tidy the link's text
                 elif rel in self.checkout.links:
                     target = path.read_text(encoding="utf-8")
                 else:

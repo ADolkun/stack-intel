@@ -7,7 +7,7 @@ covers the same rules end to end through ``build_report``.
 from __future__ import annotations
 
 import dataclasses
-import os
+import posixpath
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
@@ -45,10 +45,10 @@ def _repo(root: Path, files: list[str], *, untracked: tuple[str, ...] = ()) -> F
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x\n", encoding="utf-8")
-        parent = os.path.dirname(rel)
+        parent = posixpath.dirname(rel)
         while parent:
             dirs.add(parent)
-            parent = os.path.dirname(parent)
+            parent = posixpath.dirname(parent)
     listed = frozenset(files)
     return FakeRepoFiles(repo_root=root, files=listed, tracked=listed - set(untracked), dirs=frozenset(dirs))
 

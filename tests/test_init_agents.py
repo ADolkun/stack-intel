@@ -212,9 +212,9 @@ def test_a_file_symlinked_to_the_other_is_written_once(
     release: Release, tmp_path: Path, capsys: pytest.CaptureFixture[str], link: str, target: str
 ) -> None:
     repo = repo_with(tmp_path, {target: "# Rules\n"})
-    os.symlink(target, repo / link)
+    (repo / link).symlink_to(target)
     out = set_up_twice(repo, capsys)
-    assert os.readlink(repo / link) == target
+    assert os.readlink(repo / link) == target  # noqa: PTH115 -- `Path` would tidy the link's text
     assert read(repo, target).startswith(f"# Rules\n\n{BEGIN}\n")
     assert block_in(repo, target)
     assert no_import(repo)

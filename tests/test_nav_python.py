@@ -518,7 +518,7 @@ def test_each_unresolved_site_has_its_own_reason(case: Callable[[str], Path]) ->
 
 def test_a_byte_order_mark_old_line_ends_and_a_form_feed_do_not_move_a_site(case: Callable[[str], Path]) -> None:
     root = case("text")
-    os.symlink("../outside/real.py", root / "pkg" / "linked.py")
+    (root / "pkg" / "linked.py").symlink_to("../outside/real.py")
     answer = asker(root)("widget")
     assert answer.status == "proven", answer.detail
     assert [(s.file, s.line, s.column) for s in answer.sites] == [

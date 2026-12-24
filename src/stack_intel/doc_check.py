@@ -164,7 +164,7 @@ def repo_relative(paths: Sequence[str], repo_root: Path, cwd: Path) -> list[str]
     root = Path(os.path.realpath(repo_root))
     found: list[str] = []
     for raw in paths:
-        path = Path(os.path.abspath(cwd / raw))
+        path = Path(os.path.abspath(cwd / raw))  # noqa: PTH100 -- `resolve` would follow links
         # The directory is resolved, the name is not: a symlinked doc is checked under its own path.
         resolved = Path(os.path.realpath(path.parent)) / path.name
         found.append(resolved.relative_to(root).as_posix() if resolved.is_relative_to(root) else str(path))

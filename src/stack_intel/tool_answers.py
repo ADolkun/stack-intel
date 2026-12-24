@@ -260,7 +260,7 @@ def _repo_path(argument: str, value: str) -> tuple[str | None, presenters.Body |
     if "\0" in value:
         return invalid("must not contain a NUL byte")
     text = value.strip()
-    if os.path.isabs(text):
+    if Path(text).is_absolute():
         repo_root = current_runtime().repo_root
         normalized = os.path.normpath(text)
         for root in dict.fromkeys((str(repo_root), str(repo_root.resolve()))):

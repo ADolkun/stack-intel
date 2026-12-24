@@ -38,7 +38,6 @@ unknown ``type`` gets only the checks that do not depend on it.
 from __future__ import annotations
 
 import json
-import os
 import posixpath
 import re
 from collections.abc import Collection
@@ -346,7 +345,7 @@ def hides_copilot_mcp(repo_root: Path, claude_mcp_visible: bool) -> bool:
     if not target.is_relative_to(repo_root.resolve()):
         return False
     try:
-        return not os.path.samefile(target, repo_root / COPILOT_MCP)
+        return not target.samefile(repo_root / COPILOT_MCP)
     except OSError:
         return True
 

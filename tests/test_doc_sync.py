@@ -274,7 +274,7 @@ def test_a_file_without_a_final_newline_keeps_that(tmp_path: Path) -> None:
 @pytest.mark.parametrize("mode", [0o644, 0o640, 0o755])
 def test_a_file_keeps_its_mode(tmp_path: Path, mode: int) -> None:
     root = make_repo(tmp_path, {"AGENTS.md": STALE})
-    os.chmod(root / "AGENTS.md", mode)
+    (root / "AGENTS.md").chmod(mode)
     run(root, "AGENTS.md")
     assert stat.S_IMODE((root / "AGENTS.md").stat().st_mode) == mode
 

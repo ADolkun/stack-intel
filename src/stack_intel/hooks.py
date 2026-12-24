@@ -450,7 +450,7 @@ class Session:
         temporary.write_text(json.dumps(start.as_json()), encoding="utf-8")
         try:
             if replace:
-                os.replace(temporary, self._start_path)
+                Path(temporary).replace(self._start_path)
             else:
                 # A hard link either creates the file whole or finds one there.
                 os.link(temporary, self._start_path)

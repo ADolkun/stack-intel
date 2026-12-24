@@ -255,7 +255,7 @@ def _unwritable(setup: Setup, rels: Sequence[str]) -> Item | None:
     for rel in rels:
         if rel in setup.pending or not os.path.lexists(setup.root / rel) or setup.text(rel) is not None:
             continue
-        if os.path.islink(setup.root / rel):
+        if (setup.root / rel).is_symlink():
             return Item(
                 f"{rel} is a symlink that leads outside the repository or nowhere, so init does not write through it"
             )
